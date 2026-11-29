@@ -65,16 +65,17 @@ export function containerFiles(list) {
 }
 
 /** Replays every case of `files` against the process; one result per case. */
-export async function runProcess({ files, copyDir, command, args = [] }) {
+export async function runProcess({ files, copyDir, command, args = [], deadlineMs = undefined }) {
   installReplayHooks();
   const copy = await loadCopy(copyDir);
   const reference = await loadReference();
-  const makeCandidate = processCandidate({ command, args });
+  const makeCandidate = processCandidate({ command, args, ...(deadlineMs ? { deadlineMs } : {}) });
   const results = [];
   for (const file of files) {
     const read = readContainer(readFileSync(file, 'utf8'));
     for (const record of read.cases) {
       let result;
+      const started = Number(process.hrtime.bigint() / 1_000_000n);
       try {
         result = await replayCase({ record, resolve: read.resolve, header: read.header, copy, reference, makeCandidate, mode: MODE });
       } catch (error) {
@@ -82,7 +83,7 @@ export async function runProcess({ files, copyDir, command, args = [] }) {
         if (!(error instanceof CandidateProcessError)) throw error;
         result = { outcome: 'different', check: 'candidate-process', detail: error.message, events: record.events };
       }
-      results.push({ id: record.id, outcome: result.outcome, check: result.check ?? null, rule: result.rule ?? null, detail: result.detail ?? null, at: result.at ?? null, produced: result.produced ?? 0, events: result.events ?? 0, members: touchedMembers(record), compare: result.compare ? { verdict: result.compare.verdict, rules: result.compare.rules } : null });
+      results.push({ id: record.id, outcome: result.outcome, check: result.check ?? null, rule: result.rule ?? null, detail: result.detail ?? null, at: result.at ?? null, produced: result.produced ?? 0, events: result.events ?? 0, members: touchedMembers(record), ms: Number(process.hrtime.bigint() / 1_000_000n) - started, compare: result.compare ? { verdict: result.compare.verdict, rules: result.compare.rules } : null });
     }
   }
   return results;
@@ -107,7 +108,7 @@ async function main(argv) {
     else options[match[1]] = match[2] ?? true;
   }
   if (typeof options.command !== 'string' || (!options.scenarios && !options.containers)) {
-    console.error('usage: node scripts/scheduler-conformance/process-run.mjs --command=<binary> [--arg=<argument>]... (--scenarios=<name,...> | --containers=<file or directory>,...) [--json=<file>] [--keep-artifacts]');
+    console.error('usage: node scripts/scheduler-conformance/process-run.mjs --command=<binary> [--arg=<argument>]... (--scenarios=<name,...> | --containers=<file or directory>,...) [--json=<file>] [--deadline-ms=<ms>] [--keep-artifacts]');
     return EXIT.usage;
   }
   const scratch = createScratch('scheduler-conformance-process-run');
@@ -121,7 +122,7 @@ async function main(argv) {
       files = recorded.scenarios;
     }
     const copyDir = prepareCopy(scratch.dir);
-    const results = await runProcess({ files, copyDir, command: path.resolve(options.command), args: options.arg });
+    const results = await runProcess({ files, copyDir, command: path.resolve(options.command), args: options.arg, deadlineMs: options['deadline-ms'] ? Number(options['deadline-ms']) : undefined });
     const judged = judgeProcessRun(results);
     for (const line of reportLines(results, judged)) console.log(line);
     if (typeof options.json === 'string') writeFileSync(options.json, `${JSON.stringify({ results, ...judged })}\n`);

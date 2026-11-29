@@ -11,7 +11,16 @@ use std::collections::HashMap;
 use crate::value::{HostRef, V};
 use crate::wire::{self, decode, encode, get, obj, text};
 
+/// The dispatch of an input that arrives while this process waits for an answer.
+pub type Nested = Box<dyn Fn(&Value) -> Value>;
+
+/// Installs the dispatch for nested inputs (`lib.rs`).
+pub fn set_nested(handler: Nested) {
+    NESTED.with(|nested| *nested.borrow_mut() = Some(handler));
+}
+
 thread_local! {
+    static NESTED: RefCell<Option<Nested>> = const { RefCell::new(None) };
     /// Port promises not yet settled, by construction and port.
     static PORTS: RefCell<HashMap<(i64, i64), Resolvers<V, V>>> = RefCell::new(HashMap::new());
 }
@@ -25,9 +34,15 @@ fn request(message: Value) -> Value {
             return answer.clone();
         }
         match text(&tree, "t").as_str() {
-            "sync" => wire::write(&obj(vec![("r", wire::sync_list())])),
             "" => wire::fatal("a line that is neither an answer nor a request"),
-            other => refuse(&format!("an input ({other}) the recording places inside a port call (placed during)")),
+            _ => {
+                let answer = NESTED.with(|nested| {
+                    let nested = nested.borrow();
+                    let handler = nested.as_ref().expect("the dispatch is installed");
+                    handler(&tree)
+                });
+                wire::write(&answer);
+            }
         }
     }
 }
@@ -148,4 +163,9 @@ pub fn settled(c: i64, call: i64, reject: bool, value: &V) {
 /// A rejection nothing handled.
 pub fn unhandled() {
     request(obj(vec![("q", Value::string("unhandled")), c_field(0)]));
+}
+
+/// The job a continuation reaction queued: the host delivers the input placed there (nested, here).
+pub fn continue_call(c: i64, call: i64) {
+    request(obj(vec![("q", Value::string("continue")), c_field(c), ("call", Value::Number(call as f64))]));
 }

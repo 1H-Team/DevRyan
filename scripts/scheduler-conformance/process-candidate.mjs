@@ -22,7 +22,9 @@
 //                     invoke {c, call, fn, args}      a function it handed out (control, callback, timer)
 //                     answer {c, port, outcome, value}  a port's promise settles
 //                     run {}                          its jobs run (one microtask of this thread)
-//                     sync {}                         every object it holds, as it is now
+//                     continue-after {c, call}        register the host's reaction to call's settlement, right
+//                                                     after the process's own observer (Host.returnedPromise)
+//                     sync {}                         every object it changed since it last crossed, as it is now
 //   answers:          {r: {return: v} | {throw: v} | {promise: true}, pending}  (pending: jobs are queued)
 //   from the process: get {c, h, key}                 a member of an object the host handed it
 //                     callHost {c, h, args}           a function the host handed it (a port, an option)
@@ -30,8 +32,13 @@
 //                     settle {c, call, outcome, value}  a member's promise settled (its own observer)
 //                     answered {c, port, outcome}     a port's promise settled (its own observer)
 //                     unhandled {c}                   a rejection nothing handled
+//                     continue {c, call}              that reaction's job: the host delivers the input placed there
 //                     refuse {c, detail}              what it does not reproduce: the case is not-ported
 //   a fatal error of the process:  {x: message}
+//
+// An input the host delivers while the process waits for one of its answers
+// (one placed inside a port call, or in a continuation) is a request like any
+// other there: the process handles it and answers before it goes on waiting.
 //
 // Values cross as JSON with tags under `$`: `u` undefined, `n` a number JSON
 // cannot hold (`v`: NaN, Infinity, -Infinity, -0), `o` an object and `a` an
@@ -173,7 +180,7 @@ export function createProcessCandidate({ host, names, rawOf, clock, sites = null
   const instOf = (construction) => {
     let inst = insts.get(construction);
     if (!inst) {
-      inst = { n: construction, calls: 0, ports: 0, timers: 0, timerFns: new Map(), timerIds: new WeakMap(), livePrimitive: new Set(), portArgs: new Map(), answers: new Map(), portObjects: new Map(), handed: new WeakMap(), scheduler: null };
+      inst = { n: construction, calls: 0, ports: 0, timers: 0, timerFns: new Map(), timerIds: new WeakMap(), livePrimitive: new Set(), portArgs: new Map(), answers: new Map(), continuations: new Map(), portObjects: new Map(), handed: new WeakMap(), scheduler: null };
       insts.set(construction, inst);
     }
     return inst;
@@ -291,7 +298,18 @@ export function createProcessCandidate({ host, names, rawOf, clock, sites = null
     return host.stop({ outcome: 'not-ported', check: 'not-ported', detail: `the candidate does not reproduce ${detail}` });
   }
 
+  /**
+   * A request of the process, answered; when the case stopped meanwhile (a stop the host's own delivery code
+   * swallowed, as its continuation delivery does), the stop is raised again here, so the process is never
+   * answered after it refused or after the case ended (it would wait for a line that never comes).
+   */
   function onRequest(request) {
+    const answer = answerRequest(request);
+    if (stopped || host.stopped) host.stop({ outcome: 'different', check: 'candidate-process', detail: 'the case stopped while the process waited' });
+    return answer;
+  }
+
+  function answerRequest(request) {
     const c = request.c;
     switch (request.q) {
       case 'get': return encode(memberOf(c, request.h, request.key));
@@ -311,6 +329,15 @@ export function createProcessCandidate({ host, names, rawOf, clock, sites = null
         return null;
       }
       case 'unhandled': host.unhandled += 1; return null;
+      case 'continue': {
+        const inst = instOf(c);
+        const deliver = inst.continuations.get(request.call);
+        if (!deliver) throw new CandidateProcessError(`a continuation of call ${request.call}, which the host placed none in`);
+        inst.continuations.delete(request.call);
+        running += 1;
+        try { deliver(); } finally { running -= 1; }
+        return null;
+      }
       case 'refuse': return refuse(String(request.detail));
       default: throw new CandidateProcessError(`an unknown request ${JSON.stringify(request.q)}`);
     }
@@ -453,7 +480,13 @@ export function createProcessCandidate({ host, names, rawOf, clock, sites = null
     if ('throw' in result) { host.output(inst.n, 'throw', { call, error: host.slot(inst.n, decode(result.throw, inst.n), 'out') }); return undefined; }
     if (result.promise === true) {
       host.output(inst.n, 'return', { call, promise: true });
-      if (host.continuationPlaced?.(inst.n, call)) refuse(`an input the recording places in the continuation of call ${call} (placed settle)`);
+      // The host's reaction to this call's settlement, right after the process's own observer (Host.returnedPromise):
+      // the process registers it on its promise, and its microtask calls back (`continue`).
+      const deliver = host.continuationOf?.(inst.n, call);
+      if (deliver) {
+        inst.continuations.set(call, deliver);
+        channel.exchange({ t: 'continue-after', c: inst.n, call }, onRequest);
+      }
       return undefined;
     }
     const value = decode(result.return, inst.n);

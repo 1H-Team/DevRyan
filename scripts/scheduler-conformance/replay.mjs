@@ -427,11 +427,6 @@ class Host {
     this.candidate.close?.();
   }
 
-  /** Whether the recording places an input in the continuation of call `call`'s settlement (`returnedPromise` delivers it). */
-  continuationPlaced(c, call) {
-    const settle = this.expected.findIndex((event) => event.c === c && event.kind === 'settle' && event.call === call);
-    return settle >= 0 && this.placements.get(settle + 1) === 'after-settle' && this.expected[settle + 1].after === call;
-  }
 
   /**
    * A member's promise the candidate returned (candidate.mjs `run`, right after its own observer): when the
@@ -442,11 +437,21 @@ class Host {
    * behind the same jobs.
    */
   returnedPromise(c, call, promise) {
-    const settle = this.expected.findIndex((event) => event.c === c && event.kind === 'settle' && event.call === call);
-    if (settle < 0 || this.placements.get(settle + 1) !== 'after-settle' || this.expected[settle + 1].after !== call) return;
-    const deliver = () => { if (this.stopped || !this.live) return; try { this.deliverAt(settle + 1, 'after-settle'); } catch (error) { if (!(error instanceof ReplayStop)) throw error; } };
+    const deliver = this.continuationOf(c, call);
+    if (!deliver) return;
     const queue = () => { queueMicrotask(deliver); };
     Promise.prototype.then.call(promise, queue, queue);
+  }
+
+  /**
+   * The delivery of the input the recording places in call `call`'s settlement continuation, or null: what
+   * `returnedPromise` queues as a microtask from its reaction (a candidate in another process registers that
+   * reaction on its own promise and calls this from the microtask it queues there).
+   */
+  continuationOf(c, call) {
+    const settle = this.expected.findIndex((event) => event.c === c && event.kind === 'settle' && event.call === call);
+    if (settle < 0 || this.placements.get(settle + 1) !== 'after-settle' || this.expected[settle + 1].after !== call) return null;
+    return () => { if (this.stopped || !this.live) return; try { this.deliverAt(settle + 1, 'after-settle'); } catch (error) { if (!(error instanceof ReplayStop)) throw error; } };
   }
 
   /**
@@ -1319,18 +1324,17 @@ class ObserveHost extends Host {
     }
   }
 
-  returnedPromise(c, call, promise) {
+  continuationOf(c, call) {
     const recorded = this.callRec.get(`${c}:${call}`);
     const settle = recorded === undefined ? undefined : this.settleOf.get(`${c}:${recorded}`);
-    if (settle === undefined) return;
+    if (settle === undefined) return null;
     const next = settle + 1;
     const following = this.expected[next];
-    if (!following || next >= this.limit || !isArrived(following) || following.place !== 'settle' || following.after !== recorded) return;
-    const later = () => {
+    if (!following || next >= this.limit || !isArrived(following) || following.place !== 'settle' || following.after !== recorded) return null;
+    return () => {
       if (this.stopped || !this.live || this.delivered.has(next)) return;
       try { this.deliverObserved(next); } catch (error) { if (!(error instanceof ReplayStop)) throw error; }
     };
-    Promise.prototype.then.call(promise, () => { queueMicrotask(later); }, () => { queueMicrotask(later); });
   }
 
   /** The live input for a recorded arrived input, matched to the candidate's own port, call or timer; null when it has none. */

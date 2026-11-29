@@ -68,6 +68,8 @@ pub struct ObjData {
     /// 0 until the object first crosses; then its id for good (the host's negative, this process's positive).
     pub id: Cell<i64>,
     pub body: RefCell<Body>,
+    /// Changed here since it last crossed (only such objects are written back by a `sync`).
+    pub dirty: Cell<bool>,
 }
 
 pub enum Body {
@@ -172,6 +174,7 @@ impl V {
     pub fn from_props(props: Props) -> V {
         V::Obj(Obj(Rc::new(ObjData {
             id: Cell::new(0),
+            dirty: Cell::new(false),
             body: RefCell::new(Body::Object(props)),
         })))
     }
@@ -179,6 +182,7 @@ impl V {
     pub fn array(items: Vec<V>) -> V {
         V::Obj(Obj(Rc::new(ObjData {
             id: Cell::new(0),
+            dirty: Cell::new(false),
             body: RefCell::new(Body::Array(items)),
         })))
     }
@@ -187,6 +191,7 @@ impl V {
     pub fn error(class: &str, message: impl Into<JsStr>, props: Props) -> V {
         V::Obj(Obj(Rc::new(ObjData {
             id: Cell::new(0),
+            dirty: Cell::new(false),
             body: RefCell::new(Body::Error {
                 class: Rc::from(class),
                 message: message.into(),
@@ -319,6 +324,7 @@ impl V {
     /// `object[key] = value` on a plain object (anything else is a harness error).
     pub fn set(&self, key: &str, value: V) {
         if let V::Obj(object) = self {
+            object.0.dirty.set(true);
             match &mut *object.0.body.borrow_mut() {
                 Body::Object(props) | Body::Error { props, .. } => props.set(key, value),
                 Body::Array(_) => panic!("set {key} on an array"),

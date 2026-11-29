@@ -8,7 +8,10 @@ import { fileURLToPath } from 'node:url';
 const CRATE = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
 
 /** The scenarios the plants are judged on; the unchanged build reproduces each whole. */
-export const PLANT_SCENARIOS = Object.freeze(['F1-fanout-1', 'F1-fanout-8', 'F1-fanout-8-same-prompt', 'F2-fanout-64-roots', 'F3-running-then-16', 'duplicate-after-start', 'F5-slow-save', 'F4-failures-and-submits', 'F7-restart-recovery', 'restart-mixed crash at save 9 durable']);
+export const PLANT_SCENARIOS = Object.freeze(['F1-fanout-1', 'F1-fanout-8', 'F1-fanout-8-same-prompt', 'F2-fanout-64-roots', 'F3-running-then-16', 'duplicate-after-start', 'F5-slow-save', 'F4-failures-and-submits', 'F7-restart-recovery', 'restart-mixed crash at save 9 durable', 'F6-failing-admission-save', 'wait-then-shutdown', 'shutdown-with-timers', 'restart-starting-lease-retry', 'F10-auto-resume', 'F11-handoff']);
+
+/** The scheduler test files the plants also run on (recorded once; their cases reproduce or stay partial unchanged). */
+export const PLANT_TESTS = Object.freeze(['./scheduler.actions.test.js', './scheduler.wait.test.js', './scheduler.lease.test.js', './scheduler.recovery.test.js', './scheduler.auto-resume.test.js']);
 
 /** One bug each: [id, file under src, exact text, replacement, `<scenario>:<check or rule>` that must catch it]. */
 export const PLANTED_BUGS = Object.freeze([
@@ -38,10 +41,20 @@ export const PLANTED_BUGS = Object.freeze([
   ['relaunch-skipped', 'core.rs', '                    s.launch_task(&clone_task(&current))?;\n', '                    let _ = current;\n', 'F7-restart-recovery:order'],
   ['envelope-sequence-plus-two', 'core.rs', '.fold(0.0, |sequence, envelope| js_max(sequence, num(&envelope.get("sequence"), "sequence")))\n                        + 1.0;', '.fold(0.0, |sequence, envelope| js_max(sequence, num(&envelope.get("sequence"), "sequence")))\n                        + 2.0;', 'F4-failures-and-submits:value'],
   ['reconciliation-retry-delay-plus-one', 'core.rs', 'let timer = self.set_timer(callback, self.reconciliation_retry_ms)?;', 'let timer = self.set_timer(callback, self.reconciliation_retry_ms + 1.0)?;', 'restart-mixed crash at save 9 durable:value'],
+  ['admission-retry-delay-plus-one', 'core.rs', 'let _ = s.schedule_admission_retry(5_000.0);', 'let _ = s.schedule_admission_retry(5_001.0);', 'F6-failing-admission-save:value'],
+  ['admission-retry-skipped', 'core.rs', '                let _ = s.schedule_admission_retry(5_000.0);\n', '', 'F6-failing-admission-save:order'],
+  ['shutdown-keeps-admission-retry', 'core.rs', '            s.clear_admission_retry()?;\n            let error = s.error("scheduler_shut_down"', '            let error = s.error("scheduler_shut_down"', 'shutdown-with-timers:order'],
+  ['park-planning-delay-plus-one', 'resume.rs', 'planning_delay)?;', 'planning_delay + 1.0)?;', 'F10-auto-resume:value'],
+  ['wave-drawn-while-active', 'core.rs', 'if self.dispatch_barrier_state_locked(&root)? == "clear" {', 'if self.dispatch_barrier_state_locked(&root)? != "clear" {', 'F11-handoff:order'],
+  ['progress-not-committed', 'core.rs', '                    if changed {\n                        let next = V::from_props(next);', '                    if false && changed {\n                        let next = V::from_props(next);', 'restart-starting-lease-retry:order'],
+  ['continuation-before-settlement', 'lib.rs', 'let _ = promise.then(move |_| queue(), move |_| again());', 'let _ = (promise, again);\n            let _: Result<Resolution<V, V>, V> = queue();', 'scheduler.auto-resume.test.js:order'],
+  ['nested-input-dropped', 'host.rs', '                    handler(&tree)\n', '                    let _ = handler;\n                    obj(vec![("r", obj(vec![("return", obj(vec![("$", Value::string("u"))]))])), ("pending", Value::Bool(false))])\n', 'scheduler.actions.test.js:order'],
 ]);
 
 /** Each planting site must exist exactly once (a Rust-free check the native contract test runs). */
-export function plantingProblems(read = (file) => readFileSync(path.join(CRATE, 'src', file), 'utf8')) {
+export const plantFile = (file) => (file === 'resume.rs' ? path.join('core', file) : file);
+
+export function plantingProblems(read = (file) => readFileSync(path.join(CRATE, 'src', plantFile(file)), 'utf8')) {
   const problems = [];
   for (const [id, file, find] of PLANTED_BUGS) {
     const count = read(file).split(find).length - 1;

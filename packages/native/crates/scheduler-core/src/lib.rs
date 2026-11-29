@@ -20,14 +20,21 @@ pub mod host;
 pub mod value;
 pub mod wire;
 
+use std::cell::RefCell;
+use std::collections::HashMap;
 use std::io::{BufRead, Write};
 use std::rc::Rc;
 
-use devryan_js_layer::jobs::{self, Jobs, Resolution};
+use devryan_js_layer::jobs::{self, Jobs, Promise, Resolution};
 use devryan_js_layer::js::Value;
 
 use crate::value::V;
 use crate::wire::{decode, encode, get, number, obj, text};
+
+thread_local! {
+    /// The promises of delivered calls that have not settled, by construction and call (`continue-after`).
+    static CALLS: RefCell<HashMap<(i64, i64), Promise<V, V>>> = RefCell::new(HashMap::new());
+}
 
 /// Serves the protocol until the host closes the input.
 pub fn serve(input: Box<dyn BufRead>, output: Box<dyn Write>, refuse_all: bool) {
@@ -36,65 +43,90 @@ pub fn serve(input: Box<dyn BufRead>, output: Box<dyn Write>, refuse_all: bool) 
     jobs::install(queues.clone());
     jobs::register_errors::<V>(|name, message| V::error(name, message, value::Props::new()));
     jobs::on_unhandled_rejection(Rc::new(|_| host::unhandled()));
-    let core = core::Core::new();
+    let core = Rc::new(core::Core::new());
+    // An input the host delivers while this process waits for one of its answers (placed `during` a port
+    // call, or in a settlement's continuation) is handled there, by the same dispatch.
+    let nested = (core.clone(), queues.clone());
+    host::set_nested(Box::new(move |message| dispatch(&nested.0, &nested.1, message, refuse_all)));
     while let Some(message) = wire::read() {
-        let answer = match text(&message, "t").as_str() {
-            "hello" => {
-                if text(&message, "protocol") != wire::PROTOCOL || number(&message, "version") != wire::PROTOCOL_VERSION {
-                    wire::fatal("the host speaks another protocol or version");
-                }
-                let members = if refuse_all {
-                    Vec::new()
-                } else {
-                    core::PORTED.iter().map(|name| Value::string(name)).collect()
-                };
-                let hello = obj(vec![
-                    ("protocol", Value::string(wire::PROTOCOL)),
-                    ("version", Value::Number(wire::PROTOCOL_VERSION)),
-                    ("members", Value::Array(members)),
-                ]);
-                obj(vec![("r", hello)])
-            }
-            "construct" | "call" | "invoke" => {
-                if refuse_all {
-                    host::refuse("anything: this candidate refuses every case (--refuse-all)");
-                }
-                let c = number(&message, "c") as i64;
-                let call = number(&message, "call");
-                let args: Vec<V> = get(&message, "args").as_array().unwrap_or(&[]).iter().map(decode).collect();
-                let result = match text(&message, "t").as_str() {
-                    "construct" => core.construct(c, args),
-                    "call" => core.call(c, &text(&message, "member"), args),
-                    _ => core.invoke(c, number(&message, "fn") as i64, args),
-                };
-                let call = if call.is_finite() { call as i64 } else { 0 };
-                // The construction returns the scheduler, which the host names `scheduler#c`.
-                let result = if text(&message, "t") == "construct" {
-                    result.map(|_| V::Undef)
-                } else {
-                    result
-                };
-                let outcome = outcome(c, call, result);
-                return_with_pending(&queues, outcome)
-            }
-            "answer" => {
-                let c = number(&message, "c") as i64;
-                host::settle_port(
-                    c,
-                    number(&message, "port") as i64,
-                    text(&message, "outcome") == "reject",
-                    decode(get(&message, "value")),
-                );
-                return_with_pending(&queues, Value::Null)
-            }
-            "run" => {
-                jobs::checkpoint();
-                obj(vec![("r", Value::Null)])
-            }
-            "sync" => obj(vec![("r", wire::sync_list())]),
-            _ => wire::fatal("an unknown request"),
-        };
+        let answer = dispatch(&core, &queues, &message, refuse_all);
         wire::write(&answer);
+    }
+}
+
+/// One request of the host, answered.
+fn dispatch(core: &core::Core, queues: &Jobs, message: &Value, refuse_all: bool) -> Value {
+    match text(message, "t").as_str() {
+        "hello" => {
+            if text(message, "protocol") != wire::PROTOCOL || number(message, "version") != wire::PROTOCOL_VERSION {
+                wire::fatal("the host speaks another protocol or version");
+            }
+            let members = if refuse_all {
+                Vec::new()
+            } else {
+                core::PORTED.iter().map(|name| Value::string(name)).collect()
+            };
+            let hello = obj(vec![
+                ("protocol", Value::string(wire::PROTOCOL)),
+                ("version", Value::Number(wire::PROTOCOL_VERSION)),
+                ("members", Value::Array(members)),
+            ]);
+            obj(vec![("r", hello)])
+        }
+        "construct" | "call" | "invoke" => {
+            if refuse_all {
+                host::refuse("anything: this candidate refuses every case (--refuse-all)");
+            }
+            let c = number(message, "c") as i64;
+            let call = number(message, "call");
+            let args: Vec<V> = get(message, "args").as_array().unwrap_or(&[]).iter().map(decode).collect();
+            let result = match text(message, "t").as_str() {
+                "construct" => core.construct(c, args),
+                "call" => core.call(c, &text(message, "member"), args),
+                _ => core.invoke(c, number(message, "fn") as i64, args),
+            };
+            let call = if call.is_finite() { call as i64 } else { 0 };
+            // The construction returns the scheduler, which the host names `scheduler#c`.
+            let result = if text(message, "t") == "construct" {
+                result.map(|_| V::Undef)
+            } else {
+                result
+            };
+            let outcome = outcome(c, call, result);
+            return_with_pending(queues, outcome)
+        }
+        "answer" => {
+            let c = number(message, "c") as i64;
+            host::settle_port(
+                c,
+                number(message, "port") as i64,
+                text(message, "outcome") == "reject",
+                decode(get(message, "value")),
+            );
+            return_with_pending(queues, Value::Null)
+        }
+        "continue-after" => {
+            // Host.returnedPromise: a reaction right after this process's own observer, which queues a job
+            // that calls the host back to deliver the input placed in the continuation.
+            let c = number(message, "c") as i64;
+            let call = number(message, "call") as i64;
+            let Some(promise) = CALLS.with(|calls| calls.borrow().get(&(c, call)).cloned()) else {
+                wire::fatal("a continuation of a call with no promise");
+            };
+            let queue = move || {
+                jobs::queue_microtask(move || host::continue_call(c, call));
+                Ok(Resolution::Value(V::Undef))
+            };
+            let again = queue;
+            let _ = promise.then(move |_| queue(), move |_| again());
+            return_with_pending(queues, Value::Null)
+        }
+        "run" => {
+            jobs::checkpoint();
+            obj(vec![("r", Value::Null)])
+        }
+        "sync" => obj(vec![("r", wire::sync_list())]),
+        _ => wire::fatal("an unknown request"),
     }
 }
 
@@ -111,12 +143,15 @@ fn outcome(c: i64, call: i64, result: Result<V, V>) -> Value {
     }
     match result {
         Ok(V::Promise(promise)) => {
+            CALLS.with(|calls| calls.borrow_mut().insert((c, call), promise.clone()));
             let _ = promise.then(
                 move |value| {
+                    CALLS.with(|calls| calls.borrow_mut().remove(&(c, call)));
                     host::settled(c, call, false, &value);
                     Ok(Resolution::Value(V::Undef))
                 },
                 move |reason| {
+                    CALLS.with(|calls| calls.borrow_mut().remove(&(c, call)));
                     host::settled(c, call, true, &reason);
                     Ok(Resolution::Value(V::Undef))
                 },

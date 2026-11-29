@@ -11,8 +11,11 @@
 //! re-armed starting leases and reconciliation retries); `submit` with its
 //! preparation, commit and launch; the pump without an admission hook; the
 //! launch; completion (`finishTask`, `commitTerminalTaskLocked`); `waitForTask`
-//! without a signal or a timeout; the control methods `setChildSessionId` and
-//! `markAccepted`. Everything else is refused by name (`host::refuse`): the
+//! without a signal or a timeout; `flush`, `inspectDispatchBarrier`,
+//! `shutdown`; grouped submission; the admission retry; auto-resume up to the
+//! host's attempt hook (`core/resume.rs`); the control methods
+//! `setChildSessionId`, `markAccepted`, `readPriorFailureReason` and
+//! `recordProgress`. A branch of these that no recorded case enters is refused. Everything else is refused by name (`host::refuse`): the
 //! case is reported not-ported there, with every event before it compared.
 
 use std::cell::{Cell, RefCell};
@@ -22,6 +25,8 @@ use std::rc::Rc;
 use devryan_js_layer::jobs::{self, Promise, Resolution, async_fn};
 use devryan_js_layer::js::{JsStr, Value, number_to_string};
 use devryan_scheduler_policy::{Failure, JsResult, contract, persistence, primitives, transitions};
+
+mod resume;
 
 use crate::host;
 use crate::value::{HostRef, Props, V};
@@ -37,6 +42,12 @@ pub const PORTED: &[&str] = &[
     "finishTask",
     "recoverTask",
     "waitForTask",
+    "flush",
+    "inspectDispatchBarrier",
+    "shutdown",
+    "control.readPriorFailureReason",
+    "control.recordProgress",
+    "autoResume",
 ];
 
 type P = Promise<V, V>;
@@ -199,6 +210,16 @@ fn ledger_decode_error(code: &str, detail: &Value) -> devryan_scheduler_policy::
     devryan_scheduler_policy::JsError::new("ManagedOrchestrationError", message).with_code(scheduler_code)
 }
 
+/// `error instanceof Error ? error.message : String(error)`.
+fn error_message(error: &V) -> JsStr {
+    if let V::Obj(object) = error
+        && let crate::value::Body::Error { message, .. } = &*object.0.body.borrow()
+    {
+        return message.clone();
+    }
+    js_str(error)
+}
+
 /// `String.prototype.trim`'s white space and line terminators.
 fn js_trim(text: &JsStr) -> &[u16] {
     let space = |unit: &u16| matches!(*unit, 0x09..=0x0d | 0x20 | 0xa0 | 0x1680 | 0x2000..=0x200a | 0x2028 | 0x2029 | 0x202f | 0x205f | 0x3000 | 0xfeff);
@@ -265,6 +286,24 @@ impl<T: Clone> OMap<T> {
             }
             None => false,
         }
+    }
+    pub fn insert(&mut self, key: JsStr, value: T) {
+        self.set(key, value);
+    }
+    pub fn remove(&mut self, key: &JsStr) -> Option<T> {
+        let value = self.get(key);
+        self.delete(key);
+        value
+    }
+    pub fn contains_key(&self, key: &JsStr) -> bool {
+        self.has(key)
+    }
+    pub fn clear(&mut self) {
+        self.slots.clear();
+        self.index.clear();
+    }
+    pub fn keys(&self) -> Vec<JsStr> {
+        self.slots.iter().flatten().map(|(key, _)| key.clone()).collect()
     }
     pub fn values(&self) -> Vec<T> {
         self.slots.iter().flatten().map(|(_, value)| value.clone()).collect()
@@ -364,6 +403,9 @@ impl Core {
         match member {
             "initialize" => sched.initialize_member(args.first().cloned().unwrap_or(V::Undef)),
             "submit" => sched.submit(args.first().cloned().unwrap_or(V::Undef), args.get(1).cloned().unwrap_or(V::Undef)),
+            "flush" => Ok(V::Promise(sched.flush())),
+            "inspectDispatchBarrier" => Ok(V::Promise(sched.inspect_dispatch_barrier(args.first().cloned().unwrap_or(V::Undef)))),
+            "shutdown" => Ok(V::Promise(sched.shutdown())),
             "waitForTask" => sched.wait_for_task(args.first().cloned().unwrap_or(V::Undef), args.get(1).cloned().unwrap_or(V::Undef)),
             other => refuse(&format!("the member {other}")),
         }
@@ -385,6 +427,9 @@ struct Owner {
 
 pub struct Sched {
     c: i64,
+    cursor_read_only: bool,
+    resume_options: Option<resume::ResumeOptions>,
+    resume: resume::Resume,
     options: HostRef,
     executor: V,
     persistence: V,
@@ -393,7 +438,9 @@ pub struct Sched {
     cancel_timeout: V,
     create_task_id: V,
     create_lease_token: V,
+    create_wave_id: V,
     publish_event: Option<V>,
+    logger: V,
     persistence_stall_ms: f64,
     max_terminal_records: V,
     max_history_age_ms: V,
@@ -404,10 +451,10 @@ pub struct Sched {
     result_envelopes: RefCell<OMap<V>>,
     idempotency_index: RefCell<HashMap<JsStr, JsStr>>,
     active_launches: RefCell<OMap<P>>,
-    timeout_timers: RefCell<HashMap<JsStr, V>>,
-    operator_stop_timers: RefCell<HashMap<JsStr, V>>,
-    starting_lease_timers: RefCell<HashMap<JsStr, V>>,
-    reconciliation_retry_timers: RefCell<HashMap<JsStr, V>>,
+    timeout_timers: RefCell<OMap<V>>,
+    operator_stop_timers: RefCell<OMap<V>>,
+    starting_lease_timers: RefCell<OMap<V>>,
+    reconciliation_retry_timers: RefCell<OMap<V>>,
     reconciliation_retry_ms: f64,
     task_waiters: RefCell<HashMap<JsStr, Vec<devryan_js_layer::jobs::Resolvers<V, V>>>>,
     initialized: Cell<bool>,
@@ -422,6 +469,8 @@ pub struct Sched {
     recovering: Cell<bool>,
     last_serialized_bytes: Cell<f64>,
     admission_retry_timer: RefCell<Option<V>>,
+    admission_retry_due_at: Cell<Option<f64>>,
+    shutdown_promise: RefCell<Option<P>>,
     admission_held_count: Cell<f64>,
 }
 
@@ -488,7 +537,7 @@ impl Sched {
     fn construct(c: i64, options: HostRef) -> R<Rc<Sched>> {
         let read = |key: &str| host::get_member(c, &options, key);
         let range = |message: &str| Err(V::error("RangeError", message, Props::new()));
-        let _cursor_read_only = read("cursorReadOnly");
+        let cursor_read_only = matches!(read("cursorReadOnly"), V::Bool(true));
         let executor = read("executor");
         // `if (!executor || typeof executor.start !== 'function')`
         let start_ok = executor.truthy()
@@ -519,7 +568,7 @@ impl Sched {
         }
         let create_task_id = required(read("createTaskId"), "createTaskId (createRandomId)");
         let create_lease_token = required(read("createLeaseToken"), "createLeaseToken (createRandomId)");
-        let _create_wave_id = required(read("createWaveId"), "createWaveId (createRandomId)");
+        let create_wave_id = required(read("createWaveId"), "createWaveId (createRandomId)");
         let publish_event = read("publishEvent");
         let publish_event = if publish_event.is_nullish() { None } else { Some(publish_event) };
         let logger = read("logger");
@@ -541,11 +590,38 @@ impl Sched {
         let starting_lease_timeout_ms = finite_at_least(read("startingLeaseTimeoutMs"), 60_000.0, "startingLeaseTimeoutMs")?;
         let reconciliation_retry_ms = finite_at_least(read("reconciliationRetryMs"), 1_000.0, "reconciliationRetryMs")?;
         let _continuation_lease_ms = finite_at_least(read("providerRecoveryContinuationLeaseMs"), 60_000.0, "providerRecoveryContinuationLeaseMs")?;
-        // `options.autoResume && typeof options.autoResume === 'object' ? options.autoResume : null`
+        // `options.autoResume && typeof options.autoResume === 'object' ? options.autoResume : null` (scheduler.js:258-274)
         let auto_resume = read("autoResume");
-        if auto_resume.truthy() && read("autoResume").type_of() == "object" {
-            refuse("options.autoResume (auto-resume)");
+        let auto_resume = if auto_resume.truthy() && read("autoResume").type_of() == "object" {
+            read("autoResume")
+        } else {
+            V::Null
+        };
+        let resume_member = |key: &str| match &auto_resume {
+            V::Null => V::Undef,
+            V::Host(reference) => host::get_member(c, reference, key),
+            other => other.get(key),
+        };
+        let attempt = resume_member("attempt");
+        let attempt = if attempt.is_function() { Some(attempt) } else { None };
+        let or_default = |value: V, fallback: V| if value.is_nullish() { fallback } else { value };
+        let startup_grace = or_default(resume_member("startupGraceMs"), V::Num(15_000.0));
+        let probe_stagger = or_default(resume_member("probeStaggerMs"), V::Num(60_000.0));
+        let default_enabled = or_default(resume_member("defaultEnabled"), V::Bool(true));
+        let non_negative = |value: &V| matches!(value, V::Num(number) if number.is_finite() && *number >= 0.0);
+        if !non_negative(&startup_grace) {
+            return range("autoResume.startupGraceMs must be a non-negative finite number");
         }
+        if !non_negative(&probe_stagger) {
+            return range("autoResume.probeStaggerMs must be a non-negative finite number");
+        }
+        let resume_options = attempt.map(|attempt| resume::ResumeOptions {
+            options: auto_resume.clone(),
+            attempt,
+            startup_grace_ms: num(&startup_grace, "startupGraceMs"),
+            probe_stagger_ms: num(&probe_stagger, "probeStaggerMs"),
+            default_enabled,
+        });
         let admit_launch = read("admitLaunch");
         let admit_launch = if admit_launch.is_function() { Some(admit_launch) } else { None };
         // `['loadNativeJobProofShards', …].every(name => typeof persistence[name] === 'function')` (scheduler.js:290)
@@ -562,6 +638,9 @@ impl Sched {
         }
         Ok(Rc::new(Sched {
             c,
+            cursor_read_only,
+            resume_options,
+            resume: resume::Resume::default(),
             options,
             executor,
             persistence,
@@ -570,7 +649,9 @@ impl Sched {
             cancel_timeout,
             create_task_id,
             create_lease_token,
+            create_wave_id,
             publish_event,
+            logger,
             persistence_stall_ms,
             max_terminal_records,
             max_history_age_ms,
@@ -581,10 +662,10 @@ impl Sched {
             result_envelopes: RefCell::new(OMap::default()),
             idempotency_index: RefCell::new(HashMap::new()),
             active_launches: RefCell::new(OMap::default()),
-            timeout_timers: RefCell::new(HashMap::new()),
-            operator_stop_timers: RefCell::new(HashMap::new()),
-            starting_lease_timers: RefCell::new(HashMap::new()),
-            reconciliation_retry_timers: RefCell::new(HashMap::new()),
+            timeout_timers: RefCell::new(OMap::default()),
+            operator_stop_timers: RefCell::new(OMap::default()),
+            starting_lease_timers: RefCell::new(OMap::default()),
+            reconciliation_retry_timers: RefCell::new(OMap::default()),
             reconciliation_retry_ms,
             task_waiters: RefCell::new(HashMap::new()),
             initialized: Cell::new(false),
@@ -603,6 +684,8 @@ impl Sched {
             recovering: Cell::new(false),
             last_serialized_bytes: Cell::new(0.0),
             admission_retry_timer: RefCell::new(None),
+            admission_retry_due_at: Cell::new(None),
+            shutdown_promise: RefCell::new(None),
             admission_held_count: Cell::new(0.0),
         }))
     }
@@ -1162,8 +1245,43 @@ impl Sched {
     fn clear_admission_retry(&self) -> R<()> {
         let timer = self.admission_retry_timer.borrow_mut().take();
         if let Some(timer) = timer {
+            self.admission_retry_due_at.set(None);
             self.cancel(timer)?;
         }
+        Ok(())
+    }
+
+    /// `scheduleAdmissionRetry(delayMs)` (scheduler.js:1948-1966): one timer serves the whole queue.
+    fn schedule_admission_retry(self: &Rc<Self>, delay: f64) -> R<()> {
+        if self.shut_down.get() {
+            return Ok(());
+        }
+        let due = self.now()? + delay;
+        if self.admission_retry_timer.borrow().is_some()
+            && let Some(at) = self.admission_retry_due_at.get()
+            && at <= due
+        {
+            return Ok(());
+        }
+        self.clear_admission_retry()?;
+        self.admission_retry_due_at.set(Some(due));
+        let s = self.clone();
+        let callback = V::func("", |_| {
+            refuse("an admission retry firing (scheduler.js:1957-1964), which no recorded case reaches yet")
+        });
+        let _ = s;
+        let timer = self.set_timer(callback, delay)?;
+        *self.admission_retry_timer.borrow_mut() = Some(timer);
+        Ok(())
+    }
+
+    /// `logger.warn?.(message, details)`.
+    fn warn(&self, message: &str, details: V) -> R<()> {
+        let warn = self.member(&self.logger, "warn");
+        if warn.is_nullish() {
+            return Ok(());
+        }
+        self.call_fn(&warn, vec![V::str(message), details])?;
         Ok(())
     }
 
@@ -1313,6 +1431,7 @@ impl Sched {
             // finally, scheduler.js:2360-2362
             s.recovering.set(false);
             recovered?;
+            s.initialize_auto_resume().await?; // await scheduler.js:2368-2370 (inside: owner keys, then the re-arm)
             for task in s.tasks.borrow().values() {
                 s.schedule_task_deadline(&task)?;
                 s.schedule_starting_lease(&task)?;
@@ -1429,9 +1548,8 @@ impl Sched {
             if input.get("readOnly").truthy() {
                 refuse("a read-only submission (supportsManagedReadOnlyAgent)");
             }
-            if !input.get("dispatchGroupId").is_nullish() {
-                refuse("a grouped submission (handoff locks and dispatch waves)");
-            }
+            // scheduler.js:2462-2470: a grouped submission is refused while its root's handoff holds the lock.
+            // Handoff locks are taken only by confirmAgentHandoff, which this core refuses, so none is held here.
             let root = input.get("rootSessionId");
             let active_mode = s
                 .tasks
@@ -1458,7 +1576,6 @@ impl Sched {
                 refuse("options.resolveExecutionBackend");
             }
             for key in [
-                "dispatchWaveId",
                 "priorTaskId",
                 "transportRecovery",
                 "approvedPlanRef",
@@ -1490,7 +1607,7 @@ impl Sched {
             record.set("rootSessionId", root);
             record.set("dispatchGroupId", or("dispatchGroupId", V::Null));
             record.set("dispatchCallId", or("dispatchCallId", V::Null));
-            record.set("dispatchWaveId", V::Null);
+            record.set("dispatchWaveId", s.resolve_dispatch_wave_id_locked(&input)?);
             record.set("parentTaskId", or("parentTaskId", V::Null));
             record.set("childSessionId", or("childSessionId", V::Null));
             record.set("transportRecovery", or("transportRecovery", V::Null));
@@ -1516,18 +1633,293 @@ impl Sched {
         })
     }
 
+    /// `getDispatchBarrierStateLocked(rootSessionId)` (scheduler.js:1035-1075): its `state`.
+    fn dispatch_barrier_state_locked(&self, root: &V) -> R<&'static str> {
+        Ok(self.dispatch_barrier_locked(root)?.0)
+    }
+
+    /// `getDispatchBarrierStateLocked(rootSessionId)`: `{ state, taskIds }`.
+    fn dispatch_barrier_locked(&self, root: &V) -> R<(&'static str, Vec<V>)> {
+        let mut grouped: Vec<V> = self
+            .tasks
+            .borrow()
+            .values()
+            .into_iter()
+            .filter(|task| task.get("rootSessionId").same(root) && !matches!(task.get("dispatchGroupId"), V::Null))
+            .collect();
+        sort_queue(&mut grouped)?;
+        let mut locked: Vec<V> = Vec::new();
+        for task in &grouped {
+            let envelope = self.result_envelopes.borrow().get(&task_id(task));
+            let open = match &envelope {
+                None => true,
+                Some(envelope) => matches!(envelope.get("action"), V::Null),
+            };
+            if !is_terminal(task) || open {
+                let group = task.get("dispatchGroupId");
+                if !locked.iter().any(|known| known.same(&group)) {
+                    locked.push(group);
+                }
+            }
+        }
+        if locked.is_empty() {
+            return Ok(("clear", Vec::new()));
+        }
+        let in_locked = |task: &V| locked.iter().any(|group| group.same(&task.get("dispatchGroupId")));
+        let active: Vec<V> = grouped
+            .iter()
+            .filter(|task| in_locked(task) && !is_terminal(task))
+            .map(|task| task.get("taskId"))
+            .collect();
+        if !active.is_empty() {
+            return Ok(("active", active));
+        }
+        let _ = grouped;
+        refuse("a dispatch barrier awaiting acknowledgement, which no recorded case reaches yet")
+    }
+
+    /// `resolveDispatchWaveIdLocked(input)` (scheduler.js:1095-1104), with no prior task (refused before).
+    fn resolve_dispatch_wave_id_locked(&self, input: &V) -> R<V> {
+        let wave = input.get("dispatchWaveId");
+        if matches!(wave, V::Str(_)) {
+            return Ok(wave);
+        }
+        if input.get("dispatchGroupId").is_nullish() {
+            return Ok(V::Null);
+        }
+        let root = input.get("rootSessionId");
+        if self.dispatch_barrier_state_locked(&root)? == "clear" {
+            return self.call_fn(&self.create_wave_id, Vec::new());
+        }
+        // latestDispatchWaveIdLocked (scheduler.js:1077-1084)
+        let mut latest: Option<V> = None;
+        for task in self.tasks.borrow().values() {
+            if !task.get("rootSessionId").same(&root) || matches!(task.get("dispatchWaveId"), V::Null) {
+                continue;
+            }
+            let newer = match &latest {
+                None => true,
+                Some(known) => num(&task.get("sequence"), "sequence") > num(&known.get("sequence"), "sequence"),
+            };
+            if newer {
+                latest = Some(task);
+            }
+        }
+        match latest.map(|task| task.get("dispatchWaveId")) {
+            Some(wave) if !wave.is_nullish() => Ok(wave),
+            _ => self.call_fn(&self.create_wave_id, Vec::new()),
+        }
+    }
+
     /// `launchCommittedTask(task)` (scheduler.js:2536-2547).
+    /// `flush()` (scheduler.js:3981-3987).
+    fn flush(self: &Rc<Self>) -> P {
+        let s = self.clone();
+        async_fn(async move {
+            for _ in 0..3 {
+                wait(V::Undef).await?; // await scheduler.js:3983 (`Promise.resolve()`)
+                let operation: Op = Box::new(|| Ok(async_fn(async move { done(V::Undef) })));
+                s.run_exclusive(operation)?.await?; // await scheduler.js:3984
+                let tail = s.publication_tail.borrow().clone();
+                tail.await?; // await scheduler.js:3985
+            }
+            done(V::Undef)
+        })
+    }
+
+    /// `inspectDispatchBarrier(rootSessionId)` (scheduler.js:3111-3117).
+    fn inspect_dispatch_barrier(self: &Rc<Self>, root: V) -> P {
+        let s = self.clone();
+        async_fn(async move {
+            s.ensure_initialized().await?; // await scheduler.js:3112
+            let valid = matches!(&root, V::Str(text) if !js_trim(text).is_empty());
+            if !valid {
+                return Err(s.error("missing_root_session_id", "rootSessionId is required".into()));
+            }
+            let inner = s.clone();
+            let operation: Op = Box::new(move || {
+                Ok(async_fn(async move {
+                    let (state, ids) = inner.dispatch_barrier_locked(&root)?;
+                    done(V::object(vec![("state", V::str(state)), ("taskIds", V::array(ids))]))
+                }))
+            });
+            let barrier = s.run_exclusive(operation)?.await?; // await scheduler.js:3116
+            done(barrier)
+        })
+    }
+
+    /// `shutdown()` (scheduler.js:3357-3424). No run-cleanup or native-completion timer, and no collection or
+    /// action waiter exists here (those paths are refused).
+    fn shutdown(self: &Rc<Self>) -> P {
+        if let Some(promise) = self.shutdown_promise.borrow().clone() {
+            return promise;
+        }
+        let s = self.clone();
+        let promise = async_fn(async move {
+            if s.shut_down.get() {
+                return done(V::Undef);
+            }
+            s.shut_down.set(true);
+            let ids = s.timeout_timers.borrow().keys();
+            for id in ids {
+                s.clear_task_timeout(&id)?;
+            }
+            let ids = s.operator_stop_timers.borrow().keys();
+            for id in ids {
+                let timer = s.operator_stop_timers.borrow_mut().remove(&id);
+                if let Some(timer) = timer {
+                    s.cancel(timer)?;
+                }
+            }
+            let ids = s.starting_lease_timers.borrow().keys();
+            for id in ids {
+                s.clear_starting_lease(&id)?;
+            }
+            let ids = s.reconciliation_retry_timers.borrow().keys();
+            for id in ids {
+                s.clear_reconciliation_retry(&id)?;
+            }
+            let ids = s.resume.timers.borrow().keys();
+            for id in ids {
+                s.clear_auto_resume_timer(&id)?;
+            }
+            s.clear_admission_retry()?;
+            let error = s.error("scheduler_shut_down", "managed orchestration scheduler is shut down".into());
+            let waiters: Vec<Vec<devryan_js_layer::jobs::Resolvers<V, V>>> = s.task_waiters.borrow_mut().drain().map(|(_, list)| list).collect();
+            if waiters.len() > 1 {
+                refuse("shutdown with waiters on several tasks (their rejection order is the Map's)");
+            }
+            if !waiters.is_empty() {
+                let _ = error;
+                refuse("shutdown rejecting a task waiter, which no recorded case reaches yet");
+            }
+            s.active_launches.borrow_mut().clear();
+            let inner = s.clone();
+            let operation: Op = Box::new(move || {
+                Ok(async_fn(async move {
+                    if inner.initialized.get() {
+                        inner.persist_locked().await?; // await scheduler.js:3398
+                    }
+                    done(V::Undef)
+                }))
+            });
+            // try, scheduler.js:3396-3401
+            let persisted: R<()> = async {
+                s.run_exclusive(operation)?.await?; // await scheduler.js:3397
+                let tail = s.publication_tail.borrow().clone();
+                tail.await?; // await scheduler.js:3400
+                Ok(())
+            }
+            .await;
+            let closed: R<()> = async {
+                let close = s.member(&s.executor, "shutdown");
+                if close.is_function() {
+                    wait(s.call_fn(&close, Vec::new())?).await?; // await scheduler.js:3408
+                }
+                Ok(())
+            }
+            .await;
+            match (persisted, closed) {
+                (Err(_), Err(_)) => refuse("a shutdown whose save and executor both fail (AggregateError)"),
+                (Err(error), _) | (_, Err(error)) => Err(error),
+                _ => done(V::Undef),
+            }
+        });
+        *self.shutdown_promise.borrow_mut() = Some(promise.clone());
+        promise
+    }
+
+    /// `control.readPriorFailureReason()` (scheduler.js:1231-1235): synchronous.
+    fn read_prior_failure_reason(&self, id: &JsStr) -> V {
+        let current = self.tasks.borrow().get(id);
+        let prior_id = current.map(|task| task.get("priorTaskId")).unwrap_or(V::Undef);
+        let prior = if prior_id.truthy() {
+            self.tasks.borrow().get(&js_str(&prior_id))
+        } else {
+            None
+        };
+        match prior.map(|task| task.get("failureReason")) {
+            Some(reason @ V::Str(_)) => reason,
+            _ => V::Null,
+        }
+    }
+
+    /// `control.recordProgress(progress = {})` (scheduler.js:1310-1350).
+    fn record_progress(self: &Rc<Self>, id: JsStr, lease: V, progress: V) -> P {
+        let s = self.clone();
+        async_fn(async move {
+            if s.shut_down.get() {
+                return done(V::Bool(false));
+            }
+            let inner = s.clone();
+            let operation: Op = Box::new(move || {
+                Ok(async_fn(async move {
+                    let previous = inner.tasks.borrow().get(&id);
+                    let Some(previous) = previous else { return done(V::Bool(false)) };
+                    if is_terminal(&previous) || !previous.get("leaseToken").same(&lease) {
+                        return done(V::Bool(false));
+                    }
+                    let mut next = previous.spread();
+                    let mut changed = false;
+                    for field in ["childPromptedAt", "firstAssistantPartAt"] {
+                        let value = progress.get_opt(field);
+                        let fresh = matches!(previous.get(field), V::Null) && matches!(value, V::Num(at) if at.is_finite() && at >= 0.0);
+                        if !fresh {
+                            continue;
+                        }
+                        next.set(field, value);
+                        changed = true;
+                    }
+                    let progress_at = progress.get_opt("assistantProgressAt");
+                    let at = inner.now()?;
+                    let timeout = previous.get("timeoutAt");
+                    let started = previous.get("startedAt");
+                    let since = if started.is_nullish() { previous.get("createdAt") } else { started };
+                    let renew = previous.get("status").is_str("running")
+                        && !previous.get("readOnly").truthy()
+                        && (previous.get("agent").is_str("fixer") || previous.get("agent").is_str("designer"))
+                        && matches!(timeout, V::Num(t) if t.is_finite() && t > at && t - at <= 10.0 * 60_000.0)
+                        && matches!((&progress_at, &since), (V::Num(p), V::Num(s)) if p.is_finite() && *p >= *s && *p <= at && at - *p <= 60_000.0);
+                    let timeout_changed = false;
+                    if renew {
+                        refuse("an implementation deadline renewed by progress (scheduler.js:1336-1339), which no recorded case reaches yet");
+                    }
+                    if changed {
+                        let next = V::from_props(next);
+                        inner.commit_task_update_locked(previous, next.clone(), true).await?; // await scheduler.js:1344
+                        if timeout_changed {
+                            inner.schedule_task_deadline(&next)?;
+                        }
+                    }
+                    done(V::Bool(true))
+                }))
+            });
+            let result = s.run_exclusive(operation)?.await?; // await scheduler.js:1312
+            done(result)
+        })
+    }
+
     fn launch_committed_task(self: &Rc<Self>, task: V) -> P {
         let s = self.clone();
         async_fn(async move {
-            let current = s.tasks.borrow().get(&task_id(&task));
-            let Some(current) = current else {
-                refuse("a committed task gone before its launch (the logged admission failure)")
-            };
-            s.schedule_task_deadline(&current)?;
-            if s.clone().pump().await.is_err() {
-                // await scheduler.js:2539
-                refuse("a committed task's failed launch admission (logger.warn and the admission retry)");
+            // try, scheduler.js:2537-2539
+            let attempt: R<()> = async {
+                let current = s.tasks.borrow().get(&task_id(&task));
+                let Some(current) = current else {
+                    refuse("a committed task gone before its launch, which no recorded case reaches yet")
+                };
+                s.schedule_task_deadline(&current)?;
+                s.clone().pump().await?; // await scheduler.js:2539
+                Ok(())
+            }
+            .await;
+            if attempt.is_err() {
+                // catch, scheduler.js:2540-2544: each step in its own `try {} catch {}`.
+                let _ = s.warn(
+                    "[ManagedOrchestration] Committed task launch admission failed",
+                    V::object(vec![("taskId", task.get("taskId"))]),
+                );
+                let _ = s.schedule_admission_retry(5_000.0);
             }
             let committed = if s.uncommitted_read.get() {
                 s.committed_read_state
@@ -1764,16 +2156,16 @@ impl Sched {
             s.commit_terminal_task_locked(previous, next.clone(), field("resumable").truthy(), reset)
                 .await?; // await scheduler.js:1171
             changed.set(true);
-            // try { await parkAutoResumeLocked(next) } (scheduler.js:1177-1184): auto-resume is inert without
-            // options.autoResume.attempt (the construction refuses it), so the park returns at once.
-            s.park_auto_resume_locked().await?; // await scheduler.js:1178
+            // try { await parkAutoResumeLocked(next) } catch (error) { logger.warn?.(…) } (scheduler.js:1177-1184)
+            if let Err(error) = s.park_auto_resume(next, 0.0).await {
+                // await scheduler.js:1178
+                s.warn(
+                    "[ManagedOrchestration] Failed to record auto-resume state",
+                    V::object(vec![("taskId", V::Str(id.clone())), ("error", V::Str(error_message(&error)))]),
+                )?;
+            }
             done(V::Undef)
         })
-    }
-
-    /// `parkAutoResumeLocked(task)` (scheduler.js:1440): `if (!autoResumeAttempt …) return;`.
-    fn park_auto_resume_locked(&self) -> P {
-        async_fn(async move { done(V::Undef) })
     }
 
     /// `commitTerminalTaskLocked(previous, next, { resumable, providerResetAt })` (scheduler.js:840-875).
@@ -1911,6 +2303,12 @@ impl Sched {
         ] {
             props.set(name, V::func(name, move |_| refuse(&format!("the control method {name}"))));
         }
+        let (s, task) = (self.clone(), id.clone());
+        // readPriorFailureReason keeps its place (scheduler.js:1231), after the two segment methods.
+        props.set(
+            "readPriorFailureReason",
+            V::func("readPriorFailureReason", move |_| Ok(s.read_prior_failure_reason(&task))),
+        );
         let (s, task, token) = (self.clone(), id.clone(), lease.clone());
         props.set(
             "setChildSessionId",
@@ -1926,14 +2324,26 @@ impl Sched {
             "assertPrerequisites",
             V::func("assertPrerequisites", |_| refuse("the control method assertPrerequisites")),
         );
-        let (s, task, token) = (self.clone(), id, lease);
+        let (s, task, token) = (self.clone(), id.clone(), lease.clone());
         props.set(
             "markAccepted",
             V::func("markAccepted", move |_| Ok(V::Promise(s.mark_accepted(task.clone(), token.clone())))),
         );
-        for name in ["readPrimaryStepBudget", "recordProgress"] {
-            props.set(name, V::func(name, move |_| refuse(&format!("the control method {name}"))));
-        }
+        props.set(
+            "readPrimaryStepBudget",
+            V::func("readPrimaryStepBudget", |_| refuse("the control method readPrimaryStepBudget")),
+        );
+        let (s, task, token) = (self.clone(), id, lease);
+        props.set(
+            "recordProgress",
+            V::func("recordProgress", move |args| {
+                Ok(V::Promise(s.record_progress(
+                    task.clone(),
+                    token.clone(),
+                    args.first().cloned().unwrap_or(V::Undef),
+                )))
+            }),
+        );
         V::from_props(props)
     }
 

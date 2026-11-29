@@ -199,6 +199,7 @@ fn encode_in(value: &V, seen: &mut HashSet<i64>) -> Value {
             if !seen.insert(id) {
                 return tag("r", vec![("id", Value::Number(id as f64))]);
             }
+            object.0.dirty.set(false);
             let body = object.0.body.borrow();
             match &*body {
                 Body::Object(props) => tag("o", vec![("id", Value::Number(id as f64)), ("p", props_tree(props, seen))]),
@@ -250,10 +251,12 @@ fn decode_props(tree: &Value) -> Props {
 fn object_for(id: i64, body: Body) -> V {
     if let Some(V::Obj(object)) = lookup(id) {
         *object.0.body.borrow_mut() = body;
+        object.0.dirty.set(false);
         return V::Obj(object);
     }
     let made = V::Obj(Obj(Rc::new(ObjData {
         id: Cell::new(id),
+        dirty: Cell::new(false),
         body: RefCell::new(body),
     })));
     register(id, made.clone());
@@ -342,7 +345,7 @@ pub fn sync_list() -> Value {
         ids.sort();
         ids.into_iter()
             .map(|id| registry[id].clone())
-            .filter(|value| matches!(value, V::Obj(_)))
+            .filter(|value| matches!(value, V::Obj(object) if object.0.dirty.get()))
             .collect()
     });
     Value::Array(objects.iter().map(encode).collect())
