@@ -1,7 +1,7 @@
 #!/usr/bin/env node
 // The ledger dual-run harness, full run. See docs/TESTING.md, "Ledger dual-run harness".
 //
-//   node scripts/ledger-dual-run/dual-run-harness.mjs [--scenario=a,b] [--implementation=worker,process,native:<path>[,native-unseeded:<path>]]
+//   node scripts/ledger-dual-run/dual-run-harness.mjs [--scenario=a,b] [--implementation=worker,process,native:<path>[,native-hooks:<path>][,native-unseeded:<path>]]
 //       [--suite=scenarios,cross-read,aged,mutants,crash,contention] [--allow-inconclusive=<scenario>,...] [--json=<file>] [--keep-artifacts]
 //
 // Every row ends passed, failed, inconclusive or info. Exit status: 0 when
@@ -21,7 +21,11 @@ export function parseImplementations(text = 'worker,process') {
     if (item === 'worker') return { name: 'js-worker', endpoint: { kind: 'worker' } };
     if (item === 'process') return { name: 'js-process', endpoint: { kind: 'process' } };
     // A native ledger that implements the identifier protocol (dual-run-ids.cjs) is compared seeded; `native-unseeded:` one that does not.
-    if (item.startsWith('native:')) return { name: `native:${path.basename(item.slice(7))}`, endpoint: { kind: 'process', command: path.resolve(item.slice(7)), args: [] } };
+    // `native:` the product build: its document and operation identifiers are random (`identifiers: 'random'`), so a
+    // segment row whose calls after the cut draw identifiers that reach disk is not judged (`unseeded-draws`).
+    if (item.startsWith('native:')) return { name: `native:${path.basename(item.slice(7))}`, endpoint: { kind: 'process', command: path.resolve(item.slice(7)), args: [] }, identifiers: 'random' };
+    // `native-hooks:` the test-hooks build of devryan-ledger serving the ledger (`--runtime=ledger`): the native ledger following the protocol.
+    if (item.startsWith('native-hooks:')) return { name: `native-hooks:${path.basename(item.slice(13))}`, endpoint: { kind: 'process', command: path.resolve(item.slice(13)), args: ['--runtime=ledger'] } };
     if (item.startsWith('native-unseeded:')) return { name: `native-unseeded:${path.basename(item.slice(16))}`, endpoint: { kind: 'process', command: path.resolve(item.slice(16)), args: [] }, ids: null };
     throw new TypeError(`unknown implementation ${item}`);
   });

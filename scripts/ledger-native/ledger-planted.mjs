@@ -1,9 +1,12 @@
 #!/usr/bin/env node
 // Planted bugs in the native ledger's runtime (plan package L3e's read-only
 // methods: ledger.rs and lock.rs; L3f's maintenance: maintenance.rs and
-// atomic_file.rs, all under ledger-native/src): each is one small change to the
-// Rust in a copy of the workspace, built as the product would have it
-// (devryan-ledger) or, for the job-order cases, as the test probe
+// atomic_file.rs; L3f's mutating core and warm family: observe.rs, with the
+// identifier protocol in seams.rs; all under ledger-native/src): each is one
+// small change to the Rust in a copy of the workspace, built as the product
+// would have it (devryan-ledger), as its test-hooks build serving the ledger
+// (the warm cases, compared under the identifier protocol) or, for the
+// job-order cases, as the test probe
 // (ledger-native-probe with test-hooks), then run against the case named
 // for it: a segment replay (dual-run-segment-sweep.mjs with the scenario,
 // cut or crash point given; the case is the row of that name, which must
@@ -23,7 +26,7 @@ import process from 'node:process';
 import { fileURLToPath } from 'node:url';
 
 import { LEDGER_PROBE_VARIABLE, workspaceCopy } from '../build-ledger-native.mjs';
-import { LEDGER_BUILD_ARGS } from './workspace.mjs';
+import { LEDGER_BUILD_ARGS, LEDGER_HOOKS_BUILD_ARGS } from './workspace.mjs';
 
 const here = path.dirname(fileURLToPath(import.meta.url));
 const root = path.resolve(here, '../..');
@@ -31,6 +34,8 @@ const L = 'ledger-native/src/ledger.rs';
 const K = 'ledger-native/src/lock.rs';
 const M = 'ledger-native/src/maintenance.rs';
 const A = 'ledger-native/src/atomic_file.rs';
+const O = 'ledger-native/src/observe.rs';
+const S = 'ledger-native/src/seams.rs';
 const SWEEP = 'scripts/ledger-dual-run/dual-run-segment-sweep.mjs';
 const JOBS = 'scripts/ledger-native/ledger-jobs-differential.mjs';
 const PROBE_BUILD = ['build', '--locked', '--offline', '--package', 'ledger-native', '--features', 'test-hooks', '--bin', 'ledger-native-probe'];
@@ -43,6 +48,10 @@ const edges1 = segment(['--suite=scenarios', '--scenario=segment-edges', '--cuts
 const crash = (index) => segment(['--suite=crash', `--crash=${index}`], new RegExp(`^crash-${index}-`));
 const jobs = (test) => ({ kind: 'jobs', test });
 const compaction1 = segment(['--suite=scenarios', '--scenario=segment-compaction', '--cuts=1'], /^segment-compaction@1$/);
+/** A segment case of the test-hooks build serving the ledger (`native-hooks:`, the identifier protocol followed). */
+const hooked = (args, row) => ({ kind: 'hooks', args, row });
+const warm1 = hooked(['--suite=scenarios', '--scenario=segment-warm', '--cuts=1'], /^segment-warm@1$/);
+const firstBuild1 = hooked(['--suite=scenarios', '--scenario=first-build', '--cuts=1'], /^first-build@1$/);
 
 /** `{ name, edits: [{ file, find, replace }], case }`. */
 export const BUGS = Object.freeze([
@@ -92,7 +101,7 @@ export const BUGS = Object.freeze([
   { name: 'R27 a snapshot read that holds the lock anyway', edits: [{ file: L, find: 'Snapshot::Value(value) => Ok(Resolution::Value(value)),', replace: 'Snapshot::Value(_) => Ok(Resolution::Promise(ledger.locked(&ctx, &label, &requested, body, options))),' }],
     case: segment(['--suite=scenarios', '--scenario=guards', '--cuts=3'], /^guards@3$/) },
   // --- job order ---
-  { name: 'R28 an await merged: locked\'s await of the absent guard', edits: [{ file: L, find: '            await_undefined().await?;\n            check_execution_admission(&ctx)?;\n            let resolved', replace: '            check_execution_admission(&ctx)?;\n            let resolved' }], case: jobs(/activeLeases: aborted before the call/) },
+  { name: 'R28 an await merged: locked\'s await of the absent guard', edits: [{ file: L, find: '            await_assert_current(&options.assert_current).await?;\n            check_execution_admission(&ctx)?;\n            let resolved', replace: '            check_execution_admission(&ctx)?;\n            let resolved' }], case: jobs(/activeLeases: aborted before the call/) },
   // (A first R29, the snapshot's fallback to the lock awaited instead of returned, is equivalent: the lock's promise is
   // still pending when the async function returns it, so `return p` and `return await p` settle in the same job.)
   { name: 'R29 an await added: the refusal of a directory that is not a string a job late', edits: [{ file: L, find: '        other => Promise::reject(invalid_arg_type(format!(\n            "The \\"path\\" argument must be of type string or an instance of Buffer or URL. {}",\n            received(other)\n        ))),', replace: '        other => js::value::<W, W>(W::Undefined).then_ok({ let error = invalid_arg_type(format!(\n            "The \\"path\\" argument must be of type string or an instance of Buffer or URL. {}",\n            received(other)\n        )); move |_| Err(error) }).then_ok(|value| Ok(Resolution::Value(to_js_string(&value).to_string_lossy()))),' }], case: jobs(/capturedSessionState: an input with no directory/) },
@@ -114,6 +123,27 @@ export const BUGS = Object.freeze([
   { name: 'M14 a content object written readable by others', edits: [{ file: A, find: 'observed(nfs::chmod(&file_path, 0o600)).await?;', replace: 'observed(nfs::chmod(&file_path, 0o644)).await?;' }], case: compaction1 },
   { name: 'M15 maintainLedger answers null while it runs', edits: [{ file: M, find: '                    Some(running) => Resolution::Promise(running),', replace: '                    Some(running) => { let _ = running; Resolution::Value(W::Null) }' }], case: compaction1 },
   { name: 'M16 maintainLedger\'s refusal of a null input worded as a property read', edits: [{ file: M, find: '"Cannot destructure property \'directory\' of \'object null\' as it is null.",', replace: '"Cannot read properties of null (reading \'directory\')",' }], case: jobs(/maintainLedger: a null input/) },
+  // --- L3f part 2: the mutating core and the warm family (observe.rs, seams.rs) ---
+  { name: 'W01 a revision without its path', edits: [{ file: O, find: 'if !seq(&file_value, &base.get("path")) {', replace: 'if seq(&file_value, &base.get("path")) {' }], case: warm1 },
+  { name: 'W02 a revision\'s binary flag inverted', edits: [{ file: O, find: 'revision.put("binary", W::Bool(binary));', replace: 'revision.put("binary", W::Bool(!binary));' }], case: warm1 },
+  { name: 'W03 an outside change of another origin', edits: [{ file: O, find: '("origin", text("external")),', replace: '("origin", text("outside")),' }], case: warm1 },
+  { name: 'W04 a dependency input walked and ingested', edits: [{ file: O, find: 'if INPUT_NAMES.contains(&entry.name.as_str()) {', replace: 'if INPUT_NAMES.contains(&entry.name.as_str()) && false {' }], case: warm1 },
+  { name: 'W05 an ignored directory walked and ingested', edits: [{ file: O, find: 'level = if ignored.is_empty() {', replace: 'level = if true {' }], case: warm1 },
+  { name: 'W06 a second warm builds again', edits: [{ file: O, find: '                Ok(()) => {\n                    if !refresh {', replace: '                Ok(()) => {\n                    if !refresh && false {' }], case: warm1 },
+  { name: 'W07 a non-boolean refresh accepted', edits: [{ file: O, find: 'if !matches!(refresh, W::Bool(_))', replace: 'if matches!(refresh, W::Null)' }], case: warm1 },
+  { name: 'W08 the file epoch not advanced', edits: [{ file: O, find: 'let epoch = number_or_zero(meta.get("fileEpoch")) + 1.0;', replace: 'let epoch = number_or_zero(meta.get("fileEpoch"));' }], case: warm1 },
+  { name: 'W09 an outside change numbered twice', edits: [{ file: O, find: 'let sequence = to_number(&meta.get("sequence")) + 1.0;\n    assign(&mut meta, "sequence", W::Number(sequence));', replace: 'let sequence = to_number(&meta.get("sequence")) + 1.0;\n    assign(&mut meta, "sequence", W::Number(sequence + 1.0));' }], case: warm1 },
+  { name: 'W10 the listing count off by one', edits: [{ file: O, find: 'let mut files = 0f64;', replace: 'let mut files = 1f64;' }], case: warm1 },
+  { name: 'W11 the build marker never written', edits: [{ file: O, find: '&odb::join(&[&root, "observed"]),', replace: '&odb::join(&[&root, "observed-not"]),' }], case: warm1 },
+  { name: 'W12 the byte budget not reported', edits: [{ file: O, find: '                        if ingested_bytes > options.max_bytes {\n                            skipped = Some("too-large");', replace: '                        if ingested_bytes > options.max_bytes {\n                            skipped = Some("bytes");' }], case: warm1 },
+  { name: 'W13 the complexity ceiling ignored', edits: [{ file: O, find: 'if !binary && ledger.complexity_whole(&repo, &doc).await? {', replace: 'if !binary && ledger.complexity_whole(&repo, &doc).await? && false {' }], case: warm1 },
+  { name: 'W14 the complexity warning not reported', edits: [{ file: O, find: '                        ledger.complexity_diagnostic("warning", &stored);\n', replace: '' }], case: warm1 },
+  { name: 'W15 a restamped observation not stored', edits: [{ file: O, find: '                        repo.db.set(&key("files", &doc.get("id"))?, &doc)?;\n                        latest.set(&row.file, doc);', replace: '                        latest.set(&row.file, doc);' }], case: warm1 },
+  { name: 'W16 a first build in the steady batches', edits: [{ file: O, find: '                let batch_rows = if fast && (paths.len() == 0 || restamp) {\n                    ledger.core.initial_install_batch', replace: '                let batch_rows = if fast && (paths.len() == 0 || restamp) {\n                    ledger.core.install_batch' }], case: firstBuild1 },
+  { name: 'W17 runsUnfiltered always true', edits: [{ file: O, find: 'W::Bool(runs.iter().all(|run| run.deleted_by.is_empty())),', replace: 'W::Bool(true),' }], case: warm1 },
+  { name: 'W18 a baseline marker one byte long', edits: [{ file: O, find: '.set(&page, &from_core(&core_text::marker_value(&hash, size)))?;', replace: '.set(&page, &from_core(&core_text::marker_value(&hash, size + 1)))?;' }], case: warm1 },
+  { name: 'W19 document identifiers drawn at another site', edits: [{ file: O, find: 'draw_uuid("document")', replace: 'draw_uuid("operation")' }], case: warm1 },
+  { name: 'W20 the protocol\'s draws not counted per call', edits: [{ file: S, find: '    let kind = format!("{call}:{site}");', replace: '    let kind = site.to_owned();' }], case: warm1 },
   { name: 'R30 the admission check of a snapshot read skipped', edits: [{ file: L, find: '        async_fn(async move {\n            check_execution_admission(&ctx)?;\n            let result = match ledger.read_snapshot', replace: '        async_fn(async move {\n            let result = match ledger.read_snapshot' }], case: jobs(/nativeRemovals: aborted before the call/) },
 ]);
 
@@ -166,21 +196,21 @@ export function main(argv = process.argv.slice(2)) {
   const copy = workspaceCopy();
   const bin = path.join(copy.scratch, 'plant-bin');
   mkdirSync(bin, { recursive: true });
-  const ledger = path.join(bin, 'devryan-ledger'), probe = path.join(bin, 'ledger-native-probe');
+  const ledger = path.join(bin, 'devryan-ledger'), hooks = path.join(bin, 'devryan-ledger-test-hooks'), probe = path.join(bin, 'ledger-native-probe');
   let failed = true;
   const rows = [];
   try {
     const build = (kind) => {
-      const built = run(copy.cargo, kind === 'jobs' ? PROBE_BUILD : LEDGER_BUILD_ARGS, { cwd: copy.workspace, env: copy.env });
+      const built = run(copy.cargo, kind === 'jobs' ? PROBE_BUILD : kind === 'hooks' ? LEDGER_HOOKS_BUILD_ARGS : LEDGER_BUILD_ARGS, { cwd: copy.workspace, env: copy.env });
       if (built.ok) {
         const name = kind === 'jobs' ? 'ledger-native-probe' : 'devryan-ledger';
-        copyFileSync(path.join(copy.scratch, 'target', 'debug', name), kind === 'jobs' ? probe : ledger);
+        copyFileSync(path.join(copy.scratch, 'target', 'debug', name), kind === 'jobs' ? probe : kind === 'hooks' ? hooks : ledger);
       }
       return built;
     };
     const check = (testCase) => (testCase.kind === 'jobs'
       ? run(process.execPath, ['--import=./scripts/test-isolation-preload.mjs', '--test', JOBS], { cwd: root, env: { ...process.env, [LEDGER_PROBE_VARIABLE]: probe }, timeout: 900_000, killSignal: 'SIGKILL' })
-      : run(process.execPath, [SWEEP, `--implementation=native:${ledger}`, ...testCase.args], { cwd: root, env: process.env, timeout: 900_000, killSignal: 'SIGKILL' }));
+      : run(process.execPath, [SWEEP, testCase.kind === 'hooks' ? `--implementation=native-hooks:${hooks}` : `--implementation=native:${ledger}`, ...testCase.args], { cwd: root, env: process.env, timeout: 900_000, killSignal: 'SIGKILL' }));
     // A caught row with the first difference the sweep printed under it.
     const caughtBy = (testCase, output) => failures(output).filter((name) => (testCase.kind === 'jobs' ? testCase.test.test(name) : testCase.row.test(name)))
       .map((name) => { const at = output.indexOf(`FAIL ${name} `); const first = at === -1 ? null : output.slice(at).split('\n')[1]; return first?.startsWith('    ') ? `${name} (${first.trim().slice(0, 160)})` : name; });

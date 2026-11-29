@@ -1687,8 +1687,9 @@ keep spawning Git (research file 28, section 5).
 The second crate of the native ledger workspace (research file 28, plan
 packages L3d to L3f), `native/ledger/ledger-native`, builds the binary
 `devryan-ledger`: the ledger worker's stdio protocol, its execution context
-and its I/O pool, with **only the read-only methods and maintenance
-implemented** ("The read-only runtime" and "Ledger maintenance" below; the
+and its I/O pool, with **only the read-only methods, maintenance and the
+warm family implemented** ("The read-only runtime", "Ledger maintenance"
+and "The mutating core and warm" below; the
 Git runner, the store and the content object store they use are ported,
 "The Git runner and the store" and "The content object store"). Nothing starts it:
 there is no switch, the binary is built only in the verify's scratch, and
@@ -1705,9 +1706,13 @@ there is no switch, the binary is built only in the verify's scratch, and
   product by `scripts/ledger-native/generate-methods.mjs` and checked by the
   build script's contract test) and `build` is `unported+<source digest>`
   (`unported+hooks+<source digest>` for a test-hooks build, so a host can
-  refuse either by identity).
-  The 21 read-only methods, `drain` and `maintainLedger` answer as the
-  product's runtime does;
+  refuse either by identity). A test-hooks build serves the protocol tests'
+  stub runtime, or the ledger when started with `--runtime=ledger`; only
+  then, and only with `LEDGER_DUAL_RUN_IDS` in its environment, does it draw
+  document and operation identifiers from the dual run's identifier protocol
+  (`seams::draw_uuid`; the product build always draws them at random).
+  The 21 read-only methods, `drain`, `maintainLedger` and `warm` answer as
+  the product's runtime does;
   every other method fails with `mutation_method_unimplemented`, so this
   build cannot serve the product (and its `build` identity still says
   `unported`). The options in `workerData` are checked as
@@ -2815,11 +2820,11 @@ runtime (`ledger::factory`). Nothing in the product starts the process.
   of stored records throw V8's `TypeError`s where the JavaScript reads
   without `?.`; Node's argument errors (`ERR_INVALID_ARG_TYPE`) have Node's
   messages.
-- **Not ported.** Every mutating method; the prepared baselines, standbys
-  and `materializing` map (no method that fills them is ported, so `drain`
-  settles the queues, maintenance runs and loose-object checks only); the
-  Windows branches. Maintenance, which L3e refused, is ported since L3f
-  (below).
+- **Not ported.** Every mutating method but `warm`; the prepared
+  baselines, standbys and `materializing` map (no method that fills them is
+  ported, so `drain` settles the queues, maintenance runs and loose-object
+  checks only); the Windows branches. Maintenance, which L3e refused, and
+  the warm family are ported since L3f (below).
 - **Defects kept.** A locked read that fails on a project the ledger has
   not seen (`executionReceipt` of an unknown lease) still makes the ledger's
   repository (`git init`) and leaves it with no ref (`git fsck`: "No default
@@ -2835,9 +2840,13 @@ runtime (`ledger::factory`). Nothing in the product starts the process.
   beside chains of 0 to 30 jobs, against the product's runtime on Electron's
   Node (`ledger-js-arm.mjs`, `ledger-native-probe ledger`). The extended run
   adds the segment sweep at three cuts per recording
-  (`scripts/ledger-native/ledger-segment-sweep.mjs`); every cut of every
-  recording is `node scripts/ledger-dual-run/dual-run-segment-sweep.mjs
-  --implementation=native:<path>`. `scripts/ledger-native/ledger-planted.mjs`
+  (`scripts/ledger-native/ledger-segment-sweep.mjs`, on the test-hooks build
+  serving the ledger); every cut of every recording is `node
+  scripts/ledger-dual-run/dual-run-segment-sweep.mjs
+  --implementation=native-hooks:<path>`, the gate for segments with
+  mutating calls after the cut. On the product build (`native:<path>`) a
+  row whose calls after the cut draw identifiers that reach disk is not
+  judged (`unseeded-draws`, exit 2); its other rows are judged as before. `scripts/ledger-native/ledger-planted.mjs`
   (by hand) plants 31 bugs, each caught by its named case.
 
 ### Ledger maintenance
@@ -2894,6 +2903,71 @@ with the Git command's failure class), settled by `drain`:
   `ledger-jobs-differential.mjs` covers `maintainLedger`'s prologue (aborted,
   no directory, `null`). `ledger-planted.mjs` plants 16 maintenance bugs
   (M01 to M16), each caught by its named case.
+
+### The mutating core and warm
+
+`ledger-native/src/observe.rs` (plan package L3f, second part) ports the
+part of `lib/session-mutations.js` that records files, and on it the seam
+method `warm`, by the same rule. `locked` takes the JavaScript's other two
+options here: an explicit lock-timing `operation` and `assertCurrent`
+(awaited before the transaction, after recovery, after the transaction and
+by the commit).
+
+- **Record readers.** `revisionsFor`; `runsFor` (the pages read as the
+  JavaScript reads them, a baseline marker's content object awaited at its
+  page, the runs ledger-core's `load_document`); `inactive` through
+  `cachedRecords` (8 entries keyed by the `operations` subtree identity);
+  `readActivePaths`; `committedFileIndex` (2 indexes by the `files` subtree
+  identity, the previous index's records reused by object id,
+  `DEVRYAN_LEDGER_INCREMENTAL_FILE_INDEX=0`); `activePaths` (a private copy)
+  and `snapshotPaths` (shared). `byPath`, which only `activePathsFor` reads,
+  is not built yet.
+- **Writers.** `recordFile` (a new document's listings skipped under
+  `DEVRYAN_LEDGER_FAST_INGEST`; whole content past 8 MiB, for binary, a link
+  or a document past the complexity ceiling once `<root>/ancestry-compacted`
+  exists; text runs by ledger-core's `initialMutationRuns` or
+  `applyMutationText` over the visible runs; the `ledger_document_complexity`
+  diagnostics; the revision's changed fields only), `saveRuns` (a baseline
+  marker through `putBytes`, format 1 rows, or the fence and format 2 rows;
+  the stored complexity) and `complexityWhole`.
+- **Walk.** `inputClassifier` (`git ls-files -z --cached`: directories
+  holding a tracked path are never inputs), `ignoredAmong` (one `git
+  check-ignore -z --stdin` per tree level), `classifierFor`, the
+  breadth-first `walkFiles` (synchronous listings as the ledger worker's,
+  `DEVRYAN_LEDGER_SYNC_WALKS=0`; `node_modules`, `.venv` and `__pycache__`
+  are inputs by name; the ledger's own storage and `.git` skipped; a yield to
+  the loop per level), `observedNames`, and `mapBounded` (eight at a time).
+- **`observe`** (warm passes; real calls reach it when `prepareView` is
+  ported): one pass per project (a warm joins a running pass; a real call
+  supersedes a warm one), up to four attempts while files change under it,
+  the snapshot's winners, the walk, each path stamped (synchronously, with
+  the ancestor memo) against its published observation and inspected only
+  when it differs, rows installed under the owner lock in batches of
+  `batching.install` rows (`batching.initialInstall` for a first build or a
+  restamping pass, or 32 MiB of text), the parsed state carried to the next
+  batch while the tree is unchanged, every row checked again under the lock
+  (a changed one marks the pass dirty), unchanged bytes restamped, outside
+  changes recorded as `external` operations (`fileEpoch` advanced), a warm
+  batch yielding at every 32nd row to a queued call and waiting 25 ms after
+  each batch; the counts journalled past 128; `<root>/observed` written;
+  packing started past `maintenance.looseObjects` installed rows.
+- **`warm`.** The input checked (`invalid_warm_request`), then `not-git`,
+  `home-directory`, `already-built` (unless `refresh`), the listing bound
+  (`git ls-files -z --cached --others --exclude-standard`, `too-large`,
+  `listing-unavailable`), the ledger made under the lock, and a warm pass
+  (`too-large` past `maxFiles` or `maxBytes`, `foreground` when superseded).
+- **Not ported.** `reconcile` and `prewarmView`, `prepareView` and the
+  standby machinery; `activePathsFor`; the Windows branches.
+- **Tests** (in the verify). `ledger-segment-differential.mjs` replays the
+  first-build scenario and the segment scenario `segment-warm` (every
+  refusal of `warm`'s input, a directory outside Git, the listing budget, a
+  first build in batches of 9, dependency inputs and ignored directories,
+  outside edits recorded by a refresh, the complexity guard past its warning
+  and its ceiling, the byte budget, a warm from a subdirectory) on the
+  test-hooks build serving the ledger, compared under the identifier
+  protocol: every result, file, Git object, ref move, diagnostic and lock
+  timing must equal the product's. `ledger-planted.mjs` plants 20 bugs (W01
+  to W20), each caught by its named case.
 
 ## Registered host-dependent operations
 

@@ -1,6 +1,6 @@
 // Segment replay (plan packages L3e and L3f, test side only): a native ledger
-// that answers only the methods it ports (the read-only ones and
-// `maintainLedger`) takes over a ledger the JavaScript wrote.
+// that answers only the methods it ports (the read-only ones,
+// `maintainLedger` and `warm`) takes over a ledger the JavaScript wrote.
 //
 // A recording is replayed on the product's worker up to a cut point; there a
 // restart hands the stage to the next implementation, which replays only the
@@ -16,6 +16,7 @@
 // of the call comparison, and its row is inconclusive (never passed), with
 // whatever else differed listed.
 import { fork } from 'node:child_process';
+import { readFileSync } from 'node:fs';
 import fs from 'node:fs/promises';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -38,9 +39,34 @@ export const READ_ONLY_METHODS = Object.freeze([
 ]);
 /** The methods of the maintenance family a segment replays too (plan package L3f). */
 export const MAINTENANCE_METHODS = Object.freeze(['maintainLedger']);
+/** The methods of the warm family (plan package L3f, second part: `warm` on the mutating core). */
+export const WARM_METHODS = Object.freeze(['warm']);
 /** Every method the native ledger implements: what a segment replays after its cut. */
-export const PORTED_METHODS = Object.freeze([...READ_ONLY_METHODS, ...MAINTENANCE_METHODS]);
+export const PORTED_METHODS = Object.freeze([...READ_ONLY_METHODS, ...MAINTENANCE_METHODS, ...WARM_METHODS]);
 const PORTED = new Set(PORTED_METHODS);
+/** Why a row is not judged when the candidate draws random identifiers where the reference drew seeded ones that reach disk. */
+export const UNSEEDED_DRAWS = 'unseeded-draws';
+/** Identifier sites whose values never reach rest (docs/TESTING.md, "Identifiers and time"). */
+const TRANSIENT_SITES = new Set(['temporary', 'lock-owner']);
+
+/**
+ * The reference's draws of identifiers that reach disk in generations
+ * `from` and later (a `LEDGER_DUAL_RUN_ID_CENSUS` file: site, call, n and the
+ * generation's seed `<seed>:<generation>` per line).
+ */
+export function seededDraws(file, from) {
+  let text = '';
+  try { text = readFileSync(file, 'utf8'); } catch { return 0; }
+  let count = 0;
+  for (const line of text.split('\n')) {
+    const [site, , , seed] = line.split('\t');
+    if (!site || TRANSIENT_SITES.has(site)) continue;
+    const generation = Number(seed?.slice(seed.lastIndexOf(':') + 1));
+    if (Number.isInteger(generation) && generation >= from) count += 1;
+  }
+  return count;
+}
+
 /** The code a ledger refuses a method it does not implement with. */
 export const UNPORTED_CODE = 'mutation_method_unimplemented';
 
@@ -58,6 +84,25 @@ const compactionFixture = async (stage) => {
     const child = fork(path.join(here, 'compaction-writer.mjs'), [stage], { env: armEnvironment(stage, { DEVRYAN_LEDGER_WORKER: '0' }), stdio: ['ignore', 'inherit', 'inherit', 'ipc'] });
     child.on('exit', (code) => (code === 0 ? resolve() : reject(new Error(`compaction writer exited ${code}`))));
   });
+};
+
+/** `count` lines of `text` replaced by tagged ones, spread over the file. */
+const replaceLines = (text, count, tag) => {
+  const lines = text.split('\n');
+  for (let index = 0; index < count; index += 1) lines.splice(Math.floor(((index + 1) * lines.length) / (count + 1)), 1, `// ${tag} ${index}`);
+  return lines.join('\n');
+};
+
+/** A small project with dependency inputs beside it, and a directory outside any repository. */
+const warmFixture = async (stage) => {
+  const project = path.join(stage, 'project');
+  await writeProject(project, { size: 'small' });
+  for (const file of ['node_modules/dep/index.js', '.venv/lib/site.py', 'src/m1/__pycache__/f1.pyc', 'ignored/deeper/more.txt']) {
+    await fs.mkdir(path.dirname(path.join(project, file)), { recursive: true });
+    await fs.writeFile(path.join(project, file), `${file}\n`);
+  }
+  await fs.mkdir(path.join(stage, 'plain'), { recursive: true });
+  await fs.writeFile(path.join(stage, 'plain', 'note.txt'), 'outside any repository\n');
 };
 
 export const SEGMENT_SCENARIOS = Object.freeze([
@@ -106,6 +151,57 @@ export const SEGMENT_SCENARIOS = Object.freeze([
       await s.fs.rename(path.join(s.stage, 'moved-git'), path.join(s.project, '.git'));
       await s.call('project-sub-back', 'projectDirectory', { directory: sub });
       await s.call('directories-after', 'projectDirectories');
+    },
+  },
+  {
+    name: 'segment-warm',
+    description: 'The warm family on the mutating core: every refusal of an input, a directory outside Git, the listing budget, a first build in install batches of 9 (carried state, the batch gap), dependency inputs and ignored directories, a second warm that finds the build, outside edits (hunks, append, create, delete, mode, same bytes rewritten, a link retargeted, binary content) recorded by a refresh warm, the complexity guard past its warning and its ceiling after the ancestry stamp, the byte budget, and a warm from a subdirectory.',
+    fixture: warmFixture,
+    options: { batching: { install: 5, initialInstall: 9 }, complexity: { warnEntries: 3, warnBytes: 16 * 1024 * 1024, ceilingEntries: 6, ceilingBytes: 64 * 1024 * 1024 } },
+    async script(s) {
+      const at = (extra = {}) => ({ directory: s.project, ...extra });
+      const file = (name) => path.join(s.project, name);
+      await s.attempt('warm-refresh-invalid', 'warm', at({ refresh: 'yes' }));
+      await s.attempt('warm-files-invalid', 'warm', at({ maxFiles: 0 }));
+      await s.attempt('warm-files-over', 'warm', at({ maxFiles: 20_001 }));
+      await s.attempt('warm-bytes-invalid', 'warm', at({ maxBytes: 1.5 }));
+      await s.attempt('warm-null', 'warm', null);
+      await s.attempt('warm-no-input', 'warm');
+      await s.attempt('warm-missing', 'warm', { directory: path.join(s.stage, 'missing') });
+      await s.call('warm-plain', 'warm', { directory: path.join(s.stage, 'plain') });
+      await s.call('warm-listing-budget', 'warm', at({ maxFiles: 3 }));
+      await s.call('warm', 'warm', at());
+      await s.call('warm-again', 'warm', at());
+      await s.call('directories', 'projectDirectories');
+      const shared = file('src/m0/f0.js');
+      await s.fs.write(shared, replaceLines((await s.fs.read(shared)).toString('latin1'), 3, 'outside'));
+      await s.fs.append(file('src/m2/f2.js'), '// appended outside\n');
+      for (const name of ['src/created.js', 'src/created-2.js', 'docs/created-3.md', 'tools/created-4.sh']) await s.fs.write(file(name), `// ${name}\n`);
+      await s.fs.rm(file('src/m3/f3.js'));
+      await s.fs.chmod(file('src/m4/f4.js'), 0o755);
+      await s.fs.write(file('src/m5/f5.js'), await s.fs.read(file('src/m5/f5.js')));
+      await s.fs.rm(file('links/to-file'));
+      await s.fs.symlink('../src/m6/f6.js', file('links/to-file'));
+      await s.fs.write(file('assets/blob-0.bin'), Buffer.from([0, 1, 2, 3, 0, 255]));
+      await s.call('warm-refresh', 'warm', at({ refresh: true }));
+      // The ancestry stamp lets the complexity ceiling take effect.
+      await s.call('maintain', 'maintainLedger', at());
+      await s.call('maintain-drain', 'drain');
+      for (let round = 1; round <= 3; round += 1) {
+        await s.fs.write(shared, replaceLines((await s.fs.read(shared)).toString('latin1'), 4, `round ${round}`));
+        // Documents a later call created, changed together: their records are numbered in key order.
+        if (round === 1) for (const name of ['src/created.js', 'src/created-2.js', 'docs/created-3.md', 'tools/created-4.sh']) await s.fs.append(file(name), '// changed\n');
+        await s.call(`warm-round-${round}`, 'warm', at({ refresh: true }));
+      }
+      await s.fs.append(file('src/m7/f7.js'), '// past the byte budget\n');
+      await s.call('warm-bytes-budget', 'warm', at({ refresh: true, maxBytes: 1 }));
+      // Two warms issued together are not replayed: which one runs the pass and which joins it
+      // follows the order their Git listings finish in, which no implementation decides.
+      await s.fs.append(file('src/m8/f8.js'), '// changed again\n');
+      await s.call('warm-after', 'warm', at({ refresh: true }));
+      await s.fs.append(file('src/m9/f9.js'), '// from a subdirectory\n');
+      await s.call('warm-sub', 'warm', { directory: path.join(s.project, 'src'), refresh: true });
+      await s.call('leases', 'activeLeases', at());
     },
   },
   {
@@ -201,6 +297,13 @@ function refusedCalls(run, labels) {
  * `cat-file` is left out: the native ledger reads its repository's objects
  * in-process where the JavaScript keeps `cat-file --batch` readers (design
  * file 28 section 5), so that count differs by design.
+ *
+ * Only the generations from the cut on are counted (each run's
+ * `<census>.after`): before the cut both runs are the product's worker on the
+ * same steps, and where that prefix issues calls together its own count
+ * varies (the concurrent scenario's prefix, JavaScript against JavaScript at
+ * cut 22: `ls-tree -r -l -z` 12 or 13, 3 of 6 replays). The rule follows from
+ * the recording (where the cut stands), never from the candidate.
  */
 export function gitCommands(census) {
   const counts = new Map();
@@ -230,21 +333,22 @@ export async function segmentReplay({ workspace, recording, fixture, cut, implem
   const audit = path.join(workspace.dir, 'audit');
   await fs.mkdir(audit, { recursive: true });
   const derived = { ...recording, steps: plan.steps };
-  const run = async (name, after) => {
-    const log = path.join(audit, `${label}-${name}.git`), census = path.join(audit, `${label}-${name}.census`);
-    await fs.rm(log, { force: true });
-    await fs.rm(census, { force: true });
+  const run = async (name, after, { draws } = {}) => {
+    const log = path.join(audit, `${label}-${name}.git`), census = path.join(audit, `${label}-${name}.census`), idCensus = path.join(audit, `${label}-${name}.ids`);
+    for (const file of [log, census, `${census}.after`, idCensus]) await fs.rm(file, { force: true });
     const stage = await freshStage(workspace);
     await fixture.place(stage);
     const replayed = await replayRecording({ stage, recording: derived, libDir: PRODUCT_LIB, implementation: { kind: 'worker' }, shim: { bin: workspace.bin, log, census },
+      ...(draws ? { env: { LEDGER_DUAL_RUN_ID_CENSUS: idCensus } } : {}),
       segment: { from: plan.from, workerData: plan.workerData, implementation: after.endpoint, libDir: after.libDir ?? PRODUCT_LIB } });
     const dir = await parkStage(workspace, `${label}-${name}`);
-    return { run: replayed, dir, log, census: readGitCensus(census) };
+    // Only the generations from the cut on: before it both runs are the product's worker (see gitCommands).
+    return { run: replayed, dir, log, census: readGitCensus(`${census}.after`), draws: draws ? seededDraws(idCensus, plan.from) : null };
   };
   let reference, candidate, orderMatched = true, attempt = 0;
   for (;;) {
     attempt += 1;
-    reference = await run('reference', { endpoint: { kind: 'worker' } });
+    reference = await run('reference', { endpoint: { kind: 'worker' } }, { draws: implementation.identifiers === 'random' });
     candidate = await run(implementation.name.replace(/[^a-z0-9.-]+/gi, '_'), implementation);
     if (!concurrent) break;
     const a = await signatureOf(reference.log, recording.stage, storage, reference.dir);
@@ -257,7 +361,7 @@ export async function segmentReplay({ workspace, recording, fixture, cut, implem
   const judged = asRecording(recording, reference.run);
   for (const name of refused) delete judged.calls[name];
   const compared = await compareRuns({ recording: judged, run: { ...candidate.run, identities: createIdentityMap() }, dirA: reference.dir, dirB: candidate.dir, storage,
-    gitLogA: reference.log, gitLogB: candidate.log, concurrent, seeded: true });
+    gitLogA: reference.log, gitLogB: candidate.log, concurrent, seeded: implementation.ids !== null });
   // An oracle finding both runs share is the JavaScript's own (the reference is the product on both sides of the cut): a reproduced defect, noted, not a difference.
   const oracleKey = (difference) => difference.category === 'oracle' ? `${String(difference.where).replace(/ in run [AB]\b/, '')}\0${JSON.stringify(difference.detail)}` : null;
   const oracleA = new Set(compared.differences.filter((difference) => / in run A\b/.test(difference.where)).map(oracleKey).filter(Boolean));
@@ -273,8 +377,13 @@ export async function segmentReplay({ workspace, recording, fixture, cut, implem
   if (candidate.run.crashed) differences.push({ category: 'protocol', where: `run ${implementation.name}`, detail: `ended early: ${JSON.stringify(candidate.run.crashed)}` });
   // A refused call leaves out what the reference did (its result, its effects on disk): the row is not judged
   // as a whole, its differences still listed, and it never passes.
-  const outcome = !orderMatched || refused.length ? 'inconclusive' : differences.length ? 'failed' : 'passed';
-  return { outcome, differences, notes: compared.notes, reproduced, census: { reference: reference.census, candidate: candidate.census }, cut, compared: plan.after.length - refused.length, notJudged: refused, skipped: plan.skipped.length, attempts: attempt,
+  // A candidate that draws its identifiers at random (the product build) cannot match the reference where the calls after
+  // the cut draw identifiers that reach disk (the reference's own draw census says so): the row is not judged, never
+  // failed and never passed, its differences still listed.
+  const unseeded = implementation.identifiers === 'random' && reference.draws > 0;
+  const notJudgedReason = unseeded ? UNSEEDED_DRAWS : null;
+  const outcome = !orderMatched || refused.length || unseeded ? 'inconclusive' : differences.length ? 'failed' : 'passed';
+  return { outcome, notJudgedReason, seededDraws: reference.draws, differences, notes: compared.notes, reproduced, census: { reference: reference.census, candidate: candidate.census }, cut, compared: plan.after.length - refused.length, notJudged: refused, skipped: plan.skipped.length, attempts: attempt,
     dirs: { reference: reference.dir, candidate: candidate.dir } };
 }
 
@@ -294,7 +403,7 @@ export async function segmentSweep({ workspace, scenarios, implementation, pick 
         row = await segmentReplay({ workspace, recording: recorded.recording, fixture: recorded.fixture, cut, implementation, label: `segment-${scenario.name}-${cut}`, concurrent: scenario.concurrent === true });
       } catch (error) { row = { outcome: 'failed', differences: [{ category: 'harness', where: name, detail: String(error?.stack ?? error) }], cut, compared: 0, notJudged: [], skipped: 0 }; }
       rows.push({ scenario: scenario.name, name, ...row });
-      log(`[segment] ${{ passed: 'ok  ', failed: 'FAIL', inconclusive: 'INCONCLUSIVE' }[row.outcome]} ${name} / ${implementation.name}: ${row.compared} calls compared after the cut, ${row.notJudged.length} not judged${row.notJudged.length ? ` (${row.notJudged.join(', ')})` : ''}, ${row.skipped} mutating calls left out, ${row.differences.length} differences${row.reproduced?.length ? `; JavaScript oracle findings reproduced by both runs: ${row.reproduced.join('; ')}` : ''}`);
+      log(`[segment] ${row.notJudgedReason ? 'NOT JUDGED' : { passed: 'ok  ', failed: 'FAIL', inconclusive: 'INCONCLUSIVE' }[row.outcome]}${row.notJudgedReason ? ` (${row.notJudgedReason}: ${row.seededDraws} seeded draws after the cut)` : ''} ${name} / ${implementation.name}: ${row.compared} calls compared after the cut, ${row.notJudged.length} not judged${row.notJudged.length ? ` (${row.notJudged.join(', ')})` : ''}, ${row.skipped} mutating calls left out, ${row.differences.length} differences${row.reproduced?.length ? `; JavaScript oracle findings reproduced by both runs: ${row.reproduced.join('; ')}` : ''}`);
       for (const difference of row.differences.slice(0, 8)) log(`    ${difference.category} | ${difference.where} | ${JSON.stringify(difference.detail).slice(0, 600)}`);
     }
   }

@@ -184,6 +184,65 @@ pub fn mutation_file_stamp(
     })
 }
 
+/// `hasDirectoryAncestorsSync(directory, file, verified)`: the same checks
+/// with synchronous `lstat`, inline.
+pub fn has_directory_ancestors_sync(
+    directory: &str,
+    file: &str,
+    verified: Option<&Verified>,
+) -> Result<bool, W> {
+    if !safe_change_path(JsStr::from(file).units()) {
+        return Err(unsupported_path());
+    }
+    let mut parent = odb::dirname(&odb::join(&[directory, file]));
+    let mut confirmed = Vec::new();
+    let mut complete = true;
+    while parent != directory {
+        if verified.is_some_and(|known| known.borrow().contains(&parent)) {
+            break;
+        }
+        let stat = match nfs::lstat_sync(&parent, false) {
+            Ok(stat) => Some(stat),
+            Err(cause) if ["ENOENT", "ENOTDIR"].contains(&code_of(&cause).as_str()) => None,
+            Err(cause) => return Err(cause),
+        };
+        if let Some(stat) = &stat
+            && (!stat.is_directory() || stat.is_symbolic_link())
+        {
+            return Ok(false);
+        }
+        if stat.is_some() {
+            confirmed.push(parent.clone());
+        } else {
+            complete = false;
+        }
+        parent = odb::dirname(&parent);
+    }
+    if let Some(known) = verified
+        && complete
+    {
+        known.borrow_mut().extend(confirmed);
+    }
+    Ok(true)
+}
+
+/// `mutationFileStampSync(directory, file, verifiedAncestors)`: inline
+/// (`null`, `None`, for a path that is not there).
+pub fn mutation_file_stamp_sync(
+    directory: &str,
+    file: &str,
+    verified: Option<&Verified>,
+) -> Result<Option<String>, W> {
+    if !has_directory_ancestors_sync(directory, file, verified)? {
+        return Ok(None);
+    }
+    match nfs::lstat_sync(&odb::join(&[directory, file]), true) {
+        Ok(stat) => Ok(Some(stamp(&stat))),
+        Err(cause) if ["ENOENT", "ENOTDIR"].contains(&code_of(&cause).as_str()) => Ok(None),
+        Err(cause) => Err(cause),
+    }
+}
+
 /// `requireMutationSpace(directory, bytes)`: an async function.
 pub fn require_mutation_space(directory: &str, bytes: i128) -> Promise<(), W> {
     let directory = directory.to_owned();

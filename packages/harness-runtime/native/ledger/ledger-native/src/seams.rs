@@ -15,6 +15,45 @@ thread_local! {
     static SYNC_CALLS: Cell<u64> = const { Cell::new(0) };
     /// How often each crash point was reached (and, with an arm file, since it appeared).
     static CRASH_COUNTS: RefCell<HashMap<String, (u64, u64)>> = RefCell::new(HashMap::new());
+    /// The identifier protocol's draws per `<call>:<site>`.
+    static ID_DRAWS: RefCell<HashMap<String, u64>> = RefCell::new(HashMap::new());
+}
+
+/// A random identifier drawn at a named site of the identifier protocol
+/// (`scripts/ledger-dual-run/dual-run-ids.cjs`, docs/TESTING.md
+/// "Identifiers and time"): with `LEDGER_DUAL_RUN_IDS=<seed>` the nth draw
+/// at `site` during seam call `call` (the `id` of the `call` message whose
+/// work draws it, else `background`) is `sha256("<seed>:<call>:<site>:<n>")`
+/// laid out as a UUID with the version nibble 4 and the variant nibble 8;
+/// without it, `crypto.randomUUID()`.
+pub fn draw_uuid(site: &str) -> String {
+    let Ok(seed) = std::env::var("LEDGER_DUAL_RUN_IDS") else {
+        return crate::node::odb::random_uuid();
+    };
+    if seed.is_empty() {
+        return crate::node::odb::random_uuid();
+    }
+    let call = match crate::proto::frame_cause() {
+        W::Number(id) => ledger_core::js::number_to_string(id),
+        W::String(id) => id.to_string_lossy(),
+        _ => String::from("background"),
+    };
+    let kind = format!("{call}:{site}");
+    let n = ID_DRAWS.with(|draws| {
+        let mut draws = draws.borrow_mut();
+        let count = draws.entry(kind).or_insert(0);
+        *count += 1;
+        *count
+    });
+    let hex = crate::node::odb::sha256_hex(format!("{seed}:{call}:{site}:{n}").as_bytes());
+    format!(
+        "{}-{}-4{}-8{}-{}",
+        &hex[0..8],
+        &hex[8..12],
+        &hex[13..16],
+        &hex[17..20],
+        &hex[20..32]
+    )
 }
 
 /// A `filehandle.sync()` call made (`node::fs`).

@@ -31,3 +31,10 @@ pub fn observation(_event: &str, _path: &str) {}
 
 #[inline(always)]
 pub fn content_linked(_temporary: &str, _outcome: &str) {}
+
+/// A random identifier drawn at a named site of the identifier protocol:
+/// `crypto.randomUUID()` (the product never follows the protocol).
+#[inline(always)]
+pub fn draw_uuid(_site: &str) -> String {
+    crate::node::odb::random_uuid()
+}

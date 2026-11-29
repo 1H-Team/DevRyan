@@ -153,7 +153,7 @@ test('a segment keeps the steps before its cut and only the read-only calls afte
   assert.throws(() => segmentPlan(recording, 0), RangeError);
 });
 
-test('a segment replay judges what the implementation answers after the cut, and never passes a call it refuses', async (t) => {
+test('a segment replay judges what the implementation answers after the cut, and never passes a call it refuses or a row whose identifiers it cannot draw', async (t) => {
   const workspace = createWorkspace({ owner: 'ledger-dual-run-self-test' });
   let status = 'failed';
   t.after(() => workspace.finish(status));
@@ -165,6 +165,11 @@ test('a segment replay judges what the implementation answers after the cut, and
     await mutant('segment-outcome-renamed', "let outcome = 'uncertain';", "let outcome = 'uncertain-planted';"),
     await mutant('segment-outcomes-refused', 'const executionOutcomes = (input) => locked(input.directory, async (repo) => {',
       "const executionOutcomes = async () => { throw Object.assign(new Error('mutation_method_unimplemented'), { code: 'mutation_method_unimplemented' }); };\n  const executionOutcomesPlanted = (input) => locked(input.directory, async (repo) => {"),
+    // One more Git command after the cut, in a serial segment: still a difference.
+    await mutant('segment-extra-git', 'const executionOutcomes = (input) => locked(input.directory, async (repo) => {',
+      "const executionOutcomes = (input) => locked(input.directory, async (repo) => {\n    await git(repo.root, ['--git-dir', path.join(repo.root, 'git'), 'count-objects', '-v']);"),
+    // A candidate whose identifiers are random, where nothing after the cut draws one that reaches disk: judged.
+    { name: 'random-ids', endpoint: { kind: 'worker' }, identifiers: 'random' },
   ];
   const rows = [];
   for (const implementation of implementations) rows.push(await segmentReplay({ workspace, recording: recorded.recording, fixture: recorded.fixture, cut: 1, implementation, label: `self-${implementation.name}` }));
@@ -174,5 +179,15 @@ test('a segment replay judges what the implementation answers after the cut, and
   assert.ok(rows[1].differences.some((difference) => difference.category === 'call' && /outcomes \(executionOutcomes\)/.test(difference.where)), JSON.stringify(rows[1].differences.slice(0, 3)));
   assert.equal(rows[2].outcome, 'inconclusive');
   assert.deepEqual(rows[2].notJudged, ['outcomes']);
+  assert.equal(rows[3].outcome, 'failed');
+  assert.ok(rows[3].differences.some((difference) => difference.category === 'git' && difference.where === 'git --git-dir count-objects -v'), JSON.stringify(rows[3].differences.slice(0, 3)));
+  assert.equal(rows[4].outcome, 'passed', JSON.stringify(rows[4].differences.slice(0, 3)));
+  assert.equal(rows[4].notJudgedReason, null);
+  // The same candidate where a warm after the cut creates documents: not judged, for a named reason, never passed.
+  const built = await dualRun({ workspace, scenario: scenarioNamed('first-build'), label: 'segment-self-test-build', implementations: [] });
+  const random = await segmentReplay({ workspace, recording: built.recording, fixture: built.fixture, cut: 1, implementation: implementations[4], label: 'self-random-build' });
+  assert.equal(random.outcome, 'inconclusive');
+  assert.equal(random.notJudgedReason, 'unseeded-draws');
+  assert.ok(random.seededDraws > 0);
   status = 'passed';
 });

@@ -68,14 +68,16 @@ export async function runSegmentSuites({ workspace, implementation, suites = SEG
       const { probe, recorded } = made;
       const name = `${probe.name}@1 (${spec.why})`;
       const row = await segmentReplay({ workspace, recording: recorded.recording, fixture: recorded.fixture, cut: 1, implementation, label: `segment-${probe.name}` });
-      log(`[segment] ${{ passed: 'ok  ', failed: 'FAIL', inconclusive: 'INCONCLUSIVE' }[row.outcome]} ${name} / ${implementation.name}: ${row.compared} calls compared, ${row.notJudged.length} not judged, ${row.differences.length} differences`);
+      log(`[segment] ${row.notJudgedReason ? 'NOT JUDGED' : { passed: 'ok  ', failed: 'FAIL', inconclusive: 'INCONCLUSIVE' }[row.outcome]}${row.notJudgedReason ? ` (${row.notJudgedReason}: ${row.seededDraws} seeded draws after the cut)` : ''} ${name} / ${implementation.name}: ${row.compared} calls compared, ${row.notJudged.length} not judged, ${row.differences.length} differences`);
       for (const difference of row.differences.slice(0, 8)) log(`    ${difference.category} | ${difference.where} | ${JSON.stringify(difference.detail).slice(0, 600)}`);
       rows.push({ scenario: probe.name, name, ...row });
     }
   }
   const totals = { cuts: rows.length, scenarios: new Set(rows.map((row) => row.scenario)).size, passed: rows.filter((row) => row.outcome === 'passed').length,
     failed: rows.filter((row) => row.outcome === 'failed').length, inconclusive: rows.filter((row) => row.outcome === 'inconclusive').length,
-    compared: rows.reduce((sum, row) => sum + row.compared, 0), notJudged: rows.reduce((sum, row) => sum + row.notJudged.length, 0) };
+    compared: rows.reduce((sum, row) => sum + row.compared, 0), notJudged: rows.reduce((sum, row) => sum + row.notJudged.length, 0),
+    // Rows not judged as a whole for a named reason (inconclusive too, never passed or failed).
+    rowsNotJudged: rows.filter((row) => row.notJudgedReason).length };
   return { rows, totals };
 }
 
@@ -98,7 +100,7 @@ if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) 
       crashes: option('crash')?.split(',').map(Number), log: (line) => console.log(line) });
     if (option('json')) await fs.writeFile(option('json'), `${JSON.stringify(report.rows.map(({ dirs: _dirs, ...row }) => row), null, 2)}\n`);
     const { totals } = report;
-    console.log(`ledger segment replay (${process.platform}, ${implementation.name}): ${totals.failed || !totals.cuts ? 'FAILED' : totals.inconclusive ? 'INCONCLUSIVE' : 'passed'} (${totals.scenarios} recordings, ${totals.cuts} cuts: ${totals.passed} passed, ${totals.failed} failed, ${totals.inconclusive} inconclusive; ${totals.compared} read-only calls compared, ${totals.notJudged} not judged; ${Math.round((Date.now() - started) / 1000)} s)`);
+    console.log(`ledger segment replay (${process.platform}, ${implementation.name}): ${totals.failed || !totals.cuts ? 'FAILED' : totals.inconclusive ? 'INCONCLUSIVE' : 'passed'} (${totals.scenarios} recordings, ${totals.cuts} cuts: ${totals.passed} passed, ${totals.failed} failed, ${totals.inconclusive} inconclusive; ${totals.compared} read-only calls compared, ${totals.notJudged} not judged; ${totals.rowsNotJudged} rows not judged (unseeded-draws); ${Math.round((Date.now() - started) / 1000)} s)`);
     // A sweep that judged nothing passed nothing.
     status = totals.failed || totals.inconclusive || !totals.cuts ? 'failed' : 'passed';
     process.exitCode = totals.failed || !totals.cuts ? 1 : totals.inconclusive ? 2 : 0;

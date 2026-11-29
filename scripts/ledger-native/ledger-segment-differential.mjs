@@ -1,16 +1,21 @@
 // The native ledger opens a ledger the JavaScript wrote, answers its
-// read-only methods (plan package L3e) and maintains it (L3f): segment replays
+// read-only methods (plan package L3e), maintains it (L3f) and warms it on
+// its mutating core (L3f, second part): segment replays
 // (scripts/ledger-dual-run/dual-run-segments.mjs) against devryan-ledger as
-// the product would have it (LEDGER_NATIVE_LEDGER; started alone, the test
-// builds it through the build script). The gate keeps it short: every cut
-// of the smoke scenario, the reopen scenario at its own restart and at its
-// last cut, the maintenance scenario from its packing restart, the
-// compaction scenario (a ledger older hosts wrote) from its start, and two
+// the product would have it (LEDGER_NATIVE_LEDGER) and, where the native
+// ledger creates documents, its test-hooks build serving the ledger under the
+// identifier protocol (LEDGER_NATIVE_LEDGER_HOOKS, `--runtime=ledger`;
+// started alone, the test builds both through the build script). The gate
+// keeps it short: every cut of the smoke scenario, the reopen scenario at its
+// own restart and at its last cut, the maintenance scenario from its packing
+// restart, the compaction scenario (a ledger older hosts wrote) from its
+// start, the first build and the warm scenario from their start, after the
+// first build and at the last call, and two
 // crashed ledgers the native process must recover or
 // reclaim (an intent committed between a publication's two commits; an
 // owner lock left by a killed holder). The whole sweep, every scenario and
 // cut, the cross-read, aged-profile and crash ledgers, is
-// `node scripts/ledger-dual-run/dual-run-segment-sweep.mjs --implementation=native:<path>`
+// `node scripts/ledger-dual-run/dual-run-segment-sweep.mjs --implementation=native-hooks:<path>`
 // (docs/TESTING.md); the extended run (the build script's --extended) runs
 // it with three cuts per recording.
 import assert from 'node:assert/strict';
@@ -20,7 +25,7 @@ import process from 'node:process';
 import { after, before, describe, test } from 'node:test';
 import { fileURLToPath } from 'node:url';
 
-import { LEDGER_VARIABLE, buildLedgerBinaries } from '../build-ledger-native.mjs';
+import { LEDGER_HOOKS_VARIABLE, LEDGER_VARIABLE, buildLedgerBinaries } from '../build-ledger-native.mjs';
 import { createWorkspace, dualRun } from '../ledger-dual-run/dual-run.mjs';
 import { scenarioNamed } from '../ledger-dual-run/dual-run-scenarios.mjs';
 import { PORTED_METHODS, SEGMENT_SCENARIOS, crashedLedger, cutPoints, segmentReplay } from '../ledger-dual-run/dual-run-segments.mjs';
@@ -32,17 +37,20 @@ const crate = path.resolve(here, '../../packages/harness-runtime/native/ledger/l
 const SEGMENT_DEADLINE_MS = 300_000;
 
 let binary = process.env[LEDGER_VARIABLE];
+let hooks = process.env[LEDGER_HOOKS_VARIABLE];
 let dispose = () => {};
 let workspace = null;
 let status = 'failed';
 before(() => {
-  if (!binary) ({ binaries: { plain: binary }, dispose } = buildLedgerBinaries());
-  assert.ok(existsSync(binary), `${binary} does not exist; build it with: node scripts/build-ledger-native.mjs --verify`);
+  if (!binary || !hooks) ({ binaries: { plain: binary, hooks }, dispose } = buildLedgerBinaries());
+  for (const built of [binary, hooks]) assert.ok(existsSync(built), `${built} does not exist; build it with: node scripts/build-ledger-native.mjs --verify`);
   workspace = createWorkspace({ owner: 'ledger-segment-differential' });
 });
 after(() => { workspace?.finish(status); dispose(); });
 
-const native = () => ({ name: `native:${path.basename(binary)}`, endpoint: { kind: 'process', command: binary, args: [] } });
+const native = () => ({ name: `native:${path.basename(binary)}`, endpoint: { kind: 'process', command: binary, args: [] }, identifiers: 'random' });
+/** The test-hooks build serving the ledger: it follows the identifier protocol, so documents it creates compare seeded. */
+const nativeHooks = () => ({ name: `native-hooks:${path.basename(hooks)}`, endpoint: { kind: 'process', command: hooks, args: ['--runtime=ledger'] } });
 const within = (promise, what) => {
   let timer;
   const deadline = new Promise((_, reject) => { timer = setTimeout(() => reject(new Error(`${what} did not finish within ${SEGMENT_DEADLINE_MS / 1000} s`)), SEGMENT_DEADLINE_MS); });
@@ -50,14 +58,20 @@ const within = (promise, what) => {
 };
 /** A row's failure, with the platform and both arms' raw values. */
 const explain = (name, row) => `${name} (${process.platform} ${process.arch}): ${row.outcome}; ${row.compared} calls compared, not judged: ${row.notJudged.join(', ') || 'none'}\n${row.differences.slice(0, 12).map((difference) => `  ${difference.category} | ${difference.where} | ${JSON.stringify(difference.detail)}`).join('\n')}`;
-const replay = async (recorded, cut, label) => {
-  const row = await within(segmentReplay({ workspace, recording: recorded.recording, fixture: recorded.fixture, cut, implementation: native(), label }), `the segment replay ${label}`);
+/**
+ * One cut, which must pass. On the product build a row whose calls after the
+ * cut draw identifiers that reach disk is not judged (`unseeded-draws`): it
+ * is judged again on the test-hooks build, which must pass it.
+ */
+const replay = async (recorded, cut, label, implementation = native()) => {
+  let row = await within(segmentReplay({ workspace, recording: recorded.recording, fixture: recorded.fixture, cut, implementation, label }), `the segment replay ${label}`);
+  if (row.notJudgedReason === 'unseeded-draws') row = await within(segmentReplay({ workspace, recording: recorded.recording, fixture: recorded.fixture, cut, implementation: nativeHooks(), label: `${label}-hooks` }), `the segment replay ${label} (test-hooks)`);
   assert.equal(row.outcome, 'passed', explain(label, row));
   return row;
 };
 
 describe('native ledger: segment replay', () => {
-  test('the ported methods are the read-only set and maintainLedger, each a product method', () => {
+  test('the ported methods are the read-only set, maintainLedger and warm, each a product method', () => {
     const text = readFileSync(path.join(crate, 'ledger.rs'), 'utf8');
     const block = /pub const PORTED: \[&str; \d+\] = \[([\s\S]*?)\];/.exec(text)?.[1] ?? '';
     const ported = [...block.matchAll(/"([^"]+)"/g)].map((match) => match[1]);
@@ -90,6 +104,19 @@ describe('native ledger: segment replay', () => {
     const recorded = await within(dualRun({ workspace, scenario, label: 'segment-compaction', implementations: [] }), 'recording segment-compaction');
     const row = await replay(recorded, 1, 'segment-compaction@1');
     assert.ok(row.compared >= 4, 'the maintenance calls were not compared');
+  });
+
+  test('warm: first builds, refreshes and budgets on the mutating core, under the identifier protocol', async () => {
+    const first = await within(dualRun({ workspace, scenario: scenarioNamed('first-build'), label: 'segment-first-build', implementations: [] }), 'recording first-build');
+    await replay(first, 1, 'first-build@1', nativeHooks());
+    const scenario = SEGMENT_SCENARIOS.find((entry) => entry.name === 'segment-warm');
+    const recorded = await within(dualRun({ workspace, scenario, label: 'segment-warm', implementations: [] }), 'recording segment-warm');
+    const cuts = cutPoints(recorded.recording);
+    // From the start (every call native), after the first build (the outside edits recorded natively), and the last call alone.
+    const built = recorded.recording.steps.findIndex((step) => step.op === 'fs');
+    const rows = [];
+    for (const cut of [...new Set([1, cuts.find((at) => at >= built), cuts.at(-1)])]) rows.push(await replay(recorded, cut, `segment-warm@${cut}`, nativeHooks()));
+    assert.ok(rows[0].compared >= 20, 'the warm calls were not compared');
   });
 
   test('crashed ledgers: an intent between two commits is recovered, a dead holder\'s owner lock reclaimed', async () => {

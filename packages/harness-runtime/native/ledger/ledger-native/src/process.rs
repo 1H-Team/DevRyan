@@ -169,7 +169,18 @@ fn writer() -> Writer {
 
 /// The factory this build serves: the product's methods, none ported, and
 /// with `test-hooks` the stub methods of the conformance suite beside them.
+/// The runtime the process serves: the ledger; with `test-hooks`, the stub
+/// runtime of the protocol tests, or the ledger when the process is started
+/// with `--runtime=ledger` (a ledger that follows the dual run's identifier
+/// protocol, `seams::draw_uuid`; never shipped).
 fn factory() -> Factory {
+    #[cfg(feature = "test-hooks")]
+    if std::env::args()
+        .skip(1)
+        .any(|arg| arg == "--runtime=ledger")
+    {
+        return crate::ledger::factory();
+    }
     #[cfg(feature = "test-hooks")]
     return crate::stub::factory();
     #[cfg(not(feature = "test-hooks"))]

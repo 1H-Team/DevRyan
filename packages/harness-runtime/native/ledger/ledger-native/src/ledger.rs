@@ -90,10 +90,12 @@ const REPOSITORY_CACHE: usize = 256;
 
 #[path = "maintenance.rs"]
 mod maintenance;
+#[path = "observe.rs"]
+mod observe;
 
 /// The methods ported (the read-only methods of L3e and `maintainLedger`
 /// of L3f), in no particular order.
-pub const PORTED: [&str; 22] = [
+pub const PORTED: [&str; 23] = [
     "projectDirectories",
     "projectDirectory",
     "activeLeases",
@@ -116,6 +118,7 @@ pub const PORTED: [&str; 22] = [
     "executionReceipt",
     "drain",
     "maintainLedger",
+    "warm",
 ];
 
 // --- JavaScript semantics the methods lean on ------------------------------
@@ -496,12 +499,12 @@ pub struct Label {
     session_id: W,
 }
 
-/// `{ logicalDirectory, directory, vcs }` (`vcs`, which only mutating
-/// methods read, is not kept).
+/// `{ logicalDirectory, directory, vcs }`.
 #[derive(Clone)]
 struct Resolved {
     logical_directory: String,
     directory: String,
+    vcs: bool,
 }
 
 /// `repo`: `{ directory, logicalDirectory, root, gitDir, db, meta, vcs, snapshot? }`.
@@ -532,11 +535,30 @@ impl Repo {
 /// absent (`requireExisting`).
 type Body = Rc<dyn Fn(&Ctx, Option<Repo>) -> Ret>;
 
+/// `assertCurrent`: a function called before the transaction, after
+/// recovery, after the transaction and by the commit (`await
+/// assertCurrent?.()`); what it throws fails the call.
+type AssertCurrent = crate::store::Guard;
+
 /// `locked`'s options this package passes.
 #[derive(Clone, Default)]
 struct LockedOptions {
     require_existing: bool,
+    /// `operation` (`explicitOperation`): the lock timing's operation in
+    /// place of the label's.
+    operation: Option<JsStr>,
+    assert_current: Option<AssertCurrent>,
     snapshot_miss: Option<&'static str>,
+}
+
+/// `await assertCurrent?.()`: `await undefined` without a guard; with one,
+/// what it throws at once, else its value awaited.
+// port: inline await (one JavaScript `await` of an optional call)
+async fn await_assert_current(guard: &Option<AssertCurrent>) -> Result<(), W> {
+    match guard {
+        None => await_undefined().await,
+        Some(guard) => await_call(guard()).await.map(|_| ()),
+    }
 }
 
 /// `{ value }` or `{ miss }` of a snapshot read.
@@ -552,6 +574,8 @@ enum Snapshot {
 struct Timing {
     /// The lock-operation label the call runs under (the frame's).
     label: Label,
+    /// The call's `assertCurrent`, carried to the transaction with the timing.
+    assert_current: Option<AssertCurrent>,
     operation: JsStr,
     session_id: Option<W>,
     snapshot_miss: Option<&'static str>,
@@ -596,6 +620,8 @@ pub struct Ledger {
     maintenance: RefCell<Ordered<Rc<Maintenance>>>,
     /// `snapshotReads`: the lock-free reads in flight (compaction yields to them).
     snapshot_reads: RefCell<Vec<Promise<Snapshot, W>>>,
+    /// The mutating core's state (`observe.rs`).
+    core: observe::Core,
 }
 
 /// The product factory: the options checked as `createSessionMutationRuntime`
@@ -633,6 +659,7 @@ impl Ledger {
             repositories: RefCell::new(Ordered::new()),
             maintenance: RefCell::new(Ordered::new()),
             snapshot_reads: RefCell::new(Vec::new()),
+            core: observe::Core::new(worker_data),
         })
     }
 
@@ -761,6 +788,7 @@ impl Ledger {
                     return Ok(Resolution::Value(Resolved {
                         logical_directory: logical,
                         directory: cached.directory,
+                        vcs: true,
                     }));
                 }
             }
@@ -819,6 +847,7 @@ impl Ledger {
             Ok(Resolution::Value(Resolved {
                 logical_directory: logical,
                 directory,
+                vcs: vcs.get(),
             }))
         })
     }
@@ -839,7 +868,7 @@ impl Ledger {
         let (ledger, ctx, label, requested) =
             (self.clone(), ctx.clone(), label.clone(), requested.clone());
         async_fn(async move {
-            await_undefined().await?;
+            await_assert_current(&options.assert_current).await?;
             check_execution_admission(&ctx)?;
             let resolved = ledger.resolve_repository(&ctx, &requested).await?;
             let directory = resolved.directory.clone();
@@ -855,9 +884,13 @@ impl Ledger {
             let queued = host::now();
             let timing = Rc::new(RefCell::new(Timing {
                 label: label.clone(),
-                operation: label.operation.clone(),
+                operation: options
+                    .operation
+                    .clone()
+                    .unwrap_or_else(|| label.operation.clone()),
                 session_id: valid_id(&label.session_id).then(|| label.session_id.clone()),
                 snapshot_miss: options.snapshot_miss,
+                assert_current: options.assert_current.clone(),
                 ..Timing::default()
             }));
             let previous = ledger
@@ -1210,7 +1243,8 @@ impl Ledger {
                 )
                 .await?;
             }
-            await_undefined().await?;
+            let assert_current = timing.borrow().assert_current.clone();
+            await_assert_current(&assert_current).await?;
             check_execution_admission(&ctx)?;
             let result = {
                 let (repo, inner) = (repo.clone(), ctx.clone());
@@ -1222,7 +1256,7 @@ impl Ledger {
                 )
             }
             .await?;
-            await_undefined().await?;
+            await_assert_current(&assert_current).await?;
             check_execution_admission(&ctx)?;
             // A lease lookup must not stage an unchanged blob and rebuild Git's
             // index under the owner lock. Mutations still commit atomically.
@@ -1237,7 +1271,7 @@ impl Ledger {
                 quiet_execution_phase(
                     &commit_ctx,
                     js("ledger_commit"),
-                    move || Ok(Resolution::Promise(db.commit(&inner, None))),
+                    move || Ok(Resolution::Promise(db.commit(&inner, assert_current))),
                     QUIET_SLOW_MS,
                 )
                 .await?;
@@ -2628,6 +2662,14 @@ impl Runtime for LedgerRuntime {
                 .0
                 .maintain_ledger_method(&input, ctx, label)
                 .map(Resolution::Promise);
+        }
+        if name == "warm" {
+            let input = args.into_iter().next().unwrap_or(W::Undefined);
+            let label = Label {
+                operation: js("warm"),
+                session_id: input.get("sessionID"),
+            };
+            return Ok(Resolution::Promise(self.0.warm(&input, ctx, label)));
         }
         if PORTED.contains(&name.as_str()) {
             return self.0.read_only(&name, args, ctx);

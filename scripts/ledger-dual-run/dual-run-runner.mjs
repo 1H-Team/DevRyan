@@ -379,7 +379,9 @@ export async function replayRecording({ stage, recording, libDir = PRODUCT_LIB, 
     const workerData = decodeValue(segment ? segment.workerData[generation] : recording.generations[generation].workerData);
     const handed = segment && generation >= segment.from;
     arm = await Arm.start({ stage, mode: 'replay', libDir: handed ? segment.libDir : libDir, implementation: handed ? segment.implementation : implementation, workerData, crash, audit,
-      ids: ids && `${ids}:${generation}`, idLog, env: { ...shimEnvironment(shim ?? {}), ...env } });
+      ids: ids && `${ids}:${generation}`, idLog,
+      // The Git commands of the generations a segment hands over go to their own census (`<census>.after`).
+      env: { ...shimEnvironment(handed && shim?.census ? { ...shim, census: `${shim.census}.after` } : shim ?? {}), ...env } });
     run.generations.push({ entries, pid: arm.pid, ledgerPid: arm.ledgerPid, untied: [] });
   };
   const flush = async () => { if (!arm || arm.exitStatus) return; const { entries: fresh } = await arm.log(); entries.push(...fresh); };
