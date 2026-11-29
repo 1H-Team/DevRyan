@@ -1714,8 +1714,8 @@ there is no switch, the binary is built only in the verify's scratch, and
   document and operation identifiers from the dual run's identifier protocol
   (`seams::draw_uuid`; the product build always draws them at random).
   The 21 read-only methods, `drain`, `maintainLedger`, `warm`,
-  `prewarmView`, `restoreForeign` and `previewFileRestore` answer as the
-  product's runtime does;
+  `prewarmView`, `restoreForeign`, `previewFileRestore` and the twelve
+  lease methods of L3g answer as the product's runtime does;
   every other method fails with `mutation_method_unimplemented`, so this
   build cannot serve the product (and its `build` identity still says
   `unported`). The options in `workerData` are checked as
@@ -2823,13 +2823,15 @@ runtime (`ledger::factory`). Nothing in the product starts the process.
   of stored records throw V8's `TypeError`s where the JavaScript reads
   without `?.`; Node's argument errors (`ERR_INVALID_ARG_TYPE`) have Node's
   messages.
-- **Not ported.** Every mutating method but `warm`, `prewarmView` and
-  `restoreForeign`; the prepared baselines and `materializing` map (no
-  method that fills them is ported, so `drain` settles the queues, the
-  retiring standbys, maintenance runs and loose-object checks); the Windows
-  branches. Maintenance, which L3e refused, the warm family, the view
-  standbys, `restoreForeign` and `previewFileRestore` are ported since L3f
-  (below).
+- **Not ported.** The revert, redo and file-restore transactions, the
+  direct receipts (`admitDirect`, `finishDirect`), and the native
+  admission, removal, continuation and shell families (plan package L3h);
+  the Windows branches. Maintenance, which L3e
+  refused, the warm family, the view standbys, `restoreForeign` and
+  `previewFileRestore` are ported since L3f, the leases, views and
+  publication since L3g (below); `drain` settles the preparations,
+  publications, queues, retiring standbys, maintenance runs and
+  loose-object checks, in that order.
 - **Defects kept.** A locked read that fails on a project the ledger has
   not seen (`executionReceipt` of an unknown lease) still makes the ledger's
   repository (`git init`) and leaves it with no ref (`git fsck`: "No default
@@ -3003,8 +3005,8 @@ yields the JavaScript's):
   COPYFILE_FICLONE`, as libuv copies; links left to the preparation) in
   chunks of 64 with a yield between, then its directory stamps, and the
   standby remembered (`{ prepared }`). A failed copy retires the partial
-  view. Nothing adopts a standby yet: `takeStandby`, `adoptStandbyView`,
-  `parkView` and `rememberView` come with `prepareView` and `cleanupLease`.
+  view. `takeStandby`, `adoptStandbyView`, `parkView` and `rememberView`
+  came with L3g (below).
 - **Reconciliation and `restoreForeign`** (`ledger-native/src/restore.rs`).
   `reconcile` (the selected paths, or the walk with the input classifier;
   each path inspected, a changed one recorded by `recordFile` as an
@@ -3021,8 +3023,8 @@ yields the JavaScript's):
   transaction has not staged, from the index's `byPath`, and the staged
   ones with the overrides, in `localeCompare` order;
   `DEVRYAN_LEDGER_PATH_WINNERS=0` reads every document),
-  `materializationTargets` in its preview form (no `fence`: only
-  `materialize`, not ported, passes one), `fileRestoreSelection`,
+  `materializationTargets` (its preview form here; the full form, `fence`
+  and each row's `documentID`, since L3g), `fileRestoreSelection`,
   `fileRestoreProof` and the seam method `previewFileRestore` (under the
   lock with `requireExisting`). `localeCompare` is ledger-core's root
   collation, which covers ASCII; a path outside it is refused with
@@ -3045,6 +3047,82 @@ yields the JavaScript's):
   again over the native run's final ledger, and requires the native's
   digests. `ledger-planted.mjs` plants 27 bugs (V01 to V09, F01 to F07, P01 to P11),
   each caught by its named case.
+
+Plan package L3g, leases, views and publication, by the same rule
+(`ledger-native/src/leases.rs`, a child of `observe.rs`, with the standby
+adoption in `views.rs` and `materialize` in `restore.rs`):
+
+- **Prompts and sessions.** `register` (the session made or checked
+  against its directory and parent, native admission asserted for it and
+  its parent, the lineage walked with the parent generation and the
+  parents' call origins, a provisional boundary checked or promoted, the
+  last redo and the last reverts of the lineage dropped or trimmed, the
+  prompt numbered), the seam methods `registerPrompt` (a snapshot read,
+  the lock on a write), `reservePromptBoundary` (at most 128 provisional
+  boundaries a session), `registerChild` and `assertNativeAdmission`.
+- **The lease.** `reserve` (every refusal of its input with its status, the
+  existing call's lease returned or refused, a new lease with its view,
+  working and auxiliary directories), `begin`, `prepare` (one preparation
+  per token; on failure `cleanupLease` under `executionCleanup`) and
+  `prepareView`: a control or read-only lease made ready at once;
+  otherwise `ensureArtifactRoot` (macOS only: `.artifacts/` made where Git
+  ignores it), the observation of the project (`reconciliation`), the
+  snapshot pinned under the lock (`baseSequence`, `fileEpoch`, `inputs`,
+  `snapshotRef`, `lazyBaseRuns`), the view copied from the pinned snapshot
+  by the view materializer, in chunks of 64 (a session's standby, or the
+  newest one of the project, adopted first: a file kept only while its
+  entry and its full stamp are unchanged, a directory rebuilt around its
+  files when its stamp moved), the base rows written (`view_files`) and
+  committed, the view's Git metadata (`git init`, the alternates, `HEAD`
+  pointed by a loose ref or `update-ref`, the index copied), every
+  dependency input linked (`node_modules` through the module overlay of
+  `syncModuleOverlay`), the view's directory stamps remembered, and the
+  lease made ready under the lock (eager base runs imported). A failed
+  preparation cancels a lease still preparing. `claimLease` (a reattach of
+  a published control lease too), `aliasCalls`, `cancelLease` and
+  `cancelUnstartedCall` (its input guard called as the JavaScript calls it).
+- **Publication.** `finish` (one publication per token) and `finishOwned`:
+  the base rows (or the prepared baseline), the view walked without the
+  inputs, each file reused by its stamp or inspected, then under the lock
+  the touched files reconciled, renames checked, every change recorded by
+  `recordFile` (with the base entry, path and runs the view was made from)
+  or withheld as a conflict, the receipt written, and `materialize`
+  (`materializationTargets` in full, the intent committed with the lease
+  `published`, then `recover`; snapshot reads answer from the tree before
+  the intent while it is applied, `materializing`). A control or read-only
+  lease publishes an empty operation and its reviewed tool effect
+  (`stageEffect`, `reviewedToolEffect`). `onChange` is called after the
+  commit.
+- **Cleanup.** `cleanupLease`: the termination receipt verified
+  (`readSessionExecutionReceipt`, Unix path), a published process lease's
+  untouched view parked as a standby (`parkView`), otherwise removed, the
+  scratch and socket directories removed (`removeExecutionSocketDirectory`,
+  its policy file honoured), the lease ref released and the base pages
+  dropped under the lock.
+- **Prepared baselines** (`DEVRYAN_PREPARED_BASELINE_REUSE=1`, off by
+  default): one budget per process, entries kept per runtime and dropped by
+  its `drain`, as the JavaScript keeps them.
+- **Tests** (in the verify and the sweep). The segment scenarios
+  `segment-lease` (every refusal of a reservation, calls before any ledger,
+  a first build inside the first preparation with a module overlay, a lease
+  with every kind of change, the same calls again, a parked view adopted by
+  the next lease with a rename receipt, a conflict published partial),
+  `segment-lease-kinds` (control with a reviewed and an untrusted effect, a
+  reattach, read-only, every cancellation, a reservation prepared through
+  the seam and aliased, a child session, a provisional boundary promoted)
+  and `segment-lease-open` (a lease left open), and every scenario of the
+  sweep, whose confined edits are now native after the cut. The replay
+  pairs a view's stamps, identities and tree IDs, so the segment
+  differential also has the product publish the open lease each run
+  prepared and requires every untouched view file to match its base row.
+  The native process crashed at the lease path's points (`update-ref`
+  after the intent, `owner-lock:after`, `content-object-link:after`,
+  `directory-sync:before`, `project-write:after` in a publication and in a
+  view's materialization; the test-hooks build stops at
+  `project-write:before|after` and `owner-lock:before|after` as the
+  JavaScript preload does) leaves the disk the product leaves, and its
+  crashed ledger recovers alike. `ledger-planted.mjs` plants 25 bugs (G01 to
+  G25), each caught by its named case.
 
 ## Registered host-dependent operations
 

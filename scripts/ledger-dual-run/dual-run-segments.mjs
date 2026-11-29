@@ -1,7 +1,8 @@
-// Segment replay (plan packages L3e and L3f, test side only): a native ledger
+// Segment replay (plan packages L3e to L3g, test side only): a native ledger
 // that answers only the methods it ports (the read-only ones,
-// `maintainLedger`, `warm`, `prewarmView`, `restoreForeign` and
-// `previewFileRestore`) takes over a ledger the JavaScript wrote.
+// `maintainLedger`, `warm`, `prewarmView`, `restoreForeign`,
+// `previewFileRestore` and the lease methods) takes over a ledger the
+// JavaScript wrote.
 //
 // A recording is replayed on the product's worker up to a cut point; there a
 // restart hands the stage to the next implementation, which replays only the
@@ -47,8 +48,11 @@ export const WARM_METHODS = Object.freeze(['warm']);
 export const VIEW_METHODS = Object.freeze(['prewarmView']);
 /** The methods of reconciliation and restores (plan package L3f, third part: `restoreForeign` reaches `reconcile`, `previewFileRestore` `projection` and `activePathsFor`). */
 export const RESTORE_METHODS = Object.freeze(['restoreForeign', 'previewFileRestore']);
+/** The lease, view and publication methods (plan package L3g). */
+export const LEASE_METHODS = Object.freeze(['registerPrompt', 'reservePromptBoundary', 'registerChild', 'reserve', 'prepare', 'begin',
+  'claimLease', 'aliasCalls', 'cancelLease', 'cancelUnstartedCall', 'finish', 'cleanupLease']);
 /** Every method the native ledger implements: what a segment replays after its cut. */
-export const PORTED_METHODS = Object.freeze([...READ_ONLY_METHODS, ...MAINTENANCE_METHODS, ...WARM_METHODS, ...VIEW_METHODS, ...RESTORE_METHODS]);
+export const PORTED_METHODS = Object.freeze([...READ_ONLY_METHODS, ...MAINTENANCE_METHODS, ...WARM_METHODS, ...VIEW_METHODS, ...RESTORE_METHODS, ...LEASE_METHODS]);
 const PORTED = new Set(PORTED_METHODS);
 /** Why a row is not judged when the candidate draws random identifiers where the reference drew seeded ones that reach disk. */
 export const UNSEEDED_DRAWS = 'unseeded-draws';
@@ -120,6 +124,19 @@ const prewarmFixture = async (stage) => {
   await fs.writeFile(path.join(single, 'only.txt'), 'the only file\n');
   await fs.mkdir(path.join(stage, 'plain'), { recursive: true });
   await fs.writeFile(path.join(stage, 'plain', 'note.txt'), 'outside any repository\n');
+};
+
+/** A small project whose dependency input is linked through a module overlay, and whose `.artifacts/` Git ignores (committed). */
+const leaseFixture = async (stage) => {
+  const project = path.join(stage, 'project');
+  await writeProject(project, { size: 'small' });
+  for (const file of ['node_modules/dep/index.js', 'node_modules/dep/package.json', 'node_modules/.vite/cached.js']) {
+    await fs.mkdir(path.dirname(path.join(project, file)), { recursive: true });
+    await fs.writeFile(path.join(project, file), `${file}\n`);
+  }
+  await fs.appendFile(path.join(project, '.gitignore'), '.artifacts/\nnode_modules/\n');
+  gitIn(project, ['add', '-A']);
+  gitIn(project, ['commit', '--quiet', '-m', 'ignore the artifacts and the dependencies']);
 };
 
 /** A content object of a project's ledger, by the bytes it holds (the root is the hash of the project's real path). */
@@ -337,6 +354,174 @@ export const SEGMENT_SCENARIOS = Object.freeze([
     },
   },
   {
+    name: 'segment-lease',
+    description: 'The confined lease end to end: every refusal of a reservation, calls on a project with no ledger, a first build inside the first preparation (dependency input through the module overlay), the lease taken, claimed and published with every kind of change (hunks, append, add, delete, mode, a new and a retargeted link, binary content), the same calls again, its view parked; a second lease that adopts the standby and publishes a rename receipt; a third that meets an outside edit (a conflict, published partial); cleanup and the lease lists.',
+    fixture: leaseFixture,
+    async script(s) {
+      const directory = s.project;
+      const scope = (user, call, extra = {}) => ({ directory, sessionID: 's1', userMessageID: user, messageID: `${user}-assistant`, callID: call, ...extra });
+      const token = (lease) => ({ directory, token: lease.token });
+      const inView = (lease, file) => path.join(lease.workingDirectory, file);
+      await s.attempt('prompt-null', 'registerPrompt', null);
+      await s.attempt('finish-null', 'finish', null);
+      await s.attempt('finish-absent', 'finish', { directory, token: 't-none' });
+      await s.call('cleanup-absent', 'cleanupLease', { directory, token: 't-none' });
+      await s.attempt('claim-absent', 'claimLease', { directory, token: 't-none', kind: 'process' });
+      await s.attempt('cancel-absent', 'cancelLease', { directory, token: 't-none' });
+      await s.attempt('prompt-invalid', 'registerPrompt', { directory, sessionID: '', userMessageID: 'u1' });
+      await s.attempt('reserve-invalid', 'reserve', scope('u1', ''));
+      await s.attempt('reserve-fingerprint', 'reserve', scope('u1', 'c1', { executionFingerprint: 'not-hex' }));
+      await s.attempt('reserve-policy', 'reserve', scope('u1', 'c1', { publicationPolicy: 'other' }));
+      await s.attempt('reserve-policy-control', 'reserve', scope('u1', 'c1', { kind: 'control', publicationPolicy: 'context-images' }));
+      await s.attempt('reserve-interview-path', 'reserve', scope('u1', 'c1', { publicationPolicy: 'interview-document', publicationPath: 'notes.txt' }));
+      await s.attempt('reserve-path-alone', 'reserve', scope('u1', 'c1', { publicationPath: 'notes.md' }));
+      await s.attempt('reserve-read-only-control', 'reserve', scope('u1', 'c1', { kind: 'control', preparation: 'read-only' }));
+      await s.attempt('reserve-attempt', 'reserve', scope('u1', 'c1', { attempt: { state: 'other' } }));
+      await s.call('prompt', 'registerPrompt', { directory, sessionID: 's1', userMessageID: 'u1' });
+      const first = await s.call('first:begin', 'begin', scope('u1', 'c1', { kind: 'process', executionFingerprint: 'a'.repeat(64), ownerID: 'o1', attempt: { taskId: 't1', leaseToken: 'l1' } }));
+      await s.call('first:begin-again', 'begin', scope('u1', 'c1', { kind: 'process', executionFingerprint: 'a'.repeat(64), ownerID: 'o1', attempt: { taskId: 't1', leaseToken: 'l1' } }));
+      await s.attempt('first:begin-mismatch', 'begin', scope('u1', 'c1', { kind: 'process' }));
+      await s.call('first:freshness', 'viewFreshness', token(first));
+      await s.attempt('first:claim-other', 'claimLease', { ...token(first), kind: 'other' });
+      await s.call('first:claim', 'claimLease', { ...token(first), kind: 'process' });
+      await s.attempt('first:claim-twice', 'claimLease', { ...token(first), kind: 'process' });
+      const shared = inView(first, 'src/m0/f0.js');
+      await s.fs.write(shared, replaceLines((await s.fs.read(shared)).toString('latin1'), 3, 'first'));
+      await s.fs.append(inView(first, 'src/m1/f1.js'), '// appended by the first lease\n');
+      await s.fs.write(inView(first, 'src/added/new.js'), '// added by the first lease\n');
+      await s.fs.rm(inView(first, 'src/m2/f2.js'));
+      await s.fs.chmod(inView(first, 'src/m3/f3.js'), 0o755);
+      await s.fs.symlink('../src/m4/f4.js', inView(first, 'links/new-link'));
+      await s.fs.rm(inView(first, 'links/to-file'));
+      await s.fs.symlink('../src/m5/f5.js', inView(first, 'links/to-file'));
+      await s.fs.write(inView(first, 'assets/blob-0.bin'), Buffer.from([0, 9, 8, 0, 255]));
+      await s.terminate(first);
+      await s.call('first:cleanup-early', 'cleanupLease', token(first));
+      await s.call('first:finish', 'finish', token(first));
+      await s.call('first:finish-again', 'finish', token(first));
+      await s.call('first:receipt', 'executionReceipt', token(first));
+      await s.call('first:cleanup', 'cleanupLease', token(first));
+      await s.call('first:cleanup-again', 'cleanupLease', token(first));
+      await s.call('prompt-2', 'registerPrompt', { directory, sessionID: 's1', userMessageID: 'u2' });
+      const second = await s.call('second:begin', 'begin', scope('u2', 'c2', { kind: 'process' }));
+      await s.call('second:claim', 'claimLease', { ...token(second), kind: 'process' });
+      await s.fs.rename(inView(second, 'src/m6/f6.js'), inView(second, 'src/moved/f6.js'));
+      await s.fs.append(inView(second, 'src/m7/f7.js'), '// changed by the second lease\n');
+      await s.terminate(second);
+      await s.attempt('second:finish-bad-rename', 'finish', { ...token(second), renames: [{ from: 'src/m6/f6.js', to: 'src/m6/f6.js' }] });
+      await s.call('second:finish', 'finish', { ...token(second), renames: [{ from: 'src/m6/f6.js', to: 'src/moved/f6.js' }] });
+      await s.call('second:cleanup', 'cleanupLease', token(second));
+      await s.call('prompt-3', 'registerPrompt', { directory, sessionID: 's1', userMessageID: 'u3' });
+      const third = await s.call('third:begin', 'begin', scope('u3', 'c3', { kind: 'process' }));
+      await s.call('third:claim', 'claimLease', { ...token(third), kind: 'process' });
+      await s.fs.write(inView(third, 'src/m8/f8.js'), '// the third lease\'s version\n');
+      await s.fs.append(inView(third, 'src/m9/f9.js'), '// the third lease, unopposed\n');
+      await s.fs.write(path.join(directory, 'src/m8/f8.js'), '// an outside version, written meanwhile\n');
+      // Whole content changed on both sides: a conflict, withheld from the receipt.
+      await s.fs.write(inView(third, 'assets/blob-1.bin'), Buffer.from([0, 1, 1, 0, 3]));
+      await s.fs.write(path.join(directory, 'assets/blob-1.bin'), Buffer.from([0, 2, 2, 0, 4]));
+      await s.terminate(third);
+      await s.call('third:finish', 'finish', token(third));
+      await s.call('third:receipt', 'executionReceipt', token(third));
+      await s.call('third:cleanup', 'cleanupLease', token(third));
+      await s.call('outcomes', 'executionOutcomes', { directory, sessionID: 's1', calls: [{ messageID: 'u1-assistant', callID: 'c1' }, { messageID: 'u3-assistant', callID: 'c3' }] });
+      await s.call('drain', 'drain');
+      await s.call('leases', 'activeLeases', { directory });
+      await s.call('pending-cleanup', 'pendingCleanup', { directory });
+    },
+  },
+  {
+    name: 'segment-lease-kinds',
+    description: 'The other lease kinds: a control lease published with a reviewed effect, refused an untrusted one, reattached and cleaned; a read-only process lease; cancellations (by the operator, an invalid stopper, before start with and without a reservation, an unstarted cancel of a ready lease); a reservation prepared through the seam, aliased and published; a child session registered from the parent\'s call, its own lease and a refused unknown call; a provisional prompt boundary promoted by proof.',
+    fixture: async (stage) => { await writeProject(path.join(stage, 'project'), { size: 'tiny' }); },
+    async script(s) {
+      const directory = s.project;
+      const scope = (user, call, extra = {}) => ({ directory, sessionID: 's1', userMessageID: user, messageID: `${user}-assistant`, callID: call, ...extra });
+      const token = (lease) => ({ directory, token: lease.token });
+      const origin = { kind: 'native', id: 'opencode.tool.read', manifestDigest: 'b'.repeat(64), capabilities: ['read'] };
+      await s.call('prompt-4', 'registerPrompt', { directory, sessionID: 's1', userMessageID: 'u4' });
+      const control = await s.call('control:begin', 'begin', scope('u4', 'c4', { kind: 'control' }));
+      await s.attempt('control:claim-process', 'claimLease', { ...token(control), kind: 'process' });
+      await s.call('control:claim', 'claimLease', { ...token(control), kind: 'control' });
+      await s.call('control:finish', 'finish', { ...token(control), effect: { tool: 'read', origin, reviewedOrigin: origin } });
+      await s.call('control:reattach', 'claimLease', { ...token(control), kind: 'control', reattach: true });
+      await s.call('control:cleanup', 'cleanupLease', token(control));
+      await s.call('prompt-5', 'registerPrompt', { directory, sessionID: 's1', userMessageID: 'u5' });
+      const untrusted = await s.call('untrusted:begin', 'begin', scope('u5', 'c5', { kind: 'control' }));
+      await s.call('untrusted:claim', 'claimLease', { ...token(untrusted), kind: 'control' });
+      await s.attempt('untrusted:finish', 'finish', { ...token(untrusted), effect: { tool: 'bash', origin, reviewedOrigin: origin } });
+      await s.attempt('untrusted:cancel-invalid', 'cancelLease', { ...token(untrusted), stoppedBy: 'someone' });
+      await s.call('untrusted:cancel', 'cancelLease', { ...token(untrusted), stoppedBy: 'operator' });
+      await s.call('untrusted:cleanup', 'cleanupLease', token(untrusted));
+      await s.call('prompt-6', 'registerPrompt', { directory, sessionID: 's1', userMessageID: 'u6' });
+      const readOnly = await s.call('read-only:begin', 'begin', scope('u6', 'c6', { kind: 'process', preparation: 'read-only' }));
+      await s.attempt('read-only:claim-control', 'claimLease', { ...token(readOnly), kind: 'control' });
+      await s.call('read-only:claim', 'claimLease', { ...token(readOnly), kind: 'process' });
+      await s.terminate(readOnly);
+      await s.call('read-only:finish', 'finish', token(readOnly));
+      await s.call('read-only:cleanup', 'cleanupLease', token(readOnly));
+      await s.call('unstarted', 'cancelUnstartedCall', { ...scope('u7', 'c7'), requireAbsent: true });
+      await s.attempt('unstarted:begin', 'begin', scope('u7', 'c7', { kind: 'process' }));
+      await s.attempt('unstarted:other-message', 'cancelUnstartedCall', { ...scope('u7', 'c7'), messageID: 'other', requireAbsent: true });
+      await s.call('prompt-8', 'registerPrompt', { directory, sessionID: 's1', userMessageID: 'u8' });
+      const ready = await s.call('ready:begin', 'begin', scope('u8', 'c8', { kind: 'process' }));
+      await s.attempt('ready:unstarted-absent', 'cancelUnstartedCall', { ...scope('u8', 'c8'), requireAbsent: true });
+      await s.call('ready:unstarted', 'cancelUnstartedCall', { ...scope('u8', 'c8'), token: ready.token });
+      await s.attempt('ready:finish', 'finish', token(ready));
+      await s.call('ready:cleanup', 'cleanupLease', token(ready));
+      await s.call('prompt-9', 'registerPrompt', { directory, sessionID: 's1', userMessageID: 'u9' });
+      const reserved = await s.call('seam:reserve', 'reserve', scope('u9', 'c9', { kind: 'process' }));
+      const prepared = await s.call('seam:prepare', 'prepare', reserved);
+      await s.call('seam:prepare-again', 'prepare', prepared);
+      await s.attempt('seam:prepare-null', 'prepare', null);
+      await s.call('seam:alias', 'aliasCalls', { ...token(prepared), calls: ['c9-provider'] });
+      await s.attempt('seam:alias-invalid', 'aliasCalls', { ...token(prepared), calls: [''] });
+      await s.call('seam:lease-for-alias', 'leaseForCall', { directory, sessionID: 's1', callID: 'c9-provider' });
+      await s.call('seam:claim', 'claimLease', { ...token(prepared), kind: 'process' });
+      await s.fs.append(path.join(prepared.workingDirectory, 'src/m0/f0.js'), '// prepared through the seam\n');
+      await s.terminate(prepared);
+      await s.call('seam:finish', 'finish', token(prepared));
+      await s.call('seam:cleanup', 'cleanupLease', token(prepared));
+      await s.attempt('child:unknown-call', 'registerChild', { directory, sessionID: 'k1', parentID: 's1', parentCallID: 'c-unknown' });
+      await s.call('child:register', 'registerChild', { directory, sessionID: 'k1', parentID: 's1', parentCallID: 'c9' });
+      await s.call('child:prompt', 'registerPrompt', { directory, sessionID: 'k1', userMessageID: 'k-u1', parentID: 's1' });
+      const child = await s.call('child:begin', 'begin', { directory, sessionID: 'k1', userMessageID: 'k-u1', messageID: 'k-u1-assistant', callID: 'k-c1', kind: 'process', parentID: 's1', parentCallID: 'c9' });
+      await s.call('child:claim', 'claimLease', { ...token(child), kind: 'process' });
+      await s.fs.write(path.join(child.workingDirectory, 'src/child.js'), '// written by the child\n');
+      await s.terminate(child);
+      await s.call('child:finish', 'finish', token(child));
+      await s.call('child:cleanup', 'cleanupLease', token(child));
+      const boundary = { directory, sessionID: 's1', userMessageID: 'u10', fingerprint: 'c'.repeat(64), candidateHash: 'd'.repeat(64) };
+      await s.attempt('boundary-invalid', 'reservePromptBoundary', { ...boundary, fingerprint: 'not-hex' });
+      await s.call('boundary', 'reservePromptBoundary', boundary);
+      await s.call('boundary-again', 'reservePromptBoundary', boundary);
+      await s.attempt('boundary-uncommitted', 'registerPrompt', { directory, sessionID: 's1', userMessageID: 'u10' });
+      await s.call('boundary-pending', 'pendingPromptBoundary', { directory, sessionID: 's1', userMessageID: 'u10' });
+      await s.call('boundary-proof', 'registerPrompt', { ...boundary, proof: true });
+      await s.call('boundary-after', 'pendingPromptBoundary', { directory, sessionID: 's1', userMessageID: 'u10' });
+      await s.call('drain', 'drain');
+      await s.call('leases', 'activeLeases', { directory });
+      await s.call('pending-cleanup', 'pendingCleanup', { directory });
+    },
+  },
+  {
+    name: 'segment-lease-open',
+    description: 'A lease left open for the cross-reading check: a warm, then a lease begun, claimed and edited (an append, an added file, a deletion) and its process terminated; nothing publishes it (the segment differential finishes it with the product over each run\'s ledger).',
+    fixture: leaseFixture,
+    async script(s) {
+      const directory = s.project;
+      await s.call('warm', 'warm', { directory });
+      await s.call('prompt', 'registerPrompt', { directory, sessionID: 's1', userMessageID: 'u1' });
+      const lease = await s.call('open:begin', 'begin', { directory, sessionID: 's1', userMessageID: 'u1', messageID: 'u1-assistant', callID: 'c1', kind: 'process' });
+      await s.call('open:claim', 'claimLease', { directory, token: lease.token, kind: 'process' });
+      await s.fs.append(path.join(lease.workingDirectory, 'src/m1/f1.js'), '// appended in the open lease\n');
+      await s.fs.write(path.join(lease.workingDirectory, 'src/open/added.js'), '// added in the open lease\n');
+      await s.fs.rm(path.join(lease.workingDirectory, 'src/m2/f2.js'));
+      await s.terminate(lease);
+      await s.call('leases', 'activeLeases', { directory });
+    },
+  },
+  {
     name: 'segment-compaction',
     description: 'Maintenance of a ledger older hosts wrote: inline baselines become markers (in batches under the owner lock, with the 64-document yield), stored closures are reduced (format 1 and fenced, the complexity rewritten), a cycle is refused and left, a minimal document is read and kept, both stamps are written, then packing; a second pass finds the stamps.',
     fixture: compactionFixture,
@@ -371,17 +556,17 @@ export function cutPoints(recording) {
 /**
  * The derived step list for a cut: every step before it as recorded, a
  * restart, then only the ported calls of the rest (and the awaits of
- * those), the file actions outside the ledger's storage (an agent edit in
- * a view feeds only mutating calls) and the scenario's own restarts. `workerData`
+ * those), every file action (an agent's edit in a view and its
+ * termination receipt feed the lease methods, ported since L3g) and the
+ * scenario's own restarts. `workerData`
  * gives each generation of the derived run the options its recorded
  * generation had (the inserted restart keeps the current generation's);
  * `from` is the first generation after the cut.
  */
 export function segmentPlan(recording, cut) {
   if (!Number.isInteger(cut) || cut < 1 || cut > recording.steps.length) throw new RangeError(`cut ${cut} is outside the recording (1..${recording.steps.length})`);
-  const storage = `${decodeValue(recording.options).directory}${path.sep}`;
   const steps = [], workerData = [], skipped = [];
-  let skippedFiles = 0;
+  const skippedFiles = 0;
   let original = -1;
   const startGeneration = () => { workerData.push(recording.generations[original]?.workerData ?? null); };
   recording.steps.forEach((step, index) => {
@@ -398,8 +583,8 @@ export function segmentPlan(recording, cut) {
       if (labels.length) steps.push({ ...step, labels });
       return;
     }
-    // The agent's edits inside the ledger's views (and the receipts beside them) feed only the mutating calls left out.
-    if (step.op === 'fs' && step.path.startsWith(storage)) { skippedFiles += 1; return; }
+    // The agent's edits inside the ledger's views (and the receipts beside them) feed the lease methods, which every
+    // implementation ports since L3g: they are replayed, as is a file action on the ledger's own storage.
     steps.push(step);
   });
   const from = steps.findIndex((step) => step.segment === true);

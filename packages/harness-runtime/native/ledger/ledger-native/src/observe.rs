@@ -61,6 +61,8 @@ use crate::objects::{Verified, bytes_for, mutation_file_stamp, mutation_file_sta
 use crate::store::{ChangeStore, StoreOptions, Values, open_change_store, to_core};
 use crate::value::{JsError, Obj, W, is_safe_integer, to_js_string, to_number, truthy};
 
+#[path = "leases.rs"]
+mod leases;
 #[path = "restore.rs"]
 mod restore;
 #[path = "views.rs"]
@@ -310,6 +312,8 @@ pub(super) struct Core {
     observations: RefCell<Ordered<Rc<Pass>>>,
     /// The view standbys' state (`views.rs`).
     views: views::Views,
+    /// The leases' state (`leases.rs`).
+    leases: leases::Leases,
 }
 
 impl Core {
@@ -346,6 +350,7 @@ impl Core {
             compacted_roots: RefCell::new(HashSet::new()),
             observations: RefCell::new(Ordered::new()),
             views: views::Views::default(),
+            leases: leases::Leases::new(),
         }
     }
 
@@ -428,10 +433,12 @@ pub(super) struct Classifier {
     tracked: HashSet<String>,
 }
 
-/// `walk`: `{ classifier, strict, inputs, maxFiles?, maxEntries?, assertCurrent? }`.
+/// `walk`: `{ classifier, strict, inputs, maxFiles?, maxEntries?, assertCurrent?, excluded? }`.
 struct Walk {
     classifier: RefCell<Option<Rc<Classifier>>>,
     strict: bool,
+    /// `excluded`: paths never yielded nor descended (`finishOwned`'s inputs).
+    excluded: Option<Rc<HashSet<String>>>,
     inputs: RefCell<HashSet<String>>,
     max_files: f64,
     max_entries: f64,
@@ -615,6 +622,13 @@ impl Ledger {
                         } else {
                             format!("{relative}/{}", entry.name)
                         };
+                        if walk
+                            .excluded
+                            .as_ref()
+                            .is_some_and(|excluded| excluded.contains(&file))
+                        {
+                            continue;
+                        }
                         if INPUT_NAMES.contains(&entry.name.as_str()) {
                             walk.inputs.borrow_mut().insert(file);
                             continue;
@@ -743,12 +757,23 @@ impl Ledger {
     /// JavaScript reads them (a marker's content object awaited at its
     /// page); the runs are ledger-core's `load_document` of them.
     fn runs_for(&self, ctx: &Ctx, repo: &Repo, id: &W) -> Promise<Rc<Vec<Run>>, W> {
-        let (ctx, repo, id) = (ctx.clone(), repo.clone(), id.clone());
+        self.runs_for_in(ctx, repo, id, "runs")
+    }
+
+    /// `runsFor(repo, id, prefix)`: an async function.
+    fn runs_for_in(
+        &self,
+        ctx: &Ctx,
+        repo: &Repo,
+        id: &W,
+        prefix: &str,
+    ) -> Promise<Rc<Vec<Run>>, W> {
+        let (ctx, repo, id, prefix) = (ctx.clone(), repo.clone(), id.clone(), prefix.to_owned());
         async_fn(async move {
             let mut pages: Vec<Value> = Vec::new();
             let mut baselines: Vec<Vec<u8>> = Vec::new();
             let (mut marker, mut fenced, mut first, mut runs) = (false, false, true, 0usize);
-            let entries = agen::for_await(repo.db.entries(&ctx, &under("runs", &id)));
+            let entries = agen::for_await(repo.db.entries(&ctx, &under(&prefix, &id)));
             while let Some(entry) = entries.next().await? {
                 let value = entry.get("value");
                 let core = to_core(&value);
@@ -1048,6 +1073,13 @@ struct RecordInput {
     file: String,
     operation: W,
     disabled: Rc<HashSet<JsStr>>,
+    /// `beforeRuns` (publication: the runs the view was materialized from).
+    before_runs: Option<Rc<Vec<Run>>>,
+    /// `baseEntry` and `basePath` (publication; `undefined` elsewhere).
+    base_entry: W,
+    base_path: W,
+    /// `wholeByComplexity` (`undefined`: decided by `complexityWhole`).
+    whole_by_complexity: Option<bool>,
 }
 
 /// `{ entries, bytes }`.
@@ -1085,9 +1117,23 @@ impl Ledger {
         runs: Rc<Vec<Run>>,
         absent: bool,
     ) -> WPromise {
-        let (ctx, repo, id) = (ctx.clone(), repo.clone(), id.clone());
+        self.save_runs_in(ctx, repo, id, runs, "runs", absent)
+    }
+
+    /// `saveRuns(repo, id, runs, prefix, { absent })`: an async function.
+    fn save_runs_in(
+        &self,
+        ctx: &Ctx,
+        repo: &Repo,
+        id: &W,
+        runs: Rc<Vec<Run>>,
+        prefix: &str,
+        absent: bool,
+    ) -> WPromise {
+        let (ctx, repo, id, under_prefix) =
+            (ctx.clone(), repo.clone(), id.clone(), prefix.to_owned());
         async_fn(async move {
-            let prefix = under("runs", &id);
+            let prefix = under(&under_prefix, &id);
             let (plan, entries) = core_text::save_plan(&runs, &to_js_string(&id), baseline_refs());
             let mut page = to_js_string(&prefix);
             page.push_str("/");
@@ -1186,6 +1232,10 @@ impl Ledger {
                 file,
                 operation,
                 disabled,
+                before_runs,
+                base_entry,
+                base_path,
+                whole_by_complexity,
             } = input;
             // A new document's id was just generated, so it has no stored
             // revisions or runs.
@@ -1210,7 +1260,12 @@ impl Ledger {
                     || revisions
                         .iter()
                         .any(|revision| truthy(&revision.get("binary")));
-                if !binary && ledger.complexity_whole(&repo, &doc).await? {
+                if !binary
+                    && match whole_by_complexity {
+                        Some(whole) => whole,
+                        None => ledger.complexity_whole(&repo, &doc).await?,
+                    }
+                {
                     binary = true;
                     ledger.complexity_diagnostic("whole", &doc.get("runsComplexity"));
                 }
@@ -1231,7 +1286,10 @@ impl Ledger {
                         baseline.push_str(":baseline");
                         core_text::initial_mutation_runs(&bytes, &baseline)
                     } else {
-                        let base = core_text::visible_mutation_runs(&before, &disabled);
+                        let base = match &before_runs {
+                            Some(runs) => runs.iter().collect(),
+                            None => core_text::visible_mutation_runs(&before, &disabled),
+                        };
                         core_text::apply_mutation_text(
                             &before,
                             &base,
@@ -1254,7 +1312,9 @@ impl Ledger {
                         ledger.complexity_diagnostic("warning", &stored);
                     }
                 }
-                let base = doc.get("published");
+                // `baseEntry ?? doc.published`, `basePath ?? doc.published?.path`.
+                let base = nullish_or(base_entry, doc.get("published"));
+                let base_path = nullish_or(base_path, doc.get("published").get("path"));
                 let mut revision = Obj::new();
                 revision.put("owner", nullish_or(operation.get("id"), W::Null));
                 revision.put(
@@ -1262,7 +1322,7 @@ impl Ledger {
                     nullish_or(operation.get("sequence"), W::Number(0.0)),
                 );
                 let file_value = text(&file);
-                if !seq(&file_value, &base.get("path")) {
+                if !seq(&file_value, &base_path) {
                     revision.put("path", file_value);
                 }
                 if !seq(&entry.get("mode"), &base.get("mode")) {
@@ -1586,6 +1646,10 @@ impl Attempt {
                             file: row.file.clone(),
                             operation: operation.clone(),
                             disabled: disabled.clone(),
+                            before_runs: None,
+                            base_entry: W::Undefined,
+                            base_path: W::Undefined,
+                            whole_by_complexity: None,
                         },
                     )
                     .await?;
@@ -1795,6 +1859,7 @@ impl Ledger {
                     .classifier_for(&ctx, &project, lease.vcs, warm)
                     .await?;
                 let walk = Rc::new(Walk {
+                    excluded: None,
                     classifier: RefCell::new(classifier),
                     strict: warm,
                     inputs: RefCell::new(HashSet::new()),

@@ -93,9 +93,25 @@ mod maintenance;
 #[path = "observe.rs"]
 mod observe;
 
-/// The methods ported (the read-only methods of L3e and `maintainLedger`
-/// of L3f), in no particular order.
-pub const PORTED: [&str; 26] = [
+/// The lease, view and publication methods (plan package L3g).
+const LEASE_METHODS: [&str; 12] = [
+    "registerPrompt",
+    "reservePromptBoundary",
+    "registerChild",
+    "reserve",
+    "prepare",
+    "begin",
+    "claimLease",
+    "aliasCalls",
+    "cancelLease",
+    "cancelUnstartedCall",
+    "finish",
+    "cleanupLease",
+];
+
+/// The methods ported (the read-only methods of L3e, the families of L3f
+/// and the lease methods of L3g), in no particular order.
+pub const PORTED: [&str; 38] = [
     "projectDirectories",
     "projectDirectory",
     "activeLeases",
@@ -122,6 +138,18 @@ pub const PORTED: [&str; 26] = [
     "prewarmView",
     "restoreForeign",
     "previewFileRestore",
+    "registerPrompt",
+    "reservePromptBoundary",
+    "registerChild",
+    "reserve",
+    "prepare",
+    "begin",
+    "claimLease",
+    "aliasCalls",
+    "cancelLease",
+    "cancelUnstartedCall",
+    "finish",
+    "cleanupLease",
 ];
 
 // --- JavaScript semantics the methods lean on ------------------------------
@@ -624,6 +652,9 @@ pub struct Ledger {
     maintenance: RefCell<Ordered<Rc<Maintenance>>>,
     /// `snapshotReads`: the lock-free reads in flight (compaction yields to them).
     snapshot_reads: RefCell<Vec<Promise<Snapshot, W>>>,
+    /// `materializing`: a ledger root to the tree committed before the intent
+    /// its owner in this process applies now (`materialize`).
+    materializing: RefCell<Vec<(String, JsStr)>>,
     /// The mutating core's state (`observe.rs`).
     core: observe::Core,
 }
@@ -663,6 +694,7 @@ impl Ledger {
             repositories: RefCell::new(Ordered::new()),
             maintenance: RefCell::new(Ordered::new()),
             snapshot_reads: RefCell::new(Vec::new()),
+            materializing: RefCell::new(Vec::new()),
             core: observe::Core::new(worker_data),
         })
     }
@@ -1294,9 +1326,9 @@ impl Ledger {
 // --- snapshot reads -----------------------------------------------------------
 
 impl Ledger {
-    /// `readLedgerSnapshot(requested, fn)`: an async function. No owner in
-    /// this process applies an intent (no mutating method is ported), so
-    /// `materializing` is always empty and the store opens at its ref.
+    /// `readLedgerSnapshot(requested, fn)`: an async function. While an
+    /// owner in this process applies an intent (`materialize`), the store
+    /// opens at the tree committed before it (`materializing`).
     fn read_ledger_snapshot(
         self: &Rc<Self>,
         ctx: &Ctx,
@@ -1316,6 +1348,14 @@ impl Ledger {
                 }
                 return Err(error);
             }
+            // While an owner in this process applies a publication or revert intent,
+            // answer from the tree committed before that intent.
+            let before = ledger
+                .materializing
+                .borrow()
+                .iter()
+                .find(|(known, _)| *known == root)
+                .map(|(_, tree)| W::String(tree.clone()));
             let db = {
                 let (root, git_dir, open_ctx) = (root.clone(), git_dir.clone(), ctx.clone());
                 quiet_execution_phase_of(
@@ -1326,7 +1366,10 @@ impl Ledger {
                             &open_ctx,
                             &root,
                             &git_dir,
-                            StoreOptions::default(),
+                            StoreOptions {
+                                at: before,
+                                ..StoreOptions::default()
+                            },
                         )))
                     },
                     QUIET_SLOW_MS,
@@ -1591,13 +1634,50 @@ impl Ledger {
         })
     }
 
+    /// `inspect(repo, file, directory)`: a file of another directory (a view).
+    fn inspect_in(ctx: &Ctx, repo: &Repo, file: &str, directory: &str) -> WPromise {
+        let (inner, objects_repo, file, directory) = (
+            ctx.clone(),
+            repo.objects(),
+            file.to_owned(),
+            directory.to_owned(),
+        );
+        with_execution_io(ctx, &text(&repo.root), move || {
+            Ok(Resolution::Promise(inspect_mutation_file(
+                &inner,
+                &objects_repo,
+                &file,
+                Some(&directory),
+                false,
+            )))
+        })
+    }
+
     /// `write(repo, file, entry)` (durable, into the project): an async
     /// function.
     fn write(ctx: &Ctx, repo: &Repo, file: &str, entry: &W) -> Promise<(), W> {
-        let (ctx, repo, file, entry) = (ctx.clone(), repo.clone(), file.to_owned(), entry.clone());
+        Ledger::write_into(ctx, repo, file, entry, &repo.directory, true)
+    }
+
+    /// `write(repo, file, entry, directory, { durable })`: an async function.
+    fn write_into(
+        ctx: &Ctx,
+        repo: &Repo,
+        file: &str,
+        entry: &W,
+        directory: &str,
+        durable: bool,
+    ) -> Promise<(), W> {
+        let (ctx, repo, file, entry, directory) = (
+            ctx.clone(),
+            repo.clone(),
+            file.to_owned(),
+            entry.clone(),
+            directory.to_owned(),
+        );
         async_fn(async move {
-            verify_ancestors(&repo.directory, &file).await?;
-            let target = odb::join(&[&repo.directory, &file]);
+            verify_ancestors(&directory, &file).await?;
+            let target = odb::join(&[&directory, &file]);
             if !truthy(&entry) {
                 nfs::rm(
                     &target,
@@ -1624,7 +1704,7 @@ impl Ledger {
                         &entry,
                         &target,
                         mode,
-                        true,
+                        durable,
                     )))
                 })
                 .await?;
@@ -1642,7 +1722,9 @@ impl Ledger {
             let temporary = format!("{target}.devryan-{}", odb::random_uuid());
             let body: Result<(), W> = async {
                 nfs::symlink_bytes(&bytes, &temporary, None).await?;
+                crate::seams::crash_point("project-write:before");
                 nfs::rename(&temporary, &target).await?;
+                crate::seams::crash_point("project-write:after");
                 Ok(())
             }
             .await;
@@ -2190,13 +2272,19 @@ impl Ledger {
     /// Preparations and settlements are always empty here (no method that
     /// starts one is ported), and so are this runtime's prepared baselines.
     fn drain(self: &Rc<Self>) -> WPromise {
+        // `[...preparations.values(), ...settlements.values(), ...queues.values(), ...retiring, …]`.
         let mut items: Vec<Resolution<W, W>> = self
-            .queues
-            .borrow()
-            .values()
+            .lease_work()
             .into_iter()
             .map(Resolution::Promise)
             .collect();
+        items.extend(
+            self.queues
+                .borrow()
+                .values()
+                .into_iter()
+                .map(Resolution::Promise),
+        );
         // `[...maintenanceStates.values()].flatMap((state) => [state.running, state.check]).filter(Boolean)`.
         items.extend(self.retiring().into_iter().map(Resolution::Promise));
         for state in self.maintenance.borrow().values() {
@@ -2207,7 +2295,10 @@ impl Ledger {
                 items.push(Resolution::Promise(check));
             }
         }
-        Promise::all_settled(items).then_ok(|settled| {
+        let ledger = self.clone();
+        Promise::all_settled(items).then_ok(move |settled| {
+            // Shutdown: this runtime's prepared baselines go with it.
+            ledger.forget_own_baselines();
             let rows = settled
                 .into_iter()
                 .map(|outcome| match outcome {
@@ -2708,6 +2799,45 @@ impl Runtime for LedgerRuntime {
         if name == "prewarmView" {
             let input = args.into_iter().next().unwrap_or(W::Undefined);
             return Ok(Resolution::Promise(self.0.prewarm_view(&input, ctx)));
+        }
+        if LEASE_METHODS.contains(&name.as_str()) {
+            let input = args.into_iter().next().unwrap_or(W::Undefined);
+            // `lockOperation.run({ operation: name, sessionID: input?.sessionID }, …)`.
+            let label = Label {
+                operation: js(&name),
+                session_id: input.get("sessionID"),
+            };
+            let ledger = &self.0;
+            return match name.as_str() {
+                "registerPrompt" => ledger
+                    .register_prompt(&input, ctx, label)
+                    .map(Resolution::Promise),
+                "reservePromptBoundary" => ledger
+                    .reserve_prompt_boundary(&input, ctx, label)
+                    .map(Resolution::Promise),
+                "registerChild" => ledger
+                    .register_child(&input, ctx, label)
+                    .map(Resolution::Promise),
+                "reserve" => Ok(Resolution::Promise(ledger.reserve(&input, ctx, label))),
+                "prepare" => ledger.prepare(Rc::new(RefCell::new(input)), ctx, label),
+                "begin" => Ok(Resolution::Promise(ledger.begin(&input, ctx, label))),
+                "claimLease" => ledger
+                    .claim_lease(&input, ctx, label)
+                    .map(Resolution::Promise),
+                "aliasCalls" => ledger
+                    .alias_calls(&input, ctx, label)
+                    .map(Resolution::Promise),
+                "cancelLease" => ledger
+                    .cancel_lease(&input, ctx, label)
+                    .map(Resolution::Promise),
+                "cancelUnstartedCall" => ledger
+                    .cancel_unstarted_call(&input, ctx, label)
+                    .map(Resolution::Promise),
+                "finish" => ledger.finish(&input, ctx, label),
+                _ => Ok(Resolution::Promise(
+                    ledger.cleanup_lease(&input, ctx, label),
+                )),
+            };
         }
         if PORTED.contains(&name.as_str()) {
             return self.0.read_only(&name, args, ctx);

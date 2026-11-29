@@ -294,6 +294,28 @@ pub fn timed_execution_step(
     })
 }
 
+/// `timedExecutionStep(phase, action)` of an action whose value is not a
+/// seam value (a set, a list): the same steps as [`timed_execution_step`].
+pub fn timed_execution_step_of<T: Clone + 'static>(
+    ctx: &Ctx,
+    phase: &JsStr,
+    action: impl FnOnce() -> Result<Resolution<T, W>, W> + 'static,
+) -> Promise<T, W> {
+    let (ctx, phase) = (ctx.clone(), phase.clone());
+    async_fn(async move {
+        if ctx.as_ref().is_none_or(|store| store.summary.is_none()) {
+            return action();
+        }
+        let started = host::now();
+        let result = match action() {
+            Ok(resolution) => Promise::resolve(resolution).await,
+            Err(reason) => Err(reason),
+        };
+        record_step(&ctx, &phase, host::now() - started, 1.0);
+        result.map(Resolution::Value)
+    })
+}
+
 fn record(entries: Vec<(&str, W)>) -> W {
     W::Object(Obj::with(entries))
 }

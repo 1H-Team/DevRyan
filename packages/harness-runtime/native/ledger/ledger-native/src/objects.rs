@@ -1033,7 +1033,9 @@ pub fn copy_mutation_object(
                 check_execution_admission(&ctx)?;
                 nfs::copy_file(&object, &temporary, COPYFILE_FICLONE).await?;
                 nfs::chmod(&temporary, mode).await?;
+                crate::seams::crash_point("project-write:before");
                 nfs::rename(&temporary, &target).await?;
+                crate::seams::crash_point("project-write:after");
                 execution_progress(&ctx);
                 Ok(())
             }
@@ -1097,7 +1099,9 @@ pub fn copy_mutation_object(
             let closed = opened.close().await;
             crate::seams::content_outcome("close", &temporary, closed)?;
             *output.borrow_mut() = None;
+            crate::seams::crash_point("project-write:before");
             nfs::rename(&temporary, &target).await?;
+            crate::seams::crash_point("project-write:after");
             Ok(())
         }
         .await;

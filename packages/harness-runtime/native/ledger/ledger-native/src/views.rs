@@ -48,27 +48,31 @@ const STANDBY_LIMIT: usize = 12;
 const STANDBY_MAX_AGE_MS: f64 = 30.0 * 60_000.0;
 
 /// `viewReuse()`: not Windows, and `DEVRYAN_VIEW_REUSE` is not `0`.
-fn view_reuse() -> bool {
+pub(super) fn view_reuse() -> bool {
     !cfg!(windows) && !env_is("DEVRYAN_VIEW_REUSE", "0")
 }
 
 /// One parked standby: `{ directory, files, directories, parkedAt }`.
 #[derive(Clone)]
 pub(super) struct Standby {
-    directory: String,
+    pub(super) directory: String,
     /// `files`: relative path to `{ entry, stamp }`, in materialization order.
-    #[expect(
-        dead_code,
-        reason = "read by adoptStandbyView, ported with prepareView"
-    )]
     files: Rc<Vec<(String, W, String)>>,
     /// `directories`: relative path to the directory's stamp.
-    #[expect(
-        dead_code,
-        reason = "read by adoptStandbyView, ported with prepareView"
-    )]
     directories: Rc<Vec<(String, String)>>,
     parked_at: f64,
+}
+
+/// A standby's or a view record's files: relative path, `entry`, `stamp`.
+pub(super) type StandbyFiles = Rc<Vec<(String, W, String)>>;
+
+/// A view record (`viewRecords`' value): `{ root, sessionID, directories,
+/// files? }`; `files` is set once publication found them untouched.
+pub(super) struct ViewRecord {
+    pub(super) root: String,
+    pub(super) session_id: W,
+    pub(super) directories: Rc<Vec<(String, String)>>,
+    pub(super) files: RefCell<Option<StandbyFiles>>,
 }
 
 /// The module state: `standbys`, `retiring`, `sweptStandbys`, `prewarms`.
@@ -83,6 +87,8 @@ pub(super) struct Views {
     swept_standbys: RefCell<HashSet<String>>,
     /// `prewarms`: `${root}\0${sessionID}` to the prewarm in flight.
     prewarms: RefCell<Vec<(JsStr, WPromise)>>,
+    /// `viewRecords`: a lease token to its view record, least recent first.
+    view_records: RefCell<Vec<(JsStr, Rc<ViewRecord>)>>,
 }
 
 /// `` `${root}\0${sessionID}` ``.
@@ -95,7 +101,7 @@ fn standby_key(root: &str, session_id: &W) -> JsStr {
 
 /// `removeExecutionDirectory(directory)` (`execution-cleanup.js:7-20`): an
 /// async function.
-fn remove_execution_directory(directory: &str) -> Promise<(), W> {
+pub(super) fn remove_execution_directory(directory: &str) -> Promise<(), W> {
     let directory = directory.to_owned();
     async_fn(async move {
         let forced = RmOptions {
@@ -155,7 +161,7 @@ fn writable(target: &str) -> Promise<(), W> {
 
 /// `lstatEntry(file)`: the synchronous `lstat` (a throw as a rejected
 /// promise) when the walks are synchronous, else `fs.lstat`.
-fn lstat_entry(file: &str) -> Promise<Option<Stats>, W> {
+pub(super) fn lstat_entry(file: &str) -> Promise<Option<Stats>, W> {
     if !sync_walks() {
         return nfs::lstat_into(file, true, Some);
     }
@@ -168,7 +174,7 @@ fn lstat_entry(file: &str) -> Promise<Option<Stats>, W> {
 
 /// `directoryStamps(view)`: an async function; the stamps of a view's real
 /// directories (never through a link), by relative path, level by level.
-fn directory_stamps(view: &str) -> Promise<Rc<Vec<(String, String)>>, W> {
+pub(super) fn directory_stamps(view: &str) -> Promise<Rc<Vec<(String, String)>>, W> {
     let view = view.to_owned();
     async_fn(async move {
         let mut stamps: Vec<(String, String)> = Vec::new();
@@ -208,6 +214,16 @@ fn directory_stamps(view: &str) -> Promise<Rc<Vec<(String, String)>>, W> {
         }
         Ok(Resolution::Value(Rc::new(stamps)))
     })
+}
+
+/// `preciseStamp(value)`: a stamp whose ctime has nanoseconds (whole-second
+/// ctimes cannot rule out a same-tick write).
+pub(super) fn precise_stamp(value: Option<&str>) -> bool {
+    let Some(value) = value else { return false };
+    match value.split(':').nth(4) {
+        Some(ctime) => !ctime.ends_with("000000000"),
+        None => false,
+    }
 }
 
 /// What a prewarm's snapshot read materialized: `{ view, files, directories }`.
@@ -546,5 +562,327 @@ impl Ledger {
         let settled = work.clone();
         self.retire(move || settled.then_ok(|_| Ok(Resolution::Value(W::Undefined))));
         work
+    }
+}
+
+// --- adoption and parking (plan package L3g) ----------------------------------
+
+/// `adoptStandbyView`'s `prune` list entry: `{ file, target, stamp }`.
+#[derive(Clone)]
+struct Subdirectory {
+    file: String,
+    target: String,
+    stamp: String,
+}
+
+/// `move(from, to)` of `adoptStandbyView`: an async arrow; every entry of
+/// `from` renamed into `to`.
+fn move_entries(from: &str, to: &str) -> Promise<(), W> {
+    let (from, to) = (from.to_owned(), to.to_owned());
+    async_fn(async move {
+        let names = nfs::readdir(&from).await?;
+        let mapper: Mapper<String, ()> = {
+            let (from, to) = (from.clone(), to.clone());
+            Rc::new(move |name: String, _| {
+                Ok(nfs::rename(
+                    &odb::join(&[&from, &name]),
+                    &odb::join(&[&to, &name]),
+                ))
+            })
+        };
+        map_bounded(names, mapper).await?;
+        Ok(Resolution::Value(()))
+    })
+}
+
+/// What `adoptStandbyView` compares: the standby's files and directories by
+/// path, the expected entries by path, and the directories holding one.
+struct Adoption {
+    files: std::collections::HashMap<String, (W, String)>,
+    directories: std::collections::HashMap<String, String>,
+    expected: std::collections::HashMap<String, W>,
+    parents: HashSet<String>,
+    kept: RefCell<HashSet<String>>,
+}
+
+/// `prune(relative, absolute)` of `adoptStandbyView`: an async arrow.
+fn prune(ctx: &Ctx, adoption: &Rc<Adoption>, relative: &str, absolute: &str) -> Promise<(), W> {
+    let (ctx, adoption, relative, absolute) = (
+        ctx.clone(),
+        adoption.clone(),
+        relative.to_owned(),
+        absolute.to_owned(),
+    );
+    async_fn(async move {
+        let subdirectories: Rc<RefCell<Vec<Subdirectory>>> = Rc::new(RefCell::new(Vec::new()));
+        let names = nfs::readdir(&absolute).await?;
+        let mapper: Mapper<String, ()> = {
+            let (ctx, adoption, relative, absolute, subdirectories) = (
+                ctx.clone(),
+                adoption.clone(),
+                relative.clone(),
+                absolute.clone(),
+                subdirectories.clone(),
+            );
+            Rc::new(move |name: String, _| {
+                let (ctx, adoption, relative, absolute, subdirectories) = (
+                    ctx.clone(),
+                    adoption.clone(),
+                    relative.clone(),
+                    absolute.clone(),
+                    subdirectories.clone(),
+                );
+                Ok(async_fn(async move {
+                    crate::ctx::check_execution_admission(&ctx)?;
+                    let file = if relative.is_empty() {
+                        name.clone()
+                    } else {
+                        format!("{relative}/{name}")
+                    };
+                    let target = odb::join(&[&absolute, &name]);
+                    let stat = nfs::lstat(&target, true).await?;
+                    if stat.is_directory() {
+                        if name != ".git" && adoption.parents.contains(&file) {
+                            subdirectories.borrow_mut().push(Subdirectory {
+                                file,
+                                target,
+                                stamp: mutation_stat_stamp(&stat),
+                            });
+                        } else {
+                            remove_execution_directory(&target).await?;
+                        }
+                        return Ok(Resolution::Value(()));
+                    }
+                    let recorded = adoption.files.get(&file);
+                    let entry = adoption.expected.get(&file);
+                    let keep = match (recorded, entry) {
+                        (Some((recorded_entry, recorded_stamp)), Some(entry)) => {
+                            name != ".git"
+                                && truthy(entry)
+                                && super::super::equal(recorded_entry, entry)
+                                && precise_stamp(Some(recorded_stamp))
+                                && mutation_stat_stamp(&stat) == *recorded_stamp
+                                && if super::super::seq_str(&entry.get("mode"), "120000") {
+                                    stat.is_symbolic_link()
+                                } else {
+                                    stat.is_file() && stat.big().nlink == 1
+                                }
+                        }
+                        _ => false,
+                    };
+                    if keep {
+                        adoption.kept.borrow_mut().insert(file);
+                    } else {
+                        nfs::unlink(&target).await?;
+                    }
+                    Ok(Resolution::Value(()))
+                }))
+            })
+        };
+        map_bounded(names, mapper).await?;
+        let children = subdirectories.borrow().clone();
+        for child in children {
+            // Compared before pruning, which changes the directory itself.
+            let recorded = adoption.directories.get(&child.file).cloned();
+            prune(&ctx, &adoption, &child.file, &child.target).await?;
+            if !precise_stamp(recorded.as_deref())
+                || recorded.as_deref() != Some(child.stamp.as_str())
+            {
+                let fresh = format!(
+                    "{}.devryan-{}",
+                    child.target,
+                    crate::seams::draw_uuid("temporary")
+                );
+                nfs::mkdir(
+                    &fresh,
+                    MkdirOptions {
+                        recursive: false,
+                        mode: 0o777,
+                    },
+                )
+                .await?;
+                move_entries(&child.target, &fresh).await?;
+                nfs::rmdir(&child.target).await?;
+                crate::seams::crash_point("project-write:before");
+                nfs::rename(&fresh, &child.target).await?;
+                crate::seams::crash_point("project-write:after");
+            }
+        }
+        host::immediate::<W>().await?;
+        Ok(Resolution::Value(()))
+    })
+}
+
+impl Ledger {
+    /// `rememberView(token, record)`: the newest last, at most 256.
+    pub(super) fn remember_view(&self, token: &W, record: Rc<ViewRecord>) {
+        let token = to_js_string(token);
+        let mut records = self.core.views.view_records.borrow_mut();
+        records.retain(|(known, _)| *known != token);
+        records.push((token, record));
+        while records.len() > 256 {
+            records.remove(0);
+        }
+    }
+
+    /// `viewRecords.get(token)`.
+    pub(super) fn view_record(&self, token: &W) -> Option<Rc<ViewRecord>> {
+        let token = to_js_string(token);
+        self.core
+            .views
+            .view_records
+            .borrow()
+            .iter()
+            .find(|(known, _)| *known == token)
+            .map(|(_, record)| record.clone())
+    }
+
+    /// `viewRecords.delete(token)`.
+    pub(super) fn forget_view(&self, token: &W) {
+        let token = to_js_string(token);
+        self.core
+            .views
+            .view_records
+            .borrow_mut()
+            .retain(|(known, _)| *known != token);
+    }
+
+    /// `prewarms.get(key)`: the prewarm of a session in flight.
+    pub(super) fn prewarm_of(&self, root: &str, session_id: &W) -> Option<WPromise> {
+        let key = standby_key(root, session_id);
+        self.core
+            .views
+            .prewarms
+            .borrow()
+            .iter()
+            .find(|(known, _)| *known == key)
+            .map(|(_, work)| work.clone())
+    }
+
+    /// `takeStandby(root, sessionID)`: the session's own most recent standby,
+    /// else the most recent one any session of the project parked.
+    pub(super) fn take_standby(self: &Rc<Self>, root: &str, session_id: &W) -> Option<Standby> {
+        let mut key = standby_key(root, session_id);
+        let own = self
+            .core
+            .views
+            .standbys
+            .borrow()
+            .iter()
+            .any(|(known, list)| *known == key && !list.is_empty());
+        if !own && !env_is("DEVRYAN_VIEW_SHARED_STANDBY", "0") {
+            let mut prefix = js(root);
+            prefix.push_str("\0");
+            let mut newest: Option<(JsStr, f64)> = None;
+            for (other, list) in self.core.views.standbys.borrow().iter() {
+                if !other.units().starts_with(prefix.units()) || list.is_empty() {
+                    continue;
+                }
+                let parked = list[list.len() - 1].parked_at;
+                if newest.as_ref().is_none_or(|(_, at)| parked > *at) {
+                    newest = Some((other.clone(), parked));
+                }
+            }
+            if let Some((other, _)) = newest {
+                key = other;
+            }
+        }
+        let entry = {
+            let mut standbys = self.core.views.standbys.borrow_mut();
+            match standbys.iter().position(|(known, _)| *known == key) {
+                None => None,
+                Some(at) => {
+                    let entry = standbys[at].1.pop();
+                    if standbys[at].1.is_empty() {
+                        standbys.remove(at);
+                    }
+                    entry
+                }
+            }
+        };
+        if let Some(entry) = &entry
+            && date_now() - entry.parked_at > STANDBY_MAX_AGE_MS
+        {
+            self.retire_view(&entry.directory);
+            return None;
+        }
+        entry
+    }
+
+    /// `parkView(record, lease)`: an async function; the view renamed into
+    /// a standby of the record's session.
+    pub(super) fn park_view(
+        self: &Rc<Self>,
+        record: Rc<ViewRecord>,
+        view_directory: &str,
+    ) -> Promise<bool, W> {
+        let (ledger, view_directory) = (self.clone(), view_directory.to_owned());
+        async_fn(async move {
+            let parent = odb::join(&[&record.root, "view-standby"]);
+            let directory = odb::join(&[&parent, &crate::seams::draw_uuid("standby")]);
+            nfs::mkdir(
+                &parent,
+                MkdirOptions {
+                    recursive: true,
+                    mode: 0o700,
+                },
+            )
+            .await?;
+            nfs::rename(&view_directory, &directory).await?;
+            let files = record.files.borrow().clone().unwrap_or_default();
+            ledger.remember_standby(
+                &record.root,
+                &record.session_id,
+                Prepared {
+                    view: directory,
+                    files,
+                    directories: record.directories.clone(),
+                },
+            );
+            Ok(Resolution::Value(true))
+        })
+    }
+
+    /// `retireView(directory)` for the lease paths.
+    pub(super) fn retire_directory(self: &Rc<Self>, directory: &str) {
+        self.retire_view(directory);
+    }
+
+    /// `adoptStandbyView(standby, view, expected)`: an async function; the
+    /// standby's files still exactly as materialized moved into `view`, the
+    /// rest discarded. Resolves the kept files.
+    pub(super) fn adopt_standby_view(
+        ctx: &Ctx,
+        standby: &Standby,
+        view: &str,
+        expected: &[(String, W)],
+    ) -> Promise<Rc<HashSet<String>>, W> {
+        let mut parents = HashSet::new();
+        for (file, _) in expected {
+            let mut parent = super::posix_dirname(file);
+            while parent != "." && !parents.contains(&parent) {
+                parents.insert(parent.clone());
+                parent = super::posix_dirname(&parent);
+            }
+        }
+        let adoption = Rc::new(Adoption {
+            files: standby
+                .files
+                .iter()
+                .map(|(file, entry, stamp)| (file.clone(), (entry.clone(), stamp.clone())))
+                .collect(),
+            directories: standby.directories.iter().cloned().collect(),
+            expected: expected.iter().cloned().collect(),
+            parents,
+            kept: RefCell::new(HashSet::new()),
+        });
+        let (ctx, directory, view) = (ctx.clone(), standby.directory.clone(), view.to_owned());
+        async_fn(async move {
+            prune(&ctx, &adoption, "", &directory).await?;
+            // The view root is always this lease's own fresh directory.
+            move_entries(&directory, &view).await?;
+            let kept = adoption.kept.borrow().clone();
+            Ok(Resolution::Value(Rc::new(kept)))
+        })
     }
 }

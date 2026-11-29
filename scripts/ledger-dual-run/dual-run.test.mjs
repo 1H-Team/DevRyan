@@ -132,10 +132,10 @@ test('a JavaScript replay matches its recording, and planted differences are rep
   status = 'passed';
 });
 
-test('a segment keeps the steps before its cut and only the read-only calls after it', () => {
+test('a segment keeps the steps before its cut, only the ported calls after it, and every file action', () => {
   const recording = {
     options: { directory: '/stage/ledger' },
-    calls: { a: { method: 'begin' }, b: { method: 'activeLeases' }, c: { method: 'finish' }, d: { method: 'drain' } },
+    calls: { a: { method: 'begin' }, b: { method: 'activeLeases' }, c: { method: 'prepareRevert' }, d: { method: 'drain' } },
     generations: [{ workerData: { n: 0 } }, { workerData: { n: 1 } }],
     steps: [{ op: 'start', generation: 0 }, { op: 'call', label: 'a' }, { op: 'await', labels: ['a'] }, { op: 'call', label: 'b' }, { op: 'call', label: 'c' }, { op: 'await', labels: ['b', 'c'] },
       { op: 'fs', action: 'write', path: '/stage/ledger/root/views/x/worktree/f' }, { op: 'fs', action: 'write', path: '/stage/project/f' },
@@ -143,13 +143,14 @@ test('a segment keeps the steps before its cut and only the read-only calls afte
   };
   const plan = segmentPlan(recording, 3);
   assert.deepEqual(plan.steps.map((step) => step.op + (step.label ?? '') + (step.labels ? `[${step.labels}]` : '') + (step.segment ? '*' : '')),
-    ['start', 'calla', 'await[a]', 'restart*', 'callb', 'await[b]', 'fs', 'restart', 'start', 'calld', 'await[d]']);
+    ['start', 'calla', 'await[a]', 'restart*', 'callb', 'await[b]', 'fs', 'fs', 'restart', 'start', 'calld', 'await[d]']);
   // The inserted restart keeps generation 0's options; the recording's own restart starts generation 1, its `start` step nothing.
   assert.deepEqual(plan.workerData, [{ n: 0 }, { n: 0 }, { n: 1 }]);
   assert.equal(plan.from, 1);
   assert.deepEqual(plan.after, ['b', 'd']);
   assert.deepEqual(plan.skipped, ['c']);
-  assert.equal(plan.skippedFiles, 1);
+  // The agent's edit inside a view feeds the lease methods, ported since L3g: kept.
+  assert.equal(plan.skippedFiles, 0);
   assert.throws(() => segmentPlan(recording, 0), RangeError);
 });
 
@@ -162,7 +163,8 @@ test('a segment replay judges what the implementation answers after the cut, and
     libDir: await buildMutant({ name, edits: [{ file: 'session-mutations.js', anchor, replacement: () => replacement }] }, workspace.dir) });
   const implementations = [
     { name: 'js-worker', endpoint: { kind: 'worker' } },
-    await mutant('segment-outcome-renamed', "let outcome = 'uncertain';", "let outcome = 'uncertain-planted';"),
+    // The lease is published natively after the cut (L3g), so its outcome is the finished one.
+    await mutant('segment-outcome-renamed', "if (lease.state === 'published') outcome = 'finished';", "if (lease.state === 'published') outcome = 'finished-planted';"),
     await mutant('segment-outcomes-refused', 'const executionOutcomes = (input) => locked(input.directory, async (repo) => {',
       "const executionOutcomes = async () => { throw Object.assign(new Error('mutation_method_unimplemented'), { code: 'mutation_method_unimplemented' }); };\n  const executionOutcomesPlanted = (input) => locked(input.directory, async (repo) => {"),
     // One more Git command after the cut, in a serial segment: still a difference.
@@ -171,8 +173,14 @@ test('a segment replay judges what the implementation answers after the cut, and
     // A candidate whose identifiers are random, where nothing after the cut draws one that reaches disk: judged.
     { name: 'random-ids', endpoint: { kind: 'worker' }, identifiers: 'random' },
   ];
+  // The random-identifier candidate stands after the lease's cleanup (the lease token, the documents and the
+  // parked standby drawn before it): nothing after that cut draws an identifier that reaches disk.
+  const steps = recorded.recording.steps;
+  const late = steps.findIndex((step) => step.op === 'await' && step.labels.includes('edit:cleanup')) + 1;
+  assert.ok(late > 1, 'the smoke recording awaits its cleanup');
   const rows = [];
-  for (const implementation of implementations) rows.push(await segmentReplay({ workspace, recording: recorded.recording, fixture: recorded.fixture, cut: 1, implementation, label: `self-${implementation.name}` }));
+  for (const implementation of implementations) rows.push(await segmentReplay({ workspace, recording: recorded.recording, fixture: recorded.fixture,
+    cut: implementation.identifiers === 'random' ? late : 1, implementation, label: `self-${implementation.name}` }));
   assert.equal(rows[0].outcome, 'passed', JSON.stringify(rows[0].differences.slice(0, 3)));
   assert.ok(rows[0].compared >= 3, 'the receipt, the outcomes and the drain after the cut');
   assert.equal(rows[1].outcome, 'failed');

@@ -1900,6 +1900,12 @@ pub mod sys {
         }
     }
 
+    /// `process.getuid()`: the real user ID of this process.
+    pub fn getuid() -> u32 {
+        // SAFETY: getuid(2) takes no arguments, touches no memory and cannot fail.
+        unsafe { libc::getuid() }
+    }
+
     /// `uv_kill(pid, signal)`.
     pub fn kill(pid: i32, signal: c_int) -> Result<(), i32> {
         // SAFETY: sends a signal; no memory is touched.

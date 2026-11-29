@@ -3,7 +3,8 @@
 // methods: ledger.rs and lock.rs; L3f's maintenance: maintenance.rs and
 // atomic_file.rs; L3f's mutating core and warm family: observe.rs, with the
 // identifier protocol in seams.rs; L3f's view standbys, reconciliation and
-// file-restore proof: views.rs and restore.rs; all under ledger-native/src): each is one
+// file-restore proof: views.rs and restore.rs; L3g's leases, views and
+// publication: leases.rs, views.rs and restore.rs; all under ledger-native/src): each is one
 // small change to the Rust in a copy of the workspace, built as the product
 // would have it (devryan-ledger), as its test-hooks build serving the ledger
 // (the warm cases, compared under the identifier protocol) or, for the
@@ -39,6 +40,7 @@ const O = 'ledger-native/src/observe.rs';
 const S = 'ledger-native/src/seams.rs';
 const V = 'ledger-native/src/views.rs';
 const F = 'ledger-native/src/restore.rs';
+const G = 'ledger-native/src/leases.rs';
 const SWEEP = 'scripts/ledger-dual-run/dual-run-segment-sweep.mjs';
 const JOBS = 'scripts/ledger-native/ledger-jobs-differential.mjs';
 const SEGMENTS = 'scripts/ledger-native/ledger-segment-differential.mjs';
@@ -56,7 +58,7 @@ const compaction1 = segment(['--suite=scenarios', '--scenario=segment-compaction
 const hooked = (args, row) => ({ kind: 'hooks', args, row });
 const warm1 = hooked(['--suite=scenarios', '--scenario=segment-warm', '--cuts=1'], /^segment-warm@1$/);
 const firstBuild1 = hooked(['--suite=scenarios', '--scenario=first-build', '--cuts=1'], /^first-build@1$/);
-/** segment-prewarm before its corrupted prewarm (the file action inside the storage takes effect only at the cuts after it). */
+/** segment-prewarm before its corrupted prewarm (the JavaScript's prefix having warmed the one-file repository). */
 const CORRUPT_CUT = 61;
 const corrupt = hooked(['--suite=scenarios', '--scenario=segment-prewarm', `--cuts=${CORRUPT_CUT}`], new RegExp(`^segment-prewarm@${CORRUPT_CUT}$`));
 const prewarm1 = hooked(['--suite=scenarios', '--scenario=segment-prewarm', '--cuts=1'], /^segment-prewarm@1$/);
@@ -69,6 +71,16 @@ const preview = hooked(['--suite=scenarios', '--scenario=segment-preview', `--cu
  * only pairs digests; the product's runtime proves each selection again over the native's ledger.
  */
 const proofs = { kind: 'proof', test: /^standbys, restores and proofs/ };
+
+/** The lease scenarios from their start (plan package L3g, the test-hooks build): every lease call native. */
+const lease1 = hooked(['--suite=scenarios', '--scenario=segment-lease', '--cuts=1'], /^segment-lease@1$/);
+const kinds1 = hooked(['--suite=scenarios', '--scenario=segment-lease-kinds', '--cuts=1'], /^segment-lease-kinds@1$/);
+const open1 = hooked(['--suite=scenarios', '--scenario=segment-lease-open', '--cuts=1'], /^segment-lease-open@1$/);
+/**
+ * The segment differential's lease check (the test-hooks build): the replay pairs a view's stamps and identities,
+ * so the product publishes the lease the native prepared and every untouched view file must match its base row.
+ */
+const crossRead = { kind: 'proof', test: /^leases, views and publication/, pattern: 'leases, views and publication' };
 
 /** `{ name, edits: [{ file, find, replace }], case }`. */
 export const BUGS = Object.freeze([
@@ -122,7 +134,7 @@ export const BUGS = Object.freeze([
   // (A first R29, the snapshot's fallback to the lock awaited instead of returned, is equivalent: the lock's promise is
   // still pending when the async function returns it, so `return p` and `return await p` settle in the same job.)
   { name: 'R29 an await added: the refusal of a directory that is not a string a job late', edits: [{ file: L, find: '        other => Promise::reject(invalid_arg_type(format!(\n            "The \\"path\\" argument must be of type string or an instance of Buffer or URL. {}",\n            received(other)\n        ))),', replace: '        other => js::value::<W, W>(W::Undefined).then_ok({ let error = invalid_arg_type(format!(\n            "The \\"path\\" argument must be of type string or an instance of Buffer or URL. {}",\n            received(other)\n        )); move |_| Err(error) }).then_ok(|value| Ok(Resolution::Value(to_js_string(&value).to_string_lossy()))),' }], case: jobs(/capturedSessionState: an input with no directory/) },
-  { name: 'R31 drain settles a job late', edits: [{ file: L, find: 'Promise::all_settled(items).then_ok(|settled| {', replace: 'Promise::all_settled(items).then_ok(|settled| Ok(Resolution::Value(settled))).then_ok(|settled| {' }], case: jobs(/drain: aborted before the call/) },
+  { name: 'R31 drain settles a job late', edits: [{ file: L, find: 'Promise::all_settled(items).then_ok(move |settled| {', replace: 'Promise::all_settled(items).then_ok(|settled| Ok(Resolution::Value(settled))).then_ok(move |settled| {' }], case: jobs(/drain: aborted before the call/) },
   // --- maintenance (plan package L3f) ---
   { name: 'M01 the loose-object repack skipped', edits: [{ file: M, find: '                    run(&["repack", "-d", "-q", "--no-write-bitmap-index"]).await?;\n', replace: '' }], case: compaction1 },
   { name: 'M02 the consolidating repack without -a', edits: [{ file: M, find: 'run(&["repack", "-a", "-d", "-q", "--no-write-bitmap-index"]).await?;', replace: 'run(&["repack", "-d", "-q", "--no-write-bitmap-index"]).await?;' }], case: compaction1 },
@@ -141,7 +153,7 @@ export const BUGS = Object.freeze([
   { name: 'M15 maintainLedger answers null while it runs', edits: [{ file: M, find: '                    Some(running) => Resolution::Promise(running),', replace: '                    Some(running) => { let _ = running; Resolution::Value(W::Null) }' }], case: compaction1 },
   { name: 'M16 maintainLedger\'s refusal of a null input worded as a property read', edits: [{ file: M, find: '"Cannot destructure property \'directory\' of \'object null\' as it is null.",', replace: '"Cannot read properties of null (reading \'directory\')",' }], case: jobs(/maintainLedger: a null input/) },
   // --- L3f part 2: the mutating core and the warm family (observe.rs, seams.rs) ---
-  { name: 'W01 a revision without its path', edits: [{ file: O, find: 'if !seq(&file_value, &base.get("path")) {', replace: 'if seq(&file_value, &base.get("path")) {' }], case: warm1 },
+  { name: 'W01 a revision without its path', edits: [{ file: O, find: 'if !seq(&file_value, &base_path) {', replace: 'if seq(&file_value, &base_path) {' }], case: warm1 },
   { name: 'W02 a revision\'s binary flag inverted', edits: [{ file: O, find: 'revision.put("binary", W::Bool(binary));', replace: 'revision.put("binary", W::Bool(!binary));' }], case: warm1 },
   { name: 'W03 an outside change of another origin', edits: [{ file: O, find: '("origin", text("external")),', replace: '("origin", text("outside")),' }], case: warm1 },
   { name: 'W04 a dependency input walked and ingested', edits: [{ file: O, find: 'if INPUT_NAMES.contains(&entry.name.as_str()) {', replace: 'if INPUT_NAMES.contains(&entry.name.as_str()) && false {' }], case: warm1 },
@@ -153,7 +165,7 @@ export const BUGS = Object.freeze([
   { name: 'W10 the listing count off by one', edits: [{ file: O, find: 'let mut files = 0f64;', replace: 'let mut files = 1f64;' }], case: warm1 },
   { name: 'W11 the build marker never written', edits: [{ file: O, find: '&odb::join(&[&root, "observed"]),', replace: '&odb::join(&[&root, "observed-not"]),' }], case: warm1 },
   { name: 'W12 the byte budget not reported', edits: [{ file: O, find: '                        if ingested_bytes > options.max_bytes {\n                            skipped = Some("too-large");', replace: '                        if ingested_bytes > options.max_bytes {\n                            skipped = Some("bytes");' }], case: warm1 },
-  { name: 'W13 the complexity ceiling ignored', edits: [{ file: O, find: 'if !binary && ledger.complexity_whole(&repo, &doc).await? {', replace: 'if !binary && ledger.complexity_whole(&repo, &doc).await? && false {' }], case: warm1 },
+  { name: 'W13 the complexity ceiling ignored', edits: [{ file: O, find: 'None => ledger.complexity_whole(&repo, &doc).await?,', replace: 'None => ledger.complexity_whole(&repo, &doc).await? && false,' }], case: warm1 },
   { name: 'W14 the complexity warning not reported', edits: [{ file: O, find: '                        ledger.complexity_diagnostic("warning", &stored);\n', replace: '' }], case: warm1 },
   { name: 'W15 a restamped observation not stored', edits: [{ file: O, find: '                        repo.db.set(&key("files", &doc.get("id"))?, &doc)?;\n                        latest.set(&row.file, doc);', replace: '                        latest.set(&row.file, doc);' }], case: warm1 },
   { name: 'W16 a first build in the steady batches', edits: [{ file: O, find: '                let batch_rows = if fast && (paths.len() == 0 || restamp) {\n                    ledger.core.initial_install_batch', replace: '                let batch_rows = if fast && (paths.len() == 0 || restamp) {\n                    ledger.core.install_batch' }], case: firstBuild1 },
@@ -165,7 +177,7 @@ export const BUGS = Object.freeze([
   { name: 'V01 deleted files materialized into the standby', edits: [{ file: V, find: '!truthy(&doc.get("published").get("deleted"))', replace: 'truthy(&doc.get("published")) || truthy(&doc.get("published").get("deleted"))' }], case: preview },
   { name: 'V02 the standby loses an executable\'s mode', edits: [{ file: V, find: 'Some(W::Number(mode)) => mode as u32,', replace: 'Some(W::Number(_)) => 0o644,' }], case: prewarm1 },
   { name: 'V03 the standby outside view-standby', edits: [{ file: V, find: 'odb::join(&[&repo.root, "view-standby"])', replace: 'odb::join(&[&repo.root, "view-standbys"])' }], case: prewarm1 },
-  { name: 'V04 a session with a standby prewarmed again', edits: [{ file: V, find: '*known == key && !list.is_empty()', replace: '*known == key && list.is_empty()' }], case: prewarm1 },
+  { name: 'V04 a session with a standby prewarmed again', edits: [{ file: V, find: '*known == key && !list.is_empty());\n            if busy {', replace: '*known == key && list.is_empty());\n            if busy {' }], case: prewarm1 },
   { name: 'V05 the standby limit off by one', edits: [{ file: V, find: '&& (total > STANDBY_LIMIT', replace: '&& (total > STANDBY_LIMIT + 1' }], case: prewarm1 },
   { name: 'V06 a failed prewarm keeps its partial view', edits: [{ file: V, find: '                                        ledger.retire_view(&view);\n', replace: '' }], case: corrupt },
   { name: 'V07 a failed prewarm under another diagnostic phase', edits: [{ file: V, find: '("phase", text("view_standby"))', replace: '("phase", text("view_retire"))' }], case: prewarm1 },
@@ -175,8 +187,8 @@ export const BUGS = Object.freeze([
   { name: 'F01 a restored new file not reconciled', edits: [{ file: F, find: 'if doc.is_none() && !truthy(&entry) {', replace: 'if doc.is_none() {' }], case: restore1 },
   { name: 'F02 an outside operation with another origin', edits: [{ file: F, find: '("origin", text("external"))', replace: '("origin", text("restore"))' }], case: restore1 },
   { name: 'F03 a new document published at sequence 1', edits: [{ file: F, find: 'nullish_or(operation.get("sequence"), W::Number(0.0))', replace: 'nullish_or(operation.get("sequence"), W::Number(1.0))' }], case: restore1 },
-  { name: 'F04 the file epoch not advanced', edits: [{ file: F, find: '                advance_file_epoch(&repo);\n', replace: '' }], case: restore1 },
-  { name: 'F05 an addition reported as a modification', edits: [{ file: F, find: '"added"', replace: '"modified"' }], case: restore1 },
+  { name: 'F04 the file epoch not advanced', edits: [{ file: F, find: '                advance_file_epoch(&repo);\n            }\n            let inputs', replace: '            }\n            let inputs' }], case: restore1 },
+  { name: 'F05 an addition reported as a modification', edits: [{ file: F, find: '} else if !truthy(&expected) {\n                            "added"', replace: '} else if !truthy(&expected) {\n                            "modified"' }], case: restore1 },
   { name: 'F06 a conflict written over', edits: [{ file: F, find: 'if !same(&current, &expected) {', replace: 'if current.is_undefined() && !same(&current, &expected) {' }], case: restore1 },
   { name: 'F07 an executable target written 0644', edits: [{ file: F, find: '                    0o755\n', replace: '                    0o644\n' }], case: restore1 },
   // --- the file-restore proof (L3f, third part: restore.rs) ---
@@ -191,6 +203,34 @@ export const BUGS = Object.freeze([
   { name: 'P09 an unrecorded outside edit not refused', edits: [{ file: F, find: 'if !equal(&before, actual) {', replace: 'if !equal(&before, actual) && before.is_undefined() {' }], case: preview },
   { name: 'P10 the targets inspected outside preview', edits: [{ file: F, find: 'inspect_with(&ctx, &repo, file, preview)', replace: 'inspect_with(&ctx, &repo, file, false)' }], case: preview },
   { name: 'P11 the proof without the revisions identity', edits: [{ file: F, find: '["operations", "files", "runs", "revisions"]', replace: '["operations", "files", "runs"]' }], case: proofs },
+  // --- leases, views and publication (L3g: leases.rs, views.rs, restore.rs) ---
+  { name: 'G01 the lease\'s auxiliary directory misnamed', edits: [{ file: G, find: 'text(&odb::join(&[&repo.root, "context-cache"])),', replace: 'text(&odb::join(&[&repo.root, "context-caches"])),' }], case: lease1 },
+  { name: 'G02 a prepared lease without its file epoch', edits: [{ file: G, find: '                                assign(\n                                    &lease,\n                                    "fileEpoch",\n                                    nullish_or(meta.get("fileEpoch"), W::Number(0.0)),\n                                );\n', replace: '' }], case: lease1 },
+  { name: 'G03 base runs copied eagerly (lazyBaseRuns never set)', edits: [{ file: G, find: 'assign(&lease, "lazyBaseRuns", W::Bool(true));', replace: 'let _ = &lease;' }], case: lease1 },
+  { name: 'G04 the view\'s alternates without their newline', edits: [{ file: G, find: 'let alternates = format!("{}\\n", odb::join(&[&common, "objects"]));', replace: 'let alternates = odb::join(&[&common, "objects"]);' }], case: open1 },
+  { name: 'G05 a dependency input linked past its module overlay', edits: [{ file: G, find: 'Ok(()) => linked = overlay,', replace: 'Ok(()) => { let _ = overlay; }' }], case: lease1 },
+  { name: 'G06 a conflict\'s proposals not stored', edits: [{ file: G, find: 'if !conflicts.is_empty() {\n                // Old readers project every normal revision.', replace: 'if conflicts.is_empty() {\n                // Old readers project every normal revision.' }], case: lease1 },
+  { name: 'G07 a rejected change kept in the receipt', edits: [{ file: G, find: 'if !rejected.contains(file) && !equal(&before, &after) {', replace: 'if !equal(&before, &after) {' }], case: lease1 },
+  { name: 'G08 a rename receipt\'s source published as deleted', edits: [{ file: G, find: '                    moved.insert(path_key(&prop(&from, "path")?));\n', replace: '' }], case: lease1 },
+  { name: 'G09 a claim not recorded', edits: [{ file: G, find: '                    set_field(&mut lease, "executionKind", kind);\n', replace: '                    let _ = kind;\n' }], case: lease1 },
+  { name: 'G10 a cancelled lease\'s cleanup not pending', edits: [{ file: G, find: '                    set_field(&mut lease, "cleanupPending", W::Bool(!cleaned));\n                    if !stopped.is_undefined() {', replace: '                    set_field(&mut lease, "cleanupPending", W::Bool(cleaned));\n                    if !stopped.is_undefined() {' }], case: kinds1 },
+  { name: 'G11 an unstarted cancel not marked before start', edits: [{ file: G, find: '                        set_field(&mut lease, "cancelledBeforeStart", W::Bool(true));\n', replace: '' }], case: kinds1 },
+  // G12 is equivalent under the default: the state tree holds `bases/<token>` pages only with DEVRYAN_LAZY_BASE_RUNS=0,
+  // which the harness strips from every arm (armEnvironment); it is kept to show the survivor.
+  { name: 'G12 a cleaned lease keeps its base pages', edits: [{ file: G, find: 'if let Err(reason) = repo.db.remove(&page.get("key")) {', replace: 'if let Err(reason) = Ok::<(), W>(()) {' }], case: lease1 },
+  { name: 'G13 a cleaned lease keeps its snapshot ref', edits: [{ file: G, find: 'repo.db.release(&ctx, &token)?.await?;', replace: 'let _ = &token;' }], case: lease1 },
+  { name: 'G14 a published view removed instead of parked', edits: [{ file: G, find: '                        .park_view(record, &view)\n', replace: '                        .park_view(record, &format!("{view}-not"))\n' }], case: lease1 },
+  { name: 'G15 a standby adopted with nothing kept', edits: [{ file: V, find: '                        adoption.kept.borrow_mut().insert(file);', replace: '                        nfs::unlink(&target).await?;\n                        let _ = file;' }], case: lease1 },
+  { name: 'G16 a prompt registered without its sequence', edits: [{ file: G, find: '                    ("messageID", input.get("userMessageID")),\n                    ("sequence", W::Number(next(&repo))),\n                    ("origins", W::Object(origins)),\n                ])\n            };', replace: '                    ("messageID", input.get("userMessageID")),\n                    ("sequence", W::Number(0.0)),\n                    ("origins", W::Object(origins)),\n                ])\n            };' }], case: lease1 },
+  { name: 'G17 a child session without its parent generation', edits: [{ file: G, find: '                    record.put("parentGeneration", parent.get("generation"));\n', replace: '' }], case: kinds1 },
+  { name: 'G18 a reviewed effect without its scope', edits: [{ file: G, find: '        set_field(&mut updated, "effectScope", effect_scope);\n', replace: '        let _ = effect_scope;\n' }], case: kinds1 },
+  { name: 'G19 a control publication without its base sequence', edits: [{ file: G, find: '                    ("files", W::Array(Vec::new())),\n                    ("baseSequence", stored.get("baseSequence")),\n                ]);\n                repo.db', replace: '                    ("files", W::Array(Vec::new())),\n                ]);\n                repo.db' }], case: kinds1 },
+  { name: 'G20 a valid termination receipt refused', edits: [{ file: G, find: '|| names.join(",") != "cancelled,confined,exitCode,terminated"', replace: '|| names.join(",") != "cancelled,confined,exitCode"' }], case: lease1 },
+  { name: 'G21 a view base row stamping another file state', edits: [{ file: G, find: '("stamp", text(&mutation_stat_stamp(&stat))),', replace: '("stamp", text(&format!("{}0", mutation_stat_stamp(&stat)))),' }], case: crossRead },
+  { name: 'G22 a view base row with another identity', edits: [{ file: G, find: '("identity", text(&format!("{}:{}", big.dev, big.ino))),', replace: '("identity", text(&format!("{}:{}", big.ino, big.dev))),' }], case: crossRead },
+  { name: 'G23 a materialization row without its document', edits: [{ file: F, find: '                            row.push(("documentID", document.clone()));\n', replace: '' }], case: lease1 },
+  { name: 'G24 published files in reverse order', edits: [{ file: F, find: 'files.sort_by(|(a, _), (b, _)| js(a).units().cmp(js(b).units()));', replace: 'files.sort_by(|(a, _), (b, _)| js(b).units().cmp(js(a).units()));' }], case: lease1 },
+  { name: 'G25 untouched view files not recorded for the standby', edits: [{ file: G, find: '*record.files.borrow_mut() = Some(Rc::new(untouched.borrow().clone()));', replace: 'let _ = (record, untouched);' }], case: lease1 },
   { name: 'R30 the admission check of a snapshot read skipped', edits: [{ file: L, find: '        async_fn(async move {\n            check_execution_admission(&ctx)?;\n            let result = match ledger.read_snapshot', replace: '        async_fn(async move {\n            let result = match ledger.read_snapshot' }], case: jobs(/nativeRemovals: aborted before the call/) },
 ]);
 
@@ -258,7 +298,7 @@ export function main(argv = process.argv.slice(2)) {
     };
     const check = (testCase) => (testCase.kind === 'proof'
       // The proof test reads only the test-hooks build; the plain variable is checked to exist.
-      ? run(process.execPath, ['--import=./scripts/test-isolation-preload.mjs', '--test', '--test-name-pattern=standbys, restores and proofs', SEGMENTS], { cwd: root, env: { ...process.env, [LEDGER_VARIABLE]: hooks, [LEDGER_HOOKS_VARIABLE]: hooks }, timeout: 900_000, killSignal: 'SIGKILL' })
+      ? run(process.execPath, ['--import=./scripts/test-isolation-preload.mjs', '--test', `--test-name-pattern=${testCase.pattern ?? 'standbys, restores and proofs'}`, SEGMENTS], { cwd: root, env: { ...process.env, [LEDGER_VARIABLE]: hooks, [LEDGER_HOOKS_VARIABLE]: hooks }, timeout: 900_000, killSignal: 'SIGKILL' })
       : testCase.kind === 'jobs'
       ? run(process.execPath, ['--import=./scripts/test-isolation-preload.mjs', '--test', JOBS], { cwd: root, env: { ...process.env, [LEDGER_PROBE_VARIABLE]: probe }, timeout: 900_000, killSignal: 'SIGKILL' })
       : run(process.execPath, [SWEEP, testCase.kind === 'hooks' ? `--implementation=native-hooks:${hooks}` : `--implementation=native:${ledger}`, ...testCase.args], { cwd: root, env: process.env, timeout: 900_000, killSignal: 'SIGKILL' }));
@@ -270,7 +310,7 @@ export function main(argv = process.argv.slice(2)) {
       if (!build(kind).ok) throw new Error(`the unchanged ${kind === 'jobs' ? 'probe' : 'devryan-ledger'} does not build`);
       const seen = new Set();
       for (const bug of bugs.filter((entry) => entry.case.kind === kind)) {
-        const key = JSON.stringify(bug.case.args ?? bug.case.kind);
+        const key = JSON.stringify(bug.case.args ?? bug.case.pattern ?? bug.case.kind);
         if (seen.has(key)) continue;
         seen.add(key);
         const baseline = check(bug.case);

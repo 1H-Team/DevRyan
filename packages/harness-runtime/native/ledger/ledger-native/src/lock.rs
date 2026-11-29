@@ -115,7 +115,12 @@ fn publish_lock(lock_path: &str, raw: JsStr, pid: u32) -> Promise<(), W> {
             opened.sync().await?;
             opened.close().await?;
             handle = None;
-            if let Err(error) = nfs::link(&temporary, &lock_path).await {
+            crate::seams::crash_point("owner-lock:before");
+            let linked = nfs::link(&temporary, &lock_path).await;
+            if linked.is_ok() {
+                crate::seams::crash_point("owner-lock:after");
+            }
+            if let Err(error) = linked {
                 // Permission and I/O errors must not silently change publication semantics.
                 if !["ENOSYS", "ENOTSUP", "EOPNOTSUPP"].contains(&code_of(&error).as_str()) {
                     return Err(error);

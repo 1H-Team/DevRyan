@@ -93,6 +93,11 @@ pub fn error_value(error: &IoError) -> W {
     W::Error(Rc::new(made))
 }
 
+/// `process.getuid()` (a synchronous call: no I/O settles).
+pub fn getuid() -> f64 {
+    f64::from(ledger_io::fs::sys::getuid())
+}
+
 /// The `code` of a rejection (`cause.code`), or `""`.
 pub fn code_of(reason: &W) -> String {
     match reason {

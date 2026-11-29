@@ -65,7 +65,7 @@ fn same(current: &W, side: &W) -> bool {
 
 impl Ledger {
     /// `reconcile(repo, selected)`: an async function resolving `{ inputs }`.
-    fn reconcile(
+    pub(super) fn reconcile(
         self: &Rc<Self>,
         ctx: &Ctx,
         repo: &Repo,
@@ -76,6 +76,7 @@ impl Ledger {
             let paths = ledger.active_paths(&ctx, &repo).await?;
             let disabled = ledger.inactive(&ctx, &repo).await?;
             let walk = Rc::new(Walk {
+                excluded: None,
                 classifier: RefCell::new(None),
                 strict: false,
                 inputs: RefCell::new(HashSet::new()),
@@ -137,6 +138,10 @@ impl Ledger {
                             file: file.clone(),
                             operation: operation.clone(),
                             disabled: disabled.clone(),
+                            before_runs: None,
+                            base_entry: W::Undefined,
+                            base_path: W::Undefined,
+                            whole_by_complexity: None,
                         },
                     )
                     .await?;
@@ -357,12 +362,18 @@ fn set_add(set: &mut Vec<W>, value: W) {
 }
 
 /// `materializationTargets`' answer: `{ paths, updates, rows }`, a row
-/// as `(path, before, after)`.
+/// as `(path, before, after)` and its `documentID` (`undefined` where the
+/// row has none) at the same index of `document_ids`.
 struct Targets {
     paths: Rc<Vec<String>>,
     updates: Vec<(JsStr, W)>,
     rows: Vec<(String, W, W)>,
+    document_ids: Vec<W>,
 }
+
+/// `fence(path)` of `materializationTargets`: true withholds the document
+/// (only `settleRevert`, plan package L3h, passes one).
+pub(super) type Fence = Rc<dyn Fn(&W) -> bool>;
 
 impl Ledger {
     /// `projection(repo, doc, disabled, { preview })`: an async function.
@@ -536,14 +547,15 @@ impl Ledger {
         })
     }
 
-    /// `materializationTargets(repo, documents, disabled, { preview })`: an
-    /// async function (no `fence`: only `materialize`, not ported, passes one).
+    /// `materializationTargets(repo, documents, disabled, { fence, preview })`:
+    /// an async function.
     fn materialization_targets(
         self: &Rc<Self>,
         ctx: &Ctx,
         repo: &Repo,
         documents: Vec<W>,
         disabled: Rc<HashSet<JsStr>>,
+        fence: Option<Fence>,
         preview: bool,
     ) -> Promise<Rc<Targets>, W> {
         let (ledger, ctx, repo) = (self.clone(), ctx.clone(), repo.clone());
@@ -551,9 +563,21 @@ impl Ledger {
             let mut paths = Names::default();
             let mut updates: Vec<(JsStr, W)> = Vec::new();
             for doc in &documents {
+                if let Some(fence) = &fence
+                    && truthy(&doc.get("published"))
+                    && fence(&prop(&doc.get("published"), "path")?)
+                {
+                    continue;
+                }
                 let after = ledger
                     .projection(&ctx, &repo, doc, &disabled, preview)
                     .await?;
+                if let Some(fence) = &fence
+                    && truthy(&after)
+                    && fence(&after.get("path"))
+                {
+                    continue;
+                }
                 let published = doc.get("published");
                 if truthy(&published) {
                     paths.add(&path_key(&published.get("path")));
@@ -575,6 +599,7 @@ impl Ledger {
                 .active_paths_for(&ctx, &repo, paths.clone(), Rc::new(updates.clone()))
                 .await?;
             let mut rows = Vec::new();
+            let mut document_ids = Vec::new();
             // port: for-of over an awaited value
             for file in paths.iter() {
                 let winner = winners
@@ -586,14 +611,144 @@ impl Ledger {
                     or_null(winner)
                 };
                 let before = Ledger::inspect_with(&ctx, &repo, file, preview).await?;
-                // `documentID` (the winner's, with an `after`) is read only by `materialize`.
+                // `...(after && winners.get(file) ? { documentID: winners.get(file).id } : {})`.
+                let document = match winners.get(file) {
+                    Some(doc) if truthy(&after) => doc.get("id"),
+                    _ => W::Undefined,
+                };
                 rows.push((file.clone(), before, after));
+                document_ids.push(document);
             }
             Ok(Resolution::Value(Rc::new(Targets {
                 paths,
                 updates,
                 rows,
+                document_ids,
             })))
+        })
+    }
+
+    /// `materialize(repo, documents, accept, { fence })`: an async function
+    /// resolving the published files `{ path, status }`, sorted by path.
+    /// `accept` is called with them before the commit (`await accept?.(files)`).
+    pub(super) fn materialize(
+        self: &Rc<Self>,
+        ctx: &Ctx,
+        repo: &Repo,
+        documents: Vec<W>,
+        accept: Option<Rc<dyn Fn(W) -> crate::Ret>>,
+        fence: Option<Fence>,
+    ) -> WPromise {
+        let (ledger, ctx, repo) = (self.clone(), ctx.clone(), repo.clone());
+        async_fn(async move {
+            let disabled = ledger.inactive(&ctx, &repo).await?;
+            let targets = ledger
+                .materialization_targets(&ctx, &repo, documents, disabled, fence, false)
+                .await?;
+            for (document, doc) in &targets.updates {
+                repo.db.set(&W::String(document.clone()), doc)?;
+            }
+            let mut rows: Vec<(String, W, W, W)> = Vec::new();
+            for (index, (file, before, after)) in targets.rows.iter().enumerate() {
+                if !equal(before, after) {
+                    rows.push((
+                        file.clone(),
+                        before.clone(),
+                        after.clone(),
+                        targets.document_ids[index].clone(),
+                    ));
+                }
+            }
+            if !rows.is_empty() {
+                let id = crate::seams::draw_uuid("materialization");
+                let values = rows
+                    .iter()
+                    .map(|(file, before, after, document)| {
+                        let mut row = vec![
+                            ("path", text(file)),
+                            ("before", before.clone()),
+                            ("after", after.clone()),
+                        ];
+                        if !document.is_undefined() {
+                            row.push(("documentID", document.clone()));
+                        }
+                        object(row)
+                    })
+                    .collect();
+                repo.db
+                    .set_list(
+                        &ctx,
+                        &text(&format!("materializations/{id}")),
+                        crate::store::Values::Array(values),
+                        false,
+                        0.0,
+                        None,
+                    )
+                    .await?;
+                repo.db.set(
+                    &text("materialization.json"),
+                    &object(vec![("id", text(&id))]),
+                )?;
+                advance_file_epoch(&repo);
+            }
+            let mut files: Vec<(String, &'static str)> = rows
+                .iter()
+                .map(|(file, before, after, _)| {
+                    let status = if !truthy(before) {
+                        "added"
+                    } else if !truthy(after) {
+                        "deleted"
+                    } else {
+                        "modified"
+                    };
+                    (file.clone(), status)
+                })
+                .collect();
+            // `left.path < right.path`: UTF-16 code unit order.
+            files.sort_by(|(a, _), (b, _)| js(a).units().cmp(js(b).units()));
+            let files = W::Array(
+                files
+                    .into_iter()
+                    .map(|(file, status)| {
+                        object(vec![("path", text(&file)), ("status", text(status))])
+                    })
+                    .collect(),
+            );
+            // Commit the result and decision in the same durable intent as its writes.
+            // Recovery must not rediscover an empty diff and lose the original receipt.
+            match &accept {
+                Some(accept) => {
+                    super::super::await_call(accept(files.clone())).await?;
+                }
+                None => super::super::await_undefined().await?,
+            }
+            let meta = repo.meta.borrow().clone();
+            repo.db.set(&text("meta.json"), &meta)?;
+            // Snapshot readers answer from the tree before this intent until it is
+            // applied (readSnapshot); only while this owner applies it.
+            if !rows.is_empty()
+                && let Some(tree) = repo.db.tree()
+                && !repo.snapshot
+            {
+                let mut materializing = ledger.materializing.borrow_mut();
+                materializing.retain(|(root, _)| *root != repo.root);
+                materializing.push((repo.root.clone(), tree));
+            }
+            let outcome: Result<(), W> = async {
+                repo.db.commit(&ctx, None).await?;
+                ledger.recover(&ctx, repo.clone()).await?;
+                Ok(())
+            }
+            .await;
+            // finally
+            if !rows.is_empty() {
+                ledger
+                    .materializing
+                    .borrow_mut()
+                    .retain(|(root, _)| *root != repo.root);
+            }
+            outcome?;
+            Ok(Resolution::Value(files))
         })
     }
 
@@ -800,7 +955,14 @@ impl Ledger {
             }
             let disabled = Rc::new(disabled);
             let targets = ledger
-                .materialization_targets(&ctx, &repo, selected.clone(), disabled.clone(), true)
+                .materialization_targets(
+                    &ctx,
+                    &repo,
+                    selected.clone(),
+                    disabled.clone(),
+                    None,
+                    true,
+                )
                 .await?;
             for doc in &selected {
                 let revisions = ledger.revisions_for(&ctx, &repo, &doc.get("id")).await?;
