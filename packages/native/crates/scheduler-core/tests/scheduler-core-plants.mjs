@@ -8,10 +8,10 @@ import { fileURLToPath } from 'node:url';
 const CRATE = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
 
 /** The scenarios the plants are judged on; the unchanged build reproduces each whole. */
-export const PLANT_SCENARIOS = Object.freeze(['F1-fanout-1', 'F1-fanout-8', 'F1-fanout-8-same-prompt', 'F2-fanout-64-roots', 'F3-running-then-16', 'duplicate-after-start', 'F5-slow-save', 'F4-failures-and-submits', 'F7-restart-recovery', 'restart-mixed crash at save 9 durable', 'F6-failing-admission-save', 'wait-then-shutdown', 'shutdown-with-timers', 'restart-starting-lease-retry', 'F10-auto-resume', 'F11-handoff', 'cancel-running', 'cancel-abort-timeout', 'acknowledge-retry', 'F8-runtime-restart', 'F8-deferred-launches', 'operator-stop', 'handoff-clear', 'operator-stop-read', 'provider-recovery-continuation', 'native-prompt-context', 'F9-prerequisites', 'run-cleanup-backoff', 'persistence-stall-deadline', 'retry-transport-recovery']);
+export const PLANT_SCENARIOS = Object.freeze(['F1-fanout-1', 'F1-fanout-8', 'F1-fanout-8-same-prompt', 'F2-fanout-64-roots', 'F3-running-then-16', 'duplicate-after-start', 'F5-slow-save', 'F4-failures-and-submits', 'F7-restart-recovery', 'restart-mixed crash at save 9 durable', 'F6-failing-admission-save', 'wait-then-shutdown', 'shutdown-with-timers', 'restart-starting-lease-retry', 'F10-auto-resume', 'F11-handoff', 'cancel-running', 'cancel-abort-timeout', 'acknowledge-retry', 'F8-runtime-restart', 'F8-deferred-launches', 'operator-stop', 'handoff-clear', 'operator-stop-read', 'provider-recovery-continuation', 'native-prompt-context', 'F9-prerequisites', 'run-cleanup-backoff', 'persistence-stall-deadline', 'retry-transport-recovery', 'provider-recovery-expiry', 'auto-resume-opt-out', 'auto-resume-child-cancel', 'required-checks', 'persistence-observation']);
 
 /** The scheduler test files the plants also run on (recorded once; their cases reproduce or stay partial unchanged). */
-export const PLANT_TESTS = Object.freeze(['./scheduler.actions.test.js', './scheduler.wait.test.js', './scheduler.lease.test.js', './scheduler.recovery.test.js', './scheduler.auto-resume.test.js', './native-job-segments.test.js', './native-job-tombstones.test.js']);
+export const PLANT_TESTS = Object.freeze(['./scheduler.actions.test.js', './scheduler.wait.test.js', './scheduler.lease.test.js', './scheduler.recovery.test.js', './scheduler.auto-resume.test.js', './native-job-segments.test.js', './native-job-tombstones.test.js', './scheduler.objective-retention.test.js']);
 
 /** One bug each: [id, file under src, exact text, replacement, `<scenario>:<check or rule>` that must catch it]. */
 export const PLANTED_BUGS = Object.freeze([
@@ -79,10 +79,17 @@ export const PLANTED_BUGS = Object.freeze([
   ['stall-reasons-swapped', 'core.rs', 'V::str(if expired { "task_deadline" } else { "owner_progress_timeout" })', 'V::str(if expired { "owner_progress_timeout" } else { "task_deadline" })', 'persistence-stall-deadline:value'],
   ['transport-revision-skipped', 'core.rs', '!normalized.get("revision").same(&V::Num(expected + 1.0))', '!normalized.get("revision").same(&V::Num(expected + 2.0))', 'retry-transport-recovery:order'],
   ['handoff-lock-admits-grouped-work', 'core.rs', 'if !input.get("dispatchGroupId").is_nullish() && s.handoff_locks.borrow().has(&js_str(&input.get("rootSessionId"))) {', 'if false && !input.get("dispatchGroupId").is_nullish() && s.handoff_locks.borrow().has(&js_str(&input.get("rootSessionId"))) {', 'F11-handoff:order'],
+  ['declared-without-receipts', 'objectives.rs', '            props.set("requiredCheckReceipts", V::array(Vec::new()));\n', '', 'scheduler.objective-retention.test.js:value'],
+  ['discard-count-off', 'objectives.rs', 'done(V::object(vec![("removed", V::Num(removed.len() as f64))]))', 'done(V::object(vec![("removed", V::Num(removed.len() as f64 + 1.0))]))', 'native-job-tombstones.test.js:value'],
+  ['child-assignment-earliest', 'core.rs', 'at > before || (at == before && num(&task.get("sequence"), "sequence") > num(&prior.get("sequence"), "sequence"))', 'at < before || (at == before && num(&task.get("sequence"), "sequence") > num(&prior.get("sequence"), "sequence"))', 'provider-recovery-expiry:value'],
+  ['opt-out-reason-wrong', 'resume.rs', 'inner.disable_auto_resume_locked(task, previous, "user")', 'inner.disable_auto_resume_locked(task, previous, "cancelled")', 'auto-resume-opt-out:value'],
+  ['disable-generation-off', 'resume.rs', 'let generation = num(&base.get("cancelGeneration"), "cancelGeneration") + if present { 1.0 } else { 0.0 };', 'let generation = num(&base.get("cancelGeneration"), "cancelGeneration") + if present { 2.0 } else { 0.0 };', 'auto-resume-child-cancel:value'],
+  ['receipt-acceptance-inverted', 'objectives.rs', '            done(V::Bool(accepted))\n', '            done(V::Bool(!accepted))\n', 'required-checks:value'],
+  ['segment-phase-inverted', 'core.rs', 'let terminal = phase.is_str("acknowledge");', 'let terminal = !phase.is_str("acknowledge");', 'native-job-tombstones.test.js:order'],
 ]);
 
 /** Each planting site must exist exactly once (a Rust-free check the native contract test runs). */
-const CORE_FILES = new Set(['resume.rs', 'proofs.rs', 'acknowledge.rs', 'cancel.rs', 'restart.rs', 'handoff.rs', 'operator_stop.rs', 'claims.rs', 'prompt_context.rs', 'run_cleanup.rs', 'prerequisites.rs']);
+const CORE_FILES = new Set(['objectives.rs', 'resume.rs', 'proofs.rs', 'acknowledge.rs', 'cancel.rs', 'restart.rs', 'handoff.rs', 'operator_stop.rs', 'claims.rs', 'prompt_context.rs', 'run_cleanup.rs', 'prerequisites.rs']);
 export const plantFile = (file) => (CORE_FILES.has(file) ? path.join('core', file) : file);
 
 export function plantingProblems(read = (file) => readFileSync(path.join(CRATE, 'src', plantFile(file)), 'utf8')) {

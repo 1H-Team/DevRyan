@@ -140,7 +140,23 @@ impl Sched {
                 return done(clone_task(&task));
             }
             if is_terminal(&task) {
-                refuse("cancelling a terminal task (no recorded case reaches it)");
+                // A parked result's automatic resume is switched off instead (scheduler.js:2635-2643).
+                let (inner, key) = (s.clone(), id.clone());
+                let operation: Op = Box::new(move || {
+                    Ok(async_fn(async move {
+                        let current = inner.tasks.borrow().get(&key);
+                        let envelope = inner.result_envelopes.borrow().get(&key);
+                        if let (Some(current), Some(envelope)) = (current, envelope)
+                            && devryan_scheduler_policy::auto_resume::is_auto_resume_active(&tree(&envelope))
+                        {
+                            inner.disable_auto_resume_locked(current, envelope, "cancelled").await?; // await scheduler.js:2642
+                        }
+                        done(V::Undef)
+                    }))
+                });
+                s.run_exclusive(operation)?.await?; // await scheduler.js:2636
+                let current = s.tasks.borrow().get(&id);
+                return done(clone_task(&current.unwrap_or(task)));
             }
             let owner = owner_slot.borrow().clone().expect("an owner for a live task");
             if task.get("status").is_str("queued") {

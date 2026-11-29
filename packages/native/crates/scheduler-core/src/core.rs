@@ -35,6 +35,7 @@ mod acknowledge;
 mod cancel;
 mod claims;
 mod handoff;
+mod objectives;
 mod operator_stop;
 mod prerequisites;
 mod prompt_context;
@@ -497,6 +498,7 @@ impl Core {
         let Some(sched) = self.schedulers.borrow().get(&c).cloned() else {
             refuse("a member of a construction that threw")
         };
+        let arg = |index: usize| args.get(index).cloned().unwrap_or(V::Undef);
         match member {
             "initialize" => sched.initialize_member(args.first().cloned().unwrap_or(V::Undef)),
             "submit" => sched.submit(args.first().cloned().unwrap_or(V::Undef), args.get(1).cloned().unwrap_or(V::Undef)),
@@ -506,6 +508,19 @@ impl Core {
             )),
             "readNativeJobInputDispositions" => Ok(V::Promise(sched.read_native_job_input_dispositions())),
             "getDiagnostics" => sched.get_diagnostics(),
+            "declareObjectiveChecks" => Ok(V::Promise(sched.declare_objective_checks(arg(0), arg(1), arg(2), arg(3)))),
+            "discardObjectiveChecks" => Ok(V::Promise(sched.discard_objective_checks(arg(0), arg(1)))),
+            "getObjectiveRequiredChecks" => sched.get_objective_required_checks(arg(0)),
+            "getRequiredCheckTasks" => Ok(sched.get_required_check_tasks(arg(0), arg(1))),
+            "getRequiredCheckTask" => Ok(sched.get_required_check_task(arg(0), arg(1))),
+            "recordRequiredChecks" => Ok(V::Promise(sched.record_required_checks(arg(0), arg(1), arg(2), arg(3)))),
+            "recordRequiredCheck" => Ok(V::Promise(sched.record_required_checks(arg(0), arg(1), V::array(vec![arg(2)]), arg(3)))),
+            "getSnapshot" => Ok(sched.get_snapshot()),
+            "verifyNativeJobSegment" => Ok(V::Promise(sched.verify_native_job_segment(arg(0))?)),
+            "cancelAutoResumeForSession" => Ok(V::Promise(sched.cancel_auto_resume_for_session(arg(0), arg(1)))),
+            "setResultAutoResume" => Ok(V::Promise(sched.set_result_auto_resume(arg(0), arg(1)))),
+            "childAttempt" => Ok(sched.child_attempt(arg(0), arg(1))),
+            "getChildAssignment" => Ok(sched.get_child_assignment(arg(0), arg(1))),
             "withNativePromptContext" => Ok(V::Promise(
                 sched.with_native_prompt_context(args.first().cloned().unwrap_or(V::Undef), args.get(1).cloned().unwrap_or(V::Undef)),
             )),
@@ -574,6 +589,13 @@ const PERSISTENCE_PHASES: [&str; 14] = [
     "commit_confirm",
 ];
 
+/// A task waiter (`{ resolve, reject }` with its wait-slice timer, scheduler.js:2873-2931).
+struct Waiter {
+    resolvers: devryan_js_layer::jobs::Resolvers<V, V>,
+    timer: RefCell<Option<V>>,
+    settled: Cell<bool>,
+}
+
 struct Owner {
     timer: RefCell<V>,
     attention: Cell<bool>,
@@ -596,6 +618,8 @@ pub struct Sched {
     /// `providerRecoveryContinuationClaims` (core/claims.rs) and its lease.
     claims: RefCell<OMap<(V, f64)>>,
     continuation_lease_ms: f64,
+    /// `objectiveChecks` (core/objectives.rs).
+    objective_checks: RefCell<OMap<V>>,
     dispatch_paused: Cell<i64>,
     runtime_unavailable: Cell<bool>,
     deferred_dispatches: RefCell<OMap<(V, &'static str)>>,
@@ -635,7 +659,7 @@ pub struct Sched {
     starting_lease_timers: RefCell<OMap<V>>,
     reconciliation_retry_timers: RefCell<OMap<V>>,
     reconciliation_retry_ms: f64,
-    task_waiters: RefCell<HashMap<JsStr, Vec<devryan_js_layer::jobs::Resolvers<V, V>>>>,
+    task_waiters: RefCell<HashMap<JsStr, Vec<Rc<Waiter>>>>,
     initialized: Cell<bool>,
     activated: Cell<bool>,
     shut_down: Cell<bool>,
@@ -833,6 +857,7 @@ impl Sched {
             run_cleanup_timers: RefCell::new(OMap::default()),
             claims: RefCell::new(OMap::default()),
             continuation_lease_ms,
+            objective_checks: RefCell::new(OMap::default()),
             dispatch_paused: Cell::new(0),
             runtime_unavailable: Cell::new(false),
             deferred_dispatches: RefCell::new(OMap::default()),
@@ -1002,11 +1027,21 @@ impl Sched {
             order.partial_cmp(&0.0).unwrap_or(std::cmp::Ordering::Equal)
         });
         let envelopes: Vec<V> = envelopes.iter().map(|envelope| V::from_tree(&tree(envelope))).collect();
-        V::object(vec![
-            ("version", V::Num(1.0)),
-            ("tasks", V::array(tasks.iter().map(clone_task).collect())),
-            ("resultEnvelopes", V::array(envelopes)),
-        ])
+        // scheduler.js:408: the objective checks, structured-cloned, when there are any.
+        let objectives: Vec<V> = self
+            .objective_checks
+            .borrow()
+            .values()
+            .iter()
+            .map(|record| V::from_tree(&tree(record)))
+            .collect();
+        let mut fields = vec![("version", V::Num(1.0))];
+        if !objectives.is_empty() {
+            fields.push(("objectiveChecks", V::array(objectives)));
+        }
+        fields.push(("tasks", V::array(tasks.iter().map(clone_task).collect())));
+        fields.push(("resultEnvelopes", V::array(envelopes)));
+        V::object(fields)
     }
 
     /// `persistLocked()` (scheduler.js:516-635).
@@ -1066,6 +1101,11 @@ impl Sched {
                 if !kept.is_empty() {
                     state.set(list, V::array(kept));
                 }
+            }
+            // The objective checks the compaction keeps are the snapshot's own as well (persistence.js:215).
+            let owned = snapshot.get("objectiveChecks").items();
+            if !owned.is_empty() && state.get("objectiveChecks").items().len() == owned.len() {
+                state.set("objectiveChecks", V::array(owned));
             }
             if compaction.get("overLimit").truthy() {
                 return Err(s.error(
@@ -1879,8 +1919,9 @@ impl Sched {
                     create_error: &create_error,
                 };
                 let ledger = V::from_tree(&pol(devryan_scheduler_policy::codec::decode_ledger_snapshot(&tree(&loaded), &options))?);
-                if has_length(&ledger.get("objectiveChecks")) {
-                    refuse("a saved ledger with objective checks");
+                // scheduler.js:2326: the saved objective checks, each structured-cloned (the tree copy is that clone).
+                for record in ledger.get("objectiveChecks").items() {
+                    s.objective_checks.borrow_mut().set(objectives::objective_key(&record)?, record);
                 }
                 // decodeLedgerSnapshot spreads each loaded task (codec.js:56-65, `{ ...value }`), so its nested objects
                 // are the loaded ones; cloneTask then copies only its own fields. The policy's tree result is put
@@ -1911,11 +1952,13 @@ impl Sched {
             }
             let tasks = s.tasks.borrow().values();
             let envelopes = s.result_envelopes.borrow().values();
-            *s.committed_read_state.borrow_mut() = V::object(vec![
-                ("version", V::Num(1.0)),
-                ("tasks", V::array(tasks)),
-                ("resultEnvelopes", V::array(envelopes)),
-            ]);
+            let mut read_state = vec![("version", V::Num(1.0))];
+            let objectives = s.objective_checks.borrow().values();
+            if !objectives.is_empty() {
+                read_state.push(("objectiveChecks", V::array(objectives)));
+            }
+            read_state.extend([("tasks", V::array(tasks)), ("resultEnvelopes", V::array(envelopes))]);
+            *s.committed_read_state.borrow_mut() = V::object(read_state);
             s.initialized.set(true);
             done(V::Undef)
         })
@@ -2276,13 +2319,7 @@ impl Sched {
             } else {
                 None
             };
-            for key in [
-                "priorTaskId",
-                "transportRecovery",
-                "approvedPlanRef",
-                "requiredChecks",
-                "requiredCheckCorrections",
-            ] {
+            for key in ["priorTaskId", "transportRecovery", "approvedPlanRef"] {
                 if internal.is_none() && !input.get(key).is_nullish() {
                     refuse(&format!("a submission with {key}"));
                 }
@@ -2570,6 +2607,126 @@ impl Sched {
         Ok(V::array(list))
     }
 
+    /// The tasks a read sees: the committed state's during an uncommitted write, the live map otherwise.
+    fn read_tasks(&self) -> Vec<V> {
+        if self.uncommitted_read.get() {
+            self.committed_read_state.borrow().get("tasks").items()
+        } else {
+            self.tasks.borrow().values()
+        }
+    }
+
+    /// The member `childAttempt(childSessionId, directory)` (scheduler.js:4332-4341).
+    fn child_attempt(&self, child: V, directory: V) -> V {
+        if !self.initialized.get() {
+            return V::object(vec![("state", V::str("unknown"))]);
+        }
+        let mut owned = false;
+        for task in self.read_tasks() {
+            if !task.get("childSessionId").same(&child) || !task.get("directory").same(&directory) {
+                continue;
+            }
+            if is_active(&task) && task.get("leaseToken").truthy() {
+                return V::object(vec![("taskId", task.get("taskId")), ("leaseToken", task.get("leaseToken"))]);
+            }
+            owned = true;
+        }
+        if owned { V::object(vec![("state", V::str("none"))]) } else { V::Null }
+    }
+
+    /// The member `getChildAssignment(childSessionId, directory)` (scheduler.js:4343-4351).
+    fn get_child_assignment(&self, child: V, directory: V) -> V {
+        let mut latest: Option<V> = None;
+        for task in self.read_tasks() {
+            if !task.get("childSessionId").same(&child) || !task.get("directory").same(&directory) {
+                continue;
+            }
+            if is_active(&task) {
+                return clone_task(&task);
+            }
+            let newer = match &latest {
+                None => true,
+                Some(prior) => {
+                    let (at, before) = (num(&task.get("createdAt"), "createdAt"), num(&prior.get("createdAt"), "createdAt"));
+                    at > before || (at == before && num(&task.get("sequence"), "sequence") > num(&prior.get("sequence"), "sequence"))
+                }
+            };
+            if newer {
+                latest = Some(task);
+            }
+        }
+        latest.map_or(V::Null, |task| clone_task(&task))
+    }
+
+    /// The member `verifyNativeJobSegment(input)` (scheduler.js:4390-4410): its promise, unawaited.
+    fn verify_native_job_segment(self: &Rc<Self>, input: V) -> R<P> {
+        let inner = self.clone();
+        let operation: Op = Box::new(move || {
+            let invalid = || Err(inner.error("native_managed_job_scope_invalid", "Native job segment ownership is unavailable".into()));
+            if !matches!(input, V::Obj(_)) {
+                refuse("verifyNativeJobSegment without a plain object");
+            }
+            let id = input.get("taskId");
+            let key = if matches!(id, V::Str(_)) { Some(js_str(&id)) } else { None };
+            let task = key.as_ref().and_then(|key| inner.find_task(key));
+            let envelope = key.as_ref().and_then(|key| inner.find_envelope(key));
+            let segment = task.as_ref().and_then(|task| {
+                task.get("nativeJobSegments").items().into_iter().find(|row| {
+                    row.get("jobID").same(&input.get("jobID"))
+                        && row.get("notificationID").same(&input.get("notificationID"))
+                        && row.get("messageID").same(&input.get("messageID"))
+                })
+            });
+            let phase = input.get("phase");
+            let terminal = phase.is_str("acknowledge");
+            let cancelling = phase.is_str("cancelSegment") || phase.is_str("cancelTask");
+            let (Some(task), Some(segment)) = (task, segment) else { return invalid() };
+            let state = segment.get("state");
+            let one_of = |value: &V, names: &[&str]| names.iter().any(|name| value.is_str(name));
+            let bad = !inner.initialized.get()
+                || inner.shut_down.get()
+                || !task.get("executionBackend").is_str("native-job")
+                || !task.get("leaseToken").same(&input.get("leaseToken"))
+                || !input.get("leaseToken").truthy()
+                || !task.get("directory").same(&input.get("directory"))
+                || !task.get("rootSessionId").same(&input.get("rootSessionId"))
+                || !task.get("childSessionId").same(&input.get("sessionID"))
+                || ["providerId", "modelId", "agent", "variant"]
+                    .iter()
+                    .any(|field| !task.get(field).same(&input.get(field)))
+                || !one_of(&phase, &["prepare", "activate", "cancelSegment", "cancelTask", "acknowledge"])
+                || (terminal
+                    && (!is_terminal(&task)
+                        || envelope
+                            .as_ref()
+                            .is_none_or(|envelope| !envelope.get("envelopeId").same(&input.get("envelopeID")))
+                        || !segment.get("completion").truthy()))
+                || (!terminal
+                    && (!(task.get("status").is_str("starting") || task.get("status").is_str("running"))
+                        || (!cancelling
+                            && (inner.cancellation_owners.borrow().has(&task_id(&task)) || inner.cancellation_promises.borrow().has(&task_id(&task))))))
+                || (phase.is_str("prepare") && !one_of(&state, &["reserved", "prepared"]))
+                || (phase.is_str("activate") && !one_of(&state, &["prepared", "accepted", "uncertain"]));
+            if bad {
+                return invalid();
+            }
+            let mut fields = vec![("task", clone_task(&task)), ("segment", V::from_props(segment.spread()))];
+            if let Some(envelope) = &envelope {
+                fields.push(("envelopeID", envelope.get("envelopeId")));
+            }
+            Ok(jobs::value(V::object(fields)))
+        });
+        self.run_exclusive(operation)
+    }
+
+    /// The member `getSnapshot()` (scheduler.js:4500-4505).
+    fn get_snapshot(&self) -> V {
+        if !self.uncommitted_read.get() {
+            return self.snapshot_locked();
+        }
+        refuse("getSnapshot during an uncommitted read (no recorded case reaches it)")
+    }
+
     fn get_task(&self, id: &V) -> V {
         let key = if matches!(id, V::Str(_)) { Some(js_str(id)) } else { None };
         let found = if self.uncommitted_read.get() {
@@ -2736,7 +2893,7 @@ impl Sched {
             s.native_completion_failures.borrow_mut().clear();
             s.clear_admission_retry()?;
             let error = s.error("scheduler_shut_down", "managed orchestration scheduler is shut down".into());
-            let waiters: Vec<Vec<devryan_js_layer::jobs::Resolvers<V, V>>> = s.task_waiters.borrow_mut().drain().map(|(_, list)| list).collect();
+            let waiters: Vec<Vec<Rc<Waiter>>> = s.task_waiters.borrow_mut().drain().map(|(_, list)| list).collect();
             if waiters.len() > 1 {
                 refuse("shutdown with waiters on several tasks (their rejection order is the Map's)");
             }
@@ -3012,11 +3169,21 @@ impl Sched {
         if matches!(options, V::Null) {
             refuse("waitForTask with null options (a TypeError at destructuring)");
         }
-        if !options.is_nullish() && (!self.member(&options, "signal").is_nullish() || !matches!(self.member(&options, "timeoutMs"), V::Undef)) {
-            refuse("waitForTask with a signal or a timeout");
+        let (signal, timeout) = if options.is_nullish() {
+            (V::Undef, V::Undef)
+        } else {
+            (self.member(&options, "signal"), self.member(&options, "timeoutMs"))
+        };
+        if !signal.is_nullish() {
+            refuse("waitForTask with a signal");
         }
         let s = self.clone();
         Ok(V::Promise(async_fn(async move {
+            let timeout_ms = match timeout {
+                V::Undef => None,
+                V::Num(ms) if ms.is_finite() && ms > 0.0 => Some(ms),
+                _ => return Err(V::error("RangeError", "timeoutMs must be a positive finite number".to_string(), Props::new())),
+            };
             s.ensure_initialized().await?; // await scheduler.js:2859
             if s.shut_down.get() {
                 return Err(s.error("scheduler_shut_down", "managed orchestration scheduler is shut down".into()));
@@ -3031,18 +3198,43 @@ impl Sched {
             }
             // `await new Promise(…)`: the waiter registers synchronously after the terminal check.
             let (promise, resolvers) = Promise::<V, V>::with_resolvers();
-            s.task_waiters.borrow_mut().entry(key).or_default().push(resolvers);
+            let waiter = Rc::new(Waiter {
+                resolvers,
+                timer: RefCell::new(None),
+                settled: Cell::new(false),
+            });
+            s.task_waiters.borrow_mut().entry(key.clone()).or_default().push(waiter.clone());
+            if timeout_ms.is_some() {
+                refuse("waitForTask with a timeout (its wait slice; no compared case reaches it)");
+            }
             let value = promise.await?; // await scheduler.js:2872
             done(value)
         })))
     }
 
     /// `notifyTaskWaiters(task)` (scheduler.js:670).
-    fn notify_task_waiters(&self, task: &V) {
+    fn notify_task_waiters(&self, task: &V) -> R<()> {
         let waiters = self.task_waiters.borrow_mut().remove(&task_id(task));
         for waiter in waiters.unwrap_or_default() {
-            waiter.fulfill(clone_task(task));
+            self.settle_waiter(&waiter, Ok(clone_task(task)))?;
         }
+        Ok(())
+    }
+
+    /// `settle(callback, value)` of a task waiter (scheduler.js:2882-2888): once, its wait-slice timer cleared first.
+    fn settle_waiter(&self, waiter: &Waiter, outcome: R<V>) -> R<()> {
+        if waiter.settled.replace(true) {
+            return Ok(());
+        }
+        let timer = waiter.timer.borrow_mut().take();
+        if let Some(timer) = timer {
+            self.cancel(timer)?;
+        }
+        match outcome {
+            Ok(value) => waiter.resolvers.fulfill(value),
+            Err(error) => waiter.resolvers.reject(error),
+        }
+        Ok(())
     }
 
     // -------------------------------------------------------------- completion
@@ -3264,7 +3456,7 @@ impl Sched {
             if s.tasks.borrow().has(&id) {
                 s.queue_task_publication(&next)?;
             }
-            s.notify_task_waiters(&next);
+            s.notify_task_waiters(&next)?;
             // notifyResultCollectionWaiters: no collection waiter exists (those waits are not ported, and refused).
             done(V::Undef)
         })

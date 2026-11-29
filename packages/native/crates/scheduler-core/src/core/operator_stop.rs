@@ -58,8 +58,9 @@ impl Sched {
                     inner.clear_operator_stop_expiry(&id)?;
                     if is_terminal(&next) {
                         let envelope = inner.result_envelopes.borrow().get(&id);
-                        if envelope.is_some_and(|envelope| devryan_scheduler_policy::auto_resume::is_auto_resume_active(&super::tree(&envelope))) {
-                            refuse("an accepted stop switching a parked result's auto-resume off (no recorded case reaches it)");
+                        if let Some(envelope) = envelope.filter(|envelope| devryan_scheduler_policy::auto_resume::is_auto_resume_active(&super::tree(envelope)))
+                        {
+                            inner.disable_auto_resume_locked(next.clone(), envelope, "cancelled").await?; // await scheduler.js:4172
                         }
                     } else {
                         inner.schedule_task_deadline(&next)?;

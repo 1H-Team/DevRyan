@@ -1143,3 +1143,194 @@ impl Sched {
         })
     }
 }
+
+impl Sched {
+    /// `disableAutoResumeLocked(task, envelope, reason)` (scheduler.js:1413-1435): the parked result's automatic
+    /// resume switched off (its probe released, its timer cleared), committed; resolves the new state.
+    pub(super) fn disable_auto_resume_locked(self: &Rc<Self>, task: V, envelope: V, reason: &'static str) -> P {
+        let s = self.clone();
+        async_fn(async move {
+            let state = envelope.get("autoResume");
+            let target = state.get_opt("target");
+            if target.truthy() {
+                s.clear_provider_probe_locked(&target.get("providerId"), &s.owner_key_for(&task.get("rootSessionId")), &task.get("taskId"))?;
+            }
+            s.clear_auto_resume_timer(&task_id(&task))?;
+            let present = !state.is_nullish();
+            let base = if present {
+                state.clone()
+            } else {
+                V::from_tree(&pol(auto_resume::initial_auto_resume_state(
+                    &Value::Number(s.now()?),
+                    &Value::Bool(false),
+                    &tree(&envelope.get("providerResetAt")),
+                    &Value::Undefined,
+                    &Value::Undefined,
+                ))?)
+            };
+            let generation = num(&base.get("cancelGeneration"), "cancelGeneration") + if present { 1.0 } else { 0.0 };
+            let revision = if present { num(&state.get("revision"), "revision") + 1.0 } else { 1.0 };
+            let next = with(
+                &base,
+                vec![
+                    ("enabled", V::Bool(false)),
+                    ("state", V::str("cancelled")),
+                    ("reason", V::str(reason)),
+                    ("cancelGeneration", V::Num(generation)),
+                    ("nextAttemptAt", V::Null),
+                    ("revision", V::Num(revision)),
+                ],
+            );
+            let updated = with(&envelope, vec![("autoResume", next.clone())]);
+            s.commit_envelope_update_locked(envelope, updated).await?; // await scheduler.js:1433
+            done(next)
+        })
+    }
+
+    /// The member `cancelAutoResumeForSession(sessionId, reason)` (scheduler.js:3781-3801).
+    pub(super) fn cancel_auto_resume_for_session(self: &Rc<Self>, session: V, reason: V) -> P {
+        let s = self.clone();
+        async_fn(async move {
+            s.ensure_initialized().await?; // await scheduler.js:3782
+            if !matches!(&session, V::Str(text) if !super::js_trim(text).is_empty()) {
+                return Err(s.error("missing_session_id", "sessionId is required".into()));
+            }
+            let reason: &'static str = if reason.is_str("session_deleted") {
+                "session_deleted"
+            } else if reason.is_str("cancelled") {
+                "cancelled"
+            } else {
+                return Err(s.error("invalid_auto_resume_reason", "reason must be session_deleted or cancelled".into()));
+            };
+            let inner = s.clone();
+            let operation: Op = Box::new(move || {
+                Ok(async_fn(async move {
+                    let mut tasks = inner.tasks.borrow().values();
+                    super::sort_queue(&mut tasks)?;
+                    let mut cancelled = Vec::new();
+                    for task in tasks {
+                        if !task.get("rootSessionId").same(&session) && !task.get("childSessionId").same(&session) {
+                            continue;
+                        }
+                        let envelope = inner.result_envelopes.borrow().get(&task_id(&task));
+                        let Some(envelope) = envelope.filter(|envelope| auto_resume::is_auto_resume_active(&tree(envelope))) else {
+                            continue;
+                        };
+                        let id = task.get("taskId");
+                        inner.disable_auto_resume_locked(task, envelope, reason).await?; // await scheduler.js:3797
+                        cancelled.push(id);
+                    }
+                    done(V::object(vec![("cancelledTaskIds", V::array(cancelled))]))
+                }))
+            });
+            let value = s.run_exclusive(operation)?.await?; // await scheduler.js:3792
+            done(value)
+        })
+    }
+
+    /// The member `setResultAutoResume(taskId, { enabled } = {})` (scheduler.js:3719-3779).
+    pub(super) fn set_result_auto_resume(self: &Rc<Self>, id: V, options: V) -> P {
+        let s = self.clone();
+        async_fn(async move {
+            s.ensure_initialized().await?; // await scheduler.js:3720
+            let enabled = match options.get("enabled") {
+                V::Bool(enabled) => enabled,
+                _ => return Err(s.error("invalid_auto_resume_request", "enabled must be a boolean".into())),
+            };
+            let inner = s.clone();
+            let operation: Op = Box::new(move || {
+                Ok(async_fn(async move {
+                    let key = js_str(&id);
+                    let task = inner.tasks.borrow().get(&key);
+                    let previous = inner.result_envelopes.borrow().get(&key);
+                    let (Some(task), Some(previous)) = (task, previous) else {
+                        return Err(inner.error("result_not_found", format!("managed task result {key} was not found")));
+                    };
+                    if !matches!(previous.get("action"), V::Null) {
+                        return Err(inner.error(
+                            "result_already_acknowledged",
+                            format!("result is already acknowledged with {}", js_str(&previous.get("action"))),
+                        ));
+                    }
+                    let attempt = inner.resume_options.as_ref().is_some_and(|options| options.attempt.is_function());
+                    if !attempt || !pol(auto_resume::is_auto_resume_eligible(&tree(&task), &tree(&previous)))? {
+                        return Err(inner.error(
+                            "auto_resume_not_applicable",
+                            "automatic resume only applies to a parked provider usage limit".into(),
+                        ));
+                    }
+                    let state = previous.get("autoResume");
+                    let active = auto_resume::is_auto_resume_active(&tree(&previous));
+                    let unchanged = if enabled {
+                        active
+                    } else {
+                        !state.is_nullish() && !active && state.get("enabled").same(&V::Bool(false))
+                    };
+                    if unchanged {
+                        return done(V::object(vec![("envelope", V::from_tree(&tree(&previous)))]));
+                    }
+                    if !enabled {
+                        inner.disable_auto_resume_locked(task, previous, "user").await?; // await scheduler.js:3748
+                        let current = inner.result_envelopes.borrow().get(&key).unwrap_or(V::Undef);
+                        return done(V::object(vec![("envelope", V::from_tree(&tree(&current)))]));
+                    }
+                    // scheduler.js:3752-3777: re-enabled, planned again from now (the caps kept).
+                    let at = inner.now()?;
+                    let reset = previous.get("providerResetAt");
+                    let initial = V::from_tree(&pol(auto_resume::initial_auto_resume_state(
+                        &Value::Number(at),
+                        &Value::Bool(true),
+                        &tree(&reset),
+                        &Value::Undefined,
+                        &Value::Undefined,
+                    ))?);
+                    let present = !state.is_nullish();
+                    let base = if present {
+                        state.clone()
+                    } else if task.get("transportRecovery").get_opt("phase").is_str("exhausted") {
+                        with(&initial, vec![("trigger", V::str("provider_transport"))])
+                    } else {
+                        V::from_tree(&pol(auto_resume::record_provider_rejection(
+                            &tree(&initial),
+                            &Value::Number(at),
+                            &tree(&reset),
+                        ))?)
+                    };
+                    let generation = if present {
+                        V::Num(num(&state.get("cancelGeneration"), "cancelGeneration") + 1.0)
+                    } else {
+                        base.get("cancelGeneration")
+                    };
+                    inner.clear_auto_resume_timer(&key)?;
+                    let target = state.get_opt("target");
+                    if target.truthy() {
+                        inner.clear_provider_probe_locked(&target.get("providerId"), &inner.owner_key_for(&task.get("rootSessionId")), &id)?;
+                    }
+                    let exhausted = matches!(base.get("expiresAt"), V::Num(expires) if expires <= at);
+                    let next = with(
+                        &base,
+                        vec![
+                            ("enabled", V::Bool(true)),
+                            ("cancelGeneration", generation.clone()),
+                            ("nextAttemptAt", V::Null),
+                            ("target", V::Null),
+                            ("state", V::str(if exhausted { "exhausted" } else { "planning" })),
+                            ("reason", if exhausted { V::str("time_cap") } else { V::Null }),
+                            ("revision", V::Num(if present { num(&state.get("revision"), "revision") + 1.0 } else { 1.0 })),
+                        ],
+                    );
+                    let planning = next.get("state").is_str("planning");
+                    let updated = with(&previous, vec![("autoResume", next)]);
+                    inner.commit_envelope_update_locked(previous, updated).await?; // await scheduler.js:3775
+                    if planning {
+                        inner.schedule_auto_resume_planning(key.clone(), generation, 0.0)?;
+                    }
+                    let current = inner.result_envelopes.borrow().get(&key).unwrap_or(V::Undef);
+                    done(V::object(vec![("envelope", V::from_tree(&tree(&current)))]))
+                }))
+            });
+            let value = s.run_exclusive(operation)?.await?; // await scheduler.js:3724
+            done(value)
+        })
+    }
+}
