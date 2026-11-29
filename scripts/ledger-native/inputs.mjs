@@ -11,10 +11,12 @@
 // isolation guard imports for its canary (which the verify never runs) are not
 // inputs. Files a test starts by path rather than imports (the product's
 // worker under the stdio process, that process's module hooks) are listed
-// too. The extended run (the build script's --extended) is not the gate:
-// what only it loads, such as the aged-profile corpus and the dual-run
-// scenarios, is not listed, and the contract test fails on a listed file the
-// verify does not load.
+// too (the product host the dual-run arm records through, the identifier
+// protocol the crash preload requires). The extended run (the build
+// script's --extended) is not the gate: what only it loads, such as the
+// aged-profile corpus, the coverage scenarios and the segment sweep, is not
+// listed, and the contract test fails on a listed file the verify does not
+// load.
 //
 //   node scripts/ledger-native/inputs.mjs   prints the list, space-separated, as git pathspecs
 import path from 'node:path';
@@ -33,6 +35,7 @@ export const LEDGER_NATIVE_INPUTS = Object.freeze([
   'packages/harness-runtime/lib/session-changes-git.js',
   'packages/harness-runtime/lib/session-changes-store.js',
   'packages/harness-runtime/lib/session-changes-trees.js',
+  'packages/harness-runtime/lib/session-mutation-host.js',
   'packages/harness-runtime/lib/session-mutation-files.js',
   'packages/harness-runtime/lib/session-mutation-wire.js',
   'packages/harness-runtime/lib/session-mutation-worker.js',
@@ -43,9 +46,15 @@ export const LEDGER_NATIVE_INPUTS = Object.freeze([
   'scripts/ledger-dual-run/dual-run-arm.mjs',
   'scripts/ledger-dual-run/dual-run-codec.mjs',
   'scripts/ledger-dual-run/dual-run-compare.mjs',
+  'scripts/ledger-dual-run/dual-run-fixture.mjs',
+  'scripts/ledger-dual-run/dual-run-git-shim.mjs',
   'scripts/ledger-dual-run/dual-run-identity.mjs',
+  'scripts/ledger-dual-run/dual-run-ids.cjs',
   'scripts/ledger-dual-run/dual-run-runner.mjs',
+  'scripts/ledger-dual-run/dual-run-scenarios.mjs',
+  'scripts/ledger-dual-run/dual-run-segments.mjs',
   'scripts/ledger-dual-run/dual-run-snapshot.mjs',
+  'scripts/ledger-dual-run/dual-run.mjs',
   'scripts/ledger-dual-run/ledger-preload.cjs',
   'scripts/ledger-dual-run/ledger-process-hooks.mjs',
   'scripts/ledger-dual-run/ledger-process.mjs',

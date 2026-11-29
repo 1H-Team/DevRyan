@@ -53,10 +53,10 @@ export function armEnvironment(stage, extra = {}) {
     DEVRYAN_LEDGER_WORKER: '1', ...extra };
 }
 
-/** Environment that puts the git shim (dual-run-git-shim.mjs) first on an arm's PATH, logging to `log`. */
-export function shimEnvironment({ bin, log, crash }) {
+/** Environment that puts the git shim (dual-run-git-shim.mjs) first on an arm's PATH, logging ref moves to `log` and every command to `census`. */
+export function shimEnvironment({ bin, log, crash, census }) {
   if (!bin) return {};
-  return { PATH: `${bin}${path.delimiter}${process.env.PATH ?? ''}`, ...(log ? { LEDGER_DUAL_RUN_GIT_LOG: log } : {}),
+  return { PATH: `${bin}${path.delimiter}${process.env.PATH ?? ''}`, ...(log ? { LEDGER_DUAL_RUN_GIT_LOG: log } : {}), ...(census ? { LEDGER_DUAL_RUN_GIT_CENSUS: census } : {}),
     ...(crash ? { LEDGER_DUAL_RUN_GIT_CRASH: [crash.phase, crash.nth, crash.action ?? 'kill', crash.marker, crash.armFile, crash.ref ?? 'refs/devryan/state'].join(' ') } : {}) };
 }
 
@@ -360,7 +360,7 @@ export async function applyFileStep(step) {
  * `crash` stops the ledger at a named point (the JavaScript preload) and
  * `shim.crash` at a git shim point; the replay then ends there.
  */
-export async function replayRecording({ stage, recording, libDir = PRODUCT_LIB, implementation = { kind: 'worker' }, crash, audit, ids = DEFAULT_ID_SEED, env, stopAfterCrash = true, shim, idLog }) {
+export async function replayRecording({ stage, recording, libDir = PRODUCT_LIB, implementation = { kind: 'worker' }, crash, audit, ids = DEFAULT_ID_SEED, env, stopAfterCrash = true, shim, idLog, segment }) {
   const identities = createIdentityMap();
   // Values a later input passes back as an earlier result returned them, that
   // are no identifiers: times and digests. Used for inputs only, never to
@@ -375,9 +375,11 @@ export async function replayRecording({ stage, recording, libDir = PRODUCT_LIB, 
   const startArm = async () => {
     generation += 1;
     entries = [];
-    const workerData = decodeValue(recording.generations[generation].workerData);
-    arm = await Arm.start({ stage, mode: 'replay', libDir, implementation, workerData, crash, audit, ids: ids && `${ids}:${generation}`, idLog,
-      env: { ...shimEnvironment(shim ?? {}), ...env } });
+    // A segment replay (dual-run-segments.mjs) gives each generation its options and hands the generations from `segment.from` on to another implementation.
+    const workerData = decodeValue(segment ? segment.workerData[generation] : recording.generations[generation].workerData);
+    const handed = segment && generation >= segment.from;
+    arm = await Arm.start({ stage, mode: 'replay', libDir: handed ? segment.libDir : libDir, implementation: handed ? segment.implementation : implementation, workerData, crash, audit,
+      ids: ids && `${ids}:${generation}`, idLog, env: { ...shimEnvironment(shim ?? {}), ...env } });
     run.generations.push({ entries, pid: arm.pid, ledgerPid: arm.ledgerPid, untied: [] });
   };
   const flush = async () => { if (!arm || arm.exitStatus) return; const { entries: fresh } = await arm.log(); entries.push(...fresh); };

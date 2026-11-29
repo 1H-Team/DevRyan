@@ -394,7 +394,7 @@ impl Process {
 static ACTIVE_CALL: js::Store<W> = js::Store::new();
 
 /// The cause of the work in progress (`activeCall.getStore()`).
-fn frame_cause() -> W {
+pub fn frame_cause() -> W {
     ACTIVE_CALL.get().unwrap_or(W::Undefined)
 }
 

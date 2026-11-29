@@ -112,6 +112,15 @@ fn main() {
                 .filter(|line| !line.is_empty());
             ledger_native::object_program::serve(lines, print_json, |line| decode_line(line).ok());
         }
+        Some("ledger") => {
+            let stdin = std::io::stdin();
+            let lines = stdin
+                .lock()
+                .split(b'\n')
+                .map(|line| line.expect("stdin"))
+                .filter(|line| !line.is_empty());
+            ledger_native::ledger_program::serve(lines, print_json, |line| decode_line(line).ok());
+        }
         Some("child-emfile-uncaught") => ledger_native::child_program::emfile_uncaught(),
         Some("transcript") => transcript(),
         Some("jobs") => {
@@ -124,7 +133,7 @@ fn main() {
         }
         _ => {
             eprintln!(
-                "usage: ledger-native-probe codec | generate <seed> <count> | scenarios | transcript | fs-steps | fs-programs | child-cases | child-programs | child-emfile-uncaught | store | objects | jobs [node26]"
+                "usage: ledger-native-probe codec | generate <seed> <count> | scenarios | transcript | fs-steps | fs-programs | child-cases | child-programs | child-emfile-uncaught | store | objects | ledger | jobs [node26]"
             );
             std::process::exit(2);
         }

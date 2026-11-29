@@ -72,6 +72,16 @@ pub fn pool_count() -> usize {
 
 /// `withExecutionIO(root, action)`: an async function.
 pub fn with_execution_io(ctx: &Ctx, root: &W, action: impl FnOnce() -> Ret + 'static) -> WPromise {
+    with_execution_io_of(ctx, root, action)
+}
+
+/// [`with_execution_io`] of an action whose value is not a seam value
+/// (`copyMutationObject`'s `undefined` as `()`): the same async function.
+pub fn with_execution_io_of<T: Clone + 'static>(
+    ctx: &Ctx,
+    root: &W,
+    action: impl FnOnce() -> Result<Resolution<T, W>, W> + 'static,
+) -> Promise<T, W> {
     let (ctx, root) = (ctx.clone(), root.clone());
     async_fn(async move {
         // An object root is a key of its own, as in a `Map`.

@@ -1,0 +1,299 @@
+// Segment replay (plan package L3e, test side only): a native ledger that
+// answers only the read-only methods takes over a ledger the JavaScript wrote.
+//
+// A recording is replayed on the product's worker up to a cut point; there a
+// restart hands the stage to the next implementation, which replays only the
+// read-only calls of the rest of the recording (with the file actions and
+// the scenario's own restarts). The reference is the same derived step list
+// replayed with the product's worker on both sides of the cut. Both runs are
+// compared as a dual run: every call (results, errors field by field, steps,
+// journal records, progress, callbacks, observers, stream bytes and chunk
+// sizes), every file of the stage, every reachable Git object, the state
+// ref's history and the lock audit of each move, and the Git commands each
+// run started (by the git shim's census; `cat-file` aside, see `gitCommands`). A call the implementation refuses as not ported
+// (`mutation_method_unimplemented`) is not judged: it is counted and left out
+// of the call comparison, and its row is inconclusive (never passed), with
+// whatever else differed listed.
+import fs from 'node:fs/promises';
+import path from 'node:path';
+import { SERIAL_ATTEMPTS, compareRuns, dualRun, freshStage, parkStage } from './dual-run.mjs';
+import { commitSignature, refMoves } from './dual-run-compare.mjs';
+import { decodeValue } from './dual-run-codec.mjs';
+import { readGitCensus, readGitLog } from './dual-run-git-shim.mjs';
+import { createIdentityMap } from './dual-run-identity.mjs';
+import { PRODUCT_LIB, replayRecording, resultMessage } from './dual-run-runner.mjs';
+import { writeProject } from './dual-run-fixture.mjs';
+import { copyOf, probeScenario } from './dual-run-scenarios.mjs';
+import { runGit } from './dual-run-snapshot.mjs';
+
+/** The methods a segment replays after its cut (the L3e set). */
+export const READ_ONLY_METHODS = Object.freeze([
+  'projectDirectories', 'projectDirectory', 'activeLeases', 'pendingCleanup', 'executionOutcomes', 'pendingTransactions',
+  'nativeAdmissionState', 'nativeRemovals', 'nativeRemoval', 'nativeContinuations', 'nativeShellContinuations',
+  'nativeExecutionContinuations', 'nativeTransactionHolds', 'nativeRetentionHolds', 'nativeShellJob', 'pendingPromptBoundary',
+  'leaseForCall', 'viewFreshness', 'capturedSessionState', 'executionReceipt', 'drain',
+]);
+const READ_ONLY = new Set(READ_ONLY_METHODS);
+/** The code a ledger refuses a method it does not implement with. */
+export const UNPORTED_CODE = 'mutation_method_unimplemented';
+
+/**
+ * Scenarios of the segment replay only: what a read-only call does to a
+ * project the ledger has not seen, and what it refuses. Recorded through
+ * the product host like any other; at cut 1 the implementation makes every
+ * call.
+ */
+export const SEGMENT_SCENARIOS = Object.freeze([
+  {
+    name: 'segment-edges',
+    description: 'Read-only calls on a fresh project (evidence queries leave no ledger, locked reads make one, a failed read leaves an empty one), a subdirectory, a symbolic link and a moved repository (the resolver\'s cache), and every refusal of an input.',
+    fixture: async (stage) => { await writeProject(path.join(stage, 'project'), { size: 'tiny' }); },
+    async script(s) {
+      const sub = path.join(s.project, 'src');
+      const at = (directory, extra = {}) => ({ directory, sessionID: 's1', ...extra });
+      await s.call('captured-fresh', 'capturedSessionState', at(s.project));
+      await s.call('outcomes-fresh', 'executionOutcomes', at(s.project, { calls: [{ messageID: 'm1', callID: 'c1' }] }));
+      await s.call('boundary-fresh', 'pendingPromptBoundary', at(s.project, { userMessageID: 'u1' }));
+      await s.attempt('receipt-fresh', 'executionReceipt', { directory: s.project, token: 't-none' });
+      await s.call('leases-fresh', 'activeLeases', { directory: s.project });
+      await s.call('project-sub', 'projectDirectory', { directory: sub });
+      await s.call('captured-sub', 'capturedSessionState', at(sub));
+      await s.fs.symlink(s.project, path.join(s.stage, 'project-link'));
+      await s.call('project-link', 'projectDirectory', { directory: path.join(s.stage, 'project-link') });
+      await s.attempt('no-directory', 'activeLeases', {});
+      await s.attempt('no-input', 'pendingCleanup');
+      await s.attempt('missing-directory', 'activeLeases', { directory: path.join(s.stage, 'missing') });
+      await s.attempt('admission-invalid', 'nativeAdmissionState', at(s.project, { sessionID: '' }));
+      await s.attempt('receipt-no-token', 'executionReceipt', { directory: s.project });
+      await s.attempt('shell-job-invalid', 'nativeShellJob', at(s.project, { jobID: '' }));
+      await s.attempt('shell-job-unknown', 'nativeShellJob', at(s.project, { jobID: 'j1' }));
+      await s.attempt('outcomes-invalid', 'executionOutcomes', at(s.project, { calls: 'x' }));
+      await s.attempt('removal-no-id', 'nativeRemoval', { directory: s.project });
+      await s.call('lease-for-call-absent', 'leaseForCall', at(s.project, { callID: 'c1' }));
+      await s.call('freshness-none', 'viewFreshness', { directory: s.project, token: 't1' });
+      await s.call('admission', 'nativeAdmissionState', at(s.project));
+      await s.call('continuations', 'nativeContinuations', at(s.project));
+      await s.call('shell-continuations', 'nativeShellContinuations', { directory: s.project });
+      await s.call('execution-continuations', 'nativeExecutionContinuations', { directory: s.project });
+      await s.call('transaction-holds', 'nativeTransactionHolds', { directory: s.project, ownerID: 'o1' });
+      await s.call('retention-holds', 'nativeRetentionHolds', { directory: s.project, ownerID: 'o1' });
+      await s.call('removals', 'nativeRemovals', { directory: s.project });
+      await s.call('removal', 'nativeRemoval', { directory: s.project, intentID: 'i1' });
+      await s.call('pending', 'pendingTransactions', { directory: s.project });
+      await s.call('cleanup', 'pendingCleanup', { directory: s.project });
+      await s.call('directories', 'projectDirectories');
+      // The repository moves away: a cached answer must not outlive the project's `.git`.
+      await s.fs.rename(path.join(s.project, '.git'), path.join(s.stage, 'moved-git'));
+      await s.call('captured-sub-moved', 'capturedSessionState', at(sub));
+      await s.call('project-sub-moved', 'projectDirectory', { directory: sub });
+      await s.fs.rename(path.join(s.stage, 'moved-git'), path.join(s.project, '.git'));
+      await s.call('project-sub-back', 'projectDirectory', { directory: sub });
+      await s.call('directories-after', 'projectDirectories');
+    },
+  },
+]);
+
+/**
+ * Where a restart may stand: after the arm's start (step 1: the whole
+ * recording's ledger as its fixture left it), after every `await` (a group of
+ * calls settled) and before each of the scenario's own restarts. Step
+ * indexes into `recording.steps`; the cut is placed before that step.
+ */
+export function cutPoints(recording) {
+  const cuts = new Set([1]);
+  recording.steps.forEach((step, index) => {
+    if (step.op === 'await' && index + 1 < recording.steps.length) cuts.add(index + 1);
+    if (step.op === 'restart') cuts.add(index);
+  });
+  return [...cuts].sort((a, b) => a - b);
+}
+
+/**
+ * The derived step list for a cut: every step before it as recorded, a
+ * restart, then only the read-only calls of the rest (and the awaits of
+ * those), the file actions outside the ledger's storage (an agent edit in
+ * a view feeds only mutating calls) and the scenario's own restarts. `workerData`
+ * gives each generation of the derived run the options its recorded
+ * generation had (the inserted restart keeps the current generation's);
+ * `from` is the first generation after the cut.
+ */
+export function segmentPlan(recording, cut) {
+  if (!Number.isInteger(cut) || cut < 1 || cut > recording.steps.length) throw new RangeError(`cut ${cut} is outside the recording (1..${recording.steps.length})`);
+  const storage = `${decodeValue(recording.options).directory}${path.sep}`;
+  const steps = [], workerData = [], skipped = [];
+  let skippedFiles = 0;
+  let original = -1;
+  const startGeneration = () => { workerData.push(recording.generations[original]?.workerData ?? null); };
+  recording.steps.forEach((step, index) => {
+    if (index === cut) { steps.push({ op: 'restart', segment: true }); startGeneration(); }
+    // A recording's `restart` starts the next generation; the `start` step logged right after it starts nothing.
+    if (step.op === 'restart' || (step.op === 'start' && original === -1)) { original += 1; steps.push(step); startGeneration(); return; }
+    if (index < cut) { steps.push(step); return; }
+    if (step.op === 'call') {
+      if (READ_ONLY.has(recording.calls[step.label]?.method)) steps.push(step); else skipped.push(step.label);
+      return;
+    }
+    if (step.op === 'await') {
+      const labels = step.labels.filter((label) => !skipped.includes(label));
+      if (labels.length) steps.push({ ...step, labels });
+      return;
+    }
+    // The agent's edits inside the ledger's views (and the receipts beside them) feed only the mutating calls left out.
+    if (step.op === 'fs' && step.path.startsWith(storage)) { skippedFiles += 1; return; }
+    steps.push(step);
+  });
+  const from = steps.findIndex((step) => step.segment === true);
+  const generation = steps.slice(0, from + 1).filter((step, index) => step.op === 'restart' || (step.op === 'start' && index === 0)).length - 1;
+  const after = steps.slice(from + 1).filter((step) => step.op === 'call').map((step) => step.label);
+  return { steps, workerData, from: generation, after, skipped, skippedFiles };
+}
+
+/** A replay run in the shape the comparer reads a recording in. */
+function asRecording(recording, run) {
+  const calls = Object.fromEntries(Object.entries(run.calls).map(([label, call]) => [label, { ...call, method: recording.calls[label].method }]));
+  return { stage: recording.stage, options: recording.options, calls, generations: run.generations, timeline: run.timeline, observations: run.observations };
+}
+
+/** Labels of calls the run's implementation refused as not ported. */
+function refusedCalls(run, labels) {
+  return labels.filter((label) => {
+    const call = run.calls[label];
+    const message = call && run.generations[call.generation] ? resultMessage(run.generations[call.generation].entries, call.seamID) : null;
+    return message?.failed && decodeValue(message.error ?? null)?.code === UNPORTED_CODE;
+  });
+}
+
+/**
+ * A run's Git commands as a multiset (`git <key>` → count): each command's
+ * arguments without absolute paths and object IDs, identifiers masked.
+ * `cat-file` is left out: the native ledger reads its repository's objects
+ * in-process where the JavaScript keeps `cat-file --batch` readers (design
+ * file 28 section 5), so that count differs by design.
+ */
+export function gitCommands(census) {
+  const counts = new Map();
+  for (const args of census) {
+    if (args.includes('cat-file')) continue;
+    const key = args.filter((word) => !word.startsWith('/') && !/^[0-9a-f]{40}([0-9a-f]{24})?$/.test(word)).map((word) => word.replace(/[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}/g, '<id>')).join(' ');
+    counts.set(key, (counts.get(key) ?? 0) + 1);
+  }
+  return Object.fromEntries([...counts].sort(([a], [b]) => (a < b ? -1 : a > b ? 1 : 0)));
+}
+
+/** The state ref's history of a run, as the commits it made (for concurrent scenarios). */
+const signatureOf = (log, stage, storage, dir) => commitSignature({ moves: refMoves(readGitLog(log), path.join(stage, storage)), storageDir: path.join(dir, storage), runGit });
+
+/**
+ * One cut of one recording: the reference (the product's worker on both
+ * sides of the cut) and the implementation after the cut, each on its own
+ * fresh twin of the fixture, compared. Returns a row: `passed` only when
+ * nothing differs and every call after the cut was judged; `inconclusive`
+ * when a call was not judged or a concurrent prefix never committed in the
+ * same order in both runs (its differences still listed); `failed`
+ * otherwise.
+ */
+export async function segmentReplay({ workspace, recording, fixture, cut, implementation, label, concurrent = false, attempts = concurrent ? SERIAL_ATTEMPTS : 1 }) {
+  const plan = segmentPlan(recording, cut);
+  const storage = path.relative(recording.stage, decodeValue(recording.options).directory);
+  const audit = path.join(workspace.dir, 'audit');
+  await fs.mkdir(audit, { recursive: true });
+  const derived = { ...recording, steps: plan.steps };
+  const run = async (name, after) => {
+    const log = path.join(audit, `${label}-${name}.git`), census = path.join(audit, `${label}-${name}.census`);
+    await fs.rm(log, { force: true });
+    await fs.rm(census, { force: true });
+    const stage = await freshStage(workspace);
+    await fixture.place(stage);
+    const replayed = await replayRecording({ stage, recording: derived, libDir: PRODUCT_LIB, implementation: { kind: 'worker' }, shim: { bin: workspace.bin, log, census },
+      segment: { from: plan.from, workerData: plan.workerData, implementation: after.endpoint, libDir: after.libDir ?? PRODUCT_LIB } });
+    const dir = await parkStage(workspace, `${label}-${name}`);
+    return { run: replayed, dir, log, census: readGitCensus(census) };
+  };
+  let reference, candidate, orderMatched = true, attempt = 0;
+  for (;;) {
+    attempt += 1;
+    reference = await run('reference', { endpoint: { kind: 'worker' } });
+    candidate = await run(implementation.name.replace(/[^a-z0-9.-]+/gi, '_'), implementation);
+    if (!concurrent) break;
+    const a = await signatureOf(reference.log, recording.stage, storage, reference.dir);
+    const b = await signatureOf(candidate.log, recording.stage, storage, candidate.dir);
+    orderMatched = a.join('\n') === b.join('\n');
+    if (orderMatched || attempt >= attempts) break;
+  }
+  const refused = refusedCalls(candidate.run, plan.after);
+  // A refused call is not judged: its result, effects and journal are left out.
+  const judged = asRecording(recording, reference.run);
+  for (const name of refused) delete judged.calls[name];
+  const compared = await compareRuns({ recording: judged, run: { ...candidate.run, identities: createIdentityMap() }, dirA: reference.dir, dirB: candidate.dir, storage,
+    gitLogA: reference.log, gitLogB: candidate.log, concurrent, seeded: true });
+  // An oracle finding both runs share is the JavaScript's own (the reference is the product on both sides of the cut): a reproduced defect, noted, not a difference.
+  const oracleKey = (difference) => difference.category === 'oracle' ? `${String(difference.where).replace(/ in run [AB]\b/, '')}\0${JSON.stringify(difference.detail)}` : null;
+  const oracleA = new Set(compared.differences.filter((difference) => / in run A\b/.test(difference.where)).map(oracleKey).filter(Boolean));
+  const oracleB = new Set(compared.differences.filter((difference) => / in run B\b/.test(difference.where)).map(oracleKey).filter(Boolean));
+  const shared = (difference) => { const key = oracleKey(difference); return key !== null && oracleA.has(key) && oracleB.has(key); };
+  const reproduced = compared.differences.filter((difference) => shared(difference) && / in run A\b/.test(difference.where)).map((difference) => `${difference.where.replace(/ in run A\b/, '')}: ${JSON.stringify(difference.detail)}`);
+  const differences = compared.differences.filter((difference) => !shared(difference));
+  // The same Git processes where the JavaScript makes them (but `cat-file`).
+  const commandsA = gitCommands(reference.census), commandsB = gitCommands(candidate.census);
+  for (const key of new Set([...Object.keys(commandsA), ...Object.keys(commandsB)])) {
+    if ((commandsA[key] ?? 0) !== (commandsB[key] ?? 0)) differences.push({ category: 'git', where: `git ${key}`, detail: `${commandsA[key] ?? 0} in the reference run, ${commandsB[key] ?? 0} in run B` });
+  }
+  if (candidate.run.crashed) differences.push({ category: 'protocol', where: `run ${implementation.name}`, detail: `ended early: ${JSON.stringify(candidate.run.crashed)}` });
+  // A refused call leaves out what the reference did (its result, its effects on disk): the row is not judged
+  // as a whole, its differences still listed, and it never passes.
+  const outcome = !orderMatched || refused.length ? 'inconclusive' : differences.length ? 'failed' : 'passed';
+  return { outcome, differences, notes: compared.notes, reproduced, census: { reference: reference.census, candidate: candidate.census }, cut, compared: plan.after.length - refused.length, notJudged: refused, skipped: plan.skipped.length, attempts: attempt,
+    dirs: { reference: reference.dir, candidate: candidate.dir } };
+}
+
+/**
+ * Records each scenario once (the product host) and runs every cut of it
+ * (or the cuts `pick(cuts, recording)` keeps) against `implementation`.
+ * Each row is logged as it ends; returns the rows and their totals.
+ */
+export async function segmentSweep({ workspace, scenarios, implementation, pick = (cuts) => cuts, log = () => {} }) {
+  const rows = [];
+  for (const scenario of scenarios) {
+    const recorded = await dualRun({ workspace, scenario, implementations: [] });
+    for (const cut of pick(cutPoints(recorded.recording), recorded.recording)) {
+      const name = `${scenario.name}@${cut}`;
+      let row;
+      try {
+        row = await segmentReplay({ workspace, recording: recorded.recording, fixture: recorded.fixture, cut, implementation, label: `segment-${scenario.name}-${cut}`, concurrent: scenario.concurrent === true });
+      } catch (error) { row = { outcome: 'failed', differences: [{ category: 'harness', where: name, detail: String(error?.stack ?? error) }], cut, compared: 0, notJudged: [], skipped: 0 }; }
+      rows.push({ scenario: scenario.name, name, ...row });
+      log(`[segment] ${{ passed: 'ok  ', failed: 'FAIL', inconclusive: 'INCONCLUSIVE' }[row.outcome]} ${name} / ${implementation.name}: ${row.compared} calls compared after the cut, ${row.notJudged.length} not judged${row.notJudged.length ? ` (${row.notJudged.join(', ')})` : ''}, ${row.skipped} mutating calls left out, ${row.differences.length} differences${row.reproduced?.length ? `; JavaScript oracle findings reproduced by both runs: ${row.reproduced.join('; ')}` : ''}`);
+      for (const difference of row.differences.slice(0, 8)) log(`    ${difference.category} | ${difference.where} | ${JSON.stringify(difference.detail).slice(0, 600)}`);
+    }
+  }
+  const totals = { cuts: rows.length, passed: rows.filter((row) => row.outcome === 'passed').length, failed: rows.filter((row) => row.outcome === 'failed').length,
+    inconclusive: rows.filter((row) => row.outcome === 'inconclusive').length, compared: rows.reduce((sum, row) => sum + row.compared, 0),
+    notJudged: rows.reduce((sum, row) => sum + row.notJudged.length, 0), scenarios: scenarios.length };
+  return { rows, totals };
+}
+
+/**
+ * A crashed ledger (`spec`: a crash point of dual-run-suites.mjs
+ * `CRASH_POINTS`), made by the product (the worker for the git shim's
+ * points, the stdio process for the preload's) replaying `base`, then the
+ * probe recording that reads it back (recorded through the product host,
+ * whose first locked call recovers it). Resolves `{ reached, probe,
+ * recorded }`; a point not reached is `{ reached: false }`.
+ */
+export async function crashedLedger({ workspace, base, spec, index }) {
+  const marker = path.join(workspace.dir, `segment-crash-${index}.marker`), armFile = path.join(workspace.dir, `segment-crash-${index}.armed`);
+  for (const file of [marker, `${marker}.count`, armFile]) await fs.rm(file, { force: true });
+  const stage = await freshStage(workspace);
+  await base.fixture.place(stage);
+  const crash = spec.via === 'preload' ? { point: spec.point, nth: spec.nth, action: 'kill', marker, armFile, label: spec.label } : undefined;
+  const shimCrash = spec.via === 'shim' ? { phase: spec.phase, nth: spec.nth, action: 'kill', marker, armFile, label: spec.label } : undefined;
+  await fs.mkdir(path.join(workspace.dir, 'audit'), { recursive: true });
+  await replayRecording({ stage, recording: base.recording, implementation: spec.via === 'preload' ? { kind: 'process' } : { kind: 'worker' }, crash,
+    shim: { bin: workspace.bin, log: path.join(workspace.dir, 'audit', `segment-crash-${index}.git`), crash: shimCrash } });
+  const dir = await parkStage(workspace, `segment-crash-${index}`);
+  const reached = await fs.access(marker).then(() => true, () => false);
+  if (!reached) return { reached: false };
+  const probe = probeScenario({ name: `crash-${index}-${(spec.point ?? `update-ref-${spec.phase}`).replace(/[^a-z0-9-]+/gi, '-')}-${spec.nth}`, fixture: copyOf(dir), sessions: ['s1'] });
+  const recorded = await dualRun({ workspace, scenario: probe, implementations: [] });
+  return { reached: true, probe, recorded };
+}

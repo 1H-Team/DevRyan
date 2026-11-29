@@ -9,6 +9,7 @@
 // crash point exists for any implementation that moves its refs through Git.
 //
 //   LEDGER_DUAL_RUN_GIT_LOG=<file>      where the lines go
+//   LEDGER_DUAL_RUN_GIT_CENSUS=<file>   one line per Git command of any kind (its arguments), for a census
 //   LEDGER_DUAL_RUN_GIT_CRASH='<phase> <nth> <action> <marker> <armFile> <ref>'
 //     phase before|after, action kill|hold; counts only moves of <ref> once
 //     <armFile> exists; once <marker> exists the shim no longer acts.
@@ -19,6 +20,7 @@ import path from 'node:path';
 const SCRIPT = String.raw`#!/bin/sh
 # ledger dual-run git shim (scripts/ledger-dual-run/dual-run-git-shim.mjs)
 REAL='@REAL@'
+if [ -n "$LEDGER_DUAL_RUN_GIT_CENSUS" ]; then printf '%s\n' "$*" >> "$LEDGER_DUAL_RUN_GIT_CENSUS"; fi
 case " $* " in
   *" update-ref "*) ;;
   *) exec "$REAL" "$@" ;;
@@ -93,4 +95,11 @@ export function readGitLog(file) {
     return { phase, pid: Number(pid), lock: parseLock(lock), code: code === '-' ? null : Number(code), args, gitDir, deleting,
       ref: operands[0] ?? null, values: operands.slice(1) };
   });
+}
+
+/** A census file's commands (`LEDGER_DUAL_RUN_GIT_CENSUS`), each as its argument list. */
+export function readGitCensus(file) {
+  let text = '';
+  try { text = readFileSync(file, 'utf8'); } catch { return []; }
+  return text.split('\n').filter(Boolean).map((line) => line.split(' '));
 }

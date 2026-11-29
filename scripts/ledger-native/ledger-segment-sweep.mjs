@@ -1,0 +1,40 @@
+// The extended run's segment replay (outside the gate): every scenario, the
+// cross-read ledger, the aged-profile corpus and every crash point's ledger,
+// three cuts per recording (the first, the middle and the last), against
+// devryan-ledger as the product would have it (LEDGER_NATIVE_LEDGER). Every
+// row must pass: a call the native process does not judge, a concurrent
+// prefix that never committed alike, or a difference fails it. Every cut of
+// every recording is the manual command
+// `node scripts/ledger-dual-run/dual-run-segment-sweep.mjs --implementation=native:<path>`.
+import assert from 'node:assert/strict';
+import { existsSync } from 'node:fs';
+import path from 'node:path';
+import process from 'node:process';
+import { after, before, test } from 'node:test';
+
+import { LEDGER_VARIABLE, buildLedgerBinaries } from '../build-ledger-native.mjs';
+import { createWorkspace } from '../ledger-dual-run/dual-run.mjs';
+import { runSegmentSuites } from '../ledger-dual-run/dual-run-segment-sweep.mjs';
+
+let binary = process.env[LEDGER_VARIABLE];
+let dispose = () => {};
+let workspace = null;
+let status = 'failed';
+before(() => {
+  if (!binary) ({ binaries: { plain: binary }, dispose } = buildLedgerBinaries());
+  assert.ok(existsSync(binary), `${binary} does not exist`);
+  workspace = createWorkspace({ owner: 'ledger-segment-sweep' });
+});
+after(() => { workspace?.finish(status); dispose(); });
+
+test('segment replay: every recording at three cuts, the native process answering every read-only call after the cut', { timeout: 3_600_000 }, async () => {
+  const lines = [];
+  const report = await runSegmentSuites({ workspace, implementation: { name: `native:${path.basename(binary)}`, endpoint: { kind: 'process', command: binary, args: [] } },
+    cuts: 'ends', log: (line) => { lines.push(line); process.stdout.write(`# ${line}\n`); } });
+  const { totals } = report;
+  process.stdout.write(`# segment replay (${process.platform} ${process.arch}): ${totals.scenarios} recordings, ${totals.cuts} cuts, ${totals.compared} read-only calls compared, ${totals.notJudged} not judged\n`);
+  const bad = report.rows.filter((row) => row.outcome !== 'passed');
+  assert.equal(bad.length, 0, bad.map((row) => `${row.name}: ${row.outcome}; not judged: ${row.notJudged.join(', ') || 'none'}\n${row.differences.slice(0, 8).map((difference) => `  ${difference.category} | ${difference.where} | ${JSON.stringify(difference.detail)}`).join('\n')}`).join('\n'));
+  assert.ok(totals.compared > 0);
+  status = 'passed';
+});

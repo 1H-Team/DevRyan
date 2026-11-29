@@ -430,12 +430,26 @@ pub fn quiet_execution_phase(
     action: impl FnOnce() -> Ret + 'static,
     slow_ms: f64,
 ) -> WPromise {
+    quiet_execution_phase_of(ctx, phase, action, slow_ms)
+}
+
+/// [`quiet_execution_phase`] of an action whose value is not a seam value
+/// (`openChangeStore`'s store): the same async function, typed by `T`.
+pub fn quiet_execution_phase_of<T: Clone + 'static>(
+    ctx: &Ctx,
+    phase: JsStr,
+    action: impl FnOnce() -> Result<Resolution<T, W>, W> + 'static,
+    slow_ms: f64,
+) -> Promise<T, W> {
     let ctx = ctx.clone();
     async_fn(async move {
         let started = host::now();
         let outcome = async {
             check_execution_admission(&ctx)?;
-            let result = await_call(action()).await?;
+            let result = match action() {
+                Ok(resolution) => Promise::resolve(resolution).await,
+                Err(reason) => Err(reason),
+            }?;
             check_execution_admission(&ctx)?;
             Ok(result)
         }

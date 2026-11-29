@@ -173,7 +173,7 @@ fn factory() -> Factory {
     #[cfg(feature = "test-hooks")]
     return crate::stub::factory();
     #[cfg(not(feature = "test-hooks"))]
-    crate::runtime::unported_factory()
+    crate::ledger::factory()
 }
 
 /// Ends the process when its parent is gone: the parent changed (a

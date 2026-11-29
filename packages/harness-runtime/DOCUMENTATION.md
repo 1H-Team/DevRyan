@@ -1685,11 +1685,12 @@ keep spawning Git (research file 28, section 5).
 ## Native ledger process
 
 The second crate of the native ledger workspace (research file 28, plan
-package L3d), `native/ledger/ledger-native`, builds the binary
+packages L3d and L3e), `native/ledger/ledger-native`, builds the binary
 `devryan-ledger`: the ledger worker's stdio protocol, its execution context
-and its I/O pool, with **no ledger method implemented** (the Git runner and
-the store are ported, "The Git runner and the store" below, and no method
-calls them yet). Nothing starts it:
+and its I/O pool, with **only the read-only methods implemented** ("The
+read-only runtime" below; the Git runner, the store and the content object
+store they use are ported, "The Git runner and the store" and "The content
+object store"). Nothing starts it:
 there is no switch, the binary is built only in the verify's scratch, and
 `native/ledger` is excluded from packaging (above).
 
@@ -1705,8 +1706,10 @@ there is no switch, the binary is built only in the verify's scratch, and
   build script's contract test) and `build` is `unported+<source digest>`
   (`unported+hooks+<source digest>` for a test-hooks build, so a host can
   refuse either by identity).
-  Every method fails with `mutation_method_unimplemented`, so this build
-  cannot serve the product. The options in `workerData` are checked as
+  The 21 read-only methods and `drain` answer as the product's runtime does;
+  every other method fails with `mutation_method_unimplemented`, so this
+  build cannot serve the product (and its `build` identity still says
+  `unported`). The options in `workerData` are checked as
   `createSessionMutationRuntime` checks them (an absolute `directory`,
   positive integer batches, ordered complexity limits; a `stallClock` that
   injects a clock or timer), and a refusal exits 70 before `ready`, as the
@@ -2468,7 +2471,8 @@ there is no switch, the binary is built only in the verify's scratch, and
     worker as a stdio process (both with the stub runtime put in by a module
     hook), and the test-hooks build; 17 against the worker with its real
     runtime and the plain build (only what needs no method: `ready`, unknown
-    methods, `init` refusals); 5 timed scripts under one virtual clock, the
+    methods, `init` refusals; every mutating method refused natively and
+    every read-only one answered); 5 timed scripts under one virtual clock, the
     worker on Node's own timers against the Rust's event loop, every message
     compared with its time (progress cadence exactly, call start order,
     truncated delays and list order, an unrefed list kept, slow phases and
@@ -2693,8 +2697,9 @@ them, and the product is unchanged.
 `copyMutationObject`, `resetVerifiedMutationObjects`, the verified-objects
 record), `hasDirectoryAncestors` of `lib/session-changes-snapshot.js` and
 `bytesFor` of `lib/session-mutations.js` onto the job layer, by the same
-porting rule, beside `durability.rs`. **Nothing calls it**: no method of the
-process is wired to it, and the product is unchanged.
+porting rule, beside `durability.rs`. Only the read-only runtime's recovery
+calls it (the inspection, the durable copy and `bytesFor` of a pending
+materialization's rows, below); the product is unchanged.
 
 - **Install.** The file is read once to hash it (a stable observation: its
   bigint lstat stamp checked against its handle before and after the reads,
@@ -2751,6 +2756,92 @@ process is wired to it, and the product is unchanged.
   modification-time class, `verified-objects.v1` as a set). The extended run
   adds seeded files. `scripts/ledger-native/object-planted.mjs` (by hand)
   plants 40 bugs and reports the named test that catches each.
+
+### The read-only runtime
+
+`ledger-native/src/ledger.rs` and `lock.rs` (plan package L3e, milestone M1)
+port what `createSessionMutationRuntime` (`lib/session-mutations.js`) needs
+to open an existing ledger and answer its read-only methods, onto the job
+layer by the porting rule (one async function one `async_fn`, one `await`
+one `.await`, the same combinators), and serve them as the product build's
+runtime (`ledger::factory`). Nothing in the product starts the process.
+
+- **Repository.** `resolveRepository`: `realpath` of the input, the cached
+  answer while the top level's `.git` keeps its `dev:ino:ctimeNs` and no
+  `.git` appears in between (256 entries, `DEVRYAN_LEDGER_REPOSITORY_CACHE=0`
+  read per use), else `git rev-parse --show-toplevel` (16 KiB limit; a
+  project outside Git is its own top level), `realpath` of the answer, and
+  `session_directory_mismatch` for an input outside it. The ledger root is
+  `<storage>/<sha256(top level)>`.
+- **Lock** (`locked`). The per-directory in-process queue (`queues`,
+  `queueMeters`, `queuedCalls`, the `queue_wait` phase that follows the
+  holder's meter), then the cross-process owner lock (`lock.rs`, the async
+  `withCrossProcessFileLock` of `lib/atomic-file.js`: `<lock>.tmp-<pid>-<uuid>`
+  written `wx 0o600`, synced, linked, the 25 ms retry, a dead holder's lock
+  removed, a malformed one after 30 s, `LOCK_TIMEOUT` after 30 s, the lock
+  removed by its owner token), then under it: the root made (`0o700`),
+  `git init --bare --quiet` when `git/HEAD` is absent, the store opened
+  (`ledger_open`, persistent index), `meta.json` read (a new ledger's is
+  `{version: 1, directory, sequence: 0}`; another version or directory is
+  `invalid_change_record`), recovery (`ledger_recovery`, no deadline), the
+  transaction (`ledger_transaction`), `meta.json` staged only when its JSON
+  changed, the commit (`ledger_commit`, no deadline), and on a process's
+  first write to a ledger the loose-object check (`git count-objects -v` in
+  an immediate). `lock_wait` and `lock_hold` steps, the slow-lock journal
+  records and the `onLockTiming` payload are the JavaScript's. Evidence
+  queries (`executionOutcomes`, `capturedSessionState`,
+  `pendingPromptBoundary`) answer for an absent ledger without making one.
+- **Recovery.** A pending `materialization.json`: each row inspected (the
+  object store, in the project's I/O pool), written back where the project
+  still holds the row's `before` (`onMaterialize` called first), inspected
+  again, `mutation_recovery_required` (503) otherwise; the observation of
+  each verified write recorded in its file document; the intent removed and
+  committed.
+- **Snapshot reads** (`readLedgerSnapshot`, `snapshotOrLocked`): the last
+  committed tree read without the lock, falling back to the lock (and naming
+  the miss in the lock timing) when the ledger is absent, a materialization
+  is pending, `meta.json` is not this project's, the read staged a write or
+  moved the sequence, or the read failed.
+- **Methods.** `projectDirectories`, `projectDirectory`, `activeLeases`,
+  `pendingCleanup`, `executionOutcomes`, `pendingTransactions`,
+  `nativeAdmissionState`, `nativeRemovals`, `nativeRemoval`,
+  `nativeContinuations`, `nativeShellContinuations`,
+  `nativeExecutionContinuations`, `nativeTransactionHolds`,
+  `nativeRetentionHolds`, `nativeShellJob`, `pendingPromptBoundary`,
+  `leaseForCall`, `viewFreshness`, `capturedSessionState`, `executionReceipt`
+  (each file's bytes a lazy stream of 128 KiB reads, re-hashed at its end)
+  and `drain`, each under the runtime's lock-operation label. Property reads
+  of stored records throw V8's `TypeError`s where the JavaScript reads
+  without `?.`; Node's argument errors (`ERR_INVALID_ARG_TYPE`) have Node's
+  messages.
+- **Not ported.** Every mutating method; ledger maintenance, which a
+  read-only call reaches only when a process's first write (a new ledger's
+  `meta.json`) finds at least `maintenance.looseObjects` loose objects or
+  `maintenance.commits` commits: it is refused loudly (a failed
+  `ledger_maintenance` diagnostic with the code
+  `ledger_native_maintenance_unported`, a line on stderr) instead of run; the
+  prepared baselines, standbys and `materializing` map (no method that fills
+  them is ported, so `drain` settles the queues and loose-object checks
+  only); the Windows branches.
+- **Defects kept.** A locked read that fails on a project the ledger has
+  not seen (`executionReceipt` of an unknown lease) still makes the ledger's
+  repository (`git init`) and leaves it with no ref (`git fsck`: "No default
+  references") until a later call writes `meta.json`.
+- **Tests** (in the verify). `scripts/ledger-native/ledger-segment-differential.mjs`:
+  segment replays (`scripts/ledger-dual-run/dual-run-segments.mjs`,
+  [testing](../../docs/TESTING.md#ledger-dual-run-harness)) of the smoke
+  scenario at every cut, the reopen scenario at its own restart and its last
+  cut, and two crashed ledgers (an intent between a publication's two
+  commits, recovered; a killed holder's owner lock, reclaimed);
+  `scripts/ledger-native/ledger-jobs-differential.mjs`: each method's
+  prologue (aborted, no directory, a `null` input) and `drain` settled
+  beside chains of 0 to 30 jobs, against the product's runtime on Electron's
+  Node (`ledger-js-arm.mjs`, `ledger-native-probe ledger`). The extended run
+  adds the segment sweep at three cuts per recording
+  (`scripts/ledger-native/ledger-segment-sweep.mjs`); every cut of every
+  recording is `node scripts/ledger-dual-run/dual-run-segment-sweep.mjs
+  --implementation=native:<path>`. `scripts/ledger-native/ledger-planted.mjs`
+  (by hand) plants 31 bugs, each caught by its named case.
 
 ## Registered host-dependent operations
 

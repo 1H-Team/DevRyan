@@ -4,7 +4,10 @@
 // each (a stored record's JSON key order; file stamps cut to microseconds),
 // each of which must be reported by the check that names it; plus the
 // identifier protocol's site table and the comparer's strictness on values it
-// used to let through. The full run is
+// used to let through; and the segment replay (dual-run-segments.mjs): its
+// derived steps, a JavaScript implementation after the cut (no difference),
+// one that answers a read-only call differently (reported) and one that
+// refuses a read-only call as not ported (not judged, never passed). The full run is
 // `node scripts/ledger-dual-run/dual-run-harness.mjs` (docs/TESTING.md).
 import assert from 'node:assert/strict';
 import { existsSync, readFileSync } from 'node:fs';
@@ -17,6 +20,7 @@ import { createIdentityMap } from './dual-run-identity.mjs';
 import { MUTANTS, buildMutant, catching } from './dual-run-mutants.mjs';
 import { PRODUCT_LIB } from './dual-run-runner.mjs';
 import { scenarioNamed } from './dual-run-scenarios.mjs';
+import { segmentPlan, segmentReplay } from './dual-run-segments.mjs';
 
 const { siteOf } = createRequire(import.meta.url)('./dual-run-ids.cjs');
 
@@ -112,5 +116,50 @@ test('a JavaScript replay matches its recording, and planted differences are rep
     assert.equal(rows[index].outcome, 'failed');
     assert.ok(catching(mutant, rows[index].differences), `${mutant.name} is reported by its own check: ${JSON.stringify(rows[index].differences.slice(0, 3))}`);
   }
+  status = 'passed';
+});
+
+test('a segment keeps the steps before its cut and only the read-only calls after it', () => {
+  const recording = {
+    options: { directory: '/stage/ledger' },
+    calls: { a: { method: 'begin' }, b: { method: 'activeLeases' }, c: { method: 'finish' }, d: { method: 'drain' } },
+    generations: [{ workerData: { n: 0 } }, { workerData: { n: 1 } }],
+    steps: [{ op: 'start', generation: 0 }, { op: 'call', label: 'a' }, { op: 'await', labels: ['a'] }, { op: 'call', label: 'b' }, { op: 'call', label: 'c' }, { op: 'await', labels: ['b', 'c'] },
+      { op: 'fs', action: 'write', path: '/stage/ledger/root/views/x/worktree/f' }, { op: 'fs', action: 'write', path: '/stage/project/f' },
+      { op: 'restart' }, { op: 'start', generation: 1 }, { op: 'call', label: 'd' }, { op: 'await', labels: ['d'] }],
+  };
+  const plan = segmentPlan(recording, 3);
+  assert.deepEqual(plan.steps.map((step) => step.op + (step.label ?? '') + (step.labels ? `[${step.labels}]` : '') + (step.segment ? '*' : '')),
+    ['start', 'calla', 'await[a]', 'restart*', 'callb', 'await[b]', 'fs', 'restart', 'start', 'calld', 'await[d]']);
+  // The inserted restart keeps generation 0's options; the recording's own restart starts generation 1, its `start` step nothing.
+  assert.deepEqual(plan.workerData, [{ n: 0 }, { n: 0 }, { n: 1 }]);
+  assert.equal(plan.from, 1);
+  assert.deepEqual(plan.after, ['b', 'd']);
+  assert.deepEqual(plan.skipped, ['c']);
+  assert.equal(plan.skippedFiles, 1);
+  assert.throws(() => segmentPlan(recording, 0), RangeError);
+});
+
+test('a segment replay judges what the implementation answers after the cut, and never passes a call it refuses', async (t) => {
+  const workspace = createWorkspace({ owner: 'ledger-dual-run-self-test' });
+  let status = 'failed';
+  t.after(() => workspace.finish(status));
+  const recorded = await dualRun({ workspace, scenario: scenarioNamed('smoke'), label: 'segment-self-test', implementations: [] });
+  const mutant = async (name, anchor, replacement) => ({ name, endpoint: { kind: 'worker' },
+    libDir: await buildMutant({ name, edits: [{ file: 'session-mutations.js', anchor, replacement: () => replacement }] }, workspace.dir) });
+  const implementations = [
+    { name: 'js-worker', endpoint: { kind: 'worker' } },
+    await mutant('segment-outcome-renamed', "let outcome = 'uncertain';", "let outcome = 'uncertain-planted';"),
+    await mutant('segment-outcomes-refused', 'const executionOutcomes = (input) => locked(input.directory, async (repo) => {',
+      "const executionOutcomes = async () => { throw Object.assign(new Error('mutation_method_unimplemented'), { code: 'mutation_method_unimplemented' }); };\n  const executionOutcomesPlanted = (input) => locked(input.directory, async (repo) => {"),
+  ];
+  const rows = [];
+  for (const implementation of implementations) rows.push(await segmentReplay({ workspace, recording: recorded.recording, fixture: recorded.fixture, cut: 1, implementation, label: `self-${implementation.name}` }));
+  assert.equal(rows[0].outcome, 'passed', JSON.stringify(rows[0].differences.slice(0, 3)));
+  assert.ok(rows[0].compared >= 3, 'the receipt, the outcomes and the drain after the cut');
+  assert.equal(rows[1].outcome, 'failed');
+  assert.ok(rows[1].differences.some((difference) => difference.category === 'call' && /outcomes \(executionOutcomes\)/.test(difference.where)), JSON.stringify(rows[1].differences.slice(0, 3)));
+  assert.equal(rows[2].outcome, 'inconclusive');
+  assert.deepEqual(rows[2].notJudged, ['outcomes']);
   status = 'passed';
 });

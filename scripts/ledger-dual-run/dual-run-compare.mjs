@@ -303,11 +303,14 @@ function callView(trace, masker, method, seeded) {
       default: void dir;
     }
   }
-  // Each result stream is replaced in place by the digest of its bytes.
+  // Each result stream is replaced in place by the digest of its bytes and the sizes of its chunks (the read cut is the protocol's).
   const inline = (value) => {
     if (Array.isArray(value)) return value.map(inline);
     if (value && typeof value === 'object' && !Buffer.isBuffer(value)) {
-      if (typeof value[STREAM] === 'number') return { [STREAM]: streamBytes.has(value[STREAM]) ? sha256(Buffer.concat(streamBytes.get(value[STREAM]))) : '<unread>' };
+      if (typeof value[STREAM] === 'number') {
+        const chunks = streamBytes.get(value[STREAM]);
+        return chunks ? { [STREAM]: sha256(Buffer.concat(chunks)), chunks: chunks.map((chunk) => chunk.length).join(',') } : { [STREAM]: '<unread>' };
+      }
       return Object.fromEntries(Object.entries(value).map(([key, entry]) => [key, inline(entry)]));
     }
     return value;

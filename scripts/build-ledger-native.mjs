@@ -60,9 +60,11 @@ export const DIFFERENTIAL_TESTS = Object.freeze([
   'scripts/ledger-native/object-differential.mjs',
   'scripts/ledger-native/porting-lint.mjs',
   'scripts/ledger-native/proto-differential.mjs',
+  'scripts/ledger-native/ledger-jobs-differential.mjs',
+  'scripts/ledger-native/ledger-segment-differential.mjs',
 ]);
 /** The tests only the extended run adds, and the variable that gives the differential tests their full rounds. */
-export const EXTENDED_TESTS = Object.freeze(['scripts/ledger-native/odb-real-ledgers.mjs']);
+export const EXTENDED_TESTS = Object.freeze(['scripts/ledger-native/odb-real-ledgers.mjs', 'scripts/ledger-native/ledger-segment-sweep.mjs']);
 export const EXTENDED_VARIABLE = 'LEDGER_NATIVE_ODB_EXTENDED';
 /** Variables that would narrow the extended run; it refuses to start with one set. */
 export const EXTENDED_NARROWING = Object.freeze(['LEDGER_NATIVE_ODB_SCENARIOS']);

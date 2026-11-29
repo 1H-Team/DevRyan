@@ -1,0 +1,202 @@
+#!/usr/bin/env node
+// Planted bugs in the native ledger's read-only runtime (plan package L3e:
+// ledger-native/src/ledger.rs and lock.rs): each is one small change to the
+// Rust in a copy of the workspace, built as the product would have it
+// (devryan-ledger) or, for the job-order cases, as the test probe
+// (ledger-native-probe with test-hooks), then run against the case named
+// for it: a segment replay (dual-run-segment-sweep.mjs with the scenario,
+// cut or crash point given; the case is the row of that name, which must
+// fail) or the job-order test (ledger-jobs-differential.mjs; the case is a
+// test whose name matches, which must fail). The unchanged copy must pass
+// every case first. Outside the gate: one build or one run at a time.
+//
+//   node scripts/ledger-native/ledger-planted.mjs [--only='<name>;<name>'] [--dry]
+//
+// Exit status 0 when every bug was caught by its named case, 1 otherwise; a
+// JSON summary is the last line. `--dry` only checks that every plant's text
+// occurs once in the worktree.
+import { spawnSync } from 'node:child_process';
+import { copyFileSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
+import path from 'node:path';
+import process from 'node:process';
+import { fileURLToPath } from 'node:url';
+
+import { LEDGER_PROBE_VARIABLE, workspaceCopy } from '../build-ledger-native.mjs';
+import { LEDGER_BUILD_ARGS } from './workspace.mjs';
+
+const here = path.dirname(fileURLToPath(import.meta.url));
+const root = path.resolve(here, '../..');
+const L = 'ledger-native/src/ledger.rs';
+const K = 'ledger-native/src/lock.rs';
+const SWEEP = 'scripts/ledger-dual-run/dual-run-segment-sweep.mjs';
+const JOBS = 'scripts/ledger-native/ledger-jobs-differential.mjs';
+const PROBE_BUILD = ['build', '--locked', '--offline', '--package', 'ledger-native', '--features', 'test-hooks', '--bin', 'ledger-native-probe'];
+
+/** A segment case: the sweep's arguments, and the row name that must fail. */
+const segment = (args, row) => ({ kind: 'segment', args, row });
+const smoke1 = segment(['--suite=scenarios', '--scenario=smoke', '--cuts=1'], /^smoke@1$/);
+const reopen17 = segment(['--suite=scenarios', '--scenario=reopen', '--cuts=17'], /^reopen@17$/);
+const edges1 = segment(['--suite=scenarios', '--scenario=segment-edges', '--cuts=1'], /^segment-edges@1$/);
+const crash = (index) => segment(['--suite=crash', `--crash=${index}`], new RegExp(`^crash-${index}-`));
+const jobs = (test) => ({ kind: 'jobs', test });
+
+/** `{ name, edits: [{ file, find, replace }], case }`. */
+export const BUGS = Object.freeze([
+  // --- answers: a wrong or missing field, a missing record ---
+  { name: 'R01 a wrong field: executionOutcomes says never-started', edits: [{ file: L, find: 'outcome = "never_started";', replace: 'outcome = "never-started";' }],
+    case: segment(['--suite=scenarios', '--scenario=guards', '--cuts=9'], /^guards@9$/) },
+  { name: 'R02 a missing lease: activeLeases drops ready leases', edits: [{ file: L, find: 'one_of(&prop(&value, "state")?, &["preparing", "ready"])', replace: 'one_of(&prop(&value, "state")?, &["preparing"])' }], case: reopen17 },
+  { name: 'R03 a missing lease: leaseForCall answers null', edits: [{ file: L, find: 'return Ok(Resolution::Promise(repo.get(&ctx, key("leases", &token)?)));', replace: 'return Ok(Resolution::Value(W::Null));' }],
+    case: segment(['--suite=scenarios', '--scenario=coverage-views', '--cuts=13'], /^coverage-views@13$/) },
+  { name: 'R04 a wrong field: a native hold names no session', edits: [{ file: L, find: 'copy.put("sessionID", id.clone());', replace: 'copy.put("sessionID", W::Null);' }],
+    case: segment(['--suite=scenarios', '--scenario=coverage-admission', '--cuts=17'], /^coverage-admission@17$/) },
+  { name: 'R05 a missing field: capturedSessionState without the generation', edits: [{ file: L, find: '            out.put("generation", prop(&session, "generation")?);\n', replace: '' }],
+    case: segment(['--suite=scenarios', '--scenario=edits', '--cuts=81'], /^edits@81$/) },
+  { name: 'R06 a wrong field: a receipt\'s createdAt from the lease\'s createdAt', edits: [{ file: L, find: 'out.put("createdAt", lease.get("reservedAt"));', replace: 'out.put("createdAt", lease.get("createdAt"));' }],
+    case: segment(['--suite=scenarios', '--scenario=smoke', '--cuts=11'], /^smoke@11$/) },
+  { name: 'R07 a wrong filter: pendingTransactions lists committed ones', edits: [{ file: L, find: '_ => seq_str(&prop(&value, "state")?, "prepared"),', replace: '_ => seq_str(&prop(&value, "state")?, "committed"),' }],
+    case: segment(['--suite=scenarios', '--scenario=undo', '--cuts=35'], /^undo@35$/) },
+  { name: 'R08 a wrong filter: nativeRemovals keeps completed removals', edits: [{ file: L, find: 'if !seq_str(&prop(&value, "state")?, "completed") {', replace: 'if !seq_str(&prop(&value, "state")?, "completed") || result.is_empty() {' }],
+    case: segment(['--suite=scenarios', '--scenario=coverage-removal', '--cuts=35'], /^coverage-removal@35$/) },
+  // --- repository resolution ---
+  { name: 'R09 a stale cache: the repository answer outlives its .git', edits: [{ file: L, find: 'if git_marker(&cached.directory).await?.as_deref() != Some(cached.marker.as_str()) {', replace: 'if git_marker(&cached.directory).await?.is_none() && cached.marker.is_empty() {' }], case: edges1 },
+  { name: 'R10 a project outside Git refused instead of taken as its own top level', edits: [{ file: L, find: 'if code_of(&cause) != "capture_not_git" {', replace: 'if code_of(&cause) != "capture_not_git_planted" {' }], case: edges1 },
+  // --- the lock, the open, meta.json ---
+  { name: 'R11 the owner lock not taken', edits: [{ file: K, find: 'let error = match publish_lock(&lock_path, raw.clone(), pid).await {', replace: 'let error = match js::value::<(), W>(()).await {' }], case: smoke1 },
+  { name: 'R12 the owner lock names another pid', edits: [{ file: K, find: 'lock_bytes(owner_token, pid, created_at)', replace: 'lock_bytes(owner_token, pid + 1, created_at)' }], case: smoke1 },
+  { name: 'R13 a dead holder\'s owner lock never reclaimed', edits: [{ file: K, find: 'if !is_process_alive(observed_pid) {', replace: 'if observed_pid < 0.0 && !is_process_alive(observed_pid) {' }], case: crash(5) },
+  { name: 'R14 git init skipped where HEAD is absent', edits: [{ file: L, find: '                    git_dir.clone(),\n                ];\n                git::git(&ctx, &root, &args, &GitOptions::default()).await?;', replace: '                    git_dir.clone(),\n                ];\n                let _ = (&args, &GitOptions::default());' }], case: smoke1 },
+  { name: 'R15 git init without --bare', edits: [{ file: L, find: '                    String::from("--bare"),\n', replace: '' }], case: smoke1 },
+  // (A first R16, meta.json set again when unchanged, is equivalent: the store drops a set of the bytes it read.)
+  { name: 'R16 meta.json written where the JavaScript does not write it (an evidence query makes the ledger)', edits: [{ file: L, find: '            if options.require_existing {\n', replace: '            if options.require_existing && requested.is_undefined() {\n' }], case: edges1 },
+  { name: 'R17 meta.json not written on a new ledger', edits: [{ file: L, find: 'if stringify(&meta)? != original_meta {', replace: 'if stringify(&meta)? != original_meta && !matches!(stored_meta, W::Null) {' }], case: smoke1 },
+  // --- recovery ---
+  { name: 'R18 recovery skipped', edits: [{ file: L, find: 'move || Ok(Resolution::Promise(ledger.recover(&inner, repo))),', replace: 'move || { let _ = (&ledger, &inner, &repo); Ok(Resolution::Value(W::Undefined)) },' }], case: crash(2) },
+  { name: 'R19 recovery without the onMaterialize callback', edits: [{ file: L, find: '                        ledger.on_materialize(&row).await?;\n', replace: '' }], case: crash(2) },
+  { name: 'R20 recovery forgets the observation of what it wrote', edits: [{ file: L, find: '                        written.push((document, current));\n', replace: '' }], case: crash(2) },
+  // --- the stream ---
+  { name: 'R21 a stream chunked differently (64 KiB reads)', edits: [{ file: L, find: 'high_water_mark: 128 * 1024,', replace: 'high_water_mark: 64 * 1024,' }],
+    case: segment(['--suite=scenarios', '--scenario=edits', '--cuts=75'], /^edits@75$/) },
+  // --- errors ---
+  { name: 'R22 an error code wrong: an unknown shell job', edits: [{ file: L, find: 'return Err(change_error("native_shell_job_unavailable", 409.0));', replace: 'return Err(change_error("native_shell_job_missing", 409.0));' }],
+    case: segment(['--suite=scenarios', '--scenario=coverage-continuations', '--cuts=13'], /^coverage-continuations@13$/) },
+  { name: 'R23 an error status wrong: an invalid session ID is 409', edits: [{ file: L, find: 'if !valid_id(&input.get("sessionID")) {\n                    return Err(change_error("invalid_capture_identity", 400.0));', replace: 'if !valid_id(&input.get("sessionID")) {\n                    return Err(change_error("invalid_capture_identity", 409.0));' }], case: edges1 },
+  { name: 'R24 an error class wrong: Node\'s argument error as a plain Error', edits: [{ file: L, find: 'let mut error = crate::value::JsError::new("TypeError", &message);', replace: 'let mut error = crate::value::JsError::new("Error", &message);' }], case: edges1 },
+  // --- phases and steps ---
+  { name: 'R25 the queue phase misnamed', edits: [{ file: L, find: 'execution_phase(&ctx, js("queue_wait"), move || {', replace: 'execution_phase(&ctx, js("queue_waiting"), move || {' }], case: reopen17 },
+  { name: 'R26 the lock_hold step not recorded', edits: [{ file: L, find: '            execution_step(&ctx, &js("lock_hold"), hold_ms, None);\n', replace: '' }], case: reopen17 },
+  { name: 'R27 a snapshot read that holds the lock anyway', edits: [{ file: L, find: 'Snapshot::Value(value) => Ok(Resolution::Value(value)),', replace: 'Snapshot::Value(_) => Ok(Resolution::Promise(ledger.locked(&ctx, &label, &requested, body, options))),' }],
+    case: segment(['--suite=scenarios', '--scenario=guards', '--cuts=3'], /^guards@3$/) },
+  // --- job order ---
+  { name: 'R28 an await merged: locked\'s await of the absent guard', edits: [{ file: L, find: '            await_undefined().await?;\n            check_execution_admission(&ctx)?;\n            let resolved', replace: '            check_execution_admission(&ctx)?;\n            let resolved' }], case: jobs(/activeLeases: aborted before the call/) },
+  // (A first R29, the snapshot's fallback to the lock awaited instead of returned, is equivalent: the lock's promise is
+  // still pending when the async function returns it, so `return p` and `return await p` settle in the same job.)
+  { name: 'R29 an await added: the refusal of a directory that is not a string a job late', edits: [{ file: L, find: '        other => Promise::reject(invalid_arg_type(format!(\n            "The \\"path\\" argument must be of type string or an instance of Buffer or URL. {}",\n            received(other)\n        ))),', replace: '        other => js::value::<W, W>(W::Undefined).then_ok({ let error = invalid_arg_type(format!(\n            "The \\"path\\" argument must be of type string or an instance of Buffer or URL. {}",\n            received(other)\n        )); move |_| Err(error) }).then_ok(|value| Ok(Resolution::Value(to_js_string(&value).to_string_lossy()))),' }], case: jobs(/capturedSessionState: an input with no directory/) },
+  { name: 'R31 drain settles a job late', edits: [{ file: L, find: 'Promise::all_settled(items).then_ok(|settled| {', replace: 'Promise::all_settled(items).then_ok(|settled| Ok(Resolution::Value(settled))).then_ok(|settled| {' }], case: jobs(/drain: aborted before the call/) },
+  { name: 'R30 the admission check of a snapshot read skipped', edits: [{ file: L, find: '        async_fn(async move {\n            check_execution_admission(&ctx)?;\n            let result = match ledger.read_snapshot', replace: '        async_fn(async move {\n            let result = match ledger.read_snapshot' }], case: jobs(/nativeRemovals: aborted before the call/) },
+]);
+
+function run(command, args, options) {
+  const result = spawnSync(command, args, { encoding: 'utf8', maxBuffer: 1 << 28, ...options });
+  return { ok: result.status === 0 && !result.error, status: result.status, output: `${result.stdout ?? ''}${result.stderr ?? ''}${result.error ? String(result.error) : ''}` };
+}
+
+/** The rows a sweep reports failed or inconclusive, and the tests a node:test run reports failed. */
+function failures(output) {
+  return [...[...output.matchAll(/\[segment\] (?:FAIL|INCONCLUSIVE) (\S+)/g)].map((match) => match[1]),
+    ...[...output.matchAll(/(?:^|\n)\s*✖ ([^\n]+?)(?: \(\d[^)]*\))?(?=\n)/g)].map((match) => match[1].trim())];
+}
+
+function withBug(copy, bug, check) {
+  const originals = new Map();
+  try {
+    for (const edit of bug.edits) {
+      const file = path.join(copy.workspace, edit.file);
+      if (!originals.has(file)) originals.set(file, readFileSync(file, 'utf8'));
+      const text = readFileSync(file, 'utf8');
+      const count = text.split(edit.find).length - 1;
+      if (count !== 1) throw new Error(`planted bug "${bug.name}": its text occurs ${count} times in ${edit.file}`);
+      writeFileSync(file, text.replace(edit.find, edit.replace));
+    }
+    return check();
+  } finally {
+    for (const [file, original] of originals) writeFileSync(file, original);
+  }
+}
+
+export function main(argv = process.argv.slice(2)) {
+  const only = argv.find((arg) => arg.startsWith('--only='))?.slice('--only='.length).split(';');
+  const bugs = only ? BUGS.filter((bug) => only.some((name) => bug.name.includes(name))) : BUGS;
+  if (argv.includes('--dry')) {
+    const native = path.join(root, 'packages/harness-runtime/native/ledger');
+    const wrong = [];
+    for (const bug of bugs) {
+      const texts = new Map();
+      for (const edit of bug.edits) {
+        const text = texts.get(edit.file) ?? readFileSync(path.join(native, edit.file), 'utf8');
+        const count = text.split(edit.find).length - 1;
+        if (count !== 1) wrong.push(`${bug.name}: ${count} in ${edit.file}`);
+        texts.set(edit.file, text.replace(edit.find, edit.replace));
+      }
+    }
+    console.log(wrong.length ? wrong.join('\n') : `every one of ${bugs.length} plants applies once`);
+    return wrong.length ? 1 : 0;
+  }
+  const copy = workspaceCopy();
+  const bin = path.join(copy.scratch, 'plant-bin');
+  mkdirSync(bin, { recursive: true });
+  const ledger = path.join(bin, 'devryan-ledger'), probe = path.join(bin, 'ledger-native-probe');
+  let failed = true;
+  const rows = [];
+  try {
+    const build = (kind) => {
+      const built = run(copy.cargo, kind === 'jobs' ? PROBE_BUILD : LEDGER_BUILD_ARGS, { cwd: copy.workspace, env: copy.env });
+      if (built.ok) {
+        const name = kind === 'jobs' ? 'ledger-native-probe' : 'devryan-ledger';
+        copyFileSync(path.join(copy.scratch, 'target', 'debug', name), kind === 'jobs' ? probe : ledger);
+      }
+      return built;
+    };
+    const check = (testCase) => (testCase.kind === 'jobs'
+      ? run(process.execPath, ['--import=./scripts/test-isolation-preload.mjs', '--test', JOBS], { cwd: root, env: { ...process.env, [LEDGER_PROBE_VARIABLE]: probe }, timeout: 900_000, killSignal: 'SIGKILL' })
+      : run(process.execPath, [SWEEP, `--implementation=native:${ledger}`, ...testCase.args], { cwd: root, env: process.env, timeout: 900_000, killSignal: 'SIGKILL' }));
+    // A caught row with the first difference the sweep printed under it.
+    const caughtBy = (testCase, output) => failures(output).filter((name) => (testCase.kind === 'jobs' ? testCase.test.test(name) : testCase.row.test(name)))
+      .map((name) => { const at = output.indexOf(`FAIL ${name} `); const first = at === -1 ? null : output.slice(at).split('\n')[1]; return first?.startsWith('    ') ? `${name} (${first.trim().slice(0, 160)})` : name; });
+    // The unchanged build passes every case.
+    for (const kind of new Set(bugs.map((bug) => bug.case.kind))) {
+      if (!build(kind).ok) throw new Error(`the unchanged ${kind === 'jobs' ? 'probe' : 'devryan-ledger'} does not build`);
+      const seen = new Set();
+      for (const bug of bugs.filter((entry) => entry.case.kind === kind)) {
+        const key = JSON.stringify(bug.case.args ?? 'jobs');
+        if (seen.has(key)) continue;
+        seen.add(key);
+        const baseline = check(bug.case);
+        if (!baseline.ok) throw new Error(`the unchanged build fails the case of "${bug.name}": ${failures(baseline.output).join('; ')}\n${baseline.output.slice(-2000)}`);
+      }
+    }
+    for (const bug of bugs) {
+      const row = withBug(copy, bug, () => {
+        const built = build(bug.case.kind);
+        if (!built.ok) return { name: bug.name, caught: false, byNamed: false, seconds: 0, by: `DOES NOT BUILD: ${built.output.slice(-600)}` };
+        const started = Date.now(), result = check(bug.case);
+        const named = caughtBy(bug.case, result.output);
+        return { name: bug.name, caught: !result.ok, byNamed: named.length > 0, seconds: Math.round((Date.now() - started) / 1000), by: (named.length ? named : failures(result.output)).slice(0, 3).join('; ').slice(0, 300) };
+      });
+      rows.push(row);
+      console.log(`${row.byNamed ? 'caught  ' : row.caught ? 'OTHER   ' : 'SURVIVED'} ${row.name} (${row.seconds} s)${row.by ? `: ${row.by}` : ''}`);
+    }
+    failed = false;
+    console.log(JSON.stringify({ platform: `${process.platform} ${process.arch}`, planted: rows.length, caughtByNamed: rows.filter((row) => row.byNamed).length, caught: rows.filter((row) => row.caught).length, survived: rows.filter((row) => !row.caught).map((row) => row.name) }));
+    return rows.every((row) => row.byNamed) ? 0 : 1;
+  } finally {
+    copy.dispose(failed);
+  }
+}
+
+if (process.argv[1] && path.resolve(process.argv[1]) === fileURLToPath(import.meta.url)) {
+  try { process.exitCode = main(); } catch (error) {
+    console.error(error instanceof Error ? error.message : String(error));
+    process.exitCode = 1;
+  }
+}
