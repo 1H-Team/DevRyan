@@ -21,7 +21,7 @@ import { recordQuick } from './closure.mjs';
 import { CandidateProcessError, processCandidate } from './process-candidate.mjs';
 import { createScratch } from './record.mjs';
 import { DEFAULT_MODE, installReplayHooks, loadCopy, loadReference, prepareCopy, replayCase } from './replay.mjs';
-import { caseEvents, EXIT, readContainer } from './trace.mjs';
+import { caseEvents, EXIT, headerEngine, readContainer } from './trace.mjs';
 
 const MODE = Object.freeze({ ...DEFAULT_MODE, reads: 'free' });
 const JUDGED = new Set(['reproduced', 'partial', 'crossed', 'unrecordable', 'empty']);
@@ -68,13 +68,14 @@ export function containerFiles(list) {
 export class RecordingEngineError extends Error {}
 
 /**
- * The JavaScript engine a container was recorded on, from its own header (decision OD3): the recorder runs
- * under Bun and writes `bun` (Bun.version), so a header with a `bun` version is JavaScriptCore's. A header
- * with no engine information is refused, never defaulted.
+ * The JavaScript engine a container was recorded on, from its own header (decision OD3): the recorder writes
+ * its runtime, `bun` (Bun.version: JavaScriptCore) or `node` (process.versions.node, with `electron` under
+ * Electron: V8). A header with no engine information, or with both, is refused, never defaulted.
  */
 export function recordingEngine(header, file = 'the container') {
-  if (typeof header?.bun === 'string' && header.bun !== '') return 'javascriptcore';
-  throw new RecordingEngineError(`${file}: the recording names no engine (no \`bun\` version in its header), so its job order is unknown`);
+  const engine = headerEngine(header);
+  if (engine) return engine;
+  throw new RecordingEngineError(`${file}: the recording names no engine, or two (its header has ${['bun', 'node'].filter((key) => key in (header ?? {})).join(' and ') || 'neither `bun` nor `node`'}), so its job order is unknown`);
 }
 
 /** Replays every case of `files` against the process; one result per case. */

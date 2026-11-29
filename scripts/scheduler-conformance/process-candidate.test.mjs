@@ -78,6 +78,8 @@ test('the engine comes from the recording; a recording that names none is refuse
   const [file] = files;
   assert.equal(recordingEngine(readContainer(readFileSync(file, 'utf8')).header, file), 'javascriptcore');
   assert.throws(() => recordingEngine({}, 'a header'), RecordingEngineError);
+  assert.equal(recordingEngine({ node: '24.22.0', electron: '44.9.3' }, 'a header'), 'v8');
+  assert.throws(() => recordingEngine({ bun: '1.4.4', node: '24.22.0' }, 'a header'), RecordingEngineError);
   assert.throws(() => recordingEngine({ bun: '' }, 'a header'), RecordingEngineError);
   const [head, ...rest] = readFileSync(file, 'utf8').split('\n');
   const { bun: _bun, ...without } = JSON.parse(head);

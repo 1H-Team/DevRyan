@@ -82,14 +82,15 @@
 // without it nothing is written), DEVRYAN_CONFORMANCE_BASE (recorded paths
 // are relative to it; default the repository), DEVRYAN_SCHEDULER_CONFORMANCE_TARGET
 // (the target spec; default target.json beside this file).
-import * as bunTest from 'bun:test';
 import { AsyncLocalStorage } from 'node:async_hooks';
 import { createHash } from 'node:crypto';
+import { register } from 'node:module';
 import { closeSync, mkdirSync, openSync, readFileSync, realpathSync, writeFileSync, writeSync } from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 import { CODEC_VERSION, createCodecContext, emitSlots, hashText, snapshot, stringifyTree } from '../client-conformance/codec.mjs';
 import { pathStem } from '../client-conformance/container.mjs';
+import { IS_BUN, mainFile, peekStatus, runtimeHeader, testApi as bunTest } from './runtime.mjs';
 import { EPOCH, importClosure, loadTarget, PERFORMANCE_ORIGIN, RAW_VERSION, RECORDING_VERSION, servedUuid, SPIN_LIMIT } from './trace.mjs';
 
 const RealProxy = Proxy;
@@ -119,8 +120,10 @@ const realPerformanceNow = realPerformance.now;
 const realConsole = globalThis.console;
 const realSetImmediate = globalThis.setImmediate;
 const realQueueMicrotask = globalThis.queueMicrotask;
-const peekStatus = Bun.peek.status;
-const { afterAll, afterEach, beforeEach } = bunTest;
+const { afterEach, beforeEach } = bunTest;
+const afterAll = bunTest.afterAll ?? bunTest.after;
+// bun:test takes a hook's timeout as a number, node:test as `{ timeout }`.
+const hookTimeout = (ms) => (IS_BUN ? ms : { timeout: ms });
 
 const HERE = path.dirname(fileURLToPath(import.meta.url));
 const ROOT = realpathSync(process.env.DEVRYAN_CONFORMANCE_BASE || path.resolve(HERE, '../..'));
@@ -130,7 +133,7 @@ const TARGET = loadTarget(process.env.DEVRYAN_SCHEDULER_CONFORMANCE_TARGET || pa
 const API = Symbol.for('devryan.scheduler-conformance');
 const REAL_QUERY = 'scheduler-conformance-real';
 const relative = (file) => path.relative(ROOT, file).split(path.sep).join('/');
-const TEST_FILE = relative(Bun.main);
+const TEST_FILE = relative(realpathSync(mainFile()));
 const errors = [];
 const lateErrors = []; // noted after the recording was written: kept in the `.unplaced.json` beside it
 const noteError = (message) => {
@@ -146,7 +149,7 @@ const sha = (bytes) => `sha256:${createHash('sha256').update(bytes).digest('hex'
 const MODULE_FILES = importClosure(TARGET.module);
 const PRODUCT_FILES = new Set(MODULE_FILES);
 const MODULES = Object.fromEntries(MODULE_FILES.map((file) => [relative(file), sha(readFileSync(file))]));
-const RECORDER = sha([path.join(HERE, 'recorder.mjs'), path.join(HERE, 'trace.mjs'), path.join(HERE, '../client-conformance/codec.mjs'), path.join(HERE, '../client-conformance/container.mjs')]
+const RECORDER = sha([path.join(HERE, 'recorder.mjs'), path.join(HERE, 'trace.mjs'), path.join(HERE, '../client-conformance/codec.mjs'), path.join(HERE, '../client-conformance/container.mjs'), path.join(HERE, 'runtime.mjs'), path.join(HERE, 'recorder-hooks.mjs')]
   .map((file) => `${path.basename(path.dirname(file))}/${path.basename(file)} ${sha(readFileSync(file))}`).join('\n'));
 // The reference bytes of a saved state (design §4.4): the target's ledger encoder, when its spec names one.
 const LEDGER = TARGET.savedState ? (await import(pathToFileURL(TARGET.savedState.file).href))[TARGET.savedState.export] : null;
@@ -396,8 +399,8 @@ function enteredFromEventLoop(timer) {
     RealError.stackTraceLimit = limit;
     if (prepare !== undefined) RealError.prepareStackTrace = prepare;
   }
-  // This function's frame and the callback's, nothing below.
-  return typeof stack === 'string' && stack.split('\n').filter((line) => line.trim().startsWith('at ')).length === 2;
+  // This function's frame and the callback's, nothing below (Node's own timer and immediate frames are the event loop's).
+  return typeof stack === 'string' && stack.split('\n').filter((line) => line.trim().startsWith('at ') && !line.includes('(node:internal/')).length === 2;
 }
 /**
  * A macrotask queued by the scheduler's own code: a frame of its module closure called a timer, setImmediate,
@@ -433,8 +436,10 @@ for (const name of ['setTimeout', 'setInterval']) {
 // The other ways to queue a macrotask, watched for the scheduler's own calls (queueMicrotask and process.nextTick
 // queue jobs Bun runs to the end before any timer or immediate callback: no rest point is passed while one waits).
 globalThis.setImmediate = sameShape(realSetImmediate, function (...args) { ownMacrotask('setImmediate'); return apply(realSetImmediate, this, args); });
-const realSleep = Bun.sleep;
-Bun.sleep = sameShape(realSleep, function (...args) { ownMacrotask('Bun.sleep'); return apply(realSleep, this, args); });
+if (IS_BUN) {
+  const realSleep = Bun.sleep;
+  Bun.sleep = sameShape(realSleep, function (...args) { ownMacrotask('Bun.sleep'); return apply(realSleep, this, args); });
+}
 if (typeof MessagePort === 'function') {
   const realPostMessage = MessagePort.prototype.postMessage;
   defineProperty(MessagePort.prototype, 'postMessage', { ...getOwnPropertyDescriptor(MessagePort.prototype, 'postMessage'), value: sameShape(realPostMessage, function (...args) { ownMacrotask('postMessage'); return apply(realPostMessage, this, args); }) });
@@ -849,6 +854,8 @@ const SITES = new RealMap(TARGET.sites.map((entry) => [`${entry.file}:${entry.li
 const SITE_NAMES = new Set(TARGET.sites.map((entry) => `${entry.site}:${entry.kind}`));
 const RECORDER_FILES = new Set([fileURLToPath(import.meta.url), realpathSync(fileURLToPath(import.meta.url))]);
 const HELPERS = new Set(TARGET.sites.filter((entry) => entry.kind === 'helper').map((entry) => `${entry.file}:${entry.line}`));
+/** A V8 frame names an ES module by its file URL (Bun by its path): the path, query kept, for FRAME. */
+const framePath = (line) => line.replace(/file:\/\/(\/[^\s?():]+)/, (_whole, file) => decodeURIComponent(file));
 function stackFrames() {
   const limit = RealError.stackTraceLimit;
   RealError.stackTraceLimit = 24;
@@ -856,7 +863,7 @@ function stackFrames() {
   RealError.stackTraceLimit = limit;
   const frames = [];
   for (const line of stack.split('\n').slice(1)) {
-    const match = FRAME.exec(line.trim());
+    const match = FRAME.exec(framePath(line.trim()));
     if (match) frames.push({ file: match[1], line: Number(match[2]) });
   }
   return frames;
@@ -1231,24 +1238,31 @@ defineProperty(globalThis, API, {
 });
 const MODULE = realpathSync(TARGET.module);
 const escape = (text) => text.replace(/[.*+?^${}()|[\]\\/]/g, '\\$&');
-Bun.plugin({
-  name: 'devryan-scheduler-conformance',
-  setup(build) {
-    build.onLoad({ filter: new RegExp(`^${escape(MODULE)}(?:\\?${REAL_QUERY})?$`) }, (args) => {
-      const [file, query] = args.path.split('?');
-      const source = readFileSync(file, 'utf8');
-      if (query === REAL_QUERY) return { contents: source, loader: 'js' };
-      const real = JSON.stringify(`${file}?${REAL_QUERY}`);
-      const lines = [`import * as __real from ${real};`, `const __api = globalThis[Symbol.for('devryan.scheduler-conformance')];`];
-      for (const name of new Bun.Transpiler({ loader: 'js' }).scan(source).exports) {
-        if (name === TARGET.export) lines.push(`export const ${name} = __api.wrap(__real.${name});`);
-        else if (name === 'default') lines.push(`export { default } from ${real};`);
-        else lines.push(`export { ${name} } from ${real};`);
-      }
-      return { contents: lines.join('\n'), loader: 'js' };
-    });
-  },
-});
+if (IS_BUN) {
+  Bun.plugin({
+    name: 'devryan-scheduler-conformance',
+    setup(build) {
+      build.onLoad({ filter: new RegExp(`^${escape(MODULE)}(?:\\?${REAL_QUERY})?$`) }, (args) => {
+        const [file, query] = args.path.split('?');
+        const source = readFileSync(file, 'utf8');
+        if (query === REAL_QUERY) return { contents: source, loader: 'js' };
+        const real = JSON.stringify(`${file}?${REAL_QUERY}`);
+        const lines = [`import * as __real from ${real};`, `const __api = globalThis[Symbol.for('devryan.scheduler-conformance')];`];
+        for (const name of new Bun.Transpiler({ loader: 'js' }).scan(source).exports) {
+          if (name === TARGET.export) lines.push(`export const ${name} = __api.wrap(__real.${name});`);
+          else if (name === 'default') lines.push(`export { default } from ${real};`);
+          else lines.push(`export { ${name} } from ${real};`);
+        }
+        return { contents: lines.join('\n'), loader: 'js' };
+      });
+    },
+  });
+} else {
+  // Node: the same wrapper from a module load hook (recorder-hooks.mjs); `export *` gives every other export, the
+  // target's own export shadowing it.
+  register(new URL('./recorder-hooks.mjs', import.meta.url), { data: { module: pathToFileURL(MODULE).href, query: REAL_QUERY, exportName: TARGET.export } });
+}
+
 
 // --------------------------------------------------------------- the case lifecycle
 
@@ -1300,22 +1314,22 @@ const closeCase = (record) => { record.closed = true; checkCrossed(record); };
 
 // Closing a case takes every object that crossed in it again (O(the case's recorded size)): its own timeout.
 const CASE_TIMEOUT_MS = 600_000;
-const MAIN = Bun.main;
+const MAIN = mainFile();
 beforeEach(() => {
-  if (Bun.main !== MAIN) noteError(`two test files in one process (${relative(MAIN)}, then ${relative(Bun.main)}): run bun test with --parallel`);
+  if (mainFile() !== MAIN) noteError(`two test files in one process (${relative(MAIN)}, then ${relative(mainFile())}): run bun test with --parallel`);
   openTests += 1;
   const overlap = openTests > 1;
   if (overlap) current.flags.add('concurrent');
   closeCase(current);
   current = newCase('test', (testsSeen += 1));
   if (overlap) current.flags.add('concurrent');
-}, CASE_TIMEOUT_MS);
+}, hookTimeout(CASE_TIMEOUT_MS));
 afterEach(() => {
   openTests = Math.max(0, openTests - 1);
   closeCase(current);
   current = newCase('hooks', testsSeen);
   if (openTests > 0) current.flags.add('concurrent');
-}, CASE_TIMEOUT_MS);
+}, hookTimeout(CASE_TIMEOUT_MS));
 
 /** The written form of a case: its slots emitted together (one identity scope), each a hash into the value table. */
 function finalize(record, values) {
@@ -1375,7 +1389,7 @@ afterAll(() => {
   written = true;
   if (!OUT) return;
   const head = {
-    version: RAW_VERSION, recording: RECORDING_VERSION, codec: CODEC_VERSION, file: TEST_FILE, bun: Bun.version, recorder: RECORDER, modules: MODULES,
+    version: RAW_VERSION, recording: RECORDING_VERSION, codec: CODEC_VERSION, file: TEST_FILE, ...runtimeHeader(), recorder: RECORDER, modules: MODULES,
     target: relative(TARGET.module), clock: CLOCK, epoch: EPOCH, cases: kept, errors, unplaced,
   };
   mkdirSync(OUT, { recursive: true });
@@ -1389,4 +1403,4 @@ afterAll(() => {
   } finally {
     closeSync(descriptor);
   }
-}, WRITE_TIMEOUT_MS);
+}, hookTimeout(WRITE_TIMEOUT_MS));

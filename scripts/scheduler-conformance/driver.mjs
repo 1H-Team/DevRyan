@@ -68,7 +68,7 @@ const realSetImmediate = globalThis.setImmediate;
 const realSetTimeout = globalThis.setTimeout;
 const API = Symbol.for('devryan.scheduler-conformance');
 // The driver runs under Bun only: it drains each of its macrotasks' microtasks itself (see `turn`).
-const drainMicrotasks = typeof Bun === 'undefined' ? null : (await import('bun:jsc')).drainMicrotasks;
+import { drainMicrotasks, drainMissing } from './runtime.mjs';
 
 export const DRIVER_CHECKS = Object.freeze({
   'settle-order': 'the driver settles automatic port calls in call order, oldest first',
@@ -221,7 +221,7 @@ export class Driver {
 
   /** Enters the driver's own macrotasks: everything a scenario does runs inside them. */
   async start() {
-    if (!drainMicrotasks) throw new Error('scheduler driver: it runs under Bun only (bun:jsc drainMicrotasks)');
+    if (!drainMicrotasks) throw new Error(`scheduler driver: no synchronous microtask drain (${drainMissing})`);
     this.install();
     await boundary();
   }

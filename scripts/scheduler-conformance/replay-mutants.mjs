@@ -299,7 +299,7 @@ const replaceOnce = (text, plant) => (plant.edits ?? [plant]).reduce((current, e
 export function plantedReplayer(root, plant = null) {
   const harness = path.join(root, 'scripts/scheduler-conformance');
   mkdirSync(harness, { recursive: true });
-  for (const file of ['replay.mjs', 'replay-values.mjs', 'candidate.mjs', 'compare.mjs', 'trace.mjs', 'target.json']) cpSync(path.join(HERE, file), path.join(harness, file));
+  for (const file of ['replay.mjs', 'replay-values.mjs', 'candidate.mjs', 'compare.mjs', 'trace.mjs', 'runtime.mjs', 'target.json']) cpSync(path.join(HERE, file), path.join(harness, file));
   cpSync(path.join(REPOSITORY, 'scripts/client-conformance'), path.join(root, 'scripts/client-conformance'), { recursive: true });
   symlinkSync(path.join(REPOSITORY, 'packages'), path.join(root, 'packages'));
   if (plant) writeFileSync(path.join(harness, plant.file), replaceOnce(readFileSync(path.join(harness, plant.file), 'utf8'), plant));

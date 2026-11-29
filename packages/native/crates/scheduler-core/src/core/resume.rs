@@ -107,6 +107,10 @@ impl Sched {
             if s.shut_down.get() {
                 return Ok(V::Undef);
             }
+            // scheduler.js:724: while dispatch is paused the step is armed again a second later (refused: no case).
+            if s.dispatch_closed() {
+                refuse("an auto-resume step armed again while dispatch is paused (no recorded case reaches it)");
+            }
             let _ = step().catch(|_| refuse("a failed auto-resume step (logger.warn), which no recorded case reaches yet"));
             Ok(V::Undef)
         });

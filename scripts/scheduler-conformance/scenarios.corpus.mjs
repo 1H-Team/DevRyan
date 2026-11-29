@@ -7,7 +7,7 @@
 // default one), DEVRYAN_SCHEDULER_SCENARIOS (a comma list of test names to
 // keep; default all). Each test also compares the run's facts with what its
 // scenario states (scenario-facts.mjs) and fails on a difference.
-import { test } from 'bun:test';
+import { testApi } from './runtime.mjs';
 import { compareFacts, scenarioFacts, statedFacts } from './scenario-facts.mjs';
 import { corpusTests, runScenario } from './scenarios.mjs';
 
@@ -16,6 +16,9 @@ const ONLY = process.env.DEVRYAN_SCHEDULER_SCENARIOS === undefined ? null : new 
 // Generous: the work is virtual-time and deterministic, only its duration varies with the machine's load.
 const TIMEOUT_MS = 600_000;
 
+const { test } = testApi;
+// bun:test takes the timeout as a number, node:test as `{ timeout }`.
+const timeout = typeof Bun === 'undefined' ? { timeout: TIMEOUT_MS } : TIMEOUT_MS;
 for (const entry of corpusTests()) {
   if (ONLY && !ONLY.has(entry.name)) continue;
   test(entry.name, async () => {
@@ -23,5 +26,5 @@ for (const entry of corpusTests()) {
     const actual = scenarioFacts(driver);
     const differences = compareFacts(statedFacts(entry, actual), actual);
     if (differences.length) throw new Error(`${entry.name}: the facts differ from what the scenario states: ${differences.join('; ')}`);
-  }, TIMEOUT_MS);
+  }, timeout);
 }

@@ -67,6 +67,7 @@ import { CANDIDATE_FILE, candidateAls, createJsCandidate, ReplayInputError } fro
 import { compareCase, compareEvent, INDEPENDENCE, LAUNCH_PORTS, laneOf, plain } from './compare.mjs';
 import { bindFrom, contentText, decodeValue, pathTo, shape, shapeText, TAG, treeDifference, Unplaceable } from './replay-values.mjs';
 import { casePlacement, caseEvents, importClosure, isArrivedEvent, loadTarget, readContainer, sha256 } from './trace.mjs';
+import { drainMicrotasks } from './runtime.mjs';
 
 export { decodeValue } from './replay-values.mjs';
 
@@ -202,7 +203,6 @@ const realRandomUUID = globalThis.crypto.randomUUID;
 const realPerformanceNow = globalThis.performance.now;
 const realSetImmediate = globalThis.setImmediate;
 // Runs the microtask queue now (Bun only): the in-port experiment of `portAnswer`.
-const drainMicrotasks = typeof Bun === 'undefined' ? null : (await import('bun:jsc')).drainMicrotasks;
 let hooksInstalled = false;
 const abortWriters = new WeakMap();
 const FRAME = /\(?((?:\/|[A-Za-z]:\\)[^():?]+)(?:\?[^():]*)?:(\d+)(?::\d+)?\)?\s*$/;
@@ -215,7 +215,7 @@ function stackFrames() {
   Error.stackTraceLimit = limit;
   const frames = [];
   for (const line of stack.split('\n').slice(1)) {
-    const match = FRAME.exec(line.trim());
+    const match = FRAME.exec(line.trim().replace(/file:\/\/(\/[^\s?():]+)/, (_whole, file) => decodeURIComponent(file)));
     if (match) frames.push({ file: match[1], line: Number(match[2]) });
   }
   return frames;

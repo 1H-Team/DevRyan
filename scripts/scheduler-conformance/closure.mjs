@@ -46,12 +46,13 @@ import { existsSync, mkdirSync, readdirSync, readFileSync, writeFileSync } from 
 import path from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 import { parseOptions, runBunTests } from '../client-conformance/record.mjs';
+import { electronNodeCommand, ENGINES, runNodeTests } from './node-tests.mjs';
 import { CORPUS, recordCorpus, SCENARIO_ENV } from './drive.mjs';
 import { createScratch, judgeRecording, PACKAGE_DIR, RECORDER, recordFiles, REPOSITORY_ROOT, schedulerTestFiles } from './record.mjs';
 import { writeManifest } from './recording-manifest.mjs';
 import { prepareCopy } from './replay.mjs';
 import { COPY_PLANTS, REPLAYER_PLANTS } from './replay-mutants.mjs';
-import { buildContainers, casePlacement, EXIT, formatIncomplete, readContainer, readRaws } from './trace.mjs';
+import { buildContainers, casePlacement, EXIT, formatIncomplete, headerEngine, readContainer, readRaws } from './trace.mjs';
 
 export const HARNESS_DIR = path.dirname(fileURLToPath(import.meta.url));
 export const REPLAY = path.join(HARNESS_DIR, 'replay.mjs');
@@ -71,14 +72,15 @@ export const packageTestFiles = (directory = PACKAGE_DIR) => readdirSync(directo
   .sort().map((name) => `./${name}`);
 
 /** Records one source twice into `<workDir>/containers/<source>`, with the manifest of what it wrote; returns its directory, its containers' paths and the recording's judgement. */
-export async function recordSource(source, { workDir, names = null }) {
+export async function recordSource(source, { workDir, names = null, engine = 'javascriptcore' }) {
+  if (engine !== 'javascriptcore' && source !== 'scenarios') throw new Error(`the ${source} source is recorded on Bun only (its bun:test files); only the scenarios run on ${engine}`);
   const out = path.join(workDir, 'containers', source);
   mkdirSync(out, { recursive: true });
   const sourceDir = path.join(workDir, `record-${source}`);
   mkdirSync(sourceDir, { recursive: true });
   let recorded;
   if (source === 'scenarios') {
-    recorded = await recordCorpus({ names, runs: 2, workDir: sourceDir, paranoid: false });
+    recorded = await recordCorpus({ names, runs: 2, workDir: sourceDir, paranoid: false, engine });
   } else {
     const files = source === 'tests' ? (names ?? schedulerTestFiles()) : (names ?? packageTestFiles());
     recorded = await recordFiles({ files, runs: 2, workDir: sourceDir });
@@ -102,12 +104,14 @@ export async function recordSource(source, { workDir, names = null }) {
  * scenario run's, as the crash sweep's variable). Returns `{ tests, scenarios }`,
  * each the path of its one container (or null), and every problem the recording had.
  */
-export async function recordQuick({ workDir, tests = [], scenarios = [], env = {} }) {
+export async function recordQuick({ workDir, tests = [], scenarios = [], env = {}, engine = 'javascriptcore' }) {
+  if (engine !== 'javascriptcore' && tests.length) throw new Error(`test files are recorded on Bun only, not on ${engine}`);
+  const runTests = engine === 'v8' ? runNodeTests : runBunTests;
   const run = async (key, files, cwd, env) => {
     if (!files.length) return { key, files: [], problems: [] };
     const out = path.join(workDir, `quick-${key}`);
     mkdirSync(out, { recursive: true });
-    const result = await runBunTests({ files, cwd, root: REPOSITORY_ROOT, preload: [RECORDER], env: { ...env, DEVRYAN_CONFORMANCE_OUT: out }, junitFile: path.join(workDir, `quick-${key}.xml`), parallel: 1 });
+    const result = await runTests({ files, cwd, root: REPOSITORY_ROOT, preload: [RECORDER], env: { ...env, DEVRYAN_CONFORMANCE_OUT: out }, junitFile: path.join(workDir, `quick-${key}.xml`), parallel: 1 });
     const raws = readRaws(out);
     const built = buildContainers({ raws, junit: result.junit, root: REPOSITORY_ROOT, harnessDir: HARNESS_DIR });
     const written = built.containers.map((container) => { const file = path.join(out, container.name); writeFileSync(file, container.text); return file; });
@@ -127,11 +131,22 @@ export const containersIn = (directory) => readdirSync(directory).filter((name) 
  * Replays one container file in its own bun process (memory stays bounded by the largest file). Bounded: a replay
  * that has not finished after `deadlineMs` is killed, and the result is an error that names the container.
  */
+/** The engine of a container file, from its first line (its header); a header that names none is refused. */
+export function containerEngine(file) {
+  const first = readFileSync(file, 'utf8').split('\n', 1)[0];
+  const engine = headerEngine(JSON.parse(first));
+  if (!engine) throw new Error(`${path.basename(file)}: the recording names no engine in its header`);
+  return engine;
+}
+
 export function replayFile(file, { copyDir, workDir, replay = REPLAY, deadlineMs = CHILD_DEADLINE_MS }) {
   const json = path.join(workDir, `replay-${path.basename(file)}.json`);
   return new Promise((resolve) => {
-    const child = spawn('bun', [replay, `--copy=${copyDir}`, `--json=${json}`, file], {
-      cwd: REPOSITORY_ROOT, env: { ...process.env, ...SCENARIO_ENV, TZ: 'UTC', LANG: 'C', LC_ALL: 'C' }, stdio: ['ignore', 'pipe', 'pipe'],
+    // The replay runs on the engine the container was recorded on (its header's runtime, decision OD3).
+    const engine = containerEngine(file);
+    const run = engine === 'v8' ? electronNodeCommand(replay, [`--copy=${copyDir}`, `--json=${json}`, file]) : { command: 'bun', args: [replay, `--copy=${copyDir}`, `--json=${json}`, file], env: {} };
+    const child = spawn(run.command, run.args, {
+      cwd: REPOSITORY_ROOT, env: { ...process.env, ...SCENARIO_ENV, TZ: 'UTC', LANG: 'C', LC_ALL: 'C', ...run.env }, stdio: ['ignore', 'pipe', 'pipe'],
     });
     let stderr = '';
     let late = false;
@@ -290,12 +305,12 @@ export function tableLines(table) {
  * Returns `{ judged, containers, directories }` (per source its containers and the directory that holds them with
  * its manifest, for further use).
  */
-export async function runClosure({ sources = SOURCES, given = new Map(), names = {}, workers = 4, workDir, deadlineMs = CHILD_DEADLINE_MS }) {
+export async function runClosure({ sources = SOURCES, given = new Map(), names = {}, workers = 4, workDir, deadlineMs = CHILD_DEADLINE_MS, engine = 'javascriptcore' }) {
   const copyDir = prepareCopy(workDir);
   const recorded = [];
   for (const source of sources) {
     if (given.has(source)) recorded.push({ source, directory: given.get(source), containers: containersIn(given.get(source)), recording: null });
-    else recorded.push(await recordSource(source, { workDir, names: names[source] ?? null }));
+    else recorded.push(await recordSource(source, { workDir, names: names[source] ?? null, engine }));
   }
   const replayDir = path.join(workDir, 'replays');
   mkdirSync(replayDir, { recursive: true });
@@ -367,10 +382,10 @@ export function judgePlants(plants, { copyPlants = COPY_PLANTS.length, replayerP
   return { problems, lines };
 }
 
-const USAGE = 'usage: closure.mjs [--sources=tests,package,scenarios] [--containers=<source>=<dir>,...] [--workers=N] [--plants] [--json=<file>] [--keep-artifacts]';
+const USAGE = 'usage: closure.mjs [--sources=tests,package,scenarios] [--engine=javascriptcore|v8] [--containers=<source>=<dir>,...] [--workers=N] [--plants] [--json=<file>] [--keep-artifacts]';
 
 async function main(argv) {
-  const parsed = parseOptions(argv, { flags: ['keep-artifacts', 'plants'], values: ['sources', 'containers', 'workers', 'json'] });
+  const parsed = parseOptions(argv, { flags: ['keep-artifacts', 'plants'], values: ['sources', 'containers', 'workers', 'json', 'engine'] });
   if (parsed.error || parsed.positionals.length) { console.error(`${parsed.error ?? 'no positional arguments'}\n${USAGE}`); return EXIT.usage; }
   const { options } = parsed;
   const sources = options.sources ? options.sources.split(',') : [...SOURCES];
@@ -383,12 +398,16 @@ async function main(argv) {
   }
   const workers = Number(options.workers ?? 4);
   if (!Number.isInteger(workers) || workers < 1) { console.error(`--workers must be a positive integer\n${USAGE}`); return EXIT.usage; }
+  // The engine the sources are recorded on (decision OD3): Bun by default; V8 (Electron's Node) for the scenarios only.
+  const engine = options.engine ?? 'javascriptcore';
+  if (!ENGINES.includes(engine)) { console.error(`--engine: one of ${ENGINES.join(', ')}\n${USAGE}`); return EXIT.usage; }
+  if (engine !== 'javascriptcore' && (sources.some((source) => source !== 'scenarios') || options.plants)) { console.error(`--engine=${engine} records the scenarios only (--sources=scenarios, no --plants)\n${USAGE}`); return EXIT.usage; }
   if (options.plants && !sources.includes('scenarios')) { console.error(`--plants needs the scenarios source\n${USAGE}`); return EXIT.usage; }
   const scratch = createScratch('scheduler-conformance-closure');
   let status = 'failed';
   try {
     const started = Date.now();
-    const { judged, containers } = await runClosure({ sources, given, workers, workDir: scratch.dir });
+    const { judged, containers } = await runClosure({ sources, given, workers, workDir: scratch.dir, engine });
     // One line per case: its outcome and, unless reproduced, its reason or check with the first differing event.
     for (const entry of judged.cases) console.log(`${entry.outcome === 'different' ? 'DIFFERENT' : entry.outcome === 'inconclusive' ? 'INCONCLUSIVE' : entry.outcome} ${entry.id}${entry.outcome === 'reproduced' ? ` (${entry.produced} events)` : `: ${entry.check && entry.outcome === 'different' ? `(${entry.check}${entry.rule ? `/${entry.rule}` : ''}) ` : ''}${entry.reason ?? entry.detail ?? ''}`.slice(0, 600)}`);
     for (const problem of judged.problems) console.log(`${problem.kind === 'fail' ? 'FAILED' : 'inconclusive'} (${problem.check})${problem.source ? ` ${problem.source}` : ''}: ${problem.detail}`);

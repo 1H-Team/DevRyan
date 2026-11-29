@@ -736,7 +736,7 @@ const PLANTS = [
 ];
 
 /** The harness files a planted census imports or reads, copied beside it; the packages and the shared codec through links. */
-const MIRRORED = ['census.mjs', 'compare.mjs', 'recorder.mjs', 'recording-manifest.mjs', 'replay-values.mjs', 'trace.mjs'];
+const MIRRORED = ['census.mjs', 'compare.mjs', 'recorder.mjs', 'recorder-hooks.mjs', 'recording-manifest.mjs', 'replay-values.mjs', 'runtime.mjs', 'trace.mjs'];
 function plantedCensus(plant) {
   const root = mkdtempSync(path.join(scratch.dir, 'census-plant-'));
   const harness = path.join(root, 'scripts/scheduler-conformance');

@@ -30,6 +30,7 @@ import { existsSync, mkdirSync, readdirSync, statSync, writeFileSync } from 'nod
 import path from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 import { parseOptions, runBunTests } from '../client-conformance/record.mjs';
+import { runNodeTests } from './node-tests.mjs';
 import { createScratch, HARNESS_DIR, judgeRecording, RECORDER, REPOSITORY_ROOT } from './record.mjs';
 import { compareFacts, TRACE_FACT_KEYS, traceFacts as scenarioTraceFacts } from './scenario-facts.mjs';
 import { buildContainers, EXIT, formatIncomplete, readContainer, readRaws } from './trace.mjs';
@@ -46,14 +47,16 @@ export const SCENARIO_ENV = Object.freeze({ DEVRYAN_ORCHESTRATION_UNACKNOWLEDGED
  * `names` keeps those corpus tests. Returns `{ plain, recordings, paranoid }`
  * shaped as record.mjs judges them.
  */
-export async function recordCorpus({ names = null, runs = 2, workDir, recorder = RECORDER, paranoid = true, env = {} }) {
+export async function recordCorpus({ names = null, runs = 2, workDir, recorder = RECORDER, paranoid = true, env = {}, engine = 'javascriptcore' }) {
+  // The scenarios on Bun (JavaScriptCore) or on Electron's Node (V8; node-tests.mjs), decision OD3.
+  const runTests = engine === 'v8' ? runNodeTests : runBunTests;
   const selection = { ...SCENARIO_ENV, ...(names ? { DEVRYAN_SCHEDULER_SCENARIOS: names.join(',') } : {}), ...env };
   const files = [CORPUS];
-  const plain = await runBunTests({ files, cwd: REPOSITORY_ROOT, root: REPOSITORY_ROOT, env: selection, junitFile: path.join(workDir, 'plain.xml'), parallel: 1 });
+  const plain = await runTests({ files, cwd: REPOSITORY_ROOT, root: REPOSITORY_ROOT, env: selection, junitFile: path.join(workDir, 'plain.xml'), parallel: 1 });
   const record = async (run, drain) => {
     const out = path.join(workDir, `raw-${run}-${drain}`);
     mkdirSync(out, { recursive: true });
-    const result = await runBunTests({ files, cwd: REPOSITORY_ROOT, root: REPOSITORY_ROOT, preload: [recorder], env: { ...selection, DEVRYAN_CONFORMANCE_OUT: out, DEVRYAN_SCHEDULER_DRIVER_DRAIN: drain }, junitFile: path.join(workDir, `recorded-${run}-${drain}.xml`), parallel: 1 });
+    const result = await runTests({ files, cwd: REPOSITORY_ROOT, root: REPOSITORY_ROOT, preload: [recorder], env: { ...selection, DEVRYAN_CONFORMANCE_OUT: out, DEVRYAN_SCHEDULER_DRIVER_DRAIN: drain }, junitFile: path.join(workDir, `recorded-${run}-${drain}.xml`), parallel: 1 });
     const raws = readRaws(out);
     return { run, drain, status: result.status, junit: result.junit, junitError: result.junitError, output: result.output, raws, ...buildContainers({ raws, junit: result.junit, root: REPOSITORY_ROOT, expectedFiles: [CORPUS_FILE], harnessDir: path.dirname(recorder) }) };
   };

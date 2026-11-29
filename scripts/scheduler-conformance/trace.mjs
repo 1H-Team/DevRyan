@@ -110,7 +110,7 @@ export const RECORDING_VERSION = 6;
 export const SPIN_LIMIT = 1_000_000;
 export const EPOCH = 1700000000000;
 export const PERFORMANCE_ORIGIN = 1000;
-export const HEADER_KEYS = Object.freeze(['format', 'version', 'codec', 'recording', 'recorder', 'modules', 'target', 'clock', 'bun', 'testFile', 'testFileDigest']);
+export const HEADER_KEYS = Object.freeze(['format', 'version', 'codec', 'recording', 'recorder', 'modules', 'target', 'clock', 'bun', 'node', 'electron', 'testFile', 'testFileDigest']);
 export const EXIT = Object.freeze({ pass: 0, fail: 1, inconclusive: 2, usage: 64 });
 export const OUTCOMES = Object.freeze(['recorded', 'unrecordable', 'inconclusive', 'empty']);
 export const FLAG_REASONS = Object.freeze({
@@ -274,7 +274,7 @@ export function readRaws(directory) {
 
 /** The digest of a recorder (its own files and the shared codec and container), computed as recorder.mjs does. */
 export function recorderDigest(harnessDir) {
-  return sha256([path.join(harnessDir, 'recorder.mjs'), path.join(harnessDir, 'trace.mjs'), path.join(harnessDir, '../client-conformance/codec.mjs'), path.join(harnessDir, '../client-conformance/container.mjs')]
+  return sha256([path.join(harnessDir, 'recorder.mjs'), path.join(harnessDir, 'trace.mjs'), path.join(harnessDir, '../client-conformance/codec.mjs'), path.join(harnessDir, '../client-conformance/container.mjs'), path.join(harnessDir, 'runtime.mjs'), path.join(harnessDir, 'recorder-hooks.mjs')]
     .map((file) => `${path.basename(path.dirname(file))}/${path.basename(file)} ${sha256(readFileSync(file))}`).join('\n'));
 }
 
@@ -310,6 +310,18 @@ function forEachSlot(item, visit) {
   if (item === null || typeof item !== 'object') return;
   if (Array.isArray(item)) { for (const entry of item) forEachSlot(entry, visit); return; }
   for (const key of Object.keys(item)) forEachSlot(item[key], visit);
+}
+
+/**
+ * The JavaScript engine a container was recorded on, from its header's runtime (decision OD3): `bun` (Bun.version)
+ * is JavaScriptCore's, `node` (process.versions.node, with `electron` under Electron) V8's. Null when the header
+ * names neither, or both.
+ */
+export function headerEngine(header) {
+  const named = (key) => typeof header?.[key] === 'string' && header[key] !== '';
+  if (named('bun') && !named('node')) return 'javascriptcore';
+  if (named('node') && !named('bun')) return 'v8';
+  return null;
 }
 
 /** The container text of one file: header, the value table in order of first reference, the cases. */
@@ -432,7 +444,7 @@ export function buildContainers({ raws: all, junit, root, expectedFiles = [], ha
     }
     const testFilePath = path.join(root, raw.file);
     const header = {
-      codec: raw.codec, recording: raw.recording, recorder: raw.recorder, modules: raw.modules, target: raw.target, clock: raw.clock, bun: raw.bun,
+      codec: raw.codec, recording: raw.recording, recorder: raw.recorder, modules: raw.modules, target: raw.target, clock: raw.clock, ...(raw.bun !== undefined ? { bun: raw.bun } : {}), ...(raw.node !== undefined ? { node: raw.node } : {}), ...(raw.electron !== undefined ? { electron: raw.electron } : {}),
       testFile: raw.file, testFileDigest: existsSync(testFilePath) ? sha256(readFileSync(testFilePath)) : null,
     };
     containers.push({ testFile: raw.file, name: `${pathStem(raw.file)}.ndjson`, cases: cases.length, text: containerText(header, cases, raw.values) });

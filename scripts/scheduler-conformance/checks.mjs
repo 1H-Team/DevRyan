@@ -501,7 +501,7 @@ const REFUSED_ERRORS = Object.freeze([
 ]);
 
 // The recorder digest covers exactly these files (docs/TESTING.md, Containers): its own two and the shared codec and container.
-const DIGEST_FILES = Object.freeze(['scheduler-conformance/recorder.mjs', 'scheduler-conformance/trace.mjs', 'client-conformance/codec.mjs', 'client-conformance/container.mjs']);
+const DIGEST_FILES = Object.freeze(['scheduler-conformance/recorder.mjs', 'scheduler-conformance/trace.mjs', 'client-conformance/codec.mjs', 'client-conformance/container.mjs', 'scheduler-conformance/runtime.mjs', 'scheduler-conformance/recorder-hooks.mjs']);
 // The corpus each corpus check reads, when it is not the check's own name.
 export const CORPUS_OF = Object.freeze({ 'recorder-digest': 'toy', 'event-counts': 'toy' });
 
