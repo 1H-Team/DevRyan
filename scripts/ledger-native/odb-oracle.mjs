@@ -60,7 +60,13 @@ export function runProbe(probe, args, { input, env = process.env } = {}) {
   const result = spawnSync(probe, args, { input, env: { ...env, ODB_PROBE_PROGRESS: '1', ODB_PROBE_DEADLINE_MS: String(PROBE_DEADLINE_MS) },
     maxBuffer: 1 << 30, timeout: PROBE_DEADLINE_MS + REPORT_GRACE_MS, killSignal: 'SIGKILL' });
   const stderr = result.stderr?.toString() ?? '';
-  if (result.error) {
+  // A probe that ends before reading all its input (its own deadline, a
+  // failure) leaves the rest unwritten, and spawnSync reports EPIPE beside the
+  // exit: the exit decides. Whether the write fails is a race (a probe that
+  // exits at once, even on 12 bytes, on Linux); a short read still shows in
+  // the output every caller parses.
+  const stoppedReading = result.error?.code === 'EPIPE' && (result.status !== null || result.signal !== null);
+  if (result.error && !stoppedReading) {
     if (result.error.code === 'ETIMEDOUT') throw deadlineFailure(args, input, stderr, `did not finish within ${PROBE_DEADLINE_MS + REPORT_GRACE_MS} ms nor report its own deadline, and was killed`);
     throw result.error;
   }

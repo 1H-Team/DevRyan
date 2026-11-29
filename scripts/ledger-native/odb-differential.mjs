@@ -714,6 +714,18 @@ describe('the probe\'s deadline report (L3b fix round 2)', () => {
       if (kept && /odb-probe-deadline-[^/]+\/git$/.test(kept)) rmSync(path.dirname(kept), { recursive: true, force: true });
     }
   });
+
+  test('runProbe reports the deadline of a probe that never read its input (the write fails with EPIPE)', () => {
+    const root = directory('deadline-unread');
+    const fake = path.join(root, 'fake-probe');
+    writeFileSync(fake, '#!/bin/sh\nprintf \'deadline: the report\\n\' >&2\nexit 124\n', { mode: 0o755 });
+    // 400 KB never read: more than a pipe holds, so writing it fails once the probe exits.
+    const input = 'x\n'.repeat(200_000);
+    let message = '';
+    try { runProbe(fake, ['batch-check', path.join(root, 'no-repository')], { input, env: probeEnv() }); } catch (error) { message = error.message; }
+    assert.match(message, /passed its 300000 ms deadline .*held 200000 requests; the last begun: \(no request begun\)/, message);
+    assert.match(message, /\ndeadline: the report$/, message);
+  });
 });
 
 // The gate runs half the rounds; the extended run (EXTENDED_VARIABLE set) all
