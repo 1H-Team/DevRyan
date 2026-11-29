@@ -1685,12 +1685,12 @@ keep spawning Git (research file 28, section 5).
 ## Native ledger process
 
 The second crate of the native ledger workspace (research file 28, plan
-packages L3d and L3e), `native/ledger/ledger-native`, builds the binary
+packages L3d to L3f), `native/ledger/ledger-native`, builds the binary
 `devryan-ledger`: the ledger worker's stdio protocol, its execution context
-and its I/O pool, with **only the read-only methods implemented** ("The
-read-only runtime" below; the Git runner, the store and the content object
-store they use are ported, "The Git runner and the store" and "The content
-object store"). Nothing starts it:
+and its I/O pool, with **only the read-only methods and maintenance
+implemented** ("The read-only runtime" and "Ledger maintenance" below; the
+Git runner, the store and the content object store they use are ported,
+"The Git runner and the store" and "The content object store"). Nothing starts it:
 there is no switch, the binary is built only in the verify's scratch, and
 `native/ledger` is excluded from packaging (above).
 
@@ -1706,7 +1706,8 @@ there is no switch, the binary is built only in the verify's scratch, and
   build script's contract test) and `build` is `unported+<source digest>`
   (`unported+hooks+<source digest>` for a test-hooks build, so a host can
   refuse either by identity).
-  The 21 read-only methods and `drain` answer as the product's runtime does;
+  The 21 read-only methods, `drain` and `maintainLedger` answer as the
+  product's runtime does;
   every other method fails with `mutation_method_unimplemented`, so this
   build cannot serve the product (and its `build` identity still says
   `unported`). The options in `workerData` are checked as
@@ -2814,15 +2815,11 @@ runtime (`ledger::factory`). Nothing in the product starts the process.
   of stored records throw V8's `TypeError`s where the JavaScript reads
   without `?.`; Node's argument errors (`ERR_INVALID_ARG_TYPE`) have Node's
   messages.
-- **Not ported.** Every mutating method; ledger maintenance, which a
-  read-only call reaches only when a process's first write (a new ledger's
-  `meta.json`) finds at least `maintenance.looseObjects` loose objects or
-  `maintenance.commits` commits: it is refused loudly (a failed
-  `ledger_maintenance` diagnostic with the code
-  `ledger_native_maintenance_unported`, a line on stderr) instead of run; the
-  prepared baselines, standbys and `materializing` map (no method that fills
-  them is ported, so `drain` settles the queues and loose-object checks
-  only); the Windows branches.
+- **Not ported.** Every mutating method; the prepared baselines, standbys
+  and `materializing` map (no method that fills them is ported, so `drain`
+  settles the queues, maintenance runs and loose-object checks only); the
+  Windows branches. Maintenance, which L3e refused, is ported since L3f
+  (below).
 - **Defects kept.** A locked read that fails on a project the ledger has
   not seen (`executionReceipt` of an unknown lease) still makes the ledger's
   repository (`git init`) and leaves it with no ref (`git fsck`: "No default
@@ -2842,6 +2839,61 @@ runtime (`ledger::factory`). Nothing in the product starts the process.
   recording is `node scripts/ledger-dual-run/dual-run-segment-sweep.mjs
   --implementation=native:<path>`. `scripts/ledger-native/ledger-planted.mjs`
   (by hand) plants 31 bugs, each caught by its named case.
+
+### Ledger maintenance
+
+`ledger-native/src/maintenance.rs` and `atomic_file.rs` (plan package L3f)
+port the maintenance of `lib/session-mutations.js` onto the job layer by the
+same rule: the seam method `maintainLedger` (`resolveRepository`, then the
+ledger root's maintenance; `null` when `DEVRYAN_LEDGER_PACK=0`) and
+`maintainLedger(root)`, which the first commit of a process reaches through
+the loose-object check and every `maintenance.commits` commits reach in an
+immediate. One run per ledger root at a time (`maintenanceStates`), without
+a deadline, never rejecting (a failure is a `ledger_maintenance` diagnostic
+with the Git command's failure class), settled by `drain`:
+
+- **Baseline compaction** (`compactBaselines`, `DEVRYAN_LEDGER_BASELINE_REFS=0`
+  skips it): unless `<root>/baseline-refs` exists, the committed `runs/`
+  read lock-free (a yield to the loop every 64 documents), each document
+  whose runs are exactly its untouched baseline stored as a content object
+  (`putBytes`: `writeFileAtomic` of `lib/atomic-file.js`, `0o600`, the
+  directory synced, a stale temporary older than 24 hours removed first;
+  an existing object marked for the next sync), then in batches of 1,024
+  under the owner lock (operation `ledger_compaction`, `requireExisting`)
+  its pages replaced by one marker while its `runs/<id>` subtree is still
+  the snapshot's, 25 ms between batches; the stamp written when nothing was
+  skipped. A project that resolves to another root is never locked.
+- **Ancestry compaction** (`compactAncestry`,
+  `DEVRYAN_LEDGER_ANCESTRY_COMPACTION=0` skips it): unless
+  `<root>/ancestry-compacted` exists, documents of at least 30 KiB of rows
+  read in 2 MiB batches, reduced by ledger-core's port of
+  `minimizeMutationAncestry` (`ledger_core::text`), which awaits this
+  module's pause where the JavaScript awaits `pause()`; the work yields to
+  the foreground (the lock queues and the lock-free snapshot reads in
+  flight) every 5 ms, as `pace()` and `yieldToForeground()` do; the new
+  pages written before the lock, the document's page list swapped (format 2,
+  fenced) under it only while its subtree is the snapshot's, its recorded
+  `runsComplexity` rewritten; malformed or cyclic ancestry left as stored
+  (`ledger_ancestry_unsupported`); the stamp written when nothing was
+  skipped. A document outside ledger-core's text model (records no
+  JavaScript writer makes) is not reduced: a failed diagnostic with the code
+  `ledger_native_ancestry_unmodelled`, and no stamp.
+- **Packing.** `git count-objects -v`; at `maintenance.looseObjects` loose
+  objects `git repack -d -q --no-write-bitmap-index` and `git prune
+  --expire=<maintenance.pruneExpiry>`; at `maintenance.packs` packs (one
+  counted ahead) `git repack -a -d -q --no-write-bitmap-index` and the same
+  prune, each with a 10 minute timeout.
+- **Tests** (in the verify). `ledger-segment-differential.mjs` replays the
+  maintenance scenario from its packing restart and the segment scenario
+  `segment-compaction` from its start: a ledger the product made, whose
+  records an older host's formats fill (inline baselines on one and two
+  pages, a shared baseline text, 70 small documents, an owned and a deleted
+  baseline, stored closures in format 1 and under the fence with a recorded
+  complexity, a cycle, a minimal document), maintained twice; every file,
+  Git object, ref move, diagnostic and lock timing must equal the product's.
+  `ledger-jobs-differential.mjs` covers `maintainLedger`'s prologue (aborted,
+  no directory, `null`). `ledger-planted.mjs` plants 16 maintenance bugs
+  (M01 to M16), each caught by its named case.
 
 ## Registered host-dependent operations
 

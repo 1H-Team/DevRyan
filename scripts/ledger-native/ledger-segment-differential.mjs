@@ -1,10 +1,12 @@
-// The native ledger opens a ledger the JavaScript wrote and answers its
-// read-only methods (plan package L3e): segment replays
+// The native ledger opens a ledger the JavaScript wrote, answers its
+// read-only methods (plan package L3e) and maintains it (L3f): segment replays
 // (scripts/ledger-dual-run/dual-run-segments.mjs) against devryan-ledger as
 // the product would have it (LEDGER_NATIVE_LEDGER; started alone, the test
 // builds it through the build script). The gate keeps it short: every cut
 // of the smoke scenario, the reopen scenario at its own restart and at its
-// last cut, and two crashed ledgers the native process must recover or
+// last cut, the maintenance scenario from its packing restart, the
+// compaction scenario (a ledger older hosts wrote) from its start, and two
+// crashed ledgers the native process must recover or
 // reclaim (an intent committed between a publication's two commits; an
 // owner lock left by a killed holder). The whole sweep, every scenario and
 // cut, the cross-read, aged-profile and crash ledgers, is
@@ -21,7 +23,7 @@ import { fileURLToPath } from 'node:url';
 import { LEDGER_VARIABLE, buildLedgerBinaries } from '../build-ledger-native.mjs';
 import { createWorkspace, dualRun } from '../ledger-dual-run/dual-run.mjs';
 import { scenarioNamed } from '../ledger-dual-run/dual-run-scenarios.mjs';
-import { READ_ONLY_METHODS, crashedLedger, cutPoints, segmentReplay } from '../ledger-dual-run/dual-run-segments.mjs';
+import { PORTED_METHODS, SEGMENT_SCENARIOS, crashedLedger, cutPoints, segmentReplay } from '../ledger-dual-run/dual-run-segments.mjs';
 import { productMethods } from './generate-methods.mjs';
 
 const here = path.dirname(fileURLToPath(import.meta.url));
@@ -55,11 +57,11 @@ const replay = async (recorded, cut, label) => {
 };
 
 describe('native ledger: segment replay', () => {
-  test('the ported methods are the read-only set, each a product method', () => {
+  test('the ported methods are the read-only set and maintainLedger, each a product method', () => {
     const text = readFileSync(path.join(crate, 'ledger.rs'), 'utf8');
     const block = /pub const PORTED: \[&str; \d+\] = \[([\s\S]*?)\];/.exec(text)?.[1] ?? '';
     const ported = [...block.matchAll(/"([^"]+)"/g)].map((match) => match[1]);
-    assert.deepEqual([...ported].sort(), [...READ_ONLY_METHODS].sort());
+    assert.deepEqual([...ported].sort(), [...PORTED_METHODS].sort());
     for (const method of ported) assert.ok(productMethods().includes(method), `${method} is not a method of the product's runtime`);
   });
 
@@ -74,6 +76,20 @@ describe('native ledger: segment replay', () => {
     const recorded = await within(dualRun({ workspace, scenario: scenarioNamed('reopen'), label: 'segment-reopen', implementations: [] }), 'recording reopen');
     const restart = recorded.recording.steps.findIndex((step) => step.op === 'restart');
     for (const cut of [restart, cutPoints(recorded.recording).at(-1)]) await replay(recorded, cut, `reopen@${cut}`);
+  });
+
+  test('maintenance: the native process packs a ledger the JavaScript wrote, from the scenario\'s packing restart', async () => {
+    const recorded = await within(dualRun({ workspace, scenario: scenarioNamed('maintenance'), label: 'segment-maintenance', implementations: [] }), 'recording maintenance');
+    const restart = recorded.recording.steps.findIndex((step) => step.op === 'restart');
+    const row = await replay(recorded, restart, `maintenance@${restart}`);
+    assert.ok(row.compared >= 2, 'maintainLedger and drain were not compared');
+  });
+
+  test('compaction: inline baselines and stored closures an older host wrote, compacted, then packed', async () => {
+    const scenario = SEGMENT_SCENARIOS.find((entry) => entry.name === 'segment-compaction');
+    const recorded = await within(dualRun({ workspace, scenario, label: 'segment-compaction', implementations: [] }), 'recording segment-compaction');
+    const row = await replay(recorded, 1, 'segment-compaction@1');
+    assert.ok(row.compared >= 4, 'the maintenance calls were not compared');
   });
 
   test('crashed ledgers: an intent between two commits is recovered, a dead holder\'s owner lock reclaimed', async () => {

@@ -1,6 +1,7 @@
 #!/usr/bin/env node
-// Planted bugs in the native ledger's read-only runtime (plan package L3e:
-// ledger-native/src/ledger.rs and lock.rs): each is one small change to the
+// Planted bugs in the native ledger's runtime (plan package L3e's read-only
+// methods: ledger.rs and lock.rs; L3f's maintenance: maintenance.rs and
+// atomic_file.rs, all under ledger-native/src): each is one small change to the
 // Rust in a copy of the workspace, built as the product would have it
 // (devryan-ledger) or, for the job-order cases, as the test probe
 // (ledger-native-probe with test-hooks), then run against the case named
@@ -28,6 +29,8 @@ const here = path.dirname(fileURLToPath(import.meta.url));
 const root = path.resolve(here, '../..');
 const L = 'ledger-native/src/ledger.rs';
 const K = 'ledger-native/src/lock.rs';
+const M = 'ledger-native/src/maintenance.rs';
+const A = 'ledger-native/src/atomic_file.rs';
 const SWEEP = 'scripts/ledger-dual-run/dual-run-segment-sweep.mjs';
 const JOBS = 'scripts/ledger-native/ledger-jobs-differential.mjs';
 const PROBE_BUILD = ['build', '--locked', '--offline', '--package', 'ledger-native', '--features', 'test-hooks', '--bin', 'ledger-native-probe'];
@@ -39,6 +42,7 @@ const reopen17 = segment(['--suite=scenarios', '--scenario=reopen', '--cuts=17']
 const edges1 = segment(['--suite=scenarios', '--scenario=segment-edges', '--cuts=1'], /^segment-edges@1$/);
 const crash = (index) => segment(['--suite=crash', `--crash=${index}`], new RegExp(`^crash-${index}-`));
 const jobs = (test) => ({ kind: 'jobs', test });
+const compaction1 = segment(['--suite=scenarios', '--scenario=segment-compaction', '--cuts=1'], /^segment-compaction@1$/);
 
 /** `{ name, edits: [{ file, find, replace }], case }`. */
 export const BUGS = Object.freeze([
@@ -93,6 +97,23 @@ export const BUGS = Object.freeze([
   // still pending when the async function returns it, so `return p` and `return await p` settle in the same job.)
   { name: 'R29 an await added: the refusal of a directory that is not a string a job late', edits: [{ file: L, find: '        other => Promise::reject(invalid_arg_type(format!(\n            "The \\"path\\" argument must be of type string or an instance of Buffer or URL. {}",\n            received(other)\n        ))),', replace: '        other => js::value::<W, W>(W::Undefined).then_ok({ let error = invalid_arg_type(format!(\n            "The \\"path\\" argument must be of type string or an instance of Buffer or URL. {}",\n            received(other)\n        )); move |_| Err(error) }).then_ok(|value| Ok(Resolution::Value(to_js_string(&value).to_string_lossy()))),' }], case: jobs(/capturedSessionState: an input with no directory/) },
   { name: 'R31 drain settles a job late', edits: [{ file: L, find: 'Promise::all_settled(items).then_ok(|settled| {', replace: 'Promise::all_settled(items).then_ok(|settled| Ok(Resolution::Value(settled))).then_ok(|settled| {' }], case: jobs(/drain: aborted before the call/) },
+  // --- maintenance (plan package L3f) ---
+  { name: 'M01 the loose-object repack skipped', edits: [{ file: M, find: '                    run(&["repack", "-d", "-q", "--no-write-bitmap-index"]).await?;\n', replace: '' }], case: compaction1 },
+  { name: 'M02 the consolidating repack without -a', edits: [{ file: M, find: 'run(&["repack", "-a", "-d", "-q", "--no-write-bitmap-index"]).await?;', replace: 'run(&["repack", "-d", "-q", "--no-write-bitmap-index"]).await?;' }], case: compaction1 },
+  { name: 'M03 prune with another expiry', edits: [{ file: M, find: 'let mut expiry = JsStr::from("--expire=");', replace: 'let mut expiry = JsStr::from("--expire=1.");' }], case: compaction1 },
+  { name: 'M04 the pack bound read off by one (packs + 1 dropped)', edits: [{ file: M, find: 'if stats.get("packs").unwrap_or(0.0) + 1.0 >= to_number(&ledger.packs) {', replace: 'if stats.get("packs").unwrap_or(0.0) > to_number(&ledger.packs) {' }], case: compaction1 },
+  { name: 'M05 a baseline marker\'s size wrong', edits: [{ file: M, find: '("size", W::Number(size as f64)),', replace: '("size", W::Number(size as f64 + 1.0)),' }], case: compaction1 },
+  { name: 'M06 a compacted document keeps its inline pages', edits: [{ file: M, find: '                                for page in &candidate.pages {\n                                    repo.db.remove(page)?;\n                                }\n', replace: '' }], case: compaction1 },
+  { name: 'M07 the baseline stamp never written', edits: [{ file: M, find: '            if skipped.get() == 0 {', replace: '            if skipped.get() == usize::MAX {' }], case: compaction1 },
+  { name: 'M08 the ancestry stamp never written', edits: [{ file: M, find: '            if skipped == 0 {', replace: '            if skipped == usize::MAX {' }], case: compaction1 },
+  { name: 'M09 a stamp not looked for (a second pass compacts again)', edits: [{ file: M, find: '            let stamp = odb::join(&[&root, ANCESTRY_COMPACTED]);\n            match nfs::access(&stamp, constants::F_OK).await {\n                Ok(()) => return Ok(Resolution::Value(W::Undefined)),', replace: '            let stamp = odb::join(&[&root, ANCESTRY_COMPACTED]);\n            match nfs::access(&stamp, constants::F_OK).await {\n                Ok(()) => {}' }], case: compaction1 },
+  { name: 'M10 the reduced document unfenced', edits: [{ file: M, find: '                            repo.db.set(\n                                &baseline_page(&prefix),\n                                &from_core(&core_text::ancestry_format()),\n                            )?;\n', replace: '' }], case: compaction1 },
+  { name: 'M11 the complexity left as recorded before the reduction', edits: [{ file: M, find: '                                    "runsComplexity",\n                                    object(vec![\n                                        ("entries", W::Number(reduction.after as f64)),', replace: '                                    "runsComplexity",\n                                    object(vec![\n                                        ("entries", W::Number(reduction.before as f64)),' }], case: compaction1 },
+  { name: 'M12 unsupported ancestry reported under another code', edits: [{ file: M, find: '("code", text("ledger_ancestry_unsupported")),', replace: '("code", text("ledger_ancestry_invalid")),' }], case: compaction1 },
+  { name: 'M13 the compaction lock under the caller\'s operation', edits: [{ file: M, find: '            let skipped = Rc::new(Cell::new(0usize));\n            let compaction = Label {\n                operation: js("ledger_compaction"),', replace: '            let skipped = Rc::new(Cell::new(0usize));\n            let compaction = Label {\n                operation: label.operation.clone(),' }], case: compaction1 },
+  { name: 'M14 a content object written readable by others', edits: [{ file: A, find: 'observed(nfs::chmod(&file_path, 0o600)).await?;', replace: 'observed(nfs::chmod(&file_path, 0o644)).await?;' }], case: compaction1 },
+  { name: 'M15 maintainLedger answers null while it runs', edits: [{ file: M, find: '                    Some(running) => Resolution::Promise(running),', replace: '                    Some(running) => { let _ = running; Resolution::Value(W::Null) }' }], case: compaction1 },
+  { name: 'M16 maintainLedger\'s refusal of a null input worded as a property read', edits: [{ file: M, find: '"Cannot destructure property \'directory\' of \'object null\' as it is null.",', replace: '"Cannot read properties of null (reading \'directory\')",' }], case: jobs(/maintainLedger: a null input/) },
   { name: 'R30 the admission check of a snapshot read skipped', edits: [{ file: L, find: '        async_fn(async move {\n            check_execution_admission(&ctx)?;\n            let result = match ledger.read_snapshot', replace: '        async_fn(async move {\n            let result = match ledger.read_snapshot' }], case: jobs(/nativeRemovals: aborted before the call/) },
 ]);
 

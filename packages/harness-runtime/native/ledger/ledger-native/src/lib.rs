@@ -42,6 +42,7 @@
 use std::rc::Rc;
 
 pub mod agen;
+pub mod atomic_file;
 pub mod codec;
 pub mod ctx;
 pub mod durability;

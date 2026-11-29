@@ -1,6 +1,7 @@
 //! The ledger runtime of `lib/session-mutations.js` (`createSessionMutationRuntime`)
-//! as far as plan package L3e goes: a ledger opened as the JavaScript opens
-//! it and its read-only methods answered as the JavaScript answers them.
+//! as far as plan packages L3e and L3f go: a ledger opened as the JavaScript
+//! opens it, its read-only methods answered as the JavaScript answers them,
+//! and its maintenance run as the JavaScript runs it.
 //!
 //! - `resolveRepository` (the project's top level by `git rev-parse
 //!   --show-toplevel`, cached per logical directory while its `.git` entry
@@ -25,14 +26,14 @@
 //!   `executionReceipt` with its byte streams) and `drain`, each behind the
 //!   runtime's lock-operation label.
 //!
+//! - ledger maintenance (plan package L3f, `maintenance.rs`): the seam
+//!   method `maintainLedger`, `maintainLedger(root)` with the baseline and
+//!   ancestry compactions, `git repack` and `git prune`, reached also from
+//!   the first commit's loose-object check and past `maintenance.commits`
+//!   commits, and `putBytes` with `writeFileAtomic` (`atomic_file.rs`).
+//!
 //! Every other method is refused with `mutation_method_unimplemented`, as
-//! the unported runtime refuses it; so is the one background path a
-//! read-only call can reach and this package does not port: ledger
-//! maintenance (`maintainLedger`, reached only when the first commit of a
-//! process finds at least `maintenance.looseObjects` loose objects), which
-//! is reported as a failed `ledger_maintenance` diagnostic with the code
-//! `ledger_native_maintenance_unported` and a line on stderr instead of
-//! running.
+//! the unported runtime refuses it.
 //!
 //! One JavaScript async function is one `async_fn`, one `await` one
 //! `.await`, a promise returned from an async function is returned
@@ -77,16 +78,22 @@ use crate::{Ret, WPromise};
 const LOCK_TIMING_SLOW_MS: f64 = 250.0;
 /// The owner lock's `timeoutMs`.
 const OWNER_LOCK_TIMEOUT_MS: f64 = 30_000.0;
-/// `LEDGER_MAINTENANCE.looseObjects` and `.commits`.
+/// `LEDGER_MAINTENANCE.looseObjects`, `.packs`, `.commits` and `.pruneExpiry`.
 const DEFAULT_LOOSE_OBJECTS: f64 = 1_000.0;
+const DEFAULT_PACKS: f64 = 12.0;
 const DEFAULT_COMMITS: f64 = 64.0;
+const DEFAULT_PRUNE_EXPIRY: &str = "2.hours.ago";
 /// `quietExecutionPhase`'s default `slowMs`.
 const QUIET_SLOW_MS: f64 = 250.0;
 /// Repositories the resolver remembers.
 const REPOSITORY_CACHE: usize = 256;
 
-/// The methods this package ports, in no particular order.
-pub const PORTED: [&str; 21] = [
+#[path = "maintenance.rs"]
+mod maintenance;
+
+/// The methods ported (the read-only methods of L3e and `maintainLedger`
+/// of L3f), in no particular order.
+pub const PORTED: [&str; 22] = [
     "projectDirectories",
     "projectDirectory",
     "activeLeases",
@@ -108,6 +115,7 @@ pub const PORTED: [&str; 21] = [
     "capturedSessionState",
     "executionReceipt",
     "drain",
+    "maintainLedger",
 ];
 
 // --- JavaScript semantics the methods lean on ------------------------------
@@ -473,14 +481,16 @@ struct Cached {
 }
 
 /// One ledger's maintenance state: `{ commits, running, check }`.
+#[derive(Default)]
 struct Maintenance {
     commits: Cell<f64>,
+    running: RefCell<Option<WPromise>>,
     check: RefCell<Option<WPromise>>,
 }
 
 /// The lock-operation label (`lockOperation`'s store):
 /// `{ operation, sessionID }`.
-#[derive(Clone)]
+#[derive(Clone, Default)]
 pub struct Label {
     operation: JsStr,
     session_id: W,
@@ -540,6 +550,8 @@ enum Snapshot {
 /// waitMs, holdMs, wrote, failed }`.
 #[derive(Default)]
 struct Timing {
+    /// The lock-operation label the call runs under (the frame's).
+    label: Label,
     operation: JsStr,
     session_id: Option<W>,
     snapshot_miss: Option<&'static str>,
@@ -574,12 +586,16 @@ pub struct Ledger {
     storage: String,
     observers: Rc<dyn Observers>,
     loose_objects: W,
+    packs: W,
     commits: W,
+    prune_expiry: W,
     queues: RefCell<Ordered<WPromise>>,
     queue_meters: RefCell<Ordered<Meter>>,
     queued_calls: RefCell<Ordered<f64>>,
     repositories: RefCell<Ordered<Cached>>,
     maintenance: RefCell<Ordered<Rc<Maintenance>>>,
+    /// `snapshotReads`: the lock-free reads in flight (compaction yields to them).
+    snapshot_reads: RefCell<Vec<Promise<Snapshot, W>>>,
 }
 
 /// The product factory: the options checked as `createSessionMutationRuntime`
@@ -596,24 +612,27 @@ impl Ledger {
         let storage = to_js_string(&worker_data.get("directory")).to_string_lossy();
         // `{ ...LEDGER_MAINTENANCE, ...maintenanceOptions }`.
         let maintenance = worker_data.get("maintenance");
-        let option = |name: &str, default: f64| {
+        let option = |name: &str, default: W| {
             own_entries(&maintenance)
                 .into_iter()
                 .rev()
                 .find(|(key, _)| *key == name)
                 .map(|(_, value)| value)
-                .unwrap_or(W::Number(default))
+                .unwrap_or(default)
         };
         Rc::new(Ledger {
             storage,
             observers,
-            loose_objects: option("looseObjects", DEFAULT_LOOSE_OBJECTS),
-            commits: option("commits", DEFAULT_COMMITS),
+            loose_objects: option("looseObjects", W::Number(DEFAULT_LOOSE_OBJECTS)),
+            packs: option("packs", W::Number(DEFAULT_PACKS)),
+            commits: option("commits", W::Number(DEFAULT_COMMITS)),
+            prune_expiry: option("pruneExpiry", text(DEFAULT_PRUNE_EXPIRY)),
             queues: RefCell::new(Ordered::new()),
             queue_meters: RefCell::new(Ordered::new()),
             queued_calls: RefCell::new(Ordered::new()),
             repositories: RefCell::new(Ordered::new()),
             maintenance: RefCell::new(Ordered::new()),
+            snapshot_reads: RefCell::new(Vec::new()),
         })
     }
 
@@ -835,6 +854,7 @@ impl Ledger {
             }
             let queued = host::now();
             let timing = Rc::new(RefCell::new(Timing {
+                label: label.clone(),
                 operation: label.operation.clone(),
                 session_id: valid_id(&label.session_id).then(|| label.session_id.clone()),
                 snapshot_miss: options.snapshot_miss,
@@ -1223,7 +1243,8 @@ impl Ledger {
                 .await?;
             }
             if wrote {
-                ledger.note_ledger_commit(&ctx, &root);
+                let label = timing.borrow().label.clone();
+                ledger.note_ledger_commit(&ctx, &label, &root);
             }
             timing.borrow_mut().wrote = wrote;
             Ok(Resolution::Value(result))
@@ -1308,8 +1329,8 @@ impl Ledger {
     }
 
     /// `readSnapshot(requested, fn)`: the read, registered in `snapshotReads`
-    /// (a set nothing this package ports reads; its settle reaction is kept,
-    /// since it runs before the caller's await).
+    /// until it settles (`work.then(settled, settled)`; the ancestry
+    /// compaction yields to it).
     fn read_snapshot(
         self: &Rc<Self>,
         ctx: &Ctx,
@@ -1317,7 +1338,27 @@ impl Ledger {
         body: Body,
     ) -> Promise<Snapshot, W> {
         let work = self.read_ledger_snapshot(ctx, requested, body);
-        let _ = work.then::<()>(|_| Ok(Resolution::Value(())), |_| Ok(Resolution::Value(())));
+        self.snapshot_reads.borrow_mut().push(work.clone());
+        let settled = {
+            let (ledger, ours) = (self.clone(), work.clone());
+            Rc::new(move || {
+                ledger
+                    .snapshot_reads
+                    .borrow_mut()
+                    .retain(|read| !read.same(&ours))
+            })
+        };
+        let again = settled.clone();
+        let _ = work.then::<()>(
+            move |_| {
+                (*settled)();
+                Ok(Resolution::Value(()))
+            },
+            move |_| {
+                (*again)();
+                Ok(Resolution::Value(()))
+            },
+        );
         work
     }
 
@@ -1361,46 +1402,24 @@ impl Ledger {
 
 // --- maintenance: the first commit's check ------------------------------------
 
-/// `countObjects(root)`'s `count`: `Number` of the last `count: ` line.
-fn loose_count(output: &W) -> f64 {
-    let text = match output {
-        W::Bytes(bytes) => JsStr::from_utf8_lossy(bytes),
-        _ => JsStr::new(),
-    };
-    let text = text.to_string_lossy();
-    let mut count = f64::NAN;
-    let mut found = false;
-    for line in text.trim_matches(|c: char| c.is_whitespace()).split('\n') {
-        let mut parts = line.split(": ");
-        let name = parts.next().unwrap_or("");
-        if name == "count" {
-            found = true;
-            count = match parts.next() {
-                Some(value) => crate::value::string_to_number(js(value).units()),
-                None => f64::NAN,
-            };
-        }
-    }
-    if found { count } else { f64::NAN }
-}
-
 impl Ledger {
-    /// `noteLedgerCommit(root)`.
-    fn note_ledger_commit(self: &Rc<Self>, ctx: &Ctx, root: &str) {
+    /// `noteLedgerCommit(root)`, in the frame of the call that committed
+    /// (`label`: its lock-operation label).
+    fn note_ledger_commit(self: &Rc<Self>, ctx: &Ctx, label: &Label, root: &str) {
         let existing = self.maintenance.borrow().get(root);
         let state = match existing {
             Some(state) => state,
             None => {
-                let state = Rc::new(Maintenance {
-                    commits: Cell::new(0.0),
-                    check: RefCell::new(None),
-                });
+                let state = Rc::new(Maintenance::default());
                 self.maintenance.borrow_mut().set(root, state.clone());
-                let (ledger, ctx, path) = (self.clone(), ctx.clone(), root.to_owned());
+                let (ledger, ctx, label, path) =
+                    (self.clone(), ctx.clone(), label.clone(), root.to_owned());
                 let ledger_failure = self.clone();
                 let checking = host::immediate::<W>()
                     .then_ok(move |()| {
-                        Ok(Resolution::Promise(ledger.check_loose_objects(&ctx, &path)))
+                        Ok(Resolution::Promise(
+                            ledger.check_loose_objects(&ctx, &label, &path),
+                        ))
                     })
                     .catch(move |cause| {
                         let mut record = Obj::new();
@@ -1439,47 +1458,32 @@ impl Ledger {
             }
         };
         state.commits.set(state.commits.get() + 1.0);
-        if state.commits.get() >= to_number(&self.commits) {
-            let (ledger, root) = (self.clone(), root.to_owned());
-            host::set_immediate(move || ledger.maintenance_unported(&root));
+        if state.commits.get() >= to_number(&self.commits) && state.running.borrow().is_none() {
+            let (ledger, ctx, label, root) =
+                (self.clone(), ctx.clone(), label.clone(), root.to_owned());
+            host::set_immediate(move || {
+                let _ = ledger.maintain_ledger(&ctx, &label, &root);
+            });
         }
     }
 
     /// `checkLooseObjects(root)`: an async function.
-    fn check_loose_objects(self: &Rc<Self>, ctx: &Ctx, root: &str) -> WPromise {
-        let (ledger, ctx, root) = (self.clone(), ctx.clone(), root.to_owned());
+    fn check_loose_objects(self: &Rc<Self>, ctx: &Ctx, label: &Label, root: &str) -> WPromise {
+        let (ledger, ctx, label, root) =
+            (self.clone(), ctx.clone(), label.clone(), root.to_owned());
         async_fn(async move {
-            if host::env("DEVRYAN_LEDGER_PACK").as_deref() == Some("0") {
+            if maintenance::pack_off() {
                 return Ok(Resolution::Value(W::Undefined));
             }
-            let args = [
-                String::from("--git-dir"),
-                odb::join(&[&root, "git"]),
-                String::from("count-objects"),
-                String::from("-v"),
-            ];
-            let output = git::git(&ctx, &root, &args, &GitOptions::default()).await?;
-            if loose_count(&output) >= to_number(&ledger.loose_objects) {
-                ledger.maintenance_unported(&root);
-                js::value::<W, W>(W::Undefined).await?;
+            let stats = ledger.count_objects(&ctx, &root).await?;
+            if stats.get("count").unwrap_or(f64::NAN) >= to_number(&ledger.loose_objects) {
+                match ledger.maintain_ledger(&ctx, &label, &root) {
+                    Some(running) => running.await?,
+                    None => js::value::<W, W>(W::Null).await?,
+                };
             }
             Ok(Resolution::Value(W::Undefined))
         })
-    }
-
-    /// `maintainLedger(root)` is not ported: refused loudly, never run.
-    fn maintenance_unported(&self, root: &str) {
-        if host::env("DEVRYAN_LEDGER_PACK").as_deref() == Some("0") {
-            return;
-        }
-        eprintln!(
-            "devryan-ledger: ledger maintenance is not ported (L3e); {root} was not maintained"
-        );
-        self.diagnostic(object(vec![
-            ("phase", text("ledger_maintenance")),
-            ("state", text("failed")),
-            ("code", text("ledger_native_maintenance_unported")),
-        ]));
     }
 }
 
@@ -2136,10 +2140,10 @@ impl Ledger {
         )
     }
 
-    /// `drain()`: every queue tail and loose-object check settled.
-    /// Preparations, settlements, retiring standbys and maintenance runs
-    /// are always empty here (no method that starts one is ported), and so
-    /// are this runtime's prepared baselines.
+    /// `drain()`: every queue tail, maintenance run and loose-object check
+    /// settled. Preparations, settlements and retiring standbys are always
+    /// empty here (no method that starts one is ported), and so are this
+    /// runtime's prepared baselines.
     fn drain(self: &Rc<Self>) -> WPromise {
         let mut items: Vec<Resolution<W, W>> = self
             .queues
@@ -2148,7 +2152,11 @@ impl Ledger {
             .into_iter()
             .map(Resolution::Promise)
             .collect();
+        // `[...maintenanceStates.values()].flatMap((state) => [state.running, state.check]).filter(Boolean)`.
         for state in self.maintenance.borrow().values() {
+            if let Some(running) = state.running.borrow().clone() {
+                items.push(Resolution::Promise(running));
+            }
             if let Some(check) = state.check.borrow().clone() {
                 items.push(Resolution::Promise(check));
             }
@@ -2609,6 +2617,18 @@ impl Runtime for LedgerRuntime {
 
     fn call(&self, method: &JsStr, args: Vec<W>, ctx: Ctx, _scope: Scope) -> Ret {
         let name = method.to_string_lossy();
+        if name == "maintainLedger" {
+            let input = args.into_iter().next().unwrap_or(W::Undefined);
+            // `lockOperation.run({ operation: name, sessionID: input?.sessionID }, …)`.
+            let label = Label {
+                operation: js("maintainLedger"),
+                session_id: input.get("sessionID"),
+            };
+            return self
+                .0
+                .maintain_ledger_method(&input, ctx, label)
+                .map(Resolution::Promise);
+        }
         if PORTED.contains(&name.as_str()) {
             return self.0.read_only(&name, args, ctx);
         }

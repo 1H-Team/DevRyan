@@ -43,6 +43,7 @@ export const LEDGER_NATIVE_INPUTS = Object.freeze([
   'scripts/build-ledger-native.mjs',
   'scripts/ledger-native/',
   'scripts/build-ledger-core.mjs',
+  'scripts/ledger-dual-run/compaction-writer.mjs',
   'scripts/ledger-dual-run/dual-run-arm.mjs',
   'scripts/ledger-dual-run/dual-run-codec.mjs',
   'scripts/ledger-dual-run/dual-run-compare.mjs',

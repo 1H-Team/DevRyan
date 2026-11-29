@@ -35,7 +35,11 @@
 //   have Electron's pure part and (the Rust) Electron's strands entry for
 //   entry, times and frames included (each event of each child is a strand
 //   of its own), keep rule 1 per event source (the Rust prints its measured
-//   checkpoint epoch) and rule 2 per child.
+//   checkpoint epoch) and rule 2 per child. Two things the kernel decides
+//   are left out of the comparison only (rules 1 and 2 still hold on each
+//   arm): the stdin and writing strands of a child fed several pieces that
+//   exits or is killed meanwhile, and the data events of the outputs of a
+//   child killed at its spawn while it may still be writing.
 //
 // The gate runs every case, the named programs and 40 random ones; the
 // extended run (LEDGER_NATIVE_ODB_EXTENDED=1) 1,000 programs over five
@@ -421,7 +425,27 @@ function racingStdin(program) {
   return names;
 }
 
-function projection(entries, racing = new Set()) {
+/**
+ * The children of a program killed while they may still be writing: killed
+ * at their spawn by a script that writes before it first waits (`printf x;
+ * read y`). Whether the write lands before the SIGKILL is the operating
+ * system's scheduling, so whether such an output has a data event differs
+ * from run to run on one arm.
+ */
+export function racingOutput(program) {
+  const names = new Set();
+  const walk = (value) => {
+    if (Array.isArray(value)) { for (const item of value) walk(item); return; }
+    if (!value || typeof value !== 'object') return;
+    const script = value.s === 'spawn' && value.file === 'sh' && value.args?.[0] === '-c' ? String(value.args[1] ?? '') : null;
+    if (value.l && value.kill === 'spawn' && script !== null && /\b(?:printf|echo|head)\b/.test(script.split(/\bread\b/)[0])) names.add(value.l);
+    for (const item of Object.values(value)) walk(item);
+  };
+  walk(program);
+  return names;
+}
+
+export function projection(entries, racing = new Set(), racingOut = new Set()) {
   const pure = entries.filter((entry) => entry.strand === undefined).map((entry) => entry.text);
   const strands = {};
   for (const entry of entries) {
@@ -429,6 +453,10 @@ function projection(entries, racing = new Set()) {
     // Such a child's stdin and writing strands are not compared (rules 1 and 2 still are, by broken()).
     const owner = /^([^.]+)\.(?:0|w)$/.exec(entry.strand)?.[1];
     if (owner && racing.has(owner)) continue;
+    // A child killed while it may still be writing: its outputs' data events
+    // are not compared; their end and close are, and rules 1 and 2 by broken().
+    const writer = /^([^.]+)\.[12]$/.exec(entry.strand)?.[1];
+    if (writer && racingOut.has(writer) && entry.text.startsWith(`${entry.strand}.d@`)) continue;
     // A stdin's finish races the exit that destroys it (see perSource).
     if (/^[^.]+\.0\.finish@/.test(entry.text)) continue;
     const list = (strands[entry.strand] ??= []);
@@ -541,11 +569,11 @@ function comparePrograms(programs, tag, names = []) {
     const parsed = Object.fromEntries(Object.entries(traces).map(([arm, list]) => [arm, parse(list[index])]));
     entries += parsed.electron.length;
     for (const [arm, list] of Object.entries(parsed)) for (const problem of broken(list)) problems.push(`${name}\n  ${arm} breaks a rule: ${problem}\n  trace: ${traces[arm][index]}`);
-    const racing = racingStdin(program);
-    const expected = projection(parsed.electron, racing), actual = projection(parsed.rust, racing);
+    const racing = racingStdin(program), racingOut = racingOutput(program);
+    const expected = projection(parsed.electron, racing, racingOut), actual = projection(parsed.rust, racing, racingOut);
     const difference = firstDifference(expected, actual);
     if (difference) problems.push(`${name}\n  the Rust differs from Electron's Node at ${difference}\n  electron: ${traces.electron[index]}\n  rust:     ${traces.rust[index]}`);
-    if (parsed.node && firstDifference(expected, projection(parsed.node, racing))) nodeDiffers += 1;
+    if (parsed.node && firstDifference(expected, projection(parsed.node, racing, racingOut))) nodeDiffers += 1;
     const strip = (list) => list.map((entry) => `${entry.strand ?? ''}:${entry.text}`).join(' ');
     if (strip(parsed.electron) === strip(parsed.rust)) identical += 1;
   });
@@ -594,6 +622,21 @@ describe('child processes: programs on Electron\'s Node, this Node and the Rust'
     assert.match(broken(parse(good.replace('io:k0.1:k0.1.end@1000#2', 'io:k0.1:k0.1.end@1000#2 io:k0.1:k0.1.d@1000#2'))).join('; '), /data after end/);
     const early = 'k0>@1000#0 io:k0.spawn:k0.spawn@1000#0 io:k0.exit:k0.exit=0,null,true@1000#1 io:k0.close:k0.close=0,null@1000#1 io:k0.1:k0.1.end@1000#2 io:k0.1:k0.1.close=false@1000#3 io:k0.2:k0.2.close=false@1000#4';
     assert.match(broken(parse(early)).join('; '), /closed (after the child's close|before both outputs)/);
+    // A child killed at its spawn while it may still be writing: its output's
+    // data is not compared, everything else of the strand is, and only such a child.
+    const killedWriter = { main: [{ s: 'spawn', l: 'k0', file: 'sh', args: ['-c', 'printf x; read y'], input: 'none', consume: 'data', kill: 'spawn' }] };
+    assert.deepEqual([...racingOutput(killedWriter)], ['k0']);
+    for (const other of [{ args: ['-c', 'read line; printf "%s" "$line"'] }, { kill: 'data' }, { kill: 'exit' }]) assert.deepEqual([...racingOutput({ main: [{ ...killedWriter.main[0], ...other }] })], []);
+    const wrote = 'k0>@1000#0 io:k0.spawn:k0.spawn@1000#0 io:k0.kill:k0.kill=true@1000#0 io:k0.1:k0.1.d@1000#1 io:k0.1:k0.1.end@1000#2 io:k0.exit:k0.exit=null,SIGKILL,true@1000#3 io:k0.2:k0.2.end@1000#4 io:k0.2:k0.2.close=false@1000#5 io:k0.close:k0.close=null,SIGKILL@1000#6 io:k0.1:k0.1.close=false@1000#6';
+    const silent = wrote.replace(' io:k0.1:k0.1.d@1000#1', '');
+    const racingSet = racingOutput(killedWriter);
+    assert.deepEqual(broken(parse(wrote)), []);
+    assert.deepEqual(broken(parse(silent)), []);
+    assert.equal(firstDifference(projection(parse(wrote), new Set(), racingSet), projection(parse(silent), new Set(), racingSet)), null);
+    assert.match(String(firstDifference(projection(parse(wrote)), projection(parse(silent)))), /\.strands\.k0\.1/);
+    assert.match(String(firstDifference(projection(parse(wrote), new Set(), racingSet), projection(parse(silent.replace(' io:k0.1:k0.1.end@1000#2', '')), new Set(), racingSet))), /\.strands\.k0\.1/);
+    assert.match(String(firstDifference(projection(parse(wrote), new Set(), racingSet), projection(parse(silent.replace('k0.1.close=false', 'k0.1.close=true')), new Set(), racingSet))), /\.strands\.k0\.1/);
+    assert.match(broken(parse(wrote.replace('io:k0.1:k0.1.end@1000#2', 'io:k0.1:k0.1.end@1000#2 io:k0.1:k0.1.d@1000#2'))).join('; '), /data after end/);
     assert.deepEqual(caseRules({ events: [['child', 'spawn'], ['stdout', 'end'], ['stdout', 'close', false], ['child', 'exit', '0,null,true'], ['stderr', 'close', false], ['child', 'close', '0,null']] }), []);
     assert.match(caseRules({ events: [['child', 'spawn'], ['child', 'exit', '0'], ['child', 'close', '0'], ['stdout', 'end'], ['stdout', 'close', false], ['stderr', 'close', false]] }).join('; '), /closed after the child's close|before both outputs/);
   });

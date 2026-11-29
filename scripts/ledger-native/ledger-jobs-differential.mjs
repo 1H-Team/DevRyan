@@ -22,7 +22,7 @@ import { after, before, describe, test } from 'node:test';
 import { fileURLToPath } from 'node:url';
 
 import { LEDGER_PROBE_VARIABLE, buildLedgerBinaries } from '../build-ledger-native.mjs';
-import { READ_ONLY_METHODS } from '../ledger-dual-run/dual-run-segments.mjs';
+import { PORTED_METHODS } from '../ledger-dual-run/dual-run-segments.mjs';
 import { keepArtifactsRequested, scratchParent } from '../qa/run-root.mjs';
 import { referenceRuntime } from './reference-runtime.mjs';
 
@@ -114,8 +114,8 @@ const CHAINS = Array.from({ length: 31 }, (_, n) => ({ s: 'ticks', n }));
 const input = (root, extra = {}) => ({ directory: path.join(root, 'project'), sessionID: 's1', userMessageID: 'u1', callID: 'c1', token: 't1', jobID: 'j1', ownerID: 'o1', intentID: 'i1', calls: [{ messageID: 'm1', callID: 'c1' }], ...extra });
 const request = (root, call, abort) => ({ directory: path.join(root, 'storage'), ...(abort ? { abort: 'before' } : {}), steps: [{ s: 'settleOrder', steps: [call, ...CHAINS] }, call] });
 
-describe('read-only methods: job order where no I/O intervenes', () => {
-  for (const method of READ_ONLY_METHODS.filter((name) => name !== 'projectDirectories')) {
+describe('ported methods: job order where no I/O intervenes', () => {
+  for (const method of PORTED_METHODS.filter((name) => name !== 'projectDirectories')) {
     test(`${method}: aborted before the call`, async () => {
       await both(`${method} aborted`, (root) => request(root, { s: 'call', method, input: input(root) }, true));
     });

@@ -210,6 +210,10 @@ export const FIXED_PROGRAMS = Object.freeze([
   { name: 'rule 2: kill at spawn (a child waiting on stdin): SIGKILL; kill in exit and close are no-ops', program: {
     main: [spawnOf('wait', { l: 'k0', input: 'none', consume: 'data', kill: 'spawn' }), spawnOf('wait', { l: 'k1', input: { pipe: 'x\n' }, consume: 'data', kill: 'exit' }),
       spawnOf('wait', { l: 'k2', input: 'end', consume: 'data', kill: 'close' })] } },
+  // Whether `printf x` lands before the SIGKILL is the scheduler's: the
+  // output's data is not compared, its end and close and the exit are.
+  { name: 'rule 2: kill at spawn of a child that may still be writing: its data races the SIGKILL, its end, close and exit do not', program: {
+    main: [spawnOf('printwait', { l: 'k0', input: 'none', consume: 'data', kill: 'spawn' })] } },
   { name: 'rule 2: kill in the first data listener', program: {
     main: [spawnOf('printwait', { l: 'k0', input: 'none', consume: 'data', kill: 'data' })] } },
   { name: 'rule 2: a child that signals itself (SIGTERM)', program: { main: [spawnOf('term', { l: 'k0', input: 'none', consume: 'data' })] } },

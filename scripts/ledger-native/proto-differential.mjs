@@ -27,7 +27,7 @@ import { fileURLToPath } from 'node:url';
 
 import { LEDGER_HOOKS_VARIABLE, LEDGER_PROBE_VARIABLE, LEDGER_VARIABLE, buildLedgerBinaries } from '../build-ledger-native.mjs';
 import { encodeLine } from '../ledger-dual-run/dual-run-codec.mjs';
-import { READ_ONLY_METHODS } from '../ledger-dual-run/dual-run-segments.mjs';
+import { PORTED_METHODS } from '../ledger-dual-run/dual-run-segments.mjs';
 import { scratchParent } from '../qa/run-root.mjs';
 import { productMethods } from './generate-methods.mjs';
 import { normalizeMessage, progressPrecedesResults, runTranscript, shapeOf } from './proto-driver.mjs';
@@ -198,7 +198,7 @@ describe('what only the native process does', () => {
     assert.ok(remaining > 0 && remaining <= 600_000, `remaining ${remaining}`);
   });
 
-  test('every product method not ported fails with mutation_method_unimplemented, with or without a context; the read-only ones are answered', async () => {
+  test('every product method not ported fails with mutation_method_unimplemented, with or without a context; the ported ones are answered', async () => {
     const methods = productMethods();
     const steps = methods.flatMap((method, index) => [
       { send: { type: 'call', id: index + 1, method, input: [{}], context: index % 2 ? null : { cancellable: true, reporting: true, metered: true, summary: { minMs: 0 } } } },
@@ -208,8 +208,8 @@ describe('what only the native process does', () => {
     assert.equal(run.exit.code, 0);
     for (const [index, method] of methods.entries()) {
       const result = resultOf(run, index + 1);
-      // The read-only methods (plan package L3e) answer from the runtime: here an input with no directory.
-      if (READ_ONLY_METHODS.includes(method)) {
+      // The ported methods (the read-only ones of plan package L3e, maintainLedger of L3f) answer from the runtime: here an input with no directory.
+      if (PORTED_METHODS.includes(method)) {
         assert.notEqual(result.error?.code, 'mutation_method_unimplemented', method);
         continue;
       }

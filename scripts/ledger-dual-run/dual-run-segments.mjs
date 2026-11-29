@@ -1,9 +1,10 @@
-// Segment replay (plan package L3e, test side only): a native ledger that
-// answers only the read-only methods takes over a ledger the JavaScript wrote.
+// Segment replay (plan packages L3e and L3f, test side only): a native ledger
+// that answers only the methods it ports (the read-only ones and
+// `maintainLedger`) takes over a ledger the JavaScript wrote.
 //
 // A recording is replayed on the product's worker up to a cut point; there a
 // restart hands the stage to the next implementation, which replays only the
-// read-only calls of the rest of the recording (with the file actions and
+// ported calls of the rest of the recording (with the file actions and
 // the scenario's own restarts). The reference is the same derived step list
 // replayed with the product's worker on both sides of the cut. Both runs are
 // compared as a dual run: every call (results, errors field by field, steps,
@@ -14,26 +15,32 @@
 // (`mutation_method_unimplemented`) is not judged: it is counted and left out
 // of the call comparison, and its row is inconclusive (never passed), with
 // whatever else differed listed.
+import { fork } from 'node:child_process';
 import fs from 'node:fs/promises';
 import path from 'node:path';
+import { fileURLToPath } from 'node:url';
 import { SERIAL_ATTEMPTS, compareRuns, dualRun, freshStage, parkStage } from './dual-run.mjs';
 import { commitSignature, refMoves } from './dual-run-compare.mjs';
 import { decodeValue } from './dual-run-codec.mjs';
 import { readGitCensus, readGitLog } from './dual-run-git-shim.mjs';
 import { createIdentityMap } from './dual-run-identity.mjs';
-import { PRODUCT_LIB, replayRecording, resultMessage } from './dual-run-runner.mjs';
+import { PRODUCT_LIB, armEnvironment, replayRecording, resultMessage } from './dual-run-runner.mjs';
 import { writeProject } from './dual-run-fixture.mjs';
 import { copyOf, probeScenario } from './dual-run-scenarios.mjs';
 import { runGit } from './dual-run-snapshot.mjs';
 
-/** The methods a segment replays after its cut (the L3e set). */
+/** The read-only methods (the L3e set). */
 export const READ_ONLY_METHODS = Object.freeze([
   'projectDirectories', 'projectDirectory', 'activeLeases', 'pendingCleanup', 'executionOutcomes', 'pendingTransactions',
   'nativeAdmissionState', 'nativeRemovals', 'nativeRemoval', 'nativeContinuations', 'nativeShellContinuations',
   'nativeExecutionContinuations', 'nativeTransactionHolds', 'nativeRetentionHolds', 'nativeShellJob', 'pendingPromptBoundary',
   'leaseForCall', 'viewFreshness', 'capturedSessionState', 'executionReceipt', 'drain',
 ]);
-const READ_ONLY = new Set(READ_ONLY_METHODS);
+/** The methods of the maintenance family a segment replays too (plan package L3f). */
+export const MAINTENANCE_METHODS = Object.freeze(['maintainLedger']);
+/** Every method the native ledger implements: what a segment replays after its cut. */
+export const PORTED_METHODS = Object.freeze([...READ_ONLY_METHODS, ...MAINTENANCE_METHODS]);
+const PORTED = new Set(PORTED_METHODS);
 /** The code a ledger refuses a method it does not implement with. */
 export const UNPORTED_CODE = 'mutation_method_unimplemented';
 
@@ -43,6 +50,16 @@ export const UNPORTED_CODE = 'mutation_method_unimplemented';
  * the product host like any other; at cut 1 the implementation makes every
  * call.
  */
+const here = path.dirname(fileURLToPath(import.meta.url));
+
+/** A ledger as older hosts left it (inline baselines, stored closures), written by the product at the stage path. */
+const compactionFixture = async (stage) => {
+  await new Promise((resolve, reject) => {
+    const child = fork(path.join(here, 'compaction-writer.mjs'), [stage], { env: armEnvironment(stage, { DEVRYAN_LEDGER_WORKER: '0' }), stdio: ['ignore', 'inherit', 'inherit', 'ipc'] });
+    child.on('exit', (code) => (code === 0 ? resolve() : reject(new Error(`compaction writer exited ${code}`))));
+  });
+};
+
 export const SEGMENT_SCENARIOS = Object.freeze([
   {
     name: 'segment-edges',
@@ -91,6 +108,21 @@ export const SEGMENT_SCENARIOS = Object.freeze([
       await s.call('directories-after', 'projectDirectories');
     },
   },
+  {
+    name: 'segment-compaction',
+    description: 'Maintenance of a ledger older hosts wrote: inline baselines become markers (in batches under the owner lock, with the 64-document yield), stored closures are reduced (format 1 and fenced, the complexity rewritten), a cycle is refused and left, a minimal document is read and kept, both stamps are written, then packing; a second pass finds the stamps.',
+    fixture: compactionFixture,
+    buildAtStage: true,
+    async script(s) {
+      await s.restart({ maintenance: { looseObjects: 1, packs: 1, commits: 1_000_000_000 } });
+      await s.call('maintain', 'maintainLedger', { directory: s.project });
+      await s.call('maintain-drain', 'drain');
+      await s.call('maintain-again', 'maintainLedger', { directory: s.project, sessionID: 's1' });
+      await s.call('maintain-again-drain', 'drain');
+      await s.call('leases', 'activeLeases', { directory: s.project });
+      await s.call('directories', 'projectDirectories');
+    },
+  },
 ]);
 
 /**
@@ -110,7 +142,7 @@ export function cutPoints(recording) {
 
 /**
  * The derived step list for a cut: every step before it as recorded, a
- * restart, then only the read-only calls of the rest (and the awaits of
+ * restart, then only the ported calls of the rest (and the awaits of
  * those), the file actions outside the ledger's storage (an agent edit in
  * a view feeds only mutating calls) and the scenario's own restarts. `workerData`
  * gives each generation of the derived run the options its recorded
@@ -130,7 +162,7 @@ export function segmentPlan(recording, cut) {
     if (step.op === 'restart' || (step.op === 'start' && original === -1)) { original += 1; steps.push(step); startGeneration(); return; }
     if (index < cut) { steps.push(step); return; }
     if (step.op === 'call') {
-      if (READ_ONLY.has(recording.calls[step.label]?.method)) steps.push(step); else skipped.push(step.label);
+      if (PORTED.has(recording.calls[step.label]?.method)) steps.push(step); else skipped.push(step.label);
       return;
     }
     if (step.op === 'await') {
