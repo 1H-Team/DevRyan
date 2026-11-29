@@ -33,9 +33,15 @@ use devryan_scheduler_policy::{Failure, JsResult, contract, persistence, primiti
 
 mod acknowledge;
 mod cancel;
+mod claims;
+mod handoff;
+mod operator_stop;
+mod prerequisites;
+mod prompt_context;
 mod proofs;
 mod restart;
 mod resume;
+mod run_cleanup;
 
 use crate::host;
 use crate::value::{HostRef, Props, V};
@@ -500,6 +506,28 @@ impl Core {
             )),
             "readNativeJobInputDispositions" => Ok(V::Promise(sched.read_native_job_input_dispositions())),
             "getDiagnostics" => sched.get_diagnostics(),
+            "withNativePromptContext" => Ok(V::Promise(
+                sched.with_native_prompt_context(args.first().cloned().unwrap_or(V::Undef), args.get(1).cloned().unwrap_or(V::Undef)),
+            )),
+            "verifyTaskSettlement" => Ok(V::Promise(
+                sched.verify_task_settlement(args.first().cloned().unwrap_or(V::Undef), args.get(1).cloned().unwrap_or(V::Undef))?,
+            )),
+            "verifyTaskDispatch" => Ok(V::Promise(
+                sched.verify_task_dispatch(args.first().cloned().unwrap_or(V::Undef), args.get(1).cloned().unwrap_or(V::Undef))?,
+            )),
+            "claimProviderRecoveryContinuation" => Ok(V::Promise(
+                sched.claim_provider_recovery_continuation(args.first().cloned().unwrap_or(V::Undef)),
+            )),
+            "releaseProviderRecoveryContinuation" => Ok(V::Promise(
+                sched.release_provider_recovery_continuation(args.first().cloned().unwrap_or(V::Undef)),
+            )),
+            "verifyRecoveredCollection" => Ok(V::Promise(sched.verify_recovered_collection(args.first().cloned().unwrap_or(V::Undef)))),
+            "listReadyProviderRecoveryContinuations" => sched.list_ready_provider_recovery_continuations(args.first().cloned().unwrap_or(V::Undef)),
+            "acceptOperatorStop" => Ok(V::Promise(sched.accept_operator_stop(args.first().cloned().unwrap_or(V::Undef)))),
+            "withdrawOperatorStop" => Ok(V::Promise(sched.withdraw_operator_stop(args.first().cloned().unwrap_or(V::Undef)))),
+            "readOperatorStop" => sched.read_operator_stop(args.first().cloned().unwrap_or(V::Undef)),
+            "inspectAgentHandoff" => Ok(V::Promise(sched.inspect_agent_handoff(args.first().cloned().unwrap_or(V::Undef)))),
+            "confirmAgentHandoff" => Ok(V::Promise(sched.confirm_agent_handoff(args.first().cloned().unwrap_or(V::Undef)))),
             "recordOperatorStop" => Ok(V::Promise(sched.record_operator_stop(args.first().cloned().unwrap_or(V::Undef))?)),
             "getTask" => Ok(sched.get_task(&args.first().cloned().unwrap_or(V::Undef))),
             "getResultEnvelope" => Ok(sched.get_result_envelope(&args.first().cloned().unwrap_or(V::Undef))),
@@ -507,9 +535,11 @@ impl Core {
             "listResultEnvelopes" => sched.list_result_envelopes(args.first().cloned().unwrap_or(V::Undef)),
             "withRuntimeRestart" => Ok(V::Promise(sched.with_runtime_restart(args.first().cloned().unwrap_or(V::Undef)))),
             "recoverStoppedRuntime" => Ok(V::Promise(sched.recover_stopped_runtime(args.first().cloned().unwrap_or(V::Undef)))),
-            "acknowledgeResult" => Ok(V::Promise(
-                sched.acknowledge_result(args.first().cloned().unwrap_or(V::Undef), args.get(1).cloned().unwrap_or(V::Undef)),
-            )),
+            "acknowledgeResult" => Ok(V::Promise(sched.acknowledge_result(
+                args.first().cloned().unwrap_or(V::Undef),
+                args.get(1).cloned().unwrap_or(V::Undef),
+                false,
+            ))),
             "inspectDispatchBarrier" => Ok(V::Promise(sched.inspect_dispatch_barrier(args.first().cloned().unwrap_or(V::Undef)))),
             "shutdown" => Ok(V::Promise(sched.shutdown())),
             "waitForTask" => sched.wait_for_task(args.first().cloned().unwrap_or(V::Undef), args.get(1).cloned().unwrap_or(V::Undef)),
@@ -526,9 +556,31 @@ impl Core {
 }
 
 /// The persistence writer's ownership record (scheduler.js:550).
+/// `PERSISTENCE_PHASES` (scheduler.js:86-87).
+const PERSISTENCE_PHASES: [&str; 14] = [
+    "owner_verify",
+    "previous_read",
+    "backup",
+    "directory_create",
+    "temporary_cleanup",
+    "temporary_open",
+    "write",
+    "file_sync",
+    "file_close",
+    "rename",
+    "permissions",
+    "directory_sync",
+    "native_commit",
+    "commit_confirm",
+];
+
 struct Owner {
     timer: RefCell<V>,
     attention: Cell<bool>,
+    /// `phase`, `progressAt` and the phases `completed` (scheduler.js:550-552, 576-585).
+    phase: RefCell<V>,
+    progress_at: Cell<f64>,
+    completed: RefCell<Vec<JsStr>>,
 }
 
 pub struct Sched {
@@ -537,6 +589,13 @@ pub struct Sched {
     cancellation_promises: RefCell<OMap<P>>,
     cancellation_owners: RefCell<OMap<Rc<cancel::CancelOwner>>>,
     /// `dispatchPaused` (a count), `runtimeUnavailable`, `deferredDispatches` (core/restart.rs).
+    /// `handoffLocks` (core/handoff.rs).
+    handoff_locks: RefCell<OMap<Rc<handoff::HandoffLock>>>,
+    /// `runCleanupTimers` (core/run_cleanup.rs).
+    run_cleanup_timers: RefCell<OMap<V>>,
+    /// `providerRecoveryContinuationClaims` (core/claims.rs) and its lease.
+    claims: RefCell<OMap<(V, f64)>>,
+    continuation_lease_ms: f64,
     dispatch_paused: Cell<i64>,
     runtime_unavailable: Cell<bool>,
     deferred_dispatches: RefCell<OMap<(V, &'static str)>>,
@@ -642,10 +701,19 @@ impl Sched {
         Ok(())
     }
 
-    /// `options.onMutationTiming ? performance.now() : 0` (scheduler.js:378, 381, 386).
-    fn mutation_timing(&self) {
-        if self.opt("onMutationTiming").truthy() {
-            refuse("options.onMutationTiming (performance.now and the timing report)");
+    /// `options.onMutationTiming ? performance.now() : 0` (scheduler.js:378, 381): the clock read at its site.
+    fn mutation_clock(&self, site: &str) -> R<f64> {
+        if !self.opt("onMutationTiming").truthy() {
+            return Ok(0.0);
+        }
+        self.performance_now(site)
+    }
+
+    /// `performance.now()` at a named site: a hidden clock read.
+    fn performance_now(&self, site: &str) -> R<f64> {
+        match host::ask(self.c, "clock", vec![("source", Value::string("performance")), ("site", Value::string(site))]) {
+            V::Num(at) => Ok(at),
+            _ => refuse("a performance clock that is no number"),
         }
     }
 
@@ -711,7 +779,7 @@ impl Sched {
         let max_persisted_bytes = or(read("maxPersistedBytes"), persistence::DEFAULT_MANAGED_LEDGER_MAX_BYTES);
         let starting_lease_timeout_ms = finite_at_least(read("startingLeaseTimeoutMs"), 60_000.0, "startingLeaseTimeoutMs")?;
         let reconciliation_retry_ms = finite_at_least(read("reconciliationRetryMs"), 1_000.0, "reconciliationRetryMs")?;
-        let _continuation_lease_ms = finite_at_least(read("providerRecoveryContinuationLeaseMs"), 60_000.0, "providerRecoveryContinuationLeaseMs")?;
+        let continuation_lease_ms = finite_at_least(read("providerRecoveryContinuationLeaseMs"), 60_000.0, "providerRecoveryContinuationLeaseMs")?;
         // `options.autoResume && typeof options.autoResume === 'object' ? options.autoResume : null` (scheduler.js:258-274)
         let auto_resume = read("autoResume");
         let auto_resume = if auto_resume.truthy() && read("autoResume").type_of() == "object" {
@@ -761,6 +829,10 @@ impl Sched {
             abort_timeout_ms,
             cancellation_promises: RefCell::new(OMap::default()),
             cancellation_owners: RefCell::new(OMap::default()),
+            handoff_locks: RefCell::new(OMap::default()),
+            run_cleanup_timers: RefCell::new(OMap::default()),
+            claims: RefCell::new(OMap::default()),
+            continuation_lease_ms,
             dispatch_paused: Cell::new(0),
             runtime_unavailable: Cell::new(false),
             deferred_dispatches: RefCell::new(OMap::default()),
@@ -828,13 +900,13 @@ impl Sched {
 
     /// `runExclusive(operation)` (scheduler.js:377-404).
     fn run_exclusive(self: &Rc<Self>, operation: Op) -> R<P> {
-        self.mutation_timing(); // queuedAt, scheduler.js:378
+        let queued_at = self.mutation_clock("runExclusive.queued")?; // queuedAt, scheduler.js:378
         let shared = Rc::new(RefCell::new(Some(operation)));
         let registered: Rc<RefCell<Vec<Work>>> = Rc::new(RefCell::new(Vec::new()));
         let make_run = |s: Rc<Sched>, shared: Rc<RefCell<Option<Op>>>, registered: Rc<RefCell<Vec<Work>>>| {
             move |_: V| -> R<Resolution<V, V>> {
                 let operation = shared.borrow_mut().take().expect("run runs once");
-                Ok(Resolution::Promise(s.clone().exclusive_run(operation, registered)))
+                Ok(Resolution::Promise(s.clone().exclusive_run(operation, registered, queued_at)))
             }
         };
         let tail = self.mutation_tail.borrow().clone();
@@ -869,9 +941,9 @@ impl Sched {
     }
 
     /// `run` of runExclusive (scheduler.js:380-391): the operation awaited, then the `finally`.
-    fn exclusive_run(self: Rc<Self>, operation: Op, registered: Rc<RefCell<Vec<Work>>>) -> P {
+    fn exclusive_run(self: Rc<Self>, operation: Op, registered: Rc<RefCell<Vec<Work>>>, queued_at: f64) -> P {
         async_fn(async move {
-            self.mutation_timing(); // startedAt, scheduler.js:381
+            let started_at = self.mutation_clock("runExclusive.started")?; // startedAt, scheduler.js:381
             let outcome = match operation() {
                 Ok(promise) => promise.await, // await scheduler.js:383
                 Err(error) => Err(error),
@@ -879,7 +951,23 @@ impl Sched {
             // finally, scheduler.js:384-390
             self.uncommitted_read.set(false);
             *registered.borrow_mut() = std::mem::take(&mut *self.after_commit.borrow_mut());
-            self.mutation_timing();
+            if self.opt("onMutationTiming").truthy() {
+                // `void Promise.resolve(options.onMutationTiming(Object.freeze({ … }))).catch(() => {})`, a throw ignored.
+                let held = self.performance_now("runExclusive.held")?;
+                let report = V::object(vec![
+                    ("waitMs", V::Num(started_at - queued_at)),
+                    ("holdMs", V::Num(held - started_at)),
+                    ("failed", V::Bool(outcome.is_err())),
+                ]);
+                let observer = self.opt("onMutationTiming");
+                if let Ok(answer) = self.call_fn(&observer, vec![report]) {
+                    let answer = match answer {
+                        V::Promise(promise) => promise,
+                        other => jobs::value(other),
+                    };
+                    let _ = answer.catch(|_| done(V::Undef));
+                }
+            }
             outcome.map(Resolution::Value)
         })
     }
@@ -1041,25 +1129,105 @@ impl Sched {
             }
             // `ownerID: createRandomId('dvr_save_')` (scheduler.js:548, 133): the hidden draw at persistLocked.
             let drawn = host::ask(s.c, "draw", vec![("site", Value::string("persistLocked")), ("source", Value::string("hidden"))]);
-            if !matches!(drawn, V::Str(_)) {
-                refuse("a hidden draw that is no string");
+            let V::Str(uuid) = drawn else { refuse("a hidden draw that is no string") };
+            // identity (scheduler.js:548): the owner ID and the due (or first) task it writes for.
+            let mut identity = vec![("ownerID", V::Str(JsStr::from(format!("dvr_save_{}", uuid.to_string().replace('-', "")))))];
+            let named = due_task.clone().or_else(|| state.get("tasks").items().first().cloned());
+            if let Some(task) = &named {
+                identity.push(("taskId", task.get("taskId")));
+                identity.push(("rootSessionId", task.get("rootSessionId")));
             }
+            let task_count = state.get("tasks").items().len() as f64;
             let owner = Rc::new(Owner {
                 timer: RefCell::new(V::Null),
                 attention: Cell::new(false),
+                phase: RefCell::new(V::str("queued")),
+                progress_at: Cell::new(started_at),
+                completed: RefCell::new(Vec::new()),
             });
             *s.persistence_owner.borrow_mut() = Some(owner.clone());
-            // arm() (scheduler.js:569-573)
-            s.cancel(owner.timer.borrow().clone())?;
-            let check = V::func("check", |_| refuse("the persistence stall check (a timer the case fires)"));
             let due = due_task.as_ref().map_or(f64::INFINITY, |task| num(&task.get("timeoutAt"), "timeoutAt"));
-            let bound = js_min(started_at + s.persistence_stall_ms, due);
-            let delay = js_max(0.0, bound - s.now()?);
-            *owner.timer.borrow_mut() = s.set_timer(check, delay)?;
-            let on_progress = V::object(vec![(
-                "onProgress",
-                V::func("onProgress", |_| refuse("persistence progress reports (onProgress)")),
-            )]);
+            // arm() and check() (scheduler.js:556-573): the stall check at the owner's progress bound or the due
+            // task's deadline; past it, the owner needs attention (reported and warned, ownership kept).
+            type Arm = Rc<dyn Fn() -> R<()>>;
+            let arm_slot: Rc<RefCell<Option<Arm>>> = Rc::new(RefCell::new(None));
+            let check = {
+                let (s, owner, slot, identity) = (s.clone(), owner.clone(), arm_slot.clone(), identity.clone());
+                Rc::new(move || -> R<()> {
+                    let current = s.persistence_owner.borrow().clone();
+                    if !current.is_some_and(|current| Rc::ptr_eq(&current, &owner)) || owner.attention.get() {
+                        return Ok(());
+                    }
+                    let at = s.now()?;
+                    let expired = due.is_finite() && at >= due;
+                    if !expired && at - owner.progress_at.get() < s.persistence_stall_ms {
+                        let arm = slot.borrow().clone().expect("arm is set");
+                        return arm();
+                    }
+                    owner.attention.set(true);
+                    let mut fields = vec![
+                        ("state", V::str("needs_attention")),
+                        ("code", V::str("managed_persistence_stalled")),
+                        ("phase", owner.phase.borrow().clone()),
+                        ("reason", V::str(if expired { "task_deadline" } else { "owner_progress_timeout" })),
+                        ("at", V::Num(at)),
+                        ("elapsedMs", V::Num(at - started_at)),
+                        ("idleMs", V::Num(at - owner.progress_at.get())),
+                        ("taskCount", V::Num(task_count)),
+                    ];
+                    fields.extend(identity.iter().cloned());
+                    let record = V::object(fields);
+                    s.report_persistence(record.clone());
+                    let _ = s.warn("[ManagedOrchestration] Mandatory ledger write requires attention; ownership retained", record);
+                    Ok(())
+                })
+            };
+            let arm: Arm = {
+                let (s, owner, check) = (s.clone(), owner.clone(), check.clone());
+                Rc::new(move || -> R<()> {
+                    s.cancel(owner.timer.borrow().clone())?;
+                    let check = check.clone();
+                    let callback = V::func("check", move |_| {
+                        check()?;
+                        Ok(V::Undef)
+                    });
+                    let bound = js_min(owner.progress_at.get() + s.persistence_stall_ms, due);
+                    let delay = js_max(0.0, bound - s.now()?);
+                    *owner.timer.borrow_mut() = s.set_timer(callback, delay)?;
+                    Ok(())
+                })
+            };
+            *arm_slot.borrow_mut() = Some(arm.clone());
+            arm()?;
+            // onProgress (scheduler.js:577-585): a phase the persistence reports started or completed.
+            let progress = {
+                let (s, owner, arm) = (s.clone(), owner.clone(), arm.clone());
+                V::func("onProgress", move |args| {
+                    let input = args.first().cloned().unwrap_or(V::Undef);
+                    let current = s.persistence_owner.borrow().clone();
+                    let phase = input.get_opt("phase");
+                    let state = input.get_opt("state");
+                    let known = matches!(&phase, V::Str(text) if PERSISTENCE_PHASES.contains(&text.to_string().as_str()));
+                    if !current.is_some_and(|current| Rc::ptr_eq(&current, &owner)) || !known || !(state.is_str("started") || state.is_str("completed")) {
+                        return Ok(V::Undef);
+                    }
+                    let name = js_str(&phase);
+                    let seen = owner.completed.borrow().contains(&name);
+                    if state.is_str("completed") && seen {
+                        return Ok(V::Undef);
+                    }
+                    *owner.phase.borrow_mut() = phase;
+                    if state.is_str("completed") {
+                        owner.completed.borrow_mut().push(name);
+                        owner.progress_at.set(s.now()?);
+                        if !owner.attention.get() {
+                            arm()?;
+                        }
+                    }
+                    Ok(V::Undef)
+                })
+            };
+            let on_progress = V::object(vec![("onProgress", progress)]);
             let save = s.member(&s.persistence, "save");
             let saved = match s.call_fn(&save, vec![state.clone(), on_progress]) {
                 Ok(value) => wait(value).await, // await scheduler.js:577
@@ -1076,7 +1244,21 @@ impl Sched {
                 *s.persistence_owner.borrow_mut() = None;
             }
             if owner.attention.get() {
-                refuse("the stalled persistence report");
+                // scheduler.js:600-601: the settled report of an owner that needed attention.
+                let outcome = if saved.is_ok() { "committed" } else { "failed" };
+                let at = s.now()?;
+                let elapsed = s.now()? - started_at;
+                let mut fields = vec![
+                    ("state", V::str("settled")),
+                    ("outcome", V::str(outcome)),
+                    ("code", V::str("managed_persistence_stalled")),
+                    ("phase", owner.phase.borrow().clone()),
+                    ("at", V::Num(at)),
+                    ("elapsedMs", V::Num(elapsed)),
+                    ("taskCount", V::Num(task_count)),
+                ];
+                fields.extend(identity.iter().cloned());
+                s.report_persistence(V::object(fields));
             }
             saved?;
             // scheduler.js:595-596 `lastSerializedBytes`: the compaction's bytes less the released proofs'.
@@ -1114,6 +1296,7 @@ impl Sched {
                 }
                 s.tasks.borrow_mut().delete(&id);
                 s.result_envelopes.borrow_mut().delete(&id);
+                s.claims.borrow_mut().delete(&id);
                 s.clear_task_timeout(&id)?;
                 s.clear_reconciliation_retry(&id)?;
                 s.clear_auto_resume_timer(&id)?;
@@ -1471,14 +1654,28 @@ impl Sched {
     }
 
     /// `scheduleTaskDeadline(task)` (scheduler.js:2138).
-    fn schedule_task_deadline(&self, task: &V) -> R<()> {
+    fn schedule_task_deadline(self: &Rc<Self>, task: &V) -> R<()> {
         let id = task_id(task);
         self.clear_task_timeout(&id)?;
         if self.shut_down.get() || matches!(task.get("timeoutAt"), V::Null) || is_terminal(task) {
             return Ok(());
         }
         let delay = js_max(0.0, num(&task.get("timeoutAt"), "timeoutAt") - self.now()?);
-        let timer = self.set_timer(V::func("", |_| refuse("a task deadline (a timer the case fires)")), delay)?;
+        // scheduler.js:2142-2150: the deadline fires `handleTaskTimeout`; a failure is a warning.
+        let (s, fired, due) = (self.clone(), id.clone(), task.get("timeoutAt"));
+        let callback = V::func("", move |_| {
+            s.timeout_timers.borrow_mut().remove(&fired);
+            let (w, key) = (s.clone(), fired.clone());
+            let _ = s.handle_task_timeout(fired.clone(), due.clone()).catch(move |error| {
+                w.warn(
+                    "[ManagedOrchestration] Failed to settle task timeout",
+                    V::object(vec![("taskId", V::Str(key.clone())), ("error", V::Str(error_message(&error)))]),
+                )?;
+                done(V::Undef)
+            });
+            Ok(V::Undef)
+        });
+        let timer = self.set_timer(callback, delay)?;
         self.timeout_timers.borrow_mut().insert(id, timer);
         Ok(())
     }
@@ -1551,12 +1748,48 @@ impl Sched {
         self.clear_admission_retry()?;
         self.admission_retry_due_at.set(Some(due));
         let s = self.clone();
-        let callback = V::func("", |_| {
-            refuse("an admission retry firing (scheduler.js:1957-1964), which no recorded case reaches yet")
+        // scheduler.js:1956-1964: the timer clears itself and pumps; a failed pump is a warning.
+        let callback = V::func("", move |_| {
+            *s.admission_retry_timer.borrow_mut() = None;
+            s.admission_retry_due_at.set(None);
+            if s.shut_down.get() {
+                return Ok(V::Undef);
+            }
+            let _ = s
+                .clone()
+                .pump()
+                .catch(|_| refuse("a failed admission retry pump (logger.warn; no recorded case reaches it)"));
+            Ok(V::Undef)
         });
-        let _ = s;
         let timer = self.set_timer(callback, delay)?;
         *self.admission_retry_timer.borrow_mut() = Some(timer);
+        Ok(())
+    }
+
+    /// `report(record)` of persistLocked (scheduler.js:553-555): `options.onPersistenceObservation?.(record)`, its
+    /// answer's rejection and its throw ignored.
+    fn report_persistence(&self, record: V) {
+        let observe = self.opt("onPersistenceObservation");
+        if observe.is_nullish() {
+            let _ = jobs::value::<V, V>(V::Undef).catch(|_| done(V::Undef));
+            return;
+        }
+        if let Ok(answer) = self.call_fn(&observe, vec![record]) {
+            let answer = match answer {
+                V::Promise(promise) => promise,
+                other => jobs::value(other),
+            };
+            let _ = answer.catch(|_| done(V::Undef));
+        }
+    }
+
+    /// `logger.error?.(message, details)`.
+    fn log_error(&self, message: &str, details: V) -> R<()> {
+        let error = self.member(&self.logger, "error");
+        if error.is_nullish() {
+            return Ok(());
+        }
+        self.call_fn(&error, vec![V::str(message), details])?;
         Ok(())
     }
 
@@ -1765,10 +1998,12 @@ impl Sched {
                     let _ = s.complete_native_jobs(task_id(&task));
                 }
             }
-            for envelope in s.result_envelopes.borrow().values() {
+            // scheduler.js:2383: an unfinished run cleanup is re-armed at once.
+            let envelopes = s.result_envelopes.borrow().values();
+            for envelope in envelopes {
                 let cleanup = envelope.get("runCleanup");
                 if cleanup.truthy() && !cleanup.get("state").is_str("done") {
-                    refuse("a run cleanup re-armed at initialize (scheduleRunCleanup)");
+                    s.schedule_run_cleanup(task_id(&envelope), 0.0)?;
                 }
             }
             s.activated.set(true);
@@ -1986,7 +2221,12 @@ impl Sched {
                 }
             }
             // scheduler.js:2462-2470: a grouped submission is refused while its root's handoff holds the lock.
-            // Handoff locks are taken only by confirmAgentHandoff, which this core refuses, so none is held here.
+            if !input.get("dispatchGroupId").is_nullish() && s.handoff_locks.borrow().has(&js_str(&input.get("rootSessionId"))) {
+                return Err(s.error(
+                    "handoff_in_progress",
+                    format!("root {} orchestrator-to-builder handoff is in progress", js_str(&input.get("rootSessionId"))),
+                ));
+            }
             let root = input.get("rootSessionId");
             let active_mode = s
                 .tasks
@@ -2041,7 +2281,6 @@ impl Sched {
                 "transportRecovery",
                 "approvedPlanRef",
                 "requiredChecks",
-                "taskPrerequisites",
                 "requiredCheckCorrections",
             ] {
                 if internal.is_none() && !input.get(key).is_nullish() {
@@ -2244,8 +2483,8 @@ impl Sched {
         })
     }
 
-    /// The member `getDiagnostics()` (scheduler.js:4506-4532). The maps of members not ported (handoff locks,
-    /// result waiters, provider recovery claims) are never filled here, so they count 0 as the JavaScript's would.
+    /// The member `getDiagnostics()` (scheduler.js:4506-4532). The maps of members not ported (result waiters,
+    /// provider recovery claims) are never filled here, so they count 0 as the JavaScript's would.
     fn get_diagnostics(&self) -> R<V> {
         if self.persistence_owner.borrow().is_some() {
             refuse("getDiagnostics during a save (its clock reads; no recorded case reaches it)");
@@ -2264,12 +2503,12 @@ impl Sched {
             ("activeLaunchCount", count(self.active_launches.borrow().len())),
             ("pendingCancellationCount", count(self.cancellation_promises.borrow().len())),
             ("pendingAcknowledgementCount", count(self.acknowledgements.borrow().len())),
-            ("activeHandoffCount", V::Num(0.0)),
+            ("activeHandoffCount", count(self.handoff_locks.borrow().len())),
             ("pendingWaiterCount", count(waiters)),
             ("pendingTimeoutCount", count(self.timeout_timers.borrow().len())),
             ("pendingLeaseCount", count(self.starting_lease_timers.borrow().len())),
             ("pendingReconciliationRetryCount", count(self.reconciliation_retry_timers.borrow().len())),
-            ("activeProviderRecoveryContinuationClaimCount", V::Num(0.0)),
+            ("activeProviderRecoveryContinuationClaimCount", count(self.claims.borrow().len())),
             ("pendingAutoResumeCount", count(auto_resume)),
             ("providerBreakerCount", count(self.resume.breakers.borrow().len())),
             ("admissionHeldCount", V::Num(self.admission_held_count.get())),
@@ -2281,6 +2520,54 @@ impl Sched {
             ("shutDown", V::Bool(self.shut_down.get())),
             ("persistence", V::Null),
         ]))
+    }
+
+    /// The member `listReadyProviderRecoveryContinuations({ sessionId } = {})` (scheduler.js:3133-3170).
+    fn list_ready_provider_recovery_continuations(&self, options: V) -> R<V> {
+        if matches!(options, V::Null) {
+            refuse("listReadyProviderRecoveryContinuations(null) (a TypeError at destructuring)");
+        }
+        let session = options.get("sessionId");
+        let session = match &session {
+            V::Str(text) => JsStr::from_units(js_trim(text).to_vec()),
+            _ => JsStr::from(""),
+        };
+        let mut ready: Vec<V> = Vec::new();
+        for task in self.tasks.borrow().values() {
+            if !task.get("mode").is_str("orchestrator") || matches!(task.get("dispatchGroupId"), V::Null) || !is_terminal(&task) {
+                continue;
+            }
+            if !session.is_empty() && !task.get("rootSessionId").same(&V::Str(session.clone())) && !task.get("childSessionId").same(&V::Str(session.clone())) {
+                continue;
+            }
+            let envelope = self.result_envelopes.borrow().get(&task_id(&task));
+            let Some(envelope) = envelope else { continue };
+            if !matches!(envelope.get("action"), V::Null) {
+                continue;
+            }
+            if resume::collection_state(Some(&task), &envelope)? == "ready" {
+                ready.push(task);
+            }
+        }
+        sort_queue(&mut ready)?;
+        let list = ready
+            .iter()
+            .map(|task| {
+                let mut fields = vec![("sourceTaskId", task.get("priorTaskId")), ("dispatchGroupId", task.get("dispatchGroupId"))];
+                if !task.get("dispatchObjectiveId").is_nullish() {
+                    fields.push(("dispatchObjectiveId", task.get("dispatchObjectiveId")));
+                }
+                fields.extend([
+                    ("taskId", task.get("taskId")),
+                    ("rootSessionId", task.get("rootSessionId")),
+                    ("childSessionId", task.get("childSessionId")),
+                    ("directory", task.get("directory")),
+                    ("kind", V::str("collect")),
+                ]);
+                V::object(fields)
+            })
+            .collect();
+        Ok(V::array(list))
     }
 
     fn get_task(&self, id: &V) -> V {
@@ -2404,8 +2691,7 @@ impl Sched {
         })
     }
 
-    /// `shutdown()` (scheduler.js:3357-3424). No run-cleanup or native-completion timer, and no collection or
-    /// action waiter exists here (those paths are refused).
+    /// `shutdown()` (scheduler.js:3357-3424). No collection or action waiter exists here (those paths are refused).
     fn shutdown(self: &Rc<Self>) -> P {
         if let Some(promise) = self.shutdown_promise.borrow().clone() {
             return promise;
@@ -2439,6 +2725,10 @@ impl Sched {
             for id in ids {
                 s.clear_auto_resume_timer(&id)?;
             }
+            let ids = s.run_cleanup_timers.borrow().keys();
+            for id in ids {
+                s.clear_run_cleanup(&id)?;
+            }
             for timer in s.native_completion_timers.borrow().values() {
                 s.cancel(timer)?;
             }
@@ -2454,7 +2744,13 @@ impl Sched {
                 let _ = error;
                 refuse("shutdown rejecting a task waiter, which no recorded case reaches yet");
             }
+            // scheduler.js:3389-3394
             s.active_launches.borrow_mut().clear();
+            s.cancellation_promises.borrow_mut().clear();
+            s.cancellation_owners.borrow_mut().clear();
+            s.acknowledgements.borrow_mut().clear();
+            s.handoff_locks.borrow_mut().clear();
+            s.claims.borrow_mut().clear();
             let inner = s.clone();
             let operation: Op = Box::new(move || {
                 Ok(async_fn(async move {
@@ -2641,7 +2937,7 @@ impl Sched {
                 .borrow()
                 .values()
                 .into_iter()
-                .filter(|task| task.get("status").is_str("queued") && !s.cancellation_owners.borrow().has(&task_id(task)))
+                .filter(|task| task.get("status").is_str("queued") && !s.cancellation_owners.borrow().has(&task_id(task)) && !s.handoff_holds(task))
                 .collect();
             sort_queue(&mut queued)?;
             let mut active_count = 0.0;
@@ -2653,10 +2949,20 @@ impl Sched {
                     queued_count += 1.0;
                 }
             }
-            let held = 0.0;
+            let mut held = 0.0;
             for previous in queued {
+                // scheduler.js:2055-2062: a task with prerequisites waits for the host's evidence.
                 if has_length(&previous.get("taskPrerequisites")) {
-                    refuse("a task with prerequisites in the pump (verifyTaskPrerequisites)");
+                    let ready = match s.prerequisites_answer(&previous) {
+                        Some(answer) => matches!(wait(answer).await, Ok(V::Bool(true))), // await scheduler.js:2057
+                        None => false,
+                    };
+                    if !ready {
+                        held += 1.0;
+                        s.record_waiting_reason_locked(previous.clone(), "prerequisites", V::Null, active_count).await?; // await scheduler.js:2059
+                        s.schedule_admission_retry(1000.0)?;
+                        continue;
+                    }
                 }
                 let decision = s.resolve_launch_admission(&previous, active_count, queued_count).await?; // await scheduler.js:2063
                 if s.dispatch_closed() {
@@ -2922,12 +3228,13 @@ impl Sched {
                     ))?)
                 }
             };
-            // runCleanupFor (scheduler.js:920)
-            let leased = matches!(next.get("leaseToken"), V::Str(ref token) if !token.is_empty());
-            let child = matches!(next.get("childSessionId"), V::Str(ref text) if !text.is_empty());
-            if s.opt("stopAttemptRuns").is_function() && !envelope.get("runCleanup").truthy() && child && leased {
-                refuse("the run cleanup of a settled attempt (options.stopAttemptRuns)");
-            }
+            // scheduler.js:853-854: the settled attempt's runs stop with it, a durable intent on the envelope.
+            let cleanup = s.run_cleanup_for(&next, &envelope);
+            let envelope = if cleanup.truthy() {
+                with(&envelope, vec![("runCleanup", cleanup.clone())])
+            } else {
+                envelope
+            };
             s.tasks.borrow_mut().set(id.clone(), next.clone());
             s.result_envelopes.borrow_mut().set(id.clone(), envelope);
             if let Err(error) = s.persist_locked().await {
@@ -2941,6 +3248,10 @@ impl Sched {
             s.clear_task_timeout(&id)?;
             s.clear_starting_lease(&id)?;
             s.clear_reconciliation_retry(&id)?;
+            if cleanup.truthy() {
+                let (w, task) = (s.clone(), id.clone());
+                s.after_commit.borrow_mut().push(Rc::new(move || w.run_attempt_cleanup(task.clone())));
+            }
             if next
                 .get("nativeJobSegments")
                 .items()
@@ -3087,7 +3398,14 @@ impl Sched {
         // scheduler.js:1765 `(async () => { … })()`
         let launch = async_fn(async move {
             if has_length(&task.get("taskPrerequisites")) {
-                refuse("launch prerequisites (assertLaunchPrerequisites)");
+                // try, scheduler.js:1767: missing evidence fails the launch through its catch.
+                if let Err(error) = s.assert_launch_prerequisites(task.clone()).await {
+                    // await scheduler.js:1767
+                    let reason = pol(devryan_scheduler_policy::retry::format_managed_task_failure_reason(&error_view(&error)))?;
+                    let failed = V::object(vec![("status", V::str("failed")), ("failureReason", V::Str(reason))]);
+                    s.finish_task(launch_id.clone(), lease.clone(), failed, "failed").await?; // await scheduler.js:1786
+                    return done(V::Undef);
+                }
             }
             let current = s.tasks.borrow().get(&launch_id);
             let Some(current) = current else { return done(V::Undef) };
@@ -3139,12 +3457,7 @@ impl Sched {
     /// `createTaskControl(taskId, leaseToken)` (scheduler.js:1200-1353): its nine methods, in order.
     fn create_task_control(self: &Rc<Self>, id: JsStr, lease: V) -> V {
         let mut props = Props::new();
-        for name in [
-            "reserveNativeJobSegment",
-            "recordNativeJobSegment",
-            "readPriorFailureReason",
-            "recordTransportRecovery",
-        ] {
+        for name in ["reserveNativeJobSegment", "recordNativeJobSegment", "readPriorFailureReason"] {
             props.set(name, V::func(name, move |_| refuse(&format!("the control method {name}"))));
         }
         let (s, task, token) = (self.clone(), id.clone(), lease.clone());
@@ -3170,6 +3483,18 @@ impl Sched {
                 )))
             }),
         );
+        let (s, task, token) = (self.clone(), id.clone(), lease.clone());
+        props.set(
+            "recordTransportRecovery",
+            V::func("recordTransportRecovery", move |args| {
+                Ok(V::Promise(s.record_transport_recovery(
+                    task.clone(),
+                    token.clone(),
+                    args.first().cloned().unwrap_or(V::Undef),
+                    args.get(1).cloned().unwrap_or(V::Undef),
+                )))
+            }),
+        );
         let (s, task) = (self.clone(), id.clone());
         // readPriorFailureReason keeps its place (scheduler.js:1231), after the two segment methods.
         props.set(
@@ -3187,9 +3512,12 @@ impl Sched {
                 )))
             }),
         );
+        let (s, task, token) = (self.clone(), id.clone(), lease.clone());
         props.set(
             "assertPrerequisites",
-            V::func("assertPrerequisites", |_| refuse("the control method assertPrerequisites")),
+            V::func("assertPrerequisites", move |_| {
+                Ok(V::Promise(s.assert_prerequisites_control(task.clone(), token.clone())))
+            }),
         );
         let (s, task, token) = (self.clone(), id.clone(), lease.clone());
         props.set(
@@ -3312,6 +3640,89 @@ impl Sched {
     }
 
     /// `control.setChildSessionId(childSessionId)` (scheduler.js:1256-1273).
+    /// The control method `recordTransportRecovery(recovery, expectedRevision = 0)` (scheduler.js:1236-1254).
+    fn record_transport_recovery(self: &Rc<Self>, id: JsStr, lease: V, recovery: V, expected: V) -> P {
+        let s = self.clone();
+        async_fn(async move {
+            if s.shut_down.get() {
+                return done(V::Bool(false));
+            }
+            let expected = match expected {
+                V::Undef => 0.0,
+                V::Num(n) => n,
+                _ => refuse("recordTransportRecovery with an expected revision that is no number"),
+            };
+            let normalized = V::from_tree(&pol(devryan_scheduler_policy::leaves::validate_managed_transport_recovery(&tree(&recovery)))?);
+            if normalized.is_nullish() || !normalized.get("revision").same(&V::Num(expected + 1.0)) {
+                return Err(V::error("TypeError", "transport recovery requires the next revision".to_string(), Props::new()));
+            }
+            let (inner, key) = (s.clone(), id.clone());
+            let operation: Op = Box::new(move || {
+                Ok(async_fn(async move {
+                    let previous = inner.tasks.borrow().get(&key);
+                    let Some(previous) = previous else { return done(V::Bool(false)) };
+                    let prior = previous.get("transportRecovery");
+                    let revision = match prior.get_opt("revision") {
+                        V::Undef | V::Null => V::Num(0.0),
+                        other => other,
+                    };
+                    if is_terminal(&previous) || !previous.get("leaseToken").same(&lease) || !revision.same(&V::Num(expected)) {
+                        return done(V::Bool(false));
+                    }
+                    if prior.truthy()
+                        && (num(&normalized.get("sameModelAttempts"), "sameModelAttempts") < num(&prior.get("sameModelAttempts"), "sameModelAttempts")
+                            || num(&normalized.get("backupAttempts"), "backupAttempts") < num(&prior.get("backupAttempts"), "backupAttempts"))
+                    {
+                        return Err(V::error(
+                            "TypeError",
+                            "transport recovery attempts cannot be restored".to_string(),
+                            Props::new(),
+                        ));
+                    }
+                    let next = with(&previous, vec![("transportRecovery", normalized)]);
+                    inner.commit_task_update_locked(previous, next, true).await?; // await scheduler.js:1252
+                    done(V::Bool(true))
+                }))
+            });
+            let value = s.run_exclusive(operation)?.await?; // await scheduler.js:1242
+            done(value)
+        })
+    }
+
+    /// The member `verifyTaskDispatch(taskId, leaseToken)` (scheduler.js:4379-4389): its promise, unawaited.
+    fn verify_task_dispatch(self: &Rc<Self>, id: V, lease: V) -> R<P> {
+        self.verify_task_lease(id, lease, true, "Managed dispatch has no current task lease")
+    }
+
+    /// The member `verifyTaskSettlement(taskId, leaseToken)` (scheduler.js:4430-4442): as verifyTaskDispatch, except
+    /// that a cancellation in progress still owns its attempt's settlement.
+    fn verify_task_settlement(self: &Rc<Self>, id: V, lease: V) -> R<P> {
+        self.verify_task_lease(id, lease, false, "Managed settlement has no current task lease")
+    }
+
+    fn verify_task_lease(self: &Rc<Self>, id: V, lease: V, fence_cancellation: bool, message: &'static str) -> R<P> {
+        let inner = self.clone();
+        let operation: Op = Box::new(move || {
+            let key = if matches!(id, V::Str(_)) { Some(js_str(&id)) } else { None };
+            let task = key.as_ref().and_then(|key| inner.tasks.borrow().get(key));
+            let busy = fence_cancellation
+                && key
+                    .as_ref()
+                    .is_some_and(|key| inner.cancellation_promises.borrow().has(key) || inner.cancellation_owners.borrow().has(key));
+            let valid = task.as_ref().is_some_and(|task| {
+                task.get("owner").is_str("devryan")
+                    && lease.truthy()
+                    && task.get("leaseToken").same(&lease)
+                    && (task.get("status").is_str("starting") || task.get("status").is_str("running"))
+            });
+            if !inner.initialized.get() || inner.shut_down.get() || busy || !valid {
+                return Err(inner.error("native_managed_task_lease_invalid", message.into()));
+            }
+            Ok(jobs::value(clone_task(&task.expect("checked"))))
+        });
+        self.run_exclusive(operation)
+    }
+
     fn set_child_session_id(self: &Rc<Self>, id: JsStr, lease: V, child: V) -> P {
         let s = self.clone();
         async_fn(async move {

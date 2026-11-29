@@ -27,7 +27,9 @@ fn non_blank(value: &V) -> bool {
 
 impl Sched {
     /// The member `acknowledgeResult(taskId, actionOptions = {})`.
-    pub(super) fn acknowledge_result(self: &Rc<Self>, id: V, options: V) -> P {
+    /// `handoff`: the options carry `[AGENT_HANDOFF_MANUAL_RECOVERY_ABANDON]: true` (confirmAgentHandoff's own call, a
+    /// symbol no host's options carry).
+    pub(super) fn acknowledge_result(self: &Rc<Self>, id: V, options: V, handoff: bool) -> P {
         let s = self.clone();
         async_fn(async move {
             s.ensure_initialized().await?; // await scheduler.js:3427
@@ -65,7 +67,7 @@ impl Sched {
             if s.acknowledgements.borrow().contains_key(&key) {
                 refuse("an acknowledgement while the same one is pending (no recorded case reaches it)");
             }
-            let promise = s.acknowledge(key.clone(), action.clone(), identity.clone(), generation, options);
+            let promise = s.acknowledge(key.clone(), action.clone(), identity.clone(), generation, options, handoff);
             // `acknowledgementPromises.set(key, promise)`: only its presence is read (a second one is refused).
             s.acknowledgements.borrow_mut().insert(key.clone(), ());
             let outcome = promise.await; // await scheduler.js:3709
@@ -76,7 +78,7 @@ impl Sched {
     }
 
     /// The acknowledgement itself (scheduler.js:3455-3706).
-    fn acknowledge(self: &Rc<Self>, key: JsStr, action: V, identity: V, generation: V, options: V) -> P {
+    fn acknowledge(self: &Rc<Self>, key: JsStr, action: V, identity: V, generation: V, options: V, handoff: bool) -> P {
         let s = self.clone();
         async_fn(async move {
             if s.proofs.entries.borrow().has(&key) {
@@ -118,7 +120,11 @@ impl Sched {
                     "Only an explicit user-selected model may resume a stopped task".into(),
                 ));
             }
-            if pol(contract::requires_manual_model_recovery(&task_tree, &envelope_tree))? && !action.is_str("retry_in_place") {
+            let manual = pol(contract::requires_manual_model_recovery(&task_tree, &envelope_tree))?;
+            if manual && action.is_str("abandon") && handoff {
+                refuse("a handoff abandoning a result that needs manual recovery (no recorded case reaches it)");
+            }
+            if manual && !action.is_str("retry_in_place") {
                 refuse("the manual_model_recovery_required error (no recorded case reaches it)");
             }
             let reason = tree(&source.get("failureReason"));
@@ -248,6 +254,7 @@ impl Sched {
                             refuse("a manual disposition clearing an auto-resume probe, which no recorded case reaches yet");
                         }
                     }
+                    s.claims.borrow_mut().delete(&wanted); // scheduler.js:3700
                     done(V::Undef)
                 }))
             });

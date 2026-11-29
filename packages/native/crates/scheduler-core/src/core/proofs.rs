@@ -222,6 +222,7 @@ impl Sched {
             self.tasks.borrow_mut().delete(&id);
             self.result_envelopes.borrow_mut().delete(&id);
             self.set_native_job_proof(entry.clone());
+            self.claims.borrow_mut().delete(&id);
             self.clear_task_timeout(&id)?;
             self.clear_reconciliation_retry(&id)?;
             self.clear_auto_resume_timer(&id)?;

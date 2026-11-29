@@ -31,7 +31,7 @@ struct CancelOptions {
     expected_timeout_at: V,
 }
 
-fn new_signal() -> V {
+pub(super) fn new_signal() -> V {
     V::Signal(Signal(Rc::new(SignalData {
         id: Cell::new(0),
         aborted: Cell::new(false),
@@ -40,7 +40,7 @@ fn new_signal() -> V {
 
 impl Sched {
     /// `controller.abort(reason)`.
-    fn abort_signal(&self, signal: &V, reason: V) {
+    pub(super) fn abort_signal(&self, signal: &V, reason: V) {
         let V::Signal(signal) = signal else { return };
         if signal.0.aborted.replace(true) {
             return;
@@ -136,8 +136,8 @@ impl Sched {
             if task.is_nullish() {
                 refuse("the task_not_found error (no recorded case reaches it)");
             }
-            if !matches!(options.expected_timeout_at, V::Undef) {
-                refuse("a cancel with expectedTimeoutAt (no recorded case reaches it)");
+            if !matches!(options.expected_timeout_at, V::Undef) && !task.get("timeoutAt").same(&options.expected_timeout_at) {
+                return done(clone_task(&task));
             }
             if is_terminal(&task) {
                 refuse("cancelling a terminal task (no recorded case reaches it)");
@@ -224,8 +224,39 @@ impl Sched {
         })
     }
 
+    /// `handleTaskTimeout(taskId, timeoutAt)` (scheduler.js:2098-2109): a deadline cancels its task, unless it
+    /// moved, settled or waits on a stop.
+    pub(super) fn handle_task_timeout(self: &Rc<Self>, id: JsStr, timeout_at: V) -> P {
+        let s = self.clone();
+        async_fn(async move {
+            let (inner, key) = (s.clone(), id.clone());
+            // `runExclusive(() => tasks.get(taskId))`: a synchronous operation.
+            let operation: Op = Box::new(move || Ok(jobs::value(inner.tasks.borrow().get(&key).unwrap_or(V::Undef))));
+            let task = s.run_exclusive(operation)?.await?; // await scheduler.js:2099
+            if s.shut_down.get()
+                || task.is_nullish()
+                || is_terminal(&task)
+                || !task.get("timeoutAt").same(&timeout_at)
+                || contract::has_pending_operator_stop(&tree(&task))
+            {
+                return done(V::Undef);
+            }
+            let queued = task.get("status").is_str("queued");
+            let reason = format!("{}{}", devryan_scheduler_policy::retry::MANAGED_TASK_TIMEOUT_REASON_PREFIX, js_str(&timeout_at));
+            let options = CancelOptions {
+                reason: V::Str(JsStr::from(reason)),
+                termination_intent: V::Null,
+                terminal_status: V::str(if queued { "aborted" } else { "failed" }),
+                resumable_on_unconfirmed_abort: !queued,
+                expected_timeout_at: timeout_at,
+            };
+            s.cancel_single_task(id, options).await?; // await scheduler.js:2103
+            done(V::Undef)
+        })
+    }
+
     /// `raceAbortWithTimeout(abortPromise, onTimeout)` (scheduler.js:2577-2596).
-    fn race_abort_with_timeout(self: &Rc<Self>, pending: V, on_timeout: Rc<dyn Fn()>) -> P {
+    pub(super) fn race_abort_with_timeout(self: &Rc<Self>, pending: V, on_timeout: Rc<dyn Fn()>) -> P {
         let s = self.clone();
         async_fn(async move {
             let (timeout, resolve_timeout) = Promise::<V, V>::with_resolvers();
@@ -254,7 +285,7 @@ impl Sched {
     }
 
     /// `lastRecovery(task)` (scheduler.js:1837-1840).
-    fn last_recovery(&self, task: &V) -> R<V> {
+    pub(super) fn last_recovery(&self, task: &V) -> R<V> {
         let read = self.member(&self.executor, "getLastRecoverableResult");
         if read.is_nullish() {
             return Ok(V::object(Vec::new()));
@@ -271,7 +302,7 @@ impl Sched {
     }
 
     /// `releaseCancellationOwner(taskId, owner)` (scheduler.js:1189-1198).
-    fn release_cancellation_owner(self: &Rc<Self>, id: JsStr, owner: Option<Rc<CancelOwner>>) -> P {
+    pub(super) fn release_cancellation_owner(self: &Rc<Self>, id: JsStr, owner: Option<Rc<CancelOwner>>) -> P {
         let s = self.clone();
         async_fn(async move {
             let Some(owner) = owner else { return done(V::Undef) };

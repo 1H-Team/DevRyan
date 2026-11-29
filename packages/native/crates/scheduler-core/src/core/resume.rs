@@ -550,7 +550,8 @@ impl Sched {
                     ),
                 ));
                 let updated = with(&prior_envelope, changes);
-                s.commit_envelope_update_locked(prior_envelope, updated).await?; // await scheduler.js:1481
+                s.commit_envelope_update_locked(prior_envelope.clone(), updated).await?; // await scheduler.js:1481
+                s.claims.borrow_mut().delete(&task_id(&prior_envelope)); // scheduler.js:1492
             }
             if !eligible {
                 return done(V::Undef);

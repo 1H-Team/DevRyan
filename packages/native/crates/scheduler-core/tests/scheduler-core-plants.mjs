@@ -8,7 +8,7 @@ import { fileURLToPath } from 'node:url';
 const CRATE = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
 
 /** The scenarios the plants are judged on; the unchanged build reproduces each whole. */
-export const PLANT_SCENARIOS = Object.freeze(['F1-fanout-1', 'F1-fanout-8', 'F1-fanout-8-same-prompt', 'F2-fanout-64-roots', 'F3-running-then-16', 'duplicate-after-start', 'F5-slow-save', 'F4-failures-and-submits', 'F7-restart-recovery', 'restart-mixed crash at save 9 durable', 'F6-failing-admission-save', 'wait-then-shutdown', 'shutdown-with-timers', 'restart-starting-lease-retry', 'F10-auto-resume', 'F11-handoff', 'cancel-running', 'cancel-abort-timeout', 'acknowledge-retry', 'F8-runtime-restart', 'F8-deferred-launches', 'operator-stop']);
+export const PLANT_SCENARIOS = Object.freeze(['F1-fanout-1', 'F1-fanout-8', 'F1-fanout-8-same-prompt', 'F2-fanout-64-roots', 'F3-running-then-16', 'duplicate-after-start', 'F5-slow-save', 'F4-failures-and-submits', 'F7-restart-recovery', 'restart-mixed crash at save 9 durable', 'F6-failing-admission-save', 'wait-then-shutdown', 'shutdown-with-timers', 'restart-starting-lease-retry', 'F10-auto-resume', 'F11-handoff', 'cancel-running', 'cancel-abort-timeout', 'acknowledge-retry', 'F8-runtime-restart', 'F8-deferred-launches', 'operator-stop', 'handoff-clear', 'operator-stop-read', 'provider-recovery-continuation', 'native-prompt-context', 'F9-prerequisites', 'run-cleanup-backoff', 'persistence-stall-deadline', 'retry-transport-recovery']);
 
 /** The scheduler test files the plants also run on (recorded once; their cases reproduce or stay partial unchanged). */
 export const PLANT_TESTS = Object.freeze(['./scheduler.actions.test.js', './scheduler.wait.test.js', './scheduler.lease.test.js', './scheduler.recovery.test.js', './scheduler.auto-resume.test.js', './native-job-segments.test.js', './native-job-tombstones.test.js']);
@@ -69,10 +69,20 @@ export const PLANTED_BUGS = Object.freeze([
   ['serialized-bytes-off-by-one', 'core.rs', '"serializedBytes") - released));', '"serializedBytes") - released + 1.0));', 'scheduler.recovery.test.js:value'],
   ['stop-expiry-late', 'core.rs', 'let delay = js_max(0.0, requested + self.abort_timeout_ms - self.now()?);', 'let delay = js_max(0.0, requested + self.abort_timeout_ms - self.now()? + 1.0);', 'operator-stop:value'],
   ['stop-request-id-unformatted', 'core.rs', 'V::Str(JsStr::from(format!("stop_{}", uuid.to_string().replace(\'-\', ""))))', 'V::Str(JsStr::from(format!("stop_{}", uuid.to_string())))', 'operator-stop:value'],
+  ['inspect-states-swapped', 'handoff.rs', 'let state = if ids.is_empty() { "clear" } else { "confirmation_required" };', 'let state = if ids.is_empty() { "confirmation_required" } else { "clear" };', 'handoff-clear:value'],
+  ['accepted-stop-without-intent', 'operator_stop.rs', 'changes.push(("terminationIntent", V::str("user_stopped")));', 'let _ = &changes;', 'operator-stop:value'],
+  ['read-stop-not-durable', 'operator_stop.rs', '("durable", V::Bool(true)),', '("durable", V::Bool(false)),', 'operator-stop-read:value'],
+  ['claim-lease-off', 'claims.rs', 'let expires = claimed_at + inner.continuation_lease_ms;', 'let expires = claimed_at + inner.continuation_lease_ms + 1.0;', 'provider-recovery-continuation:value'],
+  ['prompt-observation-clock-skipped', 'prompt_context.rs', '("observedAt", V::Num(s.now()?))', '("observedAt", V::Num(0.0))', 'native-prompt-context:order'],
+  ['prerequisites-retry-late', 'core.rs', '                        s.schedule_admission_retry(1000.0)?;\n                        continue;', '                        s.schedule_admission_retry(1001.0)?;\n                        continue;', 'F9-prerequisites:value'],
+  ['run-cleanup-retry-late', 'run_cleanup.rs', 'const RUN_CLEANUP_RETRY_MS: [f64; 4] = [5_000.0,', 'const RUN_CLEANUP_RETRY_MS: [f64; 4] = [5_001.0,', 'run-cleanup-backoff:value'],
+  ['stall-reasons-swapped', 'core.rs', 'V::str(if expired { "task_deadline" } else { "owner_progress_timeout" })', 'V::str(if expired { "owner_progress_timeout" } else { "task_deadline" })', 'persistence-stall-deadline:value'],
+  ['transport-revision-skipped', 'core.rs', '!normalized.get("revision").same(&V::Num(expected + 1.0))', '!normalized.get("revision").same(&V::Num(expected + 2.0))', 'retry-transport-recovery:order'],
+  ['handoff-lock-admits-grouped-work', 'core.rs', 'if !input.get("dispatchGroupId").is_nullish() && s.handoff_locks.borrow().has(&js_str(&input.get("rootSessionId"))) {', 'if false && !input.get("dispatchGroupId").is_nullish() && s.handoff_locks.borrow().has(&js_str(&input.get("rootSessionId"))) {', 'F11-handoff:order'],
 ]);
 
 /** Each planting site must exist exactly once (a Rust-free check the native contract test runs). */
-const CORE_FILES = new Set(['resume.rs', 'proofs.rs', 'acknowledge.rs', 'cancel.rs', 'restart.rs']);
+const CORE_FILES = new Set(['resume.rs', 'proofs.rs', 'acknowledge.rs', 'cancel.rs', 'restart.rs', 'handoff.rs', 'operator_stop.rs', 'claims.rs', 'prompt_context.rs', 'run_cleanup.rs', 'prerequisites.rs']);
 export const plantFile = (file) => (CORE_FILES.has(file) ? path.join('core', file) : file);
 
 export function plantingProblems(read = (file) => readFileSync(path.join(CRATE, 'src', plantFile(file)), 'utf8')) {
