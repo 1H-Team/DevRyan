@@ -44,6 +44,19 @@ test('the comparer tells undefined from null and compares background callbacks',
   assert.ok(differences.list.some((difference) => difference.category === 'journal' && /background observers and callbacks/.test(JSON.stringify(difference.detail))), JSON.stringify(differences.list));
 });
 
+test('a generation whose ready message is missing on either side is a protocol difference', () => {
+  const ready = { dir: 'w2h', message: { type: 'ready', protocol: 1, methods: ['drain'] } };
+  const generation = (untied) => ({ entries: [], untied });
+  const compare = (a, b) => {
+    const differences = createDifferences();
+    compareTraces({ recording: { calls: {}, generations: [generation(a)] }, run: { calls: {}, generations: [generation(b)] }, identities: createIdentityMap(), maskers: { a: createMasker(), b: createMasker() }, differences });
+    return differences.list.filter((difference) => difference.category === 'protocol' && /ready\.methods/.test(JSON.stringify(difference.detail)));
+  };
+  assert.equal(compare([ready], [ready]).length, 0);
+  assert.equal(compare([], [ready]).length, 1);
+  assert.equal(compare([ready], []).length, 1);
+});
+
 test('a stored stamp is judged by the harness\'s own observation of the file', () => {
   const observations = [{ stamps: new Map([['1:100:5:1700000000123456789:1700000000123456789:33188', 'project/a.js'], ['1:101:5:1700000000000000001:1700000000000000001:33188', 'project/b.js']]),
     inodes: new Map([['1:100', 'project/a.js'], ['1:101', 'project/b.js']]) }];

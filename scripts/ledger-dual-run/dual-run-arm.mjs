@@ -172,14 +172,27 @@ function startImplementation({ libDir, implementation, workerData, instrumented 
     pid: child.pid };
 }
 
+// How long a replay's init waits for its implementation's `ready` (or exit).
+const READY_WAIT_MS = 60_000;
+
 async function startReplay({ libDir, implementation, workerData, instrumented }) {
   const endpoint = startImplementation({ libDir, implementation, workerData, instrumented });
   const pending = new Map(), pulls = new Map();
   state = { mode: 'replay', endpoint, pending, pulls, callbacks: new Map(), counting: new Map() };
   const post = (message) => { note('h2w', message); endpoint.post(message); };
   state.post = post;
+  // The arm answers its own init only once the implementation's `ready` is in
+  // the log (or the implementation ended, or the wait ran out): a generation
+  // that makes no call (two restarts in a row) is otherwise flushed and
+  // closed before a slow-starting worker thread posts it, and its `ready`
+  // is lost from the log. A ready that never comes still leaves none.
+  let readied;
+  const announced = new Promise((resolve) => { readied = resolve; });
+  const waited = setTimeout(() => readied(), READY_WAIT_MS);
+  endpoint.onExit(() => readied());
   endpoint.onMessage((message) => {
     note('w2h', message);
+    if (message?.type === 'ready') readied();
     // `abort` after the same number of the call's own messages as in the
     // recording (progress, which follows timing, and chunks not counted).
     if (message && !['chunk', 'progress', 'result', 'ready'].includes(message.type)) {
@@ -212,6 +225,8 @@ async function startReplay({ libDir, implementation, workerData, instrumented })
     for (const resolve of pulls.values()) resolve({ done: true, exited: true });
     pulls.clear();
   });
+  await announced;
+  clearTimeout(waited);
 }
 
 const streamIDs = (value, found = []) => {
