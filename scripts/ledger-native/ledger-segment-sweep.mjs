@@ -34,7 +34,7 @@ test('segment replay: every recording at three cuts, the native process answerin
   const report = await runSegmentSuites({ workspace, implementation: { name: `native-hooks:${path.basename(binary)}`, endpoint: { kind: 'process', command: binary, args: ['--runtime=ledger'] } },
     cuts: 'ends', log: (line) => { lines.push(line); process.stdout.write(`# ${line}\n`); } });
   const { totals } = report;
-  process.stdout.write(`# segment replay (${process.platform} ${process.arch}): ${totals.scenarios} recordings, ${totals.cuts} cuts, ${totals.compared} read-only calls compared, ${totals.notJudged} not judged\n`);
+  process.stdout.write(`# segment replay (${process.platform} ${process.arch}): ${totals.scenarios} recordings, ${totals.cuts} cuts, ${totals.compared} calls compared after the cut, ${totals.notJudged} not judged\n`);
   const bad = report.rows.filter((row) => row.outcome !== 'passed');
   assert.equal(bad.length, 0, bad.map((row) => `${row.name}: ${row.outcome}; not judged: ${row.notJudged.join(', ') || 'none'}\n${row.differences.slice(0, 8).map((difference) => `  ${difference.category} | ${difference.where} | ${JSON.stringify(difference.detail)}`).join('\n')}`).join('\n'));
   assert.ok(totals.compared > 0);

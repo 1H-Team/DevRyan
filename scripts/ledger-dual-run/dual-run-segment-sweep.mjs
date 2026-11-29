@@ -100,7 +100,7 @@ if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) 
       crashes: option('crash')?.split(',').map(Number), log: (line) => console.log(line) });
     if (option('json')) await fs.writeFile(option('json'), `${JSON.stringify(report.rows.map(({ dirs: _dirs, ...row }) => row), null, 2)}\n`);
     const { totals } = report;
-    console.log(`ledger segment replay (${process.platform}, ${implementation.name}): ${totals.failed || !totals.cuts ? 'FAILED' : totals.inconclusive ? 'INCONCLUSIVE' : 'passed'} (${totals.scenarios} recordings, ${totals.cuts} cuts: ${totals.passed} passed, ${totals.failed} failed, ${totals.inconclusive} inconclusive; ${totals.compared} read-only calls compared, ${totals.notJudged} not judged; ${totals.rowsNotJudged} rows not judged (unseeded-draws); ${Math.round((Date.now() - started) / 1000)} s)`);
+    console.log(`ledger segment replay (${process.platform}, ${implementation.name}): ${totals.failed || !totals.cuts ? 'FAILED' : totals.inconclusive ? 'INCONCLUSIVE' : 'passed'} (${totals.scenarios} recordings, ${totals.cuts} cuts: ${totals.passed} passed, ${totals.failed} failed, ${totals.inconclusive} inconclusive; ${totals.compared} calls compared after the cut, ${totals.notJudged} not judged; ${totals.rowsNotJudged} rows not judged (unseeded-draws); ${Math.round((Date.now() - started) / 1000)} s)`);
     // A sweep that judged nothing passed nothing.
     status = totals.failed || totals.inconclusive || !totals.cuts ? 'failed' : 'passed';
     process.exitCode = totals.failed || !totals.cuts ? 1 : totals.inconclusive ? 2 : 0;

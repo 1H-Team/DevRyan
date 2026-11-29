@@ -1,6 +1,7 @@
 // Segment replay (plan packages L3e and L3f, test side only): a native ledger
 // that answers only the methods it ports (the read-only ones,
-// `maintainLedger` and `warm`) takes over a ledger the JavaScript wrote.
+// `maintainLedger`, `warm`, `prewarmView`, `restoreForeign` and
+// `previewFileRestore`) takes over a ledger the JavaScript wrote.
 //
 // A recording is replayed on the product's worker up to a cut point; there a
 // restart hands the stage to the next implementation, which replays only the
@@ -16,7 +17,8 @@
 // of the call comparison, and its row is inconclusive (never passed), with
 // whatever else differed listed.
 import { fork } from 'node:child_process';
-import { readFileSync } from 'node:fs';
+import { createHash } from 'node:crypto';
+import { readFileSync, realpathSync } from 'node:fs';
 import fs from 'node:fs/promises';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -26,7 +28,7 @@ import { decodeValue } from './dual-run-codec.mjs';
 import { readGitCensus, readGitLog } from './dual-run-git-shim.mjs';
 import { createIdentityMap } from './dual-run-identity.mjs';
 import { PRODUCT_LIB, armEnvironment, replayRecording, resultMessage } from './dual-run-runner.mjs';
-import { writeProject } from './dual-run-fixture.mjs';
+import { gitIn, writeProject } from './dual-run-fixture.mjs';
 import { copyOf, probeScenario } from './dual-run-scenarios.mjs';
 import { runGit } from './dual-run-snapshot.mjs';
 
@@ -41,8 +43,12 @@ export const READ_ONLY_METHODS = Object.freeze([
 export const MAINTENANCE_METHODS = Object.freeze(['maintainLedger']);
 /** The methods of the warm family (plan package L3f, second part: `warm` on the mutating core). */
 export const WARM_METHODS = Object.freeze(['warm']);
+/** The methods of the view standbys (plan package L3f, third part). */
+export const VIEW_METHODS = Object.freeze(['prewarmView']);
+/** The methods of reconciliation and restores (plan package L3f, third part: `restoreForeign` reaches `reconcile`, `previewFileRestore` `projection` and `activePathsFor`). */
+export const RESTORE_METHODS = Object.freeze(['restoreForeign', 'previewFileRestore']);
 /** Every method the native ledger implements: what a segment replays after its cut. */
-export const PORTED_METHODS = Object.freeze([...READ_ONLY_METHODS, ...MAINTENANCE_METHODS, ...WARM_METHODS]);
+export const PORTED_METHODS = Object.freeze([...READ_ONLY_METHODS, ...MAINTENANCE_METHODS, ...WARM_METHODS, ...VIEW_METHODS, ...RESTORE_METHODS]);
 const PORTED = new Set(PORTED_METHODS);
 /** Why a row is not judged when the candidate draws random identifiers where the reference drew seeded ones that reach disk. */
 export const UNSEEDED_DRAWS = 'unseeded-draws';
@@ -104,6 +110,20 @@ const warmFixture = async (stage) => {
   await fs.mkdir(path.join(stage, 'plain'), { recursive: true });
   await fs.writeFile(path.join(stage, 'plain', 'note.txt'), 'outside any repository\n');
 };
+
+/** A small project, a repository of one file and a directory outside any repository. */
+const prewarmFixture = async (stage) => {
+  await writeProject(path.join(stage, 'project'), { size: 'small' });
+  const single = path.join(stage, 'single');
+  await fs.mkdir(single, { recursive: true });
+  gitIn(single, ['init', '--quiet', '--template=', '-b', 'main']);
+  await fs.writeFile(path.join(single, 'only.txt'), 'the only file\n');
+  await fs.mkdir(path.join(stage, 'plain'), { recursive: true });
+  await fs.writeFile(path.join(stage, 'plain', 'note.txt'), 'outside any repository\n');
+};
+
+/** A content object of a project's ledger, by the bytes it holds (the root is the hash of the project's real path). */
+const objectOf = (s, project, bytes) => path.join(s.storage, createHash('sha256').update(realpathSync(project)).digest('hex'), 'objects', createHash('sha256').update(bytes).digest('hex'));
 
 export const SEGMENT_SCENARIOS = Object.freeze([
   {
@@ -202,6 +222,118 @@ export const SEGMENT_SCENARIOS = Object.freeze([
       await s.fs.append(file('src/m9/f9.js'), '// from a subdirectory\n');
       await s.call('warm-sub', 'warm', { directory: path.join(s.project, 'src'), refresh: true });
       await s.call('leases', 'activeLeases', at());
+    },
+  },
+  {
+    name: 'segment-prewarm',
+    description: 'Standby views materialized ahead of a first preparation: every refusal of an input, a project with no ledger and a directory outside Git, a standby after a warm (an executable, a deleted file, links left to the preparation), a second prewarm of the session, one from a subdirectory, the standby limit across thirteen sessions (the oldest retired), a corrupted content object (the partial view retired, the failure a diagnostic), each followed by drain.',
+    fixture: prewarmFixture,
+    async script(s) {
+      const at = (sessionID, directory = s.project) => ({ directory, sessionID });
+      const file = (name) => path.join(s.project, name);
+      await s.attempt('prewarm-null', 'prewarmView', null);
+      await s.attempt('prewarm-no-input', 'prewarmView');
+      await s.attempt('prewarm-invalid', 'prewarmView', at(''));
+      await s.attempt('prewarm-nul', 'prewarmView', at('s\0'));
+      await s.attempt('prewarm-missing', 'prewarmView', at('s1', path.join(s.stage, 'missing')));
+      await s.attempt('prewarm-no-directory', 'prewarmView', { sessionID: 's1' });
+      await s.call('prewarm-absent', 'prewarmView', at('s1'));
+      await s.call('prewarm-plain', 'prewarmView', at('s1', path.join(s.stage, 'plain')));
+      await s.call('warm', 'warm', { directory: s.project });
+      await s.fs.rm(file('src/m3/f3.js'));
+      await s.fs.chmod(file('src/m4/f4.js'), 0o755);
+      await s.fs.append(file('src/m5/f5.js'), '// changed before the standby\n');
+      await s.call('warm-refresh', 'warm', { directory: s.project, refresh: true });
+      await s.call('prewarm', 'prewarmView', at('s1'));
+      await s.call('prewarm-again', 'prewarmView', at('s1'));
+      await s.call('prewarm-sub', 'prewarmView', at('s2', path.join(s.project, 'src')));
+      await s.call('drain', 'drain');
+      for (let index = 3; index <= 13; index += 1) await s.call(`prewarm-s${index}`, 'prewarmView', at(`s${index}`));
+      await s.call('drain-limit', 'drain');
+      // One file, so the failure stands at the same copy in every run.
+      const single = path.join(s.stage, 'single');
+      await s.call('warm-single', 'warm', { directory: single });
+      await s.fs.write(objectOf(s, single, await s.fs.read(path.join(single, 'only.txt'))), 'not the content any more\n');
+      await s.call('project-single', 'projectDirectory', { directory: single });
+      await s.attempt('prewarm-corrupt', 'prewarmView', at('s1', single));
+      await s.call('drain-corrupt', 'drain');
+      await s.call('leases', 'activeLeases', { directory: s.project });
+    },
+  },
+  {
+    name: 'segment-restore',
+    description: 'Compare-and-swap restoration of foreign content, reconciled into the ledger: every refusal of an input, an empty list, a tracked file modified (an outside operation), a new file and a new link and executable (no document yet), a tracked file deleted, a conflict, the same call again (unchanged), seventy files in one call (the 64-file yield), a restore into a project with no ledger, and a warm that finds nothing left to record.',
+    fixture: async (stage) => { await writeProject(path.join(stage, 'project'), { size: 'small' }); },
+    async script(s) {
+      const at = (files) => ({ directory: s.project, files });
+      const side = (bytes, mode = '100644') => ({ mode, bytes: Buffer.from(bytes) });
+      const read = (name) => s.fs.read(path.join(s.project, name));
+      await s.attempt('restore-null', 'restoreForeign', null);
+      await s.attempt('restore-no-directory', 'restoreForeign', { files: [] });
+      await s.attempt('restore-unsafe', 'restoreForeign', at([{ path: '../outside.txt', expected: null, target: side('x\n') }]));
+      await s.attempt('restore-no-path', 'restoreForeign', at([null]));
+      await s.call('restore-fresh', 'restoreForeign', at([{ path: 'fresh/added.txt', expected: null, target: side('restored before any ledger\n') }]));
+      await s.call('restore-empty', 'restoreForeign', { directory: s.project });
+      await s.call('warm', 'warm', { directory: s.project, refresh: true });
+      const changes = [
+        { path: 'src/m0/f0.js', expected: side(await read('src/m0/f0.js')), target: side('// restored by the host\n') },
+        { path: 'foreign/added.txt', expected: null, target: side('restored by the host\n') },
+        { path: 'foreign/run.sh', expected: null, target: side('#!/bin/sh\necho restored\n', '100755') },
+        { path: 'foreign/link', expected: null, target: side('../src/m1/f1.js', '120000') },
+        { path: 'src/m2/f2.js', expected: side(await read('src/m2/f2.js')), target: null },
+        { path: 'src/m3/f3.js', expected: side('not what is there\n'), target: side('never written\n') },
+      ];
+      await s.call('restore', 'restoreForeign', at(changes));
+      await s.call('restore-again', 'restoreForeign', at(changes));
+      await s.call('restore-many', 'restoreForeign', at(Array.from({ length: 70 }, (_, index) => ({ path: `many/f${index}.txt`, expected: null, target: side(`file ${index}\n`) }))));
+      await s.call('warm-after', 'warm', { directory: s.project, refresh: true });
+      await s.call('leases', 'activeLeases', { directory: s.project });
+    },
+  },
+  {
+    name: 'segment-preview',
+    description: 'File-restore proofs over confined edits the JavaScript published: a project with no ledger, every refusal of a selection (no calls, an unknown call, a message that is not the lease\'s), one call\'s proof (an append; a created and a deleted file; a binary write), a call a later edit built on, two calls together, a redo, and an outside edit not yet recorded (working_tree_changed).',
+    fixture: async (stage) => { await writeProject(path.join(stage, 'project'), { size: 'small' }); },
+    async script(s) {
+      const directory = s.project;
+      const call = (user, id, messageID = `${user}-assistant`) => ({ sessionID: 's1', messageID, callID: id });
+      const selection = (revision, calls, extra = {}) => ({ directory, sessionID: 's1', revision, calls, ...extra });
+      const edit = async (label, user, id, change) => {
+        await s.call(`${label}:prompt`, 'registerPrompt', { directory, sessionID: 's1', userMessageID: user });
+        const lease = await s.call(`${label}:begin`, 'begin', { directory, sessionID: 's1', userMessageID: user, messageID: `${user}-assistant`, callID: id });
+        await s.call(`${label}:claim`, 'claimLease', { directory, token: lease.token, kind: 'process' });
+        await change(lease.workingDirectory);
+        await s.terminate(lease);
+        await s.call(`${label}:finish`, 'finish', { directory, token: lease.token });
+        await s.call(`${label}:cleanup`, 'cleanupLease', { directory, token: lease.token });
+      };
+      await s.attempt('preview-absent', 'previewFileRestore', selection('r0', [call('u1', 'c1')]));
+      await s.attempt('preview-null', 'previewFileRestore', null);
+      await edit('first', 'u1', 'c1', (view) => s.fs.append(path.join(view, 'src/m7/f7.js'), '// first\n'));
+      await edit('second', 'u2', 'c2', (view) => s.fs.append(path.join(view, 'src/m7/f7.js'), '// second, on the first\n'));
+      await edit('third', 'u3', 'c3', async (view) => {
+        await s.fs.write(path.join(view, 'src/created.js'), '// created by the third\n');
+        await s.fs.rm(path.join(view, 'src/m8/f8.js'));
+        await s.fs.write(path.join(view, 'assets/blob-0.bin'), Buffer.from([0, 1, 2, 0, 255, 254]));
+      });
+      await s.attempt('preview-no-calls', 'previewFileRestore', selection('r1', []));
+      await s.attempt('preview-bad-call', 'previewFileRestore', selection('r1', [{ sessionID: 's1', callID: 'c1' }]));
+      await s.attempt('preview-unknown', 'previewFileRestore', selection('r1', [call('u9', 'c9')]));
+      await s.attempt('preview-mismatch', 'previewFileRestore', selection('r1', [call('u1', 'c1', 'other-assistant')]));
+      await s.call('preview-second', 'previewFileRestore', selection('r2', [call('u2', 'c2')]));
+      await s.attempt('preview-first', 'previewFileRestore', selection('r3', [call('u1', 'c1')]));
+      await s.call('preview-third', 'previewFileRestore', selection('r4', [call('u3', 'c3')]));
+      await s.call('preview-both', 'previewFileRestore', selection('r5', [call('u3', 'c3'), call('u2', 'c2')]));
+      await s.call('preview-redo', 'previewFileRestore', selection('r6', [call('u2', 'c2')], { redo: true }));
+      const created = await s.fs.read(path.join(s.project, 'src/created.js'));
+      await s.fs.append(path.join(s.project, 'src/created.js'), '// outside, not yet recorded\n');
+      await s.call('project-again', 'projectDirectory', { directory });
+      await s.attempt('preview-changed', 'previewFileRestore', selection('r7', [call('u3', 'c3')]));
+      // The bytes put back: every proof above holds again for the ledger as it ends (the differential checks them on the product).
+      await s.fs.write(path.join(s.project, 'src/created.js'), created);
+      // A standby of the published files: the third edit's deletion is a document published as deleted.
+      await s.call('prewarm-after-edits', 'prewarmView', { directory, sessionID: 's1' });
+      await s.call('leases', 'activeLeases', { directory });
     },
   },
   {
@@ -383,7 +515,13 @@ export async function segmentReplay({ workspace, recording, fixture, cut, implem
   const unseeded = implementation.identifiers === 'random' && reference.draws > 0;
   const notJudgedReason = unseeded ? UNSEEDED_DRAWS : null;
   const outcome = !orderMatched || refused.length || unseeded ? 'inconclusive' : differences.length ? 'failed' : 'passed';
-  return { outcome, notJudgedReason, seededDraws: reference.draws, differences, notes: compared.notes, reproduced, census: { reference: reference.census, candidate: candidate.census }, cut, compared: plan.after.length - refused.length, notJudged: refused, skipped: plan.skipped.length, attempts: attempt,
+  // Each judged call's answer in the implementation's run (`null` for a failure), for checks of its own.
+  const results = Object.fromEntries(plan.after.map((name) => {
+    const call = candidate.run.calls[name];
+    const message = call && candidate.run.generations[call.generation] ? resultMessage(candidate.run.generations[call.generation].entries, call.seamID) : null;
+    return [name, message && !message.failed ? decodeValue(message.value ?? null) : null];
+  }));
+  return { outcome, notJudgedReason, seededDraws: reference.draws, differences, results, notes: compared.notes, reproduced, census: { reference: reference.census, candidate: candidate.census }, cut, compared: plan.after.length - refused.length, notJudged: refused, skipped: plan.skipped.length, attempts: attempt,
     dirs: { reference: reference.dir, candidate: candidate.dir } };
 }
 
@@ -403,7 +541,7 @@ export async function segmentSweep({ workspace, scenarios, implementation, pick 
         row = await segmentReplay({ workspace, recording: recorded.recording, fixture: recorded.fixture, cut, implementation, label: `segment-${scenario.name}-${cut}`, concurrent: scenario.concurrent === true });
       } catch (error) { row = { outcome: 'failed', differences: [{ category: 'harness', where: name, detail: String(error?.stack ?? error) }], cut, compared: 0, notJudged: [], skipped: 0 }; }
       rows.push({ scenario: scenario.name, name, ...row });
-      log(`[segment] ${row.notJudgedReason ? 'NOT JUDGED' : { passed: 'ok  ', failed: 'FAIL', inconclusive: 'INCONCLUSIVE' }[row.outcome]}${row.notJudgedReason ? ` (${row.notJudgedReason}: ${row.seededDraws} seeded draws after the cut)` : ''} ${name} / ${implementation.name}: ${row.compared} calls compared after the cut, ${row.notJudged.length} not judged${row.notJudged.length ? ` (${row.notJudged.join(', ')})` : ''}, ${row.skipped} mutating calls left out, ${row.differences.length} differences${row.reproduced?.length ? `; JavaScript oracle findings reproduced by both runs: ${row.reproduced.join('; ')}` : ''}`);
+      log(`[segment] ${row.notJudgedReason ? 'NOT JUDGED' : { passed: 'ok  ', failed: 'FAIL', inconclusive: 'INCONCLUSIVE' }[row.outcome]}${row.notJudgedReason ? ` (${row.notJudgedReason}: ${row.seededDraws} seeded draws after the cut)` : ''} ${name} / ${implementation.name}: ${row.compared} calls compared after the cut, ${row.notJudged.length} not judged${row.notJudged.length ? ` (${row.notJudged.join(', ')})` : ''}, ${row.skipped} unported calls left out, ${row.differences.length} differences${row.reproduced?.length ? `; JavaScript oracle findings reproduced by both runs: ${row.reproduced.join('; ')}` : ''}`);
       for (const difference of row.differences.slice(0, 8)) log(`    ${difference.category} | ${difference.where} | ${JSON.stringify(difference.detail).slice(0, 600)}`);
     }
   }

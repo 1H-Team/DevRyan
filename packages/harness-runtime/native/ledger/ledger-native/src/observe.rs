@@ -61,6 +61,11 @@ use crate::objects::{Verified, bytes_for, mutation_file_stamp, mutation_file_sta
 use crate::store::{ChangeStore, StoreOptions, Values, open_change_store, to_core};
 use crate::value::{JsError, Obj, W, is_safe_integer, to_js_string, to_number, truthy};
 
+#[path = "restore.rs"]
+mod restore;
+#[path = "views.rs"]
+mod views;
+
 /// `FILE_CONCURRENCY`.
 const FILE_CONCURRENCY: usize = 8;
 /// `INSTALL_BATCH` (the diagnostics' threshold; the batches are the options').
@@ -217,6 +222,14 @@ impl Paths {
         self.order.iter()
     }
 
+    /// `[...map]`: the entries in insertion order.
+    fn entries(&self) -> Vec<(String, W)> {
+        self.order
+            .iter()
+            .map(|file| (file.clone(), self.values[file].clone()))
+            .collect()
+    }
+
     /// The winner rule of `readActivePaths` and `committedFileIndex`: the
     /// highest published sequence, the earliest on a tie.
     fn consider(&mut self, value: &W) {
@@ -256,6 +269,14 @@ impl Names {
 /// `fileIndexRecords`' value: document key to `{ oid, value }`.
 type Records = HashMap<JsStr, (W, W)>;
 
+/// `committedFileIndex`'s answer: `{ winners, byPath }`, `byPath` every
+/// published document per path as `[documentKey, value]` in listing order.
+#[derive(Clone, Default)]
+pub(super) struct FileIndex {
+    winners: Rc<Paths>,
+    by_path: Rc<HashMap<String, Vec<(JsStr, W)>>>,
+}
+
 /// `observations`' value: a pass `{ started, work, progress, authoritative, superseded }`.
 pub(super) struct Pass {
     started: f64,
@@ -283,10 +304,12 @@ pub(super) struct Core {
     ceiling_entries: f64,
     ceiling_bytes: f64,
     record_cache: RefCell<Ordered<Promise<Rc<HashSet<JsStr>>, W>>>,
-    file_indexes: RefCell<Ordered<Promise<Rc<Paths>, W>>>,
+    file_indexes: RefCell<Ordered<Promise<Rc<FileIndex>, W>>>,
     file_index_records: RefCell<Ordered<Rc<Records>>>,
     compacted_roots: RefCell<HashSet<String>>,
     observations: RefCell<Ordered<Rc<Pass>>>,
+    /// The view standbys' state (`views.rs`).
+    views: views::Views,
 }
 
 impl Core {
@@ -322,6 +345,7 @@ impl Core {
             file_index_records: RefCell::new(Ordered::new()),
             compacted_roots: RefCell::new(HashSet::new()),
             observations: RefCell::new(Ordered::new()),
+            views: views::Views::default(),
         }
     }
 
@@ -861,16 +885,16 @@ impl Ledger {
         })
     }
 
-    /// `committedFileIndex(repo)`: an async function resolving the winners.
-    fn committed_file_index(self: &Rc<Self>, ctx: &Ctx, repo: &Repo) -> Promise<Rc<Paths>, W> {
+    /// `committedFileIndex(repo)`: an async function resolving `{ winners, byPath }`.
+    fn committed_file_index(self: &Rc<Self>, ctx: &Ctx, repo: &Repo) -> Promise<Rc<FileIndex>, W> {
         let (ledger, ctx, repo) = (self.clone(), ctx.clone(), repo.clone());
         async_fn(async move {
             let Some(tree) = repo.db.tree() else {
-                return Ok(Resolution::Value(Rc::new(Paths::default())));
+                return Ok(Resolution::Value(Rc::new(FileIndex::default())));
             };
             let identity = repo.db.committed_identity(&ctx, &text("files")).await?;
             if !truthy(&identity) {
-                return Ok(Resolution::Value(Rc::new(Paths::default())));
+                return Ok(Resolution::Value(Rc::new(FileIndex::default())));
             }
             let cache_key = format!(
                 "{}\0{}",
@@ -897,7 +921,7 @@ impl Ledger {
                             owner.core.file_indexes.borrow_mut().delete(&key);
                         }
                         owner.core.file_index_records.borrow_mut().delete(&root);
-                        Ok(Resolution::Value(Rc::new(Paths::default())))
+                        Ok(Resolution::Value(Rc::new(FileIndex::default())))
                     });
                     work
                 }
@@ -913,7 +937,7 @@ impl Ledger {
         ctx: &Ctx,
         repo: &Repo,
         tree: JsStr,
-    ) -> Promise<Rc<Paths>, W> {
+    ) -> Promise<Rc<FileIndex>, W> {
         let (ledger, ctx, root) = (self.clone(), ctx.clone(), repo.root.clone());
         async_fn(async move {
             // A read-only store of the committed tree never lists a staged row.
@@ -966,12 +990,24 @@ impl Ledger {
             ledger.core.file_index_records.borrow_mut().delete(&root);
             touch(&ledger.core.file_index_records, &root, records.clone(), 2);
             let mut winners = Paths::default();
+            let mut by_path: HashMap<String, Vec<(JsStr, W)>> = HashMap::new();
             for document in &rows {
                 if let Some((_, value)) = records.get(document) {
+                    let published = value.get("published");
+                    if !truthy(&published) {
+                        continue;
+                    }
+                    by_path
+                        .entry(path_key(&published.get("path")))
+                        .or_default()
+                        .push((document.clone(), value.clone()));
                     winners.consider(value);
                 }
             }
-            Ok(Resolution::Value(Rc::new(winners)))
+            Ok(Resolution::Value(Rc::new(FileIndex {
+                winners: Rc::new(winners),
+                by_path: Rc::new(by_path),
+            })))
         })
     }
 
@@ -983,7 +1019,7 @@ impl Ledger {
                 return Ok(Resolution::Promise(ledger.read_active_paths(&ctx, &repo)));
             }
             let index = ledger.committed_file_index(&ctx, &repo).await?;
-            Ok(Resolution::Value(Rc::new((*index).clone())))
+            Ok(Resolution::Value(Rc::new((*index.winners).clone())))
         })
     }
 
@@ -998,7 +1034,7 @@ impl Ledger {
                 return Ok(Resolution::Promise(ledger.read_active_paths(&ctx, &repo)));
             }
             let index = ledger.committed_file_index(&ctx, &repo).await?;
-            Ok(Resolution::Value(index))
+            Ok(Resolution::Value(index.winners.clone()))
         })
     }
 }
@@ -1751,6 +1787,7 @@ impl Ledger {
                     db,
                     meta: Rc::new(RefCell::new(W::Undefined)),
                     snapshot: true,
+                    vcs: false,
                 };
                 // Read-only here: reuse the listing cached by immutable `files` tree identity.
                 let paths = ledger.snapshot_paths(&ctx, &snapshot).await?;

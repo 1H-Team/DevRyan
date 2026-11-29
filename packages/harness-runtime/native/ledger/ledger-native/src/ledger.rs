@@ -95,7 +95,7 @@ mod observe;
 
 /// The methods ported (the read-only methods of L3e and `maintainLedger`
 /// of L3f), in no particular order.
-pub const PORTED: [&str; 23] = [
+pub const PORTED: [&str; 26] = [
     "projectDirectories",
     "projectDirectory",
     "activeLeases",
@@ -119,6 +119,9 @@ pub const PORTED: [&str; 23] = [
     "drain",
     "maintainLedger",
     "warm",
+    "prewarmView",
+    "restoreForeign",
+    "previewFileRestore",
 ];
 
 // --- JavaScript semantics the methods lean on ------------------------------
@@ -516,6 +519,7 @@ pub struct Repo {
     db: ChangeStore,
     meta: Rc<RefCell<W>>,
     snapshot: bool,
+    vcs: bool,
 }
 
 impl Repo {
@@ -1231,6 +1235,7 @@ impl Ledger {
                 db: db.clone(),
                 meta: Rc::new(RefCell::new(meta)),
                 snapshot: false,
+                vcs: resolved.vcs,
             };
             {
                 let recovery_ctx = without_execution_deadline(&ctx);
@@ -1351,6 +1356,7 @@ impl Ledger {
                 db: db.clone(),
                 meta: Rc::new(RefCell::new(W::Object(copy))),
                 snapshot: true,
+                vcs: resolved.vcs,
             };
             let result = await_call(body(&ctx, Some(repo.clone()))).await?;
             let unchanged = seq(&repo.meta.borrow().get("sequence"), &meta.get("sequence"));
@@ -1568,6 +1574,11 @@ fn verify_ancestors(directory: &str, file: &str) -> Promise<(), W> {
 impl Ledger {
     /// `inspect(repo, file)`: the inspection inside the project's I/O pool.
     fn inspect(ctx: &Ctx, repo: &Repo, file: &str) -> WPromise {
+        Ledger::inspect_with(ctx, repo, file, false)
+    }
+
+    /// `inspect(repo, file, undefined, { preview })`.
+    fn inspect_with(ctx: &Ctx, repo: &Repo, file: &str, preview: bool) -> WPromise {
         let (inner, objects_repo, file) = (ctx.clone(), repo.objects(), file.to_owned());
         with_execution_io(ctx, &text(&repo.root), move || {
             Ok(Resolution::Promise(inspect_mutation_file(
@@ -1575,7 +1586,7 @@ impl Ledger {
                 &objects_repo,
                 &file,
                 None,
-                false,
+                preview,
             )))
         })
     }
@@ -2174,10 +2185,10 @@ impl Ledger {
         )
     }
 
-    /// `drain()`: every queue tail, maintenance run and loose-object check
-    /// settled. Preparations, settlements and retiring standbys are always
-    /// empty here (no method that starts one is ported), and so are this
-    /// runtime's prepared baselines.
+    /// `drain()`: every queue tail, retiring standby or view disposal
+    /// (`views.rs`), maintenance run and loose-object check settled.
+    /// Preparations and settlements are always empty here (no method that
+    /// starts one is ported), and so are this runtime's prepared baselines.
     fn drain(self: &Rc<Self>) -> WPromise {
         let mut items: Vec<Resolution<W, W>> = self
             .queues
@@ -2187,6 +2198,7 @@ impl Ledger {
             .map(Resolution::Promise)
             .collect();
         // `[...maintenanceStates.values()].flatMap((state) => [state.running, state.check]).filter(Boolean)`.
+        items.extend(self.retiring().into_iter().map(Resolution::Promise));
         for state in self.maintenance.borrow().values() {
             if let Some(running) = state.running.borrow().clone() {
                 items.push(Resolution::Promise(running));
@@ -2670,6 +2682,32 @@ impl Runtime for LedgerRuntime {
                 session_id: input.get("sessionID"),
             };
             return Ok(Resolution::Promise(self.0.warm(&input, ctx, label)));
+        }
+        if name == "previewFileRestore" {
+            let input = args.into_iter().next().unwrap_or(W::Undefined);
+            let label = Label {
+                operation: js("previewFileRestore"),
+                session_id: input.get("sessionID"),
+            };
+            return self
+                .0
+                .preview_file_restore(&input, ctx, label)
+                .map(Resolution::Promise);
+        }
+        if name == "restoreForeign" {
+            let input = args.into_iter().next().unwrap_or(W::Undefined);
+            let label = Label {
+                operation: js("restoreForeign"),
+                session_id: input.get("sessionID"),
+            };
+            return self
+                .0
+                .restore_foreign(&input, ctx, label)
+                .map(Resolution::Promise);
+        }
+        if name == "prewarmView" {
+            let input = args.into_iter().next().unwrap_or(W::Undefined);
+            return Ok(Resolution::Promise(self.0.prewarm_view(&input, ctx)));
         }
         if PORTED.contains(&name.as_str()) {
             return self.0.read_only(&name, args, ctx);

@@ -1687,9 +1687,11 @@ keep spawning Git (research file 28, section 5).
 The second crate of the native ledger workspace (research file 28, plan
 packages L3d to L3f), `native/ledger/ledger-native`, builds the binary
 `devryan-ledger`: the ledger worker's stdio protocol, its execution context
-and its I/O pool, with **only the read-only methods, maintenance and the
-warm family implemented** ("The read-only runtime", "Ledger maintenance"
-and "The mutating core and warm" below; the
+and its I/O pool, with **only the read-only methods, maintenance, the
+warm family, the view standbys and the foreign restore and file-restore
+proof implemented** ("The read-only runtime", "Ledger maintenance",
+"The mutating core and warm" and "Standbys, reconciliation and the
+file-restore proof" below; the
 Git runner, the store and the content object store they use are ported,
 "The Git runner and the store" and "The content object store"). Nothing starts it:
 there is no switch, the binary is built only in the verify's scratch, and
@@ -1711,8 +1713,9 @@ there is no switch, the binary is built only in the verify's scratch, and
   then, and only with `LEDGER_DUAL_RUN_IDS` in its environment, does it draw
   document and operation identifiers from the dual run's identifier protocol
   (`seams::draw_uuid`; the product build always draws them at random).
-  The 21 read-only methods, `drain`, `maintainLedger` and `warm` answer as
-  the product's runtime does;
+  The 21 read-only methods, `drain`, `maintainLedger`, `warm`,
+  `prewarmView`, `restoreForeign` and `previewFileRestore` answer as the
+  product's runtime does;
   every other method fails with `mutation_method_unimplemented`, so this
   build cannot serve the product (and its `build` identity still says
   `unported`). The options in `workerData` are checked as
@@ -2820,11 +2823,13 @@ runtime (`ledger::factory`). Nothing in the product starts the process.
   of stored records throw V8's `TypeError`s where the JavaScript reads
   without `?.`; Node's argument errors (`ERR_INVALID_ARG_TYPE`) have Node's
   messages.
-- **Not ported.** Every mutating method but `warm`; the prepared
-  baselines, standbys and `materializing` map (no method that fills them is
-  ported, so `drain` settles the queues, maintenance runs and loose-object
-  checks only); the Windows branches. Maintenance, which L3e refused, and
-  the warm family are ported since L3f (below).
+- **Not ported.** Every mutating method but `warm`, `prewarmView` and
+  `restoreForeign`; the prepared baselines and `materializing` map (no
+  method that fills them is ported, so `drain` settles the queues, the
+  retiring standbys, maintenance runs and loose-object checks); the Windows
+  branches. Maintenance, which L3e refused, the warm family, the view
+  standbys, `restoreForeign` and `previewFileRestore` are ported since L3f
+  (below).
 - **Defects kept.** A locked read that fails on a project the ledger has
   not seen (`executionReceipt` of an unknown lease) still makes the ledger's
   repository (`git init`) and leaves it with no ref (`git fsck`: "No default
@@ -2920,8 +2925,9 @@ by the commit).
   `readActivePaths`; `committedFileIndex` (2 indexes by the `files` subtree
   identity, the previous index's records reused by object id,
   `DEVRYAN_LEDGER_INCREMENTAL_FILE_INDEX=0`); `activePaths` (a private copy)
-  and `snapshotPaths` (shared). `byPath`, which only `activePathsFor` reads,
-  is not built yet.
+  and `snapshotPaths` (shared). The index holds `byPath` too (every
+  published document per path, in listing order), which `activePathsFor`
+  reads (below).
 - **Writers.** `recordFile` (a new document's listings skipped under
   `DEVRYAN_LEDGER_FAST_INGEST`; whole content past 8 MiB, for binary, a link
   or a document past the complexity ceiling once `<root>/ancestry-compacted`
@@ -2956,8 +2962,9 @@ by the commit).
   (`git ls-files -z --cached --others --exclude-standard`, `too-large`,
   `listing-unavailable`), the ledger made under the lock, and a warm pass
   (`too-large` past `maxFiles` or `maxBytes`, `foreground` when superseded).
-- **Not ported.** `reconcile` and `prewarmView`, `prepareView` and the
-  standby machinery; `activePathsFor`; the Windows branches.
+- **Not ported here.** `prepareView` and the standby adoption; the Windows
+  branches. `reconcile`, `prewarmView`, `projection` and `activePathsFor`
+  are ported since the third part (below).
 - **Tests** (in the verify). `ledger-segment-differential.mjs` replays the
   first-build scenario and the segment scenario `segment-warm` (every
   refusal of `warm`'s input, a directory outside Git, the listing budget, a
@@ -2968,6 +2975,76 @@ by the commit).
   protocol: every result, file, Git object, ref move, diagnostic and lock
   timing must equal the product's. `ledger-planted.mjs` plants 20 bugs (W01
   to W20), each caught by its named case.
+
+### Standbys, reconciliation and the file-restore proof
+
+Plan package L3f, third part, by the same rule (one JavaScript async
+function one `async_fn`, one `await` one `.await`, the batch sizes and
+yields the JavaScript's):
+
+- **View standbys** (`ledger-native/src/views.rs`). `retire` and
+  `retireView` (disposals off the call path, each in `retiring` until it
+  settles, a failure the `view_standby` diagnostic; `drain` awaits them),
+  `removeExecutionDirectory` of `lib/execution-cleanup.js` (the forced
+  recursive `rm`, made writable first on `EACCES`, `EPERM` or `ENOTEMPTY`),
+  `directoryStamps` (a view's real directories, level by level, stamped
+  synchronously as the ledger worker's walks), `rememberStandby` (four per
+  session, twelve in all, thirty minutes at most, the least recently parked
+  session's first; once per ledger and process the sweep of standbys past
+  an hour), and the seam method **`prewarmView`**: `disabled` under
+  `DEVRYAN_VIEW_REUSE`, `DEVRYAN_CHILD_VIEW_PREWARM`,
+  `DEVRYAN_VIEW_FAST_MATERIALIZE` or `DEVRYAN_VIEW_CLONE` set to `0`,
+  `invalid_capture_identity` (400) for a session that is not a valid
+  identifier, `standby` while the session has one or a prewarm in flight,
+  else the published, undeleted files of the last committed tree
+  (`readSnapshot`, outside any lock; its misses `absent`, `materialization`,
+  `meta`, `write` are the answer's `skipped`) copied by the view materializer
+  into `<root>/view-standby/<id>` (`copyFile` with `COPYFILE_EXCL |
+  COPYFILE_FICLONE`, as libuv copies; links left to the preparation) in
+  chunks of 64 with a yield between, then its directory stamps, and the
+  standby remembered (`{ prepared }`). A failed copy retires the partial
+  view. Nothing adopts a standby yet: `takeStandby`, `adoptStandbyView`,
+  `parkView` and `rememberView` come with `prepareView` and `cleanupLease`.
+- **Reconciliation and `restoreForeign`** (`ledger-native/src/restore.rs`).
+  `reconcile` (the selected paths, or the walk with the input classifier;
+  each path inspected, a changed one recorded by `recordFile` as an
+  `external` operation, or with none for a path without a document, the
+  file epoch advanced, a yield every 64 paths) and the seam method
+  `restoreForeign` that reaches it under the owner lock: each change's
+  expected side compared by digest, its target stored (`putBytes`), the
+  file left `unchanged`, refused as a conflict, or written and inspected
+  again (`mutation_recovery_required`), then the written paths reconciled.
+- **The file-restore proof** (`ledger-native/src/restore.rs`).
+  `projection` (a document's latest enabled revision, its text from the
+  visible runs; a preview digests the bytes, otherwise `putBytes`),
+  `activePathsFor` (the winner per path among the committed documents this
+  transaction has not staged, from the index's `byPath`, and the staged
+  ones with the overrides, in `localeCompare` order;
+  `DEVRYAN_LEDGER_PATH_WINNERS=0` reads every document),
+  `materializationTargets` in its preview form (no `fence`: only
+  `materialize`, not ported, passes one), `fileRestoreSelection`,
+  `fileRestoreProof` and the seam method `previewFileRestore` (under the
+  lock with `requireExisting`). `localeCompare` is ledger-core's root
+  collation, which covers ASCII; a path outside it is refused with
+  `ledger_native_collation_unmodelled`, never ordered differently.
+- **Tests** (in the verify and the sweep). The segment scenarios
+  `segment-prewarm` (every input refusal, no ledger, a directory outside
+  Git, a standby after a warm with an executable, a deleted file and links,
+  a second prewarm, one from a subdirectory, the standby limit across
+  thirteen sessions, a corrupted content object), `segment-restore` (every
+  input refusal, a restore before any ledger, modified, added, link,
+  executable, deleted, conflict, unchanged, seventy files in one call) and
+  `segment-preview` (every selection refusal, proofs of an append, of a
+  created, deleted and binary file, of a call a later edit built on, of two
+  calls, of a redo, and an unrecorded outside edit) on the test-hooks build,
+  with `coverage-views` and `coverage-restore`, compare every result, file,
+  Git object, ref move, diagnostic and lock timing with the product's. A
+  proof digest hashes tree IDs of records holding file stamps, so the
+  replay pairs digests one to one and never compares them: the segment
+  differential has the product's own runtime prove the same selections
+  again over the native run's final ledger, and requires the native's
+  digests. `ledger-planted.mjs` plants 27 bugs (V01 to V09, F01 to F07, P01 to P11),
+  each caught by its named case.
 
 ## Registered host-dependent operations
 

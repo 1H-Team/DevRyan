@@ -2,7 +2,8 @@
 // Planted bugs in the native ledger's runtime (plan package L3e's read-only
 // methods: ledger.rs and lock.rs; L3f's maintenance: maintenance.rs and
 // atomic_file.rs; L3f's mutating core and warm family: observe.rs, with the
-// identifier protocol in seams.rs; all under ledger-native/src): each is one
+// identifier protocol in seams.rs; L3f's view standbys, reconciliation and
+// file-restore proof: views.rs and restore.rs; all under ledger-native/src): each is one
 // small change to the Rust in a copy of the workspace, built as the product
 // would have it (devryan-ledger), as its test-hooks build serving the ledger
 // (the warm cases, compared under the identifier protocol) or, for the
@@ -26,7 +27,7 @@ import process from 'node:process';
 import { fileURLToPath } from 'node:url';
 
 import { LEDGER_PROBE_VARIABLE, workspaceCopy } from '../build-ledger-native.mjs';
-import { LEDGER_BUILD_ARGS, LEDGER_HOOKS_BUILD_ARGS } from './workspace.mjs';
+import { LEDGER_BUILD_ARGS, LEDGER_HOOKS_BUILD_ARGS, LEDGER_HOOKS_VARIABLE, LEDGER_VARIABLE } from './workspace.mjs';
 
 const here = path.dirname(fileURLToPath(import.meta.url));
 const root = path.resolve(here, '../..');
@@ -36,8 +37,11 @@ const M = 'ledger-native/src/maintenance.rs';
 const A = 'ledger-native/src/atomic_file.rs';
 const O = 'ledger-native/src/observe.rs';
 const S = 'ledger-native/src/seams.rs';
+const V = 'ledger-native/src/views.rs';
+const F = 'ledger-native/src/restore.rs';
 const SWEEP = 'scripts/ledger-dual-run/dual-run-segment-sweep.mjs';
 const JOBS = 'scripts/ledger-native/ledger-jobs-differential.mjs';
+const SEGMENTS = 'scripts/ledger-native/ledger-segment-differential.mjs';
 const PROBE_BUILD = ['build', '--locked', '--offline', '--package', 'ledger-native', '--features', 'test-hooks', '--bin', 'ledger-native-probe'];
 
 /** A segment case: the sweep's arguments, and the row name that must fail. */
@@ -52,6 +56,19 @@ const compaction1 = segment(['--suite=scenarios', '--scenario=segment-compaction
 const hooked = (args, row) => ({ kind: 'hooks', args, row });
 const warm1 = hooked(['--suite=scenarios', '--scenario=segment-warm', '--cuts=1'], /^segment-warm@1$/);
 const firstBuild1 = hooked(['--suite=scenarios', '--scenario=first-build', '--cuts=1'], /^first-build@1$/);
+/** segment-prewarm before its corrupted prewarm (the file action inside the storage takes effect only at the cuts after it). */
+const CORRUPT_CUT = 61;
+const corrupt = hooked(['--suite=scenarios', '--scenario=segment-prewarm', `--cuts=${CORRUPT_CUT}`], new RegExp(`^segment-prewarm@${CORRUPT_CUT}$`));
+const prewarm1 = hooked(['--suite=scenarios', '--scenario=segment-prewarm', '--cuts=1'], /^segment-prewarm@1$/);
+const restore1 = hooked(['--suite=scenarios', '--scenario=segment-restore', '--cuts=1'], /^segment-restore@1$/);
+/** segment-preview after its three confined edits (the JavaScript's), every proof native. */
+const PREVIEW_CUT = 43;
+const preview = hooked(['--suite=scenarios', '--scenario=segment-preview', `--cuts=${PREVIEW_CUT}`], new RegExp(`^segment-preview@${PREVIEW_CUT}$`));
+/**
+ * The segment differential's proof check (the test-hooks build): a proof digest hashes file stamps, so the replay
+ * only pairs digests; the product's runtime proves each selection again over the native's ledger.
+ */
+const proofs = { kind: 'proof', test: /^standbys, restores and proofs/ };
 
 /** `{ name, edits: [{ file, find, replace }], case }`. */
 export const BUGS = Object.freeze([
@@ -144,6 +161,36 @@ export const BUGS = Object.freeze([
   { name: 'W18 a baseline marker one byte long', edits: [{ file: O, find: '.set(&page, &from_core(&core_text::marker_value(&hash, size)))?;', replace: '.set(&page, &from_core(&core_text::marker_value(&hash, size + 1)))?;' }], case: warm1 },
   { name: 'W19 document identifiers drawn at another site', edits: [{ file: O, find: 'draw_uuid("document")', replace: 'draw_uuid("operation")' }], case: warm1 },
   { name: 'W20 the protocol\'s draws not counted per call', edits: [{ file: S, find: '    let kind = format!("{call}:{site}");', replace: '    let kind = site.to_owned();' }], case: warm1 },
+  // --- the view standbys (L3f, third part: views.rs) ---
+  { name: 'V01 deleted files materialized into the standby', edits: [{ file: V, find: '!truthy(&doc.get("published").get("deleted"))', replace: 'truthy(&doc.get("published")) || truthy(&doc.get("published").get("deleted"))' }], case: preview },
+  { name: 'V02 the standby loses an executable\'s mode', edits: [{ file: V, find: 'Some(W::Number(mode)) => mode as u32,', replace: 'Some(W::Number(_)) => 0o644,' }], case: prewarm1 },
+  { name: 'V03 the standby outside view-standby', edits: [{ file: V, find: 'odb::join(&[&repo.root, "view-standby"])', replace: 'odb::join(&[&repo.root, "view-standbys"])' }], case: prewarm1 },
+  { name: 'V04 a session with a standby prewarmed again', edits: [{ file: V, find: '*known == key && !list.is_empty()', replace: '*known == key && list.is_empty()' }], case: prewarm1 },
+  { name: 'V05 the standby limit off by one', edits: [{ file: V, find: '&& (total > STANDBY_LIMIT', replace: '&& (total > STANDBY_LIMIT + 1' }], case: prewarm1 },
+  { name: 'V06 a failed prewarm keeps its partial view', edits: [{ file: V, find: '                                        ledger.retire_view(&view);\n', replace: '' }], case: corrupt },
+  { name: 'V07 a failed prewarm under another diagnostic phase', edits: [{ file: V, find: '("phase", text("view_standby"))', replace: '("phase", text("view_retire"))' }], case: prewarm1 },
+  { name: 'V08 the prepared count off by one', edits: [{ file: V, find: 'let count = prepared.files.len();', replace: 'let count = prepared.files.len() + 1;' }], case: prewarm1 },
+  { name: 'V09 standbys keyed by ledger, not by session', edits: [{ file: V, find: '    key.push_units(to_js_string(session_id).units());\n', replace: '' }], case: prewarm1 },
+  // --- reconcile and restoreForeign (L3f, third part: restore.rs) ---
+  { name: 'F01 a restored new file not reconciled', edits: [{ file: F, find: 'if doc.is_none() && !truthy(&entry) {', replace: 'if doc.is_none() {' }], case: restore1 },
+  { name: 'F02 an outside operation with another origin', edits: [{ file: F, find: '("origin", text("external"))', replace: '("origin", text("restore"))' }], case: restore1 },
+  { name: 'F03 a new document published at sequence 1', edits: [{ file: F, find: 'nullish_or(operation.get("sequence"), W::Number(0.0))', replace: 'nullish_or(operation.get("sequence"), W::Number(1.0))' }], case: restore1 },
+  { name: 'F04 the file epoch not advanced', edits: [{ file: F, find: '                advance_file_epoch(&repo);\n', replace: '' }], case: restore1 },
+  { name: 'F05 an addition reported as a modification', edits: [{ file: F, find: '"added"', replace: '"modified"' }], case: restore1 },
+  { name: 'F06 a conflict written over', edits: [{ file: F, find: 'if !same(&current, &expected) {', replace: 'if current.is_undefined() && !same(&current, &expected) {' }], case: restore1 },
+  { name: 'F07 an executable target written 0644', edits: [{ file: F, find: '                    0o755\n', replace: '                    0o644\n' }], case: restore1 },
+  // --- the file-restore proof (L3f, third part: restore.rs) ---
+  { name: 'P01 projection\'s text with the disabled runs visible', edits: [{ file: F, find: 'core_text::mutation_text(&runs, &disabled)', replace: 'core_text::mutation_text(&runs, &HashSet::new())' }], case: proofs },
+  { name: 'P02 the proof without its redo flag', edits: [{ file: F, find: 'W::Bool(matches!(input.get("redo"), W::Bool(true))),', replace: 'W::Bool(false),' }], case: proofs },
+  { name: 'P03 projection stores its bytes in a preview', edits: [{ file: F, find: '(Some(bytes), _) if preview =>', replace: '(Some(bytes), _) if !preview =>' }], case: preview },
+  { name: 'P04 activePathsFor drops the overrides', edits: [{ file: F, find: '                map_set(&mut staged_map, document.clone(), value.clone());\n', replace: '' }], case: proofs },
+  { name: 'P05 activePathsFor ignores the committed documents', edits: [{ file: F, find: 'if !staged_map.iter().any(|(known, _)| known == document) {', replace: 'if document.is_empty() && !staged_map.iter().any(|(known, _)| known == document) {' }], case: preview },
+  { name: 'P06 the proof\'s rows in reverse order', edits: [{ file: F, find: 'locale_order(&js(a), &js(b))', replace: 'locale_order(&js(b), &js(a))' }], case: proofs },
+  { name: 'P07 a redo proven as an undo', edits: [{ file: F, find: 'if truthy(&input.get("redo")) && truthy(&op.get("active")) {', replace: 'if truthy(&input.get("redo")) && truthy(&op.get("planted")) {' }], case: proofs },
+  { name: 'P08 a later edit built on the selection allowed', edits: [{ file: F, find: '|| to_number(&base) >= to_number(&selected_sequence)', replace: '|| to_number(&base) < 0.0' }], case: preview },
+  { name: 'P09 an unrecorded outside edit not refused', edits: [{ file: F, find: 'if !equal(&before, actual) {', replace: 'if !equal(&before, actual) && before.is_undefined() {' }], case: preview },
+  { name: 'P10 the targets inspected outside preview', edits: [{ file: F, find: 'inspect_with(&ctx, &repo, file, preview)', replace: 'inspect_with(&ctx, &repo, file, false)' }], case: preview },
+  { name: 'P11 the proof without the revisions identity', edits: [{ file: F, find: '["operations", "files", "runs", "revisions"]', replace: '["operations", "files", "runs"]' }], case: proofs },
   { name: 'R30 the admission check of a snapshot read skipped', edits: [{ file: L, find: '        async_fn(async move {\n            check_execution_admission(&ctx)?;\n            let result = match ledger.read_snapshot', replace: '        async_fn(async move {\n            let result = match ledger.read_snapshot' }], case: jobs(/nativeRemovals: aborted before the call/) },
 ]);
 
@@ -201,25 +248,29 @@ export function main(argv = process.argv.slice(2)) {
   const rows = [];
   try {
     const build = (kind) => {
-      const built = run(copy.cargo, kind === 'jobs' ? PROBE_BUILD : kind === 'hooks' ? LEDGER_HOOKS_BUILD_ARGS : LEDGER_BUILD_ARGS, { cwd: copy.workspace, env: copy.env });
+      const hooksBuild = kind === 'hooks' || kind === 'proof';
+      const built = run(copy.cargo, kind === 'jobs' ? PROBE_BUILD : hooksBuild ? LEDGER_HOOKS_BUILD_ARGS : LEDGER_BUILD_ARGS, { cwd: copy.workspace, env: copy.env });
       if (built.ok) {
         const name = kind === 'jobs' ? 'ledger-native-probe' : 'devryan-ledger';
-        copyFileSync(path.join(copy.scratch, 'target', 'debug', name), kind === 'jobs' ? probe : kind === 'hooks' ? hooks : ledger);
+        copyFileSync(path.join(copy.scratch, 'target', 'debug', name), kind === 'jobs' ? probe : hooksBuild ? hooks : ledger);
       }
       return built;
     };
-    const check = (testCase) => (testCase.kind === 'jobs'
+    const check = (testCase) => (testCase.kind === 'proof'
+      // The proof test reads only the test-hooks build; the plain variable is checked to exist.
+      ? run(process.execPath, ['--import=./scripts/test-isolation-preload.mjs', '--test', '--test-name-pattern=standbys, restores and proofs', SEGMENTS], { cwd: root, env: { ...process.env, [LEDGER_VARIABLE]: hooks, [LEDGER_HOOKS_VARIABLE]: hooks }, timeout: 900_000, killSignal: 'SIGKILL' })
+      : testCase.kind === 'jobs'
       ? run(process.execPath, ['--import=./scripts/test-isolation-preload.mjs', '--test', JOBS], { cwd: root, env: { ...process.env, [LEDGER_PROBE_VARIABLE]: probe }, timeout: 900_000, killSignal: 'SIGKILL' })
       : run(process.execPath, [SWEEP, testCase.kind === 'hooks' ? `--implementation=native-hooks:${hooks}` : `--implementation=native:${ledger}`, ...testCase.args], { cwd: root, env: process.env, timeout: 900_000, killSignal: 'SIGKILL' }));
     // A caught row with the first difference the sweep printed under it.
-    const caughtBy = (testCase, output) => failures(output).filter((name) => (testCase.kind === 'jobs' ? testCase.test.test(name) : testCase.row.test(name)))
+    const caughtBy = (testCase, output) => failures(output).filter((name) => (testCase.test ? testCase.test.test(name) : testCase.row.test(name)))
       .map((name) => { const at = output.indexOf(`FAIL ${name} `); const first = at === -1 ? null : output.slice(at).split('\n')[1]; return first?.startsWith('    ') ? `${name} (${first.trim().slice(0, 160)})` : name; });
     // The unchanged build passes every case.
     for (const kind of new Set(bugs.map((bug) => bug.case.kind))) {
       if (!build(kind).ok) throw new Error(`the unchanged ${kind === 'jobs' ? 'probe' : 'devryan-ledger'} does not build`);
       const seen = new Set();
       for (const bug of bugs.filter((entry) => entry.case.kind === kind)) {
-        const key = JSON.stringify(bug.case.args ?? 'jobs');
+        const key = JSON.stringify(bug.case.args ?? bug.case.kind);
         if (seen.has(key)) continue;
         seen.add(key);
         const baseline = check(bug.case);

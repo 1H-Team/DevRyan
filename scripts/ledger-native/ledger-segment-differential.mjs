@@ -1,6 +1,7 @@
 // The native ledger opens a ledger the JavaScript wrote, answers its
-// read-only methods (plan package L3e), maintains it (L3f) and warms it on
-// its mutating core (L3f, second part): segment replays
+// read-only methods (plan package L3e), maintains it (L3f), warms it on
+// its mutating core (L3f, second part), prewarms standbys, restores foreign
+// content and proves file restores (L3f, third part): segment replays
 // (scripts/ledger-dual-run/dual-run-segments.mjs) against devryan-ledger as
 // the product would have it (LEDGER_NATIVE_LEDGER) and, where the native
 // ledger creates documents, its test-hooks build serving the ledger under the
@@ -10,7 +11,10 @@
 // own restart and at its last cut, the maintenance scenario from its packing
 // restart, the compaction scenario (a ledger older hosts wrote) from its
 // start, the first build and the warm scenario from their start, after the
-// first build and at the last call, and two
+// first build and at the last call, the prewarm and restore scenarios
+// from their start and the proof scenario after its confined edits (each
+// proof then checked by the product's runtime over the native's ledger),
+// and two
 // crashed ledgers the native process must recover or
 // reclaim (an intent committed between a publication's two commits; an
 // owner lock left by a killed holder). The whole sweep, every scenario and
@@ -20,13 +24,17 @@
 // it with three cuts per recording.
 import assert from 'node:assert/strict';
 import { existsSync, readFileSync } from 'node:fs';
+import fs from 'node:fs/promises';
 import path from 'node:path';
 import process from 'node:process';
 import { after, before, describe, test } from 'node:test';
-import { fileURLToPath } from 'node:url';
+import { fileURLToPath, pathToFileURL } from 'node:url';
 
 import { LEDGER_HOOKS_VARIABLE, LEDGER_VARIABLE, buildLedgerBinaries } from '../build-ledger-native.mjs';
 import { createWorkspace, dualRun } from '../ledger-dual-run/dual-run.mjs';
+import { decodeValue } from '../ledger-dual-run/dual-run-codec.mjs';
+import { cloneDirectory } from '../ledger-dual-run/dual-run-fixture.mjs';
+import { PRODUCT_LIB } from '../ledger-dual-run/dual-run-runner.mjs';
 import { scenarioNamed } from '../ledger-dual-run/dual-run-scenarios.mjs';
 import { PORTED_METHODS, SEGMENT_SCENARIOS, crashedLedger, cutPoints, segmentReplay } from '../ledger-dual-run/dual-run-segments.mjs';
 import { productMethods } from './generate-methods.mjs';
@@ -71,7 +79,7 @@ const replay = async (recorded, cut, label, implementation = native()) => {
 };
 
 describe('native ledger: segment replay', () => {
-  test('the ported methods are the read-only set, maintainLedger and warm, each a product method', () => {
+  test('the ported methods are the read-only set, maintainLedger, warm, prewarmView, restoreForeign and previewFileRestore, each a product method', () => {
     const text = readFileSync(path.join(crate, 'ledger.rs'), 'utf8');
     const block = /pub const PORTED: \[&str; \d+\] = \[([\s\S]*?)\];/.exec(text)?.[1] ?? '';
     const ported = [...block.matchAll(/"([^"]+)"/g)].map((match) => match[1]);
@@ -117,6 +125,50 @@ describe('native ledger: segment replay', () => {
     const rows = [];
     for (const cut of [...new Set([1, cuts.find((at) => at >= built), cuts.at(-1)])]) rows.push(await replay(recorded, cut, `segment-warm@${cut}`, nativeHooks()));
     assert.ok(rows[0].compared >= 20, 'the warm calls were not compared');
+  });
+
+  test('standbys, restores and proofs: prewarmView, restoreForeign with reconcile, previewFileRestore, under the identifier protocol', async () => {
+    const segment = async (name) => {
+      const scenario = SEGMENT_SCENARIOS.find((entry) => entry.name === name);
+      return within(dualRun({ workspace, scenario, label: name, implementations: [] }), `recording ${name}`);
+    };
+    const prewarmed = await segment('segment-prewarm');
+    const prewarm = await replay(prewarmed, 1, 'segment-prewarm@1', nativeHooks());
+    assert.ok(prewarm.compared >= 30, 'the prewarm calls were not compared');
+    // Before the prewarm over a corrupted content object: the file action inside the storage takes effect only at the cuts after it.
+    const corrupted = prewarmed.recording.steps.findIndex((step) => step.op === 'await' && step.labels.includes('project-single'));
+    const failing = cutPoints(prewarmed.recording).find((at) => at > corrupted);
+    await replay(prewarmed, failing, `segment-prewarm@${failing}`, nativeHooks());
+    const restore = await replay(await segment('segment-restore'), 1, 'segment-restore@1', nativeHooks());
+    assert.ok(restore.compared >= 10, 'the restore calls were not compared');
+    // The proofs after the three confined edits the JavaScript published.
+    const recorded = await segment('segment-preview');
+    const edited = recorded.recording.steps.findIndex((step) => step.op === 'await' && step.labels.includes('third:cleanup'));
+    const cut = cutPoints(recorded.recording).find((at) => at > edited);
+    const preview = await replay(recorded, cut, `segment-preview@${cut}`, nativeHooks());
+    assert.ok(preview.compared >= 10, 'the proofs were not compared');
+    // A proof digest hashes tree IDs of records holding file stamps, so the replay pairs digests one to one and
+    // never compares them. The product's runtime reads the native's ledger as it ends (no call after the proofs
+    // writes it) and must prove each selection with the native's digest.
+    const stage = path.join(workspace.dir, 'stage');
+    await fs.rm(stage, { recursive: true, force: true });
+    cloneDirectory(preview.dirs.candidate, stage);
+    const { createSessionMutationRuntime } = await import(pathToFileURL(path.join(PRODUCT_LIB, 'session-mutations.js')).href);
+    const runtime = createSessionMutationRuntime({ directory: decodeValue(recorded.recording.options).directory, synchronousWalks: true });
+    const call = (user, id) => ({ sessionID: 's1', messageID: `${user}-assistant`, callID: id });
+    const selection = (revision, calls, extra = {}) => ({ directory: path.join(stage, 'project'), sessionID: 's1', revision, calls, ...extra });
+    const proofs = { 'preview-second': selection('r2', [call('u2', 'c2')]), 'preview-third': selection('r4', [call('u3', 'c3')]),
+      'preview-both': selection('r5', [call('u3', 'c3'), call('u2', 'c2')]), 'preview-redo': selection('r6', [call('u2', 'c2')], { redo: true }) };
+    try {
+      for (const [label, input] of Object.entries(proofs)) {
+        assert.ok(preview.results[label]?.digest, `${label}: no proof from the native run`);
+        const product = await within(runtime.previewFileRestore(input), `the product's ${label}`);
+        assert.equal(preview.results[label].digest, product.digest, `${label}: the native's proof is not the product's over the same ledger (${process.platform} ${process.arch})`);
+      }
+    } finally {
+      await runtime.drain();
+      await fs.rm(stage, { recursive: true, force: true });
+    }
   });
 
   test('crashed ledgers: an intent between two commits is recovered, a dead holder\'s owner lock reclaimed', async () => {
