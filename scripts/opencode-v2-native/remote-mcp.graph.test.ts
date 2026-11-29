@@ -20,11 +20,12 @@ test('actual SDK remote MCP services bind two locations, OAuth refresh and reloa
       import assert from 'node:assert/strict';
       import http from 'node:http';
       import { once } from 'node:events';
-      import { Effect, Layer, Logger, Schema, Cause, Stream, Context } from 'effect';
+      import { Effect, Layer, Logger, Schema, Cause, Stream, Context, Latch, Option } from 'effect';
       import { Global } from '@opencode/util/global';
       import { Tool } from '@opencode/core/tool';
       import { Bus } from '@opencode/core/bus';
       import { SessionEvent } from '@opencode/schema/session-event';
+      import { McpEvent } from '@opencode/schema/mcp-event';
       import { SessionStore } from '@opencode/core/session/store';
       import { Mcp } from '@opencode/core/mcp/index';
       import { McpTool } from '@opencode/core/tool/mcp';
@@ -111,6 +112,11 @@ test('actual SDK remote MCP services bind two locations, OAuth refresh and reloa
       const grant=()=>Effect.succeed({reauthorize:Effect.sync(()=>{if(revoked)throw new Error('fixture_access_revoked');})});
       const observed=[], controlCalls=[], primaryObservations=[];
       let runStore,nativeBus,revokedAdmission=false,pausedRead;
+      // A graph location's mcp.tools.changed reaches its subscribers (McpTool's debounced
+      // reload) only once that location's gate opens, so its connect reload cannot land
+      // before the test has read the identity it must replace. Delivery is held, never
+      // dropped; a gate stays open once opened, and other locations are never held.
+      const toolsChangedGates=new Map(directories.map(directory=>[directory,Latch.makeUnsafe(false)])), heldToolsChanged=[];
       const messages=async sessionID=>projectMessagePage(await runStore(SessionStore.Service.use(store=>store.messages({sessionID,order:'asc'}))),{sessionID,directory:sessionRows.get(sessionID).directory}).records;
       const primary=createPrimaryRecoveryController({directory:process.env.HOME+'/primary',mode:'enforce',isManaged:()=>true,
         pollMs:1000000,authorize:async()=>true,observeTurn:async record=>({session:sessionRows.get(record.sessionID),complete:true,status:'busy',messages:await messages(record.sessionID)}),
@@ -167,7 +173,11 @@ test('actual SDK remote MCP services bind two locations, OAuth refresh and reloa
       const replacements=[...configurationOverrides({}),Config.node.replace(Layer.succeed(Config.Service,{entries:()=>Effect.succeed([duplicateConfig?duplicateDocument:document]),compatibility:()=>Effect.succeed({claude:[],agents:[]}),changes:()=>Stream.empty})),
         Global.node.replace(Global.layerWith({home:process.env.HOME,config:process.env.XDG_CONFIG_HOME,data:process.env.XDG_DATA_HOME,state:process.env.XDG_STATE_HOME,cache:process.env.XDG_CACHE_HOME,tmp:process.env.TMPDIR,bin:process.env.HOME+'/bin',log:process.env.HOME+'/log',repos:process.env.HOME+'/repos'})),
         ...gates.overrides,...owned.overrides,
-        Bus.node.replace(Bus.node.mapLayer(layer=>Layer.effect(Bus.Service,Effect.gen(function*(){nativeBus=yield* Bus.Service;return nativeBus;})).pipe(Layer.provide(layer)))),
+        Bus.node.replace(Bus.node.mapLayer(layer=>Layer.effect(Bus.Service,Effect.gen(function*(){nativeBus=yield* Bus.Service;const inner=nativeBus;
+          return Bus.Service.of({...inner,subscribe:definition=>definition!==McpEvent.ToolsChanged?inner.subscribe(definition):Stream.unwrap(Effect.serviceOption(Location.Service).pipe(Effect.map(location=>{
+            const directory=Option.getOrUndefined(location)?.directory,gate=toolsChangedGates.get(directory);
+            const delivered=inner.subscribe(definition).pipe(Stream.tap(event=>Effect.sync(()=>heldToolsChanged.push({directory,server:event.data.server}))));
+            return gate?delivered.pipe(Stream.mapEffect(event=>gate.await.pipe(Effect.as(event)))):delivered;})))});})).pipe(Layer.provide(layer)))),
         SessionStore.node.replace(SessionStore.node.mapLayer(layer=>Layer.effect(SessionStore.Service,Effect.gen(function*(){const inner=yield* SessionStore.Service;runStore=Effect.runPromiseWith(Context.add(yield* Effect.context(),SessionStore.Service,inner));return inner;})).pipe(Layer.provide(layer)))) ,
         Credential.node.replace(Credential.node.mapLayer(layer=>Layer.effect(Credential.Service,Effect.gen(function*(){originalCredentials=yield* Credential.Service;composedCredentials=owned.decorateCredential(originalCredentials);return composedCredentials;})).pipe(Layer.provide(layer)))),
         Integration.node.replace(Integration.node.mapLayer(layer=>Layer.effect(Integration.Service,Effect.gen(function*(){const inner=yield* Integration.Service;const location=yield* Location.Service;originals.set(location.directory,inner);return owned.decorateIntegration(inner,location);})).pipe(Layer.provide(layer)))),
@@ -189,9 +199,12 @@ test('actual SDK remote MCP services bind two locations, OAuth refresh and reloa
               yield* mcpt.flush;
               const catalog=yield* Effect.promise(()=>wait(()=>Effect.runPromise(tools.list()),rows=>rows.some(tool=>tool.id==='plain_lookup'),'native MCP catalog did not register plain_lookup'));assert.ok(catalog.some(tool=>tool.id==='plain_lookup'));
               // 2.2.6: the connect's tools.changed event reloads the registry once more
-              // after flush (100 ms debounce); snapshot after it, as a later step would.
-              const registered=catalog.find(tool=>tool.id==='plain_lookup').execute;
-              yield* Effect.promise(()=>wait(()=>Effect.runPromise(tools.list()),rows=>rows.find(tool=>tool.id==='plain_lookup')?.execute!==registered,'connect reload never landed'));
+              // after flush (100 ms debounce); later steps need that post-reload binding.
+              // The gate holds the event, so the identity read here predates the reload.
+              yield* Effect.promise(()=>wait(async()=>heldToolsChanged,rows=>rows.some(row=>row.directory===directory&&row.server==='plain'),'plain connect published no mcp.tools.changed'));
+              const registered=(yield* tools.list()).find(tool=>tool.id==='plain_lookup')?.execute;assert.ok(registered);
+              yield* toolsChangedGates.get(directory).open;
+              yield* Effect.promise(()=>wait(()=>Effect.runPromise(tools.list()),rows=>rows.find(tool=>tool.id==='plain_lookup')?.execute!==registered,'connect reload never landed: mcp.tools.changed did not reload the registry'));
               yield* mcpt.flush;
               // The real compatibility snapshot is empty. A later original ConfigMcpPlugin
               // pass containing the identical reviewed servers must not replace/collide.
