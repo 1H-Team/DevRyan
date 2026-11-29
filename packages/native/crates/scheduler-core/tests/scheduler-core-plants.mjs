@@ -8,10 +8,10 @@ import { fileURLToPath } from 'node:url';
 const CRATE = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
 
 /** The scenarios the plants are judged on; the unchanged build reproduces each whole. */
-export const PLANT_SCENARIOS = Object.freeze(['F1-fanout-1', 'F1-fanout-8', 'F1-fanout-8-same-prompt', 'F2-fanout-64-roots', 'F3-running-then-16', 'duplicate-after-start', 'F5-slow-save', 'F4-failures-and-submits', 'F7-restart-recovery', 'restart-mixed crash at save 9 durable', 'F6-failing-admission-save', 'wait-then-shutdown', 'shutdown-with-timers', 'restart-starting-lease-retry', 'F10-auto-resume', 'F11-handoff']);
+export const PLANT_SCENARIOS = Object.freeze(['F1-fanout-1', 'F1-fanout-8', 'F1-fanout-8-same-prompt', 'F2-fanout-64-roots', 'F3-running-then-16', 'duplicate-after-start', 'F5-slow-save', 'F4-failures-and-submits', 'F7-restart-recovery', 'restart-mixed crash at save 9 durable', 'F6-failing-admission-save', 'wait-then-shutdown', 'shutdown-with-timers', 'restart-starting-lease-retry', 'F10-auto-resume', 'F11-handoff', 'cancel-running', 'cancel-abort-timeout', 'acknowledge-retry']);
 
 /** The scheduler test files the plants also run on (recorded once; their cases reproduce or stay partial unchanged). */
-export const PLANT_TESTS = Object.freeze(['./scheduler.actions.test.js', './scheduler.wait.test.js', './scheduler.lease.test.js', './scheduler.recovery.test.js', './scheduler.auto-resume.test.js']);
+export const PLANT_TESTS = Object.freeze(['./scheduler.actions.test.js', './scheduler.wait.test.js', './scheduler.lease.test.js', './scheduler.recovery.test.js', './scheduler.auto-resume.test.js', './native-job-segments.test.js', './native-job-tombstones.test.js']);
 
 /** One bug each: [id, file under src, exact text, replacement, `<scenario>:<check or rule>` that must catch it]. */
 export const PLANTED_BUGS = Object.freeze([
@@ -30,7 +30,7 @@ export const PLANTED_BUGS = Object.freeze([
   ['publication-dropped-on-update', 'core.rs', '            if publish && s.tasks.borrow().has(&task_id(&next)) {', '            if !publish && s.tasks.borrow().has(&task_id(&next)) {', 'F1-fanout-1:order'],
   ['event-refs-not-shared', 'core.rs', '        event.get("properties").get("task").set("canonicalRefs", task.get("canonicalRefs"));\n', '', 'F1-fanout-1:case-bytes'],
   ['queue-order-reversed', 'core.rs', '        Ok(order) => order.partial_cmp(&0.0).unwrap_or(std::cmp::Ordering::Equal),', '        Ok(order) => 0.0f64.partial_cmp(&order).unwrap_or(std::cmp::Ordering::Equal),', 'F1-fanout-8:value'],
-  ['duplicate-guard-off', 'core.rs', '                    return done(clone_task(&candidate));\n                }\n            }\n            if input.get("readOnly").truthy() {', '                    let _ = candidate;\n                }\n            }\n            if input.get("readOnly").truthy() {', 'duplicate-after-start:order'],
+  ['duplicate-guard-off', 'core.rs', '                    return done(clone_task(&candidate));\n                }\n            }\n            // assertManagedReadOnlyAgentSupport', '                    let _ = candidate;\n                }\n            }\n            // assertManagedReadOnlyAgentSupport', 'duplicate-after-start:order'],
   ['lease-kept-on-acceptance', 'core.rs', '                    inner.clear_starting_lease(&id)?;\n', '', 'F3-running-then-16:order'],
   ['env-read-twice', 'core.rs', '                V::Bool(!env.is_str("0"))', '                let _ = host::ask(s.c, "env", vec![("site", Value::string("persistLocked")), ("name", Value::string("DEVRYAN_ORCHESTRATION_UNACKNOWLEDGED_EXPIRY"))]);\n                V::Bool(!env.is_str("0"))', 'F1-fanout-1:order'],
   ['snapshot-order-reversed', 'core.rs', '            order.partial_cmp(&0.0).unwrap_or(std::cmp::Ordering::Equal)\n        });\n        if let Some(error) = failed {\n            let _ = pol', '            0.0f64.partial_cmp(&order).unwrap_or(std::cmp::Ordering::Equal)\n        });\n        if let Some(error) = failed {\n            let _ = pol', 'F1-fanout-8:value'],
@@ -49,10 +49,20 @@ export const PLANTED_BUGS = Object.freeze([
   ['progress-not-committed', 'core.rs', '                    if changed {\n                        let next = V::from_props(next);', '                    if false && changed {\n                        let next = V::from_props(next);', 'restart-starting-lease-retry:order'],
   ['continuation-before-settlement', 'lib.rs', 'let _ = promise.then(move |_| queue(), move |_| again());', 'let _ = (promise, again);\n            let _: Result<Resolution<V, V>, V> = queue();', 'scheduler.auto-resume.test.js:order'],
   ['nested-input-dropped', 'host.rs', '                    handler(&tree)\n', '                    let _ = handler;\n                    obj(vec![("r", obj(vec![("return", obj(vec![("$", Value::string("u"))]))])), ("pending", Value::Bool(false))])\n', 'scheduler.actions.test.js:order'],
+  ['cancel-abort-timeout-late', 'cancel.rs', 'let timer = s.set_timer(callback, s.abort_timeout_ms)?;', 'let timer = s.set_timer(callback, s.abort_timeout_ms + 1.0)?;', 'cancel-abort-timeout:value'],
+  ['cancel-statuses-swapped', 'cancel.rs', 'if confirmed { options.terminal_status.clone() } else { V::str("interrupted") }', 'if confirmed { V::str("interrupted") } else { options.terminal_status.clone() }', 'cancel-running:value'],
+  ['cancel-signal-not-aborted', 'cancel.rs', '        if signal.0.id.get() != 0 {\n            crate::host::abort(self.c, signal.0.id.get(), &reason);\n        }\n', '', 'cancel-abort-timeout:order'],
+  ['ack-clock-skipped', 'acknowledge.rs', 'let mut changes = vec![("acknowledgedAt", V::Num(s.now()?)), ("action", chosen.clone())];', 'let mut changes = vec![("acknowledgedAt", V::Num(1_700_000_000_000.0)), ("action", chosen.clone())];', 'acknowledge-retry:order'],
+  ['dispositions-of-pending-segments', 'core.rs', '                        if !segment.get("completion").is_str("done") {', '                        if segment.get("completion").is_str("done") {', 'native-job-segments.test.js:value'],
+  ['load-only-activates', 'core.rs', '            if load_only {\n                return done(V::Undef);', '            if load_only && s.tasks.borrow().is_empty() {\n                return done(V::Undef);', 'native-job-segments.test.js:order'],
+  ['engine-settings-swapped', 'lib.rs', '"javascriptcore" => core::set_engine(core::Engine::JavaScriptCore),', '"javascriptcore" => core::set_engine(core::Engine::V8),', 'native-job-tombstones.test.js:order'],
+  ['moved-proof-not-published', 'proofs.rs', '            if !rehydrated && let Some(previous) = previous {', '            if rehydrated && let Some(previous) = previous {', 'native-job-tombstones.test.js:order'],
+  ['native-completion-retry-late', 'core.rs', '                            let timer = s.set_timer(callback, 5_000.0)?;', '                            let timer = s.set_timer(callback, 5_001.0)?;', 'native-job-segments.test.js:value'],
 ]);
 
 /** Each planting site must exist exactly once (a Rust-free check the native contract test runs). */
-export const plantFile = (file) => (file === 'resume.rs' ? path.join('core', file) : file);
+const CORE_FILES = new Set(['resume.rs', 'proofs.rs', 'acknowledge.rs', 'cancel.rs']);
+export const plantFile = (file) => (CORE_FILES.has(file) ? path.join('core', file) : file);
 
 export function plantingProblems(read = (file) => readFileSync(path.join(CRATE, 'src', plantFile(file)), 'utf8')) {
   const problems = [];

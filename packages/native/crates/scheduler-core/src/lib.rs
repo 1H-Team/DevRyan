@@ -61,6 +61,15 @@ fn dispatch(core: &core::Core, queues: &Jobs, message: &Value, refuse_all: bool)
             if text(message, "protocol") != wire::PROTOCOL || number(message, "version") != wire::PROTOCOL_VERSION {
                 wire::fatal("the host speaks another protocol or version");
             }
+            // The engine whose job order the recording has (OD3): V8 unless the host names JavaScriptCore.
+            match get(message, "engine") {
+                Value::Undefined => core::set_engine(core::Engine::V8),
+                _ => match text(message, "engine").as_str() {
+                    "v8" => core::set_engine(core::Engine::V8),
+                    "javascriptcore" => core::set_engine(core::Engine::JavaScriptCore),
+                    _ => wire::fatal("the host names an engine this candidate does not know"),
+                },
+            }
             let members = if refuse_all {
                 Vec::new()
             } else {
@@ -160,5 +169,17 @@ fn outcome(c: i64, call: i64, result: Result<V, V>) -> Value {
         }
         Ok(value) => obj(vec![("return", encode(&value))]),
         Err(reason) => obj(vec![("throw", encode(&reason))]),
+    }
+}
+
+/// Temporary coverage.
+pub fn cov(id: &str) {
+    use std::io::Write;
+    if let Ok(mut f) = std::fs::OpenOptions::new()
+        .create(true)
+        .append(true)
+        .open("/private/tmp/claude-501/-Users-zoubair-Repositories-DevRyan/55def5a3-7c7c-49df-8ae8-b9cee5a0260d/scratchpad/or2d/cov.txt")
+    {
+        let _ = writeln!(f, "{id}");
     }
 }

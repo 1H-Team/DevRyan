@@ -37,6 +37,17 @@ pub enum V {
     Promise(Promise<V, V>),
     /// A value the host holds and this process cannot (a signal, a platform object): it can only be passed back.
     Opaque(i64, Rc<str>),
+    /// An `AbortController`'s signal this process made: the host makes a real one when it crosses.
+    Signal(Signal),
+}
+
+/// An abort signal of this process (`new AbortController().signal`).
+#[derive(Clone)]
+pub struct Signal(pub Rc<SignalData>);
+
+pub struct SignalData {
+    pub id: Cell<i64>,
+    pub aborted: Cell<bool>,
 }
 
 /// A stand-in of the host, named by its id and kind.
@@ -235,7 +246,7 @@ impl V {
     pub fn type_of(&self) -> &'static str {
         match self {
             V::Undef => "undefined",
-            V::Null | V::Obj(_) | V::Promise(_) | V::Opaque(..) => "object",
+            V::Null | V::Obj(_) | V::Promise(_) | V::Opaque(..) | V::Signal(_) => "object",
             V::Bool(_) => "boolean",
             V::Num(_) => "number",
             V::Str(_) => "string",
@@ -288,6 +299,7 @@ impl V {
             (V::Host(a), V::Host(b)) => a.id == b.id,
             (V::Promise(a), V::Promise(b)) => a.same(b),
             (V::Opaque(a, _), V::Opaque(b, _)) => a == b,
+            (V::Signal(a), V::Signal(b)) => Rc::ptr_eq(&a.0, &b.0),
             _ => false,
         }
     }
@@ -405,6 +417,7 @@ impl V {
             V::Func(_) | V::Host(_) => return Err(NotData("a function inside policy data")),
             V::Promise(_) => return Err(NotData("a promise inside policy data")),
             V::Opaque(..) => return Err(NotData("a host object inside policy data")),
+            V::Signal(_) => return Err(NotData("an abort signal inside policy data")),
         })
     }
 

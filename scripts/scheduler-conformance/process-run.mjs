@@ -64,15 +64,30 @@ export function containerFiles(list) {
   return files;
 }
 
+/** A recording without engine information: the run cannot say whose job order to reproduce (a usage error). */
+export class RecordingEngineError extends Error {}
+
+/**
+ * The JavaScript engine a container was recorded on, from its own header (decision OD3): the recorder runs
+ * under Bun and writes `bun` (Bun.version), so a header with a `bun` version is JavaScriptCore's. A header
+ * with no engine information is refused, never defaulted.
+ */
+export function recordingEngine(header, file = 'the container') {
+  if (typeof header?.bun === 'string' && header.bun !== '') return 'javascriptcore';
+  throw new RecordingEngineError(`${file}: the recording names no engine (no \`bun\` version in its header), so its job order is unknown`);
+}
+
 /** Replays every case of `files` against the process; one result per case. */
 export async function runProcess({ files, copyDir, command, args = [], deadlineMs = undefined }) {
   installReplayHooks();
   const copy = await loadCopy(copyDir);
   const reference = await loadReference();
-  const makeCandidate = processCandidate({ command, args, ...(deadlineMs ? { deadlineMs } : {}) });
+  const containers = files.map((file) => ({ file, read: readContainer(readFileSync(file, 'utf8')) }));
+  // Every container names its engine before anything runs.
+  for (const entry of containers) entry.engine = recordingEngine(entry.read.header, entry.file);
   const results = [];
-  for (const file of files) {
-    const read = readContainer(readFileSync(file, 'utf8'));
+  for (const { read, engine } of containers) {
+    const makeCandidate = processCandidate({ command, args, engine, ...(deadlineMs ? { deadlineMs } : {}) });
     for (const record of read.cases) {
       let result;
       const started = Number(process.hrtime.bigint() / 1_000_000n);
@@ -122,7 +137,15 @@ async function main(argv) {
       files = recorded.scenarios;
     }
     const copyDir = prepareCopy(scratch.dir);
-    const results = await runProcess({ files, copyDir, command: path.resolve(options.command), args: options.arg, deadlineMs: options['deadline-ms'] ? Number(options['deadline-ms']) : undefined });
+    let results;
+    try {
+      results = await runProcess({ files, copyDir, command: path.resolve(options.command), args: options.arg, deadlineMs: options['deadline-ms'] ? Number(options['deadline-ms']) : undefined });
+    } catch (error) {
+      if (!(error instanceof RecordingEngineError)) throw error;
+      console.error(`process run: ${error.message}`);
+      code = EXIT.usage;
+      return code;
+    }
     const judged = judgeProcessRun(results);
     for (const line of reportLines(results, judged)) console.log(line);
     if (typeof options.json === 'string') writeFileSync(options.json, `${JSON.stringify({ results, ...judged })}\n`);

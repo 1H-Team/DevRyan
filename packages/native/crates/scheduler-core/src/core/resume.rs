@@ -14,7 +14,7 @@ use devryan_js_layer::jobs::async_fn;
 use devryan_js_layer::js::{JsStr, Value};
 use devryan_scheduler_policy::{auto_resume, contract, envelope};
 
-use super::{OMap, Op, P, R, Sched, done, error_message, is_terminal, js_max, js_str, num, pol, refuse, task_id, tree, wait, with};
+use super::{OMap, Op, P, R, Sched, done, error_message, is_terminal, js_max, js_min, js_str, num, pol, refuse, task_id, tree, wait, with};
 use crate::value::V;
 
 /// A provider breaker (scheduler.js:278): until, its source, the probing attempt.
@@ -193,6 +193,37 @@ impl Sched {
         self.resume.breakers.borrow().get(&breaker_key(provider, owner))
     }
 
+    fn prune_provider_breaker_locked(&self, provider: &V, owner: &V) -> R<()> {
+        let key = breaker_key(provider, owner);
+        let Some(breaker) = self.resume.breakers.borrow().get(&key) else {
+            return Ok(());
+        };
+        let (probing, until) = {
+            let breaker = breaker.borrow();
+            (breaker.probing.is_some(), breaker.until)
+        };
+        if !probing {
+            let expired = match until {
+                None => true,
+                Some(until) => until <= self.now()?,
+            };
+            if expired {
+                self.resume.breakers.borrow_mut().delete(&key);
+            }
+        }
+        Ok(())
+    }
+
+    fn clear_provider_probe_locked(&self, provider: &V, owner: &V, task: &V) -> R<()> {
+        if let Some(breaker) = self.breaker(provider, owner) {
+            let mut breaker = breaker.borrow_mut();
+            if breaker.probing.as_ref().is_some_and(|(probing, _)| probing.same(task)) {
+                breaker.probing = None;
+            }
+        }
+        self.prune_provider_breaker_locked(provider, owner)
+    }
+
     /// `breakerUntilLocked(providerId, ownerKey)`.
     fn breaker_until_locked(&self, provider: &V, owner: &V) -> R<V> {
         let Some(breaker) = self.breaker(provider, owner) else { return Ok(V::Null) };
@@ -245,7 +276,16 @@ impl Sched {
         let existing = self.resume.breakers.borrow().get(&key);
         match existing {
             Some(breaker) => breaker.borrow_mut().probing = Some((task, since)),
-            None => refuse("a probe on a provider without a breaker, which no recorded case reaches yet"),
+            None => {
+                self.resume.breakers.borrow_mut().insert(
+                    key,
+                    Rc::new(RefCell::new(Breaker {
+                        until: None,
+                        source: V::Null,
+                        probing: Some((task, since)),
+                    })),
+                );
+            }
         }
     }
 
@@ -344,6 +384,11 @@ impl Sched {
 
     /// `commitEnvelopeUpdateLocked(previous, next)` (scheduler.js:969-1000), with no follow-up task.
     pub(super) fn commit_envelope_update_locked(self: &Rc<Self>, previous: V, next: V) -> P {
+        self.commit_envelope_update_with(previous, next, None)
+    }
+
+    /// `commitEnvelopeUpdateLocked(previous, next, followUpTask)` (scheduler.js:969-1000).
+    pub(super) fn commit_envelope_update_with(self: &Rc<Self>, previous: V, next: V, follow_up: Option<V>) -> P {
         let s = self.clone();
         async_fn(async move {
             let id = task_id(&next);
@@ -361,10 +406,28 @@ impl Sched {
             if !previous.get("taskId").same(&next.get("taskId")) || !previous.get("envelopeId").same(&next.get("envelopeId")) {
                 return Err(s.error("result_identity_changed", "result envelope identity is immutable".into()));
             }
+            let created = follow_up.filter(|task| !s.tasks.borrow().has(&task_id(task)));
+            if let Some(created) = &created {
+                s.tasks.borrow_mut().set(task_id(created), created.clone());
+                s.idempotency_index.borrow_mut().insert(
+                    super::index_key(&created.get("rootSessionId"), &created.get("idempotencyKey")),
+                    task_id(created),
+                );
+            }
             s.result_envelopes.borrow_mut().set(id.clone(), next.clone());
-            if s.persist_locked().await.is_err() {
+            if let Err(error) = s.persist_locked().await {
                 // await scheduler.js:987
-                refuse("a failed envelope save (its restore), which no recorded case reaches yet");
+                s.result_envelopes.borrow_mut().set(task_id(&previous), previous.clone());
+                if let Some(created) = &created {
+                    s.tasks.borrow_mut().delete(&task_id(created));
+                    s.idempotency_index
+                        .borrow_mut()
+                        .remove(&super::index_key(&created.get("rootSessionId"), &created.get("idempotencyKey")));
+                }
+                return Err(error);
+            }
+            if let Some(created) = &created {
+                s.queue_task_publication(created)?;
             }
             if let Some(task) = &task {
                 s.queue_task_publication(task)?;
@@ -391,8 +454,22 @@ impl Sched {
 
     /// `commitAutoResumeExhaustedLocked(envelope, reason)` (scheduler.js:1403-1411).
     fn commit_auto_resume_exhausted_locked(self: &Rc<Self>, envelope: V, reason: V) -> P {
-        let _ = (self, envelope, reason);
-        refuse("an exhausted auto-resume, which no recorded case reaches yet")
+        let s = self.clone();
+        async_fn(async move {
+            s.clear_auto_resume_timer(&task_id(&envelope))?;
+            let patch = vec![
+                ("state", V::str("exhausted")),
+                ("reason", reason),
+                ("nextAttemptAt", V::Null),
+                ("target", V::Null),
+            ];
+            let next = s.commit_auto_resume_state_locked(envelope, patch).await?; // await scheduler.js:1405
+            done(next)
+        })
+    }
+
+    fn clear_provider_breaker_locked(&self, provider: &V, owner: &V) {
+        self.resume.breakers.borrow_mut().delete(&breaker_key(provider, owner));
     }
 
     // -------------------------------------------------------------- park, plan, attempt
@@ -427,9 +504,49 @@ impl Sched {
                     || (matches!(prior_state.get("lastAttemptTaskId"), V::Null)
                         && matches!(task.get("idempotencyKey"), V::Str(ref key) if *key == Self::auto_resume_attempt_key(&prior_envelope.as_ref().expect("a prior envelope").get("taskId"), &prior_state))));
             let eligible = pol(auto_resume::is_auto_resume_eligible(&tree(&task), &tree(&envelope)))?;
+            let owner = s.owner_key_for(&task.get("rootSessionId"));
             if continues {
                 // The settlement of a follow-up an attempt started (scheduler.js:1460-1495).
-                refuse("the settlement of an auto-resume follow-up, which no recorded case reaches yet");
+                let prior_envelope = prior_envelope.clone().expect("a prior envelope");
+                if prior_state.get("trigger").is_str("provider_transport") {
+                    // A transport incident carries no evidence about provider quota health.
+                } else if task.get("status").is_str("completed") || !matches!(task.get("firstAssistantPartAt"), V::Null) {
+                    s.clear_provider_breaker_locked(&task.get("providerId"), &owner);
+                } else if devryan_scheduler_policy::retry::is_definite_provider_usage_limit(&tree(&task.get("failureReason"))) {
+                    s.mark_provider_limited_locked(&task.get("providerId"), &owner, &envelope.get("providerResetAt"), V::str("opencode_status"))?;
+                    s.clear_provider_probe_locked(&task.get("providerId"), &owner, &task.get("taskId"))?;
+                } else {
+                    s.clear_provider_probe_locked(&task.get("providerId"), &owner, &task.get("taskId"))?;
+                }
+                s.clear_auto_resume_timer(&task_id(&prior_envelope))?;
+                let mut changes: Vec<(&str, V)> = Vec::new();
+                if matches!(prior_envelope.get("action"), V::Null) {
+                    changes.push(("acknowledgedAt", V::Num(s.now()?)));
+                    changes.push(("action", V::str("retry_in_place")));
+                    changes.push(("followUpTaskId", task.get("taskId")));
+                }
+                let state = if task.get("status").is_str("completed") {
+                    "succeeded"
+                } else if eligible {
+                    "superseded"
+                } else {
+                    "ended"
+                };
+                let revision = num(&prior_state.get("revision"), "revision") + 1.0;
+                changes.push((
+                    "autoResume",
+                    with(
+                        &prior_state,
+                        vec![
+                            ("state", V::str(state)),
+                            ("lastAttemptTaskId", task.get("taskId")),
+                            ("nextAttemptAt", V::Null),
+                            ("revision", V::Num(revision)),
+                        ],
+                    ),
+                ));
+                let updated = with(&prior_envelope, changes);
+                s.commit_envelope_update_locked(prior_envelope, updated).await?; // await scheduler.js:1481
             }
             if !eligible {
                 return done(V::Undef);
@@ -440,17 +557,22 @@ impl Sched {
             let primary = task.get("providerId").same(&origin.get("providerId")) && task.get("modelId").same(&origin.get("modelId"));
             let origin_reset = if primary {
                 envelope.get("providerResetAt")
-            } else {
+            } else if continues {
                 // A backup's rejection keeps what the lineage knew about the origin (scheduler.js:1502-1504).
-                refuse("parking a backup attempt's rejection, which no recorded case reaches yet")
+                prior_state.get("resetAt")
+            } else {
+                V::Null
             };
             let enabled = if prior_state.truthy() {
                 prior_state.get("enabled")
             } else {
                 s.resume_options().default_enabled.clone()
             };
-            // `continues` is refused above, so the initial state inherits no prior.
-            let prior = V::Null;
+            let prior = if continues && (!transport || prior_state.get("trigger").is_str("provider_transport")) {
+                with(&prior_state, vec![("state", V::str("attempting")), ("lastAttemptTaskId", task.get("taskId"))])
+            } else {
+                V::Null
+            };
             let initial = V::from_tree(&pol(auto_resume::initial_auto_resume_state(
                 &Value::Number(at),
                 &tree(&enabled),
@@ -736,8 +858,123 @@ impl Sched {
 
     /// The second exclusive section of runAutoResumeAttempt (scheduler.js:1676-1750).
     fn settle_auto_resume_attempt(self: &Rc<Self>, id: JsStr, generation: V, outcome: V, owner: V, target: V) -> P {
-        let _ = (self, id, generation, outcome, owner, target);
-        refuse("the outcome of an auto-resume attempt, which no recorded case reaches yet (each case refuses acknowledgeResult inside the attempt)")
+        let s = self.clone();
+        async_fn(async move {
+            if s.shut_down.get() {
+                return done(V::Undef);
+            }
+            let previous = s.result_envelopes.borrow().get(&id);
+            let Some(previous) = previous else { return done(V::Undef) };
+            let state = previous.get("autoResume");
+            if !state.truthy() || !state.get("cancelGeneration").same(&generation) {
+                return done(V::Undef);
+            }
+            let kind = outcome.get_opt("outcome");
+            if kind.is_str("started") && !matches!(previous.get("action"), V::Null) {
+                return done(V::Undef);
+            }
+            if !state.get("state").is_str("attempting") {
+                return done(V::Undef);
+            }
+            let at = s.now()?;
+            s.clear_provider_probe_locked(&target, &owner, &V::Str(id.clone()))?;
+            let transport = state.get("trigger").is_str("provider_transport");
+            if transport && kind.is_str("rejected") && outcome.get("code").is_str("backup_unavailable") {
+                s.commit_auto_resume_exhausted_locked(previous, V::str("backup_unavailable")).await?; // await scheduler.js:1686
+                return done(V::Undef);
+            }
+            let attempts = num(&state.get("attemptCount"), "attemptCount");
+            if kind.is_str("deferred") {
+                let retry = match outcome.get("retryAfterMs") {
+                    V::Num(ms) if ms.is_finite() => js_max(0.0, ms),
+                    _ => auto_resume::AUTO_RESUME_HOST_RETRY_MS,
+                };
+                let catalog_unknown =
+                    !transport && state.get("target").get_opt("kind").is_str("backup") && outcome.get("reason").is_str("backup_availability_unknown");
+                let last_error = if catalog_unknown {
+                    let since = if state.get("lastError").get_opt("code").is_str("backup_availability_unknown") {
+                        state.get("lastError").get("at")
+                    } else {
+                        V::Num(at)
+                    };
+                    V::object(vec![
+                        ("code", V::str("backup_availability_unknown")),
+                        ("message", V::str("Backup model availability could not be verified")),
+                        ("at", since),
+                    ])
+                } else {
+                    state.get("lastError")
+                };
+                let replan = catalog_unknown && skip_unverified_backup(&with(&state, vec![("lastError", last_error.clone())]), at);
+                let next = if catalog_unknown {
+                    let reset = match state.get("resetAt") {
+                        V::Num(reset) if reset.is_finite() => reset,
+                        _ => f64::INFINITY,
+                    };
+                    js_min(js_min(at + retry, num(&last_error.get("at"), "lastError.at") + CATALOG_RETRY_WINDOW_MS), reset)
+                } else {
+                    at + retry
+                };
+                let patch = vec![
+                    ("state", V::str(if replan { "planning" } else { "scheduled" })),
+                    ("attemptCount", V::Num(js_max(0.0, attempts - 1.0))),
+                    ("lastError", last_error),
+                    ("nextAttemptAt", if replan { V::Null } else { V::Num(next) }),
+                ];
+                s.commit_auto_resume_state_locked(previous, patch).await?; // await scheduler.js:1704
+                if replan {
+                    s.schedule_auto_resume_planning(id, generation, 0.0)?;
+                } else {
+                    s.schedule_auto_resume_attempt(id, generation, next)?;
+                }
+                return done(V::Undef);
+            }
+            let code = if kind.is_str("started") {
+                V::str("attempt_unacknowledged")
+            } else if matches!(outcome.get_opt("code"), V::Str(ref code) if !code.is_empty()) {
+                outcome.get("code")
+            } else {
+                V::str("attempt_rejected")
+            };
+            let message = if matches!(outcome.get_opt("message"), V::Str(_)) {
+                outcome.get("message")
+            } else {
+                V::str("Auto-resume attempt was rejected by the host")
+            };
+            let last_error = V::object(vec![("code", code), ("message", message), ("at", V::Num(at))]);
+            let failures = num(&state.get("hostFailures"), "hostFailures") + 1.0;
+            if failures >= auto_resume::AUTO_RESUME_MAX_HOST_FAILURES {
+                s.clear_auto_resume_timer(&id)?;
+                let patch = vec![
+                    ("state", V::str("exhausted")),
+                    ("reason", V::str("host_failures")),
+                    ("attemptCount", V::Num(js_max(0.0, attempts - 1.0))),
+                    ("hostFailures", V::Num(failures)),
+                    ("lastError", last_error),
+                    ("nextAttemptAt", V::Null),
+                ];
+                s.commit_auto_resume_state_locked(previous, patch).await?; // await scheduler.js:1727
+                return done(V::Undef);
+            }
+            let next = at + auto_resume::AUTO_RESUME_HOST_RETRY_MS;
+            let replan_backup = kind.is_str("rejected")
+                && (outcome.get("code").is_str("backup_changed") || outcome.get("code").is_str("backup_unavailable"))
+                && state.get("target").get_opt("kind").is_str("backup");
+            let patch = vec![
+                ("state", V::str(if replan_backup { "planning" } else { "scheduled" })),
+                ("attemptCount", V::Num(js_max(0.0, attempts - 1.0))),
+                ("hostFailures", V::Num(failures)),
+                ("lastError", last_error),
+                ("nextAttemptAt", if replan_backup { V::Null } else { V::Num(next) }),
+            ];
+            s.commit_auto_resume_state_locked(previous, patch).await?; // await scheduler.js:1741
+            if replan_backup {
+                s.schedule_auto_resume_planning(id, generation, 0.0)?;
+            } else {
+                s.schedule_auto_resume_attempt(id, generation, next)?;
+            }
+            done(V::Undef)
+        })
     }
 
     // -------------------------------------------------------------- restart

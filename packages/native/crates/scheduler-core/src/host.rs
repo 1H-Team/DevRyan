@@ -169,3 +169,13 @@ pub fn unhandled() {
 pub fn continue_call(c: i64, call: i64) {
     request(obj(vec![("q", Value::string("continue")), c_field(c), ("call", Value::Number(call as f64))]));
 }
+
+/// `controller.abort(reason)` of a signal that crossed: the host aborts its controller (and writes the abort).
+pub fn abort(c: i64, signal: i64, reason: &V) {
+    request(obj(vec![
+        ("q", Value::string("abort")),
+        c_field(c),
+        ("signal", Value::Number(signal as f64)),
+        ("reason", encode(reason)),
+    ]));
+}

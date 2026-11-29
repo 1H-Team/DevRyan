@@ -13,9 +13,14 @@
 //! launch; completion (`finishTask`, `commitTerminalTaskLocked`); `waitForTask`
 //! without a signal or a timeout; `flush`, `inspectDispatchBarrier`,
 //! `shutdown`; grouped submission; the admission retry; auto-resume up to the
-//! host's attempt hook (`core/resume.rs`); the control methods
-//! `setChildSessionId`, `markAccepted`, `readPriorFailureReason` and
-//! `recordProgress`. A branch of these that no recorded case enters is refused. Everything else is refused by name (`host::refuse`): the
+//! host's attempt hook and past it (`core/resume.rs`); the native job proof
+//! store (`core/proofs.rs`) with native segments and their completion;
+//! `acknowledgeResult` (`core/acknowledge.rs`); `cancelTask` for a running
+//! task (`core/cancel.rs`); `readNativeJobInputDispositions` with
+//! `initialize({ loadOnly: true })`; the reads `getTask`, `getResultEnvelope`,
+//! `listTasks`, `listResultEnvelopes`; the control methods
+//! `setChildSessionId`, `markAccepted`, `readPriorFailureReason`,
+//! `recordProgress`, `reserveNativeJobSegment` and `recordNativeJobSegment`. A branch of these that no recorded case enters is refused. Everything else is refused by name (`host::refuse`): the
 //! case is reported not-ported there, with every event before it compared.
 
 use std::cell::{Cell, RefCell};
@@ -26,6 +31,9 @@ use devryan_js_layer::jobs::{self, Promise, Resolution, async_fn};
 use devryan_js_layer::js::{JsStr, Value, number_to_string};
 use devryan_scheduler_policy::{Failure, JsResult, contract, persistence, primitives, transitions};
 
+mod acknowledge;
+mod cancel;
+mod proofs;
 mod resume;
 
 use crate::host;
@@ -48,11 +56,23 @@ pub const PORTED: &[&str] = &[
     "control.readPriorFailureReason",
     "control.recordProgress",
     "autoResume",
+    "nativeJobProofStore",
+    "control.reserveNativeJobSegment",
+    "control.recordNativeJobSegment",
+    "acknowledgeResult",
+    "cancelTask",
+    "readNativeJobInputDispositions",
+    "getTask",
+    "getResultEnvelope",
+    "listTasks",
+    "listResultEnvelopes",
 ];
 
 type P = Promise<V, V>;
 type R<T> = Result<T, V>;
 type Op = Box<dyn FnOnce() -> R<P>>;
+/// Work a commit registers to start once the exclusive section is released (`afterCommit`).
+type Work = Rc<dyn Fn() -> P>;
 
 const ACTIVE_STATUSES: [&str; 2] = ["starting", "running"];
 const PERSISTENCE_STALL_MS: f64 = 300_000.0;
@@ -99,6 +119,68 @@ async fn wait(value: V) -> R<V> {
         V::Promise(promise) => promise.await,
         other => jobs::value::<V, V>(other).await,
     }
+}
+
+/// The JavaScript engine whose job order the core reproduces where engines differ (decision OD3). V8 is
+/// the reference (the product runs the scheduler in Electron's Node); JavaScriptCore only when the host
+/// says so, for a recording made on Bun. Set once per process from `hello`.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum Engine {
+    V8,
+    JavaScriptCore,
+}
+
+thread_local! {
+    static ENGINE: Cell<Engine> = const { Cell::new(Engine::V8) };
+}
+
+pub fn set_engine(engine: Engine) {
+    ENGINE.with(|held| held.set(engine));
+}
+
+fn engine() -> Engine {
+    ENGINE.with(Cell::get)
+}
+
+/// The engine-dependent sites: every place the two engines order jobs differently goes here, and only
+/// here, by name (the list in packages/native/DOCUMENTATION.md is this one).
+pub const ENGINE_DEPENDENT_SITES: &[&str] = &[
+    "scheduler.js:2387 initialize's `.finally(() => { initializePromise = null; })`",
+    "scheduler.js:915 completeNativeJobs' `.finally(() => nativeCompletionActive.delete(taskId))`",
+];
+
+/// `promise.finally(onFinally)` for an `onFinally` that returns no thenable (both engine-dependent
+/// sites): under V8 the specification's three jobs (the job layer's `finally`: `PromiseResolve(result)
+/// .then(thunk)` returned from the callback), under JavaScriptCore one (`finally_plain`).
+fn finally_by_engine(promise: &P, on_finally: impl FnOnce() + 'static) -> P {
+    match engine() {
+        Engine::V8 => promise.finally(move || {
+            on_finally();
+            done(V::Undef)
+        }),
+        Engine::JavaScriptCore => finally_plain(promise, on_finally),
+    }
+}
+
+/// `promise.finally(onFinally)` with an `onFinally` that returns no thenable, as Bun's JavaScriptCore
+/// runs it: one job, as `then` (`value` passed on, a rejection re-thrown).
+fn finally_plain(promise: &P, on_finally: impl FnOnce() + 'static) -> P {
+    let shared = Rc::new(RefCell::new(Some(on_finally)));
+    let again = shared.clone();
+    promise.then(
+        move |value| {
+            if let Some(on_finally) = shared.borrow_mut().take() {
+                on_finally();
+            }
+            done(value)
+        },
+        move |reason| {
+            if let Some(on_finally) = again.borrow_mut().take() {
+                on_finally();
+            }
+            Err(reason)
+        },
+    )
 }
 
 fn done(value: V) -> R<Resolution<V, V>> {
@@ -404,6 +486,17 @@ impl Core {
             "initialize" => sched.initialize_member(args.first().cloned().unwrap_or(V::Undef)),
             "submit" => sched.submit(args.first().cloned().unwrap_or(V::Undef), args.get(1).cloned().unwrap_or(V::Undef)),
             "flush" => Ok(V::Promise(sched.flush())),
+            "cancelTask" => Ok(V::Promise(
+                sched.cancel_task(args.first().cloned().unwrap_or(V::Undef), args.get(1).cloned().unwrap_or(V::Undef)),
+            )),
+            "readNativeJobInputDispositions" => Ok(V::Promise(sched.read_native_job_input_dispositions())),
+            "getTask" => Ok(sched.get_task(&args.first().cloned().unwrap_or(V::Undef))),
+            "getResultEnvelope" => Ok(sched.get_result_envelope(&args.first().cloned().unwrap_or(V::Undef))),
+            "listTasks" => sched.list_tasks(args.first().cloned().unwrap_or(V::Undef)),
+            "listResultEnvelopes" => sched.list_result_envelopes(args.first().cloned().unwrap_or(V::Undef)),
+            "acknowledgeResult" => Ok(V::Promise(
+                sched.acknowledge_result(args.first().cloned().unwrap_or(V::Undef), args.get(1).cloned().unwrap_or(V::Undef)),
+            )),
             "inspectDispatchBarrier" => Ok(V::Promise(sched.inspect_dispatch_barrier(args.first().cloned().unwrap_or(V::Undef)))),
             "shutdown" => Ok(V::Promise(sched.shutdown())),
             "waitForTask" => sched.wait_for_task(args.first().cloned().unwrap_or(V::Undef), args.get(1).cloned().unwrap_or(V::Undef)),
@@ -427,6 +520,16 @@ struct Owner {
 
 pub struct Sched {
     c: i64,
+    abort_timeout_ms: f64,
+    cancellation_promises: RefCell<OMap<P>>,
+    cancellation_owners: RefCell<OMap<Rc<cancel::CancelOwner>>>,
+    acknowledgements: RefCell<OMap<()>>,
+    proofs: proofs::Proofs,
+    after_commit: RefCell<Vec<Work>>,
+    native_completion_active: RefCell<OMap<P>>,
+    native_completion_timers: RefCell<OMap<V>>,
+    native_completion_failures: RefCell<OMap<bool>>,
+    proof_store: bool,
     cursor_read_only: bool,
     resume_options: Option<resume::ResumeOptions>,
     resume: resume::Resume,
@@ -467,7 +570,6 @@ pub struct Sched {
     uncommitted_read: Cell<bool>,
     publication_tail: RefCell<P>,
     recovering: Cell<bool>,
-    last_serialized_bytes: Cell<f64>,
     admission_retry_timer: RefCell<Option<V>>,
     admission_retry_due_at: Cell<Option<f64>>,
     shutdown_promise: RefCell<Option<P>>,
@@ -633,11 +735,19 @@ impl Sched {
         let proof_store = ["loadNativeJobProofShards", "putNativeJobProofShard", "removeNativeJobProofShard"]
             .iter()
             .all(|name| member(name).is_function());
-        if proof_store {
-            refuse("a persistence with native job proof shards (the proof store)");
-        }
+        // The proof store (scheduler.js:290): loaded at initialize, written when a compaction releases proofs.
         Ok(Rc::new(Sched {
             c,
+            abort_timeout_ms,
+            cancellation_promises: RefCell::new(OMap::default()),
+            cancellation_owners: RefCell::new(OMap::default()),
+            acknowledgements: RefCell::new(OMap::default()),
+            proofs: proofs::Proofs::default(),
+            after_commit: RefCell::new(Vec::new()),
+            native_completion_active: RefCell::new(OMap::default()),
+            native_completion_timers: RefCell::new(OMap::default()),
+            native_completion_failures: RefCell::new(OMap::default()),
+            proof_store,
             cursor_read_only,
             resume_options,
             resume: resume::Resume::default(),
@@ -682,7 +792,6 @@ impl Sched {
             uncommitted_read: Cell::new(false),
             publication_tail: RefCell::new(jobs::value(V::Undef)),
             recovering: Cell::new(false),
-            last_serialized_bytes: Cell::new(0.0),
             admission_retry_timer: RefCell::new(None),
             admission_retry_due_at: Cell::new(None),
             shutdown_promise: RefCell::new(None),
@@ -696,24 +805,46 @@ impl Sched {
     fn run_exclusive(self: &Rc<Self>, operation: Op) -> R<P> {
         self.mutation_timing(); // queuedAt, scheduler.js:378
         let shared = Rc::new(RefCell::new(Some(operation)));
-        let make_run = |s: Rc<Sched>, shared: Rc<RefCell<Option<Op>>>| {
+        let registered: Rc<RefCell<Vec<Work>>> = Rc::new(RefCell::new(Vec::new()));
+        let make_run = |s: Rc<Sched>, shared: Rc<RefCell<Option<Op>>>, registered: Rc<RefCell<Vec<Work>>>| {
             move |_: V| -> R<Resolution<V, V>> {
                 let operation = shared.borrow_mut().take().expect("run runs once");
-                Ok(Resolution::Promise(s.clone().exclusive_run(operation)))
+                Ok(Resolution::Promise(s.clone().exclusive_run(operation, registered)))
             }
         };
         let tail = self.mutation_tail.borrow().clone();
         // scheduler.js:393 `mutationTail.then(run, run)`
-        let result = tail.then(make_run(self.clone(), shared.clone()), make_run(self.clone(), shared));
+        let result = tail.then(
+            make_run(self.clone(), shared.clone(), registered.clone()),
+            make_run(self.clone(), shared, registered.clone()),
+        );
         // scheduler.js:394
         *self.mutation_tail.borrow_mut() = result.catch(|_| done(V::Undef));
-        // scheduler.js:402 `void result.then(release, release)`: nothing the ported paths run registers after-commit work.
-        let _ = result.then(|_| done(V::Undef), |_| done(V::Undef));
+        // scheduler.js:395-402 `void result.then(release, release)`: each registered work as
+        // `void Promise.resolve().then(work).catch(warn)`.
+        let release = |s: Rc<Sched>, registered: Rc<RefCell<Vec<Work>>>| {
+            move |_: V| -> R<Resolution<V, V>> {
+                for work in registered.borrow().iter() {
+                    let work = work.clone();
+                    let started = jobs::value::<V, V>(V::Undef).then_ok(move |_| Ok(Resolution::Promise(work())));
+                    let w = s.clone();
+                    let _ = started.catch(move |error| {
+                        w.warn(
+                            "[ManagedOrchestration] After-commit work failed",
+                            V::object(vec![("error", V::Str(error_message(&error)))]),
+                        )?;
+                        done(V::Undef)
+                    });
+                }
+                done(V::Undef)
+            }
+        };
+        let _ = result.then(release(self.clone(), registered.clone()), release(self.clone(), registered));
         Ok(result)
     }
 
     /// `run` of runExclusive (scheduler.js:380-391): the operation awaited, then the `finally`.
-    fn exclusive_run(self: Rc<Self>, operation: Op) -> P {
+    fn exclusive_run(self: Rc<Self>, operation: Op, registered: Rc<RefCell<Vec<Work>>>) -> P {
         async_fn(async move {
             self.mutation_timing(); // startedAt, scheduler.js:381
             let outcome = match operation() {
@@ -722,6 +853,7 @@ impl Sched {
             };
             // finally, scheduler.js:384-390
             self.uncommitted_read.set(false);
+            *registered.borrow_mut() = std::mem::take(&mut *self.after_commit.borrow_mut());
             self.mutation_timing();
             outcome.map(Resolution::Value)
         })
@@ -803,13 +935,42 @@ impl Sched {
                     ),
                 ));
             }
-            // A tombstone and its envelope share one `canonicalRefs` array (persistence.js:51-57), aliasing the
-            // policy's tree result cannot carry: refused before the save that would show it.
-            if has_length(&compaction.get("tombstonedTaskIds")) {
-                refuse("a save that tombstones tasks inline (a tombstone shares its released fields with its envelope)");
+            // A fresh tombstone and its envelope share one `canonicalRefs` array (persistence.js:51-57: both spread
+            // one `released` object); the policy's tree result is put back to that sharing.
+            let tombstoned = compaction.get("tombstonedTaskIds").items();
+            for id in &tombstoned {
+                let state = compaction.get("state");
+                let task = state.get("tasks").items().into_iter().find(|task| task.get("taskId").same(id));
+                let envelope = state
+                    .get("resultEnvelopes")
+                    .items()
+                    .into_iter()
+                    .find(|envelope| envelope.get("taskId").same(id));
+                if let (Some(task), Some(envelope)) = (task, envelope) {
+                    envelope.set("canonicalRefs", task.get("canonicalRefs"));
+                }
             }
-            // scheduler.js:538: no proof store, so no await.
-            let state = compaction.get("state");
+            // scheduler.js:538: proofs are released to their shards only when the compaction names some.
+            let moved = if s.proof_store && has_length(&compaction.get("proofTaskIds")) {
+                s.release_native_job_proofs_locked(compaction.clone()).await?.items() // await scheduler.js:538
+            } else {
+                Vec::new()
+            };
+            let moved_ids: Vec<V> = moved.iter().map(|entry| entry.get("task").get("taskId")).collect();
+            let is_moved = |id: &V| moved_ids.iter().any(|known| known.same(id));
+            let state = if moved_ids.is_empty() {
+                compaction.get("state")
+            } else {
+                let full = compaction.get("state");
+                let tasks = full.get("tasks").items().into_iter().filter(|task| !is_moved(&task.get("taskId"))).collect();
+                let envelopes = full
+                    .get("resultEnvelopes")
+                    .items()
+                    .into_iter()
+                    .filter(|envelope| !is_moved(&envelope.get("taskId")))
+                    .collect();
+                with(&full, vec![("tasks", V::array(tasks)), ("resultEnvelopes", V::array(envelopes))])
+            };
             let started_at = s.now()?;
             let mut due_task: Option<V> = None;
             let committed = s.committed_read_state.borrow().get("tasks").items();
@@ -865,10 +1026,43 @@ impl Sched {
                 refuse("the stalled persistence report");
             }
             saved?;
-            s.last_serialized_bytes
-                .set(js_max(0.0, num(&compaction.get("serializedBytes"), "serializedBytes")));
-            if has_length(&compaction.get("removedTaskIds")) {
-                refuse("a save that removes compacted tasks");
+            // scheduler.js:595 `lastSerializedBytes`: read only by getDiagnostics, which is refused.
+            // scheduler.js:603-616: a released proof leaves the ledger maps.
+            s.settle_moved_proofs(&moved)?;
+            // scheduler.js:619-625: a tombstone saved inline replaces its record and envelope in memory too.
+            let tombstoned: Vec<V> = tombstoned.into_iter().filter(|id| !is_moved(id)).collect();
+            if !tombstoned.is_empty() {
+                for task in state.get("tasks").items() {
+                    if tombstoned.iter().any(|id| id.same(&task.get("taskId"))) {
+                        s.tasks.borrow_mut().set(task_id(&task), clone_task(&task));
+                    }
+                }
+                for envelope in state.get("resultEnvelopes").items() {
+                    if tombstoned.iter().any(|id| id.same(&envelope.get("taskId"))) {
+                        s.result_envelopes.borrow_mut().set(task_id(&envelope), V::from_tree(&tree(&envelope)));
+                    }
+                }
+            }
+            // scheduler.js:626-641: compacted history leaves the maps.
+            for removed in compaction.get("removedTaskIds").items() {
+                let id = js_str(&removed);
+                let task = s.tasks.borrow().get(&id);
+                if let Some(task) = &task {
+                    s.idempotency_index
+                        .borrow_mut()
+                        .remove(&index_key(&task.get("rootSessionId"), &task.get("idempotencyKey")));
+                    s.queue_task_removal_publication(task)?;
+                }
+                s.tasks.borrow_mut().delete(&id);
+                s.result_envelopes.borrow_mut().delete(&id);
+                s.clear_task_timeout(&id)?;
+                s.clear_reconciliation_retry(&id)?;
+                s.clear_auto_resume_timer(&id)?;
+                s.proofs.rehydrated.borrow_mut().delete(&id);
+                s.mark_proof_shard_dirty(&id);
+            }
+            if !s.proofs.dirty.borrow().is_empty() {
+                s.flush_proof_shards_locked().await?; // await scheduler.js:634
             }
             done(V::Undef)
         })
@@ -926,6 +1120,16 @@ impl Sched {
         if self.opt("onBarrierChange").is_function() {
             refuse("options.onBarrierChange (barrier diagnostics)");
         }
+        let publish = |s: Rc<Sched>, event: V| move |_: V| -> R<Resolution<V, V>> { Ok(Resolution::Promise(s.publish_managed_event(event))) };
+        let tail = self.publication_tail.borrow().clone();
+        let next = tail.then(publish(self.clone(), event.clone()), publish(self.clone(), event));
+        *self.publication_tail.borrow_mut() = next;
+        Ok(())
+    }
+
+    /// `queueTaskRemovalPublication(task)` (scheduler.js:447-453).
+    fn queue_task_removal_publication(self: &Rc<Self>, task: &V) -> R<()> {
+        let event = V::from_tree(&pol(contract::to_managed_task_removal_event(&tree(task)))?);
         let publish = |s: Rc<Sched>, event: V| move |_: V| -> R<Resolution<V, V>> { Ok(Resolution::Promise(s.publish_managed_event(event))) };
         let tail = self.publication_tail.borrow().clone();
         let next = tail.then(publish(self.clone(), event.clone()), publish(self.clone(), event));
@@ -1132,6 +1336,11 @@ impl Sched {
 
     /// `readRecovery(task)` (scheduler.js:1825-1835): `await executor.readRecoverableResult(cloneTask(task)) ?? {}`.
     fn read_recovery(self: &Rc<Self>, task: &V) -> P {
+        self.read_recovery_with(task, V::Undef)
+    }
+
+    /// `readRecovery(task, fallback)`: a failed read warns and answers `fallback ?? {}`.
+    fn read_recovery_with(self: &Rc<Self>, task: &V, fallback: V) -> P {
         let s = self.clone();
         let task = task.clone();
         async_fn(async move {
@@ -1146,7 +1355,13 @@ impl Sched {
             match value {
                 Ok(value) if value.is_nullish() => done(V::object(Vec::new())),
                 Ok(value) => done(value),
-                Err(_) => refuse("a failed read of the recoverable result (logger.warn)"),
+                Err(error) => {
+                    s.warn(
+                        "[ManagedOrchestration] Failed to read recoverable task result",
+                        V::object(vec![("taskId", task.get("taskId")), ("error", V::Str(error_message(&error)))]),
+                    )?;
+                    done(if fallback.is_nullish() { V::object(Vec::new()) } else { fallback })
+                }
             }
         })
     }
@@ -1298,27 +1513,31 @@ impl Sched {
             let value = self.member(&options, "loadOnly");
             if value.is_nullish() { false } else { value.truthy() }
         };
-        if load_only {
-            refuse("initialize({ loadOnly: true })");
-        }
-        Ok(V::Promise(self.initialize()?))
+        Ok(V::Promise(self.initialize_with(load_only)?))
     }
 
     /// `initialize()` (scheduler.js:2310-2391), with loadOnly false.
     fn initialize(self: &Rc<Self>) -> R<P> {
+        self.initialize_with(false)
+    }
+
+    /// `initialize({ loadOnly })` (scheduler.js:2310-2391). Dispatch is never
+    /// paused here (the runtime restart and stop fences are refused), so the
+    /// `managed_runtime_restarting` rejection has no case.
+    fn initialize_with(self: &Rc<Self>, load_only: bool) -> R<P> {
         if self.shut_down.get() {
             return Ok(Promise::reject(
                 self.error("scheduler_shut_down", "managed orchestration scheduler is shut down".into()),
             ));
         }
-        if self.initialized.get() && self.activated.get() {
+        if self.initialized.get() && (load_only || self.activated.get()) {
             return Ok(jobs::value(V::Undef));
         }
         if let Some(pending) = self.initialize_promise.borrow().clone() {
             // scheduler.js:2320 `initializePromise.then(() => !loadOnly && !activated ? initialize() : undefined)`
             let s = self.clone();
             return Ok(pending.then_ok(move |_| {
-                if !s.activated.get() {
+                if !load_only && !s.activated.get() {
                     return Ok(Resolution::Promise(s.initialize()?));
                 }
                 done(V::Undef)
@@ -1328,12 +1547,11 @@ impl Sched {
         let first = self.run_exclusive(Box::new(move || Ok(s.initialize_load())))?;
         let s = self.clone();
         // scheduler.js:2336 `.then(async () => { … })`
-        let second = first.then_ok(move |_| Ok(Resolution::Promise(s.initialize_activate())));
+        let second = first.then_ok(move |_| Ok(Resolution::Promise(s.initialize_activate(load_only))));
         let s = self.clone();
         // scheduler.js:2387 `.finally(() => { initializePromise = null; })`
-        let promise = second.finally(move || {
+        let promise = finally_by_engine(&second, move || {
             *s.initialize_promise.borrow_mut() = None;
-            done(V::Undef)
         });
         *self.initialize_promise.borrow_mut() = Some(promise.clone());
         Ok(promise)
@@ -1370,6 +1588,9 @@ impl Sched {
                     s.result_envelopes.borrow_mut().set(task_id(&envelope), V::from_tree(&tree(&envelope)));
                 }
             }
+            if s.proof_store {
+                s.load_native_job_proofs_locked().await?; // await scheduler.js:2333
+            }
             let tasks = s.tasks.borrow().values();
             let envelopes = s.result_envelopes.borrow().values();
             *s.committed_read_state.borrow_mut() = V::object(vec![
@@ -1383,7 +1604,7 @@ impl Sched {
     }
 
     /// The activation after the load (scheduler.js:2336-2386).
-    fn initialize_activate(self: &Rc<Self>) -> P {
+    fn initialize_activate(self: &Rc<Self>, load_only: bool) -> P {
         let s = self.clone();
         async_fn(async move {
             let missing: Vec<V> = s
@@ -1414,6 +1635,9 @@ impl Sched {
                 }))
             }))?;
             persisted.await?; // await scheduler.js:2339
+            if load_only {
+                return done(V::Undef);
+            }
             for task in s.tasks.borrow().values() {
                 s.schedule_operator_stop_expiry(&task)?;
             }
@@ -1442,7 +1666,18 @@ impl Sched {
                         .iter()
                         .any(|segment| segment.get("completion").is_str("pending"))
                 {
-                    refuse("native job completion at initialize (completeNativeJobs)");
+                    let _ = s.complete_native_jobs(task_id(&task));
+                }
+            }
+            // scheduler.js:2381-2383: released proofs with a pending completion.
+            for task in s.native_job_proof_tasks() {
+                if task
+                    .get("nativeJobSegments")
+                    .items()
+                    .iter()
+                    .any(|segment| segment.get("completion").is_str("pending"))
+                {
+                    let _ = s.complete_native_jobs(task_id(&task));
                 }
             }
             for envelope in s.result_envelopes.borrow().values() {
@@ -1499,7 +1734,7 @@ impl Sched {
             let operation: Op = Box::new(move || {
                 let inner = inner.clone();
                 Ok(async_fn(async move {
-                    let next = inner.prepare_submission_locked(input).await?; // await scheduler.js:2552
+                    let next = inner.prepare_submission_locked(input, None).await?; // await scheduler.js:2552
                     if !inner.tasks.borrow().has(&task_id(&next)) {
                         inner.commit_new_task_locked(next.clone()).await?; // await scheduler.js:2553
                     }
@@ -1513,7 +1748,9 @@ impl Sched {
     }
 
     /// `prepareSubmissionLocked(input)` (scheduler.js:2416-2535), with no signal and no authorize hook.
-    fn prepare_submission_locked(self: &Rc<Self>, input: V) -> P {
+    /// `automatic` is `input[AUTO_RESUME_SUBMISSION]` (`{ taskId, generation }`), which only the scheduler's own
+    /// follow-ups carry; those follow-ups (`internal`) may also carry what a host submission is refused for.
+    fn prepare_submission_locked(self: &Rc<Self>, input: V, internal: Option<V>) -> P {
         let s = self.clone();
         async_fn(async move {
             if !matches!(input, V::Obj(_)) {
@@ -1523,8 +1760,25 @@ impl Sched {
             let index = index_key(&input.get("rootSessionId"), &input.get("idempotencyKey"));
             let existing = s.idempotency_index.borrow().get(&index).cloned();
             if let Some(existing) = existing {
-                let task = s.tasks.borrow().get(&existing).unwrap_or(V::Undef);
+                let task = s.find_task(&existing).unwrap_or(V::Undef);
                 return done(clone_task(&task));
+            }
+            // scheduler.js:2427-2434
+            if let Some(automatic) = internal
+                .as_ref()
+                .map(|internal| internal.get("automatic"))
+                .filter(|automatic| automatic.truthy())
+            {
+                let source = s.result_envelopes.borrow().get(&js_str(&automatic.get("taskId")));
+                let fresh = source.is_some_and(|source| {
+                    matches!(source.get("action"), V::Null)
+                        && devryan_scheduler_policy::auto_resume::is_auto_resume_active(&tree(&source))
+                        && source.get("autoResume").get("cancelGeneration").same(&automatic.get("generation"))
+                        && source.get("autoResume").get("state").is_str("attempting")
+                });
+                if !fresh {
+                    refuse("the auto_resume_stale error (no recorded case reaches it)");
+                }
             }
             if !matches!(input.get("allowDuplicate"), V::Bool(true))
                 && !input.get("deadlineClass").is_str("council")
@@ -1545,8 +1799,23 @@ impl Sched {
                     return done(clone_task(&candidate));
                 }
             }
+            // assertManagedReadOnlyAgentSupport(input) (scheduler.js:212-218, provider-capabilities.js:26-29)
             if input.get("readOnly").truthy() {
-                refuse("a read-only submission (supportsManagedReadOnlyAgent)");
+                let agent = match input.get("agent") {
+                    V::Str(text) => {
+                        if text.units().iter().any(|unit| *unit > 0x7f) {
+                            refuse("a read-only submission whose agent is not ASCII (toLowerCase)");
+                        }
+                        String::from_utf16_lossy(js_trim(&text)).to_ascii_lowercase()
+                    }
+                    _ => String::new(),
+                };
+                if agent.is_empty() || agent == "designer" {
+                    return Err(s.error(
+                        "MANAGED_READ_ONLY_AGENT_UNSUPPORTED",
+                        "Designer is implementation-only and cannot be dispatched from Plan Mode. Orchestrator owns design planning and may use Explorer for read-only discovery.".into(),
+                    ));
+                }
             }
             // scheduler.js:2462-2470: a grouped submission is refused while its root's handoff holds the lock.
             // Handoff locks are taken only by confirmAgentHandoff, which this core refuses, so none is held here.
@@ -1564,17 +1833,41 @@ impl Sched {
             {
                 return Err(s.error("mode_lease_conflict", format!("root {} is leased to {} mode", js_str(&root), js_str(&mode))));
             }
-            if input.get("parentTaskId").truthy() {
-                refuse("a submission with a parent task");
+            let parent_id = input.get("parentTaskId");
+            if parent_id.truthy() {
+                let parent = s.tasks.borrow().get(&js_str(&parent_id));
+                let Some(parent) = parent else {
+                    return Err(s.error("parent_not_found", format!("parent task {} was not found", js_str(&parent_id))));
+                };
+                if !parent.get("rootSessionId").same(&input.get("rootSessionId"))
+                    || !parent.get("directory").same(&input.get("directory"))
+                    || !parent.get("mode").same(&input.get("mode"))
+                {
+                    return Err(s.error(
+                        "parent_scope_mismatch",
+                        format!("parent task {} does not belong to the requested root graph", js_str(&parent_id)),
+                    ));
+                }
             }
             let id = s.call_fn(&s.create_task_id, Vec::new())?;
             let id_text = js_str(&id);
             if s.tasks.borrow().has(&id_text) {
-                return Err(s.error("task_id_collision", format!("task ID {} already exists", id_text)));
+                refuse("the task_id_collision error (no recorded case reaches it)");
             }
-            if s.opt("resolveExecutionBackend").is_function() {
-                refuse("options.resolveExecutionBackend");
+            // `...(typeof options.resolveExecutionBackend === 'function' ? { executionBackend: options.resolveExecutionBackend(input) } : {})`
+            let resolve_backend = s.opt("resolveExecutionBackend");
+            if resolve_backend.is_function() && internal.as_ref().is_some_and(|internal| internal.get("automatic").truthy()) {
+                refuse("an automatic follow-up's execution backend (its input carries AUTO_RESUME_SUBMISSION, a symbol key)");
             }
+            let backend = if resolve_backend.is_function() {
+                let backend = s.call_fn(&resolve_backend, vec![input.clone()])?;
+                if matches!(backend, V::Promise(_)) {
+                    refuse("an execution backend resolved asynchronously");
+                }
+                Some(backend)
+            } else {
+                None
+            };
             for key in [
                 "priorTaskId",
                 "transportRecovery",
@@ -1583,11 +1876,11 @@ impl Sched {
                 "taskPrerequisites",
                 "requiredCheckCorrections",
             ] {
-                if !input.get(key).is_nullish() {
+                if internal.is_none() && !input.get(key).is_nullish() {
                     refuse(&format!("a submission with {key}"));
                 }
             }
-            if !matches!(input.get("dispatchObjectiveId"), V::Undef) {
+            if internal.is_none() && !matches!(input.get("dispatchObjectiveId"), V::Undef) {
                 refuse("a submission with dispatchObjectiveId");
             }
             let or = |key: &str, fallback: V| {
@@ -1602,10 +1895,16 @@ impl Sched {
                 .fold(0.0, |sequence, task| js_max(sequence, num(&task.get("sequence"), "sequence")))
                 + 1.0;
             let mut record = Props::new();
+            if let Some(backend) = backend {
+                record.set("executionBackend", backend);
+            }
             record.set("taskId", id);
             record.set("idempotencyKey", input.get("idempotencyKey"));
             record.set("rootSessionId", root);
             record.set("dispatchGroupId", or("dispatchGroupId", V::Null));
+            if !matches!(input.get("dispatchObjectiveId"), V::Undef) {
+                record.set("dispatchObjectiveId", input.get("dispatchObjectiveId"));
+            }
             record.set("dispatchCallId", or("dispatchCallId", V::Null));
             record.set("dispatchWaveId", s.resolve_dispatch_wave_id_locked(&input)?);
             record.set("parentTaskId", or("parentTaskId", V::Null));
@@ -1621,6 +1920,15 @@ impl Sched {
             record.set("variant", or("variant", V::Null));
             record.set("label", input.get("label"));
             record.set("prompt", input.get("prompt"));
+            // The follow-up's records arrive structured-cloned by acknowledgeResult; the tree copy is that clone.
+            if input.get("approvedPlanRef").truthy() {
+                record.set("approvedPlanRef", input.get("approvedPlanRef"));
+            }
+            for key in ["requiredChecks", "taskPrerequisites", "requiredCheckCorrections"] {
+                if has_length(&input.get(key)) {
+                    record.set(key, input.get(key));
+                }
+            }
             record.set("attempt", or("attempt", V::Num(1.0)));
             record.set("priorTaskId", or("priorTaskId", V::Null));
             record.set("executionKind", or("executionKind", V::str("start")));
@@ -1678,11 +1986,17 @@ impl Sched {
         refuse("a dispatch barrier awaiting acknowledgement, which no recorded case reaches yet")
     }
 
-    /// `resolveDispatchWaveIdLocked(input)` (scheduler.js:1095-1104), with no prior task (refused before).
+    /// `resolveDispatchWaveIdLocked(input)` (scheduler.js:1095-1104), a prior task's wave first.
     fn resolve_dispatch_wave_id_locked(&self, input: &V) -> R<V> {
         let wave = input.get("dispatchWaveId");
         if matches!(wave, V::Str(_)) {
             return Ok(wave);
+        }
+        let prior_id = input.get("priorTaskId");
+        if prior_id.truthy()
+            && let Some(prior) = self.tasks.borrow().get(&js_str(&prior_id))
+        {
+            return Ok(prior.get("dispatchWaveId"));
         }
         if input.get("dispatchGroupId").is_nullish() {
             return Ok(V::Null);
@@ -1709,6 +2023,140 @@ impl Sched {
             Some(wave) if !wave.is_nullish() => Ok(wave),
             _ => self.call_fn(&self.create_wave_id, Vec::new()),
         }
+    }
+
+    /// `getTask(taskId)` (scheduler.js:4373-4378).
+    /// The member `readNativeJobInputDispositions()` (scheduler.js:4411-4429).
+    fn read_native_job_input_dispositions(self: &Rc<Self>) -> P {
+        let s = self.clone();
+        async_fn(async move {
+            s.initialize_with(true)?.await?; // await scheduler.js:4414
+            let inner = s.clone();
+            // `return runExclusive(() => { … })`: a synchronous operation, its promise returned unawaited.
+            let operation: Op = Box::new(move || {
+                let mut dispositions = Vec::new();
+                let mut listed = inner.tasks.borrow().values();
+                listed.extend(inner.native_job_proof_tasks());
+                for task in listed {
+                    let id = task_id(&task);
+                    let envelope = inner.find_envelope(&id);
+                    let Some(envelope) = envelope else { continue };
+                    if !task.get("executionBackend").is_str("native-job")
+                        || !is_terminal(&task)
+                        || !task.get("childSessionId").truthy()
+                        || !task.get("leaseToken").truthy()
+                    {
+                        continue;
+                    }
+                    for segment in task.get("nativeJobSegments").items() {
+                        if !segment.get("completion").is_str("done") {
+                            continue;
+                        }
+                        dispositions.push(V::object(vec![
+                            ("taskId", task.get("taskId")),
+                            ("leaseToken", task.get("leaseToken")),
+                            ("rootSessionId", task.get("rootSessionId")),
+                            ("directory", task.get("directory")),
+                            ("sessionID", task.get("childSessionId")),
+                            ("providerId", task.get("providerId")),
+                            ("modelId", task.get("modelId")),
+                            ("agent", task.get("agent")),
+                            ("variant", task.get("variant")),
+                            ("messageID", segment.get("messageID")),
+                            ("jobID", segment.get("jobID")),
+                            ("notificationID", segment.get("notificationID")),
+                            ("envelopeID", envelope.get("envelopeId")),
+                        ]));
+                    }
+                }
+                Ok(jobs::value(V::array(dispositions)))
+            });
+            Ok(Resolution::Promise(s.run_exclusive(operation)?))
+        })
+    }
+
+    fn get_task(&self, id: &V) -> V {
+        let key = if matches!(id, V::Str(_)) { Some(js_str(id)) } else { None };
+        let found = if self.uncommitted_read.get() {
+            self.committed_read_state
+                .borrow()
+                .get("tasks")
+                .items()
+                .into_iter()
+                .find(|task| task.get("taskId").same(id))
+                .or_else(|| {
+                    key.as_ref()
+                        .filter(|key| self.proofs.rehydrated.borrow().has(key))
+                        .and_then(|key| self.tasks.borrow().get(key))
+                })
+        } else {
+            key.as_ref().and_then(|key| self.tasks.borrow().get(key))
+        };
+        let found = found.or_else(|| {
+            key.as_ref()
+                .and_then(|key| self.proofs.entries.borrow().get(key))
+                .map(|entry| entry.get("task"))
+        });
+        clone_task(&found.unwrap_or(V::Undef))
+    }
+
+    /// `getResultEnvelope(taskId)` (scheduler.js:4533-4537).
+    fn get_result_envelope(&self, id: &V) -> V {
+        let key = if matches!(id, V::Str(_)) { Some(js_str(id)) } else { None };
+        let found = if self.uncommitted_read.get() {
+            self.committed_read_state
+                .borrow()
+                .get("resultEnvelopes")
+                .items()
+                .into_iter()
+                .find(|envelope| envelope.get("taskId").same(id))
+        } else {
+            key.as_ref().and_then(|key| self.result_envelopes.borrow().get(key))
+        };
+        let found = found.or_else(|| {
+            key.as_ref()
+                .and_then(|key| self.proofs.entries.borrow().get(key))
+                .map(|entry| entry.get("envelope"))
+        });
+        match found {
+            Some(envelope) => V::from_tree(&tree(&envelope)),
+            None => V::Null,
+        }
+    }
+
+    /// `listTasks({ rootSessionId } = {})` (scheduler.js:4445-4450).
+    fn list_tasks(&self, options: V) -> R<V> {
+        if matches!(options, V::Null) {
+            refuse("listTasks(null) (a TypeError at destructuring)");
+        }
+        let root = options.get_opt("rootSessionId");
+        let mut list: Vec<V> = if self.uncommitted_read.get() {
+            self.committed_read_state.borrow().get("tasks").items()
+        } else {
+            self.tasks.borrow().values()
+        };
+        list.retain(|task| !root.truthy() || task.get("rootSessionId").same(&root));
+        sort_queue(&mut list)?;
+        Ok(V::array(list.iter().map(clone_task).collect()))
+    }
+
+    /// `listResultEnvelopes({ rootSessionId } = {})` (scheduler.js:4538-4543).
+    fn list_result_envelopes(&self, options: V) -> R<V> {
+        if matches!(options, V::Null) {
+            refuse("listResultEnvelopes(null) (a TypeError at destructuring)");
+        }
+        let root = options.get_opt("rootSessionId");
+        let mut list: Vec<V> = if self.uncommitted_read.get() {
+            self.committed_read_state.borrow().get("resultEnvelopes").items()
+        } else {
+            self.result_envelopes.borrow().values()
+        };
+        list.retain(|envelope| !root.truthy() || envelope.get("rootSessionId").same(&root));
+        list.sort_by(|left, right| {
+            let order = num(&left.get("sequence"), "sequence") - num(&right.get("sequence"), "sequence");
+            order.partial_cmp(&0.0).unwrap_or(std::cmp::Ordering::Equal)
+        });
+        Ok(V::array(list.iter().map(|envelope| V::from_tree(&tree(envelope))).collect()))
     }
 
     /// `launchCommittedTask(task)` (scheduler.js:2536-2547).
@@ -1783,6 +2231,11 @@ impl Sched {
             for id in ids {
                 s.clear_auto_resume_timer(&id)?;
             }
+            for timer in s.native_completion_timers.borrow().values() {
+                s.cancel(timer)?;
+            }
+            s.native_completion_timers.borrow_mut().clear();
+            s.native_completion_failures.borrow_mut().clear();
             s.clear_admission_retry()?;
             let error = s.error("scheduler_shut_down", "managed orchestration scheduler is shut down".into());
             let waiters: Vec<Vec<devryan_js_layer::jobs::Resolvers<V, V>>> = s.task_waiters.borrow_mut().drain().map(|(_, list)| list).collect();
@@ -1958,6 +2411,7 @@ impl Sched {
                     && let Some(current) = current
                     && current.get("status").is_str("starting")
                     && current.get("leaseToken").same(&task.get("leaseToken"))
+                    && !self.cancellation_owners.borrow().has(&task_id(task))
                 {
                     self.launch_task(task)?;
                 }
@@ -1979,7 +2433,7 @@ impl Sched {
                 .borrow()
                 .values()
                 .into_iter()
-                .filter(|task| task.get("status").is_str("queued"))
+                .filter(|task| task.get("status").is_str("queued") && !s.cancellation_owners.borrow().has(&task_id(task)))
                 .collect();
             sort_queue(&mut queued)?;
             let mut active_count = 0.0;
@@ -2079,6 +2533,11 @@ impl Sched {
     /// `finishTask(taskId, leaseToken, result, fallbackStatus)` (scheduler.js:1131-1187), with no settlement
     /// owner and no expected stop request.
     fn finish_task(self: &Rc<Self>, id: JsStr, lease: V, result: V, fallback: &'static str) -> P {
+        self.finish_task_owned(id, lease, result, fallback, None)
+    }
+
+    /// finishTask with its settlement owner (a cancellation's).
+    fn finish_task_owned(self: &Rc<Self>, id: JsStr, lease: V, result: V, fallback: &'static str, owner: Option<Rc<cancel::CancelOwner>>) -> P {
         let s = self.clone();
         async_fn(async move {
             if s.shut_down.get() {
@@ -2087,7 +2546,7 @@ impl Sched {
             let changed = Rc::new(Cell::new(false));
             let inner = s.clone();
             let flag = changed.clone();
-            let operation: Op = Box::new(move || Ok(inner.finish_task_locked(id, lease, result, fallback, flag)));
+            let operation: Op = Box::new(move || Ok(inner.finish_task_locked(id, lease, result, fallback, flag, owner)));
             s.run_exclusive(operation)?.await?; // await scheduler.js:1134
             if changed.get() && !s.recovering.get() {
                 s.clone().pump().await?; // await scheduler.js:1186
@@ -2097,7 +2556,15 @@ impl Sched {
     }
 
     /// The exclusive operation of finishTask (scheduler.js:1134-1185).
-    fn finish_task_locked(self: &Rc<Self>, id: JsStr, lease: V, result: V, fallback: &'static str, changed: Rc<Cell<bool>>) -> P {
+    fn finish_task_locked(
+        self: &Rc<Self>,
+        id: JsStr,
+        lease: V,
+        result: V,
+        fallback: &'static str,
+        changed: Rc<Cell<bool>>,
+        settlement: Option<Rc<cancel::CancelOwner>>,
+    ) -> P {
         let s = self.clone();
         async_fn(async move {
             let previous = s.tasks.borrow().get(&id);
@@ -2106,6 +2573,26 @@ impl Sched {
                 return done(V::Undef);
             }
             if contract::has_pending_operator_stop(&tree(&previous)) {
+                return done(V::Undef);
+            }
+            // scheduler.js:1141-1146: a cancellation owns the settlement of its lease.
+            let owner = s.cancellation_owners.borrow().get(&id);
+            let same_owner = match (&owner, &settlement) {
+                (Some(owner), Some(settlement)) => Rc::ptr_eq(owner, settlement),
+                (None, None) => true,
+                _ => false,
+            };
+            if settlement.is_some() && !same_owner {
+                return done(V::Undef);
+            }
+            if let Some(owner) = &owner
+                && owner.lease.same(&lease)
+                && !same_owner
+            {
+                let mut deferred = owner.deferred.borrow_mut();
+                if deferred.is_none() {
+                    *deferred = Some((result.clone(), fallback));
+                }
                 return done(V::Undef);
             }
             let field = |key: &str| {
@@ -2155,6 +2642,9 @@ impl Sched {
             let reset = if matches!(reset, V::Num(at) if at.is_finite()) { reset } else { V::Null };
             s.commit_terminal_task_locked(previous, next.clone(), field("resumable").truthy(), reset)
                 .await?; // await scheduler.js:1171
+            if let Some(settlement) = &settlement {
+                settlement.committed.set(true);
+            }
             changed.set(true);
             // try { await parkAutoResumeLocked(next) } catch (error) { logger.warn?.(…) } (scheduler.js:1177-1184)
             if let Err(error) = s.park_auto_resume(next, 0.0).await {
@@ -2172,9 +2662,24 @@ impl Sched {
     fn commit_terminal_task_locked(self: &Rc<Self>, previous: V, next: V, resumable: bool, reset: V) -> P {
         let s = self.clone();
         async_fn(async move {
-            if has_length(&next.get("nativeJobSegments")) {
-                refuse("a terminal commit with native job segments");
-            }
+            // scheduler.js:841: every segment's completion becomes pending unless it is set.
+            let next = if has_length(&next.get("nativeJobSegments")) {
+                let segments = next
+                    .get("nativeJobSegments")
+                    .items()
+                    .iter()
+                    .map(|segment| {
+                        let completion = segment.get("completion");
+                        with(
+                            segment,
+                            vec![("completion", if completion.is_nullish() { V::str("pending") } else { completion })],
+                        )
+                    })
+                    .collect();
+                with(&next, vec![("nativeJobSegments", V::array(segments))])
+            } else {
+                next
+            };
             let same = |key: &JsStr| {
                 let key = key.to_string_lossy();
                 previous.get(&key).same(&next.get(&key))
@@ -2225,6 +2730,15 @@ impl Sched {
             s.clear_task_timeout(&id)?;
             s.clear_starting_lease(&id)?;
             s.clear_reconciliation_retry(&id)?;
+            if next
+                .get("nativeJobSegments")
+                .items()
+                .iter()
+                .any(|segment| segment.get("completion").is_str("pending"))
+            {
+                let (w, task) = (s.clone(), id.clone());
+                s.after_commit.borrow_mut().push(Rc::new(move || w.complete_native_jobs(task.clone())));
+            }
             if s.tasks.borrow().has(&id) {
                 s.queue_task_publication(&next)?;
             }
@@ -2232,6 +2746,116 @@ impl Sched {
             // notifyResultCollectionWaiters: no collection waiter exists (those waits are not ported, and refused).
             done(V::Undef)
         })
+    }
+
+    /// `completeNativeJobs(taskId)` (scheduler.js:886-917), with no released proofs (their store paths are refused).
+    fn complete_native_jobs(self: &Rc<Self>, id: JsStr) -> P {
+        if let Some(active) = self.native_completion_active.borrow().get(&id) {
+            return active;
+        }
+        if self.shut_down.get() || !self.opt("acknowledgeNativeJob").is_function() {
+            return jobs::value(V::Undef);
+        }
+        let s = self.clone();
+        let key = id.clone();
+        // `Promise.resolve().then(async () => { try { … } catch { … } })`
+        let work = jobs::value::<V, V>(V::Undef).then_ok(move |_| {
+            Ok(Resolution::Promise(async_fn(async move {
+                let attempt: R<()> = async {
+                    let task = s.find_task(&key);
+                    let envelope = s.find_envelope(&key);
+                    let (Some(task), Some(envelope)) = (task, envelope) else { return Ok(()) };
+                    if !is_terminal(&task) {
+                        return Ok(());
+                    }
+                    for segment in task.get("nativeJobSegments").items() {
+                        if !segment.get("completion").is_str("pending") {
+                            continue;
+                        }
+                        let acknowledge = s.opt("acknowledgeNativeJob");
+                        let input = V::object(vec![
+                            ("task", clone_task(&task)),
+                            ("segment", V::from_props(segment.spread())),
+                            ("envelopeID", envelope.get("envelopeId")),
+                        ]);
+                        wait(s.call_fn(&acknowledge, vec![input])?).await?; // await scheduler.js:895
+                        let (inner, wanted, lease) = (s.clone(), key.clone(), task.get("leaseToken"));
+                        let notification = segment.get("notificationID");
+                        let operation: Op = Box::new(move || {
+                            Ok(async_fn(async move {
+                                if inner.shut_down.get() {
+                                    return done(V::Undef);
+                                }
+                                inner.rehydrate_native_job_proof_locked(&wanted);
+                                let current = inner.tasks.borrow().get(&wanted);
+                                let Some(current) = current else { return done(V::Undef) };
+                                if !current.get("leaseToken").same(&lease) {
+                                    return done(V::Undef);
+                                }
+                                let rows = current
+                                    .get("nativeJobSegments")
+                                    .items()
+                                    .iter()
+                                    .map(|row| {
+                                        if row.get("notificationID").same(&notification) {
+                                            with(row, vec![("completion", V::str("done"))])
+                                        } else {
+                                            row.clone()
+                                        }
+                                    })
+                                    .collect();
+                                let next = with(&current, vec![("nativeJobSegments", V::array(rows))]);
+                                inner.commit_task_update_locked(current, next, false).await?; // await scheduler.js:902
+                                done(V::Undef)
+                            }))
+                        });
+                        s.run_exclusive(operation)?.await?; // await scheduler.js:896
+                    }
+                    Ok(())
+                }
+                .await;
+                match attempt {
+                    Ok(()) => {
+                        s.native_completion_failures.borrow_mut().delete(&key);
+                    }
+                    Err(error) => {
+                        // catch, scheduler.js:905-914: warn once per task, retry in 5 s.
+                        if !s.native_completion_failures.borrow().has(&key) {
+                            s.native_completion_failures.borrow_mut().set(key.clone(), true);
+                            let code = error.get_opt("code");
+                            let valid = matches!(&code, V::Str(text) if {
+                                let units = text.units();
+                                units.len() >= 2 && units.len() <= 101 && (0x61..=0x7a).contains(&units[0])
+                                    && units[1..].iter().all(|unit| (0x61..=0x7a).contains(unit) || (0x30..=0x39).contains(unit) || *unit == 0x5f)
+                            });
+                            let code = if valid { code } else { V::str("native_managed_job_completion_pending") };
+                            let _ = s.warn(
+                                "[ManagedOrchestration] Native job completion remains pending",
+                                V::object(vec![("taskId", V::Str(key.clone())), ("code", code)]),
+                            );
+                        }
+                        if !s.shut_down.get() && !s.native_completion_timers.borrow().has(&key) {
+                            let (w, task) = (s.clone(), key.clone());
+                            let callback = V::func("", move |_| {
+                                w.native_completion_timers.borrow_mut().delete(&task);
+                                let _ = w.complete_native_jobs(task.clone());
+                                Ok(V::Undef)
+                            });
+                            let timer = s.set_timer(callback, 5_000.0)?;
+                            s.native_completion_timers.borrow_mut().set(key.clone(), timer);
+                        }
+                    }
+                }
+                done(V::Undef)
+            })))
+        });
+        let (s, key) = (self.clone(), id.clone());
+        // scheduler.js:915 `.finally(() => nativeCompletionActive.delete(taskId))`: a boolean, no thenable.
+        let work = finally_by_engine(&work, move || {
+            s.native_completion_active.borrow_mut().delete(&key);
+        });
+        self.native_completion_active.borrow_mut().set(id, work.clone());
+        work
     }
 
     /// `launchTask(task)` (scheduler.js:1760-1797).
@@ -2252,16 +2876,21 @@ impl Sched {
             }
             let current = s.tasks.borrow().get(&launch_id);
             let Some(current) = current else { return done(V::Undef) };
-            if !current.get("leaseToken").same(&lease) || is_terminal(&current) {
+            if !current.get("leaseToken").same(&lease) || is_terminal(&current) || s.cancellation_owners.borrow().has(&launch_id) {
                 return done(V::Undef);
             }
+            // scheduler.js:1770-1782: resume, retryInPlace (retry or recover in place) or start.
             let kind = task.get("executionKind");
-            if kind.is_str("resume") || kind.is_str("retry_in_place") || kind.is_str("recover_in_place") {
-                refuse("a launch that resumes or retries in place");
-            }
-            let method = s.member(&s.executor, "start");
+            let name = if kind.is_str("resume") {
+                "resume"
+            } else if kind.is_str("retry_in_place") || kind.is_str("recover_in_place") {
+                "retryInPlace"
+            } else {
+                "start"
+            };
+            let method = s.member(&s.executor, name);
             if !method.is_function() {
-                refuse("a launch without executor.start (the logged failure)");
+                refuse("a launch without its executor method (the caught Error)");
             }
             // try, scheduler.js:1766-1784
             let attempt: R<()> = async {
@@ -2303,6 +2932,29 @@ impl Sched {
         ] {
             props.set(name, V::func(name, move |_| refuse(&format!("the control method {name}"))));
         }
+        let (s, task, token) = (self.clone(), id.clone(), lease.clone());
+        props.set(
+            "reserveNativeJobSegment",
+            V::func("reserveNativeJobSegment", move |args| {
+                Ok(V::Promise(s.reserve_native_job_segment(
+                    task.clone(),
+                    token.clone(),
+                    args.first().cloned().unwrap_or(V::Undef),
+                )))
+            }),
+        );
+        let (s, task, token) = (self.clone(), id.clone(), lease.clone());
+        props.set(
+            "recordNativeJobSegment",
+            V::func("recordNativeJobSegment", move |args| {
+                Ok(V::Promise(s.record_native_job_segment(
+                    task.clone(),
+                    token.clone(),
+                    args.first().cloned().unwrap_or(V::Undef),
+                    args.get(1).cloned().unwrap_or(V::Undef),
+                )))
+            }),
+        );
         let (s, task) = (self.clone(), id.clone());
         // readPriorFailureReason keeps its place (scheduler.js:1231), after the two segment methods.
         props.set(
@@ -2345,6 +2997,103 @@ impl Sched {
             }),
         );
         V::from_props(props)
+    }
+
+    /// `control.reserveNativeJobSegment(segment)` (scheduler.js:1201-1214).
+    fn reserve_native_job_segment(self: &Rc<Self>, id: JsStr, lease: V, segment: V) -> P {
+        let s = self.clone();
+        async_fn(async move {
+            let inner = s.clone();
+            let operation: Op = Box::new(move || {
+                Ok(async_fn(async move {
+                    let previous = inner.tasks.borrow().get(&id);
+                    let Some(previous) = previous else { return done(V::Bool(false)) };
+                    if inner.shut_down.get()
+                        || !previous.get("leaseToken").same(&lease)
+                        || is_terminal(&previous)
+                        || inner.cancellation_owners.borrow().has(&id)
+                    {
+                        return done(V::Bool(false));
+                    }
+                    let segments = previous.get("nativeJobSegments");
+                    let message = segment.get("messageID");
+                    if let Some(existing) = segments.items().into_iter().find(|row| row.get("messageID").same(&message)) {
+                        let same = ["jobID", "notificationID"].iter().all(|key| existing.get(key).same(&segment.get(key)));
+                        return done(V::Bool(same));
+                    }
+                    let mut list = segments.items();
+                    list.push(V::object(vec![
+                        ("jobID", segment.get("jobID")),
+                        ("notificationID", segment.get("notificationID")),
+                        ("messageID", message),
+                        ("state", V::str("reserved")),
+                    ]));
+                    let next = with(&previous, vec![("nativeJobSegments", V::array(list))]);
+                    pol(devryan_scheduler_policy::leaves::validate_managed_native_job_segments(
+                        &tree(&next.get("nativeJobSegments")),
+                        &tree(&next.get("executionBackend")),
+                    ))?;
+                    inner.commit_task_update_locked(previous, next, false).await?; // await scheduler.js:1212
+                    done(V::Bool(true))
+                }))
+            });
+            let result = s.run_exclusive(operation)?.await?; // await scheduler.js:1202
+            done(result)
+        })
+    }
+
+    /// `control.recordNativeJobSegment(messageID, state)` (scheduler.js:1215-1228).
+    fn record_native_job_segment(self: &Rc<Self>, id: JsStr, lease: V, message: V, state: V) -> P {
+        let s = self.clone();
+        async_fn(async move {
+            let inner = s.clone();
+            let operation: Op = Box::new(move || {
+                Ok(async_fn(async move {
+                    let previous = inner.tasks.borrow().get(&id);
+                    let Some(previous) = previous else { return done(V::Bool(false)) };
+                    if inner.shut_down.get() || !previous.get("leaseToken").same(&lease) || is_terminal(&previous) {
+                        return done(V::Bool(false));
+                    }
+                    let segments = previous.get("nativeJobSegments").items();
+                    let Some(current) = segments.iter().find(|row| row.get("messageID").same(&message)) else {
+                        return Err(V::error("TypeError", "Native job segment was not reserved", Props::new()));
+                    };
+                    let from = current.get("state");
+                    let allowed: &[&str] = match &from {
+                        V::Str(text) if *text == "reserved" => &["prepared", "uncertain", "cancelled"],
+                        V::Str(text) if *text == "prepared" => &["accepted", "uncertain", "cancelled"],
+                        V::Str(text) if *text == "uncertain" => &["accepted", "cancelled"],
+                        V::Str(text) if *text == "accepted" || *text == "cancelled" => &[],
+                        _ => refuse("a native job segment in an unknown state (the JavaScript throws reading its allowed list)"),
+                    };
+                    if !from.same(&state) && !allowed.iter().any(|name| state.is_str(name)) {
+                        return Err(V::error("TypeError", "Invalid native job segment transition", Props::new()));
+                    }
+                    if from.same(&state) {
+                        return done(V::Bool(true));
+                    }
+                    let list = segments
+                        .iter()
+                        .map(|row| {
+                            if row.get("messageID").same(&message) {
+                                with(row, vec![("state", state.clone())])
+                            } else {
+                                row.clone()
+                            }
+                        })
+                        .collect();
+                    let next = with(&previous, vec![("nativeJobSegments", V::array(list))]);
+                    pol(devryan_scheduler_policy::leaves::validate_managed_native_job_segments(
+                        &tree(&next.get("nativeJobSegments")),
+                        &tree(&next.get("executionBackend")),
+                    ))?;
+                    inner.commit_task_update_locked(previous, next, false).await?; // await scheduler.js:1226
+                    done(V::Bool(true))
+                }))
+            });
+            let result = s.run_exclusive(operation)?.await?; // await scheduler.js:1216
+            done(result)
+        })
     }
 
     /// `control.setChildSessionId(childSessionId)` (scheduler.js:1256-1273).
@@ -2552,6 +3301,43 @@ mod tests {
         ] {
             assert_eq!(normalise(prompt), expected, "{prompt:?}");
         }
+    }
+
+    /// The engine-dependent `finally` (OD3), measured as the engines measure it: on one settled promise, a
+    /// `then` and a `finally(() => {}).then(…)`, with a microtask counter spinning. The same program in
+    /// JavaScript gives a lag of 3 on Node (the finally's three jobs, the specification's) and 1 on Bun.
+    #[test]
+    fn finally_takes_three_jobs_under_v8_and_one_under_javascriptcore() {
+        let queues = jobs::Jobs::new(Rc::new(|| {}));
+        jobs::install(queues.clone());
+        let lag = |engine: Engine| -> i64 {
+            set_engine(engine);
+            let tick = Rc::new(Cell::new(0_i64));
+            fn spin(tick: Rc<Cell<i64>>) {
+                if tick.get() < 20 {
+                    tick.set(tick.get() + 1);
+                    jobs::queue_microtask(move || spin(tick));
+                }
+            }
+            let settled: P = jobs::value(V::Undef);
+            let (by_then, by_finally) = (Rc::new(Cell::new(-1_i64)), Rc::new(Cell::new(-1_i64)));
+            let (t, at) = (tick.clone(), by_then.clone());
+            let _ = settled.then_ok(move |_| {
+                at.set(t.get());
+                done(V::Undef)
+            });
+            let (t, at) = (tick.clone(), by_finally.clone());
+            let _ = finally_by_engine(&settled, || {}).then_ok(move |_| {
+                at.set(t.get());
+                done(V::Undef)
+            });
+            spin(tick);
+            jobs::checkpoint();
+            set_engine(Engine::V8);
+            by_finally.get() - by_then.get()
+        };
+        assert_eq!(lag(Engine::V8), 3);
+        assert_eq!(lag(Engine::JavaScriptCore), 1);
     }
 
     #[test]

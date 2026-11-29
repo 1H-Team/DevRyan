@@ -1,0 +1,302 @@
+//! Cancellation (`scheduler.js:1189-1198`, `2577-2728`, `2820-2852`):
+//! `cancelTask` and `cancelSingleTask`, the cancellation owner that holds a
+//! task's settlement while its abort runs, the abort raced against
+//! `abortTimeoutMs`, and the owner's release. Every await is marked
+//! `// await scheduler.js:N`.
+
+use std::cell::{Cell, RefCell};
+use std::rc::Rc;
+
+use devryan_js_layer::jobs::{self, Promise, Resolution, async_fn};
+use devryan_js_layer::js::JsStr;
+use devryan_scheduler_policy::contract;
+
+use super::{Op, P, R, Sched, clone_task, done, error_message, is_terminal, js_str, refuse, tree};
+use crate::value::{Props, Signal, SignalData, V};
+
+/// A cancellation owner (`{ leaseToken, deferred, committed }`).
+pub struct CancelOwner {
+    pub lease: V,
+    pub deferred: RefCell<Option<(V, &'static str)>>,
+    pub committed: Cell<bool>,
+}
+
+/// The options of `cancelSingleTask`, defaulted as its destructuring does.
+#[derive(Clone)]
+struct CancelOptions {
+    reason: V,
+    termination_intent: V,
+    terminal_status: V,
+    resumable_on_unconfirmed_abort: bool,
+    expected_timeout_at: V,
+}
+
+fn new_signal() -> V {
+    V::Signal(Signal(Rc::new(SignalData {
+        id: Cell::new(0),
+        aborted: Cell::new(false),
+    })))
+}
+
+impl Sched {
+    /// `controller.abort(reason)`.
+    fn abort_signal(&self, signal: &V, reason: V) {
+        let V::Signal(signal) = signal else { return };
+        if signal.0.aborted.replace(true) {
+            return;
+        }
+        if signal.0.id.get() != 0 {
+            crate::host::abort(self.c, signal.0.id.get(), &reason);
+        }
+    }
+
+    /// The member `cancelTask(taskId, cancelOptions = {})` (scheduler.js:2838-2852).
+    pub(super) fn cancel_task(self: &Rc<Self>, id: V, options: V) -> P {
+        let s = self.clone();
+        async_fn(async move {
+            s.ensure_initialized().await?; // await scheduler.js:2839
+            let options = if matches!(options, V::Undef) { V::object(Vec::new()) } else { options };
+            if !matches!(options, V::Obj(_)) {
+                refuse("cancelTask with options that are not a plain object");
+            }
+            if options.get("cascade").truthy() {
+                refuse("a cascading cancel (collectDescendants)");
+            }
+            if options.get("nativeSettled").truthy() {
+                refuse("a cancel of a natively settled task (nativeSettled)");
+            }
+            let or = |key: &str, fallback: V| {
+                let value = options.get(key);
+                if matches!(value, V::Undef) { fallback } else { value }
+            };
+            let parsed = CancelOptions {
+                reason: or("reason", V::str("Cancelled by parent orchestrator")),
+                termination_intent: or("terminationIntent", V::Null),
+                terminal_status: or("terminalStatus", V::str("aborted")),
+                resumable_on_unconfirmed_abort: or("resumableOnUnconfirmedAbort", V::Bool(false)).truthy(),
+                expected_timeout_at: options.get("expectedTimeoutAt"),
+            };
+            let task = s.cancel_single_task(js_str(&id), parsed).await?; // await scheduler.js:2841
+            done(task)
+        })
+    }
+
+    /// `cancelSingleTask(taskId, options)` (scheduler.js:2598-2728).
+    fn cancel_single_task(self: &Rc<Self>, id: JsStr, options: CancelOptions) -> P {
+        let s = self.clone();
+        async_fn(async move {
+            if s.cancellation_promises.borrow().has(&id) {
+                refuse("a second cancel while the first still runs (no recorded case reaches it)");
+            }
+            let owner: Rc<RefCell<Option<Rc<CancelOwner>>>> = Rc::new(RefCell::new(None));
+            let cancellation = s.cancellation(id.clone(), options, owner.clone());
+            s.cancellation_promises.borrow_mut().set(id.clone(), cancellation.clone());
+            let outcome = cancellation.clone().await; // await scheduler.js:2721
+            // finally, scheduler.js:2722-2725
+            let held = owner.borrow().clone();
+            let released = s.release_cancellation_owner(id.clone(), held).await; // await scheduler.js:2723
+            if s.cancellation_promises.borrow().get(&id).is_some_and(|current| current.same(&cancellation)) {
+                s.cancellation_promises.borrow_mut().delete(&id);
+            }
+            released?;
+            done(outcome?)
+        })
+    }
+
+    /// The cancellation itself (scheduler.js:2610-2717).
+    fn cancellation(self: &Rc<Self>, id: JsStr, options: CancelOptions, owner_slot: Rc<RefCell<Option<Rc<CancelOwner>>>>) -> P {
+        let s = self.clone();
+        async_fn(async move {
+            s.ensure_initialized().await?; // await scheduler.js:2611
+            let (inner, key, opts, slot) = (s.clone(), id.clone(), options.clone(), owner_slot.clone());
+            let operation: Op = Box::new(move || {
+                Ok(async_fn(async move {
+                    let current = inner.tasks.borrow().get(&key);
+                    let Some(current) = current else { return done(V::Undef) };
+                    let timed = matches!(opts.expected_timeout_at, V::Undef) || current.get("timeoutAt").same(&opts.expected_timeout_at);
+                    if !is_terminal(&current) && timed {
+                        if contract::has_pending_operator_stop(&tree(&current)) && !opts.termination_intent.is_str("user_stopped") {
+                            refuse("the operator_stop_pending error (no recorded case reaches it)");
+                        }
+                        let owner = Rc::new(CancelOwner {
+                            lease: current.get("leaseToken"),
+                            deferred: RefCell::new(None),
+                            committed: Cell::new(false),
+                        });
+                        inner.cancellation_owners.borrow_mut().set(key.clone(), owner.clone());
+                        *slot.borrow_mut() = Some(owner);
+                        if opts.termination_intent.is_str("user_stopped") {
+                            refuse("a user stop through cancel (its operator stop record and hidden draw)");
+                        }
+                    }
+                    done(current)
+                }))
+            });
+            let task = s.run_exclusive(operation)?.await?; // await scheduler.js:2614
+            if task.is_nullish() {
+                refuse("the task_not_found error (no recorded case reaches it)");
+            }
+            if !matches!(options.expected_timeout_at, V::Undef) {
+                refuse("a cancel with expectedTimeoutAt (no recorded case reaches it)");
+            }
+            if is_terminal(&task) {
+                refuse("cancelling a terminal task (no recorded case reaches it)");
+            }
+            let owner = owner_slot.borrow().clone().expect("an owner for a live task");
+            if task.get("status").is_str("queued") {
+                refuse("cancelling a queued task (no recorded case reaches it)");
+            }
+            // A live task: its executor aborts, raced against abortTimeoutMs (scheduler.js:2662-2683).
+            let fallback = s.last_recovery(&task)?;
+            let signal = new_signal();
+            let mut abort_result = V::Null;
+            let mut abort_failure: Option<JsStr> = None;
+            let raced: R<V> = async {
+                let abort = s.member(&s.executor, "abort");
+                let argument = V::object(vec![("signal", signal.clone())]);
+                let pending = s.call_fn(&abort, vec![clone_task(&task), argument])?;
+                let (timer_signal, timeout_ms, me) = (signal.clone(), s.abort_timeout_ms, s.clone());
+                let on_timeout = move || {
+                    me.abort_signal(
+                        &timer_signal,
+                        V::error("Error", format!("Managed task abort exceeded {}ms", js_str(&V::Num(timeout_ms))), Props::new()),
+                    )
+                };
+                s.race_abort_with_timeout(pending, Rc::new(on_timeout)).await // await scheduler.js:2667
+            }
+            .await;
+            match raced {
+                Ok(outcome) => {
+                    if outcome.get("timedOut").truthy() {
+                        abort_failure = Some(JsStr::from(format!(
+                            "Provider abort did not settle within {}ms",
+                            js_str(&V::Num(s.abort_timeout_ms))
+                        )));
+                    } else if outcome.get("error").truthy() {
+                        refuse("an abort that rejected (no recorded case reaches it)");
+                    } else {
+                        abort_result = outcome.get("value");
+                    }
+                }
+                Err(error) => abort_failure = Some(error_message(&error)),
+            }
+            let recovery = s.read_recovery_with(&task, fallback).await?; // await scheduler.js:2685
+            let preview = recovery.get("recoverablePreview");
+            let preview = if matches!(preview, V::Str(_)) { preview } else { V::str("") };
+            let refs = recovery.get("canonicalRefs");
+            let refs = if refs.is_array() { refs.array_map_spread() } else { V::array(Vec::new()) };
+            let confirmed = abort_failure.as_ref().is_none_or(|text| text.is_empty()) && !matches!(abort_result.get_opt("aborted"), V::Bool(false));
+            if !confirmed {
+                let cleanup = match &abort_failure {
+                    Some(text) if !text.is_empty() => V::Str(text.clone()),
+                    _ => refuse("an abort the provider answered unconfirmed (no recorded case reaches it)"),
+                };
+                s.warn(
+                    "[ManagedOrchestration] Provider abort cleanup was not confirmed",
+                    V::object(vec![
+                        ("taskId", V::Str(id.clone())),
+                        ("primaryReason", options.reason.clone()),
+                        ("cleanupFailure", cleanup),
+                    ]),
+                )?;
+            }
+            let partial = match recovery.get("partial") {
+                V::Bool(partial) => partial,
+                _ => preview.truthy() || !refs.items().is_empty(),
+            };
+            let resumable = recovery.get("resumable").truthy() || (options.resumable_on_unconfirmed_abort && !confirmed && task.get("childSessionId").truthy());
+            // A user stop is refused above, so `terminationIntent` is never spread here.
+            let result = vec![
+                ("status", if confirmed { options.terminal_status.clone() } else { V::str("interrupted") }),
+                ("failureReason", options.reason.clone()),
+                ("partial", V::Bool(partial)),
+                ("recoverablePreview", preview),
+                ("canonicalRefs", refs),
+                ("resumable", V::Bool(resumable)),
+            ];
+            s.finish_task_owned(id.clone(), task.get("leaseToken"), V::object(result), "failed", Some(owner))
+                .await?; // await scheduler.js:2697
+            let current = s.tasks.borrow().get(&id);
+            let Some(current) = current else {
+                refuse("a cancelled running task that left the ledger")
+            };
+            done(clone_task(&current))
+        })
+    }
+
+    /// `raceAbortWithTimeout(abortPromise, onTimeout)` (scheduler.js:2577-2596).
+    fn race_abort_with_timeout(self: &Rc<Self>, pending: V, on_timeout: Rc<dyn Fn()>) -> P {
+        let s = self.clone();
+        async_fn(async move {
+            let (timeout, resolve_timeout) = Promise::<V, V>::with_resolvers();
+            let fired = resolve_timeout.clone();
+            let callback = V::func("", move |_| {
+                fired.fulfill(V::object(vec![("timedOut", V::Bool(true))]));
+                on_timeout();
+                Ok(V::Undef)
+            });
+            let timer = s.set_timer(callback, s.abort_timeout_ms)?;
+            // `Promise.resolve(abortPromise).then((value) => ({ value }), (error) => ({ error }))`
+            let source = match pending {
+                V::Promise(promise) => promise,
+                other => jobs::value(other),
+            };
+            let settled = source.then(
+                |value| Ok(Resolution::Value(V::object(vec![("value", value)]))),
+                |error| Ok(Resolution::Value(V::object(vec![("error", error)]))),
+            );
+            let winner = Promise::race(vec![Resolution::Promise(settled), Resolution::Promise(timeout)]);
+            let outcome = winner.await; // await scheduler.js:2586
+            // finally, scheduler.js:2593-2595
+            s.cancel(timer)?;
+            done(outcome?)
+        })
+    }
+
+    /// `lastRecovery(task)` (scheduler.js:1837-1840).
+    fn last_recovery(&self, task: &V) -> R<V> {
+        let read = self.member(&self.executor, "getLastRecoverableResult");
+        if read.is_nullish() {
+            return Ok(V::object(Vec::new()));
+        }
+        match self.call_fn(&read, vec![clone_task(task)]) {
+            Ok(value) if value.is_nullish() => Ok(V::object(Vec::new())),
+            Ok(V::Promise(_)) => refuse("a last recoverable result answered asynchronously (structuredClone of a promise throws)"),
+            Ok(value) => match value.to_tree() {
+                Ok(data) => Ok(V::from_tree(&data)),
+                Err(_) => Ok(V::object(Vec::new())),
+            },
+            Err(_) => Ok(V::object(Vec::new())),
+        }
+    }
+
+    /// `releaseCancellationOwner(taskId, owner)` (scheduler.js:1189-1198).
+    fn release_cancellation_owner(self: &Rc<Self>, id: JsStr, owner: Option<Rc<CancelOwner>>) -> P {
+        let s = self.clone();
+        async_fn(async move {
+            let Some(owner) = owner else { return done(V::Undef) };
+            let deferred: Rc<RefCell<Option<(V, &'static str)>>> = Rc::new(RefCell::new(None));
+            let (inner, key, held, out) = (s.clone(), id.clone(), owner.clone(), deferred.clone());
+            // `runExclusive(() => { … })`: the operation returns a value, which run's await takes in one job.
+            let operation: Op = Box::new(move || {
+                let current = inner.cancellation_owners.borrow().get(&key);
+                if current.is_some_and(|current| Rc::ptr_eq(&current, &held)) {
+                    inner.cancellation_owners.borrow_mut().delete(&key);
+                    if !held.committed.get() {
+                        *out.borrow_mut() = held.deferred.borrow().clone();
+                    }
+                }
+                Ok(jobs::value(V::Undef))
+            });
+            s.run_exclusive(operation)?.await?; // await scheduler.js:1191
+            let deferred = deferred.borrow().clone();
+            if deferred.is_some() {
+                refuse("a settlement the cancellation owner deferred (no recorded case reaches it)");
+            }
+            if !s.shut_down.get() && !s.recovering.get() && s.tasks.borrow().get(&id).is_some_and(|task| task.get("status").is_str("queued")) {
+                refuse("a pump after the release of a queued task's cancellation (no recorded case reaches it)");
+            }
+            done(V::Undef)
+        })
+    }
+}

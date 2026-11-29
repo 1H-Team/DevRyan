@@ -189,6 +189,12 @@ fn encode_in(value: &V, seen: &mut HashSet<i64>) -> Value {
         }
         V::Host(reference) => tag("h", vec![("id", Value::Number(reference.id as f64))]),
         V::Opaque(id, _) => tag("x", vec![("id", Value::Number(*id as f64))]),
+        V::Signal(signal) => {
+            if signal.0.id.get() == 0 {
+                signal.0.id.set(next_id());
+            }
+            tag("g", vec![("id", Value::Number(signal.0.id.get() as f64))])
+        }
         V::Promise(_) => crate::host::refuse("a promise inside a value that crosses to the host"),
         V::Func(func) => {
             let id = id_of(value);

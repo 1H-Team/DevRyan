@@ -7,22 +7,24 @@
 // answers with a line that is no JSON makes the case `different` by
 // `candidate-process` and the run exits 1; and the run's judgement on fixed
 // results (every case reproduced: 0; one refused: 2; one different: 1;
-// nothing: 2). The Rust candidate's own run is the manual command in
+// nothing: 2); the engine is taken from the recording's header, and a
+// recording that names none is refused before any process starts. The Rust candidate's own run is the manual command in
 // docs/TESTING.md (no CI lane builds it).
 import assert from 'node:assert/strict';
+import { readFileSync, writeFileSync } from 'node:fs';
 import path from 'node:path';
 import { after, before, test } from 'node:test';
 import { fileURLToPath } from 'node:url';
 import { withDeadline } from './bounded.mjs';
 import { recordQuick } from './closure.mjs';
-import { judgeProcessRun, runProcess } from './process-run.mjs';
+import { judgeProcessRun, RecordingEngineError, recordingEngine, runProcess } from './process-run.mjs';
 import { createScratch } from './record.mjs';
 import { prepareCopy } from './replay.mjs';
-import { EXIT } from './trace.mjs';
+import { EXIT, readContainer } from './trace.mjs';
 
 const HERE = path.dirname(fileURLToPath(import.meta.url));
 const FAKE = path.join(HERE, 'toy', 'process-fake.mjs');
-const TESTS = 3;
+const TESTS = 4;
 const DEADLINE_MS = 120_000;
 const scratch = createScratch('scheduler-conformance-process-candidate-test');
 let passed = 0;
@@ -69,5 +71,18 @@ test('the run\'s judgement: 0 only when every case was judged and none differs',
   assert.equal(judgeProcessRun([result('reproduced'), result('not-ported'), result('different')]).code, EXIT.fail);
   assert.equal(judgeProcessRun([]).code, EXIT.inconclusive);
   assert.equal(judgeProcessRun([result('partial')]).code, EXIT.inconclusive);
+  passed += 1;
+});
+
+test('the engine comes from the recording; a recording that names none is refused', async () => {
+  const [file] = files;
+  assert.equal(recordingEngine(readContainer(readFileSync(file, 'utf8')).header, file), 'javascriptcore');
+  assert.throws(() => recordingEngine({}, 'a header'), RecordingEngineError);
+  assert.throws(() => recordingEngine({ bun: '' }, 'a header'), RecordingEngineError);
+  const [head, ...rest] = readFileSync(file, 'utf8').split('\n');
+  const { bun: _bun, ...without } = JSON.parse(head);
+  const stripped = path.join(scratch.dir, 'no-engine.ndjson');
+  writeFileSync(stripped, [JSON.stringify(without), ...rest].join('\n'));
+  await assert.rejects(runProcess({ files: [stripped], copyDir, command: process.execPath, args: [FAKE, 'refuse'] }), RecordingEngineError);
   passed += 1;
 });

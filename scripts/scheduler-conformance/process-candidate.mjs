@@ -16,7 +16,9 @@
 // while it waits for an answer, so a request is answered only after the
 // requests it caused (a port call made while a member runs, an option read).
 //
-//   to the process:   hello {protocol, version}
+//   to the process:   hello {protocol, version, engine?}   engine: the JavaScript engine whose job order the
+//                                                     recording has, `v8` or `javascriptcore` (decision OD3);
+//                                                     the process takes V8 when it is absent
 //                     construct {c, args}             the factory, call 0
 //                     call {c, call, member, args}    a member of construction c's scheduler
 //                     invoke {c, call, fn, args}      a function it handed out (control, callback, timer)
@@ -32,6 +34,7 @@
 //                     settle {c, call, outcome, value}  a member's promise settled (its own observer)
 //                     answered {c, port, outcome}     a port's promise settled (its own observer)
 //                     unhandled {c}                   a rejection nothing handled
+//                     abort {c, signal, reason}       the process aborts one of its signals that crossed
 //                     continue {c, call}              that reaction's job: the host delivers the input placed there
 //                     refuse {c, detail}              what it does not reproduce: the case is not-ported
 //   a fatal error of the process:  {x: message}
@@ -45,7 +48,8 @@
 // array (`id`, own members in order), `r` an object already crossed (`id`),
 // `e` an error (`id`, `cls`, `message`, own members), `f` a function of the
 // process (`id`, `name`), `h` a stand-in of the host (`id`, kind `k`), `s` the
-// construction's scheduler, `x` a value the process cannot hold (`id`, `what`).
+// construction's scheduler, `g` an abort signal of the process (`id`), `x` a
+// value the process cannot hold (`id`, `what`).
 // An object keeps one id for good (the host's negative, the process's
 // positive), so identity crosses both ways; content crosses whole each time
 // and is written into the one live object in place.
@@ -160,11 +164,11 @@ const FACTORIES = ['createTaskId', 'createLeaseToken', 'createWaveId'];
  * A `makeCandidate` for the replayer (replay.mjs `replayCase`): each case gets
  * its own process `command args`, which must speak the protocol above.
  */
-export function processCandidate({ command, args = [], deadlineMs = DEFAULT_DEADLINE_MS }) {
-  return (context) => createProcessCandidate({ ...context, command, args, deadlineMs });
+export function processCandidate({ command, args = [], deadlineMs = DEFAULT_DEADLINE_MS, engine = undefined }) {
+  return (context) => createProcessCandidate({ ...context, command, args, deadlineMs, engine });
 }
 
-export function createProcessCandidate({ host, names, rawOf, clock, sites = null, exports = {}, exportName = 'createManagedTaskScheduler', savedState = null, command, args = [], deadlineMs = DEFAULT_DEADLINE_MS }) {
+export function createProcessCandidate({ host, names, rawOf, clock, sites = null, exports = {}, exportName = 'createManagedTaskScheduler', savedState = null, command, args = [], deadlineMs = DEFAULT_DEADLINE_MS, engine = undefined }) {
   const errorClasses = { ManagedOrchestrationError: exports.ManagedOrchestrationError };
   const channel = openChannel({ command, args, deadlineMs });
   const insts = new Map();
@@ -172,6 +176,7 @@ export function createProcessCandidate({ host, names, rawOf, clock, sites = null
   const idOf = new WeakMap(); // live object -> id
   const standIns = new Map(); // id -> { kind, construction, name, key, supplied }
   const stubs = new Map(); // process function id -> its stub
+  const signals = new Map(); // process signal id -> its AbortController
   let hostIds = 0;
   let running = 0;
   let scheduled = false;
@@ -207,6 +212,7 @@ export function createProcessCandidate({ host, names, rawOf, clock, sites = null
     const known = idOf.get(value);
     if (known !== undefined && standIns.has(known)) { const record = standIns.get(known); return { $: 'h', id: known, k: record.kind, ...(record.name !== undefined ? { name: record.name } : {}), ...(record.key !== undefined ? { key: record.key } : {}) }; }
     if (known !== undefined && stubs.get(known) === value) return { $: 'f', id: known };
+    if (known !== undefined && signals.get(known)?.signal === value) return { $: 'g', id: known };
     if (typeof value === 'function') {
       const raw = rawOf.get(value);
       if (raw !== undefined && raw !== value) return encode(raw, seen);
@@ -253,6 +259,12 @@ export function createProcessCandidate({ host, names, rawOf, clock, sites = null
         return byId.get(wire.id);
       }
       case 's': return instOf(construction).scheduler;
+      case 'g': {
+        // An abort signal of the process: a real controller's, so the host watches it as it watches the scheduler's.
+        let held = signals.get(wire.id);
+        if (!held) { held = new AbortController(); signals.set(wire.id, held); register(held.signal, wire.id); }
+        return held.signal;
+      }
       case 'f': {
         let stub = stubs.get(wire.id);
         if (!stub) {
@@ -329,6 +341,12 @@ export function createProcessCandidate({ host, names, rawOf, clock, sites = null
         return null;
       }
       case 'unhandled': host.unhandled += 1; return null;
+      case 'abort': {
+        const held = signals.get(request.signal);
+        if (!held) throw new CandidateProcessError(`an abort of signal ${request.signal}, which never crossed`);
+        held.abort(decode(request.reason, c));
+        return null;
+      }
       case 'continue': {
         const inst = instOf(c);
         const deliver = inst.continuations.get(request.call);
@@ -575,7 +593,7 @@ export function createProcessCandidate({ host, names, rawOf, clock, sites = null
 
   // ---------------------------------------------------------------- the start
 
-  const hello = channel.exchange({ t: 'hello', protocol: PROTOCOL, version: PROTOCOL_VERSION }, onRequest).r;
+  const hello = channel.exchange({ t: 'hello', protocol: PROTOCOL, version: PROTOCOL_VERSION, ...(engine ? { engine } : {}) }, onRequest).r;
   if (hello?.protocol !== PROTOCOL || hello?.version !== PROTOCOL_VERSION) {
     channel.close();
     throw new CandidateProcessError(`${command} speaks ${JSON.stringify(hello)}, not ${PROTOCOL} ${PROTOCOL_VERSION}`);
