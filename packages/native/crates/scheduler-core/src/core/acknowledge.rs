@@ -38,7 +38,10 @@ impl Sched {
                 refuse("acknowledgeResult with options that are not a plain object");
             }
             let key = js_str(&id);
-            // assertNotRemoving(findTask(taskId)): no session removal fence is ever held here (removal is refused).
+            // assertNotRemoving(findTask(taskId)) (scheduler.js:3428)
+            if let Some(task) = s.find_task(&key) {
+                s.assert_not_removing(&task)?;
+            }
             let action = options.get("action");
             let identity = options.get("acknowledgementIdentity");
             let valid_identity = match &identity {
@@ -68,8 +71,8 @@ impl Sched {
                 refuse("an acknowledgement while the same one is pending (no recorded case reaches it)");
             }
             let promise = s.acknowledge(key.clone(), action.clone(), identity.clone(), generation, options, handoff);
-            // `acknowledgementPromises.set(key, promise)`: only its presence is read (a second one is refused).
-            s.acknowledgements.borrow_mut().insert(key.clone(), ());
+            // `acknowledgementPromises.set(key, { action, acknowledgementIdentity, promise })`: a second one is refused.
+            s.acknowledgements.borrow_mut().insert(key.clone(), promise.clone());
             let outcome = promise.await; // await scheduler.js:3709
             // finally, scheduler.js:3710-3712
             s.acknowledgements.borrow_mut().remove(&key);
@@ -81,8 +84,16 @@ impl Sched {
     fn acknowledge(self: &Rc<Self>, key: JsStr, action: V, identity: V, generation: V, options: V, handoff: bool) -> P {
         let s = self.clone();
         async_fn(async move {
-            if s.proofs.entries.borrow().has(&key) {
-                refuse("acknowledging a released native job proof");
+            // A released proof answers its disposition read-only; only a pending one moves back for the commit.
+            let proof = s.proofs.entries.borrow().get(&key);
+            if let Some(proof) = &proof {
+                if is_one(&action, &FOLLOW_UPS) {
+                    return Err(s.error("result_not_found", format!("managed task result {key} was released by retention")));
+                }
+                if !matches!(proof.get("envelope").get("action"), V::Null) {
+                    refuse("a released proof's disposition answered read-only (no recorded case reaches it)");
+                }
+                refuse("a released proof moved back for its disposition (rehydration; no recorded case reaches it)");
             }
             let envelope = s.result_envelopes.borrow().get(&key);
             let source = s.tasks.borrow().get(&key);
@@ -99,7 +110,30 @@ impl Sched {
                 ));
             }
             if action.is_str("continue") && super::has_length(&source.get("requiredChecks")) {
-                refuse("continuing a result with required checks (options.inspectRequiredChecks)");
+                // `await options.inspectRequiredChecks?.(cloneTask(sourceTask))`
+                let inspect = s.opt("inspectRequiredChecks");
+                let answered = if inspect.is_nullish() {
+                    V::Undef
+                } else {
+                    s.call_fn(&inspect, vec![clone_task(&source)])?
+                };
+                let verification = super::wait(answered).await?; // await scheduler.js:3484
+                if !verification.get_opt("ready").truthy() {
+                    let remaining = verification.get_opt("remaining");
+                    let list = if remaining.is_nullish() { source.get("requiredChecks") } else { remaining };
+                    let names: Vec<String> = list
+                        .items()
+                        .iter()
+                        .map(|check| {
+                            let name = check.get("name");
+                            if name.is_nullish() { String::new() } else { js_str(&name).to_string_lossy() }
+                        })
+                        .collect();
+                    return Err(s.error(
+                        "required_verification_pending",
+                        format!("Required verification remains incomplete: {}", names.join(", ")),
+                    ));
+                }
             }
             if !matches!(generation, V::Null)
                 && (!auto_resume::is_auto_resume_active(&tree(&envelope)) || !envelope.get("autoResume").get("cancelGeneration").same(&generation))

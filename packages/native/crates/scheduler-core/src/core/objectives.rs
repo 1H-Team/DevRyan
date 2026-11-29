@@ -246,15 +246,22 @@ impl Sched {
                     removed_tasks.push(task);
                 }
             }
-            for task in s.native_job_proof_tasks() {
+            let mut removed_proofs = Vec::new();
+            for entry in s.proofs.entries.borrow().values() {
+                let task = entry.get("task");
                 if task.get("directory").same(&directory)
                     && pol(leaves::requires_managed_native_input_disposition(&tree(&task)))?
                     && (listed(&task.get("rootSessionId")) || listed(&task.get("childSessionId")))
+                    && task
+                        .get("nativeJobSegments")
+                        .items()
+                        .iter()
+                        .all(|segment| segment.get("completion").is_str("done"))
                 {
-                    refuse("a session removal disposing released native job proofs (no recorded case reaches it)");
+                    removed_proofs.push(entry);
                 }
             }
-            if removed.is_empty() && removed_tasks.is_empty() {
+            if removed.is_empty() && removed_tasks.is_empty() && removed_proofs.is_empty() {
                 return done(V::object(vec![("removed", V::Num(0.0))]));
             }
             let previous: Vec<Option<V>> = removed_tasks.iter().map(|task| s.result_envelopes.borrow().get(&task_id(task))).collect();
@@ -269,8 +276,20 @@ impl Sched {
                     .borrow_mut()
                     .remove(&index_key(&task.get("rootSessionId"), &task.get("idempotencyKey")));
             }
+            for entry in &removed_proofs {
+                let task = entry.get("task");
+                let id = task_id(&task);
+                s.delete_native_job_proof(&id);
+                s.proofs.disposing.borrow_mut().set(id, entry.clone());
+                s.idempotency_index
+                    .borrow_mut()
+                    .remove(&index_key(&task.get("rootSessionId"), &task.get("idempotencyKey")));
+            }
             if let Err(error) = s.persist_locked().await {
                 // await scheduler.js:4058
+                for entry in &removed_proofs {
+                    s.proofs.disposing.borrow_mut().delete(&task_id(&entry.get("task")));
+                }
                 for (key, record) in removed {
                     s.objective_checks.borrow_mut().set(key, record);
                 }
@@ -284,11 +303,19 @@ impl Sched {
                         .borrow_mut()
                         .insert(index_key(&task.get("rootSessionId"), &task.get("idempotencyKey")), id);
                 }
+                for entry in &removed_proofs {
+                    s.set_native_job_proof(entry.clone());
+                    let task = entry.get("task");
+                    s.idempotency_index
+                        .borrow_mut()
+                        .insert(index_key(&task.get("rootSessionId"), &task.get("idempotencyKey")), task_id(&task));
+                }
                 return Err(error);
             }
-            for task in &removed_tasks {
-                let id = task_id(task);
+            for task in removed_tasks.iter().cloned().chain(removed_proofs.iter().map(|entry| entry.get("task"))) {
+                let id = task_id(&task);
                 s.proofs.rehydrated.borrow_mut().delete(&id);
+                s.proofs.disposing.borrow_mut().delete(&id);
                 s.mark_proof_shard_dirty(&id);
             }
             s.flush_proof_shards_locked().await?; // await scheduler.js:4077
@@ -470,10 +497,14 @@ impl Sched {
                 Some(key) => s.commit_objective_checks_locked(key, Some(previous.clone()), next).await?, // await scheduler.js:4131
                 None => s.commit_task_update_locked(previous.clone(), next, true).await?,                // await scheduler.js:4132
             };
-            let observer = s.opt("onRequiredCheckReceipt");
             for receipt in &updates {
-                if !observer.is_nullish() {
-                    let report = V::object(vec![("task", clone_task(&previous)), ("receipt", clone(receipt))]);
+                // `try { options.onRequiredCheckReceipt?.({ task: cloneTask(previous), … }) } catch {}`: an objective's
+                // record has no canonicalRefs, so its cloneTask throws a TypeError there and the observer is not called.
+                let observer = s.opt("onRequiredCheckReceipt");
+                if !observer.is_nullish()
+                    && let Some(task) = super::clone_task_checked(&previous)
+                {
+                    let report = V::object(vec![("task", task), ("receipt", clone(receipt))]);
                     let _ = s.call_fn(&observer, vec![report]);
                 }
             }
@@ -499,5 +530,119 @@ impl Sched {
             ]);
         }
         V::Null
+    }
+
+    /// The member `correctRequiredCheck(taskId, correction, authority)` (scheduler.js:4282-4300): the host runner's
+    /// correction, its authority marked by the module symbol `required-check-correction`.
+    pub(super) fn correct_required_check(self: &Rc<Self>, id: V, correction: V, authority: V) -> P {
+        let s = self.clone();
+        async_fn(async move {
+            let marked = !authority.is_nullish() && s.member_symbol(&authority, "required-check-correction").same(&V::Bool(true));
+            if !marked || !s.member(&authority, "recheck").is_function() {
+                return Err(type_error("Host runner correction authority required"));
+            }
+            s.ensure_initialized().await?; // await scheduler.js:4284
+            let inner = s.clone();
+            let operation: Op = Box::new(move || {
+                Ok(async_fn(async move {
+                    let (key, task) = inner.check_owner(&id)?;
+                    let differs = |task_key: &str, authority_key: &str| !task.get(task_key).same(&inner.member(&authority, authority_key));
+                    let mismatch = differs("rootSessionId", "rootSessionId")
+                        || differs("directory", "directory")
+                        || if key.is_some() {
+                            differs("objectiveId", "objectiveId")
+                        } else {
+                            let objective = task.get("dispatchObjectiveId");
+                            let objective = if objective.is_nullish() { task.get("dispatchGroupId") } else { objective };
+                            !objective.same(&inner.member(&authority, "objectiveId"))
+                                && !(task.get("dispatchObjectiveId").is_nullish()
+                                    && !task.get("dispatchGroupId").is_nullish()
+                                    && task.get("dispatchGroupId").same(&inner.member(&authority, "legacyDispatchGroupId")))
+                        };
+                    if mismatch {
+                        return Err(inner.error("task_scope_mismatch", "Check belongs to another objective".into()));
+                    }
+                    let recheck = inner.member(&authority, "recheck");
+                    wait(inner.call_fn(&recheck, Vec::new())?).await?; // await scheduler.js:4295
+                    let corrected = V::from_tree(&pol(checks::apply_check_correction(
+                        &tree(&task.get("requiredChecks")),
+                        &tree(&task.get("requiredCheckReceipts")),
+                        &tree(&task.get("requiredCheckCorrections")),
+                        &tree(&correction),
+                    ))?);
+                    let next = super::with(
+                        &task,
+                        vec![
+                            ("requiredChecks", corrected.get("checks")),
+                            ("requiredCheckReceipts", corrected.get("receipts")),
+                            ("requiredCheckCorrections", corrected.get("history")),
+                        ],
+                    );
+                    inner.commit_check_owner(key.clone(), task, next.clone()).await?; // await scheduler.js:4298
+                    done(if key.is_some() { V::from_tree(&tree(&next)) } else { clone_task(&next) })
+                }))
+            });
+            Ok(Resolution::Promise(s.run_exclusive(operation)?))
+        })
+    }
+
+    /// The member `waiveRequiredChecks(taskId, receipts, authority)` (scheduler.js:4302-4317): the user's waiver,
+    /// its authority marked by the module symbol `user-check-waiver`.
+    pub(super) fn waive_required_checks(self: &Rc<Self>, id: V, receipts: V, authority: V) -> P {
+        let s = self.clone();
+        async_fn(async move {
+            let marked = !authority.is_nullish() && s.member_symbol(&authority, "user-check-waiver").same(&V::Bool(true));
+            if !marked {
+                return Err(type_error("Authenticated user waiver authority required"));
+            }
+            s.ensure_initialized().await?; // await scheduler.js:4304
+            let inner = s.clone();
+            let operation: Op = Box::new(move || {
+                Ok(async_fn(async move {
+                    let (key, task) = inner.check_owner(&id)?;
+                    pol(checks::validate_required_check_receipts(&tree(&receipts), &tree(&task.get("requiredChecks"))))?;
+                    let list = receipts.items();
+                    if list.is_empty() || list.iter().any(|receipt| !receipt.get("status").is_str("waived")) {
+                        return Err(type_error("User waiver receipts required"));
+                    }
+                    let recheck = inner.member(&authority, "recheck");
+                    wait(inner.call_fn(&recheck, Vec::new())?).await?; // await scheduler.js:4312
+                    let names: Vec<V> = list.iter().map(|receipt| receipt.get("name")).collect();
+                    let mut next_receipts: Vec<V> = task
+                        .get("requiredCheckReceipts")
+                        .items()
+                        .into_iter()
+                        .filter(|receipt| !names.iter().any(|name| name.same(&receipt.get("name"))))
+                        .collect();
+                    next_receipts.extend(V::from_tree(&tree(&receipts)).items());
+                    let next = super::with(&task, vec![("requiredCheckReceipts", V::array(next_receipts))]);
+                    inner.commit_check_owner(key.clone(), task, next.clone()).await?; // await scheduler.js:4315
+                    done(if key.is_some() { V::from_tree(&tree(&next)) } else { clone_task(&next) })
+                }))
+            });
+            Ok(Resolution::Promise(s.run_exclusive(operation)?))
+        })
+    }
+
+    /// `rootScope`, `key` and `task` of the two check members: an objective's checks by its scope, or a task by its ID.
+    fn check_owner(&self, id: &V) -> R<(Option<JsStr>, V)> {
+        let key = if matches!(id, V::Obj(_)) { Some(objective_key(id)?) } else { None };
+        let task = match &key {
+            Some(key) => self.objective_checks.borrow().get(key),
+            None if matches!(id, V::Str(_)) => self.tasks.borrow().get(&super::js_str(id)),
+            None => None,
+        };
+        match task {
+            Some(task) => Ok((key, task)),
+            None => Err(self.error("task_not_found", "Managed task not found".into())),
+        }
+    }
+
+    /// `if (rootScope) await commitObjectiveChecksLocked(key, task, next); else await commitTaskUpdateLocked(task, next)`.
+    fn commit_check_owner(self: &Rc<Self>, key: Option<JsStr>, task: V, next: V) -> P {
+        match key {
+            Some(key) => self.commit_objective_checks_locked(key, Some(task), next),
+            None => self.commit_task_update_locked(task, next, true),
+        }
     }
 }

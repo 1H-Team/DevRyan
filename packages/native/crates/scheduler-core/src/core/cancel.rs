@@ -23,12 +23,14 @@ pub struct CancelOwner {
 
 /// The options of `cancelSingleTask`, defaulted as its destructuring does.
 #[derive(Clone)]
-struct CancelOptions {
-    reason: V,
-    termination_intent: V,
-    terminal_status: V,
-    resumable_on_unconfirmed_abort: bool,
-    expected_timeout_at: V,
+pub(super) struct CancelOptions {
+    pub(super) reason: V,
+    pub(super) termination_intent: V,
+    pub(super) terminal_status: V,
+    pub(super) resumable_on_unconfirmed_abort: bool,
+    pub(super) expected_timeout_at: V,
+    /// `nativeSettled`: a session removal's settlement, whose native side already stopped (core/removal.rs).
+    pub(super) native_settled: bool,
 }
 
 pub(super) fn new_signal() -> V {
@@ -62,9 +64,6 @@ impl Sched {
             if options.get("cascade").truthy() {
                 refuse("a cascading cancel (collectDescendants)");
             }
-            if options.get("nativeSettled").truthy() {
-                refuse("a cancel of a natively settled task (nativeSettled)");
-            }
             let or = |key: &str, fallback: V| {
                 let value = options.get(key);
                 if matches!(value, V::Undef) { fallback } else { value }
@@ -75,6 +74,7 @@ impl Sched {
                 terminal_status: or("terminalStatus", V::str("aborted")),
                 resumable_on_unconfirmed_abort: or("resumableOnUnconfirmedAbort", V::Bool(false)).truthy(),
                 expected_timeout_at: options.get("expectedTimeoutAt"),
+                native_settled: options.get("nativeSettled").truthy(),
             };
             let task = s.cancel_single_task(js_str(&id), parsed).await?; // await scheduler.js:2841
             done(task)
@@ -82,7 +82,7 @@ impl Sched {
     }
 
     /// `cancelSingleTask(taskId, options)` (scheduler.js:2598-2728).
-    fn cancel_single_task(self: &Rc<Self>, id: JsStr, options: CancelOptions) -> P {
+    pub(super) fn cancel_single_task(self: &Rc<Self>, id: JsStr, options: CancelOptions) -> P {
         let s = self.clone();
         async_fn(async move {
             if s.cancellation_promises.borrow().has(&id) {
@@ -115,7 +115,7 @@ impl Sched {
                     let Some(current) = current else { return done(V::Undef) };
                     let timed = matches!(opts.expected_timeout_at, V::Undef) || current.get("timeoutAt").same(&opts.expected_timeout_at);
                     if !is_terminal(&current) && timed {
-                        if contract::has_pending_operator_stop(&tree(&current)) && !opts.termination_intent.is_str("user_stopped") {
+                        if contract::has_pending_operator_stop(&tree(&current)) && !opts.termination_intent.is_str("user_stopped") && !opts.native_settled {
                             refuse("the operator_stop_pending error (no recorded case reaches it)");
                         }
                         let owner = Rc::new(CancelOwner {
@@ -160,7 +160,35 @@ impl Sched {
             }
             let owner = owner_slot.borrow().clone().expect("an owner for a live task");
             if task.get("status").is_str("queued") {
-                refuse("cancelling a queued task (no recorded case reaches it)");
+                // A queued task settles aborted in place (scheduler.js:2646-2661).
+                let (inner, key, lease, reason, intent) = (
+                    s.clone(),
+                    id.clone(),
+                    owner.lease.clone(),
+                    options.reason.clone(),
+                    options.termination_intent.clone(),
+                );
+                let operation: Op = Box::new(move || {
+                    Ok(async_fn(async move {
+                        let previous = inner.tasks.borrow().get(&key);
+                        let Some(previous) = previous else { return done(V::Undef) };
+                        if !previous.get("status").is_str("queued") || !previous.get("leaseToken").same(&lease) {
+                            return done(V::Undef);
+                        }
+                        let finished = inner.now()?;
+                        let mut changes = vec![("status", V::str("aborted")), ("finishedAt", V::Num(finished)), ("failureReason", reason)];
+                        if intent.is_str("user_stopped") {
+                            changes.push(("terminationIntent", intent));
+                        }
+                        changes.push(("waitingReason", V::Null));
+                        let next = super::with(&previous, changes);
+                        inner.commit_terminal_task_locked(previous, next, false, V::Null).await?; // await scheduler.js:2658
+                        done(V::Undef)
+                    }))
+                });
+                s.run_exclusive(operation)?.await?; // await scheduler.js:2647
+                let current = s.tasks.borrow().get(&id).unwrap_or(V::Null);
+                return done(clone_task(&current));
             }
             // A live task: its executor aborts, raced against abortTimeoutMs (scheduler.js:2662-2683).
             let fallback = s.last_recovery(&task)?;
@@ -169,7 +197,11 @@ impl Sched {
             let mut abort_failure: Option<JsStr> = None;
             let raced: R<V> = async {
                 let abort = s.member(&s.executor, "abort");
-                let argument = V::object(vec![("signal", signal.clone())]);
+                let mut fields = vec![("signal", signal.clone())];
+                if options.native_settled {
+                    fields.push(("nativeSettled", V::Bool(true)));
+                }
+                let argument = V::object(fields);
                 let pending = s.call_fn(&abort, vec![clone_task(&task), argument])?;
                 let (timer_signal, timeout_ms, me) = (signal.clone(), s.abort_timeout_ms, s.clone());
                 let on_timeout = move || {
@@ -265,6 +297,7 @@ impl Sched {
                 terminal_status: V::str(if queued { "aborted" } else { "failed" }),
                 resumable_on_unconfirmed_abort: !queued,
                 expected_timeout_at: timeout_at,
+                native_settled: false,
             };
             s.cancel_single_task(id, options).await?; // await scheduler.js:2103
             done(V::Undef)

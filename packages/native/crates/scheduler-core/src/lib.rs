@@ -130,6 +130,14 @@ fn dispatch(core: &core::Core, queues: &Jobs, message: &Value, refuse_all: bool)
             let _ = promise.then(move |_| queue(), move |_| again());
             return_with_pending(queues, Value::Null)
         }
+        "abort" => {
+            // The host aborted one of its signals that crossed: its listeners here run now.
+            let Some(signal) = wire::host_signal(number(message, "signal") as i64) else {
+                wire::fatal("an abort of a host signal that never crossed");
+            };
+            signal.abort(decode(get(message, "reason")));
+            return_with_pending(queues, Value::Null)
+        }
         "run" => {
             jobs::checkpoint();
             obj(vec![("r", Value::Null)])

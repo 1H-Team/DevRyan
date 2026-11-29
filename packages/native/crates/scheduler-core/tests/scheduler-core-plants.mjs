@@ -8,10 +8,10 @@ import { fileURLToPath } from 'node:url';
 const CRATE = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
 
 /** The scenarios the plants are judged on; the unchanged build reproduces each whole. */
-export const PLANT_SCENARIOS = Object.freeze(['F1-fanout-1', 'F1-fanout-8', 'F1-fanout-8-same-prompt', 'F2-fanout-64-roots', 'F3-running-then-16', 'duplicate-after-start', 'F5-slow-save', 'F4-failures-and-submits', 'F7-restart-recovery', 'restart-mixed crash at save 9 durable', 'F6-failing-admission-save', 'wait-then-shutdown', 'shutdown-with-timers', 'restart-starting-lease-retry', 'F10-auto-resume', 'F11-handoff', 'cancel-running', 'cancel-abort-timeout', 'acknowledge-retry', 'F8-runtime-restart', 'F8-deferred-launches', 'operator-stop', 'handoff-clear', 'operator-stop-read', 'provider-recovery-continuation', 'native-prompt-context', 'F9-prerequisites', 'run-cleanup-backoff', 'persistence-stall-deadline', 'retry-transport-recovery', 'provider-recovery-expiry', 'auto-resume-opt-out', 'auto-resume-child-cancel', 'required-checks', 'persistence-observation']);
+export const PLANT_SCENARIOS = Object.freeze(['F1-fanout-1', 'F1-fanout-8', 'F1-fanout-8-same-prompt', 'F2-fanout-64-roots', 'F3-running-then-16', 'duplicate-after-start', 'F5-slow-save', 'F4-failures-and-submits', 'F7-restart-recovery', 'restart-mixed crash at save 9 durable', 'F6-failing-admission-save', 'wait-then-shutdown', 'shutdown-with-timers', 'restart-starting-lease-retry', 'F10-auto-resume', 'F11-handoff', 'cancel-running', 'cancel-abort-timeout', 'acknowledge-retry', 'F8-runtime-restart', 'F8-deferred-launches', 'operator-stop', 'handoff-clear', 'operator-stop-read', 'provider-recovery-continuation', 'native-prompt-context', 'F9-prerequisites', 'run-cleanup-backoff', 'persistence-stall-deadline', 'retry-transport-recovery', 'provider-recovery-expiry', 'auto-resume-opt-out', 'auto-resume-child-cancel', 'required-checks', 'persistence-observation', 'wait-timeout-and-abort', 'waits-and-reads', 'waits-time-out', 'dispatch-barrier-states', 'required-checks-waived', 'designer-step-budget', 'removal']);
 
 /** The scheduler test files the plants also run on (recorded once; their cases reproduce or stay partial unchanged). */
-export const PLANT_TESTS = Object.freeze(['./scheduler.actions.test.js', './scheduler.wait.test.js', './scheduler.lease.test.js', './scheduler.recovery.test.js', './scheduler.auto-resume.test.js', './native-job-segments.test.js', './native-job-tombstones.test.js', './scheduler.objective-retention.test.js']);
+export const PLANT_TESTS = Object.freeze(['./scheduler.actions.test.js', './scheduler.wait.test.js', './scheduler.lease.test.js', './scheduler.recovery.test.js', './scheduler.auto-resume.test.js', './native-job-segments.test.js', './native-job-tombstones.test.js', './scheduler.objective-retention.test.js', './scheduler.removal.test.js']);
 
 /** One bug each: [id, file under src, exact text, replacement, `<scenario>:<check or rule>` that must catch it]. */
 export const PLANTED_BUGS = Object.freeze([
@@ -86,10 +86,36 @@ export const PLANTED_BUGS = Object.freeze([
   ['disable-generation-off', 'resume.rs', 'let generation = num(&base.get("cancelGeneration"), "cancelGeneration") + if present { 1.0 } else { 0.0 };', 'let generation = num(&base.get("cancelGeneration"), "cancelGeneration") + if present { 2.0 } else { 0.0 };', 'auto-resume-child-cancel:value'],
   ['receipt-acceptance-inverted', 'objectives.rs', '            done(V::Bool(accepted))\n', '            done(V::Bool(!accepted))\n', 'required-checks:value'],
   ['segment-phase-inverted', 'core.rs', 'let terminal = phase.is_str("acknowledge");', 'let terminal = !phase.is_str("acknowledge");', 'native-job-tombstones.test.js:order'],
+  ['host-abort-listeners-skipped', 'value.rs', '            listener();\n', '            let _ = listener;\n', 'wait-timeout-and-abort:missing'],
+  ['host-signal-state-dropped', 'wire.rs', 'let aborted = matches!(get(tree, "aborted"), Value::Bool(true));', 'let aborted = false;', 'waits-and-reads:missing'],
+  ['wait-slice-late', 'waits.rs', 'match s.set_timer(callback, ms) {', 'match s.set_timer(callback, ms + 1.0) {', 'wait-timeout-and-abort:value'],
+  ['abort-reason-default', 'waits.rs', '    if reason.is_nullish() {\n        V::error("Error", message, Props::new())', '    if true {\n        V::error("Error", message, Props::new())', 'wait-timeout-and-abort:value'],
+  ['any-wait-until-ignored', 'waits.rs', 'let settled_only = until.is_str("settled");', 'let settled_only = false;', 'waits-time-out:order'],
+  ['watch-timer-late', 'waits.rs', 'let handle = self.set_timer(callback, ms)?;', 'let handle = self.set_timer(callback, ms + 1.0)?;', 'waits-time-out:value'],
+  ['cursor-sequence-off', 'waits.rs', '        .filter(|value| !value.is_nullish())\n        .unwrap_or(V::Num(0.0));\n    let id = envelope', '        .filter(|value| !value.is_nullish())\n        .unwrap_or(V::Num(1.0));\n    let id = envelope', 'waits-time-out:value'],
+  ['collection-waiters-not-notified', 'core.rs', '            s.notify_result_collection_waiters(&next.get("rootSessionId"))?;\n', '', 'waits-and-reads:order'],
+  ['action-waiters-not-notified', 'resume.rs', '            s.notify_result_action_waiters(&next);\n', '', 'waits-and-reads:order'],
+  ['awaiting-ack-ids-dropped', 'core.rs', 'Ok(("awaiting_acknowledgement", awaiting))', 'Ok(("awaiting_acknowledgement", { let _ = awaiting; Vec::new() }))', 'dispatch-barrier-states:value'],
+  ['waiver-without-effect', 'objectives.rs', 'let next = super::with(&task, vec![("requiredCheckReceipts", V::array(next_receipts))]);', 'let next = super::with(&task, vec![("requiredCheckReceipts", { let _ = next_receipts; task.get("requiredCheckReceipts") })]);', 'required-checks-waived:value'],
+  ['correction-recheck-skipped', 'objectives.rs', '                    wait(inner.call_fn(&recheck, Vec::new())?).await?; // await scheduler.js:4295\n', '                    let _ = &recheck;\n', 'required-checks-waived:order'],
+  ['required-checks-inspection-skipped', 'acknowledge.rs', '                let answered = if inspect.is_nullish() {\n                    V::Undef\n                } else {\n                    s.call_fn(&inspect, vec![clone_task(&source)])?\n                };', '                let answered = { let _ = &inspect; V::object(vec![("ready", V::Bool(true))]) };', 'required-checks:order'],
+  ['step-warning-threshold-late', 'step_budget.rs', 'const WARNING: usize = 180;', 'const WARNING: usize = 181;', 'designer-step-budget:order'],
+  ['budget-read-used-off', 'step_budget.rs', '                ("usedSteps", used),\n                ("userMessageID", user),', '                ("usedSteps", V::Num(used.as_num().unwrap_or(0.0) + 1.0)),\n                ("userMessageID", user),', 'designer-step-budget:value'],
+  ['step-history-ignored', 'step_budget.rs', '                        .chain(steps.iter().map(|step| step.get("messageId")))\n', '', 'designer-step-budget:value'],
+  ['accepted-prompt-again-null', 'step_budget.rs', '                        return done(V::Bool(true));\n', '                        return done(V::Null);\n', 'designer-step-budget:value'],
+  ['removal-hold-ignored', 'core.rs', '        if self.removal_holds.borrow().is_empty() {', '        if true {', 'removal:order'],
+  ['removal-abandon-clock-skipped', 'removal.rs', 'let at = inner.now()?;', 'let at = 0.0;', 'scheduler.removal.test.js:order'],
+  ['removal-native-settled-dropped', 'cancel.rs', '                    fields.push(("nativeSettled", V::Bool(true)));\n', '', 'removal:value'],
+  ['queued-cancel-clock-skipped', 'cancel.rs', 'let finished = inner.now()?;', 'let finished = 0.0;', 'scheduler.removal.test.js:order'],
+  ['admission-hold-unrecorded', 'core.rs', '                    s.record_waiting_reason_locked(previous.clone(), reason, decision.get("limit"), active_count)\n                        .await?; // await scheduler.js:2069\n', '                    let _ = reason;\n', 'scheduler.removal.test.js:order'],
+  ['barrier-change-unreported', 'core.rs', 'let _ = self.call_fn(&observer, vec![report]);', 'let _ = (&observer, report);', 'persistence-observation:order'],
+  ['mode-lease-conflict-root', 'core.rs', 'format!("root {} is leased to {} mode", js_str(&root), js_str(&active))', 'format!("root {} is leased to {} mode", js_str(&active), js_str(&root))', 'persistence-observation:value'],
+  ['shard-write-warning-dropped', 'proofs.rs', 'Err(error) => s.proof_store_warning("Native job proofs stay in the ledger", &error, V::Str(shard)),', 'Err(_) => {}', 'native-job-tombstones.test.js:order'],
+  ['invalid-shard-warning-dropped', 'proofs.rs', 's.proof_store_warning("Refused an invalid native job proof shard", &error, named);', 'let _ = (&error, named);', 'native-job-tombstones.test.js:order'],
 ]);
 
 /** Each planting site must exist exactly once (a Rust-free check the native contract test runs). */
-const CORE_FILES = new Set(['objectives.rs', 'resume.rs', 'proofs.rs', 'acknowledge.rs', 'cancel.rs', 'restart.rs', 'handoff.rs', 'operator_stop.rs', 'claims.rs', 'prompt_context.rs', 'run_cleanup.rs', 'prerequisites.rs']);
+const CORE_FILES = new Set(['waits.rs', 'step_budget.rs', 'removal.rs', 'objectives.rs', 'resume.rs', 'proofs.rs', 'acknowledge.rs', 'cancel.rs', 'restart.rs', 'handoff.rs', 'operator_stop.rs', 'claims.rs', 'prompt_context.rs', 'run_cleanup.rs', 'prerequisites.rs']);
 export const plantFile = (file) => (CORE_FILES.has(file) ? path.join('core', file) : file);
 
 export function plantingProblems(read = (file) => readFileSync(path.join(CRATE, 'src', plantFile(file)), 'utf8')) {

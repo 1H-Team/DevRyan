@@ -27,7 +27,7 @@ impl Sched {
             .into_iter()
             .filter(|task| task.get("rootSessionId").same(root))
             .collect();
-        if scoped.iter().any(|task| !task.get("directory").same(directory)) {
+        if scoped.iter().any(|task| !task.get("directory").same(directory) || self.removal_held(task)) {
             return Err(self.error("native_prompt_context_fenced", "Native prompt context scope is fenced".into()));
         }
         Ok(scoped)

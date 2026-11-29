@@ -7,7 +7,10 @@
 // answers with a line that is no JSON makes the case `different` by
 // `candidate-process` and the run exits 1; and the run's judgement on fixed
 // results (every case reproduced: 0; one refused: 2; one different: 1;
-// nothing: 2); the engine is taken from the recording's header, and a
+// nothing: 2); a member key that is a symbol (protocol version 2): one named by
+// its description reaches the host as a read of that symbol (one the recording
+// never read, so the case is inconclusive in the free read mode), one the tag
+// cannot name is a protocol failure; the engine is taken from the recording's header, and a
 // recording that names none is refused before any process starts. The Rust candidate's own run is the manual command in
 // docs/TESTING.md (no CI lane builds it).
 import assert from 'node:assert/strict';
@@ -24,7 +27,7 @@ import { EXIT, readContainer } from './trace.mjs';
 
 const HERE = path.dirname(fileURLToPath(import.meta.url));
 const FAKE = path.join(HERE, 'toy', 'process-fake.mjs');
-const TESTS = 4;
+const TESTS = 5;
 const DEADLINE_MS = 120_000;
 const scratch = createScratch('scheduler-conformance-process-candidate-test');
 let passed = 0;
@@ -60,6 +63,18 @@ test('a process that breaks the protocol: the case different by candidate-proces
     assert.equal(results[0].check, 'candidate-process', mode);
     assert.equal(judgeProcessRun(results).code, EXIT.fail, mode);
   }
+  passed += 1;
+});
+
+test('a symbol member key: a named one is a read of that symbol, an unnamed one a protocol failure', async () => {
+  const named = await fakeRun('symbol-named');
+  assert.equal(named[0].outcome, 'inconclusive');
+  assert.equal(named[0].check, 'option-unread');
+  assert.match(named[0].detail, /Symbol\(fake-key\)/);
+  const unnamed = await fakeRun('symbol-unnamed');
+  assert.equal(unnamed[0].outcome, 'different');
+  assert.equal(unnamed[0].check, 'candidate-process');
+  assert.match(unnamed[0].detail, /cannot name/);
   passed += 1;
 });
 

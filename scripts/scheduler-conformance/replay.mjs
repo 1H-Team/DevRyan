@@ -685,7 +685,10 @@ class Host {
    */
   freeRead(construction, fields) {
     const key = readKeyOf(construction, fields.object, fields.op, typeof fields.key === 'string' ? fields.key : `<${JSON.stringify(typeof fields.key === 'symbol' ? String(fields.key) : fields.key)}>`);
-    const found = this.reads.table.get(key);
+    // A symbol key is the recording's symbol by its key or description (`sameKey`), as in the exact mode.
+    const found = typeof fields.key === 'symbol'
+      ? [...this.reads.table.values()].find(({ event }) => event.c === construction && event.object === fields.object && event.op === fields.op && sameKey(event.key, fields.key, this.resolveTree))
+      : this.reads.table.get(key);
     if (!found) return this.stop({ outcome: 'inconclusive', check: 'option-unread', reason: 'option-unread', detail: `read mode free: the candidate reads ${key}, which the recording never read` });
     this.freeReads += 1;
     const want = found.event;

@@ -62,7 +62,8 @@ impl Sched {
                         return Err(inner.error("task_scope_mismatch", "managed task recovery continuation scope does not match".into()));
                     }
                     let envelope = inner.result_envelopes.borrow().get(&scope.task);
-                    let ready = task.get("mode").is_str("orchestrator")
+                    let ready = !inner.removal_held(&task)
+                        && task.get("mode").is_str("orchestrator")
                         && !matches!(task.get("dispatchGroupId"), V::Null)
                         && is_terminal(&task)
                         && envelope.as_ref().is_some_and(|envelope| matches!(envelope.get("action"), V::Null))
@@ -136,7 +137,8 @@ impl Sched {
                         return done(V::Null);
                     };
                     let auto = source.get("autoResume");
-                    let fits = task.get("rootSessionId").same(&scope.root)
+                    let fits = !inner.removal_held(&task)
+                        && task.get("rootSessionId").same(&scope.root)
                         && task.get("directory").same(&scope.directory)
                         && task.get("mode").is_str("orchestrator")
                         && task.get("dispatchGroupId").truthy()

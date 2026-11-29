@@ -74,6 +74,18 @@ pub fn get_member(c: i64, holder: &HostRef, key: &str) -> V {
     decode(&answer)
 }
 
+/// A member keyed by a symbol of the scheduler's own module, named by its description (the tag `y`, as the
+/// recording names it).
+pub fn get_member_symbol(c: i64, holder: &HostRef, description: &str) -> V {
+    let answer = request(obj(vec![
+        ("q", Value::string("get")),
+        c_field(c),
+        ("h", Value::Number(holder.id as f64)),
+        ("key", obj(vec![("$", Value::string("y")), ("description", Value::string(description))])),
+    ]));
+    decode(&answer)
+}
+
 /// A call of a function the host handed this process: an option member (the clock, a timer, an
 /// identifier) or a port. A port's promise is this process's own, observed as the JavaScript candidate
 /// observes it, and settled when the host delivers its answer.

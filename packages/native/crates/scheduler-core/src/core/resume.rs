@@ -436,7 +436,10 @@ impl Sched {
             if let Some(task) = &task {
                 s.queue_task_publication(task)?;
             }
-            // notifyResultActionWaiters and notifyResultCollectionWaiters: no such waiter exists (their waits are refused).
+            s.notify_result_action_waiters(&next);
+            if let Some(task) = &task {
+                s.notify_result_collection_waiters(&task.get("rootSessionId"))?;
+            }
             done(V::Undef)
         })
     }
@@ -482,7 +485,7 @@ impl Sched {
     pub(super) fn park_auto_resume(self: &Rc<Self>, task: V, planning_delay: f64) -> P {
         let s = self.clone();
         async_fn(async move {
-            if s.resume_options.is_none() {
+            if s.resume_options.is_none() || s.removal_held(&task) {
                 return done(V::Undef);
             }
             let id = task_id(&task);
@@ -767,7 +770,7 @@ impl Sched {
                     let (Some(task), Some(previous)) = (task, previous) else {
                         return done(V::Undef);
                     };
-                    if !matches!(previous.get("action"), V::Null) || !auto_resume::is_auto_resume_active(&tree(&previous)) {
+                    if s.removal_held(&task) || !matches!(previous.get("action"), V::Null) || !auto_resume::is_auto_resume_active(&tree(&previous)) {
                         return done(V::Undef);
                     }
                     let state = previous.get("autoResume");
@@ -1033,7 +1036,7 @@ impl Sched {
             for envelope in &ordered {
                 let task = s.tasks.borrow().get(&task_id(envelope));
                 let Some(task) = task else { continue };
-                if !auto_resume::is_auto_resume_active(&tree(envelope)) {
+                if s.removal_held(&task) || !auto_resume::is_auto_resume_active(&tree(envelope)) {
                     continue;
                 }
                 let state = envelope.get("autoResume");
@@ -1242,6 +1245,10 @@ impl Sched {
                 Ok(async_fn(async move {
                     let key = js_str(&id);
                     let task = inner.tasks.borrow().get(&key);
+                    // `if (enabled) assertNotRemoving(task)` (scheduler.js:3726)
+                    if enabled && let Some(task) = &task {
+                        inner.assert_not_removing(task)?;
+                    }
                     let previous = inner.result_envelopes.borrow().get(&key);
                     let (Some(task), Some(previous)) = (task, previous) else {
                         return Err(inner.error("result_not_found", format!("managed task result {key} was not found")));

@@ -28,6 +28,8 @@ pub struct Proofs {
     pub dirty: RefCell<OMap<bool>>,
     /// `rehydratedProofs`: proofs moved back into the maps, with the copy their shard holds.
     pub rehydrated: RefCell<OMap<V>>,
+    /// `disposingProofs`: proofs a verified removal disposes, kept in their shard until its commit is durable.
+    pub disposing: RefCell<OMap<V>>,
 }
 
 fn shard_of(id: &V) -> JsStr {
@@ -43,7 +45,35 @@ fn push_unique(list: &mut Vec<JsStr>, id: JsStr) {
     }
 }
 
+/// `/^[a-z][a-z0-9_]{1,100}$/.test(String(code))`.
+fn proof_code(code: &V) -> bool {
+    let text = match code {
+        V::Str(text) => text.clone(),
+        V::Undef | V::Null => return false,
+        V::Num(_) | V::Bool(_) => js_str(code),
+        _ => refuse("a proof store failure whose code is an object (its String conversion)"),
+    };
+    let units = text.units();
+    (2..=101).contains(&units.len())
+        && (0x61..=0x7a).contains(&units[0])
+        && units[1..]
+            .iter()
+            .all(|&unit| (0x61..=0x7a).contains(&unit) || (0x30..=0x39).contains(&unit) || unit == 0x5f)
+}
+
 impl Sched {
+    /// `proofStoreWarning(message, error, shard)` (scheduler.js:455-461): the warning, a throw of the logger ignored.
+    fn proof_store_warning(&self, message: &str, error: &V, shard: V) {
+        let code = error.get_opt("code");
+        let code = if proof_code(&if code.is_nullish() { V::str("") } else { code.clone() }) {
+            code
+        } else {
+            V::str("native_job_proof_store_failed")
+        };
+        let details = V::object(vec![("shard", shard), ("code", code), ("reason", V::Str(super::error_message(error)))]);
+        let _ = self.warn(&format!("[ManagedOrchestration] {message}"), details);
+    }
+
     /// `findTask(taskId)`.
     pub(super) fn find_task(&self, id: &JsStr) -> Option<V> {
         self.tasks
@@ -61,7 +91,7 @@ impl Sched {
     }
 
     /// `setNativeJobProof(entry)` (scheduler.js:307).
-    fn set_native_job_proof(&self, entry: V) {
+    pub(super) fn set_native_job_proof(&self, entry: V) {
         let id = task_id(&entry.get("task"));
         let shard = shard_of(&entry.get("task").get("taskId"));
         self.proofs.entries.borrow_mut().set(id.clone(), entry);
@@ -71,7 +101,7 @@ impl Sched {
     }
 
     /// `deleteNativeJobProof(taskId)` (scheduler.js:313).
-    fn delete_native_job_proof(&self, id: &JsStr) -> bool {
+    pub(super) fn delete_native_job_proof(&self, id: &JsStr) -> bool {
         if !self.proofs.entries.borrow_mut().delete(id) {
             return false;
         }
@@ -122,11 +152,13 @@ impl Sched {
                     refuse("a shard listing a proof the store no longer holds");
                 }
             }
-            let rehydrated: Vec<(JsStr, V)> = {
-                let held = s.proofs.rehydrated.borrow();
-                held.keys().into_iter().zip(held.values()).collect()
+            let retained: Vec<(JsStr, V)> = {
+                let (rehydrated, disposing) = (s.proofs.rehydrated.borrow(), s.proofs.disposing.borrow());
+                let mut retained: Vec<(JsStr, V)> = rehydrated.keys().into_iter().zip(rehydrated.values()).collect();
+                retained.extend(disposing.keys().into_iter().zip(disposing.values()));
+                retained
             };
-            for (id, entry) in rehydrated {
+            for (id, entry) in retained {
                 if shard_of(&V::Str(id.clone())) == shard {
                     entries.set(id, entry);
                 }
@@ -168,7 +200,7 @@ impl Sched {
             for shard in shards {
                 if s.write_proof_shard_locked(shard, Vec::new()).await.is_err() {
                     // await scheduler.js:482
-                    refuse("a failed shard cleanup (its warning)");
+                    refuse("a failed shard cleanup (its warning; no recorded case reaches it)");
                 }
             }
             done(V::Undef)
@@ -196,7 +228,7 @@ impl Sched {
                 let input = V::object(vec![("task", task.clone()), ("envelope", envelope)]);
                 let entry = match proof_store::decode_managed_native_job_proof(&tree(&input)) {
                     Ok(entry) => V::from_tree(&entry),
-                    Err(_) => refuse("a proof that stays in the ledger (its warning)"),
+                    Err(_) => refuse("a proof that stays in the ledger (its warning; no recorded case reaches it)"),
                 };
                 let mut list = by_shard.get(&shard).unwrap_or_default();
                 list.push(entry);
@@ -204,11 +236,11 @@ impl Sched {
             }
             let mut moved: Vec<V> = Vec::new();
             for (shard, entries) in by_shard.keys().into_iter().zip(by_shard.values()) {
-                if s.write_proof_shard_locked(shard, entries.clone()).await.is_err() {
+                match s.write_proof_shard_locked(shard.clone(), entries.clone()).await {
                     // await scheduler.js:510
-                    refuse("proofs that stay in the ledger after a failed shard write (its warning)");
+                    Ok(_) => moved.extend(entries),
+                    Err(error) => s.proof_store_warning("Native job proofs stay in the ledger", &error, V::Str(shard)),
                 }
-                moved.extend(entries);
             }
             done(V::array(moved))
         })
@@ -246,13 +278,28 @@ impl Sched {
             let mut decoded: OMap<V> = OMap::default();
             for row in shards.items() {
                 let shard = row.get_opt("shard");
-                let key = js_str(&shard);
-                if decoded.has(&key) {
-                    refuse("a duplicate native job proof shard (its warning and refusal)");
-                }
-                match proof_store::decode_managed_native_job_proof_shard(&tree(&row.get_opt("value")), &tree(&shard)) {
-                    Ok(entries) => decoded.set(key, V::from_tree(&entries)),
-                    Err(_) => refuse("an invalid native job proof shard (its warning and refusal)"),
+                let failure = if matches!(shard, V::Str(_)) && decoded.has(&js_str(&shard)) {
+                    refuse("a duplicate native job proof shard (its warning and refusal; no recorded case reaches it)")
+                } else {
+                    match proof_store::decode_managed_native_job_proof_shard(&tree(&row.get_opt("value")), &tree(&shard)) {
+                        Ok(entries) => {
+                            let V::Str(key) = &shard else {
+                                refuse("a decoded proof shard whose name is no string")
+                            };
+                            decoded.set(key.clone(), V::from_tree(&entries));
+                            None
+                        }
+                        Err(error) => Some(pol::<()>(Err(error)).expect_err("a decode failure")),
+                    }
+                };
+                if let Some(error) = failure {
+                    // `row.shard.slice(0, 8)` of a string shard name.
+                    let named = match &shard {
+                        V::Str(text) => V::Str(JsStr::from_units(text.units().iter().take(8).copied().collect())),
+                        _ => V::Undef,
+                    };
+                    s.proof_store_warning("Refused an invalid native job proof shard", &error, named);
+                    return Err(s.error("invalid_native_job_proof_store", "a native job proof shard is invalid".into()));
                 }
             }
             for (shard, entries) in decoded.keys().into_iter().zip(decoded.values()) {

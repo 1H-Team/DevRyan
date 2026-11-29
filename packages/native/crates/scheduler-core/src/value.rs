@@ -39,6 +39,71 @@ pub enum V {
     Opaque(i64, Rc<str>),
     /// An `AbortController`'s signal this process made: the host makes a real one when it crosses.
     Signal(Signal),
+    /// An abort signal of the host (one the recording places), with its state and this process's listeners.
+    HostSignal(HostSignal),
+}
+
+/// An abort listener this process added to a host signal.
+pub type Listener = Rc<dyn Fn()>;
+
+/// An abort signal of the host. Its state changes only by the host's `abort` (protocol version 2); the
+/// listeners are the ones this process added (`addEventListener('abort', listener, { once: true })`).
+#[derive(Clone)]
+pub struct HostSignal(pub Rc<HostSignalData>);
+
+pub struct HostSignalData {
+    pub id: i64,
+    pub aborted: Cell<bool>,
+    pub reason: RefCell<V>,
+    listeners: RefCell<Vec<(u64, Listener)>>,
+    next: Cell<u64>,
+}
+
+impl HostSignal {
+    pub fn new(id: i64, aborted: bool, reason: V) -> HostSignal {
+        HostSignal(Rc::new(HostSignalData {
+            id,
+            aborted: Cell::new(aborted),
+            reason: RefCell::new(reason),
+            listeners: RefCell::new(Vec::new()),
+            next: Cell::new(0),
+        }))
+    }
+
+    /// `signal.addEventListener('abort', listener, { once: true })`; the handle removes it.
+    pub fn add_abort_listener(&self, listener: Listener) -> u64 {
+        let handle = self.0.next.get() + 1;
+        self.0.next.set(handle);
+        self.0.listeners.borrow_mut().push((handle, listener));
+        handle
+    }
+
+    /// `signal.removeEventListener('abort', listener)`.
+    pub fn remove_abort_listener(&self, handle: u64) {
+        self.0.listeners.borrow_mut().retain(|(held, _)| *held != handle);
+    }
+
+    /// The host aborted it: the state, then the abort event, dispatched as the DOM does (the listeners in the
+    /// order they were added, over the list as it was; one removed before its turn is not called; each is
+    /// `once`, so removed before it runs).
+    pub fn abort(&self, reason: V) {
+        if self.0.aborted.get() {
+            return;
+        }
+        self.0.aborted.set(true);
+        *self.0.reason.borrow_mut() = reason;
+        let order: Vec<u64> = self.0.listeners.borrow().iter().map(|(handle, _)| *handle).collect();
+        for handle in order {
+            let listener = {
+                let mut listeners = self.0.listeners.borrow_mut();
+                let Some(at) = listeners.iter().position(|(held, _)| *held == handle) else {
+                    continue;
+                };
+                listeners.remove(at).1
+            };
+            listener();
+        }
+    }
 }
 
 /// An abort signal of this process (`new AbortController().signal`).
@@ -246,7 +311,7 @@ impl V {
     pub fn type_of(&self) -> &'static str {
         match self {
             V::Undef => "undefined",
-            V::Null | V::Obj(_) | V::Promise(_) | V::Opaque(..) | V::Signal(_) => "object",
+            V::Null | V::Obj(_) | V::Promise(_) | V::Opaque(..) | V::Signal(_) | V::HostSignal(_) => "object",
             V::Bool(_) => "boolean",
             V::Num(_) => "number",
             V::Str(_) => "string",
@@ -300,6 +365,7 @@ impl V {
             (V::Promise(a), V::Promise(b)) => a.same(b),
             (V::Opaque(a, _), V::Opaque(b, _)) => a == b,
             (V::Signal(a), V::Signal(b)) => Rc::ptr_eq(&a.0, &b.0),
+            (V::HostSignal(a), V::HostSignal(b)) => Rc::ptr_eq(&a.0, &b.0),
             _ => false,
         }
     }
@@ -417,7 +483,7 @@ impl V {
             V::Func(_) | V::Host(_) => return Err(NotData("a function inside policy data")),
             V::Promise(_) => return Err(NotData("a promise inside policy data")),
             V::Opaque(..) => return Err(NotData("a host object inside policy data")),
-            V::Signal(_) => return Err(NotData("an abort signal inside policy data")),
+            V::Signal(_) | V::HostSignal(_) => return Err(NotData("an abort signal inside policy data")),
         })
     }
 

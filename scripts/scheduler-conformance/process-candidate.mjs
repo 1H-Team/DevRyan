@@ -10,7 +10,7 @@
 // posted the child's next line, which it takes with `receiveMessageOnPort`.
 // Every wait has a deadline and names what it waited for.
 //
-// The protocol (`devryan-scheduler-candidate`, version 1) is one JSON object
+// The protocol (`devryan-scheduler-candidate`, version 2) is one JSON object
 // per line, in both directions. A request carries `t` (to the process) or `q`
 // (from it); its answer is `{ r }`. Either side may make requests of the other
 // while it waits for an answer, so a request is answered only after the
@@ -26,9 +26,13 @@
 //                     run {}                          its jobs run (one microtask of this thread)
 //                     continue-after {c, call}        register the host's reaction to call's settlement, right
 //                                                     after the process's own observer (Host.returnedPromise)
+//                     abort {c, signal, reason}       a signal of the host that crossed is aborted (the host's abort input,
+//                                                     after the host wrote it and aborted its controller): the process
+//                                                     marks it aborted with that reason and runs its abort listeners
 //                     sync {}                         every object it changed since it last crossed, as it is now
 //   answers:          {r: {return: v} | {throw: v} | {promise: true}, pending}  (pending: jobs are queued)
-//   from the process: get {c, h, key}                 a member of an object the host handed it
+//   from the process: get {c, h, key}                 a member of an object the host handed it (key: a string, or a
+//                                                     symbol tag `y`)
 //                     callHost {c, h, args}           a function the host handed it (a port, an option)
 //                     ask {c, kind, fields}           a hidden read (draw, clock, env)
 //                     settle {c, call, outcome, value}  a member's promise settled (its own observer)
@@ -48,8 +52,15 @@
 // array (`id`, own members in order), `r` an object already crossed (`id`),
 // `e` an error (`id`, `cls`, `message`, own members), `f` a function of the
 // process (`id`, `name`), `h` a stand-in of the host (`id`, kind `k`), `s` the
-// construction's scheduler, `g` an abort signal of the process (`id`), `x` a
-// value the process cannot hold (`id`, `what`).
+// construction's scheduler, `g` an abort signal of the process (`id`), `G` an
+// abort signal of the host (`id`, `aborted`, and its `reason` when aborted:
+// the process keeps its state, which changes only by the host's `abort`), `y`
+// a symbol, only as a member key (`wellKnown`: the name of a well-known
+// symbol, `key`: a registered symbol's key, `description`: a symbol of the
+// scheduler's own module, named by its description as the recording names it;
+// a symbol with none of these cannot cross), `x` a value the process cannot
+// hold (`id`, `what`).
+// Version 2 added the host's `abort`, the tag `G` and the tag `y`.
 // An object keeps one id for good (the host's negative, the process's
 // positive), so identity crosses both ways; content crosses whole each time
 // and is written into the one live object in place.
@@ -57,7 +68,7 @@ import { MessageChannel, receiveMessageOnPort, Worker } from 'node:worker_thread
 import { ReplayInputError } from './candidate.mjs';
 
 export const PROTOCOL = 'devryan-scheduler-candidate';
-export const PROTOCOL_VERSION = 1;
+export const PROTOCOL_VERSION = 2;
 const WORKER_URL = new URL('./process-worker.mjs', import.meta.url);
 const DEFAULT_DEADLINE_MS = 60_000;
 const RealProxy = Proxy;
@@ -177,6 +188,8 @@ export function createProcessCandidate({ host, names, rawOf, clock, sites = null
   const standIns = new Map(); // id -> { kind, construction, name, key, supplied }
   const stubs = new Map(); // process function id -> its stub
   const signals = new Map(); // process signal id -> its AbortController
+  const hostSignals = new Set(); // ids of the host's signals that crossed
+  const symbols = new Map(); // a module symbol's description -> the one symbol made for it
   let hostIds = 0;
   let running = 0;
   let scheduled = false;
@@ -222,7 +235,12 @@ export function createProcessCandidate({ host, names, rawOf, clock, sites = null
     const raw = rawOf.get(value);
     if (raw !== undefined && raw !== value && idOf.has(raw)) return encode(raw, seen);
     if (insts.size && [...insts.values()].some((inst) => inst.scheduler === value)) return { $: 's' };
-    if (isSignal(value)) return opaque(value, 'AbortSignal');
+    if (isSignal(value)) {
+      // A signal of the host (one the recording places): its state now; it changes only by the host's abort input.
+      const id = hostId(value);
+      hostSignals.add(id);
+      return value.aborted ? { $: 'G', id, aborted: true, reason: encode(value.reason, seen) } : { $: 'G', id, aborted: false };
+    }
     const id = hostId(value);
     if (seen.has(value)) return { $: 'r', id };
     seen.add(value);
@@ -259,6 +277,11 @@ export function createProcessCandidate({ host, names, rawOf, clock, sites = null
         return byId.get(wire.id);
       }
       case 's': return instOf(construction).scheduler;
+      case 'G': {
+        const held = byId.get(wire.id);
+        if (!hostSignals.has(wire.id) || !isSignal(held)) throw new CandidateProcessError(`a host signal ${wire.id}, which never crossed`);
+        return held;
+      }
       case 'g': {
         // An abort signal of the process: a real controller's, so the host watches it as it watches the scheduler's.
         let held = signals.get(wire.id);
@@ -362,19 +385,39 @@ export function createProcessCandidate({ host, names, rawOf, clock, sites = null
   }
 
   /** A member of an object the host handed the process: the options (each a read the host answers) or a port object. */
-  function memberOf(c, handle, key) {
+  function memberOf(c, handle, wireKey) {
     const record = standIns.get(handle);
     if (!record) throw new CandidateProcessError(`a member of ${handle}, which is no stand-in of the host`);
-    if (typeof key !== 'string') throw new CandidateProcessError('a member key that is no string');
+    const key = memberKey(wireKey);
     if (record.kind === 'options') return host.ask(c, 'read', { object: 'options', key });
     if (record.kind !== 'port-object') return refuse(`a member read of a ${record.kind}`);
     const inst = instOf(c);
     if (isImplicitKey(key)) return undefined;
     if (host.nextIsRead(c, record.name, key)) return host.ask(c, 'read', { object: record.name, key });
+    // A symbol-keyed member is data in the trace (candidate.mjs `portObject`).
+    if (typeof key !== 'string') return host.ask(c, 'read', { object: record.name, key });
     const cache = inst.portObjects.get(record.name) ?? new Map();
     inst.portObjects.set(record.name, cache);
     if (!cache.has(key)) cache.set(key, portFunction(c, `${record.name}.${key}`, key));
     return cache.get(key);
+  }
+
+  /** A member key on the wire: a string, or a symbol the recording can name (tag `y`); anything else is a protocol error. */
+  function memberKey(key) {
+    if (typeof key === 'string') return key;
+    if (key === null || typeof key !== 'object' || key.$ !== 'y') throw new CandidateProcessError('a member key that is neither a string nor a symbol');
+    if (typeof key.wellKnown === 'string') {
+      const known = Symbol[key.wellKnown];
+      if (typeof known !== 'symbol') throw new CandidateProcessError(`no well-known symbol ${JSON.stringify(key.wellKnown)}`);
+      return known;
+    }
+    if (typeof key.key === 'string') return Symbol.for(key.key);
+    if (typeof key.description === 'string') {
+      let made = symbols.get(key.description);
+      if (!made) { made = Symbol(key.description); symbols.set(key.description, made); }
+      return made;
+    }
+    throw new CandidateProcessError('a symbol key the recording cannot name (no well-known name, registered key or description)');
   }
 
   /** A call of a function the host handed the process. */
@@ -572,7 +615,16 @@ export function createProcessCandidate({ host, names, rawOf, clock, sites = null
         inst.answers.set(input.port, input.value);
         return send(inst, null, { t: 'answer', c: inst.n, port: input.port, outcome: input.outcome, value: encode(input.value) });
       }
-      case 'abort': return refuse('an abort through a signal the host holds');
+      case 'abort': {
+        // The host writes the input and aborts its controller (as for the JavaScript candidate); a signal that crossed
+        // is then aborted in the process too, whose listeners run there.
+        running += 1;
+        try { input.controller.abort(input.reason); } finally { running -= 1; }
+        const signal = input.controller.signal;
+        const id = idOf.get(signal);
+        if (id === undefined || !hostSignals.has(id)) return undefined;
+        return send(inst, null, { t: 'abort', c: inst.n, signal: id, reason: encode(signal.reason) });
+      }
       default: throw new ReplayInputError(`no input kind ${input.kind}`);
     }
   }

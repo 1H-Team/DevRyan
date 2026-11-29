@@ -93,7 +93,8 @@ impl Sched {
                 s.assert_launch_prerequisites(current).await?; // await scheduler.js:1280
             }
             let latest = s.tasks.borrow().get(&id);
-            let open = latest.is_some_and(|task| task.get("leaseToken").same(&lease) && !is_terminal(&task)) && !s.cancellation_owners.borrow().has(&id);
+            let open = latest.is_some_and(|task| task.get("leaseToken").same(&lease) && !is_terminal(&task) && !s.removal_held(&task))
+                && !s.cancellation_owners.borrow().has(&id);
             if !open {
                 return Err(s.error("task_lease_stale", "Managed task lease changed".into()));
             }

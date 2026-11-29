@@ -1,4 +1,4 @@
-//! The process candidate's protocol (`devryan-scheduler-candidate`, version 1;
+//! The process candidate's protocol (`devryan-scheduler-candidate`, version 2;
 //! `scripts/scheduler-conformance/process-candidate.mjs` is its other side and
 //! says what each message means): one JSON object per line on stdin and
 //! stdout, values tagged under `$`, objects named by ids that both sides keep
@@ -20,7 +20,7 @@ use devryan_js_layer::js::{self, JsObject, JsStr, Value};
 use crate::value::{Body, HostRef, Obj, ObjData, Props, V};
 
 pub const PROTOCOL: &str = "devryan-scheduler-candidate";
-pub const PROTOCOL_VERSION: f64 = 1.0;
+pub const PROTOCOL_VERSION: f64 = 2.0;
 
 thread_local! {
     static IO: RefCell<Option<Io>> = const { RefCell::new(None) };
@@ -195,6 +195,7 @@ fn encode_in(value: &V, seen: &mut HashSet<i64>) -> Value {
             }
             tag("g", vec![("id", Value::Number(signal.0.id.get() as f64))])
         }
+        V::HostSignal(signal) => tag("G", vec![("id", Value::Number(signal.0.id as f64))]),
         V::Promise(_) => crate::host::refuse("a promise inside a value that crosses to the host"),
         V::Func(func) => {
             let id = id_of(value);
@@ -309,6 +310,18 @@ pub fn decode(tree: &Value) -> V {
                 V::Opaque(if id.is_finite() { id as i64 } else { 0 }, Rc::from(text(tree, "what").as_str()))
             }
             "s" => crate::host::refuse("the scheduler object passed back in a value"),
+            "G" => {
+                // A signal of the host: one value for good, its state the host's when it first crossed.
+                let id = wire_id(tree);
+                if let Some(known @ V::HostSignal(_)) = lookup(id) {
+                    return known;
+                }
+                let aborted = matches!(get(tree, "aborted"), Value::Bool(true));
+                let reason = if aborted { decode(get(tree, "reason")) } else { V::Undef };
+                let made = V::HostSignal(crate::value::HostSignal::new(id, aborted, reason));
+                register(id, made.clone());
+                made
+            }
             "o" => {
                 let id = wire_id(tree);
                 let props = decode_props(tree);
@@ -355,6 +368,14 @@ pub fn sync_list() -> Value {
             .collect()
     });
     Value::Array(objects.iter().map(encode).collect())
+}
+
+/// A signal of the host by its id (the host's `abort` names it).
+pub fn host_signal(id: i64) -> Option<crate::value::HostSignal> {
+    match lookup(id) {
+        Some(V::HostSignal(signal)) => Some(signal),
+        _ => None,
+    }
 }
 
 /// A function of this process by its id (an input calls it).
