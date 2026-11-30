@@ -55,18 +55,35 @@ function deadlineFailure(args, input, stderr, how) {
     + `the repository's ${counts.packs ?? '?'} packs and ${counts.loose ?? '?'} loose objects, kept at ${kept}\n${report || '(the probe reported nothing)'}`);
 }
 
-/** Runs the probe; stdout as a Buffer, stderr without its progress lines. */
+/**
+ * Runs the probe; stdout as a Buffer, stderr without its progress lines.
+ *
+ * Its input is a file, not a pipe: a probe reading a pipe to its end was seen
+ * blocked in read() until its deadline although spawnSync had written and
+ * closed its end (three times in one day under load, macOS, always before the
+ * first request; the cause was not found). A file's end is the kernel's, so
+ * no reader can wait for it. No input is /dev/null, as a closed pipe was.
+ */
 export function runProbe(probe, args, { input, env = process.env } = {}) {
-  const result = spawnSync(probe, args, { input, env: { ...env, ODB_PROBE_PROGRESS: '1', ODB_PROBE_DEADLINE_MS: String(PROBE_DEADLINE_MS) },
-    maxBuffer: 1 << 30, timeout: PROBE_DEADLINE_MS + REPORT_GRACE_MS, killSignal: 'SIGKILL' });
+  let directory = null, stdin = 'ignore';
+  if (input !== undefined) {
+    const parent = scratchParent('ledger-native');
+    fs.mkdirSync(parent, { recursive: true, mode: 0o700 });
+    directory = fs.mkdtempSync(path.join(parent, 'odb-probe-input-'));
+    const file = path.join(directory, 'input');
+    fs.writeFileSync(file, input, { mode: 0o600 });
+    stdin = fs.openSync(file, 'r');
+  }
+  let result;
+  try {
+    result = spawnSync(probe, args, { stdio: [stdin, 'pipe', 'pipe'], env: { ...env, ODB_PROBE_PROGRESS: '1', ODB_PROBE_DEADLINE_MS: String(PROBE_DEADLINE_MS) },
+      maxBuffer: 1 << 30, timeout: PROBE_DEADLINE_MS + REPORT_GRACE_MS, killSignal: 'SIGKILL' });
+  } finally {
+    if (typeof stdin === 'number') fs.closeSync(stdin);
+    if (directory) fs.rmSync(directory, { recursive: true, force: true });
+  }
   const stderr = result.stderr?.toString() ?? '';
-  // A probe that ends before reading all its input (its own deadline, a
-  // failure) leaves the rest unwritten, and spawnSync reports EPIPE beside the
-  // exit: the exit decides. Whether the write fails is a race (a probe that
-  // exits at once, even on 12 bytes, on Linux); a short read still shows in
-  // the output every caller parses.
-  const stoppedReading = result.error?.code === 'EPIPE' && (result.status !== null || result.signal !== null);
-  if (result.error && !stoppedReading) {
+  if (result.error) {
     if (result.error.code === 'ETIMEDOUT') throw deadlineFailure(args, input, stderr, `did not finish within ${PROBE_DEADLINE_MS + REPORT_GRACE_MS} ms nor report its own deadline, and was killed`);
     throw result.error;
   }

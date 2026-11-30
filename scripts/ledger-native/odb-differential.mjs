@@ -715,7 +715,7 @@ describe('the probe\'s deadline report (L3b fix round 2)', () => {
     }
   });
 
-  test('runProbe reports the deadline of a probe that never read its input (the write fails with EPIPE)', () => {
+  test('runProbe reports the deadline of a probe that never read its input', () => {
     const root = directory('deadline-unread');
     const fake = path.join(root, 'fake-probe');
     writeFileSync(fake, '#!/bin/sh\nprintf \'deadline: the report\\n\' >&2\nexit 124\n', { mode: 0o755 });
