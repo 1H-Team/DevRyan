@@ -242,8 +242,13 @@ describe('native ledger: segment replay', () => {
     const points = [
       { label: 'edit:finish', via: 'shim', phase: 'after', nth: 1, why: 'intent committed, project file not written' },
       { label: 'edit:finish', via: 'preload', point: 'owner-lock:after', nth: 1, why: 'holding the owner lock' },
-      { label: 'edit:finish', via: 'preload', point: 'content-object-link:after', nth: 1, why: 'a content object installed, not yet committed' },
-      { label: 'edit:finish', via: 'preload', point: 'directory-sync:before', nth: 1, why: 'objects directory sync before the commit that names it' },
+      // finish inspects the view's files through mapBounded, each inspection installing a content object through its own
+      // .pending-<uuid> temporary; when the first link (or the directory sync before it) is reached, which sibling
+      // installs have opened their temporary follows I/O completion (decision D30), in the JavaScript too (seen once on a
+      // hosted macOS runner). Those temporaries, named at random and never at rest, are left out; every linked object,
+      // ref, commit and ledger file is compared, and the recovery below judges what the ledger makes of the rest.
+      { label: 'edit:finish', via: 'preload', point: 'content-object-link:after', nth: 1, why: 'a content object installed, not yet committed', objectsInFlight: true },
+      { label: 'edit:finish', via: 'preload', point: 'directory-sync:before', nth: 1, why: 'objects directory sync before the commit that names it', objectsInFlight: true },
       { label: 'edit:finish', via: 'preload', point: 'project-write:after', nth: 1, why: 'project file written, second commit not made' },
       // The view is half copied there: up to eight copies (copyFile, then chmod) are in flight, and which of them
       // completed when the first link lands follows I/O completion (decision D30), in the JavaScript too. Everything but
@@ -286,7 +291,8 @@ describe('native ledger: segment replay', () => {
       const paired = JSON.stringify(temporaries('missing in run B')) === JSON.stringify(temporaries('only in run B'));
       const disk = compared.differences.filter((difference) => kinds.has(difference.category) && !sameLock(difference)
         && !(paired && difference.category === 'file' && temporary.test(String(difference.where)))
-        && !(spec.viewInFlight && difference.category === 'file' && /\/views\/[0-9a-f-]{36}(\/|$)/.test(String(difference.where))));
+        && !(spec.viewInFlight && difference.category === 'file' && /\/views\/[0-9a-f-]{36}(\/|$)/.test(String(difference.where)))
+        && !(spec.objectsInFlight && difference.category === 'file' && /\/objects\/\.pending-[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/.test(String(difference.where))));
       assert.deepEqual(disk.map((difference) => `${difference.category} | ${difference.where} | ${JSON.stringify(difference.detail).slice(0, 300)}`), [], `${what}: the crashed disks differ (${process.platform} ${process.arch})`);
       // The native's crashed ledger, recovered by the product (the recording) and by the native process (the replay).
       const probe = probeScenario({ name: `lease-crash-${index}-probe`, fixture: copyOf(b.dir), sessions: ['s1'] });
