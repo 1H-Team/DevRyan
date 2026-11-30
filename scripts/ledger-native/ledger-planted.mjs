@@ -48,6 +48,7 @@ const N = 'ledger-native/src/natives.rs';
 const ST = 'ledger-native/src/store.rs';
 const VA = 'ledger-native/src/value.rs';
 const JS = 'ledger-native/src/js.rs';
+const GI = 'ledger-native/src/git.rs';
 const SWEEP = 'scripts/ledger-dual-run/dual-run-segment-sweep.mjs';
 const JOBS = 'scripts/ledger-native/ledger-jobs-differential.mjs';
 const SEGMENTS = 'scripts/ledger-native/ledger-segment-differential.mjs';
@@ -348,11 +349,21 @@ export const BUGS = Object.freeze([
   { name: 'N38 the checkpoint ref read twice (one more Git command, the same answers)', edits: [{ file: N, find: '                let oid = js_trim(&output_string(&output));', replace: '                let _ = git::git(\n                    &ctx,\n                    &repo.root,\n                    &[String::from("--git-dir"), git_dir.clone(), String::from("rev-parse"), String::from("--verify"), reference.clone()],\n                    &GitOptions::default(),\n                )\n                .await?;\n                let oid = js_trim(&output_string(&output));' }], case: inheritRecover },
   // --- plan package L3j's speedups (value.rs, js.rs, store.rs, leases.rs): each optimisation undone wrongly ---
   { name: 'J01 a write to a shared object lost (copy on write without the write)', edits: [{ file: VA, find: '        let entries = Rc::make_mut(&mut self.0);', replace: '        let mut lost = (*self.0).clone();\n        let entries = &mut lost;' }], case: warm1 },
-  { name: 'J02 a settled value moved into the first of several reactions', edits: [{ file: JS, find: '        let mut value = Some(value);\n        let last = reactions.len().saturating_sub(1);', replace: '        let mut value = Some(value);\n        let last = 0;' }], case: warm1 },
+  { name: 'J02 a settled value moved into the first of several reactions', edits: [{ file: JS, find: '                let mut outcome = Some(outcome);\n                let last = all.len().saturating_sub(1);', replace: '                let mut outcome = Some(outcome);\n                let last = 0;' }], case: warm1 },
   { name: 'J03 the whole listing read in reverse order', edits: [{ file: ST, find: '                        rows.sort_by(|a, b| row_key_units(a).cmp(&row_key_units(b)));', replace: '                        rows.sort_by(|a, b| row_key_units(b).cmp(&row_key_units(a)));' }], case: warm1 },
   { name: 'J04 a listing row\'s object id taken from its type field', edits: [{ file: ST, find: 'let oid = fields.nth(2).map_or(W::Undefined, |field| {', replace: 'let oid = fields.nth(1).map_or(W::Undefined, |field| {' }], case: warm1 },
-  { name: 'J05 publication takes every view file for a renamed one', edits: [{ file: G, find: 'if (seq_str(&from.get("path"), file) && equal(&from.get("entry"), entry))', replace: 'if (seq_str(&from.get("entry"), file) && equal(&from.get("entry"), entry))' }], case: lease1 },
-  { name: 'J06 a property read by its first unit only', edits: [{ file: VA, find: '            .find(|(existing, _)| *existing == *key)', replace: '            .find(|(existing, _)| existing.units().first() == key.encode_utf16().next().as_ref())' }], case: warm1 },
+  { name: 'J05 publication takes every view file for a renamed one', edits: [{ file: G, find: 'if (seq_str(&from.get_ref("path"), file) && equal(&from.get_ref("entry"), entry))', replace: 'if (seq_str(&from.get_ref("entry"), file) && equal(&from.get_ref("entry"), entry))' }], case: lease1 },
+  { name: 'J06 a property read by its first unit only', edits: [{ file: VA, find: '            .find(|(existing, _)| units_are(existing.units(), key))', replace: '            .find(|(existing, _)| existing.units().first() == key.encode_utf16().next().as_ref())' }], case: warm1 },
+  // --- plan package L3k's speedups (js.rs, value.rs, store.rs, observe.rs, git.rs): each undone wrongly. Those no segment
+  // reaches (a reaction order, a resolver set acting twice, a frame, the caches' keys, the visible-runs share, a size
+  // in base 16, a mode compared with itself) are pinned by the crate's unit tests and the job-layer differential instead.
+  { name: 'K01 a promise settled without its value while other handles hold it', edits: [{ file: JS, find: '        Rc::strong_count(&self.promise.0) == 1', replace: '        Rc::strong_count(&self.promise.0) >= 1' }], case: warm1 },
+  { name: 'K02 a key read where only the lengths match', edits: [{ file: VA, find: '        std::cmp::Ordering::Equal => {\n            text.is_ascii()\n                && units\n                    .iter()\n                    .zip(text.bytes())\n                    .all(|(unit, byte)| *unit == u16::from(byte))\n        }', replace: '        std::cmp::Ordering::Equal => text.is_ascii(),' }], case: warm1 },
+  { name: 'K03 a staged value of the baseline\'s length suppressed', edits: [{ file: ST, find: 'Some(Some(known)) if *known == data);', replace: 'Some(Some(known)) if known.len() == data.len());' }], case: warm1 },
+  { name: 'K04 a page\'s size counted without its strings\' quotes', edits: [{ file: ST, find: '            self.0 += units.len() + 2;', replace: '            self.0 += units.len();' }], case: warm1 },
+  { name: 'K05 a saved row\'s values given to its keys in reverse', edits: [{ file: GI, find: '        values.reverse();\n', replace: '' }], case: warm1 },
+  { name: 'K06 a listed row reused for a row of the same key', edits: [{ file: ST, find: '            Some((known, parsed)) if known.units() == text.units() => {', replace: '            Some((known, parsed)) if row_text_key(known.units()) == row_text_key(text.units()) => {' }], case: warm1 },
+  { name: 'K07 a string path upper-cased', edits: [{ file: O, find: '        W::String(text) => text.to_string_lossy(),', replace: '        W::String(text) => text.to_string_lossy().to_uppercase(),' }], case: warm1 },
   { name: 'R30 the admission check of a snapshot read skipped', edits: [{ file: L, find: '        async_fn(async move {\n            check_execution_admission(&ctx)?;\n            let result = match ledger.read_snapshot', replace: '        async_fn(async move {\n            let result = match ledger.read_snapshot' }], case: jobs(/nativeRemovals: aborted before the call/) },
 ]);
 

@@ -151,7 +151,47 @@ impl<T: Clone + 'static> Store<T> {
     }
 }
 
-type Job = Box<dyn FnOnce()>;
+/// A queued job. A reaction is its own job (one allocation for both), and
+/// the job of an await of a plain value only resumes its task (the value
+/// waits in the await): neither changes which jobs run, or when.
+enum Job {
+    Call(Box<dyn FnOnce()>),
+    React(Rc<dyn Runnable>),
+    Resume(Rc<Task>),
+}
+
+/// A reaction holding its outcome, run as a job.
+trait Runnable {
+    fn run(self: Rc<Self>);
+}
+
+/// A promise reaction: given the outcome, the job that runs it.
+trait Reaction<T, E> {
+    fn job(self: Rc<Self>, outcome: Result<T, E>) -> Job;
+}
+
+/// A reaction made of a closure (PerformPromiseThen's handlers).
+struct Closure<F, T, E> {
+    call: Cell<Option<F>>,
+    outcome: Cell<Option<Result<T, E>>>,
+}
+
+impl<F: FnOnce(Result<T, E>) + 'static, T: 'static, E: 'static> Reaction<T, E>
+    for Closure<F, T, E>
+{
+    fn job(self: Rc<Self>, outcome: Result<T, E>) -> Job {
+        self.outcome.set(Some(outcome));
+        Job::React(self)
+    }
+}
+
+impl<F: FnOnce(Result<T, E>) + 'static, T: 'static, E: 'static> Runnable for Closure<F, T, E> {
+    fn run(self: Rc<Self>) {
+        let call = self.call.take().expect("a reaction runs once");
+        let outcome = self.outcome.take().expect("a reaction runs settled");
+        call(outcome);
+    }
+}
 
 /// What `process.on('unhandledRejection')` gets: the reason (the promise's
 /// rejection type, as `Any`). It runs in the frame current when the promise
@@ -203,7 +243,11 @@ impl Jobs {
     fn run(&self, frame: Frame, job: Job) {
         (self.halt)();
         let prior = self.frame.replace(frame);
-        job();
+        match job {
+            Job::Call(call) => call(),
+            Job::React(reaction) => reaction.run(),
+            Job::Resume(task) => resume(&task),
+        }
         *self.frame.borrow_mut() = prior;
     }
 
@@ -407,14 +451,18 @@ pub fn checkpoint_epoch() -> u64 {
 pub fn queue_microtask(job: impl FnOnce() + 'static) {
     let jobs = jobs();
     let frame = jobs.frame.borrow().clone();
-    jobs.micro.borrow_mut().push_back((frame, Box::new(job)));
+    jobs.micro
+        .borrow_mut()
+        .push_back((frame, Job::Call(Box::new(job))));
 }
 
 /// `process.nextTick(job)`.
 pub fn next_tick(job: impl FnOnce() + 'static) {
     let jobs = jobs();
     let frame = jobs.frame.borrow().clone();
-    jobs.ticks.borrow_mut().push_back((frame, Box::new(job)));
+    jobs.ticks
+        .borrow_mut()
+        .push_back((frame, Job::Call(Box::new(job))));
 }
 
 /// `process.on('unhandledRejection', hook)` (one listener).
@@ -455,18 +503,58 @@ pub enum Resolution<T: 'static, E: 'static> {
     Promise(Promise<T, E>),
 }
 
-type Reaction<T, E> = (Frame, Box<dyn FnOnce(Result<T, E>)>);
+/// One registered reaction and the frame it runs in.
+type Registered<T, E> = (Frame, Rc<dyn Reaction<T, E>>);
 
-enum State<T, E> {
-    Pending(Vec<Reaction<T, E>>),
+/// A pending promise's reactions in registration order; most promises get
+/// one, which needs no list of its own.
+enum Reactions<T: 'static, E: 'static> {
+    None,
+    One(Registered<T, E>),
+    Many(Vec<Registered<T, E>>),
+}
+
+impl<T: 'static, E: 'static> Reactions<T, E> {
+    fn push(&mut self, reaction: Registered<T, E>) {
+        *self = match std::mem::replace(self, Reactions::None) {
+            Reactions::None => Reactions::One(reaction),
+            Reactions::One(first) => Reactions::Many(vec![first, reaction]),
+            Reactions::Many(mut all) => {
+                all.push(reaction);
+                Reactions::Many(all)
+            }
+        };
+    }
+
+    fn is_empty(&self) -> bool {
+        match self {
+            Reactions::None => true,
+            Reactions::One(_) => false,
+            Reactions::Many(all) => all.is_empty(),
+        }
+    }
+}
+
+enum State<T: 'static, E: 'static> {
+    Pending(Reactions<T, E>),
     Fulfilled(T),
     Rejected(E),
+    /// Settled by its last handle: every reaction has its outcome, and no
+    /// handle is left to react to it or read it again.
+    Spent,
 }
 
 struct Inner<T: 'static, E: 'static> {
     id: u64,
     state: RefCell<State<T, E>>,
     handled: Cell<bool>,
+    /// The resolving functions made for it, numbered from 1, and the
+    /// newest that acted (0: none). Each set is made only after the set
+    /// before it acted (`with_resolvers`, then each resolution with a
+    /// promise), so "no set as new as mine acted" is exactly "my set has
+    /// not acted": each set acts once, as its own flag would allow.
+    resolvers_made: Cell<u32>,
+    resolved_by: Cell<u32>,
 }
 
 impl<T: 'static, E: 'static> Drop for Inner<T, E> {
@@ -474,7 +562,7 @@ impl<T: 'static, E: 'static> Drop for Inner<T, E> {
     /// promises, suspended tasks, theirs in turn): they are freed one list
     /// at a time, so a chain of any length drops without recursion.
     fn drop(&mut self) {
-        let state = std::mem::replace(self.state.get_mut(), State::Pending(Vec::new()));
+        let state = std::mem::replace(self.state.get_mut(), State::Pending(Reactions::None));
         if let State::Pending(reactions) = state
             && !reactions.is_empty()
         {
@@ -494,42 +582,72 @@ impl<T: 'static, E: 'static> Clone for Promise<T, E> {
 }
 
 /// The resolving functions of one promise (`resolve`, `reject`); only the
-/// first call does anything.
+/// first call does anything. Clones are the same functions.
 pub struct Resolvers<T: 'static, E: 'static> {
     promise: Promise<T, E>,
-    done: Rc<Cell<bool>>,
+    /// Which of the promise's sets these are (`Inner::resolvers_made`).
+    set: u32,
 }
 
 impl<T: 'static, E: 'static> Clone for Resolvers<T, E> {
     fn clone(&self) -> Self {
         Resolvers {
             promise: self.promise.clone(),
-            done: self.done.clone(),
+            set: self.set,
         }
     }
 }
 
 impl<T: Clone + 'static, E: Clone + 'static> Resolvers<T, E> {
     fn fresh(promise: Promise<T, E>) -> Resolvers<T, E> {
-        Resolvers {
-            promise,
-            done: Rc::new(Cell::new(false)),
+        let set = promise.0.resolvers_made.get() + 1;
+        promise.0.resolvers_made.set(set);
+        Resolvers { promise, set }
+    }
+
+    /// Whether these functions already acted; marks them as acting now.
+    fn acted(&self) -> bool {
+        if self.promise.0.resolved_by.get() >= self.set {
+            return true;
         }
+        self.promise.0.resolved_by.set(self.set);
+        false
+    }
+
+    /// Whether these functions hold the promise's only handle: once they
+    /// are gone, nothing can react to it or read it again.
+    fn last_handle(&self) -> bool {
+        Rc::strong_count(&self.promise.0) == 1
     }
 
     /// `resolve(resolution)`.
     pub fn resolve(&self, resolution: Resolution<T, E>) {
-        if self.done.replace(true) {
+        self.resolve_kept(resolution, true);
+    }
+
+    /// `resolve(resolution)` by functions used for the last time: when no
+    /// other handle on the promise exists, its outcome goes to its
+    /// reactions only (nothing could read a kept copy).
+    pub fn resolve_last(self, resolution: Resolution<T, E>) {
+        let keep = !self.last_handle();
+        self.resolve_kept(resolution, keep);
+    }
+
+    fn resolve_kept(&self, resolution: Resolution<T, E>, keep: bool) {
+        if self.acted() {
             return;
         }
         match resolution {
-            Resolution::Value(value) => self.promise.fulfill(value),
+            Resolution::Value(value) => self.promise.fulfill(value, keep),
             Resolution::Promise(thenable) => {
                 if Rc::ptr_eq(&thenable.0, &self.promise.0) {
-                    self.promise.reject_now(js_error(
-                        "TypeError",
-                        "Chaining cycle detected for promise #<Promise>",
-                    ));
+                    self.promise.reject_now(
+                        js_error(
+                            "TypeError",
+                            "Chaining cycle detected for promise #<Promise>",
+                        ),
+                        keep,
+                    );
                     return;
                 }
                 // NewPromiseResolveThenableJob: `thenable.then(resolve,
@@ -538,8 +656,8 @@ impl<T: Clone + 'static, E: Clone + 'static> Resolvers<T, E> {
                 queue_microtask(move || {
                     let follow = Resolvers::fresh(target);
                     thenable.react(move |result| match result {
-                        Ok(value) => follow.resolve(Resolution::Value(value)),
-                        Err(reason) => follow.reject(reason),
+                        Ok(value) => follow.resolve_last(Resolution::Value(value)),
+                        Err(reason) => follow.reject_last(reason),
                     });
                 });
             }
@@ -551,12 +669,26 @@ impl<T: Clone + 'static, E: Clone + 'static> Resolvers<T, E> {
         self.resolve(Resolution::Value(value));
     }
 
+    /// `resolve(value)` by functions used for the last time (`resolve_last`).
+    pub fn fulfill_last(self, value: T) {
+        self.resolve_last(Resolution::Value(value));
+    }
+
     /// `reject(reason)`.
     pub fn reject(&self, reason: E) {
-        if self.done.replace(true) {
+        if self.acted() {
             return;
         }
-        self.promise.reject_now(reason);
+        self.promise.reject_now(reason, true);
+    }
+
+    /// `reject(reason)` by functions used for the last time (`resolve_last`).
+    pub fn reject_last(self, reason: E) {
+        if self.acted() {
+            return;
+        }
+        let keep = !self.last_handle();
+        self.promise.reject_now(reason, keep);
     }
 
     /// The promise these functions settle.
@@ -567,13 +699,12 @@ impl<T: Clone + 'static, E: Clone + 'static> Resolvers<T, E> {
 
 impl<T: Clone + 'static, E: Clone + 'static> Promise<T, E> {
     fn pending() -> Promise<T, E> {
-        let jobs = jobs();
-        let id = jobs.next_promise.get() + 1;
-        jobs.next_promise.set(id);
         Promise(Rc::new(Inner {
-            id,
-            state: RefCell::new(State::Pending(Vec::new())),
+            id: next_promise_id(),
+            state: RefCell::new(State::Pending(Reactions::None)),
             handled: Cell::new(false),
+            resolvers_made: Cell::new(0),
+            resolved_by: Cell::new(0),
         }))
     }
 
@@ -600,7 +731,7 @@ impl<T: Clone + 'static, E: Clone + 'static> Promise<T, E> {
             Resolution::Promise(promise) => promise,
             Resolution::Value(value) => {
                 let promise = Promise::pending();
-                promise.fulfill(value);
+                promise.fulfill(value, true);
                 promise
             }
         }
@@ -609,7 +740,7 @@ impl<T: Clone + 'static, E: Clone + 'static> Promise<T, E> {
     /// `Promise.reject(reason)`.
     pub fn reject(reason: E) -> Promise<T, E> {
         let promise = Promise::pending();
-        promise.reject_now(reason);
+        promise.reject_now(reason, true);
         promise
     }
 
@@ -623,41 +754,31 @@ impl<T: Clone + 'static, E: Clone + 'static> Promise<T, E> {
         !matches!(*self.0.state.borrow(), State::Pending(_))
     }
 
-    fn fulfill(&self, value: T) {
-        let reactions = {
-            let mut state = self.0.state.borrow_mut();
-            let State::Pending(reactions) =
-                std::mem::replace(&mut *state, State::Fulfilled(value.clone()))
-            else {
-                unreachable!("a promise settles once")
-            };
-            reactions
+    /// Fulfils it: one job per reaction, in order. `keep`: the state keeps
+    /// the value for later reactions (false only when no handle is left
+    /// that could react).
+    fn fulfill(&self, value: T, keep: bool) {
+        let settled = if keep {
+            State::Fulfilled(value.clone())
+        } else {
+            State::Spent
         };
-        let jobs = jobs();
-        // Each reaction gets its own copy; the last one takes the value itself.
-        let mut value = Some(value);
-        let last = reactions.len().saturating_sub(1);
-        for (index, (frame, reaction)) in reactions.into_iter().enumerate() {
-            let value = if index == last {
-                value.take().expect("the value, once")
-            } else {
-                value.clone().expect("the value")
-            };
-            jobs.micro
-                .borrow_mut()
-                .push_back((frame, Box::new(move || reaction(Ok(value)))));
-        }
+        let reactions = match std::mem::replace(&mut *self.0.state.borrow_mut(), settled) {
+            State::Pending(reactions) => reactions,
+            _ => unreachable!("a promise settles once"),
+        };
+        Promise::<T, E>::queue_reactions(reactions, Ok(value));
     }
 
-    fn reject_now(&self, reason: E) {
-        let reactions = {
-            let mut state = self.0.state.borrow_mut();
-            let State::Pending(reactions) =
-                std::mem::replace(&mut *state, State::Rejected(reason.clone()))
-            else {
-                unreachable!("a promise settles once")
-            };
-            reactions
+    fn reject_now(&self, reason: E, keep: bool) {
+        let settled = if keep {
+            State::Rejected(reason.clone())
+        } else {
+            State::Spent
+        };
+        let reactions = match std::mem::replace(&mut *self.0.state.borrow_mut(), settled) {
+            State::Pending(reactions) => reactions,
+            _ => unreachable!("a promise settles once"),
         };
         let jobs = jobs();
         if !self.0.handled.get() {
@@ -670,32 +791,52 @@ impl<T: Clone + 'static, E: Clone + 'static> Promise<T, E> {
             });
             jobs.rejection_to_warn.set(true);
         }
-        let mut reason = Some(reason);
-        let last = reactions.len().saturating_sub(1);
-        for (index, (frame, reaction)) in reactions.into_iter().enumerate() {
-            let reason = if index == last {
-                reason.take().expect("the reason, once")
-            } else {
-                reason.clone().expect("the reason")
-            };
-            jobs.micro
-                .borrow_mut()
-                .push_back((frame, Box::new(move || reaction(Err(reason)))));
+        Promise::<T, E>::queue_reactions(reactions, Err(reason));
+    }
+
+    /// Queues each reaction's job with its own copy of the outcome; the
+    /// last one takes the outcome itself.
+    fn queue_reactions(reactions: Reactions<T, E>, outcome: Result<T, E>) {
+        let jobs = jobs();
+        let mut micro = jobs.micro.borrow_mut();
+        match reactions {
+            Reactions::None => {}
+            Reactions::One((frame, reaction)) => micro.push_back((frame, reaction.job(outcome))),
+            Reactions::Many(all) => {
+                let mut outcome = Some(outcome);
+                let last = all.len().saturating_sub(1);
+                for (index, (frame, reaction)) in all.into_iter().enumerate() {
+                    let outcome = if index == last {
+                        outcome.take().expect("the outcome, once")
+                    } else {
+                        outcome.clone().expect("the outcome")
+                    };
+                    micro.push_back((frame, reaction.job(outcome)));
+                }
+            }
         }
     }
 
     /// PerformPromiseThen without a derived promise: `reaction` runs in a
     /// job of its own once the promise settles (at once when it has).
     pub(crate) fn react(&self, reaction: impl FnOnce(Result<T, E>) + 'static) {
+        self.react_with(Rc::new(Closure {
+            call: Cell::new(Some(reaction)),
+            outcome: Cell::new(None),
+        }));
+    }
+
+    fn react_with(&self, reaction: Rc<dyn Reaction<T, E>>) {
         let jobs = jobs();
         let frame = jobs.frame.borrow().clone();
         let settled = match &mut *self.0.state.borrow_mut() {
             State::Pending(reactions) => {
-                reactions.push((frame, Box::new(reaction)));
+                reactions.push((frame, reaction));
                 None
             }
             State::Fulfilled(value) => Some((frame, Ok(value.clone()), reaction)),
             State::Rejected(reason) => Some((frame, Err(reason.clone()), reaction)),
+            State::Spent => unreachable!("a spent promise has no handle to react with"),
         };
         if !self.0.handled.replace(true) && matches!(*self.0.state.borrow(), State::Rejected(_)) {
             // HostPromiseRejectionTracker(promise, "handle").
@@ -704,10 +845,10 @@ impl<T: Clone + 'static, E: Clone + 'static> Promise<T, E> {
                 .borrow_mut()
                 .retain(|pending| pending.id != id);
         }
-        if let Some((frame, result, reaction)) = settled {
+        if let Some((frame, outcome, reaction)) = settled {
             jobs.micro
                 .borrow_mut()
-                .push_back((frame, Box::new(move || reaction(result))));
+                .push_back((frame, reaction.job(outcome)));
         }
     }
 
@@ -724,8 +865,8 @@ impl<T: Clone + 'static, E: Clone + 'static> Promise<T, E> {
                 Err(reason) => on_rejected(reason),
             };
             match outcome {
-                Ok(resolution) => resolvers.resolve(resolution),
-                Err(reason) => resolvers.reject(reason),
+                Ok(resolution) => resolvers.resolve_last(resolution),
+                Err(reason) => resolvers.reject_last(reason),
             }
         });
         derived
@@ -914,6 +1055,32 @@ pub fn value<T: Clone + 'static, E: Clone + 'static>(value: T) -> Promise<T, E> 
     Promise::resolve(Resolution::Value(value))
 }
 
+/// The next promise's identity (what the rejection tracker matches), drawn
+/// for every promise JavaScript would make, kept or not.
+fn next_promise_id() -> u64 {
+    let jobs = jobs();
+    let id = jobs.next_promise.get() + 1;
+    jobs.next_promise.set(id);
+    id
+}
+
+/// `Promise.resolve(resolution)` reacted to at once (PerformPromiseThen
+/// on it, with no other handle): a plain value queues the reaction's job
+/// now, in the current frame, as reacting to a promise fulfilled with it
+/// does, without making that promise.
+pub(crate) fn react_to<T: Clone + 'static, E: Clone + 'static>(
+    resolution: Resolution<T, E>,
+    reaction: impl FnOnce(Result<T, E>) + 'static,
+) {
+    match resolution {
+        Resolution::Promise(promise) => promise.react(reaction),
+        Resolution::Value(value) => {
+            next_promise_id();
+            queue_microtask(move || reaction(Ok(value)));
+        }
+    }
+}
+
 /// One async function call in progress.
 struct Task {
     body: RefCell<Option<Pin<Box<dyn Future<Output = ()>>>>>,
@@ -976,35 +1143,51 @@ pub fn async_fn<T: Clone + 'static, E: Clone + 'static>(
     let (promise, resolvers) = Promise::with_resolvers();
     let task = Task::new(Box::pin(async move {
         match body.await {
-            Ok(resolution) => resolvers.resolve(resolution),
-            Err(reason) => resolvers.reject(reason),
+            Ok(resolution) => resolvers.resolve_last(resolution),
+            Err(reason) => resolvers.reject_last(reason),
         }
     }));
     resume(&task);
     promise
 }
 
+/// The task running now, which an await suspends.
+fn awaiting_task() -> Rc<Task> {
+    let task = TASKS
+        .with(|tasks| tasks.borrow().last().cloned())
+        .expect("await outside an async function");
+    task.awaits.set(task.awaits.get() + 1);
+    task
+}
+
+/// An await's reaction: the outcome it receives and the task it resumes.
+/// The reaction (held by the promise, then by its job) holds the task; the
+/// await holds the reaction weakly, so an await whose promise is dropped
+/// by everyone frees its task, as before.
+struct AwaitSlot<T, E> {
+    task: Cell<Option<Rc<Task>>>,
+    outcome: Cell<Option<Result<T, E>>>,
+}
+
+impl<T: 'static, E: 'static> Reaction<T, E> for AwaitSlot<T, E> {
+    fn job(self: Rc<Self>, outcome: Result<T, E>) -> Job {
+        self.outcome.set(Some(outcome));
+        Job::React(self)
+    }
+}
+
+impl<T: 'static, E: 'static> Runnable for AwaitSlot<T, E> {
+    fn run(self: Rc<Self>) {
+        let task = self.task.take().expect("an await resumes once");
+        resume(&task);
+    }
+}
+
 /// `await promise`: suspends always; resumes in the job of the promise's
 /// reaction with its value or reason.
 pub struct Await<T: 'static, E: 'static> {
     promise: Option<Promise<T, E>>,
-    slot: Rc<RefCell<Option<Result<T, E>>>>,
-    /// The frame the continuation runs in, when not the current one.
-    frame: Option<Frame>,
-}
-
-/// An await whose continuation runs in `frame` rather than the frame
-/// current at the await: V8's `yield` of a value that is not a promise
-/// (`agen`), whose job carries no async context frame.
-pub(crate) fn await_in<T: Clone + 'static, E: Clone + 'static>(
-    promise: Promise<T, E>,
-    frame: Frame,
-) -> Await<T, E> {
-    Await {
-        promise: Some(promise),
-        slot: Rc::new(RefCell::new(None)),
-        frame: Some(frame),
-    }
+    slot: std::rc::Weak<AwaitSlot<T, E>>,
 }
 
 impl<T: Clone + 'static, E: Clone + 'static> Future for Await<T, E> {
@@ -1012,22 +1195,15 @@ impl<T: Clone + 'static, E: Clone + 'static> Future for Await<T, E> {
 
     fn poll(mut self: Pin<&mut Self>, _cx: &mut Context<'_>) -> Poll<Result<T, E>> {
         if let Some(promise) = self.promise.take() {
-            let task = TASKS
-                .with(|tasks| tasks.borrow().last().cloned())
-                .expect("await outside an async function");
-            task.awaits.set(task.awaits.get() + 1);
-            let slot = self.slot.clone();
-            let reaction = move |result| {
-                *slot.borrow_mut() = Some(result);
-                resume(&task);
-            };
-            match self.frame.take() {
-                Some(frame) => run_in_frame(frame, || promise.react(reaction)),
-                None => promise.react(reaction),
-            }
+            let slot = Rc::new(AwaitSlot {
+                task: Cell::new(Some(awaiting_task())),
+                outcome: Cell::new(None),
+            });
+            self.slot = Rc::downgrade(&slot);
+            promise.react_with(slot);
             return Poll::Pending;
         }
-        match self.slot.borrow_mut().take() {
+        match self.slot.upgrade().and_then(|slot| slot.outcome.take()) {
             Some(result) => Poll::Ready(result),
             None => panic!(
                 "an await polled before its promise settled (join!, select! or a plain future)"
@@ -1043,8 +1219,102 @@ impl<T: Clone + 'static, E: Clone + 'static> IntoFuture for Promise<T, E> {
     fn into_future(self) -> Await<T, E> {
         Await {
             promise: Some(self),
-            slot: Rc::new(RefCell::new(None)),
-            frame: None,
+            slot: std::rc::Weak::new(),
+        }
+    }
+}
+
+/// `await value` of a plain value (`await js::value(v)`): suspends always,
+/// and resumes in a job queued now, in the current frame (or `frame`), as
+/// the reaction to a promise fulfilled with `value` is; the value waits in
+/// the await itself, and no promise is made (its identity is drawn, as
+/// JavaScript makes one).
+pub struct AwaitValue<T: 'static, E: 'static> {
+    value: Option<T>,
+    frame: Option<Frame>,
+    waiting: bool,
+    error: PhantomData<fn() -> E>,
+}
+
+// The value is moved out, never pinned: the await is `Unpin` whatever `T` is.
+impl<T: 'static, E: 'static> Unpin for AwaitValue<T, E> {}
+
+/// `await value` (see [`AwaitValue`]).
+pub fn await_value<T: Clone + 'static, E: Clone + 'static>(value: T) -> AwaitValue<T, E> {
+    AwaitValue {
+        value: Some(value),
+        frame: None,
+        waiting: false,
+        error: PhantomData,
+    }
+}
+
+/// `await value` whose continuation runs in `frame`: V8's `yield` of a
+/// value that is not a promise (`agen`), whose job carries no async
+/// context frame.
+pub(crate) fn await_value_in<T: Clone + 'static, E: Clone + 'static>(
+    value: T,
+    frame: Frame,
+) -> AwaitValue<T, E> {
+    AwaitValue {
+        value: Some(value),
+        frame: Some(frame),
+        waiting: false,
+        error: PhantomData,
+    }
+}
+
+impl<T: Clone + 'static, E: Clone + 'static> Future for AwaitValue<T, E> {
+    type Output = Result<T, E>;
+
+    fn poll(mut self: Pin<&mut Self>, _cx: &mut Context<'_>) -> Poll<Result<T, E>> {
+        if !self.waiting {
+            self.waiting = true;
+            next_promise_id();
+            let task = awaiting_task();
+            let jobs = jobs();
+            let frame = match self.frame.take() {
+                Some(frame) => frame,
+                None => jobs.frame.borrow().clone(),
+            };
+            jobs.micro
+                .borrow_mut()
+                .push_back((frame, Job::Resume(task)));
+            return Poll::Pending;
+        }
+        // `Unpin`: the value is moved out of the future.
+        let value = self.value.take();
+        match value {
+            Some(value) => Poll::Ready(Ok(value)),
+            None => panic!("an await of a value polled twice after it resumed"),
+        }
+    }
+}
+
+/// `await Promise.resolve(resolution)` (`await x`): a promise is awaited,
+/// a plain value as [`AwaitValue`].
+pub enum Awaited<T: 'static, E: 'static> {
+    Promise(Await<T, E>),
+    Value(AwaitValue<T, E>),
+}
+
+/// `await resolution`.
+pub fn awaited<T: Clone + 'static, E: Clone + 'static>(
+    resolution: Resolution<T, E>,
+) -> Awaited<T, E> {
+    match resolution {
+        Resolution::Promise(promise) => Awaited::Promise(promise.into_future()),
+        Resolution::Value(value) => Awaited::Value(await_value(value)),
+    }
+}
+
+impl<T: Clone + 'static, E: Clone + 'static> Future for Awaited<T, E> {
+    type Output = Result<T, E>;
+
+    fn poll(self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<Result<T, E>> {
+        match self.get_mut() {
+            Awaited::Promise(promise) => Pin::new(promise).poll(cx),
+            Awaited::Value(value) => Pin::new(value).poll(cx),
         }
     }
 }

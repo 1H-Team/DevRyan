@@ -59,7 +59,7 @@ use crate::node::fs::{self as nfs, Data, WriteOptions, constants};
 use crate::node::{code_of, odb};
 use crate::objects::{Verified, bytes_for, mutation_file_stamp, mutation_file_stamp_sync};
 use crate::store::{ChangeStore, StoreOptions, Values, open_change_store, to_core};
-use crate::value::{JsError, Obj, W, is_safe_integer, to_js_string, to_number, truthy};
+use crate::value::{JsError, Obj, W, is_safe_integer, same_json, to_js_string, to_number, truthy};
 
 #[path = "leases.rs"]
 mod leases;
@@ -160,7 +160,11 @@ fn at_least(value: &W, limit: f64) -> bool {
 
 /// The string a path key is held as.
 fn path_key(value: &W) -> String {
-    to_js_string(value).to_string_lossy()
+    match value {
+        // `String(text)` is the text itself.
+        W::String(text) => text.to_string_lossy(),
+        other => to_js_string(other).to_string_lossy(),
+    }
 }
 
 /// `path.posix.dirname(file)` of a relative path.
@@ -194,52 +198,61 @@ fn under_input(file: &str, inputs: &HashSet<String>) -> bool {
 
 // --- the records' maps --------------------------------------------------------
 
-/// A `Map` from a file path to its document, in insertion order.
+/// A `Map` from a file path to its document, in insertion order: the
+/// entries in that order, and where each key is among them (so iterating
+/// looks nothing up).
 #[derive(Clone, Default)]
 pub(super) struct Paths {
-    order: Vec<String>,
-    values: HashMap<String, W>,
+    entries: Vec<(String, W)>,
+    at: HashMap<String, usize>,
 }
 
 impl Paths {
     fn get(&self, file: &str) -> Option<&W> {
-        self.values.get(file)
+        self.at.get(file).map(|at| &self.entries[*at].1)
     }
 
     /// `map.set(file, doc)`: a known key keeps its place.
     fn set(&mut self, file: &str, doc: W) {
-        if !self.values.contains_key(file) {
-            self.order.push(file.to_owned());
+        match self.at.entry(file.to_owned()) {
+            std::collections::hash_map::Entry::Occupied(known) => {
+                self.entries[*known.get()].1 = doc;
+            }
+            std::collections::hash_map::Entry::Vacant(slot) => {
+                self.entries.push((slot.key().clone(), doc));
+                slot.insert(self.entries.len() - 1);
+            }
         }
-        self.values.insert(file.to_owned(), doc);
     }
 
     fn delete(&mut self, file: &str) {
-        if self.values.remove(file).is_some() {
-            self.order.retain(|known| known != file);
+        if let Some(removed) = self.at.remove(file) {
+            self.entries.remove(removed);
+            for at in self.at.values_mut() {
+                if *at > removed {
+                    *at -= 1;
+                }
+            }
         }
     }
 
     fn len(&self) -> usize {
-        self.order.len()
+        self.entries.len()
     }
 
     fn keys(&self) -> impl Iterator<Item = &String> {
-        self.order.iter()
+        self.entries.iter().map(|(file, _)| file)
     }
 
     /// `for (const [file, value] of map)` over a map the loop leaves as it
     /// is: the entries in insertion order, borrowed.
     pub(super) fn iter(&self) -> impl Iterator<Item = (&String, &W)> {
-        self.order.iter().map(|file| (file, &self.values[file]))
+        self.entries.iter().map(|(file, value)| (file, value))
     }
 
     /// `[...map]`: the entries in insertion order.
     fn entries(&self) -> Vec<(String, W)> {
-        self.order
-            .iter()
-            .map(|file| (file.clone(), self.values[file].clone()))
-            .collect()
+        self.entries.clone()
     }
 
     /// The winner rule of `readActivePaths` and `committedFileIndex`: the
@@ -773,7 +786,12 @@ impl Ledger {
         self.runs_for_in(ctx, repo, id, "runs")
     }
 
-    /// `runsFor(repo, id, prefix)`: an async function.
+    /// `runsFor(repo, id, prefix)`: an async function. Every page is read,
+    /// awaited and checked as before; what is computed from the pages alone
+    /// (each page's two tests, and the runs `load_document` decodes from
+    /// the pages, the id and the baselines read) is taken from
+    /// [`read_page`] and [`decoded_runs`] when the same pages were read
+    /// before, which give what the computation gives.
     fn runs_for_in(
         &self,
         ctx: &Ctx,
@@ -783,17 +801,24 @@ impl Ledger {
     ) -> Promise<Rc<Vec<Run>>, W> {
         let (ctx, repo, id, prefix) = (ctx.clone(), repo.clone(), id.clone(), prefix.to_owned());
         async_fn(async move {
-            let mut pages: Vec<Value> = Vec::new();
+            let mut pages: Vec<W> = Vec::new();
+            let mut oids: Option<Vec<JsStr>> = Some(Vec::new());
+            let mut cores: Vec<Option<Value>> = Vec::new();
             let mut baselines: Vec<Vec<u8>> = Vec::new();
             let (mut marker, mut fenced, mut first, mut runs) = (false, false, true, 0usize);
             let entries = agen::for_await(repo.db.entries(&ctx, &under(&prefix, &id)));
             while let Some(entry) = entries.next().await? {
                 let value = entry.get("value");
+                let oid = page_oid(&entry);
                 // Kept as it is read; the checks below read the kept copy.
-                pages.push(to_core(&value));
-                let core = pages.last().expect("the page just kept");
+                let reading = read_page(&value, oid.as_ref(), &mut cores);
+                oids = oids.zip(oid).map(|(mut oids, oid)| {
+                    oids.push(oid);
+                    oids
+                });
+                pages.push(value.clone());
                 // The format page is valid only as a document's first page.
-                if first && core_text::ancestry_format_page(core) {
+                if first && reading.format {
                     fenced = true;
                     first = false;
                     continue;
@@ -809,9 +834,9 @@ impl Ledger {
                 if marker {
                     return Err(entries.close_throw(invalid_record()).await);
                 }
-                let is_marker = match core_text::baseline_marker(core) {
+                let is_marker = match reading.marker {
                     Ok(found) => found,
-                    Err(_) => {
+                    Err(()) => {
                         let reason = type_error("Cannot convert object to primitive value");
                         return Err(entries.close_throw(reason).await);
                     }
@@ -838,12 +863,30 @@ impl Ledger {
                 runs += items.len();
             }
             let id = to_js_string(&id);
-            let mut supplied = baselines.into_iter();
-            let loaded = core_text::load_document::<()>(&pages, &id, |_| {
+            if let Some(runs) = decoded_runs(&id, oids.as_deref(), &pages, &baselines) {
+                return Ok(Resolution::Value(runs));
+            }
+            let cores: Vec<Value> = pages
+                .iter()
+                .zip(cores)
+                .map(|(page, core)| core.unwrap_or_else(|| to_core(page)))
+                .collect();
+            let mut supplied = baselines.clone().into_iter();
+            let loaded = core_text::load_document::<()>(&cores, &id, |_| {
                 Ok(supplied.next().unwrap_or_default())
             });
             match loaded {
-                Ok(runs) => Ok(Resolution::Value(Rc::new(runs))),
+                Ok(runs) => {
+                    let runs = Rc::new(runs);
+                    keep_decoded(DecodedRuns {
+                        id,
+                        oids,
+                        pages,
+                        baselines,
+                        runs: runs.clone(),
+                    });
+                    Ok(Resolution::Value(runs))
+                }
                 Err(LoadError::InvalidChangeRecord | LoadError::Bytes(())) => Err(invalid_record()),
                 Err(LoadError::TypeError) => Err(type_error(
                     "Cannot read properties of undefined (reading 'bytes')",
@@ -1078,6 +1121,130 @@ impl Ledger {
     }
 }
 
+// --- what runsFor computes from pages alone ----------------------------------
+
+/// The two tests `runsFor` makes on a page: the format page, and the
+/// baseline marker (`Err`: its `baseline` has no string form).
+#[derive(Clone, Copy)]
+struct PageReading {
+    format: bool,
+    marker: Result<bool, ()>,
+}
+
+/// A document's runs as `load_document` gave them, and all it was given
+/// (with the pages' object ids when every page had one: they only narrow
+/// the search).
+struct DecodedRuns {
+    id: JsStr,
+    oids: Option<Vec<JsStr>>,
+    pages: Vec<W>,
+    baselines: Vec<Vec<u8>>,
+    runs: Rc<Vec<Run>>,
+}
+
+const PAGE_READINGS_KEPT: usize = 16;
+const DECODED_KEPT: usize = 4;
+
+thread_local! {
+    /// Recent pages (with their object ids) and their readings, most recent last.
+    static PAGE_READINGS: RefCell<Vec<(JsStr, W, PageReading)>> = const { RefCell::new(Vec::new()) };
+    /// Recent documents' runs, most recent last.
+    static DECODED: RefCell<Vec<DecodedRuns>> = const { RefCell::new(Vec::new()) };
+}
+
+/// A listed page's object id (`entry.oid`), when it is a string.
+fn page_oid(entry: &W) -> Option<JsStr> {
+    match entry.get_ref("oid").as_ref() {
+        W::String(oid) => Some(oid.clone()),
+        _ => None,
+    }
+}
+
+/// The page's two tests: both are functions of the page alone, so a page
+/// the same as one tested before ([`same_json`], which converts alike) has
+/// its answers; only pages read under the same object id are compared
+/// (the id narrows the search, `same_json` decides), and a page without
+/// one is not kept. Otherwise the page is converted to the core model,
+/// tested, and the conversion kept in `cores` for `load_document`.
+fn read_page(page: &W, oid: Option<&JsStr>, cores: &mut Vec<Option<Value>>) -> PageReading {
+    let known = oid.and_then(|oid| {
+        PAGE_READINGS.with(|readings| {
+            let mut readings = readings.borrow_mut();
+            let at = readings
+                .iter()
+                .position(|(known_oid, known, _)| known_oid == oid && same_json(known, page))?;
+            let entry = readings.remove(at);
+            let reading = entry.2;
+            readings.push(entry);
+            Some(reading)
+        })
+    });
+    if let Some(reading) = known {
+        cores.push(None);
+        return reading;
+    }
+    let core = to_core(page);
+    let reading = PageReading {
+        format: core_text::ancestry_format_page(&core),
+        marker: core_text::baseline_marker(&core).map_err(|_| ()),
+    };
+    cores.push(Some(core));
+    if let Some(oid) = oid {
+        PAGE_READINGS.with(|readings| {
+            let mut readings = readings.borrow_mut();
+            readings.push((oid.clone(), page.clone(), reading));
+            if readings.len() > PAGE_READINGS_KEPT {
+                readings.remove(0);
+            }
+        });
+    }
+    reading
+}
+
+/// The runs `load_document` decoded before from the same id, the same
+/// pages ([`same_json`]) and the same baselines: it is a function of them
+/// alone. Where both reads have every page's object id, different ids skip
+/// the comparison (they only narrow the search). The runs are shared;
+/// every reader only reads them.
+fn decoded_runs(
+    id: &JsStr,
+    oids: Option<&[JsStr]>,
+    pages: &[W],
+    baselines: &[Vec<u8>],
+) -> Option<Rc<Vec<Run>>> {
+    DECODED.with(|decoded| {
+        let mut decoded = decoded.borrow_mut();
+        let at = decoded.iter().position(|known| {
+            known.id == *id
+                && match (&known.oids, oids) {
+                    (Some(known), Some(oids)) => known.as_slice() == oids,
+                    _ => true,
+                }
+                && known.baselines == baselines
+                && known.pages.len() == pages.len()
+                && known
+                    .pages
+                    .iter()
+                    .zip(pages)
+                    .all(|(known, page)| same_json(known, page))
+        })?;
+        let entry = decoded.remove(at);
+        let runs = entry.runs.clone();
+        decoded.push(entry);
+        Some(runs)
+    })
+}
+
+fn keep_decoded(entry: DecodedRuns) {
+    DECODED.with(|decoded| {
+        let mut decoded = decoded.borrow_mut();
+        decoded.push(entry);
+        if decoded.len() > DECODED_KEPT {
+            decoded.remove(0);
+        }
+    });
+}
+
 // --- the writers --------------------------------------------------------------
 
 /// `recordFile`'s input: `{ doc, entry, file, operation, disabled }`.
@@ -1169,7 +1336,7 @@ impl Ledger {
                     if !absent {
                         Ledger::remove_pages(&ctx, &repo.db, &prefix).await?;
                     }
-                    let rows = rows.iter().map(from_core).collect();
+                    let rows = rows.into_iter().map(git::from_core_owned).collect();
                     let bytes = repo
                         .db
                         .set_list(&ctx, &prefix, Values::Array(rows), true, 0.0, None)
@@ -1182,7 +1349,7 @@ impl Ledger {
                     }
                     repo.db
                         .set(&page, &from_core(&core_text::ancestry_format()))?;
-                    let rows = rows.iter().map(from_core).collect();
+                    let rows = rows.into_iter().map(git::from_core_owned).collect();
                     let bytes = repo
                         .db
                         .set_list(&ctx, &prefix, Values::Array(rows), true, 1.0, None)
@@ -2240,5 +2407,118 @@ impl Ledger {
                 ("elapsedMs", W::Number(date_now() - started)),
             ])))
         })
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// `Paths` is a `Map`: insertion order, a known key in its place, a
+    /// deleted key gone and set again last; checked against a list.
+    #[test]
+    fn paths_keep_a_map_s_order() {
+        let mut paths = Paths::default();
+        let mut model: Vec<(String, f64)> = Vec::new();
+        let mut seed = 0x2545_f491_4f6c_dd1du64;
+        for step in 0..2_000 {
+            seed ^= seed << 13;
+            seed ^= seed >> 7;
+            seed ^= seed << 17;
+            let file = format!("f{}", seed % 12);
+            if seed.is_multiple_of(5) {
+                paths.delete(&file);
+                model.retain(|(known, _)| *known != file);
+            } else {
+                paths.set(&file, W::Number(f64::from(step)));
+                match model.iter_mut().find(|(known, _)| *known == file) {
+                    Some(entry) => entry.1 = f64::from(step),
+                    None => model.push((file.clone(), f64::from(step))),
+                }
+            }
+            let listed: Vec<(String, f64)> = paths
+                .iter()
+                .map(|(file, value)| (file.clone(), to_number(value)))
+                .collect();
+            assert_eq!(listed, model, "step {step}");
+            assert_eq!(paths.len(), model.len());
+            assert!(paths.keys().eq(model.iter().map(|(file, _)| file)));
+            for (file, value) in &model {
+                assert_eq!(paths.get(file).map(to_number), Some(*value));
+            }
+            assert!(paths.get("absent").is_none());
+        }
+    }
+
+    /// A page's readings are its tests' answers, read again or not; the
+    /// conversion is kept only when it was made.
+    #[test]
+    fn a_page_reads_as_its_tests_answer() {
+        let format = from_core(&core_text::ancestry_format());
+        let marker = from_core(&core_text::marker_value(
+            &JsStr::from("ab".repeat(32).as_str()),
+            3,
+        ));
+        let rows = W::Array(vec![W::object(vec![("bytes", W::string("YQ=="))])]);
+        for _ in 0..2 {
+            for page in [&format, &marker, &rows] {
+                let core = to_core(page);
+                let mut cores = Vec::new();
+                let reading = read_page(page, Some(&JsStr::from("oid")), &mut cores);
+                assert_eq!(reading.format, core_text::ancestry_format_page(&core));
+                assert_eq!(
+                    reading.marker,
+                    core_text::baseline_marker(&core).map_err(|_| ())
+                );
+                assert!(cores[0].as_ref().is_none_or(|kept| *kept == core));
+            }
+        }
+        let oid = JsStr::from("oid");
+        assert!(read_page(&format, Some(&oid), &mut Vec::new()).format);
+        assert_eq!(
+            read_page(&marker, Some(&oid), &mut Vec::new()).marker,
+            Ok(true)
+        );
+        assert_eq!(read_page(&rows, None, &mut Vec::new()).marker, Ok(false));
+        // A page read under another id, or none, is tested again.
+        let mut cores = Vec::new();
+        read_page(&rows, Some(&JsStr::from("other")), &mut cores);
+        read_page(&rows, None, &mut cores);
+        assert!(cores.iter().all(Option::is_some));
+    }
+
+    /// Decoded runs are given back only for the same id, the same pages
+    /// and the same baselines.
+    #[test]
+    fn decoded_runs_need_the_same_inputs() {
+        let id = JsStr::from("d1");
+        let oids = vec![JsStr::from("o1")];
+        let page = |text: &str| vec![W::Array(vec![W::object(vec![("bytes", W::string(text))])])];
+        let pages = page("YQ==");
+        let runs = Rc::new(Vec::new());
+        keep_decoded(DecodedRuns {
+            id: id.clone(),
+            oids: Some(oids.clone()),
+            pages: pages.clone(),
+            baselines: vec![b"x".to_vec()],
+            runs: runs.clone(),
+        });
+        let x = [b"x".to_vec()];
+        let some = Some(oids.as_slice());
+        let hit = decoded_runs(&id, some, &page("YQ=="), &x);
+        assert!(hit.is_some_and(|found| Rc::ptr_eq(&found, &runs)));
+        // Without object ids the pages alone decide.
+        let hit = decoded_runs(&id, None, &page("YQ=="), &x);
+        assert!(hit.is_some_and(|found| Rc::ptr_eq(&found, &runs)));
+        assert!(decoded_runs(&id, None, &page("Yg=="), &x).is_none());
+        assert!(decoded_runs(&JsStr::from("d2"), some, &pages, &x).is_none());
+        assert!(decoded_runs(&id, some, &pages, &[b"y".to_vec()]).is_none());
+        assert!(decoded_runs(&id, some, &pages, &[]).is_none());
+        // The same object id with other pages: the pages decide.
+        assert!(decoded_runs(&id, some, &page("Yg=="), &x).is_none());
+        assert!(decoded_runs(&id, some, &[], &x).is_none());
+        // The same pages under another object id: not searched.
+        let other = [JsStr::from("o2")];
+        assert!(decoded_runs(&id, Some(&other), &pages, &x).is_none());
     }
 }

@@ -1771,7 +1771,10 @@ there is no switch, the binary is built only in the verify's scratch, and
     returns resolves its promise by those steps (`return promise` is two
     jobs later than `return await promise`). `await` (`promise.await`,
     `js::value(v).await`) always suspends: one job for a settled promise or
-    a plain value. `then`, `catch`, `finally`, `Promise.all`, `allSettled`,
+    a plain value (`js::await_value(v)` is that await without making the
+    promise; a reaction is queued as its own job, and resolving functions
+    used for the last time keep no copy of what no handle can read).
+    `then`, `catch`, `finally`, `Promise.all`, `allSettled`,
     `race`, `resolve`, `reject`, `new Promise`, `queueMicrotask` and
     `process.nextTick` follow the specification's and Node's steps.
   - *Unhandled rejections.* As the worker: reported, not fatal. A rejection

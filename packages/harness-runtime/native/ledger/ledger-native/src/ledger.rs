@@ -266,7 +266,7 @@ fn seq(a: &W, b: &W) -> bool {
 }
 
 fn seq_str(value: &W, expected: &str) -> bool {
-    matches!(value, W::String(text) if *text == expected)
+    matches!(value, W::String(text) if crate::value::units_are(text.units(), expected))
 }
 
 /// SameValueZero (`Array.prototype.includes`).
@@ -496,27 +496,90 @@ fn relative(from: &str, to: &str) -> String {
     format!("{out}{}", String::from_utf8_lossy(&to[rest..]))
 }
 
+/// The properties `equal` and `permissions` read of an entry, in one pass:
+/// `hash`, `mode`, `deleted` and `permissions`, each what `get` reads (the
+/// first property of that name), borrowed where a plain object holds it.
+/// These reads only compare.
+struct EntryReads<'a>([std::borrow::Cow<'a, W>; 4]);
+
+const ENTRY_READS: [&str; 4] = ["hash", "mode", "deleted", "permissions"];
+
+/// An ASCII name's UTF-16, as a constant.
+const fn ascii_units<const N: usize>(name: &str) -> [u16; N] {
+    let bytes = name.as_bytes();
+    let mut units = [0u16; N];
+    let mut at = 0;
+    while at < N {
+        units[at] = bytes[at] as u16;
+        at += 1;
+    }
+    units
+}
+
+const HASH: [u16; 4] = ascii_units("hash");
+const MODE: [u16; 4] = ascii_units("mode");
+const DELETED: [u16; 7] = ascii_units("deleted");
+const PERMISSIONS: [u16; 11] = ascii_units("permissions");
+
+fn entry_reads(entry: &W) -> EntryReads<'_> {
+    use std::borrow::Cow;
+    match entry {
+        W::Object(object) => {
+            let mut found: [Option<&W>; 4] = [None; 4];
+            for (key, value) in object.iter() {
+                // The names' UTF-16, compared whole (`JsStr == str`).
+                let slot = match key.units() {
+                    units if units == HASH => 0,
+                    units if units == MODE => 1,
+                    units if units == DELETED => 2,
+                    units if units == PERMISSIONS => 3,
+                    _ => continue,
+                };
+                if found[slot].is_none() {
+                    found[slot] = Some(value);
+                }
+            }
+            EntryReads(found.map(|value| Cow::Borrowed(value.unwrap_or(crate::value::UNDEFINED))))
+        }
+        other => EntryReads(ENTRY_READS.map(|name| Cow::Owned(other.get(name)))),
+    }
+}
+
 /// `permissions(entry)`; `None` is `null`.
 fn permissions(entry: &W) -> Option<W> {
-    if !truthy(entry) || truthy(&entry.get("deleted")) || seq_str(&entry.get("mode"), "120000") {
+    permissions_of(entry, &entry_reads(entry))
+}
+
+/// `permissions(entry)` of the reads made of it.
+fn permissions_of(entry: &W, reads: &EntryReads<'_>) -> Option<W> {
+    let [_, mode, deleted, permissions] = &reads.0;
+    if !truthy(entry) || truthy(deleted) || seq_str(mode, "120000") {
         return None;
     }
-    match entry.get("permissions") {
-        W::Undefined | W::Null => Some(W::Number(if seq_str(&entry.get("mode"), "100755") {
+    match permissions.as_ref() {
+        W::Undefined | W::Null => Some(W::Number(if seq_str(mode, "100755") {
             f64::from(0o755u32)
         } else {
             f64::from(0o644u32)
         })),
-        other => Some(other),
+        other => Some(other.clone()),
     }
 }
 
 /// `equal(a, b)`.
 fn equal(a: &W, b: &W) -> bool {
-    let or_null = |value: W| if value.is_undefined() { W::Null } else { value };
-    seq(&or_null(a.get("hash")), &or_null(b.get("hash")))
-        && seq(&or_null(a.get("mode")), &or_null(b.get("mode")))
-        && match (permissions(a), permissions(b)) {
+    // `value ?? null`.
+    fn or_null(value: &W) -> &W {
+        if value.is_undefined() {
+            &W::Null
+        } else {
+            value
+        }
+    }
+    let (of_a, of_b) = (entry_reads(a), entry_reads(b));
+    seq(or_null(&of_a.0[0]), or_null(&of_b.0[0]))
+        && seq(or_null(&of_a.0[1]), or_null(&of_b.0[1]))
+        && match (permissions_of(a, &of_a), permissions_of(b, &of_b)) {
             (None, None) => true,
             (Some(x), Some(y)) => seq(&x, &y),
             _ => false,
@@ -2988,5 +3051,89 @@ impl Runtime for LedgerRuntime {
         }
         // An async function that throws: a promise rejected at once.
         Ok(Resolution::Promise(Promise::reject(unimplemented_error())))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// What `equal` and `permissions` were: each property read with `get`.
+    fn permissions_reference(entry: &W) -> Option<W> {
+        if !truthy(entry) || truthy(&entry.get("deleted")) || seq_str(&entry.get("mode"), "120000")
+        {
+            return None;
+        }
+        match entry.get("permissions") {
+            W::Undefined | W::Null => Some(W::Number(if seq_str(&entry.get("mode"), "100755") {
+                f64::from(0o755u32)
+            } else {
+                f64::from(0o644u32)
+            })),
+            other => Some(other),
+        }
+    }
+
+    fn equal_reference(a: &W, b: &W) -> bool {
+        let or_null = |value: W| if value.is_undefined() { W::Null } else { value };
+        seq(&or_null(a.get("hash")), &or_null(b.get("hash")))
+            && seq(&or_null(a.get("mode")), &or_null(b.get("mode")))
+            && match (permissions_reference(a), permissions_reference(b)) {
+                (None, None) => true,
+                (Some(x), Some(y)) => seq(&x, &y),
+                _ => false,
+            }
+    }
+
+    /// One pass over an entry reads what `get` reads, for entries of every
+    /// shape the records hold and some they never do.
+    #[test]
+    fn an_entry_read_in_one_pass_compares_as_before() {
+        let mut entries = vec![
+            W::Undefined,
+            W::Null,
+            W::Bool(true),
+            W::string("x"),
+            W::object(vec![]),
+            W::Error(Rc::new(crate::value::status_error("e", 1.0))),
+        ];
+        let hashes = [W::Undefined, W::Null, W::string("h1"), W::string("h2")];
+        let modes = [
+            W::Undefined,
+            W::string("100644"),
+            W::string("100755"),
+            W::string("120000"),
+        ];
+        let deleted = [W::Undefined, W::Bool(false), W::Bool(true)];
+        let modes_set = [W::Undefined, W::Null, W::Number(420.0), W::Number(493.0)];
+        for hash in &hashes {
+            for mode in &modes {
+                for deleted in &deleted {
+                    for permission in &modes_set {
+                        let mut properties = vec![("size", W::Number(3.0))];
+                        for (key, value) in [
+                            ("permissions", permission),
+                            ("hash", hash),
+                            ("deleted", deleted),
+                            ("mode", mode),
+                        ] {
+                            if !value.is_undefined() {
+                                properties.push((key, value.clone()));
+                            }
+                        }
+                        entries.push(W::object(properties));
+                    }
+                }
+            }
+        }
+        for a in &entries {
+            assert_eq!(
+                format!("{:?}", permissions(a)),
+                format!("{:?}", permissions_reference(a))
+            );
+            for b in &entries {
+                assert_eq!(equal(a, b), equal_reference(a, b), "{a:?} {b:?}");
+            }
+        }
     }
 }

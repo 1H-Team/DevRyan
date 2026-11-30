@@ -747,6 +747,17 @@ pub fn parse_json(text: &[u16]) -> Result<W, ledger_core::js::ParseErrorKind> {
             let mut units = Vec::new();
             loop {
                 let start = self.at;
+                // Whole blocks with no quote, backslash or control unit are
+                // passed at once (tested without a branch per unit), then
+                // unit by unit to the one that stops the run.
+                while let Some(block) = self.text.get(self.at..self.at + 16) {
+                    if block.iter().fold(false, |stop, unit| {
+                        stop | (*unit == QUOTE) | (*unit == BACKSLASH) | (*unit < 0x20)
+                    }) {
+                        break;
+                    }
+                    self.at += 16;
+                }
                 while let Some(unit) = self.peek() {
                     if unit == QUOTE || unit == BACKSLASH || unit < 0x20 {
                         break;
@@ -968,6 +979,34 @@ pub fn from_core(value: &ledger_core::js::Value) -> W {
             W::Object(out)
         }
     }
+}
+
+/// [`from_core`] of a value no longer needed: the same seam value, its
+/// strings moved rather than copied. An object's properties are taken
+/// from the last back (nothing shifts) and set in their order.
+pub fn from_core_owned(mut value: ledger_core::js::Value) -> W {
+    use ledger_core::js::Value;
+    if let Value::String(text) = &mut value {
+        return W::String(std::mem::replace(text, JsStr::new()));
+    }
+    if let Some(items) = value.take_array() {
+        return W::Array(items.into_iter().map(from_core_owned).collect());
+    }
+    if let Some(mut object) = value.take_object() {
+        let keys = object.keys();
+        let mut values: Vec<Value> = keys
+            .iter()
+            .rev()
+            .map(|key| object.remove(key).expect("a key the object has"))
+            .collect();
+        values.reverse();
+        let mut out = Obj::new();
+        for (key, value) in keys.into_iter().zip(values) {
+            out.set(key, from_core_owned(value));
+        }
+        return W::Object(out);
+    }
+    from_core(&value)
 }
 
 /// `gitRecords(cwd, args, rows, options)`: the rows' blobs read with
@@ -1793,6 +1832,36 @@ mod tests {
             .expect("the cases pass");
     }
 
+    /// Moving a core value's strings gives what copying them gives.
+    #[test]
+    fn a_core_value_converted_by_move_is_the_copy() {
+        let corpus = [
+            r#"{"key":"bases/a/files/0000000000","oid":"abc","value":[{"path":"a","entry":{"hash":"x","size":12,"mode":"100644"}}]}"#,
+            r#" { "b" : 1 , "2" : [ ] , "a" : { } , "10" : null , "__proto__" : true , "01" : false , "4294967295" : -0 , "4294967294" : 1e400 , "b" : "again" } "#,
+            r#"["\u00e9\ud83d\ude00\ud800x\udc00","\"\\\/\b\f\n\r\t",-0.0,1E+2,1e-400,0.1]"#,
+            r#"[1,[2,[3,{"a":[{}],"0":{"z":1,"1":2,"y":[]}}]]]"#,
+            r#""text""#,
+            r#"null"#,
+        ];
+        for text in corpus {
+            let value = ledger_core::js::parse(JsStr::from(text).units()).expect("JSON");
+            assert_eq!(
+                format!("{:?}", from_core_owned(value.clone())),
+                format!("{:?}", from_core(&value)),
+                "{text}"
+            );
+        }
+        let rows = ledger_core::text::save_plan(&[], &JsStr::from("d"), false);
+        if let (ledger_core::text::SavePlan::FormatOne(rows), _) = rows {
+            for row in rows {
+                assert_eq!(
+                    format!("{:?}", from_core_owned(row.clone())),
+                    format!("{:?}", from_core(&row))
+                );
+            }
+        }
+    }
+
     #[test]
     fn ascii_text_is_widened_as_utf8_decodes_it() {
         for bytes in [
@@ -1860,6 +1929,26 @@ mod tests {
         ];
         for text in corpus {
             same_parse(&text.encode_utf16().collect::<Vec<_>>());
+        }
+        // Long strings, each with a stopping unit (a quote, an escape, a
+        // control unit, a raw line break) at every place around the
+        // parser's blocks of 16.
+        for stop in [
+            &[0x22u16][..],
+            &[0x5c, 0x6e],
+            &[0x01],
+            &[0x0a],
+            &[0x5c, 0x22],
+        ] {
+            for at in 0..40 {
+                let mut text = vec![0x22u16];
+                text.extend(std::iter::repeat_n(0x79u16, at));
+                text.extend_from_slice(stop);
+                text.extend(std::iter::repeat_n(0x7au16, 37));
+                text.push(0x22);
+                same_parse(&text);
+                same_parse(&[&[0x5b][..], &text, &[0x5d]].concat());
+            }
         }
         // Lone surrogates in the text itself.
         same_parse(&[0x22, 0xd800, 0x22]);

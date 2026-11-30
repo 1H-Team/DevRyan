@@ -86,6 +86,11 @@ fn starts_with(text: &JsStr, prefix: &JsStr) -> bool {
 /// surrogate counted as U+FFFD (three bytes), counted without writing it.
 pub fn byte_length(text: &JsStr) -> usize {
     let units = text.units();
+    // ASCII alone is a byte a unit; checked without a branch per unit, so
+    // many units are checked at once.
+    if units.iter().fold(0u16, |all, unit| all | unit) < 0x80 {
+        return units.len();
+    }
     let mut length = 0;
     let mut index = 0;
     while index < units.len() {
@@ -167,6 +172,15 @@ trait JsonSink {
     fn string(&mut self, units: &[u16]);
 }
 
+/// Whether a string is printable ASCII needing no escape: the UTF-8
+/// writer copies it as it is, between quotes.
+fn plain_ascii(units: &[u16]) -> bool {
+    // Every unit tested, without a branch per unit (many at once).
+    !units.iter().fold(false, |found, unit| {
+        found | !(0x20..=0x7f).contains(unit) | (*unit == 0x22) | (*unit == 0x5c)
+    })
+}
+
 impl JsonSink for Vec<u8> {
     fn ascii(&mut self, text: &[u8]) {
         self.extend_from_slice(text);
@@ -175,8 +189,7 @@ impl JsonSink for Vec<u8> {
     /// `ledger_core::js::write_json_string`, with a run of printable ASCII
     /// that needs no escape copied at once.
     fn string(&mut self, units: &[u16]) {
-        let plain = |unit: u16| (0x20..=0x7f).contains(&unit) && unit != 0x22 && unit != 0x5c;
-        if units.iter().all(|unit| plain(*unit)) {
+        if plain_ascii(units) {
             self.reserve(units.len() + 2);
             self.push(b'"');
             self.extend(units.iter().map(|unit| *unit as u8));
@@ -184,6 +197,26 @@ impl JsonSink for Vec<u8> {
             return;
         }
         ledger_core::js::write_json_string(self, units);
+    }
+}
+
+/// The length the `Vec<u8>` sink would reach, counted without writing:
+/// what it copies is counted, what it escapes is written aside and counted.
+struct Utf8Length(usize);
+
+impl JsonSink for Utf8Length {
+    fn ascii(&mut self, text: &[u8]) {
+        self.0 += text.len();
+    }
+
+    fn string(&mut self, units: &[u16]) {
+        if plain_ascii(units) {
+            self.0 += units.len() + 2;
+            return;
+        }
+        let mut text = Vec::new();
+        ledger_core::js::write_json_string(&mut text, units);
+        self.0 += text.len();
     }
 }
 
@@ -200,7 +233,20 @@ impl JsonSink for Vec<u16> {
         let plain = |unit: u16| {
             unit >= 0x20 && unit != 0x22 && unit != 0x5c && !(0xd800..=0xdfff).contains(&unit)
         };
+        // Room for the string as it is and some of what follows, so a long
+        // one is not copied again as the text grows past it.
+        self.reserve(units.len() + units.len() / 8 + 2);
         self.push(u16::from(b'"'));
+        // A string with no unit to escape is copied whole (tested without a
+        // branch per unit).
+        if !units
+            .iter()
+            .fold(false, |found, unit| found | !plain(*unit))
+        {
+            self.extend_from_slice(units);
+            self.push(u16::from(b'"'));
+            return;
+        }
         let mut index = 0;
         while index < units.len() {
             let run = units[index..]
@@ -384,7 +430,8 @@ pub fn stringify(value: &W) -> Result<Option<JsStr>, W> {
     stringify_units(value).map_err(|_| change_error("ledger_record_too_deep", 503.0))
 }
 
-/// [`stringify`] as UTF-8 bytes.
+/// [`stringify`] as UTF-8 bytes (what [`json_byte_length`] counts).
+#[cfg(test)]
 fn stringify_json(value: &W) -> Result<Option<Vec<u8>>, W> {
     stringify_utf8(value).map_err(|_| change_error("ledger_record_too_deep", 503.0))
 }
@@ -399,10 +446,21 @@ fn json_text(value: &W) -> Result<JsStr, W> {
 
 /// [`json_text`] as UTF-8 bytes (its `Buffer.byteLength` is their length:
 /// `JSON.stringify` writes no lone surrogate).
+#[cfg(test)]
 fn json_bytes(value: &W) -> Result<Vec<u8>, W> {
     match stringify_json(value)? {
         Some(text) => Ok(text),
         None => Err(undefined_json()),
+    }
+}
+
+/// `json_bytes(value)?.len()`: the same writer over a sink that counts.
+fn json_byte_length(value: &W) -> Result<usize, W> {
+    let mut length = Utf8Length(0);
+    match write_json(value, &mut length) {
+        Ok(true) => Ok(length.0),
+        Ok(false) => Err(undefined_json()),
+        Err(_) => Err(change_error("ledger_record_too_deep", 503.0)),
     }
 }
 
@@ -597,6 +655,51 @@ thread_local! {
     static OVERSIZED: RefCell<HashSet<String>> = RefCell::new(HashSet::new());
 }
 
+/// Blobs at least this large have their parse kept ([`parse_blob`]).
+const PARSED_MIN_BYTES: usize = 4 * 1024;
+/// How many parses, and how many of their blobs' bytes, are kept.
+const PARSED_ENTRIES: usize = 32;
+const PARSED_BYTES: usize = 8 * 1024 * 1024;
+
+thread_local! {
+    /// Recent `JSON.parse(blob.toString())` results, most recent last.
+    static PARSED: RefCell<Vec<(Rc<Vec<u8>>, W)>> = const { RefCell::new(Vec::new()) };
+}
+
+/// `JSON.parse(data.toString())` of a blob's bytes. It is a function of the
+/// bytes alone, so a blob read again with the same bytes (compared in
+/// full) is given a copy of the value parsed before: a clone of a value is
+/// a value copy (objects copy on write), so neither copy sees what is done
+/// to the other. A failure is not kept; it is made again.
+fn parse_blob(bytes: &Rc<Vec<u8>>) -> Result<W, W> {
+    if bytes.len() < PARSED_MIN_BYTES {
+        return json_parse(&git::utf8_text(bytes));
+    }
+    let known = PARSED.with(|parsed| {
+        let mut parsed = parsed.borrow_mut();
+        let at = parsed
+            .iter()
+            .position(|(data, _)| Rc::ptr_eq(data, bytes) || **data == **bytes)?;
+        let entry = parsed.remove(at);
+        let value = entry.1.clone();
+        parsed.push(entry);
+        Some(value)
+    });
+    if let Some(value) = known {
+        return Ok(value);
+    }
+    let value = json_parse(&git::utf8_text(bytes))?;
+    PARSED.with(|parsed| {
+        let mut parsed = parsed.borrow_mut();
+        parsed.push((bytes.clone(), value.clone()));
+        let mut total: usize = parsed.iter().map(|(data, _)| data.len()).sum();
+        while parsed.len() > PARSED_ENTRIES || (total > PARSED_BYTES && parsed.len() > 1) {
+            total -= parsed.remove(0).0.len();
+        }
+    });
+    Ok(value)
+}
+
 /// `remember(key, data)`.
 fn remember(key: &JsStr, data: &JsStr) {
     BLOBS.with(|blobs| {
@@ -635,7 +738,7 @@ fn named(git_dir: &JsStr, object: &JsStr) -> JsStr {
 
 /// `{ key, oid, size }`.
 fn row_object(key: JsStr, oid: W, size: f64) -> W {
-    W::object(vec![
+    W::literal([
         ("key", W::String(key)),
         ("oid", oid),
         ("size", W::Number(size)),
@@ -661,6 +764,85 @@ fn parse_row(row: &JsStr) -> W {
     });
     let size = fields.next().map_or(f64::NAN, string_to_number);
     row_object(JsStr::from_units(key.to_vec()), oid, size)
+}
+
+/// A listed row's key as `parse_row` takes it from the text: after the
+/// first tab, or the whole text without one.
+fn row_text_key(units: &[u16]) -> &[u16] {
+    match units.iter().position(|unit| *unit == u16::from(b'\t')) {
+        Some(tab) => &units[tab + 1..],
+        None => units,
+    }
+}
+
+/// A listing's rows in the order Git gives them: each row's text and
+/// `parse_row` of it.
+type ListedRows = Rc<Vec<(JsStr, W)>>;
+
+thread_local! {
+    /// The last listing read in full, per Git directory (a few).
+    static LAST_LISTINGS: RefCell<Vec<(String, ListedRows)>> = const { RefCell::new(Vec::new()) };
+}
+
+/// `parseRow(text)` for each row of a listing, taken from the last
+/// listing of the same Git directory when it had a row of the same text:
+/// `parse_row` is a function of the text alone, and the row it gives is
+/// shared (objects copy on write). Both listings come in Git's order, so
+/// the last one is walked alongside by key; a row it does not have, or
+/// has with another text, is parsed.
+struct RowReuse {
+    previous: ListedRows,
+    at: usize,
+    listed: Vec<(JsStr, W)>,
+}
+
+impl RowReuse {
+    fn of(git_dir: &str) -> RowReuse {
+        let previous = LAST_LISTINGS
+            .with(|last| {
+                last.borrow()
+                    .iter()
+                    .find(|(dir, _)| dir == git_dir)
+                    .map(|(_, rows)| rows.clone())
+            })
+            .unwrap_or_default();
+        let listed = Vec::with_capacity(previous.len());
+        RowReuse {
+            previous,
+            at: 0,
+            listed,
+        }
+    }
+
+    fn parse(&mut self, text: JsStr) -> W {
+        let key = row_text_key(text.units());
+        while let Some((known, _)) = self.previous.get(self.at)
+            && row_text_key(known.units()) < key
+        {
+            self.at += 1;
+        }
+        let parsed = match self.previous.get(self.at) {
+            Some((known, parsed)) if known.units() == text.units() => {
+                self.at += 1;
+                parsed.clone()
+            }
+            _ => parse_row(&text),
+        };
+        self.listed.push((text, parsed.clone()));
+        parsed
+    }
+
+    /// Keeps this listing, read in full, for the next one.
+    fn keep(self, git_dir: &str) {
+        LAST_LISTINGS.with(|last| {
+            let mut last = last.borrow_mut();
+            last.retain(|(dir, _)| dir != git_dir);
+            last.push((git_dir.to_owned(), Rc::new(self.listed)));
+            if last.len() > 4 {
+                last.remove(0);
+            }
+        });
+    }
 }
 
 fn row_key(row: &W) -> JsStr {
@@ -1108,6 +1290,7 @@ impl ChangeStore {
                     async_fn(async move {
                         let inner = store.inner();
                         let mut rows: Vec<W> = Vec::new();
+                        let mut reuse = RowReuse::of(&inner.git_dir_text);
                         let mut bytes = 0usize;
                         let tokens = agen::for_await(store.run_tokens(
                             &ctx,
@@ -1132,8 +1315,9 @@ impl ChangeStore {
                                 tokens.close().await?;
                                 return Ok(Resolution::Value(None));
                             }
-                            rows.push(parse_row(&row));
+                            rows.push(reuse.parse(row));
                         }
+                        reuse.keep(&inner.git_dir_text);
                         rows.sort_by(|a, b| row_key_units(a).cmp(&row_key_units(b)));
                         Ok(Resolution::Value(Some(Rc::new(rows))))
                     })
@@ -1201,8 +1385,8 @@ impl ChangeStore {
                         if !matches!(found.get("type"), W::String(kind) if kind == js("blob")) {
                             return Err(invalid_503());
                         }
-                        let value = json_parse(&git::utf8_text(&bytes_of(&found.get("data"))))?;
-                        result.push(W::object(vec![
+                        let value = parse_blob(&bytes_of(&found.get("data")))?;
+                        result.push(W::literal([
                             ("key", row.get("key")),
                             ("oid", row.get("oid")),
                             ("value", value),
@@ -1431,7 +1615,8 @@ impl ChangeStore {
             return Err(change_error("change_record_too_large", 503.0));
         }
         let unchanged = !inner.pending.borrow().has(key)
-            && inner.baseline.borrow().get(key) == Some(&Some(data.clone()));
+            // Compared where it is kept, without a copy of the data.
+            && matches!(inner.baseline.borrow().get(key), Some(Some(known)) if *known == data);
         if unchanged {
             return Ok(());
         }
@@ -1637,7 +1822,7 @@ impl ChangeStore {
             let source = for_values(values);
             while let Some(value) = source.next().await? {
                 let step: Result<(), Abrupt<W, W>> = async {
-                    let size = json_bytes(&value)?.len() as f64;
+                    let size = json_byte_length(&value)? as f64;
                     if !page.is_empty() && (page.len() >= 128 || bytes + size > 256.0 * 1024.0) {
                         co.yield_(Resolution::Value(W::Array(std::mem::take(&mut page))))
                             .await?;
@@ -2874,6 +3059,102 @@ mod tests {
     use super::*;
     use crate::value::{Func, JsError};
 
+    /// A listing parsed with the last one's rows gives `parse_row` of every
+    /// row, whatever was added, removed, changed or moved between them; and
+    /// a row of the same text is taken from the last listing.
+    #[test]
+    fn a_listing_reuses_only_rows_of_the_same_text() {
+        let row = |mode: &str, oid: &str, key: &str| {
+            JsStr::from(format!("{mode} blob {oid}       12\t{key}").as_str())
+        };
+        let first: Vec<JsStr> = (0..200)
+            .map(|at| row("100644", &format!("{at:040}"), &format!("files/{at:05}")))
+            .collect();
+        let mut second: Vec<JsStr> = Vec::new();
+        for (at, text) in first.iter().enumerate() {
+            match at {
+                // A block removed, longer than any look-ahead.
+                40..=120 => {}
+                // A row changed under its key, one added before it.
+                130 => {
+                    second.push(row("100644", "new", "files/00129a"));
+                    second.push(row("100755", &format!("{at:040}"), "files/00130"));
+                }
+                _ => second.push(text.clone()),
+            }
+        }
+        second.push(row("100644", "x", "zz/é😀"));
+        second.push(JsStr::from("no tab"));
+        second.push(JsStr::new());
+        // Out of key order: still parsed right, if not reused.
+        second.insert(10, first[150].clone());
+        let dir = "/l3k-test/git";
+        for listing in [&first, &second, &second, &first] {
+            let mut reuse = RowReuse::of(dir);
+            for text in listing {
+                let parsed = reuse.parse(text.clone());
+                assert_eq!(format!("{parsed:?}"), format!("{:?}", parse_row(text)));
+            }
+            reuse.keep(dir);
+        }
+        // The second pass over the same listing reused every row.
+        let mut reuse = RowReuse::of(dir);
+        let previous = reuse.previous.clone();
+        let mut shared = 0;
+        for text in &first {
+            let parsed = reuse.parse(text.clone());
+            let known = previous.iter().find(|(known, _)| known == text);
+            if let (Some((_, W::Object(before))), W::Object(now)) = (known, &parsed)
+                && now.shares(before)
+            {
+                shared += 1;
+            }
+        }
+        assert_eq!(shared, first.len());
+    }
+
+    /// `parse_blob` gives what parsing gives: for a blob read again, with
+    /// the same bytes or not (lengths alike), and as a copy its holder can
+    /// change alone; a failure is made again each time.
+    #[test]
+    fn a_parsed_blob_is_its_bytes_parsed_and_a_copy() {
+        let page = |fill: char| {
+            let rows: Vec<String> = (0..64)
+                .map(|row| {
+                    format!(
+                        "{{\"key\":\"k{row}\",\"bytes\":\"{}\"}}",
+                        fill.to_string().repeat(100)
+                    )
+                })
+                .collect();
+            Rc::new(format!("[{}]", rows.join(",")).into_bytes())
+        };
+        let (a, b) = (page('a'), page('b'));
+        assert_eq!(a.len(), b.len());
+        assert!(a.len() >= PARSED_MIN_BYTES);
+        let parsed = |bytes: &Rc<Vec<u8>>| json_parse(&git::utf8_text(bytes)).expect("JSON");
+        for bytes in [&a, &b, &a, &Rc::new(a.as_ref().clone()), &b] {
+            let value = parse_blob(bytes).expect("JSON");
+            assert_eq!(format!("{value:?}"), format!("{:?}", parsed(bytes)));
+        }
+        // A holder's write stays its own.
+        let mut first = parse_blob(&a).expect("JSON");
+        if let W::Array(rows) = &mut first {
+            if let W::Object(row) = &mut rows[0] {
+                row.put("key", W::string("changed"));
+            }
+            rows.push(W::Null);
+        }
+        let again = parse_blob(&a).expect("JSON");
+        assert_eq!(format!("{again:?}"), format!("{:?}", parsed(&a)));
+        // Failures, large and small, each time.
+        let broken = Rc::new([b"[".as_slice(), &a[1..a.len() - 1]].concat());
+        for _ in 0..2 {
+            assert!(parse_blob(&broken).is_err());
+            assert!(parse_blob(&Rc::new(b"{".to_vec())).is_err());
+        }
+    }
+
     /// What `parse_row` replaced: `slice`, `trim()` and `split(/\s+/)` in full.
     fn parse_row_reference(row: &JsStr) -> W {
         let units = row.units();
@@ -2924,6 +3205,15 @@ mod tests {
     /// What `stringify_utf8` replaced: a copy in JSON's value model, written.
     fn reference(value: &W) -> Result<Option<Vec<u8>>, ledger_core::js::TooDeep> {
         ledger_core::js::stringify_utf8(&to_core(value))
+    }
+
+    /// `json_byte_length` gives `json_bytes`'s length, or its failure.
+    fn counts_what_it_writes(value: &W) {
+        let counted = json_byte_length(value).map_err(|error| format!("{error:?}"));
+        let written = json_bytes(value)
+            .map(|bytes| bytes.len())
+            .map_err(|error| format!("{error:?}"));
+        assert_eq!(counted, written, "{value:?}");
     }
 
     fn nested(depth: usize, leaf: W, in_object: bool) -> W {
@@ -2994,6 +3284,7 @@ mod tests {
                     reference(&value).ok(),
                     "{units:?}"
                 );
+                counts_what_it_writes(&value);
                 assert_eq!(
                     stringify_units(&value).ok(),
                     ledger_core::js::stringify(&to_core(&value)).ok(),
@@ -3001,8 +3292,33 @@ mod tests {
                 );
             }
         }
+        // Long strings with one unit to escape (or a non-ASCII one) at every
+        // place: the writers' whole-string tests must not pass them.
+        for special in [
+            0x22u16, 0x5c, 0x0a, 0x01, 0x7f, 0x80, 0xe9, 0x2028, 0xd800, 0xdc00,
+        ] {
+            for at in 0..40 {
+                let mut units = vec![0x61u16; 39];
+                units.insert(at, special);
+                let value = W::String(JsStr::from_units(units.clone()));
+                assert_eq!(
+                    stringify_utf8(&value).ok(),
+                    reference(&value).ok(),
+                    "{units:?}"
+                );
+                assert_eq!(
+                    stringify_units(&value).ok(),
+                    ledger_core::js::stringify(&to_core(&value)).ok(),
+                    "{units:?}"
+                );
+                counts_what_it_writes(&value);
+                let text = JsStr::from_units(units);
+                assert_eq!(byte_length(&text), text.to_utf8().len());
+            }
+        }
         let long = W::String(JsStr::from("y".repeat(300_000).as_str()));
         assert_eq!(stringify_utf8(&long).ok(), reference(&long).ok());
+        counts_what_it_writes(&long);
         assert_eq!(
             stringify_units(&long).ok(),
             ledger_core::js::stringify(&to_core(&long)).ok()
@@ -3060,6 +3376,7 @@ mod tests {
                 reference(sample).ok(),
                 "{sample:?}"
             );
+            counts_what_it_writes(sample);
             assert_eq!(
                 stringify_units(sample).ok(),
                 ledger_core::js::stringify(&to_core(sample)).ok(),
@@ -3077,6 +3394,7 @@ mod tests {
                     W::Undefined,
                 ] {
                     let value = nested(depth, leaf, in_object);
+                    counts_what_it_writes(&value);
                     let (direct, model) = (stringify_utf8(&value), reference(&value));
                     assert_eq!(direct.is_err(), model.is_err(), "depth {depth}");
                     assert_eq!(direct.ok(), model.ok(), "depth {depth}");

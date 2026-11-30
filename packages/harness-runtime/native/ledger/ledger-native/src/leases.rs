@@ -2463,17 +2463,13 @@ impl Ledger {
                                 } else {
                                     let disabled = disabled.clone().unwrap_or_default();
                                     let runs = ledger.runs_for(&ctx, &repo, &id).await?;
-                                    let visible: Vec<core_text::Run> =
-                                        core_text::visible_mutation_runs(&runs, &disabled)
-                                            .into_iter()
-                                            .cloned()
-                                            .collect();
+                                    let visible = visible_runs(&runs, &disabled);
                                     ledger
                                         .save_runs_in(
                                             &ctx,
                                             &repo,
                                             &id,
-                                            Rc::new(visible),
+                                            visible,
                                             &format!("bases/{}", path_key(&token)),
                                             false,
                                         )
@@ -2810,6 +2806,20 @@ impl Ledger {
 
 // --- publication ---------------------------------------------------------------
 
+/// `visibleMutationRuns(runs, inactive)` as runs of their own. The filter
+/// keeps the runs' order, so when it keeps every run they are the runs
+/// themselves, shared (every reader only reads them) rather than copied.
+fn visible_runs(
+    runs: &Rc<Vec<core_text::Run>>,
+    inactive: &HashSet<JsStr>,
+) -> Rc<Vec<core_text::Run>> {
+    let visible = core_text::visible_mutation_runs(runs, inactive);
+    if visible.len() == runs.len() {
+        return runs.clone();
+    }
+    Rc::new(visible.into_iter().cloned().collect())
+}
+
 /// `permissions(a) === permissions(b)`.
 fn same_permissions(a: &W, b: &W) -> bool {
     match (permissions(a), permissions(b)) {
@@ -2910,12 +2920,7 @@ impl Ledger {
                 }
             };
             let runs = ledger.runs_for(&ctx, &snapshot, &document_id).await?;
-            Ok(Resolution::Value(Rc::new(
-                core_text::visible_mutation_runs(&runs, &disabled)
-                    .into_iter()
-                    .cloned()
-                    .collect(),
-            )))
+            Ok(Resolution::Value(visible_runs(&runs, &disabled)))
         })
     }
 
@@ -2975,8 +2980,8 @@ impl Ledger {
                             let ctx = phase_ctx;
                             let add = |rows: &Rc<RefCell<(Paths, Paths)>>, file: &W| {
                                 let mut rows = rows.borrow_mut();
-                                rows.0.set(&path_key(&file.get("path")), file.clone());
-                                let identity = file.get("identity");
+                                rows.0.set(&path_key(&file.get_ref("path")), file.clone());
+                                let identity = file.get_ref("identity");
                                 if truthy(&identity) {
                                     rows.1.set(&path_key(&identity), file.clone());
                                 }
@@ -3485,9 +3490,10 @@ impl Ledger {
                 .order
                 .iter()
                 .filter(|file| {
+                    let entry = base.get(file).map(|row| row.get_ref("entry"));
                     !equal(
-                        &get_or_undefined(base, file).get("entry"),
-                        &get_or_undefined(files, file),
+                        entry.as_deref().unwrap_or(crate::value::UNDEFINED),
+                        files.get(file).unwrap_or(crate::value::UNDEFINED),
                     )
                 })
                 .cloned()
@@ -3627,7 +3633,7 @@ impl Ledger {
                         moved.insert(path_key(&candidate.get("path")));
                     }
                 }
-                if (seq_str(&from.get("path"), file) && equal(&from.get("entry"), entry))
+                if (seq_str(&from.get_ref("path"), file) && equal(&from.get_ref("entry"), entry))
                     || (!truthy(&from) && !truthy(entry))
                 {
                     continue;
@@ -3691,7 +3697,7 @@ impl Ledger {
                 changed.set(&path_key(&updated.get("id")), updated);
             }
             for (file, from) in base.iter() {
-                if truthy(&get_or_undefined(files, file)) || moved.contains(file) {
+                if files.get(file).is_some_and(truthy) || moved.contains(file) {
                     continue;
                 }
                 let doc = repo
@@ -3994,5 +4000,56 @@ impl Ledger {
                 .await?;
             Ok(Resolution::Value(W::Bool(true)))
         })
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// `visible_runs` is `visibleMutationRuns` copied: the runs themselves
+    /// only when every run is visible.
+    #[test]
+    fn visible_runs_are_the_filter_s_runs() {
+        let id = JsStr::from("d");
+        let none = HashSet::new();
+        let apply = |runs: &[core_text::Run], after: &[u8], operation: &str| {
+            core_text::apply_mutation_text(
+                runs,
+                &core_text::visible_mutation_runs(runs, &none),
+                after,
+                &JsStr::from(operation),
+                core_text::MUTATION_HUNK_WORK_BUDGET,
+            )
+        };
+        let base = core_text::initial_mutation_runs(b"alpha\nbeta\ngamma\n", &id);
+        // One line inserted: hiding its operation hides one run.
+        let inserted = apply(&base, b"alpha\nbeta\nnew\ngamma\n", "op1");
+        // Lines replaced and added by two operations.
+        let edited = apply(
+            &apply(&base, b"alpha\nBETA\ngamma\nmore\n", "op1"),
+            b"ALPHA\nBETA\ngamma\nmore\n",
+            "op2",
+        );
+        for runs in [base, inserted, edited] {
+            let runs = Rc::new(runs);
+            for inactive in [
+                vec![],
+                vec!["op1"],
+                vec!["op2"],
+                vec!["op1", "op2"],
+                vec!["op3"],
+            ] {
+                let inactive: HashSet<JsStr> = inactive.into_iter().map(JsStr::from).collect();
+                let expected: Vec<core_text::Run> =
+                    core_text::visible_mutation_runs(&runs, &inactive)
+                        .into_iter()
+                        .cloned()
+                        .collect();
+                let visible = visible_runs(&runs, &inactive);
+                assert_eq!(*visible, expected, "{inactive:?}");
+                assert_eq!(Rc::ptr_eq(&visible, &runs), expected.len() == runs.len());
+            }
+        }
     }
 }

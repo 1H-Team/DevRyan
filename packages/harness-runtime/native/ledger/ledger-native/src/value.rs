@@ -10,6 +10,7 @@
 //! too, so every caller converts the same way.
 #![forbid(unsafe_code)]
 
+use std::borrow::Cow;
 use std::rc::Rc;
 
 use ledger_core::js::{JsStr, array_index, number_to_string};
@@ -24,6 +25,26 @@ pub fn js_str(text: &str) -> JsStr {
     let mut units = Vec::with_capacity(text.len());
     units.extend(text.encode_utf16());
     JsStr::from_units(units)
+}
+
+/// Whether `units` are `text`'s UTF-16 (`JsStr == str`): an ASCII `text`,
+/// whose UTF-16 is its bytes widened, is compared by length first.
+pub fn units_are(units: &[u16], text: &str) -> bool {
+    // UTF-16 never has more units than UTF-8 has bytes, and as many only
+    // for ASCII.
+    match units.len().cmp(&text.len()) {
+        std::cmp::Ordering::Greater => false,
+        std::cmp::Ordering::Equal => {
+            text.is_ascii()
+                && units
+                    .iter()
+                    .zip(text.bytes())
+                    .all(|(unit, byte)| *unit == u16::from(byte))
+        }
+        std::cmp::Ordering::Less => {
+            !text.is_ascii() && units.iter().copied().eq(text.encode_utf16())
+        }
+    }
 }
 
 /// A JavaScript value at the seam.
@@ -209,6 +230,20 @@ impl Obj {
 
     /// A literal object, keys in this order.
     pub fn with(entries: Vec<(&str, W)>) -> Obj {
+        // Distinct keys of which none can be an array index (every index is
+        // all digits) are kept by `set` in insertion order: as they are.
+        let plain = entries.iter().enumerate().all(|(at, (key, _))| {
+            let digits = !key.is_empty() && key.bytes().all(|byte| byte.is_ascii_digit());
+            !digits && entries[..at].iter().all(|(earlier, _)| earlier != key)
+        });
+        if plain {
+            return Obj(Rc::new(
+                entries
+                    .into_iter()
+                    .map(|(key, value)| (js_str(key), value))
+                    .collect(),
+            ));
+        }
         let mut object = Obj::new();
         for (key, value) in entries {
             object.put(key, value);
@@ -220,7 +255,7 @@ impl Obj {
         // The key's UTF-16 is compared in place, not built first.
         self.0
             .iter()
-            .find(|(existing, _)| *existing == *key)
+            .find(|(existing, _)| units_are(existing.units(), key))
             .map(|(_, value)| value)
     }
 
@@ -251,6 +286,37 @@ impl Obj {
     pub fn is_empty(&self) -> bool {
         self.0.is_empty()
     }
+
+    /// Whether both share their properties (a clone not yet written to).
+    pub fn shares(&self, other: &Obj) -> bool {
+        Rc::ptr_eq(&self.0, &other.0)
+    }
+}
+
+/// Whether `a` and `b` are the same JSON value: the same primitives (a
+/// number by its bits), strings and bytes, arrays item for item, objects
+/// key for key in order (at once when they share their properties). A
+/// function, stream, error or unsupported value is never the same as
+/// anything, so equal values always convert alike.
+pub fn same_json(a: &W, b: &W) -> bool {
+    match (a, b) {
+        (W::Undefined, W::Undefined) | (W::Null, W::Null) => true,
+        (W::Bool(a), W::Bool(b)) => a == b,
+        (W::Number(a), W::Number(b)) => a.to_bits() == b.to_bits(),
+        (W::String(a), W::String(b)) => a.units() == b.units(),
+        (W::Bytes(a), W::Bytes(b)) => a == b,
+        (W::Array(a), W::Array(b)) => {
+            a.len() == b.len() && a.iter().zip(b).all(|(a, b)| same_json(a, b))
+        }
+        (W::Object(a), W::Object(b)) => {
+            a.shares(b)
+                || (a.len() == b.len()
+                    && a.iter().zip(b.iter()).all(|((key_a, a), (key_b, b))| {
+                        key_a.units() == key_b.units() && same_json(a, b)
+                    }))
+        }
+        _ => false,
+    }
 }
 
 impl std::fmt::Debug for W {
@@ -263,6 +329,9 @@ impl std::fmt::Debug for W {
     }
 }
 
+/// `undefined`, where a borrowed read finds nothing.
+pub const UNDEFINED: &W = &W::Undefined;
+
 impl W {
     pub fn string(text: &str) -> W {
         W::String(js_str(text))
@@ -270,6 +339,22 @@ impl W {
 
     pub fn object(entries: Vec<(&str, W)>) -> W {
         W::Object(Obj::with(entries))
+    }
+
+    /// [`W::object`] of a literal with distinct keys none of which can be
+    /// an array index (debug builds check it): its properties in this
+    /// order, as `set` would keep them, without a list made first.
+    pub fn literal<const N: usize>(entries: [(&str, W); N]) -> W {
+        debug_assert!(entries.iter().enumerate().all(|(at, (key, _))| {
+            array_index(js_str(key).units()).is_none()
+                && entries[..at].iter().all(|(earlier, _)| earlier != key)
+        }));
+        W::Object(Obj(Rc::new(
+            entries
+                .into_iter()
+                .map(|(key, value)| (js_str(key), value))
+                .collect(),
+        )))
     }
 
     pub fn as_object(&self) -> Option<&Obj> {
@@ -305,6 +390,16 @@ impl W {
                 _ => error.field(key).cloned().unwrap_or(W::Undefined),
             },
             _ => W::Undefined,
+        }
+    }
+
+    /// [`W::get`] borrowed where a plain object holds the property (a read
+    /// that only compares or converts needs no copy); anything else as
+    /// `get` makes it.
+    pub fn get_ref(&self, key: &str) -> Cow<'_, W> {
+        match self {
+            W::Object(object) => Cow::Borrowed(object.get(key).unwrap_or(UNDEFINED)),
+            other => Cow::Owned(other.get(key)),
         }
     }
 
@@ -409,7 +504,20 @@ pub fn string_to_number(units: &[u16]) -> f64 {
         .iter()
         .rposition(|unit| !is_js_whitespace(*unit))
         .map_or(start, |end| end + 1);
-    let Ok(text) = String::from_utf16(&units[start..end]) else {
+    // Digits alone (a size, a count): the integer they write, exact below
+    // 2^53 as the parse below gives it, without decoding the text first.
+    let trimmed = &units[start..end];
+    if trimmed.len() <= 15
+        && trimmed
+            .iter()
+            .all(|unit| (u16::from(b'0')..=u16::from(b'9')).contains(unit))
+    {
+        let whole = trimmed.iter().fold(0u64, |value, unit| {
+            value * 10 + u64::from(*unit - u16::from(b'0'))
+        });
+        return whole as f64;
+    }
+    let Ok(text) = String::from_utf16(trimmed) else {
         return f64::NAN;
     };
     let bytes = text.as_bytes();
@@ -649,6 +757,137 @@ mod tests {
             .map(|(key, _)| key.to_string_lossy())
             .collect();
         assert_eq!(keys, ["0", "2", "10", "b", "a", "01"]);
+    }
+
+    /// `Obj::with`'s direct path and `W::literal` keep what setting the
+    /// keys one by one keeps: index keys first and ascending, a repeated
+    /// key in its first place with its last value.
+    #[test]
+    fn literals_keep_the_order_setting_gives() {
+        let one_by_one = |entries: &[(&str, f64)]| {
+            let mut object = Obj::new();
+            for (key, value) in entries {
+                object.put(key, W::Number(*value));
+            }
+            W::Object(object)
+        };
+        let cases: [&[(&str, f64)]; 7] = [
+            &[("key", 1.0), ("oid", 2.0), ("size", 3.0)],
+            &[("b", 1.0), ("1", 2.0), ("a", 3.0), ("0", 4.0)],
+            &[("b", 1.0), ("a", 2.0), ("b", 3.0)],
+            &[("", 1.0), ("01", 2.0), ("x", 3.0), ("4294967295", 4.0)],
+            &[("4294967294", 1.0), ("7", 2.0)],
+            &[("é", 1.0), ("😀", 2.0), ("é", 3.0)],
+            &[],
+        ];
+        // The properties as the object holds them (`JSON.stringify` writes
+        // them in this order; the codec's `Debug` would sort index keys).
+        let held = |value: &W| match value {
+            W::Object(object) => object
+                .iter()
+                .map(|(key, value)| (key.to_string_lossy(), to_number(value)))
+                .collect::<Vec<_>>(),
+            _ => Vec::new(),
+        };
+        for entries in cases {
+            let with = W::Object(Obj::with(
+                entries
+                    .iter()
+                    .map(|(key, value)| (*key, W::Number(*value)))
+                    .collect(),
+            ));
+            assert_eq!(held(&with), held(&one_by_one(entries)), "{entries:?}");
+        }
+        let literal = W::literal([
+            ("key", W::Number(1.0)),
+            ("oid", W::Number(2.0)),
+            ("size", W::Number(3.0)),
+        ]);
+        assert_eq!(held(&literal), held(&one_by_one(cases[0])));
+    }
+
+    /// A key read compares as `JsStr == str` does, ASCII or not, a lone
+    /// surrogate included.
+    #[test]
+    fn key_reads_compare_as_utf16_equality() {
+        let texts = [
+            "", "a", "key", "keys", "kez", "Key", "é", "e", "😀", "a😀", "\u{0}", "path", "pat",
+        ];
+        let mut units: Vec<JsStr> = texts.iter().map(|text| js_str(text)).collect();
+        units.push(JsStr::from_units(vec![0xd800]));
+        units.push(JsStr::from_units(vec![0x61, 0xd83d]));
+        for unit in &units {
+            for text in texts {
+                assert_eq!(
+                    units_are(unit.units(), text),
+                    *unit == *text,
+                    "{unit:?} {text:?}"
+                );
+            }
+        }
+        let object = Obj::with(vec![("pat", W::Null), ("path", W::Bool(true))]);
+        assert!(matches!(object.get("path"), Some(W::Bool(true))));
+        assert!(matches!(
+            W::Object(object).get_ref("path").as_ref(),
+            W::Bool(true)
+        ));
+    }
+
+    /// Digits alone convert as the general path converts them.
+    #[test]
+    fn digit_strings_convert_as_the_general_path() {
+        let mut cases: Vec<String> = vec![
+            "0".into(),
+            "00".into(),
+            "007".into(),
+            "9".repeat(15),
+            "9".repeat(16),
+            "123456789012345".into(),
+            "1234567890123456789".into(),
+            " 42 ".into(),
+            "\u{feff}12\u{3000}".into(),
+        ];
+        let mut seed = 0x9e37_79b9_7f4a_7c15u64;
+        for length in 1..=17 {
+            for _ in 0..40 {
+                cases.push(
+                    (0..length)
+                        .map(|_| {
+                            seed ^= seed << 13;
+                            seed ^= seed >> 7;
+                            seed ^= seed << 17;
+                            char::from(b'0' + (seed % 10) as u8)
+                        })
+                        .collect(),
+                );
+            }
+        }
+        for text in cases {
+            let digits = text.trim_matches(|c: char| c.is_whitespace() || c == '\u{feff}');
+            let expected: f64 = digits.parse().expect("digits");
+            let got = string_to_number(js_str(&text).units());
+            assert_eq!(got.to_bits(), expected.to_bits(), "{text:?}");
+        }
+    }
+
+    /// `same_json` is structural equality, and never equal across kinds
+    /// it cannot compare.
+    #[test]
+    fn same_json_is_structural() {
+        let a = W::object(vec![("k", W::Array(vec![W::string("x"), W::Number(-0.0)]))]);
+        let b = W::object(vec![("k", W::Array(vec![W::string("x"), W::Number(-0.0)]))]);
+        assert!(same_json(&a, &b));
+        assert!(same_json(&a, &a.clone()));
+        let zero = W::object(vec![("k", W::Array(vec![W::string("x"), W::Number(0.0)]))]);
+        assert!(!same_json(&a, &zero));
+        let reordered = W::object(vec![("j", W::Null), ("k", W::Null)]);
+        let ordered = W::object(vec![("k", W::Null), ("j", W::Null)]);
+        assert!(!same_json(&reordered, &ordered));
+        assert!(!same_json(
+            &W::Error(Rc::new(JsError::new("Error", "e"))),
+            &W::Error(Rc::new(JsError::new("Error", "e")))
+        ));
+        assert!(!same_json(&W::Null, &W::Undefined));
     }
 
     #[test]

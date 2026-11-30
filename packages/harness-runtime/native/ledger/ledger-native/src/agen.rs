@@ -269,9 +269,10 @@ impl<T: Clone + Default + 'static, E: Clone + 'static> Gen<T, E> {
             .borrow_mut()
             .pop_front()
             .expect("a step completes a request");
+        // The request's functions are used this once.
         match result {
-            Ok(value) => request.resolvers.fulfill(Step { value, done }),
-            Err(reason) => request.resolvers.reject(reason),
+            Ok(value) => request.resolvers.fulfill_last(Step { value, done }),
+            Err(reason) => request.resolvers.reject_last(reason),
         }
     }
 
@@ -318,7 +319,7 @@ impl<T: Clone + Default + 'static, E: Clone + 'static> Gen<T, E> {
         self.drain_queue();
         // The body is done: nothing it holds keeps the generator now.
         let kept = self.shared.keep.borrow_mut().take();
-        js::defer_drop(Box::new(kept));
+        release(kept);
     }
 
     /// AsyncGeneratorDrainQueue.
@@ -348,7 +349,7 @@ impl<T: Clone + Default + 'static, E: Clone + 'static> Gen<T, E> {
     /// settles with its outcome and the queue drains.
     fn await_return(self: &Rc<Self>, value: Resolution<T, E>) {
         let generator = self.clone();
-        Promise::resolve(value).react(move |outcome| {
+        js::react_to(value, move |outcome| {
             generator.complete_step(outcome, true);
             generator.drain_queue();
         });
@@ -453,6 +454,18 @@ impl<T: Clone + Default + 'static, E: Clone + 'static> IntoAsyncIterator<T, E> f
     }
 }
 
+/// Lets go of the generator a body held while it executed. A handle that
+/// is not the last only lowers the count, at once; the last one frees the
+/// generator, deferred, so a chain of any depth drops without recursion.
+fn release<G: 'static>(kept: Option<Rc<G>>) {
+    match kept {
+        Some(generator) if Rc::strong_count(&generator) == 1 => {
+            js::defer_drop(Box::new(generator));
+        }
+        other => drop(other),
+    }
+}
+
 /// What resumed a `yield`.
 enum Received<T, E> {
     Normal(T),
@@ -481,9 +494,9 @@ impl<T: Clone + Default + YieldFrame + 'static, E: Clone + 'static> Co<T, E> {
             // empty frame ([`YieldFrame`]; Node 26.13's V8 keeps the frame).
             // Any other value keeps it. The product's runtime is Electron's.
             Resolution::Value(value) if value.loses_frame_when_yielded() => {
-                js::await_in(js::value::<T, E>(value), js::Frame::default()).await?
+                js::await_value_in::<T, E>(value, js::Frame::default()).await?
             }
-            Resolution::Value(value) => js::value::<T, E>(value).await?,
+            Resolution::Value(value) => js::await_value::<T, E>(value).await?,
         };
         self.yield_value(value).await
     }
@@ -507,7 +520,7 @@ impl<T: Clone + Default + YieldFrame + 'static, E: Clone + 'static> Co<T, E> {
             *generator.body.borrow_mut() = Some(js::running_coroutine());
             drop(generator);
             let kept = self.0.keep.borrow_mut().take();
-            js::defer_drop(Box::new(kept));
+            release(kept);
             js::suspend().await;
         } else {
             drop(generator);
@@ -521,7 +534,7 @@ impl<T: Clone + Default + YieldFrame + 'static, E: Clone + 'static> Co<T, E> {
         match completion {
             Completion::Normal(value) => Ok(value),
             Completion::Throw(reason) => Err(Abrupt::Throw(reason)),
-            Completion::Return(value) => match Promise::resolve(value).await {
+            Completion::Return(value) => match js::awaited(value).await {
                 Ok(value) => Err(Abrupt::Return(value)),
                 Err(reason) => Err(Abrupt::Throw(reason)),
             },
@@ -532,7 +545,7 @@ impl<T: Clone + Default + YieldFrame + 'static, E: Clone + 'static> Co<T, E> {
     /// result as its `Err` (`return Err(co.ret(v).await)`), so it passes
     /// through the port's `finally` code as a return completion.
     pub async fn ret(&self, value: Resolution<T, E>) -> Abrupt<T, E> {
-        match Promise::resolve(value).await {
+        match js::awaited(value).await {
             Ok(value) => Abrupt::Return(value),
             Err(reason) => Abrupt::Throw(reason),
         }
@@ -552,7 +565,7 @@ impl<T: Clone + Default + YieldFrame + 'static, E: Clone + 'static> Co<T, E> {
         match self.yield_step(value).await {
             Completion::Normal(value) => Received::Normal(value),
             Completion::Throw(reason) => Received::Throw(reason),
-            Completion::Return(value) => match Promise::resolve(value).await {
+            Completion::Return(value) => match js::awaited(value).await {
                 Ok(value) => Received::Return(value),
                 Err(reason) => Received::Normal(reason.into()),
             },
@@ -588,7 +601,7 @@ impl<T: Clone + Default + YieldFrame + 'static, E: Clone + 'static> Co<T, E> {
                     // one, its done value is not (V8, both Nodes; measured
                     // in the report's e4).
                     let Some(call) = inner.return_(value.clone()) else {
-                        let value = js::value::<T, E>(value).await?;
+                        let value = js::await_value::<T, E>(value).await?;
                         return Err(Abrupt::Return(value));
                     };
                     let step = call?.await?;
@@ -741,14 +754,14 @@ impl<T: Clone + Default + 'static, E: Clone + 'static> FromSync<T, E> {
     ) {
         let done = step.done;
         let sync = self.0.clone();
-        Promise::resolve(step.value).react(move |outcome| match outcome {
-            Ok(value) => resolvers.fulfill(Step { value, done }),
+        js::react_to(step.value, move |outcome| match outcome {
+            Ok(value) => resolvers.fulfill_last(Step { value, done }),
             Err(reason) => {
                 if !done && close_on_rejection {
                     // IteratorClose(syncIteratorRecord, ThrowCompletion(reason)).
                     let _ = sync.return_(T::default());
                 }
-                resolvers.reject(reason);
+                resolvers.reject_last(reason);
             }
         });
     }
