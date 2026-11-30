@@ -582,7 +582,15 @@ fn describe(object: &Obj, nodes: &mut Vec<(u64, usize, Body)>, index: &mut HashM
             Body::Tree(Json::object(members))
         }
         Kind::Port(name) => Body::Tree(Json::object(vec![("$dr", Json::str("port")), ("name", Json::String(name.clone()))])),
-        Kind::Leaf(tree) => Body::Tree(tree.downcast_ref::<Json>().cloned().unwrap_or(Json::Null)),
+        // A weak collection the family made (package C5: the history budget's size memo): `{"$dr":"weak","type":...}`,
+        // as codec.mjs writes one (its contents are never written).
+        Kind::Leaf(tree) => Body::Tree(match tree.downcast_ref::<devryan_client_engine::js::WeakLeaf>() {
+            Some(weak) if !devryan_client_engine::plant::on("runner-weak-as-object") => {
+                Json::object(vec![("$dr", Json::str("weak")), ("type", Json::str(weak.0))])
+            }
+            Some(_) => Json::object(Vec::new()),
+            None => tree.downcast_ref::<Json>().cloned().unwrap_or(Json::Null),
+        }),
         Kind::Date(time) => Body::Tree(Json::object(vec![("$dr", Json::str("date")), ("value", number_tree(*time))])),
     }
 }

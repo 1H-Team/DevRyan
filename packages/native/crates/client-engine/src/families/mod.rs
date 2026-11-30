@@ -15,7 +15,12 @@
 //! `selection-store`, `input-store`) are zustand stores with module bindings
 //! beside them (`store`): their state is the family's, their notifications
 //! are effects, and `input-store` reads the storage principal through a port.
+//! The time-driven families (package C5) set and clear timers (effects; a
+//! timer's firing is an input) and hand out closures the test calls back
+//! (`directory-disposal`), which the unit keeps by identity (`Instance::invoke`).
 
+pub mod child_store;
+pub mod directory_disposal;
 pub mod global_sync_store;
 pub mod input_store;
 pub mod live_aggregate;
@@ -54,6 +59,28 @@ pub trait Instance {
     fn store(&mut self) -> Option<&mut dyn store::StoreInstance> {
         None
     }
+
+    /// Calls a function this unit's module made (a closure it handed out or handed a port, a timer's callback;
+    /// package C5): `None` for any other function.
+    fn invoke(&mut self, _ctx: &mut Ctx<'_>, _function: &crate::js::Obj, _args: &[Value]) -> Option<Js> {
+        None
+    }
+
+    /// Whether this unit's module made the function (engine code, not one the test handed in).
+    fn owns(&self, _function: &crate::js::Obj) -> bool {
+        false
+    }
+
+    /// `new <export>(...args)` (a `new` input of a class export, package C5): `None` when the module has no such class.
+    fn construct(&mut self, _ctx: &mut Ctx<'_>, _export: &str, _args: &[Value]) -> Option<Js> {
+        None
+    }
+
+    /// A method an object this unit made has on its prototype (`manager.ensureChild`), as a function the unit can
+    /// invoke with that receiver; `None` for anything else (own members are read as data).
+    fn method(&mut self, _holder: &crate::js::Obj, _key: &str) -> Option<Value> {
+        None
+    }
 }
 
 impl<F: store::StoreFamily> Instance for store::Unit<F> {
@@ -67,6 +94,14 @@ impl<F: store::StoreFamily> Instance for store::Unit<F> {
 
     fn store(&mut self) -> Option<&mut dyn store::StoreInstance> {
         Some(self)
+    }
+
+    fn invoke(&mut self, ctx: &mut Ctx<'_>, function: &crate::js::Obj, args: &[Value]) -> Option<Js> {
+        store::Unit::invoke(self, ctx, function, args)
+    }
+
+    fn owns(&self, function: &crate::js::Obj) -> bool {
+        self.core.callable(function).is_some()
     }
 }
 
@@ -107,13 +142,20 @@ pub struct Family {
     pub store: Option<&'static str>,
 }
 
-/// An injected port: the function an entry's argument holds (at `key` of the object at `arg`) is the port `name`.
+/// An injected port: the function an entry's argument holds (at `key` of the object at `arg`, or the argument itself)
+/// is the port `name`.
 #[derive(Debug, PartialEq, Eq)]
 pub struct Injected {
     pub entry: &'static str,
+    /// A method of what the entry handed out (`<entry>#<n>.<member>`, at any depth), when the port is that method's
+    /// argument (the port map's `member`).
+    pub member: Option<&'static str>,
     pub arg: usize,
-    pub key: &'static str,
+    /// The member of the argument that holds the function; `None`: the argument is the function itself.
+    pub key: Option<&'static str>,
     pub name: &'static str,
+    /// The argument is a port only when it is a function (a partial state is data; the port map's `onlyFunction`).
+    pub only_function: bool,
 }
 
 impl Family {
@@ -222,6 +264,24 @@ pub const FAMILIES: &[Family] = &[
         ],
         input_store::instance,
     ),
+    Family {
+        name: "directory-disposal",
+        exports: directory_disposal::EXPORTS,
+        make: Make::Stateful(directory_disposal::instance),
+        ports: &[],
+        module_state: &[],
+        injected: directory_disposal::INJECTED,
+        store: None,
+    },
+    Family {
+        name: "child-store",
+        exports: child_store::EXPORTS,
+        make: Make::Stateful(child_store::instance),
+        ports: child_store::PORTS,
+        module_state: &[],
+        injected: child_store::INJECTED,
+        store: None,
+    },
 ];
 
 /// A store family (package C4): `exports` are the module's function exports, the store first (its API and actions are

@@ -118,6 +118,10 @@ pub enum Kind {
     Leaf(Rc<dyn std::any::Any>),
 }
 
+/// A weak collection (`WeakMap`, `WeakSet`) a family made, held in a `Kind::Leaf`: the codec writes only its type
+/// (its contents are the family's own, kept beside it).
+pub struct WeakLeaf(pub &'static str);
+
 pub struct ObjectData {
     pub kind: Kind,
     pub props: Props,

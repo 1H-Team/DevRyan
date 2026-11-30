@@ -18,7 +18,12 @@
 //! store's notifications (effects) and the state and change set of state
 //! after it, from a state seeded before the case, none of which a vector
 //! record carries (it holds the arguments, the result and a draft's change
-//! set of one call on a fresh module).
+//! set of one call on a fresh module). So are the time-driven families
+//! (package C5): `directory-disposal` hands out closures that call the
+//! caller's injected cleanup and scheduler (ports) and clears timers (effects),
+//! and `child-store` is a class whose instance the test drives step by step
+//! through handed-out methods, with persist-cache ports and an accounting
+//! timer; a vector record carries no effect, no handed-out code and no `new`.
 
 use std::path::PathBuf;
 
@@ -129,6 +134,8 @@ const WITHOUT_VECTORS: &[&str] = &[
     "session-worktree-store",
     "selection-store",
     "input-store",
+    "directory-disposal",
+    "child-store",
 ];
 
 #[test]
@@ -158,8 +165,8 @@ fn check_vectors() {
         let file = directory.join(format!("{}.ndjson", family.name));
         if WITHOUT_VECTORS.contains(&family.name) {
             assert!(
-                !family.ports.is_empty() || family.store.is_some(),
-                "{} calls no port and keeps no store: a pure family has vectors",
+                !family.ports.is_empty() || family.store.is_some() || !family.injected.is_empty(),
+                "{} calls no port, keeps no store and takes no injected port: a pure family has vectors",
                 family.name
             );
             assert!(!file.exists(), "{} has vectors now: take it off WITHOUT_VECTORS", family.name);

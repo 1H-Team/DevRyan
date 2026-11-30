@@ -31,6 +31,7 @@ fn hello_names_protocol_5_and_the_families_it_implements() {
     let families = hello.get("families").and_then(Json::as_array).expect("families");
     assert!(families.contains(&Json::str("tool-status")) && families.contains(&Json::str("optimistic")));
     assert!(families.contains(&Json::str("reducer")));
+    assert!(families.contains(&Json::str("child-store")) && families.contains(&Json::str("directory-disposal")));
     assert!(!families.contains(&Json::str("abort-guard")));
     assert_eq!(lines[1], r#"{"id":2,"ok":true}"#);
 }
@@ -124,7 +125,6 @@ fn a_draft_entry_reports_its_change_set_and_binds_name_objects_by_slot_and_path(
 #[test]
 fn what_no_ported_family_takes_halts_the_case_unplaced() {
     for input in [
-        r#"{"kind":"timer","id":1,"now":1}"#,
         r#"{"kind":"settle","port":"p","call":1,"outcome":"fulfilled","value":null,"now":1}"#,
         r#"{"kind":"new","entry":"normalizeToolStatus","args":[],"now":1}"#,
         r#"{"kind":"call","entry":"noSuchExport","args":[],"now":1}"#,
@@ -493,7 +493,7 @@ fn an_injected_callback_is_a_port_of_its_step_and_the_descriptor_must_name_exact
 
     // The descriptor must give exactly the injected ports the Rust takes, each a key of an argument and nothing more.
     let fewer = r#"[{"entry":"applyDirectoryEvent","arg":2,"key":"onRefresh","name":"onRefresh"}]"#;
-    let flagged = REDUCER_INJECTED.replacen(r#""name":"onRefresh"}"#, r#""name":"onRefresh","member":"x"}"#, 1);
+    let flagged = REDUCER_INJECTED.replacen(r#""name":"onRefresh"}"#, r#""name":"onRefresh","wrapAnswers":true}"#, 1);
     let only_function = REDUCER_INJECTED.replacen(r#""name":"onRefresh"}"#, r#""name":"onRefresh","onlyFunction":true}"#, 1);
     for (injected, why) in [
         ("[]", "injected ports"),
@@ -598,7 +598,7 @@ fn a_store_family_s_descriptor_names_its_store_and_exactly_the_store_s_ports() {
         )
         .replace(r#""unit":1"#, r#""unit":3"#),
         &open_worktree(
-            &WORKTREE_PORTS.replace(r#""onlyFunction":true}]"#, r#""onlyFunction":true,"member":"x"}]"#),
+            &WORKTREE_PORTS.replace(r#""onlyFunction":true}]"#, r#""onlyFunction":true,"wrapAnswers":true}]"#),
             "useSessionWorktreeStore",
         )
         .replace(r#""unit":1"#, r#""unit":4"#),
@@ -825,4 +825,305 @@ fn what_a_store_notified_with_is_bound_where_the_recording_names_it() {
     assert_eq!(effects_in(&replayed, 0).len(), 1);
     assert_eq!(effects_in(&replayed, 1).len(), 0, "the store's own state set again notifies no one");
     assert_eq!(replayed.get("bindFailures").and_then(Json::as_array).map(<[Json]>::len), Some(0));
+}
+
+// ------------------------------------------------------------------ package C5: time-driven families
+
+const DISPOSAL_PORTS: &str =
+    r#"[{"entry":"createRestartSafeOwnershipCleanup","arg":0,"name":"cleanup"},{"entry":"createRestartSafeOwnershipCleanup","arg":1,"name":"schedule"}]"#;
+
+fn open_disposal(injected: &str) -> String {
+    format!(
+        r#"{{"id":1,"op":"open","unit":1,"family":{{"name":"directory-disposal","module":"/x/d.ts","state":null,"entries":[],"injected":{injected},"injectedNames":[],"wrapAnswers":[],"ports":[],"unordered":[]}},"plants":[]}}"#
+    )
+}
+
+fn plain_step(id: u32, kind: &str, entry: &str, args: &str, env: &str, bind: &str, extra: &str) -> String {
+    format!(
+        r#"{{"id":{id},"op":"step","unit":1,"step":{{"input":{{"kind":"{kind}","entry":"{entry}","args":{args},"now":1{extra}}},"env":{env},"bind":{bind}}}}}"#
+    )
+}
+
+#[test]
+fn handed_out_closures_are_called_by_name_a_whole_function_is_its_port_and_a_callback_runs_the_job_the_port_got() {
+    let job = r#"{"$dr":"id","n":3,"value":{"$dr":"function","name":""}}"#;
+    let lines = run(&[
+        &open_disposal(DISPOSAL_PORTS),
+        r#"{"id":2,"op":"case","unit":1}"#,
+        &plain_step(
+            3,
+            "call",
+            "createRestartSafeOwnershipCleanup",
+            r#"[{"$dr":"function","name":"cleanup"},{"$dr":"function","name":"schedule"}]"#,
+            "[]",
+            r#"[{"slot":"returns","path":[],"name":"createRestartSafeOwnershipCleanup#1"}]"#,
+            "",
+        ),
+        &plain_step(
+            4,
+            "call",
+            "createRestartSafeOwnershipCleanup#1",
+            "[]",
+            "[]",
+            r#"[{"slot":"returns","path":[],"name":"createRestartSafeOwnershipCleanup#1#2"}]"#,
+            "",
+        ),
+        &plain_step(
+            5,
+            "call",
+            "createRestartSafeOwnershipCleanup#1#2",
+            "[]",
+            r#"[{"kind":"port","port":"schedule","call":1,"answer":1}]"#,
+            r#"[{"slot":"effects.0.args","path":[0],"n":3}]"#,
+            "",
+        ),
+        &format!(
+            r#"{{"id":6,"op":"step","unit":1,"step":{{"input":{{"kind":"callback","port":"schedule:0","target":{job},"args":[],"now":1}},"env":[{{"kind":"port","port":"cleanup","call":2,"answer":{{"$dr":"undefined"}}}}],"bind":[]}}}}"#
+        ),
+        &plain_step(7, "call", "createRestartSafeOwnershipCleanup#9", "[]", "[]", "[]", ""),
+    ]);
+    for line in &lines[2..6] {
+        assert_eq!(answer(line).get("halted"), Some(&Json::Null), "{line}");
+    }
+    assert_eq!(
+        answer(&lines[6]).get("halted").and_then(|halt| halt.text("check")).as_deref(),
+        Some("unplaced"),
+        "a name no step handed out names nothing"
+    );
+    let lines = run(&[
+        &open_disposal(DISPOSAL_PORTS),
+        r#"{"id":2,"op":"case","unit":1}"#,
+        &plain_step(
+            3,
+            "call",
+            "createRestartSafeOwnershipCleanup",
+            r#"[{"$dr":"function","name":"cleanup"},{"$dr":"function","name":"schedule"}]"#,
+            "[]",
+            r#"[{"slot":"returns","path":[],"name":"createRestartSafeOwnershipCleanup#1"}]"#,
+            "",
+        ),
+        &plain_step(
+            4,
+            "call",
+            "createRestartSafeOwnershipCleanup#1",
+            "[]",
+            "[]",
+            r#"[{"slot":"returns","path":[],"name":"createRestartSafeOwnershipCleanup#1#2"}]"#,
+            "",
+        ),
+        &plain_step(
+            5,
+            "call",
+            "createRestartSafeOwnershipCleanup#1#2",
+            "[]",
+            r#"[{"kind":"port","port":"schedule","call":1,"answer":1}]"#,
+            r#"[{"slot":"effects.0.args","path":[0],"n":3}]"#,
+            "",
+        ),
+        &format!(
+            r#"{{"id":6,"op":"step","unit":1,"step":{{"input":{{"kind":"callback","port":"schedule:0","target":{job},"args":[],"now":1}},"env":[{{"kind":"port","port":"cleanup","call":2,"answer":{{"$dr":"undefined"}}}}],"bind":[]}}}}"#
+        ),
+        r#"{"id":7,"op":"step","unit":1,"step":{"input":{"kind":"callback","port":"schedule:0","target":{"$dr":"function","name":""},"args":[],"now":1},"env":[],"bind":[]}}"#,
+        r#"{"id":8,"op":"end","unit":1}"#,
+    ]);
+    assert_eq!(
+        answer(&lines[6]).get("halted").and_then(|halt| halt.text("check")).as_deref(),
+        Some("rebuild"),
+        "a function the module never made is no callback this engine handed a port"
+    );
+    let replayed = replayed_of(&lines[7]);
+    let steps = replayed.get("steps").and_then(Json::as_array).unwrap();
+    // The arguments as the test passed them keep its functions; the module got the ports, whose calls are effects.
+    assert_eq!(
+        text(steps[0].get("after").unwrap()),
+        r#"[{"$dr":"id","n":1,"value":{"$dr":"function","name":"cleanup"}},{"$dr":"id","n":2,"value":{"$dr":"function","name":"schedule"}}]"#
+    );
+    assert_eq!(text(steps[2].get("returns").unwrap()), r#"{"$dr":"undefined"}"#);
+    let scheduled = &effects_in(&replayed, 2)[0];
+    assert_eq!(scheduled.text("port").as_deref(), Some("schedule"));
+    // The callback ran the job the scheduler got (its target the same object), which called the cleanup port.
+    assert_eq!(
+        text(steps[3].get("input").unwrap().get("target").unwrap()),
+        r#"{"$dr":"id","n":3,"value":{"$dr":"function","name":""}}"#
+    );
+    assert!(steps[3].get("after").is_none());
+    let cleaned: Vec<String> = effects_in(&replayed, 3).iter().map(|effect| effect.text("port").unwrap()).collect();
+    assert_eq!(cleaned, ["cleanup"]);
+}
+
+#[test]
+fn clearing_a_handle_that_is_no_timer_of_the_case_names_the_handle() {
+    let pending = r#"{"$dr":"map","entries":[["a",{"directory":"/a","retryTimer":{"$dr":"class","name":"Timeout","value":{}}}],["b",{"directory":"/b","retryTimer":7}]]}"#;
+    let lines = run(&[
+        &open_disposal(DISPOSAL_PORTS),
+        r#"{"id":2,"op":"case","unit":1}"#,
+        &plain_step(3, "call", "clearDirectoryMaterializations", &format!(r#"[{pending},"/a"]"#), "[]", "[]", ""),
+        &plain_step(4, "call", "clearDirectoryMaterializations", &format!(r#"[{pending},"/b"]"#), "[]", "[]", ""),
+        r#"{"id":5,"op":"end","unit":1}"#,
+    ]);
+    let replayed = replayed_of(&lines[4]);
+    // The handle is the test's own object (numbered: the arguments hold it too).
+    assert_eq!(
+        text(&Json::Array(effects_in(&replayed, 0))),
+        r#"[{"kind":"timer.clear","id":null,"handle":{"$dr":"id","n":2,"value":{"$dr":"class","name":"Timeout","value":{}}}}]"#
+    );
+    assert_eq!(text(&Json::Array(effects_in(&replayed, 1))), r#"[{"kind":"timer.clear","id":null,"handle":7}]"#);
+    assert_eq!(text(replayed.get("pending").unwrap()), "[]");
+}
+
+const CHILD_PORTS: &str = r#"[{"module":"/x/p.ts","export":"readDirCache","name":"module:p#readDirCache"},{"module":"/x/p.ts","export":"persistSessions","name":"module:p#persistSessions"},{"module":"/x/p.ts","export":"persistVcs","name":"module:p#persistVcs"},{"module":"/x/p.ts","export":"persistProjectMeta","name":"module:p#persistProjectMeta"},{"module":"/x/p.ts","export":"persistIcon","name":"module:p#persistIcon"}]"#;
+
+const CHILD_INJECTED: &str = r#"[{"entry":"ChildStoreManager","member":"configure","arg":0,"key":"onBootstrap","name":"onBootstrap"},{"entry":"ChildStoreManager","member":"configure","arg":0,"key":"onDispose","name":"onDispose"},{"entry":"ChildStoreManager","member":"configure","arg":0,"key":"isBooting","name":"isBooting"},{"entry":"ChildStoreManager","member":"configure","arg":0,"key":"isLoadingSessions","name":"isLoadingSessions"},{"entry":"ChildStoreManager","member":"configure","arg":0,"key":"isHistoryProtected","name":"isHistoryProtected"},{"entry":"ChildStoreManager","member":"configure","arg":0,"key":"onHistoryEvict","name":"onHistoryEvict"},{"entry":"ChildStoreManager","member":"registerDisposer","arg":1,"name":"disposer"},{"entry":"ChildStoreManager","member":"update","arg":1,"name":"updater"},{"entry":"ChildStoreManager","member":"subscribeRegistry","arg":0,"name":"registryListener"},{"entry":"ChildStoreManager","member":"subscribeAll","arg":0,"name":"allListener"},{"entry":"ChildStoreManager","member":"subscribeSessionLists","arg":0,"name":"sessionListListener"},{"entry":"ChildStoreManager","member":"subscribeProviderRecoveryInputs","arg":0,"name":"recoveryListener"},{"entry":"ChildStoreManager","member":"subscribe","arg":0,"name":"subscriber","onlyFunction":true},{"entry":"ChildStoreManager","member":"setState","arg":0,"name":"updater","onlyFunction":true}]"#;
+
+fn open_child(injected: &str) -> String {
+    format!(
+        r#"{{"id":1,"op":"open","unit":1,"family":{{"name":"child-store","module":"/x/c.ts","state":null,"entries":[],"injected":{injected},"injectedNames":[],"wrapAnswers":[],"ports":{CHILD_PORTS},"unordered":[]}},"plants":[]}}"#
+    )
+}
+
+const EMPTY_CACHE: &str = r#"{"kind":"port","port":"module:p#readDirCache","call":1,"answer":{}}"#;
+
+/// A case that constructs a manager, configures `onBootstrap`, ensures `/a` (its accounting timer named 1) and
+/// snapshots the budget.
+fn child_case() -> Vec<String> {
+    vec![
+        open_child(CHILD_INJECTED),
+        r#"{"id":2,"op":"case","unit":1}"#.into(),
+        plain_step(
+            3,
+            "new",
+            "ChildStoreManager",
+            "[]",
+            "[]",
+            r#"[{"slot":"returns","path":[],"name":"ChildStoreManager#1"}]"#,
+            "",
+        ),
+        plain_step(
+            4,
+            "call",
+            "ChildStoreManager#1.configure",
+            r#"[{"onBootstrap":{"$dr":"function","name":"boot"}}]"#,
+            "[]",
+            "[]",
+            "",
+        ),
+        plain_step(
+            5,
+            "call",
+            "ChildStoreManager#1.ensureChild",
+            r#"["/a"]"#,
+            &format!(r#"[{EMPTY_CACHE},{{"kind":"port","port":"onBootstrap","call":2,"answer":{{"$dr":"undefined"}}}}]"#),
+            r#"[{"timer":1,"index":0},{"slot":"returns","path":[],"name":"ChildStoreManager#1.ensureChild#2"}]"#,
+            "",
+        ),
+        plain_step(6, "call", "ChildStoreManager#1.historyBudget#3.snapshot", "[]", "[]", "[]", ""),
+    ]
+}
+
+#[test]
+fn a_class_export_is_constructed_its_methods_are_its_prototype_s_and_a_handed_out_method_s_injected_items_apply() {
+    let mut requests = child_case();
+    requests.push(r#"{"id":7,"op":"end","unit":1}"#.into());
+    let lines = run(&requests.iter().map(String::as_str).collect::<Vec<_>>());
+    for line in &lines[2..6] {
+        assert_eq!(answer(line).get("halted"), Some(&Json::Null), "{line}");
+    }
+    let replayed = replayed_of(&lines[6]);
+    let steps = replayed.get("steps").and_then(Json::as_array).unwrap();
+    let made = text(steps[0].get("returns").unwrap());
+    assert!(
+        made.starts_with(r#"{"$dr":"class","name":"ChildStoreManager","value":{"children":{"$dr":"map","entries":[]}"#),
+        "{made}"
+    );
+    assert!(
+        made.contains(r#""sizes":{"$dr":"weak","type":"WeakMap"}"#),
+        "a weak collection is written by its type: {made}"
+    );
+    assert!(made.contains(r#""isProtected":{"$dr":"function","name":"isProtected"}"#), "{made}");
+    // configure's callback is the port onBootstrap (a member of a handed-out method's argument); the store's timer is set.
+    let kinds: Vec<String> = effects_in(&replayed, 2)
+        .iter()
+        .map(|effect| {
+            format!(
+                "{} {}",
+                effect.text("kind").unwrap(),
+                effect.text("port").or_else(|| effect.text("source")).unwrap_or_default()
+            )
+        })
+        .collect();
+    assert_eq!(
+        kinds,
+        [
+            "port module:p#readDirCache",
+            "timer.set ",
+            "clock Date.now",
+            "clock Date.now",
+            "port onBootstrap"
+        ]
+    );
+    assert_eq!(text(&effects_in(&replayed, 2)[1]), r#"{"kind":"timer.set","id":1,"delay":500,"repeat":false}"#);
+    assert_eq!(text(steps[2].get("returns").unwrap()), r#"{"$dr":"function","name":"useBoundStore"}"#);
+    assert_eq!(
+        text(steps[3].get("returns").unwrap()),
+        r#"{"estimatedBytes":0,"maxBytes":134217728,"overBudgetBytes":0}"#
+    );
+    assert_eq!(text(replayed.get("pending").unwrap()), r#"[{"timer":1,"delay":500,"repeat":false,"group":3}]"#);
+    // A descriptor whose injected items disagree with the port's (a member left out) is refused at open.
+    let without_member = CHILD_INJECTED.replacen(r#""member":"configure","#, "", 1);
+    let refused = answer(&run(&[&open_child(&without_member)])[0]);
+    assert!(refused.text("error").unwrap().contains("port map and the port disagree"));
+}
+
+#[test]
+fn a_timer_fires_as_an_input_once_and_the_pending_list_is_taken_at_the_end_or_at_the_first_late_input() {
+    let fire =
+        |id: u32, timer: u32| format!(r#"{{"id":{id},"op":"step","unit":1,"step":{{"input":{{"kind":"timer","id":{timer},"now":1}},"env":[],"bind":[]}}}}"#);
+    let mut requests = child_case();
+    requests.extend([fire(7, 1), fire(8, 1)]);
+    let lines = run(&requests.iter().map(String::as_str).collect::<Vec<_>>());
+    assert_eq!(answer(&lines[6]).get("halted"), Some(&Json::Null), "{}", lines[6]);
+    let halted = answer(&lines[7]).get("halted").cloned().unwrap();
+    assert_eq!(halted.text("check").as_deref(), Some("fired-unknown-timer"));
+    // The flush the firing ran cleared its own (fired) timer, as engine-ts.mjs clears a known handle: so "cleared".
+    assert!(halted.text("detail").unwrap().contains("cleared it"));
+    // The firing ran the budget's flush (which clears its own, fired, timer); nothing is pending after it.
+    let mut requests = child_case();
+    requests.extend([fire(7, 1), r#"{"id":8,"op":"end","unit":1}"#.into()]);
+    let lines = run(&requests.iter().map(String::as_str).collect::<Vec<_>>());
+    let replayed = replayed_of(&lines[7]);
+    assert_eq!(text(&Json::Array(effects_in(&replayed, 4))), r#"[{"kind":"timer.clear","id":1}]"#);
+    let steps = replayed.get("steps").and_then(Json::as_array).unwrap();
+    assert_eq!(text(steps[4].get("input").unwrap()), r#"{"kind":"timer","now":1,"id":1}"#);
+    assert_eq!(steps[4].get("returnedAt"), Some(&Json::Number(1.0)));
+    assert_eq!(text(replayed.get("pending").unwrap()), "[]");
+    // A timer no bind named, and one the case cleared, are no timer to fire.
+    let mut requests = child_case();
+    requests.push(fire(7, 2));
+    let lines = run(&requests.iter().map(String::as_str).collect::<Vec<_>>());
+    assert!(
+        answer(&lines[6])
+            .get("halted")
+            .and_then(|halt| halt.text("detail"))
+            .unwrap()
+            .contains("never set it")
+    );
+    let flush = plain_step(7, "call", "ChildStoreManager#1.historyBudget#3.flush", "[]", "[]", "[]", "");
+    let mut requests = child_case();
+    requests.extend([flush.clone(), fire(8, 1)]);
+    let lines = run(&requests.iter().map(String::as_str).collect::<Vec<_>>());
+    assert!(
+        answer(&lines[7])
+            .get("halted")
+            .and_then(|halt| halt.text("detail"))
+            .unwrap()
+            .contains("cleared it")
+    );
+    // An input after the test ended finds the pending list where the test left it: the late flush clears the timer,
+    // but the timer was pending when the test ended.
+    let late = plain_step(7, "call", "ChildStoreManager#1.historyBudget#3.flush", "[]", "[]", "[]", "").replace(r#""bind":[]"#, r#""bind":[],"late":true"#);
+    let mut requests = child_case();
+    requests.extend([late, r#"{"id":8,"op":"end","unit":1}"#.into()]);
+    let lines = run(&requests.iter().map(String::as_str).collect::<Vec<_>>());
+    let replayed = replayed_of(&lines[7]);
+    assert_eq!(text(replayed.get("pending").unwrap()), r#"[{"timer":1,"delay":500,"repeat":false,"group":3}]"#);
 }

@@ -9,7 +9,10 @@
 //! make no other observable, `part-delta` and `message-fetch` only the
 //! reads and calls of the debug port (`ctx`), and the reducer its module
 //! ports, the callbacks its caller hands in and `Date.now()`; the store
-//! families their zustand store's notifications and its state. The port
+//! families their zustand store's notifications and its state; the
+//! time-driven families (`directory-disposal`, `child-store`) set and clear
+//! timers (effects; a firing is an input) and hand out code the test calls
+//! back. The port
 //! reproduces today's TypeScript as V8
 //! (the product's renderer) runs it, the behaviour earlier reviews flagged as
 //! looking wrong included: it fixes nothing. Where V8 and JavaScriptCore (the

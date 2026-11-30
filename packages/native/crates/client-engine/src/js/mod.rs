@@ -11,4 +11,4 @@ mod value;
 
 pub use ops::*;
 pub use sort::{sort_by, sort_elements};
-pub use value::{Elements, ITERATION_LIMIT, Kind, MAX_ARRAY_LENGTH, Obj, ObjectData, Props, Proto, Str, Value, array_index, s};
+pub use value::{Elements, ITERATION_LIMIT, Kind, MAX_ARRAY_LENGTH, Obj, ObjectData, Props, Proto, Str, Value, WeakLeaf, array_index, s};

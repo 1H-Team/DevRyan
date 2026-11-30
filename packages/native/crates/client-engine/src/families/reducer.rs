@@ -56,27 +56,35 @@ pub const PORTS: &[&str] = &[
 pub const INJECTED: &[Injected] = &[
     Injected {
         entry: "applyDirectoryEvent",
+        member: None,
         arg: 2,
-        key: "onRefresh",
+        key: Some("onRefresh"),
         name: "onRefresh",
+        only_function: false,
     },
     Injected {
         entry: "applyDirectoryEvent",
+        member: None,
         arg: 2,
-        key: "onLoadLsp",
+        key: Some("onLoadLsp"),
         name: "onLoadLsp",
+        only_function: false,
     },
     Injected {
         entry: "applyDirectoryEvent",
+        member: None,
         arg: 2,
-        key: "onSetSessionTodo",
+        key: Some("onSetSessionTodo"),
         name: "onSetSessionTodo",
+        only_function: false,
     },
     Injected {
         entry: "applyDirectoryEvent",
+        member: None,
         arg: 2,
-        key: "resolveSessionIDForMessage",
+        key: Some("resolveSessionIDForMessage"),
         name: "resolveSessionIDForMessage",
+        only_function: false,
     },
 ];
 

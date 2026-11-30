@@ -55,6 +55,12 @@ pub trait Host {
     /// A store's notification of its listeners (package C4): a `notify` effect holding the state and the previous
     /// state, taken now (the recorder's own listener, subscribed first, sees every notification).
     fn notify(&mut self, state: &Value, previous: &Value) -> Result<(), Halted>;
+    /// `setTimeout(callback, delay, ...args)` / `setInterval` (package C5): a `timer.set` effect; the timer never runs
+    /// on its own (its firing is an input of the recording, which calls `callback` with `args`). Returns the handle.
+    fn set_timer(&mut self, callback: &Value, args: &[Value], delay: &Value, repeat: bool) -> Result<Value, Halted>;
+    /// `clearTimeout(handle)` / `clearInterval`: a `timer.clear` effect naming the case's timer, or the handle itself
+    /// when it is no timer of this case.
+    fn clear_timer(&mut self, handle: &Value) -> Result<(), Halted>;
 }
 
 /// A continuation: a job the family queued (a promise reaction), run once the
@@ -256,6 +262,19 @@ impl<'a> Ctx<'a> {
         Value::Undefined
     }
 
+    /// `setTimeout(callback, delay)` (`repeat`: `setInterval`): the handle.
+    pub fn set_timer(&mut self, callback: &Value, args: &[Value], delay: &Value, repeat: bool) -> Js {
+        self.hosted(|host| host.set_timer(callback, args, delay, repeat))
+    }
+
+    /// `clearTimeout(handle)`: nothing for `undefined` and `null` (as Node), else the host's `timer.clear`.
+    pub fn clear_timer(&mut self, handle: &Value) -> Js<()> {
+        if handle.is_nullish() {
+            return Ok(());
+        }
+        self.hosted(|host| host.clear_timer(handle))
+    }
+
     /// Queues a microtask.
     pub fn queue(&mut self, job: Job) {
         self.jobs.queue.push_back(job);
@@ -300,6 +319,14 @@ impl Host for NoHost {
     }
 
     fn notify(&mut self, _state: &Value, _previous: &Value) -> Result<(), Halted> {
+        Err(Halted)
+    }
+
+    fn set_timer(&mut self, _callback: &Value, _args: &[Value], _delay: &Value, _repeat: bool) -> Result<Value, Halted> {
+        Err(Halted)
+    }
+
+    fn clear_timer(&mut self, _handle: &Value) -> Result<(), Halted> {
         Err(Halted)
     }
 }
