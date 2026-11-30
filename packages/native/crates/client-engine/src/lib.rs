@@ -6,7 +6,8 @@
 //! Sans-IO: no thread, no clock, no system call, no randomness. A family is
 //! a step function: its arguments in (and the state it keeps, for the
 //! stateful families still to come), its result out; the pure families here
-//! make no other observable. The port reproduces today's TypeScript as V8
+//! make no other observable, and `part-delta` and `message-fetch` only the
+//! reads and calls of the debug port (`ctx`). The port reproduces today's TypeScript as V8
 //! (the product's renderer) runs it, the behaviour earlier reviews flagged as
 //! looking wrong included: it fixes nothing. Where V8 and JavaScriptCore (the
 //! engine the recordings are made with) differ, V8 is the reference, and the

@@ -262,3 +262,151 @@ fn module_state_lives_as_long_as_the_unit() {
         "the second case of the unit sees the first's count"
     );
 }
+
+const OPEN_PART_DELTA: &str = r#"{"id":1,"op":"open","unit":1,"family":{"name":"part-delta","entries":[],"injected":[],"ports":[{"module":"/x/debug.ts","export":"syncDebug","name":"module:debug.ts#syncDebug"}]},"plants":[]}"#;
+const READ_PART_DELTA: &str =
+    r#"{"kind":"read","port":"module:debug.ts#syncDebug","key":"partDelta","value":{"$dr":"port","name":"module:debug.ts#syncDebug.partDelta"}}"#;
+const SWALLOWED: &str = r#"{"kind":"port","port":"module:debug.ts#syncDebug.partDelta.partialOverlapSwallowed","call":1,"answer":{"$dr":"undefined"}}"#;
+
+/// A call of `appendNonOverlappingDelta` that swallows a 5-unit overlap (and so logs it through the debug port).
+fn swallowing_step(id: u32, context: &str, env: &str, extra: &str) -> String {
+    format!(
+        r#"{{"id":{id},"op":"step","unit":1,"step":{{"input":{{"kind":"call","entry":"appendNonOverlappingDelta","args":["plan: words","words count",{context}],"now":1{extra}}},"env":{env},"bind":[]}}}}"#
+    )
+}
+
+#[test]
+fn a_port_object_member_is_a_read_effect_and_its_method_a_port_call_answered_from_the_group_env() {
+    // `syncDebug.partDelta.partialOverlapSwallowed(5, 11, context)`: the member read, then the port call, in that
+    // order, the context the test handed in shared by the step's arguments and the call's.
+    let step = swallowing_step(3, r#"{"messageID":"m"}"#, &format!("[{READ_PART_DELTA},{SWALLOWED}]"), "");
+    let lines = run(&[OPEN_PART_DELTA, r#"{"id":2,"op":"case","unit":1}"#, &step, r#"{"id":4,"op":"end","unit":1}"#]);
+    assert_eq!(answer(&lines[0]).get("ok"), Some(&Json::Bool(true)), "{}", lines[0]);
+    let replayed = answer(&lines[3]);
+    let replayed = replayed.get("replayed").expect("replayed");
+    assert_eq!(replayed.get("halt"), Some(&Json::Null), "{}", lines[3]);
+    let mut written = Vec::new();
+    devryan_client_engine_runner::json::write(replayed.get("groups").unwrap(), &mut written);
+    assert_eq!(
+        String::from_utf8(written).unwrap(),
+        r#"[{"effects":[{"kind":"read","port":"module:debug.ts#syncDebug","key":"partDelta","value":{"$dr":"port","name":"module:debug.ts#syncDebug.partDelta"}},{"kind":"port","port":"module:debug.ts#syncDebug.partDelta.partialOverlapSwallowed","call":1,"args":[5,11,{"$dr":"id","n":1,"value":{"messageID":"m"}}],"answer":{"$dr":"undefined"}}]}]"#
+    );
+    let step = &replayed.get("steps").and_then(Json::as_array).unwrap()[0];
+    assert_eq!(step.get("returns"), Some(&Json::str("plan: words count")));
+    assert_eq!(step.get("returnedAt"), Some(&Json::Number(2.0)), "both effects come before the return");
+}
+
+#[test]
+fn a_port_object_member_the_env_holds_out_of_turn_or_not_at_all_halts_the_case() {
+    // The call's answer before the member read: the read is asked before its turn; no answer at all: unanswered.
+    let swapped = swallowing_step(3, r#"{"$dr":"undefined"}"#, &format!("[{SWALLOWED},{READ_PART_DELTA}]"), "");
+    let missing = swallowing_step(3, r#"{"$dr":"undefined"}"#, "[]", "");
+    let read_only = swallowing_step(3, r#"{"$dr":"undefined"}"#, &format!("[{READ_PART_DELTA}]"), "");
+    for (step, check) in [(swapped, "effect-order"), (missing, "unanswered"), (read_only, "unanswered")] {
+        let lines = run(&[OPEN_PART_DELTA, r#"{"id":2,"op":"case","unit":1}"#, &step]);
+        let halted = answer(&lines[2]);
+        assert_eq!(halted.get("halted").and_then(|halt| halt.text("check")).as_deref(), Some(check), "{}", lines[2]);
+    }
+}
+
+#[test]
+fn a_read_value_keeps_the_case_s_identities_and_an_effect_s_arguments_bind_by_their_place_in_the_group() {
+    // Two calls arrive together: one group, effects [read, call 1, read, call 2], each read's value the case's object
+    // 1 (the recording names it so). The second call's context is bound by its place in the group (`effects.3`), so the
+    // third step's context, named by that number, is that very object.
+    let read = r#"{"kind":"read","port":"module:debug.ts#syncDebug","key":"partDelta","value":{"$dr":"id","n":1,"value":{"$dr":"port","name":"module:debug.ts#syncDebug.partDelta"}}}"#;
+    let call =
+        |n: u32| format!(r#"{{"kind":"port","port":"module:debug.ts#syncDebug.partDelta.partialOverlapSwallowed","call":{n},"answer":{{"$dr":"undefined"}}}}"#);
+    let first = format!(
+        r#"{{"id":3,"op":"step","unit":1,"step":{{"input":{{"kind":"call","entry":"appendNonOverlappingDelta","args":["plan: words","words count",{{"messageID":"a"}}],"now":1}},"env":[{read},{}],"bind":[],"hold":true}}}}"#,
+        call(1)
+    );
+    let second = format!(
+        r#"{{"id":4,"op":"step","unit":1,"step":{{"input":{{"kind":"call","entry":"appendNonOverlappingDelta","args":["plan: words","words count",{{"messageID":"b"}}],"now":1,"together":true}},"env":[{read},{}],"bind":[{{"slot":"effects.3.args","path":[2],"n":9}}]}}}}"#,
+        call(2)
+    );
+    let third = r#"{"id":5,"op":"step","unit":1,"step":{"input":{"kind":"call","entry":"appendNonOverlappingDelta","args":["","x",{"$dr":"id","n":9,"value":{"messageID":"b"}}],"now":2},"env":[],"bind":[]}}"#;
+    let lines = run(&[
+        OPEN_PART_DELTA,
+        r#"{"id":2,"op":"case","unit":1}"#,
+        &first,
+        &second,
+        third,
+        r#"{"id":6,"op":"end","unit":1}"#,
+    ]);
+    let replayed = answer(&lines[5]);
+    let replayed = replayed.get("replayed").expect("replayed");
+    assert_eq!(replayed.get("halt"), Some(&Json::Null), "{}", lines[5]);
+    assert_eq!(replayed.get("bindFailures"), Some(&Json::Array(Vec::new())));
+    let effects = replayed.get("groups").and_then(Json::as_array).unwrap()[0]
+        .get("effects")
+        .and_then(Json::as_array)
+        .unwrap()
+        .to_vec();
+    assert_eq!(effects.len(), 4);
+    let number = |node: &Json| node.get("n").cloned().unwrap_or_else(|| panic!("an id node: {node:?}"));
+    let (first_read, second_read) = (effects[0].get("value").unwrap(), effects[2].get("value").unwrap());
+    assert!(first_read.is_tag("id") && second_read.is_tag("id"), "the two reads give one object");
+    assert_eq!(number(first_read), number(second_read));
+    let steps = replayed.get("steps").and_then(Json::as_array).unwrap();
+    let context = |step: &Json| step.get("input").and_then(|input| input.get("args")).and_then(Json::as_array).unwrap()[2].clone();
+    let (second_context, third_context) = (context(&steps[1]), context(&steps[2]));
+    assert!(
+        second_context.is_tag("id") && third_context.is_tag("id"),
+        "{second_context:?} {third_context:?}"
+    );
+    assert_eq!(number(&second_context), number(&third_context), "the bound context is the third step's");
+    assert_ne!(
+        number(&context(&steps[0])),
+        number(&second_context),
+        "the first call's context is another object"
+    );
+}
+
+#[test]
+fn message_fetch_normalizes_fetched_text_through_the_debug_port_and_builds_its_errors() {
+    let open = r#"{"id":1,"op":"open","unit":1,"family":{"name":"message-fetch","entries":[],"injected":[],"ports":[{"module":"/x/debug.ts","export":"syncDebug","name":"module:debug.ts#syncDebug"}]},"plants":[]}"#;
+    let line = "Indexed the workspace and found the module that owns this.";
+    let records = format!(r#"[{{"info":{{"id":"m","role":"user"}},"parts":[{{"id":"p","type":"text","text":"{line}\n{line}"}}]}}]"#);
+    let collapsed = r#"{"kind":"port","port":"module:debug.ts#syncDebug.partDelta.repeatCollapsed","call":1,"answer":{"$dr":"undefined"}}"#;
+    let normalize = format!(
+        r#"{{"id":3,"op":"step","unit":1,"step":{{"input":{{"kind":"call","entry":"normalizeFetchedMessageRecords","args":[{records}],"now":1}},"env":[{READ_PART_DELTA},{collapsed}],"bind":[]}}}}"#
+    );
+    let failed = r#"{"id":5,"op":"step","unit":1,"step":{"input":{"kind":"call","entry":"unwrapMessageRecordsResult","args":[{"error":{"message":"down"},"response":{"status":503}}],"now":1},"env":[],"bind":[]}}"#;
+    let limit =
+        r#"{"id":7,"op":"step","unit":1,"step":{"input":{"kind":"call","entry":"normalizeMessageFetchLimit","args":[0.5,7],"now":1},"env":[],"bind":[]}}"#;
+    let lines = run(&[
+        open,
+        r#"{"id":2,"op":"case","unit":1}"#,
+        &normalize,
+        r#"{"id":4,"op":"end","unit":1}"#,
+        r#"{"id":4,"op":"case","unit":1}"#,
+        failed,
+        r#"{"id":6,"op":"end","unit":1}"#,
+        r#"{"id":6,"op":"case","unit":1}"#,
+        limit,
+        r#"{"id":8,"op":"end","unit":1}"#,
+    ]);
+    let step = |line: &str| {
+        answer(line)
+            .get("replayed")
+            .and_then(|value| value.get("steps"))
+            .and_then(Json::as_array)
+            .unwrap()[0]
+            .clone()
+    };
+    let normalized = step(&lines[3]);
+    let text = normalized.get("returns").and_then(Json::as_array).unwrap()[0]
+        .get("parts")
+        .and_then(Json::as_array)
+        .unwrap()[0]
+        .text("text");
+    assert_eq!(text.as_deref(), Some(format!("{line}\n").as_str()), "{}", lines[3]);
+    let mut written = Vec::new();
+    devryan_client_engine_runner::json::write(step(&lines[6]).get("throws").unwrap(), &mut written);
+    assert_eq!(
+        String::from_utf8(written).unwrap(),
+        r#"{"$dr":"class","name":"Error","error":{"name":"Error","message":"session.messages failed (503): down"},"value":{"status":503}}"#
+    );
+    assert_eq!(step(&lines[9]).get("returns"), Some(&Json::Number(0.0)), "a limit between 0 and 1 is 0");
+}

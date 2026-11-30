@@ -10,10 +10,16 @@
 //! Sans-IO: the engine never reads a clock or a random source; `now` is the
 //! step's own time, and a draw is the recording's next one. A family that
 //! needs none of this ignores the context.
+//!
+//! A module port that is an object (`syncDebug` of `sync/debug.ts`, package
+//! C2) is a port object the recording names: reading one of its members is a
+//! `read` effect answered by the recording (a nested port object, say), and a
+//! member the step calls next is a port function `<port>.<member>`, whose
+//! call is a port effect (engine-ts.mjs `portObjectStub`).
 
 use std::collections::VecDeque;
 
-use crate::js::{Js, Value};
+use crate::js::{Js, Kind, Str, Value, error, get, s};
 
 /// The host stopped the case (an effect asked for out of order, one the
 /// recording does not hold): the family's code unwinds and its result is not
@@ -29,6 +35,17 @@ pub trait Host {
     fn port(&mut self, port: &str, args: &[Value]) -> Result<Js, Halted>;
     /// A draw from a random source (`Math.random`, `crypto.randomUUID`, ...): the recording's next one.
     fn draw(&mut self, source: &str) -> Result<Value, Halted>;
+    /// The port object a module port export is (`export`: the module's export name; the port map names the
+    /// object). Taking it is no effect, as reading an imported binding is none.
+    fn port_object(&mut self, export: &str) -> Result<Value, Halted>;
+    /// `object[key]` on the port object the recording names `port`: the port function `<port>.<key>` when the
+    /// group's next answer for this member is a call of it (no effect: the call is one), else the recording's next
+    /// read of that member (a `read` effect, its value rebuilt from the recording).
+    fn port_member(&mut self, port: &Str, key: &Str) -> Result<Value, Halted>;
+    /// A call of a port function by the recording's name of it (`<port>.<member>`): a port effect, answered as `port`.
+    fn call_port(&mut self, port: &Str, args: &[Value]) -> Result<Js, Halted>;
+    /// Something the runner does not deliver (a call of a function no port declares): the case halts `unplaced`.
+    fn refuse(&mut self, detail: String) -> Halted;
 }
 
 /// A continuation: a job the family queued (a promise reaction), run once the
@@ -142,6 +159,67 @@ impl<'a> Ctx<'a> {
         }
     }
 
+    /// What the host answers, or `undefined` thrown once it halted (the family's code unwinds).
+    fn hosted<T>(&mut self, ask: impl FnOnce(&mut dyn Host) -> Result<T, Halted>) -> Js<T> {
+        if self.jobs.halted {
+            return Err(Value::Undefined);
+        }
+        match ask(&mut *self.host) {
+            Ok(answer) => Ok(answer),
+            Err(Halted) => {
+                self.jobs.halted = true;
+                Err(Value::Undefined)
+            }
+        }
+    }
+
+    /// A module port that is an object (`syncDebug`), as the module holds it.
+    pub fn port_object(&mut self, export: &str) -> Js {
+        self.hosted(|host| host.port_object(export))
+    }
+
+    /// `base.key` (`expression`: the source's member expression): on a port object the host's answer (a read effect,
+    /// or a port function the step calls next); on any other value the ordinary member read, the engine's TypeError
+    /// on `null` and `undefined`.
+    pub fn member(&mut self, base: &Value, key: &str, expression: &str) -> Js {
+        let port = match base {
+            Value::Object(object) => match &object.borrow().kind {
+                Kind::Port(name) => Some(name.clone()),
+                _ => None,
+            },
+            _ => None,
+        };
+        match port {
+            Some(name) => self.hosted(|host| host.port_member(&name, &s(key))),
+            None => get(base, key, expression),
+        }
+    }
+
+    /// `callee(...args)` (`expression`: the callee's source text): a port function's call is a port effect; a
+    /// function no port declares (one the test handed in, a platform method) is not delivered and halts the case;
+    /// anything else is the engine's TypeError (not a function).
+    pub fn call(&mut self, callee: &Value, args: &[Value], expression: &str) -> Js {
+        let port = match callee {
+            Value::Object(object) => match &object.borrow().kind {
+                Kind::Function { port, .. } => Some(port.clone()),
+                _ => None,
+            },
+            _ => None,
+        };
+        match port {
+            Some(Some(port)) => self.hosted(|host| host.call_port(&port, args))?,
+            Some(None) => {
+                if !self.jobs.halted {
+                    self.host
+                        .refuse(format!("{expression} is a function no port declares, which the Rust runner does not call"));
+                    self.jobs.halted = true;
+                }
+                Err(Value::Undefined)
+            }
+            None => Err(error("TypeError", &format!("client-engine: {expression} is not a function"))),
+        }
+    }
+
     /// Queues a microtask.
     pub fn queue(&mut self, job: Job) {
         self.jobs.queue.push_back(job);
@@ -159,5 +237,21 @@ impl Host for NoHost {
 
     fn draw(&mut self, _source: &str) -> Result<Value, Halted> {
         Err(Halted)
+    }
+
+    fn port_object(&mut self, _export: &str) -> Result<Value, Halted> {
+        Err(Halted)
+    }
+
+    fn port_member(&mut self, _port: &Str, _key: &Str) -> Result<Value, Halted> {
+        Err(Halted)
+    }
+
+    fn call_port(&mut self, _port: &Str, _args: &[Value]) -> Result<Js, Halted> {
+        Err(Halted)
+    }
+
+    fn refuse(&mut self, _detail: String) -> Halted {
+        Halted
     }
 }

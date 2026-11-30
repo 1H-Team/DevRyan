@@ -17,9 +17,14 @@
 //! top-level steps' envs; the next item of that kind and name, a port the
 //! family lists as unordered from any later item; anything else halts
 //! `effect-order` or `unanswered`); clock items are passed over (the family
-//! is handed the step's `now`); binds of effect slots (`effects.<i>.args`)
-//! name the group's i-th effect; continuations run once every member of the
-//! delivery that came `together` was delivered, in the order queued, and what
+//! is handed the step's `now`); a module port that is an object (`syncDebug`)
+//! is a port object, whose member read is a `read` effect `{port, key,
+//! value}` answered by the group's next read of that member and whose member
+//! is a port function `<port>.<member>` when the group's next answer for it
+//! is a call of that (engine-ts.mjs `portObjectStub`); binds of effect slots
+//! (`effects.<i>.args`) name the group's i-th effect; continuations run once
+//! every member of the delivery that came `together` was delivered, in the
+//! order queued, and what
 //! they throw is the case's `outside`. A unit keeps its family instance (its
 //! module state) from case to case, as a module does in file order.
 //!
@@ -27,16 +32,17 @@
 //! family whose descriptor gives it other ports than its Rust port calls,
 //! injected ports, a store, other module state, a planted TypeScript copy or
 //! load-time port data (`open` fails), a `seed`, a promise as a port's answer,
-//! and any input but a call of an export: a `new`, a `get`, a timer firing, a
-//! settle, a callback, an input nested in a port call (the step halts
-//! `unplaced`, which the replayer counts as inconclusive, never as
-//! reproduced).
+//! a call of a function no port declares, and any input but a call of an
+//! export: a `new`, a `get`, a timer firing, a settle, a callback, an input
+//! nested in a port call (the step halts `unplaced`, which the replayer counts
+//! as inconclusive, never as reproduced).
 
 use std::collections::{HashMap, HashSet};
 
 use devryan_client_engine::ctx::{Ctx, Halted, Host, Jobs, Quiet};
 use devryan_client_engine::families::{FAMILIES, Family, Instance, family};
-use devryan_client_engine::js::{Js, Obj, Str, Value};
+use devryan_client_engine::js::{Js, Kind, Obj, Props, Str, Value};
+use devryan_client_engine::plant;
 use devryan_client_engine::toys::TOYS;
 
 use crate::codec::{Snapshot, at_path, changed_paths, emit_slots, identity_paths, paths_value, rebuild, snapshot};
@@ -107,6 +113,8 @@ struct Effect {
     name: Str,
     call: Option<u32>,
     args: Option<Snapshot>,
+    /// A read's member name.
+    key: Option<Snapshot>,
     answer: Option<Snapshot>,
     throws: Option<Snapshot>,
     value: Option<Snapshot>,
@@ -337,6 +345,12 @@ impl Runner {
             Ok(given) => given,
             Err(error) => return fail(error),
         };
+        // The env's answers share the case's string table too (replay.mjs shares the input's and the env's strings).
+        let env = match expand(message.get("env").unwrap_or(&Json::Array(Vec::new())), &case.strings) {
+            Ok(Json::Array(items)) => items,
+            Ok(_) => return fail("a step's env that is no list"),
+            Err(error) => return fail(error),
+        };
         // The input as the engine echoes it: its kind, entry and time, and what names a timer, port or call.
         let echo: Vec<(&'static str, Json)> = ["kind", "entry", "now", "id", "port", "call", "outcome"]
             .into_iter()
@@ -350,7 +364,7 @@ impl Runner {
             echo,
             together: given.get("together").is_some_and(Json::is_true),
             nested: message.get("during").and_then(Json::as_array).is_some_and(|items| !items.is_empty()),
-            env: message.get("env").and_then(Json::as_array).map(<[Json]>::to_vec).unwrap_or_default(),
+            env,
             given,
             bind: message.get("bind").and_then(Json::as_array).map(<[Json]>::to_vec).unwrap_or_default(),
             group: None,
@@ -426,12 +440,15 @@ impl Runner {
             places.push(place);
         }
         // Then every group's effects, in order, each one's values in its key order (the TypeScript engine's order).
-        let mut effect_places: Vec<Vec<[Option<usize>; 4]>> = Vec::new();
+        let mut effect_places: Vec<Vec<[Option<usize>; 5]>> = Vec::new();
         for group in &case.groups {
             let mut list = Vec::new();
             for effect in &group.effects {
-                let mut place = [None; 4];
-                for (at, slot) in [&effect.args, &effect.answer, &effect.throws, &effect.value].into_iter().enumerate() {
+                let mut place = [None; 5];
+                for (at, slot) in [&effect.args, &effect.key, &effect.answer, &effect.throws, &effect.value]
+                    .into_iter()
+                    .enumerate()
+                {
                     if let Some(slot) = slot {
                         place[at] = Some(slots.len());
                         slots.push(slot);
@@ -480,7 +497,13 @@ impl Runner {
                         if let Some(call) = effect.call {
                             out.push(("call", Json::Number(f64::from(call))));
                         }
-                        for (key, at) in [("args", place[0]), ("answer", place[1]), ("throws", place[2]), ("value", place[3])] {
+                        for (key, at) in [
+                            ("args", place[0]),
+                            ("key", place[1]),
+                            ("answer", place[2]),
+                            ("throws", place[3]),
+                            ("value", place[4]),
+                        ] {
                             if let Some(value) = tree(at) {
                                 out.push((key, value));
                             }
@@ -545,17 +568,25 @@ impl CaseHost<'_, '_> {
         Halted
     }
 
-    /// The group's next env item of this kind and name (clock items passed over: the family is handed `now`).
-    fn take(&mut self, kind: &str, name: &Str) -> Result<Json, Halted> {
+    /// The group's next env item of this kind and name (and member, for a read; clock items passed over: the
+    /// family is handed `now`).
+    fn take(&mut self, kind: &str, name: &Str, member: Option<&Str>) -> Result<Json, Halted> {
         let group = &mut self.case.groups[self.group];
         let key = if kind == "draw" { "source" } else { "port" };
-        let matches = |item: &Json| item.text("kind").as_deref() == Some(kind) && item.get(key).and_then(Json::as_str) == Some(name);
+        let matches = |item: &Json| {
+            item.text("kind").as_deref() == Some(kind)
+                && item.get(key).and_then(Json::as_str) == Some(name)
+                && member.is_none_or(|member| item.get("key").and_then(Json::as_str) == Some(member))
+        };
         let unordered = kind == "port" && self.names.unordered.contains(&String::from_utf16_lossy(name));
         if unordered && let Some(at) = (group.env_next..group.env.len()).find(|at| !group.used.contains(at) && matches(&group.env[*at])) {
             group.used.insert(at);
             return Ok(group.env[at].clone());
         }
         while group.env_next < group.env.len() && (group.used.contains(&group.env_next) || group.env[group.env_next].text("kind").as_deref() == Some("clock")) {
+            group.env_next += 1;
+        }
+        if kind == "port" && plant::on("runner-port-answer-skips-one") {
             group.env_next += 1;
         }
         if let Some(next) = group.env.get(group.env_next)
@@ -568,14 +599,16 @@ impl CaseHost<'_, '_> {
         let next = group.env.get(group.env_next).map_or_else(
             || "nothing".to_owned(),
             |item| {
+                let member = item.text("key").map(|key| format!(".{key}")).unwrap_or_default();
                 format!(
-                    "{} {}",
+                    "{} {}{member}",
                     item.text("kind").unwrap_or_default(),
                     item.text("port").or_else(|| item.text("source")).unwrap_or_default()
                 )
             },
         );
-        let what = format!("{kind} {}", String::from_utf16_lossy(name));
+        let member = member.map(|member| format!(".{}", String::from_utf16_lossy(member))).unwrap_or_default();
+        let what = format!("{kind} {}{member}", String::from_utf16_lossy(name));
         Err(if later {
             self.halt(
                 "effect-order",
@@ -586,19 +619,9 @@ impl CaseHost<'_, '_> {
         })
     }
 
-    fn rebuild(&mut self, tree: &Json) -> Result<Value, Halted> {
-        match rebuild(tree, &mut self.case.bound) {
-            Ok(value) => Ok(value),
-            Err(error) => Err(self.halt("rebuild", error.0)),
-        }
-    }
-}
-
-impl Host for CaseHost<'_, '_> {
-    fn port(&mut self, port: &str, args: &[Value]) -> Result<Js, Halted> {
-        let Some(name) = self.names.ports.get(port).cloned() else {
-            return Err(self.halt("unplaced", format!("the Rust port called {port}, which the port map does not give it")));
-        };
+    /// A port call by the recording's name of the port: the effect (its arguments taken now, bound by its position
+    /// in the group), then the env's answer.
+    fn call_named(&mut self, name: Str, args: &[Value]) -> Result<Js, Halted> {
         self.case.port_calls += 1;
         let list = Value::Object(Obj::array(args.to_vec()));
         let group = self.group;
@@ -609,14 +632,16 @@ impl Host for CaseHost<'_, '_> {
             name: name.clone(),
             call: Some(self.case.port_calls),
             args: Some(snapshot(&list)),
+            key: None,
             answer: None,
             throws: None,
             value: None,
         });
         let binds = self.case.groups[group].binds.clone();
         let n = self.n;
-        bind_slot(self.case, n, &format!("effects.{index}.args"), &list, &binds);
-        let item = self.take("port", &name)?;
+        let position = if plant::on("runner-effect-bind-next-index") { index + 1 } else { index };
+        bind_slot(self.case, n, &format!("effects.{position}.args"), &list, &binds);
+        let item = self.take("port", &name, None)?;
         if let Some(thrown) = item.get("throws") {
             let thrown = self.rebuild(thrown)?;
             self.case.groups[group].effects[index].throws = Some(snapshot(&thrown));
@@ -638,9 +663,94 @@ impl Host for CaseHost<'_, '_> {
         Ok(Ok(answer))
     }
 
+    fn rebuild(&mut self, tree: &Json) -> Result<Value, Halted> {
+        match rebuild(tree, &mut self.case.bound) {
+            Ok(value) => Ok(value),
+            Err(error) => Err(self.halt("rebuild", error.0)),
+        }
+    }
+}
+
+impl Host for CaseHost<'_, '_> {
+    fn port(&mut self, port: &str, args: &[Value]) -> Result<Js, Halted> {
+        let Some(name) = self.names.ports.get(port).cloned() else {
+            return Err(self.halt("unplaced", format!("the Rust port called {port}, which the port map does not give it")));
+        };
+        self.call_named(name, args)
+    }
+
+    fn port_object(&mut self, export: &str) -> Result<Value, Halted> {
+        let Some(name) = self.names.ports.get(export).cloned() else {
+            return Err(self.halt("unplaced", format!("the Rust port holds {export}, which the port map does not give it")));
+        };
+        // The TypeScript engine's module port object is one per unit; no family hands it to a slot, so a fresh
+        // object of that name is the same to every observer.
+        Ok(Value::Object(Obj::new(Kind::Port(name), Props::default())))
+    }
+
+    fn port_member(&mut self, port: &Str, key: &Str) -> Result<Value, Halted> {
+        // engine-ts.mjs portObjectStub: the first unused env item from the group's next one that reads this member
+        // or calls `<port>.<key>` decides; a call makes the member a port function (its call is the effect).
+        let function: Str = [&port[..], &[u16::from(b'.')], &key[..]].concat().into();
+        let group = &self.case.groups[self.group];
+        let is = |item: &Json, kind: &str, name: &Str, member: Option<&Str>| {
+            item.text("kind").as_deref() == Some(kind)
+                && item.get("port").and_then(Json::as_str) == Some(name)
+                && member.is_none_or(|member| item.get("key").and_then(Json::as_str) == Some(member))
+        };
+        let called = !plant::on("runner-port-member-always-read")
+            && (group.env_next..group.env.len())
+                .filter(|at| !group.used.contains(at))
+                .map(|at| &group.env[at])
+                .find(|item| is(item, "read", port, Some(key)) || is(item, "port", &function, None))
+                .is_some_and(|item| item.text("kind").as_deref() == Some("port"));
+        if called {
+            return Ok(Value::Object(Obj::new(
+                Kind::Function {
+                    name: key.clone(),
+                    port: Some(function),
+                },
+                Props::default(),
+            )));
+        }
+        let item = self.take("read", port, Some(key))?;
+        let value = match item.get("value") {
+            None => Value::Undefined,
+            // The recording's object identities hold for a read's value too (an `id` the case holds is that object).
+            Some(tree) if plant::on("runner-read-identity-lost") => match rebuild(tree, &mut HashMap::new()) {
+                Ok(value) => value,
+                Err(error) => return Err(self.halt("rebuild", error.0)),
+            },
+            Some(tree) => self.rebuild(tree)?,
+        };
+        if !plant::on("runner-read-unrecorded") {
+            let group = self.group;
+            self.case.groups[group].effects.push(Effect {
+                kind: "read",
+                name_key: "port",
+                name: port.clone(),
+                call: None,
+                args: None,
+                key: Some(snapshot(&Value::String(key.clone()))),
+                answer: None,
+                throws: None,
+                value: Some(snapshot(&value)),
+            });
+        }
+        Ok(value)
+    }
+
+    fn call_port(&mut self, port: &Str, args: &[Value]) -> Result<Js, Halted> {
+        self.call_named(port.clone(), args)
+    }
+
+    fn refuse(&mut self, detail: String) -> Halted {
+        self.halt("unplaced", detail)
+    }
+
     fn draw(&mut self, source: &str) -> Result<Value, Halted> {
         let name: Str = source.encode_utf16().collect::<Vec<u16>>().into();
-        let item = self.take("draw", &name)?;
+        let item = self.take("draw", &name, None)?;
         let value = self.rebuild(item.get("value").unwrap_or(&Json::Null))?;
         let group = self.group;
         self.case.groups[group].effects.push(Effect {
@@ -649,6 +759,7 @@ impl Host for CaseHost<'_, '_> {
             name,
             call: None,
             args: None,
+            key: None,
             answer: None,
             throws: None,
             value: Some(snapshot(&value)),

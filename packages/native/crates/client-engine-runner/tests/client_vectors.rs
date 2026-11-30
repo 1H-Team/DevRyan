@@ -8,6 +8,10 @@
 //! numbers compared as structure (renumbered by first appearance on both
 //! sides) and the message of an error V8 wrote itself (`engineMessages`)
 //! compared by class only, as the candidate comparer does.
+//!
+//! The families with a module port (`WITHOUT_VECTORS`) have no vectors yet: a
+//! vector record holds no effects and the generators' V8 arm runs no port, so
+//! their calls are judged on the product recordings only (`rust-runner.mjs`).
 
 use std::path::PathBuf;
 
@@ -107,6 +111,11 @@ fn expand(node: &Json, table: &[Json]) -> Json {
     }
 }
 
+/// Families without vectors, each for the reason the test checks: it calls a module port (`part-delta` and
+/// `message-fetch` log through `syncDebug`), whose effects a vector record does not hold. A family leaves this list
+/// when client-vectors.mjs writes its file.
+const WITHOUT_VECTORS: &[&str] = &["part-delta", "message-fetch"];
+
 #[test]
 fn every_ported_family_answers_its_vectors_as_v8() {
     // The records nest as deep as the generators make them; the runner's main thread has the room a test thread lacks.
@@ -127,8 +136,16 @@ fn check_vectors() {
     let directory = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("tests").join("client-vectors");
     let mut failures = Vec::new();
     let mut calls = 0;
+    for name in WITHOUT_VECTORS {
+        assert!(FAMILIES.iter().any(|family| family.name == *name), "{name} is no ported family");
+    }
     for family in FAMILIES {
         let file = directory.join(format!("{}.ndjson", family.name));
+        if WITHOUT_VECTORS.contains(&family.name) {
+            assert!(!family.ports.is_empty(), "{} calls no port: a pure family has vectors", family.name);
+            assert!(!file.exists(), "{} has vectors now: take it off WITHOUT_VECTORS", family.name);
+            continue;
+        }
         let text = std::fs::read_to_string(&file).unwrap_or_else(|error| panic!("{}: {error} (write it with client-vectors.mjs)", file.display()));
         let mut lines = text.lines();
         let header = parse(lines.next().expect("a header").as_bytes()).expect("the header is JSON");

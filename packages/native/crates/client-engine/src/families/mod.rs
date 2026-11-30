@@ -1,15 +1,20 @@
 //! The ported families, one module each, named as the port map names them
 //! (`scripts/client-conformance/product/product-port-map.json`). Each is a
-//! set of pure functions over JavaScript values: a call's arguments in, its
-//! result or what it threw out, and the arguments changed in place where the
-//! TypeScript changes them (a draft). None of them has a port, a clock, a
-//! draw, a timer or module state, so a call makes no other observable.
+//! set of functions over JavaScript values: a call's arguments in, its result
+//! or what it threw out, and the arguments changed in place where the
+//! TypeScript changes them (a draft). None of them has a clock, a draw, a
+//! timer or module state. The first eleven have no port either, so a call
+//! makes no other observable; `part-delta` and `message-fetch` log through
+//! the debug port `syncDebug` (a port object: a member read, then a port
+//! call, both effects of the call's group).
 
 pub mod live_aggregate;
 pub mod materialization;
+pub mod message_fetch;
 pub mod message_order;
 pub mod native_cursor_text;
 pub mod optimistic;
+pub mod part_delta;
 pub mod revert_transactions;
 pub mod sanitize;
 pub mod session_diff_stats;
@@ -105,7 +110,20 @@ pub const FAMILIES: &[Family] = &[
     pure("optimistic", optimistic::EXPORTS, optimistic::call),
     pure("revert-transactions", revert_transactions::EXPORTS, revert_transactions::call),
     pure("materialization", materialization::EXPORTS, materialization::call),
+    with_debug_port("part-delta", part_delta::EXPORTS, part_delta::call),
+    with_debug_port("message-fetch", message_fetch::EXPORTS, message_fetch::call),
 ];
+
+/// A family without module state whose one module port is the debug log `syncDebug` (`sync/debug.ts`).
+const fn with_debug_port(name: &'static str, exports: &'static [&'static str], call: Call) -> Family {
+    Family {
+        name,
+        exports,
+        make: Make::Stateless(call),
+        ports: &["syncDebug"],
+        module_state: &[],
+    }
+}
 
 /// The family of that name, if the engine implements it.
 pub fn family(name: &str) -> Option<&'static Family> {

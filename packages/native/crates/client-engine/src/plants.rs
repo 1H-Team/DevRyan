@@ -389,6 +389,127 @@ pub const PLANTS: &[Plant] = &[
     plant("rv-ts-no-line-separators", "tool-status", "U+2028 and U+2029 not removed"),
     plant("rv-codec-negative-zero-lost", "runner", "the codec writes -0 as 0"),
     plant("rv-json-raw-line-separators", "runner", "U+2028 and U+2029 written raw on the protocol line"),
+    // Package C2: `part-delta` and `message-fetch`, and the runner's port objects (reads, port functions answered
+    // from the group's env, effect binds by group position).
+    plant("part-delta-overlap-floor-four", "part-delta", "a 4-unit partial overlap is swallowed"),
+    plant(
+        "part-delta-full-drop-always-logged",
+        "part-delta",
+        "a dropped full delta is logged at any length",
+    ),
+    plant(
+        "part-delta-debug-unread",
+        "part-delta",
+        "the debug method called without reading syncDebug.partDelta",
+    ),
+    plant("part-delta-repeat-names-swapped", "part-delta", "repeatCollapsed names the other collapse pass"),
+    plant("part-delta-line-repeat-kept", "part-delta", "a restated line is not de-duplicated"),
+    plant(
+        "part-delta-first-copy-separator",
+        "part-delta",
+        "a collapsed line keeps the first copy's line break",
+    ),
+    plant(
+        "part-delta-jammed-scan-one-short",
+        "part-delta",
+        "the jammed-repeat scan looks for the second copy one unit short of half the rest",
+    ),
+    plant(
+        "part-delta-malformed-line-kept",
+        "part-delta",
+        "the malformed-tool-call removal stops before the line break (lines no longer joined)",
+    ),
+    plant(
+        "part-delta-diagnostic-end-short",
+        "part-delta",
+        "a removed diagnostic's match ends one code unit early",
+    ),
+    plant(
+        "part-delta-diagnostic-space-kept",
+        "part-delta",
+        "the white space before a diagnostic (\\s*) is kept",
+    ),
+    plant(
+        "part-delta-blank-runs-kept",
+        "part-delta",
+        "runs of three or more line breaks are not cut to two",
+    ),
+    plant("part-delta-curly-apostrophe", "part-delta", "the workaround line's ['’] class takes no ’"),
+    plant(
+        "part-delta-reasoning-lines-stripped",
+        "part-delta",
+        "reasoning text loses the cursor workaround lines too",
+    ),
+    plant(
+        "part-delta-tail-from-last-line",
+        "part-delta",
+        "past the scan limit the tail starts at the last line",
+    ),
+    plant(
+        "part-delta-tail-dedupe-skipped",
+        "part-delta",
+        "past the scan limit the restated tail line is kept",
+    ),
+    plant(
+        "part-delta-scan-limit-strict",
+        "part-delta",
+        "a combined value of exactly 2,048 units skips the full collapse",
+    ),
+    plant("part-delta-output-collapsed", "part-delta", "an output field delta collapses repeats like text"),
+    plant("message-fetch-limit-ceil", "message-fetch", "a fetch limit is rounded up (0.5 becomes 1)"),
+    plant("message-fetch-limit-zero-kept", "message-fetch", "a fetch limit of 0 is kept as 0"),
+    plant(
+        "message-fetch-page-limit-min",
+        "message-fetch",
+        "the page limit is the smaller of 200 and the limit",
+    ),
+    plant(
+        "message-fetch-retained-count-ignored",
+        "message-fetch",
+        "the materialized count is not retained",
+    ),
+    plant("message-fetch-full-page-complete", "message-fetch", "a full page counts as the last one"),
+    plant("message-fetch-cursor-kept", "message-fetch", "a complete page keeps its cursor"),
+    plant("message-fetch-empty-id-counts", "message-fetch", "a record with an empty info id has info"),
+    plant("message-fetch-provenance-ignored", "message-fetch", "native cursor text is normalized too"),
+    plant(
+        "message-fetch-user-as-assistant",
+        "message-fetch",
+        "every role's text is normalized as the assistant's",
+    ),
+    plant(
+        "message-fetch-unchanged-copied",
+        "message-fetch",
+        "a record whose parts did not change is copied",
+    ),
+    plant(
+        "message-fetch-error-text-ignored",
+        "message-fetch",
+        "an error's `error` text is not its message",
+    ),
+    plant("message-fetch-status-unset", "message-fetch", "the failure's status is not set on the error"),
+    plant("message-fetch-no-data-500", "message-fetch", "a result without data fails with status 500"),
+    plant(
+        "runner-port-answer-skips-one",
+        "runner",
+        "a port call is answered one env item past its place in the group",
+    ),
+    plant(
+        "runner-effect-bind-next-index",
+        "runner",
+        "an effect's arguments are bound as the group's next effect",
+    ),
+    plant(
+        "runner-port-member-always-read",
+        "runner",
+        "a port object's member is always a read, never a port function",
+    ),
+    plant(
+        "runner-read-unrecorded",
+        "runner",
+        "a port object's member read is answered but not reported as an effect",
+    ),
+    plant("runner-read-identity-lost", "runner", "a read's value is rebuilt outside the case's identities"),
     // The toys (src/toys.rs): what the runner does with port calls, continuations and module state, planted.
     plant("toy-relay-settle-one-hop-early", "toy-relay", "the settle chain logs one job early"),
     plant("toy-relay-tally-stateless", "toy-relay", "the call counter is not kept between calls"),
@@ -412,6 +533,8 @@ mod tests {
         ("optimistic", include_str!("families/optimistic.rs")),
         ("revert-transactions", include_str!("families/revert_transactions.rs")),
         ("materialization", include_str!("families/materialization.rs")),
+        ("part-delta", include_str!("families/part_delta.rs")),
+        ("message-fetch", include_str!("families/message_fetch.rs")),
         ("toy-relay", include_str!("toys.rs")),
         ("js", include_str!("js/string.rs")),
         ("js", include_str!("js/number.rs")),
@@ -420,6 +543,7 @@ mod tests {
         ("js", include_str!("js/sort.rs")),
         ("runner", include_str!("../../client-engine-runner/src/codec.rs")),
         ("runner", include_str!("../../client-engine-runner/src/json.rs")),
+        ("runner", include_str!("../../client-engine-runner/src/protocol.rs")),
     ];
 
     fn sites(source: &str) -> Vec<String> {
