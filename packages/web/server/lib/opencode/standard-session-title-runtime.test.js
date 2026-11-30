@@ -526,7 +526,8 @@ describe('standard session title runtime', () => {
 
     const scheduled = runtime.schedule({ sessionID: 'ses_1', directory: '/tmp/project' });
     const boundTimer = () => timers.find(({ delay, cleared }) => delay === 30_000 && !cleared);
-    await vi.waitFor(() => expect(boundTimer()).toBeDefined());
+    // The 30 s bound is set after several awaits; under CI load that chain has taken over a second.
+    await vi.waitFor(() => expect(boundTimer()).toBeDefined(), { timeout: 10_000 });
     expect(projected).toEqual([]);
 
     boundTimer().callback();
