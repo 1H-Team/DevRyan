@@ -1714,8 +1714,9 @@ there is no switch, the binary is built only in the verify's scratch, and
   document and operation identifiers from the dual run's identifier protocol
   (`seams::draw_uuid`; the product build always draws them at random).
   The 21 read-only methods, `drain`, `maintainLedger`, `warm`,
-  `prewarmView`, `restoreForeign`, `previewFileRestore` and the twelve
-  lease methods of L3g answer as the product's runtime does;
+  `prewarmView`, `restoreForeign`, `previewFileRestore`, the twelve
+  lease methods of L3g and the six transaction methods of L3h answer as
+  the product's runtime does;
   every other method fails with `mutation_method_unimplemented`, so this
   build cannot serve the product (and its `build` identity still says
   `unported`). The options in `workerData` are checked as
@@ -3123,6 +3124,62 @@ adoption in `views.rs` and `materialize` in `restore.rs`):
   JavaScript preload does) leaves the disk the product leaves, and its
   crashed ledger recovers alike. `ledger-planted.mjs` plants 25 bugs (G01 to
   G25), each caught by its named case.
+
+Plan package L3h (first part), the revert, redo and file-restore
+transactions, by the same rule (`ledger-native/src/transactions.rs`, a child
+of `observe.rs`; `fileRestoreSelection` and `fileRestoreProof` in
+`restore.rs`):
+
+- **Revert.** `prepareRevert` (a pending transaction of the same boundary
+  and scope answered again, another refused `session_reverting`; a reverted
+  prompt answered by the last completed Revert unless a session-only one is
+  expanded to the tree; the members grown through the sessions not natively
+  removed, the targets from the prompts and operations at or after the
+  boundary, by their origins, the operations selected, every member fenced:
+  a new generation and `pending`) and `settleRevert` (a cold-start cancel
+  refused for a transaction that moved or while a member's lease is live
+  or uncleaned; on commit the project reconciled, a file restore's proof
+  checked again against the staged records and the inputs, each operation
+  disabled or marked `fileUndone`, its publication conflicts reported, the
+  prompts marked, and `materialize` with the `fence` that withholds a
+  document under an ignored input (`ignored_input`); `accept` records the
+  result, unfences the members and keeps the last reverts or the last
+  redo).
+- **Redo.** `prepareRedo` (a pending redo answered again; a completed redo
+  answered from the last redo; the last reverts' operations, members and
+  targets united at the lowest boundary).
+- **File restore.** `prepareFileRestore` (the selection, the proof's shape,
+  a receipt per session, revision and direction answered again unless
+  cancelled, the proof computed and compared, the reviewed tree fenced).
+- **Phases.** `transaction` and `updateTransaction` (the phase transitions,
+  the boundaries once, the conversation only with them).
+- `Array.prototype.sort` by `sequence` is a stable sort; a sequence that is
+  not a number among two or more records is refused with
+  `ledger_native_sort_unmodelled`, never ordered differently. The native
+  families (`admitDirect`, `finishDirect`, the native admission, removal,
+  continuation and shell methods) are the second part and stay refused.
+- **Tests** (in the verify and the sweep). The segment scenarios
+  `segment-revert-refusals` (every refusal before any ledger),
+  `segment-revert` (a session-only Revert through every phase and refused
+  transition, settled partial over a publication's conflict, answered
+  again and expanded, a delayed retry, a redo), `segment-revert-cancel` (a
+  cancel, a cold-start cancel over a live and an uncleaned lease),
+  `segment-revert-tree` (a child's edit reverted with its parent's, an
+  outside edit and an ignored input fenced), `segment-file-restore` (every
+  refusal of a selection and a proof, a restore answered again, refused for
+  other calls or another proof, its redo), `segment-file-restore-stale`
+  (proofs made stale by another session's publication, by staged records
+  and by an ignored input, `working_tree_changed`), `segment-revert-restart`
+  (transactions pending across four restarts) and `segment-restore-removed`
+  (the refusals a native removal causes), with `undo`, `maintenance`,
+  `reopen`, `coverage-restore` and `aged-mutations`, compare every result,
+  file, Git object, ref move and lock timing with the product's. The
+  segment differential has the product settle a Revert the native prepared,
+  and crashes the native process on the revert path (`update-ref` after a
+  prepare, before and after the settle's intent and before its recovery
+  commit, `owner-lock:after`, `project-write:after`, a redo's intent)
+  beside the product. `ledger-planted.mjs` plants 33 bugs (H01
+  to H33), each caught by its named case.
 
 ## Registered host-dependent operations
 

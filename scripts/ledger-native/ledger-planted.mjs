@@ -4,7 +4,8 @@
 // atomic_file.rs; L3f's mutating core and warm family: observe.rs, with the
 // identifier protocol in seams.rs; L3f's view standbys, reconciliation and
 // file-restore proof: views.rs and restore.rs; L3g's leases, views and
-// publication: leases.rs, views.rs and restore.rs; all under ledger-native/src): each is one
+// publication: leases.rs, views.rs and restore.rs; L3h's revert, redo and
+// file-restore transactions: transactions.rs and restore.rs; all under ledger-native/src): each is one
 // small change to the Rust in a copy of the workspace, built as the product
 // would have it (devryan-ledger), as its test-hooks build serving the ledger
 // (the warm cases, compared under the identifier protocol) or, for the
@@ -41,6 +42,7 @@ const S = 'ledger-native/src/seams.rs';
 const V = 'ledger-native/src/views.rs';
 const F = 'ledger-native/src/restore.rs';
 const G = 'ledger-native/src/leases.rs';
+const T = 'ledger-native/src/transactions.rs';
 const SWEEP = 'scripts/ledger-dual-run/dual-run-segment-sweep.mjs';
 const JOBS = 'scripts/ledger-native/ledger-jobs-differential.mjs';
 const SEGMENTS = 'scripts/ledger-native/ledger-segment-differential.mjs';
@@ -81,6 +83,19 @@ const open1 = hooked(['--suite=scenarios', '--scenario=segment-lease-open', '--c
  * so the product publishes the lease the native prepared and every untouched view file must match its base row.
  */
 const crossRead = { kind: 'proof', test: /^leases, views and publication/, pattern: 'leases, views and publication' };
+
+/** The transaction scenarios from their start (plan package L3h, the test-hooks build): every transaction call native. */
+const revert1 = hooked(['--suite=scenarios', '--scenario=segment-revert', '--cuts=1'], /^segment-revert@1$/);
+const fileRestore1 = hooked(['--suite=scenarios', '--scenario=segment-file-restore', '--cuts=1'], /^segment-file-restore@1$/);
+const cancel1 = hooked(['--suite=scenarios', '--scenario=segment-revert-cancel', '--cuts=1'], /^segment-revert-cancel@1$/);
+const tree1 = hooked(['--suite=scenarios', '--scenario=segment-revert-tree', '--cuts=1'], /^segment-revert-tree@1$/);
+const stale1 = hooked(['--suite=scenarios', '--scenario=segment-file-restore-stale', '--cuts=1'], /^segment-file-restore-stale@1$/);
+const restart1 = hooked(['--suite=scenarios', '--scenario=segment-revert-restart', '--cuts=1'], /^segment-revert-restart@1$/);
+/** segment-restore-removed after its first removal completed (the native family's calls, unported, made by the JavaScript before the cut). */
+const REMOVED_CUT = 45;
+const removed = hooked(['--suite=scenarios', '--scenario=segment-restore-removed', `--cuts=${REMOVED_CUT}`], new RegExp(`^segment-restore-removed@${REMOVED_CUT}$`));
+/** The segment differential's crash points on the revert path (the test-hooks build): both sides crashed, the stages compared. */
+const revertCrash = { kind: 'proof', test: /^crash points on the revert path/, pattern: 'crash points on the revert path' };
 
 /** `{ name, edits: [{ file, find, replace }], case }`. */
 export const BUGS = Object.freeze([
@@ -231,6 +246,40 @@ export const BUGS = Object.freeze([
   { name: 'G23 a materialization row without its document', edits: [{ file: F, find: '                            row.push(("documentID", document.clone()));\n', replace: '' }], case: lease1 },
   { name: 'G24 published files in reverse order', edits: [{ file: F, find: 'files.sort_by(|(a, _), (b, _)| js(a).units().cmp(js(b).units()));', replace: 'files.sort_by(|(a, _), (b, _)| js(b).units().cmp(js(a).units()));' }], case: lease1 },
   { name: 'G25 untouched view files not recorded for the standby', edits: [{ file: G, find: '*record.files.borrow_mut() = Some(Rc::new(untouched.borrow().clone()));', replace: 'let _ = (record, untouched);' }], case: lease1 },
+  // --- L3h: the revert, redo and file-restore transactions (transactions.rs, restore.rs) ---
+  { name: 'H01 a pending Revert answered for another scope', edits: [{ file: T, find: '                            && seq(\n                                &previous.get("scope"),\n                                &nullish(scope.clone(), text("tree")),\n                            )\n', replace: '' }], case: revert1 },
+  { name: 'H02 a later boundary\'s delayed retry prepared anew', edits: [{ file: T, find: 'if lt(&previous.get("boundarySequence"), &sequence)', replace: 'if gt(&previous.get("boundarySequence"), &sequence)' }], case: revert1 },
+  { name: 'H03 a session-only Revert asked again expanded to the tree', edits: [{ file: T, find: '                            || seq_str(&scope, "session")\n', replace: '' }], case: revert1 },
+  { name: 'H04 a tree Revert without the child sessions', edits: [{ file: T, find: '                                    members.push(session.get("id"));\n                                    grew = true;\n                                }\n                            }\n                        }\n                    }\n                    let mut selected', replace: '                                    let _ = session;\n                                }\n                            }\n                        }\n                    }\n                    let mut selected' }], case: tree1 },
+  { name: 'H05 a removed child grown into the parent\'s Revert', edits: [{ file: T, find: '                                if !truthy(&prop(session, "nativeRemoved")?)\n                                    && has(&members, &session.get("parentID"))', replace: '                                if has(&members, &session.get("parentID"))' }], case: removed },
+  { name: 'H06 a member fenced without a new generation', edits: [{ file: T, find: 'W::Number(generation + 1.0)', replace: 'W::Number(generation)' }], case: revert1 },
+  { name: 'H07 a Revert that keeps the last redo', edits: [{ file: T, find: '                    repo.db.remove(&key("last-redos", &session_id)?)?;\n', replace: '' }], case: revert1 },
+  { name: 'H08 a Revert stored without its default scope', edits: [{ file: T, find: '("scope", nullish(scope, text("tree"))),', replace: '("scope", scope),' }], case: revert1 },
+  { name: 'H09 a cold-start cancel over a live lease', edits: [{ file: T, find: '                    if cancel_unstarted {\n', replace: '                    if cancel_unstarted && false {\n' }], case: cancel1 },
+  { name: 'H10 a cold-start cancel over a lease whose cleanup is pending', edits: [{ file: T, find: ') || truthy(&lease.get("cleanupPending"))))', replace: ')))' }], case: cancel1 },
+  { name: 'H11 a reverted publication\'s conflicts not reported', edits: [{ file: T, find: '                                            Ok(path) => conflicts\n                                                .borrow_mut()\n                                                .push(object(vec![("path", path)])),', replace: '                                            Ok(path) => {\n                                                let _ = path;\n                                            }' }], case: revert1 },
+  { name: 'H12 a file restore that disables its operations', edits: [{ file: T, find: 'set_field(&mut op, "fileUndone", W::Bool(!redo));', replace: 'set_field(&mut op, "active", W::Bool(redo));' }], case: fileRestore1 },
+  { name: 'H13 reverted prompts not marked', edits: [{ file: T, find: 'set_field(&mut prompt, "reverted", W::Bool(!redo));', replace: 'let _ = &mut prompt;' }], case: revert1 },
+  { name: 'H14 the fence never withholds an ignored input', edits: [{ file: T, find: 'if !under_input(&path, &inputs) {', replace: 'if !under_input(&path, &inputs) || true {' }], case: tree1 },
+  { name: 'H15 the settle\'s reconciliation skipped', edits: [{ file: T, find: 'inputs = ledger.reconcile(&ctx, &repo, None).await?;', replace: 'let _ = &ledger;' }], case: tree1 },
+  { name: 'H16 a file restore settled over staged records', edits: [{ file: T, find: 'if staged.iter().any(|rows| truthy(&length_of(rows))) {', replace: 'if staged.iter().any(|rows| truthy(&length_of(rows))) && false {' }], case: stale1 },
+  { name: 'H17 the settle\'s proof without the inputs', edits: [{ file: T, find: '                                    selection.operations.clone(),\n                                    inputs.clone(),\n', replace: '                                    selection.operations.clone(),\n                                    Rc::new(HashSet::new()),\n' }], case: stale1 },
+  { name: 'H18 a proof row under an input accepted', edits: [{ file: F, find: 'if super::under_input(file, &inputs) {', replace: 'if super::under_input(file, &inputs) && false {' }], case: stale1 },
+  { name: 'H19 a committed Revert not appended to the last reverts', edits: [{ file: T, find: '                                    ids.push(id);\n', replace: '                                    let _ = id;\n' }], case: revert1 },
+  { name: 'H20 a committed redo not recorded as the last redo', edits: [{ file: T, find: '                                    repo.db.set(\n                                        &key("last-redos", &root)?,\n                                        &object(vec![("id", id)]),\n                                    )?;\n', replace: '                                    let _ = id;\n' }], case: revert1 },
+  { name: 'H21 a settled member left pending', edits: [{ file: T, find: '                                        set_field(&mut session, "pending", W::Null);\n', replace: '' }], case: restart1 },
+  { name: 'H22 redo offered after a redo', edits: [{ file: T, find: '                                            if committed {\n                                                W::Bool(!redo)', replace: '                                            if committed {\n                                                W::Bool(redo)' }], case: restart1 },
+  { name: 'H23 a redo bounded by the latest boundary', edits: [{ file: T, find: 'boundary = js_min(boundary, to_number(&previous.get("boundarySequence")));', replace: 'boundary = if boundary.is_infinite() { to_number(&previous.get("boundarySequence")) } else { boundary.max(to_number(&previous.get("boundarySequence"))) };' }], case: revert1 },
+  { name: 'H24 a redo without the reverted operations', edits: [{ file: T, find: 'set_add(&mut operations, op);', replace: 'let _ = op;' }], case: restart1 },
+  { name: 'H25 a file restore receipt for other calls answered', edits: [{ file: T, find: 'if !seq(&receipt.get("fingerprint"), &fingerprint) {', replace: 'if !seq(&receipt.get("fingerprint"), &fingerprint) && false {' }], case: fileRestore1 },
+  { name: 'H26 a cancelled file restore answered from its receipt', edits: [{ file: T, find: 'if truthy(&previous) && !seq_str(&previous.get("state"), "cancelled") {', replace: 'if truthy(&previous) {' }], case: stale1 },
+  { name: 'H27 a proof with extra fields accepted', edits: [{ file: T, find: '.all(|(name, _)| *name == js("version") || *name == js("digest"));', replace: '.all(|_| true);' }], case: fileRestore1 },
+  { name: 'H28 a file restore without its descendants fenced', edits: [{ file: T, find: '                                members.push(session.get("id"));\n                                grew = true;\n                            }\n                        }\n                    }\n                    for member in &members {', replace: '                                let _ = session;\n                            }\n                        }\n                    }\n                    for member in &members {' }], case: removed },
+  { name: 'H29 a file restore receipt not stored', edits: [{ file: T, find: '                    repo.db.set(\n                        &key("file-restores", &identity)?,\n                        &object(vec![("id", text(&id)), ("fingerprint", fingerprint)]),\n                    )?;\n', replace: '                    let _ = (&identity, fingerprint);\n' }], case: fileRestore1 },
+  { name: 'H30 a phase skipped from prepared to files', edits: [{ file: T, find: '"prepared" => &["stopped", "restoring"],', replace: '"prepared" => &["stopped", "restoring", "files"],' }], case: revert1 },
+  { name: 'H31 the conversation phase entered without boundaries', edits: [{ file: T, find: 'if seq_str(&phase, "conversation") && !truthy(&tx.get("boundaries")) {', replace: 'if seq_str(&phase, "conversation") && !truthy(&tx.get("boundaries")) && false {' }], case: revert1 },
+  { name: 'H32 a transaction read from another record', edits: [{ file: T, find: '                    key("transactions", &input.get("transactionID"))?,\n                )))', replace: '                    key("transaction", &input.get("transactionID"))?,\n                )))' }], case: restart1 },
+  { name: 'H33 a Revert that leaves its operations active', edits: [{ file: T, find: 'set_field(&mut op, "active", field("redo"));', replace: 'set_field(&mut op, "active", W::Bool(true));' }], case: revertCrash },
   { name: 'R30 the admission check of a snapshot read skipped', edits: [{ file: L, find: '        async_fn(async move {\n            check_execution_admission(&ctx)?;\n            let result = match ledger.read_snapshot', replace: '        async_fn(async move {\n            let result = match ledger.read_snapshot' }], case: jobs(/nativeRemovals: aborted before the call/) },
 ]);
 

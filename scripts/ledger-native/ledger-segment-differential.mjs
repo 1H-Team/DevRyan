@@ -16,7 +16,10 @@
 // proof then checked by the product's runtime over the native's ledger),
 // the two lease scenarios from their start and the first after its parked
 // view, an open lease the native prepared and the product publishes (its
-// base rows checked against the view's files), and two
+// base rows checked against the view's files), crash points on the lease
+// path, the transaction scenarios (plan package L3h) from their start and
+// after their JavaScript prefixes, a Revert the native prepared settled by
+// the product, crash points on the revert path, and two
 // crashed ledgers the native process must recover or
 // reclaim (an intent committed between a publication's two commits; an
 // owner lock left by a killed holder). The whole sweep, every scenario and
@@ -81,8 +84,61 @@ const replay = async (recorded, cut, label, implementation = native()) => {
   return row;
 };
 
+/**
+ * Each crash point of `points` on the recording `base`: the product and the native process (the test-hooks build)
+ * each crashed there; the two crashed stages compared (files, Git, history, ledger, stamps; a dead holder's lock and
+ * its temporary without their pid and token), then the native's crashed ledger recovered by the product (recorded)
+ * and by the native process (replayed at cut 1).
+ */
+async function crashPoints(base, prefix, points) {
+  const audit = path.join(workspace.dir, 'audit');
+  await fs.mkdir(audit, { recursive: true });
+  const storage = path.relative(base.recording.stage, decodeValue(base.recording.options).directory);
+  const crashed = async (spec, name, endpoint) => {
+    const marker = path.join(workspace.dir, `${name}.marker`), armFile = path.join(workspace.dir, `${name}.armed`), log = path.join(audit, `${name}.git`);
+    for (const file of [marker, `${marker}.count`, armFile, log]) await fs.rm(file, { force: true });
+    const stage = await freshStage(workspace);
+    await base.fixture.place(stage);
+    const crash = spec.via === 'preload' ? { point: spec.point, nth: spec.nth, action: 'kill', marker, armFile, label: spec.label } : undefined;
+    const shimCrash = spec.via === 'shim' ? { phase: spec.phase, nth: spec.nth, action: 'kill', marker, armFile, label: spec.label } : undefined;
+    const run = await replayRecording({ stage, recording: base.recording, implementation: endpoint, crash, shim: { bin: workspace.bin, log, crash: shimCrash } });
+    const dir = await parkStage(workspace, name);
+    return { run, dir, log, reached: existsSync(marker) };
+  };
+  const kinds = new Set(['file', 'git', 'history', 'ledger', 'stamp']);
+  for (const [index, spec] of points.entries()) {
+    const what = `${spec.label} ${spec.point ?? `update-ref:${spec.phase}`}#${spec.nth}`;
+    const a = await within(crashed(spec, `${prefix}-${index}-js`, spec.via === 'preload' ? { kind: 'process' } : { kind: 'worker' }), `the product crashed at ${what}`);
+    const b = await within(crashed(spec, `${prefix}-${index}-native`, nativeHooks().endpoint), `the native process crashed at ${what}`);
+    assert.ok(a.reached, `${what}: not reached by the product`);
+    assert.ok(b.reached, `${what}: not reached by the native process`);
+    const calls = Object.fromEntries(Object.entries(a.run.calls).map(([label, call]) => [label, { ...call, method: base.recording.calls[label].method }]));
+    const compared = await compareRuns({ recording: { stage: base.recording.stage, options: base.recording.options, calls, generations: a.run.generations, timeline: a.run.timeline, observations: a.run.observations },
+      run: { ...b.run, identities: createIdentityMap() }, dirA: a.dir, dirB: b.dir, storage, gitLogA: a.log, gitLogB: b.log, seeded: true });
+    // A dead holder's owner lock names its own process and its own token (drawn at random, never at rest otherwise):
+    // both runs must leave one, with the same fields and creation time.
+    const lockOf = (text) => { try { const { ownerToken, pid, ...rest } = JSON.parse(text); return typeof ownerToken === 'string' && Number.isInteger(pid) ? JSON.stringify(rest) : null; } catch { return null; } };
+    const sameLock = (difference) => difference.category === 'file' && String(difference.where).endsWith('/owner.lock')
+      && lockOf(difference.detail?.a) !== null && lockOf(difference.detail?.a) === lockOf(difference.detail?.b);
+    // Its temporary, named by pid and a random identifier: one in each run, in the same ledger.
+    const temporary = /\/owner\.lock\.tmp-\d+-[0-9a-f-]{36}$/;
+    const temporaries = (detail) => compared.differences.filter((difference) => difference.category === 'file' && temporary.test(String(difference.where))
+      && JSON.stringify(difference.detail).includes(detail)).map((difference) => path.dirname(String(difference.where))).sort();
+    const paired = JSON.stringify(temporaries('missing in run B')) === JSON.stringify(temporaries('only in run B'));
+    const disk = compared.differences.filter((difference) => kinds.has(difference.category) && !sameLock(difference)
+      && !(paired && difference.category === 'file' && temporary.test(String(difference.where)))
+      && !(spec.viewInFlight && difference.category === 'file' && /\/views\/[0-9a-f-]{36}(\/|$)/.test(String(difference.where)))
+      && !(spec.objectsInFlight && difference.category === 'file' && /\/objects\/\.pending-[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/.test(String(difference.where))));
+    assert.deepEqual(disk.map((difference) => `${difference.category} | ${difference.where} | ${JSON.stringify(difference.detail).slice(0, 300)}`), [], `${what}: the crashed disks differ (${process.platform} ${process.arch})`);
+    // The native's crashed ledger, recovered by the product (the recording) and by the native process (the replay).
+    const probe = probeScenario({ name: `${prefix}-${index}-probe`, fixture: copyOf(b.dir), sessions: ['s1'] });
+    const recorded = await within(dualRun({ workspace, scenario: probe, implementations: [] }), `recording the probe of ${what}`);
+    await replay(recorded, 1, `${probe.name}@1`, nativeHooks());
+  }
+}
+
 describe('native ledger: segment replay', () => {
-  test('the ported methods are the read-only set, maintainLedger, warm, prewarmView, restoreForeign, previewFileRestore and the lease methods, each a product method', () => {
+  test('the ported methods are the read-only set, maintainLedger, warm, prewarmView, restoreForeign, previewFileRestore, the lease methods and the transactions, each a product method', () => {
     const text = readFileSync(path.join(crate, 'ledger.rs'), 'utf8');
     const block = /pub const PORTED: \[&str; \d+\] = \[([\s\S]*?)\];/.exec(text)?.[1] ?? '';
     const ported = [...block.matchAll(/"([^"]+)"/g)].map((match) => match[1]);
@@ -237,9 +293,71 @@ describe('native ledger: segment replay', () => {
     assert.deepEqual(candidate, reference, `the product publishes the native's lease differently (${process.platform} ${process.arch})`);
   });
 
+  test('revert, redo and file restore: every transaction native from the start and after the JavaScript\'s prefix, under the identifier protocol, and a Revert the native prepared settled by the product', async () => {
+    const segment = async (name) => {
+      const scenario = SEGMENT_SCENARIOS.find((entry) => entry.name === name);
+      return within(dualRun({ workspace, scenario, label: name, implementations: [] }), `recording ${name}`);
+    };
+    for (const [name, least] of [['segment-revert-refusals', 15], ['segment-revert', 50], ['segment-revert-cancel', 10], ['segment-revert-tree', 10], ['segment-file-restore', 20], ['segment-file-restore-stale', 15]]) {
+      const recorded = await segment(name);
+      const row = await replay(recorded, 1, `${name}@1`, nativeHooks());
+      assert.ok(row.compared >= least, `${name}: the transaction calls were not compared`);
+    }
+    // After the three confined edits the JavaScript published: every Revert of them native.
+    const reverted = await segment('segment-revert');
+    const edited = reverted.recording.steps.findIndex((step) => step.op === 'await' && step.labels.includes('third:cleanup'));
+    const afterEdits = cutPoints(reverted.recording).find((at) => at > edited);
+    await replay(reverted, afterEdits, `segment-revert@${afterEdits}`, nativeHooks());
+    // After the removals the JavaScript made (the native family, unported): the refusals they cause, native.
+    const removed = await segment('segment-restore-removed');
+    const completed = removed.recording.steps.findIndex((step) => step.op === 'await' && step.labels.includes('removal:complete'));
+    const afterRemoval = cutPoints(removed.recording).find((at) => at > completed);
+    const during = removed.recording.steps.findIndex((step) => step.op === 'await' && step.labels.includes('removal:commit'));
+    const whileRemoving = cutPoints(removed.recording).find((at) => at > during);
+    for (const cut of [whileRemoving, afterRemoval]) await replay(removed, cut, `segment-restore-removed@${cut}`, nativeHooks());
+    // Cross-reading, native to JavaScript: the product settles the Revert each run left prepared; the transaction,
+    // its result and the project files must agree (identifiers the product draws aside).
+    const restarted = await segment('segment-revert-restart');
+    const row = await replay(restarted, 1, 'segment-revert-restart@1', nativeHooks());
+    const open = row.results['open:prepare'];
+    assert.ok(open?.id, 'the open Revert was not prepared by the native run');
+    const { createSessionMutationRuntime } = await import(pathToFileURL(path.join(PRODUCT_LIB, 'session-mutations.js')).href);
+    const storage = decodeValue(restarted.recording.options).directory;
+    const settle = async (dir) => {
+      const stage = path.join(workspace.dir, 'stage');
+      await fs.rm(stage, { recursive: true, force: true });
+      cloneDirectory(dir, stage);
+      const runtime = createSessionMutationRuntime({ directory: storage, synchronousWalks: true });
+      try {
+        const project = path.join(stage, 'project');
+        const pending = await runtime.pendingTransactions({ directory: project });
+        assert.equal(pending.length, 1, `one prepared Revert in ${dir}`);
+        const [tx] = pending;
+        const reference = { directory: project, transactionID: tx.id };
+        await runtime.updateTransaction({ ...reference, expectedPhase: 'prepared', phase: 'stopped', boundaries: tx.targets.map((target) => ({ id: target.id, revert: null })) });
+        await runtime.updateTransaction({ ...reference, expectedPhase: 'stopped', phase: 'conversation' });
+        const result = await runtime.settleRevert({ ...reference, commit: true });
+        const settled = await runtime.transaction(reference);
+        const redo = await runtime.prepareRedo({ directory: project, sessionID: 's1' });
+        const redone = await runtime.settleRevert({ directory: project, transactionID: redo.id, commit: true });
+        const bytes = { first: await fs.readFile(path.join(project, 'src/m0/f0.js'), 'utf8'), second: await fs.readFile(path.join(project, 'src/second.js'), 'utf8').catch(() => null) };
+        const { id: _id, ...kept } = settled;
+        return { tx: { ...tx, id: tx.id === open.id }, result, settled: kept, redo: { ...redo, id: typeof redo.id }, redone, bytes,
+          captured: await runtime.capturedSessionState({ directory: project, sessionID: 's1' }) };
+      } finally {
+        await runtime.drain();
+        await fs.rm(stage, { recursive: true, force: true });
+      }
+    };
+    const reference = await within(settle(row.dirs.reference), 'the product settling the reference\'s open Revert');
+    const candidate = await within(settle(row.dirs.candidate), 'the product settling the native\'s open Revert');
+    assert.equal(candidate.tx.id, true, 'the product found the native\'s transaction');
+    assert.deepEqual(candidate, reference, `the product settles the native's Revert differently (${process.platform} ${process.arch})`);
+  });
+
   test('crash points on the lease path: the native process crashed where the JavaScript crashes leaves the same disk and recovers the same way', async () => {
     const base = await within(dualRun({ workspace, scenario: scenarioNamed('smoke'), label: 'lease-crash-base', implementations: [] }), 'recording the lease crash base');
-    const points = [
+    await crashPoints(base, 'lease-crash', [
       { label: 'edit:finish', via: 'shim', phase: 'after', nth: 1, why: 'intent committed, project file not written' },
       { label: 'edit:finish', via: 'preload', point: 'owner-lock:after', nth: 1, why: 'holding the owner lock' },
       // finish inspects the view's files through mapBounded, each inspection installing a content object through its own
@@ -254,51 +372,20 @@ describe('native ledger: segment replay', () => {
       // completed when the first link lands follows I/O completion (decision D30), in the JavaScript too. Everything but
       // that view is compared; the recovery below judges what the ledger makes of it.
       { label: 'edit:begin', via: 'preload', point: 'project-write:after', nth: 1, why: 'view materialization of the lease', viewInFlight: true },
-    ];
-    const audit = path.join(workspace.dir, 'audit');
-    await fs.mkdir(audit, { recursive: true });
-    const storage = path.relative(base.recording.stage, decodeValue(base.recording.options).directory);
-    const crashed = async (spec, name, endpoint) => {
-      const marker = path.join(workspace.dir, `${name}.marker`), armFile = path.join(workspace.dir, `${name}.armed`), log = path.join(audit, `${name}.git`);
-      for (const file of [marker, `${marker}.count`, armFile, log]) await fs.rm(file, { force: true });
-      const stage = await freshStage(workspace);
-      await base.fixture.place(stage);
-      const crash = spec.via === 'preload' ? { point: spec.point, nth: spec.nth, action: 'kill', marker, armFile, label: spec.label } : undefined;
-      const shimCrash = spec.via === 'shim' ? { phase: spec.phase, nth: spec.nth, action: 'kill', marker, armFile, label: spec.label } : undefined;
-      const run = await replayRecording({ stage, recording: base.recording, implementation: endpoint, crash, shim: { bin: workspace.bin, log, crash: shimCrash } });
-      const dir = await parkStage(workspace, name);
-      return { run, dir, log, reached: existsSync(marker) };
-    };
-    const kinds = new Set(['file', 'git', 'history', 'ledger', 'stamp']);
-    for (const [index, spec] of points.entries()) {
-      const what = `${spec.label} ${spec.point ?? `update-ref:${spec.phase}`}#${spec.nth}`;
-      const a = await within(crashed(spec, `lease-crash-${index}-js`, spec.via === 'preload' ? { kind: 'process' } : { kind: 'worker' }), `the product crashed at ${what}`);
-      const b = await within(crashed(spec, `lease-crash-${index}-native`, nativeHooks().endpoint), `the native process crashed at ${what}`);
-      assert.ok(a.reached, `${what}: not reached by the product`);
-      assert.ok(b.reached, `${what}: not reached by the native process`);
-      const calls = Object.fromEntries(Object.entries(a.run.calls).map(([label, call]) => [label, { ...call, method: base.recording.calls[label].method }]));
-      const compared = await compareRuns({ recording: { stage: base.recording.stage, options: base.recording.options, calls, generations: a.run.generations, timeline: a.run.timeline, observations: a.run.observations },
-        run: { ...b.run, identities: createIdentityMap() }, dirA: a.dir, dirB: b.dir, storage, gitLogA: a.log, gitLogB: b.log, seeded: true });
-      // A dead holder's owner lock names its own process and its own token (drawn at random, never at rest otherwise):
-      // both runs must leave one, with the same fields and creation time.
-      const lockOf = (text) => { try { const { ownerToken, pid, ...rest } = JSON.parse(text); return typeof ownerToken === 'string' && Number.isInteger(pid) ? JSON.stringify(rest) : null; } catch { return null; } };
-      const sameLock = (difference) => difference.category === 'file' && String(difference.where).endsWith('/owner.lock')
-        && lockOf(difference.detail?.a) !== null && lockOf(difference.detail?.a) === lockOf(difference.detail?.b);
-      // Its temporary, named by pid and a random identifier: one in each run, in the same ledger.
-      const temporary = /\/owner\.lock\.tmp-\d+-[0-9a-f-]{36}$/;
-      const temporaries = (detail) => compared.differences.filter((difference) => difference.category === 'file' && temporary.test(String(difference.where))
-        && JSON.stringify(difference.detail).includes(detail)).map((difference) => path.dirname(String(difference.where))).sort();
-      const paired = JSON.stringify(temporaries('missing in run B')) === JSON.stringify(temporaries('only in run B'));
-      const disk = compared.differences.filter((difference) => kinds.has(difference.category) && !sameLock(difference)
-        && !(paired && difference.category === 'file' && temporary.test(String(difference.where)))
-        && !(spec.viewInFlight && difference.category === 'file' && /\/views\/[0-9a-f-]{36}(\/|$)/.test(String(difference.where)))
-        && !(spec.objectsInFlight && difference.category === 'file' && /\/objects\/\.pending-[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/.test(String(difference.where))));
-      assert.deepEqual(disk.map((difference) => `${difference.category} | ${difference.where} | ${JSON.stringify(difference.detail).slice(0, 300)}`), [], `${what}: the crashed disks differ (${process.platform} ${process.arch})`);
-      // The native's crashed ledger, recovered by the product (the recording) and by the native process (the replay).
-      const probe = probeScenario({ name: `lease-crash-${index}-probe`, fixture: copyOf(b.dir), sessions: ['s1'] });
-      const recorded = await within(dualRun({ workspace, scenario: probe, implementations: [] }), `recording the probe of ${what}`);
-      await replay(recorded, 1, `${probe.name}@1`, nativeHooks());
-    }
+    ]);
+  });
+
+  test('crash points on the revert path: the native process crashed in a Revert\'s prepare and settle and in a redo\'s settle leaves the same disk and recovers the same way', async () => {
+    const base = await within(dualRun({ workspace, scenario: scenarioNamed('undo'), label: 'revert-crash-base', implementations: [] }), 'recording the revert crash base');
+    await crashPoints(base, 'revert-crash', [
+      { label: 'revert-first:prepare', via: 'shim', phase: 'after', nth: 1, why: 'the Revert prepared and committed, its answer never sent' },
+      { label: 'revert-first:settle', via: 'preload', point: 'owner-lock:after', nth: 1, why: 'holding the owner lock for the settle' },
+      { label: 'revert-first:settle', via: 'shim', phase: 'before', nth: 1, why: 'reconciled, the operations disabled, the intent commit not made' },
+      { label: 'revert-first:settle', via: 'shim', phase: 'after', nth: 1, why: 'the Revert\'s intent committed (its result and receipt with it), project files not written' },
+      { label: 'revert-first:settle', via: 'preload', point: 'project-write:after', nth: 1, why: 'a reverted file written, the recovery commit not made' },
+      { label: 'revert-first:settle', via: 'shim', phase: 'before', nth: 2, why: 'every reverted file written, before the commit that records them' },
+      { label: 'redo:settle', via: 'shim', phase: 'after', nth: 1, why: 'the redo\'s intent committed, project files not written' },
+    ]);
   });
 
   test('crashed ledgers: an intent between two commits is recovered, a dead holder\'s owner lock reclaimed', async () => {

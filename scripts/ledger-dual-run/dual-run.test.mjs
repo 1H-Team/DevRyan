@@ -135,7 +135,7 @@ test('a JavaScript replay matches its recording, and planted differences are rep
 test('a segment keeps the steps before its cut, only the ported calls after it, and every file action', () => {
   const recording = {
     options: { directory: '/stage/ledger' },
-    calls: { a: { method: 'begin' }, b: { method: 'activeLeases' }, c: { method: 'prepareRevert' }, d: { method: 'drain' } },
+    calls: { a: { method: 'begin' }, b: { method: 'activeLeases' }, c: { method: 'admitDirect' }, d: { method: 'drain' } },
     generations: [{ workerData: { n: 0 } }, { workerData: { n: 1 } }],
     steps: [{ op: 'start', generation: 0 }, { op: 'call', label: 'a' }, { op: 'await', labels: ['a'] }, { op: 'call', label: 'b' }, { op: 'call', label: 'c' }, { op: 'await', labels: ['b', 'c'] },
       { op: 'fs', action: 'write', path: '/stage/ledger/root/views/x/worktree/f' }, { op: 'fs', action: 'write', path: '/stage/project/f' },

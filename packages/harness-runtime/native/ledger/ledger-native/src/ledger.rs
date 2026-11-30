@@ -32,6 +32,11 @@
 //!   the first commit's loose-object check and past `maintenance.commits`
 //!   commits, and `putBytes` with `writeFileAtomic` (`atomic_file.rs`).
 //!
+//! - the revert, redo and file-restore transactions (plan package L3h,
+//!   first part, `transactions.rs`): `prepareRevert`, `settleRevert`,
+//!   `prepareRedo`, `prepareFileRestore`, `transaction` and
+//!   `updateTransaction`.
+//!
 //! Every other method is refused with `mutation_method_unimplemented`, as
 //! the unported runtime refuses it.
 //!
@@ -109,9 +114,20 @@ const LEASE_METHODS: [&str; 12] = [
     "cleanupLease",
 ];
 
-/// The methods ported (the read-only methods of L3e, the families of L3f
-/// and the lease methods of L3g), in no particular order.
-pub const PORTED: [&str; 38] = [
+/// The revert, redo and file-restore transactions (plan package L3h, first part).
+const TRANSACTION_METHODS: [&str; 6] = [
+    "prepareRevert",
+    "settleRevert",
+    "prepareRedo",
+    "prepareFileRestore",
+    "transaction",
+    "updateTransaction",
+];
+
+/// The methods ported (the read-only methods of L3e, the families of L3f,
+/// the lease methods of L3g and the transactions of L3h), in no particular
+/// order.
+pub const PORTED: [&str; 44] = [
     "projectDirectories",
     "projectDirectory",
     "activeLeases",
@@ -150,6 +166,12 @@ pub const PORTED: [&str; 38] = [
     "cancelUnstartedCall",
     "finish",
     "cleanupLease",
+    "prepareRevert",
+    "settleRevert",
+    "prepareRedo",
+    "prepareFileRestore",
+    "transaction",
+    "updateTransaction",
 ];
 
 // --- JavaScript semantics the methods lean on ------------------------------
@@ -2838,6 +2860,24 @@ impl Runtime for LedgerRuntime {
                     ledger.cleanup_lease(&input, ctx, label),
                 )),
             };
+        }
+        if TRANSACTION_METHODS.contains(&name.as_str()) {
+            let input = args.into_iter().next().unwrap_or(W::Undefined);
+            // `lockOperation.run({ operation: name, sessionID: input?.sessionID }, …)`.
+            let label = Label {
+                operation: js(&name),
+                session_id: input.get("sessionID"),
+            };
+            let ledger = &self.0;
+            let started = match name.as_str() {
+                "prepareRevert" => ledger.prepare_revert(&input, ctx, label),
+                "settleRevert" => ledger.settle_revert(&input, ctx, label),
+                "prepareRedo" => ledger.prepare_redo(&input, ctx, label),
+                "prepareFileRestore" => ledger.prepare_file_restore(&input, ctx, label),
+                "transaction" => ledger.transaction(&input, ctx, label),
+                _ => ledger.update_transaction(&input, ctx, label),
+            };
+            return started.map(Resolution::Promise);
         }
         if PORTED.contains(&name.as_str()) {
             return self.0.read_only(&name, args, ctx);

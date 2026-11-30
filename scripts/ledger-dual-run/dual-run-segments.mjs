@@ -1,8 +1,8 @@
-// Segment replay (plan packages L3e to L3g, test side only): a native ledger
+// Segment replay (plan packages L3e to L3h, test side only): a native ledger
 // that answers only the methods it ports (the read-only ones,
 // `maintainLedger`, `warm`, `prewarmView`, `restoreForeign`,
-// `previewFileRestore` and the lease methods) takes over a ledger the
-// JavaScript wrote.
+// `previewFileRestore`, the lease methods and the revert, redo and
+// file-restore transactions) takes over a ledger the JavaScript wrote.
 //
 // A recording is replayed on the product's worker up to a cut point; there a
 // restart hands the stage to the next implementation, which replays only the
@@ -51,8 +51,10 @@ export const RESTORE_METHODS = Object.freeze(['restoreForeign', 'previewFileRest
 /** The lease, view and publication methods (plan package L3g). */
 export const LEASE_METHODS = Object.freeze(['registerPrompt', 'reservePromptBoundary', 'registerChild', 'reserve', 'prepare', 'begin',
   'claimLease', 'aliasCalls', 'cancelLease', 'cancelUnstartedCall', 'finish', 'cleanupLease']);
+/** The revert, redo and file-restore transactions (plan package L3h, first part). */
+export const TRANSACTION_METHODS = Object.freeze(['prepareRevert', 'settleRevert', 'prepareRedo', 'prepareFileRestore', 'transaction', 'updateTransaction']);
 /** Every method the native ledger implements: what a segment replays after its cut. */
-export const PORTED_METHODS = Object.freeze([...READ_ONLY_METHODS, ...MAINTENANCE_METHODS, ...WARM_METHODS, ...VIEW_METHODS, ...RESTORE_METHODS, ...LEASE_METHODS]);
+export const PORTED_METHODS = Object.freeze([...READ_ONLY_METHODS, ...MAINTENANCE_METHODS, ...WARM_METHODS, ...VIEW_METHODS, ...RESTORE_METHODS, ...LEASE_METHODS, ...TRANSACTION_METHODS]);
 const PORTED = new Set(PORTED_METHODS);
 /** Why a row is not judged when the candidate draws random identifiers where the reference drew seeded ones that reach disk. */
 export const UNSEEDED_DRAWS = 'unseeded-draws';
@@ -141,6 +143,19 @@ const leaseFixture = async (stage) => {
 
 /** A content object of a project's ledger, by the bytes it holds (the root is the hash of the project's real path). */
 const objectOf = (s, project, bytes) => path.join(s.storage, createHash('sha256').update(realpathSync(project)).digest('hex'), 'objects', createHash('sha256').update(bytes).digest('hex'));
+
+/** A confined edit published and cleaned: the prompt, the lease begun, claimed, edited in its view, terminated, finished and cleaned. */
+const leaseEdit = async (s, label, { session = 's1', user, call, change, extra = {} }) => {
+  const directory = s.project;
+  await s.call(`${label}:prompt`, 'registerPrompt', { directory, sessionID: session, userMessageID: user, ...(extra.parentID ? { parentID: extra.parentID } : {}) });
+  const lease = await s.call(`${label}:begin`, 'begin', { directory, sessionID: session, userMessageID: user, messageID: `${user}-assistant`, callID: call, kind: 'process', ...extra });
+  await s.call(`${label}:claim`, 'claimLease', { directory, token: lease.token, kind: 'process' });
+  await change(lease.workingDirectory);
+  await s.terminate(lease);
+  await s.call(`${label}:finish`, 'finish', { directory, token: lease.token });
+  await s.call(`${label}:cleanup`, 'cleanupLease', { directory, token: lease.token });
+  return lease;
+};
 
 export const SEGMENT_SCENARIOS = Object.freeze([
   {
@@ -519,6 +534,323 @@ export const SEGMENT_SCENARIOS = Object.freeze([
       await s.fs.rm(path.join(lease.workingDirectory, 'src/m2/f2.js'));
       await s.terminate(lease);
       await s.call('leases', 'activeLeases', { directory });
+    },
+  },
+  {
+    name: 'segment-revert-refusals',
+    description: 'The transaction methods\' refusals before any ledger and on an empty one (plan package L3h): a null input, no directory, an unknown prompt, transaction, settle, update and redo.',
+    fixture: async (stage) => { await writeProject(path.join(stage, 'project'), { size: 'tiny' }); },
+    async script(s) {
+      const directory = s.project;
+      const at = (extra = {}) => ({ directory, sessionID: 's1', ...extra });
+      for (const method of ['prepareRevert', 'settleRevert', 'prepareRedo', 'prepareFileRestore', 'transaction', 'updateTransaction']) {
+        await s.attempt(`${method}-null`, method, null);
+        await s.attempt(`${method}-no-directory`, method, { sessionID: 's1', messageID: 'u1', transactionID: 'none' });
+      }
+      await s.attempt('revert-unknown', 'prepareRevert', at({ messageID: 'u1' }));
+      await s.call('transaction-unknown', 'transaction', { directory, transactionID: 'none' });
+      await s.attempt('transaction-no-id', 'transaction', { directory });
+      await s.attempt('settle-unknown', 'settleRevert', { directory, transactionID: 'none', commit: true });
+      await s.attempt('update-unknown', 'updateTransaction', { directory, transactionID: 'none', expectedPhase: 'prepared', phase: 'stopped' });
+      await s.attempt('redo-none', 'prepareRedo', at());
+      await s.attempt('restore-none', 'prepareFileRestore', at({ revision: 'r1', calls: [{ sessionID: 's1', messageID: 'u1-assistant', callID: 'c1' }] }));
+      await s.call('pending', 'pendingTransactions', { directory });
+    },
+  },
+  {
+    name: 'segment-revert',
+    description: 'Revert and redo of published leases (plan package L3h): three edits (the third published partial over an outside binary edit); an unregistered and a provisional prompt refused; a session-only Revert walked through every phase and every refused transition, settled partial, settled again, answered again and expanded to the tree; a later boundary\'s delayed retry; a redo of the three reverts, answered again while pending and once committed; a session-only Revert of an earlier boundary answering a later tree Revert.',
+    fixture: async (stage) => { await writeProject(path.join(stage, 'project'), { size: 'small' }); },
+    async script(s) {
+      const directory = s.project;
+      const at = (extra = {}) => ({ directory, sessionID: 's1', ...extra });
+      const tx = (transaction) => ({ directory, transactionID: transaction.id });
+      const inView = (view, file) => path.join(view, file);
+      await leaseEdit(s, 'first', { user: 'u1', call: 'c1', change: (view) => s.fs.append(inView(view, 'src/m0/f0.js'), '// the first edit\n') });
+      await leaseEdit(s, 'second', { user: 'u2', call: 'c2', change: (view) => s.fs.append(inView(view, 'src/m1/f1.js'), '// the second edit\n') });
+      await leaseEdit(s, 'third', { user: 'u3', call: 'c3', change: async (view) => {
+        await s.fs.append(inView(view, 'src/m2/f2.js'), '// the third edit\n');
+        // Whole content changed on both sides: the publication's conflict, which its Revert reports.
+        await s.fs.write(inView(view, 'assets/blob-1.bin'), Buffer.from([0, 1, 1, 0, 3]));
+        await s.fs.write(path.join(directory, 'assets/blob-1.bin'), Buffer.from([0, 2, 2, 0, 4]));
+      } });
+      await s.attempt('revert-unregistered', 'prepareRevert', at({ messageID: 'u8' }));
+      await s.call('boundary-9', 'reservePromptBoundary', at({ userMessageID: 'u9', fingerprint: 'c'.repeat(64), candidateHash: 'd'.repeat(64) }));
+      await s.attempt('revert-provisional', 'prepareRevert', at({ messageID: 'u9' }));
+      const third = await s.call('revert-3:prepare', 'prepareRevert', at({ messageID: 'u3', scope: 'session' }));
+      await s.call('revert-3:prepare-again', 'prepareRevert', at({ messageID: 'u3', scope: 'session' }));
+      await s.attempt('revert-3:other-scope', 'prepareRevert', at({ messageID: 'u3' }));
+      await s.attempt('revert-2:while-pending', 'prepareRevert', at({ messageID: 'u2' }));
+      await s.attempt('redo:while-pending', 'prepareRedo', at());
+      await s.call('captured:pending', 'capturedSessionState', at());
+      await s.call('pending', 'pendingTransactions', { directory });
+      await s.attempt('revert-3:expected-other', 'updateTransaction', { ...tx(third), expectedPhase: 'stopped', phase: 'conversation' });
+      await s.attempt('revert-3:skip-to-files', 'updateTransaction', { ...tx(third), expectedPhase: 'prepared', phase: 'files' });
+      await s.attempt('revert-3:boundaries-empty', 'updateTransaction', { ...tx(third), expectedPhase: 'prepared', phase: 'stopped', boundaries: [] });
+      await s.attempt('revert-3:boundaries-other', 'updateTransaction', { ...tx(third), expectedPhase: 'prepared', phase: 'stopped', boundaries: [{ id: 'other', revert: null }] });
+      await s.attempt('revert-3:boundaries-object', 'updateTransaction', { ...tx(third), expectedPhase: 'prepared', phase: 'stopped', boundaries: { id: 's1' } });
+      await s.attempt('revert-3:boundary-null', 'updateTransaction', { ...tx(third), expectedPhase: 'prepared', phase: 'stopped', boundaries: [null] });
+      await s.call('revert-3:stopped', 'updateTransaction', { ...tx(third), expectedPhase: 'prepared', phase: 'stopped' });
+      await s.attempt('revert-3:unbounded', 'updateTransaction', { ...tx(third), expectedPhase: 'stopped', phase: 'conversation' });
+      await s.call('revert-3:conversation', 'updateTransaction', { ...tx(third), expectedPhase: 'stopped', phase: 'conversation',
+        boundaries: third.targets.map((target) => ({ id: target.id, revert: null })) });
+      await s.attempt('revert-3:bounded-twice', 'updateTransaction', { ...tx(third), expectedPhase: 'conversation', phase: 'files',
+        boundaries: third.targets.map((target) => ({ id: target.id, revert: null })) });
+      await s.call('revert-3:files', 'updateTransaction', { ...tx(third), expectedPhase: 'conversation', phase: 'files' });
+      await s.attempt('revert-3:after-files', 'updateTransaction', { ...tx(third), expectedPhase: 'files', phase: 'restoring' });
+      await s.call('revert-3:read', 'transaction', tx(third));
+      await s.attempt('revert-3:cold-cancel', 'settleRevert', { ...tx(third), commit: false, cancelUnstarted: true });
+      await s.call('revert-3:settle', 'settleRevert', { ...tx(third), commit: true });
+      await s.call('revert-3:settle-again', 'settleRevert', { ...tx(third), commit: true });
+      await s.attempt('revert-3:update-settled', 'updateTransaction', { ...tx(third), expectedPhase: 'files', phase: 'restoring' });
+      await s.call('revert-3:again-session', 'prepareRevert', at({ messageID: 'u3', scope: 'session' }));
+      const expanded = await s.call('revert-3:expand', 'prepareRevert', at({ messageID: 'u3' }));
+      await s.call('revert-3:expand-settle', 'settleRevert', { ...tx(expanded), commit: true });
+      const second = await s.call('revert-2:prepare', 'prepareRevert', at({ messageID: 'u2' }));
+      await s.call('revert-2:settle', 'settleRevert', { ...tx(second), commit: true });
+      // A delayed retry of a later boundary: answered by the earlier completed Revert.
+      await s.call('revert-3:later-retry', 'prepareRevert', at({ messageID: 'u3' }));
+      await s.call('outcomes:reverted', 'executionOutcomes', at({ calls: [{ messageID: 'u2-assistant', callID: 'c2' }, { messageID: 'u3-assistant', callID: 'c3' }] }));
+      const redo = await s.call('redo:prepare', 'prepareRedo', at());
+      await s.call('redo:prepare-again', 'prepareRedo', at());
+      await s.attempt('revert:while-redo', 'prepareRevert', at({ messageID: 'u1' }));
+      await s.call('redo:settle', 'settleRevert', { ...tx(redo), commit: true });
+      await s.call('redo:again', 'prepareRedo', at());
+      // A session-only Revert of an earlier boundary: a later boundary's tree Revert is answered by it, not expanded.
+      const sessionOnly = await s.call('revert-2s:prepare', 'prepareRevert', at({ messageID: 'u2', scope: 'session' }));
+      await s.call('revert-2s:settle', 'settleRevert', { ...tx(sessionOnly), commit: true });
+      await s.call('revert-3:after-session-only', 'prepareRevert', at({ messageID: 'u3' }));
+      await s.call('pending-after', 'pendingTransactions', { directory });
+    },
+  },
+  {
+    name: 'segment-revert-cancel',
+    description: 'Cancelled Reverts (plan package L3h): a Revert cancelled, refused a cold-start cancel with a commit and a settle once cancelled; a cold-start cancel refused while a lease of the session is live, and while its cleanup is pending, then accepted.',
+    fixture: async (stage) => { await writeProject(path.join(stage, 'project'), { size: 'tiny' }); },
+    async script(s) {
+      const directory = s.project;
+      const at = (extra = {}) => ({ directory, sessionID: 's1', ...extra });
+      const tx = (transaction) => ({ directory, transactionID: transaction.id });
+      await leaseEdit(s, 'first', { user: 'u1', call: 'c1', change: (view) => s.fs.append(path.join(view, 'src/m0/f0.js'), '// the first edit\n') });
+      const cancelled = await s.call('revert-1:prepare', 'prepareRevert', at({ messageID: 'u1' }));
+      await s.attempt('revert-1:cold-commit', 'settleRevert', { ...tx(cancelled), commit: true, cancelUnstarted: true });
+      await s.call('revert-1:cancel', 'settleRevert', { ...tx(cancelled), commit: false });
+      await s.attempt('revert-1:settle-cancelled', 'settleRevert', { ...tx(cancelled), commit: true });
+      await s.call('prompt-2', 'registerPrompt', at({ userMessageID: 'u2' }));
+      const live = await s.call('live:begin', 'begin', at({ userMessageID: 'u2', messageID: 'u2-assistant', callID: 'c2', kind: 'process' }));
+      const unstarted = await s.call('revert-1b:prepare', 'prepareRevert', at({ messageID: 'u1' }));
+      await s.attempt('revert-1b:cold-live', 'settleRevert', { ...tx(unstarted), commit: false, cancelUnstarted: true });
+      await s.call('live:cancel', 'cancelLease', { directory, token: live.token });
+      await s.attempt('revert-1b:cold-uncleaned', 'settleRevert', { ...tx(unstarted), commit: false, cancelUnstarted: true });
+      await s.call('live:cleanup', 'cleanupLease', { directory, token: live.token });
+      await s.call('revert-1b:cold', 'settleRevert', { ...tx(unstarted), commit: false, cancelUnstarted: true });
+      await s.call('captured', 'capturedSessionState', at());
+      await s.call('pending-after', 'pendingTransactions', { directory });
+    },
+  },
+  {
+    name: 'segment-revert-tree',
+    description: 'Tree Reverts (plan package L3h): a child session\'s edit published through its parent\'s call and reverted with the parent\'s (the child\'s own Revert refused while pending); an outside edit of a reverted file and the first edit\'s directory turned into an ignored input before a tree Revert of the first prompt (the fence: `ignored_input`).',
+    fixture: async (stage) => { await writeProject(path.join(stage, 'project'), { size: 'tiny' }); },
+    async script(s) {
+      const directory = s.project;
+      const at = (extra = {}) => ({ directory, sessionID: 's1', ...extra });
+      const tx = (transaction) => ({ directory, transactionID: transaction.id });
+      const inView = (view, file) => path.join(view, file);
+      await leaseEdit(s, 'first', { user: 'u1', call: 'c1', change: async (view) => {
+        await s.fs.append(inView(view, 'src/m0/f0.js'), '// the first edit\n');
+        await s.fs.write(inView(view, 'gen/out.js'), '// generated by the first edit\n');
+      } });
+      await s.call('prompt-5', 'registerPrompt', at({ userMessageID: 'u5' }));
+      const parent = await s.call('parent:begin', 'begin', at({ userMessageID: 'u5', messageID: 'u5-assistant', callID: 'c5', kind: 'process' }));
+      await s.call('parent:claim', 'claimLease', { directory, token: parent.token, kind: 'process' });
+      await s.call('child:register', 'registerChild', { directory, sessionID: 'k1', parentID: 's1', parentCallID: 'c5' });
+      await leaseEdit(s, 'child', { session: 'k1', user: 'k-u1', call: 'k-c1', extra: { parentID: 's1', parentCallID: 'c5' },
+        change: (view) => s.fs.write(inView(view, 'src/child.js'), '// written by the child\n') });
+      await s.fs.append(inView(parent.workingDirectory, 'src/m3/f3.js'), '// the parent edit\n');
+      await s.terminate(parent);
+      await s.call('parent:finish', 'finish', { directory, token: parent.token });
+      await s.call('parent:cleanup', 'cleanupLease', { directory, token: parent.token });
+      const tree = await s.call('revert-5:prepare', 'prepareRevert', at({ messageID: 'u5' }));
+      await s.attempt('revert-child:pending', 'prepareRevert', { directory, sessionID: 'k1', messageID: 'k-u1' });
+      await s.call('revert-5:settle', 'settleRevert', { ...tx(tree), commit: true });
+      // An outside edit of a reverted file, and the first edit's directory turned into an ignored input (an
+      // untracked directory Git ignores): the tree Revert of the first prompt withholds it (`ignored_input`).
+      await s.fs.append(path.join(directory, 'src/m0/f0.js'), '// an outside edit after the first\n');
+      await s.fs.write(path.join(directory, '.git/info/exclude'), 'gen/\n');
+      const first = await s.call('revert-1:prepare', 'prepareRevert', at({ messageID: 'u1' }));
+      await s.call('revert-1:settle', 'settleRevert', { ...tx(first), commit: true });
+      await s.call('revert-1:read', 'transaction', tx(first));
+      await s.call('captured', 'capturedSessionState', at());
+      await s.call('leases', 'activeLeases', { directory });
+    },
+  },
+  {
+    name: 'segment-file-restore',
+    description: 'File restores (plan package L3h): every refusal of a selection and a proof; one call\'s restore by a valid proof (again, with other calls, with another proof, another restore and a Revert refused while it is pending), read, settled, settled again, and its redo.',
+    fixture: async (stage) => { await writeProject(path.join(stage, 'project'), { size: 'tiny' }); },
+    async script(s) {
+      const directory = s.project;
+      const call = (user, id, sessionID = 's1') => ({ sessionID, messageID: `${user}-assistant`, callID: id });
+      const selection = (revision, calls, extra = {}) => ({ directory, sessionID: 's1', revision, calls, ...extra });
+      const tx = (transaction) => ({ directory, transactionID: transaction.id });
+      const inView = (view, file) => path.join(view, file);
+      await leaseEdit(s, 'first', { user: 'u1', call: 'c1', change: (view) => s.fs.append(inView(view, 'src/m0/f0.js'), '// the first edit\n') });
+      await leaseEdit(s, 'second', { user: 'u2', call: 'c2', change: async (view) => {
+        await s.fs.write(inView(view, 'src/created.js'), '// created by the second\n');
+        await s.fs.rm(inView(view, 'src/m1/f1.js'));
+      } });
+      await s.attempt('restore-no-calls', 'prepareFileRestore', selection('r1', []));
+      await s.attempt('restore-bad-call', 'prepareFileRestore', selection('r1', [{ sessionID: 's1', callID: 'c2' }]));
+      await s.attempt('restore-unknown', 'prepareFileRestore', selection('r1', [call('u9', 'c9')]));
+      await s.attempt('restore-no-proof', 'prepareFileRestore', selection('r1', [call('u2', 'c2')]));
+      const proof = await s.call('preview-2', 'previewFileRestore', selection('r2', [call('u2', 'c2')]));
+      await s.attempt('restore-proof-extra', 'prepareFileRestore', selection('r2', [call('u2', 'c2')], { proof: { ...proof, extra: 1 } }));
+      await s.attempt('restore-proof-version', 'prepareFileRestore', selection('r2', [call('u2', 'c2')], { proof: { ...proof, version: 2 } }));
+      await s.attempt('restore-proof-digest', 'prepareFileRestore', selection('r2', [call('u2', 'c2')], { proof: { version: 1, digest: '0'.repeat(64) } }));
+      const restore = await s.call('restore-2', 'prepareFileRestore', selection('r2', [call('u2', 'c2')], { proof }));
+      await s.call('restore-2:again', 'prepareFileRestore', selection('r2', [call('u2', 'c2')], { proof }));
+      await s.attempt('restore-2:other-calls', 'prepareFileRestore', selection('r2', [call('u1', 'c1')], { proof }));
+      await s.attempt('restore-2:other-proof', 'prepareFileRestore', selection('r2', [call('u2', 'c2')], { proof: { version: 1, digest: '1'.repeat(64) } }));
+      const firstProof = await s.call('preview-1:pending', 'previewFileRestore', selection('r3', [call('u1', 'c1')]));
+      await s.attempt('restore-1:pending', 'prepareFileRestore', selection('r3', [call('u1', 'c1')], { proof: firstProof }));
+      await s.attempt('revert:pending', 'prepareRevert', { directory, sessionID: 's1', messageID: 'u1' });
+      await s.call('restore-2:read', 'transaction', tx(restore));
+      await s.call('restore-2:settle', 'settleRevert', { ...tx(restore), commit: true });
+      await s.call('restore-2:settle-again', 'settleRevert', { ...tx(restore), commit: true });
+      await s.call('outcomes', 'executionOutcomes', { directory, sessionID: 's1', calls: [{ messageID: 'u2-assistant', callID: 'c2' }] });
+      const redoProof = await s.call('preview-2:redo', 'previewFileRestore', selection('r2-redo', [call('u2', 'c2')], { redo: true }));
+      const redo = await s.call('restore-2:redo', 'prepareFileRestore', selection('r2-redo', [call('u2', 'c2')], { redo: true, proof: redoProof }));
+      await s.call('restore-2:redo-settle', 'settleRevert', { ...tx(redo), commit: true });
+      await s.call('pending-after', 'pendingTransactions', { directory });
+    },
+  },
+  {
+    name: 'segment-file-restore-stale',
+    description: 'File-restore proofs made stale (plan package L3h): by another session\'s publication between the prepare and the settle (the graph), then cancelled, refused again with the old proof and prepared anew; by an outside edit the settle\'s reconciliation records (staged rows); by an unrecorded outside edit before the prepare (working_tree_changed); by a restored path inside a directory Git now ignores (the proof\'s inputs).',
+    fixture: async (stage) => { await writeProject(path.join(stage, 'project'), { size: 'tiny' }); },
+    async script(s) {
+      const directory = s.project;
+      const call = (user, id, sessionID = 's1') => ({ sessionID, messageID: `${user}-assistant`, callID: id });
+      const selection = (revision, calls, extra = {}) => ({ directory, sessionID: 's1', revision, calls, ...extra });
+      const tx = (transaction) => ({ directory, transactionID: transaction.id });
+      const inView = (view, file) => path.join(view, file);
+      await leaseEdit(s, 'first', { user: 'u1', call: 'c1', change: (view) => s.fs.append(inView(view, 'src/m0/f0.js'), '// the first edit\n') });
+      await leaseEdit(s, 'third', { user: 'u3', call: 'c3', change: (view) => s.fs.write(inView(view, 'vendor/out.js'), '// vendored by the third\n') });
+      // Stale at the settle: another session publishes between the prepare and the settle (the proof's graph).
+      const stale = await s.call('preview-1', 'previewFileRestore', selection('r4', [call('u1', 'c1')]));
+      const pending = await s.call('restore-1', 'prepareFileRestore', selection('r4', [call('u1', 'c1')], { proof: stale }));
+      await leaseEdit(s, 'other', { session: 's2', user: 'o1', call: 'oc1', change: (view) => s.fs.append(inView(view, 'src/m1/f1.js'), '// another session\n') });
+      await s.attempt('restore-1:settle-stale', 'settleRevert', { ...tx(pending), commit: true });
+      await s.call('restore-1:cancel', 'settleRevert', { ...tx(pending), commit: false });
+      await s.attempt('restore-1:old-proof', 'prepareFileRestore', selection('r4', [call('u1', 'c1')], { proof: stale }));
+      const fresh = await s.call('preview-1:fresh', 'previewFileRestore', selection('r4', [call('u1', 'c1')]));
+      const renewed = await s.call('restore-1:renewed', 'prepareFileRestore', selection('r4', [call('u1', 'c1')], { proof: fresh }));
+      // Stale by an outside edit the settle's reconciliation records (staged rows).
+      await s.fs.append(path.join(directory, 'src/m0/f0.js'), '// an outside edit before the settle\n');
+      await s.attempt('restore-1:settle-staged', 'settleRevert', { ...tx(renewed), commit: true });
+      await s.call('restore-1:cancel-renewed', 'settleRevert', { ...tx(renewed), commit: false });
+      // The outside edit not yet recorded: the proof's rows no longer match the files.
+      await s.attempt('restore-1:changed', 'prepareFileRestore', selection('r5', [call('u1', 'c1')], { proof: fresh }));
+      await s.call('warm', 'warm', { directory, refresh: true });
+      // A restored path inside a directory Git now ignores (an input; no record changes): the settle's proof refuses it.
+      const vendored = await s.call('preview-3', 'previewFileRestore', selection('r6', [call('u3', 'c3')]));
+      const inputs = await s.call('restore-3', 'prepareFileRestore', selection('r6', [call('u3', 'c3')], { proof: vendored }));
+      await s.fs.write(path.join(directory, '.git/info/exclude'), 'vendor/\n');
+      await s.attempt('restore-3:settle-input', 'settleRevert', { ...tx(inputs), commit: true });
+      await s.call('restore-3:cancel', 'settleRevert', { ...tx(inputs), commit: false });
+      await s.call('pending-after', 'pendingTransactions', { directory });
+    },
+  },
+  {
+    name: 'segment-revert-restart',
+    description: 'Transactions across restarts (plan package L3h): a Revert prepared and stopped with boundaries in one process, read, advanced and settled in the next; a redo prepared in a third and settled in a fourth; a Revert left prepared and cancelled as cold startup does in a fifth; a last Revert left prepared.',
+    fixture: async (stage) => { await writeProject(path.join(stage, 'project'), { size: 'tiny' }); },
+    async script(s) {
+      const directory = s.project;
+      const at = (extra = {}) => ({ directory, sessionID: 's1', ...extra });
+      const tx = (transaction) => ({ directory, transactionID: transaction.id });
+      await leaseEdit(s, 'first', { user: 'u1', call: 'c1', change: (view) => s.fs.append(path.join(view, 'src/m0/f0.js'), '// the first edit\n') });
+      await leaseEdit(s, 'second', { user: 'u2', call: 'c2', change: (view) => s.fs.write(path.join(view, 'src/second.js'), '// the second edit\n') });
+      const revert = await s.call('revert:prepare', 'prepareRevert', at({ messageID: 'u2' }));
+      await s.call('revert:stopped', 'updateTransaction', { ...tx(revert), expectedPhase: 'prepared', phase: 'stopped', boundaries: revert.targets.map((target) => ({ id: target.id, revert: null })) });
+      await s.restart();
+      await s.call('pending', 'pendingTransactions', { directory });
+      await s.call('captured', 'capturedSessionState', at());
+      await s.call('captured-session', 'capturedSessionState', at({ pendingScope: 'session' }));
+      await s.call('revert:read', 'transaction', tx(revert));
+      await s.call('revert:conversation', 'updateTransaction', { ...tx(revert), expectedPhase: 'stopped', phase: 'conversation' });
+      await s.call('revert:settle', 'settleRevert', { ...tx(revert), commit: true });
+      await s.restart();
+      const redo = await s.call('redo:prepare', 'prepareRedo', at());
+      await s.restart();
+      await s.call('redo:pending', 'pendingTransactions', { directory });
+      await s.call('redo:prepare-again', 'prepareRedo', at());
+      await s.call('redo:settle', 'settleRevert', { ...tx(redo), commit: true });
+      const unstarted = await s.call('unstarted:prepare', 'prepareRevert', at({ messageID: 'u1' }));
+      await s.restart();
+      await s.call('unstarted:pending', 'pendingTransactions', { directory });
+      await s.call('unstarted:cancel', 'settleRevert', { ...tx(unstarted), commit: false, cancelUnstarted: true });
+      await s.call('captured-after', 'capturedSessionState', at());
+      // Left prepared for the cross-reading check (the segment differential settles it with the product over each run's ledger).
+      await s.call('open:prepare', 'prepareRevert', at({ messageID: 'u2' }));
+      await s.call('pending-after', 'pendingTransactions', { directory });
+    },
+  },
+  {
+    name: 'segment-restore-removed',
+    description: 'Child sessions removed natively (each removal begun, prepared, committed, staged, acknowledged and completed by the native family, unported, before the cut): after a tree Revert of the parent, while the removal holds the child, the parent\'s redo, file restore and new Revert are refused (`native_removal_in_progress`); once completed, the child\'s redo is refused (`native_session_removed`), its reverted prompt answers `mutation_history_unavailable` first, the parent\'s tree Revert leaves the child out, and the parent\'s file restore stays refused (`native_removal_in_progress`, pinned: the restore\'s descendant walk keeps removed sessions); a second child removed with a live prompt: its Revert is refused (`native_session_removed`).',
+    fixture: async (stage) => { await writeProject(path.join(stage, 'project'), { size: 'tiny' }); },
+    async script(s) {
+      const directory = s.project;
+      const selection = (revision) => ({ directory, sessionID: 's1', revision, calls: [{ sessionID: 's1', messageID: 'u1-assistant', callID: 'c1' }] });
+      const remove = async (label, child, finish) => {
+        await s.call(`${label}:native`, 'registerNativeSession', { directory, sessionID: child, parentID: 's1' });
+        const intent = await s.call(`${label}:begin`, 'beginNativeRemoval', { directory, rootSessionID: child, ownerID: 'remover' });
+        const members = [{ id: child, parentID: 's1', directory }];
+        await s.call(`${label}:prepare`, 'prepareNativeRemovalMembers', { directory, intentID: intent.id, ownerID: 'remover', members });
+        await s.call(`${label}:commit`, 'commitNativeRemoval', { directory, intentID: intent.id, ownerID: 'remover', members, beforeCommit: { $fn: 'noop' } });
+        return async () => {
+          const owner = { directory, intentID: intent.id, ownerID: 'remover' };
+          await s.call(`${label}:stage`, 'stageNativeRemovalMember', { ...owner, sessionID: child, inboxIDs: [], pendingIDs: [] });
+          await s.call(`${label}:ack`, 'acknowledgeNativeRemoval', { ...owner, sessionID: child, inboxIDs: [], pendingIDs: [] });
+          await s.call(`${label}:complete`, 'completeNativeRemoval', owner);
+          void finish;
+        };
+      };
+      await leaseEdit(s, 'first', { user: 'u1', call: 'c1', change: (view) => s.fs.append(path.join(view, 'src/m0/f0.js'), '// the first edit\n') });
+      await s.call('child:register', 'registerChild', { directory, sessionID: 'k1', parentID: 's1', parentCallID: 'c1' });
+      await s.call('child:prompt', 'registerPrompt', { directory, sessionID: 'k1', userMessageID: 'k-u1', parentID: 's1' });
+      const revert = await s.call('revert-1:prepare', 'prepareRevert', { directory, sessionID: 's1', messageID: 'u1' });
+      await s.call('revert-1:settle', 'settleRevert', { directory, transactionID: revert.id, commit: true });
+      const complete = await remove('removal', 'k1');
+      await s.attempt('redo:removing', 'prepareRedo', { directory, sessionID: 's1' });
+      const during = await s.call('preview:removing', 'previewFileRestore', selection('r0'));
+      await s.attempt('restore:removing', 'prepareFileRestore', { ...selection('r0'), proof: during });
+      await s.call('prompt-2', 'registerPrompt', { directory, sessionID: 's1', userMessageID: 'u2' });
+      await s.attempt('revert-2:removing', 'prepareRevert', { directory, sessionID: 's1', messageID: 'u2' });
+      await complete();
+      await s.attempt('revert-child', 'prepareRevert', { directory, sessionID: 'k1', messageID: 'k-u1' });
+      await s.attempt('redo-child', 'prepareRedo', { directory, sessionID: 'k1' });
+      const after = await s.call('preview', 'previewFileRestore', selection('r1'));
+      await s.attempt('restore:removed', 'prepareFileRestore', { ...selection('r1'), proof: after });
+      const second = await s.call('revert-2:prepare', 'prepareRevert', { directory, sessionID: 's1', messageID: 'u2' });
+      await s.call('revert-2:settle', 'settleRevert', { directory, transactionID: second.id, commit: true });
+      // A control lease (no view, no file action: at a cut before the removals their calls are left out, the parent stays
+      // pending and this lease is refused, and the replay must still stand).
+      await s.call('prompt-3', 'registerPrompt', { directory, sessionID: 's1', userMessageID: 'u3' });
+      const control = await s.attempt('control:begin', 'begin', { directory, sessionID: 's1', userMessageID: 'u3', messageID: 'u3-assistant', callID: 'c3', kind: 'control' });
+      if (control.ok) {
+        await s.call('control:claim', 'claimLease', { directory, token: control.value.token, kind: 'control' });
+        await s.call('control:finish', 'finish', { directory, token: control.value.token });
+      }
+      await s.call('child-2:register', 'registerChild', { directory, sessionID: 'k2', parentID: 's1', parentCallID: 'c3' });
+      await s.call('child-2:prompt', 'registerPrompt', { directory, sessionID: 'k2', userMessageID: 'k2-u1', parentID: 's1' });
+      await (await remove('removal-2', 'k2'))();
+      await s.attempt('revert-child-2', 'prepareRevert', { directory, sessionID: 'k2', messageID: 'k2-u1' });
+      const third = await s.call('revert-3:prepare', 'prepareRevert', { directory, sessionID: 's1', messageID: 'u3' });
+      await s.call('revert-3:settle', 'settleRevert', { directory, transactionID: third.id, commit: true });
+      await s.call('pending-after', 'pendingTransactions', { directory });
     },
   },
   {

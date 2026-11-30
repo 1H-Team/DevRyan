@@ -5,7 +5,9 @@
 //! committed index's `byPath`), `materializationTargets` in its preview
 //! form (`:1355-1373`), `fileRestoreSelection` and `fileRestoreProof`
 //! (`:2912-2998`) and the seam method `previewFileRestore` (`:2999-3002`)
-//! that reaches them.
+//! that reaches them; `fileRestoreProof`'s `inputs` and the selection's
+//! members are read by `settleRevert` and `prepareFileRestore`
+//! (`transactions.rs`, plan package L3h).
 //!
 //! `localeCompare` (the staged keys, the proof's rows) is ledger-core's
 //! root collation, which covers ASCII: a path outside it is refused with
@@ -352,7 +354,7 @@ fn map_set(map: &mut Vec<(JsStr, W)>, key: JsStr, value: W) {
 }
 
 /// `new Set()` of values, in insertion order (SameValueZero).
-fn set_add(set: &mut Vec<W>, value: W) {
+pub(super) fn set_add(set: &mut Vec<W>, value: W) {
     if !set
         .iter()
         .any(|known| super::super::same_value_zero(known, &value))
@@ -369,6 +371,12 @@ struct Targets {
     updates: Vec<(JsStr, W)>,
     rows: Vec<(String, W, W)>,
     document_ids: Vec<W>,
+}
+
+/// `fileRestoreSelection`'s answer: `{ members, operations }`.
+pub(super) struct Selection {
+    pub(super) members: Vec<W>,
+    pub(super) operations: Rc<Vec<W>>,
 }
 
 /// `fence(path)` of `materializationTargets`: true withholds the document
@@ -753,14 +761,14 @@ impl Ledger {
     }
 
     /// `fileRestoreSelection(repo, input)`: an async function resolving the
-    /// selected operations (`{ members, operations }`; the members are
-    /// walked as the JavaScript walks them and kept by nobody here).
-    fn file_restore_selection(
+    /// selected operations and the sessions of their lineage (`{ members,
+    /// operations }`, each a `Set` in insertion order).
+    pub(super) fn file_restore_selection(
         self: &Rc<Self>,
         ctx: &Ctx,
         repo: Option<Repo>,
         input: &W,
-    ) -> Promise<Rc<Vec<W>>, W> {
+    ) -> Promise<Rc<Selection>, W> {
         let (ctx, input) = (ctx.clone(), input.clone());
         async_fn(async move {
             let calls = input.get("calls");
@@ -855,18 +863,24 @@ impl Ledger {
             if operations.is_empty() {
                 return Err(change_error("mutation_history_unavailable", 409.0));
             }
-            Ok(Resolution::Value(Rc::new(operations)))
+            Ok(Resolution::Value(Rc::new(Selection {
+                members,
+                operations: Rc::new(operations),
+            })))
         })
     }
 
-    /// `fileRestoreProof(repo, input, operations)`: an async function
-    /// resolving `{ version: 1, digest }` (no inputs: a preview's).
-    fn file_restore_proof(
+    /// `fileRestoreProof(repo, input, operations, inputs = new Set())`: an
+    /// async function resolving `{ version: 1, digest }` (a preview's and
+    /// `prepareFileRestore`'s with no inputs, `settleRevert`'s with the
+    /// inputs its reconciliation found).
+    pub(super) fn file_restore_proof(
         self: &Rc<Self>,
         ctx: &Ctx,
         repo: &Repo,
         input: &W,
         operations: Rc<Vec<W>>,
+        inputs: Rc<HashSet<String>>,
     ) -> WPromise {
         let (ledger, ctx, repo, input) = (self.clone(), ctx.clone(), repo.clone(), input.clone());
         async_fn(async move {
@@ -1051,6 +1065,9 @@ impl Ledger {
             let mut rows = Vec::new();
             // port: for-of over an awaited value
             for (file, actual, after) in &sorted {
+                if super::under_input(file, &inputs) {
+                    return Err(change_error("restore_proof_stale", 409.0));
+                }
                 let published = current
                     .get(file)
                     .map_or(W::Undefined, |doc| doc.get("published"));
@@ -1125,13 +1142,17 @@ impl Ledger {
             body(move |ctx, repo| {
                 let (ledger, ctx, input) = (ledger.clone(), ctx.clone(), input.clone());
                 Ok(Resolution::Promise(async_fn(async move {
-                    let operations = ledger
+                    let selection = ledger
                         .file_restore_selection(&ctx, repo.clone(), &input)
                         .await?;
                     let repo = repo.expect("a selection without a ledger throws");
-                    Ok(Resolution::Promise(
-                        ledger.file_restore_proof(&ctx, &repo, &input, operations),
-                    ))
+                    Ok(Resolution::Promise(ledger.file_restore_proof(
+                        &ctx,
+                        &repo,
+                        &input,
+                        selection.operations.clone(),
+                        Rc::new(HashSet::new()),
+                    )))
                 })))
             }),
             LockedOptions {

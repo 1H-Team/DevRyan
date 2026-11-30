@@ -65,6 +65,8 @@ use crate::value::{JsError, Obj, W, is_safe_integer, to_js_string, to_number, tr
 mod leases;
 #[path = "restore.rs"]
 mod restore;
+#[path = "transactions.rs"]
+mod transactions;
 #[path = "views.rs"]
 mod views;
 
