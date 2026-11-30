@@ -1,0 +1,655 @@
+//! zustand's vanilla store (`zustand@5.0.15`, `esm/vanilla.mjs`, wrapped by its React `create`), as the store
+//! families of `packages/ui/src/sync` use it (package C4), and the machinery every store family shares: the store's
+//! state and listeners, the functions the module made (its exports, the store's API, the actions in its state, an
+//! unsubscribe it handed out) known by identity, the family's state as the recorder reads it (`{store, module}`), and
+//! seeding.
+//!
+//! The store as zustand writes it:
+//!
+//! ```js
+//! const setState = (partial, replace) => {
+//!   const nextState = typeof partial === "function" ? partial(state) : partial;
+//!   if (!Object.is(nextState, state)) {
+//!     const previousState = state;
+//!     state = (replace != null ? replace : typeof nextState !== "object" || nextState === null) ? nextState : Object.assign({}, state, nextState);
+//!     listeners.forEach((listener) => listener(state, previousState));
+//!   }
+//! };
+//! const subscribe = (listener) => { listeners.add(listener); return () => listeners.delete(listener); };
+//! ```
+//!
+//! The recorder's own listener is subscribed first, when the module loads (engine-ts.mjs `open`): every notification
+//! is a `notify` effect of the step that made it (`Ctx::notify`) before any listener the test subscribed (a port of
+//! its own, `subscriber@<n>`) is called. While a seed sets the state, the engine's listener is silent.
+//!
+//! A function the family's code reads from the state and calls (`get().setSessionPlanMode(...)`) is dispatched by
+//! identity: one of the module's own runs as ported; any other (a function the test put in the state) is called as
+//! the context calls a function, a port effect when it is one, else a refusal (`unplaced`).
+
+use std::collections::HashMap;
+
+use crate::ctx::Ctx;
+use crate::js::{Js, Kind, Obj, Props, Value, error, member, not_an_object, s, same_value_zero, spread_into, truthy, type_of};
+
+/// The members of the store's API, as the React hook carries them (`Object.assign(useBoundStore, api)`).
+pub const STORE_API: &[&str] = &["setState", "getState", "getInitialState", "subscribe"];
+
+/// What a function the module made runs.
+#[derive(Clone)]
+pub enum Callable {
+    /// The React hook (the store export itself): a component's call, which no step makes.
+    Hook,
+    /// A member of the store's API.
+    Api(&'static str),
+    /// An action in the store's state, by its path there (`setAttachment`, `actions.set`).
+    Action(&'static str),
+    /// A plain function export of the module.
+    Export(&'static str),
+    /// The function `subscribe` handed out (`() => listeners.delete(listener)`).
+    Unsubscribe(Value),
+}
+
+/// A listener of the store.
+#[derive(Clone)]
+enum Listener {
+    /// The recorder's own (the engine's `notify`).
+    Engine,
+    /// A function the test subscribed (a port, `subscriber@<n>`).
+    Test(Value),
+}
+
+/// One store: its state, its listeners, and every function the module made, by identity.
+pub struct Core {
+    /// The store export's name (`useSelectionStore`).
+    pub store: &'static str,
+    state: Value,
+    initial: Value,
+    listeners: Vec<Listener>,
+    hook: Obj,
+    functions: HashMap<u64, (Obj, Callable)>,
+    exports: Vec<(&'static str, Obj)>,
+}
+
+/// A function object the module made, named as JavaScript names it.
+fn function(name: &str) -> Obj {
+    Obj::new(Kind::Function { name: s(name), port: None }, Props::default())
+}
+
+impl Core {
+    /// A store module loading: the hook and its API, and the plain function exports (in module order).
+    pub fn new(store: &'static str, exports: &[&'static str]) -> Core {
+        let hook = function("useBoundStore");
+        let mut core = Core {
+            store,
+            state: Value::Undefined,
+            initial: Value::Undefined,
+            listeners: vec![Listener::Engine],
+            hook: hook.clone(),
+            functions: HashMap::new(),
+            exports: Vec::new(),
+        };
+        core.functions.insert(hook.id(), (hook.clone(), Callable::Hook));
+        for name in STORE_API {
+            let api = function(name);
+            core.functions.insert(api.id(), (api.clone(), Callable::Api(name)));
+            hook.borrow_mut().props.set(s(name), Value::Object(api));
+        }
+        for name in exports {
+            let made = function(name);
+            core.functions.insert(made.id(), (made.clone(), Callable::Export(name)));
+            core.exports.push((name, made));
+        }
+        core
+    }
+
+    /// An action of the state (`path`: where it sits, `name`: its function name), made once as the module makes it.
+    pub fn action(&mut self, path: &'static str, name: &str) -> Value {
+        let made = function(name);
+        self.functions.insert(made.id(), (made.clone(), Callable::Action(path)));
+        Value::Object(made)
+    }
+
+    /// The state the module made at load (`createState(...)`), which is also the initial state.
+    pub fn init(&mut self, state: Value) {
+        self.initial = state.clone();
+        self.state = state;
+    }
+
+    /// `getInitialState()`.
+    pub fn initial(&self) -> Value {
+        self.initial.clone()
+    }
+
+    /// `getState()`.
+    pub fn state(&self) -> Value {
+        self.state.clone()
+    }
+
+    /// What the module exports under `name`: the store (the hook) or a plain function export.
+    pub fn export(&self, name: &str) -> Option<Value> {
+        if name == self.store {
+            return Some(Value::Object(self.hook.clone()));
+        }
+        self.exports
+            .iter()
+            .find(|(export, _)| *export == name)
+            .map(|(_, made)| Value::Object(made.clone()))
+    }
+
+    /// What a function is, when the module made it.
+    pub fn callable(&self, function: &Obj) -> Option<Callable> {
+        self.functions.get(&function.id()).map(|(_, callable)| callable.clone())
+    }
+
+    /// Whether a listener the test subscribed is still subscribed (a seed would call it).
+    pub fn test_listeners(&self) -> usize {
+        self.listeners.iter().filter(|listener| matches!(listener, Listener::Test(_))).count()
+    }
+
+    /// `setState(partial, replace)` with `partial` already applied (`nextState`).
+    pub fn set(&mut self, ctx: &mut Ctx<'_>, next: Value, replace: &Value) -> Js<()> {
+        if same_value(&next, &self.state) && !crate::plant::on("store-set-same-notifies") {
+            return Ok(());
+        }
+        let previous = self.state.clone();
+        let whole = if replace.is_nullish() {
+            !matches!(&next, Value::Object(object) if !object.is_function())
+        } else {
+            truthy(replace)
+        };
+        self.state = if whole || crate::plant::on("store-set-replaces") {
+            next
+        } else {
+            Value::Object(assign(&previous, &next)?)
+        };
+        self.notify(ctx, &previous)
+    }
+
+    /// `setState(updater)` where the updater is the module's own (`set((s) => ...)`).
+    pub fn update(&mut self, ctx: &mut Ctx<'_>, updater: impl FnOnce(&Value) -> Js) -> Js<()> {
+        let next = updater(&self.state)?;
+        self.set(ctx, next, &Value::Undefined)
+    }
+
+    /// `listeners.forEach((listener) => listener(state, previousState))`: the engine's own first, then the test's.
+    fn notify(&mut self, ctx: &mut Ctx<'_>, previous: &Value) -> Js<()> {
+        let mut listeners = self.listeners.clone();
+        if crate::plant::on("store-listeners-reversed") {
+            listeners.reverse();
+        }
+        for listener in listeners {
+            let state = self.state.clone();
+            match listener {
+                Listener::Engine => {
+                    if crate::plant::on("store-notify-skipped") {
+                        continue;
+                    }
+                    let shown = if crate::plant::on("store-notify-previous-is-state") {
+                        state.clone()
+                    } else {
+                        previous.clone()
+                    };
+                    ctx.notify(&state, &shown)?;
+                    if crate::plant::on("store-notify-doubled") {
+                        ctx.notify(&state, &shown)?;
+                    }
+                }
+                Listener::Test(function) => {
+                    ctx.call(&function, &[state, previous.clone()], "listener")?;
+                }
+            }
+        }
+        Ok(())
+    }
+
+    /// A seed's `setState(state, true)`: the state replaced, no notification (the engine's listener is silent and
+    /// no listener of the test is left: the runner refuses a seed while one is).
+    pub fn seed(&mut self, state: Value) {
+        self.state = state;
+    }
+
+    /// `subscribe(listener)`: added once (a Set), and the function that removes it.
+    fn subscribe(&mut self, listener: Value) -> Value {
+        let known = self
+            .listeners
+            .iter()
+            .any(|item| matches!(item, Listener::Test(value) if same_value_zero(value, &listener)));
+        if !known {
+            self.listeners.push(Listener::Test(listener.clone()));
+        }
+        let made = function("");
+        self.functions.insert(made.id(), (made.clone(), Callable::Unsubscribe(listener)));
+        Value::Object(made)
+    }
+
+    /// The handed-out `() => listeners.delete(listener)`.
+    fn unsubscribe(&mut self, listener: &Value) -> bool {
+        match self
+            .listeners
+            .iter()
+            .position(|item| matches!(item, Listener::Test(value) if same_value_zero(value, listener)))
+        {
+            Some(at) if !crate::plant::on("store-unsubscribe-kept") => {
+                self.listeners.remove(at);
+                true
+            }
+            _ => false,
+        }
+    }
+
+    /// A call of the store's API.
+    pub fn api(&mut self, ctx: &mut Ctx<'_>, name: &str, args: &[Value]) -> Js {
+        let first = args.first().cloned().unwrap_or(Value::Undefined);
+        match name {
+            "getState" => Ok(self.state.clone()),
+            "getInitialState" => Ok(self.initial.clone()),
+            "subscribe" => Ok(self.subscribe(first)),
+            "setState" => {
+                let replace = args.get(1).cloned().unwrap_or(Value::Undefined);
+                // `typeof partial === "function"`: the test's updater (a port, `updater`), called with the state.
+                let next = if matches!(&first, Value::Object(object) if object.is_function()) {
+                    let state = self.state.clone();
+                    ctx.call(&first, &[state], "partial")?
+                } else {
+                    first
+                };
+                self.set(ctx, next, &replace)?;
+                Ok(Value::Undefined)
+            }
+            _ => Ok(Value::Undefined),
+        }
+    }
+}
+
+/// `Object.is(left, right)`.
+fn same_value(left: &Value, right: &Value) -> bool {
+    match (left, right) {
+        (Value::Number(a), Value::Number(b)) => (a.is_nan() && b.is_nan()) || (a == b && a.is_sign_negative() == b.is_sign_negative()),
+        _ => crate::js::strict_equals(left, right),
+    }
+}
+
+/// `Object.assign({}, state, nextState)`: own enumerable members, `state`'s then `nextState`'s, each a [[Set]] on a
+/// fresh plain object. A member named `__proto__` would set the prototype: not reproduced.
+fn assign(state: &Value, next: &Value) -> Js<Obj> {
+    let mut props = Props::default();
+    for source in [state, next] {
+        if let Value::Object(object) = source
+            && object.borrow().props.has(&s("__proto__"))
+        {
+            return Err(error("TypeError", "client-engine: Object.assign of a __proto__ member is not reproduced"));
+        }
+        spread_into(&mut props, source);
+    }
+    Ok(Obj::new(Kind::Object(crate::js::Proto::Object), props))
+}
+
+/// A store family: its module's own code, beside the store `Core` holds.
+pub trait StoreFamily: Sized + 'static {
+    /// The store export.
+    const STORE: &'static str;
+    /// The plain function exports besides the store, in module order.
+    const EXPORTS: &'static [&'static str];
+    /// The module state bindings the port map names (`moduleState.bindings`), in its order.
+    const BINDINGS: &'static [&'static str];
+    /// The `let` bindings among them (a seed assigns these; the `const` ones are brought in place).
+    const LET_BINDINGS: &'static [&'static str];
+
+    /// The module loads: its bindings, and the store's initial state (through `core.action` and `core.init`).
+    fn load(core: &mut Core) -> Self;
+    /// The module state bindings' values, in `BINDINGS` order.
+    fn bindings(&self) -> Vec<Value>;
+    /// A seed assigns a `let` binding.
+    fn assign(&mut self, name: &str, value: Value);
+    /// An action of the state (by its path) or a plain export (by name) runs.
+    fn run(unit: &mut Unit<Self>, ctx: &mut Ctx<'_>, callable: &Callable, args: &[Value]) -> Js;
+}
+
+/// A unit of a store family: the module's bindings and its store.
+pub struct Unit<F: StoreFamily> {
+    pub family: F,
+    pub core: Core,
+}
+
+impl<F: StoreFamily> Unit<F> {
+    pub fn load() -> Unit<F> {
+        let mut core = Core::new(F::STORE, F::EXPORTS);
+        let family = F::load(&mut core);
+        Unit { family, core }
+    }
+
+    /// Calls a function: the module's own as ported (`None` for one the module did not make).
+    pub fn invoke(&mut self, ctx: &mut Ctx<'_>, function: &Obj, args: &[Value]) -> Option<Js> {
+        let callable = self.core.callable(function)?;
+        Some(match &callable {
+            Callable::Hook => Err(ctx.refuse("a call of the store's React hook, which the Rust runner does not render".into())),
+            Callable::Api(name) => self.core.api(ctx, name, args),
+            Callable::Unsubscribe(listener) => Ok(Value::Bool(self.core.unsubscribe(listener))),
+            Callable::Action(_) | Callable::Export(_) => F::run(self, ctx, &callable, args),
+        })
+    }
+
+    /// `get().<key>(...args)`: the member of the current state, called (`expression`: the source's callee).
+    pub fn call_state(&mut self, ctx: &mut Ctx<'_>, key: &str, args: &[Value], expression: &str) -> Js {
+        let state = self.core.state();
+        let callee = member(&state, &s(key)).ok_or_else(|| not_an_object(&state, expression))?;
+        if let Value::Object(function) = &callee
+            && let Some(result) = self.invoke(ctx, function, args)
+        {
+            return result;
+        }
+        ctx.call(&callee, args, expression)
+    }
+}
+
+/// What the runner asks of a store family's unit.
+pub trait StoreInstance {
+    /// The store export's name.
+    fn store(&self) -> &'static str;
+    /// What the module exports under `name` (a function export or the store), as the namespace holds it.
+    fn export(&self, name: &str) -> Option<Value>;
+    /// The family's state as the recorder reads it: `{store: getState(), module: {binding: value}}`, a fresh root.
+    fn state(&self) -> Value;
+    /// The `let` bindings of the module state.
+    fn let_bindings(&self) -> &'static [&'static str];
+    /// Calls a function the module made (`None`: no function of this unit's module).
+    fn invoke(&mut self, ctx: &mut Ctx<'_>, function: &Obj, args: &[Value]) -> Option<Js>;
+    /// How many listeners the test subscribed and did not remove.
+    fn test_listeners(&self) -> usize;
+    /// Whether the module made this function (engine code, not one the test handed in).
+    fn owns(&self, function: &Obj) -> bool;
+    /// A seed: the `let` bindings assigned from `module` (its own members), then the store's state replaced by
+    /// `store` (its functions the module's own where the live state has one: engine-ts.mjs `keepLive`), silently.
+    fn seed(&mut self, store: Option<Value>, module: Option<Value>);
+}
+
+impl<F: StoreFamily> StoreInstance for Unit<F> {
+    fn store(&self) -> &'static str {
+        F::STORE
+    }
+
+    fn export(&self, name: &str) -> Option<Value> {
+        self.core.export(name)
+    }
+
+    fn state(&self) -> Value {
+        let mut members = vec![(s("store"), self.core.state())];
+        if !F::BINDINGS.is_empty() {
+            let values = self.family.bindings();
+            let module = Obj::object_from(F::BINDINGS.iter().zip(values).map(|(name, value)| (s(name), value)).collect());
+            members.push((s("module"), Value::Object(module)));
+        }
+        Value::Object(Obj::object_from(members))
+    }
+
+    fn let_bindings(&self) -> &'static [&'static str] {
+        F::LET_BINDINGS
+    }
+
+    fn invoke(&mut self, ctx: &mut Ctx<'_>, function: &Obj, args: &[Value]) -> Option<Js> {
+        Unit::invoke(self, ctx, function, args)
+    }
+
+    fn test_listeners(&self) -> usize {
+        self.core.test_listeners()
+    }
+
+    fn owns(&self, function: &Obj) -> bool {
+        self.core.callable(function).is_some()
+    }
+
+    fn seed(&mut self, store: Option<Value>, module: Option<Value>) {
+        if let Some(Value::Object(module)) = module {
+            for name in F::LET_BINDINGS {
+                let value = module.borrow().props.get(&s(name)).cloned();
+                if let Some(value) = value
+                    && !crate::plant::on("store-seed-lets-unassigned")
+                {
+                    self.family.assign(name, value);
+                }
+            }
+        }
+        if let Some(Value::Object(made)) = store
+            && !made.is_function()
+        {
+            keep_live(&made, &self.core.state(), 1);
+            self.core.seed(Value::Object(made));
+        }
+    }
+}
+
+/// engine-ts.mjs `keepLive`: a member that is a function where the live state has a function is the live one (the
+/// store's actions, and its action groups' one level down).
+fn keep_live(made: &Obj, live: &Value, depth: u32) {
+    let Value::Object(live) = live else { return };
+    for (key, value) in crate::js::own_entries(made) {
+        let current = member(&Value::Object(live.clone()), &key).unwrap_or(Value::Undefined);
+        match (&value, &current) {
+            (Value::Object(given), Value::Object(own)) if given.is_function() && own.is_function() => {
+                made.borrow_mut().props.set(key, current.clone());
+            }
+            (Value::Object(given), _) if depth > 0 && !given.is_function() => keep_live(given, &current, depth - 1),
+            _ => {}
+        }
+    }
+}
+
+// ---------------------------------------------------------------- Map and Set, as the stores use them
+
+/// The Map `value` is (`expression`: the source's, for the engine's TypeError on `null` and `undefined`).
+pub fn map_of(value: &Value, method: &str, expression: &str) -> Js<Obj> {
+    match value {
+        Value::Undefined | Value::Null => Err(not_an_object(value, expression)),
+        Value::Object(object) if matches!(object.borrow().kind, Kind::Map(_)) => Ok(object.clone()),
+        other => Err(error(
+            "TypeError",
+            &format!("client-engine: {expression}.{method} on a {} is not reproduced", type_of(other)),
+        )),
+    }
+}
+
+fn set_of(value: &Value, method: &str, expression: &str) -> Js<Obj> {
+    match value {
+        Value::Undefined | Value::Null => Err(not_an_object(value, expression)),
+        Value::Object(object) if matches!(object.borrow().kind, Kind::Set(_)) => Ok(object.clone()),
+        other => Err(error(
+            "TypeError",
+            &format!("client-engine: {expression}.{method} on a {} is not reproduced", type_of(other)),
+        )),
+    }
+}
+
+/// A Map key or Set member as it is stored: -0 becomes +0 (`-0 + 0` is `+0`; every other number is itself).
+fn positive_zero(value: Value) -> Value {
+    match value {
+        Value::Number(number) => Value::Number(number + 0.0),
+        other => other,
+    }
+}
+
+/// `map.get(key)`.
+pub fn map_get(map: &Value, key: &Value, expression: &str) -> Js {
+    let map = map_of(map, "get", expression)?;
+    let data = map.borrow();
+    let Kind::Map(entries) = &data.kind else {
+        unreachable!("map_of checked the kind")
+    };
+    Ok(entries
+        .iter()
+        .find(|(known, _)| same_value_zero(known, key))
+        .map_or(Value::Undefined, |(_, value)| value.clone()))
+}
+
+/// `map?.get(key)`.
+pub fn map_get_opt(map: &Value, key: &Value, expression: &str) -> Js {
+    if map.is_nullish() {
+        Ok(Value::Undefined)
+    } else {
+        map_get(map, key, expression)
+    }
+}
+
+/// `map.has(key)`.
+pub fn map_has(map: &Value, key: &Value, expression: &str) -> Js<bool> {
+    let map = map_of(map, "has", expression)?;
+    let data = map.borrow();
+    let Kind::Map(entries) = &data.kind else {
+        unreachable!("map_of checked the kind")
+    };
+    Ok(entries.iter().any(|(known, _)| same_value_zero(known, key)))
+}
+
+/// `map.set(key, value)` (an existing key keeps its place; -0 is stored as +0).
+pub fn map_set(map: &Value, key: Value, value: Value, expression: &str) -> Js<()> {
+    let map = map_of(map, "set", expression)?;
+    let key = positive_zero(key);
+    let mut data = map.borrow_mut();
+    let Kind::Map(entries) = &mut data.kind else {
+        unreachable!("map_of checked the kind")
+    };
+    match entries.iter_mut().find(|(known, _)| same_value_zero(known, &key)) {
+        Some(entry) => entry.1 = value,
+        None => entries.push((key, value)),
+    }
+    Ok(())
+}
+
+/// `map.delete(key)`.
+pub fn map_delete(map: &Value, key: &Value, expression: &str) -> Js<bool> {
+    let map = map_of(map, "delete", expression)?;
+    let mut data = map.borrow_mut();
+    let Kind::Map(entries) = &mut data.kind else {
+        unreachable!("map_of checked the kind")
+    };
+    match entries.iter().position(|(known, _)| same_value_zero(known, key)) {
+        Some(at) => {
+            entries.remove(at);
+            Ok(true)
+        }
+        None => Ok(false),
+    }
+}
+
+/// `map.size`.
+pub fn map_size(map: &Value, expression: &str) -> Js<usize> {
+    let map = map_of(map, "size", expression)?;
+    let data = map.borrow();
+    let Kind::Map(entries) = &data.kind else {
+        unreachable!("map_of checked the kind")
+    };
+    Ok(entries.len())
+}
+
+/// `[...map.entries()]`: the entries as they are now (what the stores do to a Map while iterating it, deleting the
+/// entry just visited, is what a snapshot gives).
+pub fn map_entries(map: &Value, expression: &str) -> Js<Vec<(Value, Value)>> {
+    let map = map_of(map, "entries", expression)?;
+    let data = map.borrow();
+    let Kind::Map(entries) = &data.kind else {
+        unreachable!("map_of checked the kind")
+    };
+    Ok(entries.clone())
+}
+
+/// `new Map()`.
+pub fn new_map() -> Value {
+    Value::Object(Obj::new(Kind::Map(Vec::new()), Props::default()))
+}
+
+/// `new Map(source)` for a Map (its entries copied), `undefined` or `null` (empty); any other source is not
+/// reproduced (no store copies one).
+pub fn copy_map(source: &Value, expression: &str) -> Js {
+    if source.is_nullish() {
+        return Ok(new_map());
+    }
+    let entries = match source {
+        Value::Object(object) => match &object.borrow().kind {
+            Kind::Map(entries) => Some(entries.clone()),
+            _ => None,
+        },
+        _ => None,
+    };
+    match entries {
+        Some(entries) => Ok(Value::Object(Obj::new(Kind::Map(entries), Props::default()))),
+        None => Err(error(
+            "TypeError",
+            &format!("client-engine: new Map({expression}) of a {} is not reproduced", type_of(source)),
+        )),
+    }
+}
+
+/// `set.has(value)`.
+pub fn set_has(set: &Value, value: &Value, expression: &str) -> Js<bool> {
+    let set = set_of(set, "has", expression)?;
+    let data = set.borrow();
+    let Kind::Set(values) = &data.kind else {
+        unreachable!("set_of checked the kind")
+    };
+    Ok(values.iter().any(|known| same_value_zero(known, value)))
+}
+
+/// `set.add(value)`.
+pub fn set_add(set: &Value, value: Value, expression: &str) -> Js<()> {
+    let set = set_of(set, "add", expression)?;
+    let value = positive_zero(value);
+    let mut data = set.borrow_mut();
+    let Kind::Set(values) = &mut data.kind else {
+        unreachable!("set_of checked the kind")
+    };
+    if !values.iter().any(|known| same_value_zero(known, &value)) {
+        values.push(value);
+    }
+    Ok(())
+}
+
+/// `set.delete(value)`.
+pub fn set_delete(set: &Value, value: &Value, expression: &str) -> Js<bool> {
+    let set = set_of(set, "delete", expression)?;
+    let mut data = set.borrow_mut();
+    let Kind::Set(values) = &mut data.kind else {
+        unreachable!("set_of checked the kind")
+    };
+    match values.iter().position(|known| same_value_zero(known, value)) {
+        Some(at) => {
+            values.remove(at);
+            Ok(true)
+        }
+        None => Ok(false),
+    }
+}
+
+/// `new Set()`.
+pub fn new_set() -> Value {
+    Value::Object(Obj::new(Kind::Set(Vec::new()), Props::default()))
+}
+
+/// `new Set(source)` for a Set (its values copied), `undefined` or `null`; any other source is not reproduced.
+pub fn copy_set(source: &Value, expression: &str) -> Js {
+    if source.is_nullish() {
+        return Ok(new_set());
+    }
+    let values = match source {
+        Value::Object(object) => match &object.borrow().kind {
+            Kind::Set(values) => Some(values.clone()),
+            _ => None,
+        },
+        _ => None,
+    };
+    match values {
+        Some(values) => Ok(Value::Object(Obj::new(Kind::Set(values), Props::default()))),
+        None => Err(error(
+            "TypeError",
+            &format!("client-engine: new Set({expression}) of a {} is not reproduced", type_of(source)),
+        )),
+    }
+}
+
+/// A fresh plain object of these members (an object literal).
+pub fn record(members: &[(&str, Value)]) -> Value {
+    Value::Object(Obj::object_from(members.iter().map(|(key, value)| (s(key), value.clone())).collect()))
+}
+
+/// `state.<key>` (a member read of the state or of what it holds; `expression` for the TypeError).
+pub fn read(base: &Value, key: &str, expression: &str) -> Js {
+    member(base, &s(key)).ok_or_else(|| not_an_object(base, expression))
+}

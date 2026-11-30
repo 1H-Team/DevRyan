@@ -32,25 +32,41 @@
 //! they throw is the case's `outside`. A unit keeps its family instance (its
 //! module state) from case to case, as a module does in file order.
 //!
+//! A store family (package C4) adds engine-ts.mjs's stateful half: `seed`
+//! (the recorded entry state brought in place: `const` module containers
+//! reconciled where the module holds them, `let` bindings assigned, the
+//! store's state replaced with the module's own actions kept, silently), the
+//! entry state taken before the first input (its binds), each step's `state`
+//! and `stateChanges`, the end state (a `late` input finds the state the test
+//! ended with), notifications as `notify` effects `{state, previous}` bound by
+//! group position, the store's ports (`setState`'s function `updater`,
+//! `subscribe`'s `subscriber@<n>`), entries resolved as `resolveEntry` does
+//! (an export, the store's API, `<store>.<action>`, `<store>.<group>.<action>`,
+//! handed-out engine code by its bound name `<entry>#<n>`) and `callback`
+//! inputs calling a function the module made.
+//!
 //! What it refuses, loudly: a family it does not implement (`open`), a
-//! family whose descriptor gives it other ports or injected ports than its
-//! Rust port takes, a store, other module state, a planted TypeScript copy or
-//! load-time port data (`open` fails), a `seed`, a promise as a port's answer,
-//! a call of a function no port declares, an object handed in where the port
-//! map has an injected port, and any input but a call of an
-//! export: a `new`, a `get`, a timer firing, a settle, a callback, an input
-//! nested in a port call (the step halts `unplaced`, which the replayer counts
-//! as inconclusive, never as reproduced).
+//! family whose descriptor gives it other ports, injected ports, store or
+//! module state than its Rust port has, a planted TypeScript copy or
+//! load-time port data (`open` fails), a `seed` of a family without state, a
+//! promise as a port's answer, a call of a function no port declares, an
+//! object handed in where the port map has an injected port, a callback whose
+//! target the module did not make (`rebuild`), a seed while a listener of an
+//! earlier case is subscribed (`rebuild`), and a `new`, a `get`, a timer
+//! firing, a settle, a callback of a family without a store, an input nested
+//! in a port call (the step halts `unplaced`, which the replayer counts as
+//! inconclusive, never as reproduced).
 
 use std::collections::{HashMap, HashSet};
 
 use devryan_client_engine::ctx::{Ctx, Halted, Host, Jobs, Quiet};
+use devryan_client_engine::families::store::{STORE_API, StoreInstance};
 use devryan_client_engine::families::{FAMILIES, Family, Instance, family};
 use devryan_client_engine::js::{Js, Kind, Obj, Props, Str, Value};
 use devryan_client_engine::plant;
 use devryan_client_engine::toys::TOYS;
 
-use crate::codec::{Snapshot, at_path, changed_paths, emit_slots, identity_paths, paths_value, rebuild, snapshot};
+use crate::codec::{Part, Snapshot, at_path, changed_paths, emit_slots, identity_paths, paths_value, rebuild, snapshot};
 use crate::json::Json;
 
 pub const PROTOCOL: f64 = 5.0;
@@ -102,12 +118,16 @@ struct Record {
     group: Option<usize>,
     opened_at: Option<usize>,
     returned_at: Option<usize>,
-    /// Value slots taken: `args`, then `returns` or `throws`, `after`, `changes` (the end writes them in this order).
+    /// Value slots taken: `args` and a callback's `target`, then `returns` or `throws`, `after`, `changes`, and a
+    /// stateful family's `state` and `stateChanges` (the end writes them in this order).
     args: Option<Snapshot>,
+    target: Option<Snapshot>,
     returns: Option<Snapshot>,
     throws: Option<Snapshot>,
     after: Option<Snapshot>,
     changes: Option<Snapshot>,
+    state: Option<Snapshot>,
+    state_changes: Option<Snapshot>,
 }
 
 /// One observable of a group, its values taken when it was made.
@@ -123,6 +143,9 @@ struct Effect {
     answer: Option<Snapshot>,
     throws: Option<Snapshot>,
     value: Option<Snapshot>,
+    /// A store notification's state and previous state.
+    state: Option<Snapshot>,
+    previous: Option<Snapshot>,
 }
 
 struct Group {
@@ -152,6 +175,12 @@ struct Case {
     injected: HashMap<u64, Str>,
     /// What was made while no step of the case was open (what a continuation threw, uncaught).
     outside: Vec<Json>,
+    /// Engine code a step handed the test, by the name later steps call it by (`<entry>#<n>`), and what a step's
+    /// entry read on the way (engine-ts.mjs `kase.names`).
+    names: HashMap<String, Value>,
+    /// A stateful family's entry state (taken before the first input, after a seed) and end state.
+    entry: Option<Snapshot>,
+    end: Option<Snapshot>,
 }
 
 struct Unit {
@@ -196,7 +225,7 @@ impl Runner {
             "case" | "seed" | "step" | "end" | "close" => match unit {
                 Some(id) if self.units.contains_key(&id) => match op.as_str() {
                     "case" => self.open_case(id),
-                    "seed" => fail("the Rust runner seeds no state: no family it implements is stateful"),
+                    "seed" => self.seed(id, request),
                     "step" => self.step(id, request.get("step").unwrap_or(&Json::Null)),
                     "end" => self.end(id),
                     _ => {
@@ -225,25 +254,48 @@ impl Runner {
             };
         };
         // The port map's descriptor must agree with what the Rust family is: exactly the module ports it calls,
-        // exactly the injected ports it takes (each a function at a key of an argument, no other flag), no store,
-        // exactly the module state it keeps.
-        let mut injected = Vec::new();
+        // exactly the injected ports it takes (each a function at a key of an argument, no other flag; a store
+        // family's `updater` and `subscriber` ports besides, as replay.mjs familyDescriptor declares them), exactly the
+        // store it keeps, exactly the module state it keeps.
+        type Item = (String, i64, Option<String>, String, bool, bool);
+        let mut injected: Vec<Item> = Vec::new();
         for item in descriptor.get("injected").and_then(Json::as_array).unwrap_or_default() {
-            let plain = matches!(item, Json::Object(members) if members.iter().all(|(key, _)| ["entry", "arg", "key", "name", "reason"].contains(&String::from_utf16_lossy(key).as_str())));
-            match (item.text("entry"), item.integer("arg"), item.text("key"), item.text("name")) {
-                (Some(entry), Some(arg), Some(key), Some(port)) if plain => injected.push((entry, arg, key, port)),
+            let known = matches!(item, Json::Object(members) if members.iter().all(|(key, _)| ["entry", "arg", "key", "name", "reason", "onlyFunction", "perStep"].contains(&String::from_utf16_lossy(key).as_str())));
+            match (item.text("entry"), item.integer("arg"), item.text("name")) {
+                (Some(entry), Some(arg), Some(port)) if known => injected.push((
+                    entry,
+                    arg,
+                    item.text("key"),
+                    port,
+                    item.get("onlyFunction").is_some_and(Json::is_true),
+                    item.get("perStep").is_some_and(Json::is_true),
+                )),
                 _ => {
                     return fail(format!(
-                        "the port map gives {name} an injected port the Rust runner does not hand in (one without an entry, argument, key and name, or with other flags): the port map and the port disagree"
+                        "the port map gives {name} an injected port the Rust runner does not hand in (one without an entry, argument and name, or with other flags): the port map and the port disagree"
                     ));
                 }
             }
         }
-        let mut wanted_injected: Vec<(String, i64, String, String)> = family
+        let mut wanted_injected: Vec<Item> = family
             .injected
             .iter()
-            .map(|item| (item.entry.to_owned(), item.arg as i64, item.key.to_owned(), item.name.to_owned()))
+            .map(|item| {
+                (
+                    item.entry.to_owned(),
+                    item.arg as i64,
+                    Some(item.key.to_owned()),
+                    item.name.to_owned(),
+                    false,
+                    false,
+                )
+            })
             .collect();
+        if let Some(store) = family.store {
+            wanted_injected.push((format!("{store}.setState"), 0, None, "updater".into(), true, false));
+            wanted_injected.push((format!("{store}.subscribe"), 0, None, "subscriber".into(), true, true));
+            wanted_injected.push((format!("{store}.subscribe"), 1, None, "subscriber.listener".into(), true, true));
+        }
         wanted_injected.sort();
         injected.sort();
         if injected != wanted_injected {
@@ -269,8 +321,12 @@ impl Runner {
                 "the port map gives {name} the module ports {given:?}, its Rust port calls {wanted:?}: the port map and the port disagree"
             ));
         }
-        if descriptor.get("store").is_some() {
-            return fail(format!("the port map gives {name} a store, which its Rust port does not keep"));
+        if descriptor.text("store").as_deref() != family.store {
+            return fail(format!(
+                "the port map gives {name} the store {:?}, its Rust port keeps {:?}",
+                descriptor.text("store"),
+                family.store
+            ));
         }
         let bindings: Vec<String> = descriptor
             .get("moduleState")
@@ -344,8 +400,46 @@ impl Runner {
             port_calls: 0,
             injected: HashMap::new(),
             outside: Vec::new(),
+            names: HashMap::new(),
+            entry: None,
+            end: None,
         });
         Answer::Ok(vec![("between", Json::Array(Vec::new()))])
+    }
+
+    /// engine-ts.mjs `seed`: before the case's first step, the recorded entry state brought in place (its `const`
+    /// bindings' containers reconciled, its `let` bindings assigned, the store's state replaced with the module's own
+    /// actions kept), then the entry state taken. What cannot be seeded halts the case (`rebuild`, inconclusive).
+    fn seed(&mut self, id: i64, request: &Json) -> Answer {
+        let Some(unit) = self.units.get_mut(&id) else { return fail("no unit") };
+        let name = unit.family.name;
+        let Some(case) = unit.case.as_mut() else { return fail("no case is open") };
+        let Some(store) = unit.instance.store() else {
+            return fail(format!("{name} has no state to seed"));
+        };
+        if !case.records.is_empty() || case.entry.is_some() {
+            return fail("a case is seeded before its first step");
+        }
+        for text in request.get("strings").and_then(Json::as_array).unwrap_or_default() {
+            match text {
+                Json::String(text) => case.strings.push(text.clone()),
+                _ => return fail("a string table entry that is no string"),
+            }
+        }
+        let tree = match expand(request.get("state").unwrap_or(&Json::Null), &case.strings) {
+            Ok(tree) => tree,
+            Err(error) => return fail(error),
+        };
+        if let Err(detail) = seed_state(case, store, &tree) {
+            case.halt = Some(Halt {
+                step: None,
+                check: "rebuild",
+                detail: format!("the recorded entry state could not be seeded: {detail}"),
+            });
+            return Answer::Ok(vec![("seeded", Json::Bool(false))]);
+        }
+        take_entry(case, store, request.get("bind").and_then(Json::as_array).unwrap_or_default());
+        Answer::Ok(vec![("seeded", Json::Bool(true))])
     }
 
     fn step(&mut self, id: i64, message: &Json) -> Answer {
@@ -363,6 +457,16 @@ impl Runner {
         let names = Names { ports: port_names, unordered };
         if let Some(halt) = &case.halt {
             return Answer::Ok(vec![("halted", halt.json()), ("skipped", Json::Bool(true))]);
+        }
+        // A stateful family's entry state is taken when the first input comes (after a seed, if any); an input that
+        // came after the test ended (`late`) finds the end state where the test left it.
+        if let Some(store) = instance.store() {
+            if !plant::on("runner-entry-at-end") {
+                take_entry(case, store, message.get("entryBind").and_then(Json::as_array).unwrap_or_default());
+            }
+            if message.get("late").is_some_and(Json::is_true) && case.end.is_none() {
+                case.end = Some(snapshot(&store.state()));
+            }
         }
         for text in message.get("strings").and_then(Json::as_array).unwrap_or_default() {
             match text {
@@ -400,10 +504,13 @@ impl Runner {
             opened_at: None,
             returned_at: None,
             args: None,
+            target: None,
             returns: None,
             throws: None,
             after: None,
             changes: None,
+            state: None,
+            state_changes: None,
         };
         case.records.push(record);
         let index = case.records.len() - 1;
@@ -450,16 +557,39 @@ impl Runner {
     fn end(&mut self, id: i64) -> Answer {
         let Some(unit) = self.units.get_mut(&id) else { return fail("no unit") };
         let Some(mut case) = unit.case.take() else { return fail("no case is open") };
+        // A stateful family's entry state (if no input came) and end state, unless the case halted.
+        if let Some(store) = unit.instance.store()
+            && case.halt.is_none()
+        {
+            take_entry(&mut case, store, &[]);
+            if case.end.is_none() && !plant::on("runner-end-state-skipped") {
+                case.end = Some(snapshot(&store.state()));
+            }
+        }
         case.records.sort_by_key(|record| record.n);
-        // One identity scope (codec emitSlots), in the TypeScript engine's order: each step's input arguments, then
-        // its returns or throws, after and changes (the families have no entry state, effects, end state or timers).
+        // One identity scope (codec emitSlots), in the TypeScript engine's order: the entry state; each step's input
+        // arguments and callback target, then its returns or throws, after, changes, state and change set of state;
+        // every group's effects; the end state.
         let mut slots: Vec<&Snapshot> = Vec::new();
-        let mut places: Vec<[Option<usize>; 5]> = Vec::new();
+        let entry_place = case.entry.as_ref().map(|entry| {
+            slots.push(entry);
+            slots.len() - 1
+        });
+        let mut places: Vec<[Option<usize>; 8]> = Vec::new();
         for record in &case.records {
-            let mut place = [None; 5];
-            for (at, slot) in [&record.args, &record.returns, &record.throws, &record.after, &record.changes]
-                .into_iter()
-                .enumerate()
+            let mut place = [None; 8];
+            for (at, slot) in [
+                &record.args,
+                &record.target,
+                &record.returns,
+                &record.throws,
+                &record.after,
+                &record.changes,
+                &record.state,
+                &record.state_changes,
+            ]
+            .into_iter()
+            .enumerate()
             {
                 if let Some(slot) = slot {
                     place[at] = Some(slots.len());
@@ -469,14 +599,22 @@ impl Runner {
             places.push(place);
         }
         // Then every group's effects, in order, each one's values in its key order (the TypeScript engine's order).
-        let mut effect_places: Vec<Vec<[Option<usize>; 5]>> = Vec::new();
+        let mut effect_places: Vec<Vec<[Option<usize>; 7]>> = Vec::new();
         for group in &case.groups {
             let mut list = Vec::new();
             for effect in &group.effects {
-                let mut place = [None; 5];
-                for (at, slot) in [&effect.args, &effect.key, &effect.answer, &effect.throws, &effect.value]
-                    .into_iter()
-                    .enumerate()
+                let mut place = [None; 7];
+                for (at, slot) in [
+                    &effect.args,
+                    &effect.key,
+                    &effect.answer,
+                    &effect.throws,
+                    &effect.value,
+                    &effect.state,
+                    &effect.previous,
+                ]
+                .into_iter()
+                .enumerate()
                 {
                     if let Some(slot) = slot {
                         place[at] = Some(slots.len());
@@ -487,6 +625,10 @@ impl Runner {
             }
             effect_places.push(list);
         }
+        let end_place = case.end.as_ref().map(|end| {
+            slots.push(end);
+            slots.len() - 1
+        });
         let trees = emit_slots(&slots);
         let tree = |at: Option<usize>| at.map(|at| trees[at].clone());
         let mut steps = Vec::with_capacity(case.records.len());
@@ -494,6 +636,9 @@ impl Runner {
             let mut input = record.echo.clone();
             if let Some(args) = tree(place[0]) {
                 input.push(("args", args));
+            }
+            if let Some(target) = tree(place[1]) {
+                input.push(("target", target));
             }
             let mut out = vec![("n", Json::Number(f64::from(record.n))), ("input", Json::object(input))];
             if let Some(group) = record.group {
@@ -505,7 +650,14 @@ impl Runner {
             if let Some(at) = record.returned_at {
                 out.push(("returnedAt", Json::Number(at as f64)));
             }
-            for (key, at) in [("returns", place[1]), ("throws", place[2]), ("after", place[3]), ("changes", place[4])] {
+            for (key, at) in [
+                ("returns", place[2]),
+                ("throws", place[3]),
+                ("after", place[4]),
+                ("changes", place[5]),
+                ("state", place[6]),
+                ("stateChanges", place[7]),
+            ] {
                 if let Some(value) = tree(at) {
                     out.push((key, value));
                 }
@@ -522,7 +674,10 @@ impl Runner {
                     .iter()
                     .zip(places)
                     .map(|(effect, place)| {
-                        let mut out = vec![("kind", Json::str(effect.kind)), (effect.name_key, Json::String(effect.name.clone()))];
+                        let mut out = vec![("kind", Json::str(effect.kind))];
+                        if !effect.name_key.is_empty() {
+                            out.push((effect.name_key, Json::String(effect.name.clone())));
+                        }
                         if let Some(call) = effect.call {
                             out.push(("call", Json::Number(f64::from(call))));
                         }
@@ -532,6 +687,8 @@ impl Runner {
                             ("answer", place[2]),
                             ("throws", place[3]),
                             ("value", place[4]),
+                            ("state", place[5]),
+                            ("previous", place[6]),
                         ] {
                             if let Some(value) = tree(at) {
                                 out.push((key, value));
@@ -547,9 +704,14 @@ impl Runner {
         let mut known: HashMap<Str, usize> = HashMap::new();
         let steps = share_strings(&Json::Array(steps), &mut table, &mut known);
         let groups = share_strings(&Json::Array(groups), &mut table, &mut known);
-        let replayed = Json::object(vec![
-            ("steps", steps),
-            ("groups", groups),
+        let mut members = vec![("steps", steps), ("groups", groups)];
+        if let Some(entry) = tree(entry_place) {
+            members.push(("entry", share_strings(&entry, &mut table, &mut known)));
+        }
+        if let Some(end) = tree(end_place) {
+            members.push(("end", share_strings(&end, &mut table, &mut known)));
+        }
+        members.extend([
             ("pending", Json::Array(Vec::new())),
             ("strings", Json::Array(table.into_iter().map(Json::String).collect())),
             ("halt", case.halt.as_ref().map_or(Json::Null, Halt::json)),
@@ -557,7 +719,7 @@ impl Runner {
             ("bindFailures", Json::Array(case.bind_failures)),
             ("flags", Json::Array(Vec::new())),
         ]);
-        Answer::Ok(vec![("replayed", replayed)])
+        Answer::Ok(vec![("replayed", Json::object(members))])
     }
 }
 
@@ -665,11 +827,13 @@ impl CaseHost<'_, '_> {
             answer: None,
             throws: None,
             value: None,
+            state: None,
+            previous: None,
         });
         let binds = self.case.groups[group].binds.clone();
         let n = self.n;
         let position = if plant::on("runner-effect-bind-next-index") { index + 1 } else { index };
-        bind_slot(self.case, n, &format!("effects.{position}.args"), &list, &binds);
+        bind_slot(self.case, Some(n), &format!("effects.{position}.args"), &list, &binds);
         let item = self.take("port", &name, None)?;
         if let Some(thrown) = item.get("throws") {
             let thrown = self.rebuild(thrown)?;
@@ -764,6 +928,8 @@ impl Host for CaseHost<'_, '_> {
                 answer: None,
                 throws: None,
                 value: Some(snapshot(&value)),
+                state: None,
+                previous: None,
             });
         }
         Ok(value)
@@ -817,9 +983,40 @@ impl Host for CaseHost<'_, '_> {
                 answer: None,
                 throws: None,
                 value: Some(snapshot(&value)),
+                state: None,
+                previous: None,
             });
         }
         Ok(value)
+    }
+
+    fn notify(&mut self, state: &Value, previous: &Value) -> Result<(), Halted> {
+        // engine-ts.mjs's own listener: a `notify` effect of the open step's group; what the store notified with is
+        // bound where the recording first names it (`effects.<i>.state`, `.previous`).
+        let group = self.group;
+        let index = self.case.groups[group].effects.len();
+        self.case.groups[group].effects.push(Effect {
+            kind: "notify",
+            name_key: "",
+            name: devryan_client_engine::js::s(""),
+            call: None,
+            args: None,
+            key: None,
+            answer: None,
+            throws: None,
+            value: None,
+            state: Some(snapshot(state)),
+            previous: Some(snapshot(previous)),
+        });
+        let binds = if plant::on("runner-notify-state-unbound") {
+            Vec::new()
+        } else {
+            self.case.groups[group].binds.clone()
+        };
+        let n = self.n;
+        bind_slot(self.case, Some(n), &format!("effects.{index}.state"), state, &binds);
+        bind_slot(self.case, Some(n), &format!("effects.{index}.previous"), previous, &binds);
+        Ok(())
     }
 
     fn draw(&mut self, source: &str) -> Result<Value, Halted> {
@@ -837,6 +1034,8 @@ impl Host for CaseHost<'_, '_> {
             answer: None,
             throws: None,
             value: Some(snapshot(&value)),
+            state: None,
+            previous: None,
         });
         Ok(value)
     }
@@ -903,6 +1102,10 @@ fn deliver(
         case.records[index].opened_at = Some(case.groups[group].effects.len());
     }
     let nested = case.records[index].nested;
+    if instance.store().is_some() {
+        deliver_store(family, instance, names, case, jobs, index);
+        return;
+    }
     if kind != "call" {
         unplaced(case, format!("an input of kind {kind}, which the Rust runner does not deliver yet"));
         return;
@@ -989,25 +1192,388 @@ fn deliver(
     match result {
         Ok(value) => {
             case.records[index].returns = Some(snapshot(&value));
-            bind_slot(case, n, "returns", &value, &bind);
+            bind_slot(case, Some(n), "returns", &value, &bind);
         }
         Err(thrown) => {
             case.records[index].throws = Some(snapshot(&thrown));
-            bind_slot(case, n, "throws", &thrown, &bind);
+            bind_slot(case, Some(n), "throws", &thrown, &bind);
         }
     }
     let after = Value::Object(Obj::array(list.clone()));
     case.records[index].after = Some(snapshot(&after));
-    bind_slot(case, n, "after", &after, &bind);
+    bind_slot(case, Some(n), "after", &after, &bind);
     if let (Some(at), Some(before)) = (draft, before) {
         let changes = paths_value(&changed_paths(&before, &identity_paths(list.get(at).unwrap_or(&Value::Undefined))));
         case.records[index].changes = Some(snapshot(&changes));
-        bind_slot(case, n, "changes", &changes, &bind);
+        bind_slot(case, Some(n), "changes", &changes, &bind);
+    }
+}
+
+/// A stateful family's entry state, taken once (engine-ts.mjs `takeEntry`): its slot, and the entry binds.
+fn take_entry(case: &mut Case, store: &mut dyn StoreInstance, bind: &[Json]) {
+    if case.entry.is_some() {
+        return;
+    }
+    let state = store.state();
+    case.entry = Some(snapshot(&state));
+    bind_slot(case, None, "entry", &state, bind);
+}
+
+/// The root of a family's state and its `module` member are fresh objects at every read: no identity of the family's.
+fn fresh_path(path: &[Part]) -> bool {
+    match path {
+        [] => true,
+        [Part::Key(key)] => key.iter().copied().eq("module".encode_utf16()),
+        _ => false,
+    }
+}
+
+/// The objects of the state with their paths, before a step (engine-ts.mjs `statePaths`).
+fn state_paths(store: &dyn StoreInstance) -> Vec<(Vec<Part>, Obj)> {
+    identity_paths(&store.state()).into_iter().filter(|(path, _)| !fresh_path(path)).collect()
+}
+
+/// After a step's synchronous part: its state (bound) and change set (engine-ts.mjs `takeState`).
+fn take_state(case: &mut Case, index: usize, store: &dyn StoreInstance, before: &[(Vec<Part>, Obj)]) {
+    let state = store.state();
+    let n = case.records[index].n;
+    case.records[index].state = Some(snapshot(&state));
+    let bind = case.records[index].bind.clone();
+    bind_slot(case, Some(n), "state", &state, &bind);
+    let changes: Vec<Vec<Part>> = changed_paths(before, &identity_paths(&state))
+        .into_iter()
+        .filter(|path| !fresh_path(path) && !plant::on("runner-state-changes-dropped"))
+        .collect();
+    case.records[index].state_changes = Some(snapshot(&paths_value(&changes)));
+}
+
+/// engine-ts.mjs `seedState` on the Rust family's unit.
+fn seed_state(case: &mut Case, store: &mut dyn StoreInstance, tree: &Json) -> Result<(), String> {
+    let is_id = |node: &Json| matches!(node, Json::Object(_)) && node.is_tag("id");
+    let plain = |node: &Json| matches!(node, Json::Object(_)) && node.get("$dr").is_none();
+    let live = store.state();
+    let live_store = devryan_client_engine::js::get_opt(&live, "store");
+    let live_module = devryan_client_engine::js::get_opt(&live, "module");
+    let mut tree = tree.clone();
+    // A `const` binding's container is brought in place: its node is bound to the live one (a node the tree names
+    // once only, with no id, gets a number of its own, below any the recording uses).
+    if let (Some(Json::Object(given)), Value::Object(_)) = (tree.get("module").filter(|node| plain(node)).cloned(), &live_module) {
+        let mut fresh = 0;
+        let mut members = given.clone();
+        for (key, node) in &mut members {
+            let name = String::from_utf16_lossy(key);
+            if store.let_bindings().contains(&name.as_str()) {
+                continue;
+            }
+            let Value::Object(value) = devryan_client_engine::js::get_opt(&live_module, &name) else {
+                continue;
+            };
+            if !is_id(node) {
+                fresh -= 1;
+                *node = Json::object(vec![("$dr", Json::str("id")), ("n", Json::Number(f64::from(fresh))), ("value", node.clone())]);
+            }
+            if let Some(n) = node.integer("n")
+                && !plant::on("runner-seed-module-not-in-place")
+            {
+                case.bound.insert(n, value);
+            }
+        }
+        if let Json::Object(root) = &mut tree {
+            for (key, value) in root.iter_mut() {
+                if key.iter().copied().eq("module".encode_utf16()) {
+                    *value = Json::Object(members.clone());
+                }
+            }
+        }
+    }
+    // The store's actions (and its action groups' actions, one level down) are the live ones the module made.
+    fn prebind(node: &Json, live: &Value, depth: u32, bound: &mut HashMap<i64, Obj>) {
+        let fields = if node.is_tag("id") { node.get("value") } else { Some(node) };
+        let Some(Json::Object(fields)) = fields.filter(|fields| matches!(fields, Json::Object(_)) && fields.get("$dr").is_none()) else {
+            return;
+        };
+        let Value::Object(object) = live else { return };
+        // The planted difference binds each recorded action to the module's next one (in member order).
+        let functions: Vec<(Str, Value)> = devryan_client_engine::js::own_entries(object)
+            .into_iter()
+            .filter(|(_, value)| matches!(value, Value::Object(function) if function.is_function()))
+            .collect();
+        for (key, child) in fields {
+            let mut current = devryan_client_engine::js::get_key_opt(live, key);
+            if plant::on("runner-seed-actions-misbound")
+                && let Some(at) = functions.iter().position(|(name, _)| name == key)
+            {
+                current = functions[(at + 1) % functions.len()].1.clone();
+            }
+            if let Value::Object(function) = &current
+                && function.is_function()
+            {
+                if child.is_tag("id")
+                    && let Some(n) = child.integer("n")
+                {
+                    bound.insert(n, function.clone());
+                }
+                continue;
+            }
+            if depth > 0 {
+                prebind(child, &current, depth - 1, bound);
+            }
+        }
+    }
+    if let Some(node) = tree.get("store") {
+        prebind(node, &live_store, 1, &mut case.bound);
+    }
+    let rebuilt = rebuild(&tree, &mut case.bound).map_err(|error| error.0)?;
+    let module = matches!(tree.get("module"), Some(node) if plain(node)).then(|| devryan_client_engine::js::get_opt(&rebuilt, "module"));
+    let rebuilt_store = devryan_client_engine::js::get_opt(&rebuilt, "store");
+    store.seed(if family_has_store(&tree) { Some(rebuilt_store) } else { None }, module);
+    // zustand set the state and then called its listeners: a listener the test subscribed in an earlier case is a
+    // port called while no step is open (engine-ts.mjs callPort), which stops the seed.
+    if store.test_listeners() > 0 {
+        let what = "a listener the test subscribed in an earlier case, called by the seed while no step is open";
+        case.outside.push(Json::object(vec![("what", Json::str(what))]));
+        return Err(what.to_owned());
+    }
+    Ok(())
+}
+
+/// Whether the recorded state names the store (`store` present).
+fn family_has_store(tree: &Json) -> bool {
+    tree.get("store").is_some()
+}
+
+/// engine-ts.mjs `resolveEntry` for a store family: the function a step's entry names, an export of the module, the
+/// store's API or an action read from its state (`<store>.<action>`, `<store>.<group>.<action>`), or engine code a
+/// step handed out (`<entry>#<n>`, bound by name), and members read from it (`.<member>#<n>` naming what the read
+/// gave). `None` when nothing it names is there.
+fn resolve_entry(case: &mut Case, store: &dyn StoreInstance, label: &str) -> Option<Value> {
+    let segments: Vec<&str> = label.split('.').collect();
+    let split = |segment: &str| match segment.find('#') {
+        Some(at) => (segment[..at].to_owned(), Some(segment[at + 1..].to_owned())),
+        None => (segment.to_owned(), None),
+    };
+    let mut found: Option<(Value, usize)> = None;
+    for length in (1..=segments.len()).rev() {
+        if let Some(value) = case.names.get(&segments[..length].join(".")) {
+            found = Some((value.clone(), length));
+            break;
+        }
+    }
+    let (mut holder, rest_from) = match found {
+        Some(found) => found,
+        None => {
+            let (key, number) = split(segments[0]);
+            if number.is_some() {
+                return None;
+            }
+            let mut holder = store.export(&key)?;
+            if key == store.store() && segments.len() > 1 && !STORE_API.contains(&segments[1]) {
+                holder = devryan_client_engine::js::get_opt(&store.state(), "store");
+            }
+            (holder, 1)
+        }
+    };
+    let rest = &segments[rest_from..];
+    let is_function = |value: &Value| matches!(value, Value::Object(object) if object.is_function());
+    let is_base = |value: &Value| matches!(value, Value::Object(_));
+    let Some((last, path)) = rest.split_last() else {
+        return is_function(&holder).then_some(holder);
+    };
+    for (index, segment) in path.iter().enumerate() {
+        let (key, number) = split(segment);
+        if !is_base(&holder) {
+            return None;
+        }
+        let value = devryan_client_engine::js::get_opt(&holder, &key);
+        if number.is_some() {
+            let name = segments[..rest_from + index + 1].join(".");
+            case.names.entry(name).or_insert_with(|| value.clone());
+        }
+        holder = value;
+    }
+    let (key, number) = split(last);
+    if !is_base(&holder) {
+        return None;
+    }
+    let value = devryan_client_engine::js::get_opt(&holder, &key);
+    if number.is_some() {
+        case.names.insert(label.to_owned(), value.clone());
+    }
+    is_function(&value).then_some(value)
+}
+
+/// Delivers a member of a delivery to a store family: a call of what its entry names (engine-ts.mjs `deliverCall`)
+/// or of engine code the test was handed (`callback`, engine-ts.mjs `deliverCallback`), with the state and change set
+/// after its synchronous part.
+fn deliver_store(family: &'static Family, instance: &mut dyn Instance, names: &Names<'_>, case: &mut Case, jobs: &mut Jobs, index: usize) {
+    let n = case.records[index].n;
+    let halt = |case: &mut Case, check: &'static str, detail: String| {
+        case.halt.get_or_insert(Halt { step: Some(n), check, detail });
+    };
+    let Some(store) = instance.store() else { return };
+    let given = case.records[index].given.clone();
+    let kind = given.text("kind").unwrap_or_default();
+    let group = case.records[index].group.unwrap_or(0);
+    if case.records[index].nested {
+        halt(
+            case,
+            "unplaced",
+            "inputs nested in a port call, which the Rust runner does not deliver yet".into(),
+        );
+        return;
+    }
+    let rebuilt = |case: &mut Case, key: &str| rebuild(given.get(key).unwrap_or(&Json::Array(Vec::new())), &mut case.bound);
+    let (target, list) = match kind.as_str() {
+        "call" => {
+            let entry = given.text("entry").unwrap_or_default();
+            let Some(target) = resolve_entry(case, store, &entry) else {
+                halt(
+                    case,
+                    "unplaced",
+                    format!(
+                        "call {entry} names nothing {} has (an entry, its store, or engine code a step handed out)",
+                        family.name
+                    ),
+                );
+                return;
+            };
+            (target, rebuilt(case, "args"))
+        }
+        "callback" => {
+            let target = match rebuild(given.get("target").unwrap_or(&Json::Null), &mut case.bound) {
+                Ok(target) => target,
+                Err(error) => {
+                    halt(case, "rebuild", error.0);
+                    return;
+                }
+            };
+            let args = rebuilt(case, "args");
+            let engine = matches!(&target, Value::Object(function) if function.is_function() && store.owns(function));
+            if !engine {
+                halt(case, "rebuild", "the callback the test called is no function this engine handed a port".into());
+                return;
+            }
+            (target, args)
+        }
+        other => {
+            halt(
+                case,
+                "unplaced",
+                format!("an input of kind {other}, which the Rust runner does not deliver to a store family yet"),
+            );
+            return;
+        }
+    };
+    let args = match list {
+        Ok(Value::Object(array)) if array.is_array() => array,
+        Ok(_) => {
+            halt(case, "rebuild", "the arguments are not a list".into());
+            return;
+        }
+        Err(error) => {
+            halt(case, "rebuild", error.0);
+            return;
+        }
+    };
+    let Some(Ok(list)) = args.elements() else {
+        halt(case, "unplaced", "the arguments are no list the engine can visit".into());
+        return;
+    };
+    // The store's ports (replay.mjs familyDescriptor): a function the test hands `setState` is the port `updater`, one it
+    // hands `subscribe` the port `subscriber@<n>` (and its second argument `subscriber.listener@<n>`); the module gets
+    // the port, the arguments as the test passed them keep the test's function (engine-ts.mjs deliverCall).
+    let mut final_args = list.clone();
+    if kind == "call" {
+        let entry = given.text("entry").unwrap_or_default();
+        let ports: &[(usize, &str, bool)] = if entry == format!("{}.setState", store.store()) {
+            if plant::on("runner-updater-port-renamed") {
+                &[(0, "setter", false)]
+            } else {
+                &[(0, "updater", false)]
+            }
+        } else if entry == format!("{}.subscribe", store.store()) {
+            &[(0, "subscriber", true), (1, "subscriber.listener", true)]
+        } else {
+            &[]
+        };
+        for (at, port, per_step) in ports {
+            let Some(Value::Object(function)) = list.get(*at) else { continue };
+            if !function.is_function() || store.owns(function) {
+                continue;
+            }
+            let name = match &function.borrow().kind {
+                devryan_client_engine::js::Kind::Function { name, .. } => name.clone(),
+                _ => continue,
+            };
+            let port = if *per_step && !plant::on("runner-subscriber-not-per-step") {
+                format!("{port}@{n}")
+            } else {
+                (*port).to_owned()
+            };
+            final_args[*at] = Value::Object(Obj::new(
+                devryan_client_engine::js::Kind::Function {
+                    name,
+                    port: Some(port.encode_utf16().collect::<Vec<u16>>().into()),
+                },
+                devryan_client_engine::js::Props::default(),
+            ));
+        }
+    }
+    case.records[index].args = Some(snapshot(&Value::Object(args)));
+    if kind == "callback" {
+        case.records[index].target = Some(snapshot(&target));
+    }
+    let before = state_paths(store);
+    let now = given.get("now").and_then(Json::as_f64);
+    let result = {
+        let mut host = CaseHost { case, names, group, n };
+        let mut ctx = Ctx::new(now, &mut host, jobs);
+        let Value::Object(function) = &target else { return };
+        match store.invoke(&mut ctx, function, &final_args) {
+            Some(result) => result,
+            None => ctx.call(&target, &final_args, &given.text("entry").unwrap_or_default()),
+        }
+    };
+    if case.halt.is_some() {
+        return;
+    }
+    case.records[index].returned_at = Some(case.groups[group].effects.len());
+    let bind = case.records[index].bind.clone();
+    if kind == "callback" && !plant::on("runner-callback-no-state") {
+        take_state(case, index, store, &before);
+    }
+    match result {
+        Ok(value) => {
+            case.records[index].returns = Some(snapshot(&value));
+            bind_slot(case, Some(n), "returns", &value, &bind);
+        }
+        Err(thrown) => {
+            case.records[index].throws = Some(snapshot(&thrown));
+            bind_slot(case, Some(n), "throws", &thrown, &bind);
+        }
+    }
+    if plant::on("runner-handed-out-misbound") {
+        // The planted difference: a handed-out name names the store's getState instead of what the step returned.
+        let get_state = store
+            .export(store.store())
+            .map(|hook| devryan_client_engine::js::get_opt(&hook, "getState"))
+            .unwrap_or(Value::Undefined);
+        for request in &bind {
+            if let Some(name) = request.text("name") {
+                case.names.insert(name, get_state.clone());
+            }
+        }
+    }
+    if kind == "call" {
+        let after = Value::Object(Obj::array(list));
+        case.records[index].after = Some(snapshot(&after));
+        bind_slot(case, Some(n), "after", &after, &bind);
+        take_state(case, index, store, &before);
     }
 }
 
 /// Binds what a step's own slot holds at each bind path of that slot to the recording's number (or notes the failure).
-fn bind_slot(case: &mut Case, n: u32, slot: &str, live: &Value, bind: &[Json]) {
+fn bind_slot(case: &mut Case, n: Option<u32>, slot: &str, live: &Value, bind: &[Json]) {
     for request in bind {
         if request.text("slot").as_deref() != Some(slot) {
             continue;
@@ -1015,8 +1581,9 @@ fn bind_slot(case: &mut Case, n: u32, slot: &str, live: &Value, bind: &[Json]) {
         let path = request.get("path").and_then(Json::as_array).unwrap_or_default();
         match at_path(live, path) {
             Some(Value::Object(found)) => {
-                if request.get("name").is_some() {
-                    // Handed-out engine code: the pure families hand out none, so a later input naming it finds nothing.
+                // Handed-out engine code (`<entry>#<n>`), which later steps call by that name.
+                if let Some(name) = request.text("name") {
+                    case.names.entry(name).or_insert(Value::Object(found));
                     continue;
                 }
                 if let Some(number) = request.integer("n") {
@@ -1025,7 +1592,7 @@ fn bind_slot(case: &mut Case, n: u32, slot: &str, live: &Value, bind: &[Json]) {
             }
             _ => {
                 let mut failure = vec![
-                    ("step", Json::Number(f64::from(n))),
+                    ("step", n.map_or(Json::Null, |n| Json::Number(f64::from(n)))),
                     ("slot", Json::str(slot)),
                     ("path", Json::Array(path.to_vec())),
                 ];

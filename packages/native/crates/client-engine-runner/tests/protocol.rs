@@ -60,7 +60,7 @@ fn a_descriptor_that_disagrees_with_the_port_is_refused() {
     let lines = run(&[with_port, with_store, with_plants, with_state, toy_without_port]);
     for (line, why) in lines.iter().zip([
         "port map and the port disagree",
-        "a store",
+        "the store",
         "planted copies of TypeScript",
         "the module state",
         "port map and the port disagree",
@@ -150,7 +150,7 @@ fn what_no_ported_family_takes_halts_the_case_unplaced() {
             .contains("nested in a port call")
     );
     let lines = run(&[OPEN_STATUS, r#"{"id":2,"op":"case","unit":1}"#, r#"{"id":3,"op":"seed","unit":1,"state":{}}"#]);
-    assert!(answer(&lines[2]).text("error").unwrap().contains("seeds no state"));
+    assert!(answer(&lines[2]).text("error").unwrap().contains("has no state to seed"));
 }
 
 #[test]
@@ -493,8 +493,14 @@ fn an_injected_callback_is_a_port_of_its_step_and_the_descriptor_must_name_exact
 
     // The descriptor must give exactly the injected ports the Rust takes, each a key of an argument and nothing more.
     let fewer = r#"[{"entry":"applyDirectoryEvent","arg":2,"key":"onRefresh","name":"onRefresh"}]"#;
-    let flagged = REDUCER_INJECTED.replacen(r#""name":"onRefresh"}"#, r#""name":"onRefresh","onlyFunction":true}"#, 1);
-    for (injected, why) in [("[]", "injected ports"), (fewer, "injected ports"), (flagged.as_str(), "other flags")] {
+    let flagged = REDUCER_INJECTED.replacen(r#""name":"onRefresh"}"#, r#""name":"onRefresh","member":"x"}"#, 1);
+    let only_function = REDUCER_INJECTED.replacen(r#""name":"onRefresh"}"#, r#""name":"onRefresh","onlyFunction":true}"#, 1);
+    for (injected, why) in [
+        ("[]", "injected ports"),
+        (fewer, "injected ports"),
+        (flagged.as_str(), "other flags"),
+        (only_function.as_str(), "injected ports"),
+    ] {
         let lines = run(&[&open_reducer(injected)]);
         let refused = answer(&lines[0]);
         assert_eq!(refused.get("ok"), Some(&Json::Bool(false)), "{injected}");
@@ -542,4 +548,281 @@ fn a_clock_read_is_an_effect_answered_by_the_recording_s_read_or_else_the_step_s
             "{returns:?}"
         );
     }
+}
+
+// ---------------------------------------------------------------- stores (package C4)
+
+const WORKTREE_PORTS: &str = r#"[{"entry":"useSessionWorktreeStore.setState","arg":0,"name":"updater","onlyFunction":true},{"entry":"useSessionWorktreeStore.subscribe","arg":0,"name":"subscriber","perStep":true,"onlyFunction":true},{"entry":"useSessionWorktreeStore.subscribe","arg":1,"name":"subscriber.listener","perStep":true,"onlyFunction":true}]"#;
+
+fn open_worktree(injected: &str, store: &str) -> String {
+    format!(
+        r#"{{"id":1,"op":"open","unit":1,"family":{{"name":"session-worktree-store","module":"/x/w.ts","state":null,"store":"{store}","entries":[],"injected":{injected},"injectedNames":[],"wrapAnswers":[],"ports":[],"unordered":[]}},"plants":[]}}"#
+    )
+}
+
+fn store_step(id: u32, entry: &str, args: &str, env: &str, bind: &str, extra: &str) -> String {
+    format!(
+        r#"{{"id":{id},"op":"step","unit":1,"step":{{"input":{{"kind":"call","entry":"{entry}","args":{args},"now":1}},"env":{env},"bind":{bind}{extra}}}}}"#
+    )
+}
+
+fn text(value: &Json) -> String {
+    let mut out = Vec::new();
+    devryan_client_engine_runner::json::write(value, &mut out);
+    String::from_utf8(out).unwrap()
+}
+
+fn replayed_of(line: &str) -> Json {
+    answer(line).get("replayed").cloned().expect("replayed")
+}
+
+fn effects_in(replayed: &Json, group: usize) -> Vec<Json> {
+    replayed.get("groups").and_then(Json::as_array).unwrap()[group]
+        .get("effects")
+        .and_then(Json::as_array)
+        .unwrap()
+        .to_vec()
+}
+
+#[test]
+fn a_store_family_s_descriptor_names_its_store_and_exactly_the_store_s_ports() {
+    let lines = run(&[
+        &open_worktree(WORKTREE_PORTS, "useSessionWorktreeStore"),
+        &open_worktree(WORKTREE_PORTS, "useOtherStore").replace(r#""unit":1"#, r#""unit":2"#),
+        &open_worktree(
+            &WORKTREE_PORTS.replace(
+                r#",{"entry":"useSessionWorktreeStore.subscribe","arg":1,"name":"subscriber.listener","perStep":true,"onlyFunction":true}"#,
+                "",
+            ),
+            "useSessionWorktreeStore",
+        )
+        .replace(r#""unit":1"#, r#""unit":3"#),
+        &open_worktree(
+            &WORKTREE_PORTS.replace(r#""onlyFunction":true}]"#, r#""onlyFunction":true,"member":"x"}]"#),
+            "useSessionWorktreeStore",
+        )
+        .replace(r#""unit":1"#, r#""unit":4"#),
+        &open_worktree(
+            &WORKTREE_PORTS.replace(r#""name":"updater","onlyFunction":true"#, r#""name":"updater""#),
+            "useSessionWorktreeStore",
+        )
+        .replace(r#""unit":1"#, r#""unit":5"#),
+    ]);
+    assert_eq!(answer(&lines[0]).get("ok"), Some(&Json::Bool(true)), "{}", lines[0]);
+    for (line, why) in lines[1..].iter().zip(["the store", "disagree", "other flags", "disagree"]) {
+        let refused = answer(line);
+        assert_eq!(refused.get("ok"), Some(&Json::Bool(false)));
+        assert!(refused.text("error").unwrap().contains(why), "{line}");
+    }
+}
+
+#[test]
+fn a_store_action_notifies_and_the_case_reports_entry_state_step_states_change_sets_and_end_state() {
+    let attachment = r#"{"path":"/w","meta":{"a":1}}"#;
+    let lines = run(&[
+        &open_worktree(WORKTREE_PORTS, "useSessionWorktreeStore"),
+        r#"{"id":2,"op":"case","unit":1}"#,
+        &store_step(3, "useSessionWorktreeStore.setAttachment", &format!(r#"["s1",{attachment}]"#), "[]", "[]", ""),
+        &store_step(4, "useSessionWorktreeStore.getAttachment", r#"["s1"]"#, "[]", "[]", ""),
+        // An input that came after the test ended: the end state is the one the test ended with.
+        &store_step(5, "useSessionWorktreeStore.clearAttachment", r#"["s1"]"#, "[]", "[]", r#","late":true"#),
+        r#"{"id":6,"op":"end","unit":1}"#,
+    ]);
+    let replayed = replayed_of(&lines[5]);
+    let steps = replayed.get("steps").and_then(Json::as_array).unwrap();
+    // The new Map, its entry and what the entry holds are new; the Map path member is one object shared below it.
+    let changes = steps[0].get("stateChanges").and_then(Json::as_array).unwrap();
+    assert_eq!(text(&changes[0]), r#"["store"]"#);
+    assert_eq!(text(&changes[1]), r#"["store","attachments"]"#);
+    let part = &changes[2].as_array().unwrap()[2];
+    assert!(part.is_tag("id") && text(part.get("value").unwrap()) == r#"{"map":"s1"}"#, "{}", text(part));
+    let again = &changes[3].as_array().unwrap()[2];
+    assert!(again.is_tag("ref") && again.get("n") == part.get("n"), "{}", text(again));
+    assert_eq!(
+        steps[0].get("returnedAt"),
+        Some(&Json::Number(1.0)),
+        "the notification came before the action returned"
+    );
+    assert_eq!(text(steps[1].get("stateChanges").unwrap()), "[]", "a read changes nothing");
+    assert!(steps[1].get("state").is_some());
+    let effects = effects_in(&replayed, 0);
+    assert_eq!(effects.len(), 1);
+    let keys: Vec<String> = match &effects[0] {
+        Json::Object(members) => members.iter().map(|(key, _)| String::from_utf16_lossy(key)).collect(),
+        _ => Vec::new(),
+    };
+    assert_eq!(keys, ["kind", "state", "previous"]);
+    assert_eq!(effects[0].text("kind").as_deref(), Some("notify"));
+    // The entry state held an empty Map; the end state is the state before the late step (the attachment still there).
+    let entry = text(replayed.get("entry").expect("entry state"));
+    assert!(
+        entry.contains(r#""attachments":{"$dr":"id","n":"#) && entry.contains(r#""value":{"$dr":"map","entries":[]}"#),
+        "{entry}"
+    );
+    let end = text(replayed.get("end").expect("end state"));
+    assert!(end.contains(r#""s1""#), "{end}");
+    assert!(
+        text(steps[2].get("state").unwrap()).contains(r#""entries":[]"#),
+        "the late step itself still ran"
+    );
+}
+
+#[test]
+fn set_state_s_updater_and_subscribe_s_listener_are_ports_and_the_handed_out_unsubscribe_is_called_by_name() {
+    let lines = run(&[
+        &open_worktree(WORKTREE_PORTS, "useSessionWorktreeStore"),
+        r#"{"id":2,"op":"case","unit":1}"#,
+        &store_step(
+            3,
+            "useSessionWorktreeStore.subscribe",
+            r#"[{"$dr":"function","name":"listen"}]"#,
+            "[]",
+            r#"[{"slot":"returns","path":[],"name":"useSessionWorktreeStore.subscribe#1"}]"#,
+            "",
+        ),
+        &store_step(
+            4,
+            "useSessionWorktreeStore.setState",
+            r#"[{"$dr":"function","name":"update"}]"#,
+            r#"[{"kind":"port","port":"updater","call":1,"answer":{"attachments":{"$dr":"map","entries":[]}}},{"kind":"port","port":"subscriber@1","call":2,"answer":{"$dr":"undefined"}}]"#,
+            "[]",
+            "",
+        ),
+        &store_step(5, "useSessionWorktreeStore.subscribe#1", "[]", "[]", "[]", ""),
+        &store_step(
+            6,
+            "useSessionWorktreeStore.setState",
+            r#"[{"attachments":{"$dr":"map","entries":[]}}]"#,
+            "[]",
+            "[]",
+            "",
+        ),
+        r#"{"id":7,"op":"end","unit":1}"#,
+    ]);
+    for line in &lines[2..6] {
+        assert_eq!(answer(line).get("halted"), Some(&Json::Null), "{line}");
+    }
+    let replayed = replayed_of(&lines[6]);
+    let steps = replayed.get("steps").and_then(Json::as_array).unwrap();
+    assert_eq!(text(steps[0].get("returns").unwrap()), r#"{"$dr":"function","name":""}"#);
+    // The updater answered the next state; the engine's listener notified first, then the test's (its port, per step).
+    let kinds: Vec<String> = effects_in(&replayed, 1)
+        .iter()
+        .map(|effect| format!("{} {}", effect.text("kind").unwrap(), effect.text("port").unwrap_or_default()))
+        .collect();
+    assert_eq!(kinds, ["port updater", "notify ", "port subscriber@1"]);
+    assert_eq!(
+        steps[2].get("returns"),
+        Some(&Json::Bool(true)),
+        "the handed-out unsubscribe removed the listener"
+    );
+    let kinds: Vec<String> = effects_in(&replayed, 3).iter().map(|effect| effect.text("kind").unwrap()).collect();
+    assert_eq!(kinds, ["notify"], "an unsubscribed listener is not called");
+}
+
+const SELECTION_PORTS: &str = r#"[{"entry":"useSelectionStore.setState","arg":0,"name":"updater","onlyFunction":true},{"entry":"useSelectionStore.subscribe","arg":0,"name":"subscriber","perStep":true,"onlyFunction":true},{"entry":"useSelectionStore.subscribe","arg":1,"name":"subscriber.listener","perStep":true,"onlyFunction":true}]"#;
+
+fn open_selection() -> String {
+    format!(
+        r#"{{"id":1,"op":"open","unit":1,"family":{{"name":"selection-store","module":"/x/s.ts","state":null,"store":"useSelectionStore","moduleState":{{"bindings":["agentModelVariantSelections","restoredSessionUserChoices","restoredSessionPlanModes","sessionModelSelectionIntents"]}},"entries":[],"injected":{SELECTION_PORTS},"injectedNames":[],"wrapAnswers":[],"ports":[],"unordered":[]}},"plants":[]}}"#
+    )
+}
+
+#[test]
+fn a_seed_brings_module_containers_in_place_keeps_the_module_s_actions_and_a_callback_calls_one_by_identity() {
+    let state = r#"{"store":{"$dr":"id","n":1,"value":{"defaultPlanModeSelection":true,"getPlanModeSelection":{"$dr":"id","n":5,"value":{"$dr":"function","name":"getPlanModeSelection"}},"hasRestoredSessionUserChoice":{"$dr":"id","n":6,"value":{"$dr":"function","name":"hasRestoredSessionUserChoice"}}}},"module":{"agentModelVariantSelections":{"$dr":"id","n":7,"value":{"$dr":"map","entries":[]}},"restoredSessionUserChoices":{"$dr":"map","entries":[["s","k"]]},"restoredSessionPlanModes":{"$dr":"id","n":8,"value":{"$dr":"map","entries":[]}},"sessionModelSelectionIntents":{"$dr":"id","n":9,"value":{"$dr":"map","entries":[]}}}}"#;
+    let seed = format!(r#"{{"id":3,"op":"seed","unit":1,"state":{state},"bind":[{{"slot":"entry","path":["store"],"n":1}}]}}"#);
+    let callback = |id: u32, target: &str| {
+        format!(
+            r#"{{"id":{id},"op":"step","unit":1,"step":{{"input":{{"kind":"callback","port":"updater:0.getPlanModeSelection","target":{target},"args":[null,null],"now":1}},"env":[],"bind":[]}}}}"#
+        )
+    };
+    let lines = run(&[
+        &open_selection(),
+        r#"{"id":2,"op":"case","unit":1}"#,
+        &seed,
+        &store_step(4, "useSelectionStore.hasRestoredSessionUserChoice", r#"["s","k"]"#, "[]", "[]", ""),
+        &callback(5, r#"{"$dr":"id","n":5,"value":{"$dr":"function","name":"getPlanModeSelection"}}"#),
+        r#"{"id":6,"op":"end","unit":1}"#,
+        r#"{"id":7,"op":"case","unit":1}"#,
+        &callback(8, r#"{"$dr":"function","name":"getPlanModeSelection"}"#),
+        r#"{"id":9,"op":"seed","unit":1,"state":{}}"#,
+    ]);
+    assert_eq!(lines[2], r#"{"id":3,"ok":true,"seeded":true}"#);
+    let replayed = replayed_of(&lines[5]);
+    let steps = replayed.get("steps").and_then(Json::as_array).unwrap();
+    assert_eq!(steps[0].get("returns"), Some(&Json::Bool(true)), "the seeded module Map answers");
+    assert_eq!(
+        steps[1].get("returns"),
+        Some(&Json::Bool(true)),
+        "the seeded state's own action ran on the seeded state"
+    );
+    assert!(steps[1].get("input").unwrap().get("target").is_some() && steps[1].get("after").is_none());
+    // The entry state is the seeded one, numbered in the case's scope (the store object is the step's state too).
+    let entry = text(replayed.get("entry").unwrap());
+    assert!(
+        entry.contains(r#""restoredSessionUserChoices":{"$dr":"id","n":"#) && entry.contains(r#"{"$dr":"map","entries":[["s","k"]]}"#),
+        "{entry}"
+    );
+    assert!(entry.starts_with(r#"{"store":{"$dr":"id""#), "{entry}");
+    // A function the module never made is no callback this engine handed a port.
+    let halted = answer(&lines[7]).get("halted").cloned().unwrap();
+    assert_eq!(halted.text("check").as_deref(), Some("rebuild"));
+    assert!(answer(&lines[8]).text("error").unwrap().contains("seeded before its first step"));
+}
+
+#[test]
+fn a_seed_assigns_let_bindings_and_a_listener_left_subscribed_by_an_earlier_case_stops_the_next_seed() {
+    let open = r#"{"id":1,"op":"open","unit":1,"family":{"name":"input-store","module":"/x/i.ts","state":null,"store":"useInputStore","moduleState":{"bindings":["attachmentReadGeneration","sessionComposerRevisions","activeComposerSessionId","attachmentCache","attachmentInvalidationGenerations","attachmentMutationRevisions","attachmentPersistenceQueues","activeAttachmentTargetKey","attachmentTargetActivation","attachmentPersistenceWarningReported","attachmentRuntimePrincipal"]},"entries":[],"injected":[{"entry":"useInputStore.setState","arg":0,"name":"updater","onlyFunction":true},{"entry":"useInputStore.subscribe","arg":0,"name":"subscriber","perStep":true,"onlyFunction":true},{"entry":"useInputStore.subscribe","arg":1,"name":"subscriber.listener","perStep":true,"onlyFunction":true}],"injectedNames":[],"wrapAnswers":[],"ports":[{"module":"/x/safe.ts","export":"getStoragePrincipal","name":"module:safe.ts#getStoragePrincipal"},{"module":"/x/a.ts","export":"readComposerAttachmentsAtKey","name":"module:a.ts#readComposerAttachmentsAtKey"},{"module":"/x/a.ts","export":"writeComposerAttachmentsAtKey","name":"module:a.ts#writeComposerAttachmentsAtKey"},{"module":"/x/a.ts","export":"removeComposerAttachmentsAtKey","name":"module:a.ts#removeComposerAttachmentsAtKey"}],"unordered":[]},"plants":[]}"#;
+    let state = r#"{"store":{"attachedFiles":[],"clearAttachedFiles":{"$dr":"id","n":3,"value":{"$dr":"function","name":"clearAttachedFiles"}}},"module":{"activeComposerSessionId":"s1","attachmentRuntimePrincipal":"anonymous","sessionComposerRevisions":{"$dr":"map","entries":[]}}}"#;
+    let principal = r#"[{"kind":"port","port":"module:safe.ts#getStoragePrincipal","call":1,"answer":"anonymous"}]"#;
+    let lines = run(&[
+        open,
+        r#"{"id":2,"op":"case","unit":1}"#,
+        &format!(r#"{{"id":3,"op":"seed","unit":1,"state":{state},"bind":[]}}"#),
+        &store_step(4, "useInputStore.clearAttachedFiles", "[]", principal, "[]", ""),
+        &store_step(5, "getSessionComposerRevision", r#"["s1"]"#, "[]", "[]", ""),
+        &store_step(6, "useInputStore.subscribe", r#"[{"$dr":"function","name":"listen"}]"#, "[]", "[]", ""),
+        r#"{"id":7,"op":"end","unit":1}"#,
+        r#"{"id":8,"op":"case","unit":1}"#,
+        &format!(r#"{{"id":9,"op":"seed","unit":1,"state":{state},"bind":[]}}"#),
+        &store_step(10, "getSessionComposerRevision", r#"["s1"]"#, "[]", "[]", ""),
+        r#"{"id":11,"op":"end","unit":1}"#,
+    ]);
+    let replayed = replayed_of(&lines[6]);
+    let steps = replayed.get("steps").and_then(Json::as_array).unwrap();
+    // The seeded active composer session counted the attachment change as an edit of its composer.
+    assert_eq!(steps[1].get("returns"), Some(&Json::Number(1.0)), "{}", lines[6]);
+    let kinds: Vec<String> = effects_in(&replayed, 0).iter().map(|effect| effect.text("kind").unwrap()).collect();
+    assert_eq!(kinds, ["port", "notify"]);
+    assert_eq!(lines[8], r#"{"id":9,"ok":true,"seeded":false}"#);
+    assert_eq!(answer(&lines[9]).get("skipped"), Some(&Json::Bool(true)));
+    let stopped = replayed_of(&lines[10]);
+    assert_eq!(stopped.get("halt").and_then(|halt| halt.text("check")).as_deref(), Some("rebuild"));
+    assert_eq!(stopped.get("outside").and_then(Json::as_array).map(<[Json]>::len), Some(1));
+    assert!(stopped.get("entry").is_none() && stopped.get("end").is_none(), "a halted case takes no states");
+}
+
+#[test]
+fn what_a_store_notified_with_is_bound_where_the_recording_names_it() {
+    // The state step 1 notified with is named 20 by the recording; step 2 hands it back to setState, which is then the
+    // store's own state (Object.is): no notification.
+    let lines = run(&[
+        &open_worktree(WORKTREE_PORTS, "useSessionWorktreeStore"),
+        r#"{"id":2,"op":"case","unit":1}"#,
+        &store_step(
+            3,
+            "useSessionWorktreeStore.setAttachment",
+            r#"["s1",{"path":"/w"}]"#,
+            "[]",
+            r#"[{"slot":"effects.0.state","path":[],"n":20}]"#,
+            "",
+        ),
+        &store_step(4, "useSessionWorktreeStore.setState", r#"[{"$dr":"id","n":20,"value":{}}]"#, "[]", "[]", ""),
+        r#"{"id":5,"op":"end","unit":1}"#,
+    ]);
+    let replayed = replayed_of(&lines[4]);
+    assert_eq!(effects_in(&replayed, 0).len(), 1);
+    assert_eq!(effects_in(&replayed, 1).len(), 0, "the store's own state set again notifies no one");
+    assert_eq!(replayed.get("bindFailures").and_then(Json::as_array).map(<[Json]>::len), Some(0));
 }

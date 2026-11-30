@@ -52,6 +52,9 @@ pub trait Host {
     /// A clock read (`source`: `Date.now`): a `clock` effect, its value the recording's next read of that source in
     /// the group, else the step's `now` (the family is handed the step's time and never reads a clock of its own).
     fn clock(&mut self, source: &str, now: Option<f64>) -> Result<Value, Halted>;
+    /// A store's notification of its listeners (package C4): a `notify` effect holding the state and the previous
+    /// state, taken now (the recorder's own listener, subscribed first, sees every notification).
+    fn notify(&mut self, state: &Value, previous: &Value) -> Result<(), Halted>;
 }
 
 /// A continuation: a job the family queued (a promise reaction), run once the
@@ -238,6 +241,11 @@ impl<'a> Ctx<'a> {
         self.hosted(|host| host.clock("Date.now", now))
     }
 
+    /// A store notified its listeners: the `notify` effect (the recorder's own listener, always first).
+    pub fn notify(&mut self, state: &Value, previous: &Value) -> Js<()> {
+        self.hosted(|host| host.notify(state, previous))
+    }
+
     /// Stops the case: something this engine does not reproduce (the runner halts it `unplaced`, inconclusive, never
     /// a pass). The family's code sees `undefined` thrown and unwinds.
     pub fn refuse(&mut self, detail: String) -> Value {
@@ -288,6 +296,10 @@ impl Host for NoHost {
     }
 
     fn clock(&mut self, _source: &str, _now: Option<f64>) -> Result<Value, Halted> {
+        Err(Halted)
+    }
+
+    fn notify(&mut self, _state: &Value, _previous: &Value) -> Result<(), Halted> {
         Err(Halted)
     }
 }

@@ -728,7 +728,9 @@ impl Emitter<'_> {
 pub enum Part {
     Key(Str),
     Index(u32),
-    Map(Value),
+    /// A Map entry by its key, and the path member `{map: key}` the walk made for it, one object shared by every
+    /// path below that entry (the recorder's walk spreads the parent's path: `[...where, { map: key }]`).
+    Map(Value, Obj),
 }
 
 /// The value at `path` in `root` (a bind's path: keys, indices, `{map, part}`, `{set}`, `{own}`).
@@ -805,7 +807,13 @@ fn walk(value: &Value, at: Vec<Part>, out: &mut Vec<(Vec<Part>, Obj)>, visited: 
     let children: Vec<(Part, Value)> = {
         let data = object.borrow();
         match &data.kind {
-            Kind::Map(entries) => entries.iter().map(|(key, entry)| (Part::Map(key.clone()), entry.clone())).collect(),
+            Kind::Map(entries) => entries
+                .iter()
+                .map(|(key, entry)| {
+                    let part = Obj::object_from(vec![(s("map"), key.clone())]);
+                    (Part::Map(key.clone(), part), entry.clone())
+                })
+                .collect(),
             // A Set has no own members; a port and a leaf are walked by their own members (none the families hold).
             // A function is not walked; a port and a leaf hold no member the families write.
             Kind::Port(_) | Kind::Leaf(_) | Kind::Function { .. } => Vec::new(),
@@ -843,7 +851,7 @@ pub fn changed_paths(before: &[(Vec<Part>, Obj)], after: &[(Vec<Part>, Obj)]) ->
                     out.push(b'i');
                     out.extend_from_slice(&index.to_le_bytes());
                 }
-                Part::Map(key) => {
+                Part::Map(key, _) => {
                     let id = keys
                         .iter()
                         .position(|known| devryan_client_engine::js::same_value_zero(known, key))
@@ -880,7 +888,11 @@ pub fn paths_value(paths: &[Vec<Part>]) -> Value {
                 .map(|part| match part {
                     Part::Key(key) => Value::String(key.clone()),
                     Part::Index(index) => Value::Number(f64::from(*index)),
-                    Part::Map(key) => Value::Object(Obj::object_from(vec![(s("map"), key.clone())])),
+                    Part::Map(_, part) if devryan_client_engine::plant::on("runner-map-part-unshared") => {
+                        let key = part.borrow().props.get(&s("map")).cloned().unwrap_or(Value::Undefined);
+                        Value::Object(Obj::object_from(vec![(s("map"), key)]))
+                    }
+                    Part::Map(_, part) => Value::Object(part.clone()),
                 })
                 .collect();
             Value::Object(Obj::array(parts))

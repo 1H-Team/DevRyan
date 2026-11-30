@@ -10,8 +10,14 @@
 //! module ports (the abort guard, the committed revert resends, the debug
 //! log), the callbacks the caller hands in (injected ports), reads the clock
 //! (`Date.now`, an effect answered with the step's time) and keeps a memo
-//! keyed by object identity in its instance.
+//! keyed by object identity in its instance. The four store families
+//! (package C4: `global-sync-store`, `session-worktree-store`,
+//! `selection-store`, `input-store`) are zustand stores with module bindings
+//! beside them (`store`): their state is the family's, their notifications
+//! are effects, and `input-store` reads the storage principal through a port.
 
+pub mod global_sync_store;
+pub mod input_store;
 pub mod live_aggregate;
 pub mod materialization;
 pub mod message_fetch;
@@ -22,9 +28,12 @@ pub mod part_delta;
 pub mod reducer;
 pub mod revert_transactions;
 pub mod sanitize;
+pub mod selection_store;
 pub mod session_diff_stats;
 pub mod session_record;
 pub mod session_working;
+pub mod session_worktree_store;
+pub mod store;
 pub mod tool_output;
 pub mod tool_status;
 
@@ -40,6 +49,25 @@ pub(crate) fn arg(args: &[Value], index: usize) -> Value {
 pub trait Instance {
     /// Calls an export with the step's context: `None` when the family has no such export.
     fn call(&mut self, ctx: &mut Ctx<'_>, export: &str, args: &[Value]) -> Option<Js>;
+
+    /// A store family's unit (package C4): its store, state and functions by identity; `None` for every other family.
+    fn store(&mut self) -> Option<&mut dyn store::StoreInstance> {
+        None
+    }
+}
+
+impl<F: store::StoreFamily> Instance for store::Unit<F> {
+    /// A plain function export, called by name.
+    fn call(&mut self, ctx: &mut Ctx<'_>, export: &str, args: &[Value]) -> Option<Js> {
+        let Some(Value::Object(function)) = self.core.export(export) else {
+            return None;
+        };
+        self.invoke(ctx, &function, args)
+    }
+
+    fn store(&mut self) -> Option<&mut dyn store::StoreInstance> {
+        Some(self)
+    }
 }
 
 /// A call of a family that keeps no module state.
@@ -75,6 +103,8 @@ pub struct Family {
     pub module_state: &'static [&'static str],
     /// The functions the test hands in that the port map makes ports (its `injected` items, exactly these).
     pub injected: &'static [Injected],
+    /// The zustand store export the port map names (`store`), for a store family.
+    pub store: Option<&'static str>,
 }
 
 /// An injected port: the function an entry's argument holds (at `key` of the object at `arg`) is the port `name`.
@@ -112,6 +142,7 @@ const fn pure(name: &'static str, exports: &'static [&'static str], call: Call) 
         ports: &[],
         module_state: &[],
         injected: &[],
+        store: None,
     }
 }
 
@@ -137,8 +168,81 @@ pub const FAMILIES: &[Family] = &[
         ports: reducer::PORTS,
         module_state: &[],
         injected: reducer::INJECTED,
+        store: None,
     },
+    store_family("global-sync-store", &["useGlobalSyncStore"], &[], &[], global_sync_store::instance),
+    store_family(
+        "session-worktree-store",
+        &["useSessionWorktreeStore"],
+        &[],
+        &[],
+        session_worktree_store::instance,
+    ),
+    store_family(
+        "selection-store",
+        &["useSelectionStore"],
+        &[],
+        &[
+            "agentModelVariantSelections",
+            "restoredSessionUserChoices",
+            "restoredSessionPlanModes",
+            "sessionModelSelectionIntents",
+        ],
+        selection_store::instance,
+    ),
+    store_family(
+        "input-store",
+        &[
+            "useInputStore",
+            "getAttachmentMutationRevision",
+            "getSessionComposerRevision",
+            "markSessionComposerEdited",
+            "setActiveComposerSession",
+            "waitForComposerAttachmentPersistenceForTests",
+            "resetComposerAttachmentRuntimeForTests",
+        ],
+        &[
+            "getStoragePrincipal",
+            "readComposerAttachmentsAtKey",
+            "writeComposerAttachmentsAtKey",
+            "removeComposerAttachmentsAtKey",
+        ],
+        &[
+            "attachmentReadGeneration",
+            "sessionComposerRevisions",
+            "activeComposerSessionId",
+            "attachmentCache",
+            "attachmentInvalidationGenerations",
+            "attachmentMutationRevisions",
+            "attachmentPersistenceQueues",
+            "activeAttachmentTargetKey",
+            "attachmentTargetActivation",
+            "attachmentPersistenceWarningReported",
+            "attachmentRuntimePrincipal",
+        ],
+        input_store::instance,
+    ),
 ];
+
+/// A store family (package C4): `exports` are the module's function exports, the store first (its API and actions are
+/// reached through it); no injected port beyond the store's own (`updater`, `subscriber`, which the runner hands in).
+const fn store_family(
+    name: &'static str,
+    exports: &'static [&'static str],
+    ports: &'static [&'static str],
+    module_state: &'static [&'static str],
+    make: fn() -> Box<dyn Instance>,
+) -> Family {
+    Family {
+        name,
+        exports,
+        make: Make::Stateful(make),
+        ports,
+        module_state,
+        injected: &[],
+        store: Some(exports[0]),
+    }
+}
 
 /// A family without module state whose one module port is the debug log `syncDebug` (`sync/debug.ts`).
 const fn with_debug_port(name: &'static str, exports: &'static [&'static str], call: Call) -> Family {
@@ -149,6 +253,7 @@ const fn with_debug_port(name: &'static str, exports: &'static [&'static str], c
         ports: &["syncDebug"],
         module_state: &[],
         injected: &[],
+        store: None,
     }
 }
 

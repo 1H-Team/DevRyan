@@ -24,6 +24,7 @@ pub const TOYS: &[Family] = &[Family {
     ports: &["log"],
     module_state: &[],
     injected: &[],
+    store: None,
 }];
 
 fn relay_instance() -> Box<dyn Instance> {

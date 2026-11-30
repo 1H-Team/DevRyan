@@ -13,7 +13,12 @@
 //! vector record holds no effects and the generators' V8 arm runs no port, so
 //! their calls are judged on the product recordings only (`rust-runner.mjs`).
 //! The reducer (package C3) is one: it calls the debug, abort-guard and revert
-//! ports, the injected callbacks and the clock on most events.
+//! ports, the injected callbacks and the clock on most events. So are the
+//! store families (package C4), ports or not: a call's observables are its
+//! store's notifications (effects) and the state and change set of state
+//! after it, from a state seeded before the case, none of which a vector
+//! record carries (it holds the arguments, the result and a draft's change
+//! set of one call on a fresh module).
 
 use std::path::PathBuf;
 
@@ -116,7 +121,15 @@ fn expand(node: &Json, table: &[Json]) -> Json {
 /// Families without vectors, each for the reason the test checks: it calls a module port (`part-delta` and
 /// `message-fetch` log through `syncDebug`), whose effects a vector record does not hold. A family leaves this list
 /// when client-vectors.mjs writes its file.
-const WITHOUT_VECTORS: &[&str] = &["part-delta", "message-fetch", "reducer"];
+const WITHOUT_VECTORS: &[&str] = &[
+    "part-delta",
+    "message-fetch",
+    "reducer",
+    "global-sync-store",
+    "session-worktree-store",
+    "selection-store",
+    "input-store",
+];
 
 #[test]
 fn every_ported_family_answers_its_vectors_as_v8() {
@@ -144,7 +157,11 @@ fn check_vectors() {
     for family in FAMILIES {
         let file = directory.join(format!("{}.ndjson", family.name));
         if WITHOUT_VECTORS.contains(&family.name) {
-            assert!(!family.ports.is_empty(), "{} calls no port: a pure family has vectors", family.name);
+            assert!(
+                !family.ports.is_empty() || family.store.is_some(),
+                "{} calls no port and keeps no store: a pure family has vectors",
+                family.name
+            );
             assert!(!file.exists(), "{} has vectors now: take it off WITHOUT_VECTORS", family.name);
             continue;
         }
