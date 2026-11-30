@@ -42,23 +42,28 @@ const realSurface = async () => (realSurfaceMemo ??= await census.productSurface
  * `chain` mark places inputs that were busy (the executor's answers, the echoes after a job boundary), so echo,
  * laterAt, submit, the timers' fires and sets, and settle are judged in more cases, and `place:chain` is an item;
  * its three toy cases (a chain's ends, a drained port, a member called again past a busy input) add three cases.
+ * O0i: four toy cases (a drain's end, a port's continuation, a split continuation, a test timer's jobs) add four
+ * cases, more submits, echoes, settleAfters, starts, saves and publications, and `place:drain` is an item; the echo
+ * queued before an abort and the one in another job of the placement case are `chain` now (judged as before).
  */
 const TOY_FINGERPRINT = [
-  'member:abortPort=1/1/0/0/0', 'member:arm=0/0/0/0/0', 'member:authorize=1/1/0/0/0', 'member:copy=2/2/0/0/0', 'member:echo=14/9/0/5/0',
+  'member:abortPort=1/1/0/0/0', 'member:arm=0/0/0/0/0', 'member:authorize=1/1/0/0/0', 'member:copy=2/2/0/0/0', 'member:echo=18/13/0/5/0',
   'member:fail=1/1/0/0/0', 'member:flags=1/1/0/0/0', 'member:gate=1/0/0/1/0', 'member:getTask=0/0/0/0/0', 'member:initialize=1/1/0/0/0',
-  'member:later=5/2/2/1/0', 'member:laterAt=3/2/0/1/0', 'member:memo=1/1/0/0/0', 'member:open=1/0/0/1/0', 'member:ownWork=6/1/0/5/0',
-  'member:pause=1/1/0/0/0', 'member:queueOwn=6/6/0/0/0', 'member:settleAfter=5/2/3/0/0', 'member:stop=1/1/0/0/0', 'member:submit=9/5/4/0/0',
-  'member:twoTimers=1/1/0/0/0', 'member:waitForAbort=2/1/0/1/0', 'member:waitForSignals=1/0/1/0/0', 'control:markAccepted=5/5/0/0/0',
-  'port:executor.start=9/8/0/1/0', 'port:executor.abort=1/1/0/0/0', 'port:executor.watch=1/1/0/0/0', 'port:persistence.load=1/1/0/0/0',
-  'port:persistence.save=9/9/0/0/0', 'port:publishEvent=10/10/0/0/0', 'port:onMutationTiming=1/1/0/0/0', 'port:persistence.putShard=0/0/0/0/0',
-  'option:cancelTimeout=3/3/0/0/0', 'option:createLeaseToken=1/1/0/0/0', 'option:createTaskId=1/1/0/0/0', 'option:executor=38/38/0/0/0',
-  'option:expireUnacknowledged=1/1/0/0/0', 'option:now=1/1/0/0/0', 'option:onMutationTiming=2/2/0/0/0', 'option:persistence=35/35/0/0/0',
-  'option:publishEvent=35/35/0/0/0', 'option:scheduleTimeout=3/3/0/0/0', 'input:in call=38/38/0/0/0', 'input:in control=5/5/0/0/0',
-  'input:in callback=7/7/0/0/0', 'input:in fire=7/4/0/3/0', 'input:in abort=3/2/0/1/0', 'input:in answer=12/12/0/0/0', 'input:in read=38/38/0/0/0',
-  'input:in clock=11/11/0/0/0', 'input:in draw=10/10/0/0/0', 'input:in env=9/9/0/0/0', 'input:in step=0/0/0/0/0', 'input:out port=12/12/0/0/0',
-  'input:out abort=1/1/0/0/0', 'input:out timer.set=8/7/0/1/0', 'input:out timer.clear=2/2/0/0/0', 'input:out return=38/38/0/0/0',
-  'input:out throw=1/1/0/0/0', 'input:out settle=23/14/0/9/0', 'place:rest=38/38/0/0/0', 'place:during=9/9/0/0/0', 'place:group=0/0/0/0/0',
-  'place:return=11/11/0/0/0', 'place:with=26/26/0/0/0', 'place:settle=7/5/0/2/0', 'place:chain=9/7/0/2/0',
+  'member:later=5/2/2/1/0', 'member:laterAt=3/2/0/1/0', 'member:memo=2/1/0/1/0', 'member:open=1/0/0/1/0', 'member:ownWork=6/1/0/5/0',
+  'member:pause=1/1/0/0/0', 'member:queueOwn=6/6/0/0/0', 'member:settleAfter=7/4/3/0/0', 'member:stop=1/1/0/0/0',
+  'member:submit=11/7/4/0/0', 'member:twoTimers=1/1/0/0/0', 'member:waitForAbort=2/1/0/1/0', 'member:waitForSignals=1/0/1/0/0',
+  'control:markAccepted=6/5/1/0/0', 'port:executor.start=11/10/0/1/0', 'port:executor.abort=1/1/0/0/0', 'port:executor.watch=1/1/0/0/0',
+  'port:persistence.load=1/1/0/0/0', 'port:persistence.save=11/11/0/0/0', 'port:publishEvent=12/12/0/0/0',
+  'port:onMutationTiming=1/1/0/0/0', 'port:persistence.putShard=0/0/0/0/0', 'option:cancelTimeout=3/3/0/0/0',
+  'option:createLeaseToken=1/1/0/0/0', 'option:createTaskId=1/1/0/0/0', 'option:executor=42/42/0/0/0',
+  'option:expireUnacknowledged=1/1/0/0/0', 'option:now=1/1/0/0/0', 'option:onMutationTiming=2/2/0/0/0', 'option:persistence=39/39/0/0/0',
+  'option:publishEvent=39/39/0/0/0', 'option:scheduleTimeout=3/3/0/0/0', 'input:in call=42/42/0/0/0', 'input:in control=6/6/0/0/0',
+  'input:in callback=9/9/0/0/0', 'input:in fire=7/4/0/3/0', 'input:in abort=3/2/0/1/0', 'input:in answer=14/14/0/0/0',
+  'input:in read=42/42/0/0/0', 'input:in clock=13/13/0/0/0', 'input:in draw=12/12/0/0/0', 'input:in env=11/11/0/0/0',
+  'input:in step=0/0/0/0/0', 'input:out port=14/14/0/0/0', 'input:out abort=1/1/0/0/0', 'input:out timer.set=8/7/0/1/0',
+  'input:out timer.clear=2/2/0/0/0', 'input:out return=42/42/0/0/0', 'input:out throw=1/1/0/0/0', 'input:out settle=26/17/0/9/0',
+  'place:rest=42/42/0/0/0', 'place:drain=1/1/0/0/0', 'place:during=11/11/0/0/0', 'place:group=0/0/0/0/0', 'place:return=13/13/0/0/0',
+  'place:with=28/28/0/0/0', 'place:settle=8/6/0/2/0', 'place:chain=12/10/0/2/0',
 ];
 
 /** What a closure that passed would say of a case: reproduced when every input is placed, partial up to its first busy input. */

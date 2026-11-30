@@ -96,10 +96,11 @@ impl Sched {
                     inner.commit_task_update_locked(task, next.clone(), true).await?; // await scheduler.js:4184
                     inner.clear_operator_stop_expiry(&id)?;
                     if is_terminal(&next) {
-                        refuse("a withdrawn stop parking a terminal result's auto-resume (no recorded case reaches it)");
+                        inner.park_auto_resume(next, 0.0).await?; // await scheduler.js:4186
+                    } else {
+                        inner.schedule_task_deadline(&next)?;
+                        inner.schedule_reconciliation_retry(&next)?;
                     }
-                    inner.schedule_task_deadline(&next)?;
-                    inner.schedule_reconciliation_retry(&next)?;
                     done(V::Bool(true))
                 }))
             });

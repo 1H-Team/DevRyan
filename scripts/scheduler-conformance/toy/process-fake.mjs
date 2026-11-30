@@ -9,7 +9,7 @@
 import { createInterface } from 'node:readline';
 
 const mode = process.argv[2];
-const VERSION = 4;
+const VERSION = 5;
 let asked = false;
 const send = (message) => { process.stdout.write(`${JSON.stringify(message)}\n`); };
 const lines = createInterface({ input: process.stdin });

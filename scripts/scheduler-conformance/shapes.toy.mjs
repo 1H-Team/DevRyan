@@ -167,3 +167,67 @@ test('a mutation that fails reports its timing', async () => {
   await s.initialize().catch(() => undefined);
   expect(timings.includes(true)).toBe(true);
 });
+
+// Package O0i. A matcher that runs the microtask queue (Bun's expect().resolves on a pending promise): the probe after
+// it is `drain`, delivered at quiescence like `rest`.
+test('awaited through a matcher that runs the queue', async () => {
+  const s = make();
+  await s.initialize();
+  await expect(s.flush()).resolves.toBeUndefined();
+  probe(s, 'drained');
+});
+
+// A call in the jobs an executor's code queued (a deferred it resolved, which the test awaited): `chain` from that
+// port call; replay-mutants.mjs delivers it a microtask late (a copy whose launch bookkeeping then runs first).
+test('a call after a deferred the executor resolved', async () => {
+  let entered = null;
+  const started = new Promise((resolve) => { entered = resolve; });
+  const s = make({ executor: { start: () => { entered(); return Promise.resolve({ status: 'completed' }); } } });
+  await s.initialize();
+  const submitted = s.submit(input);
+  await started;
+  probe(s, 'port');
+  await submitted;
+  await s.shutdown();
+});
+
+// An executor's answer the test settles right before a call in the same job: placed in the generation after that call
+// in the continuation the call split, settled by the replay before it delivers the call (its launch bookkeeping then
+// runs before the flush's); and one an async executor settles a generation later, whose microtask the replay queues
+// before it delivers the call.
+test('an executor answer settled before a call in the same job', async () => {
+  let finish = null;
+  const s = make({ executor: { start: () => new Promise((resolve) => { finish = resolve; }) } });
+  await s.initialize();
+  await s.submit(input);
+  await s.flush();
+  finish({ status: 'completed' });
+  const flushed = s.flush();
+  await flushed;
+  probe(s, 'before');
+  await s.shutdown();
+});
+
+test('an async executor settles two generations after a call that split its continuation', async () => {
+  let open = null;
+  const gate = new Promise((resolve) => { open = resolve; });
+  const s = make({ executor: { start: async () => { await gate; return { status: 'completed' }; } } });
+  await s.initialize();
+  await s.submit(input);
+  await s.flush();
+  open();
+  await s.flush();
+  probe(s, 'split-later');
+  await s.shutdown();
+});
+
+// Two reactions to one settlement, the second after the first wrote: an input in another job of a window that was
+// written is busy (two test jobs in one generation), so this case is compared only up to it.
+test('two reactions to one settlement, the second after the first wrote', async () => {
+  const s = make();
+  await s.initialize();
+  const settled = s.flush();
+  void settled.then(() => { probe(s, 'first-reaction'); });
+  void settled.then(() => { probe(s, 'second-reaction'); });
+  await settled;
+});

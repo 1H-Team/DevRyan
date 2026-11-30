@@ -73,10 +73,13 @@ impl Sched {
                             let result = answer.get("result");
                             let stopped =
                                 previous.get("operatorStop").get_opt("state").is_str("accepted") || previous.get("terminationIntent").is_str("user_stopped");
-                            if stopped {
-                                refuse("a restart settling a task the user stopped (no recorded case reaches it)");
-                            }
-                            let status = if is_terminal(&result) { result.get("status") } else { V::str("interrupted") };
+                            let status = if stopped {
+                                V::str("aborted")
+                            } else if is_terminal(&result) {
+                                result.get("status")
+                            } else {
+                                V::str("interrupted")
+                            };
                             let status = if previous.get("status").is_str("starting") && status.is_str("completed") {
                                 V::str("interrupted")
                             } else {
@@ -90,7 +93,14 @@ impl Sched {
                             let mut changes = vec![
                                 ("status", status),
                                 ("finishedAt", V::Num(inner.now()?)),
-                                ("failureReason", or(result.get_opt("failureReason"), V::Null)),
+                                (
+                                    "failureReason",
+                                    if stopped {
+                                        V::str("Stopped by the user")
+                                    } else {
+                                        or(result.get_opt("failureReason"), V::Null)
+                                    },
+                                ),
                                 ("partial", partial),
                                 (
                                     "recoverablePreview",
@@ -98,7 +108,7 @@ impl Sched {
                                 ),
                                 ("canonicalRefs", or(result.get_opt("canonicalRefs"), previous.get("canonicalRefs"))),
                             ];
-                            if result.get_opt("terminationIntent").is_str("user_stopped") {
+                            if stopped || result.get_opt("terminationIntent").is_str("user_stopped") {
                                 changes.push(("terminationIntent", V::str("user_stopped")));
                             }
                             let next = with(&previous, changes);

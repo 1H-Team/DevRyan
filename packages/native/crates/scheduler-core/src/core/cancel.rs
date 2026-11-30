@@ -296,9 +296,12 @@ impl Sched {
             let refs = if refs.is_array() { refs.array_map_spread() } else { V::array(Vec::new()) };
             let confirmed = abort_failure.as_ref().is_none_or(|text| text.is_empty()) && !matches!(abort_result.get_opt("aborted"), V::Bool(false));
             if !confirmed {
+                // `abortFailure || abortResult?.failureReason || 'Provider did not confirm abort'` (scheduler.js:2696)
+                let reported = abort_result.get_opt("failureReason");
                 let cleanup = match &abort_failure {
                     Some(text) if !text.is_empty() => V::Str(text.clone()),
-                    _ => refuse("an abort the provider answered unconfirmed (no recorded case reaches it)"),
+                    _ if reported.truthy() => reported,
+                    _ => V::str("Provider did not confirm abort"),
                 };
                 s.warn(
                     "[ManagedOrchestration] Provider abort cleanup was not confirmed",
@@ -431,8 +434,9 @@ impl Sched {
             });
             s.run_exclusive(operation)?.await?; // await scheduler.js:1191
             let deferred = deferred.borrow().clone();
-            if deferred.is_some() {
-                refuse("a settlement the cancellation owner deferred (no recorded case reaches it)");
+            if let Some((result, fallback)) = deferred {
+                s.finish_task(id, owner.lease.clone(), result, fallback).await?; // await scheduler.js:1196
+                return done(V::Undef);
             }
             if !s.shut_down.get() && !s.recovering.get() && s.tasks.borrow().get(&id).is_some_and(|task| task.get("status").is_str("queued")) {
                 refuse("a pump after the release of a queued task's cancellation (no recorded case reaches it)");

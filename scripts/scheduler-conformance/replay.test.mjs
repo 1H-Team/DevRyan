@@ -106,6 +106,7 @@ const SHAPE_MARKS = {
   direct: 'settle@initialize', again: 'settle@initialize', kept0: 'with@flush', kept1: 'chain@flush:r1', kept2: 'chain@flush:r2', kept3: 'chain@flush:r3', kept19: 'chain@flush:r19',
   awaited: 'settle@flush', delivery: 'settle@flush', fake: 'chain@flush:r1', wrapped: 'settle@flush', 'after-wrapper': 'chain@getTask:r1', then: 'settle@flush', 'then-then': 'chain@getTask:r1',
   all: 'chain@flush:s1', beside: 'chain@initialize:s1', first: 'chain@initialize:s1', second: 'with@getTask', 'answer-beside': 'rest',
+  drained: 'drain', port: 'chain@executor.start:p1', before: 'settle@flush', 'split-later': 'settle@flush', 'first-reaction': 'settle@flush', 'second-reaction': 'busy',
 };
 test('each way of awaiting a member gets its mark, and the review\'s sweep is placed at the generation it ran in', () => {
   const file = recorded.tests.find((name) => name.endsWith('shapes.toy.mjs.ndjson'));
@@ -114,11 +115,12 @@ test('each way of awaiting a member gets its mark, and the review\'s sweep is pl
   for (const record of cases) {
     const list = caseEvents(record);
     const calls = new Map(list.filter((event) => event.dir === 'in' && event.kind === 'call').map((event) => [`${event.c}:${event.call}`, event.member]));
+    const ports = new Map(list.filter((event) => event.kind === 'port').map((event) => [`${event.c}:${event.port}`, event.name]));
     for (const event of list) {
       if (event.dir !== 'in' || event.kind !== 'call' || event.member !== 'getTask') continue;
       const shape = /dvr_task_([\w-]+)/.exec(JSON.stringify(resolve(event.args)))?.[1];
-      const anchor = event.place === 'chain' ? calls.get(`${event.from}:${event.after}`) : calls.get(`${event.c}:${event.after}`);
-      found[shape] = `${event.place}${event.after !== undefined ? `@${anchor}` : ''}${event.place === 'chain' ? `:${event.anchor === 'return' ? 'r' : 's'}${event.generation}` : ''}`;
+      const anchor = event.place === 'chain' ? (event.anchor === 'port' ? ports : calls).get(`${event.from}:${event.after}`) : calls.get(`${event.c}:${event.after}`);
+      found[shape] = `${event.place}${event.after !== undefined ? `@${anchor}` : ''}${event.place === 'chain' ? `:${event.anchor === 'return' ? 'r' : event.anchor === 'port' ? 'p' : 's'}${event.generation}` : ''}`;
     }
   }
   assert.deepEqual(found, SHAPE_MARKS);

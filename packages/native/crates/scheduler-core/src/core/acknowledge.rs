@@ -114,10 +114,37 @@ impl Sched {
                 if is_one(&action, &FOLLOW_UPS) {
                     return Err(s.error("result_not_found", format!("managed task result {key} was released by retention")));
                 }
-                if !matches!(proof.get("envelope").get("action"), V::Null) {
-                    refuse("a released proof's disposition answered read-only (no recorded case reaches it)");
+                let envelope = proof.get("envelope");
+                if !matches!(envelope.get("action"), V::Null) {
+                    // scheduler.js:3462-3468: the disposition answered read-only.
+                    let identities = !matches!(identity, V::Undef) || !matches!(envelope.get("acknowledgementIdentity"), V::Undef);
+                    if !envelope.get("action").same(&action) || (identities && !envelope.get("acknowledgementIdentity").same(&identity)) {
+                        return Err(s.error(
+                            "result_already_acknowledged",
+                            format!("result is already acknowledged with {}", js_str(&envelope.get("action"))),
+                        ));
+                    }
+                    let follow = envelope.get("followUpTaskId");
+                    let released_follow_up = if follow.truthy() {
+                        clone_task(&s.find_task(&js_str(&follow)).unwrap_or(V::Undef))
+                    } else {
+                        V::Null
+                    };
+                    return done(V::object(vec![
+                        ("envelope", V::from_tree(&tree(&envelope))),
+                        ("followUpTask", released_follow_up),
+                    ]));
                 }
-                refuse("a released proof moved back for its disposition (rehydration; no recorded case reaches it)");
+            }
+            if proof.is_some() {
+                // `runExclusive(() => rehydrateNativeJobProofLocked(taskId))`: the operation returns a value, which
+                // run's await takes in one job.
+                let (inner, wanted) = (s.clone(), key.clone());
+                let operation: Op = Box::new(move || {
+                    inner.rehydrate_native_job_proof_locked(&wanted);
+                    Ok(devryan_js_layer::jobs::value(V::Undef))
+                });
+                s.run_exclusive(operation)?.await?; // await scheduler.js:3470
             }
             let envelope = s.result_envelopes.borrow().get(&key);
             let source = s.tasks.borrow().get(&key);
@@ -321,7 +348,7 @@ impl Sched {
                         )]);
                         // `{ authorize: actionOptions.authorize }`, read after the input
                         let authorize = s.member(&options, "authorize");
-                        let task = s.prepare_submission_locked(input, Some(internal), authorize).await?; // await scheduler.js:3617
+                        let task = s.prepare_submission_locked(input, Some(internal), authorize, V::Undef).await?; // await scheduler.js:3617
                         *slot.borrow_mut() = Some(task);
                     }
                     let mut auto = previous.get("autoResume");

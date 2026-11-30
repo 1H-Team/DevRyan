@@ -37,7 +37,7 @@
     "in call", "in control", "in callback", "in fire", "in abort", "in answer", "in read", "in clock", "in draw", "in env", "in step",
     "out port", "out abort", "out timer.set", "out timer.clear", "out return", "out throw", "out settle"
   ],
-  "places": ["rest", "during", "group", "return", "with", "settle", "chain"],
+  "places": ["rest", "drain", "during", "group", "return", "with", "settle", "chain"],
   "launch": [
     "simultaneous-submits", "submit-while-launch-pending", "fan-out-8", "launch-behind-held-save", "save-rejected-then-launch", "restart-recovery",
     "launch-after-recovery", "runtime-restart-deferred-launch", "prerequisites-hold", "auto-resume-attempt", "handoff-refusal", "cancel-during-launch"

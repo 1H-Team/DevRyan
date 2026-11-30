@@ -1,7 +1,7 @@
 //! What this process asks of the host (the replayer, through the process
 //! candidate): every effect and every input the scheduler reads. Each call
-//! writes one request and waits for its answer (`wire`), answering a `sync`
-//! that arrives meanwhile and refusing any other input there.
+//! writes one request and waits for its answer (`wire`), dispatching any
+//! request of the host's that arrives meanwhile as at the top (`set_nested`).
 
 use devryan_js_layer::jobs::{Promise, Resolvers};
 use devryan_js_layer::js::Value;

@@ -175,7 +175,7 @@ test('where each input arrives is marked: at rest, in the same run, in a settlem
   const again = await h.scheduler.later('y', 1); // rest
   await null;
   h.scheduler.echo(again); // chain, generation 1 of later's settlement: one job after the settlement's own
-  queueMicrotask(() => { h.scheduler.echo('in another job'); }); // busy: its job holds another call's stamp
+  queueMicrotask(() => { h.scheduler.echo('in another job'); }); // chain, generation 1 from the echo's return (O0i: queued before the next call, which split that chain); never with, its job holds another call's stamp
   h.scheduler.echo('in the same run'); // with: in the run the echo before it returned in
   await rest();
   // A recorder timer due before the recorder's next setImmediate (Bun runs the timers of the next turn first, and the
@@ -383,8 +383,9 @@ test('fires the timer the previous test left', async () => {
 
 // The continuation chain (package O0h, checks.mjs `chain-marks`): a chain ends at anything its windows write (here a
 // port's answer, settled by the test in a window), at a promise that went in and that the test settles in a window,
-// and at its last generation; the chain from an input's return ends when its window writes after that return (an
-// abort in the same run); an input after a test timer stands on that timer's entry (rest), never on a chain.
+// and at its last generation; the chain from an input's return goes on through the jobs queued before an input in the
+// same run (O0i: that input splits it) and ends when another job of its window writes after that return; an input
+// after a test timer stands on that timer's entry (rest), never on a chain.
 test('a continuation chain ends where its windows write, at a watched promise, and before a timer', async () => {
   const starts = [];
   const s = harness({ executor: { start: () => new Promise((resolve) => { starts.push(resolve); }) } }).scheduler;
@@ -411,9 +412,15 @@ test('a continuation chain ends where its windows write, at a watched promise, a
   await s.settleAfter(1); // rest
   const controller = new AbortController();
   const aborted = s.waitForAbort({ signal: controller.signal }); // settle
-  queueMicrotask(() => { s.echo('queued before an abort in the same run'); }); // busy: the chain from the wait's return ended where its window wrote
+  queueMicrotask(() => { s.echo('queued before an abort in the same run'); }); // chain, generation 1 from the wait's return: queued before the abort, which split that chain
   controller.abort('now'); // with: in the run the wait returned in
   await aborted;
+  await rest();
+  const settled = s.settleAfter(1); // rest
+  const later = new AbortController();
+  void settled.then(() => { s.waitForAbort({ signal: later.signal }); queueMicrotask(() => { s.echo('queued after a wait whose window another job wrote'); }); }); // settle; busy: the chain from the wait's return ended where another job of its window wrote
+  void settled.then(() => { later.abort('later'); }); // busy: another job of the window the wait was written in
+  await settled;
   await new Promise((resolve) => { setTimeout(resolve, 1); });
   s.echo('after a test timer'); // rest: the timer's entry is a rest point; the chain ended long before
 });
@@ -439,4 +446,78 @@ test('a member called inside the compared prefix and again after the first busy 
   await rest();
   starts[1]();
   await Promise.all([first, second]);
+});
+
+// The end of a drain the test's own code runs (O0i, checks.mjs `continuation-marks`): Bun's expect().resolves on a
+// pending promise runs the microtask queue to its end before it returns, so the call after it is `drain`; a call the
+// test queued to run inside that drain is busy (the drain had not ended), and so is one after an expect whose promise
+// was already settled (no drain ran, and events were written since the last one).
+test('the end of a drain the test runs is a rest point, and an input inside the drain is not', async () => {
+  const s = harness().scheduler;
+  await rest();
+  await expect(s.settleAfter(2)).resolves.toBe(2); // rest
+  s.echo('after a drain'); // drain: the matcher returned with the queue empty
+  await rest();
+  const pending = s.settleAfter(3); // rest
+  queueMicrotask(() => { s.echo('inside the drain'); }); // busy: it runs inside the drain, which has not ended
+  await expect(pending).resolves.toBe(3);
+  s.echo('after the second drain'); // drain
+  await rest();
+  const settled = s.memo(); // rest
+  await null;
+  await expect(settled).resolves.toBe('memo');
+  s.echo('after an expect that ran no drain'); // busy: no drain ran, and the call is in no window of the memo's settlement
+});
+
+// The continuation of a port call (O0i): the jobs the test's code of a port queued while it ran are its generation 1,
+// so a call the test makes after awaiting a deferred that port resolved is `chain` from the port, and an async port's
+// own promise, settled by its own continuation, is `chain` from the port at generation 2. A port whose code made an
+// input has no continuation: the scheduler's jobs for that input were queued among the jobs its code queued.
+test('the jobs a port\'s code queues are a continuation of that port call', async () => {
+  let entered;
+  const started = new Promise((resolve) => { entered = resolve; });
+  const s = harness({ executor: { start() { entered(); return Promise.resolve(); } } }).scheduler;
+  await rest();
+  const submitted = s.submit({ prompt: 'port' }); // rest
+  await started;
+  s.echo('after a deferred the port resolved'); // chain from the executor's call, generation 1
+  await submitted;
+  await rest();
+  const t = harness({ executor: { async start() { await null; } } }).scheduler; // rest
+  await t.submit({ prompt: 'async port' }); // with; the executor's answer: chain from its call, generation 2
+  await rest();
+  let inside;
+  const reached = new Promise((resolve) => { inside = resolve; });
+  const u = harness({ executor: { start(task, control) { inside(); void control.markAccepted(); return Promise.resolve(); } } }).scheduler; // rest
+  const third = u.submit({ prompt: 'a port that makes an input' }); // with
+  await reached;
+  u.echo('after a port that made an input'); // busy: that port's code wrote, so its jobs are no continuation
+  await third;
+});
+
+// A continuation goes on past its first input (O0i): an answer the test settled before an input it made in the same job
+// is placed in the generation after it, in the continuation that input split (from a settlement: `s`; from the return
+// of an input whose chain had not opened yet: `r`), never behind the scheduler's work for that input.
+test('a continuation goes on past its first input through the jobs queued before it', async () => {
+  const starts = [];
+  const s = harness({ executor: { start: () => new Promise((resolve) => { starts.push(resolve); }) } }).scheduler;
+  const first = s.submit({ prompt: 'one' }); // with: in the construction's run
+  const second = s.submit({ prompt: 'two' }); // with
+  await rest();
+  await s.settleAfter(1); // rest
+  starts[0](); // settled before the next call, in the settlement's window
+  s.echo('after a resolve in the same job'); // settle; the executor's answer: chain, generation 1 of that settlement
+  starts[1](); // settled after the echo returned, before the next call
+  s.echo('again after a resolve'); // with; the second answer: chain from the first echo's return, generation 1
+  await Promise.all([first, second]);
+});
+
+// A test timer's callback (O0i): its jobs are a chain that gives no mark (an input in it is `rest`), so the chain from
+// the return of a call placed there goes on: a call one job later is `chain` from that return.
+test('the chain from the return of a call placed at rest in a test timer\'s jobs goes on', async () => {
+  const s = harness().scheduler;
+  await new Promise((resolve) => { setTimeout(resolve, 1); });
+  s.echo('polled at rest'); // rest: in the jobs the timer's callback queued
+  await null;
+  s.echo('one job after a call placed at rest'); // chain from that echo's return, generation 1
 });

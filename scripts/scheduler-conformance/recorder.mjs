@@ -63,8 +63,9 @@
 // recorded) and Date is left alone.
 //
 // Where inputs arrived. Every input that arrives on its own is written with
-// its `place` ("the rest rule" below: rest, during, group, return, with,
-// settle, or busy when the recorder cannot show where it arrived), a promise
+// its `place` ("the rest rule" below: rest, drain, during, group, return,
+// with, settle, chain, or busy when the recorder cannot show where it
+// arrived), a promise
 // a port returned with `settled` when it was already settled, a timer.set
 // with the kind of handle scheduleTimeout returned; a replay reads these and
 // nothing else to deliver an input, and compares a case only up to its first
@@ -244,6 +245,7 @@ function event(inst, dir, kind, fields) {
   eventsSeen += 1;
   if (kind !== 'step') record.lastActivity = (activity += 1);
   scheduleProbe();
+  scheduleWitness();
   if (written) {
     unplaced += 1;
     lateCases.add(keyOf(record));
@@ -271,7 +273,11 @@ const ARRIVED = new Set(['call', 'control', 'callback', 'fire', 'abort', 'step']
  */
 const input = (inst, kind, fields, except = null) => {
   const during = inst.portStack.length ? inst.portStack[inst.portStack.length - 1] : undefined;
+  splitTarget = null;
   const placed = ARRIVED.has(kind) || except !== null ? placeOf(inst, kind, fields, during, except) : null;
+  // The first input of a continuation's generation: the continuation goes on through the jobs that generation
+  // queued before it arrived (O0i, "the continuation chain"), closed by a marker queued now, before its delivery.
+  if (splitTarget !== null) chainSplit(splitTarget);
   // Promises in this input's values are watched from now on, with the state they have now.
   for (const promise of freshPromises.splice(0)) if (!watchedIn.has(promise)) { watchedIn.set(promise, inst.case); restPoint.statuses.set(promise, peekStatus(promise)); }
   return event(inst, 'in', kind, { ...fields, ...(during === undefined ? {} : { during }), ...placed });
@@ -344,6 +350,20 @@ const output = (inst, kind, fields) => event(inst, 'out', kind, fields);
 //   timer, immediate, sleep or message outside its options): a case in
 //   which product code queues one gives no `rest` mark from then on
 //   (`ownMacrotask`, note `own-macrotask`).
+// - `drain` with `since: <at>` (package O0i): the scheduler had come to rest at
+//   the end of a drain of the microtask queue that the test's own code ran
+//   synchronously (Bun's `expect(p).resolves`/`.rejects` on a pending `p` runs
+//   the event loop until `p` settles; each of its turns ends with the queue
+//   empty, so when the matcher returns the queue is empty: a rest point no
+//   callback marks). Shown by a witness microtask the recorder queues after
+//   any event (one at a time, `scheduleWitness`) that found frames below its
+//   own: it ran inside such a drain, after every event written before it ran,
+//   so that drain ended after them. The input is `drain` when its case wrote
+//   nothing since a witness ran inside a drain, no promise its schedulers may
+//   await changed state since (as for `rest`), and its own stack, read in
+//   full, does not end with the frames that were below the witness (it is not
+//   inside that drain: the drain had ended). `since` is the `at` of the
+//   case's latest event, the event right before it.
 // - `busy`: nothing above shows it; the scheduler may have had work queued when
 //   it arrived. Doubt is `busy`, never the reverse.
 let activity = 0; // events written, step markers left out (a case's `lastActivity` is this count at its latest event)
@@ -430,7 +450,11 @@ for (const name of ['setTimeout', 'setInterval']) {
   globalThis[name] = sameShape(real, function (handler, ...rest) {
     ownMacrotask(name);
     if (typeof handler !== 'function') return apply(real, this, [handler, ...rest]);
-    return apply(real, this, [function (...args) { if (enteredFromEventLoop(true)) markRest(); return apply(handler, this, args); }, ...rest]);
+    return apply(real, this, [function (...args) {
+      if (!enteredFromEventLoop(true)) return apply(handler, this, args);
+      markRest();
+      return restWindow(() => apply(handler, this, args));
+    }, ...rest]);
   });
 }
 // The other ways to queue a macrotask, watched for the scheduler's own calls (queueMicrotask and process.nextTick
@@ -456,16 +480,67 @@ function scheduleProbe() {
   probePending = true;
   apply(realSetImmediate, globalThis, [() => { probePending = false; if (enteredFromEventLoop(false)) markRest(); }]);
 }
-const unchangedSinceRest = (record, except) => {
+/** Every promise the case's schedulers may await (a port's pending answer, one met in a value that went in) has the state `statuses` holds for it (`except` aside). */
+const unchangedSince = (statuses, record, except) => {
   for (const watched of [outstanding, watchedIn]) {
-    for (const [promise, owner] of watched) if (owner === record && promise !== except && restPoint.statuses.get(promise) !== peekStatus(promise)) return false;
+    for (const [promise, owner] of watched) if (owner === record && promise !== except && statuses.get(promise) !== peekStatus(promise)) return false;
   }
   return true;
 };
+const unchangedSinceRest = (record, except) => unchangedSince(restPoint.statuses, record, except);
+// The drain rest point (O0i): a witness microtask queued after an event, one at a time. When it runs with frames below
+// its own, the test's code is running the microtask queue synchronously (a nested drain), and the drain runs it to the
+// end before that code goes on: the moment it returns is a rest point. Kept: the activity when the witness ran (every
+// event written before it is before that rest point), the frames below it (whatever runs inside that drain has them at
+// the bottom of its stack) and the state of every promise a scheduler may await. Bun only: Node has no nested drain.
+let witnessPending = false;
+let drainRest = null; // { activity, base, statuses } of the latest witness that ran inside a drain
+/** The `at …` lines of the current stack (`limit` frames; the test's prepareStackTrace set aside), or null when unreadable. */
+function stackLines(limit) {
+  const saved = RealError.stackTraceLimit;
+  const prepare = RealError.prepareStackTrace;
+  RealError.stackTraceLimit = limit;
+  if (prepare !== undefined) RealError.prepareStackTrace = undefined;
+  let stack;
+  try { stack = new RealError().stack; } finally {
+    RealError.stackTraceLimit = saved;
+    if (prepare !== undefined) RealError.prepareStackTrace = prepare;
+  }
+  if (typeof stack !== 'string') return null;
+  return stack.split('\n').map((line) => line.trim()).filter((line) => line.startsWith('at '));
+}
+function scheduleWitness() {
+  if (witnessPending || written || !IS_BUN) return;
+  witnessPending = true;
+  apply(realQueueMicrotask, globalThis, [drainWitness]);
+}
+function drainWitness() {
+  witnessPending = false;
+  // stackLines' frame and this function's at the top; anything below them is the code that runs this drain.
+  const short = stackLines(3);
+  if (short === null || short.length <= 2) return;
+  // A drain inside a port call ends inside that call: the port's answer, written after it, ends what it shows.
+  if (portDepth > 0) return;
+  const lines = stackLines(Infinity);
+  if (lines === null || lines.length <= 2 || !lines[1].includes('drainWitness')) return;
+  const statuses = new RealMap();
+  for (const watched of [outstanding, watchedIn]) for (const promise of watched.keys()) statuses.set(promise, peekStatus(promise));
+  drainRest = { activity, base: lines.slice(2), statuses };
+}
+/** Whether the code running now is outside the drain whose frames were `base`: its stack, read in full, does not end with them. */
+function outsideDrain(base) {
+  const lines = stackLines(Infinity);
+  if (lines === null) return false;
+  if (lines.length <= base.length) return true;
+  const tail = lines.slice(lines.length - base.length);
+  return tail.some((line, index) => line !== base[index]);
+}
 // The caller's flow: a stamp per call of a member (or handed function, timer, construction), entered on its return.
 const callerAls = new AsyncLocalStorage();
-let lastSettle = null; // { case, call, activity } of a settlement whose window is open (between its opener and closer microtasks)
-let lastReturn = null; // { activity, stamp } of the return just made, until the microtask queued then runs
+let lastSettle = null; // { case, call, activity, chain } of a settlement whose window is open (between its opener and closer microtasks)
+let lastReturn = null; // { activity, stamp, child } of the return just made, until the microtask queued then runs (child: the chain from it)
+let splitTarget = null; // the continuation the input being placed is the first input of a generation of (placeOf -> input)
+let portDepth = 0; // port calls on the stack, of any construction
 const stepItems = new RealWeakMap(); // a step marker's input item -> matched
 function groupMatch(inst, kind, fields) {
   const marker = inst.case.stepMarker;
@@ -483,13 +558,37 @@ function placeOf(inst, kind, fields, during, except) {
   if (groupMatch(inst, kind, fields)) return { place: 'group' };
   if (except !== null && apply(WeakMapGet, settledAtReturn, [except])) return { place: 'return' };
   const flow = callerAls.getStore();
-  if (lastReturn && lastReturn.activity === activity && flow === lastReturn.stamp) return { place: 'with', after: lastReturn.stamp.call };
-  if (lastSettle && lastSettle.activity === activity && lastSettle.case === inst.case) return { place: 'settle', after: lastSettle.call };
+  if (lastReturn && lastReturn.activity === activity && flow === lastReturn.stamp) {
+    splitTarget = splittable(lastReturn.child, inst);
+    return { place: 'with', after: lastReturn.stamp.call };
+  }
+  if (lastSettle && lastSettle.activity === activity && lastSettle.case === inst.case) {
+    splitTarget = splittable(lastSettle.chain, inst);
+    return { place: 'settle', after: lastSettle.call };
+  }
   const chain = openChain;
-  if (chain && !chain.done && chain.case === inst.case && chain.openActivity === activity && chainUnchanged(chain, except)) return { place: 'chain', from: chain.c, after: chain.call, generation: chain.generation, ...(chain.anchor ? { anchor: chain.anchor } : {}) };
+  if (chain && !chain.silent && !chain.done && chain.case === inst.case && chain.openActivity === activity && chainUnchanged(chain, except) && answerFits(chain, except)) {
+    splitTarget = splittable(chain, inst);
+    return { place: 'chain', from: chain.c, after: chain.call, generation: chain.generation, ...(chain.anchor ? { anchor: chain.anchor } : {}) };
+  }
   if (!inst.case.ownMacrotask && (inst.case.lastActivity ?? 0) <= restPoint.activity && unchangedSinceRest(inst.case, except)) return { place: 'rest' };
+  if (drainRest !== null && !inst.case.ownMacrotask && inst.case.at >= 1 && (inst.case.lastActivity ?? 0) <= drainRest.activity
+    && unchangedSince(drainRest.statuses, inst.case, except) && outsideDrain(drainRest.base)) return { place: 'drain', since: inst.case.at };
   return { place: 'busy' };
 }
+/**
+ * Whether an answer may stand in this window of the chain (O0i): in a port's continuation only from generation 2 (one
+ * settled while the port ran is written in its first window, and one already settled when it returned is `return`),
+ * and in a port's continuation or past a split only for a native promise (the scheduler's await of a subclass's
+ * promise takes jobs of its own, which a replay settling a native one lacks).
+ */
+function answerFits(chain, except) {
+  if (except === null) return true;
+  if (chain.anchor === 'port' && chain.generation < 2) return false;
+  return (chain.anchor !== 'port' && !chain.split) || getPrototypeOf(except) === RealPromise.prototype;
+}
+/** The continuation an input placed now is the first input of a generation of, when it can go on past it (none for a silent one, a finished one, another case's, or one at its last generation). */
+const splittable = (chain, inst) => (chain && !chain.silent && !chain.done && chain.case === inst.case && chain.generation < CHAIN_GENERATIONS ? chain : null);
 const settledAtReturn = new RealWeakMap(); // a promise a port returned -> its state then, when already settled
 /** The settlement of a promise a port returned, as an input placed by the rest rule. */
 function settledAnswer(inst, port, promise, outcome, value) {
@@ -505,8 +604,8 @@ function settledAnswer(inst, port, promise, outcome, value) {
  * queued after it follows the closer.
  */
 function settledWindow(inst, call, settle) {
-  const mark = { case: inst.case, call, activity };
-  const chain = { case: inst.case, c: inst.n, call, anchor: null, generation: 0, openActivity: -1, statuses: chainStatuses(inst.case), done: false, children: [] };
+  const chain = newChain(inst, call, null);
+  const mark = { case: inst.case, call, activity, chain };
   apply(realQueueMicrotask, globalThis, [() => { lastSettle = mark; chainOpen(chain, 0); }]);
   settle();
   apply(realQueueMicrotask, globalThis, [() => { if (lastSettle === mark) lastSettle = null; chainClose(chain, 0); }]);
@@ -545,7 +644,43 @@ function settledWindow(inst, call, settle) {
 // the synchronous run (`with`). From there the induction above holds again.
 // The replay queues a microtask of its own at the input's return (generation
 // 1) and g-1 more.
+//
+// A chain goes on past the first input of one of its generations (package O0i):
+// the jobs that generation queued before that input arrived were queued before
+// any job the scheduler's work for it queues, and the jobs it queues after are
+// another chain's (from its return). So a marker queued when that input
+// arrives, before its delivery runs the scheduler, closes the next generation
+// in place of the closer the window would queue (`chainSplit`): the next window
+// holds exactly the jobs that generation queued before the input, and the
+// induction above holds again from there. The input is the first written in
+// its generation: an input placed `settle` or `chain` in an open window, or
+// `with` right after a return whose chain has not opened yet (its generation
+// 0, the rest of that synchronous run, closed the same way). A replay queues
+// the next generation's microtask before it delivers that input.
+//
+// Two more anchors (package O0i). A port call (`anchor: 'port'`, `after` its
+// number): a marker queued right before the test's code of the port runs opens
+// generation 1, and one queued right after it returns closes it, so the
+// window holds exactly the jobs that code queued (a deferred it resolved, the
+// continuation of an async port function); none when anything was written
+// while it ran (an input it made), when it ran the microtask queue (drained),
+// or when another port call was on the stack. A replay queues its first
+// microtask inside the candidate's port call. And a test timer's callback
+// entered from the event loop (a rest point): its window 1 holds the jobs that
+// callback queued, and so on; such a chain gives no mark (`silent`: an input in
+// it is `rest`), but the chain from the return of an input placed in one of
+// its windows goes on from there as from any window.
 let openChain = null; // the chain whose window is open now (at most one: a job belongs to one chain's windows)
+/** A continuation chain of `inst`'s case from call (or port) `call`; `anchor` null for a settlement, `return`, `port` or `rest`. */
+function newChain(inst, call, anchor, record = inst.case) {
+  return { case: record, c: inst?.n ?? null, call, anchor, generation: 0, openActivity: -1, statuses: chainStatuses(record), done: false, children: [], split: 0, silent: anchor === 'rest' };
+}
+/** The chain goes on past the input being placed, the first written in its current generation: see above. */
+function chainSplit(chain) {
+  const next = chain.generation + 1;
+  chain.split = next;
+  apply(realQueueMicrotask, globalThis, [() => { chainClose(chain, next); }]);
+}
 function chainOpen(chain, generation) {
   if (chain.done) return;
   chain.generation = generation;
@@ -558,10 +693,14 @@ function chainClose(chain, generation) {
   // The chains that start at the return of an input in this window: their first closer, or nothing when this window
   // wrote anything after that return (an input in the same synchronous run, whose own chain this is then).
   for (const child of chain.children.splice(0)) {
+    // One split in its synchronous run (an input `with` its return): the marker that split queued closes its window 1.
+    if (child.split === 1) continue;
     if (activity !== child.startActivity) child.done = true;
     else apply(realQueueMicrotask, globalThis, [() => { chainClose(child, 1); }]);
   }
   if (chain.done) return;
+  // Split in this window: the marker queued at that input closes the next generation.
+  if (chain.split === generation + 1) return;
   if (activity !== chain.openActivity || generation >= CHAIN_GENERATIONS) { chain.done = true; return; }
   apply(realQueueMicrotask, globalThis, [() => { chainClose(chain, generation + 1); }]);
 }
@@ -586,15 +725,49 @@ function chainUnchanged(chain, except) {
 function noteReturn(inst, call) {
   const stamp = { inst, call };
   callerAls.enterWith(stamp);
-  const mark = { activity, stamp };
+  const mark = { activity, stamp, child: null };
   lastReturn = mark;
   apply(realQueueMicrotask, globalThis, [() => { if (lastReturn === mark) lastReturn = null; }]);
   // In a chain's window: a chain from this return ("the continuation chain").
   const parent = openChain;
   if (parent && !parent.done && parent.case === inst.case) {
-    const chain = { case: inst.case, c: inst.n, call, anchor: 'return', generation: 0, openActivity: -1, startActivity: activity, statuses: chainStatuses(inst.case), done: false, children: [] };
+    const chain = newChain(inst, call, 'return');
+    chain.startActivity = activity;
+    mark.child = chain;
     parent.children.push(chain);
     apply(realQueueMicrotask, globalThis, [() => { chainOpen(chain, 1); }]);
+  }
+}
+/** The chain of a port call (anchor `port`), opened before the test's code of port `port` runs; null when another port call is on the stack. */
+function portChainStart(inst, port) {
+  if (portDepth > 0) return null;
+  const chain = newChain(inst, port, 'port');
+  chain.startActivity = activity;
+  apply(realQueueMicrotask, globalThis, [() => { chainOpen(chain, 1); }]);
+  return chain;
+}
+/** Right after the port's code returned or threw: its window 1 closes after the jobs that code queued, unless it wrote anything or drained the queue. */
+function portChainEnd(chain, drain) {
+  if (chain === null) return;
+  if (activity !== chain.startActivity || drain.ran) { chain.done = true; return; }
+  apply(realQueueMicrotask, globalThis, [() => { chainClose(chain, 1); }]);
+}
+/**
+ * A test timer's callback entered from the event loop with the queue empty (a rest point): runs it as generation 0 of
+ * a silent chain (anchor `rest`) whose windows hold the jobs it queued, so the chain from the return of an input placed
+ * in one of them goes on. Closed at once when the callback returns: its children's first closers, and window 1's.
+ */
+function restWindow(run) {
+  const chain = newChain(null, null, 'rest', ownerNow());
+  chain.openActivity = activity;
+  apply(realQueueMicrotask, globalThis, [() => { chainOpen(chain, 1); }]);
+  const previous = openChain;
+  openChain = chain;
+  try {
+    return run();
+  } finally {
+    chainClose(chain, 0);
+    if (openChain === null) openChain = previous;
   }
 }
 
@@ -727,15 +900,22 @@ function portFunction(inst, name, fn, receiver = (self) => self) {
     const drain = { ran: false };
     apply(realQueueMicrotask, globalThis, [() => { drain.ran = true; }]);
     const drained = () => (drain.ran ? { drained: true } : {});
+    // The continuation of the port's own code (O0i, anchor `port`): the jobs it queues while it runs are generation 1.
+    const chain = portChainStart(inst, port);
+    portDepth += 1;
     let result;
     try {
       result = apply(fn, receiver(this), handed); // conformance:test
     } catch (error) {
+      portDepth -= 1;
       inst.portStack.pop();
+      portChainEnd(chain, drain);
       input(inst, 'answer', { port, outcome: 'throw', value: slot(inst, error, 'in'), ...drained() });
       throw error;
     }
+    portDepth -= 1;
     inst.portStack.pop();
+    portChainEnd(chain, drain);
     if (isPromise(result)) {
       // Whether the promise was already settled when the port returned (Bun.peek.status runs no job). Only a native
       // promise: awaiting a subclass's takes jobs of its own (its `then`), which a replay settling a native one lacks.

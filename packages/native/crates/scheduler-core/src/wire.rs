@@ -1,4 +1,4 @@
-//! The process candidate's protocol (`devryan-scheduler-candidate`, version 4;
+//! The process candidate's protocol (`devryan-scheduler-candidate`, version 5;
 //! `scripts/scheduler-conformance/process-candidate.mjs` is its other side and
 //! says what each message means): one JSON object per line on stdin and
 //! stdout, values tagged under `$`, objects named by ids that both sides keep
@@ -7,8 +7,9 @@
 //! This side only answers: every request of the host is answered once, after
 //! the requests of this side it caused (a port call, an option read), which
 //! the host answers in turn. A request this side makes waits for its answer;
-//! a `sync` the host sends meanwhile is answered there, any other input
-//! arriving there (one the recording places inside a port call) is refused.
+//! a request the host sends meanwhile (a `sync`, an input the recording places
+//! inside a port call, a continuation queued there) is dispatched there as at
+//! the top (`host.rs`).
 
 use std::cell::{Cell, RefCell};
 use std::collections::{HashMap, HashSet};
@@ -20,7 +21,7 @@ use devryan_js_layer::js::{self, JsObject, JsStr, Value};
 use crate::value::{Body, HostRef, Obj, ObjData, Props, SymbolName, V};
 
 pub const PROTOCOL: &str = "devryan-scheduler-candidate";
-pub const PROTOCOL_VERSION: f64 = 4.0;
+pub const PROTOCOL_VERSION: f64 = 5.0;
 
 thread_local! {
     static IO: RefCell<Option<Io>> = const { RefCell::new(None) };

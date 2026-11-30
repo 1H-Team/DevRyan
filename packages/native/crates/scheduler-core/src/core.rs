@@ -640,6 +640,8 @@ struct Waiter {
 struct Owner {
     timer: RefCell<V>,
     attention: Cell<bool>,
+    /// `startedAt` (scheduler.js:550), which `getDiagnostics` reads.
+    started_at: f64,
     /// `phase`, `progressAt` and the phases `completed` (scheduler.js:550-552, 576-585).
     phase: RefCell<V>,
     progress_at: Cell<f64>,
@@ -1098,8 +1100,8 @@ impl Sched {
     // -------------------------------------------------------------- persistence
 
     /// `snapshotLocked()` (scheduler.js:406).
-    fn snapshot_locked(&self) -> V {
-        let mut tasks = self.tasks.borrow().values();
+    /// `.sort((left, right) => left.createdAt - right.createdAt || left.taskId.localeCompare(right.taskId))`.
+    fn sort_snapshot_tasks(tasks: &mut [V]) {
         let mut failed = None;
         tasks.sort_by(|left, right| {
             let created = num(&left.get("createdAt"), "createdAt") - num(&right.get("createdAt"), "createdAt");
@@ -1119,12 +1121,21 @@ impl Sched {
         if let Some(error) = failed {
             let _ = pol::<()>(Err(error));
         }
-        let mut envelopes = self.result_envelopes.borrow().values();
+    }
+
+    /// `.sort((left, right) => left.sequence - right.sequence).map((envelope) => structuredClone(envelope))`.
+    fn sorted_envelope_clones(mut envelopes: Vec<V>) -> Vec<V> {
         envelopes.sort_by(|left, right| {
             let order = num(&left.get("sequence"), "sequence") - num(&right.get("sequence"), "sequence");
             order.partial_cmp(&0.0).unwrap_or(std::cmp::Ordering::Equal)
         });
-        let envelopes: Vec<V> = envelopes.iter().map(|envelope| V::from_tree(&tree(envelope))).collect();
+        envelopes.iter().map(|envelope| V::from_tree(&tree(envelope))).collect()
+    }
+
+    fn snapshot_locked(&self) -> V {
+        let mut tasks = self.tasks.borrow().values();
+        Self::sort_snapshot_tasks(&mut tasks);
+        let envelopes = Self::sorted_envelope_clones(self.result_envelopes.borrow().values());
         // scheduler.js:408: the objective checks, structured-cloned, when there are any.
         let objectives: Vec<V> = self
             .objective_checks
@@ -1279,6 +1290,7 @@ impl Sched {
             let owner = Rc::new(Owner {
                 timer: RefCell::new(V::Null),
                 attention: Cell::new(false),
+                started_at,
                 phase: RefCell::new(V::str("queued")),
                 progress_at: Cell::new(started_at),
                 completed: RefCell::new(Vec::new()),
@@ -2367,20 +2379,18 @@ impl Sched {
         } else {
             (self.member(&options, "signal"), self.member(&options, "authorize"))
         };
-        if !signal.is_nullish() {
-            refuse("submit with an abort signal");
-        }
         if !authorize.is_nullish() {
             refuse("submit with an authorize hook");
         }
         let s = self.clone();
         Ok(V::Promise(async_fn(async move {
+            waits::throw_if_aborted(&signal)?; // scheduler.js:2549
             s.ensure_initialized().await?; // await scheduler.js:2550
             let inner = s.clone();
             let operation: Op = Box::new(move || {
                 let inner = inner.clone();
                 Ok(async_fn(async move {
-                    let next = inner.prepare_submission_locked(input, None, V::Undef).await?; // await scheduler.js:2552
+                    let next = inner.prepare_submission_locked(input, None, V::Undef, signal).await?; // await scheduler.js:2552
                     if !inner.tasks.borrow().has(&task_id(&next)) {
                         inner.commit_new_task_locked(next.clone()).await?; // await scheduler.js:2553
                     }
@@ -2393,14 +2403,16 @@ impl Sched {
         })))
     }
 
-    /// `prepareSubmissionLocked(input, { authorize })` (scheduler.js:2416-2535), with no signal; `authorize` is
+    /// `prepareSubmissionLocked(input, { signal, authorize })` (scheduler.js:2416-2535); `signal` is a host's submission's
+    /// (nullish for a follow-up), and `authorize` is
     /// `undefined` for a host's submission (one with a hook is refused there) and the acknowledgement's own hook for
     /// a follow-up (`actionOptions.authorize`). `automatic` is `input[AUTO_RESUME_SUBMISSION]` (`{ taskId, generation }`), which only the scheduler's own
     /// follow-ups carry; those follow-ups (`internal`) may also carry what a host submission is refused for.
-    fn prepare_submission_locked(self: &Rc<Self>, input: V, internal: Option<V>, authorize: V) -> P {
+    fn prepare_submission_locked(self: &Rc<Self>, input: V, internal: Option<V>, authorize: V, signal: V) -> P {
         let s = self.clone();
         async_fn(async move {
             s.assert_dispatch_open()?; // scheduler.js:2417
+            waits::throw_if_aborted(&signal)?; // scheduler.js:2418
             if !matches!(input, V::Obj(_)) {
                 refuse("a submission whose input is not a plain object");
             }
@@ -2585,6 +2597,7 @@ impl Sched {
             record.set("timeoutAt", or("timeoutAt", V::Null));
             record.set("recoveryLineageId", or("recoveryLineageId", V::Null));
             let next = V::from_tree(&pol(contract::create_managed_task_record(&tree(&V::from_props(record))))?);
+            waits::throw_if_aborted(&signal)?; // scheduler.js:2531
             let authorized = s.call_optional(&authorize)?;
             wait(authorized).await?; // await scheduler.js:2532 (`authorize?.()`)
             s.assert_dispatch_open()?; // scheduler.js:2533
@@ -2739,9 +2752,6 @@ impl Sched {
     /// The member `getDiagnostics()` (scheduler.js:4506-4532). The maps of members not ported (result waiters,
     /// provider recovery claims) are never filled here, so they count 0 as the JavaScript's would.
     fn get_diagnostics(&self) -> R<V> {
-        if self.persistence_owner.borrow().is_some() {
-            refuse("getDiagnostics during a save (its clock reads; no recorded case reaches it)");
-        }
         let waiters: usize = self.task_waiters.borrow().values().iter().map(Vec::len).sum::<usize>() + self.waits.count();
         let auto_resume = self
             .result_envelopes
@@ -2771,7 +2781,24 @@ impl Sched {
             ("nativeJobProofCount", count(self.proofs.entries.borrow().len())),
             ("pendingNativeJobProofShardCount", count(self.proofs.dirty.borrow().len())),
             ("shutDown", V::Bool(self.shut_down.get())),
-            ("persistence", V::Null),
+            ("persistence", self.persistence_diagnostics()?),
+        ]))
+    }
+
+    /// `persistenceOwner ? { state, phase, elapsedMs, idleMs } : null` (scheduler.js:4528-4530): two clock reads.
+    fn persistence_diagnostics(&self) -> R<V> {
+        let Some(owner) = self.persistence_owner.borrow().clone() else {
+            return Ok(V::Null);
+        };
+        let state = if owner.attention.get() { "needs_attention" } else { "writing" };
+        let phase = owner.phase.borrow().clone();
+        let elapsed = js_max(0.0, self.now()? - owner.started_at);
+        let idle = js_max(0.0, self.now()? - owner.progress_at.get());
+        Ok(V::object(vec![
+            ("state", V::str(state)),
+            ("phase", phase),
+            ("elapsedMs", V::Num(elapsed)),
+            ("idleMs", V::Num(idle)),
         ]))
     }
 
@@ -2941,7 +2968,17 @@ impl Sched {
         if !self.uncommitted_read.get() {
             return self.snapshot_locked();
         }
-        refuse("getSnapshot during an uncommitted read (no recorded case reaches it)")
+        // scheduler.js:4501-4504: the committed read state, sorted as snapshotLocked sorts, with no objective checks.
+        let (mut tasks, envelopes) = {
+            let state = self.committed_read_state.borrow();
+            (state.get("tasks").items(), state.get("resultEnvelopes").items())
+        };
+        Self::sort_snapshot_tasks(&mut tasks);
+        V::object(vec![
+            ("version", V::Num(1.0)),
+            ("tasks", V::array(tasks.iter().map(clone_task).collect())),
+            ("resultEnvelopes", V::array(Self::sorted_envelope_clones(envelopes))),
+        ])
     }
 
     fn get_task(&self, id: &V) -> V {
@@ -3891,11 +3928,12 @@ impl Sched {
                 "start"
             };
             let method = s.member(&s.executor, name);
-            if !method.is_function() {
-                refuse("a launch without its executor method (the caught Error)");
-            }
             // try, scheduler.js:1766-1784
             let attempt: R<()> = async {
+                if !method.is_function() {
+                    // scheduler.js:1775-1781: thrown inside the try, so its catch fails the launch.
+                    return Err(V::error("Error", format!("executor.{name} is required"), Props::new()));
+                }
                 let result = wait(s.call_fn(&method, vec![clone_task(&task), control])?).await?; // await scheduler.js:1783
                 s.finish_task(launch_id.clone(), lease.clone(), result, "failed").await?; // await scheduler.js:1784
                 Ok(())

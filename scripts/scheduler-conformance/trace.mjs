@@ -66,7 +66,10 @@
 // Every input that arrived on its own (call, control, callback, fire, abort,
 // step, and an answer's resolve | reject) carries `place`, where the recorder
 // can show it arrived (recorder.mjs, "the rest rule"): rest (the scheduler had
-// come to rest), during (a port call was on the stack), group (a step marker's
+// come to rest), drain with `since: <at>` (the scheduler had come to rest at the
+// end of a drain of the microtask queue the test's own code ran, after event
+// `since` of the case, which is the event right before it; package O0i), during
+// (a port call was on the stack), group (a step marker's
 // group), return (the settlement of a promise already settled when its port
 // returned), with and `after: <call>` (in the same synchronous run as that
 // call's return or throw, which is the event right before it), settle with
@@ -77,7 +80,13 @@
 // it; the scheduler's own events between them are part of the trace; an
 // answer's settlement at g >= 1, the generation its recorded reaction ran in;
 // with `anchor: 'return'`, g >= 1 generations of the jobs queued after that
-// call's return, the call being an input in a chain's window),
+// call's return, the call being an input in a chain's window or placed rest
+// in a window of the jobs a test timer's callback queued; with `anchor:
+// 'port'`, `after` is a port number and g >= 1 (an answer g >= 2) generations
+// of the jobs the test's code of that port call queued, package O0i; several
+// inputs may be placed in one continuation, at increasing generations, each
+// the first thing written in its generation: the continuation goes on past
+// it through the jobs its generation queued before it arrived),
 // busy (none of these shown: a replay compares the case only up to its first
 // busy input).
 // An abort through AbortController.prototype.abort is written before the
@@ -113,7 +122,7 @@ export const FORMAT = 'devryan-scheduler-conformance';
 export const FORMAT_VERSION = 2;
 export const RAW_VERSION = 2;
 // What a recording says: bumped by hand whenever the events, their attribution or the flags change.
-export const RECORDING_VERSION = 7;
+export const RECORDING_VERSION = 8;
 // Date.now() returning one nominal time this many times in a row, with no event between, throws (recorder.mjs).
 export const SPIN_LIMIT = 1_000_000;
 export const EPOCH = 1700000000000;
@@ -545,7 +554,9 @@ export function identifierOrder(containers) {
   return result;
 }
 
-export const PLACES = Object.freeze(['rest', 'during', 'group', 'return', 'with', 'settle', 'chain', 'busy']);
+export const PLACES = Object.freeze(['rest', 'drain', 'during', 'group', 'return', 'with', 'settle', 'chain', 'busy']);
+/** The anchors of a `chain` mark (none: a settlement's continuation; `return`: a call's return; `port`: a port call). */
+export const CHAIN_ANCHORS = Object.freeze(['return', 'port']);
 /**
  * How many generations of a settlement's continuation the `chain` mark counts (recorder.mjs, "the continuation
  * chain"): an input in a later one is `busy`.
@@ -563,39 +574,47 @@ export const caseEvents = (record) => record.constructions.flatMap((construction
  * whose place does not fix where it arrived (`busy`, or a mark the recording
  * does not back: `during` with no port, `return` whose port's promise answer
  * is not marked settled that way, `with` or `settle` that does not follow
- * that call's return or settlement, `chain` whose call has no settlement
- * (or return, for `anchor: 'return'`) before it, whose generation is out of
- * range (a settlement's own at 0), or whose continuation another input
- * already took, an unknown place; and a port whose answer says its code ran
- * the microtask queue, `drained`: the comparison then ends at its call). Returns `{ events, limit, busy }`: the case is
+ * that call's return or settlement, `drain` whose `since` is not the event
+ * right before it, `chain` whose call has no settlement (or return, for
+ * `anchor: 'return'`; or whose port has not answered, for `anchor: 'port'`)
+ * before it, whose generation is out of range (a settlement's own at 0, an
+ * answer's in a port's continuation at 2), or whose continuation another input
+ * already took at the same or a later generation, an unknown place; and a port
+ * whose answer says its code ran the microtask queue, `drained`: the comparison
+ * then ends at its call). Returns `{ events, limit, busy }`: the case is
  * compared on events [0, limit); `busy` is that input's event, or null when
  * every input is placed (limit = events).
  */
 export function casePlacement(record, list = caseEvents(record)) {
   const answers = new Map();
-  const settled = new Set(); // `${construction}:${call}:settle` of the settlements so far, `:return` of the returns and throws
-  const taken = new Set(); // the continuations an input was placed in (`settle`, `chain`): one input each
+  const settled = new Set(); // `${construction}:${call}:settle` of the settlements so far, `:return` of the returns and throws, `${construction}:${port}:port` of the ports that answered
+  const taken = new Map(); // a continuation an input was placed in (`settle`, `chain`) -> the generation of the latest one: each later one at a higher generation (O0i)
   const ports = new Map(); // `${construction}:${port}` -> index of its call
   for (const [index, event] of list.entries()) {
     if (event.kind === 'port') ports.set(`${event.c}:${event.port}`, index);
     // A port whose code ran the microtask queue before it answered: the comparison ends at its call.
     if (event.kind === 'answer' && event.drained === true) return { events: list.length, limit: ports.get(`${event.c}:${event.port}`) ?? index, busy: event };
     if (event.kind === 'answer' && event.outcome === 'promise') answers.set(`${event.c}:${event.port}`, event);
+    if (event.kind === 'answer' && (event.outcome === 'return' || event.outcome === 'throw' || event.outcome === 'promise') && ports.has(`${event.c}:${event.port}`)) settled.add(`${event.c}:${event.port}:port`);
     if (event.kind === 'settle') settled.add(`${event.c}:${event.call}:settle`);
     if (event.kind === 'return' || event.kind === 'throw') settled.add(`${event.c}:${event.call}:return`);
     if (!isArrivedEvent(event)) continue;
     const before = list[index - 1];
-    const anchor = event.place === 'chain' ? `${event.from}:${event.after}:${event.anchor === 'return' ? 'return' : 'settle'}` : event.place === 'settle' ? `${before?.c}:${event.after}:settle` : null;
-    if (anchor !== null && taken.has(anchor)) return { events: list.length, limit: index, busy: event };
-    if (anchor !== null) taken.add(anchor);
+    const known = event.anchor === undefined || CHAIN_ANCHORS.includes(event.anchor);
+    const anchor = event.place === 'chain' ? `${event.from}:${event.after}:${known && event.anchor !== undefined ? event.anchor : 'settle'}` : event.place === 'settle' ? `${before?.c}:${event.after}:settle` : null;
+    const generation = event.place === 'settle' ? 0 : event.generation;
+    if (anchor !== null && taken.has(anchor) && !(generation > taken.get(anchor))) return { events: list.length, limit: index, busy: event };
+    if (anchor !== null) taken.set(anchor, generation);
+    const least = event.anchor === 'port' ? (event.kind === 'answer' ? 2 : 1) : (event.kind === 'answer' || event.anchor === 'return' ? 1 : 0);
     const placed = (event.place === 'rest' && event.during === undefined)
+      || (event.place === 'drain' && event.during === undefined && Number.isSafeInteger(event.since) && event.since >= 1 && before?.at === event.since)
       || (event.place === 'during' && event.during !== undefined && event.kind !== 'answer')
       || (event.place === 'group' && event.during === undefined)
       || (event.place === 'return' && event.kind === 'answer' && answers.get(`${event.c}:${event.port}`)?.settled === event.outcome)
       || (event.place === 'with' && event.during === undefined && (before?.kind === 'return' || before?.kind === 'throw') && before.call === event.after && Number.isSafeInteger(event.after))
       || (event.place === 'settle' && event.during === undefined && before?.kind === 'settle' && before.call === event.after && Number.isSafeInteger(event.after))
-      || (event.place === 'chain' && event.during === undefined && Number.isSafeInteger(event.from) && Number.isSafeInteger(event.after) && (event.anchor === undefined || event.anchor === 'return')
-        && settled.has(anchor) && Number.isSafeInteger(event.generation) && event.generation >= (event.kind === 'answer' || event.anchor === 'return' ? 1 : 0) && event.generation <= CHAIN_GENERATIONS);
+      || (event.place === 'chain' && event.during === undefined && Number.isSafeInteger(event.from) && Number.isSafeInteger(event.after) && known
+        && settled.has(anchor) && Number.isSafeInteger(event.generation) && event.generation >= least && event.generation <= CHAIN_GENERATIONS);
     if (!placed) return { events: list.length, limit: index, busy: event };
   }
   return { events: list.length, limit: list.length, busy: null };

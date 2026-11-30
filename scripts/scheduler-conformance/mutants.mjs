@@ -109,7 +109,7 @@ export const MUTANTS = Object.freeze([
   tool('notes-dropped-by-the-reader', 'case-notes', T, [['      const notes = [...(entry.notes ?? [])].sort(compare);', '      const notes = [];']]),
   // The O0c fix round's: where each input arrived (the rest rule), the timer handle's kind, the counts a reader checks.
   recorder('busy-marked-rest', 'placement', [["  return { place: 'busy' };\n}", "  return { place: 'rest' };\n}"]]),
-  recorder('promise-watch-ignored', 'placement', [['    for (const [promise, owner] of watched) if (owner === record && promise !== except && restPoint.statuses.get(promise) !== peekStatus(promise)) return false;', '    void watched;']]),
+  recorder('promise-watch-ignored', 'placement', [['    for (const [promise, owner] of watched) if (owner === record && promise !== except && statuses.get(promise) !== peekStatus(promise)) return false;', '    void watched;']]),
   recorder('rest-probe-never-run', 'placement', [['  apply(realSetImmediate, globalThis, [() => { probePending = false; if (enteredFromEventLoop(false)) markRest(); }]);', '  void realSetImmediate;']]),
   recorder('timer-entry-not-a-rest-point', 'placement', [['      if (!injectedSet && enteredFromEventLoop(true)) markRest();\n', '']]),
   recorder('same-run-window-unbounded', 'placement', [["  apply(realQueueMicrotask, globalThis, [() => { if (lastReturn === mark) lastReturn = null; }]);", '  void mark;']]),
@@ -123,7 +123,7 @@ export const MUTANTS = Object.freeze([
   // The second fix round's (O0c review 2, B1' and S1): the settlement's window and the test timer's turn.
   recorder('settle-window-opened-in-the-reaction', 'settle-window', [['  apply(realQueueMicrotask, globalThis, [() => { lastSettle = mark; chainOpen(chain, 0); }]);', '  lastSettle = mark;\n  apply(realQueueMicrotask, globalThis, [() => { chainOpen(chain, 0); }]);']]),
   recorder('caller-holds-the-schedulers-promise', 'settle-window', [['    return handed;\n  } else {', '    void handed;\n  } else {']]),
-  recorder('test-timer-entry-not-a-rest-point', 'settle-window', [['    return apply(real, this, [function (...args) { if (enteredFromEventLoop(true)) markRest(); return apply(handler, this, args); }, ...rest]);', '    return apply(real, this, [handler, ...rest]);']]),
+  recorder('test-timer-entry-not-a-rest-point', 'settle-window', [['    return apply(real, this, [function (...args) {\n      if (!enteredFromEventLoop(true)) return apply(handler, this, args);\n      markRest();\n      return restWindow(() => apply(handler, this, args));\n    }, ...rest]);', '    return apply(real, this, [handler, ...rest]);']]),
   // The third fix round's (O0c review 3): fake timers (B1), the timer globals' own properties (S2), one promise per
   // promise (S3), the scheduler's own macrotasks (S4).
   recorder('fake-clock-entry-a-rest-point', 'fake-timers', [['function enteredFromEventLoop(timer) {\n', 'function enteredFromEventLoop(timer) {\n  if (timer) return true;\n']]),
@@ -149,12 +149,23 @@ export const MUTANTS = Object.freeze([
     ['  if (activity !== chain.openActivity || generation >= CHAIN_GENERATIONS) { chain.done = true; return; }', '  if (activity !== chain.openActivity) { chain.done = true; return; }\n  if (generation >= CHAIN_GENERATIONS) return;'],
   ]),
   recorder('chain-ignores-its-writes', 'chain-marks', [
-    ["  if (chain && !chain.done && chain.case === inst.case && chain.openActivity === activity && chainUnchanged(chain, except))", "  if (chain && !chain.done && chain.case === inst.case && chainUnchanged(chain, except))"],
+    ["  if (chain && !chain.silent && !chain.done && chain.case === inst.case && chain.openActivity === activity && chainUnchanged(chain, except)", "  if (chain && !chain.silent && !chain.done && chain.case === inst.case && chainUnchanged(chain, except)"],
     ['  if (activity !== chain.openActivity || generation >= CHAIN_GENERATIONS) { chain.done = true; return; }', '  if (generation >= CHAIN_GENERATIONS) { chain.done = true; return; }'],
   ]),
   recorder('chain-watch-ignored', 'chain-marks', [['function chainUnchanged(chain, except) {\n', 'function chainUnchanged(chain, except) {\n  return true;\n']]),
   recorder('return-chain-unchecked', 'chain-marks', [['    if (activity !== child.startActivity) child.done = true;\n    else apply', '    apply']]),
   recorder('drained-unmarked', 'chain-marks', [['    const drained = () => (drain.ran ? { drained: true } : {});', '    const drained = () => ({});']]),
+  // Package O0i (checks.mjs `continuation-marks`): the drain rest point's witness never kept, an input inside the drain
+  // and one after a write taken for its end; a port's continuation opened one generation early and one late, kept
+  // though the port's code made an input; a test timer's jobs giving no chain to the return of a call placed there.
+  // (A split's generations are the chain's: `chain-generation-early` and `-late` move them too.)
+  recorder('drain-witness-never-kept', 'continuation-marks', [['  drainRest = { activity, base: lines.slice(2), statuses };', '  void statuses;']]),
+  recorder('drain-inside-unchecked', 'continuation-marks', [['function outsideDrain(base) {\n', 'function outsideDrain(base) {\n  return true;\n']]),
+  recorder('drain-ignores-writes', 'continuation-marks', [['  if (drainRest !== null && !inst.case.ownMacrotask && inst.case.at >= 1 && (inst.case.lastActivity ?? 0) <= drainRest.activity', '  if (drainRest !== null && !inst.case.ownMacrotask && inst.case.at >= 1']]),
+  recorder('port-chain-generation-early', 'continuation-marks', [["  apply(realQueueMicrotask, globalThis, [() => { chainOpen(chain, 1); }]);\n  return chain;", "  apply(realQueueMicrotask, globalThis, [() => { chainOpen(chain, 0); }]);\n  return chain;"]]),
+  recorder('port-chain-generation-late', 'continuation-marks', [["  apply(realQueueMicrotask, globalThis, [() => { chainOpen(chain, 1); }]);\n  return chain;", "  apply(realQueueMicrotask, globalThis, [() => { chainOpen(chain, 2); }]);\n  return chain;"]]),
+  recorder('port-chain-writes-unchecked', 'continuation-marks', [['  if (activity !== chain.startActivity || drain.ran) { chain.done = true; return; }', '  if (drain.ran) { chain.done = true; return; }']]),
+  recorder('rest-window-unopened', 'continuation-marks', [['      return restWindow(() => apply(handler, this, args));', '      return apply(handler, this, args);']]),
 ]);
 
 /**
@@ -193,7 +204,7 @@ const modulesOf = async (copy) => ({
   record: await import(pathToFileURL(path.join(copy, 'record.mjs')).href),
 });
 const EMPTY_FILE = 'scripts/scheduler-conformance/toy/toy-empty.toy.mjs';
-const rawOf = (fields = {}) => ({ version: 2, file: EMPTY_FILE, codec: 3, recording: 7, recorder: 'sha256:0', modules: {}, target: 'toy', clock: 'nominal', bun: '0', cases: [{ kind: 'test', ordinal: 1, flags: [], events: 0, constructions: [{ n: 1, defaulted: [], events: [] }] }], values: {}, errors: [], unplaced: 0, lateCases: [], ...fields });
+const rawOf = (fields = {}) => ({ version: 2, file: EMPTY_FILE, codec: 3, recording: 8, recorder: 'sha256:0', modules: {}, target: 'toy', clock: 'nominal', bun: '0', cases: [{ kind: 'test', ordinal: 1, flags: [], events: 0, constructions: [{ n: 1, defaulted: [], events: [] }] }], values: {}, errors: [], unplaced: 0, lateCases: [], ...fields });
 const testOf = (name, status = 'passed', line = 5) => ({ file: EMPTY_FILE, line, describe: [], name, status, assertions: 1 });
 const recordingOf = (trace, raws, junit, run = 1) => ({ run, status: 0, junit, ...trace.buildContainers({ raws, junit, root: '/', expectedFiles: [EMPTY_FILE] }) });
 

@@ -133,8 +133,9 @@ fn dispatch(core: &core::Core, queues: &Jobs, message: &Value, refuse_all: bool)
             return_with_pending(queues, Value::Null)
         }
         "continue-now" => {
-            // Host.fromReturn (protocol version 3): right after a delivered call returned, a job queued now (behind
-            // the jobs that call queued) that waits `hops` more jobs, then calls the host back by its token.
+            // Host.fromReturn and Host.queueHops (protocol version 3; version 5 also inside a port call and inside a
+            // `continue` call back): a job queued now (behind the jobs queued so far) that waits `hops` more jobs,
+            // then calls the host back by its token.
             let c = number(message, "c") as i64;
             let token = number(message, "token");
             let hops = hops_of(message);

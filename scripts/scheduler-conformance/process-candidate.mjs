@@ -10,7 +10,7 @@
 // posted the child's next line, which it takes with `receiveMessageOnPort`.
 // Every wait has a deadline and names what it waited for.
 //
-// The protocol (`devryan-scheduler-candidate`, version 4) is one JSON object
+// The protocol (`devryan-scheduler-candidate`, version 5) is one JSON object
 // per line, in both directions. A request carries `t` (to the process) or `q`
 // (from it); its answer is `{ r }`. Either side may make requests of the other
 // while it waits for an answer, so a request is answered only after the
@@ -29,9 +29,13 @@
 //                                                     job it queues waits `hops` more jobs of the process, each queued
 //                                                     by the one before, before it calls back (a `chain` mark's
 //                                                     generation; absent: 0)
-//                     continue-now {c, token, hops}   right after a delivered call returned: queue a job now that waits
-//                                                     `hops` more jobs, each queued by the one before, then calls back
-//                                                     (a `chain` mark from that call's return)
+//                     continue-now {c, token, hops}   queue a job now that waits `hops` more jobs, each queued by the
+//                                                     one before, then calls back: right after a delivered call
+//                                                     returned (a `chain` mark from that call's return), inside the
+//                                                     process's call of a port, before the host answers it (one from
+//                                                     that port call), and inside a `continue` call back, before the
+//                                                     host delivers there (the next generation of a continuation that
+//                                                     holds several inputs)
 //                     abort {c, signal, reason}       a signal of the host that crossed is aborted (the host's abort input,
 //                                                     after the host wrote it and aborted its controller): the process
 //                                                     marks it aborted with that reason and runs its abort listeners
@@ -71,7 +75,8 @@
 // a symbol key that cannot be named, or not enumerable, crosses as `x`).
 // Version 2 added the host's `abort`, the tag `G` and the tag `y`; version 3
 // the `hops` of `continue-after` and `continue-now`; version 4 the `y`
-// members of an object.
+// members of an object; version 5 (package O0i) `continue-now` inside a port
+// call and inside a `continue` call back.
 // An object keeps one id for good (the host's negative, the process's
 // positive), so identity crosses both ways; content crosses whole each time
 // and is written into the one live object in place.
@@ -79,7 +84,7 @@ import { MessageChannel, receiveMessageOnPort, Worker } from 'node:worker_thread
 import { ReplayInputError } from './candidate.mjs';
 
 export const PROTOCOL = 'devryan-scheduler-candidate';
-export const PROTOCOL_VERSION = 4;
+export const PROTOCOL_VERSION = 5;
 const WORKER_URL = new URL('./process-worker.mjs', import.meta.url);
 const DEFAULT_DEADLINE_MS = 60_000;
 const RealProxy = Proxy;
@@ -685,7 +690,10 @@ export function createProcessCandidate({ host, names, rawOf, clock, sites = null
   }
 
   let tokens = 0;
-  /** Host.fromReturn: the delivery of an input placed in the chain from the return just made, queued among the process's jobs. */
+  /**
+   * Host.fromReturn and Host.queueHops: a job queued among the process's own now (after a delivered call returned,
+   * inside the process's call of a port, or inside a `continue` call back), which delivers after `deliver.hops` more.
+   */
   function continueFromReturn(c, deliver) {
     const inst = instOf(c);
     const token = (tokens += 1);

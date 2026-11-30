@@ -12,6 +12,8 @@ import { fileURLToPath } from 'node:url';
 import { allCases, caseEvents, casePlacement, EPOCH, servedUuid, sha256 } from './trace.mjs';
 
 export const GOLDEN_FILE = path.join(path.dirname(fileURLToPath(import.meta.url)), 'toy', 'golden.json');
+/** A chain mark's anchor in one letter: `s` a settlement, `r` a call's return, `p` a port call (O0i). */
+const anchorLetter = (event) => (event.anchor === 'return' ? 'r' : event.anchor === 'port' ? 'p' : 's');
 /** One event as the golden list pins it: direction, kind, what it names, its numbers, and its marks (no values): where an input arrived among them. */
 export function eventTuple(event) {
   const label = event.name ?? event.member ?? event.method ?? event.path ?? (event.kind === 'read' ? `${event.object}.${typeof event.key === 'string' ? event.key : '<symbol>'}${event.op ? `:${event.op}` : ''}` : event.site ?? event.source ?? '');
@@ -24,7 +26,7 @@ export function eventTuple(event) {
   if (event.supplied) ids.push('supplied');
   if (event.settled) ids.push(`settled=${event.settled}`);
   if (event.handle) ids.push(`handle=${event.handle}`);
-  if (event.place) ids.push(`place=${event.place}${event.after !== undefined ? `@${event.after}` : ''}${event.place === 'chain' ? `${event.anchor === 'return' ? 'r' : 's'}${event.generation}${event.from !== undefined ? `/${event.from}` : ''}` : ''}`);
+  if (event.place) ids.push(`place=${event.place}${event.after !== undefined ? `@${event.after}` : ''}${event.place === 'chain' ? `${anchorLetter(event)}${event.generation}${event.from !== undefined ? `/${event.from}` : ''}` : ''}${event.since !== undefined ? `^${event.since}` : ''}`);
   if (event.drained) ids.push('drained');
   if (event.late) ids.push('late');
   return [event.dir, event.kind, label, ...ids].filter(Boolean).join(' ');
@@ -79,11 +81,15 @@ const NAMES = Object.freeze({
   chainEnds: 'a continuation chain ends where its windows write, at a watched promise, and before a timer',
   drained: 'a port that runs the microtask queue inside it is marked drained',
   lastCall: 'a member called inside the compared prefix and again after the first busy input',
+  drainRest: 'the end of a drain the test runs is a rest point, and an input inside the drain is not',
+  portChain: 'the jobs a port\'s code queues are a continuation of that port call',
+  split: 'a continuation goes on past its first input through the jobs queued before it',
+  restChain: 'the chain from the return of a call placed at rest in a test timer\'s jobs goes on',
 });
 const OWN_ROUTES = Object.freeze(['setTimeout', 'setInterval', 'setImmediate', 'Bun.sleep', 'postMessage']);
 const ownRouteCase = (route) => `a scheduler that queues work of its own through ${route}: no rest mark after it`;
 /** An arrived input as the placement check reads it: kind (member), place (and the call it follows). */
-const placeOf = (event) => `${event.kind}${event.member ? `:${event.member}` : ''}${event.kind === 'answer' ? `.${event.outcome}` : ''}=${event.place}${event.after !== undefined ? `@${event.after}` : ''}${event.place === 'chain' ? `${event.anchor === 'return' ? 'r' : 's'}${event.generation}` : ''}`;
+const placeOf = (event) => `${event.kind}${event.member ? `:${event.member}` : ''}${event.kind === 'answer' ? `.${event.outcome}` : ''}=${event.place}${event.after !== undefined ? `@${event.after}` : ''}${event.place === 'chain' ? `${anchorLetter(event)}${event.generation}` : ''}`;
 const ARRIVED_KINDS = new Set(['call', 'control', 'callback', 'fire', 'abort', 'step']);
 const arrived = (event) => event.dir === 'in' && (ARRIVED_KINDS.has(event.kind) || (event.kind === 'answer' && ['resolve', 'reject'].includes(event.outcome)));
 
@@ -313,7 +319,7 @@ export const TOY_CHECKS = Object.freeze({
    */
   placement: (cases) => {
     const calls = events(byName(cases, NAMES.placement)).filter((event) => arrived(event) && event.kind === 'call').map(placeOf);
-    const want = ['call:createManagedTaskScheduler=rest', 'call:submit=with@0', 'call:echo=rest', 'call:echo=busy', 'call:later=rest', 'call:echo=settle@5', 'call:echo=chain@7r1', 'call:later=rest', 'call:echo=chain@9s1', 'call:echo=with@11', 'call:echo=busy', 'call:laterAt=rest'];
+    const want = ['call:createManagedTaskScheduler=rest', 'call:submit=with@0', 'call:echo=rest', 'call:echo=busy', 'call:later=rest', 'call:echo=settle@5', 'call:echo=chain@7r1', 'call:later=rest', 'call:echo=chain@9s1', 'call:echo=with@11', 'call:echo=chain@11r1', 'call:laterAt=rest'];
     if (JSON.stringify(calls) !== JSON.stringify(want)) return `the placement case's calls are ${calls.join(' ')}, want ${want.join(' ')}`;
     const placedFires = events(byName(cases, NAMES.placement)).filter((event) => event.kind === 'fire').map(placeOf);
     if (JSON.stringify(placedFires) !== JSON.stringify(['fire=rest', 'fire=rest', 'fire=rest'])) return `the placement case's recorder timers fire ${placedFires.join(' ')}, want each at rest`;
@@ -342,7 +348,7 @@ export const TOY_CHECKS = Object.freeze({
    */
   'settle-window': (cases) => {
     const echoes = events(byName(cases, NAMES.window)).filter((event) => arrived(event) && event.kind === 'call' && event.member === 'echo')
-      .map((event) => (event.place === 'chain' ? `chain:${event.anchor === 'return' ? 'r' : 's'}${event.generation}` : event.place));
+      .map((event) => (event.place === 'chain' ? `chain:${anchorLetter(event)}${event.generation}` : event.place));
     const want = ['settle', 'settle', 'with', 'busy', 'busy', 'busy', 'busy', 'settle', 'settle', 'chain:r1', 'settle', 'chain:r1', 'chain:s1', 'settle', 'chain:s0', 'rest', 'rest'];
     if (JSON.stringify(echoes) !== JSON.stringify(want)) return `the window case's echoes are ${echoes.join(' ')}, want ${want.join(' ')}`;
     // Each settle names the call it follows: the member call just before it.
@@ -357,16 +363,17 @@ export const TOY_CHECKS = Object.freeze({
   /**
    * The continuation chain (O0h): an answer the test settles in a settlement's window is placed one generation on, and
    * the call after it is busy (the chain ended where that window wrote); a call after a watched promise the test
-   * settles in a window is busy; a call two generations after a settlement is `chain` at generation 2; a call after
-   * an abort made in the run a wait returned in is busy (the chain from that return ended where its window wrote);
-   * a call after a test timer is at rest, never on a chain that ended before the timer. A port whose code runs the microtask
+   * settles in a window is busy; a call two generations after a settlement is `chain` at generation 2; a call queued
+   * before an abort made in the run a wait returned in is `chain` from that return (the abort split it, O0i), one
+   * queued after a wait another job of its window wrote after is busy (the chain from that return ended there); a
+   * call after a test timer is at rest, never on a chain that ended before the timer. A port whose code runs the microtask
    * queue before it returns is marked `drained`, and the case is compared only up to that port's call.
    */
   'chain-marks': (cases) => {
     const found = events(byName(cases, NAMES.chainEnds)).filter(arrived).map(placeOf);
     const want = ['call:createManagedTaskScheduler=rest', 'call:submit=with@0', 'callback=during', 'answer.resolve=return', 'call:settleAfter=rest', 'answer.resolve=chain@3s1', 'call:echo=busy',
       'call:echo=rest', 'call:settleAfter=with@5', 'call:echo=busy', 'call:settleAfter=rest', 'call:echo=chain@8s2', 'call:settleAfter=rest', 'call:waitForAbort=settle@10', 'abort=with@11',
-      'call:echo=busy', 'call:echo=rest'];
+      'call:echo=chain@11r1', 'call:settleAfter=rest', 'call:waitForAbort=settle@13', 'abort=busy', 'call:echo=busy', 'call:echo=rest'];
     if (JSON.stringify(found) !== JSON.stringify(want)) return `the chain case's inputs are ${found.join(' ')}, want ${want.join(' ')}`;
     const record = byName(cases, NAMES.drained);
     const list = caseEvents(record);
@@ -375,6 +382,36 @@ export const TOY_CHECKS = Object.freeze({
     const { limit } = casePlacement(record, list);
     const call = list.findIndex((event) => event.kind === 'port' && event.port === 3);
     return limit === call ? null : `the drained case is compared up to event ${limit}, want the executor's call at ${call}`;
+  },
+  /**
+   * The marks of package O0i (toy-scheduler.toy.mjs, the last four cases): the call after a drain the test ran is
+   * `drain` with `since` the event right before it, one the test ran inside that drain is busy, and one after an
+   * expect that ran no drain is busy; a call in the jobs a port's code queued is `chain` from that port (`p`) at
+   * generation 1, and an async port's own answer at generation 2, while a port whose code made an input has none;
+   * an answer settled before a call in the same job is `chain` one generation after the call's own generation of
+   * the continuation that call split (from a settlement, then from the return of an input whose chain had not
+   * opened); a call one job after a call placed at rest in a test timer's jobs is `chain` from that call's return.
+   */
+  'continuation-marks': (cases) => {
+    const want = {
+      drainRest: ['call:createManagedTaskScheduler=rest', 'call:settleAfter=rest', 'call:echo=drain', 'call:settleAfter=rest', 'call:echo=busy', 'call:echo=drain', 'call:memo=rest', 'call:echo=busy'],
+      portChain: ['call:createManagedTaskScheduler=rest', 'call:submit=rest', 'callback=during', 'answer.resolve=return', 'call:echo=chain@3p1', 'answer.resolve=return',
+        'call:createManagedTaskScheduler=rest', 'call:submit=with@0', 'callback=during', 'answer.resolve=return', 'answer.resolve=chain@3p2',
+        'call:createManagedTaskScheduler=rest', 'call:submit=with@0', 'callback=during', 'answer.resolve=return', 'control=during', 'call:echo=busy', 'callback=during', 'answer.resolve=return', 'answer.resolve=return'],
+      split: ['call:createManagedTaskScheduler=rest', 'call:submit=with@0', 'call:submit=with@1', 'callback=during', 'answer.resolve=return', 'callback=during', 'answer.resolve=return', 'call:settleAfter=rest', 'call:echo=settle@5', 'call:echo=with@6', 'answer.resolve=chain@5s1', 'answer.resolve=chain@6r1'],
+      restChain: ['call:createManagedTaskScheduler=rest', 'call:echo=rest', 'call:echo=chain@1r1'],
+    };
+    for (const [key, marks] of Object.entries(want)) {
+      const record = byName(cases, NAMES[key]);
+      const list = caseEvents(record);
+      const found = list.filter(arrived).map(placeOf);
+      if (JSON.stringify(found) !== JSON.stringify(marks)) return `${NAMES[key]}: marks ${found.join(' ')}, want ${marks.join(' ')}`;
+      for (const [index, event] of list.entries()) if (event.place === 'drain' && list[index - 1]?.at !== event.since) return `${NAMES[key]}: a drain mark at #${index + 1} names event ${event.since}, the event before it is ${list[index - 1]?.at}`;
+      const { busy } = casePlacement(record, list);
+      const firstBusy = list.find((event) => arrived(event) && event.place === 'busy') ?? null;
+      if (busy !== firstBusy) return `${NAMES[key]}: casePlacement stops at ${busy ? placeOf(busy) : 'nothing'}, the first busy input is ${firstBusy ? placeOf(firstBusy) : 'none'}`;
+    }
+    return null;
   },
   /**
    * Fake timers (O0c review 3, B1): a callback a fake clock runs (advanceTimersByTime, runAllTimers through vi, the

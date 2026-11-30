@@ -117,11 +117,14 @@ const safeGet = (object, key) => { const descriptor = Object.getOwnPropertyDescr
  * already stands for (an object seen in an earlier event of the case is that
  * object again); make a stand-in for a port or function the trace names, by
  * where it is (`materialize(leaf, path)`); place the host's own signal where
- * the recording lists one (`signalAt(path)`); and give an error whose class is
+ * the recording lists one (`signalAt(path)`); give an error whose class is
  * an export of the copy (ManagedOrchestrationError) the copy's prototype, so
- * `instanceof` holds in the candidate as it did in the recording.
+ * `instanceof` holds in the candidate as it did in the recording; and give a
+ * symbol of the scheduler's own modules (one no registry names, recorded by its
+ * description, such as `USER_STOPPED_RECOVERY`) the copy's own symbol of that
+ * description (`copySymbol`), so a member keyed by it is the one the copy reads.
  */
-export function decodeValue(tree, { codec, bindings, copyClass = () => null, signalAt = () => null, materialize }) {
+export function decodeValue(tree, { codec, bindings, copyClass = () => null, copySymbol = () => null, signalAt = () => null, materialize }) {
   const local = new Map();
   const shell = (item) => decode(item, codec);
   const visit = (item, at) => {
@@ -155,6 +158,7 @@ export function decodeValue(tree, { codec, bindings, copyClass = () => null, sig
         return shell(item);
       }
       default: {
+        if (kind === 'symbol' && Object.hasOwn(item, 'n') && typeof item.description === 'string') { const own = copySymbol(item.description); if (typeof own === 'symbol') return own; }
         if (LEAF_TAGS.has(kind)) return shell(item);
         const container = containerFor(item);
         if (container === undefined) return shell(item);

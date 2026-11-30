@@ -32,6 +32,17 @@ pub(super) fn aborted(signal: &V) -> bool {
     }
 }
 
+/// `signal?.throwIfAborted()` of a host signal: its reason, when it is aborted.
+pub(super) fn throw_if_aborted(signal: &V) -> Result<(), V> {
+    if !aborted(signal) {
+        return Ok(());
+    }
+    match signal {
+        V::HostSignal(signal) => Err(signal.0.reason.borrow().clone()),
+        _ => Ok(()),
+    }
+}
+
 /// `signal.reason ?? new Error(message)`.
 fn reason_or(signal: &V, message: &str) -> V {
     let reason = match signal {
@@ -718,19 +729,115 @@ fn create_managed_wait_cursor(root: &V, envelope: Option<&V>, ids: Option<&[V]>)
     Ok(V::str(&format!("{CURSOR_PREFIX}{}", encode_uri_component(&text))))
 }
 
+/// `decodeURIComponent(text)` (ECMA-262 Decode with an empty reserved set): `None` where it throws a URIError (a `%`
+/// not followed by two hex digits, a byte that starts no UTF-8 sequence, a sequence cut short, overlong, a surrogate
+/// or past U+10FFFF).
+fn decode_uri_component(units: &[u16]) -> Option<Vec<u16>> {
+    let hex = |unit: u16| char::from_u32(u32::from(unit)).and_then(|c| c.to_digit(16));
+    let byte_at = |at: usize| -> Option<u8> {
+        if units.get(at) != Some(&u16::from(b'%')) {
+            return None;
+        }
+        let (high, low) = (hex(*units.get(at + 1)?)?, hex(*units.get(at + 2)?)?);
+        Some((high * 16 + low) as u8)
+    };
+    let mut out = Vec::with_capacity(units.len());
+    let mut at = 0;
+    while at < units.len() {
+        if units[at] != u16::from(b'%') {
+            out.push(units[at]);
+            at += 1;
+            continue;
+        }
+        let first = byte_at(at)?;
+        at += 3;
+        if first < 0x80 {
+            out.push(u16::from(first));
+            continue;
+        }
+        let length = first.leading_ones() as usize;
+        if !(2..=4).contains(&length) {
+            return None;
+        }
+        let mut bytes = vec![first];
+        for _ in 1..length {
+            let next = byte_at(at)?;
+            if next & 0xC0 != 0x80 {
+                return None;
+            }
+            bytes.push(next);
+            at += 3;
+        }
+        // UTF-8 decoding rejects overlong forms, surrogates and code points past U+10FFFF, as the specification does.
+        let text = std::str::from_utf8(&bytes).ok()?;
+        let mut buffer = [0u16; 2];
+        out.extend_from_slice(text.chars().next()?.encode_utf16(&mut buffer));
+    }
+    Some(out)
+}
+
 /// `resolveManagedWaitCursor(cursor, rootSessionId, envelopes, taskIds = null)` (managed-wait.js:24-47): `(sequence, reset)`.
-fn resolve_managed_wait_cursor(cursor: &V) -> R<(f64, bool)> {
+fn resolve_managed_wait_cursor(cursor: &V, root: &V, envelopes: &[V], ids: Option<&[V]>) -> R<(f64, bool)> {
     if cursor.is_nullish() {
         return Ok((0.0, false));
     }
-    let valid_prefix = matches!(cursor, V::Str(text) if {
-        let text = text.to_string_lossy();
-        text.starts_with(CURSOR_PREFIX) || text.starts_with(LEGACY_CURSOR_PREFIX)
-    });
-    if !valid_prefix {
-        return Err(type_error("afterCursor must be a managed wait cursor"));
+    let selection = selected_scope(ids);
+    let invalid = || Err(type_error("afterCursor must be a managed wait cursor"));
+    let V::Str(text) = cursor else { return invalid() };
+    let units = text.units();
+    let starts = |prefix: &str| units.starts_with(&prefix.encode_utf16().collect::<Vec<u16>>());
+    let legacy = starts(LEGACY_CURSOR_PREFIX);
+    let prefix = if legacy { LEGACY_CURSOR_PREFIX } else { CURSOR_PREFIX };
+    if !starts(prefix) {
+        return invalid();
     }
-    refuse("a managed wait cursor given back (afterCursor), which no recorded case reaches")
+    // `JSON.parse(decodeURIComponent(cursor.slice(prefix.length)))`, either throwing: the same TypeError.
+    let Some(decoded) = decode_uri_component(&units[prefix.encode_utf16().count()..]) else {
+        return invalid();
+    };
+    let Ok(value) = js::parse(&decoded) else { return invalid() };
+    let Value::Array(ref value) = value else { return invalid() };
+    let safe = |n: &f64| n.is_finite() && n.fract() == 0.0 && n.abs() <= 9_007_199_254_740_991.0;
+    let scope_ok = |scope: &Value| match scope {
+        Value::Null => true,
+        Value::Array(items) => items.iter().all(|item| matches!(item, Value::String(id) if !id.is_empty())),
+        _ => false,
+    };
+    let well_formed = value.len() == if legacy { 3 } else { 4 }
+        && matches!(&value[0], Value::String(_))
+        && matches!(&value[1], Value::Number(n) if safe(n) && *n >= 0.0)
+        && matches!(&value[2], Value::Null | Value::String(_))
+        && (legacy || scope_ok(&value[3]));
+    if !well_formed {
+        return invalid();
+    }
+    if !V::from_tree(&value[0]).same(root) {
+        return Err(type_error("afterCursor belongs to another root session"));
+    }
+    // `JSON.stringify(value[3]) !== JSON.stringify(selection)`: null, or the same task IDs in the same order.
+    let same_scope = match (&value.get(3), &selection) {
+        (Some(Value::Null), None) => true,
+        (Some(Value::Array(items)), Some(selected)) => {
+            items.len() == selected.len() && items.iter().zip(selected).all(|(item, id)| matches!(item, Value::String(text) if text == id))
+        }
+        _ => false,
+    };
+    if legacy || !same_scope {
+        return Ok((0.0, true));
+    }
+    let Value::Number(sequence) = value[1] else { return invalid() };
+    if sequence == 0.0 && matches!(value[2], Value::Null) {
+        return Ok((0.0, false));
+    }
+    let id = V::from_tree(&value[2]);
+    let retained = envelopes.iter().any(|entry| {
+        entry.get("envelopeId").same(&id)
+            && match entry.get("sequence") {
+                V::Num(at) => at >= sequence,
+                _ => refuse("an envelope whose sequence is no number, read by a managed wait cursor (no recorded case reaches it)"),
+            }
+    });
+    Ok(if retained { (sequence, false) } else { (0.0, true) })
 }
 
 /// `projectManagedWaitSnapshot({ rootSessionId, tasks, envelopes, afterCursor, allTasks })` (managed-wait.js:49-91).
@@ -738,9 +845,9 @@ fn project_managed_wait_snapshot(root: &V, tasks: &[V], envelopes: &[V], after: 
     let scoped: Vec<V> = envelopes.iter().filter(|entry| entry.get("rootSessionId").same(root)).cloned().collect();
     let ids: Vec<V> = tasks.iter().map(|task| task.get("taskId")).collect();
     let selected = |id: &V| ids.iter().any(|known| known.same(id));
-    let (sequence, reset) = resolve_managed_wait_cursor(after)?;
+    let (sequence, reset) = resolve_managed_wait_cursor(after, root, &scoped, Some(&ids))?;
     let by_task = |id: &V| scoped.iter().rev().find(|entry| entry.get("taskId").same(id)).cloned();
-    let (mut ready, mut attention, mut pending, mut unacknowledged, mut changed, dispositioned) =
+    let (mut ready, mut attention, mut pending, mut unacknowledged, mut changed, mut dispositioned) =
         (Vec::new(), Vec::new(), Vec::new(), Vec::new(), Vec::new(), Vec::new());
     for task in tasks {
         let id = task.get("taskId");
@@ -768,8 +875,15 @@ fn project_managed_wait_snapshot(root: &V, tasks: &[V], envelopes: &[V], after: 
         if state == "scheduled" || state == "attention" {
             attention.push(V::object(vec![("taskId", id.clone()), ("state", V::str(state))]));
         }
-        if state == "dispositioned" {
-            refuse("a dispositioned task in a managed wait snapshot (no recorded case reaches it)");
+        if state == "dispositioned"
+            && let Some(envelope) = &envelope
+        {
+            // `{ taskId, action: envelope.action, followUpTaskId: envelope.followUpTaskId }` (managed-wait.js:71)
+            dispositioned.push(V::object(vec![
+                ("taskId", id.clone()),
+                ("action", envelope.get("action")),
+                ("followUpTaskId", envelope.get("followUpTaskId")),
+            ]));
         }
     }
     let mut latest: Option<V> = None;
@@ -827,7 +941,7 @@ fn project_managed_commit_snapshot(directory: &V, tasks: &[V], envelopes: &[V], 
         .cloned()
         .collect();
     let scope = V::str(&format!("directory:{}", js_str(directory)));
-    let (sequence, reset) = resolve_managed_wait_cursor(after)?;
+    let (sequence, reset) = resolve_managed_wait_cursor(after, &scope, &scoped, None)?;
     let mut latest: Option<V> = None;
     for entry in &scoped {
         let better = match &latest {

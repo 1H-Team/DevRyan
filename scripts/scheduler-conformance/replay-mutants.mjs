@@ -207,8 +207,12 @@ export const DELIVERY_COPY = Object.freeze([
 ]);
 const DELIVERY_CASE = 'awaited, then a call the settlement\'s own continuation makes';
 const SETTLE_QUEUE = '    const queue = () => { queueMicrotask(afterHops(deliver.hops, deliver)); };';
-const CHAIN_HOPS = "const chainHops = (event) => (event.anchor === 'return' ? event.generation - 1 : event.generation) - (event.kind === 'answer' ? 1 : 0);";
+const CHAIN_HOPS = "const chainHops = (event) => (event.anchor === 'return' || event.anchor === 'port' ? event.generation - 1 : event.generation) - (event.kind === 'answer' ? 1 : 0);";
 const FROM_RETURN = '    queueMicrotask(afterHops(deliver.hops, deliver));\n  }';
+const PORT_CHAIN = '    if (items !== undefined) this.fromReturn(construction, this.anchorRun(construction, items));';
+const ANSWER_FIRST = "    now.sort((left, right) => (this.expected[left.index].kind === 'answer' ? 0 : 1) - (this.expected[right.index].kind === 'answer' ? 0 : 1));";
+const NEXT_HOP = '    if (later.length) this.fromReturn(c, continuation(later[0].hops - at - 1, () => { this.anchorHop(c, later, later[0].hops); }));\n';
+const HOP_DELIVERIES = '      try { this.deliverChained(item.index); } catch (error) { if (!(error instanceof ReplayStop)) throw error; }\n    }';
 
 /**
  * Planted bugs in a copy of the replayer: each must be reported by its named check, on `on` (scenarios or the
@@ -252,7 +256,7 @@ export const REPLAYER_PLANTS = Object.freeze([
     purpose: 'a port\'s already-settled promise settled at quiescence instead of at the port\'s return (two schedulers initializing at once then run one after the other)',
     file: 'replay.mjs', edits: [
       { anchor: '      if (want.settled && settled !== undefined && this.expected[settled].outcome === want.settled) {', with: '      if (false) {' },
-      { anchor: "        if (want.place !== 'rest') {", with: "        if (want.place !== 'rest' && want.place !== 'return') {" },
+      { anchor: "        if (want.place !== 'rest' && want.place !== 'drain') {", with: "        if (want.place !== 'rest' && want.place !== 'drain' && want.place !== 'return') {" },
     ],
   },
   {
@@ -321,6 +325,27 @@ export const REPLAYER_PLANTS = Object.freeze([
     name: 'return-chain-delivered-late', check: 'order', on: 'tests',
     purpose: 'an input placed in the chain from a call\'s return delivered one generation late (the chain counted from the next job)',
     file: 'replay.mjs', edits: [{ anchor: FROM_RETURN, with: FROM_RETURN.replace('queueMicrotask(afterHops(deliver.hops, deliver));', 'queueMicrotask(() => queueMicrotask(afterHops(deliver.hops, deliver)));') }],
+  },
+  // Package O0i: a port's continuation queued one microtask late; several inputs of one continuation delivered in the
+  // wrong order within a generation (the call before the answer settled ahead of it), or with the next generation's
+  // microtask queued after this generation's input instead of before it.
+  {
+    name: 'port-chain-delivered-late', check: 'order', on: 'tests', cases: ['a call after a deferred the executor resolved'],
+    purpose: 'an input placed in the continuation of a port call delivered one generation late (its first microtask queued after the port call)',
+    file: 'replay.mjs', edits: [{ anchor: PORT_CHAIN, with: '    if (items !== undefined) { const run = this.anchorRun(construction, items); queueMicrotask(() => { this.fromReturn(construction, run); }); }' }],
+  },
+  {
+    name: 'continuation-call-before-answer', check: 'order', on: 'tests', cases: ['an executor answer settled before a call in the same job'],
+    purpose: 'an answer the recording settles before a call in the same generation of one continuation settled after that call is delivered',
+    file: 'replay.mjs', edits: [{ anchor: ANSWER_FIRST, with: ANSWER_FIRST.replaceAll("=== 'answer' ? 0 : 1", "=== 'answer' ? 1 : 0") }],
+  },
+  {
+    name: 'continuation-next-after-delivery', check: 'order', on: 'tests', cases: ['an async executor settles two generations after a call that split its continuation'],
+    purpose: 'the next generation of a continuation queued after this generation\'s input is delivered (behind the scheduler\'s work for it) instead of before',
+    file: 'replay.mjs', edits: [
+      { anchor: NEXT_HOP, with: '' },
+      { anchor: HOP_DELIVERIES, with: `${HOP_DELIVERIES}\n${NEXT_HOP.trimEnd()}` },
+    ],
   },
   {
     name: 'settle-delivered-late-2', check: 'value', on: 'tests', against: 'delivery', cases: [DELIVERY_CASE],

@@ -152,7 +152,7 @@ export const DELAYS = Object.freeze({
 export const LAUNCH_PORTS = Object.freeze(['executor.start', 'executor.resume', 'executor.retryInPlace']);
 const LAUNCH = new Set(LAUNCH_PORTS);
 const WAITERS = new Set(['waitForTask', 'waitForAnyTask', 'waitForResultCommit', 'waitForResultAction', 'waitForDispatchBarrier']);
-const HEAD_EXCLUDED = new Set(['at', 'seq', 'c', 'place', 'after', 'from', 'generation', 'anchor', 'drained', 'late', 'mutatedByReceiver', 'ledger']);
+const HEAD_EXCLUDED = new Set(['at', 'seq', 'c', 'place', 'after', 'from', 'generation', 'anchor', 'since', 'drained', 'late', 'mutatedByReceiver', 'ledger']);
 const SLOT = /^=[0-9a-f]{16}$/;
 const isRef = (value) => value !== null && typeof value === 'object' && typeof value.slot === 'number';
 /** Keys whose number is a point in time (a duration key ends in Ms and is not one). */
@@ -645,20 +645,39 @@ const stringLeaves = (value, at = [], out = []) => {
   return out;
 };
 const OUTPUT_KINDS = new Set(['port', 'return', 'settle', 'throw']);
+/** The task records in a value (an object with a string `taskId` and numeric `createdAt` and `timeoutAt`), with their paths. */
+const taskRecords = (value, at = [], out = []) => {
+  if (value === null || typeof value !== 'object') return out;
+  if (typeof value.taskId === 'string' && typeof value.createdAt === 'number' && typeof value.timeoutAt === 'number') out.push({ path: at, record: value });
+  for (const key of Object.keys(value)) taskRecords(value[key], [...at, key], out);
+  return out;
+};
 
 /**
  * What a trace has handed out by a point, per construction: the nows (clock reads, not performance.now), the times
  * inputs carried (time-keyed numbers of calls, answers, loaded states), and the constants a time may add (the delay
- * table, numeric options ending in Ms). `observe` takes events in order; `derive` names how a value is made from
- * them, or null.
+ * table, numeric options ending in Ms, and a task's window: a follow-up inherits its source task's `timeoutAt` less
+ * its `createdAt`, scheduler.js `resolveFollowUpTimeoutAt`, learned from a task record an earlier event, input or
+ * output, carried; package O0i, once longer compared prefixes reached it). `observe` takes events in order (an
+ * output's windows count from the next event on: `timesRule` checks an output before it observes it); `derive`
+ * names how a value is made from them, or null.
  */
 function timeBasis() {
   const bases = new Map(); // construction -> Map(value -> description)
   const nows = new Map(); // construction -> list of now values
+  const windows = new Map(); // construction -> Map(window -> description)
   const constants = new Map(Object.entries(DELAYS).map(([name, value]) => [value, name]));
   const optionConstants = new Map();
   const add = (c, value, text) => { if (!bases.has(c)) bases.set(c, new Map()); if (!bases.get(c).has(value)) bases.get(c).set(value, text); };
   const observe = (event, index) => {
+    for (const field of Object.keys(event.values ?? {})) {
+      for (const { path: at, record } of taskRecords(P(event, field))) {
+        const window = record.timeoutAt - record.createdAt;
+        if (!(window > 0)) continue;
+        if (!windows.has(event.c)) windows.set(event.c, new Map());
+        if (!windows.get(event.c).has(window)) windows.get(event.c).set(window, `the window of ${record.taskId} (#${index + 1} ${[field, ...at].join('.')}: timeoutAt less createdAt)`);
+      }
+    }
     if (event.dir !== 'in') return;
     const c = event.c;
     if (event.kind === 'clock' && event.head.source !== 'performance') {
@@ -680,7 +699,7 @@ function timeBasis() {
   const derive = (c, value) => {
     const known = bases.get(c) ?? new Map();
     if (known.has(value)) return known.get(value);
-    for (const [constant, name] of [...constants, ...optionConstants]) if (constant !== 0 && known.has(value - constant)) return `${known.get(value - constant)} + ${name}`;
+    for (const [constant, name] of [...constants, ...optionConstants, ...(windows.get(c) ?? [])]) if (constant !== 0 && known.has(value - constant)) return `${known.get(value - constant)} + ${name}`;
     return null;
   };
   // A delay is a named constant, or a due time (derived as above) less the now it is armed at: max(0, due - now).
@@ -706,18 +725,22 @@ export function timesRule(events) {
   const basis = timeBasis();
   let checked = 0;
   for (const [index, event] of events.entries()) {
-    basis.observe(event, index);
-    if (event.dir === 'in') continue;
-    if (!OUTPUT_KINDS.has(event.kind) && event.kind !== 'timer.set') continue;
+    // An input is observed before anything after it is checked; an output after it is checked (its own windows count
+    // from the next event on).
+    if (event.dir === 'in') { basis.observe(event, index); continue; }
+    try { checkOutput(event, index); } finally { basis.observe(event, index); }
+  }
+  function checkOutput(event, index) {
+    if (!OUTPUT_KINDS.has(event.kind) && event.kind !== 'timer.set') return;
     const c = event.c;
     if (event.kind === 'timer.set') {
       const delay = P(event, 'delay');
-      if (typeof delay !== 'number' || !Number.isFinite(delay)) continue;
+      if (typeof delay !== 'number' || !Number.isFinite(delay)) return;
       checked += 1;
       if (basis.deriveDelay(c, delay) === null) findings.push({ rule: 'times', kind: 'fail', at: index + 1, detail: `${describe(event)}: delay ${delay} is no named constant and no due time (a handed-out now or an input's time plus a named constant) less a now` });
-      continue;
+      return;
     }
-    if (event.kind === 'port' && nameOf(event) === 'onMutationTiming') continue;
+    if (event.kind === 'port' && nameOf(event) === 'onMutationTiming') return;
     for (const field of Object.keys(event.values)) {
       for (const leaf of numericLeaves(P(event, field))) {
         const key = lastKey(leaf.path);
