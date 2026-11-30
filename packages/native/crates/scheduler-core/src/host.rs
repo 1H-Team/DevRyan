@@ -182,6 +182,11 @@ pub fn continue_call(c: i64, call: i64) {
     request(obj(vec![("q", Value::string("continue")), c_field(c), ("call", Value::Number(call as f64))]));
 }
 
+/// A `continue-now` job: the host delivers the input placed in the chain from a call's return (nested, here).
+pub fn continue_token(c: i64, token: f64) {
+    request(obj(vec![("q", Value::string("continue")), c_field(c), ("token", Value::Number(token))]));
+}
+
 /// `controller.abort(reason)` of a signal that crossed: the host aborts its controller (and writes the abort).
 pub fn abort(c: i64, signal: i64, reason: &V) {
     request(obj(vec![

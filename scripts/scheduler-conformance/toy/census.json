@@ -14,7 +14,7 @@
     "in call", "in control", "in callback", "in fire", "in abort", "in answer", "in read", "in clock", "in draw", "in env", "in step",
     "out port", "out abort", "out timer.set", "out timer.clear", "out return", "out throw", "out settle"
   ],
-  "places": ["rest", "during", "group", "return", "with", "settle"],
+  "places": ["rest", "during", "group", "return", "with", "settle", "chain"],
   "launch": [],
   "gaps": []
 }

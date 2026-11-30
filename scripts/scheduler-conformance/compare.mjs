@@ -152,7 +152,7 @@ export const DELAYS = Object.freeze({
 export const LAUNCH_PORTS = Object.freeze(['executor.start', 'executor.resume', 'executor.retryInPlace']);
 const LAUNCH = new Set(LAUNCH_PORTS);
 const WAITERS = new Set(['waitForTask', 'waitForAnyTask', 'waitForResultCommit', 'waitForResultAction', 'waitForDispatchBarrier']);
-const HEAD_EXCLUDED = new Set(['at', 'seq', 'c', 'place', 'after', 'late', 'mutatedByReceiver', 'ledger']);
+const HEAD_EXCLUDED = new Set(['at', 'seq', 'c', 'place', 'after', 'from', 'generation', 'anchor', 'drained', 'late', 'mutatedByReceiver', 'ledger']);
 const SLOT = /^=[0-9a-f]{16}$/;
 const isRef = (value) => value !== null && typeof value === 'object' && typeof value.slot === 'number';
 /** Keys whose number is a point in time (a duration key ends in Ms and is not one). */

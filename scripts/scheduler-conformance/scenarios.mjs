@@ -388,6 +388,15 @@ const DEFINED = [
   // Package O0d: a waiter that resolves only after the terminal save, and a shutdown with a starting lease armed
   // (its clear, the final save, executor.shutdown); the comparer's planted candidates need both.
   {
+    name: 'activation-auto-resume', purpose: 'O0h review S1: a full initialize after a load-only one with autoResume configured, delivered in one group with a flush: the flush\'s three exclusive rounds queue among the activation\'s own (its persist, the auto-resume re-arm, the pump), so one job more or less at the end of the auto-resume block (scheduler.js:2363-2372) moves where they fall',
+    async run(d) {
+      d.build(createManagedTaskScheduler, { load: TIED_LEDGER, options: { onMutationTiming: () => undefined, autoResume: { resolveOwnerKey: () => 'owner-a', resolveBackupExecution: () => null, resolveProviderReset: () => null, attempt: () => undefined } }, ports: { 'autoResume.attempt': { mode: 'hold' }, 'executor.start': { mode: 'hold' } } });
+      await d.step(d.call('initialize', { loadOnly: true }));
+      await d.step(d.call('initialize'), d.call('flush'));
+      await d.step(d.call('shutdown'));
+    },
+  },
+  {
     name: 'wait-then-shutdown', purpose: 'Lifecycle: waitForTask pending while a task runs, resolved after its terminal save; a second task left starting (its 60,000 ms lease armed) when shutdown clears every timer, saves once more and shuts the executor down',
     async run(d) {
       await boot(d);
@@ -1396,6 +1405,10 @@ const FACTS = {
   // waitForTask waits on the running task (:2873) and is resolved by notifyTaskWaiters after the terminal save
   // (:854-870, step 12 answers save 6 at step 13); shutdown (:3357-3423) clears the second task's starting lease, saves
   // once more (save 9, step 17) and then calls executor.shutdown (step 18, answered 19).
+  'activation-auto-resume': {
+    steps: 10, clock: ['+0 1-10'], groups: ['4: call initialize, call flush'], ports: { 'persistence.load': '1', onMutationTiming: '2-3 4x2 5x4 7 9', 'persistence.save': '2 4-6 8', publishEvent: '6-7', 'executor.start': '7x2', 'executor.shutdown': '9' }, answers: { 'persistence.load': '2', 'persistence.save': '3 5-7 9', 'executor.shutdown': '10' },
+    launches: ['tie-created-first @7 after 4', 'tie-created-second @7 after 4'], timers: { '300000 at +0 cleared +0': 5, '60000 at +0 cleared +0': 2 }, outcomes: ['initialize resolved x2', 'flush resolved', 'shutdown resolved'], final: { starting: 'tie-created-first, tie-created-second' },
+  },
   'wait-then-shutdown': {
     steps: 19,
     clock: ['+0 1-19'],

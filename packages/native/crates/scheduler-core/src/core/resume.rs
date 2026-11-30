@@ -987,40 +987,24 @@ impl Sched {
 
     // -------------------------------------------------------------- restart
 
-    /// initialize's auto-resume step (scheduler.js:2363-2374): owner keys of the active envelopes' roots, then
-    /// `rearmAutoResumeLocked` under the lock.
-    pub(super) fn initialize_auto_resume(self: &Rc<Self>) -> P {
-        let s = self.clone();
-        async_fn(async move {
-            if s.resume_options.is_none() {
-                return done(V::Undef);
-            }
-            let mut roots: Vec<V> = Vec::new();
-            for envelope in s.result_envelopes.borrow().values() {
-                if auto_resume::is_auto_resume_active(&tree(&envelope)) {
-                    let root = envelope.get("rootSessionId");
-                    if !roots.iter().any(|known| known.same(&root)) {
-                        roots.push(root);
-                    }
+    /// The roots of initialize's auto-resume step (scheduler.js:2364-2367): those of the active envelopes, once each,
+    /// in envelope order. The step's awaits are inline in `initialize_activate`, as the JavaScript's are (O0h fix
+    /// round: a helper's own promise awaited there cost one job the JavaScript does not take).
+    pub(super) fn auto_resume_roots(&self) -> Vec<V> {
+        let mut roots: Vec<V> = Vec::new();
+        for envelope in self.result_envelopes.borrow().values() {
+            if auto_resume::is_auto_resume_active(&tree(&envelope)) {
+                let root = envelope.get("rootSessionId");
+                if !roots.iter().any(|known| known.same(&root)) {
+                    roots.push(root);
                 }
             }
-            for root in roots {
-                s.resolve_auto_resume_owner_key(root).await?; // await scheduler.js:2368
-            }
-            let inner = s.clone();
-            let operation: Op = Box::new(move || {
-                Ok(async_fn(async move {
-                    inner.rearm_auto_resume_locked().await?; // await scheduler.js:2370
-                    done(V::Undef)
-                }))
-            });
-            s.run_exclusive(operation)?.await?; // await scheduler.js:2369
-            done(V::Undef)
-        })
+        }
+        roots
     }
 
     /// `rearmAutoResumeLocked()` (scheduler.js:2185-2283).
-    fn rearm_auto_resume_locked(self: &Rc<Self>) -> P {
+    pub(super) fn rearm_auto_resume_locked(self: &Rc<Self>) -> P {
         let s = self.clone();
         async_fn(async move {
             if s.shut_down.get() || s.resume_options.is_none() {

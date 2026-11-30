@@ -68,8 +68,11 @@ impl Sched {
                     let (s, active, root, directory, authorize, action) =
                         (s.clone(), active.clone(), root.clone(), directory.clone(), authorize.clone(), action.clone());
                     Ok(V::Promise(async_fn(async move {
+                        // `scope?.rootSessionId`, `scope?.directory`: reads of a host object (O0h: a scope the test hands
+                        // in, such as its own input, crosses as one), each only when the check before it passed.
+                        let member = |key: &str| if scope.is_nullish() { V::Undef } else { s.member(&scope, key) };
                         let exact = || -> R<()> {
-                            if !active.get() || !scope.get_opt("rootSessionId").same(&root) || !scope.get_opt("directory").same(&directory) {
+                            if !active.get() || !member("rootSessionId").same(&root) || !member("directory").same(&directory) {
                                 return Err(s.error("native_prompt_context_fenced", "Native prompt barrier scope is fenced".into()));
                             }
                             s.prompt_scope(&root, &directory, &authorize, &action)?;

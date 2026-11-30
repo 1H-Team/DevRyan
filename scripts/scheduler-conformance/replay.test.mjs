@@ -97,12 +97,17 @@ test('the closure check reproduces every scenario whole and classifies every cas
 });
 
 // The mark of each probe call (getTask with the shape's name) of shapes.toy.mjs: a call is placed in a settlement's
-// continuation only when a reaction that very settlement queued made it (O0c review 2, B1').
+// continuation only when a reaction that very settlement queued made it (O0c review 2, B1'), and in a generation of
+// a continuation chain (O0h) only at the generation it ran in: the review's sweep, k microtasks after the kept
+// flush's return (`r` k), the fake timer's callback, run inside the test's job one generation after that return
+// (the job that called advanceTimersByTime), the call after a function or a then whose own call returned one
+// generation before, and the call after Promise.all one generation after the later settlement (`s` 1).
 const SHAPE_MARKS = {
-  direct: 'settle@initialize', again: 'settle@initialize', kept0: 'with@flush', kept1: 'busy', kept2: 'busy', kept3: 'busy', kept19: 'busy',
-  awaited: 'settle@flush', delivery: 'settle@flush', fake: 'busy', wrapped: 'settle@flush', 'after-wrapper': 'busy', then: 'settle@flush', 'then-then': 'busy', all: 'busy', beside: 'busy', first: 'busy', second: 'with@getTask',
+  direct: 'settle@initialize', again: 'settle@initialize', kept0: 'with@flush', kept1: 'chain@flush:r1', kept2: 'chain@flush:r2', kept3: 'chain@flush:r3', kept19: 'chain@flush:r19',
+  awaited: 'settle@flush', delivery: 'settle@flush', fake: 'chain@flush:r1', wrapped: 'settle@flush', 'after-wrapper': 'chain@getTask:r1', then: 'settle@flush', 'then-then': 'chain@getTask:r1',
+  all: 'chain@flush:s1', beside: 'chain@initialize:s1', first: 'chain@initialize:s1', second: 'with@getTask', 'answer-beside': 'rest',
 };
-test('each way of awaiting a member gets its mark, and the review\'s sweep is placed only with no microtask between', () => {
+test('each way of awaiting a member gets its mark, and the review\'s sweep is placed at the generation it ran in', () => {
   const file = recorded.tests.find((name) => name.endsWith('shapes.toy.mjs.ndjson'));
   const { cases, resolve } = readContainer(readFileSync(file, 'utf8'));
   const found = {};
@@ -112,7 +117,8 @@ test('each way of awaiting a member gets its mark, and the review\'s sweep is pl
     for (const event of list) {
       if (event.dir !== 'in' || event.kind !== 'call' || event.member !== 'getTask') continue;
       const shape = /dvr_task_([\w-]+)/.exec(JSON.stringify(resolve(event.args)))?.[1];
-      found[shape] = `${event.place}${event.after !== undefined ? `@${calls.get(`${event.c}:${event.after}`)}` : ''}`;
+      const anchor = event.place === 'chain' ? calls.get(`${event.from}:${event.after}`) : calls.get(`${event.c}:${event.after}`);
+      found[shape] = `${event.place}${event.after !== undefined ? `@${anchor}` : ''}${event.place === 'chain' ? `:${event.anchor === 'return' ? 'r' : 's'}${event.generation}` : ''}`;
     }
   }
   assert.deepEqual(found, SHAPE_MARKS);

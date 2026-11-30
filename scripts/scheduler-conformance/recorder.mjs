@@ -91,7 +91,7 @@ import { fileURLToPath, pathToFileURL } from 'node:url';
 import { CODEC_VERSION, createCodecContext, emitSlots, hashText, snapshot, stringifyTree } from '../client-conformance/codec.mjs';
 import { pathStem } from '../client-conformance/container.mjs';
 import { IS_BUN, mainFile, peekStatus, runtimeHeader, testApi as bunTest } from './runtime.mjs';
-import { EPOCH, importClosure, loadTarget, PERFORMANCE_ORIGIN, RAW_VERSION, RECORDING_VERSION, servedUuid, SPIN_LIMIT } from './trace.mjs';
+import { CHAIN_GENERATIONS, EPOCH, importClosure, loadTarget, PERFORMANCE_ORIGIN, RAW_VERSION, RECORDING_VERSION, servedUuid, SPIN_LIMIT } from './trace.mjs';
 
 const RealProxy = Proxy;
 const RealPromise = Promise;
@@ -485,6 +485,8 @@ function placeOf(inst, kind, fields, during, except) {
   const flow = callerAls.getStore();
   if (lastReturn && lastReturn.activity === activity && flow === lastReturn.stamp) return { place: 'with', after: lastReturn.stamp.call };
   if (lastSettle && lastSettle.activity === activity && lastSettle.case === inst.case) return { place: 'settle', after: lastSettle.call };
+  const chain = openChain;
+  if (chain && !chain.done && chain.case === inst.case && chain.openActivity === activity && chainUnchanged(chain, except)) return { place: 'chain', from: chain.c, after: chain.call, generation: chain.generation, ...(chain.anchor ? { anchor: chain.anchor } : {}) };
   if (!inst.case.ownMacrotask && (inst.case.lastActivity ?? 0) <= restPoint.activity && unchangedSinceRest(inst.case, except)) return { place: 'rest' };
   return { place: 'busy' };
 }
@@ -504,9 +506,81 @@ function settledAnswer(inst, port, promise, outcome, value) {
  */
 function settledWindow(inst, call, settle) {
   const mark = { case: inst.case, call, activity };
-  apply(realQueueMicrotask, globalThis, [() => { lastSettle = mark; }]);
+  const chain = { case: inst.case, c: inst.n, call, anchor: null, generation: 0, openActivity: -1, statuses: chainStatuses(inst.case), done: false, children: [] };
+  apply(realQueueMicrotask, globalThis, [() => { lastSettle = mark; chainOpen(chain, 0); }]);
   settle();
-  apply(realQueueMicrotask, globalThis, [() => { if (lastSettle === mark) lastSettle = null; }]);
+  apply(realQueueMicrotask, globalThis, [() => { if (lastSettle === mark) lastSettle = null; chainClose(chain, 0); }]);
+}
+// ------------------------------------------------------ the continuation chain
+//
+// The `chain` mark (package O0h): an input that arrived in the g-th generation of
+// the jobs a member's settlement queued for its caller, with nothing written by
+// any of those jobs before it. The settlement's window (opener, the caller's
+// reactions, closer: `settledWindow`) is generation 0; each marker re-queues
+// itself when it runs, so the opener of generation g+1 is queued when the opener
+// of g runs (ahead of every job the window's jobs queue) and the closer of g+1
+// when the closer of g runs (behind all of them). By induction on g, the jobs
+// that run between the opener and the closer of generation g are exactly those
+// queued by the jobs of generation g-1's window; no other job runs there, and no
+// job of the scheduler: one of its jobs is queued only by its own jobs or by an
+// input, and an input in a window is an event written there, which ends the
+// chain (`done`), as does any event a window's job writes, and a watched promise
+// that changed state (a promise the test resolves reaches the scheduler with no
+// event: `chainUnchanged`). So, seen from the scheduler's jobs, each window is
+// one point of the queue, the point where the generation before it was, and the
+// replay gives the input there: g microtasks of its own after the delivery
+// point of the `settle` mark (replay.mjs). Events written between two windows
+// (the scheduler's own jobs, which run between them) do not end the chain:
+// their positions are compared. A chain ends after CHAIN_GENERATIONS
+// generations: an input later than that is `busy`.
+//
+// A chain goes on past an input placed in one of its windows, from that
+// input's return (`anchor: 'return'`; `noteReturn`): the jobs the scheduler's
+// synchronous work queued for it were queued before the return, and the jobs the
+// rest of its caller's job (and the window's later jobs) queue come after it. So
+// a marker queued at the return opens generation 1 of a new chain (ahead of the
+// latter, behind the former), and the closer of the window the input was in
+// queues its closer (behind all of the latter), when nothing was written in
+// that window after the return: generation 0 of the new chain is the rest of
+// the synchronous run (`with`). From there the induction above holds again.
+// The replay queues a microtask of its own at the input's return (generation
+// 1) and g-1 more.
+let openChain = null; // the chain whose window is open now (at most one: a job belongs to one chain's windows)
+function chainOpen(chain, generation) {
+  if (chain.done) return;
+  chain.generation = generation;
+  chain.openActivity = activity;
+  openChain = chain;
+  if (generation < CHAIN_GENERATIONS) apply(realQueueMicrotask, globalThis, [() => { chainOpen(chain, generation + 1); }]);
+}
+function chainClose(chain, generation) {
+  if (openChain === chain) openChain = null;
+  // The chains that start at the return of an input in this window: their first closer, or nothing when this window
+  // wrote anything after that return (an input in the same synchronous run, whose own chain this is then).
+  for (const child of chain.children.splice(0)) {
+    if (activity !== child.startActivity) child.done = true;
+    else apply(realQueueMicrotask, globalThis, [() => { chainClose(child, 1); }]);
+  }
+  if (chain.done) return;
+  if (activity !== chain.openActivity || generation >= CHAIN_GENERATIONS) { chain.done = true; return; }
+  apply(realQueueMicrotask, globalThis, [() => { chainClose(chain, generation + 1); }]);
+}
+/**
+ * The state, when a chain starts, of every promise of the case met in a value that went in (`watchedIn`): the
+ * scheduler may await one, and a test job that settles it reaches the scheduler with no event written. A promise a
+ * port returned needs no watch here: its settlement is written by the recorder's reaction, registered first, which
+ * runs in the same window as the scheduler's reaction to it, so it ends the chain if that window is one of its own.
+ */
+function chainStatuses(record) {
+  const statuses = new RealMap();
+  for (const [promise, owner] of watchedIn) if (owner === record) statuses.set(promise, peekStatus(promise));
+  return statuses;
+}
+/** No such promise changed state since the chain started, and none met since is settled (`except` aside). */
+function chainUnchanged(chain, except) {
+  for (const [promise, then] of chain.statuses) if (promise !== except && then !== peekStatus(promise)) return false;
+  for (const [promise, owner] of watchedIn) if (owner === chain.case && promise !== except && !chain.statuses.has(promise) && peekStatus(promise) !== 'pending') return false;
+  return true;
 }
 /** Right after a call returned (or threw) to its caller: a stamp for the caller's flow, and a microtask that ends the synchronous run's window. */
 function noteReturn(inst, call) {
@@ -515,6 +589,13 @@ function noteReturn(inst, call) {
   const mark = { activity, stamp };
   lastReturn = mark;
   apply(realQueueMicrotask, globalThis, [() => { if (lastReturn === mark) lastReturn = null; }]);
+  // In a chain's window: a chain from this return ("the continuation chain").
+  const parent = openChain;
+  if (parent && !parent.done && parent.case === inst.case) {
+    const chain = { case: inst.case, c: inst.n, call, anchor: 'return', generation: 0, openActivity: -1, startActivity: activity, statuses: chainStatuses(inst.case), done: false, children: [] };
+    parent.children.push(chain);
+    apply(realQueueMicrotask, globalThis, [() => { chainOpen(chain, 1); }]);
+  }
 }
 
 /**
@@ -640,12 +721,18 @@ function portFunction(inst, name, fn, receiver = (self) => self) {
     if (LEDGER && name === TARGET.savedState.port) fields.ledger = new PendingLedger(handed[TARGET.savedState.arg ?? 0]);
     output(inst, 'port', fields);
     inst.portStack.push(port);
+    // Whether the port's code ran the microtask queue before it returned (Bun's expect().rejects does): a microtask
+    // queued now runs only then. The answer says so (`drained`), and the case is compared only up to this port call:
+    // jobs of the scheduler's may have run inside it, at positions no replay can give them.
+    const drain = { ran: false };
+    apply(realQueueMicrotask, globalThis, [() => { drain.ran = true; }]);
+    const drained = () => (drain.ran ? { drained: true } : {});
     let result;
     try {
       result = apply(fn, receiver(this), handed); // conformance:test
     } catch (error) {
       inst.portStack.pop();
-      input(inst, 'answer', { port, outcome: 'throw', value: slot(inst, error, 'in') });
+      input(inst, 'answer', { port, outcome: 'throw', value: slot(inst, error, 'in'), ...drained() });
       throw error;
     }
     inst.portStack.pop();
@@ -655,9 +742,9 @@ function portFunction(inst, name, fn, receiver = (self) => self) {
       const status = getPrototypeOf(result) === RealPromise.prototype ? peekStatus(result) : 'pending';
       const settled = status === 'fulfilled' ? 'resolve' : status === 'rejected' ? 'reject' : null;
       if (settled) apply(WeakMapSet, settledAtReturn, [result, settled]); else outstanding.set(result, inst.case);
-      input(inst, 'answer', { port, outcome: 'promise', ...(settled ? { settled } : {}) });
+      input(inst, 'answer', { port, outcome: 'promise', ...(settled ? { settled } : {}), ...drained() });
       observe(result, (value) => { settledAnswer(inst, port, result, 'resolve', slot(inst, value, 'in')); }, (error) => { settledAnswer(inst, port, result, 'reject', slot(inst, error, 'in')); });
-    } else input(inst, 'answer', { port, outcome: 'return', value: slot(inst, result, 'in') });
+    } else input(inst, 'answer', { port, outcome: 'return', value: slot(inst, result, 'in'), ...drained() });
     return result;
   };
   apply(WeakMapSet, rawOf, [wrapper, fn]);

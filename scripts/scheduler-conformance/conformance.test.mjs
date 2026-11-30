@@ -100,7 +100,7 @@ guarded('the toy is recorded twice byte-equal and complete, with provenance that
   assert.deepEqual(Object.keys(header.modules), ['scripts/scheduler-conformance/toy/toy-scheduler.mjs']);
   assert.equal(checkProvenance(header, { root: REPOSITORY_ROOT, harnessDir: HARNESS_DIR }), null);
   assert.equal(typeof header.bun, 'string');
-  assert.equal(cases.length, 36);
+  assert.equal(cases.length, 39);
   const results = runToyChecks(first.containers);
   assert.deepEqual(Object.entries(results).filter(([, finding]) => finding !== null), []);
   assert.deepEqual(Object.keys(results), Object.keys(TOY_CHECKS));

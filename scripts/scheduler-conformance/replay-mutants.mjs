@@ -44,12 +44,32 @@ const flushLater = (n) => ({
   file: 'scheduler.js', anchor: FLUSH_END, with: FLUSH_END.replace('    }\n  };', `    }\n    ${'await null; '.repeat(n)}\n  };`),
 });
 const SUBMIT_RETURN = '    const committed = uncommittedRead ? committedReadState.tasks.find(row => row.taskId === task.taskId) : tasks.get(task.taskId);\n    return cloneTask(committed ?? task);';
+/** The review's sweep (shapes.toy.mjs): a call k microtasks after a kept flush's return, placed `chain` at generation k (O0h). */
+const SWEEP_CASES = [1, 2, 3, 19].map((k) => `kept, ${k} microtasks, then a call`);
+/**
+ * Continuations moved by one job (package O0h), each `different` on a case whose compared prefix holds an input placed
+ * `chain` before the difference (`chained`): a flush, and a submission's launch bookkeeping, that settle one microtask
+ * later, and a flush that settles one microtask earlier than its last await.
+ */
+const CHAIN_PLANTS = [
+  {
+    name: 'flush-settles-later-1-in-a-chain', check: 'order', on: 'tests', cases: SWEEP_CASES, chained: true,
+    purpose: 'a flush that settles one microtask later: different on the sweep cases, whose probe call the chain mark places k generations after the flush\'s return',
+    file: 'scheduler.js', anchor: FLUSH_END, with: FLUSH_END.replace('    }\n  };', '    }\n    await null;\n  };'),
+  },
+  {
+    name: 'submit-settles-later-1', check: 'order', on: 'tests', chained: true,
+    purpose: 'a submit that settles one microtask later (one await before launchCommittedTask returns): different on a test case whose next call the chain mark places',
+    file: 'scheduler.js', anchor: SUBMIT_RETURN, with: SUBMIT_RETURN.replace('    return cloneTask(committed ?? task);', '    await null;\n    return cloneTask(committed ?? task);'),
+  },
+];
 
 /**
  * Planted differences in the copy of the scheduler: each must be reported `different` by `check` on the source
  * `on` (`scenarios`: the scenarios named; `tests`: any case of the test recordings given, or the cases named by
  * `cases`), `event` (when given) naming the kind of event the first difference is at, `settled` (when set)
- * requiring an input placed `settle` in that case's compared prefix before the difference.
+ * requiring an input placed `settle` in that case's compared prefix before the difference, `chained` one placed
+ * `chain` (O0h).
  */
 export const COPY_PLANTS = Object.freeze([
   {
@@ -135,6 +155,7 @@ export const COPY_PLANTS = Object.freeze([
     file: 'scheduler.js', anchor: '        for (const task of active) await recoverTask(cloneTask(task));', with: '        await Promise.all(active.map((task) => recoverTask(cloneTask(task))));',
   },
   flushLater(1), flushLater(2), flushLater(3),
+  ...CHAIN_PLANTS,
   {
     name: 'getTask-undefined', check: 'value', on: 'tests', cases: ['awaited directly'],
     purpose: 'getTask of a missing task returns undefined where it returned null (seen in no compared prefix of the corpus once the settle mark was narrowed)',
@@ -185,7 +206,9 @@ export const DELIVERY_COPY = Object.freeze([
   },
 ]);
 const DELIVERY_CASE = 'awaited, then a call the settlement\'s own continuation makes';
-const SETTLE_QUEUE = '    const queue = () => { queueMicrotask(deliver); };';
+const SETTLE_QUEUE = '    const queue = () => { queueMicrotask(afterHops(deliver.hops, deliver)); };';
+const CHAIN_HOPS = "const chainHops = (event) => (event.anchor === 'return' ? event.generation - 1 : event.generation) - (event.kind === 'answer' ? 1 : 0);";
+const FROM_RETURN = '    queueMicrotask(afterHops(deliver.hops, deliver));\n  }';
 
 /**
  * Planted bugs in a copy of the replayer: each must be reported by its named check, on `on` (scenarios or the
@@ -275,12 +298,34 @@ export const REPLAYER_PLANTS = Object.freeze([
   {
     name: 'settle-delivered-late-1', check: 'value', on: 'tests', against: 'delivery', cases: [DELIVERY_CASE],
     purpose: 'an input placed in a settlement\'s continuation delivered one microtask late',
-    file: 'replay.mjs', edits: [{ anchor: SETTLE_QUEUE, with: '    const queue = () => { queueMicrotask(() => queueMicrotask(deliver)); };' }],
+    file: 'replay.mjs', edits: [{ anchor: SETTLE_QUEUE, with: '    const queue = () => { queueMicrotask(() => queueMicrotask(afterHops(deliver.hops, deliver))); };' }],
+  },
+  // Package O0h: where a `chain` input is delivered, one generation early or late, from a settlement and from a return
+  // (its generation read off by one: a wrong mark), on the test recordings.
+  {
+    name: 'chain-delivered-early', check: 'order', on: 'tests',
+    purpose: 'an input placed in a continuation chain delivered one generation early',
+    file: 'replay.mjs', edits: [{ anchor: CHAIN_HOPS, with: CHAIN_HOPS.replace(' - (event.kind', ' - 1 - (event.kind') }],
+  },
+  {
+    name: 'chain-delivered-late', check: 'order', on: 'tests',
+    purpose: 'an input placed in a continuation chain delivered one generation late',
+    file: 'replay.mjs', edits: [{ anchor: CHAIN_HOPS, with: CHAIN_HOPS.replace(' - (event.kind', ' + 1 - (event.kind') }],
+  },
+  {
+    name: 'chain-answer-delivered-late', check: 'order', on: 'tests', cases: ['a port answer settled in the run of another scheduler\'s initialization'],
+    purpose: 'a port answer placed in a continuation chain settled at its own generation instead of the one before (O0h review S2): the candidate\'s reaction to it then runs one generation late',
+    file: 'replay.mjs', edits: [{ anchor: CHAIN_HOPS, with: CHAIN_HOPS.replace(" - (event.kind === 'answer' ? 1 : 0)", '') }],
+  },
+  {
+    name: 'return-chain-delivered-late', check: 'order', on: 'tests',
+    purpose: 'an input placed in the chain from a call\'s return delivered one generation late (the chain counted from the next job)',
+    file: 'replay.mjs', edits: [{ anchor: FROM_RETURN, with: FROM_RETURN.replace('queueMicrotask(afterHops(deliver.hops, deliver));', 'queueMicrotask(() => queueMicrotask(afterHops(deliver.hops, deliver)));') }],
   },
   {
     name: 'settle-delivered-late-2', check: 'value', on: 'tests', against: 'delivery', cases: [DELIVERY_CASE],
     purpose: 'an input placed in a settlement\'s continuation delivered two microtasks late',
-    file: 'replay.mjs', edits: [{ anchor: SETTLE_QUEUE, with: '    const queue = () => { queueMicrotask(() => queueMicrotask(() => queueMicrotask(deliver))); };' }],
+    file: 'replay.mjs', edits: [{ anchor: SETTLE_QUEUE, with: '    const queue = () => { queueMicrotask(() => queueMicrotask(() => queueMicrotask(afterHops(deliver.hops, deliver)))); };' }],
   },
 ]);
 
@@ -306,13 +351,17 @@ export function plantedReplayer(root, plant = null) {
   return path.join(harness, 'replay.mjs');
 }
 
-/** Whether the recorded case `id` of `file` has an input placed `settle` in its compared prefix, before event `at`. */
-function settlePlacedBefore(file, id, at) {
+/**
+ * Whether the recorded case `id` of `file` has an input placed `place` in its compared prefix before event `at` (the
+ * first difference, 1-based), or, for `chain`, at the position just past it: the input the candidate produced where
+ * the recording has the moved event, delivered at its own generation.
+ */
+function placedBefore(file, id, at, place) {
   const record = readContainer(readFileSync(file, 'utf8')).cases.find((entry) => entry.id === id);
   if (!record || record.outcome !== 'recorded') return false;
   const list = caseEvents(record);
   const { limit } = casePlacement(record, list);
-  return list.some((event, index) => index < Math.min(limit, at - 1) && event.place === 'settle');
+  return list.some((event, index) => index < Math.min(limit, place === 'chain' ? at + 1 : at - 1) && event.place === place);
 }
 
 /** The first case of `results` that is not reproduced (or partial, or empty), with its check and first differing event. */
@@ -356,7 +405,8 @@ export async function runCopyPlants({ scenarios, tests = [], root, replayModule,
     const containerOf = new Map(replays.flatMap((replay) => (replay.results ?? []).map((result) => [result, replay.file])));
     const own = plant.on === 'tests' ? (plant.cases ? pick(results, plant.cases) : results) : pick(results, plant.scenarios);
     const reporting = own.find((result) => result.outcome === 'different' && result.check === plant.check && (!plant.event || String(result.expected ?? '').startsWith(plant.event))
-      && (!plant.settled || settlePlacedBefore(containerOf.get(result), result.id, result.at)));
+      && (!plant.settled || placedBefore(containerOf.get(result), result.id, result.at, 'settle'))
+      && (!plant.chained || placedBefore(containerOf.get(result), result.id, result.at, 'chain')));
     const judged = judgeClosure(plant.on === 'tests' ? sourcesOf([], replays).slice(1) : sourcesOf(replays, []), { expectCopyDiffers: [PLANTED_MODULE] });
     const differing = results.filter((result) => result.outcome === 'different');
     plants.push({

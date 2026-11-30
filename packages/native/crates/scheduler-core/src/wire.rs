@@ -1,4 +1,4 @@
-//! The process candidate's protocol (`devryan-scheduler-candidate`, version 2;
+//! The process candidate's protocol (`devryan-scheduler-candidate`, version 3;
 //! `scripts/scheduler-conformance/process-candidate.mjs` is its other side and
 //! says what each message means): one JSON object per line on stdin and
 //! stdout, values tagged under `$`, objects named by ids that both sides keep
@@ -20,7 +20,7 @@ use devryan_js_layer::js::{self, JsObject, JsStr, Value};
 use crate::value::{Body, HostRef, Obj, ObjData, Props, V};
 
 pub const PROTOCOL: &str = "devryan-scheduler-candidate";
-pub const PROTOCOL_VERSION: f64 = 2.0;
+pub const PROTOCOL_VERSION: f64 = 3.0;
 
 thread_local! {
     static IO: RefCell<Option<Io>> = const { RefCell::new(None) };

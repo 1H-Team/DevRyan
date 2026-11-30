@@ -113,7 +113,7 @@ export const MUTANTS = Object.freeze([
   recorder('rest-probe-never-run', 'placement', [['  apply(realSetImmediate, globalThis, [() => { probePending = false; if (enteredFromEventLoop(false)) markRest(); }]);', '  void realSetImmediate;']]),
   recorder('timer-entry-not-a-rest-point', 'placement', [['      if (!injectedSet && enteredFromEventLoop(true)) markRest();\n', '']]),
   recorder('same-run-window-unbounded', 'placement', [["  apply(realQueueMicrotask, globalThis, [() => { if (lastReturn === mark) lastReturn = null; }]);", '  void mark;']]),
-  recorder('settle-window-unbounded', 'placement', [["  apply(realQueueMicrotask, globalThis, [() => { if (lastSettle === mark) lastSettle = null; }]);", '  void mark;']]),
+  recorder('settle-window-unbounded', 'placement', [["  apply(realQueueMicrotask, globalThis, [() => { if (lastSettle === mark) lastSettle = null; chainClose(chain, 0); }]);", '  apply(realQueueMicrotask, globalThis, [() => { chainClose(chain, 0); }]);']]),
   recorder('caller-stamp-ignored', 'placement', [['  if (lastReturn && lastReturn.activity === activity && flow === lastReturn.stamp)', '  if (lastReturn && lastReturn.activity === activity)']]),
   recorder('settled-at-return-unrecorded', 'placement', [['      if (settled) apply(WeakMapSet, settledAtReturn, [result, settled]); else outstanding.set(result, inst.case);', '      outstanding.set(result, inst.case);']]),
   recorder('timer-handle-unrecorded', 'timer-handles', [["    if (set) set.handle = isObjectHandle(handle) ? 'object' : 'primitive';", '    void set;']]),
@@ -121,7 +121,7 @@ export const MUTANTS = Object.freeze([
   tool('end-line-unchecked', 'container-integrity', T, [["  if (end.cases !== cases.length || end.events !== cases.reduce((sum, record) => sum + record.events, 0)) throw", '  if (false) throw']]),
   tool('case-events-unchecked', 'container-integrity', T, [['    if (record.events !== held) throw', '    if (false) throw']]),
   // The second fix round's (O0c review 2, B1' and S1): the settlement's window and the test timer's turn.
-  recorder('settle-window-opened-in-the-reaction', 'settle-window', [['  apply(realQueueMicrotask, globalThis, [() => { lastSettle = mark; }]);', '  lastSettle = mark;']]),
+  recorder('settle-window-opened-in-the-reaction', 'settle-window', [['  apply(realQueueMicrotask, globalThis, [() => { lastSettle = mark; chainOpen(chain, 0); }]);', '  lastSettle = mark;\n  apply(realQueueMicrotask, globalThis, [() => { chainOpen(chain, 0); }]);']]),
   recorder('caller-holds-the-schedulers-promise', 'settle-window', [['    return handed;\n  } else {', '    void handed;\n  } else {']]),
   recorder('test-timer-entry-not-a-rest-point', 'settle-window', [['    return apply(real, this, [function (...args) { if (enteredFromEventLoop(true)) markRest(); return apply(handler, this, args); }, ...rest]);', '    return apply(real, this, [handler, ...rest]);']]),
   // The third fix round's (O0c review 3): fake timers (B1), the timer globals' own properties (S2), one promise per
@@ -137,6 +137,24 @@ export const MUTANTS = Object.freeze([
   recorder('own-postMessage-unseen', 'own-macrotask', [["ownMacrotask('postMessage'); return", 'return']]),
   recorder('own-macrotask-keeps-rest', 'own-macrotask', [['  if (!inst.case.ownMacrotask && (inst.case.lastActivity ?? 0) <= restPoint.activity', '  if ((inst.case.lastActivity ?? 0) <= restPoint.activity']]),
   recorder('own-macrotask-any-caller', 'own-macrotask', [['  if (at >= frames.length || (!RECORDER_FILES.has(frames[at].file) && !PRODUCT_FILES.has(frames[at].file))) return;', '  if (at >= frames.length) return;']]),
+  // Package O0h, the continuation chain (checks.mjs `chain-marks`, `settle-window`, `placement`): a generation one
+  // job early and one late, a chain an answer written in its window does not end, one whose window stays open after
+  // it ended (a later input, after a test timer, on it), a watched promise the test settles left unseen, the chain
+  // from an input's return started though its window wrote after that return, and a drained port left unmarked.
+  recorder('chain-generation-early', 'chain-marks', [["generation: chain.generation, ...(chain.anchor", "generation: chain.generation - 1, ...(chain.anchor"]]),
+  recorder('chain-generation-late', 'chain-marks', [["generation: chain.generation, ...(chain.anchor", "generation: chain.generation + 1, ...(chain.anchor"]]),
+  recorder('chain-across-an-answer', 'chain-marks', [['  outstanding.delete(promise);\n  return entry;', '  outstanding.delete(promise);\n  if (openChain) openChain.openActivity = activity;\n  return entry;']]),
+  recorder('chain-across-a-timer', 'chain-marks', [
+    ['function chainClose(chain, generation) {\n  if (openChain === chain) openChain = null;', 'function chainClose(chain, generation) {'],
+    ['  if (activity !== chain.openActivity || generation >= CHAIN_GENERATIONS) { chain.done = true; return; }', '  if (activity !== chain.openActivity) { chain.done = true; return; }\n  if (generation >= CHAIN_GENERATIONS) return;'],
+  ]),
+  recorder('chain-ignores-its-writes', 'chain-marks', [
+    ["  if (chain && !chain.done && chain.case === inst.case && chain.openActivity === activity && chainUnchanged(chain, except))", "  if (chain && !chain.done && chain.case === inst.case && chainUnchanged(chain, except))"],
+    ['  if (activity !== chain.openActivity || generation >= CHAIN_GENERATIONS) { chain.done = true; return; }', '  if (generation >= CHAIN_GENERATIONS) { chain.done = true; return; }'],
+  ]),
+  recorder('chain-watch-ignored', 'chain-marks', [['function chainUnchanged(chain, except) {\n', 'function chainUnchanged(chain, except) {\n  return true;\n']]),
+  recorder('return-chain-unchecked', 'chain-marks', [['    if (activity !== child.startActivity) child.done = true;\n    else apply', '    apply']]),
+  recorder('drained-unmarked', 'chain-marks', [['    const drained = () => (drain.ran ? { drained: true } : {});', '    const drained = () => ({});']]),
 ]);
 
 /**
@@ -175,7 +193,7 @@ const modulesOf = async (copy) => ({
   record: await import(pathToFileURL(path.join(copy, 'record.mjs')).href),
 });
 const EMPTY_FILE = 'scripts/scheduler-conformance/toy/toy-empty.toy.mjs';
-const rawOf = (fields = {}) => ({ version: 2, file: EMPTY_FILE, codec: 3, recording: 6, recorder: 'sha256:0', modules: {}, target: 'toy', clock: 'nominal', bun: '0', cases: [{ kind: 'test', ordinal: 1, flags: [], events: 0, constructions: [{ n: 1, defaulted: [], events: [] }] }], values: {}, errors: [], unplaced: 0, lateCases: [], ...fields });
+const rawOf = (fields = {}) => ({ version: 2, file: EMPTY_FILE, codec: 3, recording: 7, recorder: 'sha256:0', modules: {}, target: 'toy', clock: 'nominal', bun: '0', cases: [{ kind: 'test', ordinal: 1, flags: [], events: 0, constructions: [{ n: 1, defaulted: [], events: [] }] }], values: {}, errors: [], unplaced: 0, lateCases: [], ...fields });
 const testOf = (name, status = 'passed', line = 5) => ({ file: EMPTY_FILE, line, describe: [], name, status, assertions: 1 });
 const recordingOf = (trace, raws, junit, run = 1) => ({ run, status: 0, junit, ...trace.buildContainers({ raws, junit, root: '/', expectedFiles: [EMPTY_FILE] }) });
 

@@ -129,6 +129,23 @@ test('two schedulers initialize at once', async () => {
   expect([probe(first, 'first'), probe(second, 'second')]).toEqual([null, null]);
 });
 
+// A port answer the test settles right after another scheduler's initialization returned (O0h review S2): it is
+// placed in the chain from that return, one generation on, and the first scheduler's reaction to it runs among the
+// second's initialization; settled a generation late, it runs among them elsewhere.
+test('a port answer settled in the run of another scheduler\'s initialization', async () => {
+  let release = null;
+  const first = make({ executor: { start: () => new Promise((resolve) => { release = resolve; }) } });
+  const second = make();
+  await first.initialize();
+  await first.submit(input);
+  const initialized = second.initialize();
+  release({ status: 'completed' });
+  await initialized;
+  await new Promise((resolve) => { setTimeout(resolve, 5); });
+  probe(first, 'answer-beside');
+  await first.shutdown();
+});
+
 test('initialize after shutdown is refused', async () => {
   const s = make();
   await s.shutdown();

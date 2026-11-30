@@ -10,7 +10,7 @@
 // posted the child's next line, which it takes with `receiveMessageOnPort`.
 // Every wait has a deadline and names what it waited for.
 //
-// The protocol (`devryan-scheduler-candidate`, version 2) is one JSON object
+// The protocol (`devryan-scheduler-candidate`, version 3) is one JSON object
 // per line, in both directions. A request carries `t` (to the process) or `q`
 // (from it); its answer is `{ r }`. Either side may make requests of the other
 // while it waits for an answer, so a request is answered only after the
@@ -24,8 +24,14 @@
 //                     invoke {c, call, fn, args}      a function it handed out (control, callback, timer)
 //                     answer {c, port, outcome, value}  a port's promise settles
 //                     run {}                          its jobs run (one microtask of this thread)
-//                     continue-after {c, call}        register the host's reaction to call's settlement, right
-//                                                     after the process's own observer (Host.returnedPromise)
+//                     continue-after {c, call, hops?}  register the host's reaction to call's settlement, right
+//                                                     after the process's own observer (Host.returnedPromise); the
+//                                                     job it queues waits `hops` more jobs of the process, each queued
+//                                                     by the one before, before it calls back (a `chain` mark's
+//                                                     generation; absent: 0)
+//                     continue-now {c, token, hops}   right after a delivered call returned: queue a job now that waits
+//                                                     `hops` more jobs, each queued by the one before, then calls back
+//                                                     (a `chain` mark from that call's return)
 //                     abort {c, signal, reason}       a signal of the host that crossed is aborted (the host's abort input,
 //                                                     after the host wrote it and aborted its controller): the process
 //                                                     marks it aborted with that reason and runs its abort listeners
@@ -40,6 +46,7 @@
 //                     unhandled {c}                   a rejection nothing handled
 //                     abort {c, signal, reason}       the process aborts one of its signals that crossed
 //                     continue {c, call}              that reaction's job: the host delivers the input placed there
+//                     continue {c, token}             a `continue-now` job: the host delivers the input placed there
 //                     refuse {c, detail}              what it does not reproduce: the case is not-ported
 //   a fatal error of the process:  {x: message}
 //
@@ -60,7 +67,8 @@
 // scheduler's own module, named by its description as the recording names it;
 // a symbol with none of these cannot cross), `x` a value the process cannot
 // hold (`id`, `what`).
-// Version 2 added the host's `abort`, the tag `G` and the tag `y`.
+// Version 2 added the host's `abort`, the tag `G` and the tag `y`; version 3
+// the `hops` of `continue-after` and `continue-now`.
 // An object keeps one id for good (the host's negative, the process's
 // positive), so identity crosses both ways; content crosses whole each time
 // and is written into the one live object in place.
@@ -68,7 +76,7 @@ import { MessageChannel, receiveMessageOnPort, Worker } from 'node:worker_thread
 import { ReplayInputError } from './candidate.mjs';
 
 export const PROTOCOL = 'devryan-scheduler-candidate';
-export const PROTOCOL_VERSION = 2;
+export const PROTOCOL_VERSION = 3;
 const WORKER_URL = new URL('./process-worker.mjs', import.meta.url);
 const DEFAULT_DEADLINE_MS = 60_000;
 const RealProxy = Proxy;
@@ -198,7 +206,7 @@ export function createProcessCandidate({ host, names, rawOf, clock, sites = null
   const instOf = (construction) => {
     let inst = insts.get(construction);
     if (!inst) {
-      inst = { n: construction, calls: 0, ports: 0, timers: 0, timerFns: new Map(), timerIds: new WeakMap(), livePrimitive: new Set(), portArgs: new Map(), answers: new Map(), continuations: new Map(), portObjects: new Map(), handed: new WeakMap(), scheduler: null };
+      inst = { n: construction, calls: 0, ports: 0, timers: 0, timerFns: new Map(), timerIds: new WeakMap(), livePrimitive: new Set(), portArgs: new Map(), answers: new Map(), continuations: new Map(), fromReturns: new Map(), portObjects: new Map(), handed: new WeakMap(), scheduler: null };
       insts.set(construction, inst);
     }
     return inst;
@@ -372,6 +380,14 @@ export function createProcessCandidate({ host, names, rawOf, clock, sites = null
       }
       case 'continue': {
         const inst = instOf(c);
+        if (request.token !== undefined) {
+          const deliver = inst.fromReturns.get(request.token);
+          if (!deliver) throw new CandidateProcessError(`a continuation of token ${request.token}, which the host queued none for`);
+          inst.fromReturns.delete(request.token);
+          running += 1;
+          try { deliver(); } finally { running -= 1; }
+          return null;
+        }
         const deliver = inst.continuations.get(request.call);
         if (!deliver) throw new CandidateProcessError(`a continuation of call ${request.call}, which the host placed none in`);
         inst.continuations.delete(request.call);
@@ -546,7 +562,7 @@ export function createProcessCandidate({ host, names, rawOf, clock, sites = null
       const deliver = host.continuationOf?.(inst.n, call);
       if (deliver) {
         inst.continuations.set(call, deliver);
-        channel.exchange({ t: 'continue-after', c: inst.n, call }, onRequest);
+        channel.exchange({ t: 'continue-after', c: inst.n, call, ...(deliver.hops ? { hops: deliver.hops } : {}) }, onRequest);
       }
       return undefined;
     }
@@ -651,8 +667,26 @@ export function createProcessCandidate({ host, names, rawOf, clock, sites = null
     throw new CandidateProcessError(`${command} speaks ${JSON.stringify(hello)}, not ${PROTOCOL} ${PROTOCOL_VERSION}`);
   }
 
+  let tokens = 0;
+  /** Host.fromReturn: the delivery of an input placed in the chain from the return just made, queued among the process's jobs. */
+  function continueFromReturn(c, deliver) {
+    const inst = instOf(c);
+    const token = (tokens += 1);
+    inst.fromReturns.set(token, deliver);
+    running += 1;
+    let answer;
+    try { answer = channel.exchange({ t: 'continue-now', c, token, hops: deliver.hops }, onRequest); } finally { running -= 1; }
+    if (answer.pending) schedule();
+  }
+
   return {
     deliver,
+    continueFromReturn: (c, deliver) => {
+      try { return continueFromReturn(c, deliver); } catch (error) {
+        if (error instanceof CandidateProcessError) host.stop({ outcome: 'different', check: 'candidate-process', detail: error.message });
+        throw error;
+      }
+    },
     optionValue,
     portFunction,
     portObject,

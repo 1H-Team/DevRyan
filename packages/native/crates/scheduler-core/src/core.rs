@@ -2124,7 +2124,22 @@ impl Sched {
             // finally, scheduler.js:2360-2362
             s.recovering.set(false);
             recovered?;
-            s.initialize_auto_resume().await?; // await scheduler.js:2368-2370 (inside: owner keys, then the re-arm)
+            // `if (autoResumeAttempt) { … }` (scheduler.js:2363-2372), its awaits inline as the JavaScript's are (O0h:
+            // awaiting a helper's promise there, with or without the option, took one job the JavaScript does not).
+            if s.resume_options.is_some() {
+                for root in s.auto_resume_roots() {
+                    s.resolve_auto_resume_owner_key(root).await?; // await scheduler.js:2368
+                }
+                let inner = s.clone();
+                let operation: Op = Box::new(move || {
+                    let inner = inner.clone();
+                    Ok(async_fn(async move {
+                        inner.rearm_auto_resume_locked().await?; // await scheduler.js:2370
+                        done(V::Undef)
+                    }))
+                });
+                s.run_exclusive(operation)?.await?; // await scheduler.js:2369
+            }
             for task in s.tasks.borrow().values() {
                 s.schedule_task_deadline(&task)?;
                 s.schedule_starting_lease(&task)?;

@@ -38,24 +38,27 @@ const realSurface = async () => (realSurfaceMemo ??= await census.productSurface
 /**
  * Every item of the toy's census, `kind:name=cases/judged/call-only/past-busy/uncompared`: a change of any count
  * fails `toy-fingerprint`. The toy and its tests are fixed (its golden recording pins them), so a new count is a
- * change of the census; update this list with the reason when the census is meant to count differently.
+ * change of the census; update this list with the reason when the census is meant to count differently. O0h: the
+ * `chain` mark places inputs that were busy (the executor's answers, the echoes after a job boundary), so echo,
+ * laterAt, submit, the timers' fires and sets, and settle are judged in more cases, and `place:chain` is an item;
+ * its three toy cases (a chain's ends, a drained port, a member called again past a busy input) add three cases.
  */
 const TOY_FINGERPRINT = [
-  'member:abortPort=1/1/0/0/0', 'member:arm=0/0/0/0/0', 'member:authorize=1/1/0/0/0', 'member:copy=2/2/0/0/0', 'member:echo=12/8/0/4/0',
+  'member:abortPort=1/1/0/0/0', 'member:arm=0/0/0/0/0', 'member:authorize=1/1/0/0/0', 'member:copy=2/2/0/0/0', 'member:echo=14/9/0/5/0',
   'member:fail=1/1/0/0/0', 'member:flags=1/1/0/0/0', 'member:gate=1/0/0/1/0', 'member:getTask=0/0/0/0/0', 'member:initialize=1/1/0/0/0',
-  'member:later=5/2/2/1/0', 'member:laterAt=3/1/0/2/0', 'member:memo=1/1/0/0/0', 'member:open=1/0/0/1/0', 'member:ownWork=6/1/0/5/0',
-  'member:pause=1/1/0/0/0', 'member:queueOwn=6/6/0/0/0', 'member:settleAfter=4/1/3/0/0', 'member:stop=1/1/0/0/0', 'member:submit=6/0/6/0/0',
-  'member:twoTimers=1/1/0/0/0', 'member:waitForAbort=1/1/0/0/0', 'member:waitForSignals=1/0/1/0/0', 'control:markAccepted=5/5/0/0/0',
-  'port:executor.start=6/6/0/0/0', 'port:executor.abort=1/1/0/0/0', 'port:executor.watch=1/1/0/0/0', 'port:persistence.load=1/1/0/0/0',
-  'port:persistence.save=6/6/0/0/0', 'port:publishEvent=7/7/0/0/0', 'port:onMutationTiming=1/1/0/0/0', 'port:persistence.putShard=0/0/0/0/0',
-  'option:cancelTimeout=3/3/0/0/0', 'option:createLeaseToken=1/1/0/0/0', 'option:createTaskId=1/1/0/0/0', 'option:executor=35/35/0/0/0',
-  'option:expireUnacknowledged=1/1/0/0/0', 'option:now=1/1/0/0/0', 'option:onMutationTiming=2/2/0/0/0', 'option:persistence=32/32/0/0/0',
-  'option:publishEvent=32/32/0/0/0', 'option:scheduleTimeout=3/3/0/0/0', 'input:in call=35/35/0/0/0', 'input:in control=5/5/0/0/0',
-  'input:in callback=4/4/0/0/0', 'input:in fire=7/3/0/4/0', 'input:in abort=2/2/0/0/0', 'input:in answer=9/9/0/0/0', 'input:in read=35/35/0/0/0',
-  'input:in clock=8/8/0/0/0', 'input:in draw=7/7/0/0/0', 'input:in env=6/6/0/0/0', 'input:in step=0/0/0/0/0', 'input:out port=9/9/0/0/0',
-  'input:out abort=1/1/0/0/0', 'input:out timer.set=8/6/0/2/0', 'input:out timer.clear=2/2/0/0/0', 'input:out return=35/35/0/0/0',
-  'input:out throw=1/1/0/0/0', 'input:out settle=20/13/0/7/0', 'place:rest=35/35/0/0/0', 'place:during=6/6/0/0/0', 'place:group=0/0/0/0/0',
-  'place:return=8/8/0/0/0', 'place:with=23/23/0/0/0', 'place:settle=6/3/0/3/0',
+  'member:later=5/2/2/1/0', 'member:laterAt=3/2/0/1/0', 'member:memo=1/1/0/0/0', 'member:open=1/0/0/1/0', 'member:ownWork=6/1/0/5/0',
+  'member:pause=1/1/0/0/0', 'member:queueOwn=6/6/0/0/0', 'member:settleAfter=5/2/3/0/0', 'member:stop=1/1/0/0/0', 'member:submit=9/5/4/0/0',
+  'member:twoTimers=1/1/0/0/0', 'member:waitForAbort=2/1/0/1/0', 'member:waitForSignals=1/0/1/0/0', 'control:markAccepted=5/5/0/0/0',
+  'port:executor.start=9/8/0/1/0', 'port:executor.abort=1/1/0/0/0', 'port:executor.watch=1/1/0/0/0', 'port:persistence.load=1/1/0/0/0',
+  'port:persistence.save=9/9/0/0/0', 'port:publishEvent=10/10/0/0/0', 'port:onMutationTiming=1/1/0/0/0', 'port:persistence.putShard=0/0/0/0/0',
+  'option:cancelTimeout=3/3/0/0/0', 'option:createLeaseToken=1/1/0/0/0', 'option:createTaskId=1/1/0/0/0', 'option:executor=38/38/0/0/0',
+  'option:expireUnacknowledged=1/1/0/0/0', 'option:now=1/1/0/0/0', 'option:onMutationTiming=2/2/0/0/0', 'option:persistence=35/35/0/0/0',
+  'option:publishEvent=35/35/0/0/0', 'option:scheduleTimeout=3/3/0/0/0', 'input:in call=38/38/0/0/0', 'input:in control=5/5/0/0/0',
+  'input:in callback=7/7/0/0/0', 'input:in fire=7/4/0/3/0', 'input:in abort=3/2/0/1/0', 'input:in answer=12/12/0/0/0', 'input:in read=38/38/0/0/0',
+  'input:in clock=11/11/0/0/0', 'input:in draw=10/10/0/0/0', 'input:in env=9/9/0/0/0', 'input:in step=0/0/0/0/0', 'input:out port=12/12/0/0/0',
+  'input:out abort=1/1/0/0/0', 'input:out timer.set=8/7/0/1/0', 'input:out timer.clear=2/2/0/0/0', 'input:out return=38/38/0/0/0',
+  'input:out throw=1/1/0/0/0', 'input:out settle=23/14/0/9/0', 'place:rest=38/38/0/0/0', 'place:during=9/9/0/0/0', 'place:group=0/0/0/0/0',
+  'place:return=11/11/0/0/0', 'place:with=26/26/0/0/0', 'place:settle=7/5/0/2/0', 'place:chain=9/7/0/2/0',
 ];
 
 /** What a closure that passed would say of a case: reproduced when every input is placed, partial up to its first busy input. */
@@ -345,7 +348,7 @@ const CHECKS = {
     const cases = [
       ['member:arm', { class: 'past-busy', needs: 'placed test' }],
       ['member:gate', { class: 'unreached', needs: 'test' }],
-      ['member:submit', { class: 'past-busy', needs: 'placed test' }],
+      ['member:waitForSignals', { class: 'past-busy', needs: 'placed test' }],
       ['member:gate', { class: 'call-only', needs: 'placed test' }],
     ];
     for (const [key, change] of cases) {
@@ -354,8 +357,8 @@ const CHECKS = {
     }
     // On a part of the corpus (another file missing), only a refutation fails: an unreached item some case shows, a past-busy one with a call-only case.
     const part = { expected: [...corpus.expected, { source: 'toy', testFile: 'scripts/scheduler-conformance/toy/absent.toy.mjs' }] };
-    const refuted = toyCensus(module, corpus, { ...part, waivers: restated({ 'member:gate': { class: 'unreached', needs: 'test' }, 'member:submit': { class: 'past-busy', needs: 'placed test' } }) });
-    if (!has(refuted, 'waiver-class', 'member:gate') || !has(refuted, 'waiver-class', 'member:submit')) return `on a part of the corpus a refuted class is accepted: ${JSON.stringify(checks(refuted))}`;
+    const refuted = toyCensus(module, corpus, { ...part, waivers: restated({ 'member:gate': { class: 'unreached', needs: 'test' }, 'member:waitForSignals': { class: 'past-busy', needs: 'placed test' } }) });
+    if (!has(refuted, 'waiver-class', 'member:gate') || !has(refuted, 'waiver-class', 'member:waitForSignals')) return `on a part of the corpus a refuted class is accepted: ${JSON.stringify(checks(refuted))}`;
     const unrefuted = toyCensus(module, corpus, { ...part, waivers: restated({ 'member:arm': { class: 'past-busy', needs: 'placed test' } }) });
     return has(unrefuted, 'waiver-class') ? 'on a part of the corpus a class it cannot refute fails' : null;
   },

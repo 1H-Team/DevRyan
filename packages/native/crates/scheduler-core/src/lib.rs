@@ -116,18 +116,29 @@ fn dispatch(core: &core::Core, queues: &Jobs, message: &Value, refuse_all: bool)
         }
         "continue-after" => {
             // Host.returnedPromise: a reaction right after this process's own observer, which queues a job
-            // that calls the host back to deliver the input placed in the continuation.
+            // that calls the host back to deliver the input placed in the continuation; for a `chain` mark
+            // (protocol version 3) that job first waits `hops` more jobs, each queued by the one before.
             let c = number(message, "c") as i64;
             let call = number(message, "call") as i64;
+            let hops = hops_of(message);
             let Some(promise) = CALLS.with(|calls| calls.borrow().get(&(c, call)).cloned()) else {
                 wire::fatal("a continuation of a call with no promise");
             };
             let queue = move || {
-                jobs::queue_microtask(move || host::continue_call(c, call));
+                jobs::queue_microtask(move || after_hops(hops, move || host::continue_call(c, call)));
                 Ok(Resolution::Value(V::Undef))
             };
             let again = queue;
             let _ = promise.then(move |_| queue(), move |_| again());
+            return_with_pending(queues, Value::Null)
+        }
+        "continue-now" => {
+            // Host.fromReturn (protocol version 3): right after a delivered call returned, a job queued now (behind
+            // the jobs that call queued) that waits `hops` more jobs, then calls the host back by its token.
+            let c = number(message, "c") as i64;
+            let token = number(message, "token");
+            let hops = hops_of(message);
+            jobs::queue_microtask(move || after_hops(hops, move || host::continue_token(c, token)));
             return_with_pending(queues, Value::Null)
         }
         "abort" => {
@@ -144,6 +155,29 @@ fn dispatch(core: &core::Core, queues: &Jobs, message: &Value, refuse_all: bool)
         }
         "sync" => obj(vec![("r", wire::sync_list())]),
         _ => wire::fatal("an unknown request"),
+    }
+}
+
+/// The host's continuation job: `hops` more jobs, each queued by the one before, then the call back.
+fn after_hops(hops: u32, back: impl FnOnce() + 'static) {
+    if hops == 0 {
+        back();
+    } else {
+        jobs::queue_microtask(move || after_hops(hops - 1, back));
+    }
+}
+
+/// The `hops` of a continuation request (absent: 0).
+fn hops_of(message: &Value) -> u32 {
+    match get(message, "hops") {
+        Value::Undefined => 0,
+        _ => {
+            let hops = number(message, "hops");
+            if !(hops.is_finite() && (0.0..=1024.0).contains(&hops) && hops.fract() == 0.0) {
+                wire::fatal("a continuation with hops that are no count");
+            }
+            hops as u32
+        }
     }
 }
 

@@ -170,11 +170,11 @@ test('where each input arrives is marked: at rest, in the same run, in a settlem
   const value = await h.scheduler.later('x', 1); // rest
   h.scheduler.echo(value); // settle: the continuation of later's settlement
   await null;
-  h.scheduler.echo('after a job boundary'); // busy: a job ran since echo returned
+  h.scheduler.echo('after a job boundary'); // chain, generation 1 from the echo's return: one job after it, nothing written
   await rest();
   const again = await h.scheduler.later('y', 1); // rest
   await null;
-  h.scheduler.echo(again); // busy: a job ran since later settled
+  h.scheduler.echo(again); // chain, generation 1 of later's settlement: one job after the settlement's own
   queueMicrotask(() => { h.scheduler.echo('in another job'); }); // busy: its job holds another call's stamp
   h.scheduler.echo('in the same run'); // with: in the run the echo before it returned in
   await rest();
@@ -211,12 +211,12 @@ test('a settlement\'s window holds only the reactions it queued', async () => {
   await rest();
   const wrapper = async () => { await s.settleAfter(1); s.echo('in a function that awaits it'); }; // settle
   await wrapper();
-  s.echo('after that function'); // busy: the function's own promise settled in the window
+  s.echo('after that function'); // chain, generation 1 from the inner echo's return (the function's promise settled then)
   await rest();
-  await s.settleAfter(1).then(() => { s.echo('in a then'); }).then(() => { s.echo('in the then of that then'); }); // settle, busy
+  await s.settleAfter(1).then(() => { s.echo('in a then'); }).then(() => { s.echo('in the then of that then'); }); // settle, chain 1 from the first echo's return
   await rest();
   await Promise.all([s.settleAfter(1), s.settleAfter(1)]);
-  s.echo('after Promise.all'); // busy
+  s.echo('after Promise.all'); // chain, generation 1 of the later settlement
   await rest();
   const first = s.gate();
   const second = s.gate();
@@ -228,7 +228,7 @@ test('a settlement\'s window holds only the reactions it queued', async () => {
   const fourth = s.gate();
   s.open();
   await third;
-  s.echo('after the first of two settled in one run'); // busy: the other settlement was written since
+  s.echo('after the first of two settled in one run'); // chain, generation 0: the other settlement was written before its window opened
   await Promise.all([first, fourth]);
   await rest();
   // Two timers of the test's own, due at once, so fired in one timer phase, before the recorder's next probe: the
@@ -379,4 +379,64 @@ test('leaves a timer for the next test', () => {
 test('fires the timer the previous test left', async () => {
   for (const fire of pending.splice(0)) fire();
   expect(await leftOver).toBe('late');
+});
+
+// The continuation chain (package O0h, checks.mjs `chain-marks`): a chain ends at anything its windows write (here a
+// port's answer, settled by the test in a window), at a promise that went in and that the test settles in a window,
+// and at its last generation; the chain from an input's return ends when its window writes after that return (an
+// abort in the same run); an input after a test timer stands on that timer's entry (rest), never on a chain.
+test('a continuation chain ends where its windows write, at a watched promise, and before a timer', async () => {
+  const starts = [];
+  const s = harness({ executor: { start: () => new Promise((resolve) => { starts.push(resolve); }) } }).scheduler;
+  const submitted = s.submit({ prompt: 'chain' }); // with: in the construction's run
+  await rest();
+  await s.settleAfter(1); // rest
+  starts[0](); // the executor's promise, settled in the settlement's window: its answer is written one generation on
+  await null;
+  s.echo('after an answer in the chain'); // busy: the answer was written in a window before it
+  await submitted;
+  let release;
+  const held = new Promise((resolve) => { release = resolve; });
+  await rest();
+  s.echo([held]); // rest: a promise that went in
+  await s.settleAfter(2); // rest
+  release(true); // settled in the window, with no event
+  await null;
+  s.echo('after a watched promise settled'); // busy
+  await rest();
+  await s.settleAfter(1); // rest
+  for (let i = 0; i < 2; i += 1) await null;
+  s.echo('two generations on'); // chain, generation 2 of that settlement
+  await rest();
+  await s.settleAfter(1); // rest
+  const controller = new AbortController();
+  const aborted = s.waitForAbort({ signal: controller.signal }); // settle
+  queueMicrotask(() => { s.echo('queued before an abort in the same run'); }); // busy: the chain from the wait's return ended where its window wrote
+  controller.abort('now'); // with: in the run the wait returned in
+  await aborted;
+  await new Promise((resolve) => { setTimeout(resolve, 1); });
+  s.echo('after a test timer'); // rest: the timer's entry is a rest point; the chain ended long before
+});
+
+// A port whose code runs the microtask queue before it returns (Bun's expect().rejects does): its answer is marked
+// `drained`, and the comparison of the case ends at its call (trace.mjs casePlacement).
+test('a port that runs the microtask queue inside it is marked drained', async () => {
+  const later = () => new Promise((resolve, reject) => { queueMicrotask(() => { reject(new ToyError('toy_drain', 'drained')); }); });
+  const s = harness({ executor: { start: () => { expect(later()).rejects.toThrow('drained'); return Promise.resolve(); } } }).scheduler;
+  await s.submit({ prompt: 'drained' });
+});
+
+// A member called inside the compared prefix and again past the case's first busy input (the census places a member
+// by its first call: its `last-call` plant).
+test('a member called inside the compared prefix and again after the first busy input', async () => {
+  const starts = [];
+  const s = harness({ executor: { start: () => new Promise((resolve) => { starts.push(resolve); }) } }).scheduler;
+  const first = s.submit({ prompt: 'one' }); // with: in the construction's run
+  await rest();
+  starts[0]();
+  s.echo('after a silent settlement'); // busy
+  const second = s.submit({ prompt: 'two' });
+  await rest();
+  starts[1]();
+  await Promise.all([first, second]);
 });

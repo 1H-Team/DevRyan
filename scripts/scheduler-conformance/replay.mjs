@@ -24,7 +24,12 @@
 // - with call k: right after call k's synchronous delivery returns, before any
 //   microtask runs (the same synchronous run as that call's return);
 // - settle after call k: in a reaction registered right after the candidate's
-//   own observer of call k's promise (the continuation of a caller awaiting it).
+//   own observer of call k's promise (the continuation of a caller awaiting it);
+// - chain after call k at generation g: g microtasks after that point, each
+//   queued by the one before (the g-th generation of the caller's
+//   continuation); an answer's settlement is settled one generation earlier,
+//   so the candidate's own reaction to it runs at generation g, where the
+//   recorder's ran.
 // An input the candidate asks for is answered from the event at the cursor,
 // which must be that input (same kind, object, key, site, port); identifiers
 // are served from their site's queue, in the site's order.
@@ -99,7 +104,7 @@ export const REPLAY_CHECKS = Object.freeze({
   ledger: 'every save\'s state, encoded by the reference ledger encoder, has the recording\'s digest',
   'case-bytes': 'the values of the case (or of its compared prefix), emitted in one identity scope, equal the recording\'s with the same objects shared across events (aliasing)',
   mutated: 'no object that crossed the boundary has other content when the case ends',
-  placement: 'every arrived input was delivered where its recorded place says: at confirmed quiescence, in its step marker\'s group, inside its port call, at its port\'s return, in its settlement\'s continuation',
+  placement: 'every arrived input was delivered where its recorded place says: at confirmed quiescence, in its step marker\'s group, inside its port call, at its port\'s return, in its settlement\'s continuation, at its generation of that continuation',
   quiescence: 'the candidate reaches quiescence: a drain ends with two quiet event-loop turns',
   'hidden-site': 'every hidden read of the candidate is at a line the target spec names',
   'real-timer': 'the candidate sets no real timer (every timer is the candidate adapter\'s)',
@@ -115,7 +120,7 @@ export const isArrived = isArrivedEvent;
 // Recording annotations about the test's side, never compared; `place` and `after` say where an input arrived (the
 // host delivers it there; the candidate never reports them).
 const ANNOTATIONS = new Set(['late', 'mutatedByReceiver']);
-const PLACEMENT_KEYS = new Set(['place', 'after']);
+const PLACEMENT_KEYS = new Set(['place', 'after', 'from', 'generation', 'anchor', 'drained']);
 const SLOT = /^=[0-9a-f]{16}$/;
 const isRef = (value) => value !== null && typeof value === 'object' && typeof value.slot === 'number';
 
@@ -306,6 +311,25 @@ let liveHost = null;
 
 const boundary = () => new Promise((resolve) => { realSetImmediate(resolve); });
 
+/**
+ * A continuation's delivery (`deliver`) with `hops`, the microtasks it waits after the job that the reaction to the
+ * call's settlement queued: 0 for a `settle` mark, the generation for a `chain` mark (one less for an answer's
+ * settlement, which the host settles where the test did; the candidate's reaction then runs a generation later).
+ */
+const continuation = (hops, deliver) => Object.assign(deliver, { hops });
+/**
+ * The microtasks a `chain` input waits after the first one queued at its anchor (the job the reaction to the call's
+ * settlement queued, or a microtask queued at the call's return, which is generation 1 there): an answer's settlement
+ * one less, since the host settles it a generation before the candidate's reaction to it runs; -1 is "at once, right
+ * after the anchor" (an answer settled in the rest of the return's synchronous run).
+ */
+const chainHops = (event) => (event.anchor === 'return' ? event.generation - 1 : event.generation) - (event.kind === 'answer' ? 1 : 0);
+const chainKey = (construction, call, anchor) => `${construction}:${call}:${anchor === 'return' ? 'return' : 'settle'}`;
+/** `deliver`, run `hops` microtasks later than where this is called, each queued by the one before. */
+export function afterHops(hops, deliver) {
+  return function hop() { if (hops <= 0) { deliver(); return; } hops -= 1; queueMicrotask(hop); };
+}
+
 // ------------------------------------------------------------------ one case
 
 /**
@@ -385,12 +409,14 @@ class Host {
     this.independenceUses = [];
     // Where the recording places the inputs that are delivered by a mechanism, not at quiescence: index -> how.
     this.placements = new Map();
+    this.chainAt = new Map(); // `${construction}:${call}:${anchor}` -> index of the input the recording places in that call's continuation chain
     this.settledAt = new Map(); // `${construction}:${port}` -> index of the recording's settlement of that port's promise
     for (const [index, event] of expected.entries()) {
       if (event.kind === 'answer' && (event.outcome === 'resolve' || event.outcome === 'reject')) this.settledAt.set(`${event.c}:${event.port}`, index);
       if (index >= limit || !isArrived(event)) continue;
       if (event.place === 'return') this.placements.set(index, 'at-return');
       if (event.place === 'settle') this.placements.set(index, 'after-settle');
+      if (event.place === 'chain') { this.placements.set(index, 'chain'); this.chainAt.set(chainKey(event.from, event.after, event.anchor), index); }
     }
     this.inPortMicrotasks = null;
     this.resolveTree = (ref) => resolve(ref);
@@ -439,7 +465,7 @@ class Host {
   returnedPromise(c, call, promise) {
     const deliver = this.continuationOf(c, call);
     if (!deliver) return;
-    const queue = () => { queueMicrotask(deliver); };
+    const queue = () => { queueMicrotask(afterHops(deliver.hops, deliver)); };
     Promise.prototype.then.call(promise, queue, queue);
   }
 
@@ -449,9 +475,11 @@ class Host {
    * reaction on its own promise and calls this from the microtask it queues there).
    */
   continuationOf(c, call) {
+    const chained = this.chainAt.get(chainKey(c, call));
+    if (chained !== undefined) return continuation(chainHops(this.expected[chained]), () => { if (this.stopped || !this.live) return; try { this.deliverAt(chained, 'chain'); } catch (error) { if (!(error instanceof ReplayStop)) throw error; } });
     const settle = this.expected.findIndex((event) => event.c === c && event.kind === 'settle' && event.call === call);
     if (settle < 0 || this.placements.get(settle + 1) !== 'after-settle' || this.expected[settle + 1].after !== call) return null;
-    return () => { if (this.stopped || !this.live) return; try { this.deliverAt(settle + 1, 'after-settle'); } catch (error) { if (!(error instanceof ReplayStop)) throw error; } };
+    return continuation(0, () => { if (this.stopped || !this.live) return; try { this.deliverAt(settle + 1, 'after-settle'); } catch (error) { if (!(error instanceof ReplayStop)) throw error; } });
   }
 
   /**
@@ -848,6 +876,15 @@ class Host {
       if (error instanceof ReplayStop) throw error;
       throw error;
     }
+    // The recording places an input in the chain from this call's return: its delivery, queued now, as the recorder
+    // queued that chain's first marker at the return (an input of the same synchronous run, below, ends such a chain).
+    const chained = typeof want.call === 'number' ? this.chainAt.get(chainKey(want.c, want.call, 'return')) : undefined;
+    if (chained !== undefined && !this.delivered.has(chained)) {
+      this.fromReturn(want.c, continuation(chainHops(this.expected[chained]), () => {
+        if (this.stopped || !this.live || this.delivered.has(chained)) return;
+        try { this.deliverAt(chained, 'chain'); } catch (error) { if (!(error instanceof ReplayStop)) throw error; }
+      }));
+    }
     // The recording places the next input in the same synchronous run as this call's return (or throw), with nothing
     // between: it is delivered now, before any microtask runs.
     const next = this.produced.length;
@@ -858,6 +895,17 @@ class Host {
       this.deliverAt(next, 'with');
     }
     return undefined;
+  }
+
+  /**
+   * The delivery of an input placed in the chain from the return of the call just delivered, right after that
+   * return: at once for hops -1, else in a microtask queued now and `hops` more (a candidate in another process
+   * queues them among its own jobs: `continueFromReturn`).
+   */
+  fromReturn(c, deliver) {
+    if (deliver.hops < 0) { deliver(); return; }
+    if (this.candidate.continueFromReturn) { this.candidate.continueFromReturn(c, deliver); return; }
+    queueMicrotask(afterHops(deliver.hops, deliver));
   }
 
   /** The live input for a recorded arrived input (values decoded, stand-ins made, signals placed). */
@@ -968,7 +1016,7 @@ class Host {
         }
         if (want.place !== 'rest') {
           // An input placed in a settlement's continuation, at a port's return, in a port call or a group is delivered there, by its mechanism.
-          this.stop({ outcome: 'different', check: 'missing', detail: `the candidate is quiescent, and the recording has ${describe(want, want.c)} next, placed ${want.place}${want.place === 'settle' ? ` after call ${want.after}` : ''}: the candidate did not reach where it arrived`, expected: describe(want, want.c) });
+          this.stop({ outcome: 'different', check: 'missing', detail: `the candidate is quiescent, and the recording has ${describe(want, want.c)} next, placed ${want.place}${want.place === 'settle' ? ` after call ${want.after}` : want.place === 'chain' ? ` at generation ${want.generation} after call ${want.after} of construction ${want.from}` : ''}: the candidate did not reach where it arrived`, expected: describe(want, want.c) });
         }
         this.deliverAt(index, 'quiescent');
       }
@@ -1329,15 +1377,22 @@ class ObserveHost extends Host {
 
   continuationOf(c, call) {
     const recorded = this.callRec.get(`${c}:${call}`);
+    const chained = recorded === undefined ? undefined : this.chainAt.get(chainKey(c, recorded));
+    if (chained !== undefined && chained < this.limit) {
+      return continuation(chainHops(this.expected[chained]), () => {
+        if (this.stopped || !this.live || this.delivered.has(chained)) return;
+        try { this.deliverObserved(chained); } catch (error) { if (!(error instanceof ReplayStop)) throw error; }
+      });
+    }
     const settle = recorded === undefined ? undefined : this.settleOf.get(`${c}:${recorded}`);
     if (settle === undefined) return null;
     const next = settle + 1;
     const following = this.expected[next];
     if (!following || next >= this.limit || !isArrived(following) || following.place !== 'settle' || following.after !== recorded) return null;
-    return () => {
+    return continuation(0, () => {
       if (this.stopped || !this.live || this.delivered.has(next)) return;
       try { this.deliverObserved(next); } catch (error) { if (!(error instanceof ReplayStop)) throw error; }
-    };
+    });
   }
 
   /** The live input for a recorded arrived input, matched to the candidate's own port, call or timer; null when it has none. */
@@ -1384,6 +1439,13 @@ class ObserveHost extends Host {
     if (CALL_KINDS.has(want.kind)) {
       const next = this.arrived[firstAbove(this.arrived, index)];
       const following = next === undefined ? null : this.expected[next];
+      const chained = this.chainAt.get(chainKey(want.c, want.call, 'return'));
+      if (chained !== undefined && chained < this.limit && !this.delivered.has(chained)) {
+        this.fromReturn(want.c, continuation(chainHops(this.expected[chained]), () => {
+          if (this.stopped || !this.live || this.delivered.has(chained)) return;
+          try { this.deliverObserved(chained); } catch (error) { if (!(error instanceof ReplayStop)) throw error; }
+        }));
+      }
       if (following && following.c === want.c && following.place === 'with' && following.after === want.call) this.deliverObserved(next);
     }
   }
