@@ -179,6 +179,14 @@ describe('native ledger workspace contract', () => {
     assert.equal(env.RUSTUP_TOOLCHAIN, '1.99.1');
     assert.equal(env.RUSTFLAGS, undefined);
     assert.equal(env.PATH, `/toolchain/bin${path.delimiter}/usr/bin`);
+    assert.equal(env.CARGO_BUILD_JOBS, undefined);
+    // The job count alone passes through (the machine's memory budget); every other inherited `CARGO_*` is still dropped.
+    const bounded = cargoEnvironment({ located, toolchain: { channel: '1.99.1' }, scratch: '/tmp/x',
+      environment: { PATH: '/usr/bin', CARGO_BUILD_JOBS: '2', CARGO_BUILD_TARGET: 'x86_64-unknown-linux-gnu', CARGO_BUILD_RUSTFLAGS: '-Cfoo', CARGO_HOME: '/home/me/.cargo' } });
+    assert.equal(bounded.CARGO_BUILD_JOBS, '2');
+    assert.equal(bounded.CARGO_BUILD_TARGET, undefined);
+    assert.equal(bounded.CARGO_BUILD_RUSTFLAGS, undefined);
+    assert.equal(bounded.CARGO_HOME, '/tmp/x/cargo-home');
   });
 
   test('the locked crates are taken from the developer\'s cargo cache only when every one is there with its checksum and index entry', () => {

@@ -20,7 +20,8 @@ import { createIdentityMap } from './dual-run-identity.mjs';
 import { MUTANTS, buildMutant, catching } from './dual-run-mutants.mjs';
 import { PRODUCT_LIB } from './dual-run-runner.mjs';
 import { scenarioNamed } from './dual-run-scenarios.mjs';
-import { segmentPlan, segmentReplay } from './dual-run-segments.mjs';
+import { PORTED_METHODS, gitCommands, segmentPlan, segmentReplay } from './dual-run-segments.mjs';
+import { SESSION_MUTATION_METHODS } from '../../packages/harness-runtime/lib/session-mutation-host.js';
 
 const { siteOf } = createRequire(import.meta.url)('./dual-run-ids.cjs');
 
@@ -132,10 +133,29 @@ test('a JavaScript replay matches its recording, and planted differences are rep
   status = 'passed';
 });
 
+test('the Git census: exact in a serial segment; in a concurrent one a tree listed again by the same run is not counted, any other command is', () => {
+  const tree = (n) => String(n).repeat(40);
+  const listing = (n) => ['--git-dir', '/l/git', 'ls-tree', '-r', '-l', '-z', tree(n)];
+  const paged = (n) => ['--git-dir', '/l/git', '--literal-pathspecs', 'ls-tree', '-r', '-l', '-z', tree(n), '--', 'files'];
+  const base = [listing(1), listing(2), ['--git-dir', '/l/git', 'update-ref', 'refs/devryan/state', tree(3)]];
+  const relisted = [...base, listing(1)];
+  // Serial: a second listing of a tree is one command more.
+  assert.notDeepEqual(gitCommands(relisted), gitCommands(base));
+  assert.equal(gitCommands(relisted)['--git-dir ls-tree -r -l -z'], 3);
+  // Concurrent: the store's listing cache may or may not hold it (the calls in flight decide): not counted.
+  assert.deepEqual(gitCommands(relisted, { concurrent: true }), gitCommands(base, { concurrent: true }));
+  // A listing of a tree not listed before, a paged listing listed again and any other extra command still count.
+  for (const extra of [listing(4), paged(1), ['--git-dir', '/l/git', 'rev-parse', '--verify', 'refs/devryan/state']]) {
+    assert.notDeepEqual(gitCommands([...base, extra], { concurrent: true }), gitCommands(base, { concurrent: true }), extra.join(' '));
+  }
+  assert.notDeepEqual(gitCommands([...base, paged(1), paged(1)], { concurrent: true }), gitCommands([...base, paged(1)], { concurrent: true }));
+});
+
 test('a segment keeps the steps before its cut, only the ported calls after it, and every file action', () => {
   const recording = {
     options: { directory: '/stage/ledger' },
-    calls: { a: { method: 'begin' }, b: { method: 'activeLeases' }, c: { method: 'admitDirect' }, d: { method: 'drain' } },
+    // Every seam method is ported since L3h (part 2): the unported call is a method name outside the seam.
+    calls: { a: { method: 'begin' }, b: { method: 'activeLeases' }, c: { method: 'notASeamMethod' }, d: { method: 'drain' } },
     generations: [{ workerData: { n: 0 } }, { workerData: { n: 1 } }],
     steps: [{ op: 'start', generation: 0 }, { op: 'call', label: 'a' }, { op: 'await', labels: ['a'] }, { op: 'call', label: 'b' }, { op: 'call', label: 'c' }, { op: 'await', labels: ['b', 'c'] },
       { op: 'fs', action: 'write', path: '/stage/ledger/root/views/x/worktree/f' }, { op: 'fs', action: 'write', path: '/stage/project/f' },
@@ -152,6 +172,8 @@ test('a segment keeps the steps before its cut, only the ported calls after it, 
   // The agent's edit inside a view feeds the lease methods, ported since L3g: kept.
   assert.equal(plan.skippedFiles, 0);
   assert.throws(() => segmentPlan(recording, 0), RangeError);
+  // Every method of the seam is replayed after a cut (L3h, part 2): none is left out as unported.
+  assert.deepEqual([...SESSION_MUTATION_METHODS].filter((method) => !PORTED_METHODS.includes(method)), []);
 });
 
 test('a segment replay judges what the implementation answers after the cut, and never passes a call it refuses or a row whose identifiers it cannot draw', async (t) => {

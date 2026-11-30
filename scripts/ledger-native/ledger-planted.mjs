@@ -5,7 +5,8 @@
 // identifier protocol in seams.rs; L3f's view standbys, reconciliation and
 // file-restore proof: views.rs and restore.rs; L3g's leases, views and
 // publication: leases.rs, views.rs and restore.rs; L3h's revert, redo and
-// file-restore transactions: transactions.rs and restore.rs; all under ledger-native/src): each is one
+// file-restore transactions: transactions.rs and restore.rs; its native admission, removal, continuation
+// and shell families and direct receipts: natives.rs; all under ledger-native/src): each is one
 // small change to the Rust in a copy of the workspace, built as the product
 // would have it (devryan-ledger), as its test-hooks build serving the ledger
 // (the warm cases, compared under the identifier protocol) or, for the
@@ -43,6 +44,7 @@ const V = 'ledger-native/src/views.rs';
 const F = 'ledger-native/src/restore.rs';
 const G = 'ledger-native/src/leases.rs';
 const T = 'ledger-native/src/transactions.rs';
+const N = 'ledger-native/src/natives.rs';
 const SWEEP = 'scripts/ledger-dual-run/dual-run-segment-sweep.mjs';
 const JOBS = 'scripts/ledger-native/ledger-jobs-differential.mjs';
 const SEGMENTS = 'scripts/ledger-native/ledger-segment-differential.mjs';
@@ -50,7 +52,12 @@ const PROBE_BUILD = ['build', '--locked', '--offline', '--package', 'ledger-nati
 
 /** A segment case: the sweep's arguments, and the row name that must fail. */
 const segment = (args, row) => ({ kind: 'segment', args, row });
-const smoke1 = segment(['--suite=scenarios', '--scenario=smoke', '--cuts=1'], /^smoke@1$/);
+/**
+ * smoke from its start, on the test-hooks build: since L3g made its lease native, its calls after cut 1 draw
+ * identifiers that reach disk, so the plain build's row is not judged (`unseeded-draws`), judges nothing and
+ * fails the unchanged build's check (R11, R12, R14, R15, R17).
+ */
+const smoke1 = { kind: 'hooks', args: ['--suite=scenarios', '--scenario=smoke', '--cuts=1'], row: /^smoke@1$/ };
 const reopen17 = segment(['--suite=scenarios', '--scenario=reopen', '--cuts=17'], /^reopen@17$/);
 const edges1 = segment(['--suite=scenarios', '--scenario=segment-edges', '--cuts=1'], /^segment-edges@1$/);
 const crash = (index) => segment(['--suite=crash', `--crash=${index}`], new RegExp(`^crash-${index}-`));
@@ -96,6 +103,18 @@ const REMOVED_CUT = 45;
 const removed = hooked(['--suite=scenarios', '--scenario=segment-restore-removed', `--cuts=${REMOVED_CUT}`], new RegExp(`^segment-restore-removed@${REMOVED_CUT}$`));
 /** The segment differential's crash points on the revert path (the test-hooks build): both sides crashed, the stages compared. */
 const revertCrash = { kind: 'proof', test: /^crash points on the revert path/, pattern: 'crash points on the revert path' };
+
+/** The native families' scenarios from their start (plan package L3h, second part, the test-hooks build): every call native. */
+const admission1 = hooked(['--suite=scenarios', '--scenario=segment-native-admission', '--cuts=1'], /^segment-native-admission@1$/);
+const removal1 = hooked(['--suite=scenarios', '--scenario=segment-native-removal', '--cuts=1'], /^segment-native-removal@1$/);
+const shell1 = hooked(['--suite=scenarios', '--scenario=segment-native-shell', '--cuts=1'], /^segment-native-shell@1$/);
+const direct1 = hooked(['--suite=scenarios', '--scenario=segment-direct', '--cuts=1'], /^segment-direct@1$/);
+const directBatch1 = hooked(['--suite=scenarios', '--scenario=segment-direct-batch', '--cuts=1'], /^segment-direct-batch@1$/);
+/** segment-native-inherit before its adoption (the checkpoint names the state tree the JavaScript's prefix left). */
+const INHERIT_CUT = 42;
+const inheritRecover = hooked(['--suite=scenarios', '--scenario=segment-native-inherit', `--cuts=${INHERIT_CUT}`], new RegExp(`^segment-native-inherit@${INHERIT_CUT}$`));
+/** The segment differential's crash points on the removal, admission and direct-receipt paths (the test-hooks build). */
+const nativeCrash = { kind: 'proof', test: /^crash points on the removal/, pattern: 'crash points on the removal' };
 
 /** `{ name, edits: [{ file, find, replace }], case }`. */
 export const BUGS = Object.freeze([
@@ -280,6 +299,50 @@ export const BUGS = Object.freeze([
   { name: 'H31 the conversation phase entered without boundaries', edits: [{ file: T, find: 'if seq_str(&phase, "conversation") && !truthy(&tx.get("boundaries")) {', replace: 'if seq_str(&phase, "conversation") && !truthy(&tx.get("boundaries")) && false {' }], case: revert1 },
   { name: 'H32 a transaction read from another record', edits: [{ file: T, find: '                    key("transactions", &input.get("transactionID"))?,\n                )))', replace: '                    key("transaction", &input.get("transactionID"))?,\n                )))' }], case: restart1 },
   { name: 'H33 a Revert that leaves its operations active', edits: [{ file: T, find: 'set_field(&mut op, "active", field("redo"));', replace: 'set_field(&mut op, "active", W::Bool(true));' }], case: revertCrash },
+  // --- L3h, second part: the native families and direct receipts (natives.rs) ---
+  { name: 'N01 a native session re-registered under another parent', edits: [{ file: N, find: '&& !seq(&prop(&previous, "parentID")?, &or_null(parent_id.clone()))', replace: '&& seq(&prop(&previous, "parentID")?, &W::Bool(false))' }], case: admission1 },
+  { name: 'N02 a native session recorded without its directory', edits: [{ file: N, find: '                                ("pending", W::Null),\n                                ("directory", text(&repo.logical_directory)),\n                            ]),', replace: '                                ("pending", W::Null),\n                            ]),' }], case: admission1 },
+  { name: 'N03 a repeated hold drawing a new hold', edits: [{ file: N, find: '                    && (!truthy(&pending) || seq(&previous.get("transactionID"), &pending))', replace: '                    && seq(&previous.get("transactionID"), &pending)' }], case: admission1 },
+  { name: 'N04 a hold of another retention instance granted', edits: [{ file: N, find: '                        || previous.as_ref().is_some_and(|previous| {\n                            !seq(&previous.get("retentionInstanceID"), &retention)\n                        }))', replace: '                        || previous.as_ref().is_some_and(|_| false))' }], case: admission1 },
+  { name: 'N05 a release at a stale revision accepted', edits: [{ file: N, find: '                if !truthy(&state)\n                    || !seq(&prop(&state, "revision")?, &input.get("expectedRevision"))\n                {', replace: '                if !truthy(&state) {' }], case: admission1 },
+  { name: 'N06 transient-hold recovery bounded at one session', edits: [{ file: N, find: 'if updates.len() >= 512 {', replace: 'if !updates.is_empty() {' }], case: admission1 },
+  { name: 'N07 a continuation deferred twice kept twice', edits: [{ file: N, find: '                continuations.add(input.get("operation"));', replace: '                continuations.0.push(input.get("operation"));' }], case: admission1 },
+  { name: 'N08 an acknowledged continuation kept', edits: [{ file: N, find: '.filter(|entry| !seq(entry, &operation))', replace: '.filter(|entry| !seq(entry, &operation) || seq_str(entry, "custom.operation"))' }], case: admission1 },
+  { name: 'N09 a wake acknowledged at a stale revision', edits: [{ file: N, find: '                    && (!is_safe_integer(&expected) || !seq(&admission.get("revision"), &expected))', replace: '                    && !is_safe_integer(&expected)' }], case: admission1 },
+  { name: 'N10 assertAdmission ignoring native holds', edits: [{ file: N, find: '                        return Err(invalid("invalid_capture_identity"));\n                    }\n                    assert_native_admission(&ctx, &repo, &input.get("sessionID")).await?;\n                    let mut session = repo\n                        .get(&ctx, key("sessions", &input.get("sessionID"))?)\n                        .await?;\n                    let directory = optional(&session, "directory");\n                    if truthy(&directory) && !seq_str(&directory, &repo.logical_directory) {\n                        return Err(refused("session_directory_mismatch"));\n                    }\n                    let mut seen = Seen::default();', replace: '                        return Err(invalid("invalid_capture_identity"));\n                    }\n                    let mut session = repo\n                        .get(&ctx, key("sessions", &input.get("sessionID"))?)\n                        .await?;\n                    let directory = optional(&session, "directory");\n                    if truthy(&directory) && !seq_str(&directory, &repo.logical_directory) {\n                        return Err(refused("session_directory_mismatch"));\n                    }\n                    let mut seen = Seen::default();' }], case: admission1 },
+  { name: 'N11 an ancestor removal begun over a live descendant intent', edits: [{ file: N, find: '                            if seq(&id, &root_id) {\n                                return Err(refused("native_removal_in_progress"));\n                            }\n', replace: '' }], case: removal1 },
+  { name: 'N12 another owner answered a live intent', edits: [{ file: N, find: 'return Err(refused("native_removal_owner_mismatch"));', replace: 'return Ok(Some(value.clone()));' }], case: removal1 },
+  { name: 'N13 a removal hold without its revision', edits: [{ file: N, find: '    let revision = plus_one(&prop(&state, "revision")?);\n        let mut next', replace: '    let revision = prop(&state, "revision")?;\n        let mut next' }], case: removal1 },
+  { name: 'N14 a removal committed over a changed parent', edits: [{ file: N, find: '                            || !seq(\n                                &or_null(session.get("parentID")),\n                                &or_null(member.get("parentID")),\n                            )\n', replace: '' }], case: removal1 },
+  { name: 'N15 a removal committed without the final authorization', edits: [{ file: N, find: '                            super::super::await_call(call_input(&func, "input.beforeCommit"))\n                                .await?;', replace: '                            let _ = &func;\n                            super::super::await_undefined().await?;' }], case: removal1 },
+  { name: 'N16 prepared members committed', edits: [{ file: N, find: '"preparing"\n                    } else {\n                        "committed"', replace: '"committed"\n                    } else {\n                        "committed"' }], case: removal1 },
+  { name: 'N17 an acknowledged member not marked removed', edits: [{ file: N, find: '                    set_field(&mut session, "nativeRemoved", intent.get("id"));\n', replace: '' }], case: nativeCrash },
+  { name: 'N18 a changed disposition accepted', edits: [{ file: N, find: 'if truthy(&previous) && stringify(&previous)? != stringify(&next)? {', replace: 'if truthy(&previous) && stringify(&previous)? == stringify(&next)? && previous.is_undefined() {' }], case: removal1 },
+  { name: 'N19 a removal completed before every acknowledgement', edits: [{ file: N, find: '                    || !seq(\n                        &length_of(&intent.get("removed"))?,\n                        &length_of(&intent.get("members"))?,\n                    )\n', replace: '' }], case: removal1 },
+  { name: 'N20 an abandoned quiet removal keeping its holds', edits: [{ file: N, find: '                        if !seq(&prop(hold, "ownerID")?, &owner) {\n                            kept.push(hold.clone());', replace: '                        if !seq(&prop(hold, "ownerID")?, &owner) || kept.is_empty() {\n                            kept.push(hold.clone());' }], case: removal1 },
+  { name: 'N21 a quiet removal keeping the retention hold', edits: [{ file: N, find: '                            vec![("revision", revision), ("holds", W::Array(Vec::new()))],', replace: '                            vec![("revision", revision)],' }], case: removal1 },
+  { name: 'N22 an adoption keeping the settled plain holds', edits: [{ file: N, find: 'if kept.len() != all.len() {', replace: 'if kept.len() != all.len() && kept.is_empty() {' }], case: inheritRecover },
+  { name: 'N23 an adopted intent keeping its previous owner', edits: [{ file: N, find: '                        &spread_with(intent, vec![("ownerID", input.get("ownerID"))]),', replace: '                        intent,' }], case: inheritRecover },
+  { name: 'N24 the source owner\'s plain holds not settled', edits: [{ file: N, find: 'for owner in [intent.get("ownerID"), input.get("sourceOwnerID")] {', replace: 'for owner in [intent.get("ownerID")] {' }], case: inheritRecover },
+  { name: 'N25 a shell job bound to a lease of another generation', edits: [{ file: N, find: '                if !seq(&prop(&session, "generation")?, &lease.get("generation")) {', replace: '                if !seq(&prop(&session, "generation")?, &session.get("generation")) {' }], case: shell1 },
+  { name: 'N26 a job pointer of another lease overwritten', edits: [{ file: N, find: 'if (truthy(&previous) && !seq(&previous.get("token"), &input.get("token")))', replace: 'if (truthy(&previous) && previous.is_undefined())' }], case: shell1 },
+  { name: 'N27 a second notice bound to a job', edits: [{ file: N, find: 'if truthy(&previous) && !seq(&previous, &notification) {', replace: 'if truthy(&previous) && previous.is_undefined() {' }], case: shell1 },
+  { name: 'N28 a notice\'s item hash not recorded', edits: [{ file: N, find: '                    pairs.push(("itemHash", hash));', replace: '                    let _ = &hash;' }], case: shell1 },
+  { name: 'N29 a shell completion delivered before publication', edits: [{ file: N, find: '                    || !settled_lease(&lease)?\n                {\n                    return Err(refused("native_shell_job_unavailable"));\n                }\n                let job = lease.get("nativeShellJob");\n                set_field(', replace: '                {\n                    return Err(refused("native_shell_job_unavailable"));\n                }\n                let job = lease.get("nativeShellJob");\n                set_field(' }], case: shell1 },
+  { name: 'N30 a shell continuation of another generation acknowledged', edits: [{ file: N, find: '                        || !seq(&lease.get("generation"), &session.get("generation"))\n', replace: '' }], case: shell1 },
+  { name: 'N31 a direct call admitted on a provisional boundary', edits: [{ file: N, find: '                    if truthy(&optional(&boundary, "provisional")) {\n                        return Err(refused("prompt_boundary_uncommitted"));\n                    }\n', replace: '' }], case: direct1 },
+  { name: 'N32 a retried direct finish refused', edits: [{ file: N, find: '            if same {\n                return Ok(Resolution::Value(prop(&lease, "result")?));\n            }\n', replace: '' }], case: direct1 },
+  { name: 'N33 a direct finish of another generation recorded', edits: [{ file: N, find: 'if !seq(&session.get("generation"), &input.get("generation")) {', replace: 'if !seq(&session.get("generation"), &session.get("generation")) {' }], case: direct1 },
+  { name: 'N34 a refused batch member\'s sequence kept', edits: [{ file: N, find: 'assign_all(&mut repo.meta.borrow_mut(), &previous_meta);', replace: 'let _ = &previous_meta;' }], case: directBatch1 },
+  // N35 first planted the frame (`run_in_frame` with the batch's own frame): equivalent here, the frame only attributes a
+  // member's draws to its call, and the replay pairs identifiers one to one; the named snapshot programs prove the frame.
+  { name: 'N35 batch members staged in reverse order', edits: [{ file: N, find: 'let item = match batch.items.borrow().get(index) {', replace: 'let item = match { let items = batch.items.borrow(); items.len().checked_sub(index + 1).and_then(|at| items.get(at).cloned()) } {' }], case: directBatch1 },
+  { name: 'N36 every direct finish committed on its own', edits: [{ file: N, find: 'same_signal(&batch.signal, &signal) && batch.items.borrow().len() < DIRECT_BATCH', replace: 'same_signal(&batch.signal, &signal) && batch.items.borrow().len() < 1' }], case: directBatch1 },
+  // N37 first planted the validation's rejection thrown at the call instead: equivalent at the seam (the jobs
+  // differential's finishDirect cases settle alike), replaced.
+  { name: 'N37 a direct finish with an upper-case fingerprint accepted', edits: [{ file: N, find: '            || !hex_run(\n                &nullish(input.get("executionFingerprint"), text("")),\n                64,\n                64,\n                b"",\n            )\n        {', replace: '            || !hex_run(\n                &nullish(input.get("executionFingerprint"), text("")),\n                0,\n                64,\n                b"ABCDEF",\n            )\n        {' }], case: direct1 },
+  // The census in a serial segment: the same answers, one Git command more.
+  { name: 'N38 the checkpoint ref read twice (one more Git command, the same answers)', edits: [{ file: N, find: '                let oid = js_trim(&output_string(&output));', replace: '                let _ = git::git(\n                    &ctx,\n                    &repo.root,\n                    &[String::from("--git-dir"), git_dir.clone(), String::from("rev-parse"), String::from("--verify"), reference.clone()],\n                    &GitOptions::default(),\n                )\n                .await?;\n                let oid = js_trim(&output_string(&output));' }], case: inheritRecover },
   { name: 'R30 the admission check of a snapshot read skipped', edits: [{ file: L, find: '        async_fn(async move {\n            check_execution_admission(&ctx)?;\n            let result = match ledger.read_snapshot', replace: '        async_fn(async move {\n            let result = match ledger.read_snapshot' }], case: jobs(/nativeRemovals: aborted before the call/) },
 ]);
 

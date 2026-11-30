@@ -70,7 +70,7 @@ const ARTIFACT_ROOT: &str = ".artifacts";
 /// `MODULE_CACHE_ENTRIES`.
 const MODULE_CACHE_ENTRIES: [&str; 3] = [".vite", ".vite-temp", ".cache"];
 /// `scopeFields`.
-const SCOPE_FIELDS: [&str; 4] = ["sessionID", "messageID", "userMessageID", "callID"];
+pub(super) const SCOPE_FIELDS: [&str; 4] = ["sessionID", "messageID", "userMessageID", "callID"];
 /// `LEASE_STOPPERS`.
 const LEASE_STOPPERS: [&str; 2] = ["operator", "task_settled"];
 /// `PREPARED_BASELINE_BUDGET`.
@@ -110,14 +110,14 @@ fn assign(lease: &Shared, name: &str, value: W) {
 }
 
 /// `object.name = value` of a value held here.
-fn set_field(value: &mut W, name: &str, to: W) {
+pub(super) fn set_field(value: &mut W, name: &str, to: W) {
     if let W::Object(object) = value {
         object.set(JsStr::from(name), to);
     }
 }
 
 /// `/^[a-f0-9]{64}$/.test(value)` (the value as a string).
-fn hex64(value: &W) -> bool {
+pub(super) fn hex64(value: &W) -> bool {
     let text = to_js_string(value).to_string_lossy();
     text.len() == 64
         && text
@@ -134,7 +134,7 @@ fn less(a: &W, b: &W) -> bool {
 }
 
 /// `x ?? null`.
-fn or_null(value: W) -> W {
+pub(super) fn or_null(value: W) -> W {
     nullish_or(value, W::Null)
 }
 
@@ -154,7 +154,7 @@ fn valid_attempt(value: &W) -> bool {
 }
 
 /// `Object.fromEntries(scopeFields.map((field) => [field, source[field]]))`.
-fn scope_of(source: &W) -> W {
+pub(super) fn scope_of(source: &W) -> W {
     object(
         SCOPE_FIELDS
             .iter()
@@ -164,7 +164,7 @@ fn scope_of(source: &W) -> W {
 }
 
 /// `{ ...value }`.
-fn copy(value: &W) -> W {
+pub(super) fn copy(value: &W) -> W {
     let mut out = Obj::new();
     spread_into(&mut out, value);
     W::Object(out)
@@ -190,7 +190,7 @@ fn session_of(lease: &W) -> Result<W, W> {
 
 /// A function of a call's input called with no arguments (`fn()`), or the
 /// `TypeError` V8 throws for a value that is not one.
-fn call_input(func: &W, shown: &str) -> Ret {
+pub(super) fn call_input(func: &W, shown: &str) -> Ret {
     match func {
         W::Function(func) => (func.call)(Vec::new(), &crate::proto::frame_cause()),
         _ => Err(type_error(&format!("{shown} is not a function"))),
@@ -419,7 +419,7 @@ impl Ledger {
 // --- prompts and sessions -----------------------------------------------------
 
 /// `assertNativeAdmission(repo, sessionID)`: an async function.
-fn assert_native_admission(ctx: &Ctx, repo: &Repo, session_id: &W) -> WPromise {
+pub(super) fn assert_native_admission(ctx: &Ctx, repo: &Repo, session_id: &W) -> WPromise {
     let (ctx, repo, session_id) = (ctx.clone(), repo.clone(), session_id.clone());
     async_fn(async move {
         let state = native_admission(&ctx, &repo, &session_id).await?;
@@ -435,7 +435,7 @@ fn assert_native_admission(ctx: &Ctx, repo: &Repo, session_id: &W) -> WPromise {
 
 /// `register(repo, input, { provisional, proof })`: an async function
 /// resolving `{ session, prompt }`.
-fn register(
+pub(super) fn register(
     ctx: &Ctx,
     repo: &Repo,
     input: &W,
@@ -674,7 +674,13 @@ fn register(
 }
 
 /// `stageEffect(repo, scope, token, descriptor)`: an async function.
-fn stage_effect(ctx: &Ctx, repo: &Repo, scope: &W, token: &W, descriptor: &W) -> WPromise {
+pub(super) fn stage_effect(
+    ctx: &Ctx,
+    repo: &Repo,
+    scope: &W,
+    token: &W,
+    descriptor: &W,
+) -> WPromise {
     let (ctx, repo, scope, token, descriptor) = (
         ctx.clone(),
         repo.clone(),

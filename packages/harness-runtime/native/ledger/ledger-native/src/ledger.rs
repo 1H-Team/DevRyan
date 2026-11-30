@@ -37,8 +37,17 @@
 //!   `prepareRedo`, `prepareFileRestore`, `transaction` and
 //!   `updateTransaction`.
 //!
-//! Every other method is refused with `mutation_method_unimplemented`, as
-//! the unported runtime refuses it.
+//! - the native admission, removal, continuation and shell families and the
+//!   direct receipts (plan package L3h, second part, `natives.rs`):
+//!   `assertAdmission`, `registerNativeSession`, `holdNativeAdmission`,
+//!   `releaseNativeAdmission`, `recoverNativeTransientHolds`, the removal
+//!   methods, `deferNativeContinuation`, `acknowledgeNativeContinuation`,
+//!   `bindNativeShellJob`, `bindNativeShellNotification`,
+//!   `acknowledgeNativeShellCompletion`, `admitDirect` and `finishDirect`.
+//!
+//! Every method of the seam is ported; a method name the seam does not
+//! know is refused with `mutation_method_unimplemented`, as the unported
+//! runtime refuses it.
 //!
 //! One JavaScript async function is one `async_fn`, one `await` one
 //! `.await`, a promise returned from an async function is returned
@@ -124,10 +133,36 @@ const TRANSACTION_METHODS: [&str; 6] = [
     "updateTransaction",
 ];
 
+/// The native admission, removal, continuation and shell families and the
+/// direct receipts (plan package L3h, second part).
+const NATIVE_METHODS: [&str; 20] = [
+    "assertAdmission",
+    "registerNativeSession",
+    "holdNativeAdmission",
+    "releaseNativeAdmission",
+    "recoverNativeTransientHolds",
+    "beginNativeRemoval",
+    "recoverNativeRemovalOwnership",
+    "abandonQuietNativeRemoval",
+    "commitNativeRemoval",
+    "prepareNativeRemovalMembers",
+    "stageNativeRemovalMember",
+    "acknowledgeNativeRemoval",
+    "completeNativeRemoval",
+    "deferNativeContinuation",
+    "acknowledgeNativeContinuation",
+    "bindNativeShellJob",
+    "bindNativeShellNotification",
+    "acknowledgeNativeShellCompletion",
+    "admitDirect",
+    "finishDirect",
+];
+
 /// The methods ported (the read-only methods of L3e, the families of L3f,
-/// the lease methods of L3g and the transactions of L3h), in no particular
-/// order.
-pub const PORTED: [&str; 44] = [
+/// the lease methods of L3g, the transactions of L3h and its native
+/// families and direct receipts): every method of the seam, in no
+/// particular order.
+pub const PORTED: [&str; 64] = [
     "projectDirectories",
     "projectDirectory",
     "activeLeases",
@@ -172,6 +207,26 @@ pub const PORTED: [&str; 44] = [
     "prepareFileRestore",
     "transaction",
     "updateTransaction",
+    "assertAdmission",
+    "registerNativeSession",
+    "holdNativeAdmission",
+    "releaseNativeAdmission",
+    "recoverNativeTransientHolds",
+    "beginNativeRemoval",
+    "recoverNativeRemovalOwnership",
+    "abandonQuietNativeRemoval",
+    "commitNativeRemoval",
+    "prepareNativeRemovalMembers",
+    "stageNativeRemovalMember",
+    "acknowledgeNativeRemoval",
+    "completeNativeRemoval",
+    "deferNativeContinuation",
+    "acknowledgeNativeContinuation",
+    "bindNativeShellJob",
+    "bindNativeShellNotification",
+    "acknowledgeNativeShellCompletion",
+    "admitDirect",
+    "finishDirect",
 ];
 
 // --- JavaScript semantics the methods lean on ------------------------------
@@ -2876,6 +2931,56 @@ impl Runtime for LedgerRuntime {
                 "prepareFileRestore" => ledger.prepare_file_restore(&input, ctx, label),
                 "transaction" => ledger.transaction(&input, ctx, label),
                 _ => ledger.update_transaction(&input, ctx, label),
+            };
+            return started.map(Resolution::Promise);
+        }
+        if NATIVE_METHODS.contains(&name.as_str()) {
+            let input = args.into_iter().next().unwrap_or(W::Undefined);
+            // `lockOperation.run({ operation: name, sessionID: input?.sessionID }, …)`.
+            let label = Label {
+                operation: js(&name),
+                session_id: input.get("sessionID"),
+            };
+            let ledger = &self.0;
+            let started = match name.as_str() {
+                "finishDirect" => return ledger.finish_direct(&input, ctx, label),
+                "admitDirect" => ledger.admit_direct(&input, ctx, label),
+                "assertAdmission" => ledger.assert_admission(&input, ctx, label),
+                "registerNativeSession" => ledger.register_native_session(&input, ctx, label),
+                "holdNativeAdmission" => ledger.hold_native_admission(&input, ctx, label),
+                "releaseNativeAdmission" => ledger.release_native_admission(&input, ctx, label),
+                "recoverNativeTransientHolds" => {
+                    ledger.recover_native_transient_holds(&input, ctx, label)
+                }
+                "beginNativeRemoval" => ledger.begin_native_removal(&input, ctx, label),
+                "recoverNativeRemovalOwnership" => {
+                    ledger.recover_native_removal_ownership(&input, ctx, label)
+                }
+                "abandonQuietNativeRemoval" => {
+                    ledger.abandon_quiet_native_removal(&input, ctx, label)
+                }
+                "commitNativeRemoval" => ledger.commit_native_removal(&input, ctx, label),
+                // `input => commitNativeRemoval({ ...input, prepareOnly: true })`.
+                "prepareNativeRemovalMembers" => {
+                    let mut spread = Obj::new();
+                    spread_into(&mut spread, &input);
+                    spread.set(js("prepareOnly"), W::Bool(true));
+                    ledger.commit_native_removal(&W::Object(spread), ctx, label)
+                }
+                "stageNativeRemovalMember" => {
+                    ledger.stage_native_removal_member(&input, ctx, label)
+                }
+                "acknowledgeNativeRemoval" => ledger.acknowledge_native_removal(&input, ctx, label),
+                "completeNativeRemoval" => ledger.complete_native_removal(&input, ctx, label),
+                "deferNativeContinuation" => ledger.defer_native_continuation(&input, ctx, label),
+                "acknowledgeNativeContinuation" => {
+                    ledger.acknowledge_native_continuation(&input, ctx, label)
+                }
+                "bindNativeShellJob" => ledger.bind_native_shell_job(&input, ctx, label),
+                "bindNativeShellNotification" => {
+                    ledger.bind_native_shell_notification(&input, ctx, label)
+                }
+                _ => ledger.acknowledge_native_shell_completion(&input, ctx, label),
             };
             return started.map(Resolution::Promise);
         }

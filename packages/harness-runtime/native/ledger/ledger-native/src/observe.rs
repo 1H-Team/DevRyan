@@ -63,6 +63,8 @@ use crate::value::{JsError, Obj, W, is_safe_integer, to_js_string, to_number, tr
 
 #[path = "leases.rs"]
 mod leases;
+#[path = "natives.rs"]
+mod natives;
 #[path = "restore.rs"]
 mod restore;
 #[path = "transactions.rs"]
@@ -316,6 +318,8 @@ pub(super) struct Core {
     views: views::Views,
     /// The leases' state (`leases.rs`).
     leases: leases::Leases,
+    /// The direct receipts' open batches (`natives.rs`).
+    natives: natives::Natives,
 }
 
 impl Core {
@@ -353,6 +357,7 @@ impl Core {
             observations: RefCell::new(Ordered::new()),
             views: views::Views::default(),
             leases: leases::Leases::new(),
+            natives: natives::Natives::default(),
         }
     }
 

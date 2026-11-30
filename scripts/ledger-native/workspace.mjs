@@ -60,11 +60,12 @@ export function treeFiles(directory) {
   return files.sort();
 }
 
-/** The private cargo environment: no inherited Cargo or rustc settings; home and target under `scratch`. */
+/** The private cargo environment: no inherited Cargo or rustc settings but `CARGO_BUILD_JOBS`; home and target under `scratch`. */
 export function cargoEnvironment({ located, toolchain, scratch, environment = process.env }) {
   const env = {};
   for (const [key, value] of Object.entries(environment)) {
-    if (/^(?:CARGO_|RUSTC|RUSTDOC|RUSTFLAGS|RUSTUP_TOOLCHAIN|RUSTUP_AUTO_INSTALL)/.test(key)) continue;
+    // `CARGO_BUILD_JOBS` alone is kept: it bounds the build's parallelism (a machine's memory budget), never what is built.
+    if (key !== 'CARGO_BUILD_JOBS' && /^(?:CARGO_|RUSTC|RUSTDOC|RUSTFLAGS|RUSTUP_TOOLCHAIN|RUSTUP_AUTO_INSTALL)/.test(key)) continue;
     env[key] = value;
   }
   return Object.assign(env, {

@@ -857,6 +857,29 @@ export const FIXED_PROGRAMS = [
   { name: 'a snapshot replays the frame it captured', program: { fns: [],
     main: [{ s: 'run', st: 'a', v: val('one'), body: [{ s: 'run', st: 'b', v: val('inner'), body: [{ s: 'snap', as: 'f0' }] }] },
       { s: 'run', st: 'a', v: val('two'), body: [{ s: 'replay', f: 'f0', body: [log('replayed'), { s: 'micro', body: [log('replayed micro')] }] }, log('two again')] }] } },
+  // `finishDirect` (L3h, second part): `AsyncLocalStorage.snapshot()` per
+  // queued finish, each replayed around its member's call from the batch's
+  // immediate and awaited in the batch's own frame.
+  { name: 'a snapshot replayed around an async call: the call\'s awaits keep the snapshot\'s frame, the caller\'s comes back at once', program: { fns: [
+    { body: [log('member'), { s: 'await', v: val(1), l: 'member awaited' }, { s: 'sleep', ms: 1 }, log('member slept'), { s: 'micro', body: [log('member micro')] }] }],
+  until: 10,
+  main: [{ s: 'run', st: 'a', v: val('queued'), body: [{ s: 'run', st: 'b', v: val(3), body: [{ s: 'snap', as: 'f0' }] }] },
+    { s: 'run', st: 'a', v: val('holder'), body: [{ s: 'replay', f: 'f0', body: [{ s: 'call', f: 0, as: 'r0' }, log('after call')] }, log('holder again'),
+      { s: 'then', p: 'r0', ok: [log('settled')], as: 'x' }] }] } },
+  { name: 'snapshots replayed member by member from an immediate, each call awaited in the batch\'s frame (finishDirect\'s batch)', program: { fns: [
+    { body: [log('batch'), { s: 'replay', f: 'f0', body: [{ s: 'call', f: 1, as: 'r0' }] }, { s: 'await', v: reg('r0'), l: 'first' }, log('between'),
+      { s: 'replay', f: 'f1', body: [{ s: 'call', f: 1, as: 'r1' }] }, { s: 'await', v: reg('r1'), l: 'second' }, log('batch end')] },
+    { body: [log('member'), { s: 'await', v: val(0) }, log('member awaited'), { s: 'sleep', ms: 1 }, log('member slept'), { s: 'ret', v: val('done') }] }],
+  until: 20,
+  main: [{ s: 'run', st: 'a', v: val('opened'), body: [{ s: 'snap', as: 'f0' }, { s: 'immediate', n: 'i0', body: [{ s: 'call', f: 0 }] }] },
+    { s: 'run', st: 'a', v: val('joined'), body: [{ s: 'run', st: 'b', v: val('own'), body: [{ s: 'snap', as: 'f1' }] }] }, log('main')] } },
+  { name: 'a snapshot replay whose call throws gives the frame back before the catch runs', program: { fns: [
+    { body: [{ s: 'try', body: [{ s: 'replay', f: 'f0', body: [log('replaying'), { s: 'throw', v: val('refused') }] }], catch: [log('caught')], as: 'e' },
+      log('after'), { s: 'await', v: val(1) }, log('after await')] }],
+  main: [{ s: 'run', st: 'b', v: val('captured'), body: [{ s: 'snap', as: 'f0' }] }, { s: 'run', st: 'a', v: val('caller'), body: [{ s: 'call', f: 0 }] }] } },
+  { name: 'a snapshot of the empty frame replayed inside a store runs with no store', program: { fns: [
+    { body: [log('in call'), { s: 'await', v: val(1) }, log('awaited')] }],
+  main: [{ s: 'snap', as: 'f0' }, { s: 'run', st: 'a', v: val('inside'), body: [{ s: 'replay', f: 'f0', body: [log('replayed'), { s: 'call', f: 0 }] }, log('inside again')] }] } },
   { name: 'an abort listener runs in the frame of the code that aborts, not of the one that registered', program: { fns: [],
     main: [{ s: 'ctl', n: 'c0' }, { s: 'any', n: 's0', of: ['c0'] },
       { s: 'run', st: 'a', v: val('registered'), body: [{ s: 'listen', g: 'c0', id: 'l0', body: [log('listener')] }, { s: 'listen', g: 's0', id: 'l1', body: [log('any listener')] }] },

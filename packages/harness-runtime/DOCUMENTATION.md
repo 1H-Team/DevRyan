@@ -1505,7 +1505,10 @@ no switch, no binary in the package and no change to any JavaScript.
 - **Build and verify** with `node scripts/build-ledger-native.mjs [--verify]`.
   Every cargo command runs with `--locked` on a copy of the workspace and of
   ledger-core under the OS temp dir, with a private `CARGO_HOME` and target
-  directory there (removed afterwards; `--keep-artifacts` keeps them). The
+  directory there (removed afterwards; `--keep-artifacts` keeps them). No
+  inherited `CARGO_*`, `RUSTC*` or `RUSTFLAGS` variable reaches it but
+  `CARGO_BUILD_JOBS`, which bounds the job count (a machine's memory budget)
+  and changes nothing that is built. The
   dependencies are fetched once per run with `cargo fetch --locked`, which
   needs the network, unless the developer's own cargo cache (`CARGO_HOME`,
   else `~/.cargo`) holds every locked crates.io crate and its index entry:
@@ -1715,10 +1718,11 @@ there is no switch, the binary is built only in the verify's scratch, and
   (`seams::draw_uuid`; the product build always draws them at random).
   The 21 read-only methods, `drain`, `maintainLedger`, `warm`,
   `prewarmView`, `restoreForeign`, `previewFileRestore`, the twelve
-  lease methods of L3g and the six transaction methods of L3h answer as
-  the product's runtime does;
-  every other method fails with `mutation_method_unimplemented`, so this
-  build cannot serve the product (and its `build` identity still says
+  lease methods of L3g, the six transaction methods of L3h and its twenty
+  native-family and direct-receipt methods answer as the product's
+  runtime does: every one of the seam's 64 methods (a method name the seam
+  does not know fails with `mutation_method_unimplemented`). The product
+  does not start this build yet (its `build` identity still says
   `unported`). The options in `workerData` are checked as
   `createSessionMutationRuntime` checks them (an absolute `directory`,
   positive integer batches, ordered complexity limits; a `stallClock` that
@@ -2824,10 +2828,10 @@ runtime (`ledger::factory`). Nothing in the product starts the process.
   of stored records throw V8's `TypeError`s where the JavaScript reads
   without `?.`; Node's argument errors (`ERR_INVALID_ARG_TYPE`) have Node's
   messages.
-- **Not ported.** The revert, redo and file-restore transactions, the
-  direct receipts (`admitDirect`, `finishDirect`), and the native
-  admission, removal, continuation and shell families (plan package L3h);
-  the Windows branches. Maintenance, which L3e
+- **Not ported.** The Windows branches. The revert, redo and file-restore
+  transactions, the direct receipts (`admitDirect`, `finishDirect`) and
+  the native admission, removal, continuation and shell families are
+  ported since L3h (below). Maintenance, which L3e
   refused, the warm family, the view standbys, `restoreForeign` and
   `previewFileRestore` are ported since L3f, the leases, views and
   publication since L3g (below); `drain` settles the preparations,
@@ -3157,7 +3161,7 @@ of `observe.rs`; `fileRestoreSelection` and `fileRestoreProof` in
   not a number among two or more records is refused with
   `ledger_native_sort_unmodelled`, never ordered differently. The native
   families (`admitDirect`, `finishDirect`, the native admission, removal,
-  continuation and shell methods) are the second part and stay refused.
+  continuation and shell methods) are the second part (below).
 - **Tests** (in the verify and the sweep). The segment scenarios
   `segment-revert-refusals` (every refusal before any ledger),
   `segment-revert` (a session-only Revert through every phase and refused
@@ -3180,6 +3184,58 @@ of `observe.rs`; `fileRestoreSelection` and `fileRestoreProof` in
   commit, `owner-lock:after`, `project-write:after`, a redo's intent)
   beside the product. `ledger-planted.mjs` plants 33 bugs (H01
   to H33), each caught by its named case.
+
+Plan package L3h (second part), the native families and the direct
+receipts, by the same rule (`ledger-native/src/natives.rs`, a child of
+`observe.rs`; `nativeAdmission` is `ledger.rs`'s, `register`,
+`assertNativeAdmission` and `stageEffect` `leases.rs`'):
+
+- **Admission.** `registerNativeSession` (a snapshot read; a known session
+  keeps its parent and logical directory, a new child needs its parent
+  recorded and admitted), `holdNativeAdmission` (one hold per owner,
+  answered again unless a Revert became pending, a retention instance
+  fixed), `releaseNativeAdmission` (by hold and revision),
+  `recoverNativeTransientHolds` (only plain `{ id, ownerID }` holds of the
+  owner, 512 sessions at most, collected before any write) and
+  `assertAdmission`.
+- **Removal.** `beginNativeRemoval` (one live intent per root and owner,
+  refused over a live descendant intent; a quiet intent from the owner's
+  single retention hold), `commitNativeRemoval` and
+  `prepareNativeRemovalMembers` (the member tree checked, every member
+  session read before the host's `beforeCommit` runs inside the lock, then
+  a removal hold per member), `stageNativeRemovalMember`,
+  `acknowledgeNativeRemoval`, `completeNativeRemoval`,
+  `abandonQuietNativeRemoval` and `recoverNativeRemovalOwnership` (the
+  checkpoint ref read with `git rev-parse --verify`, each foreign live
+  intent compared with `git show <ref>:<key>` after relocation, settled
+  plain holds released).
+- **Continuations and shell jobs.** `deferNativeContinuation`,
+  `acknowledgeNativeContinuation` (a shell continuation proved by the
+  delivered notice), `bindNativeShellJob`, `bindNativeShellNotification`
+  and `acknowledgeNativeShellCompletion`.
+- **Direct receipts.** `admitDirect` (a snapshot read) and `finishDirect`:
+  finishes of one signal queued while a batch waits for the owner lock
+  share its commit (64 at most); each member is staged in its own call's
+  execution context and async context frame (`AsyncLocalStorage.snapshot()`:
+  the call's `ctx` and `js::snapshot()`, replayed with `js::run_in_frame`;
+  its awaits keep that frame), every member's meter follows the opener's,
+  and a refused member's staged rows and `meta.json` sequence are rolled
+  back while the others commit. `structuredClone` of an input holding a
+  function, a stream or an error is refused with
+  `ledger_native_clone_unmodelled` (the product never passes one).
+- **Tests.** Four named job-order programs of the snapshot (a replay
+  around an async call, members replayed from an immediate, a replay
+  that throws, the empty frame) on Electron's Node, the system Node and
+  the Rust. The segment scenarios `segment-native-admission`,
+  `segment-native-removal`, `segment-native-inherit` (an adoption from a
+  checkpoint of the ledger's own state tree, native from a cut after the
+  checkpoint), `segment-native-shell`, `segment-direct` and
+  `segment-direct-batch` (concurrent), with `segment-restore-removed` and
+  the coverage scenarios, compare every result, file, Git object, ref move
+  and lock timing with the product's. The segment differential crashes the
+  native process on the removal, admission and direct-receipt paths beside
+  the product. `ledger-planted.mjs` plants 38 bugs (N01 to N38), each
+  caught by its named case.
 
 ## Registered host-dependent operations
 

@@ -138,12 +138,13 @@ async function crashPoints(base, prefix, points) {
 }
 
 describe('native ledger: segment replay', () => {
-  test('the ported methods are the read-only set, maintainLedger, warm, prewarmView, restoreForeign, previewFileRestore, the lease methods and the transactions, each a product method', () => {
+  test('the ported methods are the read-only set, maintainLedger, warm, prewarmView, restoreForeign, previewFileRestore, the lease methods, the transactions and the native families with the direct receipts: every product method', () => {
     const text = readFileSync(path.join(crate, 'ledger.rs'), 'utf8');
     const block = /pub const PORTED: \[&str; \d+\] = \[([\s\S]*?)\];/.exec(text)?.[1] ?? '';
     const ported = [...block.matchAll(/"([^"]+)"/g)].map((match) => match[1]);
     assert.deepEqual([...ported].sort(), [...PORTED_METHODS].sort());
     for (const method of ported) assert.ok(productMethods().includes(method), `${method} is not a method of the product's runtime`);
+    assert.deepEqual(productMethods().filter((method) => !ported.includes(method)), [], 'a product method the native ledger does not port');
   });
 
   test('smoke: every cut, the native process answering every read-only call after it', async () => {
@@ -308,7 +309,7 @@ describe('native ledger: segment replay', () => {
     const edited = reverted.recording.steps.findIndex((step) => step.op === 'await' && step.labels.includes('third:cleanup'));
     const afterEdits = cutPoints(reverted.recording).find((at) => at > edited);
     await replay(reverted, afterEdits, `segment-revert@${afterEdits}`, nativeHooks());
-    // After the removals the JavaScript made (the native family, unported): the refusals they cause, native.
+    // After the removals the JavaScript made: the refusals they cause, native (and, since L3h's second part, the removals at cuts before them).
     const removed = await segment('segment-restore-removed');
     const completed = removed.recording.steps.findIndex((step) => step.op === 'await' && step.labels.includes('removal:complete'));
     const afterRemoval = cutPoints(removed.recording).find((at) => at > completed);
@@ -353,6 +354,49 @@ describe('native ledger: segment replay', () => {
     const candidate = await within(settle(row.dirs.candidate), 'the product settling the native\'s open Revert');
     assert.equal(candidate.tx.id, true, 'the product found the native\'s transaction');
     assert.deepEqual(candidate, reference, `the product settles the native's Revert differently (${process.platform} ${process.arch})`);
+  });
+
+  test('native admission, removal, continuation and shell families and direct receipts: every call native from the start, removal ownership adopted from a checkpoint, under the identifier protocol', async () => {
+    const segment = async (name) => {
+      const scenario = SEGMENT_SCENARIOS.find((entry) => entry.name === name);
+      return within(dualRun({ workspace, scenario, label: name, implementations: [] }), `recording ${name}`);
+    };
+    for (const [name, least] of [['segment-native-admission', 50], ['segment-native-removal', 60], ['segment-native-shell', 55], ['segment-direct', 35], ['segment-direct-batch', 10]]) {
+      const row = await replay(await segment(name), 1, `${name}@1`, nativeHooks());
+      assert.ok(row.compared >= least, `${name}: the native family's calls were not compared`);
+    }
+    // A checkpoint names the ledger's state tree as the JavaScript's prefix left it (the identifier protocol seeds each
+    // generation, and a cut starts one): the adoption is native only from a cut after the checkpoint is written.
+    const inherited = await segment('segment-native-inherit');
+    await replay(inherited, 1, 'segment-native-inherit@1', nativeHooks());
+    // The last cut before the call (a cut stands after an await; the checkpoint's file action between them is replayed).
+    const before = (label) => cutPoints(inherited.recording).filter((cut) => cut <= inherited.recording.steps.findIndex((step) => step.op === 'call' && step.label === label)).at(-1);
+    const unsettled = await replay(inherited, before('recover-unsettled'), `segment-native-inherit@${before('recover-unsettled')}`, nativeHooks());
+    assert.equal(unsettled.results['recover-unsettled'], null, 'a member held by another controller was adopted');
+    const adopted = await replay(inherited, before('recover'), `segment-native-inherit@${before('recover')}`, nativeHooks());
+    assert.equal(adopted.results.recover, 2, 'the native process did not adopt both intents');
+    assert.equal(adopted.results['read-p1-intent']?.ownerID, 'adopter');
+  });
+
+  test('crash points on the removal, admission and direct-receipt paths: the native process crashed where the JavaScript crashes leaves the same disk and recovers the same way', async () => {
+    const recorded = async (name) => within(dualRun({ workspace, scenario: SEGMENT_SCENARIOS.find((entry) => entry.name === name), label: `${name}-crash-base`, implementations: [] }), `recording the ${name} crash base`);
+    await crashPoints(await recorded('segment-native-removal'), 'removal-crash', [
+      { label: 'begin-r2', via: 'shim', phase: 'after', nth: 1, why: 'the removal intent and its hold committed, the answer never sent' },
+      { label: 'commit', via: 'preload', point: 'owner-lock:after', nth: 1, why: 'holding the owner lock for the commit, beforeCommit not yet called' },
+      { label: 'commit', via: 'shim', phase: 'after', nth: 1, why: 'the members\' holds and the committed intent written' },
+      { label: 'ack-r3', via: 'shim', phase: 'after', nth: 1, why: 'a member acknowledged (removed, continuations cleared)' },
+      { label: 'quiet-begin', via: 'shim', phase: 'after', nth: 1, why: 'a quiet intent from a retention hold committed' },
+    ]);
+    await crashPoints(await recorded('segment-native-admission'), 'admission-crash', [
+      { label: 'hold-a1', via: 'shim', phase: 'after', nth: 1, why: 'a hold committed, its answer never sent' },
+      { label: 'recover-transient', via: 'preload', point: 'owner-lock:after', nth: 1, why: 'holding the owner lock for a transient-hold recovery' },
+      { label: 'recover-transient', via: 'shim', phase: 'after', nth: 1, why: 'two transient holds released' },
+      { label: 'ack-wake', via: 'shim', phase: 'after', nth: 1, why: 'a continuation acknowledged' },
+    ]);
+    await crashPoints(await recorded('segment-direct'), 'direct-crash', [
+      { label: 'finish', via: 'preload', point: 'owner-lock:after', nth: 1, why: 'holding the owner lock for a direct finish batch' },
+      { label: 'finish', via: 'shim', phase: 'after', nth: 1, why: 'a direct receipt committed, its answer never sent (a retry answers the same receipt)' },
+    ]);
   });
 
   test('crash points on the lease path: the native process crashed where the JavaScript crashes leaves the same disk and recovers the same way', async () => {

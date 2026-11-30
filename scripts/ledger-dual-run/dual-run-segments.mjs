@@ -1,8 +1,10 @@
 // Segment replay (plan packages L3e to L3h, test side only): a native ledger
-// that answers only the methods it ports (the read-only ones,
-// `maintainLedger`, `warm`, `prewarmView`, `restoreForeign`,
-// `previewFileRestore`, the lease methods and the revert, redo and
-// file-restore transactions) takes over a ledger the JavaScript wrote.
+// that answers the methods it ports (the read-only ones, `maintainLedger`,
+// `warm`, `prewarmView`, `restoreForeign`, `previewFileRestore`, the lease
+// methods, the revert, redo and file-restore transactions, and the native
+// admission, removal, continuation and shell families with the direct
+// receipts: since L3h, every method of the seam) takes over a ledger the
+// JavaScript wrote.
 //
 // A recording is replayed on the product's worker up to a cut point; there a
 // restart hands the stage to the next implementation, which replays only the
@@ -53,8 +55,13 @@ export const LEASE_METHODS = Object.freeze(['registerPrompt', 'reservePromptBoun
   'claimLease', 'aliasCalls', 'cancelLease', 'cancelUnstartedCall', 'finish', 'cleanupLease']);
 /** The revert, redo and file-restore transactions (plan package L3h, first part). */
 export const TRANSACTION_METHODS = Object.freeze(['prepareRevert', 'settleRevert', 'prepareRedo', 'prepareFileRestore', 'transaction', 'updateTransaction']);
-/** Every method the native ledger implements: what a segment replays after its cut. */
-export const PORTED_METHODS = Object.freeze([...READ_ONLY_METHODS, ...MAINTENANCE_METHODS, ...WARM_METHODS, ...VIEW_METHODS, ...RESTORE_METHODS, ...LEASE_METHODS, ...TRANSACTION_METHODS]);
+/** The native admission, removal, continuation and shell families and the direct receipts (plan package L3h, second part). */
+export const NATIVE_METHODS = Object.freeze(['assertAdmission', 'registerNativeSession', 'holdNativeAdmission', 'releaseNativeAdmission', 'recoverNativeTransientHolds',
+  'beginNativeRemoval', 'recoverNativeRemovalOwnership', 'abandonQuietNativeRemoval', 'commitNativeRemoval', 'prepareNativeRemovalMembers', 'stageNativeRemovalMember',
+  'acknowledgeNativeRemoval', 'completeNativeRemoval', 'deferNativeContinuation', 'acknowledgeNativeContinuation', 'bindNativeShellJob', 'bindNativeShellNotification',
+  'acknowledgeNativeShellCompletion', 'admitDirect', 'finishDirect']);
+/** Every method the native ledger implements: what a segment replays after its cut (since L3h's second part, every method of the seam). */
+export const PORTED_METHODS = Object.freeze([...READ_ONLY_METHODS, ...MAINTENANCE_METHODS, ...WARM_METHODS, ...VIEW_METHODS, ...RESTORE_METHODS, ...LEASE_METHODS, ...TRANSACTION_METHODS, ...NATIVE_METHODS]);
 const PORTED = new Set(PORTED_METHODS);
 /** Why a row is not judged when the candidate draws random identifiers where the reference drew seeded ones that reach disk. */
 export const UNSEEDED_DRAWS = 'unseeded-draws';
@@ -854,6 +861,342 @@ export const SEGMENT_SCENARIOS = Object.freeze([
     },
   },
   {
+    name: 'segment-native-admission',
+    description: 'The native admission family (plan package L3h, second part): sessions registered and refused (invalid, unknown parent, held parent, new parent, another logical directory), holds taken, repeated and refused (unknown session, retention mismatch), the lineage held, releases refused and made, transient holds recovered (refused owners, two released, none left), continuations deferred (deduplicated) and acknowledged or refused (no admission, held, stale or missing revision, no shell job, an operation that is not a string).',
+    fixture: async (stage) => { await writeProject(path.join(stage, 'project'), { size: 'tiny' }); },
+    async script(s) {
+      const directory = s.project, nested = path.join(s.project, 'src');
+      const at = (extra) => ({ directory, ...extra });
+      await s.attempt('register-null', 'registerNativeSession', null);
+      await s.attempt('register-invalid', 'registerNativeSession', at({ sessionID: '' }));
+      await s.attempt('register-bad-parent', 'registerNativeSession', at({ sessionID: 'a1', parentID: '' }));
+      await s.call('register-a1', 'registerNativeSession', at({ sessionID: 'a1' }));
+      await s.attempt('register-unknown-parent', 'registerNativeSession', at({ sessionID: 'a2', parentID: 'nobody' }));
+      await s.call('register-a2', 'registerNativeSession', at({ sessionID: 'a2', parentID: 'a1' }));
+      await s.call('register-a2-again', 'registerNativeSession', at({ sessionID: 'a2', parentID: 'a1' }));
+      await s.attempt('register-a2-reparent', 'registerNativeSession', at({ sessionID: 'a2', parentID: 'other' }));
+      await s.attempt('register-a1-nested', 'registerNativeSession', { directory: nested, sessionID: 'a1' });
+      await s.attempt('assert-a1-nested', 'assertAdmission', { directory: nested, sessionID: 'a1' });
+      await s.attempt('assert-invalid', 'assertAdmission', at({ sessionID: 7 }));
+      await s.call('assert-a2', 'assertAdmission', at({ sessionID: 'a2' }));
+      await s.attempt('hold-invalid', 'holdNativeAdmission', at({ sessionID: 'a1', ownerID: '' }));
+      await s.attempt('hold-unknown', 'holdNativeAdmission', at({ sessionID: 'nobody', ownerID: 'o1' }));
+      const hold = await s.call('hold-a1', 'holdNativeAdmission', at({ sessionID: 'a1', ownerID: 'o1' }));
+      await s.call('hold-a1-again', 'holdNativeAdmission', at({ sessionID: 'a1', ownerID: 'o1' }));
+      await s.attempt('hold-a1-retention-invalid', 'holdNativeAdmission', at({ sessionID: 'a1', ownerID: 'o1', retentionInstanceID: 'r'.repeat(1025) }));
+      await s.attempt('hold-a1-retention-other', 'holdNativeAdmission', at({ sessionID: 'a1', ownerID: 'o1', retentionInstanceID: 'r9' }));
+      await s.attempt('register-a3-held-parent', 'registerNativeSession', at({ sessionID: 'a3', parentID: 'a1' }));
+      await s.attempt('assert-a2-held', 'assertAdmission', at({ sessionID: 'a2' }));
+      await s.attempt('release-invalid', 'releaseNativeAdmission', at({ sessionID: 'a1', ownerID: 'o1', holdID: hold.id, expectedRevision: 1.5 }));
+      await s.attempt('release-no-state', 'releaseNativeAdmission', at({ sessionID: 'a2', ownerID: 'o1', holdID: hold.id, expectedRevision: 0 }));
+      await s.attempt('release-stale', 'releaseNativeAdmission', at({ sessionID: 'a1', ownerID: 'o1', holdID: hold.id, expectedRevision: hold.revision + 1 }));
+      await s.attempt('release-other-hold', 'releaseNativeAdmission', at({ sessionID: 'a1', ownerID: 'o1', holdID: 'not-a-hold', expectedRevision: hold.revision }));
+      await s.attempt('release-other-owner', 'releaseNativeAdmission', at({ sessionID: 'a1', ownerID: 'o2', holdID: hold.id, expectedRevision: hold.revision }));
+      await s.call('release-a1', 'releaseNativeAdmission', at({ sessionID: 'a1', ownerID: 'o1', holdID: hold.id, expectedRevision: hold.revision }));
+      await s.call('register-a3', 'registerNativeSession', at({ sessionID: 'a3', parentID: 'a1' }));
+      await s.call('hold-a2-retention', 'holdNativeAdmission', at({ sessionID: 'a2', ownerID: 'keeper', retentionInstanceID: 'ret-1' }));
+      await s.call('hold-a2-retention-again', 'holdNativeAdmission', at({ sessionID: 'a2', ownerID: 'keeper', retentionInstanceID: 'ret-1' }));
+      await s.call('hold-a2-transient', 'holdNativeAdmission', at({ sessionID: 'a2', ownerID: 'tmp' }));
+      await s.call('hold-a3-transient', 'holdNativeAdmission', at({ sessionID: 'a3', ownerID: 'tmp' }));
+      await s.attempt('recover-transient-number', 'recoverNativeTransientHolds', at({ ownerID: 7 }));
+      await s.attempt('recover-transient-pattern', 'recoverNativeTransientHolds', at({ ownerID: 'tmp!' }));
+      await s.call('recover-transient', 'recoverNativeTransientHolds', at({ ownerID: 'tmp' }));
+      await s.call('recover-transient-again', 'recoverNativeTransientHolds', at({ ownerID: 'tmp' }));
+      await s.call('retention-holds', 'nativeRetentionHolds', at({ ownerID: 'keeper' }));
+      await s.attempt('defer-invalid', 'deferNativeContinuation', at({ sessionID: 'a1', operation: '' }));
+      await s.attempt('defer-unknown', 'deferNativeContinuation', at({ sessionID: 'nobody', operation: 'execution.wake' }));
+      await s.call('defer-wake', 'deferNativeContinuation', at({ sessionID: 'a1', operation: 'execution.wake' }));
+      await s.call('defer-wake-again', 'deferNativeContinuation', at({ sessionID: 'a1', operation: 'execution.wake' }));
+      await s.call('defer-custom', 'deferNativeContinuation', at({ sessionID: 'a1', operation: 'custom.operation' }));
+      await s.call('defer-a2', 'deferNativeContinuation', at({ sessionID: 'a2', operation: 'execution.wake' }));
+      const { revision } = await s.call('state-a1', 'nativeAdmissionState', at({ sessionID: 'a1' }));
+      await s.attempt('ack-no-session', 'acknowledgeNativeContinuation', at({ sessionID: 'nobody', operation: 'execution.wake', expectedRevision: 0 }));
+      await s.attempt('ack-held', 'acknowledgeNativeContinuation', at({ sessionID: 'a2', operation: 'execution.wake', expectedRevision: 0 }));
+      await s.attempt('ack-wake-stale', 'acknowledgeNativeContinuation', at({ sessionID: 'a1', operation: 'execution.wake', expectedRevision: revision + 1 }));
+      await s.attempt('ack-wake-text-revision', 'acknowledgeNativeContinuation', at({ sessionID: 'a1', operation: 'execution.wake', expectedRevision: String(revision) }));
+      await s.attempt('ack-shell-stale', 'acknowledgeNativeContinuation', at({ sessionID: 'a1', operation: 'shell.complete:j9', expectedRevision: revision + 1 }));
+      await s.attempt('ack-shell-no-job', 'acknowledgeNativeContinuation', at({ sessionID: 'a1', operation: 'shell.complete:j9', expectedRevision: revision }));
+      await s.attempt('ack-number-operation', 'acknowledgeNativeContinuation', at({ sessionID: 'a1', operation: 7, expectedRevision: revision }));
+      await s.call('ack-custom', 'acknowledgeNativeContinuation', at({ sessionID: 'a1', operation: 'custom.operation' }));
+      await s.call('ack-wake', 'acknowledgeNativeContinuation', at({ sessionID: 'a1', operation: 'execution.wake', expectedRevision: revision }));
+      await s.call('continuations-a1', 'nativeContinuations', at({ sessionID: 'a1' }));
+      await s.call('state-a2', 'nativeAdmissionState', at({ sessionID: 'a2' }));
+    },
+  },
+  {
+    name: 'segment-native-removal',
+    description: 'The native removal family (plan package L3h, second part): intents begun and refused (invalid, unknown root, an ancestor of a live intent, another owner, the same owner answered again, a held root), every refused commit (unknown intent, another owner, members not an array, empty, duplicated, without the root, in another directory, an orphan, a cycle, a changed parent, a null member, a revoked grant, a beforeCommit that is not a function), members prepared, a commit, dispositions staged and acknowledged with every refusal, the removal completed early and in full; a quiet intent refused on a changed retention hold, abandoned and refused to abandon.',
+    fixture: async (stage) => { await writeProject(path.join(stage, 'project'), { size: 'tiny' }); },
+    async script(s) {
+      const directory = s.project;
+      const at = (extra) => ({ directory, ...extra });
+      for (const [id, parentID] of [['r1'], ['r2', 'r1'], ['r3', 'r2'], ['r4', 'r1'], ['q1'], ['h1']]) {
+        await s.call(`register-${id}`, 'registerNativeSession', at({ sessionID: id, ...(parentID ? { parentID } : {}) }));
+      }
+      await s.attempt('begin-null', 'beginNativeRemoval', null);
+      await s.attempt('begin-invalid', 'beginNativeRemoval', at({ rootSessionID: '', ownerID: 'remover' }));
+      await s.attempt('begin-unknown', 'beginNativeRemoval', at({ rootSessionID: 'nobody', ownerID: 'remover' }));
+      await s.call('hold-h1', 'holdNativeAdmission', at({ sessionID: 'h1', ownerID: 'holder' }));
+      await s.attempt('begin-held', 'beginNativeRemoval', at({ rootSessionID: 'h1', ownerID: 'remover' }));
+      const intent = await s.call('begin-r2', 'beginNativeRemoval', at({ rootSessionID: 'r2', ownerID: 'remover' }));
+      await s.call('begin-r2-again', 'beginNativeRemoval', at({ rootSessionID: 'r2', ownerID: 'remover' }));
+      await s.attempt('begin-r2-other-owner', 'beginNativeRemoval', at({ rootSessionID: 'r2', ownerID: 'intruder' }));
+      await s.attempt('begin-r1-ancestor', 'beginNativeRemoval', at({ rootSessionID: 'r1', ownerID: 'remover' }));
+      const owner = at({ intentID: intent.id, ownerID: 'remover' });
+      const member = (id, parentID, extra = {}) => ({ id, parentID, directory, ...extra });
+      const members = [member('r2', 'r1'), member('r3', 'r2'), member('r5', 'r3')];
+      await s.attempt('commit-unknown', 'commitNativeRemoval', at({ intentID: 'none', ownerID: 'remover', members }));
+      await s.attempt('commit-other-owner', 'commitNativeRemoval', { ...owner, ownerID: 'intruder', members });
+      await s.attempt('commit-object-members', 'commitNativeRemoval', { ...owner, members: {} });
+      await s.attempt('commit-no-members', 'commitNativeRemoval', { ...owner, members: [] });
+      await s.attempt('commit-duplicate', 'commitNativeRemoval', { ...owner, members: [member('r2', 'r1'), member('r2', 'r1')] });
+      await s.attempt('commit-no-root', 'commitNativeRemoval', { ...owner, members: [member('r3', 'r2')] });
+      await s.attempt('commit-elsewhere', 'commitNativeRemoval', { ...owner, members: [member('r2', 'r1', { directory: path.join(directory, 'src') })] });
+      await s.attempt('commit-orphan', 'commitNativeRemoval', { ...owner, members: [member('r2', 'r1'), member('r3', 'zz')] });
+      await s.attempt('commit-cycle', 'commitNativeRemoval', { ...owner, members: [member('r2', 'r1'), member('x1', 'x2'), member('x2', 'x1')] });
+      await s.attempt('commit-changed-parent', 'commitNativeRemoval', { ...owner, members: [member('r2', 'r1'), member('r4', 'r2')] });
+      await s.attempt('commit-null-member', 'commitNativeRemoval', { ...owner, members: [member('r2', 'r1'), null] });
+      await s.attempt('commit-revoked', 'commitNativeRemoval', { ...owner, members, beforeCommit: { $fn: 'throw', code: 'grant_revoked' } });
+      await s.attempt('commit-not-a-function', 'commitNativeRemoval', { ...owner, members, beforeCommit: 5 });
+      await s.call('prepare-members', 'prepareNativeRemovalMembers', { ...owner, members });
+      await s.call('read-prepared', 'nativeRemoval', owner);
+      await s.attempt('stage-preparing', 'stageNativeRemovalMember', { ...owner, sessionID: 'r3', inboxIDs: [], pendingIDs: [] });
+      await s.call('commit', 'commitNativeRemoval', { ...owner, members, beforeCommit: { $fn: 'noop' } });
+      await s.attempt('commit-again', 'commitNativeRemoval', { ...owner, members, beforeCommit: { $fn: 'noop' } });
+      await s.attempt('stage-other-owner', 'stageNativeRemovalMember', { ...owner, ownerID: 'intruder', sessionID: 'r3', inboxIDs: [], pendingIDs: [] });
+      await s.attempt('stage-not-member', 'stageNativeRemovalMember', { ...owner, sessionID: 'r1', inboxIDs: [], pendingIDs: [] });
+      await s.attempt('stage-ids-not-array', 'stageNativeRemovalMember', { ...owner, sessionID: 'r3', inboxIDs: 'm1', pendingIDs: [] });
+      await s.attempt('stage-invalid-id', 'stageNativeRemovalMember', { ...owner, sessionID: 'r3', inboxIDs: [], pendingIDs: [''] });
+      await s.attempt('ack-undisposed', 'acknowledgeNativeRemoval', { ...owner, sessionID: 'r3', inboxIDs: [], pendingIDs: [] });
+      await s.call('stage-r3', 'stageNativeRemovalMember', { ...owner, sessionID: 'r3', inboxIDs: ['msg_in_r3'], pendingIDs: [] });
+      await s.call('stage-r3-again', 'stageNativeRemovalMember', { ...owner, sessionID: 'r3', inboxIDs: ['msg_in_r3'], pendingIDs: [] });
+      await s.attempt('stage-r3-changed', 'stageNativeRemovalMember', { ...owner, sessionID: 'r3', inboxIDs: [], pendingIDs: [] });
+      await s.attempt('ack-r3-changed', 'acknowledgeNativeRemoval', { ...owner, sessionID: 'r3', inboxIDs: ['msg_in_r3'], pendingIDs: ['msg_pending'] });
+      await s.call('ack-r3', 'acknowledgeNativeRemoval', { ...owner, sessionID: 'r3', inboxIDs: ['msg_in_r3'], pendingIDs: [] });
+      await s.call('ack-r3-again', 'acknowledgeNativeRemoval', { ...owner, sessionID: 'r3', inboxIDs: ['msg_in_r3'], pendingIDs: [] });
+      await s.attempt('complete-early', 'completeNativeRemoval', owner);
+      await s.attempt('complete-other-owner', 'completeNativeRemoval', { ...owner, ownerID: 'intruder' });
+      for (const id of ['r2', 'r5']) {
+        await s.call(`stage-${id}`, 'stageNativeRemovalMember', { ...owner, sessionID: id, inboxIDs: [], pendingIDs: [] });
+        await s.call(`ack-${id}`, 'acknowledgeNativeRemoval', { ...owner, sessionID: id, inboxIDs: [], pendingIDs: [] });
+      }
+      await s.call('complete', 'completeNativeRemoval', owner);
+      await s.call('complete-again', 'completeNativeRemoval', owner);
+      await s.call('removals', 'nativeRemovals', { directory });
+      await s.attempt('abandon-completed', 'abandonQuietNativeRemoval', owner);
+      // Quiet removal from a retention hold (`beginNativeRemoval`'s quietHold).
+      const retention = await s.call('hold-q1-retention', 'holdNativeAdmission', at({ sessionID: 'q1', ownerID: 'keeper', retentionInstanceID: 'ret-q' }));
+      const quiet = { id: retention.id, revision: retention.revision, retentionInstanceID: 'ret-q' };
+      await s.attempt('quiet-stale-revision', 'beginNativeRemoval', at({ rootSessionID: 'q1', ownerID: 'keeper', quietHold: { ...quiet, revision: quiet.revision + 1 } }));
+      await s.attempt('quiet-other-owner', 'beginNativeRemoval', at({ rootSessionID: 'q1', ownerID: 'stranger', quietHold: quiet }));
+      await s.attempt('quiet-other-instance', 'beginNativeRemoval', at({ rootSessionID: 'q1', ownerID: 'keeper', quietHold: { ...quiet, retentionInstanceID: 'ret-other' } }));
+      await s.attempt('quiet-unheld', 'beginNativeRemoval', at({ rootSessionID: 'r4', ownerID: 'keeper', quietHold: quiet }));
+      const quietIntent = await s.call('quiet-begin', 'beginNativeRemoval', at({ rootSessionID: 'q1', ownerID: 'keeper', quietHold: quiet }));
+      await s.attempt('abandon-other-owner', 'abandonQuietNativeRemoval', at({ intentID: quietIntent.id, ownerID: 'stranger' }));
+      await s.call('abandon', 'abandonQuietNativeRemoval', at({ intentID: quietIntent.id, ownerID: 'keeper' }));
+      await s.attempt('abandon-again', 'abandonQuietNativeRemoval', at({ intentID: quietIntent.id, ownerID: 'keeper' }));
+      await s.call('state-q1', 'nativeAdmissionState', at({ sessionID: 'q1' }));
+      await s.call('state-r3', 'nativeAdmissionState', at({ sessionID: 'r3' }));
+    },
+  },
+  {
+    name: 'segment-native-inherit',
+    description: 'Removal ownership recovered from a checkpoint ref (plan package L3h, second part): every refused proof (owner, checkpoint, object ID, source owner), a checkpoint ref that does not exist (the Git error), another object ID, the caller\'s own intents (0); then checkpoints of the ledger\'s own state tree: a member holding another controller\'s plain hold refused unless that controller is the source owner, a foreign live intent the checkpoint does not hold refused, and both intents adopted (2) once the checkpoint holds them, the settled plain holds released.',
+    fixture: async (stage) => { await writeProject(path.join(stage, 'project'), { size: 'tiny' }); },
+    async script(s) {
+      const directory = s.project;
+      const at = (extra) => ({ directory, ...extra });
+      const project = await s.call('project-directory', 'projectDirectory', { directory });
+      const gitDir = path.join(s.storage, createHash('sha256').update(project).digest('hex'), 'git');
+      // A checkpoint of the ledger's state tree as it stands (deterministic: no record of this ledger holds a time).
+      const checkpoint = async (name) => {
+        const tree = gitIn(gitDir, ['--git-dir', gitDir, 'rev-parse', 'refs/devryan/state^{tree}']).toString().trim();
+        await s.fs.write(path.join(gitDir, `refs/devryan/migration/${name}/state`), `${tree}\n`);
+        return tree;
+      };
+      await s.call('register-p1', 'registerNativeSession', at({ sessionID: 'p1' }));
+      await s.call('register-p2', 'registerNativeSession', at({ sessionID: 'p2', parentID: 'p1' }));
+      await s.call('register-p3', 'registerNativeSession', at({ sessionID: 'p3' }));
+      const proof = (checkpointID, sourceOID, extra = {}) => at({ ownerID: 'adopter', checkpointID, sourceOID, ...extra });
+      const zero = '0'.repeat(40);
+      await s.attempt('recover-null', 'recoverNativeRemovalOwnership', null);
+      await s.attempt('recover-bad-owner', 'recoverNativeRemovalOwnership', { ...proof('cp-0', zero), ownerID: '' });
+      await s.attempt('recover-bad-checkpoint', 'recoverNativeRemovalOwnership', proof('', zero));
+      await s.attempt('recover-bad-oid', 'recoverNativeRemovalOwnership', proof('cp-0', 'not-an-oid'));
+      await s.attempt('recover-no-oid', 'recoverNativeRemovalOwnership', at({ ownerID: 'adopter', checkpointID: 'cp-0' }));
+      await s.attempt('recover-bad-source-owner', 'recoverNativeRemovalOwnership', proof('cp-0', zero, { sourceOwnerID: '' }));
+      await s.attempt('recover-missing-ref', 'recoverNativeRemovalOwnership', proof('cp-0', zero));
+      // The previous owner's intent on p1 (with its child), two plain holds on p2 beside the removal hold.
+      const intent = await s.call('begin-p1', 'beginNativeRemoval', at({ rootSessionID: 'p1', ownerID: 'previous' }));
+      const members = [{ id: 'p1', parentID: null, directory }, { id: 'p2', parentID: 'p1', directory }];
+      await s.call('commit-p1', 'commitNativeRemoval', at({ intentID: intent.id, ownerID: 'previous', members, beforeCommit: { $fn: 'noop' } }));
+      await s.call('hold-p2-previous', 'holdNativeAdmission', at({ sessionID: 'p2', ownerID: 'previous' }));
+      await s.call('hold-p2-stranger', 'holdNativeAdmission', at({ sessionID: 'p2', ownerID: 'stranger' }));
+      const first = await checkpoint('cp-1');
+      await s.attempt('recover-wrong-oid', 'recoverNativeRemovalOwnership', proof('cp-1', zero));
+      await s.call('recover-own', 'recoverNativeRemovalOwnership', { ...proof('cp-1', first), ownerID: 'previous' });
+      await s.attempt('recover-unsettled', 'recoverNativeRemovalOwnership', proof('cp-1', first));
+      // p3's intent after the checkpoint: foreign and absent from it.
+      await s.call('begin-p3', 'beginNativeRemoval', at({ rootSessionID: 'p3', ownerID: 'other' }));
+      await s.attempt('recover-foreign-absent', 'recoverNativeRemovalOwnership', proof('cp-1', first, { sourceOwnerID: 'stranger' }));
+      const second = await checkpoint('cp-2');
+      await s.call('recover', 'recoverNativeRemovalOwnership', proof('cp-2', second, { sourceOwnerID: 'stranger' }));
+      await s.call('read-p1-intent', 'nativeRemoval', at({ intentID: intent.id }));
+      await s.call('removals', 'nativeRemovals', { directory });
+      await s.call('state-p2', 'nativeAdmissionState', at({ sessionID: 'p2' }));
+      await s.call('recover-again', 'recoverNativeRemovalOwnership', proof('cp-2', second, { sourceOwnerID: 'stranger' }));
+    },
+  },
+  {
+    name: 'segment-native-shell',
+    description: 'Background shell jobs (plan package L3h, second part): a job bound to a claimed process lease and refused (invalid fields, an empty or oversized command, an unknown lease, a control lease, another call, a held session, a reverted generation, another command, a pointer of another lease), its notice bound and refused (no job, another notice, an item delivery without a hash, a hash that is not hex, a delivery that is neither queue nor steer, another hash), delivery refused before publication and made after it, then the shell continuation acknowledged after every refusal (no delivered notice, another generation, an invalid assistant ID, another user message).',
+    fixture: async (stage) => { await writeProject(path.join(stage, 'project'), { size: 'tiny' }); },
+    async script(s) {
+      const directory = s.project;
+      const at = (extra) => ({ directory, ...extra });
+      await s.call('prompt', 'registerPrompt', at({ sessionID: 's1', userMessageID: 'u1' }));
+      const lease = await s.call('begin', 'begin', at({ sessionID: 's1', userMessageID: 'u1', messageID: 'u1-assistant', callID: 'c1', kind: 'process' }));
+      await s.call('claim', 'claimLease', at({ token: lease.token, kind: 'process' }));
+      const control = await s.call('control:begin', 'begin', at({ sessionID: 's1', userMessageID: 'u1', messageID: 'u1-assistant', callID: 'c2', kind: 'control' }));
+      await s.call('control:claim', 'claimLease', at({ token: control.token, kind: 'control' }));
+      const job = at({ token: lease.token, jobID: 'job1', sessionID: 's1', messageID: 'u1-assistant', callID: 'c1' });
+      await s.attempt('bind-null', 'bindNativeShellJob', null);
+      await s.attempt('bind-invalid', 'bindNativeShellJob', { ...job, jobID: '', command: 'npm run dev' });
+      await s.attempt('bind-no-command', 'bindNativeShellJob', { ...job, command: '' });
+      await s.attempt('bind-number-command', 'bindNativeShellJob', { ...job, command: 7 });
+      await s.attempt('bind-long-command', 'bindNativeShellJob', { ...job, command: 'x'.repeat(1024 * 1024 + 1) });
+      await s.attempt('bind-unknown-lease', 'bindNativeShellJob', { ...job, token: 'no-such-lease', command: 'npm run dev' });
+      await s.attempt('bind-control', 'bindNativeShellJob', { ...job, token: control.token, callID: 'c2', command: 'npm run dev' });
+      await s.attempt('bind-other-call', 'bindNativeShellJob', { ...job, callID: 'c9', command: 'npm run dev' });
+      const hold = await s.call('hold', 'holdNativeAdmission', at({ sessionID: 's1', ownerID: 'holder' }));
+      await s.attempt('bind-held', 'bindNativeShellJob', { ...job, command: 'npm run dev' });
+      await s.call('release', 'releaseNativeAdmission', at({ sessionID: 's1', ownerID: 'holder', holdID: hold.id, expectedRevision: hold.revision }));
+      await s.call('bind', 'bindNativeShellJob', { ...job, command: 'npm run dev' });
+      await s.call('bind-again', 'bindNativeShellJob', { ...job, command: 'npm run dev' });
+      await s.attempt('bind-other-command', 'bindNativeShellJob', { ...job, command: 'npm test' });
+      await s.attempt('bind-other-job', 'bindNativeShellJob', { ...job, jobID: 'job2', command: 'npm run dev' });
+      const notice = at({ sessionID: 's1', jobID: 'job1', notificationID: 'msg_notice_1' });
+      await s.attempt('notice-invalid', 'bindNativeShellNotification', { ...notice, notificationID: '' });
+      await s.attempt('notice-no-job', 'bindNativeShellNotification', { ...notice, jobID: 'job9' });
+      await s.attempt('notice-delivery-alone', 'bindNativeShellNotification', { ...notice, itemDelivery: 'queue' });
+      await s.attempt('notice-hash-not-hex', 'bindNativeShellNotification', { ...notice, itemHash: 'z'.repeat(64), itemDelivery: 'queue' });
+      await s.attempt('notice-hash-number', 'bindNativeShellNotification', { ...notice, itemHash: 7, itemDelivery: 'queue' });
+      await s.attempt('notice-bad-delivery', 'bindNativeShellNotification', { ...notice, itemHash: 'c'.repeat(64), itemDelivery: 'later' });
+      await s.call('notice', 'bindNativeShellNotification', { ...notice, itemHash: 'c'.repeat(64), itemDelivery: 'queue' });
+      await s.call('notice-again', 'bindNativeShellNotification', { ...notice, itemHash: 'c'.repeat(64), itemDelivery: 'queue' });
+      await s.call('notice-plain', 'bindNativeShellNotification', notice);
+      await s.attempt('notice-other-hash', 'bindNativeShellNotification', { ...notice, itemHash: 'd'.repeat(64), itemDelivery: 'queue' });
+      await s.attempt('notice-other-delivery', 'bindNativeShellNotification', { ...notice, itemHash: 'c'.repeat(64), itemDelivery: 'steer' });
+      await s.attempt('notice-other', 'bindNativeShellNotification', { ...notice, notificationID: 'msg_notice_2' });
+      await s.attempt('deliver-early', 'acknowledgeNativeShellCompletion', notice);
+      await s.attempt('deliver-other-notice', 'acknowledgeNativeShellCompletion', { ...notice, notificationID: 'msg_notice_2' });
+      await s.attempt('deliver-no-job', 'acknowledgeNativeShellCompletion', { ...notice, jobID: 'job9' });
+      await s.call('defer-shell', 'deferNativeContinuation', at({ sessionID: 's1', operation: 'shell.complete:job1' }));
+      const { revision } = await s.call('state', 'nativeAdmissionState', at({ sessionID: 's1' }));
+      const continued = at({ sessionID: 's1', operation: 'shell.complete:job1', userMessageID: 'msg_notice_1', assistantMessageID: 'msg_assistant', expectedRevision: revision });
+      await s.attempt('ack-shell-undelivered', 'acknowledgeNativeContinuation', continued);
+      await s.fs.append(path.join(lease.workingDirectory, 'src/m0/f0.js'), '// shell output\n');
+      await s.terminate(lease);
+      await s.call('finish', 'finish', at({ token: lease.token }));
+      await s.call('deliver', 'acknowledgeNativeShellCompletion', notice);
+      await s.call('deliver-again', 'acknowledgeNativeShellCompletion', notice);
+      await s.attempt('ack-shell-bad-assistant', 'acknowledgeNativeContinuation', { ...continued, assistantMessageID: '' });
+      await s.attempt('ack-shell-other-message', 'acknowledgeNativeContinuation', { ...continued, userMessageID: 'msg_other' });
+      await s.call('ack-shell', 'acknowledgeNativeContinuation', continued);
+      await s.call('job', 'nativeShellJob', at({ sessionID: 's1', jobID: 'job1' }));
+      await s.call('cleanup', 'cleanupLease', at({ token: lease.token }));
+      await s.call('control:finish', 'finish', at({ token: control.token }));
+      // Another lease of the session: the job's pointer names the first.
+      const other = await s.call('other:begin', 'begin', at({ sessionID: 's1', userMessageID: 'u1', messageID: 'u1-assistant', callID: 'c3', kind: 'process' }));
+      await s.call('other:claim', 'claimLease', at({ token: other.token, kind: 'process' }));
+      await s.attempt('bind-pointer-other', 'bindNativeShellJob', { ...job, token: other.token, callID: 'c3', command: 'npm run dev' });
+      await s.terminate(other);
+      await s.call('other:finish', 'finish', at({ token: other.token }));
+      await s.call('other:cleanup', 'cleanupLease', at({ token: other.token }));
+      // Reverted: the session's generation moves past the published lease's.
+      const revert = await s.call('revert:prepare', 'prepareRevert', at({ sessionID: 's1', messageID: 'u1' }));
+      await s.call('revert:settle', 'settleRevert', at({ transactionID: revert.id, commit: true }));
+      await s.attempt('bind-reverted', 'bindNativeShellJob', { ...job, jobID: 'job3', command: 'npm run dev' });
+      await s.call('defer-shell-again', 'deferNativeContinuation', at({ sessionID: 's1', operation: 'shell.complete:job1' }));
+      const after = await s.call('state-after', 'nativeAdmissionState', at({ sessionID: 's1' }));
+      await s.attempt('ack-shell-reverted', 'acknowledgeNativeContinuation', { ...continued, expectedRevision: after.revision });
+      await s.call('continuations', 'nativeContinuations', at({ sessionID: 's1' }));
+    },
+  },
+  {
+    name: 'segment-direct',
+    description: 'Direct receipts one at a time (plan package L3h, second part): admission refused (invalid scope, a provisional boundary, a reverted boundary, a held session, a reverting session, a cancelled call, a call already started) and granted; finishes refused (invalid scope, token, generation and fingerprint, an untrusted effect, a cancelled call, another generation, a token already used by a lease, a reverting session), made with a reviewed effect, retried after a lost response (the same receipt), and refused for another fingerprint.',
+    fixture: async (stage) => { await writeProject(path.join(stage, 'project'), { size: 'tiny' }); },
+    async script(s) {
+      const directory = s.project;
+      const scope = (session, user, call, extra = {}) => ({ directory, sessionID: session, userMessageID: user, messageID: `${user}-assistant`, callID: call, ...extra });
+      const token = (n) => `00000000-0000-4000-8000-${String(n).padStart(12, '0')}`;
+      const finishOf = (base, n, extra = {}) => ({ ...base, token: token(n), generation: 0, executionFingerprint: 'd'.repeat(64), ...extra });
+      await s.attempt('admit-null', 'admitDirect', null);
+      await s.attempt('finish-null', 'finishDirect', null);
+      await s.attempt('admit-invalid', 'admitDirect', scope('s1', 'u1', ''));
+      await s.call('prompt-u1', 'registerPrompt', { directory, sessionID: 's1', userMessageID: 'u1' });
+      const direct = scope('s1', 'u1', 'd1');
+      const { generation } = await s.call('admit', 'admitDirect', direct);
+      await s.attempt('finish-invalid-scope', 'finishDirect', finishOf(scope('s1', 'u1', ''), 1));
+      await s.attempt('finish-invalid-token', 'finishDirect', finishOf(direct, 1, { token: 'not-a-token' }));
+      await s.attempt('finish-invalid-generation', 'finishDirect', finishOf(direct, 1, { generation: 0.5 }));
+      await s.attempt('finish-invalid-fingerprint', 'finishDirect', finishOf(direct, 1, { executionFingerprint: 'D'.repeat(64) }));
+      await s.attempt('finish-untrusted-effect', 'finishDirect', finishOf(direct, 1, { effect: { tool: 'bash', origin: 'native' } }));
+      await s.attempt('finish-other-generation', 'finishDirect', finishOf(direct, 1, { generation: generation + 1 }));
+      const read = { kind: 'native', id: 'opencode.tool.read', manifestDigest: 'b'.repeat(64), capabilities: ['read'] };
+      await s.call('finish', 'finishDirect', finishOf(direct, 1, { generation, effect: { tool: 'read', origin: read, reviewedOrigin: read } }));
+      await s.call('finish-retried', 'finishDirect', finishOf(direct, 1, { generation, effect: { tool: 'read', origin: read, reviewedOrigin: read } }));
+      await s.attempt('finish-other-fingerprint', 'finishDirect', finishOf(direct, 1, { generation, executionFingerprint: 'e'.repeat(64) }));
+      await s.attempt('finish-other-token', 'finishDirect', finishOf(direct, 2, { generation }));
+      await s.attempt('admit-started', 'admitDirect', direct);
+      await s.call('lease', 'leaseForCall', { directory, sessionID: 's1', callID: 'd1' });
+      await s.call('receipt', 'executionReceipt', { directory, token: token(1) });
+      // A call whose lease exists (begun): the finish answers capture_identity_mismatch.
+      await s.call('begin-c1', 'begin', scope('s1', 'u1', 'c1', { kind: 'control' }));
+      await s.attempt('finish-leased', 'finishDirect', finishOf(scope('s1', 'u1', 'c1'), 3, { generation }));
+      await s.call('cancel-d2', 'cancelUnstartedCall', { directory, sessionID: 's1', messageID: 'u1-assistant', callID: 'd2' });
+      await s.attempt('admit-cancelled', 'admitDirect', scope('s1', 'u1', 'd2'));
+      await s.attempt('finish-cancelled', 'finishDirect', finishOf(scope('s1', 'u1', 'd2'), 4, { generation }));
+      await s.call('reserve-u2', 'reservePromptBoundary', { directory, sessionID: 's1', userMessageID: 'u2', fingerprint: 'a'.repeat(64), candidateHash: 'b'.repeat(64) });
+      await s.attempt('admit-provisional', 'admitDirect', scope('s1', 'u2', 'd3'));
+      const hold = await s.call('hold', 'holdNativeAdmission', { directory, sessionID: 's1', ownerID: 'holder' });
+      await s.attempt('admit-held', 'admitDirect', scope('s1', 'u1', 'd4'));
+      await s.call('release', 'releaseNativeAdmission', { directory, sessionID: 's1', ownerID: 'holder', holdID: hold.id, expectedRevision: hold.revision });
+      // A child under a reverting parent: the lineage walk refuses it.
+      await s.call('register-k1', 'registerChild', { directory, sessionID: 'k1', parentID: 's1', parentCallID: 'd1' });
+      await s.call('prompt-k1', 'registerPrompt', { directory, sessionID: 'k1', userMessageID: 'ku1', parentID: 's1' });
+      await s.call('direct-k1', 'finishDirect', finishOf(scope('k1', 'ku1', 'kd1'), 5));
+      await s.call('admit-k1', 'admitDirect', scope('k1', 'ku1', 'kd2'));
+      const revert = await s.call('revert-k1:prepare', 'prepareRevert', { directory, sessionID: 'k1', messageID: 'ku1' });
+      await s.attempt('admit-k1-reverting', 'admitDirect', scope('k1', 'ku1', 'kd2'));
+      await s.attempt('finish-k1-reverting', 'finishDirect', finishOf(scope('k1', 'ku1', 'kd2'), 6));
+      await s.call('revert-k1:settle', 'settleRevert', { directory, transactionID: revert.id, commit: true });
+      await s.attempt('admit-k1-reverted', 'admitDirect', scope('k1', 'ku1', 'kd3'));
+      await s.attempt('finish-k1-reverted', 'finishDirect', finishOf(scope('k1', 'ku1', 'kd3'), 7));
+      await s.call('outcomes', 'executionOutcomes', { directory, sessionID: 's1', calls: [{ messageID: 'u1-assistant', callID: 'd1' }] });
+    },
+  },
+  {
+    name: 'segment-direct-batch',
+    description: 'Direct finishes issued together (plan package L3h, second part): one batch per signal, committed once, each member staged in its own call\'s context, a refused member leaving the others committed (its staged rows and sequence rolled back), and a batch behind a locked call.',
+    concurrent: true,
+    fixture: async (stage) => { await writeProject(path.join(stage, 'project'), { size: 'tiny' }); },
+    async script(s) {
+      const directory = s.project;
+      const scope = (call) => ({ directory, sessionID: 's1', userMessageID: 'u1', messageID: 'u1-assistant', callID: call });
+      const token = (n) => `00000000-0000-4000-8000-${String(n).padStart(12, '0')}`;
+      const finishOf = (call, n, extra = {}) => ({ ...scope(call), token: token(n), generation: 0, executionFingerprint: 'd'.repeat(64), ...extra });
+      await s.call('prompt', 'registerPrompt', { directory, sessionID: 's1', userMessageID: 'u1' });
+      const grep = { kind: 'native', id: 'opencode.tool.grep', manifestDigest: 'c'.repeat(64), capabilities: ['read'] };
+      await s.parallel([['finish-a', 'finishDirect', finishOf('a', 1)], ['finish-b', 'finishDirect', finishOf('b', 2)], ['finish-c', 'finishDirect', finishOf('c', 3, { effect: { tool: 'grep', origin: grep, reviewedOrigin: grep } })]]);
+      await s.parallel([['finish-d', 'finishDirect', finishOf('d', 4)], ['finish-bad', 'finishDirect', finishOf('e', 5, { effect: { tool: 'bash', origin: 'native' } })], ['finish-f', 'finishDirect', finishOf('f', 6)]]);
+      await s.parallel([['finish-a-again', 'finishDirect', finishOf('a', 1)], ['finish-b-other', 'finishDirect', finishOf('b', 9)]]);
+      await s.call('outcomes', 'executionOutcomes', { directory, sessionID: 's1', calls: ['a', 'b', 'c', 'd', 'e', 'f'].map((call) => ({ messageID: 'u1-assistant', callID: call })) });
+      await s.call('leases', 'activeLeases', { directory });
+    },
+  },
+  {
     name: 'segment-compaction',
     description: 'Maintenance of a ledger older hosts wrote: inline baselines become markers (in batches under the owner lock, with the 64-document yield), stored closures are reduced (format 1 and fenced, the complexity rewritten), a cycle is refused and left, a minimal document is read and kept, both stamps are written, then packing; a second pass finds the stamps.',
     fixture: compactionFixture,
@@ -953,15 +1296,37 @@ function refusedCalls(run, labels) {
  * varies (the concurrent scenario's prefix, JavaScript against JavaScript at
  * cut 22: `ls-tree -r -l -z` 12 or 13, 3 of 6 replays). The rule follows from
  * the recording (where the cut stands), never from the candidate.
+ *
+ * `concurrent` (a recording whose calls are issued together): a whole-tree
+ * listing (`ls-tree -r -l -z <tree>`, no pathspec) of a tree the same run
+ * already listed is not counted; every other command, and each tree's first
+ * listing, still is. The store keeps a process-wide cache of the last two
+ * whole listings (`session-changes-store.js` `indexed`, `store.rs`
+ * `LISTINGS`); whether a tree's second read finds it there depends on
+ * which listings of the calls in flight came in between, an I/O completion
+ * order both implementations leave free (D30). JavaScript against itself
+ * after the cut, no native process involved: 13 against 12 and 12 against
+ * 13 at cut 1, 10 against 9 at cut 8, in 3 of 12 replays, every extra
+ * listing a tree that run had listed before (L3h report, part 2, section 0).
  */
-export function gitCommands(census) {
-  const counts = new Map();
+export function gitCommands(census, { concurrent = false } = {}) {
+  const counts = new Map(), listed = new Set();
   for (const args of census) {
     if (args.includes('cat-file')) continue;
+    if (concurrent && wholeListing(args)) {
+      if (listed.has(args.at(-1))) continue;
+      listed.add(args.at(-1));
+    }
     const key = args.filter((word) => !word.startsWith('/') && !/^[0-9a-f]{40}([0-9a-f]{24})?$/.test(word)).map((word) => word.replace(/[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}/g, '<id>')).join(' ');
     counts.set(key, (counts.get(key) ?? 0) + 1);
   }
   return Object.fromEntries([...counts].sort(([a], [b]) => (a < b ? -1 : a > b ? 1 : 0)));
+}
+
+/** Whether `args` is a whole-tree listing: `ls-tree -r -l -z <tree>` with no pathspec (the store's `indexed` and `records`). */
+export function wholeListing(args) {
+  const at = args.indexOf('ls-tree');
+  return at >= 0 && args.length === at + 5 && args[at + 1] === '-r' && args[at + 2] === '-l' && args[at + 3] === '-z' && /^[0-9a-f]{40}([0-9a-f]{24})?$/.test(args[at + 4]);
 }
 
 /** The state ref's history of a run, as the commits it made (for concurrent scenarios). */
@@ -1019,7 +1384,7 @@ export async function segmentReplay({ workspace, recording, fixture, cut, implem
   const reproduced = compared.differences.filter((difference) => shared(difference) && / in run A\b/.test(difference.where)).map((difference) => `${difference.where.replace(/ in run A\b/, '')}: ${JSON.stringify(difference.detail)}`);
   const differences = compared.differences.filter((difference) => !shared(difference));
   // The same Git processes where the JavaScript makes them (but `cat-file`).
-  const commandsA = gitCommands(reference.census), commandsB = gitCommands(candidate.census);
+  const commandsA = gitCommands(reference.census, { concurrent }), commandsB = gitCommands(candidate.census, { concurrent });
   for (const key of new Set([...Object.keys(commandsA), ...Object.keys(commandsB)])) {
     if ((commandsA[key] ?? 0) !== (commandsB[key] ?? 0)) differences.push({ category: 'git', where: `git ${key}`, detail: `${commandsA[key] ?? 0} in the reference run, ${commandsB[key] ?? 0} in run B` });
   }
