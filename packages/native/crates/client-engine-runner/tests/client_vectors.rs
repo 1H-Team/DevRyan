@@ -12,6 +12,8 @@
 //! The families with a module port (`WITHOUT_VECTORS`) have no vectors yet: a
 //! vector record holds no effects and the generators' V8 arm runs no port, so
 //! their calls are judged on the product recordings only (`rust-runner.mjs`).
+//! The reducer (package C3) is one: it calls the debug, abort-guard and revert
+//! ports, the injected callbacks and the clock on most events.
 
 use std::path::PathBuf;
 
@@ -114,7 +116,7 @@ fn expand(node: &Json, table: &[Json]) -> Json {
 /// Families without vectors, each for the reason the test checks: it calls a module port (`part-delta` and
 /// `message-fetch` log through `syncDebug`), whose effects a vector record does not hold. A family leaves this list
 /// when client-vectors.mjs writes its file.
-const WITHOUT_VECTORS: &[&str] = &["part-delta", "message-fetch"];
+const WITHOUT_VECTORS: &[&str] = &["part-delta", "message-fetch", "reducer"];
 
 #[test]
 fn every_ported_family_answers_its_vectors_as_v8() {

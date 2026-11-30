@@ -218,6 +218,14 @@ impl Obj {
         }
     }
 
+    /// The array's present members with their indices, in index order.
+    pub fn present_elements_indexed(&self) -> Vec<(u32, Value)> {
+        match &self.borrow().kind {
+            Kind::Array { elements, .. } => elements.present().map(|(index, value)| (index, value.clone())).collect(),
+            _ => Vec::new(),
+        }
+    }
+
     /// The array's length.
     pub fn array_len(&self) -> Option<u32> {
         match &self.borrow().kind {
@@ -349,6 +357,21 @@ impl Elements {
             present: self.present.range(start..end).map(|(index, value)| (index - start, value.clone())).collect(),
             len: end.saturating_sub(start),
         }
+    }
+
+    /// `array.splice(index, 0, value)` for `index <= length`: later members move up one place, holes with them;
+    /// false when the length would pass 2^32 - 1.
+    pub fn insert_at(&mut self, index: u32, value: Value) -> bool {
+        if u64::from(self.len) >= MAX_ARRAY_LENGTH {
+            return false;
+        }
+        let later = self.present.split_off(&index);
+        for (at, item) in later {
+            self.present.insert(at + 1, item);
+        }
+        self.present.insert(index, value);
+        self.len = self.len.max(index) + 1;
+        true
     }
 
     /// `array.splice(index, 1)` for `index < length`: later members move down one place, holes with them.

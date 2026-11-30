@@ -6,7 +6,11 @@
 //! timer or module state. The first eleven have no port either, so a call
 //! makes no other observable; `part-delta` and `message-fetch` log through
 //! the debug port `syncDebug` (a port object: a member read, then a port
-//! call, both effects of the call's group).
+//! call, both effects of the call's group). The `reducer` (package C3) calls
+//! module ports (the abort guard, the committed revert resends, the debug
+//! log), the callbacks the caller hands in (injected ports), reads the clock
+//! (`Date.now`, an effect answered with the step's time) and keeps a memo
+//! keyed by object identity in its instance.
 
 pub mod live_aggregate;
 pub mod materialization;
@@ -15,9 +19,11 @@ pub mod message_order;
 pub mod native_cursor_text;
 pub mod optimistic;
 pub mod part_delta;
+pub mod reducer;
 pub mod revert_transactions;
 pub mod sanitize;
 pub mod session_diff_stats;
+pub mod session_record;
 pub mod session_working;
 pub mod tool_output;
 pub mod tool_status;
@@ -67,6 +73,17 @@ pub struct Family {
     pub ports: &'static [&'static str],
     /// The module state bindings the port keeps (the port map's `moduleState.bindings`, exactly these).
     pub module_state: &'static [&'static str],
+    /// The functions the test hands in that the port map makes ports (its `injected` items, exactly these).
+    pub injected: &'static [Injected],
+}
+
+/// An injected port: the function an entry's argument holds (at `key` of the object at `arg`) is the port `name`.
+#[derive(Debug, PartialEq, Eq)]
+pub struct Injected {
+    pub entry: &'static str,
+    pub arg: usize,
+    pub key: &'static str,
+    pub name: &'static str,
 }
 
 impl Family {
@@ -94,6 +111,7 @@ const fn pure(name: &'static str, exports: &'static [&'static str], call: Call) 
         make: Make::Stateless(call),
         ports: &[],
         module_state: &[],
+        injected: &[],
     }
 }
 
@@ -112,6 +130,14 @@ pub const FAMILIES: &[Family] = &[
     pure("materialization", materialization::EXPORTS, materialization::call),
     with_debug_port("part-delta", part_delta::EXPORTS, part_delta::call),
     with_debug_port("message-fetch", message_fetch::EXPORTS, message_fetch::call),
+    Family {
+        name: "reducer",
+        exports: reducer::EXPORTS,
+        make: Make::Stateful(reducer::instance),
+        ports: reducer::PORTS,
+        module_state: &[],
+        injected: reducer::INJECTED,
+    },
 ];
 
 /// A family without module state whose one module port is the debug log `syncDebug` (`sync/debug.ts`).
@@ -122,6 +148,7 @@ const fn with_debug_port(name: &'static str, exports: &'static [&'static str], c
         make: Make::Stateless(call),
         ports: &["syncDebug"],
         module_state: &[],
+        injected: &[],
     }
 }
 

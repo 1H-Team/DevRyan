@@ -514,6 +514,229 @@ pub const PLANTS: &[Plant] = &[
     plant("toy-relay-settle-one-hop-early", "toy-relay", "the settle chain logs one job early"),
     plant("toy-relay-tally-stateless", "toy-relay", "the call counter is not kept between calls"),
     plant("toy-relay-pair-swapped", "toy-relay", "pair returns its two port answers in the other order"),
+    plant(
+        "reducer-activity-first-user-message",
+        "reducer",
+        "the latest user activity keeps the first visible user message's time, not the largest",
+    ),
+    plant(
+        "reducer-activity-goes-back",
+        "reducer",
+        "a user message older than the recorded activity still moves the activity (the >= guard dropped)",
+    ),
+    plant(
+        "reducer-archived-kept",
+        "reducer",
+        "session.updated for an archived session keeps it in the list like any update",
+    ),
+    plant(
+        "reducer-assistant-never-normalized",
+        "reducer",
+        "assistant parts are never normalized (shouldNormalizeAssistantPart always false)",
+    ),
+    plant(
+        "reducer-created-total-not-counted",
+        "reducer",
+        "session.created of a new root session leaves sessionTotal as it was",
+    ),
+    plant(
+        "reducer-dedupe-field-not-consumed",
+        "reducer",
+        "a delta keeps its field in __dedupeNextDeltaFields instead of consuming it",
+    ),
+    plant(
+        "reducer-dedupe-fields-dropped",
+        "reducer",
+        "a part snapshot never marks fields for delta de-duplication",
+    ),
+    plant(
+        "reducer-deleted-todo-callback-skipped",
+        "reducer",
+        "session.deleted does not call onSetSessionTodo(id, undefined)",
+    ),
+    plant(
+        "reducer-delta-resolver-ignored",
+        "reducer",
+        "message.part.delta never asks resolveSessionIDForMessage (a skipped callback)",
+    ),
+    plant(
+        "reducer-delta-sanitize-skipped",
+        "reducer",
+        "a text delta is never normalized as assistant text",
+    ),
+    plant(
+        "reducer-diff-always-changed",
+        "reducer",
+        "session.diff writes even an equivalent diff list (identity lost)",
+    ),
+    plant(
+        "reducer-empty-parts-kept",
+        "reducer",
+        "removing the last part keeps an empty list instead of deleting the message's entry",
+    ),
+    plant(
+        "reducer-error-guard-kept",
+        "reducer",
+        "session.error does not clear the abort guard (a skipped port call)",
+    ),
+    plant(
+        "reducer-final-tool-not-preserved",
+        "reducer",
+        "a final tool part is replaced by a later non-final snapshot",
+    ),
+    plant(
+        "reducer-global-connected-ignored",
+        "reducer",
+        "server.connected gives null instead of a refresh",
+    ),
+    plant(
+        "reducer-hidden-activity-kept",
+        "reducer",
+        "removing a message a revert hides does not recompute user activity",
+    ),
+    plant(
+        "reducer-hidden-message-kept",
+        "reducer",
+        "message.updated for a message a revert hides inserts it instead of removing it",
+    ),
+    plant(
+        "reducer-longer-local-dropped",
+        "reducer",
+        "a stale streaming snapshot replaces the longer local text",
+    ),
+    plant("reducer-lsp-callback-skipped", "reducer", "lsp.updated does not call onLoadLsp"),
+    plant(
+        "reducer-materialization-session-dropped",
+        "reducer",
+        "the materialization request has no sessionID member",
+    ),
+    plant(
+        "reducer-message-parts-not-normalized",
+        "reducer",
+        "an assistant message update never normalizes its stored parts",
+    ),
+    plant(
+        "reducer-new-turn-guard-kept",
+        "reducer",
+        "a user message that advances the turn does not clear the abort guard",
+    ),
+    plant(
+        "reducer-optimistic-kept",
+        "reducer",
+        "a server part does not replace the optimistic part of its type",
+    ),
+    plant(
+        "reducer-project-replaced",
+        "reducer",
+        "applyGlobalProject replaces a known project instead of merging it into the stored one",
+    ),
+    plant(
+        "reducer-provisional-before-normalize",
+        "reducer",
+        "the provisional message (its clock read) is made before the part is normalized (effect order)",
+    ),
+    plant(
+        "reducer-provisional-clock-always",
+        "reducer",
+        "the provisional message always takes Date.now(), never the part's start time (a wrong clock use)",
+    ),
+    plant(
+        "reducer-provisional-not-inserted",
+        "reducer",
+        "a live part of an unknown message creates no provisional message",
+    ),
+    plant("reducer-question-rejected-ignored", "reducer", "question.rejected leaves the question in place"),
+    plant(
+        "reducer-refresh-directory",
+        "reducer",
+        "server.instance.disposed calls onRefresh with the event's directory instead of \"\"",
+    ),
+    plant("reducer-removed-message-parts-kept", "reducer", "message.removed keeps the message's parts"),
+    plant(
+        "reducer-request-appended",
+        "reducer",
+        "a new permission or question is appended instead of inserted by id",
+    ),
+    plant(
+        "reducer-resend-revert-kept",
+        "reducer",
+        "a session whose committed revert resend is in flight keeps its revert marker (the port's answer ignored)",
+    ),
+    plant(
+        "reducer-retry-attempt-ignored",
+        "reducer",
+        "retry statuses that differ only by attempt count as equal",
+    ),
+    plant("reducer-search-reversed", "reducer", "the binary search goes the wrong way on a miss"),
+    plant(
+        "reducer-skipped-part-unlogged",
+        "reducer",
+        "a skipped part type is not logged (a skipped debug call)",
+    ),
+    plant(
+        "reducer-stale-message-parts-kept",
+        "reducer",
+        "session.deleted keeps the parts keyed by the session's message ids",
+    ),
+    plant(
+        "reducer-status-unfiltered",
+        "reducer",
+        "session.status bypasses the abort guard filter (a skipped port call)",
+    ),
+    plant(
+        "reducer-summary-memo-off",
+        "reducer",
+        "the session summary memo is never read: a fresh copy each time (identity lost)",
+    ),
+    plant("reducer-todo-callback-skipped", "reducer", "todo.updated does not call onSetSessionTodo"),
+    plant("reducer-tokens-ignored", "reducer", "message token payloads never count as a change"),
+    plant("reducer-total-unclamped", "reducer", "sessionTotal may go below zero"),
+    plant("reducer-trim-ignores-active", "reducer", "trimSessions evicts a session with a live status"),
+    plant(
+        "reducer-trim-pops-newest",
+        "reducer",
+        "trimSessions evicts from the end of the list instead of the front",
+    ),
+    plant("reducer-unchanged-debug-skipped", "reducer", "an unchanged message update is not logged"),
+    plant(
+        "reducer-vcs-keeps-record",
+        "reducer",
+        "vcs.branch.updated keeps the record's other members (default_branch)",
+    ),
+    plant("reducer-cursor-error-title-meaningful", "reducer", "a cursor-acp error title is no placeholder"),
+    plant(
+        "reducer-equal-records-differ",
+        "reducer",
+        "session records never compare equal (identity lost, no-op updates write)",
+    ),
+    plant(
+        "reducer-invalid-lifecycle-kept",
+        "reducer",
+        "the decode boundary keeps invalid lifecycle values",
+    ),
+    plant(
+        "reducer-lifecycle-not-merged",
+        "reducer",
+        "an accepted session record does not keep the stored record's lifecycle facts",
+    ),
+    plant("reducer-older-session-accepted", "reducer", "an older session record is accepted as current"),
+    plant(
+        "reducer-title-not-preserved",
+        "reducer",
+        "a placeholder title replaces the stored meaningful title",
+    ),
+    plant("reducer-viewed-unread", "reducer", "the viewed lifecycle timestamp is never read"),
+    plant(
+        "runner-clock-step-now",
+        "runner",
+        "a clock read gets the step's time instead of the recording's value",
+    ),
+    plant("runner-clock-unrecorded", "runner", "a clock read makes no effect"),
+    plant(
+        "runner-injected-wrong-name",
+        "runner",
+        "every injected callback is taken for the port onRefresh",
+    ),
 ];
 
 #[cfg(test)]
@@ -535,6 +758,8 @@ mod tests {
         ("materialization", include_str!("families/materialization.rs")),
         ("part-delta", include_str!("families/part_delta.rs")),
         ("message-fetch", include_str!("families/message_fetch.rs")),
+        ("reducer", include_str!("families/reducer.rs")),
+        ("reducer", include_str!("families/session_record.rs")),
         ("toy-relay", include_str!("toys.rs")),
         ("js", include_str!("js/string.rs")),
         ("js", include_str!("js/number.rs")),

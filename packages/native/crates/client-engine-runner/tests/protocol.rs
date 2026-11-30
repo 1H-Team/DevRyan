@@ -30,20 +30,21 @@ fn hello_names_protocol_5_and_the_families_it_implements() {
     assert_eq!(hello.get("protocol"), Some(&Json::Number(5.0)));
     let families = hello.get("families").and_then(Json::as_array).expect("families");
     assert!(families.contains(&Json::str("tool-status")) && families.contains(&Json::str("optimistic")));
-    assert!(!families.contains(&Json::str("reducer")));
+    assert!(families.contains(&Json::str("reducer")));
+    assert!(!families.contains(&Json::str("abort-guard")));
     assert_eq!(lines[1], r#"{"id":2,"ok":true}"#);
 }
 
 #[test]
 fn a_family_it_does_not_implement_is_refused_as_not_ported() {
     let lines = run(&[
-        r#"{"id":1,"op":"open","unit":7,"family":{"name":"reducer","entries":[],"injected":[],"ports":[]}}"#,
+        r#"{"id":1,"op":"open","unit":7,"family":{"name":"abort-guard","entries":[],"injected":[],"ports":[]}}"#,
         r#"{"id":2,"op":"case","unit":7}"#,
     ]);
     let refused = answer(&lines[0]);
     assert_eq!(refused.get("ok"), Some(&Json::Bool(false)));
     assert_eq!(refused.get("notPorted"), Some(&Json::Bool(true)));
-    assert!(refused.text("error").unwrap().contains("family reducer is not ported to Rust"));
+    assert!(refused.text("error").unwrap().contains("family abort-guard is not ported to Rust"));
     assert!(answer(&lines[1]).text("error").unwrap().contains("unit 7 is not open"));
 }
 
@@ -409,4 +410,136 @@ fn message_fetch_normalizes_fetched_text_through_the_debug_port_and_builds_its_e
         r#"{"$dr":"class","name":"Error","error":{"name":"Error","message":"session.messages failed (503): down"},"value":{"status":503}}"#
     );
     assert_eq!(step(&lines[9]).get("returns"), Some(&Json::Number(0.0)), "a limit between 0 and 1 is 0");
+}
+
+/// The reducer's descriptor as the port map gives it (ports by export, the four callbacks injected at argument 2).
+fn open_reducer(injected: &str) -> String {
+    format!(
+        r#"{{"id":1,"op":"open","unit":1,"family":{{"name":"reducer","entries":[{{"export":"applyDirectoryEvent","draft":0}}],"injected":{injected},"ports":[{{"module":"/x/debug.ts","export":"syncDebug","name":"module:debug.ts#syncDebug"}},{{"module":"/x/guard.ts","export":"clearAbortGuard","name":"module:guard.ts#clearAbortGuard"}},{{"module":"/x/guard.ts","export":"filterSessionStatusThroughAbortGuard","name":"module:guard.ts#filterSessionStatusThroughAbortGuard"}},{{"module":"/x/revert.ts","export":"isCommittedRevertResendInFlight","name":"module:revert.ts#isCommittedRevertResendInFlight"}}]}},"plants":[]}}"#
+    )
+}
+
+const REDUCER_INJECTED: &str = r#"[{"entry":"applyDirectoryEvent","arg":2,"key":"onRefresh","name":"onRefresh"},{"entry":"applyDirectoryEvent","arg":2,"key":"onLoadLsp","name":"onLoadLsp"},{"entry":"applyDirectoryEvent","arg":2,"key":"onSetSessionTodo","name":"onSetSessionTodo"},{"entry":"applyDirectoryEvent","arg":2,"key":"resolveSessionIDForMessage","name":"resolveSessionIDForMessage"}]"#;
+
+/// A step of `applyDirectoryEvent(draft, event, callbacks)` with this env.
+fn reducer_step(id: u32, draft: &str, event: &str, callbacks: &str, env: &str, now: u32) -> String {
+    format!(
+        r#"{{"id":{id},"op":"step","unit":1,"step":{{"input":{{"kind":"call","entry":"applyDirectoryEvent","args":[{draft},{event},{callbacks}],"now":{now}}},"env":{env},"bind":[]}}}}"#
+    )
+}
+
+fn effects_of(end: &str) -> (Json, Vec<Json>) {
+    let replayed = answer(end).get("replayed").cloned().expect("replayed");
+    let effects = replayed.get("groups").and_then(Json::as_array).unwrap()[0]
+        .get("effects")
+        .and_then(Json::as_array)
+        .unwrap()
+        .to_vec();
+    (replayed, effects)
+}
+
+#[test]
+fn an_injected_callback_is_a_port_of_its_step_and_the_descriptor_must_name_exactly_the_injected_ports() {
+    // todo.updated calls `callbacks.onSetSessionTodo(sessionID, todos)`: the function the test handed in is the
+    // injected port, its call a port effect named as the port map names it, answered from the env.
+    let todo = reducer_step(
+        3,
+        r#"{"todo":{}}"#,
+        r#"{"type":"todo.updated","properties":{"sessionID":"s","todos":{"$dr":"id","n":4,"value":[]}}}"#,
+        r#"{"onSetSessionTodo":{"$dr":"function","name":"onSetSessionTodo"}}"#,
+        r#"[{"kind":"port","port":"onSetSessionTodo","call":1,"answer":{"$dr":"undefined"}}]"#,
+        1,
+    );
+    let lines = run(&[
+        &open_reducer(REDUCER_INJECTED),
+        r#"{"id":2,"op":"case","unit":1}"#,
+        &todo,
+        r#"{"id":4,"op":"end","unit":1}"#,
+    ]);
+    assert_eq!(answer(&lines[0]).get("ok"), Some(&Json::Bool(true)), "{}", lines[0]);
+    let (replayed, effects) = effects_of(&lines[3]);
+    assert_eq!(replayed.get("halt"), Some(&Json::Null), "{}", lines[3]);
+    assert_eq!(effects.len(), 1);
+    assert_eq!(effects[0].text("port").as_deref(), Some("onSetSessionTodo"));
+    let args = effects[0].get("args").and_then(Json::as_array).unwrap();
+    assert_eq!(args[0], Json::str("s"));
+    assert!(args[1].is_tag("ref") || args[1].is_tag("id"), "the todos are the draft's object: {:?}", args[1]);
+    let step = &replayed.get("steps").and_then(Json::as_array).unwrap()[0];
+    assert_eq!(step.get("returns"), Some(&Json::Bool(true)));
+    let callbacks = &step.get("input").and_then(|input| input.get("args")).and_then(Json::as_array).unwrap()[2];
+    let mut written = Vec::new();
+    devryan_client_engine_runner::json::write(callbacks, &mut written);
+    assert!(
+        String::from_utf8(written).unwrap().contains(r#"{"$dr":"function","name":"onSetSessionTodo"}"#),
+        "the arguments keep the test's function as the test passed it"
+    );
+
+    // An object where the port map has a callback (a port object) is not delivered: the case halts unplaced.
+    let object = reducer_step(
+        3,
+        r#"{"todo":{}}"#,
+        r#"{"type":"todo.updated","properties":{"sessionID":"s","todos":[]}}"#,
+        r#"{"onSetSessionTodo":{}}"#,
+        "[]",
+        1,
+    );
+    let lines = run(&[&open_reducer(REDUCER_INJECTED), r#"{"id":2,"op":"case","unit":1}"#, &object]);
+    assert_eq!(
+        answer(&lines[2]).get("halted").and_then(|halt| halt.text("check")).as_deref(),
+        Some("unplaced"),
+        "{}",
+        lines[2]
+    );
+
+    // The descriptor must give exactly the injected ports the Rust takes, each a key of an argument and nothing more.
+    let fewer = r#"[{"entry":"applyDirectoryEvent","arg":2,"key":"onRefresh","name":"onRefresh"}]"#;
+    let flagged = REDUCER_INJECTED.replacen(r#""name":"onRefresh"}"#, r#""name":"onRefresh","onlyFunction":true}"#, 1);
+    for (injected, why) in [("[]", "injected ports"), (fewer, "injected ports"), (flagged.as_str(), "other flags")] {
+        let lines = run(&[&open_reducer(injected)]);
+        let refused = answer(&lines[0]);
+        assert_eq!(refused.get("ok"), Some(&Json::Bool(false)), "{injected}");
+        assert!(refused.text("error").unwrap().contains(why), "{}", lines[0]);
+    }
+}
+
+#[test]
+fn a_clock_read_is_an_effect_answered_by_the_recording_s_read_or_else_the_step_s_time() {
+    // A live reasoning part of a message the draft does not hold: the provisional message takes `Date.now()` (the
+    // part has no start time), then the debug port logs that the message had no parts.
+    let draft = r#"{"message":{},"part":{},"session":[],"session_status":{},"session_user_activity":{},"revert_transaction":{}}"#;
+    let event = r#"{"type":"message.part.updated","properties":{"part":{"id":"p","messageID":"m","sessionID":"s","type":"reasoning"}}}"#;
+    let read = r#"{"kind":"read","port":"module:debug.ts#syncDebug","key":"reducer","value":{"$dr":"port","name":"module:debug.ts#syncDebug.reducer"}}"#;
+    let call = r#"{"kind":"port","port":"module:debug.ts#syncDebug.reducer.partUpdatedNoExistingParts","call":1,"answer":{"$dr":"undefined"}}"#;
+    for (env, created) in [
+        (format!(r#"[{{"kind":"clock","source":"Date.now","value":5}},{read},{call}]"#), 5.0),
+        (format!("[{read},{call}]"), 7.0),
+    ] {
+        let step = reducer_step(3, draft, event, r#"{"$dr":"undefined"}"#, &env, 7);
+        let lines = run(&[
+            &open_reducer(REDUCER_INJECTED),
+            r#"{"id":2,"op":"case","unit":1}"#,
+            &step,
+            r#"{"id":4,"op":"end","unit":1}"#,
+        ]);
+        let (replayed, effects) = effects_of(&lines[3]);
+        assert_eq!(replayed.get("halt"), Some(&Json::Null), "{}", lines[3]);
+        let kinds: Vec<String> = effects.iter().map(|effect| effect.text("kind").unwrap()).collect();
+        assert_eq!(kinds, ["clock", "read", "port"], "the clock read comes first, in the group's one list");
+        assert_eq!(effects[0].text("source").as_deref(), Some("Date.now"));
+        assert_eq!(effects[0].get("value"), Some(&Json::Number(created)), "{env}");
+        let step = &replayed.get("steps").and_then(Json::as_array).unwrap()[0];
+        let mut written = Vec::new();
+        devryan_client_engine_runner::json::write(step.get("after").unwrap(), &mut written);
+        let after = String::from_utf8(written).unwrap();
+        assert!(
+            after.contains(&format!(r#""created":{}"#, created as u32)),
+            "the provisional message's time is the clock's: {after}"
+        );
+        let returns = step.get("returns").unwrap();
+        assert_eq!(
+            returns.get("changed").or_else(|| returns.get("value").and_then(|value| value.get("changed"))),
+            Some(&Json::Bool(true)),
+            "{returns:?}"
+        );
+    }
 }

@@ -23,6 +23,7 @@ pub const TOYS: &[Family] = &[Family {
     make: Make::Stateful(relay_instance),
     ports: &["log"],
     module_state: &[],
+    injected: &[],
 }];
 
 fn relay_instance() -> Box<dyn Instance> {

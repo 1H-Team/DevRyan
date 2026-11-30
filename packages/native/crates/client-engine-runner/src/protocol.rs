@@ -21,7 +21,11 @@
 //! is a port object, whose member read is a `read` effect `{port, key,
 //! value}` answered by the group's next read of that member and whose member
 //! is a port function `<port>.<member>` when the group's next answer for it
-//! is a call of that (engine-ts.mjs `portObjectStub`); binds of effect slots
+//! is a call of that (engine-ts.mjs `portObjectStub`); a function the test
+//! hands in at an entry's argument key the port map makes an injected port
+//! is that port (its calls port effects under that name, engine-ts.mjs
+//! `deliverCall`); a clock read is a `clock` effect answered by the group's
+//! recorded read of that source, else the step's time; binds of effect slots
 //! (`effects.<i>.args`) name the group's i-th effect; continuations run once
 //! every member of the delivery that came `together` was delivered, in the
 //! order queued, and what
@@ -29,10 +33,11 @@
 //! module state) from case to case, as a module does in file order.
 //!
 //! What it refuses, loudly: a family it does not implement (`open`), a
-//! family whose descriptor gives it other ports than its Rust port calls,
-//! injected ports, a store, other module state, a planted TypeScript copy or
+//! family whose descriptor gives it other ports or injected ports than its
+//! Rust port takes, a store, other module state, a planted TypeScript copy or
 //! load-time port data (`open` fails), a `seed`, a promise as a port's answer,
-//! a call of a function no port declares, and any input but a call of an
+//! a call of a function no port declares, an object handed in where the port
+//! map has an injected port, and any input but a call of an
 //! export: a `new`, a `get`, a timer firing, a settle, a callback, an input
 //! nested in a port call (the step halts `unplaced`, which the replayer counts
 //! as inconclusive, never as reproduced).
@@ -142,6 +147,9 @@ struct Case {
     bind_failures: Vec<Json>,
     /// The case's port calls, counted as they are made.
     port_calls: u32,
+    /// The functions the test handed in that the port map makes injected ports, by object number: the port each
+    /// stands for (engine-ts.mjs deliverCall: a stub's port is the injected item's name, from that step on).
+    injected: HashMap<u64, Str>,
     /// What was made while no step of the case was open (what a continuation threw, uncaught).
     outside: Vec<Json>,
 }
@@ -216,11 +224,31 @@ impl Runner {
                 not_ported: true,
             };
         };
-        // The port map's descriptor must agree with what the Rust family is: exactly the module ports it calls, no
-        // injected port, no store, exactly the module state it keeps.
-        if descriptor.get("injected").and_then(Json::as_array).is_some_and(|items| !items.is_empty()) {
+        // The port map's descriptor must agree with what the Rust family is: exactly the module ports it calls,
+        // exactly the injected ports it takes (each a function at a key of an argument, no other flag), no store,
+        // exactly the module state it keeps.
+        let mut injected = Vec::new();
+        for item in descriptor.get("injected").and_then(Json::as_array).unwrap_or_default() {
+            let plain = matches!(item, Json::Object(members) if members.iter().all(|(key, _)| ["entry", "arg", "key", "name", "reason"].contains(&String::from_utf16_lossy(key).as_str())));
+            match (item.text("entry"), item.integer("arg"), item.text("key"), item.text("name")) {
+                (Some(entry), Some(arg), Some(key), Some(port)) if plain => injected.push((entry, arg, key, port)),
+                _ => {
+                    return fail(format!(
+                        "the port map gives {name} an injected port the Rust runner does not hand in (one without an entry, argument, key and name, or with other flags): the port map and the port disagree"
+                    ));
+                }
+            }
+        }
+        let mut wanted_injected: Vec<(String, i64, String, String)> = family
+            .injected
+            .iter()
+            .map(|item| (item.entry.to_owned(), item.arg as i64, item.key.to_owned(), item.name.to_owned()))
+            .collect();
+        wanted_injected.sort();
+        injected.sort();
+        if injected != wanted_injected {
             return fail(format!(
-                "the port map gives {name} injected ports, which its Rust port does not take: the port map and the port disagree"
+                "the port map gives {name} the injected ports {injected:?}, its Rust port takes {wanted_injected:?}: the port map and the port disagree"
             ));
         }
         let mut port_names = HashMap::new();
@@ -314,6 +342,7 @@ impl Runner {
             halt: None,
             bind_failures: Vec::new(),
             port_calls: 0,
+            injected: HashMap::new(),
             outside: Vec::new(),
         });
         Answer::Ok(vec![("between", Json::Array(Vec::new()))])
@@ -748,6 +777,51 @@ impl Host for CaseHost<'_, '_> {
         self.halt("unplaced", detail)
     }
 
+    fn injected(&mut self, function: &Obj) -> Option<Str> {
+        self.case.injected.get(&function.id()).cloned()
+    }
+
+    fn clock(&mut self, source: &str, now: Option<f64>) -> Result<Value, Halted> {
+        // engine-ts.mjs readClock takes the group's next clock item of that source; the other answers pass clock items
+        // over, so the first one of this source not yet taken is that one. A read the recording does not hold (the
+        // Rust reads where the TypeScript did not) gets the step's time, and its effect is still made, so the
+        // recording's effect list tells it apart.
+        let name: Str = source.encode_utf16().collect::<Vec<u16>>().into();
+        let group = &mut self.case.groups[self.group];
+        let found = (0..group.env.len()).find(|at| {
+            !group.used.contains(at)
+                && group.env[*at].text("kind").as_deref() == Some("clock")
+                && group.env[*at].get("source").and_then(Json::as_str) == Some(&name)
+        });
+        let value = match found {
+            Some(at) if !plant::on("runner-clock-step-now") => {
+                group.used.insert(at);
+                let tree = group.env[at].get("value").cloned().unwrap_or(Json::Null);
+                self.rebuild(&tree)?
+            }
+            Some(at) => {
+                group.used.insert(at);
+                Value::Number(now.unwrap_or(f64::NAN))
+            }
+            None => Value::Number(now.unwrap_or(f64::NAN)),
+        };
+        if !plant::on("runner-clock-unrecorded") {
+            let group = self.group;
+            self.case.groups[group].effects.push(Effect {
+                kind: "clock",
+                name_key: "source",
+                name,
+                call: None,
+                args: None,
+                key: None,
+                answer: None,
+                throws: None,
+                value: Some(snapshot(&value)),
+            });
+        }
+        Ok(value)
+    }
+
     fn draw(&mut self, source: &str) -> Result<Value, Halted> {
         let name: Str = source.encode_utf16().collect::<Vec<u16>>().into();
         let item = self.take("draw", &name, None)?;
@@ -870,6 +944,31 @@ fn deliver(
         }
     };
     case.records[index].args = Some(snapshot(&Value::Object(args)));
+    // Injected ports (engine-ts.mjs deliverCall): a function the test handed in at an entry's argument key the port
+    // map names is that port from this step on; an object handed in there (a port object) is not delivered.
+    for item in family.injected.iter().filter(|item| item.entry == entry) {
+        let holder = list.get(item.arg).cloned().unwrap_or(Value::Undefined);
+        let Value::Object(holder) = holder else { continue };
+        if holder.is_function() {
+            continue;
+        }
+        let key: Str = item.key.encode_utf16().collect::<Vec<u16>>().into();
+        let value = holder.borrow().props.get(&key).cloned();
+        match value {
+            Some(Value::Object(function)) if function.is_function() => {
+                let name = if plant::on("runner-injected-wrong-name") { "onRefresh" } else { item.name };
+                case.injected.insert(function.id(), name.encode_utf16().collect::<Vec<u16>>().into());
+            }
+            Some(Value::Object(_)) => {
+                unplaced(
+                    case,
+                    format!("an object handed in as the injected port {}, which the Rust runner does not deliver", item.name),
+                );
+                return;
+            }
+            _ => {}
+        }
+    }
     let draft = drafts.get(&entry).copied();
     let before = draft.map(|at| identity_paths(list.get(at).unwrap_or(&Value::Undefined)));
     let now = given.get("now").and_then(Json::as_f64);

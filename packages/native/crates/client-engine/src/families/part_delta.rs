@@ -194,7 +194,7 @@ fn concat(left: &[u16], right: &[u16]) -> Units {
 
 // ------------------------------------------------------------------ appendNonOverlappingDelta
 
-fn append_non_overlapping_delta(ctx: &mut Ctx<'_>, existing_value: &Value, delta: &Value, context: &Value) -> Js {
+pub(crate) fn append_non_overlapping_delta(ctx: &mut Ctx<'_>, existing_value: &Value, delta: &Value, context: &Value) -> Js {
     // `if (!existingValue || delta.length === 0) return (existingValue ?? "") + delta`
     if !truthy(existing_value) || strict_equals(&get(delta, "length", "delta.length")?, &Value::Number(0.0)) {
         return add(&or_empty(existing_value), delta);
@@ -709,7 +709,7 @@ fn append_streaming_output_delta(existing_value: &Value, delta: &Value) -> Js {
     add(&existing, delta)
 }
 
-fn append_streaming_field_delta(ctx: &mut Ctx<'_>, field: &Value, existing_value: &Value, delta: &Value) -> Js {
+pub(crate) fn append_streaming_field_delta(ctx: &mut Ctx<'_>, field: &Value, existing_value: &Value, delta: &Value) -> Js {
     if field.is_str("output") && !plant::on("part-delta-output-collapsed") {
         append_streaming_output_delta(existing_value, delta)
     } else {

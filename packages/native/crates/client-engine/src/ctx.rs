@@ -46,6 +46,12 @@ pub trait Host {
     fn call_port(&mut self, port: &Str, args: &[Value]) -> Result<Js, Halted>;
     /// Something the runner does not deliver (a call of a function no port declares): the case halts `unplaced`.
     fn refuse(&mut self, detail: String) -> Halted;
+    /// The port a function the test handed in stands for, when the port map makes it one (an injected port, package
+    /// C3: the reducer's callbacks); `None` for any other function. Asking is no effect.
+    fn injected(&mut self, function: &crate::js::Obj) -> Option<Str>;
+    /// A clock read (`source`: `Date.now`): a `clock` effect, its value the recording's next read of that source in
+    /// the group, else the step's `now` (the family is handed the step's time and never reads a clock of its own).
+    fn clock(&mut self, source: &str, now: Option<f64>) -> Result<Value, Halted>;
 }
 
 /// A continuation: a job the family queued (a promise reaction), run once the
@@ -206,6 +212,12 @@ impl<'a> Ctx<'a> {
             },
             _ => None,
         };
+        // A function the port map makes an injected port is that port, whatever name the codec gave it (engine-ts.mjs
+        // deliverCall: the stub's port is the injected item's name).
+        let port = match (port, callee) {
+            (Some(own), Value::Object(object)) if !self.jobs.halted => Some(self.host.injected(object).or(own)),
+            (port, _) => port,
+        };
         match port {
             Some(Some(port)) => self.hosted(|host| host.call_port(&port, args))?,
             Some(None) => {
@@ -218,6 +230,22 @@ impl<'a> Ctx<'a> {
             }
             None => Err(error("TypeError", &format!("client-engine: {expression} is not a function"))),
         }
+    }
+
+    /// `Date.now()`: a clock effect; the recording's value of that read, else the step's time.
+    pub fn date_now(&mut self) -> Js {
+        let now = self.now;
+        self.hosted(|host| host.clock("Date.now", now))
+    }
+
+    /// Stops the case: something this engine does not reproduce (the runner halts it `unplaced`, inconclusive, never
+    /// a pass). The family's code sees `undefined` thrown and unwinds.
+    pub fn refuse(&mut self, detail: String) -> Value {
+        if !self.jobs.halted {
+            self.host.refuse(detail);
+            self.jobs.halted = true;
+        }
+        Value::Undefined
     }
 
     /// Queues a microtask.
@@ -253,5 +281,13 @@ impl Host for NoHost {
 
     fn refuse(&mut self, _detail: String) -> Halted {
         Halted
+    }
+
+    fn injected(&mut self, _function: &crate::js::Obj) -> Option<Str> {
+        None
+    }
+
+    fn clock(&mut self, _source: &str, _now: Option<f64>) -> Result<Value, Halted> {
+        Err(Halted)
     }
 }
