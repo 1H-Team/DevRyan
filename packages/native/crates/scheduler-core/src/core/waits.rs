@@ -395,8 +395,10 @@ impl Sched {
             &signal,
             &watch.abort,
             Rc::new(move || {
-                let _ = (&w, &held, &abort_signal, abort_message);
-                refuse("the abort of a result collection or commit watch (no recorded case reaches it)");
+                // onAbort: `waiter.reject(signal.reason ?? new Error(message))`
+                if w.settle_watch(&held, Err(reason_or(&abort_signal, abort_message))).is_err() {
+                    refuse("a watch's abort whose settlement threw");
+                }
             }),
         );
         if let V::Num(ms) = timeout {
@@ -603,10 +605,6 @@ impl Sched {
     /// The waiters' rejection at shutdown (scheduler.js:3372-3388), with the one shutdown error: the task waiters, the
     /// collection waiters, the commit waiters, then the action waiters; each map cleared after.
     pub(super) fn reject_waiters_at_shutdown(&self, error: &V) -> R<()> {
-        let waiting = !self.task_waiters.borrow().is_empty() || self.waits.count() > 0;
-        if waiting {
-            refuse("shutdown rejecting pending waiters (no recorded case reaches it)");
-        }
         let tasks = self.task_waiters.borrow().values();
         for waiters in tasks {
             for waiter in waiters {

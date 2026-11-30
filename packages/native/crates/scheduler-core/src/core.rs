@@ -100,6 +100,11 @@ type Work = Rc<dyn Fn() -> P>;
 
 const ACTIVE_STATUSES: [&str; 2] = ["starting", "running"];
 const PERSISTENCE_STALL_MS: f64 = 300_000.0;
+/// scheduler.js:80-81.
+const IMPLEMENTATION_PROGRESS_GRACE_MS: f64 = 15.0 * 60_000.0;
+const IMPLEMENTATION_RENEW_WINDOW_MS: f64 = 10.0 * 60_000.0;
+/// `MANAGED_OPERATOR_STOP_UNCERTAIN_REASON` (contract.js:311).
+const MANAGED_OPERATOR_STOP_UNCERTAIN_REASON: &str = "Stop request outcome could not be confirmed";
 
 // ------------------------------------------------------------------ JavaScript helpers
 
@@ -661,6 +666,8 @@ pub struct Sched {
     deferred_dispatches: RefCell<OMap<(V, &'static str)>>,
     /// `acknowledgementPromises`: each pending acknowledgement's promise.
     acknowledgements: RefCell<OMap<P>>,
+    /// The action and identity of each pending acknowledgement (`acknowledgementPromises`' other two members).
+    acknowledging: RefCell<OMap<V>>,
     proofs: proofs::Proofs,
     after_commit: RefCell<Vec<Work>>,
     native_completion_active: RefCell<OMap<P>>,
@@ -760,12 +767,16 @@ impl Sched {
     }
 
     /// `holder[symbol]` for a symbol of the scheduler's own module, named by its description (protocol version 2's
-    /// tag `y`): read through the host for its objects; a plain object that crossed has no symbol key (one with a
-    /// symbol key crosses as a value the process cannot hold).
+    /// tag `y`): read through the host for its objects; a plain object that crossed holds its symbol-keyed data
+    /// members itself (protocol version 4's `y` members).
     fn member_symbol(&self, holder: &V, description: &str) -> V {
         match holder {
             V::Host(reference) if &*reference.kind == "port-object" || &*reference.kind == "options" => host::get_member_symbol(self.c, reference, description),
-            V::Obj(_) | V::Str(_) | V::Num(_) | V::Bool(_) => V::Undef,
+            V::Obj(object) => match &*object.0.body.borrow() {
+                crate::value::Body::Object(props) | crate::value::Body::Error { props, .. } => props.get_described(description).cloned().unwrap_or(V::Undef),
+                crate::value::Body::Array(_) => V::Undef,
+            },
+            V::Str(_) | V::Num(_) | V::Bool(_) => V::Undef,
             _ => refuse("a symbol-keyed member of a value the host holds"),
         }
     }
@@ -776,6 +787,15 @@ impl Sched {
             V::Host(reference) => host::call(self.c, reference, &args),
             V::Func(func) => (func.0.body)(args),
             _ => Err(V::error("TypeError", "function is not a function", Props::new())),
+        }
+    }
+
+    /// `f?.()`: `undefined` for a nullish `f`.
+    fn call_optional(&self, function: &V) -> R<V> {
+        if function.is_nullish() {
+            Ok(V::Undef)
+        } else {
+            self.call_fn(function, Vec::new())
         }
     }
 
@@ -936,6 +956,7 @@ impl Sched {
             runtime_unavailable: Cell::new(false),
             deferred_dispatches: RefCell::new(OMap::default()),
             acknowledgements: RefCell::new(OMap::default()),
+            acknowledging: RefCell::new(OMap::default()),
             proofs: proofs::Proofs::default(),
             after_commit: RefCell::new(Vec::new()),
             native_completion_active: RefCell::new(OMap::default()),
@@ -1853,7 +1874,7 @@ impl Sched {
     }
 
     /// `scheduleOperatorStopExpiry(task)` (scheduler.js:2158).
-    fn schedule_operator_stop_expiry(&self, task: &V) -> R<()> {
+    fn schedule_operator_stop_expiry(self: &Rc<Self>, task: &V) -> R<()> {
         let id = task_id(task);
         let timer = self.operator_stop_timers.borrow_mut().remove(&id);
         if let Some(timer) = timer {
@@ -1863,11 +1884,69 @@ impl Sched {
             return Ok(());
         }
         // scheduler.js:2161-2177: the stop is made uncertain, then the task interrupted, when it expires.
-        let callback = V::func("", |_| refuse("a pending operator stop's expiry that fires (no recorded case reaches it)"));
+        let request = task.get("operatorStop").get("requestId");
+        let (s, fired) = (self.clone(), id.clone());
+        let callback = V::func("", move |_| {
+            s.operator_stop_timers.borrow_mut().delete(&fired);
+            s.expire_operator_stop(fired.clone(), request.clone())?;
+            Ok(V::Undef)
+        });
         let requested = num(&task.get("operatorStop").get("requestedAt"), "requestedAt");
         let delay = js_max(0.0, requested + self.abort_timeout_ms - self.now()?);
         let timer = self.set_timer(callback, delay)?;
         self.operator_stop_timers.borrow_mut().set(id, timer);
+        Ok(())
+    }
+
+    /// The expiry of a pending stop (scheduler.js:2163-2175): `void runExclusive(…).then(async (current) => …)
+    /// .catch(() => logger.warn?.(…))`. The stop is made uncertain, then the task interrupted.
+    fn expire_operator_stop(self: &Rc<Self>, id: JsStr, request: V) -> R<()> {
+        let (inner, key, wanted) = (self.clone(), id.clone(), request.clone());
+        let operation: Op = Box::new(move || {
+            Ok(async_fn(async move {
+                let s = inner;
+                let current = s.tasks.borrow().get(&key);
+                let Some(current) = current else { return done(V::Null) };
+                if !contract::has_pending_operator_stop(&tree(&current)) || !current.get("operatorStop").get("requestId").same(&wanted) {
+                    return done(V::Null);
+                }
+                let stop = with(&current.get("operatorStop"), vec![("state", V::str("uncertain"))]);
+                let next = with(&current, vec![("operatorStop", stop)]);
+                s.commit_task_update_locked(current, next.clone(), true).await?; // await scheduler.js:2168
+                done(clone_task(&next))
+            }))
+        });
+        let exclusive = self.run_exclusive(operation)?;
+        let s = self.clone();
+        let settled = exclusive.then_ok(move |current: V| {
+            Ok(Resolution::Promise(async_fn(async move {
+                if current.is_nullish() || is_terminal(&current) {
+                    return done(V::Undef);
+                }
+                let result = V::object(vec![
+                    ("status", V::str("interrupted")),
+                    ("failureReason", V::str(MANAGED_OPERATOR_STOP_UNCERTAIN_REASON)),
+                    ("partial", current.get("partial")),
+                    ("recoverablePreview", current.get("recoverablePreview")),
+                    ("canonicalRefs", current.get("canonicalRefs")),
+                    ("resumable", V::Bool(current.get("childSessionId").truthy())),
+                ]);
+                s.finish_task_for_stop(task_id(&current), current.get("leaseToken"), result, "interrupted", request)
+                    .await?; // await scheduler.js:2171
+                done(V::Undef)
+            })))
+        });
+        let warned = self.clone();
+        let _ = settled.catch(move |_| {
+            // `() => logger.warn?.('…')`: one argument.
+            let warn = warned.member(&warned.logger, "warn");
+            let value = if warn.is_nullish() {
+                V::Undef
+            } else {
+                warned.call_fn(&warn, vec![V::str("[ManagedOrchestration] Pending stop outcome could not be resolved")])?
+            };
+            Ok(Resolution::Value(value))
+        });
         Ok(())
     }
 
@@ -2301,7 +2380,7 @@ impl Sched {
             let operation: Op = Box::new(move || {
                 let inner = inner.clone();
                 Ok(async_fn(async move {
-                    let next = inner.prepare_submission_locked(input, None).await?; // await scheduler.js:2552
+                    let next = inner.prepare_submission_locked(input, None, V::Undef).await?; // await scheduler.js:2552
                     if !inner.tasks.borrow().has(&task_id(&next)) {
                         inner.commit_new_task_locked(next.clone()).await?; // await scheduler.js:2553
                     }
@@ -2314,17 +2393,19 @@ impl Sched {
         })))
     }
 
-    /// `prepareSubmissionLocked(input)` (scheduler.js:2416-2535), with no signal and no authorize hook.
-    /// `automatic` is `input[AUTO_RESUME_SUBMISSION]` (`{ taskId, generation }`), which only the scheduler's own
+    /// `prepareSubmissionLocked(input, { authorize })` (scheduler.js:2416-2535), with no signal; `authorize` is
+    /// `undefined` for a host's submission (one with a hook is refused there) and the acknowledgement's own hook for
+    /// a follow-up (`actionOptions.authorize`). `automatic` is `input[AUTO_RESUME_SUBMISSION]` (`{ taskId, generation }`), which only the scheduler's own
     /// follow-ups carry; those follow-ups (`internal`) may also carry what a host submission is refused for.
-    fn prepare_submission_locked(self: &Rc<Self>, input: V, internal: Option<V>) -> P {
+    fn prepare_submission_locked(self: &Rc<Self>, input: V, internal: Option<V>, authorize: V) -> P {
         let s = self.clone();
         async_fn(async move {
             s.assert_dispatch_open()?; // scheduler.js:2417
             if !matches!(input, V::Obj(_)) {
                 refuse("a submission whose input is not a plain object");
             }
-            wait(V::Undef).await?; // await scheduler.js:2419 (`authorize?.()` is undefined)
+            let authorized = s.call_optional(&authorize)?;
+            wait(authorized).await?; // await scheduler.js:2419 (`authorize?.()`)
             s.assert_dispatch_open()?; // scheduler.js:2420
             s.assert_not_removing(&input)?; // scheduler.js:2421
             let index = index_key(&input.get("rootSessionId"), &input.get("idempotencyKey"));
@@ -2504,7 +2585,8 @@ impl Sched {
             record.set("timeoutAt", or("timeoutAt", V::Null));
             record.set("recoveryLineageId", or("recoveryLineageId", V::Null));
             let next = V::from_tree(&pol(contract::create_managed_task_record(&tree(&V::from_props(record))))?);
-            wait(V::Undef).await?; // await scheduler.js:2532 (`authorize?.()` is undefined)
+            let authorized = s.call_optional(&authorize)?;
+            wait(authorized).await?; // await scheduler.js:2532 (`authorize?.()`)
             s.assert_dispatch_open()?; // scheduler.js:2533
             done(next)
         })
@@ -3064,6 +3146,7 @@ impl Sched {
             s.cancellation_promises.borrow_mut().clear();
             s.cancellation_owners.borrow_mut().clear();
             s.acknowledgements.borrow_mut().clear();
+            s.acknowledging.borrow_mut().clear();
             s.handoff_locks.borrow_mut().clear();
             s.claims.borrow_mut().clear();
             let inner = s.clone();
@@ -3150,11 +3233,19 @@ impl Sched {
                     let renew = previous.get("status").is_str("running")
                         && !previous.get("readOnly").truthy()
                         && (previous.get("agent").is_str("fixer") || previous.get("agent").is_str("designer"))
-                        && matches!(timeout, V::Num(t) if t.is_finite() && t > at && t - at <= 10.0 * 60_000.0)
+                        && !inner.cancellation_promises.borrow().has(&id)
+                        && matches!(timeout, V::Num(t) if t.is_finite() && t > at && t - at <= IMPLEMENTATION_RENEW_WINDOW_MS)
                         && matches!((&progress_at, &since), (V::Num(p), V::Num(s)) if p.is_finite() && *p >= *s && *p <= at && at - *p <= 60_000.0);
-                    let timeout_changed = false;
+                    let mut timeout_changed = false;
                     if renew {
-                        refuse("an implementation deadline renewed by progress (scheduler.js:1336-1339), which no recorded case reaches yet");
+                        // scheduler.js:1339-1341
+                        let (V::Num(timeout), V::Num(progress_at)) = (&timeout, &progress_at) else {
+                            unreachable!("checked above")
+                        };
+                        let renewed = js_max(*timeout, progress_at + IMPLEMENTATION_PROGRESS_GRACE_MS);
+                        next.set("timeoutAt", V::Num(renewed));
+                        timeout_changed = renewed != *timeout;
+                        changed = changed || timeout_changed;
                     }
                     if changed {
                         let next = V::from_props(next);
@@ -3352,20 +3443,36 @@ impl Sched {
             .await;
             let decision = match attempt {
                 Ok(decision) => decision,
-                Err(_) => refuse("a launch admission hook that failed (its warning; no recorded case reaches it)"),
+                Err(error) => {
+                    s.warn(
+                        "[ManagedOrchestration] Launch admission hook failed; admitting",
+                        V::object(vec![("taskId", task.get("taskId")), ("error", V::Str(error_message(&error)))]),
+                    )?;
+                    return admit();
+                }
             };
             if !decision.truthy() || decision.type_of() != "object" || !s.member(&decision, "admit").same(&V::Bool(false)) {
                 return admit();
             }
-            let reason = s.member(&decision, "reason");
-            if !(reason.is_str("capacity") || reason.is_str("system_pressure")) {
-                refuse("a launch admission hook's unknown reason (its warning; no recorded case reaches it)");
+            // Each `decision.reason` and `decision.limit` is its own read, as the JavaScript reads them.
+            let known = |reason: &V| reason.is_str("capacity") || reason.is_str("system_pressure");
+            if !known(&s.member(&decision, "reason")) {
+                s.warn(
+                    "[ManagedOrchestration] Launch admission hook returned an unknown reason; admitting",
+                    V::object(vec![("taskId", task.get("taskId")), ("reason", s.member(&decision, "reason"))]),
+                )?;
+                return admit();
             }
-            let limit = s.member(&decision, "limit");
-            let limit = match limit {
-                V::Num(n) if reason.is_str("capacity") && n.is_finite() && n.fract() == 0.0 && n.abs() <= 9_007_199_254_740_991.0 && n >= 1.0 => limit,
-                _ => V::Null,
+            let safe = |value: &V| matches!(value, V::Num(n) if n.is_finite() && n.fract() == 0.0 && n.abs() <= 9_007_199_254_740_991.0);
+            let limit = if s.member(&decision, "reason").is_str("capacity")
+                && safe(&s.member(&decision, "limit"))
+                && matches!(s.member(&decision, "limit"), V::Num(n) if n >= 1.0)
+            {
+                s.member(&decision, "limit")
+            } else {
+                V::Null
             };
+            let reason = s.member(&decision, "reason");
             let retry = match s.member(&decision, "retryInMs") {
                 V::Num(ms) if ms.is_finite() => js_min(60_000.0, js_max(1_000.0, ms.trunc())),
                 _ => 5_000.0,
@@ -3391,8 +3498,25 @@ impl Sched {
         self.finish_task_owned(id, lease, result, fallback, None)
     }
 
+    /// finishTask with `expectedStopRequestId` (scheduler.js:1138-1139): the settlement of a pending stop's expiry.
+    fn finish_task_for_stop(self: &Rc<Self>, id: JsStr, lease: V, result: V, fallback: &'static str, request: V) -> P {
+        self.finish_task_with(id, lease, result, fallback, None, request)
+    }
+
     /// finishTask with its settlement owner (a cancellation's).
     fn finish_task_owned(self: &Rc<Self>, id: JsStr, lease: V, result: V, fallback: &'static str, owner: Option<Rc<cancel::CancelOwner>>) -> P {
+        self.finish_task_with(id, lease, result, fallback, owner, V::Null)
+    }
+
+    fn finish_task_with(
+        self: &Rc<Self>,
+        id: JsStr,
+        lease: V,
+        result: V,
+        fallback: &'static str,
+        owner: Option<Rc<cancel::CancelOwner>>,
+        expected_stop: V,
+    ) -> P {
         let s = self.clone();
         async_fn(async move {
             if s.shut_down.get() {
@@ -3401,7 +3525,7 @@ impl Sched {
             let changed = Rc::new(Cell::new(false));
             let inner = s.clone();
             let flag = changed.clone();
-            let operation: Op = Box::new(move || Ok(inner.finish_task_locked(id, lease, result, fallback, flag, owner)));
+            let operation: Op = Box::new(move || Ok(inner.finish_task_locked(id, lease, result, fallback, flag, (owner, expected_stop))));
             s.run_exclusive(operation)?.await?; // await scheduler.js:1134
             if changed.get() && !s.recovering.get() {
                 s.clone().pump().await?; // await scheduler.js:1186
@@ -3418,13 +3542,20 @@ impl Sched {
         result: V,
         fallback: &'static str,
         changed: Rc<Cell<bool>>,
-        settlement: Option<Rc<cancel::CancelOwner>>,
+        // The settlement owner (a cancellation's) and `expectedStopRequestId` (a pending stop's expiry).
+        (settlement, expected_stop): (Option<Rc<cancel::CancelOwner>>, V),
     ) -> P {
         let s = self.clone();
         async_fn(async move {
             let previous = s.tasks.borrow().get(&id);
             let Some(previous) = previous else { return done(V::Undef) };
             if is_terminal(&previous) || !previous.get("leaseToken").same(&lease) {
+                return done(V::Undef);
+            }
+            // scheduler.js:1138-1139
+            if !matches!(expected_stop, V::Null)
+                && (!previous.get("operatorStop").get_opt("requestId").same(&expected_stop) || !previous.get("operatorStop").get("state").is_str("uncertain"))
+            {
                 return done(V::Undef);
             }
             if contract::has_pending_operator_stop(&tree(&previous)) {

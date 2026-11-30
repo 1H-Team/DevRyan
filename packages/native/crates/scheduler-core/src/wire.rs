@@ -1,4 +1,4 @@
-//! The process candidate's protocol (`devryan-scheduler-candidate`, version 3;
+//! The process candidate's protocol (`devryan-scheduler-candidate`, version 4;
 //! `scripts/scheduler-conformance/process-candidate.mjs` is its other side and
 //! says what each message means): one JSON object per line on stdin and
 //! stdout, values tagged under `$`, objects named by ids that both sides keep
@@ -17,10 +17,10 @@ use std::rc::Rc;
 
 use devryan_js_layer::js::{self, JsObject, JsStr, Value};
 
-use crate::value::{Body, HostRef, Obj, ObjData, Props, V};
+use crate::value::{Body, HostRef, Obj, ObjData, Props, SymbolName, V};
 
 pub const PROTOCOL: &str = "devryan-scheduler-candidate";
-pub const PROTOCOL_VERSION: f64 = 3.0;
+pub const PROTOCOL_VERSION: f64 = 4.0;
 
 thread_local! {
     static IO: RefCell<Option<Io>> = const { RefCell::new(None) };
@@ -159,6 +159,27 @@ fn props_tree(props: &Props, seen: &mut HashSet<i64>) -> Value {
     )
 }
 
+/// An object's members on the wire: `p`, and `y` (protocol version 4) when it holds symbol-keyed ones.
+fn members_tree(props: &Props, seen: &mut HashSet<i64>) -> Vec<(&'static str, Value)> {
+    let mut fields = vec![("p", props_tree(props, seen))];
+    if !props.symbols.is_empty() {
+        let pairs = props
+            .symbols
+            .iter()
+            .map(|(name, value)| {
+                let (form, text) = match name {
+                    SymbolName::WellKnown(text) => ("wellKnown", text),
+                    SymbolName::Registered(text) => ("key", text),
+                    SymbolName::Described(text) => ("description", text),
+                };
+                Value::Array(vec![tag("y", vec![(form, Value::String(text.clone()))]), encode_in(value, seen)])
+            })
+            .collect();
+        fields.push(("y", Value::Array(pairs)));
+    }
+    fields
+}
+
 /// A value on the wire.
 pub fn encode(value: &V) -> Value {
     encode_in(value, &mut HashSet::new())
@@ -209,7 +230,11 @@ fn encode_in(value: &V, seen: &mut HashSet<i64>) -> Value {
             object.0.dirty.set(false);
             let body = object.0.body.borrow();
             match &*body {
-                Body::Object(props) => tag("o", vec![("id", Value::Number(id as f64)), ("p", props_tree(props, seen))]),
+                Body::Object(props) => {
+                    let mut fields = vec![("id", Value::Number(id as f64))];
+                    fields.extend(members_tree(props, seen));
+                    tag("o", fields)
+                }
                 Body::Array(items) => {
                     let items = items.clone();
                     drop(body);
@@ -221,15 +246,15 @@ fn encode_in(value: &V, seen: &mut HashSet<i64>) -> Value {
                         ],
                     )
                 }
-                Body::Error { class, message, props } => tag(
-                    "e",
-                    vec![
+                Body::Error { class, message, props } => {
+                    let mut fields = vec![
                         ("id", Value::Number(id as f64)),
                         ("cls", Value::string(class)),
                         ("message", Value::String(message.clone())),
-                        ("p", props_tree(props, seen)),
-                    ],
-                ),
+                    ];
+                    fields.extend(members_tree(props, seen));
+                    tag("e", fields)
+                }
             }
         }
     }
@@ -250,6 +275,28 @@ fn decode_props(tree: &Value) -> Props {
             fatal("a member that is no pair")
         };
         props.set_js(key.clone(), decode(item));
+    }
+    // `y` (protocol version 4): symbol-keyed own data members, each `[symbol tag, value]`.
+    for pair in get(tree, "y").as_array().unwrap_or(&[]) {
+        let [key, item] = pair.as_array().unwrap_or(&[]) else {
+            fatal("a symbol-keyed member that is no pair")
+        };
+        let named = |form: &str| match get(key, form) {
+            Value::String(text) => Some(text.clone()),
+            _ => None,
+        };
+        let name = if text(key, "$") != "y" {
+            fatal("a symbol-keyed member whose key is no symbol tag")
+        } else if let Some(text) = named("wellKnown") {
+            SymbolName::WellKnown(text)
+        } else if let Some(text) = named("key") {
+            SymbolName::Registered(text)
+        } else if let Some(text) = named("description") {
+            SymbolName::Described(text)
+        } else {
+            fatal("a symbol tag that names no symbol")
+        };
+        props.symbols.push((name, decode(item)));
     }
     props
 }

@@ -135,7 +135,7 @@ impl Sched {
     // -------------------------------------------------------------- owner keys and hooks
 
     /// `ownerKeyFor(rootSessionId)` (scheduler.js:745).
-    fn owner_key_for(&self, root: &V) -> V {
+    pub(super) fn owner_key_for(&self, root: &V) -> V {
         self.resume.owner_keys.borrow().get(&js_str(root)).unwrap_or_else(|| V::str(""))
     }
 
@@ -218,7 +218,7 @@ impl Sched {
         Ok(())
     }
 
-    fn clear_provider_probe_locked(&self, provider: &V, owner: &V, task: &V) -> R<()> {
+    pub(super) fn clear_provider_probe_locked(&self, provider: &V, owner: &V, task: &V) -> R<()> {
         if let Some(breaker) = self.breaker(provider, owner) {
             let mut breaker = breaker.borrow_mut();
             if breaker.probing.as_ref().is_some_and(|(probing, _)| probing.same(task)) {

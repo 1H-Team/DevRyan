@@ -10,7 +10,7 @@
 // posted the child's next line, which it takes with `receiveMessageOnPort`.
 // Every wait has a deadline and names what it waited for.
 //
-// The protocol (`devryan-scheduler-candidate`, version 3) is one JSON object
+// The protocol (`devryan-scheduler-candidate`, version 4) is one JSON object
 // per line, in both directions. A request carries `t` (to the process) or `q`
 // (from it); its answer is `{ r }`. Either side may make requests of the other
 // while it waits for an answer, so a request is answered only after the
@@ -66,9 +66,12 @@
 // symbol, `key`: a registered symbol's key, `description`: a symbol of the
 // scheduler's own module, named by its description as the recording names it;
 // a symbol with none of these cannot cross), `x` a value the process cannot
-// hold (`id`, `what`).
+// hold (`id`, `what`). An object `o` may also carry `y`: its own enumerable
+// data members keyed by a symbol, each `[symbol tag y, value]` (an object with
+// a symbol key that cannot be named, or not enumerable, crosses as `x`).
 // Version 2 added the host's `abort`, the tag `G` and the tag `y`; version 3
-// the `hops` of `continue-after` and `continue-now`.
+// the `hops` of `continue-after` and `continue-now`; version 4 the `y`
+// members of an object.
 // An object keeps one id for good (the host's negative, the process's
 // positive), so identity crosses both ways; content crosses whole each time
 // and is written into the one live object in place.
@@ -76,7 +79,7 @@ import { MessageChannel, receiveMessageOnPort, Worker } from 'node:worker_thread
 import { ReplayInputError } from './candidate.mjs';
 
 export const PROTOCOL = 'devryan-scheduler-candidate';
-export const PROTOCOL_VERSION = 3;
+export const PROTOCOL_VERSION = 4;
 const WORKER_URL = new URL('./process-worker.mjs', import.meta.url);
 const DEFAULT_DEADLINE_MS = 60_000;
 const RealProxy = Proxy;
@@ -260,13 +263,17 @@ export function createProcessCandidate({ host, names, rawOf, clock, sites = null
     const prototype = getPrototypeOf(value);
     if (prototype !== Object.prototype && prototype !== null) return opaque(value, prototype?.constructor?.name ?? 'object');
     const members = [];
+    const symbolMembers = [];
     for (const key of Reflect.ownKeys(value)) {
-      if (typeof key !== 'string') return opaque(value, 'object with a symbol key');
+      const named = typeof key === 'string' ? null : symbolTag(key);
+      if (typeof key !== 'string' && named === null) return opaque(value, 'object with a symbol key');
       const descriptor = getOwnPropertyDescriptor(value, key);
       if (!('value' in descriptor)) return opaque(value, 'object with an accessor');
-      members.push([key, encode(descriptor.value, seen)]);
+      if (named === null) members.push([key, encode(descriptor.value, seen)]);
+      else if (!descriptor.enumerable) return opaque(value, 'object with a symbol key');
+      else symbolMembers.push([named, encode(descriptor.value, seen)]);
     }
-    return { $: 'o', id, p: members };
+    return symbolMembers.length ? { $: 'o', id, p: members, y: symbolMembers } : { $: 'o', id, p: members };
   }
 
   function opaque(value, what) {
@@ -317,6 +324,7 @@ export function createProcessCandidate({ host, names, rawOf, clock, sites = null
         let object = byId.get(wire.id);
         if (!object) object = register({}, wire.id); else for (const key of Reflect.ownKeys(object)) delete object[key];
         for (const [key, item] of wire.p) object[key] = decode(item, construction);
+        for (const [key, item] of wire.y ?? []) object[memberKey(key)] = decode(item, construction);
         return object;
       }
       case 'e': {
@@ -416,6 +424,15 @@ export function createProcessCandidate({ host, names, rawOf, clock, sites = null
     inst.portObjects.set(record.name, cache);
     if (!cache.has(key)) cache.set(key, portFunction(c, `${record.name}.${key}`, key));
     return cache.get(key);
+  }
+
+  /** A symbol's tag `y` (the inverse of `memberKey`), or null for a symbol it cannot name. */
+  function symbolTag(symbol) {
+    const registered = Symbol.keyFor(symbol);
+    if (registered !== undefined) return { $: 'y', key: registered };
+    const wellKnown = Object.getOwnPropertyNames(Symbol).find((name) => Symbol[name] === symbol);
+    if (wellKnown !== undefined) return { $: 'y', wellKnown };
+    return typeof symbol.description === 'string' ? { $: 'y', description: symbol.description } : null;
   }
 
   /** A member key on the wire: a string, or a symbol the recording can name (tag `y`); anything else is a protocol error. */

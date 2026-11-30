@@ -61,8 +61,10 @@ impl Sched {
             if !matches!(options, V::Obj(_)) {
                 refuse("cancelTask with options that are not a plain object");
             }
-            if options.get("cascade").truthy() {
-                refuse("a cascading cancel (collectDescendants)");
+            let cascade = options.get("cascade").truthy();
+            let key = js_str(&id);
+            if cascade && !s.tasks.borrow().has(&key) {
+                return Err(s.error("task_not_found", format!("managed task {key} was not found")));
             }
             let or = |key: &str, fallback: V| {
                 let value = options.get(key);
@@ -76,9 +78,68 @@ impl Sched {
                 expected_timeout_at: options.get("expectedTimeoutAt"),
                 native_settled: options.get("nativeSettled").truthy(),
             };
-            let task = s.cancel_single_task(js_str(&id), parsed).await?; // await scheduler.js:2841
-            done(task)
+            if !cascade {
+                let task = s.cancel_single_task(key, parsed).await?; // await scheduler.js:2841
+                return done(task);
+            }
+            // scheduler.js:2846-2851: each descendant, deepest first, then the task itself.
+            let mut cancelled = Vec::new();
+            for descendant in s.collect_descendants(&key) {
+                let task = s.cancel_single_task(descendant, parsed.clone()).await?; // await scheduler.js:2848
+                cancelled.push(task);
+            }
+            done(V::array(cancelled))
         })
+    }
+
+    /// `collectDescendants(taskId)` (scheduler.js:2820-2836): the task and every task under it by `parentTaskId`, deepest
+    /// first, ties by `localeCompare` of the IDs. For IDs of `[0-9a-z_-]` the collation (CLDR root, every one of these
+    /// non-ignorable with its own primary weight) orders `_` before `-`, both before the digits, the digits before the
+    /// letters, and a prefix first; an ID with any other character is refused.
+    fn collect_descendants(&self, id: &JsStr) -> Vec<JsStr> {
+        let mut depths: Vec<(JsStr, f64)> = vec![(id.clone(), 0.0)];
+        let depth_of = |depths: &[(JsStr, f64)], key: &JsStr| depths.iter().find(|(held, _)| held == key).map(|(_, depth)| *depth);
+        let mut changed = true;
+        while changed {
+            changed = false;
+            for task in self.tasks.borrow().values() {
+                let parent = task.get("parentTaskId");
+                let key = js_str(&task.get("taskId"));
+                if !parent.truthy() || depth_of(&depths, &key).is_some() {
+                    continue;
+                }
+                let Some(parent_depth) = depth_of(&depths, &js_str(&parent)) else { continue };
+                depths.push((key, parent_depth + 1.0));
+                changed = true;
+            }
+        }
+        let rank = |unit: u16| match unit {
+            0x5f => Some(0u16),
+            0x2d => Some(1),
+            0x30..=0x39 => Some(unit - 0x30 + 2),
+            0x61..=0x7a => Some(unit - 0x61 + 12),
+            _ => None,
+        };
+        let collation = |key: &JsStr| key.units().iter().map(|unit| rank(*unit)).collect::<Option<Vec<u16>>>();
+        if depths.len() == 1 {
+            return depths.into_iter().map(|(key, _)| key).collect();
+        }
+        let mut keyed = Vec::new();
+        for (key, depth) in depths {
+            let Some(order) = collation(&key) else {
+                refuse("collectDescendants over an ID outside [0-9a-z_-] (localeCompare's collation)");
+            };
+            keyed.push((key, depth, order));
+        }
+        keyed.sort_by(|left, right| {
+            right
+                .1
+                .partial_cmp(&left.1)
+                .unwrap_or(std::cmp::Ordering::Equal)
+                .then_with(|| left.2.cmp(&right.2))
+        });
+        let depths: Vec<(JsStr, f64)> = keyed.into_iter().map(|(key, depth, _)| (key, depth)).collect();
+        depths.into_iter().map(|(key, _)| key).collect()
     }
 
     /// `cancelSingleTask(taskId, options)` (scheduler.js:2598-2728).

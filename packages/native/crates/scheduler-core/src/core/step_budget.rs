@@ -10,7 +10,7 @@ use std::rc::Rc;
 use devryan_js_layer::jobs::{Resolution, async_fn};
 use devryan_js_layer::js::{JsStr, number_to_string};
 
-use super::{Op, P, Sched, done, is_terminal, js_str, refuse, with};
+use super::{Op, P, Sched, done, is_terminal, js_max, js_str, num, refuse, with};
 use crate::value::V;
 
 /// `DESIGNER_PRIMARY_STEP_WARNING`, `DESIGNER_PRIMARY_STEP_EMERGENCY` (designer-step-budget.js:1-2).
@@ -136,17 +136,31 @@ impl Sched {
                     }
                     let mut accepted = prompts.clone();
                     accepted.push(V::object(vec![("userMessageID", user.clone()), ("createdAt", created.clone())]));
-                    // Keep the active prompt plus bounded future and recent acceptances.
-                    if accepted.len() > 32 {
-                        refuse("a prompt retired from a full list of accepted prompts (no recorded case reaches it)");
+                    // Keep the active prompt plus bounded future and recent acceptances (scheduler.js:4224-4227).
+                    let mut retired = retired;
+                    while accepted.len() > 32 {
+                        let current = budget.get("userMessageID");
+                        // `splice(findIndex(…), 1)`: an index of -1 takes the last one.
+                        let at = accepted
+                            .iter()
+                            .position(|prompt| !prompt.get("userMessageID").same(&current))
+                            .unwrap_or(accepted.len() - 1);
+                        let removed = accepted.remove(at);
+                        let through = if retired.is_nullish() { 0.0 } else { num(&retired, "retiredPromptThrough") };
+                        retired = V::Num(js_max(through, num(&removed.get("createdAt"), "createdAt")));
                     }
-                    let accepted = V::array(accepted);
-                    let mut changes = vec![("acceptedPrompts", accepted.clone())];
+                    let mut changes = vec![("acceptedPrompts", V::array(accepted.clone()))];
                     if !matches!(retired, V::Undef) {
                         changes.push(("retiredPromptThrough", retired));
                     }
-                    if budget.get("maintenanceParents").truthy() {
-                        refuse("an accepted prompt keeping its budget's maintenance parents (no recorded case reaches it)");
+                    let parents = budget.get("maintenanceParents");
+                    if parents.truthy() {
+                        let kept: Vec<V> = parents
+                            .items()
+                            .into_iter()
+                            .filter(|parent| accepted.iter().any(|prompt| prompt.get("userMessageID").same(&parent.get("userMessageID"))))
+                            .collect();
+                        changes.push(("maintenanceParents", V::array(kept)));
                     }
                     let next = with(&task, vec![("primaryStepBudget", with(&budget, changes))]);
                     inner.commit_task_update_locked(task, next, true).await?; // await scheduler.js:4231
@@ -233,11 +247,18 @@ impl Sched {
                         }
                     }
                     ids.truncate(EMERGENCY);
-                    let parents = budget.get("maintenanceParents");
-                    if parent.truthy() {
-                        refuse("a primary step with a maintenance parent (no recorded case reaches it)");
-                    }
-                    let same_parents = true;
+                    // scheduler.js:4258-4260
+                    let held_parents = budget.get("maintenanceParents");
+                    let parents = if parent.truthy() {
+                        let mut list: Vec<V> = if held_parents.is_nullish() { Vec::new() } else { held_parents.items() };
+                        list.retain(|known| !known.get("parentID").same(&parent));
+                        list.push(V::object(vec![("parentID", parent.clone()), ("userMessageID", user.clone())]));
+                        let from = list.len().saturating_sub(32);
+                        V::array(list.split_off(from))
+                    } else {
+                        held_parents.clone()
+                    };
+                    let same_parents = parents.same(&held_parents);
                     let used = V::Num(ids.len() as f64);
                     if ids.len() == held.len() && same_parents {
                         return done(V::object(vec![("usedSteps", used)]));

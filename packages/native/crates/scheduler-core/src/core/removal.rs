@@ -165,9 +165,19 @@ impl Sched {
                 let task = s.tasks.borrow().get(id).expect("a selected task");
                 let child = task.get("childSessionId");
                 if child.truthy() && !list.iter().any(|known| known.same(&child)) {
-                    // The JavaScript asks the host's `verifyRemovedSession` here (scheduler.js:3862-3867).
-                    let _ = &verify;
-                    refuse("a removal settling a task whose child session is outside it (verifyRemovedSession; no recorded case reaches it)");
+                    // scheduler.js:3863-3867: only the child's durable completed removal excuses it.
+                    let held = !is_terminal(&task)
+                        || s.active_launches.borrow().has(id)
+                        || s.cancellation_promises.borrow().has(id)
+                        || s.acknowledgements.borrow().has(id)
+                        || !verify.is_function();
+                    let outside = held || {
+                        let verified = s.call_fn(&verify, vec![child.clone()])?;
+                        !wait(verified).await?.same(&V::Bool(true)) // await scheduler.js:3865
+                    };
+                    if outside {
+                        return Err(s.invalid_scope("Managed child is outside the settled removal subtree"));
+                    }
                 }
                 let options = CancelOptions {
                     reason: V::str("Session deleted"),

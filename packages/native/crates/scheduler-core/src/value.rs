@@ -159,11 +159,23 @@ pub enum Body {
     },
 }
 
-/// Own properties in V8's order.
+/// Own properties in V8's order; the symbol-keyed ones (protocol version 4) after them, in their own order.
 #[derive(Clone, Default)]
 pub struct Props {
     indexed: BTreeMap<u32, V>,
     named: Vec<(JsStr, V)>,
+    /// Own data members keyed by a symbol the protocol can name: none of `Object.keys`, `entries` or a policy tree
+    /// sees them; `{ ...object }` copies them, as the JavaScript's spread does.
+    pub symbols: Vec<(SymbolName, V)>,
+}
+
+/// A symbol as the protocol names it (tag `y`): a well-known symbol's name, a registered symbol's key, or the
+/// description of a symbol of the scheduler's own module.
+#[derive(Clone, PartialEq, Eq, Debug)]
+pub enum SymbolName {
+    WellKnown(JsStr),
+    Registered(JsStr),
+    Described(JsStr),
 }
 
 impl Props {
@@ -224,6 +236,15 @@ impl Props {
 
     pub fn len(&self) -> usize {
         self.indexed.len() + self.named.len()
+    }
+
+    /// `object[symbol]` for a symbol of the scheduler's own module, by its description.
+    pub fn get_described(&self, description: &str) -> Option<&V> {
+        let wanted = JsStr::from(description);
+        self.symbols
+            .iter()
+            .find(|(name, _)| *name == SymbolName::Described(wanted.clone()))
+            .map(|(_, value)| value)
     }
 
     pub fn is_empty(&self) -> bool {
@@ -471,6 +492,9 @@ impl V {
             V::Str(text) => Value::String(text.clone()),
             V::Obj(object) => match &*object.0.body.borrow() {
                 Body::Object(props) => {
+                    if !props.symbols.is_empty() {
+                        return Err(NotData("an object with a symbol-keyed member inside policy data"));
+                    }
                     let mut out = JsObject::new();
                     for (key, value) in props.entries() {
                         out.insert(key, value.to_tree()?);
