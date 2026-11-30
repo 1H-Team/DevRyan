@@ -122,11 +122,11 @@ describe('protocol conformance: the product worker with the stub runtime against
 describe('protocol conformance: the product worker with its runtime against the plain devryan-ledger', () => {
   for (const transcript of PRODUCT_TRANSCRIPTS) test(transcript.name, () => compare('product', transcript));
 
-  test('ready lists the product runtime\'s methods, then the native build\'s protocol and an unported build identity', async () => {
+  test('ready lists the product runtime\'s methods, then the native build\'s protocol and a ledger build identity', async () => {
     const run = await runTranscript(arms.product.rust(), { name: 'ready', steps: [], exit: 'eof' });
     assert.deepEqual(run.raw[0].methods, productMethods());
     assert.equal(run.raw[0].protocol, 1);
-    assert.match(run.raw[0].build, /^unported\+/);
+    assert.match(run.raw[0].build, /^ledger\+(?!hooks\+)/);
   });
 });
 

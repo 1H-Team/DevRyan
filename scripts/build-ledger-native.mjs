@@ -22,6 +22,11 @@
 //                                                   differential tests against the probes and the two
 //                                                   devryan-ledger builds (JavaScript on the Node inside
 //                                                   Electron where its binary exists)
+//   node scripts/build-ledger-native.mjs --package  the release build of devryan-ledger into
+//                                                   packages/harness-runtime/lib/native/devryan-ledger with its
+//                                                   provenance (devryan-ledger.json: SHA-256, size, protocol, build
+//                                                   identity), where the host's DEVRYAN_LEDGER_NATIVE=1 looks for it
+//                                                   and from where electron-builder packs it (neither file is tracked)
 //   node scripts/build-ledger-native.mjs --extended the verify, then the long run outside the gate:
 //                                                   all the fuzz rounds and the ledgers the product
 //                                                   writes (the aged-profile corpus and every dual-run
@@ -32,7 +37,7 @@
 // the workspace; the Rust-free contract is this script's test.
 import { spawnSync } from 'node:child_process';
 import { createHash } from 'node:crypto';
-import { copyFileSync, existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync } from 'node:fs';
+import { chmodSync, copyFileSync, existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, renameSync, rmSync, writeFileSync } from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import process from 'node:process';
@@ -42,11 +47,11 @@ import { keepArtifactsRequested, scratchParent } from './qa/run-root.mjs';
 import { checkLicences } from './ledger-native/licences.mjs';
 import { referenceRuntime } from './ledger-native/reference-runtime.mjs';
 import {
-  LEDGER_BUILD_ARGS, LEDGER_HOOKS_BUILD_ARGS, LEDGER_HOOKS_VARIABLE, LEDGER_PROBE_VARIABLE, LEDGER_VARIABLE, LINUX_LINT_COMMANDS,
-  ODB_PROBE_VARIABLE, PROBE_BUILD_ARGS, PROBE_VARIABLE, VERIFY_COMMANDS, WORKSPACE_DIR, cargoEnvironment, linuxLintPlan, treeFiles,
+  LEDGER_BUILD_ARGS, LEDGER_HOOKS_BUILD_ARGS, LEDGER_HOOKS_VARIABLE, LEDGER_PROBE_VARIABLE, LEDGER_RELEASE_BUILD_ARGS, LEDGER_VARIABLE, LINUX_LINT_COMMANDS,
+  ODB_PROBE_VARIABLE, PACKAGED_LEDGER, PROBE_BUILD_ARGS, PROBE_VARIABLE, VERIFY_COMMANDS, WORKSPACE_DIR, cargoEnvironment, linuxLintPlan, treeFiles,
 } from './ledger-native/workspace.mjs';
 
-export { LEDGER_HOOKS_VARIABLE, LEDGER_PROBE_VARIABLE, LEDGER_VARIABLE, ODB_PROBE_VARIABLE, PROBE_VARIABLE };
+export { LEDGER_HOOKS_VARIABLE, LEDGER_PROBE_VARIABLE, LEDGER_VARIABLE, ODB_PROBE_VARIABLE, PACKAGED_LEDGER, PROBE_VARIABLE };
 /** The Node differential tests the verify runs against the probes and devryan-ledger, and the porting lint. */
 export const DIFFERENTIAL_TESTS = Object.freeze([
   'scripts/ledger-native/atomic-differential.mjs',
@@ -62,6 +67,7 @@ export const DIFFERENTIAL_TESTS = Object.freeze([
   'scripts/ledger-native/proto-differential.mjs',
   'scripts/ledger-native/ledger-jobs-differential.mjs',
   'scripts/ledger-native/ledger-segment-differential.mjs',
+  'scripts/ledger-native/host-transport-differential.mjs',
 ]);
 /** The tests only the extended run adds, and the variable that gives the differential tests their full rounds. */
 export const EXTENDED_TESTS = Object.freeze(['scripts/ledger-native/odb-real-ledgers.mjs', 'scripts/ledger-native/ledger-segment-sweep.mjs']);
@@ -96,6 +102,33 @@ export function sourceDigest(root = repositoryRoot) {
     }
   }
   return hash.digest('hex');
+}
+
+/**
+ * The provenance the host checks before it starts a ledger binary
+ * (session-mutation-native.js): written to `<binary>.json` beside it.
+ */
+export function ledgerProvenance(binary, { build, protocol = 1, ...extra }) {
+  const bytes = readFileSync(binary);
+  return { schemaVersion: 1, binary: path.basename(binary), sha256: createHash('sha256').update(bytes).digest('hex'), bytes: bytes.length, protocol, build, ...extra };
+}
+export function writeLedgerProvenance(binary, fields) {
+  const provenance = ledgerProvenance(binary, fields);
+  writeFileSync(`${binary}.json`, `${JSON.stringify(provenance, null, 2)}\n`);
+  return provenance;
+}
+
+/** The release build of devryan-ledger, copied to PACKAGED_LEDGER with its provenance; returns the provenance. */
+function packageLedgerIn(context, root) {
+  runChecked(context.cargo, LEDGER_RELEASE_BUILD_ARGS, { cwd: context.workspace, env: context.env });
+  const target = path.join(root, PACKAGED_LEDGER);
+  mkdirSync(path.dirname(target), { recursive: true });
+  // Written beside the target, then renamed over it, so a running host never reads half a binary.
+  copyFileSync(path.join(context.scratch, 'target', 'release', 'devryan-ledger'), `${target}.partial`);
+  chmodSync(`${target}.partial`, 0o755);
+  renameSync(`${target}.partial`, target);
+  return writeLedgerProvenance(target, { build: `ledger+${context.env.DEVRYAN_LEDGER_SOURCE_DIGEST}`, target: `${process.platform}-${process.arch}`,
+    toolchain: { channel: context.toolchain.channel }, command: `cargo ${LEDGER_RELEASE_BUILD_ARGS.join(' ')}` });
 }
 
 function runChecked(command, args, options, label = `${path.basename(command)} ${args.join(' ')}`) {
@@ -288,8 +321,19 @@ export function buildLedgerBinaries({ root = repositoryRoot, keep = keepArtifact
 }
 
 export function main(argv = process.argv.slice(2), root = repositoryRoot) {
-  const unknown = argv.filter((arg) => !['--verify', '--extended', '--keep-artifacts'].includes(arg));
-  if (unknown.length) throw new Error(`Unknown argument: ${unknown.join(' ')} (use --verify, --extended or --keep-artifacts)`);
+  const unknown = argv.filter((arg) => !['--verify', '--extended', '--package', '--keep-artifacts'].includes(arg));
+  if (unknown.length) throw new Error(`Unknown argument: ${unknown.join(' ')} (use --verify, --extended, --package or --keep-artifacts)`);
+  if (argv.includes('--package')) {
+    if (argv.includes('--verify') || argv.includes('--extended')) throw new Error('--package builds the shipped binary only; run --verify on its own');
+    const { scratch, dispose } = createScratch(keepArtifactsRequested({ argv }));
+    let failed = true;
+    try {
+      const provenance = packageLedgerIn(prepare({ root, scratch }), root);
+      console.log(`\nPackaged ${PACKAGED_LEDGER} (${provenance.bytes} bytes, sha256 ${provenance.sha256}, build ${provenance.build}).`);
+      failed = false;
+    } finally { dispose(failed); }
+    return 0;
+  }
   const extended = argv.includes('--extended');
   const verify = extended || argv.includes('--verify');
   if (extended) {

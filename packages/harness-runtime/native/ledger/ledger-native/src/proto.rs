@@ -446,13 +446,14 @@ impl Observers for HostObservers {
     }
 }
 
-/// The build identity `ready` carries: `unported+<source digest>` while no
-/// method is ported, so no host can take this build for a ledger, and
-/// `unported+hooks+<source digest>` for a test-hooks build, which a host
-/// refuses by identity too.
+/// The build identity `ready` carries: `ledger+<source digest>`, the
+/// whole seam ported (L3h), and `ledger+hooks+<source digest>` for a
+/// test-hooks build, which the product host refuses unless a test named the
+/// binary (`session-mutation-native.js`). The host also requires the
+/// identity its provenance file records.
 pub fn build_identity() -> String {
     format!(
-        "unported+{}{}",
+        "ledger+{}{}",
         if crate::TEST_HOOKS { "hooks+" } else { "" },
         option_env!("DEVRYAN_LEDGER_SOURCE_DIGEST").unwrap_or("development")
     )

@@ -12,7 +12,7 @@ import { compareRefMoves, compareSnapshots, compareUnaccounted, createDifference
 import { dualRun, freshStage, parkStage, prepareFixture } from './dual-run.mjs';
 import { readGitLog } from './dual-run-git-shim.mjs';
 import { MUTANTS, buildMutant, catching } from './dual-run-mutants.mjs';
-import { Arm, PRODUCT_LIB, QUIET_MAINTENANCE, armEnvironment, replayRecording, shimEnvironment, tick } from './dual-run-runner.mjs';
+import { Arm, PRODUCT_LIB, QUIET_MAINTENANCE, armEnvironment, recordTransport, replayRecording, shimEnvironment, tick } from './dual-run-runner.mjs';
 import { SCENARIOS, copyOf, probeScenario, scenarioNamed } from './dual-run-scenarios.mjs';
 import { AGED_MUTATIONS, COVERAGE_NOTES, COVERAGE_SCENARIOS } from './dual-run-scenarios-coverage.mjs';
 import { captureSnapshot, observeStage, readRepository } from './dual-run-snapshot.mjs';
@@ -313,7 +313,7 @@ async function contentionSuite({ workspace, note, withLib }) {
   // A party is a product host (record arm) or an implementation behind the replay arm's host side; both make live calls.
   const party = async (stage, who, { log, crash } = {}) => {
     const env = shimEnvironment({ bin: workspace.bin, log, crash });
-    if (who === 'product') return { name: 'product', arm: await Arm.start({ stage, mode: 'record', options: options(stage), ids: null, env }), live: (arm, label, method, args) => arm.call(label, method, encodeValue([args])) };
+    if (who === 'product') return { name: 'product', arm: await Arm.start({ stage, mode: 'record', options: options(stage), ids: null, env: { ...recordTransport.env, ...env } }), live: (arm, label, method, args) => arm.call(label, method, encodeValue([args])) };
     const arm = await Arm.start({ stage, mode: 'replay', libDir: who.libDir, implementation: who.endpoint, workerData: workerData(stage), env });
     return { name: who.name, arm, live: (target, label, method, args) => target.invoke(label, method, encodeValue([args])) };
   };
@@ -394,8 +394,8 @@ async function contentionSuite({ workspace, note, withLib }) {
       await wait(3_000);
       const stillWaiting = await Promise.race([waiting.then(() => false), wait(0).then(() => true)]);
       const killedAt = Date.now();
-      // The ledger's own process: the arm for a worker-thread ledger, the child for a process ledger.
-      const victim = holder.arm.ledgerPid;
+      // The ledger's own process: the arm for a worker-thread ledger, the child for a process ledger (also a product host's on its native transport).
+      const victim = await holder.arm.ledgerProcess();
       try { process.kill(victim, 'SIGKILL'); } catch { /* gone */ }
       const result = await waiting;
       const done = Date.now();

@@ -3,17 +3,28 @@
 //
 //   node scripts/ledger-dual-run/dual-run-harness.mjs [--scenario=a,b] [--implementation=worker,process,native:<path>[,native-hooks:<path>][,native-unseeded:<path>]]
 //       [--suite=scenarios,cross-read,aged,mutants,crash,contention] [--allow-inconclusive=<scenario>,...] [--json=<file>] [--keep-artifacts]
+//       [--record=host-native-hooks:<path>]
+//
+// `--record=host-native-hooks:<path>` records every scenario (and the
+// contention suite's product party) through the product host on its native
+// transport (DEVRYAN_LEDGER_NATIVE=1, plan package L3i) instead of its worker
+// thread: <path> is devryan-ledger's test-hooks build, started with
+// `--runtime=ledger` by a launcher the harness writes with the provenance the
+// host checks. A recording made after the host fell back fails the run.
 //
 // Every row ends passed, failed, inconclusive or info. Exit status: 0 when
 // nothing failed and nothing was inconclusive (an inconclusive row of a
 // scenario named in --allow-inconclusive is shown and counted, not fatal);
 // 1 when anything failed; 2 when nothing failed but a row was inconclusive.
 // The last line gives the counts.
+import { mkdtempSync, rmSync } from 'node:fs';
 import fs from 'node:fs/promises';
+import os from 'node:os';
 import path from 'node:path';
 import { pathToFileURL } from 'node:url';
 import { createWorkspace } from './dual-run.mjs';
 import { runSuites, SUITES } from './dual-run-suites.mjs';
+import { recordTransport } from './dual-run-runner.mjs';
 
 const option = (name) => process.argv.find((arg) => arg.startsWith(`--${name}=`))?.slice(name.length + 3);
 export function parseImplementations(text = 'worker,process') {
@@ -40,8 +51,17 @@ if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) 
     isolateCurrentProcess();
   }
   const workspace = createWorkspace({ keepArtifacts: process.argv.includes('--keep-artifacts') });
-  let status = 'failed';
+  let status = 'failed', launchers = null;
   try {
+    const record = option('record');
+    if (record) {
+      if (!record.startsWith('host-native-hooks:')) throw new TypeError(`unknown --record=${record} (use host-native-hooks:<path>)`);
+      const { provisionLedger } = await import('../ledger-native/host-fixture.mjs');
+      launchers = mkdtempSync(path.join(os.tmpdir(), 'devryan-dual-run-host-'));
+      const binary = await provisionLedger({ dir: launchers, binary: path.resolve(record.slice('host-native-hooks:'.length)), args: ['--runtime=ledger'] });
+      Object.assign(recordTransport.env, { DEVRYAN_LEDGER_NATIVE: '1', DEVRYAN_LEDGER_NATIVE_PATH: binary });
+      console.log(`recording through the product host on the native transport: ${binary}`);
+    }
     const report = await runSuites({ workspace, suites: (option('suite') ?? SUITES.join(',')).split(','), scenarios: option('scenario')?.split(','),
       implementations: parseImplementations(option('implementation')), allowInconclusive: (option('allow-inconclusive') ?? '').split(',').filter(Boolean),
       log: (line) => console.log(line) });
@@ -53,5 +73,6 @@ if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) 
     process.exitCode = failed ? 1 : report.passed ? 0 : 2;
   } finally {
     workspace.finish(status);
+    if (launchers) rmSync(launchers, { recursive: true, force: true });
   }
 }

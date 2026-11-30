@@ -14,7 +14,8 @@
 //
 // Either way the arm returns, per call, the seam messages of that call, so the
 // parent compares like with like.
-import { spawn } from 'node:child_process';
+import { AsyncLocalStorage } from 'node:async_hooks';
+import childProcess, { spawn } from 'node:child_process';
 import { syncBuiltinESMExports } from 'node:module';
 import path from 'node:path';
 import { pathToFileURL } from 'node:url';
@@ -41,6 +42,10 @@ const describeError = (error) => {
 };
 
 let state = null;
+// The label of the recorded call whose host method is running: on the native
+// transport a call made before the process is ready is written after the
+// handshake, in its caller's context, so the tap ties it to its label there.
+const callLabel = new AsyncLocalStorage();
 
 // ---------------------------------------------------------------- record mode
 async function startRecord({ libDir, options }) {
@@ -69,17 +74,49 @@ async function startRecord({ libDir, options }) {
     }
   }
   workerThreads.Worker = TappedWorker;
+  // On the native transport (DEVRYAN_LEDGER_NATIVE=1, the harness's
+  // --record=host-native-hooks:) the host's ledger is its child process: the
+  // tap reads the lines the host writes to it and the lines it answers, as
+  // the Worker tap reads posted and emitted messages. `init` is the
+  // transport's framing (its workerData is recorded as the worker's is).
+  const nativeBinary = process.env.DEVRYAN_LEDGER_NATIVE === '1' ? process.env.DEVRYAN_LEDGER_NATIVE_PATH : null;
+  if (nativeBinary) {
+    const spawnReal = childProcess.spawn;
+    childProcess.spawn = function tappedSpawn(command, ...rest) {
+      const child = spawnReal.call(this, command, ...rest);
+      if (command !== nativeBinary) return child;
+      state.nativeStarts += 1;
+      state.nativePid = child.pid;
+      state.workers.push({ terminate: () => new Promise((resolve) => { if (child.exitCode !== null || child.signalCode !== null) { resolve(); return; } child.once('exit', () => resolve()); child.kill('SIGKILL'); }) });
+      const write = child.stdin.write.bind(child.stdin);
+      const readHost = lineReader((line) => {
+        const message = decodeLine(line);
+        if (message?.type === 'init') { state.workerData = message.workerData ?? null; return; }
+        note('h2w', message);
+        const label = callLabel.getStore();
+        if (message?.type === 'call' && label !== undefined && !state.nativePosted.has(label)) state.nativePosted.set(label, message.id);
+      });
+      child.stdin.write = (chunk, ...args) => { readHost(Buffer.from(chunk)); return write(chunk, ...args); };
+      child.stdout.on('data', lineReader((line) => note('w2h', decodeLine(line))));
+      child.on('exit', (code, signal) => note('exit', { code, ...(signal ? { signal } : {}) }));
+      return child;
+    };
+  }
   syncBuiltinESMExports();
   const lib = (name) => pathToFileURL(path.join(libDir, name)).href;
   const { createSessionMutationHost } = await import(lib('session-mutation-host.js'));
   const { withExecutionAdmission, withExecutionTiming } = await import(lib('execution-admission.js'));
   const observed = { diagnostics: [], changes: [], materialized: [], lockTimings: [] };
-  state = { mode: 'record', workers: [], workerData: null, observed, withExecutionAdmission, withExecutionTiming,
+  state = { mode: 'record', workers: [], workerData: null, observed, withExecutionAdmission, withExecutionTiming, nativeStarts: 0, nativeFallbacks: [], nativePosted: new Map(),
     take: () => { const id = posted; posted = null; return id; } };
   state.host = createSessionMutationHost({ ...options,
     onChange: (change) => { observed.changes.push(encodeValue(change, census)); },
     onMaterialize: (row) => { observed.materialized.push(encodeValue(row, census)); },
-    onDiagnostic: (record) => { observed.diagnostics.push(encodeValue(record, census)); },
+    onDiagnostic: (record) => {
+      // A native host that fell back would record the worker: the parent fails the run on it.
+      if (record?.phase === 'ledger_native' && record.state === 'fallback') state.nativeFallbacks.push(record.code);
+      observed.diagnostics.push(encodeValue(record, census));
+    },
     onLockTiming: (timing) => { observed.lockTimings.push(encodeValue(timing, census)); } });
 }
 
@@ -127,7 +164,7 @@ async function recordCall({ label, method, args, how = {} }) {
   try {
     const controller = new AbortController();
     const action = () => {
-      const pending = state.host[method](...input);
+      const pending = callLabel.run(label, () => state.host[method](...input));
       seamID = state.take();
       if (how.admission?.abort) controller.abort(Object.assign(new Error('ledger_dual_run_aborted'), { code: 'ledger_dual_run_aborted' }));
       return pending;
@@ -136,9 +173,10 @@ async function recordCall({ label, method, args, how = {} }) {
       ? await state.withExecutionAdmission(identity, action, { timeoutMs: how.admission.deadlineMs, signal: controller.signal, onDiagnostic,
         summary: { minMs: 0, slowMs: 600_000 }, phase: 'ledger_dual_run' })
       : await state.withExecutionTiming(identity, action, { phase: 'ledger_dual_run', onDiagnostic, minMs: 0, slowMs: 600_000 });
-    return { label, seamID, ok: true, value: encodeValue(await settleStreams(value, how.chunks), census) };
+    const settled = encodeValue(await settleStreams(value, how.chunks), census);
+    return { label, seamID: seamID ?? state.nativePosted?.get(label) ?? null, ok: true, value: settled };
   } catch (error) {
-    return { label, seamID: seamID ?? state.take(), ok: false, error: describeError(error) };
+    return { label, seamID: seamID ?? state.nativePosted?.get(label) ?? state.take(), ok: false, error: describeError(error) };
   }
 }
 
@@ -300,11 +338,13 @@ process.on('message', async (command) => {
         return;
       case 'log': {
         const entries = log.splice(0);
-        const extra = state?.mode === 'record' ? { observed: state.observed, workerData: encodeValue(state.workerData, census) } : {};
+        const extra = state?.mode === 'record' ? { observed: state.observed, workerData: encodeValue(state.workerData, census), nativeStarts: state.nativeStarts, nativeFallbacks: state.nativeFallbacks } : {};
         if (state?.mode === 'record') state.observed = { diagnostics: [], changes: [], materialized: [], lockTimings: [] };
         send({ op: 'log', entries, census: census.counts, ...extra });
         return;
       }
+      // The process the ledger runs in now: a native host's current child, a replay's implementation, else this arm.
+      case 'ledger-pid': send({ op: 'ledger-pid', pid: state?.nativePid ?? state?.endpoint?.pid ?? process.pid }); return;
       case 'stop-ledger': {
         // Ends the ledger, keeps this host process (the worker-death case).
         if (state.mode === 'record') await Promise.all(state.workers.map((worker) => worker.terminate()));

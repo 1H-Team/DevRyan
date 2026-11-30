@@ -33,6 +33,14 @@ export const CRASH_PRELOAD = path.join(here, 'ledger-preload.cjs');
 /** Seed of the identifier protocol (dual-run-ids.cjs); null for the ledger's own random identifiers. */
 export const DEFAULT_ID_SEED = 'ledger-dual-run';
 
+/**
+ * The environment every record arm adds to its own (the harness's
+ * `--record=host-native-hooks:<path>`): DEVRYAN_LEDGER_NATIVE=1 and the
+ * binary, so the product host records on the native transport. Empty: the
+ * product host on its worker thread.
+ */
+export const recordTransport = { env: {} };
+
 /** Ledger options every scenario passes unless it says otherwise: background maintenance can never start on its own. */
 export const QUIET_MAINTENANCE = Object.freeze({ looseObjects: 1_000_000_000, packs: 1_000_000_000, commits: 1_000_000_000 });
 
@@ -124,6 +132,8 @@ export class Arm {
   }
   log() { return this.request({ op: 'log' }, 'log'); }
   stopLedger() { return this.request({ op: 'stop-ledger' }, 'stopped'); }
+  /** The pid of the process the arm's ledger runs in now (a product host on the native transport starts it at its first call). */
+  async ledgerProcess() { return (await this.request({ op: 'ledger-pid' }, 'ledger-pid')).pid; }
   async close() {
     if (this.exitStatus) return this.exitStatus;
     try { await this.request({ op: 'close' }, 'closed'); } catch { /* exited meanwhile */ }
@@ -214,13 +224,18 @@ export async function recordScenario({ stage, scenario, crash, audit, ids = DEFA
     generation += 1;
     entries = [];
     // Each arm generation draws its own identifiers (a reopened ledger must not reuse a token).
-    arm = await Arm.start({ stage, mode: 'record', options: startOptions, crash, audit, ids: ids && `${ids}:${generation}`, idLog, env: { ...shimEnvironment(shim ?? {}), ...env } });
+    arm = await Arm.start({ stage, mode: 'record', options: startOptions, crash, audit, ids: ids && `${ids}:${generation}`, idLog, env: { ...shimEnvironment(shim ?? {}), ...recordTransport.env, ...env } });
     recording.generations.push({ options: encodeValue(startOptions), workerData: null, pid: arm.pid, entries, untied: [] });
     recording.steps.push({ op: 'start', generation, options: encodeValue(startOptions) });
   };
   const flush = async () => {
-    const { entries: fresh, census, observed, workerData } = await arm.log();
+    const { entries: fresh, census, observed, workerData, nativeStarts, nativeFallbacks } = await arm.log();
     entries.push(...fresh);
+    // Recorded on the native transport: a fallback, or calls with no native process, would be a worker recording.
+    if (recordTransport.env.DEVRYAN_LEDGER_NATIVE === '1') {
+      if (nativeFallbacks?.length) throw new Error(`the record arm's native host fell back to the worker (${nativeFallbacks.join(', ')})`);
+      if (!nativeStarts && entries.some((entry) => entry.dir === 'h2w')) throw new Error('the record arm made calls without a native ledger process');
+    }
     Object.assign(recording.census, census);
     const current = recording.generations[generation];
     current.workerData ??= workerData ?? null;

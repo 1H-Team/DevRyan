@@ -557,7 +557,9 @@ inline with `DEVRYAN_LEDGER_WORKER=0`, on Windows, with a Windows owner or
 launcher, with an injected Git runner, and under Bun unless
 `DEVRYAN_LEDGER_WORKER=1` (`bun test` ends a test body early around
 `expect(promise).rejects` and then terminates the worker under the pending
-call). `scripts/harness-session-mutation-host.test.mjs` checks under Node that
+call). `DEVRYAN_LEDGER_NATIVE=1` replaces the worker with the native ledger
+process (below, "The native ledger behind the host"); inline stays inline.
+`scripts/harness-session-mutation-host.test.mjs` checks under Node that
 the worker answers like the inline runtime, receives the host's runtime limits
 and reports its stalls. The worker creates its runtime
 with `synchronousWalks: true`: project and view walks (reconciliation, the
@@ -1417,8 +1419,9 @@ reference.
 
 The first package of the native ledger (research file 28, plan package L2):
 the file-system primitives, the cross-process lock and the atomic writes of
-`lib/atomic-file.js`, in Rust. **Nothing in the product calls it**: there is
-no switch, no binary in the package and no change to any JavaScript.
+`lib/atomic-file.js`, in Rust. The product reaches it only through the
+native ledger process behind `DEVRYAN_LEDGER_NATIVE=1` ("The native ledger
+behind the host"), off by default.
 
 - **Where.** `native/ledger/` is a cargo workspace (tracked `Cargo.lock`) with
   one library crate, `ledger-io`. It has no toolchain file of its own: the
@@ -1678,8 +1681,10 @@ proof implemented** ("The read-only runtime", "Ledger maintenance",
 "The mutating core and warm" and "Standbys, reconciliation and the
 file-restore proof" below; the
 Git runner, the store and the content object store they use are ported,
-"The Git runner and the store" and "The content object store"). Nothing starts it:
-there is no switch, the binary is built only in the verify's scratch, and
+"The Git runner and the store" and "The content object store"). Since L3i the
+product host can start it, only with `DEVRYAN_LEDGER_NATIVE=1` ("The native
+ledger behind the host" below); otherwise nothing starts it, the binary is
+built only in the verify's scratch or by `--package`, and
 `native/ledger` is excluded from packaging (above).
 
 - **What it is.** One process speaking the protocol of
@@ -1691,9 +1696,9 @@ there is no switch, the binary is built only in the verify's scratch, and
   answers `ready {methods, protocol: 1, build}`, where `methods` is the
   product runtime's method list (`src/methods.rs`, generated from the
   product by `scripts/ledger-native/generate-methods.mjs` and checked by the
-  build script's contract test) and `build` is `unported+<source digest>`
-  (`unported+hooks+<source digest>` for a test-hooks build, so a host can
-  refuse either by identity). A test-hooks build serves the protocol tests'
+  build script's contract test) and `build` is `ledger+<source digest>`
+  (`ledger+hooks+<source digest>` for a test-hooks build, which the host
+  refuses unless a test named the binary; before L3i it said `unported+`). A test-hooks build serves the protocol tests'
   stub runtime, or the ledger when started with `--runtime=ledger`; only
   then, and only with `LEDGER_DUAL_RUN_IDS` in its environment, does it draw
   document and operation identifiers from the dual run's identifier protocol
@@ -1704,8 +1709,7 @@ there is no switch, the binary is built only in the verify's scratch, and
   native-family and direct-receipt methods answer as the product's
   runtime does: every one of the seam's 64 methods (a method name the seam
   does not know fails with `mutation_method_unimplemented`). The product
-  does not start this build yet (its `build` identity still says
-  `unported`). The options in `workerData` are checked as
+  starts this build only behind `DEVRYAN_LEDGER_NATIVE=1`. The options in `workerData` are checked as
   `createSessionMutationRuntime` checks them (an absolute `directory`,
   positive integer batches, ordered complexity limits; a `stallClock` that
   injects a clock or timer), and a refusal exits 70 before `ready`, as the
@@ -3220,6 +3224,101 @@ receipts, by the same rule (`ledger-native/src/natives.rs`, a child of
   native process on the removal, admission and direct-receipt paths beside
   the product. `ledger-planted.mjs` plants 38 bugs (N01 to N38), each
   caught by its named case.
+
+## The native ledger behind the host
+
+Plan package L3i (research file 28, sections 1.2, 1.3, 2 and 9): the host
+of `lib/session-mutation-host.js` can run the ledger in the native process
+`devryan-ledger` instead of its worker thread. **Off by default**; with the
+switch unset nothing below runs and the host is the worker host, unchanged
+(the dispatch at the top of `createSessionMutationHost` is the only change
+to that file).
+
+- **The switch.** `DEVRYAN_LEDGER_NATIVE=1`, read once in
+  `createSessionMutationHost`, never per call. Anything else (unset, `0`,
+  `true`) is the worker. Inline conditions (`DEVRYAN_LEDGER_WORKER=0`,
+  Windows, a Windows owner or launcher, an injected Git runner, Bun without
+  `DEVRYAN_LEDGER_WORKER=1`) keep the runtime inline and journal
+  `ledger_native` / `fallback` / `ledger_native_inline` once. The switch is a
+  behaviour switch of run fingerprints (`HARNESS_BEHAVIOUR_SWITCHES`) and of
+  the isolation guard (`PASSED_THROUGH`). With it on, the host loads
+  `lib/session-mutation-native.js` (synchronously, `createRequire`) and its
+  line codec `lib/session-mutation-line.js`; with it off neither is loaded.
+- **The binary.** Packaged: `lib/native/devryan-ledger` beside the host
+  module, read from `app.asar.unpacked` by the same rewrite as the worker
+  script, with its provenance `lib/native/devryan-ledger.json`
+  (`schemaVersion`, `sha256`, `bytes`, `protocol`, `build`). Built by
+  `node scripts/build-ledger-native.mjs --package` (the release profile);
+  neither file is tracked, and nothing in the release pipeline builds them
+  yet (an owner decision). Tests name a binary with
+  `DEVRYAN_LEDGER_NATIVE_PATH` (test-only; the isolation guard strips it and
+  its preload admits it only inside the private root); its provenance is
+  `<path>.json`.
+- **Selection** (once per host, before its first spawn): macOS, or Linux
+  for a binary from the test path; the file present and executable; its
+  provenance valid, protocol 1, a `ledger+` build (a `ledger+hooks+` build
+  only from the test path); its size and SHA-256 equal to the provenance;
+  and decision D25: `[...sample].sort((a, b) => a.localeCompare(b))` on the
+  host thread (the worker would inherit the same default locale) equals the
+  ledger key sample's code-unit order. The sample is
+  `lib/native/ledger-key-sample.txt`, a copy of
+  `native/ledger-core/tests/ledger-key-sample.txt` (the differential test
+  checks they are equal); the host holds its own copy, so a binary cannot
+  alter it. Then the handshake: `init {protocol: 1, workerData}` (the
+  worker's `workerData` without its lock port) answered by
+  `ready {methods, protocol, build}` with protocol 1, the provenance's build
+  and every seam method, within 10 s (`nativeReadyTimeoutMs` tunes it for
+  tests).
+- **Fallback.** Any refusal above, a spawn error, an exit, a corrupt or
+  foreign first line, or no `ready` in time, and three exits of a started
+  process within 10 minutes, make the host use the worker for the rest of
+  its life, journaled once as `{phase: 'ledger_native', state: 'fallback',
+  code: 'ledger_native_<cause>'}` (`platform`, `missing`, `provenance`,
+  `protocol`, `build`, `hash`, `collation` with the `locale`, `spawn`,
+  `exit`, `corrupt`, `handshake`, `methods`, `ready_timeout`,
+  `crash_loop`, `inline`). It happens only at a start boundary: calls made
+  before `ready` wait in the host and then go to whichever implementation
+  the start chose, so a call is never split between implementations and
+  never reaches a refused process. A started process that exits journals
+  `{phase: 'ledger_native', state: 'failed', code: 'ledger_native_exit',
+  exitCode | signal}`; its pending calls and pulls fail with
+  `mutation_runtime_unavailable` (503, cause `worker_exit` for a non-zero
+  status or a signal), and the next call starts a new process, which passes
+  the same handshake.
+- **Messages.** The worker's message set over stdin and stdout, one JSON
+  text per line with the `$dr` tags of the dual-run codec (bytes, undefined,
+  non-finite numbers, -0, escapes; a line over 256 MiB ends the process).
+  Every answer goes to the process that asked: a callback's result, a pull,
+  an abort and a `stream-return` are bound to the process the call or
+  stream belongs to, and messages from a dead process are ignored. stderr is
+  the host's own (the process writes `devryan-ledger: stdin closed` when its
+  host ends it).
+- **Lifetime.** One process per host, started by the first call; only
+  outstanding work keeps the host's event loop alive. `close()` ends its
+  stdin (the process exits at once) and kills it after 2 s; when the host
+  process exits every child it still has is killed; a host killed outright
+  leaves a process that exits at stdin's end or within 250 ms when its
+  parent is gone.
+- **Owner locks.** The process takes `owner.lock` under its own pid, so a
+  dead process's lock is reclaimed by the next owner at its next 25 ms retry
+  under the cross-process rules. The worker host's lock-claim port and its
+  release of a dead worker's locks (`worker_lock_released`, which can only
+  match a lock naming the host's own pid) are not used.
+- **`workerStatus()`.** The worker's shape; `heapUsedMB` is the process's
+  resident memory and `heapTotalMB` the largest resident size seen
+  (`ps -o rss`), in MB.
+- **Tests.** `scripts/ledger-native/host-transport-differential.mjs` (in
+  the native verify) runs `scripts/harness-session-mutation-host.test.mjs`
+  whole on the native transport (`LEDGER_NATIVE_HOST_TRANSPORT=native`; a
+  fallback fails it) and the process-only cases: the switch read once, the
+  switch off (no module loaded, no child started, the same journal), every
+  selection and handshake refusal, a kill mid-call, a kill inside a
+  callback holding `owner.lock` (reclaimed, the dead call's late answer
+  never reaching the new process), the crash-loop limit and no process left
+  behind. `scripts/ledger-native/host-planted.mjs` plants six transport bugs,
+  each caught by its named test. The dual-run harness records through the
+  product host on this transport with
+  `--record=host-native-hooks:<test-hooks build>` (docs/TESTING.md).
 
 ## Registered host-dependent operations
 

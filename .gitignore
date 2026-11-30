@@ -67,3 +67,8 @@ Thumbs.db
 
 # Sanitized evidence for the 2026-10-20 performance audit.
 /.artifacts/performance-audit-2026-10-20/
+
+# The native ledger binary and its provenance, built by `node scripts/build-ledger-native.mjs --package`
+packages/harness-runtime/lib/native/devryan-ledger
+packages/harness-runtime/lib/native/devryan-ledger.json
+packages/harness-runtime/lib/native/devryan-ledger.partial

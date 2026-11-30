@@ -1,5 +1,6 @@
 import { AsyncLocalStorage } from 'node:async_hooks';
 import { existsSync, readFileSync, unlinkSync } from 'node:fs';
+import { createRequire } from 'node:module';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { MessageChannel, receiveMessageOnPort, Worker } from 'node:worker_threads';
@@ -43,6 +44,12 @@ import { decodeWireError, decodeWireValue, encodeWireError, encodeWireValue } fr
 // unless DEVRYAN_LEDGER_WORKER=1: the packaged host is Electron's Node, and
 // `bun test` ends a test body early around `expect(promise).rejects`, then
 // terminates the worker under the still-pending call.
+//
+// DEVRYAN_LEDGER_NATIVE=1, read once here when the host is created, puts the
+// native ledger process behind the same seam instead of the worker
+// (session-mutation-native.js, which is loaded only then); the worker stays
+// its fallback. With the switch unset or anything but `1`, this module never
+// loads that one and the host below is the worker host, unchanged.
 export const SESSION_MUTATION_METHODS = Object.freeze(['projectDirectories', 'projectDirectory', 'assertAdmission', 'registerNativeSession',
   'nativeAdmissionState', 'holdNativeAdmission', 'releaseNativeAdmission', 'recoverNativeTransientHolds', 'beginNativeRemoval',
   'recoverNativeRemovalOwnership', 'abandonQuietNativeRemoval', 'nativeRetentionHolds', 'commitNativeRemoval', 'prepareNativeRemovalMembers',
@@ -98,8 +105,23 @@ const releaseWorkerLocks = (claims) => {
 const unavailable = (cause) => Object.assign(new Error('mutation_runtime_unavailable', cause ? { cause } : undefined),
   { code: 'mutation_runtime_unavailable', status: 503 });
 
+// The native transport, loaded synchronously and only when the switch asks for it.
+const loadNativeTransport = () => createRequire(import.meta.url)('./session-mutation-native.js');
+
 export function createSessionMutationHost(options = {}) {
-  if (!sessionMutationWorkerEnabled(options)) return createSessionMutationRuntime(options);
+  const native = process.env.DEVRYAN_LEDGER_NATIVE === '1';
+  if (!sessionMutationWorkerEnabled(options)) {
+    // The native ledger replaces the worker only: inline stays inline.
+    if (native) { try { options.onDiagnostic?.({ phase: 'ledger_native', state: 'fallback', code: 'ledger_native_inline' }); } catch { /* Observer only. */ } }
+    return createSessionMutationRuntime(options);
+  }
+  if (!native) return createWorkerHost(options);
+  const transport = loadNativeTransport();
+  return transport.createNativeSessionMutationHost(options, { methods: SESSION_MUTATION_METHODS,
+    createWorkerHost: () => createWorkerHost(options), location: transport.locateNativeLedger() });
+}
+
+function createWorkerHost(options) {
   const { onChange, onMaterialize, onDiagnostic, onLockTiming, onWorkerStall } = options;
   const observers = { onChange, onMaterialize, onDiagnostic, onLockTiming, onWorkerStall };
   let worker = null, nextCall = 1, nextFunction = 1;

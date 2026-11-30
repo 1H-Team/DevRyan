@@ -240,10 +240,14 @@ describe('native ledger workspace contract', () => {
       'packages/harness-runtime/lib/execution-admission.js', 'packages/harness-runtime/lib/session-mutations.js', 'scripts/ledger-dual-run/ledger-process.mjs']) assert.ok(closure.includes(required), `the closure misses ${required}`);
     // Loaded by URL at run time, not by an import: the worker the stub process runs, and the stdio process's hooks;
     // and the stall clock, which the context scenarios run through execution-admission.js and the Rust mirrors;
-    // the product host the dual-run arm records through, and the identifier protocol the crash preload requires.
+    // the product host the dual-run arm records through, and the identifier protocol the crash preload requires;
+    // the native transport and its key sample, which the host transport differential loads from a lib it may be handed,
+    // and the host tests it runs on that transport.
     const notImported = ['packages/harness-runtime/lib/session-mutation-worker.js', 'scripts/ledger-dual-run/worker-threads-shim.mjs',
       'scripts/ledger-dual-run/ledger-process-hooks.mjs', 'packages/harness-runtime/lib/host-stall-clock.js',
-      'packages/harness-runtime/lib/session-mutation-host.js', 'scripts/ledger-dual-run/dual-run-ids.cjs'];
+      'packages/harness-runtime/lib/session-mutation-host.js', 'scripts/ledger-dual-run/dual-run-ids.cjs',
+      'packages/harness-runtime/lib/session-mutation-native.js', 'packages/harness-runtime/lib/native/ledger-key-sample.txt',
+      'scripts/harness-session-mutation-host.test.mjs'];
     for (const loaded of notImported) assert.ok(isLedgerNativeInput(loaded), `${loaded} is not in LEDGER_NATIVE_INPUTS`);
     assert.deepEqual(closure.filter((file) => !isLedgerNativeInput(file)), [], 'loaded by the verify but not in LEDGER_NATIVE_INPUTS (scripts/ledger-native/inputs.mjs)');
     // No input is stale: each names a file or directory that exists, and each single file is one the verify loads.

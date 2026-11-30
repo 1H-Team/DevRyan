@@ -3,6 +3,14 @@
 // same publications, receipts, bytes and error codes, with the caller's
 // summary steps, cancellation, observers and input guards carried across the
 // thread boundary.
+//
+// The same tests run on the native ledger process
+// (scripts/ledger-native/host-transport-differential.mjs starts this file with
+// LEDGER_NATIVE_HOST_TRANSPORT=native, DEVRYAN_LEDGER_NATIVE=1 and the binary
+// in DEVRYAN_LEDGER_NATIVE_PATH): every host is then a native one, and a host
+// that fell back to the worker fails its test. The owner-lock tests at the end
+// are the worker's (its release of a dead worker's locks) and run on the
+// worker in both modes; the native process's locks have their own tests there.
 import assert from 'node:assert/strict';
 import { AsyncLocalStorage } from 'node:async_hooks';
 import { execFile } from 'node:child_process';
@@ -10,7 +18,7 @@ import { randomUUID } from 'node:crypto';
 import fs from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
-import { test } from 'node:test';
+import { afterEach, test } from 'node:test';
 import { fileURLToPath } from 'node:url';
 import { promisify } from 'node:util';
 import { createSessionMutationHost, sessionMutationWorkerEnabled, workerExecArgv } from '../packages/harness-runtime/lib/session-mutation-host.js';
@@ -19,6 +27,16 @@ import { withExecutionAdmission, withExecutionPreparation } from '../packages/ha
 
 const execute = promisify(execFile);
 const digest = 'a'.repeat(64);
+
+const nativeTransport = process.env.LEDGER_NATIVE_HOST_TRANSPORT === 'native';
+if (nativeTransport) assert.equal(process.env.DEVRYAN_LEDGER_NATIVE, '1', 'the native transport run sets DEVRYAN_LEDGER_NATIVE=1');
+// Every `ledger_native` record a host journaled (a fallback to the worker, a process exit): none may appear.
+const nativeRecords = [];
+const createHost = (options) => (nativeTransport ? createSessionMutationHost({ ...options, onDiagnostic: (record) => {
+  if (record?.phase === 'ledger_native') nativeRecords.push(record);
+  options.onDiagnostic?.(record);
+} }) : createSessionMutationHost(options));
+afterEach(() => { assert.deepEqual(nativeRecords.splice(0), [], 'the native host fell back or its process exited'); });
 
 const project = async (files = 3) => {
   const root = await fs.mkdtemp(path.join(os.tmpdir(), 'devryan-mutation-host-'));
@@ -69,7 +87,7 @@ test('runs in a worker under Node and answers exactly like the inline runtime', 
   t.after(() => Promise.all([inline.remove(), remote.remove()]));
   const changes = { inline: [], remote: [] };
   const local = createSessionMutationRuntime({ directory: inline.storage, onChange: (change) => { changes.inline.push(change.files); } });
-  const host = createSessionMutationHost({ directory: remote.storage, onChange: (change) => { changes.remote.push(change.files); } });
+  const host = createHost({ directory: remote.storage, onChange: (change) => { changes.remote.push(change.files); } });
   t.after(() => host.close());
   assert.equal(typeof host.close, 'function');
   const expected = await exercise(local, inline.directory, { observed: changes.inline });
@@ -89,7 +107,7 @@ test('runtime limits reach the worker', async (t) => {
   const fixture = await project(1);
   t.after(fixture.remove);
   const records = [];
-  const host = createSessionMutationHost({ directory: fixture.storage, complexity: { warnEntries: 1, ceilingEntries: 2 },
+  const host = createHost({ directory: fixture.storage, complexity: { warnEntries: 1, ceilingEntries: 2 },
     onDiagnostic: (record) => records.push(record) });
   t.after(() => host.close());
   const input = { directory: fixture.directory, sessionID: 's', userMessageID: 'u1', messageID: 'u1-assistant', callID: 'edit' };
@@ -105,7 +123,7 @@ test('stalls of the worker thread reach the host observer', async (t) => {
   t.after(fixture.remove);
   const stalls = [];
   // Any tick 1 ms late is a stall here; the shared clock waits for 1 s.
-  const host = createSessionMutationHost({ directory: fixture.storage, stallClock: { tickMs: 5, stallMs: 1 }, onWorkerStall: (stall) => stalls.push(stall) });
+  const host = createHost({ directory: fixture.storage, stallClock: { tickMs: 5, stallMs: 1 }, onWorkerStall: (stall) => stalls.push(stall) });
   t.after(() => host.close());
   await exercise(host, fixture.directory);
   assert.ok(stalls.length > 0);
@@ -115,7 +133,7 @@ test('stalls of the worker thread reach the host observer', async (t) => {
 test('caller cancellation stops a remote preparation and the next call prepares normally', async (t) => {
   const fixture = await project(400);
   t.after(fixture.remove);
-  const host = createSessionMutationHost({ directory: fixture.storage });
+  const host = createHost({ directory: fixture.storage });
   t.after(() => host.close());
   const input = (callID) => ({ directory: fixture.directory, sessionID: 's', userMessageID: `u-${callID}`, messageID: `u-${callID}-assistant`, callID });
   const controller = new AbortController();
@@ -130,7 +148,7 @@ test('caller cancellation stops a remote preparation and the next call prepares 
 test('an input guard runs in the caller and its refusal fails the remote call', async (t) => {
   const fixture = await project();
   t.after(fixture.remove);
-  const host = createSessionMutationHost({ directory: fixture.storage });
+  const host = createHost({ directory: fixture.storage });
   t.after(() => host.close());
   const scope = { directory: fixture.directory, sessionID: 's', userMessageID: 'u', messageID: 'u-assistant', callID: 'denied' };
   await host.registerPrompt({ directory: fixture.directory, sessionID: 's', userMessageID: 'u' });
@@ -149,7 +167,7 @@ test('an input guard runs in the caller and its refusal fails the remote call', 
 test('a closed host fails calls with mutation_runtime_unavailable', async (t) => {
   const fixture = await project();
   t.after(fixture.remove);
-  const host = createSessionMutationHost({ directory: fixture.storage });
+  const host = createHost({ directory: fixture.storage });
   await host.projectDirectories();
   const status = await host.workerStatus();
   assert.equal(status.running, true);
@@ -190,7 +208,7 @@ test('input guards and observers run in the context of the call that caused them
   const fixture = await project();
   t.after(fixture.remove);
   const caller = new AsyncLocalStorage(), observed = [];
-  const host = createSessionMutationHost({ directory: fixture.storage, onChange: () => { observed.push(caller.getStore() ?? null); } });
+  const host = createHost({ directory: fixture.storage, onChange: () => { observed.push(caller.getStore() ?? null); } });
   t.after(() => host.close());
   const scope = { directory: fixture.directory, sessionID: 's', userMessageID: 'u', messageID: 'u-assistant' };
   await host.registerPrompt({ directory: fixture.directory, sessionID: 's', userMessageID: 'u' });
@@ -350,6 +368,8 @@ const runLockChild = async (t, config, crash) => {
   t.after(() => fs.rm(root, { recursive: true, force: true }));
   const marker = path.join(root, 'crash.marker'), armFile = path.join(root, 'crash.armed'), audit = path.join(root, 'audit.jsonl');
   const env = { ...process.env, DEVRYAN_LEDGER_WORKER: '1', LEDGER_DUAL_RUN_AUDIT: audit, ...(crash ? { LEDGER_DUAL_RUN_CRASH: JSON.stringify({ ...crash, marker, armFile }) } : {}) };
+  // The worker's lock release under test: the worker transport, whatever this run's.
+  delete env.DEVRYAN_LEDGER_NATIVE;
   const { stdout } = await execute(process.execPath, ['--require', crashPreload, '--input-type=module', '-e', lockChild,
     JSON.stringify({ ...config, root, marker, armFile, audit })], { env, timeout: 240_000, maxBuffer: 16 * 1024 * 1024 });
   return JSON.parse(stdout.trim().split('\n').at(-1));

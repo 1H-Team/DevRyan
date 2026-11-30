@@ -17,6 +17,10 @@ export const LEDGER_PROBE_VARIABLE = 'LEDGER_NATIVE_LEDGER_PROBE';
 /** devryan-ledger as the product would have it (no feature), then with test-hooks and its probe. */
 export const LEDGER_BUILD_ARGS = Object.freeze(['build', '--locked', '--offline', '--package', 'ledger-native', '--bin', 'devryan-ledger']);
 export const LEDGER_HOOKS_BUILD_ARGS = Object.freeze(['build', '--locked', '--offline', '--package', 'ledger-native', '--features', 'test-hooks', '--bins']);
+/** devryan-ledger as the app ships it (`--package`): the release profile, no feature. */
+export const LEDGER_RELEASE_BUILD_ARGS = Object.freeze(['build', '--locked', '--offline', '--release', '--package', 'ledger-native', '--bin', 'devryan-ledger']);
+/** Where `--package` puts the shipped binary and its provenance (`<binary>.json`), beside the host module that starts it; neither is tracked. */
+export const PACKAGED_LEDGER = 'packages/harness-runtime/lib/native/devryan-ledger';
 export const VERIFY_COMMANDS = Object.freeze([
   Object.freeze(['fmt', '--all', '--check']),
   Object.freeze(['clippy', '--locked', '--offline', '--workspace', '--all-targets', '--all-features', '--', '-D', 'warnings']),
