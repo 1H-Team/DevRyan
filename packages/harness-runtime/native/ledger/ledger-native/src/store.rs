@@ -67,7 +67,7 @@ pub fn change_key(value: &JsStr) -> String {
 }
 
 fn js(text: &str) -> JsStr {
-    JsStr::from(text)
+    crate::value::js_str(text)
 }
 
 fn concat(parts: &[&[u16]]) -> JsStr {
@@ -82,9 +82,30 @@ fn starts_with(text: &JsStr, prefix: &JsStr) -> bool {
     text.units().starts_with(prefix.units())
 }
 
-/// `Buffer.byteLength(text)`.
-fn byte_length(text: &JsStr) -> usize {
-    text.to_utf8().len()
+/// `Buffer.byteLength(text)`: the length of the string's UTF-8, a lone
+/// surrogate counted as U+FFFD (three bytes), counted without writing it.
+pub fn byte_length(text: &JsStr) -> usize {
+    let units = text.units();
+    let mut length = 0;
+    let mut index = 0;
+    while index < units.len() {
+        let unit = units[index];
+        index += 1;
+        length += match unit {
+            0..=0x7f => 1,
+            0x80..=0x7ff => 2,
+            0xd800..=0xdbff
+                if units
+                    .get(index)
+                    .is_some_and(|low| (0xdc00..=0xdfff).contains(low)) =>
+            {
+                index += 1;
+                4
+            }
+            _ => 3,
+        };
+    }
+    length
 }
 
 // --- JSON: `JSON.stringify` and `JSON.parse` over seam values ------------
@@ -124,27 +145,275 @@ pub fn to_core(value: &W) -> Value {
     }
 }
 
+/// What [`to_core`] makes `undefined`, which `JSON.stringify` omits as a
+/// property and writes as `null` in an array.
+fn json_undefined(value: &W) -> bool {
+    !matches!(
+        value,
+        W::Null
+            | W::Bool(_)
+            | W::Number(_)
+            | W::String(_)
+            | W::Array(_)
+            | W::Object(_)
+            | W::Bytes(_)
+    )
+}
+
+/// Where [`write_json`] writes: UTF-8 bytes or UTF-16 code units.
+trait JsonSink {
+    fn ascii(&mut self, text: &[u8]);
+    /// A string, quoted and escaped as `JSON.stringify` writes it.
+    fn string(&mut self, units: &[u16]);
+}
+
+impl JsonSink for Vec<u8> {
+    fn ascii(&mut self, text: &[u8]) {
+        self.extend_from_slice(text);
+    }
+
+    /// `ledger_core::js::write_json_string`, with a run of printable ASCII
+    /// that needs no escape copied at once.
+    fn string(&mut self, units: &[u16]) {
+        let plain = |unit: u16| (0x20..=0x7f).contains(&unit) && unit != 0x22 && unit != 0x5c;
+        if units.iter().all(|unit| plain(*unit)) {
+            self.reserve(units.len() + 2);
+            self.push(b'"');
+            self.extend(units.iter().map(|unit| *unit as u8));
+            self.push(b'"');
+            return;
+        }
+        ledger_core::js::write_json_string(self, units);
+    }
+}
+
+impl JsonSink for Vec<u16> {
+    fn ascii(&mut self, text: &[u8]) {
+        self.extend(text.iter().map(|byte| u16::from(*byte)));
+    }
+
+    /// `ledger_core::js::write_json_string`'s text as code units: the same
+    /// escapes; a surrogate pair and every other unit written as itself.
+    fn string(&mut self, units: &[u16]) {
+        const HEX: &[u8; 16] = b"0123456789abcdef";
+        // Every unit but these is written as itself.
+        let plain = |unit: u16| {
+            unit >= 0x20 && unit != 0x22 && unit != 0x5c && !(0xd800..=0xdfff).contains(&unit)
+        };
+        self.push(u16::from(b'"'));
+        let mut index = 0;
+        while index < units.len() {
+            let run = units[index..]
+                .iter()
+                .take_while(|unit| plain(**unit))
+                .count();
+            if run > 0 {
+                self.extend_from_slice(&units[index..index + run]);
+                index += run;
+                continue;
+            }
+            let unit = units[index];
+            index += 1;
+            match unit {
+                0x22 => self.ascii(b"\\\""),
+                0x5c => self.ascii(b"\\\\"),
+                0x08 => self.ascii(b"\\b"),
+                0x0c => self.ascii(b"\\f"),
+                0x0a => self.ascii(b"\\n"),
+                0x0d => self.ascii(b"\\r"),
+                0x09 => self.ascii(b"\\t"),
+                0x00..=0x1f => {
+                    self.ascii(b"\\u00");
+                    self.push(u16::from(HEX[usize::from(unit >> 4)]));
+                    self.push(u16::from(HEX[usize::from(unit & 0xf)]));
+                }
+                0xd800..=0xdbff
+                    if units
+                        .get(index)
+                        .is_some_and(|low| (0xdc00..=0xdfff).contains(low)) =>
+                {
+                    self.push(unit);
+                    self.push(units[index]);
+                    index += 1;
+                }
+                0xd800..=0xdfff => {
+                    self.ascii(b"\\u");
+                    for shift in [12, 8, 4, 0] {
+                        self.push(u16::from(HEX[usize::from((unit >> shift) & 0xf)]));
+                    }
+                }
+                _ => self.push(unit),
+            }
+        }
+        self.push(u16::from(b'"'));
+    }
+}
+
+/// A container being written by [`write_json`].
+enum Cursor<'a> {
+    Array(&'a [W], usize),
+    /// The object's properties and whether one was written.
+    Object(&'a [(JsStr, W)], usize, bool),
+    /// A `Buffer`'s `{"type":"Buffer","data":[...]}`: its bytes.
+    Bytes(&'a [u8]),
+}
+
+/// Writes a scalar, or opens a container and returns its cursor (the
+/// writer of `ledger_core::js::stringify_utf8` over `to_core(value)`).
+fn write_start<'a>(out: &mut impl JsonSink, value: &'a W) -> Option<Cursor<'a>> {
+    match value {
+        W::Bool(true) => out.ascii(b"true"),
+        W::Bool(false) => out.ascii(b"false"),
+        W::Number(number) if number.is_finite() => {
+            let mut text = String::new();
+            ledger_core::js::write_number(&mut text, *number);
+            out.ascii(text.as_bytes());
+        }
+        W::String(text) => out.string(text.units()),
+        W::Array(items) => {
+            out.ascii(b"[");
+            return Some(Cursor::Array(items, 0));
+        }
+        W::Object(object) => {
+            out.ascii(b"{");
+            return Some(Cursor::Object(object.entries(), 0, false));
+        }
+        W::Bytes(bytes) => {
+            out.ascii(b"{\"type\":\"Buffer\",\"data\":[");
+            return Some(Cursor::Bytes(bytes));
+        }
+        // `null`, a number that is not finite, and what `to_core` makes `undefined`.
+        _ => out.ascii(b"null"),
+    }
+    None
+}
+
+/// `JSON.stringify(to_core(value))`, written from the seam value itself
+/// rather than from a copy of it in JSON's value model: the same text, and
+/// `TooDeep` for the same values (a `Buffer` is an object holding an
+/// array, two levels, as `to_core` makes it). `false` for `undefined`.
+fn write_json(value: &W, out: &mut impl JsonSink) -> Result<bool, ledger_core::js::TooDeep> {
+    use ledger_core::js::{MAX_DEPTH, TooDeep};
+    if json_undefined(value) {
+        return Ok(false);
+    }
+    let mut stack: Vec<Cursor<'_>> = Vec::new();
+    if let Some(cursor) = write_start(out, value) {
+        // The outermost container is not counted, as in `write_value`.
+        if let Cursor::Bytes(_) = cursor
+            && MAX_DEPTH <= 1
+        {
+            return Err(TooDeep);
+        }
+        stack.push(cursor);
+    }
+    while let Some(cursor) = stack.last_mut() {
+        let next = match cursor {
+            Cursor::Array(items, index) => {
+                if *index == items.len() {
+                    out.ascii(b"]");
+                    stack.pop();
+                    continue;
+                }
+                if *index > 0 {
+                    out.ascii(b",");
+                }
+                *index += 1;
+                &items[*index - 1]
+            }
+            Cursor::Object(entries, index, wrote) => {
+                while *index < entries.len() && json_undefined(&entries[*index].1) {
+                    *index += 1;
+                }
+                if *index == entries.len() {
+                    out.ascii(b"}");
+                    stack.pop();
+                    continue;
+                }
+                let (key, value) = &entries[*index];
+                *index += 1;
+                if *wrote {
+                    out.ascii(b",");
+                }
+                *wrote = true;
+                out.string(key.units());
+                out.ascii(b":");
+                value
+            }
+            Cursor::Bytes(bytes) => {
+                for (index, byte) in bytes.iter().enumerate() {
+                    if index > 0 {
+                        out.ascii(b",");
+                    }
+                    out.ascii(byte.to_string().as_bytes());
+                }
+                out.ascii(b"]}");
+                stack.pop();
+                continue;
+            }
+        };
+        if let Some(cursor) = write_start(out, next) {
+            // An object or array is refused past `MAX_DEPTH`; a `Buffer` is
+            // an object and, inside it, an array.
+            let depth = stack.len() + usize::from(matches!(cursor, Cursor::Bytes(_)));
+            if depth >= MAX_DEPTH {
+                return Err(TooDeep);
+            }
+            stack.push(cursor);
+        }
+    }
+    Ok(true)
+}
+
+/// `JSON.stringify(to_core(value))` as UTF-8 ([`write_json`]).
+pub fn stringify_utf8(value: &W) -> Result<Option<Vec<u8>>, ledger_core::js::TooDeep> {
+    let mut out = Vec::new();
+    Ok(write_json(value, &mut out)?.then_some(out))
+}
+
+/// `JSON.stringify(to_core(value))` as a JavaScript string ([`write_json`]).
+pub fn stringify_units(value: &W) -> Result<Option<JsStr>, ledger_core::js::TooDeep> {
+    let mut out: Vec<u16> = Vec::new();
+    Ok(write_json(value, &mut out)?.then(|| JsStr::from_units(out)))
+}
+
 /// `JSON.stringify(value)`: `None` for `undefined`. A value nested deeper
 /// than 512 containers is refused with `ledger_record_too_deep` (503), where
 /// V8 writes it (up to its own stack's depth).
-fn stringify(value: &W) -> Result<Option<JsStr>, W> {
-    ledger_core::js::stringify(&to_core(value))
-        .map_err(|_| change_error("ledger_record_too_deep", 503.0))
+pub fn stringify(value: &W) -> Result<Option<JsStr>, W> {
+    stringify_units(value).map_err(|_| change_error("ledger_record_too_deep", 503.0))
+}
+
+/// [`stringify`] as UTF-8 bytes.
+fn stringify_json(value: &W) -> Result<Option<Vec<u8>>, W> {
+    stringify_utf8(value).map_err(|_| change_error("ledger_record_too_deep", 503.0))
 }
 
 /// `Buffer.byteLength(JSON.stringify(value))`: `undefined` throws.
 fn json_text(value: &W) -> Result<JsStr, W> {
     match stringify(value)? {
         Some(text) => Ok(text),
-        None => {
-            let mut error = JsError::new(
-                "TypeError",
-                "The \"string\" argument must be of type string or an instance of Buffer or ArrayBuffer. Received undefined",
-            );
-            error.set_field("code", W::string("ERR_INVALID_ARG_TYPE"));
-            Err(W::Error(Rc::new(error)))
-        }
+        None => Err(undefined_json()),
     }
+}
+
+/// [`json_text`] as UTF-8 bytes (its `Buffer.byteLength` is their length:
+/// `JSON.stringify` writes no lone surrogate).
+fn json_bytes(value: &W) -> Result<Vec<u8>, W> {
+    match stringify_json(value)? {
+        Some(text) => Ok(text),
+        None => Err(undefined_json()),
+    }
+}
+
+/// `Buffer.byteLength(undefined)`'s `TypeError`.
+fn undefined_json() -> W {
+    let mut error = JsError::new(
+        "TypeError",
+        "The \"string\" argument must be of type string or an instance of Buffer or ArrayBuffer. Received undefined",
+    );
+    error.set_field("code", W::string("ERR_INVALID_ARG_TYPE"));
+    W::Error(Rc::new(error))
 }
 
 // --- JavaScript string helpers -------------------------------------------
@@ -348,6 +617,11 @@ fn remember(key: &JsStr, data: &JsStr) {
     });
 }
 
+/// Whether `remember(key, …)` would keep what it has.
+fn remembered(key: &JsStr) -> bool {
+    BLOBS.with(|blobs| blobs.borrow().map.has(key))
+}
+
 fn blob(key: &JsStr) -> Option<JsStr> {
     BLOBS.with(|blobs| blobs.borrow().map.get(key).cloned())
 }
@@ -368,29 +642,38 @@ fn row_object(key: JsStr, oid: W, size: f64) -> W {
     ])
 }
 
-/// `parseRow(row)`: a `ls-tree -l` row.
+/// `parseRow(row)`: a `ls-tree -l` row. Of `head.trim().split(/\s+/)`
+/// only the third and fourth fields are read: after `trim`, the fields of
+/// `split(/\s+/)` are the runs of non-space units (a blank head is one
+/// empty field, which has no third), so the runs are taken in place.
 fn parse_row(row: &JsStr) -> W {
     let units = row.units();
     let (head, key) = match index_of(row, u16::from(b'\t')) {
-        Some(tab) => (units[..tab].to_vec(), units[tab + 1..].to_vec()),
+        Some(tab) => (&units[..tab], &units[tab + 1..]),
         // `slice(0, -1)` and `slice(0)`.
-        None => (
-            units[..units.len().saturating_sub(1)].to_vec(),
-            units.to_vec(),
-        ),
+        None => (&units[..units.len().saturating_sub(1)], units),
     };
-    let fields = split_space(&trim(&JsStr::from_units(head)));
-    let oid = fields
-        .get(2)
-        .map_or(W::Undefined, |field| W::String(field.clone()));
-    let size = fields
-        .get(3)
-        .map_or(f64::NAN, |field| string_to_number(field.units()));
-    row_object(JsStr::from_units(key), oid, size)
+    let mut fields = head
+        .split(|unit| js_space(*unit))
+        .filter(|field| !field.is_empty());
+    let oid = fields.nth(2).map_or(W::Undefined, |field| {
+        W::String(JsStr::from_units(field.to_vec()))
+    });
+    let size = fields.next().map_or(f64::NAN, string_to_number);
+    row_object(JsStr::from_units(key.to_vec()), oid, size)
 }
 
 fn row_key(row: &W) -> JsStr {
     text_of(&row.get("key"))
+}
+
+/// `row.key`'s code units, as [`row_key`] reads them, borrowed when the key
+/// is a string (every row `parseRow` makes).
+fn row_key_units(row: &W) -> std::borrow::Cow<'_, [u16]> {
+    match row.as_object().and_then(|object| object.get("key")) {
+        Some(W::String(key)) => std::borrow::Cow::Borrowed(key.units()),
+        _ => std::borrow::Cow::Owned(row_key(row).units().to_vec()),
+    }
 }
 
 /// `lowerBound(rows, key)`: code-unit order.
@@ -398,7 +681,7 @@ fn lower_bound(rows: &[W], key: &JsStr) -> usize {
     let (mut low, mut high) = (0, rows.len());
     while low < high {
         let middle = (low + high) >> 1;
-        if row_key(&rows[middle]).units() < key.units() {
+        if *row_key_units(&rows[middle]) < *key.units() {
             low = middle + 1;
         } else {
             high = middle;
@@ -837,7 +1120,10 @@ impl ChangeStore {
                             ],
                         ));
                         while let Some(row) = tokens.next().await? {
-                            let row = text_of(&row);
+                            let row = match row {
+                                W::String(row) => row,
+                                other => text_of(&other),
+                            };
                             bytes += byte_length(&row);
                             if bytes as f64 > inner.listing_limit_bytes {
                                 OVERSIZED.with(|set| {
@@ -848,7 +1134,7 @@ impl ChangeStore {
                             }
                             rows.push(parse_row(&row));
                         }
-                        rows.sort_by(|a, b| row_key(a).units().cmp(row_key(b).units()));
+                        rows.sort_by(|a, b| row_key_units(a).cmp(&row_key_units(b)));
                         Ok(Resolution::Value(Some(Rc::new(rows))))
                     })
                 };
@@ -915,8 +1201,7 @@ impl ChangeStore {
                         if !matches!(found.get("type"), W::String(kind) if kind == js("blob")) {
                             return Err(invalid_503());
                         }
-                        let value =
-                            json_parse(&JsStr::from_utf8_lossy(&bytes_of(&found.get("data"))))?;
+                        let value = json_parse(&git::utf8_text(&bytes_of(&found.get("data"))))?;
                         result.push(W::object(vec![
                             ("key", row.get("key")),
                             ("oid", row.get("oid")),
@@ -968,7 +1253,7 @@ impl ChangeStore {
             let start = concat(&[prefix.units(), &[u16::from(b'/')]]);
             if let Some(rows) = rows {
                 let mut at = lower_bound(&rows, &start);
-                while at < rows.len() && starts_with(&row_key(&rows[at]), &start) {
+                while at < rows.len() && row_key_units(&rows[at]).starts_with(start.units()) {
                     co.yield_(Resolution::Value(rows[at].clone())).await?;
                     at += 1;
                 }
@@ -1068,7 +1353,7 @@ impl ChangeStore {
                 if !matches!(found.get("type"), W::String(kind) if kind == js("blob")) {
                     return Err(invalid());
                 }
-                let value = JsStr::from_utf8_lossy(&bytes_of(&found.get("data")));
+                let value = git::utf8_text(&bytes_of(&found.get("data")));
                 remember(&name, &value);
                 remember(&named(&inner.git_dir, &text_of(&found.get("oid"))), &value);
                 return observed(Some(value));
@@ -1124,7 +1409,7 @@ impl ChangeStore {
             if header.get(1) != Some(&"blob") || size != (data.len() as isize - end - 2) as f64 {
                 return Err(invalid());
             }
-            let value = JsStr::from_utf8_lossy(&slice(&data, end + 1, data.len() as isize - 1));
+            let value = git::utf8_text(&slice(&data, end + 1, data.len() as isize - 1));
             remember(&cache_key, &value);
             observed(Some(value))
         })
@@ -1217,8 +1502,15 @@ impl ChangeStore {
                 let values = agen::for_await(store.values(&ctx, Values::Gen(rows)));
                 while let Some(row) = values.next().await? {
                     let step: Result<(), Abrupt<W, W>> = async {
-                        let text = json_text(&row.get("value"))?;
-                        remember(&named(&inner.git_dir, &text_of(&row.get("oid"))), &text);
+                        let name = named(&inner.git_dir, &text_of(&row.get("oid")));
+                        // `remember` keeps a known blob as it is, and the
+                        // value came from `JSON.parse`, which `JSON.stringify`
+                        // always writes (the same depth bound): its text is
+                        // only needed for a blob not yet remembered.
+                        if !remembered(&name) {
+                            let text = json_text(&row.get("value"))?;
+                            remember(&name, &text);
+                        }
                         co.yield_(Resolution::Value(row)).await?;
                         Ok(())
                     }
@@ -1345,7 +1637,7 @@ impl ChangeStore {
             let source = for_values(values);
             while let Some(value) = source.next().await? {
                 let step: Result<(), Abrupt<W, W>> = async {
-                    let size = byte_length(&json_text(&value)?) as f64;
+                    let size = json_bytes(&value)?.len() as f64;
                     if !page.is_empty() && (page.len() >= 128 || bytes + size > 256.0 * 1024.0) {
                         co.yield_(Resolution::Value(W::Array(std::mem::take(&mut page))))
                             .await?;
@@ -2575,4 +2867,233 @@ pub fn core_value(text: &JsStr) -> Option<W> {
     ledger_core::js::parse(text.units())
         .ok()
         .map(|value| from_core(&value))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::value::{Func, JsError};
+
+    /// What `parse_row` replaced: `slice`, `trim()` and `split(/\s+/)` in full.
+    fn parse_row_reference(row: &JsStr) -> W {
+        let units = row.units();
+        let (head, key) = match index_of(row, u16::from(b'\t')) {
+            Some(tab) => (units[..tab].to_vec(), units[tab + 1..].to_vec()),
+            None => (
+                units[..units.len().saturating_sub(1)].to_vec(),
+                units.to_vec(),
+            ),
+        };
+        let fields = split_space(&trim(&JsStr::from_units(head)));
+        let oid = fields
+            .get(2)
+            .map_or(W::Undefined, |field| W::String(field.clone()));
+        let size = fields
+            .get(3)
+            .map_or(f64::NAN, |field| string_to_number(field.units()));
+        row_object(JsStr::from_units(key), oid, size)
+    }
+
+    #[test]
+    fn rows_parse_as_slice_trim_and_split_read_them() {
+        let lines = [
+            "100644 blob 0123456789abcdef0123456789abcdef01234567     123\tbases/a/files/0000000000",
+            "040000 tree 0123456789abcdef0123456789abcdef01234567       -\tdir",
+            "100644 blob abc 7\t",
+            "\t",
+            "",
+            "x",
+            "  \u{a0}100644\u{2003}blob  oid\u{feff} 12 extra\tkey\twith\ttabs",
+            "100644 blob oid",
+            "100644 blob oid 1e3\tk",
+            " a b \tk",
+            "a b c\t",
+            "a  b  c  0x10  \tk",
+            "\u{3000}\u{3000}",
+        ];
+        for line in lines {
+            let row = JsStr::from(line);
+            assert_eq!(
+                format!("{:?}", parse_row(&row)),
+                format!("{:?}", parse_row_reference(&row)),
+                "{row:?}"
+            );
+        }
+    }
+
+    /// What `stringify_utf8` replaced: a copy in JSON's value model, written.
+    fn reference(value: &W) -> Result<Option<Vec<u8>>, ledger_core::js::TooDeep> {
+        ledger_core::js::stringify_utf8(&to_core(value))
+    }
+
+    fn nested(depth: usize, leaf: W, in_object: bool) -> W {
+        let mut value = leaf;
+        for _ in 0..depth {
+            value = if in_object {
+                W::object(vec![("a", value)])
+            } else {
+                W::Array(vec![value])
+            };
+        }
+        value
+    }
+
+    #[test]
+    fn the_direct_writer_writes_what_the_value_model_writes() {
+        // `to_core` and `Debug` recurse; 512 levels need a larger stack.
+        std::thread::Builder::new()
+            .stack_size(256 * 1024 * 1024)
+            .spawn(direct_writer_cases)
+            .expect("a test thread")
+            .join()
+            .expect("the cases pass");
+    }
+
+    fn direct_writer_cases() {
+        let function = W::Function(Rc::new(Func {
+            source: "() => {}",
+            call: Box::new(|_, _| Ok(Resolution::Value(W::Undefined))),
+        }));
+        let error = W::Error(Rc::new(JsError::new("Error", "x")));
+        let mut indexed = Obj::new();
+        for key in [
+            "b",
+            "2",
+            "a",
+            "10",
+            "__proto__",
+            "01",
+            "4294967295",
+            "4294967294",
+            "-0",
+        ] {
+            indexed.set(JsStr::from(key), W::string(key));
+        }
+        let lone = JsStr::from_units(vec![
+            0x61, 0xd800, 0x62, 0xdc00, 0xd83d, 0xde00, 0x22, 0x5c, 0x0a, 0x01, 0x7f, 0x2028, 0xe9,
+        ]);
+        // Strings of every unit class, run against both writers' fast paths.
+        let classes: [u16; 16] = [
+            0x00, 0x08, 0x09, 0x1f, 0x20, 0x22, 0x2f, 0x5c, 0x7e, 0x7f, 0x80, 0xe9, 0x2028, 0xd83d,
+            0xde00, 0xfffd,
+        ];
+        let mut seed = 0x2545_f491_4f6c_dd1du64;
+        for length in [0usize, 1, 2, 3, 7, 64] {
+            for _ in 0..200 {
+                let units: Vec<u16> = (0..length)
+                    .map(|_| {
+                        seed ^= seed << 13;
+                        seed ^= seed >> 7;
+                        seed ^= seed << 17;
+                        classes[(seed % classes.len() as u64) as usize]
+                    })
+                    .collect();
+                let value = W::String(JsStr::from_units(units.clone()));
+                assert_eq!(
+                    stringify_utf8(&value).ok(),
+                    reference(&value).ok(),
+                    "{units:?}"
+                );
+                assert_eq!(
+                    stringify_units(&value).ok(),
+                    ledger_core::js::stringify(&to_core(&value)).ok(),
+                    "{units:?}"
+                );
+            }
+        }
+        let long = W::String(JsStr::from("y".repeat(300_000).as_str()));
+        assert_eq!(stringify_utf8(&long).ok(), reference(&long).ok());
+        assert_eq!(
+            stringify_units(&long).ok(),
+            ledger_core::js::stringify(&to_core(&long)).ok()
+        );
+        let samples = vec![
+            W::Undefined,
+            W::Null,
+            W::Bool(true),
+            W::Bool(false),
+            W::Number(0.0),
+            W::Number(-0.0),
+            W::Number(1.5e300),
+            W::Number(1e21),
+            W::Number(123_456.789),
+            W::Number(f64::NAN),
+            W::Number(f64::INFINITY),
+            W::Number(f64::NEG_INFINITY),
+            W::String(JsStr::new()),
+            W::String(lone.clone()),
+            W::Bytes(Rc::new(vec![])),
+            W::Bytes(Rc::new(vec![0, 1, 127, 128, 255])),
+            function.clone(),
+            error.clone(),
+            W::Unsupported("map"),
+            W::Array(vec![]),
+            W::Array(vec![
+                W::Undefined,
+                function.clone(),
+                error.clone(),
+                W::Unsupported("set"),
+                W::Null,
+                W::Number(f64::NAN),
+            ]),
+            W::object(vec![]),
+            W::object(vec![
+                ("u", W::Undefined),
+                ("f", function.clone()),
+                ("e", error.clone()),
+            ]),
+            W::object(vec![
+                ("u", W::Undefined),
+                ("x", W::Number(1.0)),
+                ("f", function),
+                ("y", W::Bytes(Rc::new(vec![9]))),
+            ]),
+            W::Object(indexed),
+            W::object(vec![
+                (&lone.to_string_lossy(), W::String(lone)),
+                ("k", W::Array(vec![W::object(vec![])])),
+            ]),
+        ];
+        for sample in &samples {
+            assert_eq!(
+                stringify_utf8(sample).ok(),
+                reference(sample).ok(),
+                "{sample:?}"
+            );
+            assert_eq!(
+                stringify_units(sample).ok(),
+                ledger_core::js::stringify(&to_core(sample)).ok(),
+                "{sample:?}"
+            );
+        }
+        // The depth bound, at and around it, for arrays, objects and a Buffer inside.
+        let max = ledger_core::js::MAX_DEPTH;
+        for depth in [max - 3, max - 2, max - 1, max, max + 1] {
+            for in_object in [false, true] {
+                for leaf in [
+                    W::Number(1.0),
+                    W::Array(vec![]),
+                    W::Bytes(Rc::new(vec![1, 2])),
+                    W::Undefined,
+                ] {
+                    let value = nested(depth, leaf, in_object);
+                    let (direct, model) = (stringify_utf8(&value), reference(&value));
+                    assert_eq!(direct.is_err(), model.is_err(), "depth {depth}");
+                    assert_eq!(direct.ok(), model.ok(), "depth {depth}");
+                    assert_eq!(
+                        stringify_units(&value).is_err(),
+                        ledger_core::js::stringify(&to_core(&value)).is_err()
+                    );
+                }
+            }
+        }
+        // The UTF-8 length without the UTF-8.
+        for text in [
+            JsStr::from("añ€😀"),
+            JsStr::from_units(vec![0xd800, 0x41, 0xdc00, 0xdbff]),
+            JsStr::new(),
+        ] {
+            assert_eq!(byte_length(&text), text.to_utf8().len());
+        }
+    }
 }

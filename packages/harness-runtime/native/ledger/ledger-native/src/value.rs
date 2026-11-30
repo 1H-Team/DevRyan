@@ -17,6 +17,15 @@ use ledger_core::js::{JsStr, array_index, number_to_string};
 use crate::Ret;
 use crate::js::Promise;
 
+/// `JsStr::from(text)`, its units collected into a buffer of the right size
+/// (a UTF-8 string has at least as many bytes as UTF-16 units) rather than
+/// grown as they come.
+pub fn js_str(text: &str) -> JsStr {
+    let mut units = Vec::with_capacity(text.len());
+    units.extend(text.encode_utf16());
+    JsStr::from_units(units)
+}
+
 /// A JavaScript value at the seam.
 #[derive(Clone, Default)]
 pub enum W {
@@ -158,39 +167,44 @@ pub fn status_error(code: &str, status: f64) -> JsError {
 
 /// A plain object's own properties in V8's order: canonical array indices
 /// ascending first, then the other keys in insertion order.
+///
+/// The properties are shared between clones and copied on the first write
+/// to a shared one (`Rc::make_mut`), so a clone is a value copy as before,
+/// without copying the properties until one side changes them.
 #[derive(Clone, Default)]
-pub struct Obj(Vec<(JsStr, W)>);
+pub struct Obj(Rc<Vec<(JsStr, W)>>);
 
 impl Obj {
     pub fn new() -> Obj {
-        Obj(Vec::new())
+        Obj(Rc::new(Vec::new()))
     }
 
     /// `object[key] = value` for a data property.
     pub fn set(&mut self, key: JsStr, value: W) {
+        let entries = Rc::make_mut(&mut self.0);
         if let Some(index) = array_index(key.units()) {
             let mut at = 0;
-            while at < self.0.len() {
-                match array_index(self.0[at].0.units()) {
+            while at < entries.len() {
+                match array_index(entries[at].0.units()) {
                     Some(existing) if existing == index => {
-                        self.0[at].1 = value;
+                        entries[at].1 = value;
                         return;
                     }
                     Some(existing) if existing < index => at += 1,
                     _ => break,
                 }
             }
-            self.0.insert(at, (key, value));
+            entries.insert(at, (key, value));
             return;
         }
-        match self.0.iter_mut().find(|(existing, _)| *existing == key) {
+        match entries.iter_mut().find(|(existing, _)| *existing == key) {
             Some(slot) => slot.1 = value,
-            None => self.0.push((key, value)),
+            None => entries.push((key, value)),
         }
     }
 
     pub fn put(&mut self, key: &str, value: W) {
-        self.set(JsStr::from(key), value);
+        self.set(js_str(key), value);
     }
 
     /// A literal object, keys in this order.
@@ -203,8 +217,11 @@ impl Obj {
     }
 
     pub fn get(&self, key: &str) -> Option<&W> {
-        let key = JsStr::from(key);
-        self.get_js(&key)
+        // The key's UTF-16 is compared in place, not built first.
+        self.0
+            .iter()
+            .find(|(existing, _)| *existing == *key)
+            .map(|(_, value)| value)
     }
 
     pub fn get_js(&self, key: &JsStr) -> Option<&W> {
@@ -220,6 +237,11 @@ impl Obj {
 
     pub fn iter(&self) -> impl Iterator<Item = &(JsStr, W)> {
         self.0.iter()
+    }
+
+    /// The properties in order.
+    pub fn entries(&self) -> &[(JsStr, W)] {
+        &self.0
     }
 
     pub fn len(&self) -> usize {
@@ -243,7 +265,7 @@ impl std::fmt::Debug for W {
 
 impl W {
     pub fn string(text: &str) -> W {
-        W::String(JsStr::from(text))
+        W::String(js_str(text))
     }
 
     pub fn object(entries: Vec<(&str, W)>) -> W {
@@ -588,6 +610,32 @@ mod tests {
         assert_eq!(to_number(&W::Array(vec![W::Number(5.0)])), 5.0);
         assert_eq!(to_number(&W::Array(vec![])), 0.0);
         assert!(to_number(&W::Array(vec![W::Number(1.0), W::Number(2.0)])).is_nan());
+    }
+
+    #[test]
+    fn a_clone_is_a_copy_that_each_side_changes_alone() {
+        let mut original = Obj::with(vec![("a", W::Number(1.0)), ("1", W::Null)]);
+        let mut copy = original.clone();
+        copy.put("a", W::Number(2.0));
+        copy.put("0", W::Bool(true));
+        original.put("b", W::Null);
+        let keys = |object: &Obj| {
+            object
+                .iter()
+                .map(|(key, _)| key.to_string_lossy())
+                .collect::<Vec<_>>()
+        };
+        assert_eq!(keys(&original), ["1", "a", "b"]);
+        assert_eq!(keys(&copy), ["0", "1", "a"]);
+        assert!(matches!(original.get("a"), Some(W::Number(n)) if *n == 1.0));
+        assert!(matches!(copy.get("a"), Some(W::Number(n)) if *n == 2.0));
+    }
+
+    #[test]
+    fn strings_are_made_as_from_makes_them() {
+        for text in ["", "key", "é😀\u{2028}", "a\u{0}b"] {
+            assert_eq!(js_str(text), JsStr::from(text));
+        }
     }
 
     #[test]

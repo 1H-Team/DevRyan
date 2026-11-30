@@ -228,6 +228,12 @@ impl Paths {
         self.order.iter()
     }
 
+    /// `for (const [file, value] of map)` over a map the loop leaves as it
+    /// is: the entries in insertion order, borrowed.
+    pub(super) fn iter(&self) -> impl Iterator<Item = (&String, &W)> {
+        self.order.iter().map(|file| (file, &self.values[file]))
+    }
+
     /// `[...map]`: the entries in insertion order.
     fn entries(&self) -> Vec<(String, W)> {
         self.order
@@ -783,10 +789,11 @@ impl Ledger {
             let entries = agen::for_await(repo.db.entries(&ctx, &under(&prefix, &id)));
             while let Some(entry) = entries.next().await? {
                 let value = entry.get("value");
-                let core = to_core(&value);
-                pages.push(core.clone());
+                // Kept as it is read; the checks below read the kept copy.
+                pages.push(to_core(&value));
+                let core = pages.last().expect("the page just kept");
                 // The format page is valid only as a document's first page.
-                if first && core_text::ancestry_format_page(&core) {
+                if first && core_text::ancestry_format_page(core) {
                     fenced = true;
                     first = false;
                     continue;
@@ -802,7 +809,7 @@ impl Ledger {
                 if marker {
                     return Err(entries.close_throw(invalid_record()).await);
                 }
-                let is_marker = match core_text::baseline_marker(&core) {
+                let is_marker = match core_text::baseline_marker(core) {
                     Ok(found) => found,
                     Err(_) => {
                         let reason = type_error("Cannot convert object to primitive value");

@@ -45,6 +45,9 @@ const F = 'ledger-native/src/restore.rs';
 const G = 'ledger-native/src/leases.rs';
 const T = 'ledger-native/src/transactions.rs';
 const N = 'ledger-native/src/natives.rs';
+const ST = 'ledger-native/src/store.rs';
+const VA = 'ledger-native/src/value.rs';
+const JS = 'ledger-native/src/js.rs';
 const SWEEP = 'scripts/ledger-dual-run/dual-run-segment-sweep.mjs';
 const JOBS = 'scripts/ledger-native/ledger-jobs-differential.mjs';
 const SEGMENTS = 'scripts/ledger-native/ledger-segment-differential.mjs';
@@ -343,6 +346,13 @@ export const BUGS = Object.freeze([
   { name: 'N37 a direct finish with an upper-case fingerprint accepted', edits: [{ file: N, find: '            || !hex_run(\n                &nullish(input.get("executionFingerprint"), text("")),\n                64,\n                64,\n                b"",\n            )\n        {', replace: '            || !hex_run(\n                &nullish(input.get("executionFingerprint"), text("")),\n                0,\n                64,\n                b"ABCDEF",\n            )\n        {' }], case: direct1 },
   // The census in a serial segment: the same answers, one Git command more.
   { name: 'N38 the checkpoint ref read twice (one more Git command, the same answers)', edits: [{ file: N, find: '                let oid = js_trim(&output_string(&output));', replace: '                let _ = git::git(\n                    &ctx,\n                    &repo.root,\n                    &[String::from("--git-dir"), git_dir.clone(), String::from("rev-parse"), String::from("--verify"), reference.clone()],\n                    &GitOptions::default(),\n                )\n                .await?;\n                let oid = js_trim(&output_string(&output));' }], case: inheritRecover },
+  // --- plan package L3j's speedups (value.rs, js.rs, store.rs, leases.rs): each optimisation undone wrongly ---
+  { name: 'J01 a write to a shared object lost (copy on write without the write)', edits: [{ file: VA, find: '        let entries = Rc::make_mut(&mut self.0);', replace: '        let mut lost = (*self.0).clone();\n        let entries = &mut lost;' }], case: warm1 },
+  { name: 'J02 a settled value moved into the first of several reactions', edits: [{ file: JS, find: '        let mut value = Some(value);\n        let last = reactions.len().saturating_sub(1);', replace: '        let mut value = Some(value);\n        let last = 0;' }], case: warm1 },
+  { name: 'J03 the whole listing read in reverse order', edits: [{ file: ST, find: '                        rows.sort_by(|a, b| row_key_units(a).cmp(&row_key_units(b)));', replace: '                        rows.sort_by(|a, b| row_key_units(b).cmp(&row_key_units(a)));' }], case: warm1 },
+  { name: 'J04 a listing row\'s object id taken from its type field', edits: [{ file: ST, find: 'let oid = fields.nth(2).map_or(W::Undefined, |field| {', replace: 'let oid = fields.nth(1).map_or(W::Undefined, |field| {' }], case: warm1 },
+  { name: 'J05 publication takes every view file for a renamed one', edits: [{ file: G, find: 'if (seq_str(&from.get("path"), file) && equal(&from.get("entry"), entry))', replace: 'if (seq_str(&from.get("entry"), file) && equal(&from.get("entry"), entry))' }], case: lease1 },
+  { name: 'J06 a property read by its first unit only', edits: [{ file: VA, find: '            .find(|(existing, _)| *existing == *key)', replace: '            .find(|(existing, _)| existing.units().first() == key.encode_utf16().next().as_ref())' }], case: warm1 },
   { name: 'R30 the admission check of a snapshot read skipped', edits: [{ file: L, find: '        async_fn(async move {\n            check_execution_admission(&ctx)?;\n            let result = match ledger.read_snapshot', replace: '        async_fn(async move {\n            let result = match ledger.read_snapshot' }], case: jobs(/nativeRemovals: aborted before the call/) },
 ]);
 

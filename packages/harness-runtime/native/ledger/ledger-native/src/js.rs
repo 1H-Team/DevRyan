@@ -634,8 +634,15 @@ impl<T: Clone + 'static, E: Clone + 'static> Promise<T, E> {
             reactions
         };
         let jobs = jobs();
-        for (frame, reaction) in reactions {
-            let value = value.clone();
+        // Each reaction gets its own copy; the last one takes the value itself.
+        let mut value = Some(value);
+        let last = reactions.len().saturating_sub(1);
+        for (index, (frame, reaction)) in reactions.into_iter().enumerate() {
+            let value = if index == last {
+                value.take().expect("the value, once")
+            } else {
+                value.clone().expect("the value")
+            };
             jobs.micro
                 .borrow_mut()
                 .push_back((frame, Box::new(move || reaction(Ok(value)))));
@@ -663,8 +670,14 @@ impl<T: Clone + 'static, E: Clone + 'static> Promise<T, E> {
             });
             jobs.rejection_to_warn.set(true);
         }
-        for (frame, reaction) in reactions {
-            let reason = reason.clone();
+        let mut reason = Some(reason);
+        let last = reactions.len().saturating_sub(1);
+        for (index, (frame, reaction)) in reactions.into_iter().enumerate() {
+            let reason = if index == last {
+                reason.take().expect("the reason, once")
+            } else {
+                reason.clone().expect("the reason")
+            };
             jobs.micro
                 .borrow_mut()
                 .push_back((frame, Box::new(move || reaction(Err(reason)))));

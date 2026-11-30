@@ -2506,7 +2506,7 @@ impl Ledger {
                             return;
                         };
                         *total_rows += rows as f64;
-                        *total_bytes += data.to_utf8().len() as f64;
+                        *total_bytes += crate::store::byte_length(data) as f64;
                         if *total_rows > budget.0 || *total_bytes > budget.1 {
                             *slot = None;
                         } else {
@@ -3019,7 +3019,8 @@ impl Ledger {
                     })
                 }
                 .await?;
-                let (base, identities) = shared_rows.borrow().clone();
+                // The step that filled them is over; nothing reads them again.
+                let (base, identities) = std::mem::take(&mut *shared_rows.borrow_mut());
                 collected.base = base;
                 collected.identities = identities;
                 // Dependency inputs persisted at preparation are never outputs.
@@ -3603,15 +3604,16 @@ impl Ledger {
             } else {
                 ledger.active_paths(&ctx, &repo).await?
             };
-            for (file, entry) in files.entries() {
+            // `files`, `base` and `identities` are not changed by these loops.
+            for (file, entry) in files.iter() {
                 let mut from = nullish_or(
-                    get_or_undefined(&renamed, &file),
-                    get_or_undefined(base, &file),
+                    get_or_undefined(&renamed, file),
+                    get_or_undefined(base, file),
                 );
-                if renamed.get(&file).is_some() {
+                if renamed.get(file).is_some() {
                     moved.insert(path_key(&prop(&from, "path")?));
                 }
-                if !truthy(&from) && truthy(&entry) {
+                if !truthy(&from) && truthy(entry) {
                     let candidate = match entry.get("identity") {
                         W::String(identity) => {
                             get_or_undefined(identities, &identity.to_string_lossy())
@@ -3625,12 +3627,12 @@ impl Ledger {
                         moved.insert(path_key(&candidate.get("path")));
                     }
                 }
-                if (seq(&from.get("path"), &text(&file)) && equal(&from.get("entry"), &entry))
-                    || (!truthy(&from) && !truthy(&entry))
+                if (seq_str(&from.get("path"), file) && equal(&from.get("entry"), entry))
+                    || (!truthy(&from) && !truthy(entry))
                 {
                     continue;
                 }
-                if !truthy(&entry) {
+                if !truthy(entry) {
                     continue;
                 }
                 let doc = if truthy(&from) {
@@ -3640,12 +3642,12 @@ impl Ledger {
                     W::Null
                 };
                 // Decided once, before conflict detection.
-                let candidate_doc = nullish_or(doc.clone(), get_or_undefined(&published, &file));
+                let candidate_doc = nullish_or(doc.clone(), get_or_undefined(&published, file));
                 let whole_by_complexity = ledger.complexity_whole(&repo, &candidate_doc).await?;
                 let proposal = Proposal {
-                    file: &file,
+                    file,
                     from: &from,
-                    entry: &entry,
+                    entry,
                     doc: &candidate_doc,
                     whole_by_complexity,
                 };
@@ -3688,16 +3690,16 @@ impl Ledger {
                     .await?;
                 changed.set(&path_key(&updated.get("id")), updated);
             }
-            for (file, from) in base.entries() {
-                if truthy(&get_or_undefined(files, &file)) || moved.contains(&file) {
+            for (file, from) in base.iter() {
+                if truthy(&get_or_undefined(files, file)) || moved.contains(file) {
                     continue;
                 }
                 let doc = repo
                     .get(&ctx, key("files", &from.get("documentID"))?)
                     .await?;
                 let proposal = Proposal {
-                    file: &file,
-                    from: &from,
+                    file,
+                    from,
                     entry: &W::Null,
                     doc: &doc,
                     whole_by_complexity: false,

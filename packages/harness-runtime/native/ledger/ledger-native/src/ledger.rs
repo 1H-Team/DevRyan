@@ -82,7 +82,7 @@ use crate::node::stream::{ReadStreamOptions, create_read_stream};
 use crate::node::{code_of, odb};
 use crate::objects::{self, bytes_for, copy_mutation_object, inspect_mutation_file};
 use crate::runtime::{Observers, Runtime, Scope, check_runtime_options, unimplemented_error};
-use crate::store::{ChangeStore, StoreOptions, change_key, open_change_store, to_core};
+use crate::store::{ChangeStore, StoreOptions, change_key, open_change_store};
 use crate::value::{
     Key, Obj, W, is_safe_integer, js_max, own_entries, to_js_string, to_number, truthy,
 };
@@ -232,11 +232,11 @@ pub const PORTED: [&str; 64] = [
 // --- JavaScript semantics the methods lean on ------------------------------
 
 fn js(text: &str) -> JsStr {
-    JsStr::from(text)
+    crate::value::js_str(text)
 }
 
 fn text(value: &str) -> W {
-    W::String(JsStr::from(value))
+    W::string(value)
 }
 
 /// `value.key` where `value` may be `null` or `undefined` (a TypeError
@@ -439,8 +439,7 @@ fn one_of(value: &W, options: &[&str]) -> bool {
 /// `JSON.stringify(value)` (`None` for `undefined`); a record nested past
 /// the JSON writer's depth is refused as the store refuses it.
 fn stringify(value: &W) -> Result<Option<JsStr>, W> {
-    ledger_core::js::stringify(&to_core(value))
-        .map_err(|_| change_error("ledger_record_too_deep", 503.0))
+    crate::store::stringify(value)
 }
 
 /// `path.relative(from, to)` (posix) of two absolute paths.

@@ -610,21 +610,24 @@ pub fn git_tokens(ctx: &Ctx, cwd: &str, args: &[String], options: &GitOptions) -
             let reading = agen::for_await(&stdout);
             while let Some(chunk) = reading.next().await? {
                 let step: Result<(), Abrupt<W, W>> = async {
-                    let chunk = match &chunk {
-                        W::Bytes(bytes) => bytes.as_ref().clone(),
-                        _ => Vec::new(),
+                    // The chunk is read where it is; only a carried tail is joined to it.
+                    let chunk: &[u8] = match &chunk {
+                        W::Bytes(bytes) => bytes,
+                        _ => &[],
                     };
-                    let data = if tail.is_empty() {
+                    let joined;
+                    let data: &[u8] = if tail.is_empty() {
                         chunk
                     } else {
-                        let mut joined = std::mem::take(&mut tail);
-                        joined.extend_from_slice(&chunk);
-                        joined
+                        let mut carried = std::mem::take(&mut tail);
+                        carried.extend_from_slice(chunk);
+                        joined = carried;
+                        &joined
                     };
                     let mut offset = 0;
                     while let Some(end) = data[offset..].iter().position(|byte| *byte == delimiter)
                     {
-                        let token = JsStr::from_utf8_lossy(&data[offset..offset + end]);
+                        let token = utf8_text(&data[offset..offset + end]);
                         co.yield_(Resolution::Value(W::String(token))).await?;
                         offset += end + 1;
                     }
@@ -640,7 +643,7 @@ pub fn git_tokens(ctx: &Ctx, cwd: &str, args: &[String], options: &GitOptions) -
                 }
             }
             if !tail.is_empty() {
-                co.yield_(Resolution::Value(W::String(JsStr::from_utf8_lossy(&tail))))
+                co.yield_(Resolution::Value(W::String(utf8_text(&tail))))
                     .await?;
             }
             process.writing.clone().await?;
@@ -659,6 +662,16 @@ pub fn git_tokens(ctx: &Ctx, cwd: &str, args: &[String], options: &GitOptions) -
     })
 }
 
+/// `buffer.toString()` (`JsStr::from_utf8_lossy`), with ASCII, which is
+/// every unit as it is, widened without decoding.
+pub fn utf8_text(bytes: &[u8]) -> JsStr {
+    if bytes.is_ascii() {
+        JsStr::from_units(bytes.iter().map(|byte| u16::from(*byte)).collect())
+    } else {
+        JsStr::from_utf8_lossy(bytes)
+    }
+}
+
 /// A row `gitRecords` reads: `{ key, oid, size }` (any value, read as the
 /// JavaScript reads its properties).
 fn row_field(row: &W, key: &str) -> W {
@@ -674,15 +687,266 @@ fn is_safe_integer(value: &W) -> bool {
 /// is refused with `ledger_record_too_deep` (503), the bound's own code, so
 /// a caller can tell it from a record that is not JSON (a `SyntaxError`).
 pub fn json_parse(text: &JsStr) -> Result<W, W> {
-    match ledger_core::js::parse(text.units()) {
-        Ok(value) => Ok(from_core(&value)),
-        Err(error) if error.kind == ledger_core::js::ParseErrorKind::TooDeep => {
+    match parse_json(text.units()) {
+        Ok(value) => Ok(value),
+        Err(ledger_core::js::ParseErrorKind::TooDeep) => {
             Err(change_error("ledger_record_too_deep", 503.0))
         }
-        Err(_) => Err(crate::ctx::js_error(
+        Err(ledger_core::js::ParseErrorKind::Syntax) => Err(crate::ctx::js_error(
             "SyntaxError",
             "Unexpected token in JSON",
         )),
+    }
+}
+
+/// `from_core(&ledger_core::js::parse(text)?)` in one pass: the parser of
+/// `ledger_core::js::json` step for step (the same grammar, the same first
+/// error, the same depth bound), building seam values directly instead of
+/// JSON's value model and a copy of it. An object's properties come out in
+/// the order `from_core` gives them: `Obj::set` keeps array indices
+/// ascending first and other keys in first-insertion order, and a repeated
+/// key takes the last value in its first position, as `JsObject::insert`.
+pub fn parse_json(text: &[u16]) -> Result<W, ledger_core::js::ParseErrorKind> {
+    use ledger_core::js::{MAX_DEPTH, ParseErrorKind};
+    const QUOTE: u16 = b'"' as u16;
+    const BACKSLASH: u16 = b'\\' as u16;
+    enum Frame {
+        Array(Vec<W>),
+        Object(Obj, JsStr),
+    }
+    struct Parser<'a> {
+        text: &'a [u16],
+        at: usize,
+    }
+    type Parsed<T> = Result<T, ParseErrorKind>;
+    impl Parser<'_> {
+        fn peek(&self) -> Option<u16> {
+            self.text.get(self.at).copied()
+        }
+        fn skip_whitespace(&mut self) {
+            while matches!(self.peek(), Some(0x20 | 0x09 | 0x0a | 0x0d)) {
+                self.at += 1;
+            }
+        }
+        fn expect(&mut self, unit: u8) -> Parsed<()> {
+            if self.peek() == Some(u16::from(unit)) {
+                self.at += 1;
+                Ok(())
+            } else {
+                Err(ParseErrorKind::Syntax)
+            }
+        }
+        fn literal(&mut self, word: &[u8], value: W) -> Parsed<W> {
+            for &byte in word {
+                self.expect(byte)?;
+            }
+            Ok(value)
+        }
+        fn string(&mut self) -> Parsed<JsStr> {
+            self.expect(b'"')?;
+            let mut units = Vec::new();
+            loop {
+                let start = self.at;
+                while let Some(unit) = self.peek() {
+                    if unit == QUOTE || unit == BACKSLASH || unit < 0x20 {
+                        break;
+                    }
+                    self.at += 1;
+                }
+                units.extend_from_slice(&self.text[start..self.at]);
+                match self.peek() {
+                    Some(QUOTE) => {
+                        self.at += 1;
+                        return Ok(JsStr::from_units(units));
+                    }
+                    Some(BACKSLASH) => {
+                        self.at += 1;
+                        let escaped = match self.peek() {
+                            Some(0x22) => 0x22,
+                            Some(0x5c) => 0x5c,
+                            Some(0x2f) => 0x2f,
+                            Some(0x62) => 0x08,
+                            Some(0x66) => 0x0c,
+                            Some(0x6e) => 0x0a,
+                            Some(0x72) => 0x0d,
+                            Some(0x74) => 0x09,
+                            Some(0x75) => {
+                                let mut code = 0u16;
+                                for offset in 1..=4 {
+                                    let digit = self
+                                        .text
+                                        .get(self.at + offset)
+                                        .and_then(|unit| char::from_u32(u32::from(*unit)))
+                                        .and_then(|character| character.to_digit(16));
+                                    match digit {
+                                        Some(digit) => code = code * 16 + digit as u16,
+                                        None => return Err(ParseErrorKind::Syntax),
+                                    }
+                                }
+                                self.at += 4;
+                                code
+                            }
+                            _ => return Err(ParseErrorKind::Syntax),
+                        };
+                        self.at += 1;
+                        units.push(escaped);
+                    }
+                    _ => return Err(ParseErrorKind::Syntax),
+                }
+            }
+        }
+        fn number(&mut self) -> Parsed<W> {
+            let start = self.at;
+            let digit = |unit: Option<u16>| unit.is_some_and(|unit| (0x30..=0x39).contains(&unit));
+            if self.peek() == Some(u16::from(b'-')) {
+                self.at += 1;
+            }
+            match self.peek() {
+                Some(0x30) => self.at += 1,
+                Some(0x31..=0x39) => {
+                    while digit(self.peek()) {
+                        self.at += 1;
+                    }
+                }
+                _ => return Err(ParseErrorKind::Syntax),
+            }
+            if self.peek() == Some(u16::from(b'.')) {
+                self.at += 1;
+                if !digit(self.peek()) {
+                    return Err(ParseErrorKind::Syntax);
+                }
+                while digit(self.peek()) {
+                    self.at += 1;
+                }
+            }
+            if matches!(self.peek(), Some(0x45 | 0x65)) {
+                self.at += 1;
+                if matches!(self.peek(), Some(0x2b | 0x2d)) {
+                    self.at += 1;
+                }
+                if !digit(self.peek()) {
+                    return Err(ParseErrorKind::Syntax);
+                }
+                while digit(self.peek()) {
+                    self.at += 1;
+                }
+            }
+            // ASCII only, as the grammar above admits.
+            let text: String = self.text[start..self.at]
+                .iter()
+                .map(|unit| *unit as u8 as char)
+                .collect();
+            Ok(W::Number(
+                text.parse()
+                    .expect("the JSON number grammar is a Rust float"),
+            ))
+        }
+        fn value_start(&mut self, stack: &mut Vec<Frame>) -> Parsed<Option<W>> {
+            self.skip_whitespace();
+            let value = match self.peek() {
+                Some(0x7b) => {
+                    if stack.len() >= MAX_DEPTH {
+                        return Err(ParseErrorKind::TooDeep);
+                    }
+                    self.at += 1;
+                    self.skip_whitespace();
+                    if self.peek() == Some(0x7d) {
+                        self.at += 1;
+                        W::Object(Obj::new())
+                    } else {
+                        let key = self.key()?;
+                        stack.push(Frame::Object(Obj::new(), key));
+                        return Ok(None);
+                    }
+                }
+                Some(0x5b) => {
+                    if stack.len() >= MAX_DEPTH {
+                        return Err(ParseErrorKind::TooDeep);
+                    }
+                    self.at += 1;
+                    self.skip_whitespace();
+                    if self.peek() == Some(0x5d) {
+                        self.at += 1;
+                        W::Array(Vec::new())
+                    } else {
+                        stack.push(Frame::Array(Vec::new()));
+                        return Ok(None);
+                    }
+                }
+                Some(QUOTE) => W::String(self.string()?),
+                Some(0x74) => self.literal(b"true", W::Bool(true))?,
+                Some(0x66) => self.literal(b"false", W::Bool(false))?,
+                Some(0x6e) => self.literal(b"null", W::Null)?,
+                Some(0x2d | 0x30..=0x39) => self.number()?,
+                _ => return Err(ParseErrorKind::Syntax),
+            };
+            Ok(Some(value))
+        }
+        fn key(&mut self) -> Parsed<JsStr> {
+            self.skip_whitespace();
+            if self.peek() != Some(QUOTE) {
+                return Err(ParseErrorKind::Syntax);
+            }
+            let key = self.string()?;
+            self.skip_whitespace();
+            self.expect(b':')?;
+            Ok(key)
+        }
+    }
+    let mut parser = Parser { text, at: 0 };
+    let mut stack: Vec<Frame> = Vec::new();
+    loop {
+        let Some(mut value) = parser.value_start(&mut stack)? else {
+            continue;
+        };
+        loop {
+            match stack.last_mut() {
+                None => {
+                    parser.skip_whitespace();
+                    if parser.at != text.len() {
+                        return Err(ParseErrorKind::Syntax);
+                    }
+                    return Ok(value);
+                }
+                Some(Frame::Array(items)) => {
+                    items.push(value);
+                    parser.skip_whitespace();
+                    match parser.peek() {
+                        Some(0x2c) => {
+                            parser.at += 1;
+                            break;
+                        }
+                        Some(0x5d) => {
+                            parser.at += 1;
+                            let Some(Frame::Array(items)) = stack.pop() else {
+                                unreachable!()
+                            };
+                            value = W::Array(items);
+                        }
+                        _ => return Err(ParseErrorKind::Syntax),
+                    }
+                }
+                Some(Frame::Object(object, key)) => {
+                    object.set(std::mem::take(key), value);
+                    parser.skip_whitespace();
+                    match parser.peek() {
+                        Some(0x2c) => {
+                            parser.at += 1;
+                            *key = parser.key()?;
+                            break;
+                        }
+                        Some(0x7d) => {
+                            parser.at += 1;
+                            let Some(Frame::Object(object, _)) = stack.pop() else {
+                                unreachable!()
+                            };
+                            value = W::Object(object);
+                        }
+                        _ => return Err(ParseErrorKind::Syntax),
+                    }
+                }
+            }
+        }
     }
 }
 
@@ -771,7 +1035,7 @@ pub fn git_records(
                         }
                         let end = end.expect("checked");
                         let next = end + 1 + size as usize + 1;
-                        let value = json_parse(&JsStr::from_utf8_lossy(&data[end + 1..next - 1]))?;
+                        let value = json_parse(&utf8_text(&data[end + 1..next - 1]))?;
                         offset = next;
                         records.push(W::object(vec![
                             ("key", row_field(entry, "key")),
@@ -1490,6 +1754,152 @@ mod tests {
     use super::*;
     use crate::ctx::{Meter, Store};
     use crate::host::testing::test_loop;
+
+    /// What `parse_json` replaced: JSON's value model, then a copy of it.
+    fn parse_reference(text: &[u16]) -> Result<W, ledger_core::js::ParseErrorKind> {
+        ledger_core::js::parse(text)
+            .map(|value| from_core(&value))
+            .map_err(|error| error.kind)
+    }
+
+    fn same_parse(text: &[u16]) {
+        let (direct, model) = (parse_json(text), parse_reference(text));
+        match (&direct, &model) {
+            (Ok(a), Ok(b)) => assert_eq!(
+                format!("{a:?}"),
+                format!("{b:?}"),
+                "{:?}",
+                String::from_utf16_lossy(text)
+            ),
+            (Err(a), Err(b)) => assert_eq!(a, b, "{:?}", String::from_utf16_lossy(text)),
+            _ => panic!(
+                "{:?}: {:?} against {:?}",
+                String::from_utf16_lossy(text),
+                direct.is_ok(),
+                model.is_ok()
+            ),
+        }
+    }
+
+    #[test]
+    fn the_direct_parser_reads_what_the_value_model_reads() {
+        // The reference's `from_core` and the comparison's `Debug` recurse;
+        // 512 levels need more than a test thread's stack in a debug build.
+        std::thread::Builder::new()
+            .stack_size(256 * 1024 * 1024)
+            .spawn(direct_parser_cases)
+            .expect("a test thread")
+            .join()
+            .expect("the cases pass");
+    }
+
+    #[test]
+    fn ascii_text_is_widened_as_utf8_decodes_it() {
+        for bytes in [
+            &b""[..],
+            b"abc\x00\x7f",
+            "é😀".as_bytes(),
+            b"\xff\xfe",
+            b"a\xc3",
+            b"\xed\xa0\x80",
+        ] {
+            assert_eq!(utf8_text(bytes), JsStr::from_utf8_lossy(bytes));
+        }
+    }
+
+    fn direct_parser_cases() {
+        let corpus = [
+            r#"{"key":"bases/a/files/0000000000","oid":"abc","value":[{"path":"a","entry":{"hash":"x","size":12,"mode":"100644"}}]}"#,
+            r#" { "b" : 1 , "2" : [ ] , "a" : { } , "10" : null , "__proto__" : true , "01" : false , "4294967295" : -0 , "4294967294" : 1e400 , "b" : "again" } "#,
+            r#"["\u00e9\ud83d\ude00\ud800x\udc00","\"\\\/\b\f\n\r\t",-0.0,1E+2,1e-400,123456789012345678901234567890,0.1]"#,
+            r#"[1,[2,[3,{"a":[{}]}]]]"#,
+            "\"\u{e9}\u{1F600}\u{2028}\"",
+            "true",
+            "false",
+            "null",
+            "0",
+            "-1.5e3",
+            "[]",
+            "{}",
+            "\"\"",
+            "",
+            " ",
+            "[",
+            "]",
+            "{",
+            "}",
+            "[1,]",
+            "{\"a\"}",
+            "{\"a\":}",
+            "{\"a\":1,}",
+            "{,}",
+            "[,1]",
+            "01",
+            "-",
+            "1.",
+            ".1",
+            "1e",
+            "1e+",
+            "+1",
+            "NaN",
+            "tru",
+            "nul",
+            "\"\\x\"",
+            "\"\\u12\"",
+            "\"\\u12g4\"",
+            "\"a",
+            "\"\u{1}\"",
+            "1 2",
+            "[1] x",
+            "\u{a0}1",
+            "\u{feff}1",
+            "{\"a\":1 \"b\":2}",
+            "[\"a\" \"b\"]",
+            "{1:2}",
+            "{\"a\" 1}",
+        ];
+        for text in corpus {
+            same_parse(&text.encode_utf16().collect::<Vec<_>>());
+        }
+        // Lone surrogates in the text itself.
+        same_parse(&[0x22, 0xd800, 0x22]);
+        same_parse(&[0x5b, 0x22, 0xdc00, 0x61, 0x22, 0x5d]);
+        // The depth bound, at and around it, with an error after it too.
+        let max = ledger_core::js::MAX_DEPTH;
+        for depth in [max - 1, max, max + 1] {
+            for (open, close) in [("[", "]"), ("{\"a\":", "}")] {
+                let text = format!("{}1{}", open.repeat(depth), close.repeat(depth));
+                same_parse(&text.encode_utf16().collect::<Vec<_>>());
+                let broken = format!("{}1,{}", open.repeat(depth), close.repeat(depth));
+                same_parse(&broken.encode_utf16().collect::<Vec<_>>());
+            }
+        }
+        // Mutations of the corpus: every unit dropped, doubled or replaced.
+        let mut seed = 0x9e37_79b9_7f4a_7c15u64;
+        let mut next = move || {
+            seed ^= seed << 13;
+            seed ^= seed >> 7;
+            seed ^= seed << 17;
+            seed
+        };
+        let alphabet: Vec<u16> = r#"{}[]",:\/ 0123456789.-+eEtrufalsn"#.encode_utf16().chain([0x09, 0x0a, 0x0d, 0x00, 0xd800, 0xdc00, 0xe9]).collect();
+        for text in corpus {
+            let units: Vec<u16> = text.encode_utf16().collect();
+            for at in 0..units.len() {
+                let mut dropped = units.clone();
+                dropped.remove(at);
+                same_parse(&dropped);
+                let mut doubled = units.clone();
+                doubled.insert(at, units[at]);
+                same_parse(&doubled);
+                for _ in 0..3 {
+                    let mut replaced = units.clone();
+                    replaced[at] = alphabet[(next() % alphabet.len() as u64) as usize];
+                    same_parse(&replaced);
+                }
+            }
+        }
+    }
 
     fn drive(event_loop: &crate::host::EventLoop, done: &dyn Fn() -> bool) {
         let deadline = std::time::Instant::now() + std::time::Duration::from_secs(30);
