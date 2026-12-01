@@ -140,6 +140,14 @@ pub struct WeakLeaf(pub &'static str);
 /// dispatches it, so it is neither cancelled nor prevented).
 pub struct EventLeaf(pub Str);
 
+/// A plain `Uint8Array` the recording carries (`{"$dr":"bytes","base64":...}` with no other member, package C12: the
+/// answer of a `crypto.getRandomValues` draw), held in a `Kind::Leaf`: its bytes, which a family reads, and the
+/// codec's tree as it came (`tree`, the runner's own type), which the codec writes back unchanged.
+pub struct BytesLeaf {
+    pub bytes: Vec<u8>,
+    pub tree: Rc<dyn std::any::Any>,
+}
+
 pub struct ObjectData {
     pub kind: Kind,
     pub props: Props,

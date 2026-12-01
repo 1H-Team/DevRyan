@@ -36,7 +36,7 @@ fn hello_names_protocol_5_and_the_families_it_implements() {
     assert!(families.contains(&Json::str("event-pipeline")));
     assert!(families.contains(&Json::str("bootstrap")));
     assert!(families.contains(&Json::str("actionable-plan")) && families.contains(&Json::str("session-plan-selection")));
-    assert_eq!(families.len(), 37, "the 36 families of the port map and the toy");
+    assert_eq!(families.len(), 55, "the 54 families of the port map and the toy");
     assert_eq!(lines[1], r#"{"id":2,"ok":true}"#);
 }
 
@@ -2185,4 +2185,39 @@ fn a_settle_that_came_together_with_one_that_opened_in_a_job_is_delivered_inside
         "{}",
         text(&steps[3])
     );
+}
+
+// ---------------------------------------------------------------- byte draws (package C12)
+
+#[test]
+fn a_draw_of_a_plain_byte_array_reaches_the_family_as_bytes_and_its_effect_holds_the_tree_as_it_came() {
+    // `createClientMessageId('msg')` at 1700000001000 with the recorded 14 random bytes: the id the TypeScript gave.
+    let open = r#"{"id":1,"op":"open","unit":1,"family":{"name":"client-message-id","module":"/x/c.ts","state":null,"moduleState":{"bindings":["lastTimestamp","counter"]},"entries":[],"injected":[],"injectedNames":[],"wrapAnswers":[],"ports":[],"unordered":[]},"plants":[]}"#;
+    let bytes = r#"{"$dr":"bytes","base64":"XO37TqI8hyj30pdRp50="}"#;
+    let step = format!(
+        r#"{{"id":4,"op":"step","unit":1,"step":{{"input":{{"kind":"call","entry":"createClientMessageId","args":["msg"],"now":1700000001000}},"env":[{{"kind":"clock","source":"Date.now","value":1700000001000}},{{"kind":"draw","source":"crypto.getRandomValues","value":{bytes}}}],"bind":[]}}}}"#
+    );
+    let lines = run(&[
+        open,
+        r#"{"id":2,"op":"case","unit":1}"#,
+        r#"{"id":3,"op":"seed","unit":1,"state":{"module":{"lastTimestamp":0,"counter":0}}}"#,
+        &step,
+        r#"{"id":5,"op":"end","unit":1}"#,
+    ]);
+    let replayed = replayed_of(&lines[4]);
+    assert_eq!(replayed.get("halt"), Some(&Json::Null), "{}", lines[4]);
+    let returned = replayed.get("steps").and_then(Json::as_array).unwrap()[0].get("returns").cloned();
+    assert_eq!(returned, Some(Json::str("msg_bcfe56be8001Up3GcyBezORJhX")));
+    let effects = effects_in(&replayed, 0);
+    assert_eq!(effects[1].text("kind").as_deref(), Some("draw"));
+    assert_eq!(text(effects[1].get("value").unwrap()), bytes, "the draw's value is written back as it came");
+    // A draw that is no plain 14-byte array halts the case (never a guessed id).
+    let short = step.replace("XO37TqI8hyj30pdRp50=", "AAE=");
+    let lines = run(&[
+        open,
+        r#"{"id":2,"op":"case","unit":1}"#,
+        r#"{"id":3,"op":"seed","unit":1,"state":{"module":{"lastTimestamp":0,"counter":0}}}"#,
+        &short,
+    ]);
+    assert!(answer(&lines[3]).get("halted").is_some(), "{}", lines[3]);
 }

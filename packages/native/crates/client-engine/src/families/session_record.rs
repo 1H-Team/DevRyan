@@ -18,11 +18,11 @@ pub(crate) fn is_record(value: &Value) -> bool {
     matches!(value, Value::Object(object) if !object.is_function() && !object.is_array())
 }
 
-fn is_lifecycle_timestamp(value: &Value) -> bool {
+pub(crate) fn is_lifecycle_timestamp(value: &Value) -> bool {
     matches!(value, Value::Number(number) if number.is_finite() && *number >= 0.0)
 }
 
-fn is_outcome(value: &Value) -> bool {
+pub(crate) fn is_outcome(value: &Value) -> bool {
     value.is_str("succeeded") || value.is_str("failed") || value.is_str("interrupted")
 }
 
@@ -30,7 +30,7 @@ fn non_empty_text(value: &Value) -> bool {
     matches!(value, Value::String(text) if !text.is_empty())
 }
 
-fn is_fork(value: &Value) -> Js<bool> {
+pub(crate) fn is_fork(value: &Value) -> Js<bool> {
     if !is_record(value) || !non_empty_text(&get(value, "sessionID", "value.sessionID")?) {
         return Ok(false);
     }
@@ -43,18 +43,18 @@ fn is_fork(value: &Value) -> Js<bool> {
 }
 
 /// The record identity every session consumer relies on: a non-empty id and a time object.
-fn is_session_record(value: &Value) -> Js<bool> {
+pub(crate) fn is_session_record(value: &Value) -> Js<bool> {
     Ok(is_record(value) && non_empty_text(&get(value, "id", "value.id")?) && is_record(&get(value, "time", "value.time")?))
 }
 
 /// `SessionLifecycle`: the valid lifecycle facts of a record.
 #[derive(Clone, Default)]
 pub(crate) struct Lifecycle {
-    busy: Option<f64>,
-    idle: Option<f64>,
-    viewed: Option<f64>,
-    outcome: Option<Value>,
-    fork: Option<Value>,
+    pub(crate) busy: Option<f64>,
+    pub(crate) idle: Option<f64>,
+    pub(crate) viewed: Option<f64>,
+    pub(crate) outcome: Option<Value>,
+    pub(crate) fork: Option<Value>,
 }
 
 fn timestamp(value: Value) -> Option<f64> {
@@ -78,7 +78,7 @@ pub(crate) fn read_session_lifecycle(session: &Value) -> Js<Lifecycle> {
     })
 }
 
-fn has_invalid_lifecycle_field(session: &Value) -> Js<bool> {
+pub(crate) fn has_invalid_lifecycle_field(session: &Value) -> Js<bool> {
     let outcome = get(session, "outcome", "session.outcome")?;
     let fork = get(session, "fork", "session.fork")?;
     if (!matches!(outcome, Value::Undefined) && !is_outcome(&outcome)) || (!matches!(fork, Value::Undefined) && !is_fork(&fork)?) {
@@ -116,7 +116,7 @@ fn same_fork(left: &Option<Value>, right: &Option<Value>) -> Js<bool> {
     })
 }
 
-fn same_session_lifecycle(left: &Lifecycle, right: &Lifecycle) -> Js<bool> {
+pub(crate) fn same_session_lifecycle(left: &Lifecycle, right: &Lifecycle) -> Js<bool> {
     let outcome = match (&left.outcome, &right.outcome) {
         (None, None) => true,
         (Some(a), Some(b)) => strict_equals(a, b),
@@ -153,7 +153,7 @@ pub(crate) fn with_session_lifecycle(session: &Value, lifecycle: &Lifecycle) -> 
 }
 
 /// `decodeDisplaySession(value)`: `null` for a value without a session identity.
-fn decode_display_session(value: &Value) -> Js {
+pub(crate) fn decode_display_session(value: &Value) -> Js {
     if !is_session_record(value)? {
         return Ok(Value::Null);
     }
@@ -180,7 +180,7 @@ fn finite_timestamp(value: &Value) -> Option<f64> {
     }
 }
 
-fn session_recency(session: &Value) -> Js<Option<f64>> {
+pub(crate) fn session_recency(session: &Value) -> Js<Option<f64>> {
     let time = get(session, "time", "session.time")?;
     Ok(finite_timestamp(&get_opt(&time, "updated")).or_else(|| finite_timestamp(&get_opt(&time, "created"))))
 }
@@ -208,7 +208,7 @@ fn max_defined(left: Option<f64>, right: Option<f64>) -> Option<f64> {
     }
 }
 
-fn resolve_session_lifecycle(current: &Value, incoming: &Value) -> Js<Lifecycle> {
+pub(crate) fn resolve_session_lifecycle(current: &Value, incoming: &Value) -> Js<Lifecycle> {
     let left = read_session_lifecycle(current)?;
     let right = read_session_lifecycle(incoming)?;
     let incoming_idle_wins = match (left.idle, right.idle) {

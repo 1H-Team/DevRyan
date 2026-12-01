@@ -218,6 +218,126 @@
       "family": "session-titles",
       "export": "isPlaceholderSessionTitle",
       "reason": "no test calls it: a coverage gap of the product's tests, listed for the owner in the C11 report (it needs a test, not a waiver of the harness); resolveDisplaySessionTitle runs it inlined in judged cases, and the reducer keeps its own copy"
+    },
+    {
+      "family": "session-assistant-activity",
+      "export": "getAssistantResponseAt",
+      "reason": "no test calls it: a coverage gap of the product's tests, listed for the owner in the C12 report (it needs a test, not a waiver of the harness); getLastVisibleAssistantResponseAt runs it inlined in judged cases"
+    },
+    {
+      "family": "session-selectors",
+      "export": "EMPTY_SESSION_CHILDREN",
+      "reason": "a constant: no entry can exercise it (tests and callers read it; the module's own uses of it are inlined and judged through the entries that read it)"
+    },
+    {
+      "family": "session-selectors",
+      "export": "subscribeToSessionBranch",
+      "reason": "its one test call (session-selectors.test.ts, \"only session branch changes notify real subscribers...\") is unrecordable (test-function: the test hands it a zustand store of its own whose other functions the port map does not declare), so no recorded case exercises it"
+    },
+    {
+      "family": "session-cache",
+      "export": "dropSessionCaches",
+      "reason": "no test calls it: a coverage gap of the product's tests, listed for the owner in the C12 report (it needs a test, not a waiver of the harness); child-store runs its own copy inlined in judged cases"
+    },
+    {
+      "family": "question-orphan",
+      "export": "QUESTION_ORPHANED_CODE",
+      "reason": "a constant: no entry can exercise it (tests and callers read it; the module's own uses of it are inlined and judged through the entries that read it)"
+    },
+    {
+      "family": "question-orphan",
+      "export": "isPendingQuestionOrphaned",
+      "reason": "no test calls it: a coverage gap of the product's tests, listed for the owner in the C12 report (it needs a test, not a waiver of the harness); countLivePendingQuestions runs it inlined in judged cases"
+    },
+    {
+      "family": "session-failure",
+      "export": "isSessionCancellation",
+      "reason": "no test calls it: a coverage gap of the product's tests, listed for the owner in the C12 report (it needs a test, not a waiver of the harness); describeSessionFailure runs it inlined in judged cases"
+    },
+    {
+      "family": "execution-failure",
+      "export": "describeExecutionRecoveryFailure",
+      "reason": "no test calls it: a coverage gap of the product's tests, listed for the owner in the C12 report (it needs a test, not a waiver of the harness); session-failure runs it inlined in judged cases"
+    },
+    {
+      "family": "provider-token-expired",
+      "export": "PROVIDER_TOKEN_EXPIRED_MESSAGE",
+      "reason": "a constant: no entry can exercise it (tests and callers read it; the module's own uses of it are inlined and judged through the entries that read it)"
+    },
+    {
+      "family": "display-session",
+      "export": "isSessionFork",
+      "reason": "no test calls it: a coverage gap of the product's tests, listed for the owner in the C12 report (it needs a test, not a waiver of the harness); readSessionLifecycle and decodeDisplaySession run it inlined in judged cases"
+    },
+    {
+      "family": "display-session",
+      "export": "isSessionLifecycleTimestamp",
+      "reason": "no test calls it: a coverage gap of the product's tests, listed for the owner in the C12 report (it needs a test, not a waiver of the harness); readSessionLifecycle and decodeDisplaySession run it inlined in judged cases"
+    },
+    {
+      "family": "display-session",
+      "export": "isSessionOutcome",
+      "reason": "no test calls it: a coverage gap of the product's tests, listed for the owner in the C12 report (it needs a test, not a waiver of the harness); readSessionLifecycle and decodeDisplaySession run it inlined in judged cases"
+    },
+    {
+      "family": "display-session",
+      "export": "sameSessionLifecycle",
+      "reason": "no test calls it: a coverage gap of the product's tests, listed for the owner in the C12 report (it needs a test, not a waiver of the harness); decodeDisplaySession and session-recency's merges run it inlined in judged cases"
+    },
+    {
+      "family": "display-session",
+      "export": "withSessionLifecycle",
+      "reason": "no test calls it: a coverage gap of the product's tests, listed for the owner in the C12 report (it needs a test, not a waiver of the harness); decodeDisplaySession and session-recency's merges run it inlined in judged cases"
+    },
+    {
+      "family": "session-recency",
+      "export": "resolveSessionLifecycle",
+      "reason": "no test calls it: a coverage gap of the product's tests, listed for the owner in the C12 report (it needs a test, not a waiver of the harness); mergeSessionLifecycle and hasNewerSessionLifecycle run it inlined in judged cases"
+    },
+    {
+      "family": "reconnect-recovery",
+      "export": "ACTIVE_SESSION_RECOVERY_COOLDOWN_MS",
+      "reason": "a constant: no entry can exercise it (tests and callers read it; the module's own uses of it are inlined and judged through the entries that read it)"
+    },
+    {
+      "family": "reconnect-recovery",
+      "export": "ACTIVE_SESSION_RECOVERY_MAX_COOLDOWN_MS",
+      "reason": "a constant: no entry can exercise it (tests and callers read it; the module's own uses of it are inlined and judged through the entries that read it)"
+    },
+    {
+      "family": "reconnect-recovery",
+      "export": "ACTIVE_SESSION_STATUS_STALE_MS",
+      "reason": "a constant: no entry can exercise it (tests and callers read it; the module's own uses of it are inlined and judged through the entries that read it)"
+    },
+    {
+      "family": "reconnect-recovery",
+      "export": "LONG_RUNNING_TOOL_SEMANTIC_SILENCE_MS",
+      "reason": "a constant: no entry can exercise it (tests and callers read it; the module's own uses of it are inlined and judged through the entries that read it)"
+    },
+    {
+      "family": "reconnect-recovery",
+      "export": "PROVIDER_STALL_SEMANTIC_SILENCE_MS",
+      "reason": "a constant: no entry can exercise it (tests and callers read it; the module's own uses of it are inlined and judged through the entries that read it)"
+    },
+    {
+      "family": "reconnect-recovery",
+      "export": "getActiveSessionRecoveryActivityAt",
+      "reason": "no test calls it: a coverage gap of the product's tests, listed for the owner in the C12 report (it needs a test, not a waiver of the harness); shouldRecoverStaleActiveSession runs it inlined in judged cases"
+    },
+    {
+      "family": "reconnect-recovery",
+      "export": "toAuthoritativeSessionStatus",
+      "reason": "no test calls it: a coverage gap of the product's tests, listed for the owner in the C12 report (it needs a test, not a waiver of the harness); mergeAuthoritativeSessionStatuses runs it inlined in judged cases"
+    },
+    {
+      "family": "session-children",
+      "export": "SESSION_CHILDREN_FETCH_MAX_ENTRIES",
+      "reason": "a constant: no entry can exercise it (tests and callers read it; the module's own uses of it are inlined and judged through the entries that read it)"
+    },
+    {
+      "family": "session-children",
+      "export": "SESSION_CHILDREN_FETCH_TTL_MS",
+      "reason": "a constant: no entry can exercise it (tests and callers read it; the module's own uses of it are inlined and judged through the entries that read it)"
     }
   ],
   "eventTypes": [],
@@ -2619,6 +2739,170 @@
       "flag": "outside-chain",
       "family": "session-creation",
       "reason": "this family's code runs with no step open: as the continuation of a call that engine code no family maps made into it (after an await or on a timer, once the passed-through call had returned), or reading its port while its module loads; mapping the caller records it as that caller's step (package C0e); the file is recorded since package C11 mapped actionablePlan and sessionTitles, which its test code calls"
+    },
+    {
+      "file": "packages/ui/src/components/chat/ChatMessage.thinking.mounted.test.tsx",
+      "test": "primary thinking survives metadata arrival, completion and reload (grouped)",
+      "flag": "global-defined:document",
+      "family": "subtask-agent",
+      "reason": "the test's DOM setup defines document and window as data properties the recorder did not wrap, so what engine code does through them is not recorded; package C0f records reads of these globals and their members when a test assigns them, not when it defines them, so recording them needs the test to assign them (a tests-only change); the file is recorded for this family since package C12 mapped it"
+    },
+    {
+      "file": "packages/ui/src/components/chat/ChatMessage.thinking.mounted.test.tsx",
+      "test": "primary thinking survives metadata arrival, completion and reload (grouped)",
+      "flag": "global-defined:window",
+      "family": "subtask-agent",
+      "reason": "the test's DOM setup defines document and window as data properties the recorder did not wrap, so what engine code does through them is not recorded; package C0f records reads of these globals and their members when a test assigns them, not when it defines them, so recording them needs the test to assign them (a tests-only change); the file is recorded for this family since package C12 mapped it"
+    },
+    {
+      "file": "packages/ui/src/components/chat/ManagedTaskReadiness.test.tsx",
+      "tests": [
+        "bounds title recovery, shows exhaustion, and clears the warning when a late title arrives",
+        "keeps the implementation statement visible while task-first title delivery hides the entire card",
+        "reconciles title-first delivery, pending calls and renames without duplicate rows",
+        "reveals parallel children independently and recovers persisted fallbacks on remount",
+        "title subscribers ignore unrelated session activity and unchanged title metadata"
+      ],
+      "flag": "global-defined:document",
+      "family": "session-selectors",
+      "reason": "the test's DOM setup defines document and window as data properties the recorder did not wrap, so what engine code does through them is not recorded; package C0f records reads of these globals and their members when a test assigns them, not when it defines them, so recording them needs the test to assign them (a tests-only change); the file is recorded for this family since package C12 mapped it"
+    },
+    {
+      "file": "packages/ui/src/components/chat/ManagedTaskReadiness.test.tsx",
+      "tests": [
+        "bounds title recovery, shows exhaustion, and clears the warning when a late title arrives",
+        "keeps the implementation statement visible while task-first title delivery hides the entire card",
+        "reconciles title-first delivery, pending calls and renames without duplicate rows",
+        "reveals parallel children independently and recovers persisted fallbacks on remount",
+        "title subscribers ignore unrelated session activity and unchanged title metadata"
+      ],
+      "flag": "global-defined:window",
+      "family": "session-selectors",
+      "reason": "the test's DOM setup defines document and window as data properties the recorder did not wrap, so what engine code does through them is not recorded; package C0f records reads of these globals and their members when a test assigns them, not when it defines them, so recording them needs the test to assign them (a tests-only change); the file is recorded for this family since package C12 mapped it"
+    },
+    {
+      "file": "packages/ui/src/components/chat/ManagedTaskReadiness.test.tsx",
+      "tests": [
+        "bounds title recovery, shows exhaustion, and clears the warning when a late title arrives",
+        "keeps the implementation statement visible while task-first title delivery hides the entire card",
+        "reconciles title-first delivery, pending calls and renames without duplicate rows",
+        "reveals parallel children independently and recovers persisted fallbacks on remount",
+        "title subscribers ignore unrelated session activity and unchanged title metadata"
+      ],
+      "flag": "outside-chain",
+      "family": "session-selectors",
+      "reason": "this family's code runs with no step open: as the continuation of a call that engine code no family maps made into it (after an await or on a timer, once the passed-through call had returned), or reading its port while its module loads; mapping the caller records it as that caller's step (package C0e); the file is recorded for this family since package C12 mapped it"
+    },
+    {
+      "file": "packages/ui/src/components/chat/queuedSend.test.ts",
+      "test": "hooks after 0 tests",
+      "flag": "outside-chain",
+      "family": "session-creation",
+      "reason": "this family's code runs with no step open: as the continuation of a call that engine code no family maps made into it (after an await or on a timer, once the passed-through call had returned), or reading its port while its module loads; mapping the caller records it as that caller's step (package C0e); the file is recorded since package C12 mapped subtask-agent and question-orphan, which its code under test calls"
+    },
+    {
+      "file": "packages/ui/src/components/chat/queuedSend.test.ts",
+      "test": "hooks after 0 tests",
+      "flag": "outside-chain",
+      "family": "input-store",
+      "reason": "this family's code runs with no step open: as the continuation of a call that engine code no family maps made into it (after an await or on a timer, once the passed-through call had returned), or reading its port while its module loads; mapping the caller records it as that caller's step (package C0e); the file is recorded since package C12 mapped subtask-agent and question-orphan, which its code under test calls"
+    },
+    {
+      "file": "packages/ui/src/components/chat/queuedSend.test.ts",
+      "tests": [
+        "concurrent individual claims preserve persisted FIFO and restore positions",
+        "in-flight input remains persisted with its dispatch identity until accepted",
+        "keeps canonical provider default through queue persistence, reload, failure, and retry against a High fallback",
+        "persisted pending tail stays ahead of newer input after partial acceptance",
+        "removing an earlier visible row preserves a hidden claim's recovery position"
+      ],
+      "flag": "port-no-line",
+      "family": "session-creation",
+      "reason": "the test calls a port of this family itself (getStoragePrincipal or getSafeStorage, to prepare or restore the storage principal) while the family has no step in the case; the recorder cannot tell that from a closure of the family whose frame a tail call removed (package C0e); the file is recorded since package C12 mapped subtask-agent and question-orphan, which its code under test calls"
+    },
+    {
+      "file": "packages/ui/src/hooks/useQueuedMessageAutoSend.plan-selection.test.tsx",
+      "tests": [
+        "held refusal consumes an idle edge safely: repeat-refusal",
+        "held refusal consumes an idle edge safely: retry"
+      ],
+      "flag": "global-defined:document",
+      "family": "question-orphan",
+      "reason": "the test's DOM setup defines document and window as data properties the recorder did not wrap, so what engine code does through them is not recorded; package C0f records reads of these globals and their members when a test assigns them, not when it defines them, so recording them needs the test to assign them (a tests-only change); the file is recorded for this family since package C12 mapped it"
+    },
+    {
+      "file": "packages/ui/src/hooks/useQueuedMessageAutoSend.plan-selection.test.tsx",
+      "tests": [
+        "held refusal consumes an idle edge safely: repeat-refusal",
+        "held refusal consumes an idle edge safely: retry"
+      ],
+      "flag": "global-defined:window",
+      "family": "question-orphan",
+      "reason": "the test's DOM setup defines document and window as data properties the recorder did not wrap, so what engine code does through them is not recorded; package C0f records reads of these globals and their members when a test assigns them, not when it defines them, so recording them needs the test to assign them (a tests-only change); the file is recorded for this family since package C12 mapped it"
+    },
+    {
+      "file": "packages/ui/src/hooks/useQueuedMessageAutoSend.plan-selection.test.tsx",
+      "tests": [
+        "held refusal consumes an idle edge safely: repeat-refusal",
+        "held refusal consumes an idle edge safely: retry"
+      ],
+      "flag": "test-function",
+      "family": "question-orphan",
+      "reason": "the test hands the entry a value holding functions of its own (a zustand store or a store state with its actions) that the port map does not declare as ports, so what the engine would do with them cannot be recorded (test-function); declaring them would make each a port of this family for every caller (package C12)"
+    },
+    {
+      "file": "packages/ui/src/sync/session-actions.test.ts",
+      "tests": [
+        "preserves High in the latest-user choice before a delayed canonical echo",
+        "preserves Low in the latest-user choice before a delayed canonical echo",
+        "preserves provider default in the latest-user choice before a delayed canonical echo",
+        "preserves uncaptured variant in the latest-user choice before a delayed canonical echo"
+      ],
+      "flag": "test-function",
+      "family": "subtask-agent",
+      "reason": "the test hands the entry a value holding functions of its own (a zustand store or a store state with its actions) that the port map does not declare as ports, so what the engine would do with them cannot be recorded (test-function); declaring them would make each a port of this family for every caller (package C12)"
+    },
+    {
+      "file": "packages/ui/src/sync/session-selectors.test.ts",
+      "test": "only session branch changes notify real subscribers, and unsubscribe detaches them",
+      "flag": "test-function",
+      "family": "session-selectors",
+      "reason": "the test hands the entry a value holding functions of its own (a zustand store or a store state with its actions) that the port map does not declare as ports, so what the engine would do with them cannot be recorded (test-function); declaring them would make each a port of this family for every caller (package C12)"
+    },
+    {
+      "file": "packages/ui/src/sync/session-subscription-render.test.tsx",
+      "test": "unrelated lifecycle and directory-store events commit no mounted hot-chat leaves",
+      "flag": "global-defined:document",
+      "family": "session-selectors",
+      "reason": "the test's DOM setup defines document and window as data properties the recorder did not wrap, so what engine code does through them is not recorded; package C0f records reads of these globals and their members when a test assigns them, not when it defines them, so recording them needs the test to assign them (a tests-only change); the file is recorded for this family since package C12 mapped it"
+    },
+    {
+      "file": "packages/ui/src/sync/session-subscription-render.test.tsx",
+      "test": "unrelated lifecycle and directory-store events commit no mounted hot-chat leaves",
+      "flag": "global-defined:window",
+      "family": "session-selectors",
+      "reason": "the test's DOM setup defines document and window as data properties the recorder did not wrap, so what engine code does through them is not recorded; package C0f records reads of these globals and their members when a test assigns them, not when it defines them, so recording them needs the test to assign them (a tests-only change); the file is recorded for this family since package C12 mapped it"
+    },
+    {
+      "file": "packages/ui/src/sync/session-subscription-render.test.tsx",
+      "test": "unrelated lifecycle and directory-store events commit no mounted hot-chat leaves",
+      "flag": "outside-chain",
+      "family": "session-selectors",
+      "reason": "this family's code runs with no step open: as the continuation of a call that engine code no family maps made into it (after an await or on a timer, once the passed-through call had returned), or reading its port while its module loads; mapping the caller records it as that caller's step (package C0e); the file is recorded for this family since package C12 mapped it"
+    },
+    {
+      "file": "packages/ui/src/sync/session-children.test.ts",
+      "tests": [
+        "clears one directory and prevents an older in-flight completion from repopulating it",
+        "dedupes repeated child refreshes while a request is in flight",
+        "evicts oldest completed entries over the max cap while preserving in-flight promises",
+        "prunes expired completed entries while preserving expired in-flight entries",
+        "starts a new child refresh when the task invocation signature changes",
+        "starts a new fetch for an expired active key and reports prior hasFetched state"
+      ],
+      "flag": "outside-chain",
+      "family": "session-children",
+      "reason": "the port map inlines ensureSessionChildrenFetch (it keeps the module's promise in the caller's cache Map, which no replayer rebuilds in a later call's argument), so its .then and .catch continuations, which write that cache, run with no step open; recording them needs the harness to rebuild a promise inside an argument first (package C12 report)"
     }
   ],
   "excludedFiles": [
@@ -2646,6 +2930,11 @@
       "family": "message-fetch",
       "export": "unwrapMessageRecordsResult",
       "reason": "sync-context.tsx hands the entry itself to a promise, scopedClient.session.messages(...).then(unwrapMessageRecordsResult), where it materializes a session and where it reconnects, so the job that calls it has no frame; a test that does the same is not told apart (docs/TESTING.md)"
+    },
+    {
+      "family": "reconnect-recovery",
+      "export": "unwrapSdkResult",
+      "reason": "sync-context.tsx tail-calls it from an arrow it hands a promise, scopedClient.session.get(...).then((result) => unwrapSdkResult(result, \"session.get\")), where it materializes a session and where it reconnects; JavaScriptCore's proper tail call removes the arrow's frame, so the call has no frame; a test that does the same is not told apart (docs/TESTING.md)"
     }
   ]
 }

@@ -284,13 +284,20 @@ fn status_error(message: Str, status: Option<Value>) -> Value {
     ))
 }
 
-/// `unwrapSdkResult(result, name)` (`sync/sdk-result.ts`).
+/// `unwrapSdkResult(result, name)` (`sync/sdk-result.ts`) for a name the module writes.
 fn unwrap_sdk_result(result: &Value, name: &str) -> Js {
+    unwrap_sdk_result_named(result, &Value::str(name))
+}
+
+/// `unwrapSdkResult(result, name)` for any name (reconnect-recovery re-exports it): the name as its template literal
+/// makes it a string, when the message is written.
+pub(crate) fn unwrap_sdk_result_named(result: &Value, name: &Value) -> Js {
     if truthy(&get(result, "error", "result.error")?) {
         let raw_error = get(result, "error", "result.error")?;
         let status = get_opt(&get(result, "response", "result.response")?, "status");
         let message = read_sdk_error_message(&raw_error, &mut Vec::new())?;
-        let mut text: Vec<u16> = format!("{name} failed").encode_utf16().collect();
+        let mut text: Vec<u16> = to_string(name)?.to_vec();
+        text.extend(" failed".encode_utf16());
         let given = !matches!(status, Value::Undefined);
         if given {
             text.extend(" (".encode_utf16());
@@ -304,7 +311,9 @@ fn unwrap_sdk_result(result: &Value, name: &str) -> Js {
     }
     if matches!(get(result, "data", "result.data")?, Value::Undefined) {
         let status = if plant::on("message-fetch-no-data-500") { 500.0 } else { 503.0 };
-        return Err(status_error(s(&format!("{name} returned no data")), Some(Value::Number(status))));
+        let mut text: Vec<u16> = to_string(name)?.to_vec();
+        text.extend(" returned no data".encode_utf16());
+        return Err(status_error(text.into(), Some(Value::Number(status))));
     }
     get(result, "data", "result.data")
 }

@@ -25,15 +25,23 @@
 //! written as `set` effects), reads of the platform's globals, and wrapped promise answers. `bootstrap` (package C9)
 //! joins them: `Promise.allSettled` over retried SDK requests, the global `fetch` of `/health`, and the directory
 //! requests handed to `directoryBootstrapRequest` (a module port) with work functions this engine made.
+//! The projection families of package C12 (research file 34 §1.2) are mostly pure; `reconnect-recovery` queries the
+//! abort guard through a module port, `session-children` holds the caller's fetch promise in the caller's `Map`, and
+//! `client-message-id` keeps module bindings and reads the clock and a byte draw. `projection.rs` holds what they share.
 
 pub mod abort_guard;
 pub mod actionable_plan;
 pub mod bootstrap;
 pub mod child_store;
 pub mod claude_catalog_recovery;
+pub mod client_message_id;
 pub mod directory_bootstrap_request;
 pub mod directory_disposal;
+pub mod display_session;
 pub mod event_pipeline;
+pub mod event_pipeline_connection_state;
+pub mod eviction;
+pub mod execution_failure;
 pub mod global_sync_store;
 pub mod input_store;
 pub mod live_aggregate;
@@ -49,22 +57,36 @@ pub mod plan_implementation_detection;
 pub mod plan_indicator;
 pub mod plan_proposed_detection;
 pub mod plan_revisions;
+pub mod projection;
+pub mod provider_token_expired;
+pub mod question_orphan;
+pub mod reconnect_recovery;
 pub mod reducer;
 pub mod revert_transactions;
 pub mod sanitize;
 pub mod selection_store;
+pub mod session_assistant_activity;
+pub mod session_cache;
+pub mod session_children;
 pub mod session_creation;
 pub mod session_diff_stats;
+pub mod session_failure;
 pub mod session_plan_selection;
+pub mod session_recency;
 pub mod session_record;
+pub mod session_selectors;
 pub mod session_titles;
 pub mod session_working;
+pub mod session_worktree_contract;
 pub mod session_worktree_store;
 pub mod store;
+pub mod subtask_agent;
+pub mod subtask_parent_materialization;
 pub mod tool_output;
 pub mod tool_status;
 pub mod turn_completion_detection;
 pub mod turn_state;
+pub mod user_message_history;
 
 use crate::ctx::Ctx;
 use crate::js::{Js, Value};
@@ -412,6 +434,76 @@ pub const FAMILIES: &[Family] = &[
         ports: &[],
         module_state: &[],
         injected: session_plan_selection::INJECTED,
+        store: None,
+    },
+    pure(
+        "event-pipeline-connection-state",
+        event_pipeline_connection_state::EXPORTS,
+        event_pipeline_connection_state::call,
+    ),
+    pure(
+        "subtask-parent-materialization",
+        subtask_parent_materialization::EXPORTS,
+        subtask_parent_materialization::call,
+    ),
+    pure(
+        "session-assistant-activity",
+        session_assistant_activity::EXPORTS,
+        session_assistant_activity::call,
+    ),
+    Family {
+        name: "session-selectors",
+        exports: session_selectors::EXPORTS,
+        make: Make::Stateful(session_selectors::instance),
+        ports: &[],
+        module_state: &[],
+        injected: session_selectors::INJECTED,
+        store: None,
+    },
+    Family {
+        name: "eviction",
+        exports: eviction::EXPORTS,
+        make: Make::Stateless(eviction::call),
+        ports: &[],
+        module_state: &[],
+        injected: eviction::INJECTED,
+        store: None,
+    },
+    pure("session-cache", session_cache::EXPORTS, session_cache::call),
+    pure("question-orphan", question_orphan::EXPORTS, question_orphan::call),
+    Family {
+        name: "subtask-agent",
+        exports: subtask_agent::EXPORTS,
+        make: Make::Stateful(subtask_agent::instance),
+        ports: &[],
+        module_state: &[],
+        injected: subtask_agent::INJECTED,
+        store: None,
+    },
+    pure("session-failure", session_failure::EXPORTS, session_failure::call),
+    pure("execution-failure", execution_failure::EXPORTS, execution_failure::call),
+    pure("provider-token-expired", provider_token_expired::EXPORTS, provider_token_expired::call),
+    pure("session-worktree-contract", session_worktree_contract::EXPORTS, session_worktree_contract::call),
+    stateful("user-message-history", user_message_history::EXPORTS, user_message_history::instance),
+    pure("display-session", display_session::EXPORTS, display_session::call),
+    pure("session-recency", session_recency::EXPORTS, session_recency::call),
+    Family {
+        name: "reconnect-recovery",
+        exports: reconnect_recovery::EXPORTS,
+        make: Make::Stateless(reconnect_recovery::call),
+        ports: reconnect_recovery::PORTS,
+        module_state: &[],
+        injected: &[],
+        store: None,
+    },
+    pure("session-children", session_children::EXPORTS, session_children::call),
+    Family {
+        name: "client-message-id",
+        exports: client_message_id::EXPORTS,
+        make: Make::Stateful(client_message_id::instance),
+        ports: &[],
+        module_state: &["lastTimestamp", "counter"],
+        injected: &[],
         store: None,
     },
 ];

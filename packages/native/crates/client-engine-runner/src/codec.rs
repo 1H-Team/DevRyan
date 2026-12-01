@@ -208,7 +208,7 @@ fn shell(node: &Json) -> Result<Obj, RebuildError> {
             if holds_identity(node) {
                 return refuse(format!("a {other} value that holds objects"));
             }
-            leaf(node)
+            bytes_leaf(node).unwrap_or_else(|| leaf(node))
         }
         other => return refuse(format!("a {other} value, which no ported family takes")),
     })
@@ -218,10 +218,62 @@ fn leaf(node: &Json) -> Obj {
     Obj::new(Kind::Leaf(Rc::new(node.clone())), Props::default())
 }
 
+/// A plain `Uint8Array` (`{"$dr":"bytes","base64"}` and nothing else, its base64 canonical): its bytes for the
+/// families beside the tree as it came (`BytesLeaf`); any other bytes node stays a carried leaf.
+fn bytes_leaf(node: &Json) -> Option<Obj> {
+    let Json::Object(members) = node else { return None };
+    if !node.is_tag("bytes") || members.len() != 2 {
+        return None;
+    }
+    let text = node.text("base64")?;
+    let mut bytes = decode_base64(&text)?;
+    if devryan_client_engine::plant::on("runner-bytes-reversed") {
+        bytes.reverse();
+    }
+    let leaf = devryan_client_engine::js::BytesLeaf {
+        bytes,
+        tree: Rc::new(node.clone()),
+    };
+    Some(Obj::new(Kind::Leaf(Rc::new(leaf)), Props::default()))
+}
+
+/// Standard base64 with its padding, as `Buffer.prototype.toString('base64')` writes it; `None` for any other text
+/// (a non-canonical text would not be written back as it came).
+fn decode_base64(text: &str) -> Option<Vec<u8>> {
+    const ALPHABET: &[u8; 64] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
+    let input = text.as_bytes();
+    if !input.len().is_multiple_of(4) {
+        return None;
+    }
+    let mut out = Vec::with_capacity(input.len() / 4 * 3);
+    for (index, chunk) in input.chunks(4).enumerate() {
+        let last = index + 1 == input.len() / 4;
+        let pad = chunk.iter().rev().take_while(|byte| **byte == b'=').count();
+        if pad > 2 || (pad > 0 && !last) {
+            return None;
+        }
+        let mut value: u32 = 0;
+        for byte in &chunk[..4 - pad] {
+            value = (value << 6) | u32::try_from(ALPHABET.iter().position(|known| known == byte)?).ok()?;
+        }
+        value <<= 6 * pad as u32;
+        let decoded = [(value >> 16) as u8, (value >> 8) as u8, value as u8];
+        // A canonical text leaves the bits under the padding zero.
+        if (pad == 1 && decoded[2] != 0) || (pad == 2 && (decoded[1] != 0 || decoded[2] != 0)) {
+            return None;
+        }
+        out.extend_from_slice(&decoded[..3 - pad]);
+    }
+    Some(out)
+}
+
 /// The tree inside a leaf, as it came.
 pub fn leaf_tree(object: &Obj) -> Option<Json> {
     match &object.borrow().kind {
-        Kind::Leaf(tree) => tree.downcast_ref::<Json>().cloned(),
+        Kind::Leaf(tree) => match tree.downcast_ref::<devryan_client_engine::js::BytesLeaf>() {
+            Some(bytes) => bytes.tree.downcast_ref::<Json>().cloned(),
+            None => tree.downcast_ref::<Json>().cloned(),
+        },
         _ => None,
     }
 }
@@ -625,7 +677,10 @@ fn describe(object: &Obj, nodes: &mut Vec<(u64, usize, Body)>, index: &mut HashM
                     ("composed", Json::Bool(false)),
                     ("defaultPrevented", Json::Bool(false)),
                 ]),
-                None => tree.downcast_ref::<Json>().cloned().unwrap_or(Json::Null),
+                None => match tree.downcast_ref::<devryan_client_engine::js::BytesLeaf>() {
+                    Some(bytes) => bytes.tree.downcast_ref::<Json>().cloned().unwrap_or(Json::Null),
+                    None => tree.downcast_ref::<Json>().cloned().unwrap_or(Json::Null),
+                },
             },
         }),
         Kind::Date(time) => Body::Tree(Json::object(vec![("$dr", Json::str("date")), ("value", number_tree(*time))])),
@@ -1008,6 +1063,34 @@ mod tests {
             round_trip(&[r#"{"b":"bee","2":"two","1":"one"}"#]),
             vec![r#"{"1":"one","2":"two","b":"bee"}"#.to_owned()]
         );
+    }
+
+    #[test]
+    fn a_plain_byte_array_is_read_by_the_families_and_written_back_as_it_came() {
+        let tree = r#"{"$dr":"bytes","base64":"XO37TqI8hyj30pdRp50="}"#;
+        let value = rebuild(&parse(tree.as_bytes()).unwrap(), &mut HashMap::new()).unwrap();
+        let Value::Object(object) = &value else { panic!("an object") };
+        let bytes = match &object.borrow().kind {
+            Kind::Leaf(leaf) => leaf.downcast_ref::<devryan_client_engine::js::BytesLeaf>().map(|leaf| leaf.bytes.clone()),
+            _ => None,
+        };
+        assert_eq!(bytes, Some(vec![92, 237, 251, 78, 162, 60, 135, 40, 247, 210, 151, 81, 167, 157]));
+        assert_eq!(round_trip(&[tree]), vec![tree.to_owned()]);
+        assert_eq!(decode_base64("AA=="), Some(vec![0]));
+        // Non-canonical or marked bytes stay carried leaves, written back as they came.
+        for carried in [
+            r#"{"$dr":"bytes","base64":"AB=="}"#,
+            r#"{"$dr":"bytes","base64":"AAE=","buffer":true}"#,
+            r#"{"$dr":"bytes","base64":"A"}"#,
+        ] {
+            let value = rebuild(&parse(carried.as_bytes()).unwrap(), &mut HashMap::new()).unwrap();
+            let Value::Object(object) = &value else { panic!("an object") };
+            assert!(
+                matches!(&object.borrow().kind, Kind::Leaf(leaf) if leaf.downcast_ref::<Json>().is_some()),
+                "{carried}"
+            );
+            assert_eq!(round_trip(&[carried]), vec![carried.to_owned()]);
+        }
     }
 
     #[test]

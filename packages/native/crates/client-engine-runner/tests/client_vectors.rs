@@ -49,10 +49,16 @@
 //! detectors of package C11 that call the caller's plan-mode record
 //! (`plan-proposed-detection`, `plan-completion-detection`,
 //! `turn-completion-detection`, `session-plan-selection`, whose selector is
-//! handed-out code): each record call is a port effect.
+//! handed-out code): each record call is a port effect. Nor do the C12
+//! families with ports, injected ports or module state: `session-selectors`
+//! (the caller's `subscribe` and `notify`), `eviction` (the caller's pending
+//! check), `subtask-agent` (the caller's parts reader), `reconnect-recovery`
+//! (the abort guard's module port, the clock) and `client-message-id`
+//! (module bindings seeded before the case, the clock and a
+//! `crypto.getRandomValues` draw).
 //!
-//! The six pure families of package C11 (`RECORDINGS_ONLY`) have no vectors
-//! yet: their generators belong in the harness's family generators
+//! The six pure families of package C11 and the thirteen of package C12
+//! (`RECORDINGS_ONLY`) have no vectors yet: their generators belong in the harness's family generators
 //! (`scripts/client-conformance/client-family-generators.mjs`), outside that
 //! package's paths. They are judged on the product recordings and their
 //! plants only, which is weaker than the other pure families' proof (no V8
@@ -180,9 +186,14 @@ const WITHOUT_VECTORS: &[&str] = &[
     "plan-completion-detection",
     "turn-completion-detection",
     "session-plan-selection",
+    "session-selectors",
+    "eviction",
+    "subtask-agent",
+    "reconnect-recovery",
+    "client-message-id",
 ];
 
-/// Pure families with no vectors yet (package C11): judged on the product recordings only, until the harness has
+/// Pure families with no vectors yet (packages C11, C12): judged on the product recordings only, until the harness has
 /// their generators. Only a family with no port, no store and no injected port can be listed here.
 const RECORDINGS_ONLY: &[&str] = &[
     "actionable-plan",
@@ -191,6 +202,19 @@ const RECORDINGS_ONLY: &[&str] = &[
     "plan-indicator",
     "plan-idle-settlement",
     "plan-implementation-detection",
+    "event-pipeline-connection-state",
+    "subtask-parent-materialization",
+    "session-assistant-activity",
+    "session-cache",
+    "question-orphan",
+    "session-failure",
+    "execution-failure",
+    "provider-token-expired",
+    "session-worktree-contract",
+    "user-message-history",
+    "display-session",
+    "session-recency",
+    "session-children",
 ];
 
 #[test]
@@ -229,8 +253,8 @@ fn check_vectors() {
         }
         if WITHOUT_VECTORS.contains(&family.name) {
             assert!(
-                !family.ports.is_empty() || family.store.is_some() || !family.injected.is_empty(),
-                "{} calls no port, keeps no store and takes no injected port: a pure family has vectors",
+                !family.ports.is_empty() || family.store.is_some() || !family.injected.is_empty() || !family.module_state.is_empty(),
+                "{} calls no port, keeps no store or module state and takes no injected port: a pure family has vectors",
                 family.name
             );
             assert!(!file.exists(), "{} has vectors now: take it off WITHOUT_VECTORS", family.name);

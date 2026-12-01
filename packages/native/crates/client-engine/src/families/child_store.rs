@@ -1444,7 +1444,7 @@ impl ChildStore {
 }
 
 /// `hasPendingBlockingRequests(state)` (`eviction.ts`).
-fn has_pending_blocking_requests(state: &Value) -> Js<bool> {
+pub(crate) fn has_pending_blocking_requests(state: &Value) -> Js<bool> {
     if !truthy(state) {
         return Ok(false);
     }
@@ -1460,7 +1460,7 @@ fn has_pending_blocking_requests(state: &Value) -> Js<bool> {
 }
 
 /// `getProtectedSessionCacheIds(state)` (`session-cache.ts`).
-fn protected_session_ids(state: &Value) -> Js<Value> {
+pub(crate) fn protected_session_ids(state: &Value) -> Js<Value> {
     let ids = new_set();
     for (session, status) in entries(&or(read(state, "session_status")?, record(&[])), "store.session_status")? {
         if truthy(&status) && !strict_equals(&read(&status, "type")?, &text("idle")) {
@@ -1496,7 +1496,7 @@ fn protected_session_ids(state: &Value) -> Js<Value> {
 }
 
 /// `dropSessionCaches(store, sessionIDs)` (`session-cache.ts`): the patch's records lose the stale sessions' entries.
-fn drop_session_caches(store: &Value, sessions: &[Value]) -> Js<()> {
+pub(crate) fn drop_session_caches(store: &Value, sessions: &[Value]) -> Js<()> {
     let stale = new_set();
     for session in sessions {
         if truthy(session) {
