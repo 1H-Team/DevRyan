@@ -240,7 +240,9 @@ jobs:
       # minutes when an input changed, a skip line otherwise.
       - name: Rust native ledger I/O on macOS (fmt, clippy, cargo test, JavaScript against Rust, system-call traces)
         if: ${{ !cancelled() && matrix.lane == 'native-1' }}
-        timeout-minutes: 15
+        # Green runs took 10 to 14 minutes with the native ledger's segment and
+        # crash-point differentials; 25 leaves room within the job's 45.
+        timeout-minutes: 25
         env:
           BASE: ${{ github.event_name == 'pull_request' && github.event.pull_request.base.sha || '' }}
         run: |
