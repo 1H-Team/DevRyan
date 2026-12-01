@@ -27,6 +27,49 @@ pub fn trim(text: &[u16]) -> &[u16] {
     &text[start..end.max(start)]
 }
 
+/// `text.trimStart()`.
+pub fn trim_start(text: &[u16]) -> &[u16] {
+    let start = text.iter().position(|unit| !is_space(*unit)).unwrap_or(text.len());
+    &text[start..]
+}
+
+/// `text.trimEnd()`.
+pub fn trim_end(text: &[u16]) -> &[u16] {
+    let end = text.iter().rposition(|unit| !is_space(*unit)).map_or(0, |at| at + 1);
+    &text[..end]
+}
+
+/// `text.startsWith(prefix, position)` for a position inside the text.
+pub fn starts_with_at(text: &[u16], prefix: &[u16], position: usize) -> bool {
+    text.len() >= position && text[position..].starts_with(prefix)
+}
+
+/// `text.indexOf(needle)` from 0: the first code-unit index, `None` for -1 (the empty needle is found at 0).
+pub fn index_of(text: &[u16], needle: &[u16]) -> Option<usize> {
+    if needle.is_empty() {
+        return Some(0);
+    }
+    text.windows(needle.len()).position(|window| window == needle)
+}
+
+/// `text.split(separator)` for a non-empty string separator (no limit).
+pub fn split_by(text: &[u16], separator: &[u16]) -> Vec<Str> {
+    let mut out = Vec::new();
+    let mut start = 0;
+    let mut at = 0;
+    while !separator.is_empty() && at + separator.len() <= text.len() {
+        if text[at..].starts_with(separator) {
+            out.push(text[start..at].into());
+            at += separator.len();
+            start = at;
+        } else {
+            at += 1;
+        }
+    }
+    out.push(text[start..].into());
+    out
+}
+
 /// `text.toLowerCase()`: full Unicode case mapping without a locale (what
 /// JavaScriptCore and V8 do outside tr, az and lt), Final_Sigma included,
 /// over each well-formed run; a lone surrogate maps to itself.

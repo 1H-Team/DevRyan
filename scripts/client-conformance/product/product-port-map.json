@@ -154,7 +154,31 @@
         { "entry": "syncQuestionSnapshot", "arg": 0, "key": "sdk", "name": "sdk", "wrapAnswers": true },
         { "entry": "syncQuestionSnapshot", "arg": 0, "key": "getState", "name": "getState", "plainAnswers": true },
         { "entry": "syncQuestionSnapshot", "arg": 0, "key": "set", "name": "set" }
-      ] }
+      ] },
+    { "name": "actionable-plan", "module": "../../../packages/ui/src/lib/messages/actionablePlan.ts", "allExports": true,
+      "note": "Plan cards, plan-mode intent and the plan implementation marker (research file 34 §1.1; C11): the regular expressions of the plan sentinel and the plan headings, JSON.parse of the marker. Inlined: nothing (it imports only types). Its two WeakMap caches (the resolution of a parts array, the reasoning preamble of a part) are an optimisation keyed by identity: a cached object is handed back again, so identity in results within a unit depends on them, as for the reducer's memo." },
+    { "name": "plan-revisions", "module": "../../../packages/ui/src/lib/messages/planRevisions.ts", "allExports": true,
+      "note": "Logical plan revisions over ordered turns (C11). Inlined: actionablePlan, synthetic." },
+    { "name": "session-titles", "module": "../../../packages/ui/src/lib/sessionTitles.ts", "allExports": true,
+      "note": "Session titles: placeholders, derived titles, display titles (C11). The reducer keeps its own inline copy of the exports it reaches. Inlined: the managed-task placeholder check of @devryan/orchestration-runtime." },
+    { "name": "plan-indicator", "module": "../../../packages/ui/src/sync/plan-indicator.ts", "allExports": true,
+      "note": "The plan indicator's lifecycle order (C11)." },
+    { "name": "plan-idle-settlement", "module": "../../../packages/ui/src/sync/plan-idle-settlement.ts", "allExports": true,
+      "note": "Whether an idle session's turn settled on its completed assistant (C11). Inlined: revert-transactions, session-working." },
+    { "name": "plan-implementation-detection", "module": "../../../packages/ui/src/sync/plan-implementation-detection.ts", "allExports": true,
+      "note": "The latest plan implementation request of a session (C11). Inlined: actionablePlan, revert-transactions." },
+    { "name": "plan-proposed-detection", "module": "../../../packages/ui/src/sync/plan-proposed-detection.ts", "allExports": true,
+      "note": "The plan a settled session proposes (C11). Inlined: actionablePlan, planRevisions, synthetic, revert-transactions. The caller's plan-mode record is a callback, a port called once per user message.",
+      "injected": [{ "entry": "detectPlanProposedCandidate", "arg": 0, "key": "isRecordedPlanModeUserMessage", "name": "isRecordedPlanModeUserMessage" }] },
+    { "name": "plan-completion-detection", "module": "../../../packages/ui/src/sync/plan-completion-detection.ts", "allExports": true,
+      "note": "The completion of an implemented plan (C11). Inlined: actionablePlan, revert-transactions, session-working, todo-completion.",
+      "injected": [{ "entry": "detectPlanCompletedCandidate", "arg": 0, "key": "isRecordedPlanModeUserMessage", "name": "isRecordedPlanModeUserMessage" }] },
+    { "name": "turn-completion-detection", "module": "../../../packages/ui/src/sync/turn-completion-detection.ts", "allExports": true,
+      "note": "The completion of an ordinary turn (C11). Inlined: revert-transactions, session-working, compaction-summary, todo-completion.",
+      "injected": [{ "entry": "detectTurnCompletedCandidate", "arg": 0, "key": "isRecordedPlanModeUserMessage", "name": "isRecordedPlanModeUserMessage" }] },
+    { "name": "session-plan-selection", "module": "../../../packages/ui/src/sync/session-plan-selection.ts", "allExports": true,
+      "note": "The memoised plan selection of a session (C11): the entry hands out a selector, engine code the test calls with state; the selector keeps its memo in its closure. Inlined: actionablePlan.",
+      "injected": [{ "entry": "createSessionPlanSelectionSelector", "arg": 1, "name": "isRecordedPlanMode", "reason": "the caller's plan-mode record; the selector calls it, so its calls are effects of the selector's steps" }] }
   ],
   "globals": { "fetch": { "wrapAnswers": true } }
 }

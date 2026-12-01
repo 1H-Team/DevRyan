@@ -35,7 +35,8 @@ fn hello_names_protocol_5_and_the_families_it_implements() {
     assert!(families.contains(&Json::str("abort-guard")) && families.contains(&Json::str("session-creation")));
     assert!(families.contains(&Json::str("event-pipeline")));
     assert!(families.contains(&Json::str("bootstrap")));
-    assert_eq!(families.len(), 27, "the 26 families of the port map and the toy");
+    assert!(families.contains(&Json::str("actionable-plan")) && families.contains(&Json::str("session-plan-selection")));
+    assert_eq!(families.len(), 37, "the 36 families of the port map and the toy");
     assert_eq!(lines[1], r#"{"id":2,"ok":true}"#);
 }
 

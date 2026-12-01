@@ -173,6 +173,51 @@
       "family": "child-store",
       "export": "getReconnectRecoveryDirectoryStoreKeys",
       "reason": "only cases in which engine code no family maps moves the directory stores call it (state-moved: sync context), so no recorded case exercises it"
+    },
+    {
+      "family": "actionable-plan",
+      "export": "PLAN_CARD_SENTINEL",
+      "reason": "a constant: no entry can exercise it (tests and callers read it; the module's own uses of it are inlined and judged through the entries that read it)"
+    },
+    {
+      "family": "actionable-plan",
+      "export": "PLAN_IMPLEMENTATION_REQUEST_PREFIX",
+      "reason": "a constant: no entry can exercise it (tests and callers read it; the module's own uses of it are inlined and judged through the entries that read it)"
+    },
+    {
+      "family": "actionable-plan",
+      "export": "PLAN_MODE_INSTRUCTION_PREFIX",
+      "reason": "a constant: no entry can exercise it (tests and callers read it; the module's own uses of it are inlined and judged through the entries that read it)"
+    },
+    {
+      "family": "actionable-plan",
+      "export": "collectAssistantTextParts",
+      "reason": "no test calls it: a coverage gap of the product's tests, listed for the owner in the C11 report (it needs a test, not a waiver of the harness); resolveMessagePlanCard runs it inlined in judged cases"
+    },
+    {
+      "family": "actionable-plan",
+      "export": "getPlanBlockId",
+      "reason": "no test calls it: a coverage gap of the product's tests, listed for the owner in the C11 report (it needs a test, not a waiver of the harness); the detectors run it inlined in judged cases"
+    },
+    {
+      "family": "actionable-plan",
+      "export": "isPlanModeInstructionPart",
+      "reason": "no test calls it: a coverage gap of the product's tests, listed for the owner in the C11 report (it needs a test, not a waiver of the harness); resolvePlanTurnIntent runs it inlined in judged cases"
+    },
+    {
+      "family": "actionable-plan",
+      "export": "isPlanSelectionMaintenanceMessage",
+      "reason": "no test calls it: a coverage gap of the product's tests, listed for the owner in the C11 report (it needs a test, not a waiver of the harness); session-plan-selection runs it inlined in judged cases"
+    },
+    {
+      "family": "actionable-plan",
+      "export": "joinAssistantTextParts",
+      "reason": "no test calls it: a coverage gap of the product's tests, listed for the owner in the C11 report (it needs a test, not a waiver of the harness)"
+    },
+    {
+      "family": "session-titles",
+      "export": "isPlaceholderSessionTitle",
+      "reason": "no test calls it: a coverage gap of the product's tests, listed for the owner in the C11 report (it needs a test, not a waiver of the harness); resolveDisplaySessionTitle runs it inlined in judged cases, and the reducer keeps its own copy"
     }
   ],
   "eventTypes": [],
@@ -2546,6 +2591,34 @@
       "flag": "outside-chain",
       "family": "session-worktree-store",
       "reason": "this family's code runs with no step open: as the continuation of a call that engine code no family maps made into it (after an await or on a timer, once the passed-through call had returned), or reading its port while its module loads; mapping the caller records it as that caller's step (package C0e)"
+    },
+    {
+      "file": "packages/ui/src/components/chat/ManagedTaskReadiness.test.tsx",
+      "test": "hooks after 0 tests",
+      "flag": "outside-chain",
+      "family": "input-store",
+      "reason": "this family's code runs with no step open: as the continuation of a call that engine code no family maps made into it (after an await or on a timer, once the passed-through call had returned), or reading its port while its module loads; mapping the caller records it as that caller's step (package C0e); the file is recorded since package C11 mapped actionablePlan and sessionTitles, which its test code calls"
+    },
+    {
+      "file": "packages/ui/src/components/chat/ManagedTaskReadiness.test.tsx",
+      "test": "hooks after 0 tests",
+      "flag": "outside-chain",
+      "family": "session-creation",
+      "reason": "this family's code runs with no step open: as the continuation of a call that engine code no family maps made into it (after an await or on a timer, once the passed-through call had returned), or reading its port while its module loads; mapping the caller records it as that caller's step (package C0e); the file is recorded since package C11 mapped actionablePlan and sessionTitles, which its test code calls"
+    },
+    {
+      "file": "packages/ui/src/components/views/planSend.test.ts",
+      "test": "hooks after 0 tests",
+      "flag": "outside-chain",
+      "family": "input-store",
+      "reason": "this family's code runs with no step open: as the continuation of a call that engine code no family maps made into it (after an await or on a timer, once the passed-through call had returned), or reading its port while its module loads; mapping the caller records it as that caller's step (package C0e); the file is recorded since package C11 mapped actionablePlan and sessionTitles, which its test code calls"
+    },
+    {
+      "file": "packages/ui/src/components/views/planSend.test.ts",
+      "test": "hooks after 0 tests",
+      "flag": "outside-chain",
+      "family": "session-creation",
+      "reason": "this family's code runs with no step open: as the continuation of a call that engine code no family maps made into it (after an await or on a timer, once the passed-through call had returned), or reading its port while its module loads; mapping the caller records it as that caller's step (package C0e); the file is recorded since package C11 mapped actionablePlan and sessionTitles, which its test code calls"
     }
   ],
   "excludedFiles": [

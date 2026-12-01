@@ -27,6 +27,7 @@
 //! requests handed to `directoryBootstrapRequest` (a module port) with work functions this engine made.
 
 pub mod abort_guard;
+pub mod actionable_plan;
 pub mod bootstrap;
 pub mod child_store;
 pub mod claude_catalog_recovery;
@@ -42,18 +43,28 @@ pub mod message_order;
 pub mod native_cursor_text;
 pub mod optimistic;
 pub mod part_delta;
+pub mod plan_completion_detection;
+pub mod plan_idle_settlement;
+pub mod plan_implementation_detection;
+pub mod plan_indicator;
+pub mod plan_proposed_detection;
+pub mod plan_revisions;
 pub mod reducer;
 pub mod revert_transactions;
 pub mod sanitize;
 pub mod selection_store;
 pub mod session_creation;
 pub mod session_diff_stats;
+pub mod session_plan_selection;
 pub mod session_record;
+pub mod session_titles;
 pub mod session_working;
 pub mod session_worktree_store;
 pub mod store;
 pub mod tool_output;
 pub mod tool_status;
+pub mod turn_completion_detection;
+pub mod turn_state;
 
 use crate::ctx::Ctx;
 use crate::js::{Js, Value};
@@ -349,6 +360,60 @@ pub const FAMILIES: &[Family] = &[
         injected: child_store::INJECTED,
         store: None,
     },
+    stateful("actionable-plan", actionable_plan::EXPORTS, actionable_plan::instance),
+    stateful("plan-revisions", plan_revisions::EXPORTS, plan_revisions::instance),
+    Family {
+        name: "session-titles",
+        exports: session_titles::EXPORTS,
+        make: Make::Stateless(session_titles::call),
+        ports: &[],
+        module_state: &[],
+        injected: &[],
+        store: None,
+    },
+    pure("plan-indicator", plan_indicator::EXPORTS, plan_indicator::call),
+    pure("plan-idle-settlement", plan_idle_settlement::EXPORTS, plan_idle_settlement::call),
+    stateful(
+        "plan-implementation-detection",
+        plan_implementation_detection::EXPORTS,
+        plan_implementation_detection::instance,
+    ),
+    Family {
+        name: "plan-proposed-detection",
+        exports: plan_proposed_detection::EXPORTS,
+        make: Make::Stateful(plan_proposed_detection::instance),
+        ports: &[],
+        module_state: &[],
+        injected: plan_proposed_detection::INJECTED,
+        store: None,
+    },
+    Family {
+        name: "plan-completion-detection",
+        exports: plan_completion_detection::EXPORTS,
+        make: Make::Stateful(plan_completion_detection::instance),
+        ports: &[],
+        module_state: &[],
+        injected: plan_completion_detection::INJECTED,
+        store: None,
+    },
+    Family {
+        name: "turn-completion-detection",
+        exports: turn_completion_detection::EXPORTS,
+        make: Make::Stateless(turn_completion_detection::call),
+        ports: &[],
+        module_state: &[],
+        injected: turn_completion_detection::INJECTED,
+        store: None,
+    },
+    Family {
+        name: "session-plan-selection",
+        exports: session_plan_selection::EXPORTS,
+        make: Make::Stateful(session_plan_selection::instance),
+        ports: &[],
+        module_state: &[],
+        injected: session_plan_selection::INJECTED,
+        store: None,
+    },
 ];
 
 /// A store family (package C4): `exports` are the module's function exports, the store first (its API and actions are
@@ -368,6 +433,19 @@ const fn store_family(
         module_state,
         injected: &[],
         store: Some(exports[0]),
+    }
+}
+
+/// A family with no port, no injected item and no store whose unit keeps module state (caches keyed by identity).
+const fn stateful(name: &'static str, exports: &'static [&'static str], make: fn() -> Box<dyn Instance>) -> Family {
+    Family {
+        name,
+        exports,
+        make: Make::Stateful(make),
+        ports: &[],
+        module_state: &[],
+        injected: &[],
+        store: None,
     }
 }
 

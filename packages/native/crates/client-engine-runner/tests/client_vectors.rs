@@ -45,7 +45,19 @@
 //! observable is an effect (the injected SDK's port calls and reads of its
 //! answers, the caller's `set` and `getState`, the global `fetch` of
 //! `/health`, the directory request, abort guard and streaming ports, backoff
-//! timers), judged by their settles and `settled` effects.
+//! timers), judged by their settles and `settled` effects. Nor do the four
+//! detectors of package C11 that call the caller's plan-mode record
+//! (`plan-proposed-detection`, `plan-completion-detection`,
+//! `turn-completion-detection`, `session-plan-selection`, whose selector is
+//! handed-out code): each record call is a port effect.
+//!
+//! The six pure families of package C11 (`RECORDINGS_ONLY`) have no vectors
+//! yet: their generators belong in the harness's family generators
+//! (`scripts/client-conformance/client-family-generators.mjs`), outside that
+//! package's paths. They are judged on the product recordings and their
+//! plants only, which is weaker than the other pure families' proof (no V8
+//! answers on generated inputs); each leaves the list when client-vectors.mjs
+//! writes its file.
 
 use std::path::PathBuf;
 
@@ -164,6 +176,21 @@ const WITHOUT_VECTORS: &[&str] = &[
     "claude-catalog-recovery",
     "event-pipeline",
     "bootstrap",
+    "plan-proposed-detection",
+    "plan-completion-detection",
+    "turn-completion-detection",
+    "session-plan-selection",
+];
+
+/// Pure families with no vectors yet (package C11): judged on the product recordings only, until the harness has
+/// their generators. Only a family with no port, no store and no injected port can be listed here.
+const RECORDINGS_ONLY: &[&str] = &[
+    "actionable-plan",
+    "plan-revisions",
+    "session-titles",
+    "plan-indicator",
+    "plan-idle-settlement",
+    "plan-implementation-detection",
 ];
 
 #[test]
@@ -186,11 +213,20 @@ fn check_vectors() {
     let directory = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("tests").join("client-vectors");
     let mut failures = Vec::new();
     let mut calls = 0;
-    for name in WITHOUT_VECTORS {
+    for name in WITHOUT_VECTORS.iter().chain(RECORDINGS_ONLY) {
         assert!(FAMILIES.iter().any(|family| family.name == *name), "{name} is no ported family");
     }
     for family in FAMILIES {
         let file = directory.join(format!("{}.ndjson", family.name));
+        if RECORDINGS_ONLY.contains(&family.name) {
+            assert!(
+                family.ports.is_empty() && family.store.is_none() && family.injected.is_empty(),
+                "{} is no pure family: list it in WITHOUT_VECTORS with its reason",
+                family.name
+            );
+            assert!(!file.exists(), "{} has vectors now: take it off RECORDINGS_ONLY", family.name);
+            continue;
+        }
         if WITHOUT_VECTORS.contains(&family.name) {
             assert!(
                 !family.ports.is_empty() || family.store.is_some() || !family.injected.is_empty(),

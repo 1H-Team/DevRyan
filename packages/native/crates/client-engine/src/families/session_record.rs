@@ -402,7 +402,7 @@ const MANAGED_TASK_LOWERCASE_INTERNAL_WORDS: [&str; 18] = [
 ];
 
 /// `unit.toUpperCase()` of one code unit (`charAt(0)`): full Unicode mapping; a lone surrogate maps to itself.
-fn upper_unit(unit: u16) -> Vec<u16> {
+pub(crate) fn upper_unit(unit: u16) -> Vec<u16> {
     match char::from_u32(u32::from(unit)) {
         Some(character) => character.to_uppercase().collect::<String>().encode_utf16().collect(),
         None => vec![unit],
