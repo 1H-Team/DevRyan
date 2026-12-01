@@ -40,7 +40,12 @@
 //! through `appendStreamingFieldDelta`), and `createEventPipeline` is a
 //! transport loop whose every observable is an effect (reads of the platform's
 //! globals, the SDK's stream, a WebSocket's `new` and handlers, timers, clock
-//! reads, module ports) and whose cases are judged by their settles.
+//! reads, module ports) and whose cases are judged by their settles. Nor does
+//! `bootstrap` (package C9): its three exports are async entries whose every
+//! observable is an effect (the injected SDK's port calls and reads of its
+//! answers, the caller's `set` and `getState`, the global `fetch` of
+//! `/health`, the directory request, abort guard and streaming ports, backoff
+//! timers), judged by their settles and `settled` effects.
 
 use std::path::PathBuf;
 
@@ -158,6 +163,7 @@ const WITHOUT_VECTORS: &[&str] = &[
     "directory-bootstrap-request",
     "claude-catalog-recovery",
     "event-pipeline",
+    "bootstrap",
 ];
 
 #[test]

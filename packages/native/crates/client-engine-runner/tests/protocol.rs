@@ -34,20 +34,21 @@ fn hello_names_protocol_5_and_the_families_it_implements() {
     assert!(families.contains(&Json::str("child-store")) && families.contains(&Json::str("directory-disposal")));
     assert!(families.contains(&Json::str("abort-guard")) && families.contains(&Json::str("session-creation")));
     assert!(families.contains(&Json::str("event-pipeline")));
-    assert!(!families.contains(&Json::str("bootstrap")));
+    assert!(families.contains(&Json::str("bootstrap")));
+    assert_eq!(families.len(), 27, "the 26 families of the port map and the toy");
     assert_eq!(lines[1], r#"{"id":2,"ok":true}"#);
 }
 
 #[test]
 fn a_family_it_does_not_implement_is_refused_as_not_ported() {
     let lines = run(&[
-        r#"{"id":1,"op":"open","unit":7,"family":{"name":"bootstrap","entries":[],"injected":[],"ports":[]}}"#,
+        r#"{"id":1,"op":"open","unit":7,"family":{"name":"no-such-family","entries":[],"injected":[],"ports":[]}}"#,
         r#"{"id":2,"op":"case","unit":7}"#,
     ]);
     let refused = answer(&lines[0]);
     assert_eq!(refused.get("ok"), Some(&Json::Bool(false)));
     assert_eq!(refused.get("notPorted"), Some(&Json::Bool(true)));
-    assert!(refused.text("error").unwrap().contains("family bootstrap is not ported to Rust"));
+    assert!(refused.text("error").unwrap().contains("family no-such-family is not ported to Rust"));
     assert!(answer(&lines[1]).text("error").unwrap().contains("unit 7 is not open"));
 }
 
@@ -1378,7 +1379,8 @@ fn what_the_async_half_cannot_place_halts_the_case_unplaced() {
     let lines = run(&requests.iter().map(String::as_str).collect::<Vec<_>>());
     // Package C8 places it: the module holds the port's promise a microtask later, and the case runs on.
     assert_eq!(answer(&lines[5]).get("halted"), Some(&Json::Null), "{}", lines[5]);
-    // A member that came together with one that opened in a job (the settle opens in its promise's reaction).
+    // A call that came together with one that opened in a job (the settle opens in its promise's reaction): a settle
+    // there is delivered since package C9, any other input is still not placed.
     let held_settle = r#"{"id":6,"op":"step","unit":1,"step":{"input":{"kind":"settle","port":"abortExecutor","call":1,"outcome":"fulfilled","value":1,"immediate":0,"now":1000},"env":[],"bind":[],"hold":true}}"#;
     let together = r#"{"id":7,"op":"step","unit":1,"step":{"input":{"kind":"call","entry":"clearAbortGuard","args":["s"],"now":1000,"together":true},"env":[],"bind":[]}}"#;
     let requests = guard_case("[]", &[held_settle, together]);
@@ -2138,4 +2140,48 @@ fn a_callback_nested_in_a_port_call_runs_the_function_the_engine_handed_the_sdk_
     assert_eq!(steps[2].get("input").unwrap().text("kind").as_deref(), Some("callback"));
     assert_eq!(steps[2].get("openedAt"), Some(&Json::Number(6.0)));
     assert_eq!(steps[2].get("returnedAt"), Some(&Json::Number(12.0)));
+}
+
+/// `runSessionCreation` whose dispatch is port call `call` (each run its own deadline timer).
+fn creation_run_call(id: u32, call: u32, now: u32) -> String {
+    format!(
+        r#"{{"id":{id},"op":"step","unit":1,"step":{{"input":{{"kind":"call","entry":"runSessionCreation","args":[{{"$dr":"function","name":""}},{{"deadlineAt":2000}}],"now":{now}}},"env":[{{"kind":"clock","source":"Date.now","value":{now}}},{{"kind":"port","port":"dispatch","call":{call},"answer":{{"$dr":"promise"}}}}],"bind":[]}}}}"#
+    )
+}
+
+#[test]
+fn a_settle_that_came_together_with_one_that_opened_in_a_job_is_delivered_inside_that_job() {
+    // Two runs, each waiting on its dispatch; the second answer came together with the first (package C9: the
+    // bootstrap's directory requests). The first settle opens at its promise's first reaction, in a job; the second is
+    // delivered there (engine-ts.mjs `scheduleNext` → `deliverMember`): its promise settles behind the first's
+    // continuation, so the first run's deadline timer is cleared, then the second settle opens, then the second run's
+    // timer is cleared, and the two entries settle after that.
+    let lines = run(&[
+        &open_creation(),
+        r#"{"id":2,"op":"case","unit":1}"#,
+        &creation_run_call(3, 1, 1000),
+        &creation_run_call(4, 2, 1000),
+        &settle(5, 1, "fulfilled", r#""a""#, None, r#","hold":true"#),
+        r#"{"id":6,"op":"step","unit":1,"step":{"input":{"kind":"settle","port":"dispatch","call":2,"outcome":"fulfilled","value":"b","together":true,"now":1000},"env":[],"bind":[]}}"#,
+        r#"{"id":7,"op":"end","unit":1}"#,
+    ]);
+    for line in &lines[2..6] {
+        assert_eq!(answer(line).get("halted"), Some(&Json::Null), "{line}");
+    }
+    let replayed = replayed_of(&lines[6]);
+    assert_eq!(replayed.get("halt"), Some(&Json::Null), "{}", lines[6]);
+    // One group (the second settle came together with the first); the TypeScript engine answers the same request
+    // with the same steps and groups (reports/C9-probes/together-settle.ndjson). Were the second settle left until the
+    // engine ran out, the first run would settle before the second run's timer is cleared.
+    assert_eq!(
+        text(&Json::Array(effects_in(&replayed, 2))),
+        r#"[{"kind":"timer.clear","id":1},{"kind":"timer.clear","id":2},{"kind":"settled","step":1,"outcome":"fulfilled","value":"a"},{"kind":"settled","step":2,"outcome":"fulfilled","value":"b"}]"#
+    );
+    let steps = replayed.get("steps").and_then(Json::as_array).unwrap();
+    assert_eq!(
+        (steps[3].get("group"), steps[3].get("openedAt")),
+        (Some(&Json::Number(3.0)), Some(&Json::Number(0.0))),
+        "{}",
+        text(&steps[3])
+    );
 }

@@ -31,6 +31,10 @@
 //! (packages/native/DOCUMENTATION.md): `event-pipeline`'s
 //! `(async () => ...)().finally(flushAll)`, whose derived promise nobody holds.
 //!
+//! `Promise.race` (package C7, `race`) and `Promise.allSettled` (package C9,
+//! `all_settled`) take the same jobs on both engines: one `then` reaction per
+//! item, the combined promise settled in the reaction job that decides it.
+//!
 //! The order this model gives is checked against the native ledger's job
 //! layer (`devryan_js_layer::jobs`, proven against Node) on the same programs
 //! by `tests/job_order.rs`.
@@ -481,4 +485,94 @@ pub fn race(ctx: &mut Ctx<'_>, items: &[Value]) -> Js<Obj> {
         let _ = then(ctx.jobs(), &next, Some(fulfilled), Some(rejected));
     }
     Ok(raced)
+}
+
+/// `Promise.allSettled(items)` (ECMA-262 §27.2.4.2, `PerformPromiseAllSettled`, package C9) for a list the module
+/// builds: a fresh promise; `remainingElementsCount` starts at 1; for each item in order a slot in the values list,
+/// `Promise.resolve(item)` (a native promise as it is, anything else a promise resolved with it), the count raised by
+/// one, and `.then(onFulfilled, onRejected)` on that, whose derived promise nobody holds. Each element function
+/// (guarded by its own "already called" flag) stores `{ status: "fulfilled", value }` or `{ status: "rejected", reason }`
+/// at its index and lowers the count; the one that brings it to 0 resolves the promise with the values array (an
+/// array, so no thenable job). After the loop the count is lowered once more (an empty list resolves at once). The
+/// promise therefore fulfils in the reaction job of the last item to settle, and is never rejected.
+pub fn all_settled(ctx: &mut Ctx<'_>, items: &[Value]) -> Js<Obj> {
+    let result = new_promise();
+    let values: Rc<std::cell::RefCell<Vec<Value>>> = Rc::default();
+    let remaining = Rc::new(Cell::new(1usize));
+    let finish = {
+        let (values, result) = (values.clone(), result.clone());
+        Rc::new(move |ctx: &mut Ctx<'_>| {
+            let array = Value::Object(Obj::array(values.borrow().clone()));
+            if plant::on("promise-all-settled-one-job-late") {
+                // The planted difference: the values are handed over one job after the last element settled.
+                let result = result.clone();
+                ctx.queue(Box::new(move |ctx: &mut Ctx<'_>| {
+                    settle(ctx.jobs(), &result, Ok(array));
+                    Ok(())
+                }));
+                return;
+            }
+            settle(ctx.jobs(), &result, Ok(array));
+        })
+    };
+    for (index, item) in items.iter().enumerate() {
+        values.borrow_mut().push(Value::Undefined);
+        // PromiseResolve(%Promise%, item): a native promise whose constructor is %Promise% is itself.
+        let next = match as_promise(item) {
+            Some(promise) if !promise.borrow().props.has(&s("constructor")) && !promise.borrow().props.has(&s("then")) => promise,
+            Some(_) => return Err(ctx.refuse("Promise.allSettled of a promise whose then or constructor the module replaced".into())),
+            None => {
+                let made = new_promise();
+                resolve_or_refuse(ctx, &made, item.clone())?;
+                made
+            }
+        };
+        remaining.set(remaining.get() + 1);
+        let called = Rc::new(Cell::new(false));
+        let element = {
+            let (values, remaining, finish, called) = (values.clone(), remaining.clone(), finish.clone(), called.clone());
+            Rc::new(move |ctx: &mut Ctx<'_>, status: &str, key: &str, value: Value| {
+                if called.replace(true) {
+                    return;
+                }
+                let (status, key) = if plant::on("promise-all-settled-status-swapped") {
+                    (
+                        if status == "fulfilled" { "rejected" } else { "fulfilled" },
+                        if key == "value" { "reason" } else { "value" },
+                    )
+                } else {
+                    (status, key)
+                };
+                let entry = Value::Object(Obj::object_from(vec![(s("status"), Value::str(status)), (s(key), value)]));
+                if plant::on("promise-all-settled-settle-order") {
+                    // The planted difference: the values are listed in the order the items settled, not by index.
+                    let mut values = values.borrow_mut();
+                    let at = values.iter().position(|slot| matches!(slot, Value::Undefined)).unwrap_or(index);
+                    values[at] = entry;
+                } else {
+                    values.borrow_mut()[index] = entry;
+                }
+                remaining.set(remaining.get() - 1);
+                if remaining.get() == 0 || plant::on("promise-all-settled-first-settles") {
+                    // (The planted difference `promise-all-settled-first-settles`: the first item to settle settles it.)
+                    finish(ctx);
+                }
+            })
+        };
+        let on_rejected = element.clone();
+        let fulfilled: Handler = Box::new(move |ctx: &mut Ctx<'_>, value: Value| {
+            element(ctx, "fulfilled", "value", value);
+            Ok(Value::Undefined)
+        });
+        let rejected: Handler = Box::new(move |ctx: &mut Ctx<'_>, reason: Value| {
+            on_rejected(ctx, "rejected", "reason", reason);
+            Ok(Value::Undefined)
+        });
+        let _ = then(ctx.jobs(), &next, Some(fulfilled), Some(rejected));
+    }
+    remaining.set(remaining.get() - 1);
+    if remaining.get() == 0 {
+        finish(ctx);
+    }
+    Ok(result)
 }

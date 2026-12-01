@@ -22,9 +22,12 @@
 //! `directory-bootstrap-request` (a race of a retried request against an abort) and `claude-catalog-recovery` (whose
 //! handed-out `check` a test calls back from inside a port call). `event-pipeline` (package C8) adds the
 //! transports: the SDK's stream (port objects, an async iterator), the platform WebSocket (`new`, its handlers
-//! written as `set` effects), reads of the platform's globals, and wrapped promise answers.
+//! written as `set` effects), reads of the platform's globals, and wrapped promise answers. `bootstrap` (package C9)
+//! joins them: `Promise.allSettled` over retried SDK requests, the global `fetch` of `/health`, and the directory
+//! requests handed to `directoryBootstrapRequest` (a module port) with work functions this engine made.
 
 pub mod abort_guard;
+pub mod bootstrap;
 pub mod child_store;
 pub mod claude_catalog_recovery;
 pub mod directory_bootstrap_request;
@@ -326,6 +329,15 @@ pub const FAMILIES: &[Family] = &[
         ports: event_pipeline::PORTS,
         module_state: &[],
         injected: event_pipeline::INJECTED,
+        store: None,
+    },
+    Family {
+        name: "bootstrap",
+        exports: bootstrap::EXPORTS,
+        make: Make::Stateless(bootstrap::call),
+        ports: bootstrap::PORTS,
+        module_state: &[],
+        injected: bootstrap::INJECTED,
         store: None,
     },
     Family {

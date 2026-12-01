@@ -58,7 +58,8 @@
 //! `scheduleNext`, `deliverSettle`, `give`, `callPort`, `deliverCall`): a
 //! delivery's members delivered in order (the next once the one before it
 //! opened: right after its synchronous part when it came together with it,
-//! else once the jobs ran out), a port's promise answer a pending promise
+//! else once the jobs ran out; a settle that came together with a member that
+//! opened in a job is delivered inside that job, package C9), a port's promise answer a pending promise
 //! (the engine's opening reaction registered first) deferred by the
 //! recording's call number, a `settle` input settling it and opening when
 //! that reaction runs (the open step, `current`, is where effects go), an
@@ -78,8 +79,8 @@
 //! family whose descriptor gives it other ports, injected ports, store or
 //! module state than its Rust port has, a planted TypeScript copy or
 //! load-time port data (`open` fails), a `seed` of a family without state, a
-//! promise answer of a port that wraps its answers, a member together with
-//! one that opened in a job, a rejection unhandled once the jobs ran out, an
+//! promise answer of a port that wraps its answers, a member other than a
+//! settle together with one that opened in a job, a rejection unhandled once the jobs ran out, an
 //! effect while no step is open, a call of a function no port declares, an
 //! object handed in where the port map has an injected port, a callback whose
 //! target the module did not make (`rebuild`), a seed while a listener of an
@@ -2122,9 +2123,18 @@ fn schedule_next(case: &mut Case, jobs: &mut Jobs, index: usize) {
     if case.records[next].together {
         if syncing {
             case.records[index].next_now = Some(Next::Member(next));
+        } else if case.records[next].given.text("kind").as_deref() == Some("settle") && !plant::on("runner-together-settle-after-quiet") {
+            // A settle input that came together with one that opened in a job is delivered inside that job (package
+            // C9, engine-ts.mjs `deliverMember` from `scheduleNext`): its promise settles now, its reactions queued
+            // behind the jobs already waiting.
+            case.records[next].delivered = true;
+            deliver_settle(case, jobs, next);
+        } else if case.records[next].given.text("kind").as_deref() == Some("settle") {
+            // The planted difference: the settle waits until the engine ran out, as an input that came on its own.
+            case.after_quiet.push_back(next);
         } else {
-            // A member that came together with one that opened in a job would be delivered inside that job: no family
-            // here has one, so it is not placed.
+            // Any other input together with one that opened in a job would run its synchronous part inside that job:
+            // no family here has one, so it is not placed.
             let n = case.records[index].n;
             case.halt.get_or_insert(Halt {
                 step: Some(n),

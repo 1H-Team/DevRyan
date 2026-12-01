@@ -807,3 +807,163 @@ fn a_wrapped_answer_awaited_by_the_stream_loop_settles_one_job_after_its_port() 
     assert_eq!(on_model_trace, on_layer_trace);
     assert!(on_model_trace.iter().any(|line| line.starts_with("yielded@")), "{on_model_trace:?}");
 }
+
+/// bootstrap (package C9): `await Promise.allSettled([retry(() => port().then(handle)), ...])` with a plain value
+/// among the items, as `bootstrapGlobal` and `bootstrapDirectory` make it: each port answer wrapped
+/// (`raw.then(v => v, e => { throw e })`), a handler on it, an async `return await` around that; the two answers settle
+/// in one job, one fulfilled and one rejected, in either order. A reaction on the `allSettled` promise and the entry's
+/// await observe when it fulfils and what it lists (by index, with each item's status); an empty `allSettled` beside
+/// it fulfils at once.
+#[test]
+fn all_settled_fulfils_in_the_reaction_job_of_its_last_item_and_lists_by_index() {
+    for b_first in [false, true] {
+        let on_layer_trace = on_layer(|trace, tick| {
+            let label = |results: &Vec<Result<i64, i64>>| {
+                results
+                    .iter()
+                    .map(|result| match result {
+                        Ok(value) => format!("fulfilled{value}"),
+                        Err(reason) => format!("rejected{reason}"),
+                    })
+                    .collect::<Vec<_>>()
+                    .join(",")
+            };
+            let mut ports = Vec::new();
+            let mut items = Vec::new();
+            for name in ["a", "b"] {
+                let (raw, settle) = P::with_resolvers();
+                let wrapped = raw.then(ok, Err);
+                let (t, k) = (trace.clone(), tick.clone());
+                let handled = wrapped.then(
+                    move |v| {
+                        note(&t, &k, &format!("{name}:handled"));
+                        ok(v + 10)
+                    },
+                    Err,
+                );
+                let retried = layer::async_fn(async move { handled.await.map(Resolution::Value) });
+                items.push(Resolution::Promise(retried));
+                ports.push(settle);
+            }
+            items.push(Resolution::Value(7));
+            let all = Promise::all_settled(items);
+            let (t, k) = (trace.clone(), tick.clone());
+            let _ = all.then_ok(move |results| {
+                note(&t, &k, &format!("all:{}", label(&results)));
+                Ok(Resolution::Value(()))
+            });
+            let (t, k) = (trace.clone(), tick.clone());
+            let _ = Promise::<i64, i64>::all_settled(Vec::new()).then_ok(move |results| {
+                note(&t, &k, &format!("empty:{}", results.len()));
+                Ok(Resolution::Value(()))
+            });
+            let (t, k) = (trace.clone(), tick.clone());
+            let _entry = layer::async_fn(async move {
+                let results = all.await;
+                note(&t, &k, &format!("entry:{}", results.as_ref().map(label).unwrap_or_default()));
+                Ok::<Resolution<i64, i64>, i64>(Resolution::Value(0))
+            });
+            layer::queue_microtask(move || {
+                let mut ports = ports.into_iter();
+                let (a, b) = (ports.next().expect("a"), ports.next().expect("b"));
+                if b_first {
+                    b.reject(2);
+                    a.fulfill(1);
+                } else {
+                    a.fulfill(1);
+                    b.reject(2);
+                }
+            });
+        });
+        let on_model_trace = on_model(|ctx, trace, tick| {
+            let note = record(trace, tick);
+            let label = |results: &Value| -> String {
+                let Value::Object(array) = results else { return "?".into() };
+                array
+                    .elements()
+                    .and_then(Result::ok)
+                    .unwrap_or_default()
+                    .iter()
+                    .map(|entry| {
+                        let status = devryan_client_engine::js::get_opt(entry, "status");
+                        let key = if status.is_str("fulfilled") { "value" } else { "reason" };
+                        let text = status.as_str().map(|text| String::from_utf16_lossy(text)).unwrap_or_default();
+                        format!("{text}{}", num(&devryan_client_engine::js::get_opt(entry, key)))
+                    })
+                    .collect::<Vec<_>>()
+                    .join(",")
+            };
+            let mut ports = Vec::new();
+            let mut items = Vec::new();
+            for name in ["a", "b"] {
+                let raw = promise::new_promise();
+                let wrapped = promise::then(ctx.jobs(), &raw, None, None);
+                let n = note.clone();
+                let handled = promise::then(
+                    ctx.jobs(),
+                    &wrapped,
+                    Some(Box::new(move |_: &mut Ctx<'_>, v: Value| {
+                        n(&format!("{name}:handled"));
+                        Ok(Value::Number(num(&v) as f64 + 10.0))
+                    })),
+                    None,
+                );
+                let retried = promise::async_call(ctx, move |ctx, task| {
+                    promise::await_value(ctx, task, Value::Object(handled), |_, outcome| outcome.map(Flow::Return))
+                })
+                .expect("retried");
+                items.push(Value::Object(retried));
+                ports.push(raw);
+            }
+            items.push(Value::Number(7.0));
+            let all = promise::all_settled(ctx, &items).expect("allSettled");
+            let n = note.clone();
+            promise::react(
+                ctx.jobs(),
+                &all,
+                Box::new(move |_, outcome| {
+                    n(&format!("all:{}", label(&outcome.unwrap_or(Value::Undefined))));
+                    Ok(())
+                }),
+            );
+            let empty = promise::all_settled(ctx, &[]).expect("empty allSettled");
+            let n = note.clone();
+            promise::react(
+                ctx.jobs(),
+                &empty,
+                Box::new(move |_, outcome| {
+                    let count = match outcome {
+                        Ok(Value::Object(array)) => array.array_len().unwrap_or(0),
+                        _ => 99,
+                    };
+                    n(&format!("empty:{count}"));
+                    Ok(())
+                }),
+            );
+            let n = note.clone();
+            let _entry = promise::async_call(ctx, move |ctx, task| {
+                promise::await_value(ctx, task, Value::Object(all), move |_, outcome| {
+                    n(&format!("entry:{}", label(&outcome.unwrap_or(Value::Undefined))));
+                    Ok(Flow::Return(Value::Number(0.0)))
+                })
+            })
+            .expect("entry");
+            ctx.queue(Box::new(move |ctx: &mut Ctx<'_>| {
+                let (a, b) = (ports[0].clone(), ports[1].clone());
+                if b_first {
+                    promise::settle(ctx.jobs(), &b, Err(Value::Number(2.0)));
+                    promise::resolve(ctx.jobs(), &a, Value::Number(1.0)).expect("a number");
+                } else {
+                    promise::resolve(ctx.jobs(), &a, Value::Number(1.0)).expect("a number");
+                    promise::settle(ctx.jobs(), &b, Err(Value::Number(2.0)));
+                }
+                Ok(())
+            }));
+        });
+        assert_eq!(on_model_trace, on_layer_trace, "b first: {b_first}");
+        assert!(
+            on_model_trace.iter().any(|line| line.starts_with("entry:fulfilled11,rejected2,fulfilled7@")),
+            "{on_model_trace:?}"
+        );
+    }
+}
