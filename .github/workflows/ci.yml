@@ -83,7 +83,9 @@ jobs:
       # push to main runs them; a pull request runs them only when
       # packages/native, its check scripts, this workflow or the ledger
       # core's files the client engine compiles in or reads as vectors
-      # (packages/native/DOCUMENTATION.md, "One JavaScript implementation")
+      # (packages/native/DOCUMENTATION.md, "One JavaScript implementation"),
+      # or the native ledger's lock and file-system files the plans store
+      # compiles in (packages/native/DOCUMENTATION.md, "devryan-plans-store")
       # changed. Their contract test needs no Rust and runs in a test lane on
       # every push.
       - name: Does this run check packages/native?
@@ -91,7 +93,7 @@ jobs:
         env:
           BASE: ${{ github.event_name == 'pull_request' && github.event.pull_request.base.sha || '' }}
         run: |
-          paths="packages/native scripts/check-native.mjs scripts/check-native-licenses.mjs .github/workflows/ci.yml packages/harness-runtime/native/ledger-core/src/js/number.rs packages/harness-runtime/native/ledger-core/tests/numbers.tsv packages/harness-runtime/native/ledger-core/tests/json.tsv"
+          paths="packages/native scripts/check-native.mjs scripts/check-native-licenses.mjs .github/workflows/ci.yml packages/harness-runtime/native/ledger-core/src/js/number.rs packages/harness-runtime/native/ledger-core/tests/numbers.tsv packages/harness-runtime/native/ledger-core/tests/json.tsv packages/harness-runtime/native/ledger/ledger-io/src/fs.rs packages/harness-runtime/native/ledger/ledger-io/src/path.rs packages/harness-runtime/native/ledger/ledger-io/src/atomic.rs"
           if [ -n "$BASE" ] && git fetch --no-tags --depth=1 origin "$BASE" && git diff --quiet "$BASE" HEAD -- $paths; then
             echo "No packages/native change in this pull request: its checks are skipped."
             echo "run=false" >> "$GITHUB_OUTPUT"

@@ -116,9 +116,12 @@ const ledgerNativeCommands = (files) => files.some(isLedgerNativeInput)
 // cargo fmt --check, clippy with warnings denied and cargo test under the
 // pinned toolchain; without that toolchain it fails with the command that
 // installs it) and the scripts suite, whose
-// contract test (scripts/check-native.test.mjs) needs no Rust.
+// contract test (scripts/check-native.test.mjs) needs no Rust. The native
+// ledger's files a workspace crate compiles in by path (`#[path]`, crates/plans-store)
+// are inputs too.
 const nativeWorkspace = 'packages/native/';
-const isNativeInput = (file) => file.startsWith(nativeWorkspace) || file === 'scripts/check-native.mjs' || file === 'scripts/check-native-licenses.mjs';
+const nativeIncludedSources = new Set(['fs.rs', 'path.rs', 'atomic.rs'].map(name => `packages/harness-runtime/native/ledger/ledger-io/src/${name}`));
+const isNativeInput = (file) => file.startsWith(nativeWorkspace) || nativeIncludedSources.has(file) || file === 'scripts/check-native.mjs' || file === 'scripts/check-native-licenses.mjs';
 const nativeCommands = (files) => files.some(isNativeInput)
   ? [{ label: 'native', executable: 'node', args: ['scripts/check-native.mjs'] }] : [];
 

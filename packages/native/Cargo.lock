@@ -49,6 +49,14 @@ name = "devryan-js-layer"
 version = "0.1.0"
 
 [[package]]
+name = "devryan-plans-store"
+version = "0.1.0"
+dependencies = [
+ "devryan-js-layer",
+ "libc",
+]
+
+[[package]]
 name = "devryan-route-common"
 version = "0.1.0"
 dependencies = [

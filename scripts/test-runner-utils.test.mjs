@@ -392,7 +392,8 @@ describe('maintenance validation selection', () => {
     // A new workspace file that no source names yet still reaches the contract test.
     for (const file of ['packages/native/crates/front/src/proxy.rs', 'packages/native/crates/front/src/unnamed-module.rs', 'packages/native/Cargo.lock',
       'packages/native/Cargo.toml', 'packages/native/deny.toml', 'packages/native/rust-toolchain.toml', 'packages/native/crates/front/tests/transparency.rs',
-      'scripts/check-native.mjs', 'scripts/check-native-licenses.mjs']) {
+      'scripts/check-native.mjs', 'scripts/check-native-licenses.mjs', 'packages/harness-runtime/native/ledger/ledger-io/src/atomic.rs',
+      'packages/harness-runtime/native/ledger/ledger-io/src/fs.rs', 'packages/harness-runtime/native/ledger/ledger-io/src/path.rs']) {
       const selected = plan([file]);
       assert.deepEqual(selected.commands.filter(c => c.label === 'native').map(({ label, executable, args }) => ({ label, executable, args })), [native], file);
       assert.ok(selected.commands.find(c => c.label === 'test:scripts')?.tests.includes('scripts/check-native.test.mjs'), file);
@@ -403,7 +404,7 @@ describe('maintenance validation selection', () => {
     assert.ok(!documentation.commands.some(c => c.label === 'native'));
     // The toolchain pin is also checked against CI and the docs.
     assert.ok(plan(['packages/native/rust-toolchain.toml']).commands.find(c => c.label === 'test:scripts').tests.includes('scripts/toolchain-pins.test.mjs'));
-    for (const file of ['packages/harness-runtime/native/ledger-core/src/diff.rs', 'scripts/validate.mjs', 'packages/web/server/index.js', '.github/workflows/ci.yml',
+    for (const file of ['packages/harness-runtime/native/ledger-core/src/diff.rs', 'packages/harness-runtime/native/ledger/ledger-io/src/process.rs', 'scripts/validate.mjs', 'packages/web/server/index.js', '.github/workflows/ci.yml',
       'docs/TESTING.md', 'scripts/qa/front-lane.mjs']) assert.ok(!labels([file]).includes('native'), file);
     assert.ok(!labels(['packages/native/crates/front/src/proxy.rs']).includes('ledger-core'));
     assert.ok(!labels(['packages/native/crates/front/src/proxy.rs']).includes('test:web'));

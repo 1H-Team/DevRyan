@@ -14,6 +14,7 @@ import { parseExpression, readAllowList, satisfied, violations } from './check-n
 import { PACKAGE_VERSIONS } from '../packages/native/crates/config-text/tests/config-text-format.mjs';
 import { renderVectors, stripVersion } from '../packages/native/crates/config-text/tests/config-text-tools.mjs';
 import { PLANTED_BUGS, plantingProblems } from '../packages/native/crates/config-text/tests/config-text-planted-bugs.mjs';
+import { PLANTED_BUGS as PLANS_STORE_PLANTS, plantingProblems as plansStorePlantingProblems } from '../packages/native/crates/plans-store/tests/plans-store-planted-bugs.mjs';
 import { GENERATOR as jsoncVectors } from '../packages/native/crates/config-text/tests/generate-config-jsonc.mjs';
 import { GENERATOR as jsoncEditVectors } from '../packages/native/crates/config-text/tests/generate-config-jsonc-edits.mjs';
 import { GENERATOR as yamlParseVectors } from '../packages/native/crates/config-text/tests/generate-config-yaml-parse.mjs';
@@ -151,10 +152,13 @@ describe('packages/native Cargo workspace', () => {
     const index = predicate => steps.findIndex(predicate);
     const gate = index(step => step.id === 'native');
     assert.ok(gate >= 0, 'the static job decides once whether packages/native is checked');
-    assert.match(steps[gate].run, /paths="packages\/native scripts\/check-native\.mjs scripts\/check-native-licenses\.mjs \.github\/workflows\/ci\.yml packages\/harness-runtime\/native\/ledger-core\/src\/js\/number\.rs packages\/harness-runtime\/native\/ledger-core\/tests\/numbers\.tsv packages\/harness-runtime\/native\/ledger-core\/tests\/json\.tsv"/);
+    assert.match(steps[gate].run, /paths="packages\/native scripts\/check-native\.mjs scripts\/check-native-licenses\.mjs \.github\/workflows\/ci\.yml packages\/harness-runtime\/native\/ledger-core\/src\/js\/number\.rs packages\/harness-runtime\/native\/ledger-core\/tests\/numbers\.tsv packages\/harness-runtime\/native\/ledger-core\/tests\/json\.tsv packages\/harness-runtime\/native\/ledger\/ledger-io\/src\/fs\.rs packages\/harness-runtime\/native\/ledger\/ledger-io\/src\/path\.rs packages\/harness-runtime\/native\/ledger\/ledger-io\/src\/atomic\.rs"/);
     // The ledger core's files the client engine compiles in (`#[path]`) or reads as vectors are in that filter.
     const engineNumber = readFileSync(path.join(repositoryRoot, 'packages/native/crates/client-engine/src/js/number.rs'), 'utf8');
     assert.match(engineNumber, /#\[path = "\.\.\/\.\.\/\.\.\/\.\.\/\.\.\/harness-runtime\/native\/ledger-core\/src\/js\/number\.rs"\]/);
+    // The ledger's lock and file-system files the plans store compiles in are in it too.
+    const plansStore = readFileSync(path.join(repositoryRoot, 'packages/native/crates/plans-store/src/lib.rs'), 'utf8');
+    for (const name of ['fs', 'path', 'atomic']) assert.match(plansStore, new RegExp(`#\\[path = "\\.\\./\\.\\./\\.\\./\\.\\./harness-runtime/native/ledger/ledger-io/src/${name}\\.rs"\\]`), name);
     assert.match(steps[gate].run, /echo "run=false" >> "\$GITHUB_OUTPUT"[\s\S]*echo "run=true" >> "\$GITHUB_OUTPUT"/);
     const gated = "steps.native.outputs.run == 'true'";
     const check = index(step => typeof step.run === 'string' && /^node scripts\/check-native\.mjs$/m.test(step.run));
@@ -214,6 +218,14 @@ describe('packages/native Cargo workspace', () => {
     // the product's request decoding and the group's registrar under Express, and by harness-runtime's cleanup.
     for (const file of ['requests.tsv', 'cleanup.tsv']) assert.ok(tracked.includes(`${NATIVE_DIR}/crates/route-session-folders/tests/${file}`), `${file} is tracked`);
     assert.deepEqual(await sessionFoldersVectorProblems(), [], `if the change is intended, regenerate with:\n  node ${NATIVE_DIR}/crates/route-session-folders/tests/generate-vectors.mjs\nand make the crate match (cargo test -p devryan-route-session-folders)`);
+  });
+
+  test('every planted plans-store bug still has its one planting site and names a differential case', () => {
+    assert.ok(PLANS_STORE_PLANTS.length >= 15, 'at least fifteen planted bugs');
+    assert.equal(new Set(PLANS_STORE_PLANTS.map(([id]) => id)).size, PLANS_STORE_PLANTS.length, 'planted bug ids are unique');
+    const differential = readFileSync(path.join(repositoryRoot, NATIVE_DIR, 'crates/plans-store/tests/plans-store-differential.mjs'), 'utf8');
+    for (const [id, , , , kase] of PLANS_STORE_PLANTS) assert.ok(kase === 'resolve' || differential.includes(`['${kase}', `), `${id} names the case ${kase}`);
+    assert.deepEqual(plansStorePlantingProblems(), []);
   });
 
   test('every planted config-text bug still has its one planting site', () => {
