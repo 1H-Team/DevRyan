@@ -105,7 +105,8 @@ pub fn observation(event: &str, path: &str) {
 /// JavaScript preload reads it: `{point, nth, marker, armFile}`): at the
 /// `nth` time `point` is reached (counted from when `armFile` exists, if
 /// given), unless `marker` already exists, the point and its count are
-/// written to `marker` and the process is killed with SIGKILL.
+/// written to `marker` and the process is killed with SIGKILL; the calling
+/// thread then never returns.
 pub fn crash_point(point: &str) {
     let Ok(text) = std::env::var("LEDGER_DUAL_RUN_CRASH") else {
         return;
@@ -152,5 +153,17 @@ pub fn crash_point(point: &str) {
     // port: sync call (the marker, as the preload's writeFileSync)
     let _ = std::fs::write(&marker, line);
     // port: sync call (SIGKILL of this process, as the preload's process.kill)
-    let _ = ledger_io::fs::sys::kill(std::process::id() as i32, 9);
+    if ledger_io::fs::sys::kill(std::process::id() as i32, 9).is_err() {
+        std::process::abort();
+    }
+    // The loop runs on a thread of its own (`process::run`). On macOS a
+    // process-directed SIGKILL sent from a thread other than the main one
+    // returns, and the caller runs on until the process is torn down: the
+    // loop would carry on past the point (an owner lock's temporary removed
+    // after `owner-lock:after`, as seen on the crash-point differential).
+    // The preload's kill stops the JavaScript where it stands, so this
+    // thread waits here for the end.
+    loop {
+        std::thread::park();
+    }
 }
