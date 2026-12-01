@@ -379,3 +379,43 @@ pub fn await_value(ctx: &mut Ctx<'_>, task: &Obj, value: Value, rest: impl FnOnc
     react(ctx.jobs(), &awaited, resume);
     Ok(Flow::Suspended)
 }
+
+/// `Promise.race(items)` (ECMA-262 §27.2.4.5, `PerformPromiseRace`) for a list the module builds: a fresh promise and
+/// its resolving functions; for each item in order `Promise.resolve(item)` (a native promise as it is, anything else
+/// a promise resolved with it) and `.then(resolve, reject)` on that, whose derived promise nobody holds. The first
+/// item to settle settles the race (the resolving functions share one "already resolved" flag); each `then` is one
+/// reaction, so the race settles one job after its winner, and resolving it with a promise costs the thenable jobs.
+pub fn race(ctx: &mut Ctx<'_>, items: &[Value]) -> Js<Obj> {
+    let raced = new_promise();
+    let (resolve_fn, reject_fn) = resolving_functions(&raced);
+    for item in items {
+        // PromiseResolve(%Promise%, item): a native promise whose constructor is %Promise% is itself.
+        let next = match as_promise(item) {
+            Some(promise) if !promise.borrow().props.has(&s("constructor")) && !promise.borrow().props.has(&s("then")) => promise,
+            Some(_) => return Err(ctx.refuse("Promise.race of a promise whose then or constructor the module replaced".into())),
+            None => {
+                let made = new_promise();
+                resolve_or_refuse(ctx, &made, item.clone())?;
+                made
+            }
+        };
+        let (on_value, on_reason) = (resolve_fn.clone(), reject_fn.clone());
+        let fulfilled: Handler = if plant::on("promise-race-one-job-late") {
+            // The planted difference: the race is resolved one job after its winner's reaction.
+            Box::new(move |ctx: &mut Ctx<'_>, value: Value| {
+                ctx.queue(Box::new(move |ctx: &mut Ctx<'_>| ctx.call(&on_value, &[value], "resolve").map(|_| ())));
+                Ok(Value::Undefined)
+            })
+        } else {
+            Box::new(move |ctx: &mut Ctx<'_>, value: Value| ctx.call(&on_value, &[value], "resolve"))
+        };
+        let rejected: Handler = Box::new(move |ctx: &mut Ctx<'_>, reason: Value| ctx.call(&on_reason, &[reason], "reject"));
+        let (fulfilled, rejected) = if plant::on("promise-race-handlers-swapped") {
+            (rejected, fulfilled)
+        } else {
+            (fulfilled, rejected)
+        };
+        let _ = then(ctx.jobs(), &next, Some(fulfilled), Some(rejected));
+    }
+    Ok(raced)
+}

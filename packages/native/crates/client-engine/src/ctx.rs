@@ -313,6 +313,13 @@ impl<'a> Ctx<'a> {
         self.hosted(|host| host.clock("Date.now", now))
     }
 
+    /// `performance.now()` (package C7): a clock effect of that source; the recording's value of that read, else the
+    /// step's time (the recording's reads are the platform's monotonic clock, which no step hands the engine).
+    pub fn performance_now(&mut self) -> Js {
+        let now = self.now;
+        self.hosted(|host| host.clock("performance.now", now))
+    }
+
     /// A store notified its listeners: the `notify` effect (the recorder's own listener, always first).
     pub fn notify(&mut self, state: &Value, previous: &Value) -> Js<()> {
         self.hosted(|host| host.notify(state, previous))

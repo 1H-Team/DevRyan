@@ -150,15 +150,22 @@ fn what_no_ported_family_takes_halts_the_case_unplaced() {
         assert_eq!(halted.get("halted").and_then(|halt| halt.text("check")).as_deref(), Some("unplaced"), "{input}");
         assert_eq!(answer(&lines[3]).get("skipped"), Some(&Json::Bool(true)), "a halted case takes no further step");
     }
+    // An input nested in a port call the step never makes is never delivered (package C7, as engine-ts.mjs): its
+    // number stays kept for it, and the step after it takes the next one.
     let nested = r#"{"id":3,"op":"step","unit":1,"step":{"input":{"kind":"call","entry":"normalizeToolStatus","args":["x"],"now":1},"env":[],"bind":[],"during":[{"call":1,"step":{"input":{"kind":"call","entry":"normalizeToolStatus","args":["y"],"now":1},"env":[],"bind":[]}}]}}"#;
-    let lines = run(&[OPEN_STATUS, r#"{"id":2,"op":"case","unit":1}"#, nested]);
-    assert!(
-        answer(&lines[2])
-            .get("halted")
-            .and_then(|halt| halt.text("detail"))
-            .unwrap()
-            .contains("nested in a port call")
-    );
+    let next = r#"{"id":4,"op":"step","unit":1,"step":{"input":{"kind":"call","entry":"normalizeToolStatus","args":["z"],"now":1},"env":[],"bind":[]}}"#;
+    let lines = run(&[OPEN_STATUS, r#"{"id":2,"op":"case","unit":1}"#, nested, next, r#"{"id":5,"op":"end","unit":1}"#]);
+    assert_eq!(answer(&lines[2]).get("halted"), Some(&Json::Null));
+    let numbers: Vec<f64> = answer(&lines[4])
+        .get("replayed")
+        .unwrap()
+        .get("steps")
+        .and_then(Json::as_array)
+        .unwrap()
+        .iter()
+        .map(|step| step.get("n").and_then(Json::as_f64).unwrap())
+        .collect();
+    assert_eq!(numbers, [1.0, 3.0]);
     let lines = run(&[OPEN_STATUS, r#"{"id":2,"op":"case","unit":1}"#, r#"{"id":3,"op":"seed","unit":1,"state":{}}"#]);
     assert!(answer(&lines[2]).text("error").unwrap().contains("has no state to seed"));
 }
@@ -1424,4 +1431,232 @@ fn a_rejection_nothing_handles_once_the_jobs_ran_out_halts_the_case_unplaced() {
     let halt = answer(&lines[4]).get("halted").cloned().unwrap();
     assert_eq!(halt.text("check").as_deref(), Some("unplaced"), "{}", lines[4]);
     assert!(halt.text("detail").unwrap().contains("nothing handled"));
+}
+
+// ------------------------------------------------------------------ package C7: nested inputs, the race
+
+const RECOVERY_INJECTED: &str = r#"[{"entry":"createClaudeCatalogRecovery","arg":0,"key":"hasClaudeModels","name":"hasClaudeModels"},{"entry":"createClaudeCatalogRecovery","arg":0,"key":"isConnected","name":"isConnected"},{"entry":"createClaudeCatalogRecovery","arg":0,"key":"reload","name":"reload"},{"entry":"createClaudeCatalogRecovery","arg":0,"key":"sleep","name":"sleep"}]"#;
+
+fn open_recovery() -> String {
+    format!(
+        r#"{{"id":1,"op":"open","unit":1,"family":{{"name":"claude-catalog-recovery","module":"/x/r.ts","state":null,"entries":[],"injected":{RECOVERY_INJECTED},"injectedNames":[],"wrapAnswers":[],"ports":[],"unordered":[]}},"plants":[]}}"#
+    )
+}
+
+/// `createClaudeCatalogRecovery(deps)` (delays `[10]`), its `{check}` bound by the name later steps call it by.
+fn recovery_create(id: u32) -> String {
+    format!(
+        r#"{{"id":{id},"op":"step","unit":1,"step":{{"input":{{"kind":"call","entry":"createClaudeCatalogRecovery","args":[{{"hasClaudeModels":{{"$dr":"function","name":"hasClaudeModels"}},"isConnected":{{"$dr":"function","name":"isConnected"}},"reload":{{"$dr":"function","name":"reload"}},"sleep":{{"$dr":"function","name":"sleep"}},"delays":[10]}}],"now":1000}},"env":[],"bind":[{{"slot":"returns","path":[],"name":"createClaudeCatalogRecovery#1"}}],"hold":true}}}}"#
+    )
+}
+
+fn port_item(port: &str, call: u32, answer: &str) -> String {
+    format!(r#"{{"kind":"port","port":"{port}","call":{call},"answer":{answer}}}"#)
+}
+
+fn recovery_settle(id: u32, port: &str, call: u32, value: &str, immediate: u32, env: &[String], extra: &str) -> String {
+    format!(
+        r#"{{"id":{id},"op":"step","unit":1,"step":{{"input":{{"kind":"settle","port":"{port}","call":{call},"outcome":"fulfilled","value":{value},"immediate":{immediate},"now":1000}},"env":[{}],"bind":[]{extra}}}}}"#,
+        env.join(",")
+    )
+}
+
+/// The reload of a check calls `check` again from inside the `reload` port call (`during`); `nested` is that input.
+fn recovery_case(nested: &str, nested_bind: &str, after: &str) -> Vec<String> {
+    let promise = r#"{"$dr":"promise"}"#;
+    let check = format!(
+        r#"{{"id":3,"op":"step","unit":1,"step":{{"input":{{"kind":"call","entry":"createClaudeCatalogRecovery#1.check","args":["/repo"],"now":1000,"together":true}},"env":[{},{}],"bind":[],"hold":true}}}}"#,
+        port_item("hasClaudeModels", 1, "false"),
+        port_item("isConnected", 2, promise)
+    );
+    let during = format!(
+        r#","during":[{{"call":5,"step":{{"input":{{"kind":"call","entry":"{nested}","args":["/other"],"now":1000,"during":4,"duringCall":5}},"env":[],"bind":{nested_bind}}}}}],"hold":true"#
+    );
+    vec![
+        open_recovery(),
+        r#"{"id":2,"op":"case","unit":1}"#.to_owned(),
+        recovery_create(2),
+        check,
+        recovery_settle(4, "isConnected", 2, "true", 0, &[port_item("sleep", 3, promise)], r#","hold":true"#),
+        recovery_settle(
+            5,
+            "sleep",
+            3,
+            r#"{"$dr":"undefined"}"#,
+            0,
+            &[
+                port_item("hasClaudeModels", 4, "false"),
+                port_item("reload", 5, promise),
+                port_item("hasClaudeModels", 6, "false"),
+                port_item("isConnected", 7, promise),
+            ],
+            &during,
+        ),
+        recovery_settle(6, "reload", 5, r#"{"$dr":"undefined"}"#, 1, &[port_item("hasClaudeModels", 8, "true")], ""),
+        after.to_owned(),
+        r#"{"id":8,"op":"end","unit":1}"#.to_owned(),
+    ]
+}
+
+#[test]
+fn an_input_nested_in_a_port_call_is_delivered_inside_it_as_a_step_numbered_after_its_own_in_the_same_group() {
+    let lines = recovery_case("createClaudeCatalogRecovery#1.check", "[]", r#"{"id":7,"op":"hello","protocol":5}"#);
+    let lines: Vec<&str> = lines.iter().map(String::as_str).collect();
+    let lines = run(&lines);
+    for line in &lines[2..7] {
+        assert_eq!(answer(line).get("halted"), Some(&Json::Null), "{line}");
+    }
+    let replayed = replayed_of(&lines[8]);
+    assert_eq!(replayed.get("groups").and_then(Json::as_array).map(<[Json]>::len), Some(1));
+    let kinds: Vec<String> = effects_in(&replayed, 0)
+        .iter()
+        .map(|effect| match effect.text("kind").as_deref() {
+            Some("port") => format!("{}#{}", effect.text("port").unwrap(), effect.get("call").and_then(Json::as_f64).unwrap()),
+            Some("settled") => format!("settled:{}", effect.get("step").and_then(Json::as_f64).unwrap()),
+            other => other.unwrap_or_default().to_owned(),
+        })
+        .collect();
+    // The nested check ('/other', not active) makes its own port calls inside the reload call, before it answers; the
+    // outer check goes on once the reload's answer settles a generation later, and its promise settles last.
+    assert_eq!(
+        kinds,
+        [
+            "hasClaudeModels#1",
+            "isConnected#2",
+            "sleep#3",
+            "hasClaudeModels#4",
+            "reload#5",
+            "hasClaudeModels#6",
+            "isConnected#7",
+            "hasClaudeModels#8",
+            "settled:2"
+        ]
+    );
+    let steps = replayed.get("steps").and_then(Json::as_array).unwrap();
+    let shape: Vec<String> = steps
+        .iter()
+        .map(|step| {
+            format!(
+                "{}:{}:{}:{}:{}",
+                step.get("n").and_then(Json::as_f64).unwrap(),
+                step.get("input").unwrap().text("kind").unwrap(),
+                step.get("group").and_then(Json::as_f64).unwrap(),
+                step.get("openedAt").and_then(Json::as_f64).unwrap_or(-1.0),
+                step.get("returnedAt").and_then(Json::as_f64).unwrap_or(-1.0)
+            )
+        })
+        .collect();
+    // Step 5 is the nested input: kept the number after step 4 (the settle whose continuation made the reload call),
+    // opened inside the call (after the reload effect) and returned after its own two port calls; the last settle
+    // is step 6.
+    assert_eq!(
+        shape,
+        [
+            "1:call:1:0:0",
+            "2:call:1:0:2",
+            "3:settle:1:2:-1",
+            "4:settle:1:3:-1",
+            "5:call:1:5:7",
+            "6:settle:1:7:-1"
+        ]
+    );
+    assert_eq!(text(steps[4].get("returns").unwrap()), r#"{"$dr":"promise"}"#);
+    assert_eq!(text(steps[4].get("after").unwrap()), r#"["/other"]"#);
+}
+
+#[test]
+fn a_nested_input_s_binds_of_effect_slots_name_the_group_s_effects() {
+    // The nested check's first port call (the group's effect 5) has its argument list bound to the case's object 9;
+    // a later check is handed that very list, so both are one object in the end's identity scope.
+    let later = r#"{"id":7,"op":"step","unit":1,"step":{"input":{"kind":"call","entry":"createClaudeCatalogRecovery#1.check","args":[{"$dr":"id","n":9,"value":["/other"]}],"now":1000},"env":[{"kind":"port","port":"hasClaudeModels","call":9,"answer":true}],"bind":[]}}"#;
+    let lines = recovery_case("createClaudeCatalogRecovery#1.check", r#"[{"slot":"effects.5.args","path":[],"n":9}]"#, later);
+    let lines: Vec<&str> = lines.iter().map(String::as_str).collect();
+    let lines = run(&lines);
+    assert_eq!(answer(&lines[7]).get("halted"), Some(&Json::Null), "{}", lines[7]);
+    let replayed = replayed_of(&lines[8]);
+    let nested_args = effects_in(&replayed, 0)[5].get("args").cloned().unwrap();
+    let steps = replayed.get("steps").and_then(Json::as_array).unwrap();
+    let later_args = steps[6].get("input").unwrap().get("args").cloned().unwrap();
+    let later_list = later_args.as_array().unwrap()[0].clone();
+    assert_eq!(nested_args.get("$dr"), Some(&Json::str("id")), "{}", text(&nested_args));
+    assert_eq!(later_list.get("$dr"), Some(&Json::str("id")), "{}", text(&later_args));
+    assert_eq!(nested_args.get("n"), later_list.get("n"));
+}
+
+#[test]
+fn a_nested_input_that_needs_the_unit_halts_the_case_unplaced() {
+    let lines = recovery_case("createClaudeCatalogRecovery", "[]", r#"{"id":7,"op":"hello","protocol":5}"#);
+    let lines: Vec<&str> = lines.iter().map(String::as_str).collect();
+    let lines = run(&lines);
+    let replayed = replayed_of(&lines[8]);
+    let halt = replayed.get("halt").unwrap();
+    assert_eq!(halt.text("check").as_deref(), Some("unplaced"), "{}", text(halt));
+    assert!(halt.text("detail").unwrap().contains("needs the unit"), "{}", text(halt));
+    assert_eq!(halt.get("step"), Some(&Json::Number(5.0)));
+}
+
+const REQUEST_INJECTED: &str = r#"[{"entry":"directoryBootstrapRequest","arg":1,"name":"request"}]"#;
+
+fn open_request() -> String {
+    format!(
+        r#"{{"id":1,"op":"open","unit":1,"family":{{"name":"directory-bootstrap-request","module":"/x/d.ts","state":null,"entries":[],"injected":{REQUEST_INJECTED},"injectedNames":[],"wrapAnswers":[],"ports":[],"unordered":[]}},"plants":[]}}"#
+    )
+}
+
+#[test]
+fn a_raced_request_settles_through_its_retry_and_its_deadline_aborts_the_race() {
+    let clock = |value: u32| format!(r#"{{"kind":"clock","source":"performance.now","value":{value}}}"#);
+    let call = |id: u32, name: &str, options: &str, env: &str, extra: &str| {
+        format!(
+            r#"{{"id":{id},"op":"step","unit":1,"step":{{"input":{{"kind":"call","entry":"directoryBootstrapRequest","args":["{name}",{{"$dr":"function","name":""}}{options}],"now":1000{extra}}},"env":[{env}],"bind":[{{"timer":1,"index":0}}]}}}}"#
+        )
+    };
+    let promise = r#"{"$dr":"promise"}"#;
+    // A request whose transport answers a transient failure, then (after the 500 ms backoff) a value.
+    let lines = run(&[
+        &open_request(),
+        r#"{"id":2,"op":"case","unit":1}"#,
+        &call(3, "config", "", &format!("{},{}", clock(5), port_item("request", 1, promise)), ""),
+        r#"{"id":4,"op":"step","unit":1,"step":{"input":{"kind":"settle","port":"request","call":1,"outcome":"rejected","value":{"$dr":"class","name":"Error","error":{"name":"Error","message":"unavailable"},"value":{"status":503}},"now":1000},"env":[],"bind":[{"timer":2,"index":0}]}}"#,
+        r#"{"id":5,"op":"step","unit":1,"step":{"input":{"kind":"timer","id":2,"now":1500},"env":[{"kind":"port","port":"request","call":2,"answer":{"$dr":"promise"}}],"bind":[]}}"#,
+        r#"{"id":6,"op":"step","unit":1,"step":{"input":{"kind":"settle","port":"request","call":2,"outcome":"fulfilled","value":"ready","now":1500},"env":[{"kind":"clock","source":"performance.now","value":9}],"bind":[]}}"#,
+        r#"{"id":7,"op":"end","unit":1}"#,
+    ]);
+    let replayed = replayed_of(&lines[6]);
+    let groups: Vec<String> = (0..4).map(|group| text(&Json::Array(effects_in(&replayed, group)))).collect();
+    // The request's signal is one object in both attempts (numbered in the end's identity scope).
+    assert_eq!(
+        groups[0],
+        r#"[{"kind":"clock","source":"performance.now","value":5},{"kind":"timer.set","id":1,"delay":30000,"repeat":false},{"kind":"port","port":"request","call":1,"args":[{"$dr":"id","n":2,"value":{"$dr":"abortsignal","aborted":false,"reason":{"$dr":"undefined"}}}],"answer":{"$dr":"promise"}}]"#
+    );
+    assert_eq!(groups[1], r#"[{"kind":"timer.set","id":2,"delay":500,"repeat":false}]"#);
+    assert_eq!(
+        groups[2],
+        r#"[{"kind":"port","port":"request","call":2,"args":[{"$dr":"id","n":2,"value":{"$dr":"abortsignal","aborted":false,"reason":{"$dr":"undefined"}}}],"answer":{"$dr":"promise"}}]"#
+    );
+    assert_eq!(
+        groups[3],
+        r#"[{"kind":"timer.clear","id":1},{"kind":"clock","source":"performance.now","value":9},{"kind":"settled","step":1,"outcome":"fulfilled","value":"ready"}]"#
+    );
+    // A hung transport: the deadline timer aborts the controller, the abort's promise wins the race and the entry
+    // rejects with the module's own error.
+    let lines = run(&[
+        &open_request(),
+        r#"{"id":2,"op":"case","unit":1}"#,
+        &call(
+            3,
+            "sessions",
+            r#",{"timeoutMs":10}"#,
+            &format!("{},{}", clock(5), port_item("request", 1, promise)),
+            "",
+        ),
+        r#"{"id":4,"op":"step","unit":1,"step":{"input":{"kind":"timer","id":1,"now":1010},"env":[],"bind":[]}}"#,
+        r#"{"id":5,"op":"end","unit":1}"#,
+    ]);
+    let replayed = replayed_of(&lines[4]);
+    assert_eq!(
+        text(&Json::Array(effects_in(&replayed, 1))),
+        r#"[{"kind":"timer.clear","id":1},{"kind":"clock","source":"performance.now","value":1010},{"kind":"settled","step":1,"outcome":"rejected","value":{"$dr":"class","name":"Error","error":{"name":"Error","message":"Preparing directory: sessions timed out. Retry to reconnect."},"value":{}}}]"#
+    );
+    assert_eq!(replayed.get("halt"), Some(&Json::Null));
 }

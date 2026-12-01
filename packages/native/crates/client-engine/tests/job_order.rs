@@ -524,3 +524,124 @@ fn a_rejection_is_unhandled_until_a_reaction_handles_it() {
     assert_eq!(unhandled.len(), 1);
     assert_eq!(num(&unhandled[0]), 2);
 }
+
+/// directory-bootstrap-request (package C7): two requests at once, each an async entry that races an async `retry`
+/// (`return await` of the port's promise, the engine's opening reaction first) against an `aborted` promise and
+/// awaits the race in `try`/`finally`; observed by the engine. The ports' answers settle on the first tick (the
+/// first fulfilled, the second rejected), or the second's `aborted` rejects before its port settles. Each entry's
+/// `finally` and settlement must come at the same tick on both, and the losers' late settles change nothing.
+#[test]
+fn a_race_of_an_async_retry_against_an_abort_settles_one_reaction_after_its_winner() {
+    for abort_first in [false, true] {
+        let on_layer_trace = on_layer(|trace, tick| {
+            let mut settles = Vec::new();
+            for (name, winner_rejects) in [("a", false), ("b", true)] {
+                let (port, settle) = P::with_resolvers();
+                let (t1, k1, t2, k2) = (trace.clone(), tick.clone(), trace.clone(), tick.clone());
+                let _ = port.then(
+                    move |v| {
+                        note(&t1, &k1, &format!("{name}:open:ok{v}"));
+                        ok(0)
+                    },
+                    move |e| {
+                        note(&t2, &k2, &format!("{name}:open:err{e}"));
+                        ok(0)
+                    },
+                );
+                let (t, k) = (trace.clone(), tick.clone());
+                let awaited = port.clone();
+                let work = layer::async_fn(async move {
+                    let value = awaited.await;
+                    note(&t, &k, &format!("{name}:retry"));
+                    value.map(Resolution::Value)
+                });
+                let (aborted, abort) = P::with_resolvers();
+                let (t, k) = (trace.clone(), tick.clone());
+                let entry = layer::async_fn(async move {
+                    let raced = Promise::race(vec![Resolution::Promise(work), Resolution::Promise(aborted)]).await;
+                    note(&t, &k, &format!("{name}:finally"));
+                    raced.map(Resolution::Value)
+                });
+                let (t1, k1, t2, k2) = (trace.clone(), tick.clone(), trace.clone(), tick.clone());
+                let _ = entry.then(
+                    move |v| {
+                        note(&t1, &k1, &format!("{name}:settled:ok{v}"));
+                        ok(0)
+                    },
+                    move |e| {
+                        note(&t2, &k2, &format!("{name}:settled:err{e}"));
+                        ok(0)
+                    },
+                );
+                settles.push((settle, abort, winner_rejects));
+            }
+            layer::queue_microtask(move || {
+                for (at, (settle, abort, rejects)) in settles.into_iter().enumerate() {
+                    if abort_first && at == 1 {
+                        abort.reject(70);
+                    }
+                    if rejects { settle.reject(at as i64) } else { settle.fulfill(at as i64) }
+                }
+            });
+        });
+        let on_model_trace = on_model(|ctx, trace, tick| {
+            let note = record(trace, tick);
+            let mut settles = Vec::new();
+            for (name, winner_rejects) in [("a", false), ("b", true)] {
+                let port = promise::new_promise();
+                let n = note.clone();
+                promise::react(
+                    ctx.jobs(),
+                    &port,
+                    Box::new(move |_, outcome| {
+                        n(&format!("{name}:open:{}", outcome_label(&outcome)));
+                        Ok(())
+                    }),
+                );
+                let (n, awaited) = (note.clone(), port.clone());
+                let work = promise::async_call(ctx, move |ctx, task| {
+                    promise::await_value(ctx, task, Value::Object(awaited), move |_, outcome| {
+                        n(&format!("{name}:retry"));
+                        outcome.map(Flow::Return)
+                    })
+                })
+                .expect("work");
+                let aborted = promise::new_promise();
+                let (n, against) = (note.clone(), aborted.clone());
+                let entry = promise::async_call(ctx, move |ctx, task| {
+                    let raced = promise::race(ctx, &[Value::Object(work), Value::Object(against)])?;
+                    promise::await_value(ctx, task, Value::Object(raced), move |_, outcome| {
+                        n(&format!("{name}:finally"));
+                        outcome.map(Flow::Return)
+                    })
+                })
+                .expect("entry");
+                let n = note.clone();
+                promise::react(
+                    ctx.jobs(),
+                    &entry,
+                    Box::new(move |_, outcome| {
+                        n(&format!("{name}:settled:{}", outcome_label(&outcome)));
+                        Ok(())
+                    }),
+                );
+                settles.push((port, aborted, winner_rejects));
+            }
+            ctx.queue(Box::new(move |ctx: &mut Ctx<'_>| {
+                for (at, (port, aborted, rejects)) in settles.into_iter().enumerate() {
+                    if abort_first && at == 1 {
+                        promise::settle(ctx.jobs(), &aborted, Err(Value::Number(70.0)));
+                    }
+                    if rejects {
+                        promise::settle(ctx.jobs(), &port, Err(Value::Number(at as f64)));
+                    } else {
+                        promise::resolve(ctx.jobs(), &port, Value::Number(at as f64)).expect("a number");
+                    }
+                }
+                Ok(())
+            }));
+        });
+        assert_eq!(on_model_trace, on_layer_trace, "abort first: {abort_first}");
+        assert!(on_model_trace.iter().any(|line| line.starts_with("b:settled:err")), "{on_model_trace:?}");
+    }
+}

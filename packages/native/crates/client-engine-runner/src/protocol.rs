@@ -67,6 +67,13 @@
 //! state is its module bindings only, and a family's own injected ports beside
 //! a store's.
 //!
+//! Inputs nested in a port call (package C7, engine-ts.mjs `deliverNested`):
+//! the open step's `during` items for the port call being made are delivered
+//! inside that call, after its effect and before it answers, each a step of
+//! its own numbered right after the step that holds it, in its group; only
+//! engine code a step handed out (a function the engine made, which runs
+//! without the unit) is called so. Their group binds are the group's.
+//!
 //! What it refuses, loudly: a family it does not implement (`open`), a
 //! family whose descriptor gives it other ports, injected ports, store or
 //! module state than its Rust port has, a planted TypeScript copy or
@@ -79,8 +86,9 @@
 //! earlier case is subscribed (`rebuild`), a timer firing of a timer the case
 //! did not set or cleared (`fired-unknown-timer`), a settle of a call the
 //! case did not make (`settled-unknown-call`), and a `get`, a `new` of
-//! anything but a class export, an input nested
-//! in a port call (the step halts `unplaced`, which the replayer counts as
+//! anything but a class export, an input nested in a port call that needs the
+//! unit (an export, an entry with injected ports, any of a store family) or is
+//! no call (the step halts `unplaced`, which the replayer counts as
 //! inconclusive, never as reproduced).
 
 use std::collections::{HashMap, HashSet, VecDeque};
@@ -140,8 +148,10 @@ struct Record {
     env: Vec<Json>,
     bind: Vec<Json>,
     together: bool,
-    /// The step carries inputs the test made inside its port calls (`during`).
-    nested: bool,
+    /// The inputs the test made inside the step's port calls (`during`: `{call, step}` items), and the number the next
+    /// of them takes (engine-ts.mjs `nextNested`: a step's nested inputs are numbered right after it).
+    during: Vec<Json>,
+    next_nested: u32,
     group: Option<usize>,
     opened_at: Option<usize>,
     returned_at: Option<usize>,
@@ -629,6 +639,7 @@ impl Runner {
         } = unit;
         let Some(case) = case.as_mut() else { return fail("no case is open") };
         let names = Names {
+            family,
             ports: port_names,
             unordered,
             wraps,
@@ -672,13 +683,14 @@ impl Runner {
             .filter_map(|key| given.get(key).map(|value| (key, value.clone())))
             .collect();
         let n = case.next_n;
-        // A step's nested inputs keep the numbers right after it (they are never delivered here: see `deliver`).
+        // A step's nested inputs keep the numbers right after it (delivered inside their port call: `deliver_nested`).
         case.next_n += 1 + nested_count(message);
         let record = Record {
             n,
             echo,
             together: given.get("together").is_some_and(Json::is_true),
-            nested: message.get("during").and_then(Json::as_array).is_some_and(|items| !items.is_empty()),
+            during: message.get("during").and_then(Json::as_array).map(<[Json]>::to_vec).unwrap_or_default(),
+            next_nested: n + 1,
             env,
             given,
             bind: message.get("bind").and_then(Json::as_array).map(<[Json]>::to_vec).unwrap_or_default(),
@@ -752,6 +764,12 @@ impl Runner {
             let (env, bind) = (case.records[*member].env.clone(), case.records[*member].bind.clone());
             case.groups[group].env.extend(env);
             case.groups[group].binds.extend(bind);
+            // engine-ts.mjs `joinGroup`: the group binds (effect slots, timers) of the inputs nested in the step's port
+            // calls, at any depth, are the group's too.
+            if !plant::on("runner-nested-binds-unpooled") {
+                let during = case.records[*member].during.clone();
+                pool_nested(&during, &mut case.groups[group].binds);
+            }
         }
         // The first member is delivered now; each later one once the member before it opened: right after it when it
         // came together with it, else once the engine ran out (engine-ts.mjs `scheduleNext`).
@@ -1018,6 +1036,27 @@ fn pending_timers(case: &Case) -> Vec<Pending> {
         .collect()
 }
 
+/// engine-ts.mjs `groupBind`: a bind that names a position in the group (an effect slot, a timer).
+fn group_bind(request: &Json) -> bool {
+    request.get("timer").is_some() || request.text("slot").is_some_and(|slot| slot.starts_with("effects."))
+}
+
+/// The group binds of nested inputs (`during` items), at any depth, added to `binds`.
+fn pool_nested(during: &[Json], binds: &mut Vec<Json>) {
+    for item in during {
+        let Some(step) = item.get("step") else { continue };
+        binds.extend(
+            step.get("bind")
+                .and_then(Json::as_array)
+                .unwrap_or_default()
+                .iter()
+                .filter(|request| group_bind(request))
+                .cloned(),
+        );
+        pool_nested(step.get("during").and_then(Json::as_array).unwrap_or_default(), binds);
+    }
+}
+
 /// How many inputs are nested in a step's port calls, at any depth.
 fn nested_count(message: &Json) -> u32 {
     message
@@ -1031,6 +1070,7 @@ fn nested_count(message: &Json) -> u32 {
 
 /// What the runner knows of a unit's ports.
 struct Names<'u> {
+    family: &'static Family,
     ports: &'u HashMap<String, Str>,
     unordered: &'u HashSet<String>,
     wraps: &'u [String],
@@ -1190,6 +1230,12 @@ impl CaseHost<'_, '_> {
         let position = if plant::on("runner-effect-bind-next-index") { index + 1 } else { index };
         bind_slot(self.case, Some(n), &format!("effects.{position}.args"), &list, &binds);
         let item = self.take("port", &name, None)?;
+        // What the test did inside this call (a stub calling back into the family) is delivered before it answers.
+        if let Some(call) = item.integer("call")
+            && !plant::on("runner-nested-skipped")
+        {
+            self.deliver_nested(call, jobs)?;
+        }
         if let Some(thrown) = item.get("throws") {
             let thrown = self.rebuild(thrown)?;
             self.case.groups[group].effects[index].throws = Some(snapshot(&thrown));
@@ -1263,6 +1309,145 @@ impl CaseHost<'_, '_> {
             }
         }
         Ok(made)
+    }
+
+    /// engine-ts.mjs `deliverNested`: the inputs the test made inside this port call of the open step (`during`: a
+    /// stub calling back into the family), each delivered synchronously inside the call before it answers, as a step
+    /// of its own in the open step's group, numbered right after the step that holds it (package C7). Only engine code
+    /// a step handed out (a function this engine made, which runs without the unit) is called so; an export, a
+    /// function the unit keeps, an entry with injected ports or another kind of input needs the unit, which a port
+    /// call cannot reach, and halts the case `unplaced`.
+    fn deliver_nested(&mut self, call: i64, jobs: &mut Jobs) -> Result<(), Halted> {
+        let Some(outer) = self.case.records.iter().position(|record| record.n == self.n) else {
+            return Ok(());
+        };
+        let items: Vec<Json> = self.case.records[outer]
+            .during
+            .iter()
+            .filter(|item| item.integer("call") == Some(call))
+            .cloned()
+            .collect();
+        for item in items {
+            let step = item.get("step").cloned().unwrap_or(Json::Null);
+            for text in step.get("strings").and_then(Json::as_array).unwrap_or_default() {
+                match text {
+                    Json::String(text) => self.case.strings.push(text.clone()),
+                    _ => return Err(self.halt("rebuild", "a string table entry that is no string".into())),
+                }
+            }
+            let given = match expand(step.get("input").unwrap_or(&Json::Null), &self.case.strings) {
+                Ok(given) => given,
+                Err(error) => return Err(self.halt("rebuild", error)),
+            };
+            let echo: Vec<(&'static str, Json)> = ["kind", "entry", "now", "id", "port", "call", "outcome"]
+                .into_iter()
+                .filter_map(|key| given.get(key).map(|value| (key, value.clone())))
+                .collect();
+            let n = self.case.records[outer].next_nested + u32::from(plant::on("runner-nested-numbered-late"));
+            self.case.records[outer].next_nested += 1 + nested_count(&step);
+            let (delivery, at) = (self.case.records[outer].delivery, self.case.records[outer].index);
+            let opened_at = self.case.groups[self.group].effects.len();
+            self.case.records.push(Record {
+                n,
+                echo,
+                given,
+                env: Vec::new(),
+                bind: step.get("bind").and_then(Json::as_array).map(<[Json]>::to_vec).unwrap_or_default(),
+                together: false,
+                during: step.get("during").and_then(Json::as_array).map(<[Json]>::to_vec).unwrap_or_default(),
+                next_nested: n + 1,
+                group: Some(self.group),
+                opened_at: Some(opened_at),
+                returned_at: None,
+                args: None,
+                target: None,
+                returns: None,
+                throws: None,
+                after: None,
+                changes: None,
+                state: None,
+                state_changes: None,
+                value: None,
+                delivery,
+                index: at,
+                immediate_member: false,
+                delivered: true,
+                opened: true,
+                scheduled: true,
+                syncing: false,
+                next_now: None,
+                then_deliver: None,
+            });
+            let index = self.case.records.len() - 1;
+            let saved = (self.n, self.case.current);
+            self.n = n;
+            self.case.current = Some(index);
+            let delivered = self.nested_call(index, jobs);
+            self.n = saved.0;
+            self.case.current = saved.1;
+            delivered?;
+        }
+        Ok(())
+    }
+
+    /// A nested input's synchronous part: a call of engine code a step handed out, by its name.
+    fn nested_call(&mut self, index: usize, jobs: &mut Jobs) -> Result<(), Halted> {
+        let n = self.n;
+        let given = self.case.records[index].given.clone();
+        let kind = given.text("kind").unwrap_or_default();
+        let entry = given.text("entry").unwrap_or_default();
+        if kind != "call" {
+            return Err(self.refuse(format!("an input of kind {kind} nested in a port call, which the Rust runner does not deliver")));
+        }
+        let family = self.names.family;
+        if family.exports.contains(&entry.as_str()) || family.injected.iter().any(|item| injected_for(item, &entry)) {
+            return Err(self.refuse(format!(
+                "call {entry} nested in a port call, which needs the unit (an export, or an entry with injected ports)"
+            )));
+        }
+        let function = match resolve_entry(self.case, None, &entry, &mut |_: &Obj, _: &str| None) {
+            Some(Value::Object(function)) if matches!(function.borrow().kind, Kind::Closure { .. }) => function,
+            _ => {
+                return Err(self.refuse(format!("call {entry} nested in a port call names no function this engine made and handed out")));
+            }
+        };
+        let args = self.rebuild(given.get("args").unwrap_or(&Json::Array(Vec::new())))?;
+        let list = match &args {
+            Value::Object(array) if array.is_array() => match array.elements() {
+                Some(Ok(list)) => list,
+                _ => return Err(self.refuse("the arguments are no list the engine can visit".into())),
+            },
+            _ => return Err(self.halt("rebuild", "the arguments are not a list".into())),
+        };
+        self.case.records[index].args = Some(snapshot(&args));
+        let now = given.get("now").and_then(Json::as_f64);
+        let result = {
+            let mut ctx = Ctx::new(now, self, jobs);
+            ctx.call(&Value::Object(function), &list, &entry)
+        };
+        if self.case.halt.is_some() {
+            return Err(Halted);
+        }
+        let group = self.group;
+        self.case.records[index].returned_at = Some(self.case.groups[group].effects.len());
+        let bind = self.case.records[index].bind.clone();
+        if !plant::on("runner-nested-settled-unobserved") {
+            observe_settlement(jobs, &result, n);
+        }
+        match result {
+            Ok(value) => {
+                self.case.records[index].returns = Some(snapshot(&value));
+                bind_slot(self.case, Some(n), "returns", &value, &bind);
+            }
+            Err(thrown) => {
+                self.case.records[index].throws = Some(snapshot(&thrown));
+                bind_slot(self.case, Some(n), "throws", &thrown, &bind);
+            }
+        }
+        let after = Value::Object(Obj::array(list));
+        self.case.records[index].after = Some(snapshot(&after));
+        bind_slot(self.case, Some(n), "after", &after, &bind);
+        Ok(())
     }
 
     fn rebuild(&mut self, tree: &Json) -> Result<Value, Halted> {
@@ -1847,11 +2032,6 @@ fn deliver(
     let given = case.records[index].given.clone();
     let kind = given.text("kind").unwrap_or_default();
     let group = case.records[index].group.unwrap_or(0);
-    let nested = case.records[index].nested;
-    if nested {
-        unplaced(case, "inputs nested in a port call, which the Rust runner does not deliver yet".into());
-        return;
-    }
     if kind == "timer" {
         deliver_timer(instance, names, case, jobs, index);
         return;
@@ -2430,11 +2610,12 @@ fn deliver_store(family: &'static Family, instance: &mut dyn Instance, names: &N
     let given = case.records[index].given.clone();
     let kind = given.text("kind").unwrap_or_default();
     let group = case.records[index].group.unwrap_or(0);
-    if case.records[index].nested {
+    if !case.records[index].during.is_empty() {
+        // A store family's nested inputs call back into its store (the unit's code, which a port call cannot reach).
         halt(
             case,
             "unplaced",
-            "inputs nested in a port call, which the Rust runner does not deliver yet".into(),
+            "inputs nested in a port call of a store family, which the Rust runner does not deliver yet".into(),
         );
         return;
     }

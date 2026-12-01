@@ -1213,6 +1213,94 @@ pub const PLANTS: &[Plant] = &[
         "runner",
         "the next member of a delivery comes right after the one before it opened, not once the engine ran out",
     ),
+    plant(
+        "dbr-transient-messages-ignored",
+        "directory-bootstrap-request",
+        "isTransientError does not look at the message",
+    ),
+    plant(
+        "dbr-transient-status-ignored",
+        "directory-bootstrap-request",
+        "isTransientError does not look at a 5xx status",
+    ),
+    plant("dbr-retry-once", "directory-bootstrap-request", "retry makes two attempts, not three"),
+    plant(
+        "dbr-retry-return-without-await",
+        "directory-bootstrap-request",
+        "retry returns fn() without awaiting it (a rejection passes its catch by)",
+    ),
+    plant("dbr-backoff-flat", "directory-bootstrap-request", "the backoff does not grow (factor 1)"),
+    plant(
+        "dbr-finally-timer-kept",
+        "directory-bootstrap-request",
+        "the deadline timer is not cleared in the finally",
+    ),
+    plant(
+        "dbr-abort-reason-dropped",
+        "directory-bootstrap-request",
+        "the abort rejects with undefined instead of the signal's reason",
+    ),
+    plant(
+        "dbr-request-signal-dropped",
+        "directory-bootstrap-request",
+        "the transport is called without the request's signal",
+    ),
+    plant(
+        "dbr-timeout-message",
+        "directory-bootstrap-request",
+        "the deadline error's message drops its last sentence",
+    ),
+    plant("dbr-timeout-default-short", "directory-bootstrap-request", "the default deadline is 3 s"),
+    plant(
+        "ccr-active-kept",
+        "claude-catalog-recovery",
+        "the finally does not delete the scope from the active set",
+    ),
+    plant("ccr-active-ignored", "claude-catalog-recovery", "check does not look at the active set"),
+    plant(
+        "ccr-first-recheck-skipped",
+        "claude-catalog-recovery",
+        "no catalog check between the sleep and the reload",
+    ),
+    plant("ccr-second-recheck-skipped", "claude-catalog-recovery", "no catalog check after the reload"),
+    plant("ccr-reload-not-forced", "claude-catalog-recovery", "the reload is asked with force: false"),
+    plant(
+        "ccr-reload-catch-dropped",
+        "claude-catalog-recovery",
+        "the reload's promise is awaited without its .catch (one job less)",
+    ),
+    plant(
+        "ccr-connected-error-true",
+        "claude-catalog-recovery",
+        "a failed connection read counts as connected",
+    ),
+    plant(
+        "ccr-delays-default",
+        "claude-catalog-recovery",
+        "the module's schedule is used whatever delays deps gives",
+    ),
+    plant(
+        "promise-race-handlers-swapped",
+        "runner",
+        "Promise.race rejects with what its winner fulfils and fulfils with what it rejects",
+    ),
+    plant(
+        "promise-race-one-job-late",
+        "runner",
+        "Promise.race is resolved one job after its winner's reaction",
+    ),
+    plant("runner-nested-skipped", "runner", "inputs nested in a port call are not delivered"),
+    plant(
+        "runner-nested-numbered-late",
+        "runner",
+        "a nested input takes the number after the one kept for it",
+    ),
+    plant(
+        "runner-nested-settled-unobserved",
+        "runner",
+        "a nested input's async entry is not observed (no settled effect)",
+    ),
+    plant("runner-nested-binds-unpooled", "runner", "the group binds of nested inputs are not the group's"),
 ];
 
 #[cfg(test)]
@@ -1245,6 +1333,8 @@ mod tests {
         ("child-store", include_str!("families/child_store.rs")),
         ("abort-guard", include_str!("families/abort_guard.rs")),
         ("session-creation", include_str!("families/session_creation.rs")),
+        ("directory-bootstrap-request", include_str!("families/directory_bootstrap_request.rs")),
+        ("claude-catalog-recovery", include_str!("families/claude_catalog_recovery.rs")),
         ("runner", include_str!("promise.rs")),
         ("runner", include_str!("signal.rs")),
         ("toy-relay", include_str!("toys.rs")),

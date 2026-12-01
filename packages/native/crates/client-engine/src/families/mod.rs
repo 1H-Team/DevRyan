@@ -17,10 +17,15 @@
 //! are effects, and `input-store` reads the storage principal through a port.
 //! The time-driven families (package C5) set and clear timers (effects; a
 //! timer's firing is an input) and hand out closures the test calls back
-//! (`directory-disposal`), which the unit keeps by identity (`Instance::invoke`).
+//! (`directory-disposal`), which the unit keeps by identity (`Instance::invoke`). The async families (packages C6,
+//! C7) run on the engine's promise model (`crate::promise`): `abort-guard`, `session-creation`,
+//! `directory-bootstrap-request` (a race of a retried request against an abort) and `claude-catalog-recovery` (whose
+//! handed-out `check` a test calls back from inside a port call).
 
 pub mod abort_guard;
 pub mod child_store;
+pub mod claude_catalog_recovery;
+pub mod directory_bootstrap_request;
 pub mod directory_disposal;
 pub mod global_sync_store;
 pub mod input_store;
@@ -292,6 +297,24 @@ pub const FAMILIES: &[Family] = &[
         module_state: &["runtimePrincipal", "recentTimings"],
         injected: session_creation::INJECTED,
         store: Some("useSessionCreationStore"),
+    },
+    Family {
+        name: "directory-bootstrap-request",
+        exports: directory_bootstrap_request::EXPORTS,
+        make: Make::Stateless(directory_bootstrap_request::call),
+        ports: &[],
+        module_state: &[],
+        injected: directory_bootstrap_request::INJECTED,
+        store: None,
+    },
+    Family {
+        name: "claude-catalog-recovery",
+        exports: claude_catalog_recovery::EXPORTS,
+        make: Make::Stateful(claude_catalog_recovery::instance),
+        ports: &[],
+        module_state: &[],
+        injected: claude_catalog_recovery::INJECTED,
+        store: None,
     },
     Family {
         name: "child-store",

@@ -29,7 +29,13 @@
 //! a timer, answered by a promise a settle input settles; `session-creation`
 //! is a store with storage and principal ports whose async entry is judged by
 //! its settles and `settled` effects. A vector record carries no state, no
-//! effect, no settle and no job order.
+//! effect, no settle and no job order. Nor do the async families of package
+//! C7: `directory-bootstrap-request` is an async entry whose every call reads
+//! the clock, sets a deadline timer and calls its injected transport (a port
+//! answered by a promise), judged by its settles, timers and `settled`
+//! effects; `claude-catalog-recovery` hands out `check`, whose calls are port
+//! effects of its injected dependencies answered by promises, and is called
+//! back from inside a port call (a nested input).
 
 use std::path::PathBuf;
 
@@ -144,6 +150,8 @@ const WITHOUT_VECTORS: &[&str] = &[
     "child-store",
     "abort-guard",
     "session-creation",
+    "directory-bootstrap-request",
+    "claude-catalog-recovery",
 ];
 
 #[test]
