@@ -9,7 +9,7 @@
 //   (first, outside the guard: the Rust candidate's build command with --plants)
 //   node scripts/test-isolation-guard.mjs node scripts/backend-conformance/rust-plants.mjs [--group=<name>] [--plant=<id>,...] [--keep-artifacts]
 //
-// (the group defaults to magic-prompts, the pilot.)
+// (the group defaults to magic-prompts, the pilot; plans is BH11's.)
 //
 // The scenarios run once on R, R' and J (each row must be passed or the open row its scenario waives), and
 // once on the unplanted Rust candidate (every row passed or open in the same way); then every plant. One
@@ -25,6 +25,7 @@ import { rustCandidateCommand } from './rust-candidate.mjs';
 import { RunRefused, createBackendRun } from './run-scratch.mjs';
 import { FILE_STATES, READS_AND_WRITES, REQUEST_FORMS, RESTARTS, ROUTES_AND_FORMS, OVERLAPPING_WRITES, TEXTS_AND_FILES, UMASK, WRITE_LOCK, WRITE_ORDER } from './scenarios/magic-prompts.mjs';
 import * as SF from './scenarios/session-folders.mjs';
+import * as PL from './scenarios/plans.mjs';
 import { SCENARIOS_BY_GROUP } from './scenario-rows.mjs';
 
 const RW = READS_AND_WRITES.id;
@@ -187,8 +188,75 @@ export const SESSION_FOLDERS_PLANTS = Object.freeze([
   { id: 'rv-chunk-ext-refused', scenario: SF_RF, step: 'post-chunked-extension', component: 'status', rule: 'bytes' },
 ].map((plant) => ({ expect: 'caught', ...plant })));
 
+const PL_RW = PL.READS_AND_WRITES.id;
+const PL_SS = PL.SELECTED_SOURCE.id;
+const PL_RF = PL.REQUEST_FORMS.id;
+const PL_FS = PL.FILE_STATES.id;
+const PLAN = 'tree.projects/path_L2RldnJ5YW4taGFybmVzcy9wbGFucy1wcm9qZWN0/plans';
+const UNREACHED = 'no scenario reaches the switch: the scripted identities always match the route policy\'s patterns and no native runtime answers continuation receipts; the crate\'s unit tests and the JavaScript\'s own tests hold the branch';
+const NO_TRACE = 'the lock and the temporary file live and go within one exchange and leave the tree as the JavaScript leaves it; the harness compares trees, not file-system calls. BH9\'s storage differential holds them call for call (its plants write-without-lock, lock-file-renamed and temporary-renamed)';
+const PLANS_ORDER = 'the plans group takes no place in the order of writes (its lock is the storage core\'s) and a scripted scenario refuses concurrent and staged steps (BH10\'s named limit), so no plans row judges the order of writes; the first two groups\' write-order rows judge it';
+/** The third group's plants (BH11): its own (src/plant.rs of devryan-route-plans) and two of the shared path. */
+export const PLANS_PLANTS = Object.freeze([
+  { id: 'web-operation-skipped', scenario: PL_RW, step: 'get-missing', component: 'scripted', rule: 'scripted' },
+  { id: 'location-header-dropped', scenario: PL_RW, step: 'get-missing', component: 'scripted', rule: 'scripted' },
+  { id: 'auth-header-dropped', scenario: PL_RW, step: 'get-missing', component: 'scripted', rule: 'scripted' },
+  { id: 'project-list-skipped', scenario: PL_RW, step: 'get-missing', component: 'scripted', rule: 'scripted' },
+  { id: 'message-page-skipped', scenario: PL_RW, step: 'get-missing', component: 'scripted', rule: 'scripted' },
+  { id: 'privileged-page-skipped', scenario: PL_RW, step: 'get-missing', component: 'scripted', rule: 'scripted' },
+  { id: 'registered-after-sequence', scenario: PL_RW, step: 'get-missing', component: 'scripted', rule: 'scripted' },
+  { id: 'primary-before-receipts', scenario: PL_RW, step: 'get-missing', component: 'scripted', rule: 'scripted' },
+  { id: 'receipts-for-source', scenario: PL_RW, step: 'get-missing', component: 'scripted', rule: 'scripted' },
+  { id: 'settlement-skipped', scenario: PL_RW, step: 'get-missing', component: 'scripted', rule: 'scripted' },
+  { id: 'settlement-on-selected', scenario: PL_SS, step: 'get-missing', fault: 'stub-unscripted' },
+  { id: 'web-operation-without-directory', scenario: PL_RW, step: 'get-missing', component: 'scripted', rule: 'scripted' },
+  { id: 'route-patterns-ignored', scenario: PL_RW, expect: 'by-design', why: UNREACHED },
+  { id: 'canonical-diagnostic-dropped', scenario: PL_RW, step: 'get-opencode-500', component: 'events', rule: 'effects' },
+  { id: 'cause-category-transport', scenario: PL_RW, step: 'get-opencode-500', component: 'events', rule: 'effects' },
+  { id: 'diagnostic-session-dropped', scenario: PL_RW, step: 'get-opencode-500', component: 'events', rule: 'effects' },
+  { id: 'sentinel-ignored', scenario: PL_RW, step: 'get-missing', component: 'status', rule: 'bytes' },
+  { id: 'stale-source-allowed', scenario: PL_SS, step: 'post-stale-source', component: 'status', rule: 'bytes' },
+  { id: 'continuation-chain-unbounded', scenario: PL_RW, expect: 'by-design', why: UNREACHED },
+  { id: 'current-inverted', scenario: PL_RW, step: 'get-missing', component: 'scripted', rule: 'scripted' },
+  { id: 'mismatch-status-400', scenario: PL_RW, step: 'put-identity-mismatch', component: 'status', rule: 'bytes' },
+  { id: 'owner-changed-text', scenario: PL_RW, step: 'put-source-moved', component: 'body', rule: 'bytes' },
+  { id: 'get-fallback-text', scenario: PL_RW, step: 'get-unsettled-plain', component: 'body', rule: 'bytes' },
+  { id: 'reason-dropped', scenario: PL_RW, step: 'get-unsettled', component: 'body', rule: 'bytes' },
+  { id: 'put-echoes-canonical', scenario: PL_RW, step: 'put-edit', component: 'body', rule: 'bytes' },
+  { id: 'eacces-as-500', scenario: PL_FS, step: 'get-unreadable', component: 'status', rule: 'bytes' },
+  { id: 'path-relative', scenario: PL_RW, step: 'post-create', component: 'body', rule: 'bytes' },
+  { id: 'event-dropped', scenario: PL_RW, step: 'post-create', component: 'events', rule: 'effects' },
+  { id: 'event-on-existing', scenario: PL_RW, step: 'post-again', component: 'events', rule: 'effects' },
+  { id: 'stage-renamed', scenario: PL_RW, step: 'post-create', component: 'events', rule: 'effects' },
+  { id: 'refused-code-dropped', scenario: PL_RW, step: 'put-stale', component: 'events', rule: 'effects' },
+  { id: 'stages-reordered', scenario: PL_RW, step: 'post-create', component: 'events', rule: 'effects' },
+  { id: 'request-id-per-stage', scenario: PL_RW, step: 'post-create', component: 'events', rule: 'effects' },
+  { id: 'trigger-ignored', scenario: PL_RW, step: 'post-create', component: 'events', rule: 'effects' },
+  { id: 'diagnostics-dropped', scenario: PL_RW, step: 'post-create', component: 'events', rule: 'effects' },
+  { id: 'plan-mode-644', scenario: PL_RW, step: 'post-create', component: `${PLAN}/1700000000000-ses_plan1-msg_a1.md.mode`, rule: 'inode' },
+  { id: 'mkdir-mode-700', scenario: PL_RW, step: 'post-create', component: 'tree.projects', rule: 'inode' },
+  { id: 'lock-left', scenario: PL_RW, step: 'post-create', component: `${PLAN}/1700000000000-ses_plan1-msg_a1.md.lock`, rule: 'inode' },
+  { id: 'lock-skipped', scenario: PL_RW, expect: 'by-design', why: NO_TRACE },
+  { id: 'temporary-misnamed', scenario: PL_RW, expect: 'by-design', why: NO_TRACE },
+  // The shared path's 14.
+  { id: 'etag-dropped', scenario: PL_RW, step: 'get-missing', component: 'headers.etag', rule: 'headers' },
+  { id: 'head-with-body', scenario: PL_RF, step: 'head', fault: 'response-trailing' },
+  { id: 'headers-reordered', scenario: PL_RW, expect: 'by-design', why: ORDER },
+  { id: 'extra-header', scenario: PL_RW, step: 'get-missing', component: 'headers.x-powered-by', rule: 'headers' },
+  { id: 'content-type-no-charset', scenario: PL_RW, step: 'get-missing', component: 'headers.content-type', rule: 'headers' },
+  { id: 'content-length-off-by-one', scenario: PL_RW, step: 'get-missing', fault: 'response-incomplete' },
+  { id: 'brotli-unsupported', scenario: PL_RF, step: 'put-encoding-br', component: 'status', rule: 'bytes' },
+  { id: 'envelope-echoed', scenario: PL_RW, step: 'get-missing', component: 'headers.x-devryan-harness-seq', rule: 'headers' },
+  { id: 'duplicate-key-first-wins', scenario: PL_RF, expect: 'by-design', why: 'the switch lives in the shared path\'s JSON readers; this group reads a JSON body with the ledger\'s JSON.parse (devryan-js-layer), which the switch does not reach; the row put-json-duplicate-key judges that parser\'s last-wins' },
+  { id: 'never-not-modified', scenario: PL_RF, expect: 'by-design', why: 'no conditional GET is fresh on every arm (its ETag covers the arm\'s absolute path: census waiver conditional-fresh), so no row expects a 304' },
+  { id: 'tickets-at-body-end', scenario: PL_RW, expect: 'by-design', why: PLANS_ORDER },
+  { id: 'compressed-ticket-at-body-end', scenario: PL_RW, expect: 'by-design', why: PLANS_ORDER },
+  { id: 'accept-order', scenario: PL_RW, expect: 'by-design', why: PLANS_ORDER },
+  { id: 'gzip-first-member-only', scenario: PL_RF, expect: 'by-design', why: 'no plans form sends a gzip body of two members (the first two groups\' rows judge the shared inflater)' },
+].map((plant) => ({ expect: 'caught', ...plant })));
+
 /** Each group's plant table. */
-export const RUST_PLANTS_BY_GROUP = Object.freeze({ 'magic-prompts': RUST_PLANTS, 'session-folders': SESSION_FOLDERS_PLANTS });
+export const RUST_PLANTS_BY_GROUP = Object.freeze({ 'magic-prompts': RUST_PLANTS, 'session-folders': SESSION_FOLDERS_PLANTS, plans: PLANS_PLANTS });
 for (const [group, table] of Object.entries(RUST_PLANTS_BY_GROUP)) if (new Set(table.map((plant) => plant.id)).size !== table.length) throw new Error(`rust plants: an id of ${group} is given twice`);
 
 /** The rows a group's scenarios leave open, each with its one check (their waivers). */

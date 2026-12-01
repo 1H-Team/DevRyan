@@ -28,7 +28,7 @@ describe('the Rust candidate on the command line', () => {
     assert.match(parseArguments(['--group=magic-prompts', '--candidate=go']).error, /unknown candidate go/);
     assert.match(parseArguments(['--group=magic-prompts', '--candidate=rust', '--candidate=rust']).error, /given twice/);
     assert.deepEqual(Object.keys(CANDIDATE_COMMANDS['magic-prompts']), [...CANDIDATES['magic-prompts']]);
-    assert.deepEqual(RUST_GROUPS, ['magic-prompts', 'session-folders']);
+    assert.deepEqual(RUST_GROUPS, ['magic-prompts', 'session-folders', 'plans']);
     for (const group of RUST_GROUPS) assert.deepEqual(Object.keys(CANDIDATE_COMMANDS[group]), [...CANDIDATES[group]]);
     assert.equal(parseArguments(['--group=session-folders', '--candidate=rust']).options.candidate, 'rust');
   });

@@ -509,7 +509,7 @@ The Rust core is `packages/native/crates/scheduler-core` (`devryan-scheduler-cor
 `scripts/backend-conformance/` shows that a port of one route group of the web server behaves like today's JavaScript, judged at the group's own boundary (where the edge hands a request to the group's handlers). Eight packages exist: the run skeleton (BH0), the group host with its tap (BH1), the scenario format and driver (BH2), the comparer (BH3), the closure check (BH4), the census (BH5), the first Rust candidate, `magic-prompts` (BH6, below), and the second group, `session-folders`, under the harness and in Rust (BH7, below). A run records every scenario of the group on the reference, on a second reference and on the JavaScript candidate adapter, compares them, judges each row, and then takes the census: what a port of the group must reproduce, each item exercised by a named row that passed or a gap. `--candidate=rust` judges the Rust candidate instead of the adapter (which still runs, for the closure check).
 
 ```sh
-node scripts/test-isolation-guard.mjs node scripts/backend-conformance/conformance.mjs --group=<magic-prompts|session-folders> [--candidate=rust] [--scenario=<id>,...] [--allow-inconclusive=<row>,...] [--keep-artifacts]
+node scripts/test-isolation-guard.mjs node scripts/backend-conformance/conformance.mjs --group=<magic-prompts|session-folders|plans> [--candidate=rust] [--scenario=<id>,...] [--allow-inconclusive=<row>,...] [--keep-artifacts]
 node scripts/backend-conformance/rust-candidate.mjs [--plants]   # outside the guard: builds every group's Rust candidate (with its planted changes)
 node scripts/test-isolation-guard.mjs node scripts/backend-conformance/rust-plants.mjs [--group=<name>] [--plant=<id>,...] [--keep-artifacts]   # every planted change of a group's Rust candidate (a command, too heavy for a test file)
 node --import=./scripts/test-isolation-preload.mjs --test scripts/backend-conformance/rust-candidate.test.mjs   # the Rust candidate's wiring, without Rust
@@ -592,4 +592,11 @@ node scripts/test-isolation-guard.mjs node scripts/backend-conformance/conforman
 node scripts/test-isolation-guard.mjs node scripts/backend-conformance/composition-drift.mjs --group=plans
 node --import=./scripts/test-isolation-preload.mjs --test scripts/backend-conformance/scripted.test.mjs   # the scripted stub, the event stream, the stand-ins, rules scripted and D
 node --import=./scripts/test-isolation-preload.mjs --test scripts/backend-conformance/scripted-plants.full.test.mjs   # 21 planted harness bugs, each caught by its named check (full suite and CI only)
+```
+
+**The plans group in Rust (BH11).** `packages/native/crates/route-plans` is the `plans` group as a Rust candidate ([packages/native](../packages/native/DOCUMENTATION.md), "devryan-route-plans"): the routes, the canonical identity reader with `validateCanonicalPlanSource`, the OpenCode client's requests on that path (each after the stand-in `withNativeWebOperation`) and the v1 projection the checks read, on BH9's storage core. It speaks the protocol as the JavaScript candidate adapter does since BH10: `--stub opencode=URL --stub native=URL`, `GET /events` on the control port and `events` in `/quiescent` (`devryan-route-common`'s server serves both for a group that publishes, `server::Group::EVENTS`; the first two groups do not). Its entry in `groups.mjs` names the crates and ledger files it compiles in besides the shared ones (`rust.inputs`, part of the build digest in `rust-candidate.mjs`). Its planted changes are in `rust-plants.mjs` (`PLANS_PLANTS`).
+
+```sh
+node scripts/test-isolation-guard.mjs node scripts/backend-conformance/conformance.mjs --group=plans --candidate=rust
+node scripts/test-isolation-guard.mjs node scripts/backend-conformance/rust-plants.mjs --group=plans
 ```

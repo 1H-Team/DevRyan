@@ -10,7 +10,12 @@
 //! JSON, version 1, naming the same exchange): both leave the request before
 //! the group sees its headers. The control port answers `GET /quiescent?seq=n`
 //! once exchange n has been answered in full (every effect of an exchange is
-//! made before its answer is written), and `POST /stop`. The process stops on
+//! made before its answer is written), and `POST /stop`. A group that
+//! publishes hub events ([`Group::EVENTS`], BH11) also has `GET /events` there:
+//! an SSE stream of every publication as `{seq, event: {channel, payload}}`
+//! (scripts/backend-conformance/hub-events.mjs), with `events` (how many the
+//! exchange published) in its `/quiescent` answers; the stubs the harness hands
+//! out (`--stub name=URL`) reach it through [`Group::with_stubs`]. The process stops on
 //! `POST /stop`, SIGTERM, SIGINT, SIGHUP and the end of its stdin, with code 0.
 //! Exit code 64: a refused command line.
 //!
@@ -64,6 +69,12 @@ pub trait Group: Send + Sync + Sized + 'static {
     fn plant_ids() -> Vec<&'static str>;
     /// The group on its data root (an existing absolute directory).
     fn new(data_root: &str) -> Self;
+    /// Whether the group publishes hub events ([`publish`]): the control port then serves `/events`.
+    const EVENTS: bool = false;
+    /// The group on its data root with the stubs the harness handed out (`--stub name=URL`, in order).
+    fn with_stubs(data_root: &str, _stubs: &[(String, String)]) -> Self {
+        Self::new(data_root)
+    }
     /// Answers one request: `body` is what the product's decoding left in `req.body` (or the edge's refusal),
     /// `envelope` the protocol's check of the principal envelope, `ticket` the request's place in the order of
     /// writes, to release as soon as the request is known not to write.
@@ -102,6 +113,7 @@ struct Options {
     listen: String,
     control: String,
     data_root: String,
+    stubs: Vec<(String, String)>,
 }
 
 static COMMAND: std::sync::OnceLock<&'static str> = std::sync::OnceLock::new();
@@ -115,6 +127,7 @@ fn options(args: &[String], plant_ids: &[&'static str]) -> Options {
     let mut listen = "127.0.0.1:0".to_owned();
     let mut control = "127.0.0.1:0".to_owned();
     let mut data_root = None;
+    let mut stubs = Vec::new();
     let mut at = 0;
     while at < args.len() {
         let value = args.get(at + 1).cloned().unwrap_or_else(|| refuse(&format!("{} needs a value", args[at])));
@@ -122,8 +135,13 @@ fn options(args: &[String], plant_ids: &[&'static str]) -> Options {
             "--listen" => listen = value,
             "--control" => control = value,
             "--data-root" => data_root = Some(value),
-            // The group has no outbound call and no use for HOME; both are accepted as the protocol hands them out.
-            "--home" | "--stub" => {}
+            // No group uses HOME; it is accepted as the protocol hands it out.
+            "--home" => {}
+            // `name=URL` (js-candidate.mjs splits at the first `=`); a group without outbound calls ignores them.
+            "--stub" => {
+                let (name, url) = value.split_once('=').unwrap_or((value.as_str(), ""));
+                stubs.push((name.to_owned(), url.to_owned()));
+            }
             "--plant" => plant::choose(&value, plant_ids).unwrap_or_else(|why| refuse(&why)),
             other => refuse(&format!("unknown option {other}")),
         }
@@ -133,7 +151,12 @@ fn options(args: &[String], plant_ids: &[&'static str]) -> Options {
     if !data_root.starts_with('/') || !std::path::Path::new(&data_root).is_dir() {
         refuse("--data-root must be an existing absolute directory");
     }
-    Options { listen, control, data_root }
+    Options {
+        listen,
+        control,
+        data_root,
+        stubs,
+    }
 }
 
 /// Exchanges by sequence number: whether each has been answered in full.
@@ -174,6 +197,76 @@ impl Exchanges {
             }
         }
     }
+}
+
+// ------------------------------------------------------------------ hub events (BH11)
+
+/// Every hub publication of the process, in order (hub-events.mjs `createEventLog`): the SSE items, the count
+/// per exchange, and the open `/events` streams (a stream opened later is first sent everything so far).
+#[derive(Default)]
+struct EventLog {
+    items: Vec<Vec<u8>>,
+    counts: HashMap<u64, usize>,
+    streams: Vec<TcpStream>,
+}
+
+static EVENT_LOG: Mutex<Option<EventLog>> = Mutex::new(None);
+
+thread_local! {
+    /// The exchange whose handler runs on this thread, and its principal's `scope`, for [`publish`] and the group.
+    static CURRENT: std::cell::RefCell<(Option<u64>, Option<String>)> = const { std::cell::RefCell::new((None, None)) };
+}
+
+/// The principal `scope` of the envelope of the request this thread answers (`req.principal?.scope`).
+pub fn current_scope() -> Option<String> {
+    CURRENT.with(|current| current.borrow().1.clone())
+}
+
+/// Publishes one hub event of the exchange this thread answers: `channel` and the payload's JSON text
+/// (`JSON.parse(JSON.stringify(payload))`, already written by the group). Written to every open `/events` stream.
+pub fn publish(channel: &str, payload_json: &[u8]) {
+    let seq = CURRENT.with(|current| current.borrow().0);
+    let mut item = b"data: {\"seq\":".to_vec();
+    item.extend_from_slice(seq.map_or_else(|| "null".to_owned(), |seq| seq.to_string()).as_bytes());
+    item.extend_from_slice(b",\"event\":{\"channel\":");
+    item.extend_from_slice(serde_json::Value::String(channel.to_owned()).to_string().as_bytes());
+    item.extend_from_slice(b",\"payload\":");
+    item.extend_from_slice(payload_json);
+    item.extend_from_slice(b"}}\n\n");
+    let mut log = EVENT_LOG.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
+    let log = log.get_or_insert_with(EventLog::default);
+    if let Some(seq) = seq {
+        *log.counts.entry(seq).or_insert(0) += 1;
+    }
+    log.streams.retain_mut(|stream| stream.write_all(&item).is_ok());
+    log.items.push(item);
+}
+
+fn events_of(seq: u64) -> usize {
+    EVENT_LOG
+        .lock()
+        .unwrap_or_else(|poisoned| poisoned.into_inner())
+        .as_ref()
+        .and_then(|log| log.counts.get(&seq).copied())
+        .unwrap_or(0)
+}
+
+/// `GET /events`: the head, everything published so far, then every later publication.
+fn attach_events(mut stream: TcpStream) {
+    let mut log = EVENT_LOG.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
+    let log = log.get_or_insert_with(EventLog::default);
+    let head = b"HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\nCache-Control: no-store\r\nConnection: close\r\n\r\n";
+    if stream.write_all(head).is_err() || log.items.iter().any(|item| stream.write_all(item).is_err()) {
+        return;
+    }
+    log.streams.push(stream);
+}
+
+/// `principal.scope` of a base64 JSON envelope, when it is a string.
+fn envelope_scope(envelope: Option<&[u8]>) -> Option<String> {
+    let decoded = crate::answer::base64_decode(envelope?);
+    let value = serde_json::from_slice::<serde_json::Value>(&decoded).ok()?;
+    value.get("principal")?.get("scope")?.as_str().map(str::to_owned)
 }
 
 /// `Number(text)` for the sequence header, when it is a non-negative integer.
@@ -223,6 +316,7 @@ struct Started {
     headers: Headers,
     seq: Option<u64>,
     envelope: Result<(), String>,
+    scope: Option<String>,
 }
 
 fn start<G: Group>(head: http::Head, shared: &Shared<G>) -> Started {
@@ -243,6 +337,7 @@ fn start<G: Group>(head: http::Head, shared: &Shared<G>) -> Started {
         target: head.target,
         headers: Headers::from_raw(&raw),
         seq,
+        scope: envelope_scope(envelope.as_deref()),
         envelope: check_envelope(envelope.as_deref(), seq_text.as_deref()),
     }
 }
@@ -255,7 +350,9 @@ fn serve<G: Group>(mut stream: TcpStream, request: Started, body: Result<GroupBo
         headers: &request.headers,
     };
     let envelope = request.envelope.clone();
+    CURRENT.with(|current| *current.borrow_mut() = (request.seq, request.scope.clone()));
     let response = shared.group.handle(&exchange, body, envelope, &ticket);
+    CURRENT.with(|current| *current.borrow_mut() = (None, None));
     drop(ticket);
     let extra: Vec<(String, String)> = match (request.seq, plant::on(Plant::EnvelopeEchoed)) {
         (Some(seq), true) => vec![("X-DevRyan-Harness-Seq".to_owned(), seq.to_string())],
@@ -889,7 +986,7 @@ fn json_answer(stream: &mut TcpStream, status: u16, body: &serde_json::Value) {
     let _ = http::write_response(stream, &response, &[]);
 }
 
-fn control(mut stream: TcpStream, exchanges: &Exchanges) {
+fn control(mut stream: TcpStream, exchanges: &Exchanges, events: bool) {
     let _ = stream.set_read_timeout(Some(Duration::from_secs(60)));
     let Ok(request) = http::read_request(&mut stream, 64 * 1024) else { return };
     let (path, query) = request.target.split_once('?').unwrap_or((request.target.as_str(), ""));
@@ -905,7 +1002,13 @@ fn control(mut stream: TcpStream, exchanges: &Exchanges) {
                 return;
             };
             let (quiescent, known) = exchanges.wait(seq);
-            if quiescent {
+            if quiescent && events {
+                json_answer(
+                    &mut stream,
+                    200,
+                    &serde_json::json!({ "seq": seq, "quiescent": true, "pending": [], "events": events_of(seq) }),
+                );
+            } else if quiescent {
                 json_answer(&mut stream, 200, &serde_json::json!({ "seq": seq, "quiescent": true, "pending": [] }));
             } else if known {
                 json_answer(
@@ -921,6 +1024,7 @@ fn control(mut stream: TcpStream, exchanges: &Exchanges) {
                 );
             }
         }
+        ("GET", "/events") if events => attach_events(stream),
         ("POST", "/stop") => {
             json_answer(&mut stream, 200, &serde_json::json!({ "stopping": true }));
             let _ = stream.shutdown(Shutdown::Write);
@@ -1037,7 +1141,7 @@ pub fn main<G: Group>() -> ! {
         refuse("cannot make the wake-up pair non-blocking");
     }
     let shared = Arc::new(Shared {
-        group: G::new(&options.data_root),
+        group: G::with_stubs(&options.data_root, &options.stubs),
         exchanges: Exchanges::default(),
         turns: Turns::new(),
         finished_bodies: Mutex::new(VecDeque::new()),
@@ -1057,7 +1161,7 @@ pub fn main<G: Group>() -> ! {
         thread::spawn(move || {
             for stream in control_listener.incoming().flatten() {
                 let shared = Arc::clone(&shared);
-                spawn(move || control(stream, &shared.exchanges));
+                spawn(move || control(stream, &shared.exchanges, G::EVENTS));
             }
         });
     }

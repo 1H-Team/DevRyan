@@ -77,6 +77,16 @@ dependencies = [
 ]
 
 [[package]]
+name = "devryan-route-plans"
+version = "0.1.0"
+dependencies = [
+ "devryan-js-layer",
+ "devryan-plans-store",
+ "devryan-route-common",
+ "httparse",
+]
+
+[[package]]
 name = "devryan-route-session-folders"
 version = "0.1.0"
 dependencies = [

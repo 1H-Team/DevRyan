@@ -40,8 +40,11 @@ const CRATE_DIR = crateDir('magic-prompts');
  * JavaScript implementation").
  */
 const SHARED_INPUTS = Object.freeze(['packages/native/Cargo.toml', 'packages/native/Cargo.lock', 'packages/native/rust-toolchain.toml', 'packages/native/crates/route-common', 'packages/native/crates/config-text/src', 'packages/native/crates/config-text/Cargo.toml', 'packages/harness-runtime/native/ledger-core/src/js/number.rs']);
-/** Every input of one group's build, as repository-relative folders and files (their `target/` left out). */
-export const buildInputs = (group = 'magic-prompts') => Object.freeze([...SHARED_INPUTS, `packages/native/crates/${rustOf(group).dir}`]);
+/**
+ * Every input of one group's build, as repository-relative folders and files (their `target/` left out): the shared
+ * ones, the group's crate, and what the group's entry adds (`inputs`: other crates and files it compiles in, BH11).
+ */
+export const buildInputs = (group = 'magic-prompts') => Object.freeze([...SHARED_INPUTS, `packages/native/crates/${rustOf(group).dir}`, ...(rustOf(group).inputs ?? [])]);
 export const BUILD_INPUTS = buildInputs('magic-prompts');
 export const BUILD_DEADLINE_MS = 20 * 60_000;
 /** One build at a time with two jobs (the machine's rule for heavy work). */

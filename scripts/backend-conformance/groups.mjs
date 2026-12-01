@@ -69,6 +69,21 @@ export const GROUPS = Object.freeze({
     // time inside) and its folders. The edge's, never the group's (rule edge-files).
     // A path ending in / stands for everything under it (the lock is written through a temporary file).
     edgeFiles: Object.freeze(['harness', 'harness/provider-recovery', 'harness/provider-recovery/']),
+    // Its Rust candidate (BH11): the route, the identity reader and the client path, on BH9's storage core. `inputs`:
+    // the crates and the ledger files it compiles in besides the shared ones (rust-candidate.mjs).
+    rust: Object.freeze({
+      crate: 'devryan-route-plans',
+      dir: 'route-plans',
+      inputs: Object.freeze([
+        'packages/native/crates/plans-store',
+        'packages/native/crates/js-layer',
+        'packages/harness-runtime/native/ledger-core/src/js',
+        'packages/harness-runtime/native/ledger/ledger-native/src/js.rs',
+        'packages/harness-runtime/native/ledger/ledger-io/src/fs.rs',
+        'packages/harness-runtime/native/ledger/ledger-io/src/path.rs',
+        'packages/harness-runtime/native/ledger/ledger-io/src/atomic.rs',
+      ]),
+    }),
   }),
 });
 
