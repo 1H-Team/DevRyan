@@ -36,7 +36,8 @@ fn hello_names_protocol_5_and_the_families_it_implements() {
     assert!(families.contains(&Json::str("event-pipeline")));
     assert!(families.contains(&Json::str("bootstrap")));
     assert!(families.contains(&Json::str("actionable-plan")) && families.contains(&Json::str("session-plan-selection")));
-    assert_eq!(families.len(), 55, "the 54 families of the port map and the toy");
+    assert!(families.contains(&Json::str("streaming")) && families.contains(&Json::str("notification-store")));
+    assert_eq!(families.len(), 60, "the 59 families of the port map and the toy");
     assert_eq!(lines[1], r#"{"id":2,"ok":true}"#);
 }
 
@@ -1381,14 +1382,13 @@ fn what_the_async_half_cannot_place_halts_the_case_unplaced() {
     // Package C8 places it: the module holds the port's promise a microtask later, and the case runs on.
     assert_eq!(answer(&lines[5]).get("halted"), Some(&Json::Null), "{}", lines[5]);
     // A call that came together with one that opened in a job (the settle opens in its promise's reaction): a settle
-    // there is delivered since package C9, any other input is still not placed.
+    // there is delivered since package C9, any other input since package C13 (inside that job; the ordering is
+    // `an_input_that_came_together_with_one_that_opened_in_a_job_runs_inside_that_job`).
     let held_settle = r#"{"id":6,"op":"step","unit":1,"step":{"input":{"kind":"settle","port":"abortExecutor","call":1,"outcome":"fulfilled","value":1,"immediate":0,"now":1000},"env":[],"bind":[],"hold":true}}"#;
     let together = r#"{"id":7,"op":"step","unit":1,"step":{"input":{"kind":"call","entry":"clearAbortGuard","args":["s"],"now":1000,"together":true},"env":[],"bind":[]}}"#;
     let requests = guard_case("[]", &[held_settle, together]);
     let lines = run(&requests.iter().map(String::as_str).collect::<Vec<_>>());
-    let halt = answer(&lines[6]).get("halted").cloned().unwrap();
-    assert_eq!(halt.text("check").as_deref(), Some("unplaced"));
-    assert!(halt.text("detail").unwrap().contains("opened in a job"), "{}", lines[6]);
+    assert_eq!(answer(&lines[6]).get("halted"), Some(&Json::Null), "{}", lines[6]);
 }
 
 /// A held entry whose promise settles in its own jobs, then the next input of the delivery (not together).
@@ -2220,4 +2220,98 @@ fn a_draw_of_a_plain_byte_array_reaches_the_family_as_bytes_and_its_effect_holds
         &short,
     ]);
     assert!(answer(&lines[3]).get("halted").is_some(), "{}", lines[3]);
+}
+
+// ---------------------------------------------------------------- an input together with one opened in a job (C13)
+
+fn open_integration() -> String {
+    let keys = [
+        "origin",
+        "canOpenBrowser",
+        "supportsBrowserPanel",
+        "openBrowserPanel",
+        "openExternal",
+        "imagesSkipped",
+        "openBlocked",
+    ];
+    let injected: Vec<String> = keys
+        .iter()
+        .map(|key| format!(r#"{{"entry":"createIntegrationUIEvents","arg":0,"key":"{key}","name":"{key}"}}"#))
+        .collect();
+    let names: Vec<String> = keys.iter().map(|key| format!(r#""{key}""#)).collect();
+    format!(
+        r#"{{"id":1,"op":"open","unit":1,"family":{{"name":"integration-ui-events","module":"/x/i.ts","state":null,"entries":[],"injected":[{}],"injectedNames":[{}],"wrapAnswers":[],"ports":[],"unordered":[]}},"plants":[]}}"#,
+        injected.join(","),
+        names.join(",")
+    )
+}
+
+#[test]
+fn an_input_that_came_together_with_one_that_opened_in_a_job_runs_inside_that_job() {
+    // integration-ui-events.test.ts's popup retry, recorded, then once more: the second external open answers `false`
+    // (held) and the retry callback came together with that answer. The answer opens in its promise's first reaction,
+    // a job; the callback is delivered inside that job (engine-ts.mjs `scheduleNext` → `deliverMember`), so its port
+    // calls come before `open`'s continuation, which reports the blocked popup. Were the callback left until the engine
+    // ran out, `openBlocked` would come first, which the group's env does not hold there: the case would halt.
+    let deps = [
+        "origin",
+        "canOpenBrowser",
+        "supportsBrowserPanel",
+        "openBrowserPanel",
+        "openExternal",
+        "imagesSkipped",
+        "openBlocked",
+    ]
+    .iter()
+    .enumerate()
+    .map(|(at, key)| format!(r#""{key}":{{"$dr":"id","n":{},"value":{{"$dr":"function","name":"{key}"}}}}"#, at + 2))
+    .collect::<Vec<_>>()
+    .join(",");
+    let event = r#"{"$dr":"id","n":9,"value":{"type":"devryan:integration","properties":{"$dr":"id","n":10,"value":{"directory":"/repo","sessionID":"ses_one","eventID":"12345678-1234-1234-1234-123456789abc","kind":"interview-open","path":"/api/devryan/interviews/aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa/interview/interview_1"}}}}"#;
+    let url = "https://devryan.test/api/devryan/interviews/aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa/interview/interview_1";
+    let retry = r#"{"$dr":"id","n":11,"value":{"$dr":"function","name":""}}"#;
+    let reopen = |first: u32| {
+        format!(
+            r#"{{"kind":"port","port":"canOpenBrowser","call":{first},"answer":true}},{{"kind":"port","port":"supportsBrowserPanel","call":{},"answer":false}},{{"kind":"port","port":"openExternal","call":{},"answer":{{"$dr":"promise"}}}}"#,
+            first + 1,
+            first + 2
+        )
+    };
+    let lines = run(&[
+        &open_integration(),
+        r#"{"id":2,"op":"case","unit":1}"#,
+        &format!(
+            r#"{{"id":3,"op":"step","unit":1,"step":{{"input":{{"kind":"call","entry":"createIntegrationUIEvents","args":[{{"$dr":"id","n":1,"value":{{{deps}}}}}],"now":1}},"env":[],"bind":[{{"slot":"returns","path":[],"name":"createIntegrationUIEvents#1"}}],"hold":true}}}}"#
+        ),
+        &format!(
+            r#"{{"id":4,"op":"step","unit":1,"step":{{"input":{{"kind":"call","entry":"createIntegrationUIEvents#1.handle","args":["/repo",{event}],"now":1,"together":true}},"env":[{{"kind":"port","port":"origin","call":1,"answer":"https://devryan.test"}},{}],"bind":[],"hold":true}}}}"#,
+            reopen(2)
+        ),
+        r#"{"id":5,"op":"step","unit":1,"step":{"input":{"kind":"settle","now":1,"port":"openExternal","call":4,"outcome":"fulfilled","immediate":0,"value":false},"env":[{"kind":"port","port":"openBlocked","call":5,"answer":{"$dr":"undefined"}}],"bind":[{"slot":"effects.4.args","path":[1],"n":11}]}}"#,
+        &format!(
+            r#"{{"id":6,"op":"step","unit":1,"step":{{"input":{{"kind":"callback","args":[],"now":1,"port":"openBlocked:1","target":{retry}}},"env":[{}],"bind":[]}}}}"#,
+            reopen(6)
+        ),
+        r#"{"id":7,"op":"step","unit":1,"step":{"input":{"kind":"settle","now":1,"port":"openExternal","call":8,"outcome":"fulfilled","immediate":0,"value":false},"env":[],"bind":[],"hold":true}}"#,
+        &format!(
+            r#"{{"id":8,"op":"step","unit":1,"step":{{"input":{{"kind":"callback","args":[],"now":1,"port":"openBlocked:1","target":{retry},"together":true}},"env":[{},{{"kind":"port","port":"openBlocked","call":12,"answer":{{"$dr":"undefined"}}}}],"bind":[]}}}}"#,
+            reopen(9)
+        ),
+        r#"{"id":9,"op":"end","unit":1}"#,
+    ]);
+    for line in &lines[2..8] {
+        assert_eq!(answer(line).get("halted"), Some(&Json::Null), "{line}");
+    }
+    let replayed = replayed_of(&lines[8]);
+    assert_eq!(replayed.get("halt"), Some(&Json::Null), "{}", lines[8]);
+    let groups = replayed.get("groups").and_then(Json::as_array).unwrap();
+    let last = effects_in(&replayed, groups.len() - 1);
+    let ports: Vec<String> = last.iter().map(|effect| effect.text("port").unwrap_or_default()).collect();
+    assert_eq!(
+        ports,
+        ["canOpenBrowser", "supportsBrowserPanel", "openExternal", "openBlocked"],
+        "{}",
+        text(&Json::Array(last.clone()))
+    );
+    assert_eq!(last[2].get("args").map(text).as_deref(), Some(format!(r#"["{url}"]"#).as_str()));
 }

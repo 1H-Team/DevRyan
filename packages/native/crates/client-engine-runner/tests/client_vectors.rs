@@ -55,7 +55,13 @@
 //! check), `subtask-agent` (the caller's parts reader), `reconnect-recovery`
 //! (the abort guard's module port, the clock) and `client-message-id`
 //! (module bindings seeded before the case, the clock and a
-//! `crypto.getRandomValues` draw).
+//! `crypto.getRandomValues` draw). Nor do the five families of package C13:
+//! `streaming` and `notification-store` are stores (the latter with module
+//! bindings, a port and clock reads), `pending-part-deltas` changes the
+//! caller's Maps (drafts) against the clock and logs through the debug port,
+//! and `provider-catalog-recovery` and `integration-ui-events` hand out
+//! functions whose calls are port effects of their injected dependencies,
+//! answered by promises.
 //!
 //! The six pure families of package C11 and the thirteen of package C12
 //! (`RECORDINGS_ONLY`) have no vectors yet: their generators belong in the harness's family generators
@@ -191,6 +197,11 @@ const WITHOUT_VECTORS: &[&str] = &[
     "subtask-agent",
     "reconnect-recovery",
     "client-message-id",
+    "streaming",
+    "pending-part-deltas",
+    "provider-catalog-recovery",
+    "integration-ui-events",
+    "notification-store",
 ];
 
 /// Pure families with no vectors yet (packages C11, C12): judged on the product recordings only, until the harness has

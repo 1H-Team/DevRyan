@@ -90,7 +90,7 @@ fn listed(code: &Value, list: &[&str]) -> bool {
 }
 
 /// `describeSessionFailure(error)`: the code and the message.
-fn describe_session_failure(error: &Value) -> Js<(String, String)> {
+pub(crate) fn describe_session_failure(error: &Value) -> Js<(String, String)> {
     let done = |code: &str, message: &str| Ok((code.to_owned(), message.to_owned()));
     if is_session_cancellation(error) && !plant::on("session-failure-cancellation-ignored") {
         return done("session_cancelled", "Request cancelled.");

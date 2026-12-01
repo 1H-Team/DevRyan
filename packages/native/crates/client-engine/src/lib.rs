@@ -1,5 +1,5 @@
 //! The client state engine of `packages/ui/src/sync`, ported to Rust family
-//! by family (refactor program plan file 29, packages C1 to C12), behind the
+//! by family (refactor program plan file 29, packages C1 to C13), behind the
 //! client conformance harness (`scripts/client-conformance/`,
 //! docs/TESTING.md). **Nothing in the product calls, bundles or ships it.**
 //!

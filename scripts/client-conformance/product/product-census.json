@@ -338,6 +338,61 @@
       "family": "session-children",
       "export": "SESSION_CHILDREN_FETCH_TTL_MS",
       "reason": "a constant: no entry can exercise it (tests and callers read it; the module's own uses of it are inlined and judged through the entries that read it)"
+    },
+    {
+      "family": "streaming",
+      "export": "COMPLETED_STREAM_STATE_TTL_MS",
+      "reason": "a constant: no entry can exercise it (tests read it; the module's own uses of it are inlined and judged through the entries that read it)"
+    },
+    {
+      "family": "streaming",
+      "export": "MAX_COMPLETED_STREAM_STATES",
+      "reason": "a constant: no entry can exercise it (tests read it; the module's own uses of it are inlined and judged through the entries that read it)"
+    },
+    {
+      "family": "integration-ui-events",
+      "export": "IMAGES_SKIPPED_MESSAGE",
+      "reason": "a constant: no entry can exercise it (tests read it; the module's own uses of it are inlined and judged through the entries that read it)"
+    },
+    {
+      "family": "pending-part-deltas",
+      "export": "applyPendingPartDeltasToState",
+      "reason": "no test calls it: a coverage gap of the product's tests, listed for the owner in the C13 report (it needs a test, not a waiver of the harness); sync-context calls it, and its judged sibling applyPendingPartDeltasToParts holds its logic"
+    },
+    {
+      "family": "pending-part-deltas",
+      "export": "readPendingPartDeltaFromEvent",
+      "reason": "no test calls it: a coverage gap of the product's tests, listed for the owner in the C13 report (it needs a test, not a waiver of the harness); sync-context calls it"
+    },
+    {
+      "family": "notification-store",
+      "export": "hasUnresolvedSessionError",
+      "reason": "no test calls it itself: reconcileSessionFailureNotifications calls it first in each of its judged cases, inline in that chain (the memo is this family's module state, recorded and seeded)"
+    },
+    {
+      "family": "notification-store",
+      "export": "markSessionCompletionsViewed",
+      "reason": "no test calls it: a coverage gap of the product's tests, listed for the owner in the C13 report (it needs a test, not a waiver of the harness)"
+    },
+    {
+      "family": "notification-store",
+      "export": "useNotificationStore.markProjectViewed",
+      "reason": "no test calls it: a coverage gap of the product's tests, listed for the owner in the C13 report (it needs a test, not a waiver of the harness)"
+    },
+    {
+      "family": "notification-store",
+      "export": "useNotificationStore.markSessionCompletionsViewed",
+      "reason": "no test calls it: a coverage gap of the product's tests, listed for the owner in the C13 report (it needs a test, not a waiver of the harness)"
+    },
+    {
+      "family": "notification-store",
+      "export": "useNotificationStore.markSessionViewed",
+      "reason": "the test calls it only through the export of the same name (useNotificationStore.getState().<action>), whose judged cases run it inline in their chain; no test calls the action itself"
+    },
+    {
+      "family": "notification-store",
+      "export": "useNotificationStore.markSessionsViewed",
+      "reason": "the test calls it only through the export of the same name (useNotificationStore.getState().<action>), whose judged cases run it inline in their chain; no test calls the action itself"
     }
   ],
   "eventTypes": [],
@@ -2215,13 +2270,6 @@
       "reason": "this family's code runs with no step open: as the continuation of a call that engine code no family maps made into it (after an await or on a timer, once the passed-through call had returned), or reading its port while its module loads; mapping the caller records it as that caller's step (package C0e)"
     },
     {
-      "file": "packages/ui/src/sync/streaming.test.ts",
-      "test": "settles a tracked stream when bootstrap authoritatively materializes idle",
-      "flag": "port-no-line",
-      "family": "bootstrap",
-      "reason": "the test calls the streaming store's settleStreamingSessions itself, which is a port of the bootstrap, while the bootstrap has no step in the case: the case has a line for the bootstrap with no step in it"
-    },
-    {
       "file": "packages/ui/src/sync/sync-context.plan-lifecycle.test.ts",
       "tests": [
         "applies an older meaningful title projection without rolling newer session fields back",
@@ -2903,6 +2951,564 @@
       "flag": "outside-chain",
       "family": "session-children",
       "reason": "the port map inlines ensureSessionChildrenFetch (it keeps the module's promise in the caller's cache Map, which no replayer rebuilds in a later call's argument), so its .then and .catch continuations, which write that cache, run with no step open; recording them needs the harness to rebuild a promise inside an argument first (package C12 report)"
+    },
+    {
+      "file": "packages/ui/src/components/chat/ManagedTaskReadiness.test.tsx",
+      "test": "hooks after 0 tests",
+      "flag": "outside-chain",
+      "family": "notification-store",
+      "reason": "while the test file loads (the hooks before its first test), notification-store's module loads: it creates the store, takes its safe storage and reads the persisted completions with no case open, so what it does is no step of any input (package C13)"
+    },
+    {
+      "file": "packages/ui/src/components/chat/MobileSessionStatusBar.mounted.test.tsx",
+      "test": "mounted mobile indicator changes from error to completed without marking errors read",
+      "flag": "global-defined:document",
+      "family": "notification-store",
+      "reason": "the test's DOM setup defines document and window as data properties the recorder did not wrap, so what engine code does through them is not recorded; package C0f records reads of these globals and their members when a test assigns them, not when it defines them, so recording them needs the test to assign them (a tests-only change); the file is recorded since package C13 mapped notification-store, which its component reads"
+    },
+    {
+      "file": "packages/ui/src/components/chat/MobileSessionStatusBar.mounted.test.tsx",
+      "test": "mounted mobile indicator changes from error to completed without marking errors read",
+      "flag": "global-defined:window",
+      "family": "notification-store",
+      "reason": "the test's DOM setup defines document and window as data properties the recorder did not wrap, so what engine code does through them is not recorded; package C0f records reads of these globals and their members when a test assigns them, not when it defines them, so recording them needs the test to assign them (a tests-only change); the file is recorded since package C13 mapped notification-store, which its component reads"
+    },
+    {
+      "file": "packages/ui/src/components/chat/MobileSessionStatusBar.mounted.test.tsx",
+      "test": "hooks after 0 tests",
+      "flag": "outside-chain",
+      "family": "notification-store",
+      "reason": "while the test file loads (the hooks before its first test), notification-store's module loads: it creates the store, takes its safe storage and reads the persisted completions with no case open, so what it does is no step of any input (package C13)"
+    },
+    {
+      "file": "packages/ui/src/components/chat/SessionCreationStatus.test.tsx",
+      "test": "hooks after 0 tests",
+      "flag": "outside-chain",
+      "family": "notification-store",
+      "reason": "while the test file loads (the hooks before its first test), notification-store's module loads: it creates the store, takes its safe storage and reads the persisted completions with no case open, so what it does is no step of any input (package C13)"
+    },
+    {
+      "file": "packages/ui/src/components/chat/SessionFailureNotice.test.tsx",
+      "tests": [
+        "a durable unsupported-provider failure is visible when the original event was missed",
+        "a rate-limited failure shows the provider reset time and persists it without the raw message",
+        "a recovery ownership failure stays actionable after bounded persistence",
+        "a viewed failure without an assistant stays visible, persists safely, and clears only on newer completion",
+        "an expired provider sign-in says how to fix it and persists only its code",
+        "explicit user cancellation is not presented as a failed request"
+      ],
+      "flag": "global-defined:document",
+      "family": "event-pipeline",
+      "reason": "the test's DOM setup defines document and window as data properties the recorder did not wrap, so what engine code does through them is not recorded; package C0f records reads of these globals and their members when a test assigns them, not when it defines them, so recording them needs the test to assign them (a tests-only change); the file is recorded since package C13 mapped notification-store, which its component reads"
+    },
+    {
+      "file": "packages/ui/src/components/chat/SessionFailureNotice.test.tsx",
+      "tests": [
+        "a durable unsupported-provider failure is visible when the original event was missed",
+        "a rate-limited failure shows the provider reset time and persists it without the raw message",
+        "a recovery ownership failure stays actionable after bounded persistence",
+        "a viewed failure without an assistant stays visible, persists safely, and clears only on newer completion",
+        "an expired provider sign-in says how to fix it and persists only its code",
+        "explicit user cancellation is not presented as a failed request"
+      ],
+      "flag": "global-defined:document",
+      "family": "notification-store",
+      "reason": "the test's DOM setup defines document and window as data properties the recorder did not wrap, so what engine code does through them is not recorded; package C0f records reads of these globals and their members when a test assigns them, not when it defines them, so recording them needs the test to assign them (a tests-only change); the file is recorded since package C13 mapped notification-store, which its component reads"
+    },
+    {
+      "file": "packages/ui/src/components/chat/SessionFailureNotice.test.tsx",
+      "tests": [
+        "a rate-limited failure shows the provider reset time and persists it without the raw message",
+        "a recovery ownership failure stays actionable after bounded persistence",
+        "a viewed failure without an assistant stays visible, persists safely, and clears only on newer completion",
+        "an expired provider sign-in says how to fix it and persists only its code",
+        "explicit user cancellation is not presented as a failed request"
+      ],
+      "flag": "global-defined:document",
+      "family": "session-creation",
+      "reason": "the test's DOM setup defines document and window as data properties the recorder did not wrap, so what engine code does through them is not recorded; package C0f records reads of these globals and their members when a test assigns them, not when it defines them, so recording them needs the test to assign them (a tests-only change); the file is recorded since package C13 mapped notification-store, which its component reads"
+    },
+    {
+      "file": "packages/ui/src/components/chat/SessionFailureNotice.test.tsx",
+      "tests": [
+        "a durable unsupported-provider failure is visible when the original event was missed",
+        "a rate-limited failure shows the provider reset time and persists it without the raw message",
+        "a recovery ownership failure stays actionable after bounded persistence",
+        "a viewed failure without an assistant stays visible, persists safely, and clears only on newer completion",
+        "an expired provider sign-in says how to fix it and persists only its code",
+        "explicit user cancellation is not presented as a failed request"
+      ],
+      "flag": "global-defined:window",
+      "family": "event-pipeline",
+      "reason": "the test's DOM setup defines document and window as data properties the recorder did not wrap, so what engine code does through them is not recorded; package C0f records reads of these globals and their members when a test assigns them, not when it defines them, so recording them needs the test to assign them (a tests-only change); the file is recorded since package C13 mapped notification-store, which its component reads"
+    },
+    {
+      "file": "packages/ui/src/components/chat/SessionFailureNotice.test.tsx",
+      "tests": [
+        "a durable unsupported-provider failure is visible when the original event was missed",
+        "a rate-limited failure shows the provider reset time and persists it without the raw message",
+        "a recovery ownership failure stays actionable after bounded persistence",
+        "a viewed failure without an assistant stays visible, persists safely, and clears only on newer completion",
+        "an expired provider sign-in says how to fix it and persists only its code",
+        "explicit user cancellation is not presented as a failed request"
+      ],
+      "flag": "global-defined:window",
+      "family": "notification-store",
+      "reason": "the test's DOM setup defines document and window as data properties the recorder did not wrap, so what engine code does through them is not recorded; package C0f records reads of these globals and their members when a test assigns them, not when it defines them, so recording them needs the test to assign them (a tests-only change); the file is recorded since package C13 mapped notification-store, which its component reads"
+    },
+    {
+      "file": "packages/ui/src/components/chat/SessionFailureNotice.test.tsx",
+      "tests": [
+        "a rate-limited failure shows the provider reset time and persists it without the raw message",
+        "a recovery ownership failure stays actionable after bounded persistence",
+        "a viewed failure without an assistant stays visible, persists safely, and clears only on newer completion",
+        "an expired provider sign-in says how to fix it and persists only its code",
+        "explicit user cancellation is not presented as a failed request"
+      ],
+      "flag": "global-defined:window",
+      "family": "session-creation",
+      "reason": "the test's DOM setup defines document and window as data properties the recorder did not wrap, so what engine code does through them is not recorded; package C0f records reads of these globals and their members when a test assigns them, not when it defines them, so recording them needs the test to assign them (a tests-only change); the file is recorded since package C13 mapped notification-store, which its component reads"
+    },
+    {
+      "file": "packages/ui/src/components/chat/SessionFailureNotice.test.tsx",
+      "test": "hooks after 0 tests",
+      "flag": "outside-chain",
+      "family": "notification-store",
+      "reason": "while the test file loads (the hooks before its first test), notification-store's module loads: it creates the store, takes its safe storage and reads the persisted completions with no case open, so what it does is no step of any input (package C13)"
+    },
+    {
+      "file": "packages/ui/src/components/chat/SessionFailureNotice.test.tsx",
+      "tests": [
+        "a durable unsupported-provider failure is visible when the original event was missed",
+        "a rate-limited failure shows the provider reset time and persists it without the raw message",
+        "a recovery ownership failure stays actionable after bounded persistence",
+        "a viewed failure without an assistant stays visible, persists safely, and clears only on newer completion",
+        "an expired provider sign-in says how to fix it and persists only its code",
+        "explicit user cancellation is not presented as a failed request"
+      ],
+      "flag": "port-no-line",
+      "family": "event-pipeline",
+      "reason": "test code (by the stack) calls one of the pipeline's ports itself (the API client opencodeClient, which component and store tests drive and stub, the session event bus, the primary recovery store, the stream counters, syncDebug or the retention signal) while the pipeline has no step in the case: the case gets a line for the pipeline with no step in it (a closure of the pipeline whose frame a tail call removed would look the same), so there is nothing of the pipeline to replay"
+    },
+    {
+      "file": "packages/ui/src/components/chat/SessionFailureNotice.test.tsx",
+      "tests": [
+        "a rate-limited failure shows the provider reset time and persists it without the raw message",
+        "a recovery ownership failure stays actionable after bounded persistence",
+        "a viewed failure without an assistant stays visible, persists safely, and clears only on newer completion",
+        "an expired provider sign-in says how to fix it and persists only its code",
+        "explicit user cancellation is not presented as a failed request"
+      ],
+      "flag": "port-no-line",
+      "family": "session-creation",
+      "reason": "the test calls a port of this family itself (getStoragePrincipal or getSafeStorage, to prepare or restore the storage principal) while the family has no step in the case; the recorder cannot tell that from a closure of the family whose frame a tail call removed (package C0e)"
+    },
+    {
+      "file": "packages/ui/src/components/chat/draftAwareAgentChange.test.ts",
+      "test": "hooks after 0 tests",
+      "flag": "outside-chain",
+      "family": "notification-store",
+      "reason": "while the test file loads (the hooks before its first test), notification-store's module loads: it creates the store, takes its safe storage and reads the persisted completions with no case open, so what it does is no step of any input (package C13)"
+    },
+    {
+      "file": "packages/ui/src/components/chat/mobileLayoutRefinement.test.tsx",
+      "test": "hooks after 0 tests",
+      "flag": "outside-chain",
+      "family": "notification-store",
+      "reason": "while the test file loads (the hooks before its first test), notification-store's module loads: it creates the store, takes its safe storage and reads the persisted completions with no case open, so what it does is no step of any input (package C13)"
+    },
+    {
+      "file": "packages/ui/src/components/chat/queuedSend.test.ts",
+      "test": "hooks after 0 tests",
+      "flag": "outside-chain",
+      "family": "notification-store",
+      "reason": "while the test file loads (the hooks before its first test), notification-store's module loads: it creates the store, takes its safe storage and reads the persisted completions with no case open, so what it does is no step of any input (package C13)"
+    },
+    {
+      "file": "packages/ui/src/components/views/planSend.test.ts",
+      "test": "hooks after 0 tests",
+      "flag": "outside-chain",
+      "family": "notification-store",
+      "reason": "while the test file loads (the hooks before its first test), notification-store's module loads: it creates the store, takes its safe storage and reads the persisted completions with no case open, so what it does is no step of any input (package C13)"
+    },
+    {
+      "file": "packages/ui/src/hooks/useQueuedMessageAutoSend.plan-selection.test.tsx",
+      "test": "hooks after 0 tests",
+      "flag": "outside-chain",
+      "family": "notification-store",
+      "reason": "while the test file loads (the hooks before its first test), notification-store's module loads: it creates the store, takes its safe storage and reads the persisted completions with no case open, so what it does is no step of any input (package C13)"
+    },
+    {
+      "file": "packages/ui/src/stores/useAgentsStore.reconciliation.test.ts",
+      "test": "hooks after 0 tests",
+      "flag": "outside-chain",
+      "family": "notification-store",
+      "reason": "while the test file loads (the hooks before its first test), notification-store's module loads: it creates the store, takes its safe storage and reads the persisted completions with no case open, so what it does is no step of any input (package C13)"
+    },
+    {
+      "file": "packages/ui/src/stores/useAgentsStore.test.ts",
+      "test": "hooks after 0 tests",
+      "flag": "outside-chain",
+      "family": "notification-store",
+      "reason": "while the test file loads (the hooks before its first test), notification-store's module loads: it creates the store, takes its safe storage and reads the persisted completions with no case open, so what it does is no step of any input (package C13)"
+    },
+    {
+      "file": "packages/ui/src/stores/useConfigStore.bootstrap-status.test.ts",
+      "test": "hooks after 0 tests",
+      "flag": "outside-chain",
+      "family": "notification-store",
+      "reason": "while the test file loads (the hooks before its first test), notification-store's module loads: it creates the store, takes its safe storage and reads the persisted completions with no case open, so what it does is no step of any input (package C13)"
+    },
+    {
+      "file": "packages/ui/src/stores/useConfigStore.default-agent.test.ts",
+      "test": "hooks after 0 tests",
+      "flag": "outside-chain",
+      "family": "notification-store",
+      "reason": "while the test file loads (the hooks before its first test), notification-store's module loads: it creates the store, takes its safe storage and reads the persisted completions with no case open, so what it does is no step of any input (package C13)"
+    },
+    {
+      "file": "packages/ui/src/sync/__tests__/session-switch-resync.test.ts",
+      "test": "hooks after 0 tests",
+      "flag": "outside-chain",
+      "family": "notification-store",
+      "reason": "while the test file loads (the hooks before its first test), notification-store's module loads: it creates the store, takes its safe storage and reads the persisted completions with no case open, so what it does is no step of any input (package C13)"
+    },
+    {
+      "file": "packages/ui/src/sync/__tests__/session-switch-resync.test.ts",
+      "tests": [
+        "defers lifecycle detection when the status snapshot fetch fails",
+        "does not duplicate a completion notification already recorded for the message",
+        "does not reapply a reconnect status snapshot over a later live event",
+        "does not resurface completions for sessions never observed busy by this client",
+        "foreground recovery replaces a stale completed snapshot and restores the proposed plan lifecycle",
+        "marks a background session's missed completion as unread after gap recovery",
+        "preserves a projected title when reconnect materialization still returns a placeholder",
+        "restores a background session's proposed-plan indicator after gap recovery",
+        "resyncs an explicitly targeted session even when reconnect heuristics have no candidates",
+        "suppresses the unread completion for a session viewed in a chat surface"
+      ],
+      "flag": "state-moved",
+      "family": "notification-store",
+      "reason": "code that is no step of this family changes its state while the test runs: engine code no family maps yet (sync-context, session actions, the session UI store, the message loader) calls one of its entries (appendNotification, markSessionViewed, reconcileSessionFailureNotifications, updateStreamingState, settleStreamingSessions) and leaves the store changed; mapping that code (research file 34, C15 and C17) makes those calls its steps (package C13)"
+    },
+    {
+      "file": "packages/ui/src/sync/bootstrap-session-list.test.ts",
+      "test": "late responses from a cancelled directory cannot finish or replace state",
+      "flag": "released",
+      "family": "streaming",
+      "reason": "the test aborts the AbortController it handed bootstrapDirectory and releases a held answer: the bootstrap code that the abort and the release resume calls settleStreamingSessions (the bootstrap's port, this family's entry) from a continuation test code released, which is no input of this family (package C13)"
+    },
+    {
+      "file": "packages/ui/src/sync/context-usage-projection.test.ts",
+      "test": "hooks after 0 tests",
+      "flag": "outside-chain",
+      "family": "notification-store",
+      "reason": "while the test file loads (the hooks before its first test), notification-store's module loads: it creates the store, takes its safe storage and reads the persisted completions with no case open, so what it does is no step of any input (package C13)"
+    },
+    {
+      "file": "packages/ui/src/sync/input-subscription.mounted.test.tsx",
+      "test": "hooks after 0 tests",
+      "flag": "outside-chain",
+      "family": "notification-store",
+      "reason": "while the test file loads (the hooks before its first test), notification-store's module loads: it creates the store, takes its safe storage and reads the persisted completions with no case open, so what it does is no step of any input (package C13)"
+    },
+    {
+      "file": "packages/ui/src/sync/managed-orchestration-idle-recovery.test.ts",
+      "test": "hooks after 0 tests",
+      "flag": "outside-chain",
+      "family": "notification-store",
+      "reason": "while the test file loads (the hooks before its first test), notification-store's module loads: it creates the store, takes its safe storage and reads the persisted completions with no case open, so what it does is no step of any input (package C13)"
+    },
+    {
+      "file": "packages/ui/src/sync/notification-store.test.ts",
+      "test": "hooks after 0 tests",
+      "flag": "outside-chain",
+      "family": "notification-store",
+      "reason": "while the test file loads (the hooks before its first test), notification-store's module loads: it creates the store, takes its safe storage and reads the persisted completions with no case open, so what it does is no step of any input (package C13)"
+    },
+    {
+      "file": "packages/ui/src/sync/send-config.test.ts",
+      "test": "hooks after 0 tests",
+      "flag": "outside-chain",
+      "family": "notification-store",
+      "reason": "while the test file loads (the hooks before its first test), notification-store's module loads: it creates the store, takes its safe storage and reads the persisted completions with no case open, so what it does is no step of any input (package C13)"
+    },
+    {
+      "file": "packages/ui/src/sync/session-create-error.test.ts",
+      "test": "hooks after 0 tests",
+      "flag": "outside-chain",
+      "family": "notification-store",
+      "reason": "while the test file loads (the hooks before its first test), notification-store's module loads: it creates the store, takes its safe storage and reads the persisted completions with no case open, so what it does is no step of any input (package C13)"
+    },
+    {
+      "file": "packages/ui/src/sync/session-history.test.ts",
+      "test": "hooks after 0 tests",
+      "flag": "outside-chain",
+      "family": "notification-store",
+      "reason": "while the test file loads (the hooks before its first test), notification-store's module loads: it creates the store, takes its safe storage and reads the persisted completions with no case open, so what it does is no step of any input (package C13)"
+    },
+    {
+      "file": "packages/ui/src/sync/session-history.viewed-trim.test.ts",
+      "test": "hooks after 0 tests",
+      "flag": "outside-chain",
+      "family": "notification-store",
+      "reason": "while the test file loads (the hooks before its first test), notification-store's module loads: it creates the store, takes its safe storage and reads the persisted completions with no case open, so what it does is no step of any input (package C13)"
+    },
+    {
+      "file": "packages/ui/src/sync/session-message-loader.plan-selection.test.ts",
+      "test": "hooks after 0 tests",
+      "flag": "outside-chain",
+      "family": "notification-store",
+      "reason": "while the test file loads (the hooks before its first test), notification-store's module loads: it creates the store, takes its safe storage and reads the persisted completions with no case open, so what it does is no step of any input (package C13)"
+    },
+    {
+      "file": "packages/ui/src/sync/session-message-loader.test.ts",
+      "test": "hooks after 0 tests",
+      "flag": "outside-chain",
+      "family": "notification-store",
+      "reason": "while the test file loads (the hooks before its first test), notification-store's module loads: it creates the store, takes its safe storage and reads the persisted completions with no case open, so what it does is no step of any input (package C13)"
+    },
+    {
+      "file": "packages/ui/src/sync/session-message-loader.test.ts",
+      "test": "canonical hydration clears an older failure without accepting an optimistic retry",
+      "flag": "state-moved",
+      "family": "notification-store",
+      "reason": "code that is no step of this family changes its state while the test runs: engine code no family maps yet (sync-context, session actions, the session UI store, the message loader) calls one of its entries (appendNotification, markSessionViewed, reconcileSessionFailureNotifications, updateStreamingState, settleStreamingSessions) and leaves the store changed; mapping that code (research file 34, C15 and C17) makes those calls its steps (package C13)"
+    },
+    {
+      "file": "packages/ui/src/sync/session-message-loader.tool-output.test.ts",
+      "test": "hooks after 0 tests",
+      "flag": "outside-chain",
+      "family": "notification-store",
+      "reason": "while the test file loads (the hooks before its first test), notification-store's module loads: it creates the store, takes its safe storage and reads the persisted completions with no case open, so what it does is no step of any input (package C13)"
+    },
+    {
+      "file": "packages/ui/src/sync/session-message-records.test.ts",
+      "test": "hooks after 0 tests",
+      "flag": "outside-chain",
+      "family": "notification-store",
+      "reason": "while the test file loads (the hooks before its first test), notification-store's module loads: it creates the store, takes its safe storage and reads the persisted completions with no case open, so what it does is no step of any input (package C13)"
+    },
+    {
+      "file": "packages/ui/src/sync/session-presentation.integration.test.js",
+      "test": "hooks after 0 tests",
+      "flag": "outside-chain",
+      "family": "notification-store",
+      "reason": "while the test file loads (the hooks before its first test), notification-store's module loads: it creates the store, takes its safe storage and reads the persisted completions with no case open, so what it does is no step of any input (package C13)"
+    },
+    {
+      "file": "packages/ui/src/sync/session-ui-store.context-usage.test.ts",
+      "test": "hooks after 0 tests",
+      "flag": "outside-chain",
+      "family": "notification-store",
+      "reason": "while the test file loads (the hooks before its first test), notification-store's module loads: it creates the store, takes its safe storage and reads the persisted completions with no case open, so what it does is no step of any input (package C13)"
+    },
+    {
+      "file": "packages/ui/src/sync/session-ui-store.retention.test.ts",
+      "test": "hooks after 0 tests",
+      "flag": "outside-chain",
+      "family": "notification-store",
+      "reason": "while the test file loads (the hooks before its first test), notification-store's module loads: it creates the store, takes its safe storage and reads the persisted completions with no case open, so what it does is no step of any input (package C13)"
+    },
+    {
+      "file": "packages/ui/src/sync/session-ui-store.send.test.ts",
+      "test": "hooks after 0 tests",
+      "flag": "outside-chain",
+      "family": "notification-store",
+      "reason": "while the test file loads (the hooks before its first test), notification-store's module loads: it creates the store, takes its safe storage and reads the persisted completions with no case open, so what it does is no step of any input (package C13)"
+    },
+    {
+      "file": "packages/ui/src/sync/session-ui-store.send.test.ts",
+      "test": "selecting a session synchronously marks root and descendant completion notifications read",
+      "flag": "state-moved",
+      "family": "notification-store",
+      "reason": "code that is no step of this family changes its state while the test runs: engine code no family maps yet (sync-context, session actions, the session UI store, the message loader) calls one of its entries (appendNotification, markSessionViewed, reconcileSessionFailureNotifications, updateStreamingState, settleStreamingSessions) and leaves the store changed; mapping that code (research file 34, C15 and C17) makes those calls its steps (package C13)"
+    },
+    {
+      "file": "packages/ui/src/sync/session-ui-store.stopping.test.ts",
+      "test": "hooks after 0 tests",
+      "flag": "outside-chain",
+      "family": "notification-store",
+      "reason": "while the test file loads (the hooks before its first test), notification-store's module loads: it creates the store, takes its safe storage and reads the persisted completions with no case open, so what it does is no step of any input (package C13)"
+    },
+    {
+      "file": "packages/ui/src/sync/session-ui-store.test.js",
+      "test": "hooks after 0 tests",
+      "flag": "outside-chain",
+      "family": "notification-store",
+      "reason": "while the test file loads (the hooks before its first test), notification-store's module loads: it creates the store, takes its safe storage and reads the persisted completions with no case open, so what it does is no step of any input (package C13)"
+    },
+    {
+      "file": "packages/ui/src/sync/sync-context.plan-lifecycle.test.ts",
+      "test": "hooks after 0 tests",
+      "flag": "outside-chain",
+      "family": "notification-store",
+      "reason": "while the test file loads (the hooks before its first test), notification-store's module loads: it creates the store, takes its safe storage and reads the persisted completions with no case open, so what it does is no step of any input (package C13)"
+    },
+    {
+      "file": "packages/ui/src/sync/sync-context.plan-lifecycle.test.ts",
+      "tests": [
+        "applies an older meaningful title projection without rolling newer session fields back",
+        "cancels late plan lifecycle restoration for a deleted session",
+        "clears only the currently selected session when authoritative deletion arrives",
+        "clears only the deleted session from persisted context state",
+        "clears only the deleted session's persisted queued prompts",
+        "clears per-session selections when an authoritative delete event lands",
+        "deletes a session from every initialized child store despite a wrong event directory",
+        "does not restore deleted messages from late snapshot materialization",
+        "does not restore deleted messages from late unexpected-abort reconciliation",
+        "does not resurrect a deleted session from late blocking-request materialization",
+        "does not supersede errors after deleted",
+        "late proof cannot restore unread completion after deleted",
+        "lets an event older by updated advance lifecycle facts in the store and snapshot replay",
+        "mirrors inactive-directory session lifecycle without allocating a child store",
+        "preserves completion notification and settlement when a session is archived",
+        "preserves session UI ownership when a session is archived",
+        "removes only the deleted session's persisted composer text and mentions",
+        "retires an exact abort-retry guard only on permanent deletion",
+        "retires exact session UI ownership when authoritative deletion arrives",
+        "retires notifications and pending completion settlement only after authoritative deletion",
+        "retires permission auto-accept only after authoritative deletion",
+        "treats empty session snapshots as authoritative while replaying concurrent lifecycle events"
+      ],
+      "flag": "outside-chain",
+      "family": "notification-store",
+      "reason": "this family's code runs with no step open: sync-context, which no family maps, calls it in the continuation of an event or a request it handled (after an await or on a timer, once the passed-through call had returned); mapping sync-context (research file 34, C17) records it as that caller's step (package C13)"
+    },
+    {
+      "file": "packages/ui/src/sync/sync-context.plan-lifecycle.test.ts",
+      "tests": [
+        "applies an older meaningful title projection without rolling newer session fields back",
+        "cancels late plan lifecycle restoration for a deleted session",
+        "clears only the currently selected session when authoritative deletion arrives",
+        "clears only the deleted session from persisted context state",
+        "clears only the deleted session's persisted queued prompts",
+        "clears per-session selections when an authoritative delete event lands",
+        "deletes a session from every initialized child store despite a wrong event directory",
+        "does not restore deleted messages from late snapshot materialization",
+        "does not restore deleted messages from late unexpected-abort reconciliation",
+        "does not resurrect a deleted session from late blocking-request materialization",
+        "does not supersede errors after deleted",
+        "late proof cannot restore unread completion after deleted",
+        "lets an event older by updated advance lifecycle facts in the store and snapshot replay",
+        "mirrors inactive-directory session lifecycle without allocating a child store",
+        "preserves completion notification and settlement when a session is archived",
+        "preserves session UI ownership when a session is archived",
+        "removes only the deleted session's persisted composer text and mentions",
+        "retires an exact abort-retry guard only on permanent deletion",
+        "retires exact session UI ownership when authoritative deletion arrives",
+        "retires notifications and pending completion settlement only after authoritative deletion",
+        "retires permission auto-accept only after authoritative deletion",
+        "treats empty session snapshots as authoritative while replaying concurrent lifecycle events"
+      ],
+      "flag": "outside-chain",
+      "family": "streaming",
+      "reason": "this family's code runs with no step open: sync-context, which no family maps, calls it in the continuation of an event or a request it handled (after an await or on a timer, once the passed-through call had returned); mapping sync-context (research file 34, C17) records it as that caller's step (package C13)"
+    },
+    {
+      "file": "packages/ui/src/sync/sync-context.plan-lifecycle.test.ts",
+      "tests": [
+        "a canonical Plan retry supersedes its prior auth failure while preserving a current failure",
+        "a confirmed incomplete check waits for verification events instead of retry polling",
+        "a failed managed verification snapshot recovers on the same bounded retry path",
+        "a forged or old continuation cannot complete another objective",
+        "acknowledging the parent scope retires a child's failed completion proof",
+        "acknowledgment during a queued retry's initial yield cannot recreate its wait",
+        "an outstanding root proof never blocks or completes a newer human turn",
+        "authoritatively refreshes a pending background plan on idle without opening the session",
+        "automatic proof retries exhaust, then foreground retries the retained failure once",
+        "clears completed plan attention when authoritative busy starts",
+        "clears normal completion attention when authoritative busy starts",
+        "deduplicates background completion materialization across idle event variants",
+        "deduplicates repeated part update completion notifications for the same message",
+        "defers completion while a managed child runs and re-detects after the idle snapshot settles it",
+        "does not record normal completion from a finalized tool row before the final assistant summary",
+        "does not record normal completion while a completed assistant still has running patch work",
+        "does not record stale completion when part update finalizes a different message",
+        "does not restore deleted messages from late snapshot materialization",
+        "does not settle or mark implemented plan completed while implementation tool work is running",
+        "does not settle or record completion for an intermediate tool-calls assistant turn",
+        "does not show a completion indicator for the viewed active session",
+        "does not show externally viewed normal turn completion indicator",
+        "does not supersede errors after child-permission",
+        "does not supersede errors after child-question",
+        "does not supersede errors after deleted",
+        "does not supersede errors after failure",
+        "does not supersede errors after host-recovery",
+        "does not supersede errors after manual-stop",
+        "does not supersede errors after new-user",
+        "does not supersede errors after provider-recovery",
+        "does not supersede errors after working-child",
+        "explicit Standard Preview absence permits ordinary completion; unknown capability does not",
+        "failed background proof retries without opening the chat (plan=false)",
+        "failed background proof retries without opening the chat (plan=true)",
+        "force-refreshes and retires a stale persisted proposal during directory bootstrap",
+        "keeps a delayed finalization tail active until authoritative idle",
+        "keeps busy status when a terminal assistant message lands",
+        "keeps plan implementation active through final parts until authoritative idle",
+        "late proof cannot restore unread completion after busy",
+        "late proof cannot restore unread completion after deleted",
+        "late proof cannot restore unread completion after disposed",
+        "late proof cannot restore unread completion after external-view",
+        "late proof cannot restore unread completion after new-user",
+        "late proof cannot restore unread completion after opened",
+        "late proof cannot restore unread completion after question",
+        "manual abort suppresses matching ordinary turn completion and notifications only for that message",
+        "manual abort suppresses matching plan completion and notifications",
+        "marks implemented plan completed and records unread completion from part update",
+        "marks implemented plan completed from part update without session id",
+        "marks structured fallback implemented plan completed without a generic green completion blink",
+        "marks viewed implemented plan completed without recording unread notification",
+        "materializes a stale ordinary background session on idle and clears green when opened",
+        "materializes an implementing background plan on idle and shows plan completed",
+        "normal success supersedes root and child errors without opening the task",
+        "older part cannot supersede background completion proof (plan=false)",
+        "older part cannot supersede background completion proof (plan=true)",
+        "overlapping final proof responses cannot overwrite completion (newerFirst=false)",
+        "overlapping final proof responses cannot overwrite completion (newerFirst=true)",
+        "owned managed continuation uses the canonical objective for completion",
+        "owned native continuation uses the canonical objective for completion",
+        "owned shell continuation uses the canonical objective for completion",
+        "owned todo continuation uses the canonical objective for completion",
+        "owned verification continuation uses the canonical objective for completion",
+        "plan completion requires its implementation objective and owned cancelled turn",
+        "plan completion requires its implementation objective and owned direct turn",
+        "plan completion requires its implementation objective and owned synthetic turn",
+        "plan completion requires its implementation objective and owned wrong-parent turn",
+        "plan success supersedes root and child errors without opening the task",
+        "preserves completion notification and settlement when a session is archived",
+        "preserves the status map when terminal assistant metadata lands",
+        "projects a remote implementation marker into the exact plan card state",
+        "projects completed file tools into the session attribution store",
+        "reconciles the implementation when its marker part arrives before the user message",
+        "records unread completion when a background normal turn completes via part update",
+        "records unread completion when an orchestrator turn ends with blocked todos left open",
+        "renders plan-ready yellow only after part, message, and authoritative idle updates settle the plan",
+        "requires current verification evidence despite completed child execution and confident final prose",
+        "retires notifications and pending completion settlement only after authoritative deletion",
+        "root objective proof gates plan completion and is refreshed for the same implementation",
+        "root-only changed proof gates ordinary completion",
+        "root-only failed proof gates ordinary completion",
+        "root-only none proof gates ordinary completion",
+        "root-only passed proof gates ordinary completion",
+        "root-only pending proof gates ordinary completion",
+        "root-only pending verification is freshly rechecked for the same objective before completion",
+        "root-only skipped proof gates ordinary completion",
+        "root-only stale proof gates ordinary completion",
+        "root-only unknown proof gates ordinary completion",
+        "settles stale terminal attention for a resumed root and its loaded descendants",
+        "successful child completion waits for descendants and resolves only that child's error"
+      ],
+      "flag": "state-moved",
+      "family": "notification-store",
+      "reason": "code that is no step of this family changes its state while the test runs: engine code no family maps yet (sync-context, session actions, the session UI store, the message loader) calls one of its entries (appendNotification, markSessionViewed, reconcileSessionFailureNotifications, updateStreamingState, settleStreamingSessions) and leaves the store changed; mapping that code (research file 34, C15 and C17) makes those calls its steps (package C13)"
+    },
+    {
+      "file": "packages/ui/src/sync/sync-context.plan-lifecycle.test.ts",
+      "test": "canonical session idle retires stale streaming ownership without opening the chat",
+      "flag": "state-moved",
+      "family": "streaming",
+      "reason": "code that is no step of this family changes its state while the test runs: engine code no family maps yet (sync-context, session actions, the session UI store, the message loader) calls one of its entries (appendNotification, markSessionViewed, reconcileSessionFailureNotifications, updateStreamingState, settleStreamingSessions) and leaves the store changed; mapping that code (research file 34, C15 and C17) makes those calls its steps (package C13)"
     }
   ],
   "excludedFiles": [

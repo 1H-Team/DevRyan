@@ -151,6 +151,8 @@ pub struct Jobs {
     uncaught: Vec<Value>,
     /// Promises rejected while no reaction handled them (package C6: the host's rejection tracker), in order.
     pub(crate) rejected: Vec<Obj>,
+    /// A host asked the run to stop after the job that runs now (package C13: an input to deliver inside that job).
+    paused: bool,
 }
 
 /// How running a delivery's jobs ended.
@@ -162,6 +164,8 @@ pub enum Quiet {
     Halted,
     /// More than `JOB_LIMIT` jobs ran.
     Endless,
+    /// A host paused the run after a job (`Jobs::pause`): jobs may still be queued, and `run` goes on with them.
+    Paused,
 }
 
 impl Jobs {
@@ -187,8 +191,18 @@ impl Jobs {
             {
                 self.uncaught.push(thrown);
             }
+            if std::mem::take(&mut self.paused) && !self.halted {
+                return Quiet::Paused;
+            }
         }
         if self.halted { Quiet::Halted } else { Quiet::Quiet }
+    }
+
+    /// Stops `run` once the job that runs now returned (package C13): the host delivers an input there, as the
+    /// TypeScript engine delivers it inside that job, and runs the queue on. Nothing runs between the two, so the
+    /// input's synchronous part comes right after the job and before every job queued behind it.
+    pub fn pause(&mut self) {
+        self.paused = true;
     }
 
     /// What the jobs threw that nothing caught, in order (taken).

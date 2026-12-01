@@ -28,6 +28,10 @@
 //! The projection families of package C12 (research file 34 §1.2) are mostly pure; `reconnect-recovery` queries the
 //! abort guard through a module port, `session-children` holds the caller's fetch promise in the caller's `Map`, and
 //! `client-message-id` keeps module bindings and reads the clock and a byte draw. `projection.rs` holds what they share.
+//! Package C13 (research file 34 §1.3) adds two stores, `streaming` and `notification-store` (module bindings, a module
+//! port, clock reads), `pending-part-deltas` (the caller's Maps as drafts, the debug port), and two families of
+//! handed-out functions over injected dependencies on the promise model, `provider-catalog-recovery` and
+//! `integration-ui-events`.
 
 pub mod abort_guard;
 pub mod actionable_plan;
@@ -44,13 +48,16 @@ pub mod eviction;
 pub mod execution_failure;
 pub mod global_sync_store;
 pub mod input_store;
+pub mod integration_ui_events;
 pub mod live_aggregate;
 pub mod materialization;
 pub mod message_fetch;
 pub mod message_order;
 pub mod native_cursor_text;
+pub mod notification_store;
 pub mod optimistic;
 pub mod part_delta;
+pub mod pending_part_deltas;
 pub mod plan_completion_detection;
 pub mod plan_idle_settlement;
 pub mod plan_implementation_detection;
@@ -58,6 +65,7 @@ pub mod plan_indicator;
 pub mod plan_proposed_detection;
 pub mod plan_revisions;
 pub mod projection;
+pub mod provider_catalog_recovery;
 pub mod provider_token_expired;
 pub mod question_orphan;
 pub mod reconnect_recovery;
@@ -80,6 +88,7 @@ pub mod session_working;
 pub mod session_worktree_contract;
 pub mod session_worktree_store;
 pub mod store;
+pub mod streaming;
 pub mod subtask_agent;
 pub mod subtask_parent_materialization;
 pub mod tool_output;
@@ -506,6 +515,47 @@ pub const FAMILIES: &[Family] = &[
         injected: &[],
         store: None,
     },
+    Family {
+        name: "provider-catalog-recovery",
+        exports: provider_catalog_recovery::EXPORTS,
+        make: Make::Stateful(provider_catalog_recovery::instance),
+        ports: &[],
+        module_state: &[],
+        injected: provider_catalog_recovery::INJECTED,
+        store: None,
+    },
+    Family {
+        name: "integration-ui-events",
+        exports: integration_ui_events::EXPORTS,
+        make: Make::Stateful(integration_ui_events::instance),
+        ports: &[],
+        module_state: &[],
+        injected: integration_ui_events::INJECTED,
+        store: None,
+    },
+    store_family(
+        "streaming",
+        &["useStreamingStore", "settleStreamingSessions", "updateStreamingState"],
+        &[],
+        &[],
+        streaming::instance,
+    ),
+    with_debug_port("pending-part-deltas", pending_part_deltas::EXPORTS, pending_part_deltas::call),
+    store_family(
+        "notification-store",
+        &[
+            "useNotificationStore",
+            "hasUnresolvedSessionError",
+            "reconcileSessionFailureNotifications",
+            "appendNotification",
+            "markSessionViewed",
+            "markSessionsViewed",
+            "markSessionCompletionsViewed",
+        ],
+        notification_store::PORTS,
+        &["failureIndexList", "unresolvedFailureSessions"],
+        notification_store::instance,
+    ),
 ];
 
 /// A store family (package C4): `exports` are the module's function exports, the store first (its API and actions are

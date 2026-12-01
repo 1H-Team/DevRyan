@@ -228,7 +228,46 @@
       ] },
     { "name": "client-message-id", "module": "../../../packages/ui/src/sync/client-message-id.ts", "allExports": true,
       "note": "Time-sortable client message ids (C12): the clock and the crypto draw are inputs.",
-      "moduleState": { "bindings": ["lastTimestamp", "counter"], "reason": "the last timestamp and its counter live in module bindings no export snapshots" } }
+      "moduleState": { "bindings": ["lastTimestamp", "counter"], "reason": "the last timestamp and its counter live in module bindings no export snapshots" } },
+    { "name": "streaming", "module": "../../../packages/ui/src/sync/streaming.ts", "allExports": true, "store": "useStreamingStore",
+      "note": "Streaming lifecycle per session and message (design §1.3; C13): a zustand store. Inlined: session-working's predicates. bootstrap keeps settleStreamingSessions as its port (another family's entry): bootstrap's calls are this family's inputs." },
+    { "name": "pending-part-deltas", "module": "../../../packages/ui/src/sync/pending-part-deltas.ts", "allExports": true,
+      "note": "Buffered part deltas and part-type hints (design §1.3; C13): the caller's Maps are drafts (their change sets recorded). Inlined: part-delta's append and normalisation; debug is a port (as part-delta's).",
+      "entries": [
+        {"export": "recordPartTypeHintFromEvent", "draft": 0},
+        {"export": "getPartTypeHint", "draft": 0},
+        {"export": "clearPartTypeHintsForDirectory", "draft": 0},
+        {"export": "addPendingPartDelta", "draft": 0},
+        {"export": "consumePendingPartDeltas", "draft": 0},
+        {"export": "clearPendingPartDeltasForDirectory", "draft": 0},
+        {"export": "clearPendingPartDeltasForMessages", "draft": 0}
+      ],
+      "ports": [
+        {"module": "../../../packages/ui/src/sync/debug.ts", "exports": ["syncDebug"], "reason": "debug logging (package C0f): its flag is read from storage once and cached in the module, so as a port its calls are effects"}
+      ] },
+    { "name": "provider-catalog-recovery", "module": "../../../packages/ui/src/sync/provider-catalog-recovery.ts", "allExports": true,
+      "note": "Provider catalog invalidation after an SDK catalog notification (design §1.4; C13): the two functions of deps are injected ports.",
+      "injected": [
+        {"entry": "createProviderCatalogRecovery", "arg": 0, "key": "directory", "name": "directory"},
+        {"entry": "createProviderCatalogRecovery", "arg": 0, "key": "loadProviders", "name": "loadProviders"}
+      ] },
+    { "name": "integration-ui-events", "module": "../../../packages/ui/src/sync/integration-ui-events.ts", "allExports": true,
+      "note": "Authenticated host integration effects (design §1.4; C13): the seven functions of deps are injected ports.",
+      "injected": [
+        {"entry": "createIntegrationUIEvents", "arg": 0, "key": "origin", "name": "origin"},
+        {"entry": "createIntegrationUIEvents", "arg": 0, "key": "canOpenBrowser", "name": "canOpenBrowser"},
+        {"entry": "createIntegrationUIEvents", "arg": 0, "key": "supportsBrowserPanel", "name": "supportsBrowserPanel"},
+        {"entry": "createIntegrationUIEvents", "arg": 0, "key": "openBrowserPanel", "name": "openBrowserPanel"},
+        {"entry": "createIntegrationUIEvents", "arg": 0, "key": "openExternal", "name": "openExternal"},
+        {"entry": "createIntegrationUIEvents", "arg": 0, "key": "imagesSkipped", "name": "imagesSkipped"},
+        {"entry": "createIntegrationUIEvents", "arg": 0, "key": "openBlocked", "name": "openBlocked"}
+      ] },
+    { "name": "notification-store", "module": "../../../packages/ui/src/sync/notification-store.ts", "allExports": true, "store": "useNotificationStore",
+      "note": "Session turn-complete and error notifications (design §1.3; C13): a zustand store with a memo of unresolved failures beside it. Inlined: actionablePlan's predicates, message-order, session-failure. Storage is the module's safe storage, taken when it loads.",
+      "moduleState": {"bindings": ["failureIndexList", "unresolvedFailureSessions"], "reason": "the memo of unresolved failure sessions lives in module bindings"},
+      "ports": [
+        {"module": "../../../packages/ui/src/lib/git/gitGenerationSessions.ts", "exports": ["isGitGenerationSession"], "reason": "the Git generation sessions are another module's state (a module Set its own actions write); the store only asks"}
+      ] }
   ],
   "globals": { "fetch": { "wrapAnswers": true } }
 }

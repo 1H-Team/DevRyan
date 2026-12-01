@@ -58,8 +58,10 @@
 //! `scheduleNext`, `deliverSettle`, `give`, `callPort`, `deliverCall`): a
 //! delivery's members delivered in order (the next once the one before it
 //! opened: right after its synchronous part when it came together with it,
-//! else once the jobs ran out; a settle that came together with a member that
-//! opened in a job is delivered inside that job, package C9), a port's promise answer a pending promise
+//! else once the jobs ran out; a member that came together with one that
+//! opened in a job is delivered inside that job: a settle since package C9,
+//! any other input since package C13, `Jobs::pause` stopping the run once
+//! that job returned), a port's promise answer a pending promise
 //! (the engine's opening reaction registered first) deferred by the
 //! recording's call number, a `settle` input settling it and opening when
 //! that reaction runs (the open step, `current`, is where effects go), an
@@ -79,8 +81,7 @@
 //! family whose descriptor gives it other ports, injected ports, store or
 //! module state than its Rust port has, a planted TypeScript copy or
 //! load-time port data (`open` fails), a `seed` of a family without state, a
-//! promise answer of a port that wraps its answers, a member other than a
-//! settle together with one that opened in a job, a rejection unhandled once the jobs ran out, an
+//! promise answer of a port that wraps its answers, a rejection unhandled once the jobs ran out, an
 //! effect while no step is open, a call of a function no port declares, an
 //! object handed in where the port map has an injected port, a callback whose
 //! target the module did not make (`rebuild`), a seed while a listener of an
@@ -321,6 +322,9 @@ struct Case {
     delivery_opened: Vec<Option<usize>>,
     /// The members that come once the engine ran out, in the order their predecessors opened (`quiesce().then`).
     after_quiet: VecDeque<usize>,
+    /// A member that came together with one that opened in a job (package C13): delivered once that job returned,
+    /// before the next job runs (engine-ts.mjs `scheduleNext` delivers it inside the job).
+    in_job: Option<usize>,
     /// The port calls answered with a promise that has not settled: by the recording's number of the call, the
     /// port's own promise and the answer's number (`deferred`).
     deferred: HashMap<i64, (Obj, u64)>,
@@ -596,6 +600,7 @@ impl Runner {
             deliveries: Vec::new(),
             delivery_opened: Vec::new(),
             after_quiet: VecDeque::new(),
+            in_job: None,
             deferred: HashMap::new(),
             openers: HashMap::new(),
             immediates: HashMap::new(),
@@ -803,6 +808,10 @@ impl Runner {
             run_jobs(&names, case, &mut jobs, delivery[0]);
             if case.halt.is_some() {
                 break;
+            }
+            if let Some(next) = case.in_job.take() {
+                deliver_member(&mut sync, case, &mut jobs, next);
+                continue;
             }
             match case.after_quiet.pop_front() {
                 Some(next) => deliver_member(&mut sync, case, &mut jobs, next),
@@ -2005,6 +2014,10 @@ fn run_jobs(names: &Names<'_>, case: &mut Case, jobs: &mut Jobs, member: usize) 
             Json::String(format!("uncaught {}", describe(&thrown)).encode_utf16().collect::<Vec<u16>>().into()),
         )]));
     }
+    if quiet == Quiet::Paused {
+        // An input is delivered inside the job that just ran (package C13); the queue runs on after it.
+        return;
+    }
     if quiet == Quiet::Endless {
         case.halt.get_or_insert(Halt {
             step: Some(n),
@@ -2132,15 +2145,14 @@ fn schedule_next(case: &mut Case, jobs: &mut Jobs, index: usize) {
         } else if case.records[next].given.text("kind").as_deref() == Some("settle") {
             // The planted difference: the settle waits until the engine ran out, as an input that came on its own.
             case.after_quiet.push_back(next);
+        } else if plant::on("runner-together-in-job-after-quiet") {
+            // The planted difference: the input waits until the engine ran out, as one that came on its own.
+            case.after_quiet.push_back(next);
         } else {
-            // Any other input together with one that opened in a job would run its synchronous part inside that job:
-            // no family here has one, so it is not placed.
-            let n = case.records[index].n;
-            case.halt.get_or_insert(Halt {
-                step: Some(n),
-                check: "unplaced",
-                detail: "an input together with one that opened in a job, which the Rust runner does not deliver".into(),
-            });
+            // Any other input together with one that opened in a job runs its synchronous part inside that job
+            // (package C13): the run of the jobs pauses once this job returned, and the input is delivered there.
+            case.in_job = Some(next);
+            jobs.pause();
         }
         return;
     }
