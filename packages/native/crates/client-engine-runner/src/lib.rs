@@ -7,12 +7,14 @@
 //!
 //! - `json`: JSON with UTF-16 strings, as the harness writes it;
 //! - `codec`: the harness's value codec (trees, identity scope, change sets);
-//! - `protocol`: the requests and answers.
+//! - `protocol`: the requests and answers;
+//! - `regex_probe`: the regular-expression probe (`--regex-probe`, package C10).
 #![forbid(unsafe_code)]
 
 pub mod codec;
 pub mod json;
 pub mod protocol;
+pub mod regex_probe;
 
 use std::io::{BufRead, Write};
 

@@ -6,6 +6,7 @@ pub mod date;
 mod json_parse;
 pub mod number;
 mod ops;
+pub mod regex;
 mod sort;
 pub mod string;
 mod value;

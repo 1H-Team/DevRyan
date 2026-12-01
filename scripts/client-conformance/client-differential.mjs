@@ -28,6 +28,12 @@
 //   node client-differential.mjs [--families=a,b] [--calls=N] [--seed=S] [--profile=full|typed|both]
 //                                [--arms=v8,jsc,rust] [--runner=<binary>] [--batch=N] [--json=<file>]
 //                                [--show=N] [--plant=<id>] [--keep-artifacts]
+//   node client-differential.mjs --families=regex [--calls=N] [--fuzz=N] [--fuzz-inputs=N] [--seed=S] [--arms=v8,rust[,jsc]]
+//                                [--runner=<binary>] [--batch=N] [--plant=<id>] [--json=<file>] [--show=N]
+//
+// `--families=regex` is the `regex` pseudo-family (package C10): the
+// engine's regular expressions, probed on the census's product patterns and
+// on random patterns of the subset, against V8 (regex-generators.mjs).
 //
 // It runs in batches (`--batch`, 400 calls by default): each batch's calls
 // are written to a scratch file, each arm runs once on it as a child process
@@ -297,6 +303,14 @@ export { FAMILIES as PORTED_FAMILIES };
 async function main(argv) {
   const options = Object.fromEntries(argv.map((arg) => { const [key, ...rest] = arg.replace(/^--/, '').split('='); return [key, rest.length ? rest.join('=') : true]; }));
   if (options.arm) { await arm(options); return 0; }
+  // The `regex` pseudo-family (package C10): the engine's regular expressions against V8 (regex-generators.mjs).
+  if (options.families === 'regex') {
+    const knownRegex = new Set(['families', 'calls', 'fuzz', 'fuzz-inputs', 'seed', 'arms', 'runner', 'batch', 'json', 'show', 'plant', 'keep-artifacts']);
+    const unknownRegex = Object.keys(options).filter((key) => !knownRegex.has(key));
+    if (unknownRegex.length) { console.error(`client-differential: unknown option --${unknownRegex[0]} for --families=regex`); return 64; }
+    const { regexDifferential } = await import(pathToFileURL(path.join(HERE, 'regex-generators.mjs')).href);
+    return regexDifferential(options);
+  }
   const known = new Set(['families', 'calls', 'seed', 'profile', 'arms', 'runner', 'batch', 'json', 'show', 'plant', 'keep-artifacts']);
   const unknown = Object.keys(options).filter((key) => !known.has(key));
   if (unknown.length) { console.error(`client-differential: unknown option --${unknown[0]}`); return 64; }

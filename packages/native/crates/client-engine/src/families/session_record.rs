@@ -2,11 +2,11 @@
 //! decode boundary and the lifecycle facts), `sync/session-recency.ts` (recency, lifecycle merges, structural
 //! equality), `lib/sessionTitles.ts` (`isPlaceholderSessionTitle`, `mergeSessionPreservingMeaningfulTitle`) and
 //! `isManagedTaskPlaceholderSession` with `formatManagedTaskDisplayName` of `@devryan/orchestration-runtime`
-//! (`contract.js`). The regular expressions are matched by hand over UTF-16 code units (their letters are ASCII and
-//! case-insensitive without the `u` flag, so only ASCII letters fold; `\s` is JavaScript white space and line
-//! terminators; `\d` ASCII digits). Logic after `packages/native/ported/event-reducer-rs` (its `recency` and `titles`
+//! (`contract.js`). The regular expressions of `lib/sessionTitles` run on the engine's regex engine (`js::regex`,
+//! package C10), their literals copied from the TypeScript. Logic after `packages/native/ported/event-reducer-rs` (its `recency` and `titles`
 //! modules), on this engine's values: lone surrogates are kept, never replaced.
 
+use crate::js::regex::Literal;
 use crate::js::string::{is_space, to_lower_case, trim};
 use crate::js::{Js, Kind, Obj, Str, Value, array_index, error, get, get_opt, math_max, member, own_keys, s, spread, strict_equals, truthy, type_of};
 use crate::plant;
@@ -332,26 +332,18 @@ pub(crate) fn are_session_records_equal(left: &Value, right: &Value) -> Js<bool>
 
 const DEFAULT_SESSION_TITLE: &str = "Untitled Session";
 
+static TITLE_WHITESPACE: Literal = Literal::new(r"\s+", "g");
+static CURSOR_ACP_ERROR_TITLE_PATTERN: Literal = Literal::new(r"^cursor-acp\s+error\s*:", "i");
+static GENERATED_NEW_SESSION_TITLE_PATTERN: Literal = Literal::new(r"^new session\s*-\s*\d{4}-\d{2}-\d{2}t\d{2}:\d{2}:\d{2}(?:\.\d+)?z$", "i");
+static PLAN_CONTROL_TITLE_PATTERN: Literal = Literal::new(r"^<(?:!|--)[!-]*plan-+>$", "i");
+
 /// `value.replace(/\s+/g, " ").trim()`.
 fn normalize_title_whitespace(value: &[u16]) -> Vec<u16> {
-    let mut out = Vec::with_capacity(value.len());
-    let mut in_run = false;
-    for unit in value {
-        if is_space(*unit) {
-            if !in_run {
-                out.push(u16::from(b' '));
-            }
-            in_run = true;
-        } else {
-            out.push(*unit);
-            in_run = false;
-        }
-    }
-    trim(&out).to_vec()
+    trim(&TITLE_WHITESPACE.replace(value, " ")).to_vec()
 }
 
-/// Whether `text[at..]` starts with the ASCII literal, ASCII letters case-insensitive (a `/i` regular expression
-/// without `u`: no non-ASCII unit folds to an ASCII letter).
+/// Whether `text[at..]` starts with the ASCII literal, ASCII letters case-insensitive (the managed-task check of
+/// `@devryan/orchestration-runtime`, outside the regex census).
 fn ascii_ci_at(text: &[u16], at: usize, literal: &str) -> bool {
     let literal: Vec<u16> = literal.encode_utf16().collect();
     text.len() >= at + literal.len()
@@ -361,79 +353,19 @@ fn ascii_ci_at(text: &[u16], at: usize, literal: &str) -> bool {
         })
 }
 
-fn spaces_from(text: &[u16], at: usize) -> usize {
-    text.get(at..).map_or(0, |rest| rest.iter().take_while(|unit| is_space(**unit)).count())
-}
-
-/// `/^cursor-acp\s+error\s*:/i.test(title.trim())`.
+/// `CURSOR_ACP_ERROR_TITLE_PATTERN.test(title.trim())`.
 fn is_cursor_acp_error_title(title: &[u16]) -> bool {
-    let text = trim(title);
-    if !ascii_ci_at(text, 0, "cursor-acp") {
-        return false;
-    }
-    let spaces = spaces_from(text, 10);
-    if spaces == 0 || !ascii_ci_at(text, 10 + spaces, "error") {
-        return false;
-    }
-    let at = 15 + spaces;
-    text.get(at + spaces_from(text, at)) == Some(&u16::from(b':'))
+    CURSOR_ACP_ERROR_TITLE_PATTERN.test(trim(title))
 }
 
-/// `/^new session\s*-\s*\d{4}-\d{2}-\d{2}t\d{2}:\d{2}:\d{2}(?:\.\d+)?z$/i.test(title.trim())`.
+/// `GENERATED_NEW_SESSION_TITLE_PATTERN.test(title.trim())`.
 fn is_generated_new_session_title(title: &[u16]) -> bool {
-    let text = trim(title);
-    if !ascii_ci_at(text, 0, "new session") {
-        return false;
-    }
-    let mut at = 11 + spaces_from(text, 11);
-    if text.get(at) != Some(&u16::from(b'-')) {
-        return false;
-    }
-    at += 1;
-    at += spaces_from(text, at);
-    let digit = |unit: Option<&u16>| unit.is_some_and(|unit| (0x30..=0x39).contains(unit));
-    for (count, after) in [(4, Some("-")), (2, Some("-")), (2, Some("t")), (2, Some(":")), (2, Some(":")), (2, None)] {
-        for _ in 0..count {
-            if !digit(text.get(at)) {
-                return false;
-            }
-            at += 1;
-        }
-        if let Some(literal) = after {
-            if !ascii_ci_at(text, at, literal) {
-                return false;
-            }
-            at += 1;
-        }
-    }
-    // `(?:\.\d+)?z$`: the fraction when it is there and a `z` ends the text after it, else `z` right here.
-    if text.get(at) == Some(&u16::from(b'.')) {
-        let digits = text[at + 1..].iter().take_while(|unit| (0x30..=0x39).contains(*unit)).count();
-        if digits > 0 && at + 2 + digits == text.len() && ascii_ci_at(text, at + 1 + digits, "z") {
-            return true;
-        }
-    }
-    at + 1 == text.len() && ascii_ci_at(text, at, "z")
+    GENERATED_NEW_SESSION_TITLE_PATTERN.test(trim(title))
 }
 
-/// `/^<(?:!|--)[!-]*plan-+>$/i.test(title.replace(/\s+/g, ""))`.
+/// `PLAN_CONTROL_TITLE_PATTERN.test(title.replace(/\s+/g, ""))`.
 fn is_plan_control_session_title(title: &[u16]) -> bool {
-    let text: Vec<u16> = title.iter().copied().filter(|unit| !is_space(*unit)).collect();
-    let (bang, dash) = (u16::from(b'!'), u16::from(b'-'));
-    if text.first() != Some(&u16::from(b'<')) || text.last() != Some(&u16::from(b'>')) || text.len() < 2 {
-        return false;
-    }
-    let run = text[1..].iter().take_while(|unit| **unit == bang || **unit == dash).count();
-    let marks = &text[1..1 + run];
-    if !(marks.first() == Some(&bang) || marks.starts_with(&[dash, dash])) {
-        return false;
-    }
-    let at = 1 + run;
-    if !ascii_ci_at(&text, at, "plan") || at + 4 > text.len() - 1 {
-        return false;
-    }
-    let dashes = &text[at + 4..text.len() - 1];
-    !dashes.is_empty() && dashes.iter().all(|unit| *unit == dash)
+    PLAN_CONTROL_TITLE_PATTERN.test(&TITLE_WHITESPACE.replace(title, ""))
 }
 
 /// `isPlaceholderSessionTitle(title)`.

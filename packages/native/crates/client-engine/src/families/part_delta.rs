@@ -8,10 +8,9 @@
 //! member (a `read` effect) and calls its method (a port effect), in that
 //! order, as the TypeScript evaluates the call (`debug` below).
 //!
-//! The regular expressions are matched by hand: `\s` and `trim` are
-//! ECMAScript white space and line terminators (`js::string::is_space`), `.`
-//! any code unit but a line terminator, `\d` ASCII digits; a global replace
-//! scans from the end of the last match, as `String.prototype.replace` does.
+//! The regular expressions run on the engine's regex engine (`js::regex`,
+//! package C10), the literals copied from the TypeScript; `trim` is
+//! ECMAScript white space and line terminators (`js::string::trim`).
 //! The quirks the product's tests pin are kept: the malformed-tool-call marker
 //! removal runs to the next line's start, so it joins lines; a long run of one
 //! character is halved (its second half is an adjacent repeat); a restated
@@ -26,7 +25,8 @@
 //! TypeScript applies to them (`??`, `+`, `.length`) up to that point.
 
 use crate::ctx::Ctx;
-use crate::js::string::{is_space, trim};
+use crate::js::regex::Literal;
+use crate::js::string::trim;
 use crate::js::{Js, Str, Value, add, error, get, less_than, strict_equals, to_number, to_primitive_number, to_string, truthy, type_of};
 use crate::plant;
 
@@ -381,86 +381,61 @@ fn strip_malformed_tool_call_diagnostics(value: &[u16]) -> Units {
 }
 
 /// After a diagnostic's head: `[^"]+"<middle>\d+<tail>...` (a digit run between each two literals), its end.
-fn diagnostic_end(value: &[u16], at: usize, literals: &[&str]) -> Option<usize> {
-    let close = at + value.get(at..)?.iter().position(|unit| *unit == u16::from(b'"'))?;
-    if close == at {
-        return None;
-    }
-    let mut at = close;
-    for (index, literal) in literals.iter().enumerate() {
-        let literal = u(literal);
-        if !value.get(at..)?.starts_with(&literal) {
-            return None;
-        }
-        at += literal.len();
-        if index + 1 < literals.len() {
-            let digits = value[at..]
-                .iter()
-                .take_while(|unit| (u16::from(b'0')..=u16::from(b'9')).contains(*unit))
-                .count();
-            if digits == 0 {
-                return None;
-            }
-            at += digits;
-        }
-    }
-    Some(at)
+// `TOOL_BLOCKED_DIAGNOSTIC` and `TOOL_LOOP_GUARD_DIAGNOSTIC`, and the variants two plants match with: the white space
+// before a diagnostic kept (`\s*` dropped), its final `.` kept (`\.` dropped from the end).
+static TOOL_BLOCKED: Literal = Literal::new(
+    r#"\s*Tool "[^"]+" has been temporarily blocked after \d+ repeated validation failures\. Do not retry this tool\. Use a different approach to complete the task\."#,
+    "g",
+);
+static TOOL_LOOP_GUARD: Literal = Literal::new(
+    r#"\s*Tool loop guard stopped repeated schema-invalid calls to "[^"]+" after \d+ attempts \(limit \d+\)\. Adjust tool arguments and retry\."#,
+    "g",
+);
+static TOOL_BLOCKED_SPACE_KEPT: Literal = Literal::new(
+    r#"Tool "[^"]+" has been temporarily blocked after \d+ repeated validation failures\. Do not retry this tool\. Use a different approach to complete the task\."#,
+    "g",
+);
+static TOOL_LOOP_GUARD_SPACE_KEPT: Literal = Literal::new(
+    r#"Tool loop guard stopped repeated schema-invalid calls to "[^"]+" after \d+ attempts \(limit \d+\)\. Adjust tool arguments and retry\."#,
+    "g",
+);
+static TOOL_BLOCKED_END_SHORT: Literal = Literal::new(
+    r#"\s*Tool "[^"]+" has been temporarily blocked after \d+ repeated validation failures\. Do not retry this tool\. Use a different approach to complete the task"#,
+    "g",
+);
+static TOOL_LOOP_GUARD_END_SHORT: Literal = Literal::new(
+    r#"\s*Tool loop guard stopped repeated schema-invalid calls to "[^"]+" after \d+ attempts \(limit \d+\)\. Adjust tool arguments and retry"#,
+    "g",
+);
+
+/// `value.replace(<diagnostic>, "")` (the regex engine, `js::regex`).
+fn remove_diagnostics(value: &[u16], blocked: bool) -> Units {
+    let pattern = match (
+        blocked,
+        plant::on("part-delta-diagnostic-space-kept"),
+        plant::on("part-delta-diagnostic-end-short"),
+    ) {
+        (true, true, _) => &TOOL_BLOCKED_SPACE_KEPT,
+        (false, true, _) => &TOOL_LOOP_GUARD_SPACE_KEPT,
+        (true, _, true) => &TOOL_BLOCKED_END_SHORT,
+        (false, _, true) => &TOOL_LOOP_GUARD_END_SHORT,
+        (true, false, false) => &TOOL_BLOCKED,
+        (false, false, false) => &TOOL_LOOP_GUARD,
+    };
+    pattern.replace(value, "").to_vec()
 }
 
-/// `value.replace(/\s*<head>[^"]+"<literal>\d+<literal>.../g, "")`: each match starts at the white space before
-/// its head, never before the end of the last match.
-fn remove_diagnostics(value: &[u16], head: &str, literals: &[&str]) -> Units {
-    let head = u(head);
-    let mut output = Vec::with_capacity(value.len());
-    let (mut copied, mut search) = (0, 0);
-    while let Some(found) = index_of(value, &head, search) {
-        match diagnostic_end(value, found + head.len(), literals) {
-            Some(end) => {
-                let end = if plant::on("part-delta-diagnostic-end-short") { end - 1 } else { end };
-                let mut begin = found;
-                if !plant::on("part-delta-diagnostic-space-kept") {
-                    while begin > copied && is_space(value[begin - 1]) {
-                        begin -= 1;
-                    }
-                }
-                output.extend_from_slice(&value[copied..begin]);
-                copied = end;
-                search = end;
-            }
-            None => search = found + 1,
-        }
-    }
-    output.extend_from_slice(&value[copied..]);
-    output
-}
+static TRAILING_LINE_SPACE: Literal = Literal::new(r"[ \t]+\n", "g");
+static BLANK_RUNS: Literal = Literal::new(r"\n{3,}", "g");
 
 /// `cleanupDiagnosticWhitespace`: `/[ \t]+\n/g` → `\n`, `/\n{3,}/g` → `\n\n`, then `trim()`.
 fn cleanup_diagnostic_whitespace(value: &[u16]) -> Units {
-    let mut spaced = Vec::with_capacity(value.len());
-    let mut pending = Vec::new();
-    for &unit in value {
-        match unit {
-            0x20 | 0x09 => pending.push(unit),
-            NEWLINE => {
-                pending.clear();
-                spaced.push(unit);
-            }
-            _ => {
-                spaced.append(&mut pending);
-                spaced.push(unit);
-            }
-        }
-    }
-    spaced.append(&mut pending);
-    let keep = if plant::on("part-delta-blank-runs-kept") { usize::MAX } else { 2 };
-    let mut joined: Units = Vec::with_capacity(spaced.len());
-    let mut run = 0;
-    for &unit in &spaced {
-        run = if unit == NEWLINE { run + 1 } else { 0 };
-        if run <= keep {
-            joined.push(unit);
-        }
-    }
+    let spaced = TRAILING_LINE_SPACE.replace(value, "\n");
+    let joined = if plant::on("part-delta-blank-runs-kept") {
+        spaced
+    } else {
+        BLANK_RUNS.replace(&spaced, "\n\n")
+    };
     trim(&joined).to_vec()
 }
 
@@ -472,19 +447,7 @@ fn strip_internal(value: &[u16]) -> Units {
     {
         return value.to_vec();
     }
-    let stripped = remove_diagnostics(
-        &strip_malformed_tool_call_diagnostics(value),
-        TOOL_BLOCKED_HEAD,
-        &[
-            "\" has been temporarily blocked after ",
-            " repeated validation failures. Do not retry this tool. Use a different approach to complete the task.",
-        ],
-    );
-    let stripped = remove_diagnostics(
-        &stripped,
-        TOOL_LOOP_GUARD_HEAD,
-        &["\" after ", " attempts (limit ", "). Adjust tool arguments and retry."],
-    );
+    let stripped = remove_diagnostics(&remove_diagnostics(&strip_malformed_tool_call_diagnostics(value), true), false);
     if stripped == value {
         value.to_vec()
     } else {
@@ -506,71 +469,10 @@ fn strip_internal_tool_runner_diagnostics(value: &Value) -> Js {
 
 // ------------------------------------------------------------------ the cursor workaround lines
 
-/// One piece of the two hand-matched patterns.
-#[derive(Clone, Copy)]
-enum Piece {
-    Literal(&'static str),
-    /// `` `? ``: an optional backtick (always followed by a literal that starts otherwise, so taking it when it is
-    /// there is the only way a match goes on).
-    Tick,
-    /// `['’]`.
-    Apostrophe,
-}
-
-const FIRST_PATTERN: &[Piece] = &[
-    Piece::Literal("The "),
-    Piece::Tick,
-    Piece::Literal("edit"),
-    Piece::Tick,
-    Piece::Literal(" tool is blocked, so I"),
-    Piece::Apostrophe,
-    Piece::Literal("ll use "),
-    Piece::Tick,
-    Piece::Literal("Write"),
-    Piece::Tick,
-    Piece::Literal(" and "),
-    Piece::Tick,
-    Piece::Literal("StrReplace"),
-    Piece::Tick,
-    Piece::Literal(" to "),
-];
-
-const SECOND_PATTERN: &[Piece] = &[
-    Piece::Literal("Continuing with "),
-    Piece::Tick,
-    Piece::Literal("Write"),
-    Piece::Tick,
-    Piece::Literal(" and "),
-    Piece::Tick,
-    Piece::Literal("StrReplace"),
-    Piece::Tick,
-    Piece::Literal(" since "),
-    Piece::Tick,
-    Piece::Literal("edit"),
-    Piece::Tick,
-    Piece::Literal(" is blocked."),
-];
-
-/// The pieces matched from the start of `text`: what is left after them.
-fn eat<'t>(text: &'t [u16], pieces: &[Piece]) -> Option<&'t [u16]> {
-    let mut rest = text;
-    for piece in pieces {
-        rest = match piece {
-            Piece::Literal(literal) => rest.strip_prefix(u(literal).as_slice())?,
-            Piece::Tick => rest.strip_prefix(&[u16::from(b'`')]).unwrap_or(rest),
-            Piece::Apostrophe => match rest.first() {
-                Some(0x27) => &rest[1..],
-                Some(0x2019) if !plant::on("part-delta-curly-apostrophe") => &rest[1..],
-                _ => return None,
-            },
-        };
-    }
-    Some(rest)
-}
-
-fn is_line_terminator(unit: u16) -> bool {
-    matches!(unit, 0x0a | 0x0d | 0x2028 | 0x2029)
-}
+// `CURSOR_ASSISTANT_TOOL_WORKAROUND_PATTERNS`, and the first's variant without the curly apostrophe (a plant).
+static CURSOR_WORKAROUND_FIRST: Literal = Literal::new(r"^The `?edit`? tool is blocked, so I['’]ll use `?Write`? and `?StrReplace`? to .*[.!?]$", "");
+static CURSOR_WORKAROUND_FIRST_STRAIGHT: Literal = Literal::new(r"^The `?edit`? tool is blocked, so I[']ll use `?Write`? and `?StrReplace`? to .*[.!?]$", "");
+static CURSOR_WORKAROUND_SECOND: Literal = Literal::new(r"^Continuing with `?Write`? and `?StrReplace`? since `?edit`? is blocked\.$", "");
 
 /// `isCursorAssistantToolWorkaroundLine`: the trimmed line matches either pattern.
 fn is_cursor_assistant_tool_workaround_line(value: &[u16]) -> bool {
@@ -578,10 +480,12 @@ fn is_cursor_assistant_tool_workaround_line(value: &[u16]) -> bool {
     if trimmed.is_empty() {
         return false;
     }
-    // `/^The ... to .*[.!?]$/`: what follows " to " holds no line terminator and ends with `.`, `!` or `?`.
-    let first =
-        eat(trimmed, FIRST_PATTERN).is_some_and(|rest| matches!(rest.last(), Some(0x2e | 0x21 | 0x3f)) && !rest.iter().any(|unit| is_line_terminator(*unit)));
-    first || eat(trimmed, SECOND_PATTERN).is_some_and(<[u16]>::is_empty)
+    let first = if plant::on("part-delta-curly-apostrophe") {
+        &CURSOR_WORKAROUND_FIRST_STRAIGHT
+    } else {
+        &CURSOR_WORKAROUND_FIRST
+    };
+    first.test(trimmed) || CURSOR_WORKAROUND_SECOND.test(trimmed)
 }
 
 /// `stripCursorAssistantToolWorkaroundLines` on any value (its first act is `value.includes("edit")`).
