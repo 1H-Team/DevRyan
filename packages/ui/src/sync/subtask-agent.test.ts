@@ -148,3 +148,43 @@ describe("resolveSubtaskAgentFromMessages", () => {
   })
 
 })
+
+describe("subtask agent characterization (CT1)", () => {
+  test("only user messages name the subtask agent, trimmed", () => {
+    expect(resolveSubtaskAgentFromMessages([
+      { role: "assistant", agent: "assistant-agent" },
+      { role: "user", agent: "  oracle  " },
+    ])).toBe("oracle")
+  })
+
+  test("an automatic compaction continuation is no user choice", () => {
+    const choice = resolveLatestUserChoiceFromMessages([
+      { id: "human", role: "user", agent: "builder" },
+      { id: "continue", role: "user", agent: "other" },
+    ], (messageID) => messageID === "continue"
+      ? [{ type: "text", synthetic: true, metadata: { compaction_continue: true } }]
+      : [{ type: "text" }])
+    expect(choice?.id).toBe("human")
+  })
+
+  test("the selector answers from its memo while the messages array is the same reference", () => {
+    const select = createLatestUserChoiceSelector("session")
+    const messages: Array<{ id: string; role: string; agent: string }> = [{ id: "first", role: "user", agent: "builder" }]
+    const part = { first: [{ type: "text" as const }], second: [{ type: "text" as const }] }
+    expect(select({ message: { session: messages }, part })?.id).toBe("first")
+    messages.push({ id: "second", role: "user", agent: "oracle" })
+    expect(select({ message: { session: messages }, part })?.id).toBe("first")
+    expect(select({ message: { session: [...messages] }, part })?.id).toBe("second")
+  })
+
+  test("a changed part list of an inspected user message invalidates the memo", () => {
+    const select = createLatestUserChoiceSelector("session")
+    const messages = [
+      { id: "human", role: "user", agent: "builder" },
+      { id: "latest", role: "user", agent: "oracle" },
+    ]
+    const part = { human: [{ type: "text" as const }], latest: [{ type: "text" as const }] }
+    expect(select({ message: { session: messages }, part })?.id).toBe("latest")
+    expect(select({ message: { session: messages }, part: { ...part, latest: [{ type: "compaction" as const }] } })?.id).toBe("human")
+  })
+})

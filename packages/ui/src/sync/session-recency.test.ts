@@ -8,6 +8,7 @@ import {
   isStrictlyOlderSession,
   mergeSessionLifecycle,
   mergeSessionListLifecycle,
+  resolveSessionLifecycle,
   retainSessionLifecycle,
 } from './session-recency';
 import type { DisplaySession } from './types';
@@ -154,5 +155,13 @@ describe('session lifecycle merge', () => {
     expect(merged[0]?.time.idle).toBe(150);
     expect(merged[1]).toBe(unchanged);
     expect(mergeSessionListLifecycle([], snapshot)).toBe(snapshot);
+  });
+});
+
+describe('resolveSessionLifecycle characterization (CT1)', () => {
+  test('the resolved lifecycle keeps the larger viewed watermark', () => {
+    const current = { ...session({ created: 1, updated: 2 }), time: { created: 1, updated: 2, viewed: 5 } } as DisplaySession;
+    const incoming = { ...session({ created: 1, updated: 3 }), time: { created: 1, updated: 3, viewed: 3 } } as DisplaySession;
+    expect(resolveSessionLifecycle(current, incoming)).toEqual({ viewed: 5 });
   });
 });

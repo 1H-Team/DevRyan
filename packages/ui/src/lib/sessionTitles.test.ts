@@ -4,6 +4,7 @@ import {
   deriveSessionTitleFromUserText,
   isCursorAcpErrorTitle,
   isGeneratedNewSessionTitle,
+  isPlaceholderSessionTitle,
   isPlanControlSessionTitle,
   mergeSessionPreservingMeaningfulTitle,
   resolveDisplaySessionTitle,
@@ -178,5 +179,29 @@ describe("resolveDisplaySessionTitle: duplicate-word folding and the default loc
     expect(resolveDisplaySessionTitle({ title: "Fix Menu menu layout" })).toBe("Fix Menu layout")
     expect(resolveDisplaySessionTitle({ title: "Fix Ilk \u0131lk layout" })).toBe("Fix Ilk \u0131lk layout")
     expect(resolveDisplaySessionTitle({ title: "Fix \u0130lk ilk layout" })).toBe("Fix \u0130lk ilk layout")
+  })
+})
+
+describe("session title characterization (CT1)", () => {
+  test("the route context is not prepended when the object already names it", () => {
+    expect(deriveSessionTitleFromUserText("In /src/settings-page, fix the settings page layout")).toBe("Fix settings page layout")
+  })
+
+  test("a cursor-acp error title is a placeholder", () => {
+    expect(isPlaceholderSessionTitle("cursor-acp error: connection lost")).toBe(true)
+  })
+
+  test("a derived title of exactly 80 units is kept whole", () => {
+    const title = `Note ${"x".repeat(75)}`
+    expect(title.length).toBe(80)
+    expect(deriveSessionTitleFromUserText(title)).toBe(title)
+  })
+
+  test("ui is written UI", () => {
+    expect(deriveSessionTitleFromUserText("fix the ui layout")).toBe("Fix UI layout")
+  })
+
+  test("adjacent duplicate words compare by locale lower case beyond ASCII", () => {
+    expect(resolveDisplaySessionTitle({ title: "Über über tests" })).toBe("Über tests")
   })
 })

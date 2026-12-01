@@ -41,3 +41,19 @@ describe('authenticated integration UI effects',()=>{
   g.owner.handle('/repo',event('images-skipped',{eventID:'12345678-1234-1234-1234-000000000000'}));expect(g.notices).toHaveLength(514)
  })
 })
+
+describe('integration UI effects characterization (CT1)',()=>{
+ test('a directory of exactly 4,096 units is accepted, one more is refused',()=>{
+  const f=fixture(),edge='/'+'d'.repeat(4095),longer=edge+'d'
+  expect(edge.length).toBe(4096)
+  expect(f.owner.handle(edge,event('images-skipped',{directory:edge}))).toBe(true)
+  expect(f.owner.handle(longer,event('images-skipped',{directory:longer,eventID:'12345678-1234-1234-1234-000000000001'}))).toBe(false)
+  expect(f.notices).toEqual([id])
+ })
+ test('the replay cache keeps 512 events, so the oldest of 512 is still deduplicated',()=>{
+  const f=fixture(),eventID=(n:number)=>'12345678-1234-1234-1234-'+n.toString(16).padStart(12,'0')
+  for(let n=0;n<512;n++)f.owner.handle('/repo',event('images-skipped',{eventID:eventID(n)}))
+  f.owner.handle('/repo',event('images-skipped',{eventID:eventID(0)}))
+  expect(f.notices).toHaveLength(512)
+ })
+})
