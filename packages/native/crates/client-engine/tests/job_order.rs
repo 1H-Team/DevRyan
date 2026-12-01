@@ -645,3 +645,165 @@ fn a_race_of_an_async_retry_against_an_abort_settles_one_reaction_after_its_winn
         assert!(on_model_trace.iter().any(|line| line.starts_with("b:settled:err")), "{on_model_trace:?}");
     }
 }
+
+/// event-pipeline (package C8): the connection loop's async IIFE with `.finally(flushAll)`: `flushAll` runs in the
+/// reaction's job, and the derived promise follows `Promise.resolve(result).then(...)` (V8's steps, the layer's);
+/// fulfilled and rejected, a reaction on the derived promise observing when it settles.
+#[test]
+fn a_finally_callback_runs_one_job_after_its_promise_and_its_derived_promise_follows_a_promise() {
+    for rejects in [false, true] {
+        let on_layer_trace = on_layer(|trace, tick| {
+            let (port, settle) = P::with_resolvers();
+            let (t, k) = (trace.clone(), tick.clone());
+            let entry = layer::async_fn(async move {
+                let value = port.await;
+                note(&t, &k, "body");
+                value.map(Resolution::Value)
+            });
+            let (t, k) = (trace.clone(), tick.clone());
+            let derived = entry.finally(move || {
+                note(&t, &k, "finally");
+                ok(0)
+            });
+            let (t1, k1, t2, k2) = (trace.clone(), tick.clone(), trace.clone(), tick.clone());
+            let _ = derived.then(
+                move |v| {
+                    note(&t1, &k1, &format!("settled:ok{v}"));
+                    ok(0)
+                },
+                move |e| {
+                    note(&t2, &k2, &format!("settled:err{e}"));
+                    ok(0)
+                },
+            );
+            layer::queue_microtask(move || if rejects { settle.reject(4) } else { settle.fulfill(3) });
+        });
+        let on_model_trace = on_model(|ctx, trace, tick| {
+            let note = record(trace, tick);
+            let port = promise::new_promise();
+            let (n, awaited) = (note.clone(), port.clone());
+            let entry = promise::async_call(ctx, move |ctx, task| {
+                promise::await_value(ctx, task, Value::Object(awaited), move |_, outcome| {
+                    n("body");
+                    outcome.map(Flow::Return)
+                })
+            })
+            .expect("entry");
+            let n = note.clone();
+            let derived = promise::finally(
+                ctx.jobs(),
+                &entry,
+                Rc::new(move |_: &mut Ctx<'_>| {
+                    n("finally");
+                    Ok(Value::Number(0.0))
+                }),
+            );
+            let n = note.clone();
+            promise::react(
+                ctx.jobs(),
+                &derived,
+                Box::new(move |_, outcome| {
+                    n(&format!("settled:{}", outcome_label(&outcome)));
+                    Ok(())
+                }),
+            );
+            ctx.queue(Box::new(move |ctx: &mut Ctx<'_>| {
+                if rejects {
+                    promise::settle(ctx.jobs(), &port, Err(Value::Number(4.0)));
+                } else {
+                    promise::resolve(ctx.jobs(), &port, Value::Number(3.0)).expect("a number");
+                }
+                Ok(())
+            }));
+        });
+        assert_eq!(on_model_trace, on_layer_trace, "rejects: {rejects}");
+        assert!(on_model_trace.iter().any(|line| line.starts_with("finally@")), "{on_model_trace:?}");
+    }
+}
+
+/// event-pipeline (package C8): a port that wraps its answers hands the module `raw.then(v => v, e => { throw e })`,
+/// the engine's opening reaction registered on that; the SSE loop awaits it, calls `next()` (a second wrapped answer,
+/// settled one generation after its call), awaits that, then awaits a settled promise (the yield) before going on.
+#[test]
+fn a_wrapped_answer_awaited_by_the_stream_loop_settles_one_job_after_its_port() {
+    let on_layer_trace = on_layer(|trace, tick| {
+        let (first, settle_first) = P::with_resolvers();
+        let wrapped = first.then(ok, Err);
+        let (t, k) = (trace.clone(), tick.clone());
+        let _ = wrapped.then_ok(move |v| {
+            note(&t, &k, &format!("open1:ok{v}"));
+            ok(0)
+        });
+        let (t, k) = (trace.clone(), tick.clone());
+        let _task = layer::async_fn(async move {
+            let got = wrapped.await;
+            note(&t, &k, "got1");
+            let (second, settle_second) = P::with_resolvers();
+            let wrapped_second = second.then(ok, Err);
+            let (t2, k2) = (t.clone(), k.clone());
+            let _ = wrapped_second.then_ok(move |v| {
+                note(&t2, &k2, &format!("open2:ok{v}"));
+                ok(0)
+            });
+            layer::queue_microtask(move || settle_second.fulfill(2));
+            let _ = wrapped_second.await;
+            note(&t, &k, "got2");
+            let _ = Promise::<i64, i64>::resolve(Resolution::Value(0)).await;
+            note(&t, &k, "yielded");
+            got.map(Resolution::Value)
+        });
+        layer::queue_microtask(move || settle_first.fulfill(1));
+    });
+    let on_model_trace = on_model(|ctx, trace, tick| {
+        let note = record(trace, tick);
+        let first = promise::new_promise();
+        let wrapped = promise::then(ctx.jobs(), &first, None, None);
+        let n = note.clone();
+        promise::react(
+            ctx.jobs(),
+            &wrapped,
+            Box::new(move |_, outcome| {
+                n(&format!("open1:{}", outcome_label(&outcome)));
+                Ok(())
+            }),
+        );
+        let n = note.clone();
+        let _task = promise::async_call(ctx, move |ctx, task| {
+            let task_on = task.clone();
+            promise::await_value(ctx, task, Value::Object(wrapped), move |ctx, outcome| {
+                n("got1");
+                let got = outcome?;
+                let second = promise::new_promise();
+                let wrapped_second = promise::then(ctx.jobs(), &second, None, None);
+                let n2 = n.clone();
+                promise::react(
+                    ctx.jobs(),
+                    &wrapped_second,
+                    Box::new(move |_, outcome| {
+                        n2(&format!("open2:{}", outcome_label(&outcome)));
+                        Ok(())
+                    }),
+                );
+                ctx.queue(Box::new(move |ctx: &mut Ctx<'_>| {
+                    promise::resolve(ctx.jobs(), &second, Value::Number(2.0)).expect("a number");
+                    Ok(())
+                }));
+                let task_again = task_on.clone();
+                promise::await_value(ctx, &task_on, Value::Object(wrapped_second), move |ctx, _| {
+                    n("got2");
+                    promise::await_value(ctx, &task_again, Value::Number(0.0), move |_, _| {
+                        n("yielded");
+                        Ok(Flow::Return(got))
+                    })
+                })
+            })
+        })
+        .expect("task");
+        ctx.queue(Box::new(move |ctx: &mut Ctx<'_>| {
+            promise::resolve(ctx.jobs(), &first, Value::Number(1.0)).expect("a number");
+            Ok(())
+        }));
+    });
+    assert_eq!(on_model_trace, on_layer_trace);
+    assert!(on_model_trace.iter().any(|line| line.starts_with("yielded@")), "{on_model_trace:?}");
+}

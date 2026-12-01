@@ -23,10 +23,13 @@
 //! - a rejection with no handler is tracked (`Jobs::rejected`) until a
 //!   reaction handles it, as the host's rejection tracker does.
 //!
-//! `promise.finally` is not here: JavaScriptCore (the recordings' engine)
-//! settles a plain `.finally` callback in one job, V8 in three (decision OD3,
-//! found in the scheduler core); no ported path uses it, and a family that
-//! does must name its site as engine-dependent (packages/native/DOCUMENTATION.md).
+//! `promise.finally` (package C8, `finally`) takes V8's steps: JavaScriptCore
+//! (the recordings' engine) settles the derived promise of a plain `.finally`
+//! in one job, V8 in three (decision OD3, found in the scheduler core); the
+//! callback itself runs one job after the promise settles on both. A family
+//! that uses it names its site as engine-dependent
+//! (packages/native/DOCUMENTATION.md): `event-pipeline`'s
+//! `(async () => ...)().finally(flushAll)`, whose derived promise nobody holds.
 //!
 //! The order this model gives is checked against the native ledger's job
 //! layer (`devryan_js_layer::jobs`, proven against Node) on the same programs
@@ -248,6 +251,66 @@ pub fn then(jobs: &mut Jobs, promise: &Obj, on_fulfilled: Option<Handler>, on_re
 /// `promise.catch(onRejected)` (`then(undefined, onRejected)`).
 pub fn catch(jobs: &mut Jobs, promise: &Obj, on_rejected: Handler) -> Obj {
     then(jobs, promise, None, Some(on_rejected))
+}
+
+/// `PromiseResolve(%Promise%, value)`: a native promise whose constructor is `%Promise%` is itself; anything else a
+/// promise resolved with it (a thenable that is no native promise is refused there).
+pub fn promise_resolve(ctx: &mut Ctx<'_>, value: Value) -> Js<Obj> {
+    match as_promise(&value) {
+        Some(promise) if !promise.borrow().props.has(&s("constructor")) => Ok(promise),
+        Some(_) => Err(ctx.refuse("Promise.resolve of a promise whose constructor the module replaced".into())),
+        None => {
+            let made = new_promise();
+            resolve_or_refuse(ctx, &made, value)?;
+            Ok(made)
+        }
+    }
+}
+
+/// What `promise.finally` runs (`onFinally`, called with no argument): what it returns, or what it throws.
+pub type OnFinally = Rc<dyn Fn(&mut Ctx<'_>) -> Js>;
+
+/// `promise.finally(onFinally)` with a callable `onFinally` (ECMA-262 §27.2.5.3, package C8): `then(thenFinally,
+/// catchFinally)`, where each calls `onFinally()` in the reaction's job (one job after the promise settles), takes
+/// `PromiseResolve(%Promise%, result)` and returns `p.then(() => value)` (or `p.then(() => { throw reason })`), so the
+/// derived promise follows a promise (the thenable jobs). This is V8's count (the reference, decision CD2):
+/// JavaScriptCore settles the derived promise of a plain `.finally` sooner (OD3); `onFinally` itself runs in the same
+/// job on both, so a family whose derived promise nobody observes gives the same order on both engines.
+pub fn finally(jobs: &mut Jobs, promise: &Obj, on_finally: OnFinally) -> Obj {
+    let again = on_finally.clone();
+    if plant::on("promise-finally-one-job-late") {
+        // The planted difference: `onFinally` runs one job after the reaction's (a `.finally` split in two).
+        let late = on_finally.clone();
+        return then(
+            jobs,
+            promise,
+            Some(Box::new(move |ctx: &mut Ctx<'_>, value: Value| {
+                ctx.queue(Box::new(move |ctx: &mut Ctx<'_>| late(ctx).map(|_| ())));
+                Ok(value)
+            })),
+            None,
+        );
+    }
+    then(
+        jobs,
+        promise,
+        Some(Box::new(move |ctx: &mut Ctx<'_>, value: Value| {
+            let result = on_finally(ctx)?;
+            if plant::on("promise-finally-value-direct") {
+                // The planted difference: the derived promise is resolved with the value, not through `p.then`.
+                return Ok(value);
+            }
+            let settled = promise_resolve(ctx, result)?;
+            let derived = then(ctx.jobs(), &settled, Some(Box::new(move |_: &mut Ctx<'_>, _: Value| Ok(value))), None);
+            Ok(Value::Object(derived))
+        })),
+        Some(Box::new(move |ctx: &mut Ctx<'_>, reason: Value| {
+            let result = again(ctx)?;
+            let settled = promise_resolve(ctx, result)?;
+            let derived = then(ctx.jobs(), &settled, Some(Box::new(move |_: &mut Ctx<'_>, _: Value| Err(reason))), None);
+            Ok(Value::Object(derived))
+        })),
+    )
 }
 
 /// A function the engine made (an arrow function's name is `""`).

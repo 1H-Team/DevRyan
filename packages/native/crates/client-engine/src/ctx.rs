@@ -21,6 +21,20 @@ use std::collections::VecDeque;
 
 use crate::js::{Js, Kind, Obj, Str, Value, error, get, s};
 
+/// The members a function has of its own (engine-ts.mjs `FUNCTION_OWN`): never a port function's member port.
+const FUNCTION_OWN: &[&str] = &[
+    "name",
+    "length",
+    "prototype",
+    "call",
+    "apply",
+    "bind",
+    "toString",
+    "constructor",
+    "caller",
+    "arguments",
+];
+
 /// The host stopped the case (an effect asked for out of order, one the
 /// recording does not hold): the family's code unwinds and its result is not
 /// used.
@@ -67,6 +81,43 @@ pub trait Host {
     /// an async entry's promise settles (`settled`), an immediate answer's generations ran out. A host that places
     /// none of these halts.
     fn harness(&mut self, _event: Harness, _jobs: &mut Jobs) -> Result<(), Halted> {
+        Err(Halted)
+    }
+    /// A read of a global the recorder takes as an input (`WebSocket`, `window`, `document`, `navigator`, ...;
+    /// package C8, engine-ts.mjs `readGlobal`): a `read` effect of the port `globalThis`, answered by the group's next
+    /// read of that global (`undefined`, a port function, a port object), its value bound by its place in the group.
+    fn global(&mut self, _name: &str) -> Result<Value, Halted> {
+        Err(Halted)
+    }
+    /// `new <port function>(...args)` (package C8): a `new` effect of that port, answered by the group's next `new`
+    /// of it (a port object, say).
+    fn construct_port(&mut self, _port: &Str, _args: &[Value], _jobs: &mut Jobs) -> Result<Js, Halted> {
+        Err(Halted)
+    }
+    /// `object[key] = value` on the port object the recording names `port` (package C8, a socket's `onmessage`): a
+    /// `set` effect, the value bound by its place in the group (a function written is the engine's own, which a
+    /// later callback input names).
+    fn set_member(&mut self, _port: &Str, _key: &Str, _value: &Value) -> Result<(), Halted> {
+        Err(Halted)
+    }
+    /// `object[Symbol.<symbol>]` on a port object (package C8, an async iterator's `Symbol.asyncIterator`): the port
+    /// function `<port>.Symbol(Symbol.<symbol>)` when the group still holds a call of it, else `undefined` (the
+    /// runtime's own symbol reads are no reads of the module's).
+    fn port_symbol(&mut self, _port: &Str, _symbol: &str) -> Result<Value, Halted> {
+        Err(Halted)
+    }
+    /// `function.key` on a port function (package C8, engine-ts.mjs `portFunctionStub`): the port function
+    /// `<port>.<key>` when the group still holds a call of it (no effect); `None`: the function's own member.
+    fn port_function_member(&mut self, _port: &Str, _key: &Str) -> Option<Value> {
+        None
+    }
+    /// A module port export that is a function (a store hook whose members are ports), as the module holds it.
+    fn port_function(&mut self, _export: &str) -> Result<Value, Halted> {
+        Err(Halted)
+    }
+    /// A module port export that is data (a client id the module drew as it loaded, package C8): the value the
+    /// recording's module exported (`load.portData`). Reading it is no effect, as reading an imported binding is none.
+    fn port_data(&mut self, _export: &str) -> Result<Value, Halted> {
         Err(Halted)
     }
 }
@@ -238,17 +289,126 @@ impl<'a> Ctx<'a> {
     /// or a port function the step calls next); on any other value the ordinary member read, the engine's TypeError
     /// on `null` and `undefined`.
     pub fn member(&mut self, base: &Value, key: &str, expression: &str) -> Js {
-        let port = match base {
+        let (port, function_port) = match base {
             Value::Object(object) => match &object.borrow().kind {
-                Kind::Port(name) => Some(name.clone()),
+                Kind::Port(name) => (Some(name.clone()), None),
+                Kind::Function { port: Some(port), .. } => (None, Some(port.clone())),
+                _ => (None, None),
+            },
+            _ => (None, None),
+        };
+        if let Some(name) = port {
+            return self.hosted(|host| host.port_member(&name, &s(key)));
+        }
+        // A port function's member is a port function of its own when the group calls it next (package C8); any
+        // other member is the function's own.
+        if let Some(port) = function_port
+            && !self.jobs.halted
+            && !FUNCTION_OWN.contains(&key)
+            && let Some(member) = self.host.port_function_member(&port, &s(key))
+        {
+            return Ok(member);
+        }
+        get(base, key, expression)
+    }
+
+    /// A global the recorder takes as an input (package C8): its `read` effect and the recording's value.
+    pub fn global(&mut self, name: &str) -> Js {
+        self.hosted(|host| host.global(name))
+    }
+
+    /// `typeof <global> !== "undefined"`: one read of the global.
+    pub fn global_defined(&mut self, name: &str) -> Js<bool> {
+        Ok(!matches!(self.global(name)?, Value::Undefined))
+    }
+
+    /// `new callee(...args)` (package C8): a port function's construction is a `new` effect; anything else this engine
+    /// does not construct (a function the test handed in, code it does not have) halts the case, and what is no
+    /// function is the engine's TypeError (not a constructor).
+    pub fn construct(&mut self, callee: &Value, args: &[Value], expression: &str) -> Js {
+        let port = match callee {
+            Value::Object(object) => match &object.borrow().kind {
+                Kind::Function { port, .. } => Some(port.clone()),
+                Kind::Closure { .. } => Some(None),
                 _ => None,
             },
             _ => None,
         };
         match port {
-            Some(name) => self.hosted(|host| host.port_member(&name, &s(key))),
-            None => get(base, key, expression),
+            Some(Some(port)) => {
+                if self.jobs.halted {
+                    return Err(Value::Undefined);
+                }
+                match self.host.construct_port(&port, args, self.jobs) {
+                    Ok(answer) => answer,
+                    Err(Halted) => {
+                        self.jobs.halted = true;
+                        Err(Value::Undefined)
+                    }
+                }
+            }
+            Some(None) => Err(self.refuse(format!(
+                "new {expression} of a function no port declares, which the Rust runner does not construct"
+            ))),
+            None => Err(error("TypeError", &format!("client-engine: {expression} is not a constructor"))),
         }
+    }
+
+    /// `base.key = value` (`expression`: the member expression's source text; module code is strict): on a port object
+    /// a `set` effect; on any other object the member written; on `null` and `undefined` the engine's TypeError; a
+    /// primitive base (which strict code cannot write) halts the case.
+    pub fn set_member(&mut self, base: &Value, key: &str, value: Value, expression: &str) -> Js<()> {
+        match base {
+            Value::Object(object) => {
+                let port = match &object.borrow().kind {
+                    Kind::Port(name) => Some(name.clone()),
+                    _ => None,
+                };
+                match port {
+                    Some(name) => self.hosted(|host| host.set_member(&name, &s(key), &value)),
+                    None => {
+                        crate::js::set(object, s(key), value);
+                        Ok(())
+                    }
+                }
+            }
+            Value::Undefined | Value::Null => Err(crate::js::not_an_object(base, expression)),
+            _ => Err(self.refuse(format!("{expression} written on a primitive, which no recorded case makes"))),
+        }
+    }
+
+    /// `base[Symbol.<symbol>]` (package C8): on a port object the host's answer; on a plain object (no symbol member)
+    /// `undefined`; on anything else (an array, a string: the platform's iterators) the case halts.
+    pub fn symbol_member(&mut self, base: &Value, symbol: &str, expression: &str) -> Js {
+        match base {
+            Value::Object(object) => {
+                let (port, plain) = {
+                    let data = object.borrow();
+                    match &data.kind {
+                        Kind::Port(name) => (Some(name.clone()), false),
+                        Kind::Object(_) => (None, true),
+                        _ => (None, false),
+                    }
+                };
+                match (port, plain) {
+                    (Some(name), _) => self.hosted(|host| host.port_symbol(&name, symbol)),
+                    (None, true) => Ok(Value::Undefined),
+                    _ => Err(self.refuse(format!("{expression} of a platform value, which the Rust engine does not iterate"))),
+                }
+            }
+            Value::Undefined | Value::Null => Err(crate::js::not_an_object(base, expression)),
+            _ => Err(self.refuse(format!("{expression} of a primitive, which the Rust engine does not iterate"))),
+        }
+    }
+
+    /// A module port export that is a function, as the module holds it.
+    pub fn port_function(&mut self, export: &str) -> Js {
+        self.hosted(|host| host.port_function(export))
+    }
+
+    /// A module port export that is data, as the recording's module exported it.
+    pub fn port_data(&mut self, export: &str) -> Js {
+        self.hosted(|host| host.port_data(export))
     }
 
     /// `callee(...args)` (`expression`: the callee's source text): a port function's call is a port effect; a

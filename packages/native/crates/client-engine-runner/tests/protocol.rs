@@ -33,20 +33,21 @@ fn hello_names_protocol_5_and_the_families_it_implements() {
     assert!(families.contains(&Json::str("reducer")));
     assert!(families.contains(&Json::str("child-store")) && families.contains(&Json::str("directory-disposal")));
     assert!(families.contains(&Json::str("abort-guard")) && families.contains(&Json::str("session-creation")));
-    assert!(!families.contains(&Json::str("event-pipeline")));
+    assert!(families.contains(&Json::str("event-pipeline")));
+    assert!(!families.contains(&Json::str("bootstrap")));
     assert_eq!(lines[1], r#"{"id":2,"ok":true}"#);
 }
 
 #[test]
 fn a_family_it_does_not_implement_is_refused_as_not_ported() {
     let lines = run(&[
-        r#"{"id":1,"op":"open","unit":7,"family":{"name":"event-pipeline","entries":[],"injected":[],"ports":[]}}"#,
+        r#"{"id":1,"op":"open","unit":7,"family":{"name":"bootstrap","entries":[],"injected":[],"ports":[]}}"#,
         r#"{"id":2,"op":"case","unit":7}"#,
     ]);
     let refused = answer(&lines[0]);
     assert_eq!(refused.get("ok"), Some(&Json::Bool(false)));
     assert_eq!(refused.get("notPorted"), Some(&Json::Bool(true)));
-    assert!(refused.text("error").unwrap().contains("family event-pipeline is not ported to Rust"));
+    assert!(refused.text("error").unwrap().contains("family bootstrap is not ported to Rust"));
     assert!(answer(&lines[1]).text("error").unwrap().contains("unit 7 is not open"));
 }
 
@@ -491,7 +492,8 @@ fn an_injected_callback_is_a_port_of_its_step_and_the_descriptor_must_name_exact
         "the arguments keep the test's function as the test passed it"
     );
 
-    // An object where the port map has a callback (a port object) is not delivered: the case halts unplaced.
+    // An object where the port map has a callback is a port object for the module (package C8, engine-ts.mjs
+    // deliverCall): calling it is the engine's TypeError, the arguments keep the test's object.
     let object = reducer_step(
         3,
         r#"{"todo":{}}"#,
@@ -500,12 +502,23 @@ fn an_injected_callback_is_a_port_of_its_step_and_the_descriptor_must_name_exact
         "[]",
         1,
     );
-    let lines = run(&[&open_reducer(REDUCER_INJECTED), r#"{"id":2,"op":"case","unit":1}"#, &object]);
-    assert_eq!(
-        answer(&lines[2]).get("halted").and_then(|halt| halt.text("check")).as_deref(),
-        Some("unplaced"),
-        "{}",
-        lines[2]
+    let lines = run(&[
+        &open_reducer(REDUCER_INJECTED),
+        r#"{"id":2,"op":"case","unit":1}"#,
+        &object,
+        r#"{"id":4,"op":"end","unit":1}"#,
+    ]);
+    assert_eq!(answer(&lines[2]).get("halted"), Some(&Json::Null), "{}", lines[2]);
+    let (replayed, effects) = effects_of(&lines[3]);
+    assert!(effects.is_empty(), "{}", lines[3]);
+    let step = &replayed.get("steps").and_then(Json::as_array).unwrap()[0];
+    let thrown = step.get("throws").expect("the call throws");
+    assert_eq!(thrown.text("name").as_deref(), Some("TypeError"), "{}", text(thrown));
+    let callbacks = &step.get("input").and_then(|input| input.get("args")).and_then(Json::as_array).unwrap()[2];
+    let callbacks = text(callbacks);
+    assert!(
+        callbacks.contains(r#""onSetSessionTodo":{"$dr":"id""#) && !callbacks.contains(r#""$dr":"port""#),
+        "{callbacks}"
     );
 
     // The descriptor must give exactly the injected ports the Rust takes, each a key of an argument and nothing more.
@@ -1355,7 +1368,7 @@ fn a_family_without_a_store_is_seeded_from_its_module_state_and_its_seeded_execu
 
 #[test]
 fn what_the_async_half_cannot_place_halts_the_case_unplaced() {
-    // A promise answer of a port that wraps its answers.
+    // A promise answer of a port that wraps its answers (refused until package C8, placed since).
     let requests = guard_case(r#"["abortExecutor"]"#, &[]);
     let lines = run(&requests.iter().map(String::as_str).collect::<Vec<_>>());
     let halted = answer(&lines[4]).get("halted").cloned();
@@ -1363,9 +1376,8 @@ fn what_the_async_half_cannot_place_halts_the_case_unplaced() {
     let settle_now = r#"{"id":6,"op":"step","unit":1,"step":{"input":{"kind":"settle","port":"abortExecutor","call":1,"outcome":"fulfilled","value":1,"immediate":0,"now":1000},"env":[],"bind":[]}}"#;
     let requests = guard_case(r#"["abortExecutor"]"#, &[settle_now]);
     let lines = run(&requests.iter().map(String::as_str).collect::<Vec<_>>());
-    let halt = answer(&lines[5]).get("halted").cloned().unwrap();
-    assert_eq!(halt.text("check").as_deref(), Some("unplaced"));
-    assert!(halt.text("detail").unwrap().contains("wraps its answers"));
+    // Package C8 places it: the module holds the port's promise a microtask later, and the case runs on.
+    assert_eq!(answer(&lines[5]).get("halted"), Some(&Json::Null), "{}", lines[5]);
     // A member that came together with one that opened in a job (the settle opens in its promise's reaction).
     let held_settle = r#"{"id":6,"op":"step","unit":1,"step":{"input":{"kind":"settle","port":"abortExecutor","call":1,"outcome":"fulfilled","value":1,"immediate":0,"now":1000},"env":[],"bind":[],"hold":true}}"#;
     let together = r#"{"id":7,"op":"step","unit":1,"step":{"input":{"kind":"call","entry":"clearAbortGuard","args":["s"],"now":1000,"together":true},"env":[],"bind":[]}}"#;
@@ -1659,4 +1671,471 @@ fn a_raced_request_settles_through_its_retry_and_its_deadline_aborts_the_race() 
         r#"[{"kind":"timer.clear","id":1},{"kind":"clock","source":"performance.now","value":1010},{"kind":"settled","step":1,"outcome":"rejected","value":{"$dr":"class","name":"Error","error":{"name":"Error","message":"Preparing directory: sessions timed out. Retry to reconnect."},"value":{}}}]"#
     );
     assert_eq!(replayed.get("halt"), Some(&Json::Null));
+}
+
+// ------------------------------------------------------------------ event-pipeline (package C8)
+
+const CLIENT: &str = "module:packages/ui/src/lib/opencode/client.ts#opencodeClient";
+const RETENTION: &str = "module:packages/ui/src/lib/sessionRetention.ts";
+const STREAM_DEBUG: &str = "module:packages/ui/src/stores/utils/streamDebug.ts";
+
+/// The event pipeline's descriptor as replay.mjs familyDescriptor makes it (module paths aside), with `load`.
+fn open_pipeline(load: &str) -> String {
+    let keys = [
+        "sdk",
+        "onEvent",
+        "onBatch",
+        "onReconnect",
+        "onSubscriptionReady",
+        "onDisconnect",
+        "onTransportSwitch",
+        "onReplayGap",
+        "onManagedOrchestrationEvent",
+        "onUserNotificationEvent",
+        "onIntegrationEvent",
+        "onProviderCatalogEvent",
+        "routeDirectory",
+    ];
+    let injected: Vec<String> = keys
+        .iter()
+        .map(|key| format!(r#"{{"entry":"createEventPipeline","arg":0,"key":"{key}","name":"{key}"}}"#))
+        .collect();
+    let ports = [
+        ("lib/opencode/client.ts", "opencodeClient"),
+        ("lib/sessionRetention.ts", "retentionClientID"),
+        ("lib/sessionRetention.ts", "retentionConnectionChanged"),
+        ("lib/sessionEvents.ts", "sessionEvents"),
+        ("stores/usePrimaryRecoveryStore.ts", "usePrimaryRecoveryStore"),
+        ("stores/utils/streamDebug.ts", "postRendererTurnTimingMark"),
+        ("stores/utils/streamDebug.ts", "responsivenessPerfCount"),
+        ("stores/utils/streamDebug.ts", "responsivenessPerfObserve"),
+        ("sync/debug.ts", "syncDebug"),
+    ];
+    let ports: Vec<String> = ports
+        .iter()
+        .map(|(file, export)| format!(r#"{{"module":"/x/{file}","export":"{export}","name":"module:packages/ui/src/{file}#{export}"}}"#))
+        .collect();
+    format!(
+        r#"{{"id":1,"op":"open","unit":1,"family":{{"name":"event-pipeline","module":"/x/event-pipeline.ts","state":null,"entries":[],"injected":[{}],"injectedNames":[],"wrapAnswers":["sdk","fetch"],"ports":[{}],"unordered":[]}},"plants":[]{load}}}"#,
+        injected.join(","),
+        ports.join(",")
+    )
+}
+
+const PORT_DATA: &str = r#","load":{"portData":{"module:packages/ui/src/lib/sessionRetention.ts#retentionClientID":"cid"}}"#;
+
+fn pipeline_step(id: u32, input: &str, env: &str, extra: &str) -> String {
+    // `extra` may give the step's own bind list (`,"bind":[...]`), else the step binds nothing.
+    let bind = if extra.starts_with(r#","bind":"#) { "" } else { r#","bind":[]"# };
+    format!(r#"{{"id":{id},"op":"step","unit":1,"step":{{"input":{input},"env":[{env}]{bind}{extra}}}}}"#)
+}
+
+fn global(key: &str, value: &str) -> String {
+    format!(r#"{{"kind":"read","port":"globalThis","key":"{key}","value":{value}}}"#)
+}
+
+fn clock_at(value: u32) -> String {
+    format!(r#"{{"kind":"clock","source":"Date.now","value":{value}}}"#)
+}
+
+/// Two pipelines in one case (C8-probes/probe-requests.mjs `wrapped-order`): A over a WebSocket that a callback closes
+/// before ready, B over the SDK's stream whose `next()` answer (a wrapped answer) settles together with that callback.
+fn wrapped_order() -> Vec<String> {
+    let undef = r#"{"$dr":"undefined"}"#;
+    let ws = r#"{"$dr":"id","n":12,"value":{"$dr":"function","name":"WebSocket","port":"WebSocket"}}"#;
+    let stream = r#"{"$dr":"id","n":30,"value":{"$dr":"port","name":"sdk.global.event#5.stream"}}"#;
+    let sdk = r#"{"global":{"event":{"$dr":"function","name":"event"}}}"#;
+    let create = |id: u32, transport: &str, env: &str, name: &str, extra: &str| {
+        pipeline_step(
+            id,
+            &format!(
+                r#"{{"kind":"call","entry":"createEventPipeline","args":[{{"sdk":{sdk},"onEvent":{{"$dr":"function","name":"onEvent"}},"transport":"{transport}"}}],"now":1000}}"#
+            ),
+            env,
+            &format!(r#","bind":[{{"slot":"returns","path":[],"name":"{name}"}}{extra}]"#),
+        )
+    };
+    let a_env = [
+        port_item(
+            &format!("{CLIENT}.registerInputSubscriptionGate"),
+            1,
+            r#"{"$dr":"function","name":"","port":"gateA"}"#,
+        ),
+        clock_at(1000),
+        clock_at(1000),
+        global("WebSocket", ws),
+        global("WebSocket", ws),
+        port_item(&format!("{CLIENT}.getBaseUrl"), 2, r#""http://h/api""#),
+        r#"{"kind":"new","port":"WebSocket","call":3,"answer":{"$dr":"port","name":"WebSocket#3"}}"#.to_owned(),
+        global("document", undef),
+        global("window", undef),
+    ]
+    .join(",");
+    let b_env = [
+        port_item(
+            &format!("{CLIENT}.registerInputSubscriptionGate"),
+            4,
+            r#"{"$dr":"function","name":"","port":"gateB"}"#,
+        ),
+        clock_at(1000),
+        clock_at(1000),
+        global("WebSocket", ws),
+        r#"{"kind":"read","port":"sdk","key":"global","value":{"$dr":"port","name":"sdk.global"}}"#.to_owned(),
+        port_item("sdk.global.event", 5, r#"{"$dr":"promise"}"#),
+        global("document", undef),
+        global("window", undef),
+    ]
+    .join(",");
+    let stream_env = [
+        clock_at(1000),
+        clock_at(1000),
+        format!(r#"{{"kind":"read","port":"sdk.global.event#5","key":"stream","value":{stream}}}"#),
+        port_item("sdk.global.event#5.stream.Symbol(Symbol.asyncIterator)", 6, stream),
+        port_item("sdk.global.event#5.stream.next", 7, r#"{"$dr":"promise"}"#),
+    ]
+    .join(",");
+    let together_env = [
+        port_item(&format!("{STREAM_DEBUG}#responsivenessPerfCount"), 8, undef),
+        global("window", undef),
+        global("document", undef),
+        global("navigator", undef),
+        global("document", undef),
+        port_item(&format!("{RETENTION}#retentionConnectionChanged"), 9, undef),
+        global("window", undef),
+        clock_at(1000),
+        port_item(&format!("{STREAM_DEBUG}#responsivenessPerfCount"), 10, undef),
+        port_item(&format!("{STREAM_DEBUG}#responsivenessPerfObserve"), 11, undef),
+        clock_at(1000),
+        clock_at(1000),
+        clock_at(1010),
+        clock_at(1010),
+    ]
+    .join(",");
+    vec![
+        open_pipeline(PORT_DATA),
+        r#"{"id":2,"op":"case","unit":1}"#.to_owned(),
+        create(3, "ws", &a_env, "createEventPipeline#1", r#",{"slot":"effects.11.value","path":[],"n":20}"#),
+        create(4, "sse", &b_env, "createEventPipeline#2", ""),
+        pipeline_step(
+            5,
+            r#"{"kind":"settle","port":"sdk.global.event","call":5,"outcome":"fulfilled","value":{"$dr":"port","name":"sdk.global.event#5"},"now":1000}"#,
+            &stream_env,
+            "",
+        ),
+        pipeline_step(
+            6,
+            r#"{"kind":"callback","target":{"$dr":"id","n":20,"value":{"$dr":"function","name":""}},"args":[{"code":1006}],"now":1000}"#,
+            "",
+            r#","hold":true"#,
+        ),
+        pipeline_step(
+            7,
+            r#"{"kind":"settle","port":"sdk.global.event#5.stream.next","call":7,"outcome":"fulfilled","value":{"value":{"payload":{"type":"t","properties":{}}},"done":false},"together":true,"now":1000}"#,
+            &together_env,
+            "",
+        ),
+        r#"{"id":8,"op":"end","unit":1}"#.to_owned(),
+    ]
+}
+
+fn kinds(effects: &[Json]) -> Vec<String> {
+    effects
+        .iter()
+        .map(|effect| {
+            let name = effect.text("port").or_else(|| effect.text("source")).unwrap_or_default();
+            let name = name.rsplit(['#', '.']).next().unwrap_or_default().to_owned();
+            format!(
+                "{}{}",
+                effect.text("kind").unwrap_or_default(),
+                if name.is_empty() { String::new() } else { format!(":{name}") }
+            )
+        })
+        .collect()
+}
+
+#[test]
+fn a_pipeline_reads_its_globals_constructs_its_socket_writes_its_handlers_and_reads_its_sdk_port_object() {
+    let requests = wrapped_order();
+    let lines = run(&requests.iter().map(String::as_str).collect::<Vec<_>>());
+    let replayed = replayed_of(&lines[7]);
+    assert_eq!(replayed.get("halt"), Some(&Json::Null), "{}", lines[7]);
+    // A: the globals are `read` effects of `globalThis` (one stub of WebSocket, by its id), the socket a `new` effect
+    // answered by a port object, its four handlers `set` effects.
+    let a = effects_in(&replayed, 0);
+    assert_eq!(
+        kinds(&a),
+        [
+            "port:registerInputSubscriptionGate",
+            "clock:now",
+            "clock:now",
+            "read:globalThis",
+            "read:globalThis",
+            "port:getBaseUrl",
+            "new:WebSocket",
+            "timer.set",
+            "set:3",
+            "set:3",
+            "set:3",
+            "set:3",
+            "read:globalThis",
+            "read:globalThis"
+        ]
+    );
+    assert_eq!(text(a[3].get("key").unwrap()), r#""WebSocket""#);
+    assert_eq!(a[3].get("value").and_then(|value| value.get("$dr")), Some(&Json::str("id")), "{}", text(&a[3]));
+    // The URL: the base the client gave, the client id the recording's module loaded with, the ws scheme.
+    assert_eq!(text(a[6].get("args").unwrap()), r#"["ws://h/api/global/event/ws?clientID=cid&events=devryan"]"#);
+    assert_eq!(text(a[11].get("key").unwrap()), r#""onclose""#);
+    // B: the SDK handed in at its key is the port object `sdk` (a read of `sdk.global`), the arguments as the test
+    // passed them keep the test's object; the stream's `Symbol.asyncIterator` is a port call.
+    let b = effects_in(&replayed, 1);
+    assert_eq!(text(b[4].get("value").unwrap()), r#"{"$dr":"port","name":"sdk.global"}"#);
+    let headers = b[5].get("args").unwrap().as_array().unwrap()[0].get("headers").unwrap();
+    assert_eq!(headers.text("X-DevRyan-Client-ID").as_deref(), Some("cid"));
+    let steps = replayed.get("steps").and_then(Json::as_array).unwrap();
+    let after = text(steps[1].get("after").unwrap());
+    assert!(
+        after.contains(r#"{"$dr":"function","name":"event"}"#) && !after.contains(r#""$dr":"port""#),
+        "{after}"
+    );
+    assert_eq!(kinds(&effects_in(&replayed, 2))[4], "port:asyncIterator)");
+}
+
+#[test]
+fn a_wrapped_answer_s_continuation_runs_one_job_after_its_port_s_promise_settles() {
+    let requests = wrapped_order();
+    let lines = run(&requests.iter().map(String::as_str).collect::<Vec<_>>());
+    let replayed = replayed_of(&lines[7]);
+    assert_eq!(replayed.get("halt"), Some(&Json::Null), "{}", lines[7]);
+    // The callback's own effects (the ready timer cleared, the handlers unset), then A's catch two jobs on (its
+    // disconnect count, the retry delay's reads and timer), and only then B, whose `next()` answer reached the module
+    // one job after the port's promise: B's settle opens there (after A's effects), and its body yields (`wait(0)`).
+    let group = effects_in(&replayed, 3);
+    assert_eq!(
+        kinds(&group),
+        [
+            "timer.clear",
+            "set:3",
+            "set:3",
+            "set:3",
+            "set:3",
+            "port:responsivenessPerfCount",
+            "read:globalThis",
+            "read:globalThis",
+            "read:globalThis",
+            "read:globalThis",
+            "timer.set",
+            "port:retentionConnectionChanged",
+            "read:globalThis",
+            "clock:now",
+            "timer.clear",
+            "timer.set",
+            "port:responsivenessPerfCount",
+            "port:responsivenessPerfObserve",
+            "clock:now",
+            "clock:now",
+            "timer.set",
+            "clock:now",
+            "clock:now",
+            "timer.set"
+        ]
+    );
+    let steps = replayed.get("steps").and_then(Json::as_array).unwrap();
+    assert_eq!(steps[4].get("openedAt"), Some(&Json::Number(11.0)), "{}", text(&steps[4]));
+    assert_eq!(text(group[23].get("delay").unwrap()), "0");
+}
+
+#[test]
+fn load_time_port_data_is_read_for_a_data_port_and_refused_for_any_other_name() {
+    // Data for a name that is no port of the family: the open fails.
+    let lines = run(&[&open_pipeline(r#","load":{"portData":{"module:x#other":"cid"}}"#)]);
+    let refused = answer(&lines[0]);
+    assert_eq!(refused.get("ok"), Some(&Json::Bool(false)));
+    assert!(text(&refused).contains("no port of its Rust port"), "{}", lines[0]);
+    // No data for the data port the module reads: the case halts `unplaced` where it is read (no draw of its own).
+    let requests = wrapped_order();
+    let mut requests: Vec<String> = requests;
+    requests[0] = open_pipeline("");
+    let lines = run(&requests.iter().map(String::as_str).collect::<Vec<_>>());
+    let halt = replayed_of(&lines[7]).get("halt").cloned().unwrap();
+    assert_eq!(halt.text("check").as_deref(), Some("unplaced"), "{}", text(&halt));
+    assert!(halt.text("detail").unwrap().contains("retentionClientID"), "{}", text(&halt));
+}
+
+#[test]
+fn a_symbol_member_the_group_does_not_call_is_undefined_and_a_port_function_s_member_port_is_called() {
+    let undef = r#"{"$dr":"undefined"}"#;
+    let sdk = r#"{"global":{"event":{"$dr":"function","name":"event"}}}"#;
+    let create = pipeline_step(
+        3,
+        &format!(
+            r#"{{"kind":"call","entry":"createEventPipeline","args":[{{"sdk":{sdk},"onEvent":{{"$dr":"function","name":"onEvent"}},"transport":"sse"}}],"now":1000}}"#
+        ),
+        &[
+            port_item(
+                &format!("{CLIENT}.registerInputSubscriptionGate"),
+                1,
+                r#"{"$dr":"function","name":"","port":"gate"}"#,
+            ),
+            clock_at(1000),
+            clock_at(1000),
+            global("WebSocket", undef),
+            r#"{"kind":"read","port":"sdk","key":"global","value":{"$dr":"port","name":"sdk.global"}}"#.to_owned(),
+            port_item("sdk.global.event", 2, r#"{"$dr":"promise"}"#),
+            global("document", undef),
+            global("window", undef),
+        ]
+        .join(","),
+        r#","bind":[{"slot":"returns","path":[],"name":"createEventPipeline#1"}]"#,
+    );
+    // The stream holds no call of `Symbol.asyncIterator` (nor of `Symbol.iterator`): it is not async iterable, the
+    // attempt rejects with the engine's TypeError and the loop goes on to its retry delay.
+    let settle = pipeline_step(
+        4,
+        r#"{"kind":"settle","port":"sdk.global.event","call":2,"outcome":"fulfilled","value":{"$dr":"port","name":"sdk.global.event#2"},"now":1000}"#,
+        &[
+            clock_at(1000),
+            clock_at(1000),
+            r#"{"kind":"read","port":"sdk.global.event#2","key":"stream","value":{"$dr":"port","name":"st"}}"#.to_owned(),
+            port_item(&format!("{STREAM_DEBUG}#responsivenessPerfCount"), 3, undef),
+            global("window", undef),
+            global("document", undef),
+            global("navigator", undef),
+            global("document", undef),
+        ]
+        .join(","),
+        "",
+    );
+    // A primary recovery event: `usePrimaryRecoveryStore.getState()` is a member port of the port function, then
+    // `accept` a member port of what it answered.
+    let recovery = pipeline_step(
+        5,
+        r#"{"kind":"call","entry":"createEventPipeline#1.enqueueEvent","args":["/repo",{"type":"devryan:primary-recovery","properties":{"sessionID":"s1","recovery":{"step":1}}}],"now":1000}"#,
+        &[
+            port_item(&format!("{STREAM_DEBUG}#responsivenessPerfCount"), 4, undef),
+            port_item(
+                "module:packages/ui/src/stores/usePrimaryRecoveryStore.ts#usePrimaryRecoveryStore.getState",
+                5,
+                r#"{"$dr":"port","name":"recoveryState"}"#,
+            ),
+            port_item("recoveryState.accept", 6, undef),
+        ]
+        .join(","),
+        "",
+    );
+    let lines = run(&[
+        &open_pipeline(PORT_DATA),
+        r#"{"id":2,"op":"case","unit":1}"#,
+        &create,
+        &settle,
+        &recovery,
+        r#"{"id":6,"op":"end","unit":1}"#,
+    ]);
+    let replayed = replayed_of(&lines[5]);
+    assert_eq!(replayed.get("halt"), Some(&Json::Null), "{}", lines[5]);
+    let settled = effects_in(&replayed, 1);
+    assert_eq!(
+        kinds(&settled),
+        [
+            "clock:now",
+            "clock:now",
+            "timer.set",
+            "read:2",
+            "port:responsivenessPerfCount",
+            "timer.clear",
+            "read:globalThis",
+            "read:globalThis",
+            "read:globalThis",
+            "read:globalThis",
+            "timer.set"
+        ]
+    );
+    let accepted = effects_in(&replayed, 2);
+    assert_eq!(kinds(&accepted), ["port:responsivenessPerfCount", "port:getState", "port:accept"]);
+    let accepted_args = text(accepted[2].get("args").unwrap());
+    assert!(
+        accepted_args.starts_with(r#"["s1",{"$dr":"id""#) && accepted_args.ends_with(r#""value":{"step":1}}]"#),
+        "{accepted_args}"
+    );
+}
+
+#[test]
+fn a_callback_nested_in_a_port_call_runs_the_function_the_engine_handed_the_sdk_inside_that_call() {
+    let undef = r#"{"$dr":"undefined"}"#;
+    let sdk = r#"{"global":{"event":{"$dr":"function","name":"event"}}}"#;
+    let create = pipeline_step(
+        3,
+        &format!(
+            r#"{{"kind":"call","entry":"createEventPipeline","args":[{{"sdk":{sdk},"onEvent":{{"$dr":"function","name":"onEvent"}},"onReplayGap":{{"$dr":"function","name":"onReplayGap"}},"transport":"sse"}}],"now":1000}}"#
+        ),
+        &[
+            port_item(
+                &format!("{CLIENT}.registerInputSubscriptionGate"),
+                1,
+                r#"{"$dr":"function","name":"","port":"gate"}"#,
+            ),
+            clock_at(1000),
+            clock_at(1000),
+            global("WebSocket", undef),
+            r#"{"kind":"read","port":"sdk","key":"global","value":{"$dr":"port","name":"sdk.global"}}"#.to_owned(),
+            port_item("sdk.global.event", 2, r#"{"$dr":"promise"}"#),
+            global("document", undef),
+            global("window", undef),
+        ]
+        .join(","),
+        r#","bind":[{"slot":"returns","path":[],"name":"createEventPipeline#1"},{"slot":"effects.5.args","path":[0,"onSseEvent"],"n":9}]"#,
+    );
+    let stream = r#"{"$dr":"id","n":15,"value":{"$dr":"port","name":"sdk.global.event#2.stream"}}"#;
+    // The stream's `next()` calls the engine's `onSseEvent` with a replay gap before it answers (a generator).
+    let nested = r#","during":[{"call":5,"step":{"input":{"kind":"callback","target":{"$dr":"id","n":9,"value":{"$dr":"function","name":"onSseEvent"}},"args":[{"event":"devryan.replay-gap"}],"now":1000},"env":[],"bind":[]}}]"#;
+    let settle = pipeline_step(
+        4,
+        r#"{"kind":"settle","port":"sdk.global.event","call":2,"outcome":"fulfilled","value":{"$dr":"port","name":"sdk.global.event#2"},"now":1000}"#,
+        &[
+            clock_at(1000),
+            clock_at(1000),
+            format!(r#"{{"kind":"read","port":"sdk.global.event#2","key":"stream","value":{stream}}}"#),
+            port_item("sdk.global.event#2.stream.Symbol(Symbol.asyncIterator)", 4, stream),
+            port_item("sdk.global.event#2.stream.next", 5, r#"{"$dr":"promise"}"#),
+            port_item(&format!("{RETENTION}#retentionConnectionChanged"), 6, undef),
+            global("window", undef),
+            clock_at(1000),
+            port_item("onReplayGap", 7, undef),
+        ]
+        .join(","),
+        nested,
+    );
+    let lines = run(&[
+        &open_pipeline(PORT_DATA),
+        r#"{"id":2,"op":"case","unit":1}"#,
+        &create,
+        &settle,
+        r#"{"id":5,"op":"end","unit":1}"#,
+    ]);
+    let replayed = replayed_of(&lines[4]);
+    assert_eq!(replayed.get("halt"), Some(&Json::Null), "{}", lines[4]);
+    let group = effects_in(&replayed, 1);
+    assert_eq!(
+        kinds(&group),
+        [
+            "clock:now",
+            "clock:now",
+            "timer.set",
+            "read:2",
+            "port:asyncIterator)",
+            "port:next",
+            "port:retentionConnectionChanged",
+            "read:globalThis",
+            "clock:now",
+            "timer.clear",
+            "timer.set",
+            "port:onReplayGap"
+        ]
+    );
+    // The nested callback is a step of its own, numbered right after the settle, opened inside the `next()` call.
+    let steps = replayed.get("steps").and_then(Json::as_array).unwrap();
+    assert_eq!(steps[2].get("n"), Some(&Json::Number(3.0)));
+    assert_eq!(steps[2].get("input").unwrap().text("kind").as_deref(), Some("callback"));
+    assert_eq!(steps[2].get("openedAt"), Some(&Json::Number(6.0)));
+    assert_eq!(steps[2].get("returnedAt"), Some(&Json::Number(12.0)));
 }

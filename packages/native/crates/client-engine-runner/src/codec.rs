@@ -615,7 +615,18 @@ fn describe(object: &Obj, nodes: &mut Vec<(u64, usize, Body)>, index: &mut HashM
                 Json::object(vec![("$dr", Json::str("weak")), ("type", Json::str(weak.0))])
             }
             Some(_) => Json::object(Vec::new()),
-            None => tree.downcast_ref::<Json>().cloned().unwrap_or(Json::Null),
+            // A plain Event the family made (package C8): its state as codec.mjs writes one, never dispatched here.
+            None => match tree.downcast_ref::<devryan_client_engine::js::EventLeaf>() {
+                Some(event) => Json::object(vec![
+                    ("$dr", Json::str("event")),
+                    ("type", Json::String(event.0.clone())),
+                    ("bubbles", Json::Bool(false)),
+                    ("cancelable", Json::Bool(false)),
+                    ("composed", Json::Bool(false)),
+                    ("defaultPrevented", Json::Bool(false)),
+                ]),
+                None => tree.downcast_ref::<Json>().cloned().unwrap_or(Json::Null),
+            },
         }),
         Kind::Date(time) => Body::Tree(Json::object(vec![("$dr", Json::str("date")), ("value", number_tree(*time))])),
         // A promise is written as one (codec.mjs: no state); an engine-made function as a function of its name.

@@ -20,13 +20,16 @@
 //! (`directory-disposal`), which the unit keeps by identity (`Instance::invoke`). The async families (packages C6,
 //! C7) run on the engine's promise model (`crate::promise`): `abort-guard`, `session-creation`,
 //! `directory-bootstrap-request` (a race of a retried request against an abort) and `claude-catalog-recovery` (whose
-//! handed-out `check` a test calls back from inside a port call).
+//! handed-out `check` a test calls back from inside a port call). `event-pipeline` (package C8) adds the
+//! transports: the SDK's stream (port objects, an async iterator), the platform WebSocket (`new`, its handlers
+//! written as `set` effects), reads of the platform's globals, and wrapped promise answers.
 
 pub mod abort_guard;
 pub mod child_store;
 pub mod claude_catalog_recovery;
 pub mod directory_bootstrap_request;
 pub mod directory_disposal;
+pub mod event_pipeline;
 pub mod global_sync_store;
 pub mod input_store;
 pub mod live_aggregate;
@@ -314,6 +317,15 @@ pub const FAMILIES: &[Family] = &[
         ports: &[],
         module_state: &[],
         injected: claude_catalog_recovery::INJECTED,
+        store: None,
+    },
+    Family {
+        name: "event-pipeline",
+        exports: event_pipeline::EXPORTS,
+        make: Make::Stateful(event_pipeline::instance),
+        ports: event_pipeline::PORTS,
+        module_state: &[],
+        injected: event_pipeline::INJECTED,
         store: None,
     },
     Family {

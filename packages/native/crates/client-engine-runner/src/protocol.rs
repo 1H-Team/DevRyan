@@ -346,6 +346,9 @@ struct Unit {
     /// The ports whose answers are wrapped (the descriptor's `wrapAnswers`: a promise answer is the module's one
     /// microtask later, package C6).
     wraps: Vec<String>,
+    /// What the family's module graph took when it loaded (`load.portData`, package C8): a data port export's codec
+    /// tree by the port map's name of the port.
+    data: HashMap<String, Json>,
     case: Option<Case>,
     /// How many cases the unit opened, and the timer handles its cases made (see `Case::handles`).
     cases: u64,
@@ -517,12 +520,23 @@ impl Runner {
         if request.get("plants").and_then(Json::as_array).is_some_and(|plants| !plants.is_empty()) {
             return fail("the Rust runner cannot load planted copies of TypeScript modules (a Rust planted difference is chosen with --plant)");
         }
-        if request
-            .get("load")
-            .and_then(|load| load.get("portData"))
-            .is_some_and(|data| matches!(data, Json::Object(members) if !members.is_empty()))
-        {
-            return fail(format!("the recording gives {name} load-time port data, which its Rust port does not read"));
+        // Load-time port data (package C8): a data port export's value as the recording's module exported it, which
+        // the Rust port reads instead of drawing its own; data for a name that is no port of the family is refused.
+        let mut data = HashMap::new();
+        match request.get("load").and_then(|load| load.get("portData")) {
+            None | Some(Json::Null) => {}
+            Some(Json::Object(members)) => {
+                for (port, tree) in members {
+                    let port = String::from_utf16_lossy(port);
+                    if !port_names.values().any(|known| String::from_utf16_lossy(known) == port) {
+                        return fail(format!(
+                            "the recording gives {name} load-time port data for {port}, which is no port of its Rust port"
+                        ));
+                    }
+                    data.insert(port, tree.clone());
+                }
+            }
+            Some(_) => return fail("load-time port data that is no object"),
         }
         let mut drafts = HashMap::new();
         for entry in descriptor.get("entries").and_then(Json::as_array).unwrap_or_default() {
@@ -539,6 +553,7 @@ impl Runner {
                 port_names,
                 unordered,
                 wraps,
+                data,
                 case: None,
                 cases: 0,
                 handles: HashMap::new(),
@@ -634,6 +649,7 @@ impl Runner {
             port_names,
             unordered,
             wraps,
+            data,
             case,
             ..
         } = unit;
@@ -643,6 +659,7 @@ impl Runner {
             ports: port_names,
             unordered,
             wraps,
+            data,
         };
         if let Some(halt) = &case.halt {
             return Answer::Ok(vec![("halted", halt.json()), ("skipped", Json::Bool(true))]);
@@ -1074,6 +1091,8 @@ struct Names<'u> {
     ports: &'u HashMap<String, Str>,
     unordered: &'u HashSet<String>,
     wraps: &'u [String],
+    /// Load-time port data by port name (package C8).
+    data: &'u HashMap<String, Json>,
 }
 
 impl Names<'_> {
@@ -1200,13 +1219,19 @@ impl CaseHost<'_, '_> {
     /// A port call by the recording's name of the port: the effect (its arguments taken now, bound by its position
     /// in the group), then the env's answer.
     fn call_named(&mut self, name: Str, args: &[Value], jobs: &mut Jobs) -> Result<Js, Halted> {
-        self.require_open(&format!("port {}", String::from_utf16_lossy(&name)))?;
+        self.call_kind("port", name, args, jobs)
+    }
+
+    /// A port call (`kind` "port") or a port function's construction (`kind` "new", package C8: engine-ts.mjs
+    /// callPort with `isNew`), answered alike from the group's next item of that kind and name.
+    fn call_kind(&mut self, kind: &'static str, name: Str, args: &[Value], jobs: &mut Jobs) -> Result<Js, Halted> {
+        self.require_open(&format!("{kind} {}", String::from_utf16_lossy(&name)))?;
         self.case.port_calls += 1;
         let list = Value::Object(Obj::array(args.to_vec()));
         let group = self.group;
         let index = self.case.groups[group].effects.len();
         self.case.groups[group].effects.push(Effect {
-            kind: "port",
+            kind,
             name_key: "port",
             name: name.clone(),
             call: Some(self.case.port_calls),
@@ -1229,7 +1254,7 @@ impl CaseHost<'_, '_> {
         let n = self.n;
         let position = if plant::on("runner-effect-bind-next-index") { index + 1 } else { index };
         bind_slot(self.case, Some(n), &format!("effects.{position}.args"), &list, &binds);
-        let item = self.take("port", &name, None)?;
+        let item = self.take(kind, &name, None)?;
         // What the test did inside this call (a stub calling back into the family) is delivered before it answers.
         if let Some(call) = item.integer("call")
             && !plant::on("runner-nested-skipped")
@@ -1265,19 +1290,15 @@ impl CaseHost<'_, '_> {
     /// input names it; an immediate answer waiting for this call is given now (generation 0) or after its
     /// generations.
     fn promise_answer(&mut self, name: &Str, item: &Json, named: Option<i64>, jobs: &mut Jobs) -> Result<Obj, Halted> {
-        // A port that wraps its answers hands the module the port's promise a microtask later (engine-ts.mjs
-        // `wrapsAnswers`): no family here has one, so it is not placed.
-        if self.names.wraps(name) {
-            return Err(self.halt(
-                "unplaced",
-                format!(
-                    "a promise answer of {}, a port that wraps its answers, which the Rust runner does not place yet",
-                    String::from_utf16_lossy(name)
-                ),
-            ));
-        }
         let raw = promise::new_promise();
-        let made = raw.clone();
+        // A port that wraps its answers hands the module the port's promise a microtask later (engine-ts.mjs
+        // `wrapsAnswers`, package C8): `raw.then(value => value, reason => { throw reason })`, one reaction whose
+        // derived promise is what the module holds, names and awaits; the settle input settles `raw`.
+        let made = if self.names.wraps(name) && !plant::on("runner-wrapped-answer-unwrapped") {
+            promise::then(jobs, &raw, None, None)
+        } else {
+            raw.clone()
+        };
         self.case.answers += 1;
         let answer = self.case.answers;
         self.case.openers.insert(answer, None);
@@ -1396,6 +1417,9 @@ impl CaseHost<'_, '_> {
         let given = self.case.records[index].given.clone();
         let kind = given.text("kind").unwrap_or_default();
         let entry = given.text("entry").unwrap_or_default();
+        if kind == "callback" && !plant::on("runner-nested-callback-refused") {
+            return self.nested_callback(index, &given, jobs);
+        }
         if kind != "call" {
             return Err(self.refuse(format!("an input of kind {kind} nested in a port call, which the Rust runner does not deliver")));
         }
@@ -1448,6 +1472,60 @@ impl CaseHost<'_, '_> {
         self.case.records[index].after = Some(snapshot(&after));
         bind_slot(self.case, Some(n), "after", &after, &bind);
         Ok(())
+    }
+
+    /// A callback nested in a port call (package C8, engine-ts.mjs `deliverNested` → `deliverCallback`: a stream's
+    /// generator calling the handler the engine handed the SDK): the function this engine made that the recording
+    /// names by identity, called with the test's arguments inside the port call; its `args`, `target`, `returnedAt`
+    /// and `returns` or `throws`. A target this engine did not make is not called (`rebuild`, as engine-ts.mjs).
+    fn nested_callback(&mut self, index: usize, given: &Json, jobs: &mut Jobs) -> Result<(), Halted> {
+        let n = self.n;
+        let target = match self.rebuild(given.get("target").unwrap_or(&Json::Null))? {
+            Value::Object(function) if matches!(function.borrow().kind, Kind::Closure { .. }) => function,
+            _ => return Err(self.halt("rebuild", "the callback the test called is no function this engine handed a port".into())),
+        };
+        let args = self.rebuild(given.get("args").unwrap_or(&Json::Array(Vec::new())))?;
+        let list = match &args {
+            Value::Object(array) if array.is_array() => match array.elements() {
+                Some(Ok(list)) => list,
+                _ => return Err(self.refuse("the arguments are no list the engine can visit".into())),
+            },
+            _ => return Err(self.halt("rebuild", "the arguments are not a list".into())),
+        };
+        self.case.records[index].args = Some(snapshot(&args));
+        self.case.records[index].target = Some(snapshot(&Value::Object(target.clone())));
+        let now = given.get("now").and_then(Json::as_f64);
+        let result = {
+            let mut ctx = Ctx::new(now, self, jobs);
+            ctx.call(&Value::Object(target), &list, "callback")
+        };
+        if self.case.halt.is_some() {
+            return Err(Halted);
+        }
+        let group = self.group;
+        self.case.records[index].returned_at = Some(self.case.groups[group].effects.len());
+        let bind = self.case.records[index].bind.clone();
+        match result {
+            Ok(value) => {
+                self.case.records[index].returns = Some(snapshot(&value));
+                bind_slot(self.case, Some(n), "returns", &value, &bind);
+            }
+            Err(thrown) => {
+                self.case.records[index].throws = Some(snapshot(&thrown));
+                bind_slot(self.case, Some(n), "throws", &thrown, &bind);
+            }
+        }
+        Ok(())
+    }
+
+    /// engine-ts.mjs `envHolds`: whether the group's env, from its next item on, still holds a call or `new` of the
+    /// port `name` not taken yet.
+    fn env_holds(&self, name: &Str) -> bool {
+        let group = &self.case.groups[self.group];
+        (group.env_next..group.env.len()).any(|at| {
+            let item = &group.env[at];
+            !group.used.contains(&at) && matches!(item.text("kind").as_deref(), Some("port" | "new")) && item.get("port").and_then(Json::as_str) == Some(name)
+        })
     }
 
     fn rebuild(&mut self, tree: &Json) -> Result<Value, Halted> {
@@ -1584,6 +1662,128 @@ impl Host for CaseHost<'_, '_> {
 
     fn refuse(&mut self, detail: String) -> Halted {
         self.halt("unplaced", detail)
+    }
+
+    fn global(&mut self, name: &str) -> Result<Value, Halted> {
+        self.require_open(&format!("a read of the global {name}"))?;
+        // engine-ts.mjs readGlobal: the group's next read of the port `globalThis` with this key, its value rebuilt in
+        // the case's scope, a `read` effect whose value is bound by its place in the group.
+        let key = devryan_client_engine::js::s(name);
+        let item = self.take("read", &devryan_client_engine::js::s("globalThis"), Some(&key))?;
+        let value = match item.get("value") {
+            None => Value::Undefined,
+            Some(tree) => self.rebuild(tree)?,
+        };
+        if plant::on("runner-global-read-unrecorded") {
+            // The planted difference: the global is answered but its read is no effect.
+            return Ok(value);
+        }
+        let group = self.group;
+        let index = self.case.groups[group].effects.len();
+        let mut effect = Effect::bare("read");
+        effect.name_key = "port";
+        effect.name = devryan_client_engine::js::s("globalThis");
+        effect.key = Some(snapshot(&Value::String(key)));
+        effect.value = Some(snapshot(&value));
+        self.case.groups[group].effects.push(effect);
+        let binds = self.case.groups[group].binds.clone();
+        let n = self.n;
+        bind_slot(self.case, Some(n), &format!("effects.{index}.value"), &value, &binds);
+        Ok(value)
+    }
+
+    fn construct_port(&mut self, port: &Str, args: &[Value], jobs: &mut Jobs) -> Result<Js, Halted> {
+        let kind = if plant::on("runner-new-as-port-call") { "port" } else { "new" };
+        self.call_kind(kind, port.clone(), args, jobs)
+    }
+
+    fn set_member(&mut self, port: &Str, key: &Str, value: &Value) -> Result<(), Halted> {
+        self.require_open("a write of a port object's member")?;
+        // engine-ts.mjs portObjectStub `set`: a `set` effect (no answer is taken); the value written is bound by its
+        // place in the group, so a later callback input names the very function the engine wrote.
+        if plant::on("runner-set-null-skipped") && matches!(value, Value::Null) {
+            // The planted difference: writing `null` makes no effect.
+            return Ok(());
+        }
+        let group = self.group;
+        let index = self.case.groups[group].effects.len();
+        let mut effect = Effect::bare("set");
+        effect.name_key = "port";
+        effect.name = port.clone();
+        effect.key = Some(snapshot(&Value::String(key.clone())));
+        effect.value = Some(snapshot(value));
+        self.case.groups[group].effects.push(effect);
+        let binds = self.case.groups[group].binds.clone();
+        let n = self.n;
+        bind_slot(self.case, Some(n), &format!("effects.{index}.value"), value, &binds);
+        Ok(())
+    }
+
+    fn port_symbol(&mut self, port: &Str, symbol: &str) -> Result<Value, Halted> {
+        self.require_open("a port object's symbol member")?;
+        // engine-ts.mjs portObjectStub: a symbol member is the port function `<port>.Symbol(Symbol.<symbol>)` when the
+        // group still holds a call of it, else the runtime's own read (`undefined`); no effect either way.
+        let function: Str = [&port[..], &devryan_client_engine::js::s(&format!(".Symbol(Symbol.{symbol})"))[..]]
+            .concat()
+            .into();
+        if self.env_holds(&function) {
+            return Ok(Value::Object(Obj::new(
+                Kind::Function {
+                    name: devryan_client_engine::js::s(""),
+                    port: Some(function),
+                },
+                Props::default(),
+            )));
+        }
+        Ok(Value::Undefined)
+    }
+
+    fn port_function_member(&mut self, port: &Str, key: &Str) -> Option<Value> {
+        // engine-ts.mjs portFunctionStub: `<port>.<key>` is a port function when the group still holds a call of it.
+        let function: Str = [&port[..], &[u16::from(b'.')], &key[..]].concat().into();
+        self.env_holds(&function).then(|| {
+            Value::Object(Obj::new(
+                Kind::Function {
+                    name: key.clone(),
+                    port: Some(function),
+                },
+                Props::default(),
+            ))
+        })
+    }
+
+    fn port_function(&mut self, export: &str) -> Result<Value, Halted> {
+        let Some(name) = self.names.ports.get(export).cloned() else {
+            return Err(self.halt("unplaced", format!("the Rust port holds {export}, which the port map does not give it")));
+        };
+        Ok(Value::Object(Obj::new(
+            Kind::Function {
+                name: devryan_client_engine::js::s(export),
+                port: Some(name),
+            },
+            Props::default(),
+        )))
+    }
+
+    fn port_data(&mut self, export: &str) -> Result<Value, Halted> {
+        let Some(name) = self.names.ports.get(export).cloned() else {
+            return Err(self.halt("unplaced", format!("the Rust port reads {export}, which the port map does not give it")));
+        };
+        // engine-ts.mjs `portExport`: a data export is the value the recording's module exported; without it the
+        // TypeScript engine would hand its own load's draw, which this runner does not make.
+        let Some(tree) = self.names.data.get(&String::from_utf16_lossy(&name)).cloned() else {
+            return Err(self.halt(
+                "unplaced",
+                format!("the recording gives no load-time value of the data port {export}, which the Rust runner does not draw"),
+            ));
+        };
+        if plant::on("runner-port-data-ignored") {
+            return Ok(Value::str("00000000-0000-4000-8000-000000000000"));
+        }
+        match rebuild(&tree, &mut HashMap::new()) {
+            Ok(value) => Ok(value),
+            Err(error) => Err(self.halt("rebuild", error.0)),
+        }
     }
 
     fn injected(&mut self, function: &Obj) -> Option<Str> {
@@ -2182,6 +2382,8 @@ fn hand_in_ports(
             detail,
         });
     };
+    // Objects handed in at an injected key (package C8): the port object each stands for, by argument and key.
+    let mut port_objects: Vec<(usize, Str, Str)> = Vec::new();
     for item in family.injected.iter().filter(|item| injected_for(item, entry)) {
         let holder = list.get(item.arg).cloned().unwrap_or(Value::Undefined);
         let Value::Object(holder) = holder else { continue };
@@ -2190,11 +2392,17 @@ fn hand_in_ports(
                 continue;
             }
             if !holder.is_function() {
-                halt_unplaced(
-                    case,
-                    format!("an object handed in as the injected port {}, which the Rust runner does not deliver", item.name),
-                );
-                return false;
+                // engine-ts.mjs deliverCall: an object handed in (an SDK) is a port object for the module, named by the
+                // port map; the arguments as the test passed them keep the test's object.
+                if !port_like(&holder) {
+                    halt_unplaced(
+                        case,
+                        format!("a value handed in as the injected port {} that is no object with behaviour", item.name),
+                    );
+                    return false;
+                }
+                final_list[item.arg] = Value::Object(Obj::new(Kind::Port(devryan_client_engine::js::s(item.name)), Props::default()));
+                continue;
             }
             if owns(&holder) {
                 continue;
@@ -2221,17 +2429,43 @@ fn hand_in_ports(
                 let name = if plant::on("runner-injected-wrong-name") { "onRefresh" } else { item.name };
                 case.injected.insert(function.id(), name.encode_utf16().collect::<Vec<u16>>().into());
             }
-            Some(Value::Object(_)) => {
-                halt_unplaced(
-                    case,
-                    format!("an object handed in as the injected port {}, which the Rust runner does not deliver", item.name),
-                );
-                return false;
+            Some(Value::Object(object)) => {
+                if !port_like(&object) {
+                    halt_unplaced(
+                        case,
+                        format!("a value handed in as the injected port {} that is no object with behaviour", item.name),
+                    );
+                    return false;
+                }
+                port_objects.push((item.arg, key, devryan_client_engine::js::s(item.name)));
             }
             _ => {}
         }
     }
+    // engine-ts.mjs deliverCall wraps the holder in a proxy whose member at the key is the port object; the module here
+    // gets a copy of the holder's own members with the port at the key (the ported modules only read the holder's
+    // members, never hand the holder out or write it, so no observer tells the copy from the proxy).
+    for (arg, key, name) in port_objects {
+        let Value::Object(holder) = final_list[arg].clone() else { continue };
+        let copy = Obj::object();
+        for (member, value) in holder.borrow().props.entries() {
+            copy.borrow_mut().props.set(member, value);
+        }
+        copy.borrow_mut().props.set(key, Value::Object(Obj::new(Kind::Port(name), Props::default())));
+        final_list[arg] = Value::Object(copy);
+        // The planted difference: the arguments as the test passed them show the module's copy with the port.
+        if plant::on("runner-injected-object-in-after") {
+            list[arg] = final_list[arg].clone();
+        }
+    }
     true
+}
+
+/// engine-ts.mjs `stubs.has` aside, the objects the TypeScript engine takes for a port object when handed in at an
+/// injected position: any object that is no function (the recording rebuilt it from the test's object). A platform
+/// value the codec carries (a date, bytes) is refused rather than guessed.
+fn port_like(object: &Obj) -> bool {
+    matches!(object.borrow().kind, Kind::Object(_) | Kind::Port(_))
 }
 
 /// engine-ts.mjs `deliverCall`: a call that returned a promise (an async entry) settles in the step whose input made

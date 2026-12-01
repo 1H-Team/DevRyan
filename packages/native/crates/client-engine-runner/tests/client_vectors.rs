@@ -35,7 +35,12 @@
 //! answered by a promise), judged by its settles, timers and `settled`
 //! effects; `claude-catalog-recovery` hands out `check`, whose calls are port
 //! effects of its injected dependencies answered by promises, and is called
-//! back from inside a port call (a nested input).
+//! back from inside a port call (a nested input). Nor does `event-pipeline`
+//! (package C8): its pure exports read the debug port (`coalescePartDeltaValue`
+//! through `appendStreamingFieldDelta`), and `createEventPipeline` is a
+//! transport loop whose every observable is an effect (reads of the platform's
+//! globals, the SDK's stream, a WebSocket's `new` and handlers, timers, clock
+//! reads, module ports) and whose cases are judged by their settles.
 
 use std::path::PathBuf;
 
@@ -152,6 +157,7 @@ const WITHOUT_VECTORS: &[&str] = &[
     "session-creation",
     "directory-bootstrap-request",
     "claude-catalog-recovery",
+    "event-pipeline",
 ];
 
 #[test]

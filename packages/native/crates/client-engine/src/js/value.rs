@@ -135,6 +135,11 @@ pub type Native = Rc<dyn for<'c> Fn(&mut crate::ctx::Ctx<'c>, &[Value]) -> Resul
 /// (its contents are the family's own, kept beside it).
 pub struct WeakLeaf(pub &'static str);
 
+/// A plain DOM `Event` a family made (`new Event(type)`, package C8: `event-pipeline`'s reconnect notice), held in a
+/// `Kind::Leaf`: the codec writes its state as codec.mjs writes a plain Event (not dispatched by the engine: a port
+/// dispatches it, so it is neither cancelled nor prevented).
+pub struct EventLeaf(pub Str);
+
 pub struct ObjectData {
     pub kind: Kind,
     pub props: Props,
