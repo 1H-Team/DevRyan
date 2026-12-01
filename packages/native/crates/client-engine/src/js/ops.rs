@@ -271,9 +271,13 @@ fn object_member(object: &Obj, key: &[u16]) -> Value {
             return elements.get(index).cloned().unwrap_or(Value::Undefined);
         }
     }
-    if let Kind::Error { name, message, cause, .. } = &data.kind {
+    if let Kind::Error { class, name, message, cause } = &data.kind {
         if let Some(value) = data.props.get(key) {
             return value.clone();
+        }
+        // A DOMException's `code` is a getter of its prototype, which its name gives (package C6).
+        if key.iter().copied().eq("code".encode_utf16()) && class.iter().copied().eq("DOMException".encode_utf16()) {
+            return Value::Number(crate::signal::dom_exception_code(name));
         }
         if key.iter().copied().eq("message".encode_utf16()) {
             return Value::String(message.clone());
@@ -340,6 +344,14 @@ pub fn has_property(object: &Obj, key: &[u16]) -> bool {
     }
     if data.props.has(key) {
         return true;
+    }
+    // An error's `name` and `message` are its prototype's, its `cause` its own; a DOMException's `code` its
+    // prototype's getter (package C6).
+    if let Kind::Error { class, cause, .. } = &data.kind {
+        let is = |name: &str| name.encode_utf16().eq(key.iter().copied());
+        if is("name") || is("message") || (is("cause") && cause.is_some()) || (is("code") && class.iter().copied().eq("DOMException".encode_utf16())) {
+            return true;
+        }
     }
     let inherits_object = !matches!(data.kind, Kind::Object(Proto::Null) | Kind::Port(_) | Kind::Leaf(_)) && !crate::plant::on("rv-in-own-only");
     inherits_object && OBJECT_PROTOTYPE.iter().any(|name| name.encode_utf16().eq(key.iter().copied()))

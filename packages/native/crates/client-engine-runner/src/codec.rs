@@ -149,10 +149,18 @@ fn shell(node: &Json) -> Result<Obj, RebuildError> {
                 _ => return refuse("a class node without a name"),
             };
             if let Some(error) = node.get("error") {
-                if node.get("errors").is_some() || error.get("code").is_some() {
-                    return refuse("an AggregateError or a DOMException");
-                }
                 let text = |key: &str| error.get(key).and_then(Json::as_str).cloned().unwrap_or_else(|| s(""));
+                // A DOMException (package C6) is an error whose code its name gives (the legacy code table); one
+                // whose recorded code is another is refused.
+                let dom = name.as_ref().is_some_and(|name| name.iter().copied().eq("DOMException".encode_utf16()));
+                let code_agrees = match error.get("code") {
+                    None => !dom,
+                    Some(Json::Number(code)) => dom && *code == devryan_client_engine::signal::dom_exception_code(&text("name")),
+                    Some(_) => false,
+                };
+                if node.get("errors").is_some() || !code_agrees {
+                    return refuse("an AggregateError, or a DOMException whose code is not its name's");
+                }
                 Obj::new(
                     Kind::Error {
                         class: name.unwrap_or_else(|| s("")),
@@ -179,6 +187,11 @@ fn shell(node: &Json) -> Result<Obj, RebuildError> {
             Kind::Port(node.get("name").and_then(Json::as_str).cloned().unwrap_or_else(|| s(""))),
             Props::default(),
         ),
+        // An AbortSignal (package C6) is a value the families read and listen to: its state, its reason filled below.
+        "abortsignal" => match node.get("aborted") {
+            Some(Json::Bool(aborted)) => devryan_client_engine::signal::signal(*aborted, Value::Undefined),
+            _ => return refuse("an abort signal without its state"),
+        },
         // A Date is a value the families read (its text, its JSON, its time), so it is no carried leaf.
         "date" => {
             let time = match node.get("value") {
@@ -348,6 +361,12 @@ fn fill(target: &Obj, node: &Json, bound: &mut HashMap<i64, Obj>, local: &mut Ha
             }
             target.borrow_mut().kind = Kind::Map(unique);
         }
+        "abortsignal" => {
+            let reason = visit(node.get("reason").unwrap_or(&Json::Null), bound, local)?;
+            if let Kind::Signal(signal) = &mut target.borrow_mut().kind {
+                signal.reason = reason;
+            }
+        }
         "set" => {
             let values = node
                 .get("values")
@@ -377,7 +396,9 @@ fn reconcile(target: &Obj, node: &Json, bound: &mut HashMap<i64, Obj>, local: &m
         (Kind::Object(_), Some("escape" | "nullproto" | "class")) => true,
         (Kind::Error { .. }, Some("class")) => true,
         (Kind::Map(_), Some("map")) | (Kind::Set(_), Some("set")) => true,
-        (Kind::Function { .. } | Kind::Port(_) | Kind::Leaf(_) | Kind::Date(_), _) => return Ok(()),
+        (Kind::Function { .. } | Kind::Port(_) | Kind::Leaf(_) | Kind::Date(_) | Kind::Promise(_) | Kind::Closure { .. } | Kind::Signal(_), _) => {
+            return Ok(());
+        }
         _ => false,
     };
     if !kind_matches {
@@ -452,6 +473,11 @@ enum Body {
         cause: Option<Slot>,
     },
     Tree(Json),
+    /// An AbortSignal (package C6): its state, and its reason in the slot's identity scope.
+    Signal {
+        aborted: bool,
+        reason: Slot,
+    },
 }
 
 enum Wrap {
@@ -592,6 +618,17 @@ fn describe(object: &Obj, nodes: &mut Vec<(u64, usize, Body)>, index: &mut HashM
             None => tree.downcast_ref::<Json>().cloned().unwrap_or(Json::Null),
         }),
         Kind::Date(time) => Body::Tree(Json::object(vec![("$dr", Json::str("date")), ("value", number_tree(*time))])),
+        // A promise is written as one (codec.mjs: no state); an engine-made function as a function of its name.
+        Kind::Promise(_) => Body::Tree(Json::object(vec![("$dr", Json::str("promise"))])),
+        Kind::Closure { name, .. } => Body::Tree(Json::object(vec![("$dr", Json::str("function")), ("name", Json::String(name.clone()))])),
+        Kind::Signal(signal) => {
+            let (aborted, reason) = (signal.aborted, signal.reason.clone());
+            drop(data);
+            Body::Signal {
+                aborted,
+                reason: build(&reason, nodes, index),
+            }
+        }
     }
 }
 
@@ -665,6 +702,7 @@ impl Emitter<'_> {
         };
         match body {
             Body::Tree(tree) => tree.clone(),
+            Body::Signal { aborted, reason } => tagged("abortsignal", vec![("aborted", Json::Bool(*aborted)), ("reason", self.emit(reason))]),
             Body::Members { members, wrap } => {
                 let written = Json::Object(self.members(members));
                 match wrap {
@@ -714,7 +752,12 @@ impl Emitter<'_> {
                 members,
                 cause,
             } => {
-                let error = Json::object(vec![("name", Json::String(name.clone())), ("message", Json::String(message.clone()))]);
+                let mut fields = vec![("name", Json::String(name.clone())), ("message", Json::String(message.clone()))];
+                // A DOMException's `code` is its name's (codec.mjs writes the getter's value).
+                if class.iter().copied().eq("DOMException".encode_utf16()) {
+                    fields.push(("code", Json::Number(devryan_client_engine::signal::dom_exception_code(name))));
+                }
+                let error = Json::object(fields);
                 let mut rest = vec![
                     ("name", Json::String(class.clone())),
                     ("error", error),
@@ -824,7 +867,7 @@ fn walk(value: &Value, at: Vec<Part>, out: &mut Vec<(Vec<Part>, Obj)>, visited: 
                 .collect(),
             // A Set has no own members; a port and a leaf are walked by their own members (none the families hold).
             // A function is not walked; a port and a leaf hold no member the families write.
-            Kind::Port(_) | Kind::Leaf(_) | Kind::Function { .. } => Vec::new(),
+            Kind::Port(_) | Kind::Leaf(_) | Kind::Function { .. } | Kind::Promise(_) | Kind::Closure { .. } | Kind::Signal(_) => Vec::new(),
             // A Set or a Date is walked by its own members, as the recorder walks every object.
             Kind::Set(_) | Kind::Date(_) => data.props.entries().into_iter().map(|(key, value)| (Part::Key(key), value)).collect(),
             Kind::Array { elements, .. } => {
@@ -979,7 +1022,8 @@ mod tests {
             r#"{"$dr":"symbol","n":1}"#,
             r#"{"a":{"$dr":"accessor","get":true,"set":false}}"#,
             r#"{"$dr":"ref","n":1}"#,
-            r#"{"$dr":"abortsignal","aborted":true,"reason":{"$dr":"id","n":1,"value":{}}}"#,
+            r#"{"$dr":"class","name":"DOMException","error":{"name":"AbortError","message":"m","code":23},"value":{}}"#,
+            r#"{"$dr":"abortsignal","reason":null}"#,
         ] {
             assert!(rebuild(&parse(tree.as_bytes()).unwrap(), &mut HashMap::new()).is_err(), "{tree}");
         }

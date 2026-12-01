@@ -116,7 +116,20 @@ pub enum Kind {
     Date(f64),
     /// A platform value the engine only carries (a Date, bytes, a RegExp...): its codec tree, re-emitted as it came.
     Leaf(Rc<dyn std::any::Any>),
+    /// A promise (package C6): pending with its reactions in order, or settled (`crate::promise`).
+    Promise(crate::promise::PromiseData),
+    /// A function the engine made with its code (package C6: a promise's resolving functions, a closure the module
+    /// hands a timer or an event target): calling it runs `code`; `name` is its JavaScript name.
+    Closure {
+        name: Str,
+        code: Native,
+    },
+    /// An `AbortSignal` (package C6, `crate::signal`): whether it aborted, its reason, its listeners.
+    Signal(crate::signal::SignalData),
 }
+
+/// The code of an engine-made function: called with the call's context and its arguments.
+pub type Native = Rc<dyn for<'c> Fn(&mut crate::ctx::Ctx<'c>, &[Value]) -> Result<Value, Value>>;
 
 /// A weak collection (`WeakMap`, `WeakSet`) a family made, held in a `Kind::Leaf`: the codec writes only its type
 /// (its contents are the family's own, kept beside it).
@@ -197,7 +210,7 @@ impl Obj {
     }
 
     pub fn is_function(&self) -> bool {
-        matches!(self.borrow().kind, Kind::Function { .. })
+        matches!(self.borrow().kind, Kind::Function { .. } | Kind::Closure { .. })
     }
 
     /// A plain object (`Object.prototype`), the only kind the families copy, spread and read as records.

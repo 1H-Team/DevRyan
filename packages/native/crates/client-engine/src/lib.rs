@@ -12,7 +12,9 @@
 //! families their zustand store's notifications and its state; the
 //! time-driven families (`directory-disposal`, `child-store`) set and clear
 //! timers (effects; a firing is an input) and hand out code the test calls
-//! back. The port
+//! back; the async families (`abort-guard`, `session-creation`, package C6)
+//! run on JavaScript's promises and async functions (`promise`) and on
+//! `AbortSignal`s (`signal`). The port
 //! reproduces today's TypeScript as V8
 //! (the product's renderer) runs it, the behaviour earlier reviews flagged as
 //! looking wrong included: it fixes nothing. Where V8 and JavaScriptCore (the
@@ -30,4 +32,6 @@ pub mod families;
 pub mod js;
 pub mod plant;
 pub mod plants;
+pub mod promise;
+pub mod signal;
 pub mod toys;

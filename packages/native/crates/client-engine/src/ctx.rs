@@ -19,7 +19,7 @@
 
 use std::collections::VecDeque;
 
-use crate::js::{Js, Kind, Str, Value, error, get, s};
+use crate::js::{Js, Kind, Obj, Str, Value, error, get, s};
 
 /// The host stopped the case (an effect asked for out of order, one the
 /// recording does not hold): the family's code unwinds and its result is not
@@ -32,7 +32,9 @@ pub trait Host {
     /// A port call (`port`: the export the family calls): the effect is
     /// recorded (its arguments taken now) and the recording's next answer of
     /// that port is returned, as a value or as what the port threw.
-    fn port(&mut self, port: &str, args: &[Value]) -> Result<Js, Halted>;
+    /// `jobs`: the delivery's microtask queue (package C6: a promise answer that settles at once queues its
+    /// reactions there).
+    fn port(&mut self, port: &str, args: &[Value], jobs: &mut Jobs) -> Result<Js, Halted>;
     /// A draw from a random source (`Math.random`, `crypto.randomUUID`, ...): the recording's next one.
     fn draw(&mut self, source: &str) -> Result<Value, Halted>;
     /// The port object a module port export is (`export`: the module's export name; the port map names the
@@ -43,7 +45,7 @@ pub trait Host {
     /// read of that member (a `read` effect, its value rebuilt from the recording).
     fn port_member(&mut self, port: &Str, key: &Str) -> Result<Value, Halted>;
     /// A call of a port function by the recording's name of it (`<port>.<member>`): a port effect, answered as `port`.
-    fn call_port(&mut self, port: &Str, args: &[Value]) -> Result<Js, Halted>;
+    fn call_port(&mut self, port: &Str, args: &[Value], jobs: &mut Jobs) -> Result<Js, Halted>;
     /// Something the runner does not deliver (a call of a function no port declares): the case halts `unplaced`.
     fn refuse(&mut self, detail: String) -> Halted;
     /// The port a function the test handed in stands for, when the port map makes it one (an injected port, package
@@ -61,6 +63,24 @@ pub trait Host {
     /// `clearTimeout(handle)` / `clearInterval`: a `timer.clear` effect naming the case's timer, or the handle itself
     /// when it is no timer of this case.
     fn clear_timer(&mut self, handle: &Value) -> Result<(), Halted>;
+    /// What the harness's own promise reactions do when they run (package C6, engine-ts.mjs): a settle input opens,
+    /// an async entry's promise settles (`settled`), an immediate answer's generations ran out. A host that places
+    /// none of these halts.
+    fn harness(&mut self, _event: Harness, _jobs: &mut Jobs) -> Result<(), Halted> {
+        Err(Halted)
+    }
+}
+
+/// A job of the harness itself (engine-ts.mjs), queued as the TypeScript engine queues it, run by the host.
+#[derive(Debug)]
+pub enum Harness {
+    /// The engine's first reaction to a port's promise answer ran (`opening`): the settle input that settled it
+    /// opens. The number names the answer (the host's own count).
+    Open(u64),
+    /// An async entry's promise settled (`settled`): the step that called it, and how.
+    Settled { step: u32, outcome: Result<Value, Value> },
+    /// An immediate answer's generations after its call ran out (`give`): the number names the answer.
+    Give(u64),
 }
 
 /// A continuation: a job the family queued (a promise reaction), run once the
@@ -78,6 +98,8 @@ pub struct Jobs {
     queue: VecDeque<Job>,
     halted: bool,
     uncaught: Vec<Value>,
+    /// Promises rejected while no reaction handled them (package C6: the host's rejection tracker), in order.
+    pub(crate) rejected: Vec<Obj>,
 }
 
 /// How running a delivery's jobs ended.
@@ -122,6 +144,25 @@ impl Jobs {
     pub fn take_uncaught(&mut self) -> Vec<Value> {
         std::mem::take(&mut self.uncaught)
     }
+
+    /// Queues a job (a microtask), behind those queued so far.
+    pub fn queue(&mut self, job: Job) {
+        self.queue.push_back(job);
+    }
+
+    /// Whether a job is queued.
+    pub fn idle(&self) -> bool {
+        self.queue.is_empty()
+    }
+
+    /// The reasons of the promises rejected with no handler that still have none (taken): what the host reports as
+    /// unhandled rejections once the queue ran out.
+    pub fn take_unhandled(&mut self) -> Vec<Value> {
+        std::mem::take(&mut self.rejected)
+            .into_iter()
+            .filter_map(|promise| crate::promise::unhandled_reason(&promise))
+            .collect()
+    }
 }
 
 /// The context of one call or job.
@@ -151,7 +192,7 @@ impl<'a> Ctx<'a> {
         if self.jobs.halted {
             return Err(Value::Undefined);
         }
-        match self.host.port(port, args) {
+        match self.host.port(port, args, self.jobs) {
             Ok(answer) => answer,
             Err(Halted) => {
                 self.jobs.halted = true;
@@ -214,6 +255,20 @@ impl<'a> Ctx<'a> {
     /// function no port declares (one the test handed in, a platform method) is not delivered and halts the case;
     /// anything else is the engine's TypeError (not a function).
     pub fn call(&mut self, callee: &Value, args: &[Value], expression: &str) -> Js {
+        // A function the engine made runs its own code (package C6).
+        let code = match callee {
+            Value::Object(object) => match &object.borrow().kind {
+                Kind::Closure { code, .. } => Some(code.clone()),
+                _ => None,
+            },
+            _ => None,
+        };
+        if let Some(code) = code {
+            if self.jobs.halted {
+                return Err(Value::Undefined);
+            }
+            return code(self, args);
+        }
         let port = match callee {
             Value::Object(object) => match &object.borrow().kind {
                 Kind::Function { port, .. } => Some(port.clone()),
@@ -228,7 +283,18 @@ impl<'a> Ctx<'a> {
             (port, _) => port,
         };
         match port {
-            Some(Some(port)) => self.hosted(|host| host.call_port(&port, args))?,
+            Some(Some(port)) => {
+                if self.jobs.halted {
+                    return Err(Value::Undefined);
+                }
+                match self.host.call_port(&port, args, self.jobs) {
+                    Ok(answer) => answer,
+                    Err(Halted) => {
+                        self.jobs.halted = true;
+                        Err(Value::Undefined)
+                    }
+                }
+            }
             Some(None) => {
                 if !self.jobs.halted {
                     self.host
@@ -279,6 +345,25 @@ impl<'a> Ctx<'a> {
     pub fn queue(&mut self, job: Job) {
         self.jobs.queue.push_back(job);
     }
+
+    /// The delivery's microtask queue (what the promise model queues reactions in).
+    pub fn jobs(&mut self) -> &mut Jobs {
+        self.jobs
+    }
+
+    /// A job of the harness itself runs (package C6): the host places it.
+    pub fn harness(&mut self, event: Harness) -> Js<()> {
+        if self.jobs.halted {
+            return Err(Value::Undefined);
+        }
+        match self.host.harness(event, self.jobs) {
+            Ok(()) => Ok(()),
+            Err(Halted) => {
+                self.jobs.halted = true;
+                Err(Value::Undefined)
+            }
+        }
+    }
 }
 
 /// A host for code that makes no observable (tests, the pure families'
@@ -286,7 +371,7 @@ impl<'a> Ctx<'a> {
 pub struct NoHost;
 
 impl Host for NoHost {
-    fn port(&mut self, _port: &str, _args: &[Value]) -> Result<Js, Halted> {
+    fn port(&mut self, _port: &str, _args: &[Value], _jobs: &mut Jobs) -> Result<Js, Halted> {
         Err(Halted)
     }
 
@@ -302,7 +387,7 @@ impl Host for NoHost {
         Err(Halted)
     }
 
-    fn call_port(&mut self, _port: &Str, _args: &[Value]) -> Result<Js, Halted> {
+    fn call_port(&mut self, _port: &Str, _args: &[Value], _jobs: &mut Jobs) -> Result<Js, Halted> {
         Err(Halted)
     }
 

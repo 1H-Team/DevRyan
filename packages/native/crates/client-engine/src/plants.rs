@@ -1062,6 +1062,157 @@ pub const PLANTS: &[Plant] = &[
         "runner",
         "code handed out by handed-out code resolves to the code that handed it out",
     ),
+    // Package C6: the async half (`abort-guard`, `session-creation`, the promise model, the runner's settles).
+    plant(
+        "abort-guard-bound-off-by-one",
+        "abort-guard",
+        "the safe upper bound applies one millisecond late",
+    ),
+    plant(
+        "abort-guard-seconds-as-delay",
+        "abort-guard",
+        "an epoch-seconds retry target is taken as a delay",
+    ),
+    plant(
+        "abort-guard-target-never-renewed",
+        "abort-guard",
+        "a new retry attempt keeps the old retry target",
+    ),
+    plant(
+        "abort-guard-expiry-inclusive",
+        "abort-guard",
+        "a guard expires at its expiry instant, not after it",
+    ),
+    plant("abort-guard-cap-four", "abort-guard", "four re-aborts are allowed, not three"),
+    plant("abort-guard-debounce-off", "abort-guard", "re-aborts are not debounced"),
+    plant("abort-guard-timer-one-ms", "abort-guard", "the re-abort timer is set to 1 ms, not 0"),
+    plant("abort-guard-reabort-skipped", "abort-guard", "an active guard schedules no re-abort"),
+    plant("abort-guard-retry-passes", "abort-guard", "a retry status passes through an active guard"),
+    plant(
+        "abort-guard-cleared-guard-reaborts",
+        "abort-guard",
+        "the re-abort runs although the guard was cleared or replaced",
+    ),
+    plant(
+        "abort-guard-directory-dropped",
+        "abort-guard",
+        "the re-abort calls the executor without the guard's directory",
+    ),
+    plant(
+        "abort-guard-executor-ignored",
+        "abort-guard",
+        "setAbortGuardExecutor keeps the previous executor",
+    ),
+    plant("abort-guard-ttl-short", "abort-guard", "a manual guard lives one millisecond less"),
+    plant("abort-guard-clear-kept", "abort-guard", "clearAbortGuard keeps the guard"),
+    plant(
+        "abort-guard-snapshot-always-copied",
+        "abort-guard",
+        "a status snapshot is copied even when nothing changed",
+    ),
+    plant(
+        "session-creation-restart-ignores-retryable",
+        "session-creation",
+        "a restart rejection marked not retryable still permits another dispatch",
+    ),
+    plant(
+        "session-creation-5xx-confirmed",
+        "session-creation",
+        "a 5xx status counts as a confirmed failure",
+    ),
+    plant(
+        "session-creation-creating-restored-as-is",
+        "session-creation",
+        "a stored creating attempt is restored as creating, not unknown",
+    ),
+    plant(
+        "session-creation-principal-change-ignored",
+        "session-creation",
+        "a change of the signed-in principal keeps the attempts",
+    ),
+    plant(
+        "session-creation-persist-skipped",
+        "session-creation",
+        "the attempts are not written to storage",
+    ),
+    plant(
+        "session-creation-timings-unbounded",
+        "session-creation",
+        "the timing marks are not bounded to 300",
+    ),
+    plant(
+        "session-creation-duplicate-allowed",
+        "session-creation",
+        "an unfinished attempt for the draft does not stop a new one",
+    ),
+    plant(
+        "session-creation-late-update-applied",
+        "session-creation",
+        "an update of an attempt no longer current is applied",
+    ),
+    plant("session-creation-forget-kept", "session-creation", "forgetCreationAttempt keeps the attempt"),
+    plant(
+        "session-creation-abort-reason-default",
+        "session-creation",
+        "an aborted step always rejects with the default AbortError, not the signal's reason",
+    ),
+    plant(
+        "session-creation-timer-kept",
+        "session-creation",
+        "the deadline timer is not cleared when the attempt ends",
+    ),
+    plant("session-creation-restart-delay-late", "session-creation", "the restart sleep is 251 ms"),
+    plant(
+        "session-creation-deadline-unclamped",
+        "session-creation",
+        "the deadline timer's delay is not clamped at 0",
+    ),
+    plant(
+        "session-creation-caller-signal-ignored",
+        "session-creation",
+        "the caller's signal is not followed",
+    ),
+    plant("session-creation-submit-unmarked", "session-creation", "no submit timing mark is kept"),
+    plant(
+        "session-creation-return-without-await",
+        "session-creation",
+        "the step is returned, not awaited (the catch never sees it, the finally runs at once)",
+    ),
+    plant(
+        "promise-reactions-reversed",
+        "runner",
+        "a settled promise runs its reactions last registered first",
+    ),
+    plant(
+        "promise-thenable-one-job",
+        "runner",
+        "resolving with a promise skips the thenable job (one job early)",
+    ),
+    plant("promise-await-extra-job", "runner", "an await takes one job more (split in two)"),
+    plant("promise-await-merged", "runner", "an await of a settled promise does not suspend"),
+    plant(
+        "runner-settled-step-off",
+        "runner",
+        "a settled effect names the step after the one whose entry settled",
+    ),
+    plant("runner-settled-value-dropped", "runner", "a settled effect's value is undefined"),
+    plant(
+        "runner-settle-outcome-swapped",
+        "runner",
+        "a settle input rejects what it fulfils and fulfils what it rejects",
+    ),
+    plant("runner-settle-value-unrecorded", "runner", "a settle input's value is not written"),
+    plant("runner-immediate-own-group", "runner", "an immediate answer starts a group of its own"),
+    plant(
+        "runner-immediate-one-generation-late",
+        "runner",
+        "an immediate answer settles one generation late",
+    ),
+    plant(
+        "runner-next-member-before-quiet",
+        "runner",
+        "the next member of a delivery comes right after the one before it opened, not once the engine ran out",
+    ),
 ];
 
 #[cfg(test)]
@@ -1092,6 +1243,10 @@ mod tests {
         ("input-store", include_str!("families/input_store.rs")),
         ("directory-disposal", include_str!("families/directory_disposal.rs")),
         ("child-store", include_str!("families/child_store.rs")),
+        ("abort-guard", include_str!("families/abort_guard.rs")),
+        ("session-creation", include_str!("families/session_creation.rs")),
+        ("runner", include_str!("promise.rs")),
+        ("runner", include_str!("signal.rs")),
         ("toy-relay", include_str!("toys.rs")),
         ("js", include_str!("js/string.rs")),
         ("js", include_str!("js/number.rs")),

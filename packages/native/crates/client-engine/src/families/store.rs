@@ -286,8 +286,11 @@ fn assign(state: &Value, next: &Value) -> Js<Obj> {
 
 /// A store family: its module's own code, beside the store `Core` holds.
 pub trait StoreFamily: Sized + 'static {
-    /// The store export.
+    /// The store export (`""` for a family whose state is its module bindings only, `HAS_STORE` false).
     const STORE: &'static str;
+    /// Whether the module has a zustand store (package C6: `abort-guard` keeps module bindings only, and its state is
+    /// `{module}`).
+    const HAS_STORE: bool = true;
     /// The plain function exports besides the store, in module order.
     const EXPORTS: &'static [&'static str];
     /// The module state bindings the port map names (`moduleState.bindings`), in its order.
@@ -373,7 +376,7 @@ impl<F: StoreFamily> StoreInstance for Unit<F> {
     }
 
     fn state(&self) -> Value {
-        let mut members = vec![(s("store"), self.core.state())];
+        let mut members = if F::HAS_STORE { vec![(s("store"), self.core.state())] } else { Vec::new() };
         if !F::BINDINGS.is_empty() {
             let values = self.family.bindings();
             let module = Obj::object_from(F::BINDINGS.iter().zip(values).map(|(name, value)| (s(name), value)).collect());

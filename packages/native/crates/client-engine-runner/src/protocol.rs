@@ -54,26 +54,43 @@
 //! made included), `callback` inputs, `new` of a class export and injected
 //! ports with `member`, without a key, or `onlyFunction`.
 //!
+//! The async half (package C6, engine-ts.mjs `deliverMember`, `openMember`,
+//! `scheduleNext`, `deliverSettle`, `give`, `callPort`, `deliverCall`): a
+//! delivery's members delivered in order (the next once the one before it
+//! opened: right after its synchronous part when it came together with it,
+//! else once the jobs ran out), a port's promise answer a pending promise
+//! (the engine's opening reaction registered first) deferred by the
+//! recording's call number, a `settle` input settling it and opening when
+//! that reaction runs (the open step, `current`, is where effects go), an
+//! immediate answer given by its call after its generations, an async
+//! entry's promise observed as a `settled` effect, a seed of a family whose
+//! state is its module bindings only, and a family's own injected ports beside
+//! a store's.
+//!
 //! What it refuses, loudly: a family it does not implement (`open`), a
 //! family whose descriptor gives it other ports, injected ports, store or
 //! module state than its Rust port has, a planted TypeScript copy or
 //! load-time port data (`open` fails), a `seed` of a family without state, a
-//! promise as a port's answer, a call of a function no port declares, an
+//! promise answer of a port that wraps its answers, a member together with
+//! one that opened in a job, a rejection unhandled once the jobs ran out, an
+//! effect while no step is open, a call of a function no port declares, an
 //! object handed in where the port map has an injected port, a callback whose
 //! target the module did not make (`rebuild`), a seed while a listener of an
 //! earlier case is subscribed (`rebuild`), a timer firing of a timer the case
-//! did not set or cleared (`fired-unknown-timer`), and a `get`, a `new` of
-//! anything but a class export, a settle, an input nested
+//! did not set or cleared (`fired-unknown-timer`), a settle of a call the
+//! case did not make (`settled-unknown-call`), and a `get`, a `new` of
+//! anything but a class export, an input nested
 //! in a port call (the step halts `unplaced`, which the replayer counts as
 //! inconclusive, never as reproduced).
 
-use std::collections::{HashMap, HashSet};
+use std::collections::{HashMap, HashSet, VecDeque};
 
-use devryan_client_engine::ctx::{Ctx, Halted, Host, Jobs, Quiet};
+use devryan_client_engine::ctx::{Ctx, Halted, Harness, Host, Jobs, Quiet};
 use devryan_client_engine::families::store::{STORE_API, StoreInstance};
 use devryan_client_engine::families::{FAMILIES, Family, Instance, family};
 use devryan_client_engine::js::{Js, Kind, Obj, Props, Str, Value};
 use devryan_client_engine::plant;
+use devryan_client_engine::promise;
 use devryan_client_engine::toys::TOYS;
 
 use crate::codec::{Part, Snapshot, at_path, changed_paths, emit_slots, identity_paths, paths_value, rebuild, snapshot};
@@ -138,6 +155,29 @@ struct Record {
     changes: Option<Snapshot>,
     state: Option<Snapshot>,
     state_changes: Option<Snapshot>,
+    /// A settle input's value (package C6), written in the input after its arguments.
+    value: Option<Snapshot>,
+    /// Where the step stands in its delivery (engine-ts.mjs `group`, `groupIndex`: the held inputs delivered
+    /// together), and what the delivery's bookkeeping knows of it (`immediateMember`, `delivered`, `opened`,
+    /// `scheduled`, `syncing`, `nextNow`, `thenDeliver`).
+    delivery: usize,
+    index: usize,
+    immediate_member: bool,
+    delivered: bool,
+    opened: bool,
+    scheduled: bool,
+    syncing: bool,
+    next_now: Option<Next>,
+    then_deliver: Option<usize>,
+}
+
+/// What a member delivers right after its synchronous part (engine-ts.mjs `nextNow`).
+#[derive(Clone, Copy)]
+enum Next {
+    /// The next member of the delivery, which came together with it.
+    Member(usize),
+    /// An immediate answer whose generations ran out before the member opened (`deliverNow`).
+    Settle(usize),
 }
 
 /// One observable of a group, its values taken when it was made.
@@ -164,6 +204,9 @@ struct Effect {
     repeat: Option<bool>,
     handle: Option<Snapshot>,
     earlier: bool,
+    /// A `settled` effect (package C6): the step whose async entry settled, and how.
+    step: Option<u32>,
+    outcome: Option<&'static str>,
 }
 
 impl Effect {
@@ -186,6 +229,8 @@ impl Effect {
             repeat: None,
             handle: None,
             earlier: false,
+            step: None,
+            outcome: None,
         }
     }
 }
@@ -258,6 +303,24 @@ struct Case {
     /// Every timer handle the unit made, by object number: the case that set it and its index there (kept by the
     /// unit across cases, lent to the open case).
     handles: HashMap<u64, (u64, usize)>,
+    /// The async half (package C6, engine-ts.mjs). The step that is open (`current`: effects go to its group).
+    current: Option<usize>,
+    /// The deliveries (the inputs held and delivered together), and the member each last opened.
+    deliveries: Vec<Vec<usize>>,
+    delivery_opened: Vec<Option<usize>>,
+    /// The members that come once the engine ran out, in the order their predecessors opened (`quiesce().then`).
+    after_quiet: VecDeque<usize>,
+    /// The port calls answered with a promise that has not settled: by the recording's number of the call, the
+    /// port's own promise and the answer's number (`deferred`).
+    deferred: HashMap<i64, (Obj, u64)>,
+    /// Each promise answer's settle input, once one settled it (`settle.opens`), by the answer's number.
+    openers: HashMap<u64, Option<usize>>,
+    /// Immediate answers (settle inputs placed in their call's drain) waiting for their call, by call number; and
+    /// those whose generations are counting, by answer number.
+    immediates: HashMap<i64, usize>,
+    gives: HashMap<u64, usize>,
+    /// How many promise answers the case made (the answers' numbers).
+    answers: u64,
 }
 
 struct Unit {
@@ -270,6 +333,9 @@ struct Unit {
     port_names: HashMap<String, Str>,
     /// Ports whose answers may be taken out of order (the family's `unordered` waivers).
     unordered: HashSet<String>,
+    /// The ports whose answers are wrapped (the descriptor's `wrapAnswers`: a promise answer is the module's one
+    /// microtask later, package C6).
+    wraps: Vec<String>,
     case: Option<Case>,
     /// How many cases the unit opened, and the timer handles its cases made (see `Case::handles`).
     cases: u64,
@@ -431,6 +497,13 @@ impl Runner {
             .iter()
             .filter_map(Json::as_string)
             .collect();
+        let wraps: Vec<String> = descriptor
+            .get("wrapAnswers")
+            .and_then(Json::as_array)
+            .unwrap_or_default()
+            .iter()
+            .filter_map(Json::as_string)
+            .collect();
         if request.get("plants").and_then(Json::as_array).is_some_and(|plants| !plants.is_empty()) {
             return fail("the Rust runner cannot load planted copies of TypeScript modules (a Rust planted difference is chosen with --plant)");
         }
@@ -455,6 +528,7 @@ impl Runner {
                 drafts,
                 port_names,
                 unordered,
+                wraps,
                 case: None,
                 cases: 0,
                 handles: HashMap::new(),
@@ -492,6 +566,15 @@ impl Runner {
             timer_names: Vec::new(),
             pending_at_end: None,
             handles: std::mem::take(&mut unit.handles),
+            current: None,
+            deliveries: Vec::new(),
+            delivery_opened: Vec::new(),
+            after_quiet: VecDeque::new(),
+            deferred: HashMap::new(),
+            openers: HashMap::new(),
+            immediates: HashMap::new(),
+            gives: HashMap::new(),
+            answers: 0,
         });
         unit.cases += 1;
         Answer::Ok(vec![("between", Json::Array(Vec::new()))])
@@ -540,11 +623,16 @@ impl Runner {
             drafts,
             port_names,
             unordered,
+            wraps,
             case,
             ..
         } = unit;
         let Some(case) = case.as_mut() else { return fail("no case is open") };
-        let names = Names { ports: port_names, unordered };
+        let names = Names {
+            ports: port_names,
+            unordered,
+            wraps,
+        };
         if let Some(halt) = &case.halt {
             return Answer::Ok(vec![("halted", halt.json()), ("skipped", Json::Bool(true))]);
         }
@@ -605,6 +693,16 @@ impl Runner {
             changes: None,
             state: None,
             state_changes: None,
+            value: None,
+            delivery: 0,
+            index: 0,
+            immediate_member: false,
+            delivered: false,
+            opened: false,
+            scheduled: false,
+            syncing: false,
+            next_now: None,
+            then_deliver: None,
         };
         case.records.push(record);
         let index = case.records.len() - 1;
@@ -613,11 +711,33 @@ impl Runner {
             return Answer::Ok(vec![("halted", Json::Null), ("held", Json::Bool(true))]);
         }
         let delivery: Vec<usize> = std::mem::take(&mut case.held);
-        // Groups (protocol 5): the first member of a delivery starts one, and so does every later member that did not
-        // arrive together with the one before it (an immediate answer would join too; no family here gets a promise).
-        // A group answers from one list, its steps' envs in order, and pools their binds.
+        // engine-ts.mjs `step`: the delivery's members know their place in it; a settle input placed in its call's
+        // drain (`immediate`) whose call is not made yet is an immediate member, which its call delivers.
+        let at_delivery = case.deliveries.len();
         for (at, member) in delivery.iter().enumerate() {
-            if at == 0 || !case.records[*member].together {
+            case.records[*member].delivery = at_delivery;
+            case.records[*member].index = at;
+        }
+        case.deliveries.push(delivery.clone());
+        case.delivery_opened.push(None);
+        for member in &delivery {
+            let given = &case.records[*member].given;
+            if given.text("kind").as_deref() == Some("settle")
+                && given.get("immediate").is_some()
+                && let Some(call) = given.integer("call")
+                && !case.deferred.contains_key(&call)
+            {
+                case.records[*member].immediate_member = true;
+                case.immediates.insert(call, *member);
+            }
+        }
+        // Groups (protocol 5): the first member of a delivery starts one, and so does every later member that neither
+        // arrived together with the one before it nor is an immediate answer (which joins its call's group). A group
+        // answers from one list, its steps' envs in order, and pools their binds.
+        for (at, member) in delivery.iter().enumerate() {
+            let record = &case.records[*member];
+            let joins = record.together || (record.immediate_member && !plant::on("runner-immediate-own-group"));
+            if at == 0 || !joins {
                 case.groups.push(Group {
                     effects: Vec::new(),
                     env: Vec::new(),
@@ -633,19 +753,28 @@ impl Runner {
             case.groups[group].env.extend(env);
             case.groups[group].binds.extend(bind);
         }
+        // The first member is delivered now; each later one once the member before it opened: right after it when it
+        // came together with it, else once the engine ran out (engine-ts.mjs `scheduleNext`).
         let mut jobs = Jobs::default();
-        for (at, member) in delivery.iter().enumerate() {
+        let mut sync = Sync {
+            family,
+            instance: instance.as_mut(),
+            drafts,
+            names: &names,
+        };
+        deliver_member(&mut sync, case, &mut jobs, delivery[0]);
+        loop {
+            run_jobs(&names, case, &mut jobs, delivery[0]);
             if case.halt.is_some() {
                 break;
             }
-            deliver(family, instance.as_mut(), drafts, &names, case, &mut jobs, *member);
-            // A member that did not come together with the next runs its continuations before the next is delivered
-            // (the next comes once the engine ran out); members that came together are delivered first.
-            let next_together = delivery.get(at + 1).is_some_and(|next| case.records[*next].together);
-            if !next_together && case.halt.is_none() {
-                run_jobs(&names, case, &mut jobs, *member);
+            match case.after_quiet.pop_front() {
+                Some(next) => deliver_member(&mut sync, case, &mut jobs, next),
+                None => break,
             }
         }
+        case.after_quiet.clear();
+        case.current = None;
         Answer::Ok(vec![("halted", case.halt.as_ref().map_or(Json::Null, Halt::json))])
     }
 
@@ -674,11 +803,12 @@ impl Runner {
             slots.push(entry);
             slots.len() - 1
         });
-        let mut places: Vec<[Option<usize>; 8]> = Vec::new();
+        let mut places: Vec<[Option<usize>; 9]> = Vec::new();
         for record in &case.records {
-            let mut place = [None; 8];
+            let mut place = [None; 9];
             for (at, slot) in [
                 &record.args,
+                &record.value,
                 &record.target,
                 &record.returns,
                 &record.throws,
@@ -747,7 +877,10 @@ impl Runner {
             if let Some(args) = tree(place[0]) {
                 input.push(("args", args));
             }
-            if let Some(target) = tree(place[1]) {
+            if let Some(value) = tree(place[1]) {
+                input.push(("value", value));
+            }
+            if let Some(target) = tree(place[2]) {
                 input.push(("target", target));
             }
             let mut out = vec![("n", Json::Number(f64::from(record.n))), ("input", Json::object(input))];
@@ -761,12 +894,12 @@ impl Runner {
                 out.push(("returnedAt", Json::Number(at as f64)));
             }
             for (key, at) in [
-                ("returns", place[2]),
-                ("throws", place[3]),
-                ("after", place[4]),
-                ("changes", place[5]),
-                ("state", place[6]),
-                ("stateChanges", place[7]),
+                ("returns", place[3]),
+                ("throws", place[4]),
+                ("after", place[5]),
+                ("changes", place[6]),
+                ("state", place[7]),
+                ("stateChanges", place[8]),
             ] {
                 if let Some(value) = tree(at) {
                     out.push((key, value));
@@ -802,6 +935,13 @@ impl Runner {
                                 out.push(("earlier", Json::Bool(true)));
                             }
                             return Json::object(out);
+                        }
+                        // A `settled` effect: `{kind, step, outcome, value}` (engine-ts.mjs deliverCall).
+                        if let Some(step) = effect.step {
+                            out.push(("step", Json::Number(f64::from(step))));
+                        }
+                        if let Some(outcome) = effect.outcome {
+                            out.push(("outcome", Json::str(outcome)));
                         }
                         if !effect.name_key.is_empty() {
                             out.push((effect.name_key, Json::String(effect.name.clone())));
@@ -893,6 +1033,25 @@ fn nested_count(message: &Json) -> u32 {
 struct Names<'u> {
     ports: &'u HashMap<String, Str>,
     unordered: &'u HashSet<String>,
+    wraps: &'u [String],
+}
+
+impl Names<'_> {
+    /// engine-ts.mjs `wrapsAnswers`: whether the port a name derives from (a module port's export, the root before
+    /// the first `.` or `#` after the module) is listed as wrapping its answers.
+    fn wraps(&self, name: &Str) -> bool {
+        let text = String::from_utf16_lossy(name);
+        let from = if text.starts_with("module:") {
+            text.find('#').map_or(0, |at| at + 1)
+        } else {
+            0
+        };
+        let root = match text[from..].find(['.', '#']) {
+            Some(cut) => &text[..from + cut],
+            None => &text[..],
+        };
+        self.wraps.iter().any(|port| port == root)
+    }
 }
 
 /// Answers a family's observables from the group's env (the context's host).
@@ -902,9 +1061,42 @@ struct CaseHost<'c, 'u> {
     group: usize,
     /// The step that is open (a halt names it).
     n: u32,
+    /// Whether a step is open (package C6: jobs run before a settle input opened make no effect of a step).
+    open: bool,
+}
+
+/// The job chain of an immediate answer placed `generations` microtasks after its call (engine-ts.mjs `tick`): the
+/// last one gives the answer.
+fn generations(left: i64, answer: u64) -> devryan_client_engine::ctx::Job {
+    Box::new(move |ctx: &mut Ctx<'_>| {
+        if left > 1 {
+            ctx.queue(generations(left - 1, answer));
+            Ok(())
+        } else {
+            ctx.harness(Harness::Give(answer))
+        }
+    })
 }
 
 impl CaseHost<'_, '_> {
+    /// The open step's group and number, after a member opened in a job.
+    fn follow_current(&mut self) {
+        if let Some(current) = self.case.current {
+            self.group = self.case.records[current].group.unwrap_or(0);
+            self.n = self.case.records[current].n;
+            self.open = true;
+        }
+    }
+
+    /// An effect is made: a step must be open (engine-ts.mjs halts a port call made while none is).
+    fn require_open(&mut self, what: &str) -> Result<(), Halted> {
+        if self.open {
+            Ok(())
+        } else {
+            Err(self.halt("unplaced", format!("{what} while no step is open")))
+        }
+    }
+
     fn halt(&mut self, check: &'static str, detail: String) -> Halted {
         self.case.halt.get_or_insert(Halt {
             step: Some(self.n),
@@ -967,7 +1159,8 @@ impl CaseHost<'_, '_> {
 
     /// A port call by the recording's name of the port: the effect (its arguments taken now, bound by its position
     /// in the group), then the env's answer.
-    fn call_named(&mut self, name: Str, args: &[Value]) -> Result<Js, Halted> {
+    fn call_named(&mut self, name: Str, args: &[Value], jobs: &mut Jobs) -> Result<Js, Halted> {
+        self.require_open(&format!("port {}", String::from_utf16_lossy(&name)))?;
         self.case.port_calls += 1;
         let list = Value::Object(Obj::array(args.to_vec()));
         let group = self.group;
@@ -989,6 +1182,8 @@ impl CaseHost<'_, '_> {
             repeat: None,
             handle: None,
             earlier: false,
+            step: None,
+            outcome: None,
         });
         let binds = self.case.groups[group].binds.clone();
         let n = self.n;
@@ -1001,19 +1196,73 @@ impl CaseHost<'_, '_> {
             return Ok(Err(thrown));
         }
         let answer = item.get("answer").cloned().unwrap_or(Json::Null);
-        let promise = |node: &Json| node.is_tag("promise") || (node.is_tag("id") && node.get("value").is_some_and(|value| value.is_tag("promise")));
-        if promise(&answer) {
-            return Err(self.halt(
-                "unplaced",
-                format!(
-                    "a promise as the answer of {}: the Rust runner does not settle answers yet",
-                    String::from_utf16_lossy(&name)
-                ),
-            ));
+        // A promise answer (package C6, engine-ts.mjs callPort) settles later, by an input of its own (`settle`, naming
+        // the call by the recording's number); it may be named (an id node) when the case reaches it again.
+        let promise_node = |node: &Json| node.is_tag("promise") && matches!(node, Json::Object(members) if members.len() == 1);
+        let named = if answer.is_tag("id") && answer.get("value").is_some_and(promise_node) {
+            answer.integer("n")
+        } else {
+            None
+        };
+        if promise_node(&answer) || named.is_some() {
+            let made = self.promise_answer(&name, &item, named, jobs)?;
+            self.case.groups[group].effects[index].answer = Some(snapshot(&Value::Object(made.clone())));
+            return Ok(Ok(Value::Object(made)));
         }
         let answer = self.rebuild(&answer)?;
         self.case.groups[group].effects[index].answer = Some(snapshot(&answer));
         Ok(Ok(answer))
+    }
+
+    /// A port call answered with a promise: the port's own promise (for a port that wraps its answers, the one the
+    /// module holds a microtask later), the engine's opening reaction on it first, the call deferred until a settle
+    /// input names it; an immediate answer waiting for this call is given now (generation 0) or after its
+    /// generations.
+    fn promise_answer(&mut self, name: &Str, item: &Json, named: Option<i64>, jobs: &mut Jobs) -> Result<Obj, Halted> {
+        // A port that wraps its answers hands the module the port's promise a microtask later (engine-ts.mjs
+        // `wrapsAnswers`): no family here has one, so it is not placed.
+        if self.names.wraps(name) {
+            return Err(self.halt(
+                "unplaced",
+                format!(
+                    "a promise answer of {}, a port that wraps its answers, which the Rust runner does not place yet",
+                    String::from_utf16_lossy(name)
+                ),
+            ));
+        }
+        let raw = promise::new_promise();
+        let made = raw.clone();
+        self.case.answers += 1;
+        let answer = self.case.answers;
+        self.case.openers.insert(answer, None);
+        promise::react(
+            jobs,
+            &made,
+            Box::new(move |ctx: &mut Ctx<'_>, _: promise::Outcome| ctx.harness(Harness::Open(answer))),
+        );
+        let key = item.integer("call").unwrap_or(i64::from(self.case.port_calls));
+        self.case.deferred.insert(key, (raw, answer));
+        if let Some(n) = named {
+            self.case.bound.entry(n).or_insert_with(|| made.clone());
+        }
+        if let Some(member) = self.case.immediates.remove(&key) {
+            let count = self.case.records[member].given.integer("immediate").unwrap_or(0);
+            let count = if plant::on("runner-immediate-one-generation-late") {
+                count + 1
+            } else {
+                count
+            };
+            if count <= 0 {
+                give(self.case, jobs, member, answer);
+                if self.case.halt.is_some() {
+                    return Err(Halted);
+                }
+            } else {
+                self.case.gives.insert(answer, member);
+                jobs.queue(generations(count, answer));
+            }
+        }
+        Ok(made)
     }
 
     fn rebuild(&mut self, tree: &Json) -> Result<Value, Halted> {
@@ -1025,11 +1274,11 @@ impl CaseHost<'_, '_> {
 }
 
 impl Host for CaseHost<'_, '_> {
-    fn port(&mut self, port: &str, args: &[Value]) -> Result<Js, Halted> {
+    fn port(&mut self, port: &str, args: &[Value], jobs: &mut Jobs) -> Result<Js, Halted> {
         let Some(name) = self.names.ports.get(port).cloned() else {
             return Err(self.halt("unplaced", format!("the Rust port called {port}, which the port map does not give it")));
         };
-        self.call_named(name, args)
+        self.call_named(name, args, jobs)
     }
 
     fn port_object(&mut self, export: &str) -> Result<Value, Halted> {
@@ -1042,6 +1291,7 @@ impl Host for CaseHost<'_, '_> {
     }
 
     fn port_member(&mut self, port: &Str, key: &Str) -> Result<Value, Halted> {
+        self.require_open("a port object's member")?;
         // engine-ts.mjs portObjectStub: the first unused env item from the group's next one that reads this member
         // or calls `<port>.<key>` decides; a call makes the member a port function (its call is the effect).
         let function: Str = [&port[..], &[u16::from(b'.')], &key[..]].concat().into();
@@ -1095,13 +1345,56 @@ impl Host for CaseHost<'_, '_> {
                 repeat: None,
                 handle: None,
                 earlier: false,
+                step: None,
+                outcome: None,
             });
         }
         Ok(value)
     }
 
-    fn call_port(&mut self, port: &Str, args: &[Value]) -> Result<Js, Halted> {
-        self.call_named(port.clone(), args)
+    fn call_port(&mut self, port: &Str, args: &[Value], jobs: &mut Jobs) -> Result<Js, Halted> {
+        self.call_named(port.clone(), args, jobs)
+    }
+
+    fn harness(&mut self, event: Harness, jobs: &mut Jobs) -> Result<(), Halted> {
+        match event {
+            // engine-ts.mjs `opening`: the settle input that settled this answer opens.
+            Harness::Open(answer) => {
+                if let Some(Some(member)) = self.case.openers.get(&answer).copied() {
+                    open_member(self.case, jobs, member);
+                    self.follow_current();
+                }
+            }
+            Harness::Give(answer) => {
+                if let Some(member) = self.case.gives.remove(&answer) {
+                    give(self.case, jobs, member, answer);
+                }
+            }
+            // engine-ts.mjs deliverCall's reaction: a `settled` effect of the step open now, its value bound by its
+            // place in the group; with no step open, a note outside.
+            Harness::Settled { step, outcome } => {
+                if !self.open {
+                    self.case.outside.push(Json::object(vec![("what", Json::str("settled"))]));
+                    return Ok(());
+                }
+                let (kind, value) = match outcome {
+                    Ok(value) => ("fulfilled", value),
+                    Err(reason) => ("rejected", reason),
+                };
+                let value = if plant::on("runner-settled-value-dropped") { Value::Undefined } else { value };
+                let group = self.group;
+                let index = self.case.groups[group].effects.len();
+                let mut effect = Effect::bare("settled");
+                effect.step = Some(step);
+                effect.outcome = Some(kind);
+                effect.value = Some(snapshot(&value));
+                self.case.groups[group].effects.push(effect);
+                let binds = self.case.groups[group].binds.clone();
+                let n = self.n;
+                bind_slot(self.case, Some(n), &format!("effects.{index}.value"), &value, &binds);
+            }
+        }
+        if self.case.halt.is_some() { Err(Halted) } else { Ok(()) }
     }
 
     fn refuse(&mut self, detail: String) -> Halted {
@@ -1113,6 +1406,7 @@ impl Host for CaseHost<'_, '_> {
     }
 
     fn clock(&mut self, source: &str, now: Option<f64>) -> Result<Value, Halted> {
+        self.require_open("a clock read")?;
         // engine-ts.mjs readClock takes the group's next clock item of that source; the other answers pass clock items
         // over, so the first one of this source not yet taken is that one. A read the recording does not hold (the
         // Rust reads where the TypeScript did not) gets the step's time, and its effect is still made, so the
@@ -1155,12 +1449,15 @@ impl Host for CaseHost<'_, '_> {
                 repeat: None,
                 handle: None,
                 earlier: false,
+                step: None,
+                outcome: None,
             });
         }
         Ok(value)
     }
 
     fn notify(&mut self, state: &Value, previous: &Value) -> Result<(), Halted> {
+        self.require_open("a notification")?;
         // engine-ts.mjs's own listener: a `notify` effect of the open step's group; what the store notified with is
         // bound where the recording first names it (`effects.<i>.state`, `.previous`).
         let group = self.group;
@@ -1182,6 +1479,8 @@ impl Host for CaseHost<'_, '_> {
             repeat: None,
             handle: None,
             earlier: false,
+            step: None,
+            outcome: None,
         });
         let binds = if plant::on("runner-notify-state-unbound") {
             Vec::new()
@@ -1195,6 +1494,7 @@ impl Host for CaseHost<'_, '_> {
     }
 
     fn set_timer(&mut self, callback: &Value, args: &[Value], delay: &Value, repeat: bool) -> Result<Value, Halted> {
+        self.require_open("a timer")?;
         // engine-ts.mjs setTimer: the case's next id, a Timeout handle (a class instance with no own data), the
         // recording's name of the group's index-th timer from its bind, and the `timer.set` effect.
         let handle = Obj::new(
@@ -1235,6 +1535,7 @@ impl Host for CaseHost<'_, '_> {
     }
 
     fn clear_timer(&mut self, handle: &Value) -> Result<(), Halted> {
+        self.require_open("a timer's clear")?;
         // engine-ts.mjs clearTimer: a handle of this case's timer names it; any other (the test's, one rebuilt from the
         // recording, one of an earlier case) is named by itself.
         let known = match handle {
@@ -1265,6 +1566,7 @@ impl Host for CaseHost<'_, '_> {
     }
 
     fn draw(&mut self, source: &str) -> Result<Value, Halted> {
+        self.require_open("a draw")?;
         let name: Str = source.encode_utf16().collect::<Vec<u16>>().into();
         let item = self.take("draw", &name, None)?;
         let value = self.rebuild(item.get("value").unwrap_or(&Json::Null))?;
@@ -1286,6 +1588,8 @@ impl Host for CaseHost<'_, '_> {
             repeat: None,
             handle: None,
             earlier: false,
+            step: None,
+            outcome: None,
         });
         Ok(value)
     }
@@ -1293,11 +1597,20 @@ impl Host for CaseHost<'_, '_> {
 
 /// Runs the delivery's continuations to quiescence; what they throw uncaught is the case's `outside`.
 fn run_jobs(names: &Names<'_>, case: &mut Case, jobs: &mut Jobs, member: usize) {
-    let n = case.records[member].n;
-    let group = case.records[member].group.unwrap_or(0);
-    let now = case.records[member].given.get("now").and_then(Json::as_f64);
+    // The jobs' effects are the open step's (package C6: a settle input opens in one of them).
+    let open = case.current;
+    let at = open.unwrap_or(member);
+    let n = case.records[at].n;
+    let group = case.records[at].group.unwrap_or(0);
+    let now = case.records[at].given.get("now").and_then(Json::as_f64);
     let quiet = {
-        let mut host = CaseHost { case, names, group, n };
+        let mut host = CaseHost {
+            case,
+            names,
+            group,
+            n,
+            open: open.is_some(),
+        };
         jobs.run(now, &mut host)
     };
     for thrown in jobs.take_uncaught() {
@@ -1313,6 +1626,21 @@ fn run_jobs(names: &Names<'_>, case: &mut Case, jobs: &mut Jobs, member: usize) 
             detail: format!("the step was still running after {} jobs", devryan_client_engine::ctx::JOB_LIMIT),
         });
     }
+    // A rejection nothing handled once the jobs ran out: the TypeScript engine notes it where the host reports it,
+    // which this runner does not place.
+    let unhandled = jobs.take_unhandled();
+    if let Some(reason) = unhandled.first()
+        && case.halt.is_none()
+    {
+        case.halt = Some(Halt {
+            step: Some(n),
+            check: "unplaced",
+            detail: format!(
+                "a promise rejection nothing handled ({}), which the Rust runner does not place",
+                describe(reason)
+            ),
+        });
+    }
 }
 
 /// `name: message` of a thrown value, as the TypeScript engine describes what a job threw.
@@ -1323,6 +1651,178 @@ fn describe(thrown: &Value) -> String {
     match thrown {
         Value::Object(_) => format!("{}: {}", text(&name), text(&message)),
         other => format!("{}: {}", devryan_client_engine::js::type_of(other), text(other)),
+    }
+}
+
+/// What delivering a member's synchronous part needs besides the case: the family, its unit, the port map's drafts
+/// and the unit's port names.
+struct Sync<'s, 'u> {
+    family: &'static Family,
+    instance: &'s mut dyn Instance,
+    drafts: &'s HashMap<String, usize>,
+    names: &'s Names<'u>,
+}
+
+/// engine-ts.mjs `deliverMember`: a member of a delivery is delivered (an immediate answer is its call's to deliver):
+/// a settle input settles its promise (it opens at that promise's first reaction); any other input opens, runs its
+/// synchronous part, and then delivers what came right after it (a member together with it, or an immediate answer
+/// whose generations ran out before it opened).
+fn deliver_member(sync: &mut Sync<'_, '_>, case: &mut Case, jobs: &mut Jobs, index: usize) {
+    if case.halt.is_some() || case.records[index].immediate_member {
+        return;
+    }
+    case.records[index].delivered = true;
+    if case.records[index].given.text("kind").as_deref() == Some("settle") {
+        deliver_settle(case, jobs, index);
+        return;
+    }
+    case.records[index].syncing = true;
+    open_member(case, jobs, index);
+    deliver(sync.family, &mut *sync.instance, sync.drafts, sync.names, case, jobs, index);
+    case.records[index].syncing = false;
+    match case.records[index].next_now.take() {
+        Some(Next::Settle(waiting)) => {
+            let call = case.records[waiting].given.integer("call");
+            if call.is_some_and(|call| case.deferred.contains_key(&call)) {
+                deliver_settle(case, jobs, waiting);
+            }
+        }
+        Some(Next::Member(next)) => deliver_member(sync, case, jobs, next),
+        None => {}
+    }
+}
+
+/// engine-ts.mjs `openMember`: where the member opened in its group's effects; it becomes the open step unless a later
+/// member of its delivery opened already; then what comes after it is scheduled.
+fn open_member(case: &mut Case, jobs: &mut Jobs, index: usize) {
+    let group = case.records[index].group.unwrap_or(0);
+    if case.records[index].opened_at.is_none() {
+        case.records[index].opened_at = Some(case.groups[group].effects.len());
+    }
+    let delivery = case.records[index].delivery;
+    let opened = case.delivery_opened[delivery];
+    if opened.is_none_or(|opened| case.records[opened].index <= case.records[index].index) {
+        case.delivery_opened[delivery] = Some(index);
+        case.current = Some(index);
+    }
+    schedule_next(case, jobs, index);
+}
+
+/// engine-ts.mjs `scheduleNext`, once per member when it opens: an immediate answer that waited for it is delivered
+/// (right after its synchronous part, or now when it opened in a job); the next member of the delivery comes right
+/// after it when it came together with it, is left to its call when it is an immediate answer, and else comes once
+/// the engine ran out.
+fn schedule_next(case: &mut Case, jobs: &mut Jobs, index: usize) {
+    if case.records[index].scheduled {
+        return;
+    }
+    case.records[index].scheduled = true;
+    case.records[index].opened = true;
+    let syncing = case.records[index].syncing;
+    if let Some(waiting) = case.records[index].then_deliver.take() {
+        if syncing {
+            case.records[index].next_now = Some(Next::Settle(waiting));
+        } else {
+            let call = case.records[waiting].given.integer("call");
+            if call.is_some_and(|call| case.deferred.contains_key(&call)) {
+                deliver_settle(case, jobs, waiting);
+            }
+        }
+    }
+    let (delivery, at) = (case.records[index].delivery, case.records[index].index);
+    let Some(next) = case.deliveries[delivery].get(at + 1).copied() else { return };
+    if case.halt.is_some() || case.records[next].immediate_member {
+        return;
+    }
+    if case.records[next].together {
+        if syncing {
+            case.records[index].next_now = Some(Next::Member(next));
+        } else {
+            // A member that came together with one that opened in a job would be delivered inside that job: no family
+            // here has one, so it is not placed.
+            let n = case.records[index].n;
+            case.halt.get_or_insert(Halt {
+                step: Some(n),
+                check: "unplaced",
+                detail: "an input together with one that opened in a job, which the Rust runner does not deliver".into(),
+            });
+        }
+        return;
+    }
+    if plant::on("runner-next-member-before-quiet") {
+        // The planted difference: the next member comes as soon as this one opened, not once the engine ran out.
+        case.records[index].next_now = Some(Next::Member(next));
+        return;
+    }
+    case.after_quiet.push_back(next);
+}
+
+/// engine-ts.mjs `deliverSettle`: a port's promise answer settles, named by the recording's number of its call; the
+/// input opens when the first reaction of that promise runs (the engine's own, registered before the module's).
+fn deliver_settle(case: &mut Case, jobs: &mut Jobs, index: usize) {
+    let n = case.records[index].n;
+    let given = case.records[index].given.clone();
+    let call = given.integer("call");
+    let found = call.and_then(|call| case.deferred.get(&call).cloned());
+    let (Some(call), Some((raw, answer)), Some(_)) = (call, found, given.get("port")) else {
+        case.halt = Some(Halt {
+            step: Some(n),
+            check: "settled-unknown-call",
+            detail: format!(
+                "port call {} ({}) settled, but this case made no such call with a promise answer",
+                call.map_or_else(|| "?".to_owned(), |call| call.to_string()),
+                given.text("port").unwrap_or_default()
+            ),
+        });
+        return;
+    };
+    case.deferred.remove(&call);
+    case.records[index].delivered = true;
+    let value = match given.get("value") {
+        None => Value::Undefined,
+        Some(tree) => match rebuild(tree, &mut case.bound) {
+            Ok(value) => value,
+            Err(error) => {
+                case.halt = Some(Halt {
+                    step: Some(n),
+                    check: "rebuild",
+                    detail: error.0,
+                });
+                return;
+            }
+        },
+    };
+    if !plant::on("runner-settle-value-unrecorded") {
+        case.records[index].value = Some(snapshot(&value));
+    }
+    case.openers.insert(answer, Some(index));
+    let rejected = given.text("outcome").as_deref() == Some("rejected");
+    let rejected = if plant::on("runner-settle-outcome-swapped") { !rejected } else { rejected };
+    if rejected {
+        promise::settle(jobs, &raw, Err(value));
+    } else if promise::resolve(jobs, &raw, value).is_err() {
+        case.halt.get_or_insert(Halt {
+            step: Some(n),
+            check: "unplaced",
+            detail: "a settle input's value is an object whose then is code this engine does not have".into(),
+        });
+    }
+}
+
+/// engine-ts.mjs `give`: an immediate answer's generations ran out. Never before an input the test made before it (a
+/// call, a callback) was delivered: then right after that one opens; else it settles now, if its call still waits.
+fn give(case: &mut Case, jobs: &mut Jobs, index: usize, answer: u64) {
+    let (delivery, at) = (case.records[index].delivery, case.records[index].index);
+    if at > 0 {
+        let before = case.deliveries[delivery][at - 1];
+        if !case.records[before].opened && case.records[before].given.text("kind").as_deref() != Some("settle") {
+            case.records[before].then_deliver = Some(index);
+            return;
+        }
+    }
+    let call = case.records[index].given.integer("call");
+    if call.and_then(|call| case.deferred.get(&call)).is_some_and(|(_, known)| *known == answer) {
+        deliver_settle(case, jobs, index);
     }
 }
 
@@ -1347,10 +1847,6 @@ fn deliver(
     let given = case.records[index].given.clone();
     let kind = given.text("kind").unwrap_or_default();
     let group = case.records[index].group.unwrap_or(0);
-    // An input with a synchronous part opens before it (a settle would open at its promise's first reaction).
-    if kind != "settle" {
-        case.records[index].opened_at = Some(case.groups[group].effects.len());
-    }
     let nested = case.records[index].nested;
     if nested {
         unplaced(case, "inputs nested in a port call, which the Rust runner does not deliver yet".into());
@@ -1435,7 +1931,78 @@ fn deliver(
     // function handed in whole is replaced, for the module, by the port (a function of its own named by the port); the
     // arguments as the test passed them keep the test's function.
     let mut final_list = list.clone();
-    for item in family.injected.iter().filter(|item| injected_for(item, &entry)) {
+    if !hand_in_ports(family, &|function: &Obj| instance.owns(function), case, &entry, &mut list, &mut final_list, n) {
+        return;
+    }
+    let draft = drafts.get(&entry).copied();
+    let before = draft.map(|at| identity_paths(list.get(at).unwrap_or(&Value::Undefined)));
+    let now = given.get("now").and_then(Json::as_f64);
+    let result = {
+        let mut host = CaseHost {
+            case,
+            names,
+            group,
+            n,
+            open: true,
+        };
+        let mut ctx = Ctx::new(now, &mut host, jobs);
+        match &handed_out {
+            Some(function) => instance.invoke(&mut ctx, function, &final_list),
+            None if kind == "new" && !plant::on("runner-new-as-call") => instance.construct(&mut ctx, &entry, &final_list),
+            None => instance.call(&mut ctx, &entry, &final_list),
+        }
+    };
+    if case.halt.is_some() {
+        return;
+    }
+    case.records[index].returned_at = Some(case.groups[group].effects.len());
+    let Some(result) = result else {
+        unplaced(case, format!("call {entry} names nothing {} has", family.name));
+        return;
+    };
+    let bind = case.records[index].bind.clone();
+    observe_settlement(jobs, &result, n);
+    match result {
+        Ok(value) => {
+            case.records[index].returns = Some(snapshot(&value));
+            bind_slot(case, Some(n), "returns", &value, &bind);
+        }
+        Err(thrown) => {
+            case.records[index].throws = Some(snapshot(&thrown));
+            bind_slot(case, Some(n), "throws", &thrown, &bind);
+        }
+    }
+    let after = Value::Object(Obj::array(list.clone()));
+    case.records[index].after = Some(snapshot(&after));
+    bind_slot(case, Some(n), "after", &after, &bind);
+    if let (Some(at), Some(before)) = (draft, before) {
+        let changes = paths_value(&changed_paths(&before, &identity_paths(list.get(at).unwrap_or(&Value::Undefined))));
+        case.records[index].changes = Some(snapshot(&changes));
+        bind_slot(case, Some(n), "changes", &changes, &bind);
+    }
+}
+
+/// engine-ts.mjs deliverCall's injected ports: a function the test hands in at an entry's argument key the port map
+/// names is that port from this step on; an object handed in there (a port object) is not delivered (`false`, the
+/// case halted). A function handed in whole is replaced, for the module, by the port (a function of its own named by
+/// the port); the arguments as the test passed them keep the test's function.
+fn hand_in_ports(
+    family: &'static Family,
+    owns: &dyn Fn(&Obj) -> bool,
+    case: &mut Case,
+    entry: &str,
+    list: &mut [Value],
+    final_list: &mut [Value],
+    n: u32,
+) -> bool {
+    let halt_unplaced = |case: &mut Case, detail: String| {
+        case.halt.get_or_insert(Halt {
+            step: Some(n),
+            check: "unplaced",
+            detail,
+        });
+    };
+    for item in family.injected.iter().filter(|item| injected_for(item, entry)) {
         let holder = list.get(item.arg).cloned().unwrap_or(Value::Undefined);
         let Value::Object(holder) = holder else { continue };
         let Some(key) = item.key else {
@@ -1443,13 +2010,13 @@ fn deliver(
                 continue;
             }
             if !holder.is_function() {
-                unplaced(
+                halt_unplaced(
                     case,
                     format!("an object handed in as the injected port {}, which the Rust runner does not deliver", item.name),
                 );
-                return;
+                return false;
             }
-            if instance.owns(&holder) {
+            if owns(&holder) {
                 continue;
             }
             let name = match &holder.borrow().kind {
@@ -1475,54 +2042,29 @@ fn deliver(
                 case.injected.insert(function.id(), name.encode_utf16().collect::<Vec<u16>>().into());
             }
             Some(Value::Object(_)) => {
-                unplaced(
+                halt_unplaced(
                     case,
                     format!("an object handed in as the injected port {}, which the Rust runner does not deliver", item.name),
                 );
-                return;
+                return false;
             }
             _ => {}
         }
     }
-    let draft = drafts.get(&entry).copied();
-    let before = draft.map(|at| identity_paths(list.get(at).unwrap_or(&Value::Undefined)));
-    let now = given.get("now").and_then(Json::as_f64);
-    let result = {
-        let mut host = CaseHost { case, names, group, n };
-        let mut ctx = Ctx::new(now, &mut host, jobs);
-        match &handed_out {
-            Some(function) => instance.invoke(&mut ctx, function, &final_list),
-            None if kind == "new" && !plant::on("runner-new-as-call") => instance.construct(&mut ctx, &entry, &final_list),
-            None => instance.call(&mut ctx, &entry, &final_list),
-        }
-    };
-    if case.halt.is_some() {
-        return;
-    }
-    case.records[index].returned_at = Some(case.groups[group].effects.len());
-    let Some(result) = result else {
-        unplaced(case, format!("call {entry} names nothing {} has", family.name));
-        return;
-    };
-    let bind = case.records[index].bind.clone();
-    match result {
-        Ok(value) => {
-            case.records[index].returns = Some(snapshot(&value));
-            bind_slot(case, Some(n), "returns", &value, &bind);
-        }
-        Err(thrown) => {
-            case.records[index].throws = Some(snapshot(&thrown));
-            bind_slot(case, Some(n), "throws", &thrown, &bind);
-        }
-    }
-    let after = Value::Object(Obj::array(list.clone()));
-    case.records[index].after = Some(snapshot(&after));
-    bind_slot(case, Some(n), "after", &after, &bind);
-    if let (Some(at), Some(before)) = (draft, before) {
-        let changes = paths_value(&changed_paths(&before, &identity_paths(list.get(at).unwrap_or(&Value::Undefined))));
-        case.records[index].changes = Some(snapshot(&changes));
-        bind_slot(case, Some(n), "changes", &changes, &bind);
-    }
+    true
+}
+
+/// engine-ts.mjs `deliverCall`: a call that returned a promise (an async entry) settles in the step whose input made
+/// it settle: the engine's reaction makes a `settled` effect of the step open then.
+fn observe_settlement(jobs: &mut Jobs, result: &Js, n: u32) {
+    let Ok(value) = result else { return };
+    let Some(made) = promise::as_promise(value) else { return };
+    let step = if plant::on("runner-settled-step-off") { n + 1 } else { n };
+    promise::react(
+        jobs,
+        &made,
+        Box::new(move |ctx: &mut Ctx<'_>, outcome: promise::Outcome| ctx.harness(Harness::Settled { step, outcome })),
+    );
 }
 
 /// engine-ts.mjs `injectedFor`: an injected item applies to a step's entry when it names that entry, or (with
@@ -1577,7 +2119,13 @@ fn deliver_callback(instance: &mut dyn Instance, names: &Names<'_>, case: &mut C
     }
     let now = given.get("now").and_then(Json::as_f64);
     let result = {
-        let mut host = CaseHost { case, names, group, n };
+        let mut host = CaseHost {
+            case,
+            names,
+            group,
+            n,
+            open: true,
+        };
         let mut ctx = Ctx::new(now, &mut host, jobs);
         instance.invoke(&mut ctx, &target, &list)
     };
@@ -1628,7 +2176,13 @@ fn deliver_timer(instance: &mut dyn Instance, names: &Names<'_>, case: &mut Case
     let (callback, args) = (case.timers[at].callback.clone(), case.timers[at].args.clone());
     let now = given.get("now").and_then(Json::as_f64);
     let result = {
-        let mut host = CaseHost { case, names, group, n };
+        let mut host = CaseHost {
+            case,
+            names,
+            group,
+            n,
+            open: true,
+        };
         let mut ctx = Ctx::new(now, &mut host, jobs);
         let own = match &callback {
             Value::Object(function) if instance.owns(function) => instance.invoke(&mut ctx, function, &args),
@@ -1944,9 +2498,15 @@ fn deliver_store(family: &'static Family, instance: &mut dyn Instance, names: &N
     // The store's ports (replay.mjs familyDescriptor): a function the test hands `setState` is the port `updater`, one it
     // hands `subscribe` the port `subscriber@<n>` (and its second argument `subscriber.listener@<n>`); the module gets
     // the port, the arguments as the test passed them keep the test's function (engine-ts.mjs deliverCall).
+    let mut list = list;
     let mut final_args = list.clone();
     if kind == "call" {
         let entry = given.text("entry").unwrap_or_default();
+        // The family's own injected ports (package C6: a family with module state and no store, or a store family that
+        // takes callbacks), as for any family.
+        if !hand_in_ports(family, &|function: &Obj| store.owns(function), case, &entry, &mut list, &mut final_args, n) {
+            return;
+        }
         let ports: &[(usize, &str, bool)] = if entry == format!("{}.setState", store.store()) {
             if plant::on("runner-updater-port-renamed") {
                 &[(0, "setter", false)]
@@ -1988,7 +2548,13 @@ fn deliver_store(family: &'static Family, instance: &mut dyn Instance, names: &N
     let before = state_paths(store);
     let now = given.get("now").and_then(Json::as_f64);
     let result = {
-        let mut host = CaseHost { case, names, group, n };
+        let mut host = CaseHost {
+            case,
+            names,
+            group,
+            n,
+            open: true,
+        };
         let mut ctx = Ctx::new(now, &mut host, jobs);
         let Value::Object(function) = &target else { return };
         match store.invoke(&mut ctx, function, &final_args) {
@@ -2001,6 +2567,9 @@ fn deliver_store(family: &'static Family, instance: &mut dyn Instance, names: &N
     }
     case.records[index].returned_at = Some(case.groups[group].effects.len());
     let bind = case.records[index].bind.clone();
+    if kind == "call" {
+        observe_settlement(jobs, &result, n);
+    }
     if kind == "callback" && !plant::on("runner-callback-no-state") {
         take_state(case, index, store, &before);
     }

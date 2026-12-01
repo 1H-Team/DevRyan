@@ -24,6 +24,12 @@
 //! and `child-store` is a class whose instance the test drives step by step
 //! through handed-out methods, with persist-cache ports and an accounting
 //! timer; a vector record carries no effect, no handed-out code and no `new`.
+//! So are the async families (package C6): `abort-guard` keeps its state in
+//! module bindings seeded before the case and calls its injected executor from
+//! a timer, answered by a promise a settle input settles; `session-creation`
+//! is a store with storage and principal ports whose async entry is judged by
+//! its settles and `settled` effects. A vector record carries no state, no
+//! effect, no settle and no job order.
 
 use std::path::PathBuf;
 
@@ -136,6 +142,8 @@ const WITHOUT_VECTORS: &[&str] = &[
     "input-store",
     "directory-disposal",
     "child-store",
+    "abort-guard",
+    "session-creation",
 ];
 
 #[test]

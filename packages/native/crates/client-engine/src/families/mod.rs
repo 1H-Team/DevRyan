@@ -19,6 +19,7 @@
 //! timer's firing is an input) and hand out closures the test calls back
 //! (`directory-disposal`), which the unit keeps by identity (`Instance::invoke`).
 
+pub mod abort_guard;
 pub mod child_store;
 pub mod directory_disposal;
 pub mod global_sync_store;
@@ -34,6 +35,7 @@ pub mod reducer;
 pub mod revert_transactions;
 pub mod sanitize;
 pub mod selection_store;
+pub mod session_creation;
 pub mod session_diff_stats;
 pub mod session_record;
 pub mod session_working;
@@ -272,6 +274,24 @@ pub const FAMILIES: &[Family] = &[
         module_state: &[],
         injected: directory_disposal::INJECTED,
         store: None,
+    },
+    Family {
+        name: "abort-guard",
+        exports: abort_guard::EXPORTS,
+        make: Make::Stateful(abort_guard::instance),
+        ports: &[],
+        module_state: &["records", "abortExecutor"],
+        injected: abort_guard::INJECTED,
+        store: None,
+    },
+    Family {
+        name: "session-creation",
+        exports: session_creation::FAMILY_EXPORTS,
+        make: Make::Stateful(session_creation::instance),
+        ports: session_creation::PORTS,
+        module_state: &["runtimePrincipal", "recentTimings"],
+        injected: session_creation::INJECTED,
+        store: Some("useSessionCreationStore"),
     },
     Family {
         name: "child-store",

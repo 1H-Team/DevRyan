@@ -12,5 +12,10 @@ path = "src/lib.rs"
 
 [dependencies]
 
+# The native ledger's job layer, the oracle the promise model is checked against (tests/job_order.rs); a path crate of
+# this workspace, never linked into the engine itself.
+[dev-dependencies]
+devryan-js-layer.workspace = true
+
 [lints]
 workspace = true

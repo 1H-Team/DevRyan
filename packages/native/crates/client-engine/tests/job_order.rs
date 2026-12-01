@@ -1,0 +1,526 @@
+//! The client engine's promise model (`devryan_client_engine::promise`) against the native ledger's job layer
+//! (`devryan_js_layer::jobs`, proven against Node's job order by the ledger's own tests and used by the scheduler
+//! core): the same programs, written once on each, must give the same trace (what ran, at which tick of a microtask
+//! counter spinning beside them). The programs are the shapes the ported families and the harness's own reactions
+//! make: a port's promise answer with the engine's opening reaction first, `then`/`catch` on it, a promise made by
+//! `new Promise` that follows it, an async function awaiting it inside `try`/`catch`/`finally`, an async entry's
+//! promise observed by the engine, resolution with a promise, `return` of a promise against `return await`, and
+//! awaits of plain values interleaving.
+
+use std::cell::{Cell, RefCell};
+use std::rc::Rc;
+
+use devryan_client_engine::ctx::{Ctx, Jobs, NoHost};
+use devryan_client_engine::js::{Js, Obj, Value};
+use devryan_client_engine::promise::{self, Flow, Outcome};
+use devryan_js_layer::jobs::{self as layer, Promise, Resolution};
+
+type P = Promise<i64, i64>;
+type Trace = Rc<RefCell<Vec<String>>>;
+
+const SPIN: i64 = 40;
+
+// ------------------------------------------------------------------ the ledger's layer
+
+fn on_layer(program: impl FnOnce(&Trace, &Rc<Cell<i64>>)) -> Vec<String> {
+    let queues = layer::Jobs::new(Rc::new(|| {}));
+    layer::install(queues);
+    layer::on_unhandled_rejection(Rc::new(|_| {}));
+    let trace: Trace = Rc::default();
+    let tick = Rc::new(Cell::new(0));
+    fn spin(tick: Rc<Cell<i64>>) {
+        if tick.get() < SPIN {
+            tick.set(tick.get() + 1);
+            layer::queue_microtask(move || spin(tick));
+        }
+    }
+    program(&trace, &tick);
+    spin(tick);
+    layer::checkpoint();
+    trace.borrow().clone()
+}
+
+fn note(trace: &Trace, tick: &Rc<Cell<i64>>, label: &str) {
+    trace.borrow_mut().push(format!("{label}@{}", tick.get()));
+}
+
+fn ok(value: i64) -> Result<Resolution<i64, i64>, i64> {
+    Ok(Resolution::Value(value))
+}
+
+// ------------------------------------------------------------------ the client engine's model
+
+/// A planted difference of the promise model named by `CLIENT_ENGINE_PLANT` (how a plant is scored here: the test
+/// must fail with it), turned on once for the process.
+fn planted() {
+    if let Ok(id) = std::env::var("CLIENT_ENGINE_PLANT") {
+        let _ = devryan_client_engine::plant::activate(&id);
+    }
+}
+
+fn on_model(program: impl FnOnce(&mut Ctx<'_>, &Trace, &Rc<Cell<i64>>)) -> Vec<String> {
+    planted();
+    let mut host = NoHost;
+    let mut jobs = Jobs::default();
+    let trace: Trace = Rc::default();
+    let tick = Rc::new(Cell::new(0));
+    fn spin(tick: Rc<Cell<i64>>) -> devryan_client_engine::ctx::Job {
+        Box::new(move |ctx: &mut Ctx<'_>| {
+            if tick.get() < SPIN {
+                tick.set(tick.get() + 1);
+                let next = tick.clone();
+                ctx.queue(spin(next));
+            }
+            Ok(())
+        })
+    }
+    {
+        let mut ctx = Ctx::new(None, &mut host, &mut jobs);
+        program(&mut ctx, &trace, &tick);
+    }
+    // The spinner starts after the program's synchronous part, as on the layer: one tick now, the next in a job.
+    tick.set(tick.get() + 1);
+    jobs.queue(spin(tick.clone()));
+    jobs.run(None, &mut host);
+    trace.borrow().clone()
+}
+
+fn num(value: &Value) -> i64 {
+    value.as_number().map_or(-1, |number| number as i64)
+}
+
+fn outcome_label(outcome: &Outcome) -> String {
+    match outcome {
+        Ok(value) => format!("ok{}", num(value)),
+        Err(value) => format!("err{}", num(value)),
+    }
+}
+
+fn record(trace: &Trace, tick: &Rc<Cell<i64>>) -> impl Fn(&str) + Clone + 'static {
+    let (trace, tick) = (trace.clone(), tick.clone());
+    move |label: &str| trace.borrow_mut().push(format!("{label}@{}", tick.get()))
+}
+
+// ------------------------------------------------------------------ the programs
+
+/// abort-guard: a port's promise answer (pending), the engine's opening reaction first, the module's
+/// `.catch(() => {})`, a later reaction to what `.catch` made; settled from outside on the first tick.
+#[test]
+fn a_port_answer_s_opening_reaction_runs_before_the_module_s_catch() {
+    for reject in [false, true] {
+        let on_layer_trace = on_layer(|trace, tick| {
+            let (raw, settle) = P::with_resolvers();
+            let (t, k) = (trace.clone(), tick.clone());
+            let _ = raw.then(
+                move |v| {
+                    note(&t, &k, &format!("open:ok{v}"));
+                    ok(0)
+                },
+                {
+                    let (t, k) = (trace.clone(), tick.clone());
+                    move |e| {
+                        note(&t, &k, &format!("open:err{e}"));
+                        ok(0)
+                    }
+                },
+            );
+            let (t, k) = (trace.clone(), tick.clone());
+            let caught = raw.catch(move |e| {
+                note(&t, &k, &format!("catch{e}"));
+                ok(0)
+            });
+            let (t, k) = (trace.clone(), tick.clone());
+            let _ = caught.then_ok(move |v| {
+                note(&t, &k, &format!("after{v}"));
+                ok(0)
+            });
+            layer::queue_microtask(move || if reject { settle.reject(5) } else { settle.fulfill(5) });
+        });
+        let on_model_trace = on_model(|ctx, trace, tick| {
+            let note = record(trace, tick);
+            let raw = promise::new_promise();
+            let n = note.clone();
+            promise::react(
+                ctx.jobs(),
+                &raw,
+                Box::new(move |_, outcome| {
+                    n(&format!("open:{}", outcome_label(&outcome)));
+                    Ok(())
+                }),
+            );
+            let n = note.clone();
+            let caught = promise::catch(
+                ctx.jobs(),
+                &raw,
+                Box::new(move |_, e| {
+                    n(&format!("catch{}", num(&e)));
+                    Ok(Value::Number(0.0))
+                }),
+            );
+            let n = note.clone();
+            let _ = promise::then(
+                ctx.jobs(),
+                &caught,
+                Some(Box::new(move |_, v| {
+                    n(&format!("after{}", num(&v)));
+                    Ok(Value::Number(0.0))
+                })),
+                None,
+            );
+            let raw2 = raw.clone();
+            ctx.queue(Box::new(move |ctx: &mut Ctx<'_>| {
+                if reject {
+                    promise::settle(ctx.jobs(), &raw2, Err(Value::Number(5.0)));
+                } else {
+                    promise::resolve(ctx.jobs(), &raw2, Value::Number(5.0)).expect("a number");
+                }
+                Ok(())
+            }));
+        });
+        assert_eq!(on_model_trace, on_layer_trace, "reject: {reject}");
+        assert!(!on_layer_trace.is_empty());
+    }
+}
+
+/// session-creation's `runSessionCreation` with an immediate answer: an async function that calls the port (its
+/// answer settled inside the call, before the module reacts), reacts to the request, makes a promise that follows it
+/// (`waitForCreationStep`: `new Promise` whose executor reacts to the request), awaits that inside `try` and runs a
+/// `finally` step after it; the engine observes the function's promise. Fulfilled, and rejected through `catch`.
+#[test]
+fn an_async_entry_awaiting_a_promise_that_follows_an_immediate_answer() {
+    for reject in [false, true] {
+        let on_layer_trace = on_layer(|trace, tick| {
+            let (t, k) = (trace.clone(), tick.clone());
+            let entry = layer::async_fn(async move {
+                let (raw, settle) = P::with_resolvers();
+                let (t1, k1) = (t.clone(), k.clone());
+                let (t2, k2) = (t.clone(), k.clone());
+                let _ = raw.then(
+                    move |v| {
+                        note(&t1, &k1, &format!("open:ok{v}"));
+                        ok(0)
+                    },
+                    move |e| {
+                        note(&t2, &k2, &format!("open:err{e}"));
+                        ok(0)
+                    },
+                );
+                if reject {
+                    settle.reject(9)
+                } else {
+                    settle.fulfill(9)
+                }
+                let (t1, k1) = (t.clone(), k.clone());
+                let (t2, k2) = (t.clone(), k.clone());
+                let _ = raw.then(
+                    move |_| {
+                        note(&t1, &k1, "late");
+                        ok(0)
+                    },
+                    move |_| {
+                        note(&t2, &k2, "late-err");
+                        ok(0)
+                    },
+                );
+                let (t1, k1) = (t.clone(), k.clone());
+                let (t2, k2) = (t.clone(), k.clone());
+                let follow = P::executor(|resolvers| {
+                    let again = resolvers.clone();
+                    let _ = raw.then(
+                        move |v| {
+                            note(&t1, &k1, "cleanup");
+                            resolvers.fulfill(v);
+                            ok(0)
+                        },
+                        move |e| {
+                            note(&t2, &k2, "cleanup-err");
+                            again.reject(e);
+                            ok(0)
+                        },
+                    );
+                    Ok(())
+                });
+                let result = match follow.await {
+                    Ok(v) => {
+                        note(&t, &k, "resume");
+                        Ok(v)
+                    }
+                    Err(e) => {
+                        note(&t, &k, "caught");
+                        Err(e + 100)
+                    }
+                };
+                note(&t, &k, "finally");
+                result.map(Resolution::Value)
+            });
+            let (t1, k1) = (trace.clone(), tick.clone());
+            let (t2, k2) = (trace.clone(), tick.clone());
+            let _ = entry.then(
+                move |v| {
+                    note(&t1, &k1, &format!("settled:ok{v}"));
+                    ok(0)
+                },
+                move |e| {
+                    note(&t2, &k2, &format!("settled:err{e}"));
+                    ok(0)
+                },
+            );
+        });
+        let on_model_trace = on_model(|ctx, trace, tick| {
+            let note = record(trace, tick);
+            let n0 = note.clone();
+            let entry = promise::async_call(ctx, move |ctx, task| {
+                let note = n0;
+                let raw = promise::new_promise();
+                let n = note.clone();
+                promise::react(
+                    ctx.jobs(),
+                    &raw,
+                    Box::new(move |_, outcome| {
+                        n(&format!("open:{}", outcome_label(&outcome)));
+                        Ok(())
+                    }),
+                );
+                if reject {
+                    promise::settle(ctx.jobs(), &raw, Err(Value::Number(9.0)));
+                } else {
+                    promise::resolve(ctx.jobs(), &raw, Value::Number(9.0)).expect("a number");
+                }
+                let (n1, n2) = (note.clone(), note.clone());
+                let _ = promise::then(
+                    ctx.jobs(),
+                    &raw,
+                    Some(Box::new(move |_, _| {
+                        n1("late");
+                        Ok(Value::Undefined)
+                    })),
+                    Some(Box::new(move |_, _| {
+                        n2("late-err");
+                        Ok(Value::Undefined)
+                    })),
+                );
+                let (n1, n2) = (note.clone(), note.clone());
+                let raw2 = raw.clone();
+                let follow = promise::construct(ctx, move |ctx, resolve_fn, reject_fn| {
+                    let _ = promise::then(
+                        ctx.jobs(),
+                        &raw2,
+                        Some(Box::new(move |ctx, v| {
+                            n1("cleanup");
+                            ctx.call(&resolve_fn, &[v], "resolve")?;
+                            Ok(Value::Undefined)
+                        })),
+                        Some(Box::new(move |ctx, e| {
+                            n2("cleanup-err");
+                            ctx.call(&reject_fn, &[e], "reject")?;
+                            Ok(Value::Undefined)
+                        })),
+                    );
+                    Ok(())
+                })?;
+                let n = note.clone();
+                promise::await_value(ctx, task, Value::Object(follow), move |_, outcome| {
+                    let result = match outcome {
+                        Ok(v) => {
+                            n("resume");
+                            Ok(v)
+                        }
+                        Err(e) => {
+                            n("caught");
+                            Err(Value::Number(num(&e) as f64 + 100.0))
+                        }
+                    };
+                    n("finally");
+                    result.map(Flow::Return)
+                })
+            })
+            .expect("no throw at the call");
+            let n = note.clone();
+            promise::react(
+                ctx.jobs(),
+                &entry,
+                Box::new(move |_, outcome| {
+                    n(&format!("settled:{}", outcome_label(&outcome)));
+                    Ok(())
+                }),
+            );
+        });
+        assert_eq!(on_model_trace, on_layer_trace, "reject: {reject}");
+    }
+}
+
+/// Resolving with a native promise takes the thenable job and its reaction: two jobs later than a `then` on the
+/// promise itself; a promise resolved with a pending promise follows it when it settles.
+#[test]
+fn resolving_with_a_promise_takes_two_jobs_more() {
+    let on_layer_trace = on_layer(|trace, tick| {
+        let (inner, settle) = P::with_resolvers();
+        let (outer, follow) = P::with_resolvers();
+        follow.resolve(Resolution::Promise(inner.clone()));
+        let (t, k) = (trace.clone(), tick.clone());
+        let _ = inner.then_ok(move |v| {
+            note(&t, &k, &format!("inner{v}"));
+            ok(0)
+        });
+        let (t, k) = (trace.clone(), tick.clone());
+        let _ = outer.then_ok(move |v| {
+            note(&t, &k, &format!("outer{v}"));
+            ok(0)
+        });
+        let settled: P = layer::value(3);
+        let (again, k2) = (P::with_resolvers(), tick.clone());
+        again.1.resolve(Resolution::Promise(settled));
+        let t = trace.clone();
+        let _ = again.0.then_ok(move |v| {
+            note(&t, &k2, &format!("settled-follow{v}"));
+            ok(0)
+        });
+        layer::queue_microtask(move || settle.fulfill(1));
+    });
+    let on_model_trace = on_model(|ctx, trace, tick| {
+        let note = record(trace, tick);
+        let inner = promise::new_promise();
+        let outer = promise::new_promise();
+        promise::resolve(ctx.jobs(), &outer, Value::Object(inner.clone())).expect("a promise");
+        let n = note.clone();
+        let _ = promise::then(
+            ctx.jobs(),
+            &inner,
+            Some(Box::new(move |_, v| {
+                n(&format!("inner{}", num(&v)));
+                Ok(Value::Undefined)
+            })),
+            None,
+        );
+        let n = note.clone();
+        let _ = promise::then(
+            ctx.jobs(),
+            &outer,
+            Some(Box::new(move |_, v| {
+                n(&format!("outer{}", num(&v)));
+                Ok(Value::Undefined)
+            })),
+            None,
+        );
+        let settled = promise::new_promise();
+        promise::resolve(ctx.jobs(), &settled, Value::Number(3.0)).expect("a number");
+        let again = promise::new_promise();
+        promise::resolve(ctx.jobs(), &again, Value::Object(settled)).expect("a promise");
+        let n = note.clone();
+        let _ = promise::then(
+            ctx.jobs(),
+            &again,
+            Some(Box::new(move |_, v| {
+                n(&format!("settled-follow{}", num(&v)));
+                Ok(Value::Undefined)
+            })),
+            None,
+        );
+        ctx.queue(Box::new(move |ctx: &mut Ctx<'_>| {
+            promise::resolve(ctx.jobs(), &inner, Value::Number(1.0)).expect("a number");
+            Ok(())
+        }));
+    });
+    assert_eq!(on_model_trace, on_layer_trace);
+}
+
+/// `return promise` from an async function settles its promise two jobs after `return await promise` would; awaits
+/// of plain values in two tasks interleave job by job.
+#[test]
+fn return_of_a_promise_against_return_await_and_interleaved_awaits() {
+    let on_layer_trace = on_layer(|trace, tick| {
+        let (gate, open) = P::with_resolvers();
+        let g = gate.clone();
+        let returned = layer::async_fn(async move { Ok(Resolution::Promise(g)) });
+        let g = gate.clone();
+        let awaited = layer::async_fn(async move { Ok(Resolution::Value(g.await?)) });
+        for (label, made) in [("returned", returned), ("awaited", awaited)] {
+            let (t, k) = (trace.clone(), tick.clone());
+            let _ = made.then_ok(move |v| {
+                note(&t, &k, &format!("{label}{v}"));
+                ok(0)
+            });
+        }
+        for name in ["a", "b"] {
+            let (t, k) = (trace.clone(), tick.clone());
+            let _ = layer::async_fn::<i64, i64>(async move {
+                for step in 0..3 {
+                    layer::value::<i64, i64>(step).await?;
+                    note(&t, &k, &format!("{name}{step}"));
+                }
+                ok(0)
+            });
+        }
+        layer::queue_microtask(move || open.fulfill(2));
+    });
+    let on_model_trace = on_model(|ctx, trace, tick| {
+        let note = record(trace, tick);
+        let gate = promise::new_promise();
+        let g = gate.clone();
+        let returned = promise::async_call(ctx, move |_, _| Ok(Flow::Return(Value::Object(g)))).expect("returned");
+        let g = gate.clone();
+        let awaited = promise::async_call(ctx, move |ctx, task| {
+            promise::await_value(ctx, task, Value::Object(g), |_, outcome| outcome.map(Flow::Return))
+        })
+        .expect("awaited");
+        for (label, made) in [("returned", returned), ("awaited", awaited)] {
+            let n = note.clone();
+            let _ = promise::then(
+                ctx.jobs(),
+                &made,
+                Some(Box::new(move |_, v| {
+                    n(&format!("{label}{}", num(&v)));
+                    Ok(Value::Undefined)
+                })),
+                None,
+            );
+        }
+        for name in ["a", "b"] {
+            let n = note.clone();
+            fn step(ctx: &mut Ctx<'_>, task: &Obj, at: i64, name: &'static str, n: impl Fn(&str) + Clone + 'static) -> Js<Flow> {
+                if at == 3 {
+                    return Ok(Flow::Return(Value::Number(0.0)));
+                }
+                let task2 = task.clone();
+                promise::await_value(ctx, task, Value::Number(at as f64), move |ctx, outcome| {
+                    outcome?;
+                    n(&format!("{name}{at}"));
+                    step(ctx, &task2, at + 1, name, n)
+                })
+            }
+            let _ = promise::async_call(ctx, move |ctx, task| step(ctx, task, 0, name, n)).expect("a task");
+        }
+        ctx.queue(Box::new(move |ctx: &mut Ctx<'_>| {
+            promise::resolve(ctx.jobs(), &gate, Value::Number(2.0)).expect("a number");
+            Ok(())
+        }));
+    });
+    assert_eq!(on_model_trace, on_layer_trace);
+}
+
+/// A rejection handled late is tracked until a reaction handles it; one never handled is reported once the queue ran
+/// out (the layer's hook, the model's `take_unhandled`).
+#[test]
+fn a_rejection_is_unhandled_until_a_reaction_handles_it() {
+    let reported = Rc::new(Cell::new(0));
+    let queues = layer::Jobs::new(Rc::new(|| {}));
+    layer::install(queues);
+    let seen = reported.clone();
+    layer::on_unhandled_rejection(Rc::new(move |_| seen.set(seen.get() + 1)));
+    let handled: P = Promise::reject(1);
+    let _ = handled.catch(|_| ok(0));
+    let _left: P = Promise::reject(2);
+    layer::checkpoint();
+    assert_eq!(reported.get(), 1);
+
+    let mut host = NoHost;
+    let mut jobs = Jobs::default();
+    let (handled, left) = (promise::new_promise(), promise::new_promise());
+    promise::settle(&mut jobs, &handled, Err(Value::Number(1.0)));
+    promise::settle(&mut jobs, &left, Err(Value::Number(2.0)));
+    let _ = promise::catch(&mut jobs, &handled, Box::new(|_, _| Ok(Value::Undefined)));
+    jobs.run(None, &mut host);
+    let unhandled = jobs.take_unhandled();
+    assert_eq!(unhandled.len(), 1);
+    assert_eq!(num(&unhandled[0]), 2);
+}

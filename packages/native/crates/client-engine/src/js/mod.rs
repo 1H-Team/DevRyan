@@ -3,12 +3,14 @@
 //! and the operations the TypeScript performs on them.
 
 pub mod date;
+mod json_parse;
 pub mod number;
 mod ops;
 mod sort;
 pub mod string;
 mod value;
 
+pub use json_parse::json_parse;
 pub use ops::*;
 pub use sort::{sort_by, sort_elements};
-pub use value::{Elements, ITERATION_LIMIT, Kind, MAX_ARRAY_LENGTH, Obj, ObjectData, Props, Proto, Str, Value, WeakLeaf, array_index, s};
+pub use value::{Elements, ITERATION_LIMIT, Kind, MAX_ARRAY_LENGTH, Native, Obj, ObjectData, Props, Proto, Str, Value, WeakLeaf, array_index, s};

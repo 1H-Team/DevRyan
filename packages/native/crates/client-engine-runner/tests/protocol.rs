@@ -32,20 +32,21 @@ fn hello_names_protocol_5_and_the_families_it_implements() {
     assert!(families.contains(&Json::str("tool-status")) && families.contains(&Json::str("optimistic")));
     assert!(families.contains(&Json::str("reducer")));
     assert!(families.contains(&Json::str("child-store")) && families.contains(&Json::str("directory-disposal")));
-    assert!(!families.contains(&Json::str("abort-guard")));
+    assert!(families.contains(&Json::str("abort-guard")) && families.contains(&Json::str("session-creation")));
+    assert!(!families.contains(&Json::str("event-pipeline")));
     assert_eq!(lines[1], r#"{"id":2,"ok":true}"#);
 }
 
 #[test]
 fn a_family_it_does_not_implement_is_refused_as_not_ported() {
     let lines = run(&[
-        r#"{"id":1,"op":"open","unit":7,"family":{"name":"abort-guard","entries":[],"injected":[],"ports":[]}}"#,
+        r#"{"id":1,"op":"open","unit":7,"family":{"name":"event-pipeline","entries":[],"injected":[],"ports":[]}}"#,
         r#"{"id":2,"op":"case","unit":7}"#,
     ]);
     let refused = answer(&lines[0]);
     assert_eq!(refused.get("ok"), Some(&Json::Bool(false)));
     assert_eq!(refused.get("notPorted"), Some(&Json::Bool(true)));
-    assert!(refused.text("error").unwrap().contains("family abort-guard is not ported to Rust"));
+    assert!(refused.text("error").unwrap().contains("family event-pipeline is not ported to Rust"));
     assert!(answer(&lines[1]).text("error").unwrap().contains("unit 7 is not open"));
 }
 
@@ -124,8 +125,17 @@ fn a_draft_entry_reports_its_change_set_and_binds_name_objects_by_slot_and_path(
 
 #[test]
 fn what_no_ported_family_takes_halts_the_case_unplaced() {
+    // A settle of a call the case never made halts as engine-ts.mjs halts it (package C6).
+    let lines = run(&[
+        OPEN_STATUS,
+        r#"{"id":2,"op":"case","unit":1}"#,
+        r#"{"id":3,"op":"step","unit":1,"step":{"input":{"kind":"settle","port":"p","call":1,"outcome":"fulfilled","value":null,"now":1},"env":[],"bind":[]}}"#,
+    ]);
+    assert_eq!(
+        answer(&lines[2]).get("halted").and_then(|halt| halt.text("check")).as_deref(),
+        Some("settled-unknown-call")
+    );
     for input in [
-        r#"{"kind":"settle","port":"p","call":1,"outcome":"fulfilled","value":null,"now":1}"#,
         r#"{"kind":"new","entry":"normalizeToolStatus","args":[],"now":1}"#,
         r#"{"kind":"call","entry":"noSuchExport","args":[],"now":1}"#,
     ] {
@@ -1126,4 +1136,292 @@ fn a_timer_fires_as_an_input_once_and_the_pending_list_is_taken_at_the_end_or_at
     let lines = run(&requests.iter().map(String::as_str).collect::<Vec<_>>());
     let replayed = replayed_of(&lines[7]);
     assert_eq!(text(replayed.get("pending").unwrap()), r#"[{"timer":1,"delay":500,"repeat":false,"group":3}]"#);
+}
+
+// ------------------------------------------------------------------ package C6: the async half
+
+const CREATION_INJECTED: &str = r#"[{"entry":"runSessionCreation","arg":0,"name":"dispatch"},{"entry":"runSessionCreation","arg":1,"key":"onDispatch","name":"onDispatch"},{"entry":"runSessionCreation","arg":1,"key":"onLateSuccess","name":"onLateSuccess"},{"entry":"useSessionCreationStore.setState","arg":0,"name":"updater","onlyFunction":true},{"entry":"useSessionCreationStore.subscribe","arg":0,"name":"subscriber","perStep":true,"onlyFunction":true},{"entry":"useSessionCreationStore.subscribe","arg":1,"name":"subscriber.listener","perStep":true,"onlyFunction":true}]"#;
+
+fn open_creation() -> String {
+    format!(
+        r#"{{"id":1,"op":"open","unit":1,"family":{{"name":"session-creation","module":"/x/c.ts","state":null,"store":"useSessionCreationStore","moduleState":{{"bindings":["runtimePrincipal","recentTimings"]}},"entries":[],"injected":{CREATION_INJECTED},"injectedNames":[],"wrapAnswers":[],"ports":[{{"export":"getSafeStorage","name":"module:s#getSafeStorage"}},{{"export":"getStoragePrincipal","name":"module:s#getStoragePrincipal"}}],"unordered":[]}},"plants":[]}}"#
+    )
+}
+
+/// `runSessionCreation(dispatch, options)` with its dispatch answered by a pending promise (port call 1).
+fn creation_run(id: u32, options: &str, hold: bool) -> String {
+    let hold = if hold { r#","hold":true"# } else { "" };
+    format!(
+        r#"{{"id":{id},"op":"step","unit":1,"step":{{"input":{{"kind":"call","entry":"runSessionCreation","args":[{{"$dr":"function","name":""}},{options}],"now":1000}},"env":[{{"kind":"clock","source":"Date.now","value":1000}},{{"kind":"port","port":"dispatch","call":1,"answer":{{"$dr":"promise"}}}}],"bind":[]{hold}}}}}"#
+    )
+}
+
+fn settle(id: u32, call: u32, outcome: &str, value: &str, immediate: Option<u32>, extra: &str) -> String {
+    let immediate = immediate.map(|count| format!(r#","immediate":{count}"#)).unwrap_or_default();
+    format!(
+        r#"{{"id":{id},"op":"step","unit":1,"step":{{"input":{{"kind":"settle","port":"dispatch","call":{call},"outcome":"{outcome}","value":{value},"now":1000{immediate}}},"env":[],"bind":[]{extra}}}}}"#
+    )
+}
+
+#[test]
+fn a_promise_answer_waits_for_its_settle_which_opens_at_the_promise_s_first_reaction_and_the_async_entry_settles_in_its_step() {
+    let lines = run(&[
+        &open_creation(),
+        r#"{"id":2,"op":"case","unit":1}"#,
+        &creation_run(3, r#"{"deadlineAt":2000}"#, false),
+        &settle(4, 1, "fulfilled", r#""ses""#, None, ""),
+        r#"{"id":5,"op":"end","unit":1}"#,
+    ]);
+    assert_eq!(answer(&lines[2]).get("halted"), Some(&Json::Null), "{}", lines[2]);
+    assert_eq!(answer(&lines[3]).get("halted"), Some(&Json::Null), "{}", lines[3]);
+    let replayed = replayed_of(&lines[4]);
+    assert_eq!(
+        text(&Json::Array(effects_in(&replayed, 0))),
+        r#"[{"kind":"clock","source":"Date.now","value":1000},{"kind":"timer.set","id":1,"delay":1000,"repeat":false},{"kind":"port","port":"dispatch","call":1,"args":[{"$dr":"abortsignal","aborted":false,"reason":{"$dr":"undefined"}}],"answer":{"$dr":"promise"}}]"#
+    );
+    // The settle is a group of its own; it opened where its promise's first reaction ran (before the module's
+    // continuation cleared the deadline timer and the entry's promise settled).
+    assert_eq!(
+        text(&Json::Array(effects_in(&replayed, 1))),
+        r#"[{"kind":"timer.clear","id":1},{"kind":"settled","step":1,"outcome":"fulfilled","value":"ses"}]"#
+    );
+    let steps = replayed.get("steps").and_then(Json::as_array).unwrap();
+    assert_eq!(text(steps[0].get("returns").unwrap()), r#"{"$dr":"promise"}"#);
+    assert_eq!(
+        text(steps[1].get("input").unwrap()),
+        r#"{"kind":"settle","now":1000,"port":"dispatch","call":1,"outcome":"fulfilled","value":"ses"}"#
+    );
+    assert_eq!(
+        (steps[1].get("group"), steps[1].get("openedAt"), steps[1].get("returnedAt")),
+        (Some(&Json::Number(2.0)), Some(&Json::Number(0.0)), None)
+    );
+}
+
+#[test]
+fn an_immediate_answer_is_given_by_its_call_in_its_group_after_its_generations_and_one_whose_call_never_comes_stays_undelivered() {
+    for generations in [0, 3] {
+        let lines = run(&[
+            &open_creation(),
+            r#"{"id":2,"op":"case","unit":1}"#,
+            &creation_run(3, r#"{"deadlineAt":2000}"#, true),
+            &settle(
+                4,
+                1,
+                "rejected",
+                r#"{"$dr":"id","n":1,"value":{"code":"identity_unavailable","retryable":false}}"#,
+                Some(generations),
+                "",
+            ),
+            r#"{"id":5,"op":"end","unit":1}"#,
+        ]);
+        let replayed = replayed_of(&lines[4]);
+        assert_eq!(
+            replayed.get("groups").and_then(Json::as_array).map(<[Json]>::len),
+            Some(1),
+            "one group: {generations}"
+        );
+        let effects = effects_in(&replayed, 0);
+        assert_eq!(effects.len(), 5);
+        // The rejection the settle gave is the one the entry rejects with (a confirmed failure): one object, numbered
+        // alike in the settle's value and in the settled effect.
+        assert_eq!(text(&effects[3]), r#"{"kind":"timer.clear","id":1}"#);
+        let settled = effects[4].get("value").unwrap();
+        assert_eq!(settled.get("$dr"), Some(&Json::str("id")));
+        let steps = replayed.get("steps").and_then(Json::as_array).unwrap();
+        let given = steps[1].get("input").unwrap().get("value").unwrap();
+        assert_eq!((given.get("$dr"), given.get("n")), (Some(&Json::str("id")), settled.get("n")));
+        assert_eq!(text(settled.get("value").unwrap()), r#"{"code":"identity_unavailable","retryable":false}"#);
+        assert_eq!(
+            (steps[1].get("group"), steps[1].get("openedAt")),
+            (Some(&Json::Number(1.0)), Some(&Json::Number(3.0)))
+        );
+    }
+    // An immediate answer of a call no member makes is never delivered: no value, never opened.
+    let lines = run(&[
+        &open_creation(),
+        r#"{"id":2,"op":"case","unit":1}"#,
+        r#"{"id":3,"op":"step","unit":1,"step":{"input":{"kind":"call","entry":"isSafeCreationRestart","args":[null],"now":1000},"env":[],"bind":[],"hold":true}}"#,
+        &settle(4, 9, "fulfilled", "1", Some(0), ""),
+        r#"{"id":5,"op":"end","unit":1}"#,
+    ]);
+    let replayed = replayed_of(&lines[4]);
+    let steps = replayed.get("steps").and_then(Json::as_array).unwrap();
+    assert_eq!(answer(&lines[3]).get("halted"), Some(&Json::Null));
+    assert_eq!((steps[1].get("openedAt"), steps[1].get("input").unwrap().get("value")), (None, None));
+}
+
+#[test]
+fn an_abort_signal_and_its_dom_exception_reason_keep_their_identity_through_the_entry_s_error() {
+    let options = r#"{"signal":{"$dr":"abortsignal","aborted":true,"reason":{"$dr":"id","n":1,"value":{"$dr":"class","name":"DOMException","error":{"name":"AbortError","message":"m","code":20},"value":{}}}}}"#;
+    let run_now = creation_run(3, options, false).replace(
+        r#"{"kind":"port","port":"dispatch","call":1,"answer":{"$dr":"promise"}}"#,
+        r#"{"kind":"clock","source":"Date.now","value":1000}"#,
+    );
+    let lines = run(&[
+        &open_creation(),
+        r#"{"id":2,"op":"case","unit":1}"#,
+        &run_now,
+        r#"{"id":4,"op":"end","unit":1}"#,
+    ]);
+    let replayed = replayed_of(&lines[3]);
+    let effects = effects_in(&replayed, 0);
+    assert_eq!(
+        text(&effects[3]),
+        r#"{"kind":"timer.clear","id":1}"#,
+        "the caller's aborted signal stops it before dispatch"
+    );
+    let error = effects[4].get("value").unwrap();
+    assert_eq!(
+        text(error.get("value").unwrap()),
+        r#"{"code":"session_create_not_dispatched","retryable":false}"#
+    );
+    // The cause is the reason the caller's signal carried: the same object as in the arguments (one number).
+    let cause = error.get("cause").unwrap();
+    assert_eq!(
+        text(cause.get("value").unwrap()),
+        r#"{"$dr":"class","name":"DOMException","error":{"name":"AbortError","message":"m","code":20},"value":{}}"#
+    );
+    let steps = replayed.get("steps").and_then(Json::as_array).unwrap();
+    // The options are in the arguments and in the arguments after the call: an id node; so is the signal.
+    let unwrap = |node: &Json| {
+        if node.get("$dr") == Some(&Json::str("id")) {
+            node.get("value").cloned().unwrap()
+        } else {
+            node.clone()
+        }
+    };
+    let options = unwrap(&steps[0].get("input").unwrap().get("args").and_then(Json::as_array).unwrap()[1]);
+    let reason = unwrap(options.get("signal").unwrap()).get("reason").cloned().unwrap();
+    assert_eq!((reason.get("$dr"), reason.get("n")), (Some(&Json::str("id")), cause.get("n")));
+}
+
+fn open_guard(wrap: &str) -> String {
+    format!(
+        r#"{{"id":1,"op":"open","unit":1,"family":{{"name":"abort-guard","module":"/x/a.ts","state":null,"moduleState":{{"bindings":["records","abortExecutor"]}},"entries":[],"injected":[{{"entry":"setAbortGuardExecutor","arg":0,"name":"abortExecutor"}}],"injectedNames":[],"wrapAnswers":{wrap},"ports":[],"unordered":[]}},"plants":[]}}"#
+    )
+}
+
+/// A seeded guard with an executor, a retry status that schedules the re-abort, and the timer firing (held) with
+/// the executor's promise answer settled at once.
+fn guard_case(wrap: &str, after: &[&str]) -> Vec<String> {
+    let mut requests = vec![
+        open_guard(wrap),
+        r#"{"id":2,"op":"case","unit":1}"#.to_owned(),
+        r#"{"id":3,"op":"seed","unit":1,"state":{"module":{"records":{"$dr":"map","entries":[["s",{"directory":"/d","expiresAt":5000,"reabortCount":0,"lastReabortAt":0}]]},"abortExecutor":{"$dr":"function","name":"","port":"abortExecutor"}}}}"#.to_owned(),
+        r#"{"id":4,"op":"step","unit":1,"step":{"input":{"kind":"call","entry":"filterSessionStatusThroughAbortGuard","args":["s",{"type":"retry","attempt":1,"next":10},1000],"now":1000},"env":[],"bind":[{"timer":1,"index":0}]}}"#.to_owned(),
+        r#"{"id":5,"op":"step","unit":1,"step":{"input":{"kind":"timer","id":1,"now":1000},"env":[{"kind":"port","port":"abortExecutor","call":1,"answer":{"$dr":"promise"}}],"bind":[],"hold":true}}"#.to_owned(),
+    ];
+    requests.extend(after.iter().map(|line| (*line).to_owned()));
+    requests
+}
+
+#[test]
+fn a_family_without_a_store_is_seeded_from_its_module_state_and_its_seeded_executor_is_a_port_answered_by_a_promise() {
+    let settle_now = r#"{"id":6,"op":"step","unit":1,"step":{"input":{"kind":"settle","port":"abortExecutor","call":1,"outcome":"rejected","value":"no","immediate":0,"now":1000},"env":[],"bind":[]}}"#;
+    let requests = guard_case("[]", &[settle_now, r#"{"id":7,"op":"end","unit":1}"#]);
+    let lines = run(&requests.iter().map(String::as_str).collect::<Vec<_>>());
+    assert_eq!(answer(&lines[2]).get("seeded"), Some(&Json::Bool(true)), "{}", lines[2]);
+    assert_eq!(answer(&lines[5]).get("halted"), Some(&Json::Null), "{}", lines[5]);
+    let replayed = replayed_of(&lines[6]);
+    let entry = replayed.get("entry").unwrap();
+    assert!(
+        entry.get("module").is_some() && entry.get("store").is_none(),
+        "no store member: {}",
+        text(entry)
+    );
+    assert_eq!(
+        text(&Json::Array(effects_in(&replayed, 0))),
+        r#"[{"kind":"timer.set","id":1,"delay":0,"repeat":false}]"#
+    );
+    // The executor's rejection is caught by the module: no unhandled rejection, nothing outside.
+    assert_eq!(
+        text(&Json::Array(effects_in(&replayed, 1))),
+        r#"[{"kind":"port","port":"abortExecutor","call":1,"args":["s","/d"],"answer":{"$dr":"promise"}}]"#
+    );
+    let steps = replayed.get("steps").and_then(Json::as_array).unwrap();
+    assert_eq!(
+        (steps[2].get("group"), steps[2].get("openedAt")),
+        (Some(&Json::Number(2.0)), Some(&Json::Number(1.0)))
+    );
+    assert_eq!(text(replayed.get("outside").unwrap()), "[]");
+}
+
+#[test]
+fn what_the_async_half_cannot_place_halts_the_case_unplaced() {
+    // A promise answer of a port that wraps its answers.
+    let requests = guard_case(r#"["abortExecutor"]"#, &[]);
+    let lines = run(&requests.iter().map(String::as_str).collect::<Vec<_>>());
+    let halted = answer(&lines[4]).get("halted").cloned();
+    assert!(halted.is_none() || halted == Some(Json::Null), "held");
+    let settle_now = r#"{"id":6,"op":"step","unit":1,"step":{"input":{"kind":"settle","port":"abortExecutor","call":1,"outcome":"fulfilled","value":1,"immediate":0,"now":1000},"env":[],"bind":[]}}"#;
+    let requests = guard_case(r#"["abortExecutor"]"#, &[settle_now]);
+    let lines = run(&requests.iter().map(String::as_str).collect::<Vec<_>>());
+    let halt = answer(&lines[5]).get("halted").cloned().unwrap();
+    assert_eq!(halt.text("check").as_deref(), Some("unplaced"));
+    assert!(halt.text("detail").unwrap().contains("wraps its answers"));
+    // A member that came together with one that opened in a job (the settle opens in its promise's reaction).
+    let held_settle = r#"{"id":6,"op":"step","unit":1,"step":{"input":{"kind":"settle","port":"abortExecutor","call":1,"outcome":"fulfilled","value":1,"immediate":0,"now":1000},"env":[],"bind":[],"hold":true}}"#;
+    let together = r#"{"id":7,"op":"step","unit":1,"step":{"input":{"kind":"call","entry":"clearAbortGuard","args":["s"],"now":1000,"together":true},"env":[],"bind":[]}}"#;
+    let requests = guard_case("[]", &[held_settle, together]);
+    let lines = run(&requests.iter().map(String::as_str).collect::<Vec<_>>());
+    let halt = answer(&lines[6]).get("halted").cloned().unwrap();
+    assert_eq!(halt.text("check").as_deref(), Some("unplaced"));
+    assert!(halt.text("detail").unwrap().contains("opened in a job"), "{}", lines[6]);
+}
+
+/// A held entry whose promise settles in its own jobs, then the next input of the delivery (not together).
+fn creation_then_set_state() -> Vec<String> {
+    let options = r#"{"signal":{"$dr":"abortsignal","aborted":true,"reason":"stop"}}"#;
+    let first = creation_run(3, options, true).replace(
+        r#"{"kind":"port","port":"dispatch","call":1,"answer":{"$dr":"promise"}}"#,
+        r#"{"kind":"clock","source":"Date.now","value":1000}"#,
+    );
+    vec![
+        open_creation(),
+        r#"{"id":2,"op":"case","unit":1}"#.to_owned(),
+        first,
+        r#"{"id":4,"op":"step","unit":1,"step":{"input":{"kind":"call","entry":"useSessionCreationStore.setState","args":[{"attempts":{}}],"now":1000},"env":[],"bind":[]}}"#.to_owned(),
+        r#"{"id":5,"op":"end","unit":1}"#.to_owned(),
+    ]
+}
+
+#[test]
+fn the_next_member_of_a_delivery_comes_once_the_jobs_of_the_one_before_it_ran_out() {
+    let requests = creation_then_set_state();
+    let lines = run(&requests.iter().map(String::as_str).collect::<Vec<_>>());
+    let replayed = replayed_of(&lines[4]);
+    let kinds = |group: usize| {
+        effects_in(&replayed, group)
+            .iter()
+            .map(|effect| effect.text("kind").unwrap())
+            .collect::<Vec<_>>()
+    };
+    assert_eq!(kinds(0), ["clock", "clock", "timer.set", "timer.clear", "settled"]);
+    assert_eq!(kinds(1), ["notify"]);
+}
+
+#[test]
+fn a_rejection_nothing_handles_once_the_jobs_ran_out_halts_the_case_unplaced() {
+    // The deadline aborts the attempt (its request abandoned); the late success then reaches `onLateSuccess`, whose
+    // throw rejects the promise `request.then(...)` made, which nothing handles.
+    let options = r#"{"deadlineAt":1500,"onLateSuccess":{"$dr":"function","name":""}}"#;
+    let start = creation_run(3, options, false).replace(r#""bind":[]"#, r#""bind":[{"timer":1,"index":0}]"#);
+    let deadline = r#"{"id":4,"op":"step","unit":1,"step":{"input":{"kind":"timer","id":1,"now":1500},"env":[],"bind":[]}}"#;
+    let late = settle(
+        5,
+        1,
+        "fulfilled",
+        r#""ses""#,
+        None,
+        "",
+    )
+    .replace(
+        r#""env":[]"#,
+        r#""env":[{"kind":"port","port":"onLateSuccess","call":2,"throws":{"$dr":"class","name":"Error","error":{"name":"Error","message":"boom"},"value":{}}}]"#,
+    );
+    let lines = run(&[&open_creation(), r#"{"id":2,"op":"case","unit":1}"#, &start, deadline, &late]);
+    assert_eq!(answer(&lines[3]).get("halted"), Some(&Json::Null), "{}", lines[3]);
+    let halt = answer(&lines[4]).get("halted").cloned().unwrap();
+    assert_eq!(halt.text("check").as_deref(), Some("unplaced"), "{}", lines[4]);
+    assert!(halt.text("detail").unwrap().contains("nothing handled"));
 }

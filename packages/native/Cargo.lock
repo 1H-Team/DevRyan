@@ -20,6 +20,9 @@ dependencies = [
 [[package]]
 name = "devryan-client-engine"
 version = "0.1.0"
+dependencies = [
+ "devryan-js-layer",
+]
 
 [[package]]
 name = "devryan-client-engine-runner"
