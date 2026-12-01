@@ -2788,6 +2788,58 @@ pub const PLANTS: &[Plant] = &[
         "notification-store",
         "an all-synthetic user message counts as the latest",
     ),
+    plant(
+        "session-prefetch-cache-key-unseparated",
+        "session-prefetch-cache",
+        "the key joins directory and session with no newline",
+    ),
+    plant(
+        "session-prefetch-cache-revision-recounted",
+        "session-prefetch-cache",
+        "a captured revision is drawn again",
+    ),
+    plant(
+        "session-prefetch-cache-revision-not-advanced",
+        "session-prefetch-cache",
+        "the revision counter never advances",
+    ),
+    plant("session-prefetch-cache-current-always", "session-prefetch-cache", "every revision is current"),
+    plant(
+        "session-prefetch-cache-stale-written",
+        "session-prefetch-cache",
+        "a stale revision still writes the cache",
+    ),
+    plant("session-prefetch-cache-cursor-dropped", "session-prefetch-cache", "the cursor is not stored"),
+    plant(
+        "session-prefetch-cache-at-ignored",
+        "session-prefetch-cache",
+        "a given time is ignored for the clock",
+    ),
+    plant(
+        "session-prefetch-cache-revision-kept",
+        "session-prefetch-cache",
+        "a write keeps its retired revision",
+    ),
+    plant(
+        "session-prefetch-cache-empty-id-cleared",
+        "session-prefetch-cache",
+        "an empty session id is cleared too",
+    ),
+    plant(
+        "session-prefetch-cache-prefix-unbounded",
+        "session-prefetch-cache",
+        "a directory clear takes every key sharing the prefix",
+    ),
+    plant(
+        "session-prefetch-cache-directory-keeps-revisions",
+        "session-prefetch-cache",
+        "a directory clear keeps the revisions",
+    ),
+    plant(
+        "session-prefetch-cache-reset-keeps-counter",
+        "session-prefetch-cache",
+        "the reset keeps the revision counter",
+    ),
 ];
 
 #[cfg(test)]
@@ -2858,6 +2910,7 @@ mod tests {
         ("streaming", include_str!("families/streaming.rs")),
         ("pending-part-deltas", include_str!("families/pending_part_deltas.rs")),
         ("notification-store", include_str!("families/notification_store.rs")),
+        ("session-prefetch-cache", include_str!("families/session_prefetch_cache.rs")),
         ("runner", include_str!("promise.rs")),
         ("runner", include_str!("signal.rs")),
         ("toy-relay", include_str!("toys.rs")),

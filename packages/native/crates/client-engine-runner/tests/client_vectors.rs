@@ -202,6 +202,7 @@ const WITHOUT_VECTORS: &[&str] = &[
     "provider-catalog-recovery",
     "integration-ui-events",
     "notification-store",
+    "session-prefetch-cache",
 ];
 
 /// Pure families with no vectors yet (packages C11, C12): judged on the product recordings only, until the harness has

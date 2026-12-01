@@ -31,7 +31,7 @@
 //! Package C13 (research file 34 §1.3) adds two stores, `streaming` and `notification-store` (module bindings, a module
 //! port, clock reads), `pending-part-deltas` (the caller's Maps as drafts, the debug port), and two families of
 //! handed-out functions over injected dependencies on the promise model, `provider-catalog-recovery` and
-//! `integration-ui-events`.
+//! `integration-ui-events`. Package CT1b adds `session-prefetch-cache` (three module Maps and a counter, a clock read).
 
 pub mod abort_guard;
 pub mod actionable_plan;
@@ -80,6 +80,7 @@ pub mod session_creation;
 pub mod session_diff_stats;
 pub mod session_failure;
 pub mod session_plan_selection;
+pub mod session_prefetch_cache;
 pub mod session_recency;
 pub mod session_record;
 pub mod session_selectors;
@@ -556,6 +557,15 @@ pub const FAMILIES: &[Family] = &[
         &["failureIndexList", "unresolvedFailureSessions"],
         notification_store::instance,
     ),
+    Family {
+        name: "session-prefetch-cache",
+        exports: session_prefetch_cache::EXPORTS,
+        make: Make::Stateful(session_prefetch_cache::instance),
+        ports: &[],
+        module_state: &["cache", "inflight", "rev", "nextRevision"],
+        injected: &[],
+        store: None,
+    },
 ];
 
 /// A store family (package C4): `exports` are the module's function exports, the store first (its API and actions are

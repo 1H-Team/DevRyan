@@ -267,7 +267,10 @@
       "moduleState": {"bindings": ["failureIndexList", "unresolvedFailureSessions"], "reason": "the memo of unresolved failure sessions lives in module bindings"},
       "ports": [
         {"module": "../../../packages/ui/src/lib/git/gitGenerationSessions.ts", "exports": ["isGitGenerationSession"], "reason": "the Git generation sessions are another module's state (a module Set its own actions write); the store only asks"}
-      ] }
+      ] },
+    { "name": "session-prefetch-cache", "module": "../../../packages/ui/src/sync/session-prefetch-cache.ts", "allExports": true,
+      "note": "The session prefetch TTL cache with in-flight dedup and revisions (design §1.3; CT1b).",
+      "moduleState": {"bindings": ["cache", "inflight", "rev", "nextRevision"], "reason": "the cache, the in-flight prefetches, their revisions and the next revision live in module bindings"} }
   ],
   "globals": { "fetch": { "wrapAnswers": true } }
 }

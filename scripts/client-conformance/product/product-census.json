@@ -215,29 +215,9 @@
       "reason": "no test calls it: a coverage gap of the product's tests, listed for the owner in the C11 report (it needs a test, not a waiver of the harness)"
     },
     {
-      "family": "session-titles",
-      "export": "isPlaceholderSessionTitle",
-      "reason": "no test calls it: a coverage gap of the product's tests, listed for the owner in the C11 report (it needs a test, not a waiver of the harness); resolveDisplaySessionTitle runs it inlined in judged cases, and the reducer keeps its own copy"
-    },
-    {
-      "family": "session-assistant-activity",
-      "export": "getAssistantResponseAt",
-      "reason": "no test calls it: a coverage gap of the product's tests, listed for the owner in the C12 report (it needs a test, not a waiver of the harness); getLastVisibleAssistantResponseAt runs it inlined in judged cases"
-    },
-    {
       "family": "session-selectors",
       "export": "EMPTY_SESSION_CHILDREN",
       "reason": "a constant: no entry can exercise it (tests and callers read it; the module's own uses of it are inlined and judged through the entries that read it)"
-    },
-    {
-      "family": "session-selectors",
-      "export": "subscribeToSessionBranch",
-      "reason": "its one test call (session-selectors.test.ts, \"only session branch changes notify real subscribers...\") is unrecordable (test-function: the test hands it a zustand store of its own whose other functions the port map does not declare), so no recorded case exercises it"
-    },
-    {
-      "family": "session-cache",
-      "export": "dropSessionCaches",
-      "reason": "no test calls it: a coverage gap of the product's tests, listed for the owner in the C12 report (it needs a test, not a waiver of the harness); child-store runs its own copy inlined in judged cases"
     },
     {
       "family": "question-orphan",
@@ -255,44 +235,9 @@
       "reason": "no test calls it: a coverage gap of the product's tests, listed for the owner in the C12 report (it needs a test, not a waiver of the harness); describeSessionFailure runs it inlined in judged cases"
     },
     {
-      "family": "execution-failure",
-      "export": "describeExecutionRecoveryFailure",
-      "reason": "no test calls it: a coverage gap of the product's tests, listed for the owner in the C12 report (it needs a test, not a waiver of the harness); session-failure runs it inlined in judged cases"
-    },
-    {
       "family": "provider-token-expired",
       "export": "PROVIDER_TOKEN_EXPIRED_MESSAGE",
       "reason": "a constant: no entry can exercise it (tests and callers read it; the module's own uses of it are inlined and judged through the entries that read it)"
-    },
-    {
-      "family": "display-session",
-      "export": "isSessionFork",
-      "reason": "no test calls it: a coverage gap of the product's tests, listed for the owner in the C12 report (it needs a test, not a waiver of the harness); readSessionLifecycle and decodeDisplaySession run it inlined in judged cases"
-    },
-    {
-      "family": "display-session",
-      "export": "isSessionLifecycleTimestamp",
-      "reason": "no test calls it: a coverage gap of the product's tests, listed for the owner in the C12 report (it needs a test, not a waiver of the harness); readSessionLifecycle and decodeDisplaySession run it inlined in judged cases"
-    },
-    {
-      "family": "display-session",
-      "export": "isSessionOutcome",
-      "reason": "no test calls it: a coverage gap of the product's tests, listed for the owner in the C12 report (it needs a test, not a waiver of the harness); readSessionLifecycle and decodeDisplaySession run it inlined in judged cases"
-    },
-    {
-      "family": "display-session",
-      "export": "sameSessionLifecycle",
-      "reason": "no test calls it: a coverage gap of the product's tests, listed for the owner in the C12 report (it needs a test, not a waiver of the harness); decodeDisplaySession and session-recency's merges run it inlined in judged cases"
-    },
-    {
-      "family": "display-session",
-      "export": "withSessionLifecycle",
-      "reason": "no test calls it: a coverage gap of the product's tests, listed for the owner in the C12 report (it needs a test, not a waiver of the harness); decodeDisplaySession and session-recency's merges run it inlined in judged cases"
-    },
-    {
-      "family": "session-recency",
-      "export": "resolveSessionLifecycle",
-      "reason": "no test calls it: a coverage gap of the product's tests, listed for the owner in the C12 report (it needs a test, not a waiver of the harness); mergeSessionLifecycle and hasNewerSessionLifecycle run it inlined in judged cases"
     },
     {
       "family": "reconnect-recovery",
@@ -325,11 +270,6 @@
       "reason": "no test calls it: a coverage gap of the product's tests, listed for the owner in the C12 report (it needs a test, not a waiver of the harness); shouldRecoverStaleActiveSession runs it inlined in judged cases"
     },
     {
-      "family": "reconnect-recovery",
-      "export": "toAuthoritativeSessionStatus",
-      "reason": "no test calls it: a coverage gap of the product's tests, listed for the owner in the C12 report (it needs a test, not a waiver of the harness); mergeAuthoritativeSessionStatuses runs it inlined in judged cases"
-    },
-    {
       "family": "session-children",
       "export": "SESSION_CHILDREN_FETCH_MAX_ENTRIES",
       "reason": "a constant: no entry can exercise it (tests and callers read it; the module's own uses of it are inlined and judged through the entries that read it)"
@@ -355,24 +295,9 @@
       "reason": "a constant: no entry can exercise it (tests read it; the module's own uses of it are inlined and judged through the entries that read it)"
     },
     {
-      "family": "pending-part-deltas",
-      "export": "applyPendingPartDeltasToState",
-      "reason": "no test calls it: a coverage gap of the product's tests, listed for the owner in the C13 report (it needs a test, not a waiver of the harness); sync-context calls it, and its judged sibling applyPendingPartDeltasToParts holds its logic"
-    },
-    {
-      "family": "pending-part-deltas",
-      "export": "readPendingPartDeltaFromEvent",
-      "reason": "no test calls it: a coverage gap of the product's tests, listed for the owner in the C13 report (it needs a test, not a waiver of the harness); sync-context calls it"
-    },
-    {
       "family": "notification-store",
       "export": "hasUnresolvedSessionError",
       "reason": "no test calls it itself: reconcileSessionFailureNotifications calls it first in each of its judged cases, inline in that chain (the memo is this family's module state, recorded and seeded)"
-    },
-    {
-      "family": "notification-store",
-      "export": "markSessionCompletionsViewed",
-      "reason": "no test calls it: a coverage gap of the product's tests, listed for the owner in the C13 report (it needs a test, not a waiver of the harness)"
     },
     {
       "family": "notification-store",
@@ -393,6 +318,16 @@
       "family": "notification-store",
       "export": "useNotificationStore.markSessionsViewed",
       "reason": "the test calls it only through the export of the same name (useNotificationStore.getState().<action>), whose judged cases run it inline in their chain; no test calls the action itself"
+    },
+    {
+      "family": "session-prefetch-cache",
+      "export": "clearSessionPrefetch",
+      "reason": "no test calls it: a coverage gap of the product's tests, listed for the owner in the CT1b report (it needs a test, not a waiver of the harness); session-message-loader and sync-context call it"
+    },
+    {
+      "family": "session-prefetch-cache",
+      "export": "runSessionPrefetch",
+      "reason": "its two test calls (session-prefetch-cache.test.ts) hand it a task of the test's own (test-function) under a beforeEach whose reset has no frame (no-frame), so no recorded case exercises it; the task needs declaring as an injected port and the tests the CT1 shape first"
     }
   ],
   "eventTypes": [],
@@ -1344,6 +1279,7 @@
       "file": "packages/ui/src/sync/notification-store.test.ts",
       "tests": [
         "a later user prompt supersedes only older errors in its own session",
+        "a notification two days old is kept: notifications expire after 30 days",
         "bulk viewed no-ops when listed sessions have no unseen notifications",
         "canonical Plan history supersedes a restored failure and a delayed correlated old error",
         "canonical assistant parents supersede delayed older failures but preserve the retry's failure",
@@ -1355,16 +1291,49 @@
         "errors arriving during settlement and ambiguous timestamps are preserved",
         "history resolves a legacy keyed failure but preserves uncorrelated notices",
         "indexes unviewed turn-complete notifications as session completion",
+        "marking completions viewed leaves the session's errors unread",
         "missing parts and synthetic maintenance never supersede failures",
         "persists an expired provider sign-in as its stable code without provider text",
         "persists bounded completion and sanitized failure state for reload restoration",
         "removes only a permanently deleted session from notification and persisted completion state",
         "resolved errors stop driving session and project red while remaining unread",
-        "successful completion resolves captured older errors without changing history or read state"
+        "successful completion resolves captured older errors without changing history or read state",
+        "the newest 500 notifications are kept"
       ],
       "flag": "port-no-line",
       "family": "session-creation",
       "reason": "the test calls a port of this family itself (getStoragePrincipal or getSafeStorage, to prepare or restore the storage principal) while the family has no step in the case; the recorder cannot tell that from a closure of the family whose frame a tail call removed (package C0e)"
+    },
+    {
+      "file": "packages/ui/src/sync/persist-cache.test.ts",
+      "tests": [
+        "a list of at most 50 sessions is written in its own order",
+        "a list over 50 keeps the 50 greatest ids, greatest first, without reordering the caller list",
+        "a storage read that throws reads as undefined",
+        "a storage write that throws is ignored",
+        "an empty or missing session list removes the sessions entry",
+        "an unknown directory reads as all undefined",
+        "an unparsable entry and an empty string read as undefined",
+        "each cache round-trips through JSON under a key of the directory head and its hash",
+        "ids compare by code units when capping",
+        "writing undefined removes the cache entry"
+      ],
+      "flag": "port-no-line",
+      "family": "child-store",
+      "reason": "the test calls persist-cache's exports itself, and persist-cache is a port of this family (readDirCache, persistSessions, persistVcs, persistProjectMeta, persistIcon) while the family has no step in the case; the recorder cannot tell that from a closure of the family whose frame a tail call removed. persist-cache's own characterization tests (package CT1) are recordable once persist-cache is a family of its own"
+    },
+    {
+      "file": "packages/ui/src/sync/persist-cache.test.ts",
+      "tests": [
+        "a storage read that throws reads as undefined",
+        "a storage write that throws is ignored",
+        "an unparsable entry and an empty string read as undefined",
+        "each cache round-trips through JSON under a key of the directory head and its hash",
+        "writing undefined removes the cache entry"
+      ],
+      "flag": "port-no-line",
+      "family": "session-creation",
+      "reason": "the test calls a port of this family itself (getSafeStorage, to seed, read or replace the storage the persisted caches use) while the family has no step in the case; the recorder cannot tell that from a closure of the family whose frame a tail call removed (package C0e)"
     },
     {
       "file": "packages/ui/src/sync/revert-transactions.test.ts",
@@ -1748,6 +1717,39 @@
       "flag": "outside-chain",
       "family": "session-creation",
       "reason": "this family's code runs with no step open: as the continuation of a call that engine code no family maps made into it (after an await or on a timer, once the passed-through call had returned), or reading its port while its module loads; mapping the caller records it as that caller's step (package C0e)"
+    },
+    {
+      "file": "packages/ui/src/sync/session-prefetch-cache.test.ts",
+      "tests": [
+        "clears cache, in-flight markers, and revisions without stale repopulation",
+        "invalidates a captured revision across directory disposal",
+        "removes completed revision bookkeeping",
+        "returns all retained counts to zero after 100 directory cycles"
+      ],
+      "flag": "no-frame",
+      "family": "session-prefetch-cache",
+      "reason": "the file's beforeEach(() => resetSessionPrefetchCacheForTest()) is an expression body, a proper tail call with no frame, so the reset could be the test's call or engine code's (no-frame); the characterization tests of package CT1 reset in their own bodies and record"
+    },
+    {
+      "file": "packages/ui/src/sync/session-prefetch-cache.test.ts",
+      "tests": [
+        "invalidates a captured revision across directory disposal",
+        "removes completed revision bookkeeping",
+        "returns all retained counts to zero after 100 directory cycles"
+      ],
+      "flag": "state-moved",
+      "family": "session-prefetch-cache",
+      "reason": "the frameless reset of the file's beforeEach is no step of the case, and it moves this family's module state (the cache, in-flight prefetches and revisions) before the case's first step; resetting in the test body (package CT1's tests) makes the reset a step"
+    },
+    {
+      "file": "packages/ui/src/sync/session-prefetch-cache.test.ts",
+      "tests": [
+        "clears cache, in-flight markers, and revisions without stale repopulation",
+        "removes completed revision bookkeeping"
+      ],
+      "flag": "test-function",
+      "family": "session-prefetch-cache",
+      "reason": "the test hands runSessionPrefetch a task of its own that the port map does not declare as a port, so what the engine would do with it cannot be recorded (test-function); declaring it would make it a port of this family for every caller"
     },
     {
       "file": "packages/ui/src/sync/session-presentation.integration.test.js",
