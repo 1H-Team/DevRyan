@@ -61,9 +61,15 @@
 //! caller's Maps (drafts) against the clock and logs through the debug port,
 //! and `provider-catalog-recovery` and `integration-ui-events` hand out
 //! functions whose calls are port effects of their injected dependencies,
-//! answered by promises.
+//! answered by promises. Nor do five families of package C14: two stores
+//! (`primary-recovery-store`, `provider-recovery-store`), `transient-recovery`
+//! (the caller's parts reader, an injected port) and two async functions over
+//! injected dependencies (`provider-stall-recovery`, with a module port, and
+//! `long-running-tool-recovery`), judged by their port effects, settles and
+//! `settled` effects.
 //!
-//! The six pure families of package C11 and the thirteen of package C12
+//! The six pure families of package C11, the thirteen of package C12 and
+//! `synthetic` (package C14)
 //! (`RECORDINGS_ONLY`) have no vectors yet: their generators belong in the harness's family generators
 //! (`scripts/client-conformance/client-family-generators.mjs`), outside that
 //! package's paths. They are judged on the product recordings and their
@@ -203,9 +209,14 @@ const WITHOUT_VECTORS: &[&str] = &[
     "integration-ui-events",
     "notification-store",
     "session-prefetch-cache",
+    "primary-recovery-store",
+    "provider-recovery-store",
+    "transient-recovery",
+    "provider-stall-recovery",
+    "long-running-tool-recovery",
 ];
 
-/// Pure families with no vectors yet (packages C11, C12): judged on the product recordings only, until the harness has
+/// Pure families with no vectors yet (packages C11, C12, C14): judged on the product recordings only, until the harness has
 /// their generators. Only a family with no port, no store and no injected port can be listed here.
 const RECORDINGS_ONLY: &[&str] = &[
     "actionable-plan",
@@ -227,6 +238,7 @@ const RECORDINGS_ONLY: &[&str] = &[
     "display-session",
     "session-recency",
     "session-children",
+    "synthetic",
 ];
 
 #[test]

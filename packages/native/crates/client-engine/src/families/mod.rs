@@ -31,7 +31,11 @@
 //! Package C13 (research file 34 §1.3) adds two stores, `streaming` and `notification-store` (module bindings, a module
 //! port, clock reads), `pending-part-deltas` (the caller's Maps as drafts, the debug port), and two families of
 //! handed-out functions over injected dependencies on the promise model, `provider-catalog-recovery` and
-//! `integration-ui-events`. Package CT1b adds `session-prefetch-cache` (three module Maps and a counter, a clock read).
+//! `integration-ui-events`. Package CT1b adds `session-prefetch-cache` (three module Maps and a counter, a clock read). Package C14 (research file 34 §1.4)
+//! adds two stores, `primary-recovery-store` (a hand-written zod schema, `JSON.stringify` bounds) and
+//! `provider-recovery-store`, the pure `synthetic` and `transient-recovery` (an injected parts reader), and two async
+//! functions over injected dependencies on the promise model, `provider-stall-recovery` (with a module port to the
+//! primary recovery store) and `long-running-tool-recovery`.
 
 pub mod abort_guard;
 pub mod actionable_plan;
@@ -50,6 +54,7 @@ pub mod global_sync_store;
 pub mod input_store;
 pub mod integration_ui_events;
 pub mod live_aggregate;
+pub mod long_running_tool_recovery;
 pub mod materialization;
 pub mod message_fetch;
 pub mod message_order;
@@ -64,8 +69,11 @@ pub mod plan_implementation_detection;
 pub mod plan_indicator;
 pub mod plan_proposed_detection;
 pub mod plan_revisions;
+pub mod primary_recovery_store;
 pub mod projection;
 pub mod provider_catalog_recovery;
+pub mod provider_recovery_store;
+pub mod provider_stall_recovery;
 pub mod provider_token_expired;
 pub mod question_orphan;
 pub mod reconnect_recovery;
@@ -92,8 +100,10 @@ pub mod store;
 pub mod streaming;
 pub mod subtask_agent;
 pub mod subtask_parent_materialization;
+pub mod synthetic;
 pub mod tool_output;
 pub mod tool_status;
+pub mod transient_recovery;
 pub mod turn_completion_detection;
 pub mod turn_state;
 pub mod user_message_history;
@@ -564,6 +574,48 @@ pub const FAMILIES: &[Family] = &[
         ports: &[],
         module_state: &["cache", "inflight", "rev", "nextRevision"],
         injected: &[],
+        store: None,
+    },
+    store_family(
+        "primary-recovery-store",
+        &["usePrimaryRecoveryStore", "hostOwnsPrimaryRecovery", "primaryRecoveryDefersToHost"],
+        &[],
+        &[],
+        primary_recovery_store::instance,
+    ),
+    store_family(
+        "provider-recovery-store",
+        &["useProviderRecoveryStore", "providerRecoverySelector"],
+        &[],
+        &[],
+        provider_recovery_store::instance,
+    ),
+    pure("synthetic", synthetic::EXPORTS, synthetic::call),
+    Family {
+        name: "transient-recovery",
+        exports: transient_recovery::EXPORTS,
+        make: Make::Stateless(transient_recovery::call),
+        ports: &[],
+        module_state: &[],
+        injected: transient_recovery::INJECTED,
+        store: None,
+    },
+    Family {
+        name: "provider-stall-recovery",
+        exports: provider_stall_recovery::EXPORTS,
+        make: Make::Stateless(provider_stall_recovery::call),
+        ports: provider_stall_recovery::PORTS,
+        module_state: &[],
+        injected: provider_stall_recovery::INJECTED,
+        store: None,
+    },
+    Family {
+        name: "long-running-tool-recovery",
+        exports: long_running_tool_recovery::EXPORTS,
+        make: Make::Stateless(long_running_tool_recovery::call),
+        ports: &[],
+        module_state: &[],
+        injected: long_running_tool_recovery::INJECTED,
         store: None,
     },
 ];

@@ -210,7 +210,7 @@ fn lower(value: &Value) -> Vec<u16> {
 }
 
 /// `getPendingToolInputStallFingerprint(input)`.
-fn pending_tool_input(input: &Value) -> Js<Option<Value>> {
+pub(crate) fn pending_tool_input(input: &Value) -> Js<Option<Value>> {
     let Some((assistant, anchor, parts)) = snapshot(input)? else {
         return Ok(None);
     };
@@ -246,7 +246,7 @@ fn pending_tool_input(input: &Value) -> Js<Option<Value>> {
 }
 
 /// `getProviderInferenceStallFingerprint(input)`.
-fn inference(input: &Value) -> Js<Option<Value>> {
+pub(crate) fn inference(input: &Value) -> Js<Option<Value>> {
     let Some((assistant, anchor, parts)) = snapshot(input)? else {
         return Ok(None);
     };
@@ -305,7 +305,7 @@ fn normalize_tool_status(status: &Value) -> Vec<u16> {
 }
 
 /// `getLongRunningToolFingerprint(input)`.
-fn long_running_tool(input: &Value) -> Js<Option<Value>> {
+pub(crate) fn long_running_tool(input: &Value) -> Js<Option<Value>> {
     let Some((assistant, anchor, parts)) = snapshot(input)? else {
         return Ok(None);
     };
@@ -363,7 +363,7 @@ fn same_members(left: &Value, right: &Value, keys: &[&str]) -> Js<bool> {
 }
 
 /// `haveSameLongRunningToolFingerprint(left, right)`.
-fn same_long_running(left: &Value, right: &Value) -> Js<bool> {
+pub(crate) fn same_long_running(left: &Value, right: &Value) -> Js<bool> {
     if strict_equals(left, right) {
         return Ok(true);
     }
@@ -399,7 +399,7 @@ fn should_confirm_long_running_tool(input: &Value) -> Js<bool> {
 }
 
 /// `haveSameProviderStallFingerprint(left, right)`.
-fn same_provider_stall(left: &Value, right: &Value) -> Js<bool> {
+pub(crate) fn same_provider_stall(left: &Value, right: &Value) -> Js<bool> {
     if strict_equals(left, right) {
         return Ok(true);
     }
