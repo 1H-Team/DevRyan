@@ -31,7 +31,10 @@ jobs:
       - name: Install dependencies
         env:
           DEVRYAN_SKIP_INSTALL_PREPARE: '1'
-        run: bun install --frozen-lockfile
+        # A package's download (sharp's prebuilt binary) fails now and then on a
+        # hosted runner: three tries.
+        run: |
+          bun install --frozen-lockfile || { sleep 20; bun install --frozen-lockfile; } || { sleep 60; bun install --frozen-lockfile; }
       - name: Lint, import boundaries, types and docs
         run: node scripts/validate.mjs static
       # The Rust ledger core (packages/harness-runtime/DOCUMENTATION.md, "Rust
@@ -142,7 +145,10 @@ jobs:
       - name: Install dependencies
         env:
           DEVRYAN_SKIP_INSTALL_PREPARE: '1'
-        run: bun install --frozen-lockfile
+        # A package's download (sharp's prebuilt binary) fails now and then on a
+        # hosted runner: three tries.
+        run: |
+          bun install --frozen-lockfile || { sleep 20; bun install --frozen-lockfile; } || { sleep 60; bun install --frozen-lockfile; }
       - name: Build, bundle budgets and built-asset tests
         run: node scripts/validate.mjs build
 
@@ -173,7 +179,10 @@ jobs:
       - name: Install dependencies
         env:
           DEVRYAN_SKIP_INSTALL_PREPARE: '1'
-        run: bun install --frozen-lockfile
+        # A package's download (sharp's prebuilt binary) fails now and then on a
+        # hosted runner: three tries.
+        run: |
+          bun install --frozen-lockfile || { sleep 20; bun install --frozen-lockfile; } || { sleep 60; bun install --frozen-lockfile; }
       - name: Run every suite assigned to this lane and check scratch cleanup
         env:
           DEVRYAN_TEST_TIMINGS: ${{ runner.temp }}/test-timings/${{ matrix.lane }}.json
@@ -218,7 +227,10 @@ jobs:
       - name: Install dependencies
         env:
           DEVRYAN_SKIP_INSTALL_PREPARE: '1'
-        run: bun install --frozen-lockfile
+        # A package's download (sharp's prebuilt binary) fails now and then on a
+        # hosted runner: three tries.
+        run: |
+          bun install --frozen-lockfile || { sleep 20; bun install --frozen-lockfile; } || { sleep 60; bun install --frozen-lockfile; }
       - name: Build and verify native v2 runtime
         timeout-minutes: 20
         run: bun scripts/build-native-runtime.mjs
