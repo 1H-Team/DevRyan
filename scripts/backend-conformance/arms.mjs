@@ -37,6 +37,7 @@ import { REPOSITORY_ROOT } from './edge.mjs';
 import { startGroupHost } from './host-launch.mjs';
 import { onceFinished } from './child-finish.mjs';
 import { HARNESS_HEADERS, encodeEnvelope } from './scenario.mjs';
+import { createEventReader } from './hub-events.mjs';
 import { DeadlineError, signalGroup } from './tree.mjs';
 
 export const ARM_LIMITS = Object.freeze({ readyMs: 120_000, controlMs: 60_000, quiescentMs: 120_000, stopMs: 60_000 });
@@ -90,7 +91,8 @@ export function referenceArm({ run, name, group, table = null, label, env = proc
   const tapFiles = [];
   return {
     role: 'reference', label,
-    capabilities: { principals: new Set(['local-admin', 'remote-unauthenticated']), tap: true, admissible: true, envelope: false, edgeFiles: REFERENCE_EDGE_FILES },
+    // A group's own edge files (groups.mjs `edgeFiles`: what its opt-in edge steps write at every start) are the edge's too.
+    capabilities: { principals: new Set(['local-admin', 'remote-unauthenticated']), tap: true, admissible: true, envelope: false, edgeFiles: [...REFERENCE_EDGE_FILES, ...(group?.edgeFiles ?? [])] },
     async start({ dataRoot, home, stubs = {}, environment = {}, umask = ARM_UMASK }) {
       starts += 1;
       // The host checks the guard's isolation with the guard's HOME, then takes the run's (--home): group-host.mjs.
@@ -129,12 +131,37 @@ export function referenceArm({ run, name, group, table = null, label, env = proc
  * --data-root <dir> --home <dir> [--stub name=URL ...]`, it prints one line
  * `{"ready":{"listen":port,"control":port}}`; requests carry the envelope and
  * sequence headers; `GET /quiescent?seq=n` is its claim; `POST /stop` stops it.
+ * `GET /events` (BH10, hub-events.mjs): when the candidate answers it 200 with an event stream, the
+ * arm reads it for as long as the candidate runs (`events.take()`), and a quiescence answer that
+ * counts the exchange's events (`events`) is held until the stream has delivered that many (or the
+ * deadline passed: `eventsIncomplete`). A candidate that answers /events otherwise has no event
+ * stream (`events.take()` is null: its hub events are not observed, the named limit).
  */
 export function candidateArm({ command, label, env = process.env, principals = ['local-admin', 'managed-admin', 'managed-developer'], limits = ARM_LIMITS }) {
   let child = null;
   let ready = null;
   let exited = null;
   let lastSeq = 0;
+  const reader = createEventReader();
+  let eventStream = null; // the open /events request, while the candidate runs
+  let eventsServed = null; // true, false, or null before the first start
+  /** Opens /events; resolves whether the candidate serves it (its head within the control deadline). */
+  const openEvents = () => new Promise((resolve) => {
+    const request = http.request({ host: '127.0.0.1', port: ready.control, path: '/events', method: 'GET', agent: false, headers: { Accept: 'text/event-stream' } }, (response) => {
+      clearTimeout(timer);
+      const served = response.statusCode === 200 && /^text\/event-stream/i.test(String(response.headers['content-type'] ?? ''));
+      if (!served) { response.resume(); request.destroy(); resolve(false); return; }
+      response.setEncoding('utf8');
+      response.on('data', (chunk) => reader.feed(chunk));
+      response.on('error', () => {});
+      eventStream = request;
+      resolve(true);
+    });
+    const timer = setTimeout(() => { request.destroy(); resolve(false); }, limits.controlMs);
+    request.on('error', () => { clearTimeout(timer); resolve(false); });
+    request.end();
+  });
+  const closeEvents = () => { eventStream?.destroy(); eventStream = null; };
   // Each control call on a connection of its own (agent: false, Connection: close): a pooled keep-alive connection
   // the candidate's server has just closed as idle would fail a call with the candidate alive (seen at load 50).
   const control = (route, init = {}, timeoutMs = limits.controlMs) => new Promise((resolve, reject) => {
@@ -189,6 +216,9 @@ export function candidateArm({ command, label, env = process.env, principals = [
       }).catch((error) => { signalGroup(child.pid, 'SIGKILL'); throw error; });
       // Later output (a candidate's log lines) is drained, never read as protocol.
       child.stdout.on('data', () => {});
+      closeEvents();
+      eventsServed = await openEvents();
+      exited.then(closeEvents);
       return { pid: child.pid, pgid: child.pid, listen: ready.listen, control: ready.control };
     },
     prepare(request, { seq, envelope }) {
@@ -201,13 +231,19 @@ export function candidateArm({ command, label, env = process.env, principals = [
     async quiescent(seq, deadlineMs = limits.quiescentMs) {
       const answer = await control(`/quiescent?seq=${seq}`, {}, deadlineMs);
       if (answer.status !== 200 || !answer.body || typeof answer.body !== 'object') throw new Error(`the candidate answered /quiescent?seq=${seq} with ${answer.status}`);
+      const claimed = answer.body.events;
+      if (eventsServed && Number.isInteger(claimed) && claimed >= 0 && !(await reader.waitFor(seq, claimed, deadlineMs))) {
+        return { blind: [], crossed: [], pending: [], ...answer.body, eventsIncomplete: { claimed, received: reader.received(seq) } };
+      }
       return { blind: [], crossed: [], pending: [], ...answer.body };
     },
+    /** The candidate's hub events read since the last take (`[{ seq, event }]`), or null when it serves no /events. */
+    events: { take: () => (eventsServed ? reader.take() : null), get served() { return eventsServed; } },
     lastSeq: async () => lastSeq,
     records: () => [],
     tapFiles: () => [],
     async stop() {
-      if (child.exitCode !== null || child.signalCode !== null) { const exit = await exited; return { ...exit, escalated: null }; }
+      if (child.exitCode !== null || child.signalCode !== null) { closeEvents(); const exit = await exited; return { ...exit, escalated: null }; }
       await control('/stop', { method: 'POST' }, limits.stopMs).catch(() => null);
       let exit = await waitExit(limits.stopMs);
       if (exit) return { code: exit.code, signal: exit.signal, escalated: null };

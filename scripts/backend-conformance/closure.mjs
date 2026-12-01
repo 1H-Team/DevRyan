@@ -26,6 +26,7 @@ import { fileURLToPath } from 'node:url';
 import { REFERENCE_EDGE_FILES, REFERENCE_EDGE_STARTUP_FILES, candidateArm, referenceArm } from './arms.mjs';
 import { allOf, compareRecordings, dateLagOf, differenceLine } from './compare.mjs';
 import { CANDIDATE_FAULTS, UNRECORDABLE, recordingJson, runScenario } from './driver.mjs';
+import { GROUPS } from './groups.mjs';
 
 const HERE = path.dirname(fileURLToPath(import.meta.url));
 export const JS_CANDIDATE = path.join(HERE, 'js-candidate.mjs');
@@ -45,8 +46,16 @@ export const DECLARATIONS = Object.freeze({
     timeKeys: Object.freeze([]), // it writes no time of its own (updatedAt is the client's)
     effects: Object.freeze([]), // its dependencies are fsPromises, path and the data root: no hub, no outbound call, no child
   }),
+  // BH10: the identity reader's requests go to the scripted stubs (rule scripted), its publications and the harness runtime's
+  // records to the hub (channels event and diagnostic). The diagnostics carry the route's own timings and a random request id (rule D).
+  plans: Object.freeze({
+    identifierKeys: Object.freeze([]),
+    timeKeys: Object.freeze([]),
+    effects: Object.freeze(['events']),
+    diagnostics: Object.freeze({ channel: 'diagnostic', durations: Object.freeze(['elapsedMs', 'waitMs', 'holdMs']), elapsed: 'elapsedMs', identifiers: Object.freeze(['requestId']) }),
+  }),
 });
-export const declarationsFor = (name) => ({ ...(DECLARATIONS[name] ?? {}), edgeFiles: [...REFERENCE_EDGE_FILES], startupFiles: [...REFERENCE_EDGE_STARTUP_FILES] });
+export const declarationsFor = (name, group = GROUPS[name]) => ({ ...(DECLARATIONS[name] ?? {}), edgeFiles: [...REFERENCE_EDGE_FILES, ...(group?.edgeFiles ?? [])], startupFiles: [...REFERENCE_EDGE_STARTUP_FILES] });
 
 /** The principals J and a candidate are given: those the reference can produce (a step the reference cannot make has nothing to be compared with, and would change the candidate's state). */
 export const JUDGED_PRINCIPALS = Object.freeze(['local-admin']);
@@ -160,7 +169,7 @@ export async function runClosure({ run, scenario, name, group, candidateCommand 
     recordings[key] = await runScenario({ scenario, arm, run, label: arm.label, limits });
     run.writeFile(`recordings/${scenario.id}/${path.basename(arm.label)}.json`, recordingJson(recordings[key]));
   }));
-  const { rows, comparisons } = closureRows({ scenario, reference: recordings.reference, second: recordings.second, js: recordings.js, candidate: recordings.candidate ?? null, declarations: declarationsFor(name) });
+  const { rows, comparisons } = closureRows({ scenario, reference: recordings.reference, second: recordings.second, js: recordings.js, candidate: recordings.candidate ?? null, declarations: declarationsFor(name, group) });
   return { rows, recordings, comparisons };
 }
 

@@ -312,6 +312,25 @@ export function declarationsOf(sourceFile, name) {
   });
 }
 
+/**
+ * Printed texts of named things in one file (for pins of statements outside a span, such as a group's
+ * re-stated seams, plans-composition.mjs): `declarations` by bound name (the statement holding each
+ * declaration), `properties` by property-assignment name (keyed `.<name>`); each a list of
+ * `{ text, digest, line }`, one per place found.
+ */
+export function namedTexts(file, text, { declarations = [], properties = [] } = {}) {
+  const sourceFile = parse(file, text);
+  const out = {};
+  for (const name of declarations) out[name] = declarationsOf(sourceFile, name);
+  for (const name of properties) {
+    out[`.${name}`] = findAll(sourceFile, (node) => ts.isPropertyAssignment(node) && node.name.getText(sourceFile) === name).map((node) => {
+      const printed = statementText(node, sourceFile);
+      return { text: printed, digest: textDigest(printed), line: lineOf(sourceFile, node) };
+    });
+  }
+  return out;
+}
+
 /** Longest common subsequence of two digest lists, as index pairs. */
 function commonSubsequence(left, right) {
   const table = Array.from({ length: left.length + 1 }, () => new Array(right.length + 1).fill(0));

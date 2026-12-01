@@ -150,6 +150,8 @@ test('every step kind against the fake: the driver\'s own sequence and the exact
   const byProcess = [];
   for (const entry of received) { if (entry.event === 'start') byProcess.push([]); else if (entry.server) byProcess.at(-1).push(`${entry.server} ${entry.method} ${entry.url}${entry.server === 'listen' ? ` seq=${header(entry.headers, HARNESS_HEADERS.seq)}` : ''}`); }
   assert.equal(byProcess.length, 3);
+  // Every start opens the protocol's hub event stream first (BH10, arms.mjs), once.
+  for (const list of byProcess) { assert.equal(list[0], 'control GET /events'); assert.equal(list.filter((item) => item === 'control GET /events').length, 1); list.shift(); }
   const [first, second, third] = byProcess;
   // Each claim is asked once after the exchange and once more at the next step (the next-step check).
   const both = first.slice(6, 8).sort();
@@ -237,7 +239,7 @@ test('each misbehaviour of the arm is caught by its named check', DEADLINE, asyn
     { name: 'a quiescence claim never answered', scenario: PUT_GET, misbehave: ['never-quiescent'], limits: { quiescentMs: 500 }, expect: ['put:deadline', 'put:deadline', 'get:deadline', 'get:deadline'], text: /the candidate's control answer to GET \/quiescent\?seq=1 within 500 ms/ },
   ];
   // The candidate's faults, stated here rather than read from the driver (a check taken out of the set must fail this test).
-  const FAULTS = ['arm-start', 'arm-died', 'response-incomplete', 'response-trailing', 'claim-seq', 'quiescence', 'late-effect', 'final-tree', 'open-files', 'stream-trailing', 'stream-truncated', 'stop-escalated', 'group-survived', 'group-escaped'];
+  const FAULTS = ['arm-start', 'arm-died', 'response-incomplete', 'response-trailing', 'claim-seq', 'quiescence', 'late-effect', 'final-tree', 'open-files', 'stream-trailing', 'stream-truncated', 'stop-escalated', 'group-survived', 'group-escaped', 'stub-unscripted', 'events-incomplete'];
   assert.deepEqual([...CANDIDATE_FAULTS].sort(), [...FAULTS].sort());
   await Promise.all(cases.map(async (entry) => {
     const { recording, rows, calls: received, pass } = await onFake(t, entry.scenario, entry);

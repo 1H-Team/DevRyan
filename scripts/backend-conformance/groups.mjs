@@ -10,6 +10,8 @@
 import fs from 'node:fs';
 import path from 'node:path';
 
+let plansComposition = null;
+
 export const GROUPS = Object.freeze({
   'magic-prompts': Object.freeze({
     edge: 'web-api',
@@ -38,6 +40,35 @@ export const GROUPS = Object.freeze({
     handlerFactories: Object.freeze([]),
     declaredBackground: Object.freeze([]),
     rust: Object.freeze({ crate: 'devryan-route-session-folders', dir: 'route-session-folders' }),
+  }),
+  // BH10: the first group that reaches the OpenCode host and the native runtime. Its identity reader is the
+  // server's task-context host with the OpenCode host and the native functions scripted (plans-composition.mjs);
+  // its scenarios carry scripts for the stubs `opencode` and `native` (scripted-stub.mjs).
+  plans: Object.freeze({
+    edge: 'web-api',
+    registrar: Object.freeze({ module: 'packages/web/server/lib/plans/routes.js', export: 'registerSessionPlanRoutes' }),
+    // The handlers in routes.js; the storage (path, read, write, the lock and the version check) in revisions.js.
+    files: Object.freeze(['packages/web/server/lib/plans/routes.js', 'packages/web/server/lib/plans/revisions.js']),
+    // Two pure helpers revisions.js imports: the project id (a shared product helper); the storage id comes by package name.
+    outsideModules: Object.freeze(['packages/web/server/lib/projects/project-id.js']),
+    // The composition imports the server's modules; `prepare` loads it once a host has started its block coverage
+    // (a function compiled before has no block counters), and `dependencies` needs it loaded.
+    prepare: async () => { plansComposition ??= await import('./plans-composition.mjs'); },
+    dependencies: ({ dataRoot, hub = () => () => {}, stubs = {} }) => {
+      if (!plansComposition) throw new Error('groups: the plans group\'s dependencies need its prepare() first');
+      return plansComposition.plansDependencies({ dataRoot, hub, stubs });
+    },
+    parameterValues: Object.freeze({ sessionID: 'ses_plan1', sourceMessageID: 'msg_a1' }),
+    handlerFactories: Object.freeze([]),
+    declaredBackground: Object.freeze([]),
+    // The scripted stubs its scenarios name (each scenario's script says what they answer).
+    scriptedStubs: Object.freeze(['opencode', 'native']),
+    // The two layers application.js mounts inline on /api/session paths before the group (edge.mjs, opt-in steps).
+    edgeSteps: Object.freeze(['session-create-trace', 'session-routes']),
+    // What those layers write in the data root at every start: the primary recovery runtime's owner lock (a pid and a
+    // time inside) and its folders. The edge's, never the group's (rule edge-files).
+    // A path ending in / stands for everything under it (the lock is written through a temporary file).
+    edgeFiles: Object.freeze(['harness', 'harness/provider-recovery', 'harness/provider-recovery/']),
   }),
 });
 

@@ -42,7 +42,8 @@ import { forgetRecord, keepRecord, killRecorded, processFacts, recordFor } from 
 import { openExchange, sseItems } from './http-exchange.mjs';
 import { readRecords } from './arms.mjs';
 import { createObservation } from './observe.mjs';
-import { HARNESS_HEADERS, PRINCIPALS, createSuppliedValues, envelopeFor, validateSteps } from './scenario.mjs';
+import { HARNESS_HEADERS, PRINCIPALS, ScenarioError, createSuppliedValues, envelopeFor, validateSteps } from './scenario.mjs';
+import { scriptProblems } from './scripted-stub.mjs';
 import {
   DeadlineError, copyTree, escapedDescendants, groupGone, groupMembers, liveOnly, holdDescriptors, openFilesUnder, releaseAllHeld, restoreTree, signalGroup,
   snapshotTree, treeChanges, treeFingerprint, whileFrozen,
@@ -82,9 +83,14 @@ export const CHECKS = Object.freeze({
   'not-linearisable': 'the reference\'s concurrent result is in no admissible serialisation',
   restore: 'restoring a tree for the admissible serialisations did not give the tree back',
   'principal-unavailable': 'the arm cannot be given the step\'s principal',
+  // BH10: scripted stubs and the candidate's hub events.
+  'stub-unscripted': 'a scripted stub received a request no entry of the step\'s script answers (answered 599 and recorded; never a silent answer)',
+  'stub-unused': 'an entry of the step\'s script was not asked for as often as it says',
+  'scripted-tap': 'the reference\'s tap and its scripted stubs disagree on how many requests the step made to them',
+  'events-incomplete': 'the candidate\'s /events stream did not deliver the events its quiescence answer counts for the exchange',
 });
 /** Checks that, on a candidate arm, are the candidate's fault (its row fails); the rest leave the row inconclusive. */
-export const CANDIDATE_FAULTS = Object.freeze(new Set(['arm-start', 'arm-died', 'response-incomplete', 'response-trailing', 'claim-seq', 'quiescence', 'late-effect', 'final-tree', 'open-files', 'stream-trailing', 'stream-truncated', 'stop-escalated', 'group-survived', 'group-escaped']));
+export const CANDIDATE_FAULTS = Object.freeze(new Set(['arm-start', 'arm-died', 'response-incomplete', 'response-trailing', 'claim-seq', 'quiescence', 'late-effect', 'final-tree', 'open-files', 'stream-trailing', 'stream-truncated', 'stop-escalated', 'group-survived', 'group-escaped', 'stub-unscripted', 'events-incomplete']));
 /** Checks that make a reference row unrecordable rather than inconclusive. */
 export const UNRECORDABLE = Object.freeze(new Set(['body-has-stack', 'not-linearisable']));
 export const AWAITING = 'comparison';
@@ -298,14 +304,26 @@ function trackedSnapshot(ctx, result, what, pids) {
  * children through its PATH shim and members of its process group in `snapshots`. Undefined for an arm the
  * tap observes from inside. Hub events are not read (null: not observed).
  */
-function observedEffects(ctx, snapshots = []) {
+function observedEffects(ctx, snapshots = [], seqs = null) {
   if (!ctx.arm.capabilities.observedFromOutside || !ctx.observation) return undefined;
   const others = new Map();
   for (const snapshot of snapshots) for (const item of snapshot?.groupOthers ?? []) others.set(item.pid, item);
   const seen = ctx.observation.collect([...others.values()]);
-  return { seenBy: ctx.observation.seenBy, events: null, outbound: seen.outbound, children: seen.children };
+  // Hub events from the candidate's /events (BH10): those of this step's exchanges are its effects; any other is late.
+  const items = ctx.arm.events?.take() ?? null;
+  const mine = (item) => seqs !== null && Number.isInteger(item.seq) && seqs.includes(item.seq);
+  const events = items === null ? null : items.filter(mine).map((item) => ({ kind: 'hub', seenBy: 'events', channel: item.event.channel, payload: item.event.payload }));
+  const lateEvents = items === null ? [] : items.filter((item) => !mine(item));
+  return { seenBy: [...ctx.observation.seenBy, ...(items === null ? [] : ['events'])], events, outbound: seen.outbound, children: seen.children, lateEvents };
 }
-const effectNames = (effects) => [...effects.outbound.map((effect) => `${effect.method} ${effect.target} (stub ${effect.stub})`), ...effects.children.map((effect) => `child ${effect.file} ${JSON.stringify(effect.args).slice(0, 200)} (${effect.seenBy})`)];
+const effectNames = (effects) => [...effects.outbound.map((effect) => `${effect.method} ${effect.target} (stub ${effect.stub})`), ...effects.children.map((effect) => `child ${effect.file} ${JSON.stringify(effect.args).slice(0, 200)} (${effect.seenBy})`), ...(effects.lateEvents ?? []).map((item) => `hub event ${JSON.stringify(item).slice(0, 200)}`), ...(effects.events ?? []).map((item) => `hub event ${JSON.stringify(item).slice(0, 200)}`)];
+const anyEffect = (effects) => Boolean(effects && (effects.outbound.length || effects.children.length || effects.lateEvents?.length || effects.events?.length));
+/** The step's own observed effects; events of another exchange are late effects of this step. */
+function stepEffects(ctx, result, snapshots, seqs) {
+  const effects = observedEffects(ctx, snapshots, seqs);
+  if (effects?.lateEvents.length) problem(result, 'late-effect', `hub events of no exchange of this step (${seqs.join(', ')}): ${effects.lateEvents.map((item) => JSON.stringify(item).slice(0, 200)).join('; ')}`);
+  return effects;
+}
 /**
  * The bytes of every file of a snapshot (BLOB_LIMIT or smaller), once per
  * digest, for the comparer (supplied values inside a file are substituted, so
@@ -324,7 +342,8 @@ function keepBlobs(ctx, root, entries) {
   }
 }
 /** Marks the entries the arm's edge writes (they are not the group's). */
-function markEdge(ctx, tree) { const edge = new Set(ctx.arm.capabilities.edgeFiles ?? []); for (const entry of tree.entries) if (edge.has(entry.path)) entry.edge = true; }
+/** Marks the edge's entries: a listed path, or (a listed path ending in /) everything under a folder (BH10). */
+function markEdge(ctx, tree) { const listed = ctx.arm.capabilities.edgeFiles ?? []; const edge = new Set(listed); const under = listed.filter((item) => item.endsWith('/')); for (const entry of tree.entries) if (edge.has(entry.path) || under.some((prefix) => entry.path.startsWith(prefix))) entry.edge = true; }
 /** The fingerprint of the group's part of a tree (the edge's files left out). */
 const groupFingerprint = (tree) => treeFingerprint({ entries: tree.entries.filter((entry) => !entry.edge), order: Object.fromEntries(Object.entries(tree.order).map(([dir, names]) => [dir, dir === '.' ? names.filter((name) => !tree.entries.some((entry) => entry.edge && entry.path === name)) : names])), rootMode: tree.rootMode, roots: tree.roots });
 /** A snapshot of trees no process can change (the arm gone); a walk that fails is a problem of the step. */
@@ -379,6 +398,7 @@ async function claim(ctx, result, armSeq, what) {
   }
   if (answer.seq !== armSeq) problem(result, 'claim-seq', `${what}: asked about exchange ${armSeq}, the answer names ${JSON.stringify(answer.seq)}`);
   if (answer.quiescent !== true) problem(result, 'quiescence', `${what}: not quiescent; pending ${JSON.stringify(answer.pending ?? []).slice(0, 400)}`);
+  if (answer.eventsIncomplete) problem(result, 'events-incomplete', `${what}: the answer counts ${answer.eventsIncomplete.claimed} hub events, the /events stream delivered ${answer.eventsIncomplete.received}`);
   return answer;
 }
 
@@ -492,14 +512,14 @@ async function recheck(ctx, current) {
     const snapshot = await frozenSnapshot(ctx, ctx.dead ? current : last.result, 'recheck');
     if (ctx.dead) { noteDeath(ctx, current, `the arm exited after step ${last.result.id}`); return; }
     if (!snapshot || !last.snapshot) return;
-    const changes = treeChanges(last.snapshot, snapshot);
+    const changes = treeChanges(last.snapshot, snapshot, { ignoreEdge: true });
     if (changes.length) {
       problem(last.result, 'late-effect', `a tracked root changed after the quiescence claim: ${changes.join(', ')}`);
       last.result.lateTree = snapshot;
     }
     if (snapshot.openByArm.length) problem(last.result, 'open-files', `at the next step the arm still holds ${snapshot.openByArm.map((entry) => entry.file).join(', ')}`);
     const late = observedEffects(ctx, [snapshot]);
-    if (late && (late.outbound.length || late.children.length)) problem(last.result, 'late-effect', `effects observed after the quiescence claim: ${effectNames(late).join('; ')}`);
+    if (anyEffect(late)) problem(last.result, 'late-effect', `effects observed after the quiescence claim: ${effectNames(late).join('; ')}`);
     ctx.last = { ...last, snapshot };
   } finally { idle.close(); }
 }
@@ -536,7 +556,7 @@ async function singleExchange(ctx, result, spec, { member = null } = {}) {
     record.s2 = await frozenSnapshot(ctx, result, 'S2');
     if (record.s2?.openByArm.length) problem(result, 'open-files', `after its quiescence claim the arm holds ${record.s2.openByArm.map((entry) => entry.file).join(', ')}`);
     record.tap = tapChecks(ctx, result, armSeq, spec, ctx.arm.records());
-    const effects = observedEffects(ctx, [record.s1, record.s2]);
+    const effects = stepEffects(ctx, result, [record.s1, record.s2], [armSeq]);
     if (effects) record.effects = effects;
     if (record.s2) ctx.last = { result, snapshot: record.s2, armSeq };
     return record;
@@ -594,8 +614,8 @@ async function concurrentStep(ctx, result, entry) {
     const recordsNow = ctx.arm.records();
     records.forEach((record, index) => { record.tap = tapChecks(ctx, result, record.armSeq, members[index].request, recordsNow); });
     // Observed from outside, a concurrent step's effects cannot be told apart by member: all go to the first.
-    const effects = observedEffects(ctx, [result.s1, result.s2]);
-    if (effects) records.forEach((record, index) => { record.effects = index === 0 ? effects : { ...effects, outbound: [], children: [] }; record.effectsOfStep = index === 0; });
+    const effects = stepEffects(ctx, result, [result.s1, result.s2], records.map((record) => record.armSeq));
+    if (effects) records.forEach((record, index) => { record.effects = index === 0 ? effects : { ...effects, outbound: [], children: [], events: effects.events === null ? null : [] }; record.effectsOfStep = index === 0; });
     if (result.s2) ctx.last = { result, snapshot: result.s2, armSeq: records.at(-1).armSeq };
   } finally {
     trace(ctx, 'release');
@@ -656,8 +676,8 @@ async function stagedStep(ctx, result, entry) {
     if (result.s2?.openByArm.length) problem(result, 'open-files', `after its quiescence claims the arm holds ${result.s2.openByArm.map((item) => item.file).join(', ')}`);
     const recordsNow = ctx.arm.records();
     records.forEach((record, index) => { record.tap = tapChecks(ctx, result, record.armSeq, members[index].request, recordsNow); });
-    const effects = observedEffects(ctx, [result.s1, result.s2]);
-    if (effects) records.forEach((record, index) => { record.effects = index === 0 ? effects : { ...effects, outbound: [], children: [] }; record.effectsOfStep = index === 0; });
+    const effects = stepEffects(ctx, result, [result.s1, result.s2], records.map((record) => record.armSeq));
+    if (effects) records.forEach((record, index) => { record.effects = index === 0 ? effects : { ...effects, outbound: [], children: [], events: effects.events === null ? null : [] }; record.effectsOfStep = index === 0; });
     if (result.s2) ctx.last = { result, snapshot: result.s2, armSeq: records.at(-1).armSeq };
   } finally {
     for (const { open } of launched) open.close();
@@ -860,17 +880,20 @@ export async function runScenario({ scenario, arm, run, label, limits = DRIVER_L
   ctx.home = run.makeDirectory(`${label}/home`);
   ctx.armValues.path('data-root', ctx.dataRoot);
   ctx.armValues.path('home', ctx.home);
-  // Every arm gets the stubs, a candidate also the PATH shim and the process-group look (observe.mjs).
-  ctx.observation = await createObservation({ run, label, children: Boolean(arm.capabilities.observedFromOutside) });
-  ctx.stubUrls = ctx.observation.stubUrls;
-  for (const [name, port] of Object.entries(ctx.observation.stubPorts)) ctx.armValues.port(`stub.${name}`, port);
   recording.mtimeGranularityMs = mtimeGranularity(ctx);
   // The fixture registers what it writes (an arm may echo it), so it runs before the registry is closed.
   await scenario.fixture(ctx.dataRoot, ctx.values);
   // The principals' own request headers are supplied values too (an arm may echo a forwarded address).
   for (const [name, principal] of Object.entries(scenario.principals)) for (const [header, value] of principal.headers) ctx.values.text(`principal.${name}.${header.toLowerCase()}`, value);
   const steps = validateSteps(scenario, scenario.steps(ctx.values));
+  // A scenario's script (BH10, scripted-stub.mjs): what its scripted stubs answer, step by step.
+  const scripts = typeof scenario.scripted === 'function' ? scenario.scripted(ctx.values) : null;
+  if (scripts) { const found = scriptProblems(scripts, steps); if (found.length) throw new ScenarioError(scenario.id, found); }
   ctx.values.close();
+  // Every arm gets the stubs, a candidate also the PATH shim and the process-group look (observe.mjs).
+  ctx.observation = await createObservation({ run, label, children: Boolean(arm.capabilities.observedFromOutside), scripts });
+  ctx.stubUrls = ctx.observation.stubUrls;
+  for (const [name, port] of Object.entries(ctx.observation.stubPorts)) ctx.armValues.port(`stub.${name}`, port);
   recording.lateEffects = 'checked from each step\'s last snapshot until the next step (the claim asked again, an idle listen connection, a frozen snapshot); work an arm defers until it receives the next request, or runs on a later timer, lands in the step named by lateUntil and is found only by the comparer (this step\'s snapshots against the reference\'s)';
   const setup = { id: '(start)', kind: 'start', problems: [], exchanges: [] };
   recording.setup = setup;
@@ -891,11 +914,13 @@ export async function runScenario({ scenario, arm, run, label, limits = DRIVER_L
       try {
         await recheck(ctx, result);
         if (ctx.dead && entry.kind !== 'restart') continue;
+        ctx.observation.setStep(entry.id);
         await runStep(ctx, result, entry);
       } catch (error) {
         // A step the harness could not perform is recorded as such; the later steps still run and get rows.
         problem(result, 'step-error', `the step threw: ${errorText(error)}`);
       }
+      if (ctx.observation.scripted) scriptedOfStep(ctx, result, entry);
       if (ctx.dead && ctx.proc && result.problems.some((item) => item.check === 'arm-died')) await afterDeath(ctx, result);
       tapNews(ctx, result);
       if (ctx.held.size !== 0) problem(result, 'held-descriptors', `${ctx.held.size} sets of descriptors still held after the step`);
@@ -918,6 +943,24 @@ async function afterDeath(ctx, result) {
   await withDeadline(Promise.resolve(ctx.arm.exited).then(() => true), ctx.limits.goneMs, false);
   result.afterDeath = restingSnapshot(ctx, result, 'died');
   if (result.afterDeath) ctx.last = { result, snapshot: result.afterDeath, armSeq: null };
+}
+
+/**
+ * What the scripted stubs received during a step (BH10): kept on the step's record in arrival order, every
+ * unscripted request and every unused entry a problem; on an arm with a tap, the tap's requests to the
+ * scripted stubs must be as many as the stubs received (the inside and the outside view of the same calls).
+ */
+function scriptedOfStep(ctx, result, entry) {
+  const received = ctx.observation.takeScripted();
+  result.scripted = received;
+  for (const item of received.filter((record) => record.unscripted)) problem(result, 'stub-unscripted', `stub ${item.stub}: ${item.method} ${item.path}${item.query ? `?${new URLSearchParams(item.query)}` : ''} has no entry in step ${entry.id}`);
+  for (const item of ctx.observation.unusedScripted(entry.id)) problem(result, 'stub-unused', `stub ${item.stub}: entry ${item.index} (${item.method} ${item.path}) has ${item.left} uses left`);
+  if (ctx.arm.capabilities.tap) {
+    const targets = new Set(ctx.observation.scriptedTargets);
+    const target = (effect) => { if (effect.kind === 'fetch') { try { const url = new URL(effect.url); return `${url.hostname}:${url.port}`; } catch { return null; } } return `${effect.host}:${effect.port}`; };
+    const tapped = (result.exchanges ?? []).flatMap((record) => record.tap?.effects ?? []).filter((effect) => (effect.kind === 'fetch' || effect.kind === 'http-request') && targets.has(target(effect))).length;
+    if (tapped !== received.length) problem(result, 'scripted-tap', `the tap saw ${tapped} requests to the scripted stubs, the stubs received ${received.length}`);
+  }
 }
 
 async function runStep(ctx, result, entry) {
@@ -944,15 +987,21 @@ async function finishRecording(ctx, recording) {
     await stopArm(ctx, last, { kill: ctx.dead });
     const after = restingSnapshot(ctx, last, 'exit');
     recording.exitTree = after;
-    if (before && after) { const changes = treeChanges(before, after); if (changes.length) problem(last, 'final-tree', `the data root changed between the last step and the arm's exit: ${changes.join(', ')}`); }
+    if (before && after) { const changes = treeChanges(before, after, { ignoreEdge: true }); if (changes.length) problem(last, 'final-tree', `the data root changed between the last step and the arm's exit: ${changes.join(', ')}`); }
   }
   if (ctx.held.size !== 0) { problem(last, 'held-descriptors', `${ctx.held.size} sets of descriptors still held at the end`); for (const held of ctx.held) held.release(); ctx.held.clear(); }
   if (ctx.observation) {
     const after = observedEffects(ctx);
-    if (after && (after.outbound.length || after.children.length)) problem(last, 'late-effect', `effects observed after the last step: ${effectNames(after).join('; ')}`);
+    if (anyEffect(after)) problem(last, 'late-effect', `effects observed after the last step: ${effectNames(after).join('; ')}`);
+    if (ctx.observation.scripted) {
+      ctx.observation.setStep(null);
+      const stray = ctx.observation.takeScripted();
+      if (stray.length) problem(last, 'late-effect', `scripted stubs received ${stray.length} requests after the last step: ${stray.map((item) => `${item.stub} ${item.method} ${item.path}`).join('; ')}`);
+    }
     await ctx.observation.close();
     const sent = recording.steps.flatMap((step) => step.exchanges ?? []).filter((record) => record.response || record.point).length;
-    recording.observation = { seenBy: ctx.observation.seenBy, stubs: Object.keys(ctx.observation.stubUrls), shimmedNames: ctx.observation.shimmedNames, fromOutside: Boolean(ctx.arm.capabilities.observedFromOutside), exchanges: sent };
+    recording.observation = { seenBy: ctx.observation.seenBy, stubs: Object.keys(ctx.observation.stubUrls), shimmedNames: ctx.observation.shimmedNames, fromOutside: Boolean(ctx.arm.capabilities.observedFromOutside), exchanges: sent,
+      scriptedTargets: ctx.observation.scriptedTargets, eventsServed: ctx.arm.events?.served ?? null };
   }
   recording.values = { scenario: ctx.values?.list() ?? [], arm: ctx.armValues?.list() ?? [] };
   recording.processes = ctx.processes;

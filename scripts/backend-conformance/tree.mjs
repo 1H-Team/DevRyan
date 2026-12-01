@@ -82,15 +82,18 @@ export function snapshotTree(root, { between = null, others = {} } = {}) {
  * removed or changed), sorted; a path of another tracked root is prefixed
  * with its name (`home:.config/x`).
  */
-export function treeChanges(before, after) {
+export function treeChanges(before, after, { ignoreEdge = false } = {}) {
   const changed = [];
   const compare = (left, right, prefix) => {
     const key = (entry) => JSON.stringify(factsOf(entry));
-    const was = new Map((left?.entries ?? []).map((entry) => [entry.path, key(entry)]));
-    const now = new Map((right?.entries ?? []).map((entry) => [entry.path, key(entry)]));
+    // With ignoreEdge (BH10), entries a snapshot marks edge (the reference's edge writes them on its own schedule) are left out, as the comparer leaves them out.
+    const edge = new Set(ignoreEdge ? [...(left?.entries ?? []), ...(right?.entries ?? [])].filter((entry) => entry.edge).map((entry) => entry.path) : []);
+    const was = new Map((left?.entries ?? []).filter((entry) => !edge.has(entry.path)).map((entry) => [entry.path, key(entry)]));
+    const now = new Map((right?.entries ?? []).filter((entry) => !edge.has(entry.path)).map((entry) => [entry.path, key(entry)]));
     for (const [file, value] of was) if (now.get(file) !== value) changed.push(`${prefix}${file}`);
     for (const file of now.keys()) if (!was.has(file)) changed.push(`${prefix}${file}`);
-    if (JSON.stringify(left?.order ?? {}) !== JSON.stringify(right?.order ?? {})) changed.push(`${prefix}(listing order)`);
+    const listing = (order) => JSON.stringify(Object.fromEntries(Object.entries(order ?? {}).filter(([dir]) => !edge.has(dir)).map(([dir, names]) => [dir, names.filter((name) => !edge.has(dir === '.' ? name : `${dir}/${name}`))])));
+    if (listing(left?.order) !== listing(right?.order)) changed.push(`${prefix}(listing order)`);
     if ((left?.rootMode ?? null) !== (right?.rootMode ?? null)) changed.push(`${prefix}(root mode)`);
   };
   compare(before, after, '');

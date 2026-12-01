@@ -30,9 +30,12 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 import { checkSpan, draftTable } from './composition.mjs';
-import { EDGE_STEPS, SERVER_ROOT } from './edge.mjs';
+import { SERVER_ROOT, stepsFor } from './edge.mjs';
+import { GROUPS } from './groups.mjs';
 
 const entry = (cls, step, digest, text, reads, reason) => Object.freeze({ class: cls, ...(step ? { step } : {}), digest, text, reads: Object.freeze(reads), reason });
+/** A statement not applicable to most groups that a group opting in to edge step `step` composes (BH10; applicationTableFor). */
+const optIn = (base, composed) => Object.freeze({ ...base, composedFor: Object.freeze(composed) });
 const def = (digests, reads, reason, text) => Object.freeze({ digests: Object.freeze(digests), reads: Object.freeze(reads), reason, text });
 
 /** application.js: the edge in front of every group, from the app to the feature-routes call. */
@@ -70,11 +73,13 @@ export const APPLICATION_TABLE = Object.freeze({
     entry("not-applicable", null, "8d318a3f0a64be6b", "app.get('/api/diagnostics/execution-runtime', (_req, res) => res.json({ state: executionRe…", [], "registers one diagnostics route only; the reach check proves none of its layers applies to the group's paths"),
     entry("composed", "execution-readiness", "f239fcb91c046233", "app.use(executionReadinessMiddleware(executionReadiness));", ["executionReadinessMiddleware","executionReadiness"], "composed with the state of a verified bundle (active, no diagnostic)"),
     entry("not-applicable", null, "cb342e40ebea129a", "app.use('/api/devryan/interviews', async (req, res, next) => { if (!nativeRuntime) return …", [], "registers a mount on /api/devryan/interviews only; the reach check proves none of its layers applies to the group's paths"),
-    entry("not-applicable", null, "8dcecdf37eca6af6", "app.use('/api/session', (req, res, next) => { if (isSessionCreateRequest(req)) { const tra…", [], "registers a mount on /api/session only; the reach check proves none of its layers applies to the group's paths"),
+    optIn(entry("not-applicable", null, "8dcecdf37eca6af6", "app.use('/api/session', (req, res, next) => { if (isSessionCreateRequest(req)) { const tra…", [], "registers a mount on /api/session only; the reach check proves none of its layers applies to the group's paths"),
+      { step: 'session-create-trace', reads: ['isSessionCreateRequest', 'beginSessionCreationTrace', 'harnessRuntime'], reason: 'composed for a group on /api/session paths (edge.mjs, opt-in): the creation trace, with the server\'s harness runtime on the harness data root' }),
     entry("composed", "multi-user-routes", "0b4fd808abeec2ad", "multiUserRuntime.registerRoutes(app, { openCodeClient, isSessionCreationRestarting: () => …", ["multiUserRuntime"], "composed; its dependencies are absent (they serve managed sessions only)"),
     entry("not-applicable", null, "0ec9f32185b70d93", "browserObservationRuntime.registerRoutes(app);", [], "registers the browser observation routes only; the reach check proves none of its layers applies to the group's paths"),
     entry("not-applicable", null, "ce7814c9ebd5e54f", "app.use('/api/devryan/session/:sessionID/changes', express.json({ limit: '16kb' }), async …", [], "registers a mount on /api/devryan/session/:sessionID/changes only; the reach check proves none of its layers applies to the group's paths"),
-    entry("not-applicable", null, "964a11e95c35eb9d", "app.use('/api/session/:sessionID', express.json({ limit: '50mb', verify: (req, _res, buf) …", [], "registers a mount on /api/session/:sessionID only; the reach check proves none of its layers applies to the group's paths"),
+    optIn(entry("not-applicable", null, "964a11e95c35eb9d", "app.use('/api/session/:sessionID', express.json({ limit: '50mb', verify: (req, _res, buf) …", [], "registers a mount on /api/session/:sessionID only; the reach check proves none of its layers applies to the group's paths"),
+      { step: 'session-routes', reads: ['express', 'harnessRuntime', 'primaryRecoveryRuntime'], reason: 'composed for a group on /api/session/:sessionID paths (edge.mjs, opt-in): the session JSON parser, the control journal and the primary recovery middleware (its dependencies beyond the request absent)' }),
     entry("not-applicable", null, "ca1b50ad34f02c5f", "app.use('/api/session/:sessionID/prompt_async', express.json({ limit: '50mb', verify: (req…", [], "registers a mount on /api/session/:sessionID/prompt_async only; the reach check proves none of its layers applies to the group's paths"),
     entry("not-applicable", null, "6ce80a02bb10db30", "registerDiagnosticsRoutes(app, { runtime: harnessRuntime, getEvidenceRecords: (scope) => e…", ["registerDiagnosticsRoutes"], "registers the diagnostics routes only; the reach check proves none of its layers applies to the group's paths"),
     entry("not-applicable", null, "a3d17a26a167447f", "registerMemoryDebugRoutes(app, { getAppMetrics: typeof options.getAppMetrics === 'function…", ["registerMemoryDebugRoutes"], "registers the memory debug routes only; the reach check proves none of its layers applies to the group's paths"),
@@ -188,7 +193,7 @@ const FEATURE_ROUTES = Object.freeze({
     { registrar: 'registerGitRoutes', routes: 'the git routes', digest: 'd30020001a02f13b', text: 'registerGitRoutes(app, { openCodeClient, generateHelperText, resolveHelperSelection, curso…' },
     { registrar: 'registerMagicPromptRoutes', routes: 'the magic prompt routes', digest: 'da21242b613e57e7', text: 'registerMagicPromptRoutes(app, { fsPromises, path, devryanDataDir, });', groupReads: ['fsPromises', 'path', 'devryanDataDir'] },
     { registrar: 'registerSessionFoldersRoutes', routes: 'the session folder routes', digest: 'd9f166918827ed58', text: 'registerSessionFoldersRoutes(app, { fsPromises, path, devryanDataDir, });', groupReads: ['fsPromises', 'path', 'devryanDataDir'] },
-    { registrar: 'registerSessionPlanRoutes', routes: 'the session plan routes', digest: '63ad587c7369a090', text: 'registerSessionPlanRoutes(app, { dataDirectory: devryanDataDir, fsPromises, path, ownsSess…' },
+    { registrar: 'registerSessionPlanRoutes', routes: 'the session plan routes', digest: '63ad587c7369a090', text: 'registerSessionPlanRoutes(app, { dataDirectory: devryanDataDir, fsPromises, path, ownsSess…', groupReads: ['devryanDataDir', 'fsPromises', 'path', 'ownsSession', 'resolveOwnedSessionPlanContext', 'emitSyntheticOpenCodeEvent', 'recordPlanDiagnostic', 'readCanonicalPlanIdentity'] },
     { class: 'no-request', digest: 'faea4d13595beabc', text: 'const imageAssetsRuntime = createImageAssetsRuntime({ openCodeClient, fsPromises, path, os…', reads: ['createImageAssetsRuntime'], reason: (after) => `creates the image assets runtime; its routes are registered ${after ? 'after' : 'before'} the group by a not-applicable statement below` },
     { through: 'imageAssetsRuntime', routes: 'the image assets routes', digest: '8d5d6b01f6ca7848', text: 'imageAssetsRuntime.registerRoutes(app);' },
     { registrar: 'registerFsRoutes', routes: 'the fs routes', digest: '7d78e1dc6fb88bcc', text: 'registerFsRoutes(app, { os, path, fsPromises, spawn, crypto, normalizeDirectoryPath, resol…' },
@@ -217,6 +222,26 @@ const FEATURE_ROUTES = Object.freeze({
     routeDependencies: def(['66648dcc399c6914'], [], 'the parameter the server\'s call fills', 'routeDependencies'),
   }),
 });
+/** Definitions the opt-in statements read, pinned only in the table of a group that composes them. */
+const OPT_IN_DEFINITIONS = Object.freeze({
+  isSessionCreateRequest: def(['d034f165c78cfdc2'], [], 'imported from the module the host imports', "import { beginSessionCreationTrace, isSessionCreateRequest } from './lib/opencode/session-creation.js';"),
+  beginSessionCreationTrace: def(['d034f165c78cfdc2'], [], 'imported from the module the host imports', "import { beginSessionCreationTrace, isSessionCreateRequest } from './lib/opencode/session-creation.js';"),
+  harnessRuntime: def(['d15cdaa419d6dcbb'], ['createWebHarnessRuntime'], 'the host creates it the same way on the harness data root, without a native bundle\'s private persistence and with no known secrets (the guard\'s environment carries none the record could leak)', 'const harnessRuntime = createWebHarnessRuntime({ ...privatePersistence, dataDirectory: DEV'),
+  createWebHarnessRuntime: def(['8bdd5d1ef0a7709c'], [], 'imported from the module the host imports', "import { createWebHarnessRuntime, createManagedOperatorStopPreparation } from './lib/harne"),
+  primaryRecoveryRuntime: def(['3aded69bd370e5de'], ['createWebPrimaryRecoveryRuntime'], 'the host creates it on the harness data root; what it reaches beyond the request is absent (on the group\'s paths its middleware answers nothing itself and runs the next layer)', 'const primaryRecoveryRuntime = createWebPrimaryRecoveryRuntime({ ...privatePersistence, op'),
+  createWebPrimaryRecoveryRuntime: def(['013d9751f543cb97'], [], 'imported from the module the host imports', "import { createWebPrimaryRecoveryRuntime } from './lib/harness/provider-recovery.js';"),
+});
+
+/** application.js's table for one group: the opt-in statements its `edgeSteps` name are composed, with what they read pinned. */
+export function applicationTableFor(group) {
+  const chosen = new Set(group?.edgeSteps ?? []);
+  const entries = APPLICATION_TABLE.entries.map((item) => (item.composedFor && chosen.has(item.composedFor.step) ? entry('composed', item.composedFor.step, item.digest, item.text, item.composedFor.reads, item.composedFor.reason) : item));
+  const reads = new Set(APPLICATION_TABLE.entries.filter((item) => item.composedFor && chosen.has(item.composedFor.step)).flatMap((item) => item.composedFor.reads));
+  for (const name of [...reads]) for (const next of OPT_IN_DEFINITIONS[name]?.reads ?? []) reads.add(next);
+  const extra = Object.fromEntries(Object.entries(OPT_IN_DEFINITIONS).filter(([name]) => reads.has(name)));
+  return Object.freeze({ ...APPLICATION_TABLE, entries: Object.freeze(entries), definitions: Object.freeze({ ...APPLICATION_TABLE.definitions, ...extra }) });
+}
+
 const BEFORE_GROUP = (routes) => `registers ${routes} only; the reach check proves none of its layers applies to the group's paths`;
 const AFTER_GROUP = 'registered after the group\'s call: Express runs it for the group\'s paths only when the group passes a request on, which the group host answers with its tail stand-in (599, kind tail)';
 
@@ -253,6 +278,11 @@ export function featureRoutesTable(call) {
 export const GROUP_TABLES = Object.freeze({
   'magic-prompts': featureRoutesTable('registerMagicPromptRoutes'),
   'session-folders': featureRoutesTable('registerSessionFoldersRoutes'),
+  plans: featureRoutesTable('registerSessionPlanRoutes'),
+});
+/** Per group, the pins of the seams its composition re-states outside the two spans (a function of the server root returning problems). */
+export const GROUP_SEAMS = Object.freeze({
+  plans: async ({ serverRoot, readFile }) => (await import('./plans-seams.mjs')).seamDrift({ serverRoot, readFile }),
 });
 
 /** The composed steps of a table, in order, each once. */
@@ -264,24 +294,28 @@ export const composedSteps = (table) => table.entries.filter((item) => item.clas
  * `serverRoot` is the server directory to read (a scratch copy for a planted
  * check). Empty when the composition matches the table.
  */
-export function compositionTextDrift({ group, serverRoot = SERVER_ROOT, readFile = (file) => fs.readFileSync(file, 'utf8') }) {
+export async function compositionSeamDrift({ group, serverRoot = SERVER_ROOT, readFile = (file) => fs.readFileSync(file, 'utf8') }) {
+  return Object.hasOwn(GROUP_SEAMS, group) ? GROUP_SEAMS[group]({ serverRoot, readFile }) : [];
+}
+export function compositionTextDrift({ group, serverRoot = SERVER_ROOT, readFile = (file) => fs.readFileSync(file, 'utf8'), groupEntry = GROUPS[group] }) {
   const problems = [];
   const groupTable = Object.hasOwn(GROUP_TABLES, group) ? GROUP_TABLES[group] : null;
   if (!groupTable) return [`no composition table for group ${group}`];
-  for (const table of [APPLICATION_TABLE, groupTable]) {
+  const applicationTable = applicationTableFor(groupEntry);
+  for (const table of [applicationTable, groupTable]) {
     let text;
     try { text = readFile(path.join(serverRoot, table.file)); } catch (error) { problems.push(`${table.file}: cannot be read (${error.code ?? error.message})`); continue; }
     problems.push(...checkSpan({ table, text }).problems);
   }
-  const steps = composedSteps(APPLICATION_TABLE);
-  const hostSteps = EDGE_STEPS.map((step) => step.id);
+  const steps = composedSteps(applicationTable);
+  const hostSteps = stepsFor(groupEntry).map((step) => step.id);
   if (JSON.stringify(steps) !== JSON.stringify(hostSteps)) problems.push(`table: the composed steps of application.js are ${steps.join(', ')}; the group host composes ${hostSteps.join(', ')}`);
   return problems;
 }
 
 /** The statements of each span as they are now, with digests (for re-reviewing the table). */
 export function compositionDraft({ group, serverRoot = SERVER_ROOT }) {
-  return [APPLICATION_TABLE, GROUP_TABLES[group]].map((table) => ({ file: table.file, statements: draftTable({ table, text: fs.readFileSync(path.join(serverRoot, table.file), 'utf8') }) }));
+  return [applicationTableFor(GROUPS[group]), GROUP_TABLES[group]].map((table) => ({ file: table.file, statements: draftTable({ table, text: fs.readFileSync(path.join(serverRoot, table.file), 'utf8') }) }));
 }
 
 /** The probes' expectations must be the server's own text (the statements the table classifies as those steps). */
@@ -302,7 +336,7 @@ export function expectationProblems({ expected, serverRoot = SERVER_ROOT, readFi
  * (run-scratch.mjs). Returns problems; any problem makes the run inconclusive.
  */
 export async function checkComposition({ run, name, group, textOnly = false, serverRoot = SERVER_ROOT, log = () => {} }) {
-  const problems = compositionTextDrift({ group: name, serverRoot }).map((problem) => `composition: ${problem}`);
+  const problems = [...compositionTextDrift({ group: name, serverRoot }), ...await compositionSeamDrift({ group: name, serverRoot })].map((problem) => `composition: ${problem}`);
   const { EXPECTED } = await import('./edge-probes.mjs');
   problems.push(...expectationProblems({ expected: EXPECTED, serverRoot }));
   log(`composition: text ${problems.length ? `${problems.length} problems` : 'matches the table'}`);

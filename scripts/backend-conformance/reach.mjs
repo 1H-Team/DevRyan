@@ -16,7 +16,13 @@
 // same set (inside mounted routers). Both sides run the product's registrars,
 // so a difference is the re-statement composing something else.
 import path from 'node:path';
-import { EDGE_STEPS, REACH_OMISSIONS, REPOSITORY_ROOT, SERVER_ROOT, importFromServer } from './edge.mjs';
+import { fileURLToPath } from 'node:url';
+import { REACH_OMISSIONS, REPOSITORY_ROOT, SERVER_ROOT, importFromServer, stepsFor } from './edge.mjs';
+
+/** The census's inline layers of application.js a composed step installs (edge.mjs `inline`; the census records them at line 0). */
+const INLINE_FILE = 'application.js';
+const inlineOf = (group) => stepsFor(group).flatMap((step) => (step.inline ?? []).map((entry) => ({ ...entry, step: step.id })));
+const isInline = (inline, entry) => entry.file === INLINE_FILE && inline.some((item) => item.kind === entry.kind && item.path === entry.path);
 
 /** A concrete request path for a route pattern: parameters filled in, wildcards given a segment. */
 export function concreteRequestPath(pattern, values = {}) {
@@ -82,7 +88,8 @@ export async function reachProblems({ group, census, values = {}, express, omiss
   const { groupFiles, routes: groupRoutes } = groupRoutesOf({ group, census });
   if (groupRoutes.length === 0) return [`reach: the census records no route from ${[...groupFiles].join(', ')}`];
   const first = Math.min(...groupRoutes.map((route) => route.order));
-  const composedFiles = new Set(EDGE_STEPS.flatMap((step) => step.layers ?? []));
+  const composedFiles = new Set(stepsFor(group).flatMap((step) => step.layers ?? []));
+  const inline = inlineOf(group);
   const omitted = new Map(omissions.map((entry) => [entry.file, entry.reason]));
   const used = new Set();
   // Candidate requests: each group route with its parameters filled in, and each layer's own literal path
@@ -106,7 +113,7 @@ export async function reachProblems({ group, census, values = {}, express, omiss
       if (result.applies) { hit = { probe, why: result.why }; break; }
     }
     if (!hit) continue;
-    if (composedFiles.has(layer.file)) continue;
+    if (composedFiles.has(layer.file) || isInline(inline, layer)) continue;
     if (omitted.has(layer.file)) { used.add(layer.file); continue; }
     problems.push(`reach: ${layer.kind} ${layer.method && layer.kind === 'route' ? `${layer.method} ` : ''}${layer.path ?? '<every path>'} from ${layer.file}:${layer.line} runs for ${hit.probe.method} ${hit.probe.url} (group route ${hit.probe.route.method} ${hit.probe.route.path}) before the group, and no composed step installs it${hit.why ? ` (${hit.why})` : ''}`);
   }
@@ -137,16 +144,20 @@ export async function layerStackProblems({ group, census, hostRegistrations, val
   const { groupFiles, routes: groupRoutes } = groupRoutesOf({ group, census });
   if (groupRoutes.length === 0) return [`layer stack: the census records no route from ${[...groupFiles].join(', ')}`];
   const first = Math.min(...groupRoutes.map((route) => route.order));
-  const composedFiles = new Set(EDGE_STEPS.flatMap((step) => step.layers ?? []));
+  const composedFiles = new Set(stepsFor(group).flatMap((step) => step.layers ?? []));
+  const inline = inlineOf(group);
   const probes = groupRoutes.flatMap((route) => requestMethods(route.method).map((method) => ({ method, url: concreteRequestPath(route.path, values) })));
+  // A layer the host's edge module registers for an inline step stands for the census's inline layer (application.js:0).
+  const edgeModule = path.relative(SERVER_ROOT, fileURLToPath(new URL('./edge.mjs', import.meta.url)));
   const relative = (file) => (file ? path.relative(SERVER_ROOT, file) : null);
+  const asInline = (entry) => (entry.file === edgeModule && inline.some((item) => item.kind === entry.kind && item.path === entry.path) ? { ...entry, file: INLINE_FILE, line: 0 } : entry);
   const censusEntries = [...census.mounts.map((mount) => ({ ...mount, kind: 'use' })), ...census.routes.map((route) => ({ ...route, kind: 'route' }))]
-    .filter((entry) => entry.order < first && composedFiles.has(entry.file))
+    .filter((entry) => entry.order < first && (composedFiles.has(entry.file) || isInline(inline, entry)))
     .sort((a, b) => a.order - b.order || Number(a.viaRouter) - Number(b.viaRouter));
   // The group's own registrar starts where its window opens (a claimed handler can be the group's before that).
   const firstGroup = hostRegistrations.findIndex((entry) => entry.inWindow ?? entry.group);
-  const before = (firstGroup < 0 ? hostRegistrations : hostRegistrations.slice(0, firstGroup)).map((entry) => ({ ...entry, file: relative(entry.file) }))
-    .filter((entry) => composedFiles.has(entry.file));
+  const before = (firstGroup < 0 ? hostRegistrations : hostRegistrations.slice(0, firstGroup)).map((entry) => asInline({ ...entry, file: relative(entry.file) }))
+    .filter((entry) => composedFiles.has(entry.file) || isInline(inline, entry));
   const applicable = async (entries) => { const out = []; for (const entry of entries) if (await appliesToAny({ express, entry, probes })) out.push(entry); return out; };
   const censusTop = dedupe(await applicable(censusEntries.filter((entry) => !entry.viaRouter)));
   const hostTop = dedupe(await applicable(before.filter((entry) => entry.top && entry.kind !== 'param')));

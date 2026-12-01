@@ -22,16 +22,17 @@ import { PRINCIPALS } from './scenario.mjs';
 import { RUST_GROUPS, rustCandidateCommand } from './rust-candidate.mjs';
 import { CENSUS_ERRORS as MAGIC_PROMPTS_ERRORS, CENSUS_WAIVERS as MAGIC_PROMPTS_CENSUS, SCENARIOS as MAGIC_PROMPTS } from './scenarios/magic-prompts.mjs';
 import { CENSUS_ERRORS as SESSION_FOLDERS_ERRORS, CENSUS_WAIVERS as SESSION_FOLDERS_CENSUS, SCENARIOS as SESSION_FOLDERS } from './scenarios/session-folders.mjs';
+import { CENSUS_ERRORS as PLANS_ERRORS, CENSUS_WAIVERS as PLANS_CENSUS, SCENARIOS as PLANS } from './scenarios/plans.mjs';
 
 /** How each `--candidate` name of a group becomes a command (RunRefused when it cannot be run, with how to make it runnable). */
 export const CANDIDATE_COMMANDS = Object.freeze(Object.fromEntries(RUST_GROUPS.map((group) => [group, Object.freeze({ rust: () => rustCandidateCommand({ group }) })])));
 
 /** The scenarios of each group the harness has scenarios for. */
-export const SCENARIOS_BY_GROUP = Object.freeze({ 'magic-prompts': MAGIC_PROMPTS, 'session-folders': SESSION_FOLDERS });
+export const SCENARIOS_BY_GROUP = Object.freeze({ 'magic-prompts': MAGIC_PROMPTS, 'session-folders': SESSION_FOLDERS, plans: PLANS });
 /** Each group's census waivers: items no scenario can exercise, each with why. */
-export const CENSUS_WAIVERS_BY_GROUP = Object.freeze({ 'magic-prompts': MAGIC_PROMPTS_CENSUS, 'session-folders': SESSION_FOLDERS_CENSUS });
+export const CENSUS_WAIVERS_BY_GROUP = Object.freeze({ 'magic-prompts': MAGIC_PROMPTS_CENSUS, 'session-folders': SESSION_FOLDERS_CENSUS, plans: PLANS_CENSUS });
 /** Each group's declared write errors: the errors a write call can meet in a data-root state (census `error` items). */
-export const CENSUS_ERRORS_BY_GROUP = Object.freeze({ 'magic-prompts': MAGIC_PROMPTS_ERRORS, 'session-folders': SESSION_FOLDERS_ERRORS });
+export const CENSUS_ERRORS_BY_GROUP = Object.freeze({ 'magic-prompts': MAGIC_PROMPTS_ERRORS, 'session-folders': SESSION_FOLDERS_ERRORS, plans: PLANS_ERRORS });
 
 /** The limit printed when --scenario chose some of the group's scenarios: the census needs all of them. */
 export const CENSUS_PARTIAL_LIMIT = Object.freeze({
@@ -86,6 +87,7 @@ export function censusInput({ name, group, recordings, rows, waivers = CENSUS_WA
  */
 export async function produceScenarioRows({ run, group, name, options = {}, log = () => {}, limits, scenarios = SCENARIOS_BY_GROUP[name] ?? [], censusWaivers = CENSUS_WAIVERS_BY_GROUP[name] ?? {}, censusErrors = CENSUS_ERRORS_BY_GROUP[name] ?? [], closure = runClosure, candidates = CANDIDATE_COMMANDS }) {
   // A named candidate is judged in place of J (J still runs: the closure check needs it).
+  await group.prepare?.();
   const candidateCommand = options.candidate ? candidates[name]?.[options.candidate]?.() ?? null : null;
   const candidateLabel = options.candidate ? `candidate-${options.candidate}` : 'candidate';
   const judgedArm = options.candidate ? `the ${options.candidate} candidate (C)` : 'the JavaScript candidate adapter (J)';

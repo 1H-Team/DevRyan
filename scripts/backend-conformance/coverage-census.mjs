@@ -270,9 +270,26 @@ export function judgeCensus({ group, items: codeItems, routes, recordings, rows,
   const problems = [...sourceProblems.map((text) => `source: ${text}`)];
   const notes = [];
   // The comparer's declared rules: unused when nothing is declared; a declared key the census cannot yet show fired is a problem.
+  // Rule effects (BH10): each declared kind applied where a passed row's reference step made such an effect.
+  const KIND_OF = { events: ['hub'], outbound: ['fetch', 'http-request'], children: ['child'] };
+  const effectRow = (kind) => {
+    for (const { scenario, recording } of recordings) for (const step of recording.steps ?? []) {
+      const row = rows.find((entry) => entry.id === `${scenario}/${step.id}`);
+      if (row?.outcome !== 'passed' || row.waived) continue;
+      if ((step.exchanges ?? []).some((record) => (record.tap?.effects ?? []).some((effect) => KIND_OF[kind]?.includes(effect.kind)))) return row.id;
+    }
+    return null;
+  };
   for (const [key, rule] of [['identifierKeys', 'P (identifiers paired by position)'], ['timeKeys', 'W (times against windows)'], ['effects', 'effects (hub events, outbound calls, children)']]) {
     if (!declarations) continue;
     if ((declarations[key] ?? []).length === 0) notes.push(`rule ${rule}: unused, the group declares nothing for it`);
+    else if (key === 'effects') {
+      for (const kind of declarations.effects) {
+        const at = effectRow(kind);
+        if (at) notes.push(`rule ${rule}: ${kind} compared at the passed row ${at}`);
+        else problems.push(`rule ${rule}: ${kind} is declared, and no passed row compared one`);
+      }
+    }
     else problems.push(`rule ${rule} is declared for ${declarations[key].join(', ')}, and the census cannot yet show that it applied at a passed row`);
   }
   const rowById = new Map(rows.map((row) => [row.id, row]));

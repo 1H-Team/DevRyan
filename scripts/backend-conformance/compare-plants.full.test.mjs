@@ -115,6 +115,8 @@ test('every planted fault in the comparer fails its self-test (exit 1); the unch
     const dir = run.makeDirectory(`comparer-plants/${id}`);
     fs.writeFileSync(path.join(dir, COMPARER), text);
     fs.copyFileSync(path.join(HERE, SELF_TEST), path.join(dir, SELF_TEST));
+    // The comparer's one harness import (BH10): the scripted stubs' order and view, Node built-ins only.
+    fs.copyFileSync(path.join(HERE, 'scripted-stub.mjs'), path.join(dir, 'scripted-stub.mjs'));
     return dir;
   };
   const jobs = [{ id: 'unchanged', text: source, expect: 0 }, ...COMPARER_PLANTS.map((plant) => {
@@ -125,7 +127,9 @@ test('every planted fault in the comparer fails its self-test (exit 1); the unch
   })];
   const results = [];
   const queue = [...jobs];
-  await Promise.all(Array.from({ length: 4 }, async () => {
+  // Workers at once: 4, or DEVRYAN_HARNESS_PLANT_WORKERS (1 to 4) on a machine with less memory to spare.
+  const workers = Math.min(4, Math.max(1, Number.parseInt(process.env.DEVRYAN_HARNESS_PLANT_WORKERS ?? '4', 10) || 4));
+  await Promise.all(Array.from({ length: workers }, async () => {
     for (let job = queue.shift(); job; job = queue.shift()) results.push({ ...job, ...(await runSelfTest(copy(job.id, job.text))) });
   }));
   t.diagnostic(results.map((result) => `${result.id}: exit ${result.code ?? result.signal} (expected ${result.expect})`).join('\n'));

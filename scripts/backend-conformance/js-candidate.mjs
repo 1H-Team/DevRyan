@@ -13,7 +13,10 @@
 // registrar with the `compose(parts)` export of <file.mjs> (planted differences in J's own layers: it
 // gets { app, express, registerCommonRequestMiddleware, runWithRequestPrincipal, envelopeOf,
 // envelopeLayer }); everything else is the same. The stubs are handed to the group's dependencies.
-// It prints one line `{"ready":{"listen":port,"control":port}}`. Control: GET /quiescent?seq=n, POST /stop.
+// It prints one line `{"ready":{"listen":port,"control":port}}`. Control: GET /quiescent?seq=n (with
+// `events`: how many hub events exchange n published), GET /events (BH10, hub-events.mjs: every hub
+// publication of the group's dependencies, as `{seq, event}`, the exchange found by the async context
+// the publication runs in), POST /stop.
 // It stops on POST /stop, SIGTERM, SIGINT and the end of its stdin (its launcher gone).
 //
 // What J composes besides the registrar, and why (no other edge layer):
@@ -42,8 +45,9 @@ import fs from 'node:fs';
 import http from 'node:http';
 import path from 'node:path';
 import { pathToFileURL } from 'node:url';
-import { REPOSITORY_ROOT, SERVER_ROOT, importFromServer } from './edge.mjs';
+import { REPOSITORY_ROOT, SERVER_ROOT, createAbsentDependencies, importFromServer } from './edge.mjs';
 import { GROUPS } from './groups.mjs';
+import { createEventLog } from './hub-events.mjs';
 
 const args = process.argv.slice(2);
 const option = (name) => { const index = args.indexOf(`--${name}`); return index >= 0 ? args[index + 1] : null; };
@@ -87,6 +91,7 @@ createHook({
 const express = await importFromServer('express');
 const { registerCommonRequestMiddleware } = await import(pathToFileURL(path.join(SERVER_ROOT, 'lib/opencode/core-routes.js')).href);
 const { runWithRequestPrincipal } = await import(pathToFileURL(path.join(SERVER_ROOT, 'lib/multi-user/request-context.js')).href);
+await group.prepare?.();
 const registrarFile = handlers ? path.join(path.resolve(handlers), path.basename(group.registrar.module)) : path.join(REPOSITORY_ROOT, group.registrar.module);
 const register = (await import(pathToFileURL(registrarFile).href))[group.registrar.export];
 if (typeof register !== 'function') fail(`${registrarFile} exports no ${group.registrar.export}`);
@@ -112,7 +117,13 @@ if (composeFile) {
   registerCommonRequestMiddleware(app, { express });
   app.use(envelopeLayer);
 }
-register(app, group.dependencies({ dataRoot, stubs }));
+// The hub (design §2.2 "Hub events"): each publication of the group's dependencies, with the exchange whose
+// async context it runs in (null when none), as the reference's tap records it.
+const events = createEventLog();
+const hub = (channel) => (payload) => events.publish(owners.get(executionAsyncId())?.seq ?? null, channel, payload);
+const absent = createAbsentDependencies();
+register(app, group.dependencies({ dataRoot, stubs, hub, absent, factories: {} }));
+absent.seal();
 
 const listen = http.createServer((req, res) => {
   const seq = Number(req.headers[SEQ]);
@@ -140,11 +151,17 @@ const control = http.createServer((req, res) => {
     const started = Date.now();
     const check = () => {
       const exchange = exchanges.get(seq);
-      if (exchange?.finished && exchange.pending.size === 0) { answer(res, 200, { seq, quiescent: true, pending: [] }); return; }
+      if (exchange?.finished && exchange.pending.size === 0) { answer(res, 200, { seq, quiescent: true, pending: [], events: events.countFor(seq) }); return; }
       if (Date.now() - started >= QUIESCENT_MS) { answer(res, 200, { seq, quiescent: false, pending: exchange ? [...exchange.pending.values()].map((type) => ({ type, site: 'js candidate' })) : [{ type: 'unknown-exchange', site: `no exchange ${seq}` }] }); return; }
       if (exchange) { const timer = setTimeout(check, QUIESCENT_MS); exchange.waiters.push(() => { clearTimeout(timer); check(); }); } else setTimeout(check, 20);
     };
     check();
+    return;
+  }
+  if (req.method === 'GET' && url.pathname === '/events') {
+    res.writeHead(200, { 'Content-Type': 'text/event-stream', 'Cache-Control': 'no-store' });
+    res.flushHeaders();
+    events.attach(res);
     return;
   }
   if (req.method === 'POST' && url.pathname === '/stop') { answer(res, 200, { stopping: true }); res.on('finish', () => process.exit(0)); return; }

@@ -18,9 +18,11 @@
 // tolerance, no option to loosen and no mask: a value is either substituted
 // exactly by a rule (and the substitution is itself checked), or compared as
 // it is. This module imports only Node built-ins, so the comparer's own
-// planted-fault test can run a copy of it alone.
+// planted-fault test can run a copy of it alone (BH10: and the scripted stub's order and view,
+// scripted-stub.mjs, which imports only Node built-ins too).
 import crypto from 'node:crypto';
 import { isDeepStrictEqual } from 'node:util';
+import { canonicalOrder, scriptedView } from './scripted-stub.mjs';
 
 /** Each rule of design §7, as the comparer applies it. A difference names the rule that found it. */
 export const RULES = Object.freeze({
@@ -38,7 +40,9 @@ export const RULES = Object.freeze({
   'edge-files': 'files the reference\'s edge writes are left out of tree comparisons: the ones it rewrites at every start (marked edge in the snapshot) and the ones it writes once at the first start (checked unchanged in every later snapshot); a candidate that has one fails',
   concurrency: 'a concurrent step\'s result must equal one of the outcomes the reference gives when the same requests run one after another (every order): its members\' answers and the tree',
   stream: 'stream items are compared item by item, their count, and how the stream ended',
-  effects: 'hub events, outbound calls and child processes are compared in order, field by field',
+  effects: 'hub events, outbound calls and child processes are compared in order, field by field; requests to a scripted stub are compared by rule scripted instead of as outbound calls',
+  scripted: 'requests to a scripted stub (scripted-stub.mjs) are compared per step and per stub in arrival order, each maximal run of requests whose script entries share a declared phase (requests the reference makes concurrently) ordered by entry and use; each request by its script entry, method, path, query (as a multiset), the caller\'s headers (the HTTP client\'s transport headers apart) and body bytes',
+  diagnostic: 'D: in a hub event on the declared diagnostic channel, a duration at a declared key must be a number from 0 to the length of the exchange\'s window on that arm plus 2 ms (Date.now and performance.now each round to the millisecond) and is compared as <ms in window>; the declared elapsed key must not decrease within an exchange; a random identifier at a declared key must be a UUID v4 and is compared as its rank of first appearance in the arm\'s recording (paired one to one by that order); anything else is compared as it is',
   request: 'the request a candidate was given must be the request the reference\'s group received (method, URL, headers, body bytes)',
   steps: 'both recordings must have the same steps, of the same kinds, with the same exchanges',
   'log-lines': 'I: server log lines are not compared (no consumer contract; design §2.2, Q4)',
@@ -352,6 +356,9 @@ function createContext({ reference, other, mode, declarations, dateLagMs }) {
     // Each side's Date lag: a tapped reference its own measurement; a candidate (no tap) the lag measured on the run's reference.
     dateLag: { reference: dateLagOf(reference), other: mode === 'stability' ? dateLagOf(other) : (Number.isFinite(dateLagMs) ? dateLagMs : dateLagOf(reference)), candidate: Number.isFinite(dateLagMs) ? dateLagMs : dateLagOf(reference) },
     edgeFiles: new Set([...(declarations.edgeFiles ?? []), ...(reference.edgeFiles ?? [])]),
+    // BH10: each arm's scripted stubs (their requests are compared by rule scripted, not as outbound calls) and rule D's identifier ranks.
+    scriptedTargets: { reference: new Set(reference.observation?.scriptedTargets ?? []), other: new Set(other.observation?.scriptedTargets ?? []) },
+    diagnosticIds: { reference: new Map(), other: new Map() },
     startupFiles: new Set(declarations.startupFiles ?? []),
     step: '(recording)',
     differ(component, location, rule, referenceValue, candidateValue) {
@@ -608,14 +615,16 @@ function outsideView(kind, effect) {
  * observing arm does not report (`null`, such as hub events, which a candidate publishes only through the
  * protocol's /events, not read) is inconclusive when the reference made one or the group can cause one.
  */
-function compareEffects(ctx, referenceEffects, otherEffects) {
+function compareEffects(ctx, referenceEffects, otherEffects, windows = {}) {
   if (ctx.mode === 'candidate' && (otherEffects === null || otherEffects === undefined)) {
     ctx.unsure('effects', 'the candidate arm was not run under observation (no PATH shim, no stubs, no process-group look): its effects are unknown, never taken as none', 'candidate-effects-unobserved');
   }
+  // Requests to a scripted stub are compared by rule scripted (compareScripted), on both arms from the stub's own record.
+  const unscripted = (side, list) => (list ?? []).filter((effect) => !ctx.scriptedTargets[side].has(hostPortOf(effect)));
   for (const kind of ['events', 'outbound', 'children']) {
-    const left = referenceEffects?.[kind] ?? [];
+    const left = kind === 'outbound' ? unscripted('reference', referenceEffects?.outbound) : kind === 'events' ? diagnosticView(ctx, 'reference', referenceEffects?.events ?? [], windows.reference) : referenceEffects?.[kind] ?? [];
     const canCause = (ctx.declarations.effects ?? []).includes(kind);
-    const right = otherEffects?.[kind];
+    const right = kind === 'outbound' && otherEffects?.outbound ? unscripted('other', otherEffects.outbound) : kind === 'events' && otherEffects?.events ? diagnosticView(ctx, 'other', otherEffects.events, windows.other) : otherEffects?.[kind];
     if (right === undefined || right === null) {
       if (left.length) ctx.unsure(kind, `the reference made ${left.length} ${kind}; the ${ctx.mode === 'candidate' ? 'candidate' : 'other'} arm's ${kind} are not observed`);
       else if (canCause) ctx.unsure(kind, `the group can cause ${kind} and the other arm's are not observed`);
@@ -633,6 +642,59 @@ function compareEffects(ctx, referenceEffects, otherEffects) {
       if (found) ctx.differ(`${kind}[${index}]`, found.where, 'effects', found.reference, found.candidate);
       if (outside && ((kind === 'outbound' && left[index].headers?.length) || (kind === 'children' && (left[index].cwd || (left[index].env && Object.keys(left[index].env).length) || left[index].stdin?.length)))) ctx.unsure(`${kind}[${index}]`, `seen by the candidate's ${right[index].seenBy}, which does not see ${kind === 'outbound' ? 'request headers' : 'the working directory, the environment or stdin'}; the reference's are not compared`);
     }
+  }
+}
+
+/** host:port of an outbound effect (a tap's fetch or http.request, a stub's record). */
+const hostPortOf = (effect) => { const target = targetOf(effect); const at = target.indexOf('/'); return at < 0 ? target : target.slice(0, at); };
+/** An exchange record's window on its arm ([t0, t1] of its response), or null. */
+const windowOfRecord = (record) => (Number.isFinite(record?.response?.t0) && Number.isFinite(record?.response?.t1) ? { start: record.response.t0, end: record.response.t1 } : null);
+const UUID_V4_EXACT = new RegExp(`^${UUID_V4}$`);
+/**
+ * Rule D on one arm's hub events of one exchange: the declared diagnostic channel's durations as <ms in window>
+ * (or as they are, outside it), its random identifiers as their rank of first appearance in the arm's recording;
+ * a decreasing elapsed time is a difference of that arm. Other channels are as they are.
+ */
+function diagnosticView(ctx, side, events, window) {
+  const declared = ctx.declarations.diagnostics;
+  if (!declared) return events;
+  const durations = new Set(declared.durations ?? []);
+  const identifiers = new Set(declared.identifiers ?? []);
+  const ids = ctx.diagnosticIds[side];
+  const longest = window ? window.end - window.start + 2 : null;
+  let lastElapsed = -Infinity;
+  const label = (value, key) => {
+    if (Array.isArray(value)) return value.map((item) => label(item, null));
+    if (value && typeof value === 'object') return Object.fromEntries(Object.entries(value).map(([name, item]) => [name, label(item, name)]));
+    if (key !== null && durations.has(key) && typeof value === 'number') {
+      if (key === declared.elapsed) { if (value < lastElapsed) ctx.differ('events', `${side}: ${key} ${value} after ${lastElapsed}`, 'diagnostic', 'not decreasing', 'decreasing'); lastElapsed = Math.max(lastElapsed, value); }
+      return longest !== null && Number.isFinite(value) && value >= 0 && value <= longest ? '<ms in window>' : value;
+    }
+    if (key !== null && identifiers.has(key) && typeof value === 'string' && UUID_V4_EXACT.test(value)) {
+      if (!ids.has(value)) ids.set(value, ids.size + 1);
+      return `<${key} #${ids.get(value)}>`;
+    }
+    return value;
+  };
+  return events.map((effect) => (effect.channel === declared.channel ? { ...effect, payload: label(effect.payload, null) } : effect));
+}
+
+/**
+ * Rule scripted for one step: what the step asked the scripted stubs on each arm (the stubs' own records,
+ * scripted-stub.mjs). A step one arm recorded with a script and the other without is not compared in full.
+ */
+function compareScripted(ctx, referenceStep, otherStep) {
+  const a = referenceStep.scripted;
+  const b = otherStep.scripted;
+  if (a === undefined && b === undefined) return;
+  if (!Array.isArray(a) || !Array.isArray(b)) { ctx.unsure('scripted', `the ${Array.isArray(a) ? 'other' : 'reference'} arm has no record of its scripted stubs for this step`); return; }
+  const view = (record) => { const item = scriptedView(record); return { ...item, body: Buffer.from(item.body, 'base64').toString('utf8') }; };
+  const left = canonicalOrder(a).map(view);
+  const right = canonicalOrder(b).map(view);
+  if (left.length !== right.length) ctx.differ('scripted(count)', 'count', 'scripted', left.length, right.length);
+  for (let index = 0; index < Math.min(left.length, right.length); index += 1) {
+    const found = deepDifference(JSON.parse(ctx.substitution.applyText(JSON.stringify(left[index]))), right[index]);
+    if (found) ctx.differ(`scripted[${index}]`, found.where, 'scripted', found.reference, found.candidate);
   }
 }
 
@@ -661,7 +723,7 @@ function compareGroupExchange(ctx, referenceRecord, otherRecord, referenceStep) 
   const wire = clientView(referenceRecord);
   if (wire && wire.transport.has('date') !== right.transport.has('date')) ctx.differ('headers.date', 'presence', 'headers', wire.transport.has('date') ? 'present' : 'absent', right.transport.has('date') ? 'present' : 'absent');
   compareBytes(ctx, 'body', left.body, right.body);
-  compareEffects(ctx, left.effects, right.effects);
+  compareEffects(ctx, left.effects, right.effects, { reference: windowOfRecord(referenceRecord), other: windowOfRecord(otherRecord) });
 }
 
 /** One exchange of two references (stability mode): outside and inside views, every component. */
@@ -692,7 +754,7 @@ function compareReferenceExchange(ctx, a, b) {
     if (groupA.status !== groupB.status) ctx.differ('status', 'group status', 'bytes', groupA.status, groupB.status);
     compareHeaderSets(ctx, groupA.headers, groupB.headers, { substitutedBody, bodies: [groupA.body, groupB.body] });
     compareBytes(ctx, 'body', groupA.body, groupB.body);
-    compareEffects(ctx, groupA.effects, groupB.effects);
+    compareEffects(ctx, groupA.effects, groupB.effects, { reference: windowOfRecord(a), other: windowOfRecord(b) });
     // Every header of the final head with its owner (and each element's owner), Date apart.
     // Over a body holding a supplied value, an ETag that is the weak ETag of its own body is that (rule etag), whatever its bytes.
     const ownEtag = (name, value, body) => (substitutedBody && name.toLowerCase() === 'etag' && value === weakEtagOf(body) ? '<the weak ETag of its own body>' : value);
@@ -737,7 +799,7 @@ function flatTree(tree, name = (text) => text) {
   }
   return { entries, order };
 }
-const isEdgePath = (ctx, entryPath, entry) => entry?.edge === true || ctx.edgeFiles.has(entryPath) || ctx.startupFiles.has(entryPath);
+const isEdgePath = (ctx, entryPath, entry) => entry?.edge === true || ctx.edgeFiles.has(entryPath) || ctx.startupFiles.has(entryPath) || [...ctx.edgeFiles].some((item) => item.endsWith('/') && entryPath.startsWith(item));
 /** One snapshot against the other (rule inode for types and bytes, listing order, edge files). */
 function compareTrees(ctx, moment, referenceTree, otherTree) {
   if (!referenceTree || !otherTree) {
@@ -977,6 +1039,8 @@ function compareStep(ctx, referenceStep, otherStep) {
     if (!unsent(referenceStep) && !unsent(otherStep)) for (const moment of new Set([...left.keys(), ...right.keys()])) compareTrees(ctx, moment, left.get(moment) ?? null, right.get(moment) ?? null);
   }
   if (referenceStep.kind.startsWith('stream-')) compareStreams(ctx, referenceStep, otherStep);
+  const unsentStep = (step) => (step.exchanges ?? []).length > 0 && step.exchanges.every((record) => record.notSent !== undefined);
+  if (!unsentStep(referenceStep) && !unsentStep(otherStep)) compareScripted(ctx, referenceStep, otherStep);
 }
 
 /**

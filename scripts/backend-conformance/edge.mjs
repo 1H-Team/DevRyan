@@ -223,12 +223,47 @@ export const EDGE_STEPS = Object.freeze([
     // The middleware reads `state` and `diagnostic` only; a verified bundle runs 'active' with no diagnostic.
     app.use(executionReadinessMiddleware({ ...values.executionReadiness }));
   } },
+  // BH10, opt-in (a group's `edgeSteps`): two layers application.js mounts inline on /api/session paths, before the
+  // group. Composed only for a group whose paths they reach (the reach check proves they reach no other group's);
+  // `inline` names the census's inline layer each installs (reach.mjs matches the host's registration to it).
+  { id: 'session-create-trace', optIn: true, inline: [{ kind: 'use', path: '/api/session' }], compose: async ({ app, state, dataRoot }) => {
+    const { isSessionCreateRequest, beginSessionCreationTrace } = await serverModule('lib/opencode/session-creation.js');
+    state.harnessRuntime ??= await sessionHarnessRuntime(dataRoot);
+    app.use('/api/session', (req, res, next) => {
+      if (isSessionCreateRequest(req)) {
+        const trace = beginSessionCreationTrace(req, (entry) => state.harnessRuntime.record(entry));
+        res.once('finish', () => trace.mark('response_finished'));
+        res.once('close', () => { if (!res.writableFinished) trace.mark('client_disconnected'); });
+      }
+      next();
+    });
+  } },
   { id: 'multi-user-routes', layers: ['lib/multi-user/runtime.js'], compose: async ({ app, state, absent }) => {
     // Without Supabase this registers nothing; with it, the managed routes and overrides.
     state.multiUserRuntime.registerRoutes(app, absent.deps({}));
   } },
+  { id: 'session-routes', optIn: true, inline: [{ kind: 'use', path: '/api/session/:sessionID' }], compose: async ({ app, state, absent, dataRoot, express }) => {
+    state.harnessRuntime ??= await sessionHarnessRuntime(dataRoot);
+    const { createWebPrimaryRecoveryRuntime } = await serverModule('lib/harness/provider-recovery.js');
+    // The primary recovery runtime on the harness data root; what it reaches beyond the request (OpenCode, the managed
+    // and multi-user runtimes, the native bundle) is absent: on the group's paths its middleware answers nothing itself.
+    state.primaryRecoveryRuntime = createWebPrimaryRecoveryRuntime(absent.deps({ dataDirectory: dataRoot, isManaged: () => false, getMultiUserRuntime: () => state.multiUserRuntime }));
+    app.use('/api/session/:sessionID',
+      express.json({ limit: '50mb', verify: (req, _res, buf) => { req.rawBody = buf; } }),
+      state.harnessRuntime.controlJournalMiddleware,
+      state.primaryRecoveryRuntime.middleware);
+  } },
   { id: 'group', group: true },
 ]);
+
+/** The server's harness runtime on the harness data root (application.js `harnessRuntime`, without a native bundle's private persistence). */
+async function sessionHarnessRuntime(dataRoot) {
+  const { createWebHarnessRuntime } = await serverModule('lib/harness/runtime.js');
+  return createWebHarnessRuntime({ dataDirectory: dataRoot, runtime: process.env.DEVRYAN_RUNTIME || 'web', logger: console, knownSecrets: [] });
+}
+
+/** The edge steps composed for a group (an opt-in step only for a group that lists it in `edgeSteps`). */
+export const stepsFor = (group) => EDGE_STEPS.filter((step) => !step.optIn || (group?.edgeSteps ?? []).includes(step.id));
 
 /** Layers the census records on the group's paths that no composed step installs, each with why. */
 export const REACH_OMISSIONS = Object.freeze([]);
@@ -255,12 +290,13 @@ export const tailStandIn = (onTail) => function harnessTailStandIn(req, res) {
  * self-test's planted variants; a toy table names them) or to null (skipped).
  * Returns the host state (server, controllers).
  */
-export async function composeEdge({ app, express, http, dataRoot, absent, registerGroup, onTail, replace = {} }) {
+export async function composeEdge({ app, express, http, dataRoot, absent, registerGroup, onTail, replace = {}, optIn = [] }) {
   for (const id of Object.keys(replace)) if (!EDGE_STEPS.some((step) => step.id === id)) throw new Error(`no edge step ${id} to replace`);
   const state = {};
   const { createTunnelAccessControl } = await serverModule('lib/tunnels/access-control.js');
   state.tunnelAuthController = createTunnelAccessControl();
   for (const step of EDGE_STEPS) {
+    if (step.optIn && !optIn.includes(step.id)) continue;
     const compose = Object.hasOwn(replace, step.id) ? replace[step.id] : step.group ? async () => registerGroup(app, state) : step.compose;
     if (compose) await compose({ app, state, absent, dataRoot, express, http, values: COMPOSED_VALUES, original: step.compose });
   }

@@ -69,11 +69,31 @@ function functionName(node, source) {
   if (ts.isVariableDeclaration(parent) && ts.isIdentifier(parent.name)) return parent.name.text;
   if ((ts.isPropertyAssignment(parent) || ts.isPropertyDeclaration(parent)) && parent.name) return parent.name.getText(source);
   if (ts.isCallExpression(parent)) {
-    const route = routeCall(parent, source);
-    if (route) return `${route.method} ${route.path} handler`;
+    const found = routeCalls(parent, source);
+    if (found.length) return `${found.map((route) => route.method).join('|')} ${found[0].path} handler`;
     return `${squash(parent.expression.getText(source), 40)}(callback)`;
   }
   return `anonymous@${source.getLineAndCharacterOfPosition(node.getStart(source)).line + 1}`;
+}
+
+/**
+ * The routes a call registers: `app.<method>('<path>', ...)`, or (BH10) `app[m]('<path>', ...)` inside
+ * `for (const m of ['post', 'put'])`, one route per method name of the literal list. Empty when it registers none.
+ */
+function routeCalls(call, source) {
+  const single = routeCall(call, source);
+  if (single) return [single];
+  if (!ts.isElementAccessExpression(call.expression) || call.arguments.length < 2 || !ts.isStringLiteralLike(call.arguments[0])) return [];
+  const key = call.expression.argumentExpression;
+  if (!ts.isIdentifier(key)) return [];
+  for (let at = call.parent; at; at = at.parent) {
+    if (ts.isForOfStatement(at) && ts.isVariableDeclarationList(at.initializer) && at.initializer.declarations.length === 1 && ts.isIdentifier(at.initializer.declarations[0].name) && at.initializer.declarations[0].name.text === key.text) {
+      if (!ts.isArrayLiteralExpression(at.expression) || !at.expression.elements.every((element) => ts.isStringLiteralLike(element) && ROUTE_METHODS.has(element.text))) return [];
+      return at.expression.elements.map((element) => ({ method: element.text.toUpperCase(), path: call.arguments[0].text, receiver: call.expression.expression.getText(source) }));
+    }
+    if (ts.isFunctionLike(at)) return [];
+  }
+  return [];
 }
 
 /** `app.<method>('<path>', ...handlers)`: the route a call registers, or null. */
@@ -101,6 +121,9 @@ const LOGICAL = new Map([[ts.SyntaxKind.BarBarToken, '||'], [ts.SyntaxKind.Amper
 
 /** `req.<part>` (or `req?.<part>`): the request read through a part the census knows. */
 const isReadOfPart = (node) => ts.isPropertyAccessExpression(node.parent) && node.parent.expression === node && Object.hasOwn(REQUEST_PARTS, node.parent.name.text);
+/** `req.method` (BH10): a fact of every request, not a part a request form varies; neither a read nor opaque. */
+const NEUTRAL_MEMBERS = new Set(['method']);
+const isNeutralRead = (node) => ts.isPropertyAccessExpression(node.parent) && node.parent.expression === node && NEUTRAL_MEMBERS.has(node.parent.name.text);
 /** The identifier is not a use of the variable: a declaration's name, a property name, a member name. */
 const isDeclarationName = (node) => {
   const parent = node.parent;
@@ -137,12 +160,13 @@ export function fileItems({ file, relative = path.basename(file), text = fs.read
     if (ts.isFunctionLike(node) && node.body) {
       const name = functionName(node, source);
       const fnPath = fnStack.length > 1 ? `${fnStack.at(-1).path}>${name}` : name;
-      const route = ts.isCallExpression(node.parent) ? routeCall(node.parent, source) : null;
+      const found = ts.isCallExpression(node.parent) && node.parent.expression !== node ? routeCalls(node.parent, source) : [];
+      const route = found[0] ?? null;
       const frame = { path: fnPath, span: [node.getStart(source), node.end] };
       const stack = [...fnStack, frame];
       add('function', node, name, stack, { at: node.body.getStart(source) });
       const first = node.parameters[0]?.name;
-      const nextHandler = route ? { route, request: first && ts.isIdentifier(first) ? first.text : null, response: node.parameters[1]?.name?.getText(source) ?? null, reads: new Set(), opaque: [], line: lineOf(node.getStart(source)) } : handler;
+      const nextHandler = route ? { route, routes: found, request: first && ts.isIdentifier(first) ? first.text : null, response: node.parameters[1]?.name?.getText(source) ?? null, reads: new Set(), opaque: [], line: lineOf(node.getStart(source)) } : handler;
       // A request parameter written as a pattern (`({ body }, res) =>`): what it reads is not `req.<part>`.
       if (route && first && !ts.isIdentifier(first)) nextHandler.opaque.push({ line: lineOf(first.getStart(source)), text: squash(first.getText(source), 60) });
       if (route) routes.push(nextHandler);
@@ -180,10 +204,15 @@ export function fileItems({ file, relative = path.basename(file), text = fs.read
     } else if (ts.isCallExpression(node)) {
       callItem(node, fnStack, handler);
     }
-    if (handler && handler.request && ts.isIdentifier(node) && node.text === handler.request && !isReadOfPart(node) && !isDeclarationName(node)) {
-      // Any other use of the request (destructured, handed on, a computed member): the census cannot read what it reads.
-      const statement = ts.findAncestor(node, (entry) => ts.isStatement(entry)) ?? node;
-      handler.opaque.push({ line: lineOf(node.getStart(source)), text: squash(statement.getText(source), 60) });
+    if (handler && handler.request && ts.isIdentifier(node) && node.text === handler.request && !isReadOfPart(node) && !isDeclarationName(node) && !isNeutralRead(node)) {
+      // Handed to a function of this file (BH10): what that function reads of it. Any other use of the request
+      // (destructured, handed on elsewhere, a computed member): the census cannot read what it reads.
+      const delegated = delegatedReads(node);
+      if (delegated) for (const part of delegated) handler.reads.add(part);
+      else {
+        const statement = ts.findAncestor(node, (entry) => ts.isStatement(entry)) ?? node;
+        handler.opaque.push({ line: lineOf(node.getStart(source)), text: squash(statement.getText(source), 60) });
+      }
     }
     if (ts.isImportDeclaration(node) || (ts.isExportDeclaration(node) && node.moduleSpecifier)) {
       imports.push({ specifier: ts.isStringLiteralLike(node.moduleSpecifier) ? node.moduleSpecifier.text : null, line: lineOf(node.getStart(source)) });
@@ -222,11 +251,48 @@ export function fileItems({ file, relative = path.basename(file), text = fs.read
       add('call', outer, text, fnStack, { at: outer.getStart(source) }, { dependency: base.text, method, writes: WRITE_CALLS.has(method) });
     }
   };
+  // Functions of this file bound to a name (BH10): a request handed to one is read as that function reads its parameter.
+  const helpers = new Map();
+  const collect = (node) => {
+    if (ts.isVariableDeclaration(node) && ts.isIdentifier(node.name) && node.initializer && (ts.isArrowFunction(node.initializer) || ts.isFunctionExpression(node.initializer))) helpers.set(node.name.text, node.initializer);
+    else if (ts.isFunctionDeclaration(node) && node.name) helpers.set(node.name.text, node);
+    ts.forEachChild(node, collect);
+  };
+  collect(source);
+  /** What `helpers[name]` reads of its parameter `index`: a set of parts, or null when it uses it in a way the census cannot read. */
+  const parameterReads = (name, index, seen = new Set()) => {
+    const fn = helpers.get(name);
+    const parameter = fn?.parameters[index]?.name;
+    if (!fn || !parameter || !ts.isIdentifier(parameter) || seen.has(`${name}:${index}`)) return seen.has(`${name}:${index}`) ? new Set() : null;
+    seen.add(`${name}:${index}`);
+    const reads = new Set();
+    let opaque = false;
+    const walk = (node) => {
+      if (opaque) return;
+      if (ts.isIdentifier(node) && node.text === parameter.text && node !== parameter && !isDeclarationName(node)) {
+        if (isReadOfPart(node)) reads.add(REQUEST_PARTS[node.parent.name.text]);
+        else if (!isNeutralRead(node)) {
+          const more = delegatedReads(node, seen);
+          if (more) for (const part of more) reads.add(part); else opaque = true;
+        }
+      }
+      ts.forEachChild(node, walk);
+    };
+    walk(fn.body);
+    return opaque ? null : reads;
+  };
+  /** The request as an argument of a call of a function of this file: what that function reads of it, or null. */
+  const delegatedReads = (node, seen = new Set()) => {
+    const call = node.parent;
+    if (!ts.isCallExpression(call) || !ts.isIdentifier(call.expression) || !helpers.has(call.expression.text)) return null;
+    const index = call.arguments.indexOf(node);
+    return index < 0 ? null : parameterReads(call.expression.text, index, seen);
+  };
   const top = [{ path: '(module)', span: [0, text.length] }];
   // The module's own evaluation (at import, so at the host's start).
   items.push({ id: `${relative}:(module):module`, kind: 'module', file, relative, line: 1, label: 'the module is evaluated', fn: top[0].span, function: '(module)', probe: { at: 0 } });
   visit(source, top, null);
-  return { items, imports, routes: routes.map((entry) => ({ method: entry.route.method, path: entry.route.path, line: entry.line, file, reads: entry.opaque.length ? [...ALL_REQUEST_PARTS] : [...entry.reads].sort(), opaque: entry.opaque })) };
+  return { items, imports, routes: routes.flatMap((entry) => entry.routes.map((route) => ({ method: route.method, path: route.path, line: entry.line, file, reads: entry.opaque.length ? [...ALL_REQUEST_PARTS] : [...entry.reads].sort(), opaque: entry.opaque }))) };
 }
 
 /**

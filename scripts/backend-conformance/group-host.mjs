@@ -39,7 +39,7 @@ import path from 'node:path';
 import { pathToFileURL, fileURLToPath } from 'node:url';
 import { tap } from './tap.mjs';
 import { isolationRefusal } from './run-scratch.mjs';
-import { EDGE_STEPS, REPOSITORY_ROOT, SERVER_ROOT, composeEdge, createAbsentDependencies, importFromServer } from './edge.mjs';
+import { REPOSITORY_ROOT, SERVER_ROOT, composeEdge, createAbsentDependencies, importFromServer, stepsFor } from './edge.mjs';
 import { GROUPS } from './groups.mjs';
 import { startBlockCoverage } from './block-coverage.mjs';
 
@@ -225,6 +225,7 @@ export async function main(argv = process.argv.slice(2)) {
   let registrar;
   let factories;
   try {
+    await group.prepare?.();
     registrar = (await import(pathToFileURL(path.join(REPOSITORY_ROOT, group.registrar.module)).href))[group.registrar.export];
     if (typeof registrar !== 'function') throw new Error(`${group.registrar.module} exports no ${group.registrar.export}`);
     factories = await claimedFactories(group);
@@ -242,7 +243,7 @@ export async function main(argv = process.argv.slice(2)) {
     };
     if (group.edge === 'web-api') {
       const replace = { ...(group.edgeReplace?.({ factories }) ?? {}), ...(variant ? group.variants[variant]({ factories }) : {}) };
-      return composeEdge({ app, express, http, dataRoot: root, absent, registerGroup, onTail, replace });
+      return composeEdge({ app, express, http, dataRoot: root, absent, registerGroup, onTail, replace, optIn: group.edgeSteps ?? [] });
     }
     // No edge at all: the registrar alone on the app (the self-test's toys; the JS candidate adapter of BH4 builds on it).
     if (group.edge === 'bare') { const server = http.createServer(app); await registerGroup(); return { server }; }
@@ -266,7 +267,7 @@ export async function main(argv = process.argv.slice(2)) {
   const problems = [...tap.problems(), ...(groupRegistrations.length ? [] : ['the group registered nothing']), ...frameworkChanges()];
   if (problems.length) { process.stderr.write(`group host: registration problems:\n${problems.map((line) => `  - ${line}`).join('\n')}\n`); return EXIT.startup; }
   tap.recordHost({
-    group: options.group, edge: group.edge, steps: group.edge === 'web-api' ? EDGE_STEPS.map((step) => step.id) : [], variants,
+    group: options.group, edge: group.edge, steps: group.edge === 'web-api' ? stepsFor(group).map((step) => step.id) : [], variants,
     sources: Object.fromEntries(['edge.mjs', 'tap.mjs', 'group-host.mjs', path.relative(HERE, loaded.file)].map((name) => [name, sourceDigest(path.join(HERE, name))])),
     groupSources: Object.fromEntries(group.files.map((file) => [file, sourceDigest(path.join(REPOSITORY_ROOT, file))])),
   });

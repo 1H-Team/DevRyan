@@ -693,7 +693,7 @@ const ROUND = [
   ['error-any-answer', 'coverage-census.mjs', ' && obs.answer.includes(`${item.code}:`)) {', ') {'],
   ['source-problems-dropped', 'coverage-census.mjs', '  const problems = [...sourceProblems.map((text) => `source: ${text}`)];', '  const problems = [];'],
   ['normalised-forms-raw', 'coverage-census.mjs', '    if (normalised) return obs.kind !== \'group\' && method && route.matcher?.test(normalisedPath(obs.url));', ''],
-  ['opaque-request-ignored', 'census-source.mjs', '    if (handler && handler.request && ts.isIdentifier(node) && node.text === handler.request && !isReadOfPart(node) && !isDeclarationName(node)) {', '    if (false) {'],
+  ['opaque-request-ignored', 'census-source.mjs', '    if (handler && handler.request && ts.isIdentifier(node) && node.text === handler.request && !isReadOfPart(node) && !isDeclarationName(node) && !isNeutralRead(node)) {', '    if (false) {'],
   ['opaque-reads-shrink', 'census-source.mjs', 'reads: entry.opaque.length ? [...ALL_REQUEST_PARTS] : [...entry.reads].sort()', 'reads: [...entry.reads].sort()'],
   ['outside-import-silent', 'census-source.mjs', "      if (!own.has(target) && !declared.has(target)) problems.push(", '      if (false) problems.push('],
   ['id-cut-without-digest', 'census-source.mjs', '  return `${flat.slice(0, max - 1)}…~${crypto.createHash(\'sha256\').update(flat).digest(\'hex\').slice(0, 8)}`;', '  return `${flat.slice(0, max - 1)}…`;'],
