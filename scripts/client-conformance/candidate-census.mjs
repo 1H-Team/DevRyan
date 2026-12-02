@@ -173,6 +173,8 @@ function itemsOfCase(record, container, { eventSources, resolve }) {
   const found = new Map();
   const add = (kind, name) => found.set(`${kind}\0${name}`, { kind, name });
   for (const name of Object.keys(container.header.load?.portData ?? {})) add('port', name);
+  // A port the module called while it loaded (package CH1) is used by every case of its container, as its effects' ports are.
+  for (const call of container.header.load?.calls ?? []) if (typeof call.port === 'string') add('port-use', call.port);
   for (const step of record.steps ?? []) {
     const { input } = step;
     if (['call', 'new', 'get'].includes(input.kind) && typeof input.entry === 'string') {

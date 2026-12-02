@@ -446,13 +446,6 @@
   "unrecordable": [
     {
       "file": "packages/ui/src/components/chat/SessionCreationStatus.test.tsx",
-      "test": "hooks after 0 tests",
-      "flag": "outside-chain",
-      "family": "input-store",
-      "reason": "this family's code runs with no step open: as the continuation of a call that engine code no family maps made into it (after an await or on a timer, once the passed-through call had returned), or reading its port while its module loads; mapping the caller records it as that caller's step (package C0e)"
-    },
-    {
-      "file": "packages/ui/src/components/chat/SessionCreationStatus.test.tsx",
       "tests": [
         "another draft or session send does not hide this draft recovery",
         "does not render a normal preparation or creation banner",
@@ -474,20 +467,6 @@
       "flag": "global-defined:window",
       "family": "session-creation",
       "reason": "the test's DOM setup defines document and window as data properties the recorder did not wrap, so what engine code does through them is not recorded; package C0f records reads of these globals and their members when a test assigns them, not when it defines them, so recording them needs the test to assign them (a tests-only change)"
-    },
-    {
-      "file": "packages/ui/src/components/chat/SessionCreationStatus.test.tsx",
-      "test": "hooks after 0 tests",
-      "flag": "outside-chain",
-      "family": "session-creation",
-      "reason": "this family's code runs with no step open: as the continuation of a call that engine code no family maps made into it (after an await or on a timer, once the passed-through call had returned), or reading its port while its module loads; mapping the caller records it as that caller's step (package C0e)"
-    },
-    {
-      "file": "packages/ui/src/components/chat/draftAwareAgentChange.test.ts",
-      "test": "hooks after 0 tests",
-      "flag": "outside-chain",
-      "family": "input-store",
-      "reason": "this family's code runs with no step open: as the continuation of a call that engine code no family maps made into it (after an await or on a timer, once the passed-through call had returned), or reading its port while its module loads; mapping the caller records it as that caller's step (package C0e)"
     },
     {
       "file": "packages/ui/src/components/chat/draftAwareAgentChange.test.ts",
@@ -515,20 +494,6 @@
       "reason": "code that is no step of this family changes its state while the test runs: engine code no family maps yet (the session UI store, sync context, session actions, the config and agents stores, the message loader, components) calls one of its entries and leaves the state changed (a call that only reads does not flag the case, C0e fix round), another family's chain inlines one and changes it, its store notifies while none of its steps runs, or a timer an earlier case left changes it when it fires; a replay cannot reproduce the steps after that; mapping that code (C1 and after) makes those calls steps (package C0e)"
     },
     {
-      "file": "packages/ui/src/components/chat/draftAwareAgentChange.test.ts",
-      "test": "hooks after 0 tests",
-      "flag": "outside-chain",
-      "family": "session-creation",
-      "reason": "this family's code runs with no step open: as the continuation of a call that engine code no family maps made into it (after an await or on a timer, once the passed-through call had returned), or reading its port while its module loads; mapping the caller records it as that caller's step (package C0e)"
-    },
-    {
-      "file": "packages/ui/src/components/chat/mobileLayoutRefinement.test.tsx",
-      "test": "hooks after 0 tests",
-      "flag": "outside-chain",
-      "family": "input-store",
-      "reason": "this family's code runs with no step open: as the continuation of a call that engine code no family maps made into it (after an await or on a timer, once the passed-through call had returned), or reading its port while its module loads; mapping the caller records it as that caller's step (package C0e)"
-    },
-    {
       "file": "packages/ui/src/components/chat/mobileLayoutRefinement.test.tsx",
       "test": "puts mobile agent and model metadata in the requested icon and thinking order",
       "flag": "global-defined:document",
@@ -541,13 +506,6 @@
       "flag": "global-defined:window",
       "family": "selection-store",
       "reason": "the test's DOM setup defines document and window as data properties the recorder did not wrap, so what engine code does through them is not recorded; package C0f records reads of these globals and their members when a test assigns them, not when it defines them, so recording them needs the test to assign them (a tests-only change)"
-    },
-    {
-      "file": "packages/ui/src/components/chat/mobileLayoutRefinement.test.tsx",
-      "test": "hooks after 0 tests",
-      "flag": "outside-chain",
-      "family": "session-creation",
-      "reason": "this family's code runs with no step open: as the continuation of a call that engine code no family maps made into it (after an await or on a timer, once the passed-through call had returned), or reading its port while its module loads; mapping the caller records it as that caller's step (package C0e)"
     },
     {
       "file": "packages/ui/src/hooks/useQueuedMessageAutoSend.plan-selection.test.tsx",
@@ -682,13 +640,6 @@
     },
     {
       "file": "packages/ui/src/hooks/useQueuedMessageAutoSend.plan-selection.test.tsx",
-      "test": "hooks after 0 tests",
-      "flag": "outside-chain",
-      "family": "input-store",
-      "reason": "this family's code runs with no step open: as the continuation of a call that engine code no family maps made into it (after an await or on a timer, once the passed-through call had returned), or reading its port while its module loads; mapping the caller records it as that caller's step (package C0e)"
-    },
-    {
-      "file": "packages/ui/src/hooks/useQueuedMessageAutoSend.plan-selection.test.tsx",
       "test": "held refusal consumes an idle edge safely: retry",
       "flag": "global-defined:document",
       "family": "live-aggregate",
@@ -722,13 +673,6 @@
       "flag": "global-defined:window",
       "family": "selection-store",
       "reason": "the test's DOM setup defines document and window as data properties the recorder did not wrap, so what engine code does through them is not recorded; package C0f records reads of these globals and their members when a test assigns them, not when it defines them, so recording them needs the test to assign them (a tests-only change)"
-    },
-    {
-      "file": "packages/ui/src/hooks/useQueuedMessageAutoSend.plan-selection.test.tsx",
-      "test": "hooks after 0 tests",
-      "flag": "outside-chain",
-      "family": "session-creation",
-      "reason": "this family's code runs with no step open: as the continuation of a call that engine code no family maps made into it (after an await or on a timer, once the passed-through call had returned), or reading its port while its module loads; mapping the caller records it as that caller's step (package C0e)"
     },
     {
       "file": "packages/ui/src/stores/useAgentsStore.reconciliation.test.ts",
@@ -758,20 +702,6 @@
       "reason": "test code (by the stack) calls one of the pipeline's ports itself (the API client opencodeClient, which component and store tests drive and stub, the session event bus, the primary recovery store, the stream counters, syncDebug or the retention signal) while the pipeline has no step in the case: the case gets a line for the pipeline with no step in it (a closure of the pipeline whose frame a tail call removed would look the same), so there is nothing of the pipeline to replay"
     },
     {
-      "file": "packages/ui/src/stores/useAgentsStore.reconciliation.test.ts",
-      "test": "hooks after 0 tests",
-      "flag": "outside-chain",
-      "family": "input-store",
-      "reason": "this family's code runs with no step open: as the continuation of a call that engine code no family maps made into it (after an await or on a timer, once the passed-through call had returned), or reading its port while its module loads; mapping the caller records it as that caller's step (package C0e)"
-    },
-    {
-      "file": "packages/ui/src/stores/useAgentsStore.reconciliation.test.ts",
-      "test": "hooks after 0 tests",
-      "flag": "outside-chain",
-      "family": "session-creation",
-      "reason": "this family's code runs with no step open: as the continuation of a call that engine code no family maps made into it (after an await or on a timer, once the passed-through call had returned), or reading its port while its module loads; mapping the caller records it as that caller's step (package C0e)"
-    },
-    {
       "file": "packages/ui/src/stores/useAgentsStore.test.ts",
       "tests": [
         "clears a backup model through the backup-model route and nulls the local record",
@@ -793,24 +723,10 @@
     },
     {
       "file": "packages/ui/src/stores/useAgentsStore.test.ts",
-      "test": "hooks after 0 tests",
-      "flag": "outside-chain",
-      "family": "input-store",
-      "reason": "this family's code runs with no step open: as the continuation of a call that engine code no family maps made into it (after an await or on a timer, once the passed-through call had returned), or reading its port while its module loads; mapping the caller records it as that caller's step (package C0e)"
-    },
-    {
-      "file": "packages/ui/src/stores/useAgentsStore.test.ts",
       "test": "clears stale session selections and reapplies the current agent model after saving an override",
       "flag": "state-moved",
       "family": "selection-store",
       "reason": "code that is no step of this family changes its state while the test runs: engine code no family maps yet (the session UI store, sync context, session actions, the config and agents stores, the message loader, components) calls one of its entries and leaves the state changed (a call that only reads does not flag the case, C0e fix round), another family's chain inlines one and changes it, its store notifies while none of its steps runs, or a timer an earlier case left changes it when it fires; a replay cannot reproduce the steps after that; mapping that code (C1 and after) makes those calls steps (package C0e)"
-    },
-    {
-      "file": "packages/ui/src/stores/useAgentsStore.test.ts",
-      "test": "hooks after 0 tests",
-      "flag": "outside-chain",
-      "family": "session-creation",
-      "reason": "this family's code runs with no step open: as the continuation of a call that engine code no family maps made into it (after an await or on a timer, once the passed-through call had returned), or reading its port while its module loads; mapping the caller records it as that caller's step (package C0e)"
     },
     {
       "file": "packages/ui/src/stores/useConfigStore.bootstrap-status.test.ts",
@@ -832,13 +748,6 @@
       ],
       "flag": "outside-chain",
       "family": "claude-catalog-recovery",
-      "reason": "this family's code runs with no step open: as the continuation of a call that engine code no family maps made into it (after an await or on a timer, once the passed-through call had returned), or reading its port while its module loads; mapping the caller records it as that caller's step (package C0e)"
-    },
-    {
-      "file": "packages/ui/src/stores/useConfigStore.bootstrap-status.test.ts",
-      "test": "hooks after 0 tests",
-      "flag": "outside-chain",
-      "family": "input-store",
       "reason": "this family's code runs with no step open: as the continuation of a call that engine code no family maps made into it (after an await or on a timer, once the passed-through call had returned), or reading its port while its module loads; mapping the caller records it as that caller's step (package C0e)"
     },
     {
@@ -874,32 +783,11 @@
       "reason": "code that is no step of this family changes its state while the test runs: engine code no family maps yet (the session UI store, sync context, session actions, the config and agents stores, the message loader, components) calls one of its entries and leaves the state changed (a call that only reads does not flag the case, C0e fix round), another family's chain inlines one and changes it, its store notifies while none of its steps runs, or a timer an earlier case left changes it when it fires; a replay cannot reproduce the steps after that; mapping that code (C1 and after) makes those calls steps (package C0e)"
     },
     {
-      "file": "packages/ui/src/stores/useConfigStore.bootstrap-status.test.ts",
-      "test": "hooks after 0 tests",
-      "flag": "outside-chain",
-      "family": "session-creation",
-      "reason": "this family's code runs with no step open: as the continuation of a call that engine code no family maps made into it (after an await or on a timer, once the passed-through call had returned), or reading its port while its module loads; mapping the caller records it as that caller's step (package C0e)"
-    },
-    {
-      "file": "packages/ui/src/stores/useConfigStore.default-agent.test.ts",
-      "test": "hooks after 0 tests",
-      "flag": "outside-chain",
-      "family": "input-store",
-      "reason": "this family's code runs with no step open: as the continuation of a call that engine code no family maps made into it (after an await or on a timer, once the passed-through call had returned), or reading its port while its module loads; mapping the caller records it as that caller's step (package C0e)"
-    },
-    {
       "file": "packages/ui/src/stores/useConfigStore.default-agent.test.ts",
       "test": "setAgent records explicit active-session selection and applies the agent model",
       "flag": "state-moved",
       "family": "selection-store",
       "reason": "code that is no step of this family changes its state while the test runs: engine code no family maps yet (the session UI store, sync context, session actions, the config and agents stores, the message loader, components) calls one of its entries and leaves the state changed (a call that only reads does not flag the case, C0e fix round), another family's chain inlines one and changes it, its store notifies while none of its steps runs, or a timer an earlier case left changes it when it fires; a replay cannot reproduce the steps after that; mapping that code (C1 and after) makes those calls steps (package C0e)"
-    },
-    {
-      "file": "packages/ui/src/stores/useConfigStore.default-agent.test.ts",
-      "test": "hooks after 0 tests",
-      "flag": "outside-chain",
-      "family": "session-creation",
-      "reason": "this family's code runs with no step open: as the continuation of a call that engine code no family maps made into it (after an await or on a timer, once the passed-through call had returned), or reading its port while its module loads; mapping the caller records it as that caller's step (package C0e)"
     },
     {
       "file": "packages/ui/src/sync/__tests__/event-pipeline.test.js",
@@ -973,20 +861,6 @@
       "flag": "proxy",
       "family": "reducer",
       "reason": "the test wraps the draft in a Proxy of its own to observe the order in which the reducer writes; the recorder never runs a foreign Proxy's traps, so the case cannot carry the value (design §2.7)"
-    },
-    {
-      "file": "packages/ui/src/sync/__tests__/session-switch-resync.test.ts",
-      "test": "hooks after 0 tests",
-      "flag": "outside-chain",
-      "family": "input-store",
-      "reason": "this family's code runs with no step open: as the continuation of a call that engine code no family maps made into it (after an await or on a timer, once the passed-through call had returned), or reading its port while its module loads; mapping the caller records it as that caller's step (package C0e)"
-    },
-    {
-      "file": "packages/ui/src/sync/__tests__/session-switch-resync.test.ts",
-      "test": "hooks after 0 tests",
-      "flag": "outside-chain",
-      "family": "session-creation",
-      "reason": "this family's code runs with no step open: as the continuation of a call that engine code no family maps made into it (after an await or on a timer, once the passed-through call had returned), or reading its port while its module loads; mapping the caller records it as that caller's step (package C0e)"
     },
     {
       "file": "packages/ui/src/sync/__tests__/session-switch-resync.test.ts",
@@ -1110,20 +984,6 @@
       "reason": "the test calls a port of this family itself (getStoragePrincipal or getSafeStorage, to prepare or restore the storage principal) while the family has no step in the case; the recorder cannot tell that from a closure of the family whose frame a tail call removed (package C0e)"
     },
     {
-      "file": "packages/ui/src/sync/context-usage-projection.test.ts",
-      "test": "hooks after 0 tests",
-      "flag": "outside-chain",
-      "family": "input-store",
-      "reason": "this family's code runs with no step open: as the continuation of a call that engine code no family maps made into it (after an await or on a timer, once the passed-through call had returned), or reading its port while its module loads; mapping the caller records it as that caller's step (package C0e)"
-    },
-    {
-      "file": "packages/ui/src/sync/context-usage-projection.test.ts",
-      "test": "hooks after 0 tests",
-      "flag": "outside-chain",
-      "family": "session-creation",
-      "reason": "this family's code runs with no step open: as the continuation of a call that engine code no family maps made into it (after an await or on a timer, once the passed-through call had returned), or reading its port while its module loads; mapping the caller records it as that caller's step (package C0e)"
-    },
-    {
       "file": "packages/ui/src/sync/directory-bootstrap-request.test.ts",
       "test": "cancels an obsolete attempt even when its transport ignores cancellation",
       "flag": "released",
@@ -1204,7 +1064,6 @@
       "file": "packages/ui/src/sync/input-store.test.ts",
       "tests": [
         "does not reuse an in-memory target cache after the storage principal changes",
-        "hooks after 0 tests",
         "ignores invalid persisted records without losing valid ordered records",
         "permanent session input cleanup removes only that session's attachments"
       ],
@@ -1318,34 +1177,6 @@
       "reason": "a continuation of pipeline code was made runnable by test code or by code no family maps (the mounted provider's effects, the test's own abort and timers), which is no input of the pipeline"
     },
     {
-      "file": "packages/ui/src/sync/input-subscription.mounted.test.tsx",
-      "test": "hooks after 0 tests",
-      "flag": "outside-chain",
-      "family": "input-store",
-      "reason": "this family's code runs with no step open: as the continuation of a call that engine code no family maps made into it (after an await or on a timer, once the passed-through call had returned), or reading its port while its module loads; mapping the caller records it as that caller's step (package C0e)"
-    },
-    {
-      "file": "packages/ui/src/sync/input-subscription.mounted.test.tsx",
-      "test": "hooks after 0 tests",
-      "flag": "outside-chain",
-      "family": "session-creation",
-      "reason": "this family's code runs with no step open: as the continuation of a call that engine code no family maps made into it (after an await or on a timer, once the passed-through call had returned), or reading its port while its module loads; mapping the caller records it as that caller's step (package C0e)"
-    },
-    {
-      "file": "packages/ui/src/sync/managed-orchestration-idle-recovery.test.ts",
-      "test": "hooks after 0 tests",
-      "flag": "outside-chain",
-      "family": "input-store",
-      "reason": "this family's code runs with no step open: as the continuation of a call that engine code no family maps made into it (after an await or on a timer, once the passed-through call had returned), or reading its port while its module loads; mapping the caller records it as that caller's step (package C0e)"
-    },
-    {
-      "file": "packages/ui/src/sync/managed-orchestration-idle-recovery.test.ts",
-      "test": "hooks after 0 tests",
-      "flag": "outside-chain",
-      "family": "session-creation",
-      "reason": "this family's code runs with no step open: as the continuation of a call that engine code no family maps made into it (after an await or on a timer, once the passed-through call had returned), or reading its port while its module loads; mapping the caller records it as that caller's step (package C0e)"
-    },
-    {
       "file": "packages/ui/src/sync/notification-store.test.ts",
       "tests": [
         "a later user prompt supersedes only older errors in its own session",
@@ -1424,27 +1255,6 @@
       "reason": "the test calls isCommittedRevertResendInFlight itself, a port of the reducer; the reducer hands out no closure (its results are data), so no reducer code can hide behind the call"
     },
     {
-      "file": "packages/ui/src/sync/send-config.test.ts",
-      "test": "hooks after 0 tests",
-      "flag": "outside-chain",
-      "family": "input-store",
-      "reason": "this family's code runs with no step open: as the continuation of a call that engine code no family maps made into it (after an await or on a timer, once the passed-through call had returned), or reading its port while its module loads; mapping the caller records it as that caller's step (package C0e)"
-    },
-    {
-      "file": "packages/ui/src/sync/send-config.test.ts",
-      "test": "hooks after 0 tests",
-      "flag": "outside-chain",
-      "family": "session-creation",
-      "reason": "this family's code runs with no step open: as the continuation of a call that engine code no family maps made into it (after an await or on a timer, once the passed-through call had returned), or reading its port while its module loads; mapping the caller records it as that caller's step (package C0e)"
-    },
-    {
-      "file": "packages/ui/src/sync/session-actions.queued-interrupt.test.ts",
-      "test": "an idle root waits for its active child to confirm termination",
-      "flag": "outside-chain",
-      "family": "abort-guard",
-      "reason": "this family's code runs with no step open: as the continuation of a call that engine code no family maps made into it (after an await or on a timer, once the passed-through call had returned), or reading its port while its module loads; mapping the caller records it as that caller's step (package C0e)"
-    },
-    {
       "file": "packages/ui/src/sync/session-actions.queued-interrupt.test.ts",
       "tests": [
         "an idle root waits for its active child to confirm termination",
@@ -1465,13 +1275,6 @@
       "flag": "port-no-line",
       "family": "event-pipeline",
       "reason": "test code (by the stack) calls one of the pipeline's ports itself (the API client opencodeClient, which component and store tests drive and stub, the session event bus, the primary recovery store, the stream counters, syncDebug or the retention signal) while the pipeline has no step in the case: the case gets a line for the pipeline with no step in it (a closure of the pipeline whose frame a tail call removed would look the same), so there is nothing of the pipeline to replay"
-    },
-    {
-      "file": "packages/ui/src/sync/session-actions.queued-interrupt.test.ts",
-      "test": "an idle root waits for its active child to confirm termination",
-      "flag": "outside-chain",
-      "family": "session-creation",
-      "reason": "this family's code runs with no step open: as the continuation of a call that engine code no family maps made into it (after an await or on a timer, once the passed-through call had returned), or reading its port while its module loads; mapping the caller records it as that caller's step (package C0e)"
     },
     {
       "file": "packages/ui/src/sync/session-actions.test.ts",
@@ -1513,7 +1316,6 @@
     {
       "file": "packages/ui/src/sync/session-actions.test.ts",
       "tests": [
-        "allows sends when a health probe recovers stale disconnected state",
         "delayed creation keeps its record without overriding a newer navigation",
         "does not recreate a session after managed ownership retries are exhausted",
         "keeps the requested directory authoritative for UI routing when OpenCode returns an alias",
@@ -1533,20 +1335,6 @@
       "reason": "a timer set by code with no known case (a job of a call engine code no family maps made) moved this case's clock when it fired, so the time the case saw may depend on load (C0c2)"
     },
     {
-      "file": "packages/ui/src/sync/session-create-error.test.ts",
-      "test": "hooks after 0 tests",
-      "flag": "outside-chain",
-      "family": "input-store",
-      "reason": "this family's code runs with no step open: as the continuation of a call that engine code no family maps made into it (after an await or on a timer, once the passed-through call had returned), or reading its port while its module loads; mapping the caller records it as that caller's step (package C0e)"
-    },
-    {
-      "file": "packages/ui/src/sync/session-create-error.test.ts",
-      "test": "hooks after 0 tests",
-      "flag": "outside-chain",
-      "family": "session-creation",
-      "reason": "this family's code runs with no step open: as the continuation of a call that engine code no family maps made into it (after an await or on a timer, once the passed-through call had returned), or reading its port while its module loads; mapping the caller records it as that caller's step (package C0e)"
-    },
-    {
       "file": "packages/ui/src/sync/session-creation.test.ts",
       "test": "late completion after an account change cannot copy private markers across accounts",
       "flag": "port-no-line",
@@ -1555,10 +1343,7 @@
     },
     {
       "file": "packages/ui/src/sync/session-creation.test.ts",
-      "tests": [
-        "hooks after 0 tests",
-        "late completion after an account change cannot copy private markers across accounts"
-      ],
+      "test": "late completion after an account change cannot copy private markers across accounts",
       "flag": "outside-chain",
       "family": "session-creation",
       "reason": "this family's code runs with no step open: as the continuation of a call that engine code no family maps made into it (after an await or on a timer, once the passed-through call had returned), or reading its port while its module loads; mapping the caller records it as that caller's step (package C0e)"
@@ -1693,13 +1478,6 @@
     },
     {
       "file": "packages/ui/src/sync/session-message-loader.plan-selection.test.ts",
-      "test": "hooks after 0 tests",
-      "flag": "outside-chain",
-      "family": "input-store",
-      "reason": "this family's code runs with no step open: as the continuation of a call that engine code no family maps made into it (after an await or on a timer, once the passed-through call had returned), or reading its port while its module loads; mapping the caller records it as that caller's step (package C0e)"
-    },
-    {
-      "file": "packages/ui/src/sync/session-message-loader.plan-selection.test.ts",
       "tests": [
         "a forced selected reload replaces the older-page owner before its stale error",
         "a forced selected reload replaces the older-page owner before its stale success",
@@ -1713,13 +1491,6 @@
       "flag": "state-moved",
       "family": "selection-store",
       "reason": "code that is no step of this family changes its state while the test runs: engine code no family maps yet (the session UI store, sync context, session actions, the config and agents stores, the message loader, components) calls one of its entries and leaves the state changed (a call that only reads does not flag the case, C0e fix round), another family's chain inlines one and changes it, its store notifies while none of its steps runs, or a timer an earlier case left changes it when it fires; a replay cannot reproduce the steps after that; mapping that code (C1 and after) makes those calls steps (package C0e)"
-    },
-    {
-      "file": "packages/ui/src/sync/session-message-loader.plan-selection.test.ts",
-      "test": "hooks after 0 tests",
-      "flag": "outside-chain",
-      "family": "session-creation",
-      "reason": "this family's code runs with no step open: as the continuation of a call that engine code no family maps made into it (after an await or on a timer, once the passed-through call had returned), or reading its port while its module loads; mapping the caller records it as that caller's step (package C0e)"
     },
     {
       "file": "packages/ui/src/sync/session-message-loader.test.ts",
@@ -1742,13 +1513,6 @@
     },
     {
       "file": "packages/ui/src/sync/session-message-loader.test.ts",
-      "test": "hooks after 0 tests",
-      "flag": "outside-chain",
-      "family": "input-store",
-      "reason": "this family's code runs with no step open: as the continuation of a call that engine code no family maps made into it (after an await or on a timer, once the passed-through call had returned), or reading its port while its module loads; mapping the caller records it as that caller's step (package C0e)"
-    },
-    {
-      "file": "packages/ui/src/sync/session-message-loader.test.ts",
       "tests": [
         "selected cold history retrieves human Plan authority beyond a maintenance-only first page",
         "selected prefetched history retrieves human Plan authority beyond a maintenance-only first page"
@@ -1756,13 +1520,6 @@
       "flag": "state-moved",
       "family": "selection-store",
       "reason": "code that is no step of this family changes its state while the test runs: engine code no family maps yet (the session UI store, sync context, session actions, the config and agents stores, the message loader, components) calls one of its entries and leaves the state changed (a call that only reads does not flag the case, C0e fix round), another family's chain inlines one and changes it, its store notifies while none of its steps runs, or a timer an earlier case left changes it when it fires; a replay cannot reproduce the steps after that; mapping that code (C1 and after) makes those calls steps (package C0e)"
-    },
-    {
-      "file": "packages/ui/src/sync/session-message-loader.test.ts",
-      "test": "hooks after 0 tests",
-      "flag": "outside-chain",
-      "family": "session-creation",
-      "reason": "this family's code runs with no step open: as the continuation of a call that engine code no family maps made into it (after an await or on a timer, once the passed-through call had returned), or reading its port while its module loads; mapping the caller records it as that caller's step (package C0e)"
     },
     {
       "file": "packages/ui/src/sync/session-message-loader.tool-output.test.ts",
@@ -1773,20 +1530,6 @@
       "flag": "handed-out-touched",
       "family": "child-store",
       "reason": "engine code no family maps yet calls the methods of the ChildStoreManager, or writes the directory stores, that this family handed the test; the family records no state of those objects (they are its instances, not module state), so whether a call changed them is not known and a replay that does not make the call cannot follow; mapping that code (C1 and after) makes those calls steps (package C0e fix round)"
-    },
-    {
-      "file": "packages/ui/src/sync/session-message-records.test.ts",
-      "test": "hooks after 0 tests",
-      "flag": "outside-chain",
-      "family": "input-store",
-      "reason": "this family's code runs with no step open: as the continuation of a call that engine code no family maps made into it (after an await or on a timer, once the passed-through call had returned), or reading its port while its module loads; mapping the caller records it as that caller's step (package C0e)"
-    },
-    {
-      "file": "packages/ui/src/sync/session-message-records.test.ts",
-      "test": "hooks after 0 tests",
-      "flag": "outside-chain",
-      "family": "session-creation",
-      "reason": "this family's code runs with no step open: as the continuation of a call that engine code no family maps made into it (after an await or on a timer, once the passed-through call had returned), or reading its port while its module loads; mapping the caller records it as that caller's step (package C0e)"
     },
     {
       "file": "packages/ui/src/sync/session-prefetch-cache.test.ts",
@@ -1847,19 +1590,9 @@
     },
     {
       "file": "packages/ui/src/sync/session-presentation.integration.test.js",
-      "tests": [
-        "actual backend envelopes route through production global event ingestion and preserve status authority",
-        "hooks after 0 tests"
-      ],
+      "test": "actual backend envelopes route through production global event ingestion and preserve status authority",
       "flag": "outside-chain",
       "family": "input-store",
-      "reason": "this family's code runs with no step open: as the continuation of a call that engine code no family maps made into it (after an await or on a timer, once the passed-through call had returned), or reading its port while its module loads; mapping the caller records it as that caller's step (package C0e)"
-    },
-    {
-      "file": "packages/ui/src/sync/session-presentation.integration.test.js",
-      "test": "hooks after 0 tests",
-      "flag": "outside-chain",
-      "family": "session-creation",
       "reason": "this family's code runs with no step open: as the continuation of a call that engine code no family maps made into it (after an await or on a timer, once the passed-through call had returned), or reading its port while its module loads; mapping the caller records it as that caller's step (package C0e)"
     },
     {
@@ -1873,20 +1606,6 @@
       "reason": "engine code no family maps yet calls the methods of the ChildStoreManager, or writes the directory stores, that this family handed the test; the family records no state of those objects (they are its instances, not module state), so whether a call changed them is not known and a replay that does not make the call cannot follow; mapping that code (C1 and after) makes those calls steps (package C0e fix round)"
     },
     {
-      "file": "packages/ui/src/sync/session-ui-store.context-usage.test.ts",
-      "test": "hooks after 0 tests",
-      "flag": "outside-chain",
-      "family": "input-store",
-      "reason": "this family's code runs with no step open: as the continuation of a call that engine code no family maps made into it (after an await or on a timer, once the passed-through call had returned), or reading its port while its module loads; mapping the caller records it as that caller's step (package C0e)"
-    },
-    {
-      "file": "packages/ui/src/sync/session-ui-store.context-usage.test.ts",
-      "test": "hooks after 0 tests",
-      "flag": "outside-chain",
-      "family": "session-creation",
-      "reason": "this family's code runs with no step open: as the continuation of a call that engine code no family maps made into it (after an await or on a timer, once the passed-through call had returned), or reading its port while its module loads; mapping the caller records it as that caller's step (package C0e)"
-    },
-    {
       "file": "packages/ui/src/sync/session-ui-store.retention.test.ts",
       "tests": [
         "failed and superseded switches preserve project, directory stores and client routing",
@@ -1896,20 +1615,6 @@
       "flag": "port-no-line",
       "family": "event-pipeline",
       "reason": "test code (by the stack) calls one of the pipeline's ports itself (the API client opencodeClient, which component and store tests drive and stub, the session event bus, the primary recovery store, the stream counters, syncDebug or the retention signal) while the pipeline has no step in the case: the case gets a line for the pipeline with no step in it (a closure of the pipeline whose frame a tail call removed would look the same), so there is nothing of the pipeline to replay"
-    },
-    {
-      "file": "packages/ui/src/sync/session-ui-store.retention.test.ts",
-      "test": "hooks after 0 tests",
-      "flag": "outside-chain",
-      "family": "input-store",
-      "reason": "this family's code runs with no step open: as the continuation of a call that engine code no family maps made into it (after an await or on a timer, once the passed-through call had returned), or reading its port while its module loads; mapping the caller records it as that caller's step (package C0e)"
-    },
-    {
-      "file": "packages/ui/src/sync/session-ui-store.retention.test.ts",
-      "test": "hooks after 0 tests",
-      "flag": "outside-chain",
-      "family": "session-creation",
-      "reason": "this family's code runs with no step open: as the continuation of a call that engine code no family maps made into it (after an await or on a timer, once the passed-through call had returned), or reading its port while its module loads; mapping the caller records it as that caller's step (package C0e)"
     },
     {
       "file": "packages/ui/src/sync/session-ui-store.send.test.ts",
@@ -2088,13 +1793,6 @@
     },
     {
       "file": "packages/ui/src/sync/session-ui-store.send.test.ts",
-      "test": "hooks after 0 tests",
-      "flag": "outside-chain",
-      "family": "input-store",
-      "reason": "this family's code runs with no step open: as the continuation of a call that engine code no family maps made into it (after an await or on a timer, once the passed-through call had returned), or reading its port while its module loads; mapping the caller records it as that caller's step (package C0e)"
-    },
-    {
-      "file": "packages/ui/src/sync/session-ui-store.send.test.ts",
       "tests": [
         "Cursor first send creates one normal session with the final draft selection",
         "a new draft send carries the effort the composer shows, and saves it for the agent",
@@ -2190,7 +1888,6 @@
         "first draft send routes to the orchestrator configured model before directory activation replaces retained global state",
         "foreground sendMessage continues to send to the current session",
         "hides an older proposal while a newer plan-mode turn is pending",
-        "hooks after 0 tests",
         "idle child sessions keep the normal send path",
         "keeps the Cursor handoff when the first OpenCode send has no reply yet",
         "late creation preserves navigation to another draft",
@@ -2312,34 +2009,6 @@
       "flag": "state-moved",
       "family": "session-worktree-store",
       "reason": "code that is no step of this family changes its state while the test runs: engine code no family maps yet (the session UI store, sync context, session actions, the config and agents stores, the message loader, components) calls one of its entries and leaves the state changed (a call that only reads does not flag the case, C0e fix round), another family's chain inlines one and changes it, its store notifies while none of its steps runs, or a timer an earlier case left changes it when it fires; a replay cannot reproduce the steps after that; mapping that code (C1 and after) makes those calls steps (package C0e)"
-    },
-    {
-      "file": "packages/ui/src/sync/session-ui-store.stopping.test.ts",
-      "test": "hooks after 0 tests",
-      "flag": "outside-chain",
-      "family": "input-store",
-      "reason": "this family's code runs with no step open: as the continuation of a call that engine code no family maps made into it (after an await or on a timer, once the passed-through call had returned), or reading its port while its module loads; mapping the caller records it as that caller's step (package C0e)"
-    },
-    {
-      "file": "packages/ui/src/sync/session-ui-store.stopping.test.ts",
-      "test": "hooks after 0 tests",
-      "flag": "outside-chain",
-      "family": "session-creation",
-      "reason": "this family's code runs with no step open: as the continuation of a call that engine code no family maps made into it (after an await or on a timer, once the passed-through call had returned), or reading its port while its module loads; mapping the caller records it as that caller's step (package C0e)"
-    },
-    {
-      "file": "packages/ui/src/sync/session-ui-store.test.js",
-      "test": "hooks after 0 tests",
-      "flag": "outside-chain",
-      "family": "input-store",
-      "reason": "this family's code runs with no step open: as the continuation of a call that engine code no family maps made into it (after an await or on a timer, once the passed-through call had returned), or reading its port while its module loads; mapping the caller records it as that caller's step (package C0e)"
-    },
-    {
-      "file": "packages/ui/src/sync/session-ui-store.test.js",
-      "test": "hooks after 0 tests",
-      "flag": "outside-chain",
-      "family": "session-creation",
-      "reason": "this family's code runs with no step open: as the continuation of a call that engine code no family maps made into it (after an await or on a timer, once the passed-through call had returned), or reading its port while its module loads; mapping the caller records it as that caller's step (package C0e)"
     },
     {
       "file": "packages/ui/src/sync/sync-context.plan-lifecycle.test.ts",
@@ -2590,7 +2259,6 @@
         "does not restore deleted messages from late unexpected-abort reconciliation",
         "does not resurrect a deleted session from late blocking-request materialization",
         "does not supersede errors after deleted",
-        "hooks after 0 tests",
         "late proof cannot restore unread completion after deleted",
         "late reconnect cannot restore deleted or recreated session (recreated=false)",
         "late reconnect cannot restore deleted or recreated session (recreated=true)",
@@ -2624,7 +2292,6 @@
       "file": "packages/ui/src/sync/sync-context.plan-lifecycle.test.ts",
       "tests": [
         "clears only the deleted session from persisted context state",
-        "hooks after 0 tests",
         "removes only the deleted session's persisted composer text and mentions"
       ],
       "flag": "outside-chain",
@@ -2670,34 +2337,6 @@
       "flag": "outside-chain",
       "family": "session-worktree-store",
       "reason": "this family's code runs with no step open: as the continuation of a call that engine code no family maps made into it (after an await or on a timer, once the passed-through call had returned), or reading its port while its module loads; mapping the caller records it as that caller's step (package C0e)"
-    },
-    {
-      "file": "packages/ui/src/components/chat/ManagedTaskReadiness.test.tsx",
-      "test": "hooks after 0 tests",
-      "flag": "outside-chain",
-      "family": "input-store",
-      "reason": "this family's code runs with no step open: as the continuation of a call that engine code no family maps made into it (after an await or on a timer, once the passed-through call had returned), or reading its port while its module loads; mapping the caller records it as that caller's step (package C0e); the file is recorded since package C11 mapped actionablePlan and sessionTitles, which its test code calls"
-    },
-    {
-      "file": "packages/ui/src/components/chat/ManagedTaskReadiness.test.tsx",
-      "test": "hooks after 0 tests",
-      "flag": "outside-chain",
-      "family": "session-creation",
-      "reason": "this family's code runs with no step open: as the continuation of a call that engine code no family maps made into it (after an await or on a timer, once the passed-through call had returned), or reading its port while its module loads; mapping the caller records it as that caller's step (package C0e); the file is recorded since package C11 mapped actionablePlan and sessionTitles, which its test code calls"
-    },
-    {
-      "file": "packages/ui/src/components/views/planSend.test.ts",
-      "test": "hooks after 0 tests",
-      "flag": "outside-chain",
-      "family": "input-store",
-      "reason": "this family's code runs with no step open: as the continuation of a call that engine code no family maps made into it (after an await or on a timer, once the passed-through call had returned), or reading its port while its module loads; mapping the caller records it as that caller's step (package C0e); the file is recorded since package C11 mapped actionablePlan and sessionTitles, which its test code calls"
-    },
-    {
-      "file": "packages/ui/src/components/views/planSend.test.ts",
-      "test": "hooks after 0 tests",
-      "flag": "outside-chain",
-      "family": "session-creation",
-      "reason": "this family's code runs with no step open: as the continuation of a call that engine code no family maps made into it (after an await or on a timer, once the passed-through call had returned), or reading its port while its module loads; mapping the caller records it as that caller's step (package C0e); the file is recorded since package C11 mapped actionablePlan and sessionTitles, which its test code calls"
     },
     {
       "file": "packages/ui/src/components/chat/ChatMessage.thinking.mounted.test.tsx",
@@ -2751,20 +2390,6 @@
       "flag": "outside-chain",
       "family": "session-selectors",
       "reason": "this family's code runs with no step open: as the continuation of a call that engine code no family maps made into it (after an await or on a timer, once the passed-through call had returned), or reading its port while its module loads; mapping the caller records it as that caller's step (package C0e); the file is recorded for this family since package C12 mapped it"
-    },
-    {
-      "file": "packages/ui/src/components/chat/queuedSend.test.ts",
-      "test": "hooks after 0 tests",
-      "flag": "outside-chain",
-      "family": "session-creation",
-      "reason": "this family's code runs with no step open: as the continuation of a call that engine code no family maps made into it (after an await or on a timer, once the passed-through call had returned), or reading its port while its module loads; mapping the caller records it as that caller's step (package C0e); the file is recorded since package C12 mapped subtask-agent and question-orphan, which its code under test calls"
-    },
-    {
-      "file": "packages/ui/src/components/chat/queuedSend.test.ts",
-      "test": "hooks after 0 tests",
-      "flag": "outside-chain",
-      "family": "input-store",
-      "reason": "this family's code runs with no step open: as the continuation of a call that engine code no family maps made into it (after an await or on a timer, once the passed-through call had returned), or reading its port while its module loads; mapping the caller records it as that caller's step (package C0e); the file is recorded since package C12 mapped subtask-agent and question-orphan, which its code under test calls"
     },
     {
       "file": "packages/ui/src/components/chat/queuedSend.test.ts",
@@ -3380,40 +3005,6 @@
       "reason": "code that is no step of this family changes its state while the test runs: engine code no family maps yet (sync-context, session actions, the session UI store, the message loader) calls one of its entries (appendNotification, markSessionViewed, reconcileSessionFailureNotifications, updateStreamingState, settleStreamingSessions) and leaves the store changed; mapping that code (research file 34, C15 and C17) makes those calls its steps (package C13)"
     },
     {
-      "file": "packages/ui/src/components/chat/ChatContainer.composer.mounted.test.tsx",
-      "test": "selected retained input replaces the empty prompt without remounting the composer",
-      "flag": "accessor",
-      "family": "primary-recovery-store",
-      "reason": "a value the case holds has an own accessor (the mounted composer's DOM objects); the recorder never calls a getter, so the case cannot carry the value (design §2.7)"
-    },
-    {
-      "file": "packages/ui/src/components/chat/ChatContainer.composer.mounted.test.tsx",
-      "tests": [
-        "same-target composer preserves text and selections across history branches without draft persistence",
-        "selected retained input replaces the empty prompt without remounting the composer"
-      ],
-      "flag": "global-defined:document",
-      "family": "primary-recovery-store",
-      "reason": "the test's DOM setup defines document and window as data properties the recorder did not wrap, so what engine code does through them is not recorded; package C0f records reads of these globals and their members when a test assigns them, not when it defines them, so recording them needs the test to assign them (a tests-only change); the file is recorded for this family since package C14 mapped it"
-    },
-    {
-      "file": "packages/ui/src/components/chat/ChatContainer.composer.mounted.test.tsx",
-      "tests": [
-        "same-target composer preserves text and selections across history branches without draft persistence",
-        "selected retained input replaces the empty prompt without remounting the composer"
-      ],
-      "flag": "global-defined:window",
-      "family": "primary-recovery-store",
-      "reason": "the test's DOM setup defines document and window as data properties the recorder did not wrap, so what engine code does through them is not recorded; package C0f records reads of these globals and their members when a test assigns them, not when it defines them, so recording them needs the test to assign them (a tests-only change); the file is recorded for this family since package C14 mapped it"
-    },
-    {
-      "file": "packages/ui/src/components/chat/ChatContainer.composer.mounted.test.tsx",
-      "test": "hooks after 0 tests",
-      "flag": "outside-chain",
-      "family": "primary-recovery-store",
-      "reason": "while the test file loads (the hooks before its first test), engine code runs with no case open: usePrimaryRecoveryStore's module loads (its zod schemas and the store are built) together with the modules that import it, so what runs is no step of any input (package C14)"
-    },
-    {
       "file": "packages/ui/src/components/chat/HostPrimaryRecovery.mounted.test.tsx",
       "tests": [
         "already-started retained input keeps session Stop separate from exact input actions",
@@ -3901,6 +3492,10 @@
     {
       "file": "packages/ui/src/components/chat/MessageList.longTurn.test.tsx",
       "reason": "it loads a family module only since package C15 made useFeatureFlagsStore a family, and it reaches that store only through the mounted MessageList: every one of its cases is unrecordable for feature-flags-store (global-defined:document and global-defined:window, its DOM setup), and five of them are unstable (the mounted tree's values in the case context differ between recordings, with the container's value table). Recording it would judge nothing and add only waivers; before C15 it was not recorded at all, so excluding it keeps every other family's cases as they were"
+    },
+    {
+      "file": "packages/ui/src/components/chat/ChatContainer.composer.mounted.test.tsx",
+      "reason": "it loads a family module only since package C14 mapped usePrimaryRecoveryStore (primary-recovery-store), and that is the only family it records; all three of its cases are unrecordable for it (the hooks as outside-chain, both tests as global-defined:document and global-defined:window, one also as accessor: its DOM helper defines document and window and the mounted composer's DOM objects carry accessors), so it judges nothing. Its first test is unstable under load (package CH1, from recordings beside a CPU load): the mounted tree sets real timers of its own (a 5,000 ms interval and a 0 ms timeout, test-origin context) and clears them when the root unmounts, and whether the 0 ms timeout fires before that clear depends on how long the render takes, so the case context reads timer.fire or timer.clear by load; a recording that hits it marks the case unstable (and so counts one unrecordable case fewer). Excluding the file loses no judged case; primary-recovery-store stays judged by the 116 cases sync-context.plan-lifecycle.test.ts and provider-stall-recovery.test.ts record"
     }
   ],
   "families": [],

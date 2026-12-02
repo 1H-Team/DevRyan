@@ -273,12 +273,16 @@ const reasonOf = (flags, status) => (flags.length ? flags.map(flagReason).join('
  */
 /**
  * The container header's `load` for `family` (container format 5, package C0f): the data port exports its module
- * graph took when it loaded, as the recorder wrote them, by port name; nothing when it lists none.
+ * graph took when it loaded, as the recorder wrote them, by port name (`portData`); and since container format 6
+ * (package CH1) the port calls it made while it loaded, in order, each with its arguments and its answer or what it
+ * threw (`calls`). Nothing when there is neither.
  */
 function loadOf(raw, family) {
   const portData = {};
   for (const name of Object.keys(raw.portData ?? {}).sort()) if (raw.portData[name].families.includes(family)) portData[name] = raw.portData[name].value;
-  return Object.keys(portData).length ? { load: { portData } } : {};
+  const calls = raw.loadCalls?.[family] ?? [];
+  const load = { ...(Object.keys(portData).length ? { portData } : {}), ...(calls.length ? { calls } : {}) };
+  return Object.keys(load).length ? { load } : {};
 }
 
 export function buildContainers({ raws, junit, root = REPOSITORY_ROOT, expectedFiles = [], families = [] }) {

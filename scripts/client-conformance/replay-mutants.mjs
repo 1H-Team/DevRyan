@@ -45,12 +45,15 @@ export const TOY_CLOSURE_COUNTS = Object.freeze({
   // The C0f fix round adds the immediates toy (answers at and past the cap, the exact generation), a zero-delay poll
   // and an api injected at a key of the transport's options, and an answer a released timer gives.
   corpus: { cases: 148, reproduced: 76, different: 0, inconclusive: 0, unrecordable: 37, 'no-reference': 0, 'not-replayable': 35 },
-  own: { cases: 28, reproduced: 24, different: 1, inconclusive: 0, unrecordable: 3, 'no-reference': 0, 'not-replayable': 0 },
+  // Package CH1: two store cases whose arguments hold weak collections (one at an injected port position), and the
+  // two cases of the load-call toy (toy-loaded), which open the family with the port calls its module made as it loaded,
+  // and a box the toy store handed out answered by a port of toy-loaded (one case of each family).
+  own: { cases: 34, reproduced: 30, different: 1, inconclusive: 0, unrecordable: 3, 'no-reference': 0, 'not-replayable': 0 },
 });
 /** Families the toy closure must report as not replayable yet, by name. */
 export const TOY_NOT_REPLAYABLE = Object.freeze(['toy-gate', 'toy-guard', 'toy-sched', 'toy-timers']);
 /** What a replay must leave uncompared, by `what` (replay-compare.mjs NOT_COMPARED): a change to the list is a decision, so it is pinned. */
-export const NOT_COMPARED_PINNED = Object.freeze(9);
+export const NOT_COMPARED_PINNED = Object.freeze(10);
 
 const toy = (name) => `toy/${name}`;
 const replayToy = 'toy/replay/toy-relay.mjs';
@@ -231,6 +234,17 @@ export const REPLAYER_PLANTS = Object.freeze([
   { name: 'c0i-fix-not-ported-partly-no-problem', origin: 'C0i fix', file: RP, anchor: '    if (refused.length < of.length) {', replacement: '    if (false) {', fails: 'judge' },
   { name: 'c0i-fix-not-ported-listed-no-problem', origin: 'C0i fix', file: RP, anchor: "    if (engineInfo?.families?.includes(family)) problems.push(", replacement: "    if (false) problems.push(", fails: 'judge' },
   { name: 'c0i-fix-not-ported-one-mode-judged', origin: 'C0i fix', file: RP, anchor: " else if (kase.outcome !== 'not-ported') inconclusive.push(", replacement: " else if (false) inconclusive.push(", fails: 'judge' },
+  // Package CH1: weak collections in a case's arguments are replayed (rebuilt empty, of their type), not refused.
+  { name: 'ch1-weak-argument-refused', origin: 'CH1', file: RC, anchor: "    const held = holdsTag(valueOf(input.args), ['promise', 'response', 'request', 'opaque', 'unencodable']);", replacement: "    const held = holdsTag(valueOf(input.args), ['promise', 'response', 'request', 'opaque', 'unencodable', 'weak']);", fails: 'closure', check: '"not-replayable":2' },
+  { name: 'ch1-weak-rebuilt-as-object', origin: 'CH1', file: 'codec.mjs', anchor: "      case 'weak': return item.type === 'WeakMap' ? new RealWeakMap() : item.type === 'WeakSet' ? new RealWeakSet() : new RealWeakRef({});", replacement: "      case 'weak': return {};", fails: 'closure', check: 'input/value' },
+  // Package CH1: port calls a family's module makes while it loads are recorded (`load.calls`) and answered by a replay.
+  { name: 'ch1-load-window-never-opens', origin: 'CH1', file: 'recorder.mjs', anchor: "        const marker = target.families.length > 0 ? [`import ${JSON.stringify(`${file}?conformance-loading`)};`] : [];", replacement: '        const marker = [];', fails: 'closure', check: 'toy-loaded' },
+  { name: 'ch1-load-answers-ignored', origin: 'CH1', file: ET, anchor: '    if (!unit.open && unit.loadCalls.length) return loadAnswer(name);\n', replacement: '', fails: 'closure', check: 'toy-loaded' },
+  { name: 'ch1-load-store-read-unrecorded', origin: 'CH1', file: 'recorder.mjs', anchor: "            if (crossing && originOf(storeNow()) !== 'engine') {", replacement: '            if (false) {', fails: 'closure', check: 'toy-loaded' },
+  // Package CH1: engine code another family handed out, answered by a port, is a port of the family it is answered to.
+  { name: 'ch1-handout-answer-not-a-port', origin: 'CH1', file: 'recorder.mjs', anchor: '    if (!plainAnswers && handedBy !== undefined && handedBy !== family) {', replacement: '    if (false) {', fails: 'closure', check: 'a box another family handed out' },
+  { name: 'ch1-handout-port-per-call', origin: 'CH1', file: 'recorder.mjs', anchor: '      let answered = apply(WeakMapGet, handedPorts, [result]);', replacement: '      let answered;', fails: 'closure', check: 'toy-loaded' },
+  { name: 'ch1-load-port-object-unlisted', origin: 'CH1', file: 'recorder.mjs', anchor: 'answered = portObject(`${name}#load${count}`, result, { families, wrapAnswers }); }', replacement: 'answered = portObject(`${name}#load${count}`, result, { wrapAnswers }); }', fails: 'closure', check: 'toy-loaded' },
 ]);
 /** The replayer plants the per-push self-test runs: those its cheap parts (compare, judge) catch, and one each of the closure and the engines. */
 export const REPLAYER_PLANT_SAMPLE = Object.freeze([

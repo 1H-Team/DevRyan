@@ -111,3 +111,28 @@ export async function loadInto(load) {
   counterStore.getState().add(value);
   return value;
 }
+
+/**
+ * Waits on what the caller's source answers (package CH1): the source is an object the caller hands in that holds a
+ * weak collection of its own (as the child store manager holds the history budget's size memo), injected as a port.
+ */
+export async function loadVia(source) {
+  const value = await source.load();
+  counterStore.getState().add(value);
+  return value;
+}
+
+/** Hands back the weak collection an argument holds, untouched (package CH1): its type and identity are what a replay compares. */
+export function memoOf(holder) {
+  return { memo: holder.memo, again: holder.memo, label: holder.label };
+}
+
+/** The box kept under `name` as a hook (package CH1): a function with the store's members, as zustand's create makes. */
+export function boxHook(name) {
+  const box = boxes.get(name);
+  const hook = () => box.getState().items;
+  hook.getState = box.getState;
+  hook.setState = box.setState;
+  hook.subscribe = box.subscribe;
+  return hook;
+}

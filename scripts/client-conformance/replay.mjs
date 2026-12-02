@@ -50,10 +50,10 @@ export const MODES = Object.freeze(['file', 'isolated']);
  * of another recording is refused, never read by rules it was not made by
  * (the group layout rests on how this recording places effects).
  */
-export const RECORDING = 9;
+export const RECORDING = 10;
 export const REPLAY_TOY_DIR = path.join(HARNESS_DIR, 'toy', 'replay');
 export const REPLAY_PORT_MAP = path.join(REPLAY_TOY_DIR, 'replay-port-map.json');
-export const REPLAY_TOYS = Object.freeze(['toy-relay.toy.mjs', 'toy-store.toy.mjs']);
+export const REPLAY_TOYS = Object.freeze(['toy-relay.toy.mjs', 'toy-store.toy.mjs', 'toy-loaded.toy.mjs']);
 /**
  * Cases of the replayer's own toys that must be recorded unrecordable with exactly this flag (fixtures, never a
  * waiver): a module no family maps that writes the toy store, its module state or a box it handed out moves what
@@ -66,8 +66,8 @@ export const REPLAY_UNRECORDABLE = Object.freeze([
   // A box the family handed out, written through the family's own reference (the recorder's listener on the handed-out store sees it).
   { file: 'toy-store.toy.mjs', name: 'a module no family maps writes a box the family handed out, through the family\'s own reference (unrecordable: handed-out-touched)', flags: ['handed-out-touched'] },
 ]);
-/** The replayer's own toy families: a pure one (C0d) and a store and timer one (C0e). */
-export const REPLAY_FAMILIES = Object.freeze(['toy-relay', 'toy-store']);
+/** The replayer's own toy families: a pure one (C0d), a store and timer one (C0e) and one that calls its ports while it loads (CH1). */
+export const REPLAY_FAMILIES = Object.freeze(['toy-relay', 'toy-store', 'toy-loaded']);
 /**
  * The replayer's own fixtures: the cases of its toy family that must not be
  * reproduced in a mode, with the check that must report them. Every other

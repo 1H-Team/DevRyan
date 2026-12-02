@@ -7,7 +7,7 @@
 // fast the machine is.
 import { describe, expect, jest, test } from 'bun:test';
 import { addFromHost, fillBox, recallFromHost, rememberFromHost } from './toy-store-host.mjs';
-import { cancel, chain, counterStore, later, laterThen, loadInto, makeBox, rememberLater, stamp, tickTwice } from './toy-store.mjs';
+import { cancel, chain, counterStore, later, laterThen, loadInto, loadVia, makeBox, memoOf, rememberLater, stamp, tickTwice } from './toy-store.mjs';
 
 const resetStore = () => counterStore.setState({ count: 0, items: [], tags: new Set() });
 
@@ -104,6 +104,24 @@ describe('toy store', () => {
   test('a later case starts from what the late step left', () => {
     expect(counterStore.getState().recall('host')).toBe('after');
     expect(counterStore.getState().count).toBe(1);
+  });
+
+  // Package CH1: an argument that holds a weak collection, at an injected port position and at a plain one.
+  test('a source handed in that holds a weak collection is a port, and what it answers settles as an input', async () => {
+    resetStore();
+    class Source {
+      constructor() { this.sizes = new WeakMap(); this.seen = new WeakSet(); }
+      load() { return Promise.resolve('via'); }
+    }
+    expect(await loadVia(new Source())).toBe('via');
+    expect(counterStore.getState().count).toBe(1);
+  });
+
+  test('a weak collection in a plain argument is handed back as itself', () => {
+    const memo = new WeakMap();
+    const result = memoOf({ memo, label: 'weak' });
+    expect(result.memo).toBe(memo);
+    expect(result.again).toBe(memo);
   });
 });
 

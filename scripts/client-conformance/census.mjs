@@ -428,8 +428,9 @@ export function runCensus({ portMap, census, containers, moduleExports, readSour
     const read = readContainer(container.text);
     const family = read.header.family;
     const record = usageOf(family);
-    // A data port export the family's module graph took when it loaded (container format 5) is used by every recorded case.
-    const loaded = Object.keys(read.header.load?.portData ?? {});
+    // A data port export the family's module graph took when it loaded (container format 5) is used by every recorded
+    // case, and so is a port it called while it loaded (container format 6, package CH1: what it took then shapes every case).
+    const loaded = [...Object.keys(read.header.load?.portData ?? {}), ...new Set((read.header.load?.calls ?? []).map((call) => call.port))];
     for (const kase of read.cases) {
       for (const name of loaded) { bump(record.ports, name, 'called'); if (kase.outcome === 'recorded') bump(record.ports, name, 'recorded'); }
       record.cases += 1;

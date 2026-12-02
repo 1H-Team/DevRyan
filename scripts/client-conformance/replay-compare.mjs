@@ -35,6 +35,7 @@ export const NOT_COMPARED = Object.freeze([
   { what: 'what a unit noted while its module loaded', why: 'no case was open (a module-level clock read, say): it is reported as a note, never charged to a case; what is noted between two cases is charged to the case before (`outside`)' },
   { what: 'bindings the engine could not make', why: 'no difference by itself: a later input that names the object then holds another one and differs by identity; reported as a note' },
   { what: 'the step\'s `now` as a value of its own', why: 'the replayer sends it; it is compared only as what the engine says it was given (an echo), and stored times are judged by the time oracle' },
+  { what: 'what a weak collection (WeakMap, WeakSet, WeakRef) holds', why: 'the codec writes one as its type only (`{"$dr":"weak","type":...}`: a weak collection cannot be enumerated, a codec limit, and the Rust runner writes it so too, package C5), so its type and its identity are compared and its content is not; a replay hands the engine an empty one of that type where the test handed it one (package CH1: the child store manager the history and the loader are constructed with holds the history budget\'s size memo): an engine that reads what one held finds nothing there, so a case whose engine depends on that content differs from its recording rather than passing, and a case is never judged on the content itself' },
   { what: 'what a timer still pending when its test ended does when it fires', why: 'whether it fires before the recording is written is decided by real time, so its firing is no step (C0e fix round, an owner decision); which timers are pending at the end, with the delay each was set with and the step that set it, is compared (`pending-timers`), and what such a timer changes is in the next case\'s entry state (seeded in file order when it differs)' },
 ]);
 
@@ -80,7 +81,8 @@ export function notReplayable(kase, family, { resolve = null } = {}) {
     if (!['call', 'new', 'get', 'timer', 'settle', 'callback'].includes(input.kind)) return { feature: `an input of kind ${input.kind}`, later: LATER.transport };
     if (input.during !== undefined && input.duringCall === undefined) return { feature: 'an input delivered inside a port call of an earlier step that the recording does not name', later: LATER.transport };
     // A port object in the test's arguments is rebuilt as that port (package C0f); a pending promise, a body or a platform object cannot be.
-    const held = holdsTag(valueOf(input.args), ['promise', 'response', 'request', 'opaque', 'unencodable', 'weak']);
+    // A weak collection can (package CH1): it is rebuilt empty, of its type, and compared by type and identity only (NOT_COMPARED).
+    const held = holdsTag(valueOf(input.args), ['promise', 'response', 'request', 'opaque', 'unencodable']);
     if (held) return { feature: `an argument holding a ${held}`, later: LATER.mocked };
     for (const item of step.effects) {
       if (['clock', 'draw', 'timer.set', 'timer.clear', 'notify', 'settled', 'set'].includes(item.kind)) continue;
@@ -101,7 +103,7 @@ export function notReplayable(kase, family, { resolve = null } = {}) {
       // A port object as the whole answer (a storage, a socket) is read and called through the port (packages C0e, C0f);
       // one inside an answer is rebuilt as that port too. A function inside an answer is the engine's own (a store's
       // action in an updater's next state, bound where the engine made it) or a port function (its node names the port).
-      const answered = holdsTag(answer, ['promise', 'response', 'request', 'opaque', 'unencodable', 'weak']);
+      const answered = holdsTag(answer, ['promise', 'response', 'request', 'opaque', 'unencodable']);
       if (answered) return { feature: `a port answer holding a ${answered}`, later: LATER.mocked };
     }
   }

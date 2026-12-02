@@ -32,7 +32,9 @@ import { hashText, stringifyTree } from './codec.mjs';
 export const FORMAT = 'devryan-client-conformance';
 // 5 (package C0f): an optional header member `load`, the inputs every case of the container shares because the
 // family's module graph took them when it loaded (`portData`: a data port export's codec tree, by port name).
-export const FORMAT_VERSION = 5;
+// 6 (package CH1): `load.calls`, the port calls that module graph made while it loaded, in order (`{port, args, answer}`
+// or `{port, args, throws}`, codec trees), which a replay answers while the family's module loads.
+export const FORMAT_VERSION = 6;
 /** The size from which a subtree or string is stored as a slice of its own. */
 export const SLICE_MIN = 1024;
 const SLICE = 'slice';

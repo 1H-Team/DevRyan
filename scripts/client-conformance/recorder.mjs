@@ -101,7 +101,10 @@ export const RAW_VERSION = 6;
 // wraps its answers is settled with the port object the engine got, on the promise the engine holds; inputs that arrive
 // together are marked so; answers that settle in their call's drain are `immediate`; the platform's own transports flag
 // `real-transport`; a signal the test aborts after handing it in flags `signal-aborted`.
-export const RECORDING_VERSION = 9;
+// 10 (package CH1): a port call a family's module graph makes while that module loads (no case open) is recorded with
+// its answer in the file's `loadCalls` (the container header's `load.calls`), never as the test's own call, so a replay
+// can open the family with those answers; what it answered with behaviour is a port from then on.
+export const RECORDING_VERSION = 10;
 /** How long the recorder's own hook that writes a file's recording may take. */
 export const WRITE_TIMEOUT_MS = 600000;
 export const LAYERS = Object.freeze(['clock', 'random', 'globals', 'mock-module', 'entries']);
@@ -1247,6 +1250,11 @@ function portFunction(name, target, { thisArg, wrapAnswers = false, families = n
     if (origin === 'port' || origin === 'harness' || isLate(store)) return invoke(args);
     if (origin === 'engine' && families && !apply(SetHas, families, [store.family])) return invoke(args); // inlined for this family
     const engine = origin === 'engine';
+    // A call made while a family that lists this port is loading its module (package CH1): one of that family's load calls.
+    if (!engine && !mocked && !isLate(store)) {
+      const loading = loadingAmong(families);
+      if (loading.length) return loadCall(loading, name, args, () => invoke(args), { families, wrapAnswers, plainAnswers, isNew });
+    }
     // A mocked module's export called with no engine chain (the test, or a component it renders, calling its own
     // stub) is no effect of any step: it records nothing and takes no copy of its arguments or answer, which on a
     // mounted test is every render's props and store state. Engine code found running there still flags its case.
@@ -1298,6 +1306,21 @@ function portFunction(name, target, { thisArg, wrapAnswers = false, families = n
       enqueue(tick);
       guard('port', () => observeSettle(held, (outcome, value) => settleStep(store, name, effect.call, outcome, value, probe)));
       return held;
+    }
+    // Engine code another family handed out (its directory store, which the test's child store manager answers the
+    // history; package CH1) is a port of this family too: what this family does with it is effects with answers, and
+    // each call is an input of the family that handed it out (a step of that family, made from the port call).
+    const handedBy = apply(WeakMapGet, handedOutBy, [result]);
+    // One port per handed-out value, named by the call that first answered it, so the engine's identity checks hold
+    // (the history compares the store getChild answers with the one ensureChild answered).
+    if (!plainAnswers && handedBy !== undefined && handedBy !== family) {
+      let answered = apply(WeakMapGet, handedPorts, [result]);
+      if (!answered) {
+        answered = typeof result === 'function' ? portFunction(`${name}#${effect.call}`, result, { families, wrapAnswers, mocked }) : portObject(`${name}#${effect.call}`, result, { wrapAnswers });
+        apply(WeakMapSet, handedPorts, [result, answered]);
+      }
+      guard('port', () => { effect.answer = ref(answered); });
+      return answered;
     }
     // A function a port answers (an unsubscribe, an unregister) is a port of its own, `<port>#<call>`: calling it is an
     // effect with an answer, never port code run as if it were the engine's (package C0f). Engine code handed back (a
@@ -1736,6 +1759,9 @@ function handOut(family, label, value, owner, whole = false) {
  */
 /** Stores (getState, setState, subscribe) a family handed the test, with the recorder's listener on them. */
 const watchedStores = new RealWeakMap();
+/** A wrapper of engine code a family handed out (engineWrapper) -> that family (package CH1). */
+const handedOutBy = new RealWeakMap();
+const handedPorts = new RealWeakMap(); // such a wrapper -> the port another family's port answered it as (package CH1)
 /**
  * A store a family hands the test (ChildStoreManager's directory stores): the recorder listens to it, so a
  * change that no step of the family makes (engine code no family maps writing to it through its own reference)
@@ -1768,6 +1794,7 @@ function engineWrapper(family, name, target, owner, parent) {
   proxy = new RealProxy(target, handler);
   if (!parent) apply(WeakMapSet, handedOut, [target, proxy]);
   apply(WeakMapSet, rawOf, [proxy, target]);
+  apply(WeakMapSet, handedOutBy, [proxy, family]);
   return proxy;
 }
 
@@ -1976,7 +2003,14 @@ function storeWrapper(family, spec, label, target, crossing) {
       if (typeof value !== 'function' || !substitutable(object, key)) return value;
       if (key === 'getState') {
         return member(key, value, () => {
-          const getter = { getState(...args) { return stateView(family, label, apply(value, this === proxy ? object : this, args)); } }.getState;
+          const getter = { getState(...args) {
+            // Another family that lists this store as a port, reading it while its own module loads (package CH1): a load call of that family, answered by the state as data.
+            if (crossing && originOf(storeNow()) !== 'engine') {
+              const loading = loadingAmong(crossing.families);
+              if (loading.length) return stateView(family, label, loadCall(loading, `${crossing.name}.getState`, args, () => apply(value, this === proxy ? object : this, args), { plainAnswers: true }));
+            }
+            return stateView(family, label, apply(value, this === proxy ? object : this, args));
+          } }.getState;
           apply(WeakMapSet, rawOf, [getter, value]);
           return getter;
         });
@@ -2114,6 +2148,49 @@ if (DISCOVER && PORT_MAP_FILE && OUT) {
 }
 
 const loadedFamilies = new RealMap(); // family -> real module namespace
+// Module load windows (package CH1): the mapped family modules whose load is running, outermost first. A facade imports a
+// marker module before the real one, so the window opens before the real module's own imports evaluate and closes when the
+// facade runs (`loaded`).
+const loadingFiles = [];
+const loadCalls = new RealMap(); // family -> [{ port, args, answer } | { port, args, throws }], codec trees, in call order
+const loadCallsOfPort = new RealMap(); // port name -> how many load calls it answered (names `<port>#load<n>`)
+/** The families of `families` (a Set; null for none) whose module is loading now. */
+function loadingAmong(families) {
+  if (loadingFiles.length === 0 || !families || !portMap) return [];
+  const out = [];
+  for (const file of loadingFiles) for (const name of portMap.modules.get(file)?.families ?? []) if (apply(SetHas, families, [name]) && !out.includes(name)) out.push(name);
+  return out;
+}
+/**
+ * A port call made while the modules of `loading` load (package CH1): it runs, and it is written, with its arguments and
+ * its answer or what it threw, to each of those families' load calls, never to a case (none is open for the family). An
+ * answer with behaviour is a port, as an engine call's is (`<port>#load<n>`), so what the family does with it in a later
+ * step is recorded (and a call of it while the module still loads is a load call too: the port keeps the families); a promise answer is written as a promise
+ * (`{"$dr":"promise"}`): no case is open to settle it, so a replay hands the module one that never settles (no product
+ * family's module awaits a port while it loads today).
+ */
+function loadCall(loading, name, args, run, { families = null, wrapAnswers = false, plainAnswers = false, isNew = false } = {}) {
+  const context = createCodecContext({ names: portNames, unwrap, unifyWrapped: true });
+  const entry = guard('load', () => ({ port: name, args: encode(listOf(args), context) }), null);
+  const keep = () => { if (entry) guard('load', () => { for (const family of loading) { if (!apply(MapHas, loadCalls, [family])) apply(MapSet, loadCalls, [family, []]); apply(MapGet, loadCalls, [family]).push(entry); } }); };
+  let result;
+  try {
+    result = run();
+  } catch (error) {
+    if (entry) guard('load', () => { entry.throws = encode(error, context); });
+    keep();
+    throw error;
+  }
+  let answered = result;
+  if (!plainAnswers && !isPromise(result) && !apply(WeakMapHas, rawOf, [result]) && !apply(WeakMapHas, portNames, [result])) {
+    const count = (apply(MapGet, loadCallsOfPort, [name]) ?? 0) + 1;
+    if (typeof result === 'function') { apply(MapSet, loadCallsOfPort, [name, count]); answered = portFunction(`${name}#load${count}`, result, { families, wrapAnswers }); }
+    else if (isNew || portLike(result) || (wrapAnswers && answerLike(result))) { apply(MapSet, loadCallsOfPort, [name, count]); answered = portObject(`${name}#load${count}`, result, { families, wrapAnswers }); }
+  }
+  if (entry) guard('load', () => { entry.answer = encode(answered, context); });
+  keep();
+  return answered;
+}
 const portData = new RealMap(); // a data port export's name -> { families that list it, its codec tree as the module exported it }
 const loadedModules = new RealMap(); // mapped module file -> real module namespace (its exports are reported for the census)
 const scannedModules = new RealMap(); // mapped module file -> the export names its source declares (Bun's scan, at load)
@@ -2131,7 +2208,10 @@ if (portMap) {
     apply(MapGet, injectedByEntry, [key]).push(item);
   }
   const api = {
+    loading(file) { loadingFiles.push(file); },
     loaded(file, namespace) {
+      const at = loadingFiles.lastIndexOf(file);
+      if (at >= 0) loadingFiles.splice(at, 1);
       apply(MapSet, loadedModules, [file, namespace]);
       for (const name of portMap.modules.get(file)?.families ?? []) apply(MapSet, loadedFamilies, [name, namespace]);
       listenToStores(file, namespace);
@@ -2166,12 +2246,14 @@ if (portMap) {
   };
   defineProperty(globalThis, API, { value: api, configurable: true, enumerable: false, writable: false });
   const files = [...portMap.modules.keys()];
-  const filter = new RegExp(`^(?:${files.map(escapeRegExp).join('|')})(?:\\?conformance-real)?$`);
+  const filter = new RegExp(`^(?:${files.map(escapeRegExp).join('|')})(?:\\?conformance-(?:real|loading))?$`);
   Bun.plugin({
     name: 'devryan-client-conformance',
     setup(build) {
       build.onLoad({ filter }, (args) => {
         const [file, query] = args.path.split('?');
+        // The marker a family module's facade imports first: its load window opens here (package CH1).
+        if (query === 'conformance-loading') return { contents: `globalThis[Symbol.for('devryan.client-conformance')].loading(${JSON.stringify(file)});`, loader: 'js' };
         const source = readFileSync(file, 'utf8');
         if (query === 'conformance-real' || !portMap.modules.has(file)) return { contents: portMap.modules.has(file) ? source + moduleStateSource(file) : source, loader: loaderFor(file) };
         const target = portMap.modules.get(file);
@@ -2179,7 +2261,8 @@ if (portMap) {
         apply(MapSet, scannedModules, [file, [...exports].sort()]);
         const real = JSON.stringify(`${file}?conformance-real`);
         const key = JSON.stringify(file);
-        const lines = [`import * as __real from ${real};`, `const __api = globalThis[Symbol.for('devryan.client-conformance')];`, `__api.loaded(${key}, __real);`, `export * from ${real};`];
+        const marker = target.families.length > 0 ? [`import ${JSON.stringify(`${file}?conformance-loading`)};`] : [];
+        const lines = [...marker, `import * as __real from ${real};`, `const __api = globalThis[Symbol.for('devryan.client-conformance')];`, `__api.loaded(${key}, __real);`, `export * from ${real};`];
         for (const name of exports) {
           const wrapped = target.entries.has(name) || target.ports.has(name) || entryOf(target, name) !== null || storeOf(target, name) !== null;
           if (name === 'default') lines.push(wrapped ? `export default __api.wrap(${key}, "default", __real.default);` : `export { default } from ${real};`);
@@ -2770,7 +2853,7 @@ afterAll(() => {
     exports: guard('exports', () => moduleExports(), {}), scanned: guard('exports', () => scannedExports(), {}),
     actions: guard('exports', () => { const out = {}; apply(MapForEach, storeActions, [(actions, file) => { out[relative(file)] = actions; }]); return out; }, {}),
     passed, unmapped: sortedTable(unmapped), callers: sortedTable(callers), portCallers: sortedTable(portCallers), noFrame: sortedTable(noFrame),
-    cases: kept.map((entry) => entry.out), values: Object.fromEntries(values), errors, unplaced, portData: Object.fromEntries(portData),
+    cases: kept.map((entry) => entry.out), values: Object.fromEntries(values), errors, unplaced, portData: Object.fromEntries(portData), loadCalls: Object.fromEntries(loadCalls),
   };
   mkdirSync(OUT, { recursive: true });
   // Never overwrite: two test files must never share a recording.

@@ -1,6 +1,6 @@
 {
   "version": 1,
-  "note": "Port map of the replayer's own toy family (package C0d): a pure family whose effects come from a microtask, two port calls in one step, hidden module state, aliasing, UTF-16 text, a draft with a clock time and a random id. Package C0e adds a store and timer family: a zustand-like store with module state beside it, timeouts, a timer that sets another, an interval its own callback clears, fake timers.",
+  "note": "Port map of the replayer's own toy family (package C0d): a pure family whose effects come from a microtask, two port calls in one step, hidden module state, aliasing, UTF-16 text, a draft with a clock time and a random id. Package C0e adds a store and timer family: a zustand-like store with module state beside it, timeouts, a timer that sets another, an interval its own callback clears, fake timers. Package CH1 adds a family that calls its ports while its module loads: a flag, a store another family owns and a storage it writes in later steps.",
   "families": [
     {
       "name": "toy-relay",
@@ -51,6 +51,42 @@
           "arg": 0,
           "name": "load",
           "reason": "the caller's loader, a port whose promise answer settles as an input"
+        },
+        {
+          "entry": "loadVia",
+          "arg": 0,
+          "name": "source",
+          "reason": "the caller's source, a port object that holds weak collections of its own (package CH1)"
+        }
+      ]
+    },
+    {
+      "name": "toy-loaded",
+      "module": "toy-loaded.mjs",
+      "allExports": true,
+      "ports": [
+        {
+          "module": "toy-loaded-host.mjs",
+          "exports": [
+            "readFlag",
+            "openStore"
+          ],
+          "reason": "the flag and the storage the module takes while it loads (package CH1)"
+        },
+        {
+          "module": "toy-store.mjs",
+          "exports": [
+            "counterStore"
+          ],
+          "reason": "the toy store, another family's store, read while the module loads (package CH1)"
+        }
+      ],
+      "injected": [
+        {
+          "entry": "sizeVia",
+          "arg": 0,
+          "name": "source",
+          "reason": "the caller's source, whose answers are boxes the toy store handed out (package CH1)"
         }
       ]
     }

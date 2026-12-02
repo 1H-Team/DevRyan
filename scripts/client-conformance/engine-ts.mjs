@@ -139,7 +139,7 @@ async function mainThread() {
 
 function workerThread() {
   // Port names outlive a case (a port the module keeps in its state is still that port in the next case), as the recorder's do.
-  const unit = { open: false, family: null, namespace: null, entries: new RealMap(), between: [], portObjects: [], cases: 0, names: new RealWeakMap(), portFunctions: new RealMap(), portStubs: new RealMap() };
+  const unit = { open: false, family: null, namespace: null, entries: new RealMap(), between: [], portObjects: [], cases: 0, names: new RealWeakMap(), portFunctions: new RealMap(), portStubs: new RealMap(), loadCalls: [], loadNext: 0, loadMismatch: null };
   let kase = null; // the open case
   let current = null; // the step whose input is being delivered or quiesced
   let activity = 0;
@@ -287,7 +287,7 @@ function workerThread() {
     const members = new RealMap();
     const stub = new RealProxy(base, {
       get(target, key, receiver) {
-        if (typeof key === 'string' && !FUNCTION_OWN.has(key) && envHolds(`${port}.${key}`)) {
+        if (typeof key === 'string' && !FUNCTION_OWN.has(key) && (envHolds(`${port}.${key}`) || loadHolds(`${port}.${key}`))) {
           if (!members.has(key)) members.set(key, portFunctionStub(`${port}.${key}`, key));
           return members.get(key);
         }
@@ -460,9 +460,40 @@ function workerThread() {
     return visit(tree);
   }
 
+  // ------------------------------------------------------------- load calls (package CH1)
+  // Whether the recording's next load call is of port `name` (a member the module is about to call while it loads).
+  const loadHolds = (name) => !unit.open && unit.loadCalls[unit.loadNext]?.port === name;
+  class LoadMismatch extends RealError {}
+  /**
+   * The recording's next load call answers a port call the module makes while it loads: its answer rebuilt (a port it
+   * names is the unit's port from then on), or what it threw. A call of another port, or one past the recording's,
+   * means this module's load is not the recorded one: the unit cannot open (open throws, the replayer's inconclusive).
+   */
+  function loadAnswer(name) {
+    const item = unit.loadCalls[unit.loadNext];
+    if (!item || item.port !== name) {
+      const error = new LoadMismatch(`while its module loaded the family called port ${name}; the recording's load call ${unit.loadNext + 1} of ${unit.loadCalls.length} is ${item ? `port ${item.port}` : 'none'}`);
+      unit.loadMismatch ??= error;
+      throw error;
+    }
+    unit.loadNext += 1;
+    noteOutside(`port ${name} while the module loaded (load call ${unit.loadNext})`);
+    activity += 1;
+    // One identity scope per load call, as the recorder writes it; no case is open, so the scope is a scratch one.
+    const saved = kase;
+    kase = { bound: new RealMap(), symbols: new RealMap(), halt: null };
+    let value;
+    try { value = rebuild(hasOwn(item, 'throws') ? item.throws : item.answer); } finally { kase = saved; }
+    if (hasOwn(item, 'throws')) throw value;
+    return value;
+  }
+
   // ------------------------------------------------------------- ports and platform sources
   function callPort(name, args, { isNew = false } = {}) {
-    // While the module loads no case is open: a port it reads then (the storage principal, a stored cache) answers as
+    // While the module loads no case is open: a port call it makes then is answered by the recording's next load call
+    // (`load.calls`, package CH1), which must name this port; a recording that holds none keeps the earlier rule below.
+    if (!unit.open && unit.loadCalls.length) return loadAnswer(name);
+    // Without load calls, a port it reads then (the storage principal, a stored cache) answers as
     // the real module does, and the read is noted (reported, not compared: replay-compare.mjs NOT_COMPARED).
     if (!unit.open && portReal.has(name)) { noteOutside(`port ${name} while the module loaded (answered by the module itself)`); return apply(portReal.get(name), undefined, args); }
     if (!current || !kase) { noteOutside(`port ${name}`); throw new ReplayHalt(`port ${name} used while no step is open`); }
@@ -547,6 +578,11 @@ function workerThread() {
         }
         // What the runtime reads on its own (an await's thenable check, conversions) is no read of the module's.
         if (key === 'then') return undefined;
+        // A method the module calls while it loads, the recording's next load call (package CH1).
+        if (loadHolds(`${name}.${key}`)) {
+          if (!methods.has(key)) methods.set(key, { [key]: function (...args) { return callPort(`${name}.${key}`, args); } }[key]);
+          return methods.get(key);
+        }
         if (!current || !kase) { noteOutside(`read ${name}.${key}`); return undefined; }
         const items = current.cg.env;
         let found = null;
@@ -835,10 +871,15 @@ function workerThread() {
     const { family, plants = [], load = null } = message;
     unit.family = family;
     unit.load = load;
+    unit.loadCalls = isArray(load?.calls) ? load.calls : [];
+    unit.loadNext = 0;
     unit.unordered = new RealSet(family.unordered ?? []);
     installPlatform();
     installLoader(family, plants);
     const namespace = await import(family.module);
+    // Every load call the recording holds was made, in order, and no other (a mismatch caught by the module is still one).
+    if (unit.loadMismatch) throw unit.loadMismatch;
+    if (unit.loadNext !== unit.loadCalls.length) throw new Error(`the recording's module made ${unit.loadCalls.length} load calls while it loaded; this engine's made ${unit.loadNext}`);
     unit.namespace = namespace;
     for (const name of objectKeys(namespace)) if (typeof namespace[name] === 'function') unit.entries.set(name, (family.entries ?? []).find((entry) => entry.export === name) ?? { export: name });
     // The engine's own listener, subscribed first as the recorder's is: every notification is an effect of the open step.
