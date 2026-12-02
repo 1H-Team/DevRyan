@@ -66,7 +66,8 @@
 //! (the caller's parts reader, an injected port) and two async functions over
 //! injected dependencies (`provider-stall-recovery`, with a module port, and
 //! `long-running-tool-recovery`), judged by their port effects, settles and
-//! `settled` effects. Nor does the `feature-flags-store` store (package C15).
+//! `settled` effects. Nor does the `feature-flags-store` store (package C15), nor `message-pagination-store` (package
+//! C16a: a vanilla store in a module binding, whose state a vector record does not carry).
 //!
 //! The six pure families of package C11, the thirteen of package C12 and
 //! `synthetic` (package C14)
@@ -215,6 +216,7 @@ const WITHOUT_VECTORS: &[&str] = &[
     "provider-stall-recovery",
     "long-running-tool-recovery",
     "feature-flags-store",
+    "message-pagination-store",
 ];
 
 /// Pure families with no vectors yet (packages C11, C12, C14): judged on the product recordings only, until the harness has

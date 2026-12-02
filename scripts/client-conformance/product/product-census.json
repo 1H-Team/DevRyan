@@ -398,6 +398,21 @@
       "family": "feature-flags-store",
       "export": "useFeatureFlagsStore.setPlanModeEnabled",
       "reason": "only mounted components read or set it (MessageList, Header, PlanView, ChatMessage), in tests that are not recorded; no recorded case calls it: a coverage gap (package C15)"
+    },
+    {
+      "family": "message-pagination-store",
+      "export": "DEFAULT_SESSION_MESSAGE_PAGINATION",
+      "reason": "a constant: no entry can exercise it (tests read it; the module's own reads of it are judged through getSessionMessagePagination and setSessionMessagePagination, which return it)"
+    },
+    {
+      "family": "message-pagination-store",
+      "export": "isSessionMessageLoadCurrent",
+      "reason": "called only inside the test's own runSessionMessageLoad tasks (test-function, unrecordable), so no recorded case exercises it; no product module calls it"
+    },
+    {
+      "family": "message-pagination-store",
+      "export": "runSessionMessageLoad",
+      "reason": "its test calls hand it a task of the test's own (test-function) under a beforeEach whose reset has no frame (no-frame), so no recorded case exercises it; no product module calls it"
     }
   ],
   "eventTypes": [],
@@ -1618,13 +1633,6 @@
     },
     {
       "file": "packages/ui/src/sync/session-ui-store.send.test.ts",
-      "test": "hooks after 0 tests",
-      "flag": "outside-chain",
-      "family": "event-pipeline",
-      "reason": "while the test file loads (the hooks before its first test), session-ui-store and the modules it imports, which no family maps, call ports of the pipeline (the API client) with no engine chain; no input of the pipeline is in it"
-    },
-    {
-      "file": "packages/ui/src/sync/session-ui-store.send.test.ts",
       "tests": [
         "Cursor draft model changes remain local until the first send",
         "Cursor first send creates one normal session with the final draft selection",
@@ -2489,13 +2497,6 @@
       "reason": "the port map inlines ensureSessionChildrenFetch (it keeps the module's promise in the caller's cache Map, which no replayer rebuilds in a later call's argument), so its .then and .catch continuations, which write that cache, run with no step open; recording them needs the harness to rebuild a promise inside an argument first (package C12 report)"
     },
     {
-      "file": "packages/ui/src/components/chat/ManagedTaskReadiness.test.tsx",
-      "test": "hooks after 0 tests",
-      "flag": "outside-chain",
-      "family": "notification-store",
-      "reason": "while the test file loads (the hooks before its first test), notification-store's module loads: it creates the store, takes its safe storage and reads the persisted completions with no case open, so what it does is no step of any input (package C13)"
-    },
-    {
       "file": "packages/ui/src/components/chat/MobileSessionStatusBar.mounted.test.tsx",
       "test": "mounted mobile indicator changes from error to completed without marking errors read",
       "flag": "global-defined:document",
@@ -2508,20 +2509,6 @@
       "flag": "global-defined:window",
       "family": "notification-store",
       "reason": "the test's DOM setup defines document and window as data properties the recorder did not wrap, so what engine code does through them is not recorded; package C0f records reads of these globals and their members when a test assigns them, not when it defines them, so recording them needs the test to assign them (a tests-only change); the file is recorded since package C13 mapped notification-store, which its component reads"
-    },
-    {
-      "file": "packages/ui/src/components/chat/MobileSessionStatusBar.mounted.test.tsx",
-      "test": "hooks after 0 tests",
-      "flag": "outside-chain",
-      "family": "notification-store",
-      "reason": "while the test file loads (the hooks before its first test), notification-store's module loads: it creates the store, takes its safe storage and reads the persisted completions with no case open, so what it does is no step of any input (package C13)"
-    },
-    {
-      "file": "packages/ui/src/components/chat/SessionCreationStatus.test.tsx",
-      "test": "hooks after 0 tests",
-      "flag": "outside-chain",
-      "family": "notification-store",
-      "reason": "while the test file loads (the hooks before its first test), notification-store's module loads: it creates the store, takes its safe storage and reads the persisted completions with no case open, so what it does is no step of any input (package C13)"
     },
     {
       "file": "packages/ui/src/components/chat/SessionFailureNotice.test.tsx",
@@ -2576,13 +2563,6 @@
       "flag": "global-defined:window",
       "family": "session-creation",
       "reason": "the test's DOM setup defines document and window as data properties the recorder did not wrap, so what engine code does through them is not recorded; package C0f records reads of these globals and their members when a test assigns them, not when it defines them, so recording them needs the test to assign them (a tests-only change); the file is recorded since package C13 mapped notification-store, which its component reads"
-    },
-    {
-      "file": "packages/ui/src/components/chat/SessionFailureNotice.test.tsx",
-      "test": "hooks after 0 tests",
-      "flag": "outside-chain",
-      "family": "notification-store",
-      "reason": "while the test file loads (the hooks before its first test), notification-store's module loads: it creates the store, takes its safe storage and reads the persisted completions with no case open, so what it does is no step of any input (package C13)"
     },
     {
       "file": "packages/ui/src/components/chat/SessionFailureNotice.test.tsx",
@@ -2596,76 +2576,6 @@
       "flag": "port-no-line",
       "family": "session-creation",
       "reason": "the test calls a port of this family itself (getStoragePrincipal or getSafeStorage, to prepare or restore the storage principal) while the family has no step in the case; the recorder cannot tell that from a closure of the family whose frame a tail call removed (package C0e)"
-    },
-    {
-      "file": "packages/ui/src/components/chat/draftAwareAgentChange.test.ts",
-      "test": "hooks after 0 tests",
-      "flag": "outside-chain",
-      "family": "notification-store",
-      "reason": "while the test file loads (the hooks before its first test), notification-store's module loads: it creates the store, takes its safe storage and reads the persisted completions with no case open, so what it does is no step of any input (package C13)"
-    },
-    {
-      "file": "packages/ui/src/components/chat/mobileLayoutRefinement.test.tsx",
-      "test": "hooks after 0 tests",
-      "flag": "outside-chain",
-      "family": "notification-store",
-      "reason": "while the test file loads (the hooks before its first test), notification-store's module loads: it creates the store, takes its safe storage and reads the persisted completions with no case open, so what it does is no step of any input (package C13)"
-    },
-    {
-      "file": "packages/ui/src/components/chat/queuedSend.test.ts",
-      "test": "hooks after 0 tests",
-      "flag": "outside-chain",
-      "family": "notification-store",
-      "reason": "while the test file loads (the hooks before its first test), notification-store's module loads: it creates the store, takes its safe storage and reads the persisted completions with no case open, so what it does is no step of any input (package C13)"
-    },
-    {
-      "file": "packages/ui/src/components/views/planSend.test.ts",
-      "test": "hooks after 0 tests",
-      "flag": "outside-chain",
-      "family": "notification-store",
-      "reason": "while the test file loads (the hooks before its first test), notification-store's module loads: it creates the store, takes its safe storage and reads the persisted completions with no case open, so what it does is no step of any input (package C13)"
-    },
-    {
-      "file": "packages/ui/src/hooks/useQueuedMessageAutoSend.plan-selection.test.tsx",
-      "test": "hooks after 0 tests",
-      "flag": "outside-chain",
-      "family": "notification-store",
-      "reason": "while the test file loads (the hooks before its first test), notification-store's module loads: it creates the store, takes its safe storage and reads the persisted completions with no case open, so what it does is no step of any input (package C13)"
-    },
-    {
-      "file": "packages/ui/src/stores/useAgentsStore.reconciliation.test.ts",
-      "test": "hooks after 0 tests",
-      "flag": "outside-chain",
-      "family": "notification-store",
-      "reason": "while the test file loads (the hooks before its first test), notification-store's module loads: it creates the store, takes its safe storage and reads the persisted completions with no case open, so what it does is no step of any input (package C13)"
-    },
-    {
-      "file": "packages/ui/src/stores/useAgentsStore.test.ts",
-      "test": "hooks after 0 tests",
-      "flag": "outside-chain",
-      "family": "notification-store",
-      "reason": "while the test file loads (the hooks before its first test), notification-store's module loads: it creates the store, takes its safe storage and reads the persisted completions with no case open, so what it does is no step of any input (package C13)"
-    },
-    {
-      "file": "packages/ui/src/stores/useConfigStore.bootstrap-status.test.ts",
-      "test": "hooks after 0 tests",
-      "flag": "outside-chain",
-      "family": "notification-store",
-      "reason": "while the test file loads (the hooks before its first test), notification-store's module loads: it creates the store, takes its safe storage and reads the persisted completions with no case open, so what it does is no step of any input (package C13)"
-    },
-    {
-      "file": "packages/ui/src/stores/useConfigStore.default-agent.test.ts",
-      "test": "hooks after 0 tests",
-      "flag": "outside-chain",
-      "family": "notification-store",
-      "reason": "while the test file loads (the hooks before its first test), notification-store's module loads: it creates the store, takes its safe storage and reads the persisted completions with no case open, so what it does is no step of any input (package C13)"
-    },
-    {
-      "file": "packages/ui/src/sync/__tests__/session-switch-resync.test.ts",
-      "test": "hooks after 0 tests",
-      "flag": "outside-chain",
-      "family": "notification-store",
-      "reason": "while the test file loads (the hooks before its first test), notification-store's module loads: it creates the store, takes its safe storage and reads the persisted completions with no case open, so what it does is no step of any input (package C13)"
     },
     {
       "file": "packages/ui/src/sync/__tests__/session-switch-resync.test.ts",
@@ -2693,76 +2603,6 @@
       "reason": "the test aborts the AbortController it handed bootstrapDirectory and releases a held answer: the bootstrap code that the abort and the release resume calls settleStreamingSessions (the bootstrap's port, this family's entry) from a continuation test code released, which is no input of this family (package C13)"
     },
     {
-      "file": "packages/ui/src/sync/context-usage-projection.test.ts",
-      "test": "hooks after 0 tests",
-      "flag": "outside-chain",
-      "family": "notification-store",
-      "reason": "while the test file loads (the hooks before its first test), notification-store's module loads: it creates the store, takes its safe storage and reads the persisted completions with no case open, so what it does is no step of any input (package C13)"
-    },
-    {
-      "file": "packages/ui/src/sync/input-subscription.mounted.test.tsx",
-      "test": "hooks after 0 tests",
-      "flag": "outside-chain",
-      "family": "notification-store",
-      "reason": "while the test file loads (the hooks before its first test), notification-store's module loads: it creates the store, takes its safe storage and reads the persisted completions with no case open, so what it does is no step of any input (package C13)"
-    },
-    {
-      "file": "packages/ui/src/sync/managed-orchestration-idle-recovery.test.ts",
-      "test": "hooks after 0 tests",
-      "flag": "outside-chain",
-      "family": "notification-store",
-      "reason": "while the test file loads (the hooks before its first test), notification-store's module loads: it creates the store, takes its safe storage and reads the persisted completions with no case open, so what it does is no step of any input (package C13)"
-    },
-    {
-      "file": "packages/ui/src/sync/notification-store.test.ts",
-      "test": "hooks after 0 tests",
-      "flag": "outside-chain",
-      "family": "notification-store",
-      "reason": "while the test file loads (the hooks before its first test), notification-store's module loads: it creates the store, takes its safe storage and reads the persisted completions with no case open, so what it does is no step of any input (package C13)"
-    },
-    {
-      "file": "packages/ui/src/sync/send-config.test.ts",
-      "test": "hooks after 0 tests",
-      "flag": "outside-chain",
-      "family": "notification-store",
-      "reason": "while the test file loads (the hooks before its first test), notification-store's module loads: it creates the store, takes its safe storage and reads the persisted completions with no case open, so what it does is no step of any input (package C13)"
-    },
-    {
-      "file": "packages/ui/src/sync/session-create-error.test.ts",
-      "test": "hooks after 0 tests",
-      "flag": "outside-chain",
-      "family": "notification-store",
-      "reason": "while the test file loads (the hooks before its first test), notification-store's module loads: it creates the store, takes its safe storage and reads the persisted completions with no case open, so what it does is no step of any input (package C13)"
-    },
-    {
-      "file": "packages/ui/src/sync/session-history.test.ts",
-      "test": "hooks after 0 tests",
-      "flag": "outside-chain",
-      "family": "notification-store",
-      "reason": "while the test file loads (the hooks before its first test), notification-store's module loads: it creates the store, takes its safe storage and reads the persisted completions with no case open, so what it does is no step of any input (package C13)"
-    },
-    {
-      "file": "packages/ui/src/sync/session-history.viewed-trim.test.ts",
-      "test": "hooks after 0 tests",
-      "flag": "outside-chain",
-      "family": "notification-store",
-      "reason": "while the test file loads (the hooks before its first test), notification-store's module loads: it creates the store, takes its safe storage and reads the persisted completions with no case open, so what it does is no step of any input (package C13)"
-    },
-    {
-      "file": "packages/ui/src/sync/session-message-loader.plan-selection.test.ts",
-      "test": "hooks after 0 tests",
-      "flag": "outside-chain",
-      "family": "notification-store",
-      "reason": "while the test file loads (the hooks before its first test), notification-store's module loads: it creates the store, takes its safe storage and reads the persisted completions with no case open, so what it does is no step of any input (package C13)"
-    },
-    {
-      "file": "packages/ui/src/sync/session-message-loader.test.ts",
-      "test": "hooks after 0 tests",
-      "flag": "outside-chain",
-      "family": "notification-store",
-      "reason": "while the test file loads (the hooks before its first test), notification-store's module loads: it creates the store, takes its safe storage and reads the persisted completions with no case open, so what it does is no step of any input (package C13)"
-    },
-    {
       "file": "packages/ui/src/sync/session-message-loader.test.ts",
       "test": "canonical hydration clears an older failure without accepting an optimistic retry",
       "flag": "state-moved",
@@ -2770,74 +2610,11 @@
       "reason": "code that is no step of this family changes its state while the test runs: engine code no family maps yet (sync-context, session actions, the session UI store, the message loader) calls one of its entries (appendNotification, markSessionViewed, reconcileSessionFailureNotifications, updateStreamingState, settleStreamingSessions) and leaves the store changed; mapping that code (research file 34, C15 and C17) makes those calls its steps (package C13)"
     },
     {
-      "file": "packages/ui/src/sync/session-message-loader.tool-output.test.ts",
-      "test": "hooks after 0 tests",
-      "flag": "outside-chain",
-      "family": "notification-store",
-      "reason": "while the test file loads (the hooks before its first test), notification-store's module loads: it creates the store, takes its safe storage and reads the persisted completions with no case open, so what it does is no step of any input (package C13)"
-    },
-    {
-      "file": "packages/ui/src/sync/session-message-records.test.ts",
-      "test": "hooks after 0 tests",
-      "flag": "outside-chain",
-      "family": "notification-store",
-      "reason": "while the test file loads (the hooks before its first test), notification-store's module loads: it creates the store, takes its safe storage and reads the persisted completions with no case open, so what it does is no step of any input (package C13)"
-    },
-    {
-      "file": "packages/ui/src/sync/session-presentation.integration.test.js",
-      "test": "hooks after 0 tests",
-      "flag": "outside-chain",
-      "family": "notification-store",
-      "reason": "while the test file loads (the hooks before its first test), notification-store's module loads: it creates the store, takes its safe storage and reads the persisted completions with no case open, so what it does is no step of any input (package C13)"
-    },
-    {
-      "file": "packages/ui/src/sync/session-ui-store.context-usage.test.ts",
-      "test": "hooks after 0 tests",
-      "flag": "outside-chain",
-      "family": "notification-store",
-      "reason": "while the test file loads (the hooks before its first test), notification-store's module loads: it creates the store, takes its safe storage and reads the persisted completions with no case open, so what it does is no step of any input (package C13)"
-    },
-    {
-      "file": "packages/ui/src/sync/session-ui-store.retention.test.ts",
-      "test": "hooks after 0 tests",
-      "flag": "outside-chain",
-      "family": "notification-store",
-      "reason": "while the test file loads (the hooks before its first test), notification-store's module loads: it creates the store, takes its safe storage and reads the persisted completions with no case open, so what it does is no step of any input (package C13)"
-    },
-    {
-      "file": "packages/ui/src/sync/session-ui-store.send.test.ts",
-      "test": "hooks after 0 tests",
-      "flag": "outside-chain",
-      "family": "notification-store",
-      "reason": "while the test file loads (the hooks before its first test), notification-store's module loads: it creates the store, takes its safe storage and reads the persisted completions with no case open, so what it does is no step of any input (package C13)"
-    },
-    {
       "file": "packages/ui/src/sync/session-ui-store.send.test.ts",
       "test": "selecting a session synchronously marks root and descendant completion notifications read",
       "flag": "state-moved",
       "family": "notification-store",
       "reason": "code that is no step of this family changes its state while the test runs: engine code no family maps yet (sync-context, session actions, the session UI store, the message loader) calls one of its entries (appendNotification, markSessionViewed, reconcileSessionFailureNotifications, updateStreamingState, settleStreamingSessions) and leaves the store changed; mapping that code (research file 34, C15 and C17) makes those calls its steps (package C13)"
-    },
-    {
-      "file": "packages/ui/src/sync/session-ui-store.stopping.test.ts",
-      "test": "hooks after 0 tests",
-      "flag": "outside-chain",
-      "family": "notification-store",
-      "reason": "while the test file loads (the hooks before its first test), notification-store's module loads: it creates the store, takes its safe storage and reads the persisted completions with no case open, so what it does is no step of any input (package C13)"
-    },
-    {
-      "file": "packages/ui/src/sync/session-ui-store.test.js",
-      "test": "hooks after 0 tests",
-      "flag": "outside-chain",
-      "family": "notification-store",
-      "reason": "while the test file loads (the hooks before its first test), notification-store's module loads: it creates the store, takes its safe storage and reads the persisted completions with no case open, so what it does is no step of any input (package C13)"
-    },
-    {
-      "file": "packages/ui/src/sync/sync-context.plan-lifecycle.test.ts",
-      "test": "hooks after 0 tests",
-      "flag": "outside-chain",
-      "family": "notification-store",
-      "reason": "while the test file loads (the hooks before its first test), notification-store's module loads: it creates the store, takes its safe storage and reads the persisted completions with no case open, so what it does is no step of any input (package C13)"
     },
     {
       "file": "packages/ui/src/sync/sync-context.plan-lifecycle.test.ts",
@@ -3466,6 +3243,56 @@
       "flag": "no-frame",
       "family": "feature-flags-store",
       "reason": "the file's beforeEach(() => useFeatureFlagsStore.getState().setSessionFastLoadEnabled(true)) is an expression body, a proper tail call with no frame, so the call could be the test's or engine code's (no-frame) (package C15)"
+    },
+    {
+      "file": "packages/ui/src/sync/message-pagination-store.test.ts",
+      "tests": [
+        "coalesces concurrent loads for the same directory and session",
+        "directory cleanup releases only that directory",
+        "preserves a session leaf for no-op and unrelated updates",
+        "session cleanup invalidates a late load without touching siblings"
+      ],
+      "flag": "no-frame",
+      "family": "message-pagination-store",
+      "reason": "the file's beforeEach(() => resetSessionMessagePaginationStoreForTest()) is an expression body, a proper tail call with no frame, so the reset could be the test's call or engine code's (no-frame); the characterization tests of package CT1 reset in their own bodies and record (package C16a)"
+    },
+    {
+      "file": "packages/ui/src/sync/message-pagination-store.test.ts",
+      "tests": [
+        "coalesces concurrent loads for the same directory and session",
+        "session cleanup invalidates a late load without touching siblings"
+      ],
+      "flag": "released",
+      "family": "message-pagination-store",
+      "reason": "the test's own task (a test function, above) resolves the promise the family's load chain waits on, so the continuation is released by test code, no input of this family (package C16a)"
+    },
+    {
+      "file": "packages/ui/src/sync/message-pagination-store.test.ts",
+      "tests": [
+        "coalesces concurrent loads for the same directory and session",
+        "directory cleanup releases only that directory",
+        "session cleanup invalidates a late load without touching siblings"
+      ],
+      "flag": "state-moved",
+      "family": "message-pagination-store",
+      "reason": "the frameless reset of the file's beforeEach is no step of the case, and it moves this family's module state (the pagination store, in-flight loads and tokens) before the case's first step; resetting in the test body (package CT1's tests) makes the reset a step (package C16a)"
+    },
+    {
+      "file": "packages/ui/src/sync/message-pagination-store.test.ts",
+      "tests": [
+        "coalesces concurrent loads for the same directory and session",
+        "session cleanup invalidates a late load without touching siblings"
+      ],
+      "flag": "test-function",
+      "family": "message-pagination-store",
+      "reason": "the test hands runSessionMessageLoad a task of its own that the port map does not declare as a port, so what the engine would do with it cannot be recorded (test-function); declaring it would make it a port of this family for every caller (package C16a)"
+    },
+    {
+      "file": "packages/ui/src/sync/message-pagination-store.test.ts",
+      "test": "session cleanup invalidates a late load without touching siblings",
+      "flag": "interleaved",
+      "family": "message-pagination-store",
+      "reason": "two inputs of the family run at once (the test's load and its cleanup while the load's task waits on the test's gate): their continuations interleave in one microtask drain, so which input an effect belongs to is decided by microtask order, which a replay does not follow (package C16a)"
     }
   ],
   "excludedFiles": [

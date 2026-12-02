@@ -77,6 +77,11 @@
 //! engine code a step handed out (a function the engine made, which runs
 //! without the unit) is called so. Their group binds are the group's.
 //!
+//! Load calls (package C16a, engine-ts.mjs `loadAnswer`): a family whose port reproduces its module's load
+//! (`Instance::loads_through_ports`) runs that load when the unit opens, its port calls (and the calls of the port
+//! objects they answered) answered by the recording's `load.calls` in order; another port, one call past the list, one
+//! fewer, or a clock, draw, read, timer or queued job while it loads fails the open.
+//!
 //! What it refuses, loudly: a family it does not implement (`open`), a
 //! family whose descriptor gives it other ports, injected ports, store or
 //! module state than its Rust port has, a planted TypeScript copy or
@@ -549,11 +554,24 @@ impl Runner {
                 drafts.insert(export, draft as usize);
             }
         }
+        let mut instance = family.open();
+        // Package C16a: a port whose module makes port calls while it loads runs that load now, answered by the
+        // recording's load calls (`load.calls`), every one of them in order and no other (engine-ts.mjs `loadAnswer`).
+        if instance.loads_through_ports() {
+            let calls = request
+                .get("load")
+                .and_then(|load| load.get("calls"))
+                .and_then(Json::as_array)
+                .unwrap_or_default();
+            if let Err(error) = run_load(&mut *instance, &port_names, calls) {
+                return fail(format!("{name}: {error}"));
+            }
+        }
         self.units.insert(
             id,
             Unit {
                 family,
-                instance: family.open(),
+                instance,
                 drafts,
                 port_names,
                 unordered,
@@ -1121,6 +1139,172 @@ impl Names<'_> {
         };
         self.wraps.iter().any(|port| port == root)
     }
+}
+
+/// Answers the port calls a module makes while it loads (package C16a; engine-ts.mjs `loadAnswer`): each must be the
+/// recording's next load call, of that port (a module port by the port map's name, or a member of a port object a load
+/// call answered); its answer rebuilt in one scratch identity scope per call, or what it threw. Anything else a load
+/// asks (a clock, a draw, a read, a timer) fails the open.
+struct LoadHost<'u> {
+    ports: &'u HashMap<String, Str>,
+    calls: &'u [Json],
+    next: usize,
+    failure: Option<String>,
+}
+
+impl LoadHost<'_> {
+    fn stop(&mut self, detail: String) -> Halted {
+        self.failure.get_or_insert(detail);
+        Halted
+    }
+
+    fn answer(&mut self, name: &Str) -> Result<Js, Halted> {
+        let wanted = String::from_utf16_lossy(name);
+        let item = self.calls.get(self.next);
+        if plant::on("runner-load-calls-unchecked") {
+            self.next += 1;
+        } else {
+            match item {
+                Some(item) if item.get("port").and_then(Json::as_str) == Some(name) => self.next += 1,
+                _ => {
+                    let recorded = item
+                        .and_then(|item| item.text("port"))
+                        .map_or_else(|| "none".to_owned(), |port| format!("port {port}"));
+                    let detail = format!(
+                        "while its module loaded the Rust port called port {wanted}; the recording's load call {} of {} is {recorded}",
+                        self.next + 1,
+                        self.calls.len()
+                    );
+                    return Err(self.stop(detail));
+                }
+            }
+        }
+        let Some(item) = item else {
+            return Err(self.stop(format!("port {wanted} while the module loaded, past the recording's load calls")));
+        };
+        let (tree, thrown) = match (item.get("throws"), item.get("answer")) {
+            (Some(tree), _) => (tree, true),
+            (None, Some(tree)) => (tree, false),
+            (None, None) => (&Json::Null, false),
+        };
+        let value = if item.get("throws").is_none() && item.get("answer").is_none() {
+            Value::Undefined
+        } else {
+            match rebuild(tree, &mut HashMap::new()) {
+                Ok(value) => value,
+                Err(error) => return Err(self.stop(format!("load call {}: {}", self.next, error.0))),
+            }
+        };
+        Ok(if thrown { Err(value) } else { Ok(value) })
+    }
+}
+
+impl Host for LoadHost<'_> {
+    fn port(&mut self, port: &str, _args: &[Value], _jobs: &mut Jobs) -> Result<Js, Halted> {
+        let Some(name) = self.ports.get(port).cloned() else {
+            return Err(self.stop(format!(
+                "the Rust port called {port} while its module loaded, which the port map does not give it"
+            )));
+        };
+        self.answer(&name)
+    }
+
+    fn draw(&mut self, source: &str) -> Result<Value, Halted> {
+        Err(self.stop(format!("a draw of {source} while the module loaded, which no recording answers")))
+    }
+
+    fn port_object(&mut self, export: &str) -> Result<Value, Halted> {
+        Err(self.stop(format!("the port object {export} while the module loaded")))
+    }
+
+    fn port_member(&mut self, port: &Str, key: &Str) -> Result<Value, Halted> {
+        // A member the module calls next is the port function `<port>.<key>` (its call is the load call); a read of a
+        // member is no load call the recorder writes.
+        let function: Str = [&port[..], &[u16::from(b'.')], &key[..]].concat().into();
+        if self.next >= self.calls.len() && !plant::on("runner-load-calls-unchecked") {
+            let detail = format!(
+                "the module used {} while it loaded, past the recording's {} load calls",
+                String::from_utf16_lossy(&function),
+                self.calls.len()
+            );
+            return Err(self.stop(detail));
+        }
+        if self.calls.get(self.next).and_then(|item| item.get("port")).and_then(Json::as_str) == Some(&function) {
+            return Ok(Value::Object(Obj::new(
+                Kind::Function {
+                    name: key.clone(),
+                    port: Some(function),
+                },
+                Props::default(),
+            )));
+        }
+        Err(self.stop(format!(
+            "a read of {}.{} while the module loaded, which is no load call of the recording",
+            String::from_utf16_lossy(port),
+            String::from_utf16_lossy(key)
+        )))
+    }
+
+    fn call_port(&mut self, port: &Str, _args: &[Value], _jobs: &mut Jobs) -> Result<Js, Halted> {
+        self.answer(port)
+    }
+
+    fn refuse(&mut self, detail: String) -> Halted {
+        self.stop(detail)
+    }
+
+    fn injected(&mut self, _function: &Obj) -> Option<Str> {
+        None
+    }
+
+    fn clock(&mut self, source: &str, _now: Option<f64>) -> Result<Value, Halted> {
+        Err(self.stop(format!("a {source} read while the module loaded, which no recording answers")))
+    }
+
+    fn notify(&mut self, _state: &Value, _previous: &Value) -> Result<(), Halted> {
+        Err(self.stop("a store notification while the module loaded".into()))
+    }
+
+    fn set_timer(&mut self, _callback: &Value, _args: &[Value], _delay: &Value, _repeat: bool) -> Result<Value, Halted> {
+        Err(self.stop("a timer set while the module loaded".into()))
+    }
+
+    fn clear_timer(&mut self, _handle: &Value) -> Result<(), Halted> {
+        Err(self.stop("a timer cleared while the module loaded".into()))
+    }
+}
+
+/// Runs a unit's load against the recording's load calls (package C16a): every call made in order, none left over, no
+/// job left queued; else why the unit cannot open.
+fn run_load(instance: &mut dyn Instance, ports: &HashMap<String, Str>, calls: &[Json]) -> Result<(), String> {
+    let mut host = LoadHost {
+        ports,
+        calls,
+        next: 0,
+        failure: None,
+    };
+    let mut jobs = Jobs::default();
+    let result = {
+        let mut ctx = Ctx::new(None, &mut host, &mut jobs);
+        instance.load(&mut ctx)
+    };
+    if let Some(failure) = host.failure {
+        return Err(failure);
+    }
+    if let Err(thrown) = result {
+        return Err(format!("the module's load threw {}", describe(&thrown)));
+    }
+    if !jobs.idle() {
+        return Err("the module's load queued a job, which no recording runs".into());
+    }
+    if host.next != calls.len() && !plant::on("runner-load-calls-unchecked") {
+        return Err(format!(
+            "the recording's module made {} load calls while it loaded; the Rust port made {}",
+            calls.len(),
+            host.next
+        ));
+    }
+    Ok(())
 }
 
 /// Answers a family's observables from the group's env (the context's host).

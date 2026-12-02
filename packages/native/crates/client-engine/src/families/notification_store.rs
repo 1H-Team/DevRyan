@@ -4,32 +4,39 @@
 //! generation sessions are another module's state (a port). Inlined: actionablePlan's maintenance predicates,
 //! message-order's chronology, session-failure's classification.
 //!
-//! Storage: the module takes its safe storage once, when it loads (`getSafeStorage()`, no case open, so no port), reads
-//! the persisted completions from it then (the initial list) and writes the list back after each change inside a
-//! `try`. The storage is read nowhere else, so what the module writes there is no observable of any step: the port
-//! keeps no storage, and the only observable of a write, the clock read of its prune, is reproduced. The initial list
-//! is empty (a module loaded with nothing persisted); every replayed case starts from a seed.
+//! Storage (package C16a): the module takes its safe storage once, while it loads (`getSafeStorage()`, an `atLoad`
+//! port: a load call), and reads the persisted completions from it then (the initial list; a load call of the
+//! storage's `getItem`). After each change it writes the list back inside a `try`: `removeItem` or `setItem` with the
+//! list as JSON, port calls on that storage (effects of the step). A persisted list found at load would be pruned by
+//! the clock with no case open, which no recording answers: the unit refuses it (the open fails). Every replayed case
+//! starts from a seed.
 
 use crate::ctx::Ctx;
-use crate::js::{Js, Kind, Obj, Props, Proto, Str, Value, error, get, get_value_key_opt, iterate, s, spread_into, strict_equals, to_property_key, truthy};
+use crate::js::{
+    Js, Kind, Obj, Props, Proto, Str, Value, error, get, get_value_key_opt, iterate, json_stringify, s, spread_into, strict_equals, to_property_key, truthy,
+};
 use crate::plant;
 
 use super::actionable_plan::{has_plan_implementation_request_part, is_plan_mode_instruction_part, is_plan_selection_maintenance_message};
 use super::message_order::{array_items, compare_messages_chronologically, has_holes, present_items};
 use super::projection::{greater_or_equal, numeric};
-use super::session_failure::describe_session_failure;
+use super::session_failure::{describe_session_failure, session_failure_retry_at};
 use super::store::{Callable, Core, StoreFamily, Unit, map_get_opt, map_set, new_map, new_set, read, record, set_add, set_has};
 
 const MAX_NOTIFICATIONS: usize = 500;
 const NOTIFICATION_TTL_MS: f64 = 1000.0 * 60.0 * 60.0 * 24.0 * 30.0;
+const COMPLETION_NOTIFICATION_STORAGE_KEY: &str = "devryan:notification-completions:v1";
 
-/// The port of the Git generation sessions (`lib/git/gitGenerationSessions.ts`).
-pub const PORTS: &[&str] = &["isGitGenerationSession"];
+/// The port of the Git generation sessions (`lib/git/gitGenerationSessions.ts`) and the safe storage
+/// (`stores/utils/safeStorage.ts`, called only while the module loads).
+pub const PORTS: &[&str] = &["isGitGenerationSession", "getSafeStorage"];
 
-/// The module: the failure memo beside the store.
+/// The module: the failure memo beside the store, and the storage it took when it loaded.
 pub struct NotificationStore {
     failure_index_list: Value,
     unresolved_failure_sessions: Value,
+    /// `notificationStorage`: the port object the load call answered (`undefined` until the module loaded).
+    storage: Value,
 }
 
 const ACTIONS: &[&str] = &[
@@ -145,21 +152,55 @@ fn build_index(list: &[Value]) -> Js<Value> {
     Ok(record(&[("session", session), ("project", project)]))
 }
 
-/// `persistCompletionNotifications(list)`: inside `try`, the questions filtered out and the rest pruned (a clock
-/// read); the write to the module's own storage is no observable (module doc), and what throws is swallowed.
-fn persist(ctx: &mut Ctx<'_>, list: &[Value]) -> Js<()> {
-    let mut kept = Vec::new();
-    for notification in list {
-        match get(notification, "type", "notification.type") {
-            Ok(kind) if kind.is_str("question") => {}
-            Ok(_) => kept.push(notification.clone()),
-            Err(_) => return Ok(()),
+/// `storedFailure(error, time)`: `{ ...describeSessionFailure(error), ...(retryAt === undefined ? {} : { retryAt }) }`.
+fn stored_failure(error: &Value, time: &Value) -> Js {
+    let retry_at = session_failure_retry_at(error, time)?;
+    let (code, message) = describe_session_failure(error)?;
+    let mut members = vec![("code", Value::str(&code)), ("message", Value::str(&message))];
+    if !matches!(retry_at, Value::Undefined) && !plant::on("notification-persist-retry-dropped") {
+        members.push(("retryAt", retry_at));
+    }
+    Ok(record(&members))
+}
+
+/// `persistCompletionNotifications(list)`: inside `try`, the questions filtered out, the rest pruned (a clock read)
+/// and each error's failure reduced to its stored form; none left: `removeItem(key)`, else `setItem(key, JSON)` on the
+/// module's storage (port effects). What throws is swallowed; a halt unwinds.
+fn persist(ctx: &mut Ctx<'_>, storage: &Value, list: &[Value]) -> Js<()> {
+    let attempt = |ctx: &mut Ctx<'_>| -> Js<()> {
+        let mut kept = Vec::new();
+        for notification in list {
+            if !get(notification, "type", "notification.type")?.is_str("question") || plant::on("notification-persist-question-kept") {
+                kept.push(notification.clone());
+            }
         }
-    }
-    if plant::on("notification-persist-unpruned") {
-        return Ok(());
-    }
-    match prune_notifications(ctx, &kept) {
+        let pruned = if plant::on("notification-persist-unpruned") {
+            kept
+        } else {
+            prune_notifications(ctx, &kept)?
+        };
+        let mut completions = Vec::with_capacity(pruned.len());
+        for notification in &pruned {
+            if get(notification, "type", "notification.type")?.is_str("error") && !plant::on("notification-persist-failure-raw") {
+                let error = get(notification, "error", "notification.error")?;
+                let time = get(notification, "time", "notification.time")?;
+                completions.push(with_member(notification, "error", stored_failure(&error, &time)?));
+            } else {
+                completions.push(notification.clone());
+            }
+        }
+        let key = Value::str(COMPLETION_NOTIFICATION_STORAGE_KEY);
+        if completions.is_empty() && !plant::on("notification-persist-empty-written") {
+            let remove = ctx.member(storage, "removeItem", "notificationStorage.removeItem")?;
+            ctx.call(&remove, &[key], "notificationStorage.removeItem")?;
+            return Ok(());
+        }
+        let text = json_stringify(&Value::Object(Obj::array(completions)))?.map_or(Value::Undefined, Value::String);
+        let set_item = ctx.member(storage, "setItem", "notificationStorage.setItem")?;
+        ctx.call(&set_item, &[key, text], "notificationStorage.setItem")?;
+        Ok(())
+    };
+    match attempt(ctx) {
         Err(thrown) if ctx.halted() => Err(thrown),
         _ => Ok(()),
     }
@@ -170,7 +211,8 @@ fn commit(unit: &mut Unit<NotificationStore>, ctx: &mut Ctx<'_>, next: Vec<Value
     let index = build_index(&next)?;
     let list = Value::Object(Obj::array(next.clone()));
     unit.core.set(ctx, record(&[("list", list), ("index", index)]), &Value::Undefined)?;
-    persist(ctx, &next)
+    let storage = unit.family.storage.clone();
+    persist(ctx, &storage, &next)
 }
 
 /// `notification.messageId ?? (notification.type === "error" ? notification.failedUserMessageId : undefined)`.
@@ -554,6 +596,27 @@ impl StoreFamily for NotificationStore {
         NotificationStore {
             failure_index_list: Value::Undefined,
             unresolved_failure_sessions: new_set(),
+            storage: Value::Undefined,
+        }
+    }
+
+    const LOADS_THROUGH_PORTS: bool = true;
+
+    /// `const notificationStorage = getSafeStorage()`, then `readPersistedCompletionNotifications()`: inside `try`, the
+    /// storage's `getItem(key)`; nothing stored (or a throw) leaves the list empty. A stored list would be parsed and
+    /// pruned by the clock while no case is open, which no recording answers: refused.
+    fn loaded(unit: &mut Unit<Self>, ctx: &mut Ctx<'_>) -> Js<()> {
+        let storage = ctx.port("getSafeStorage", &[])?;
+        unit.family.storage = storage.clone();
+        let read = |ctx: &mut Ctx<'_>| -> Js {
+            let get_item = ctx.member(&storage, "getItem", "notificationStorage.getItem")?;
+            ctx.call(&get_item, &[Value::str(COMPLETION_NOTIFICATION_STORAGE_KEY)], "notificationStorage.getItem")
+        };
+        match read(ctx) {
+            Err(thrown) if ctx.halted() => Err(thrown),
+            Err(_) => Ok(()),
+            Ok(raw) if !truthy(&raw) => Ok(()),
+            Ok(_) => Err(ctx.refuse("a persisted notification list while the module loads, which its prune reads the clock for with no case open".into())),
         }
     }
 

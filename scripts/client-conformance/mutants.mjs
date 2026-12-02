@@ -284,7 +284,7 @@ export const PLANTED = Object.freeze([
   { name: 'fix3-b1-getters-raw', toys: ['toy-gate.toy.mjs'], origin: 'fix 3 B1: a getter the test reads is an input', file: R, tool: 'corpus', expect: { case: toyCase('a getter the test reads'), check: 'flags' },
     anchor: "    return callEntry(family, HANDED_OUT_GET, label, descriptor.get, object, [], undefined, null);", replacement: '    return reflectGet(object, key);' },
   { name: 'fix3-b1-port-calls-unflagged', toys: ['toy-unrecordable.toy.mjs'], origin: 'fix 3 B1: a family\'s port called outside a chain is flagged', file: R, tool: 'corpus', expect: { case: toyCase('engine code deep inside returned data'), check: 'flags' },
-    anchor: '    if (!engine && families) flagOutside(families, name);', replacement: '' },
+    anchor: '    if (!engine && families) flagOutside(withoutAtLoad(families, atLoad), name);', replacement: '' },
   { name: 'fix3-b1-unwrappable-unflagged', toys: ['toy-unrecordable.toy.mjs'], origin: 'fix 3 B1: engine code that cannot be wrapped is flagged', file: R, tool: 'corpus', expect: { case: toyCase('a member of a frozen object'), check: 'flags' },
     anchor: "current.flags.add('unwrappable');", replacement: '{}' },
   { name: 'fix3-s1-expiry-unflagged', toys: ['toy-unrecordable.toy.mjs'], origin: 'fix 3 S1: a chain that wakes after its window expired is flagged', file: R, tool: 'corpus', expect: { case: toyCase('more than 64 silent generations'), check: 'flags' },

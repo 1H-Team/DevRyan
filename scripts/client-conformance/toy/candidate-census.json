@@ -4,11 +4,11 @@
   "judged": {
     "toy-clock": {"cases": 26, "exports": ["later", "online", "ping", "readClock", "roll"], "ports": [], "events": []},
     "toy-flow": {"cases": 7, "exports": ["createFlow"], "ports": ["module:scripts/client-conformance/toy/toy-guard.mjs#guard"], "events": []},
-    "toy-loaded": {"cases": 3, "exports": ["recall", "remember", "sizeVia"], "ports": ["module:scripts/client-conformance/toy/replay/toy-loaded-host.mjs#openStore", "module:scripts/client-conformance/toy/replay/toy-loaded-host.mjs#readFlag", "module:scripts/client-conformance/toy/replay/toy-store.mjs#counterStore"], "events": []},
+    "toy-loaded": {"cases": 4, "exports": ["recall", "remember", "sizeVia"], "ports": ["module:scripts/client-conformance/toy/replay/toy-loaded-host.mjs#openStore", "module:scripts/client-conformance/toy/replay/toy-loaded-host.mjs#readFlag", "module:scripts/client-conformance/toy/replay/toy-store.mjs#counterStore"], "events": []},
     "toy-reducer": {"cases": 15, "exports": ["applyEvent", "createState"], "ports": [], "events": ["fail", "message.added", "message.hidden", "probe", "session.created", "status"]},
     "toy-relay": {"cases": 9, "exports": ["ids", "label", "note", "pair", "relay", "settle", "share", "stamp", "tally"], "ports": ["module:scripts/client-conformance/toy/toy-log.mjs#log"], "events": []},
     "toy-sched": {"cases": 1, "exports": ["visit"], "ports": [], "events": []},
-    "toy-store": {"cases": 18, "exports": ["boxHook", "cancel", "chain", "counterStore", "counterStore.add", "counterStore.keep", "counterStore.persist", "counterStore.recall", "counterStore.remember", "counterStore.setState", "counterStore.subscribe", "counterStore.tag", "later", "laterThen", "loadInto", "loadVia", "makeBox", "memoOf", "rememberLater", "stamp", "tickTwice"], "ports": ["module:scripts/client-conformance/toy/toy-log.mjs#log"], "events": []},
+    "toy-store": {"cases": 20, "exports": ["boxHook", "cancel", "chain", "counterStore", "counterStore.add", "counterStore.keep", "counterStore.persist", "counterStore.recall", "counterStore.remember", "counterStore.setState", "counterStore.subscribe", "counterStore.tag", "later", "laterThen", "loadInto", "loadVia", "makeBox", "memoOf", "rememberLater", "shelfForTest", "shelve", "stamp", "tickTwice"], "ports": ["module:scripts/client-conformance/toy/toy-log.mjs#log"], "events": []},
     "toy-transport": {"cases": 27, "exports": ["connect"], "ports": ["module:scripts/client-conformance/toy/toy-log.mjs#log", "module:scripts/client-conformance/toy/toy-log.mjs#logSession"], "events": []}
   },
   "items": [

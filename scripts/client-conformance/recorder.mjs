@@ -737,6 +737,13 @@ function checkOutside() {
   current.flags.add('outside-chain');
   for (const name of found) familyRecord(name);
 }
+/** `families` less those that list the port `atLoad` (package C16a). */
+function withoutAtLoad(families, atLoad) {
+  if (!atLoad || atLoad.size === 0) return families;
+  const out = new RealSet();
+  apply(SetForEach, families, [(name) => { if (!apply(SetHas, atLoad, [name])) apply(SetAdd, out, [name]); }]);
+  return out;
+}
 /** A family's port used with no engine chain running (see above). `port` is its name. */
 function flagOutside(families, port) {
   const passing = originOf(storeNow()) === 'passthrough';
@@ -1237,7 +1244,7 @@ const portFunctions = new RealWeakMap(); // target -> Map(name -> wrapper)
  * an export of a module the test mocked (the mock-module layer), whose calls
  * with no engine chain record nothing (see there).
  */
-function portFunction(name, target, { thisArg, wrapAnswers = false, families = null, mocked = false, plainAnswers = false, realTransport = false } = {}) {
+function portFunction(name, target, { thisArg, wrapAnswers = false, families = null, mocked = false, plainAnswers = false, realTransport = false, atLoad = null } = {}) {
   let byName = apply(WeakMapGet, portFunctions, [target]);
   if (!byName) { byName = new RealMap(); apply(WeakMapSet, portFunctions, [target, byName]); }
   const cacheKey = thisArg === undefined ? name : null;
@@ -1259,7 +1266,9 @@ function portFunction(name, target, { thisArg, wrapAnswers = false, families = n
     // stub) is no effect of any step: it records nothing and takes no copy of its arguments or answer, which on a
     // mounted test is every render's props and store state. Engine code found running there still flags its case.
     if (!engine && mocked) { checkOutside(); return invoke(args); }
-    if (!engine && families) flagOutside(families, name);
+    // A family that lists the port `atLoad` (package C16a) calls it only while its module loads: another call by code
+    // that is no engine chain (the test reading back the storage the module took) is no use of that family's port.
+    if (!engine && families) flagOutside(withoutAtLoad(families, atLoad), name);
     // The platform's own WebSocket, EventSource or fetch (no test fake): what it answers comes from the network stack at
     // real times (a refused connection's error and close, a response), which no rule of the recorder orders (C0f).
     if (engine && realTransport) guard('port', () => familyRecord(store.family, store.case).flags.add('real-transport'));
@@ -1691,6 +1700,7 @@ function wrapEntry(family, spec, label, target, crossing) {
 // the object itself, so brand checks hold. What came from the test (its
 // arguments, a port's answers) is never handed out as engine code.
 const handedOut = new RealWeakMap(); // target -> its wrapper
+const handedIn = new RealWeakMap(); // a top-level wrapper -> the case it was handed out in (package C16a)
 const HANDED_OUT = Object.freeze({ handedOut: true });
 const HANDED_OUT_GET = Object.freeze({ input: 'get', handedOut: true });
 const foreign = new RealWeakMap(); // value the test or a port supplied -> true
@@ -1747,7 +1757,9 @@ function carriesCode(value, depth = 1) {
 function handOut(family, label, value, owner, whole = false) {
   if (value === null || (typeof value !== 'object' && typeof value !== 'function')) return value;
   const known = apply(WeakMapGet, handedOut, [value]);
-  if (known) return known;
+  // One wrapper per case (package C16a): a value handed out again in a later case (a module's singleton, the
+  // vanilla store a test getter hands out) is named again in that case, so a replay of the case alone can bind it.
+  if (known && apply(WeakMapGet, handedIn, [known]) === owner) return known;
   if (apply(WeakMapHas, rawOf, [value]) || apply(WeakMapHas, portNames, [value]) || apply(WeakMapHas, foreign, [value])) return value;
   if (typeof value === 'object' && (isPromise(value) || !(whole || carriesCode(value)))) return value;
   return guard('hand-out', () => engineWrapper(family, `${label}#${(familyRecord(family, owner).objects += 1)}`, value, owner, null), value);
@@ -1792,7 +1804,7 @@ function engineWrapper(family, name, target, owner, parent) {
     handler.construct = (fn, args, newTarget) => (newTarget === proxy ? callEntry(family, spec, name, fn, undefined, args, fn, null) : construct(fn, args, newTarget));
   }
   proxy = new RealProxy(target, handler);
-  if (!parent) apply(WeakMapSet, handedOut, [target, proxy]);
+  if (!parent) { apply(WeakMapSet, handedOut, [target, proxy]); apply(WeakMapSet, handedIn, [proxy, owner]); }
   apply(WeakMapSet, rawOf, [proxy, target]);
   apply(WeakMapSet, handedOutBy, [proxy, family]);
   return proxy;
@@ -1882,6 +1894,11 @@ function familyState(name) {
       const read = apply(MapGet, moduleStates, [family.module]);
       if (!read) throw new RealError(`the module state of ${name} was never registered: did its module load through the facade?`);
       out.module = read();
+      // A binding that holds a vanilla store (`moduleState.stores`, package C16a) is its state.
+      for (const binding of family.moduleState.stores ?? []) {
+        const store = out.module[binding];
+        out.module[binding] = store !== null && store !== undefined && typeof store.getState === 'function' ? store.getState() : undefined;
+      }
     }
     return out;
   });
@@ -2234,7 +2251,7 @@ if (portMap) {
         const spec = { ...entry.spec, injected: apply(MapGet, injectedByEntry, [`${entry.family}:${exportName}`]) };
         return wrapEntry(entry.family, spec, exportName, value, crossing);
       }
-      if (port && typeof value === 'function') return portFunction(port.name, value, { families: crossing.families, wrapAnswers: crossing.wrapAnswers });
+      if (port && typeof value === 'function') return portFunction(port.name, value, { families: crossing.families, wrapAnswers: crossing.wrapAnswers, atLoad: new RealSet(port.atLoad ?? []) });
       // A namespace of methods (syncDebug: { pipeline: { flush } }) has behaviour one level down: a port object too (C0f).
       if (port && (portLike(value) || answerLike(value))) return portObject(port.name, value, { families: crossing.families, wrapAnswers: crossing.wrapAnswers });
       // A port export that is data (a client id the module drew when it loaded) is an input of every case: its value

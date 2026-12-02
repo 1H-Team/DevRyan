@@ -7,8 +7,9 @@
 // timeout, a timeout whose callback sets another, an interval its own callback
 // clears, a clear by the caller, and a clock read. It also hands out stores of
 // its own (boxes, kept in a module Map), and waits on a loader the caller hands
-// in (a promise answer that may settle after the test ended). Product code
-// never imports it.
+// in (a promise answer that may settle after the test ended). Package C16a
+// adds a vanilla store held in a module binding, which a test getter hands out.
+// Product code never imports it.
 import { log } from '../toy-log.mjs';
 
 function createStore(initializer) {
@@ -34,6 +35,9 @@ function createStore(initializer) {
 const remembered = new Map();
 const boxes = new Map();
 let ticks = 0;
+// A vanilla store held in a module binding, as message-pagination-store holds its pagination (package C16a): its state is
+// the family's (`moduleState.stores`), and a test getter hands the store itself out.
+const shelf = createStore(() => ({ items: [] }));
 
 export const counterStore = createStore((set, get) => ({
   count: 0,
@@ -135,4 +139,15 @@ export function boxHook(name) {
   hook.setState = box.setState;
   hook.subscribe = box.subscribe;
   return hook;
+}
+
+/** Puts an item on the shelf, the vanilla store in a module binding (package C16a); answers how many it holds. */
+export function shelve(item) {
+  shelf.setState((state) => ({ items: [...state.items, item] }));
+  return shelf.getState().items.length;
+}
+
+/** Hands the shelf store itself out, the same object in every case, as a test getter of a module's store does. */
+export function shelfForTest() {
+  return shelf;
 }

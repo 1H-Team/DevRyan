@@ -7,7 +7,7 @@
 // fast the machine is.
 import { describe, expect, jest, test } from 'bun:test';
 import { addFromHost, fillBox, recallFromHost, rememberFromHost } from './toy-store-host.mjs';
-import { cancel, chain, counterStore, later, laterThen, loadInto, loadVia, makeBox, memoOf, rememberLater, stamp, tickTwice } from './toy-store.mjs';
+import { cancel, chain, counterStore, later, laterThen, loadInto, loadVia, makeBox, memoOf, rememberLater, shelfForTest, shelve, stamp, tickTwice } from './toy-store.mjs';
 
 const resetStore = () => counterStore.setState({ count: 0, items: [], tags: new Set() });
 
@@ -149,6 +149,16 @@ describe('toy timers', () => {
 
   test('a later case starts from the module state the pending timer left (seeded in file order too)', () => {
     expect(counterStore.getState().recall('pending')).toBe('fired');
+  });
+
+  test('a vanilla store in a module binding is the family state, read through getState and seeded (package C16a)', () => {
+    expect(shelve('a')).toBe(1);
+    expect(shelfForTest().getState().items).toEqual(['a']);
+  });
+
+  test('the store a test getter hands out again in a later case is named in that case (package C16a)', () => {
+    expect(shelve('b')).toBe(2);
+    expect(shelfForTest().getState().items).toEqual(['a', 'b']);
   });
 
   test('a clear of a timer the test set itself names its handle, not a timer of the family', () => {

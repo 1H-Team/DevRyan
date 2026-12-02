@@ -510,6 +510,11 @@ pub const PLANTS: &[Plant] = &[
         "a port object's member read is answered but not reported as an effect",
     ),
     plant("runner-read-identity-lost", "runner", "a read's value is rebuilt outside the case's identities"),
+    plant(
+        "runner-load-calls-unchecked",
+        "runner",
+        "a load call is answered by the recording's next one whatever port it names, and a short load passes",
+    ),
     // The toys (src/toys.rs): what the runner does with port calls, continuations and module state, planted.
     plant("toy-relay-settle-one-hop-early", "toy-relay", "the settle chain logs one job early"),
     plant("toy-relay-tally-stateless", "toy-relay", "the call counter is not kept between calls"),
@@ -2753,7 +2758,27 @@ pub const PLANTS: &[Plant] = &[
         "notification-store",
         "a resolved error still counts as an error",
     ),
-    plant("notification-persist-unpruned", "notification-store", "persisting reads no clock"),
+    plant(
+        "notification-persist-unpruned",
+        "notification-store",
+        "persisting reads no clock and writes the list unpruned",
+    ),
+    plant(
+        "notification-persist-retry-dropped",
+        "notification-store",
+        "a stored failure loses its retry time",
+    ),
+    plant(
+        "notification-persist-empty-written",
+        "notification-store",
+        "an empty list is written as [] instead of removed",
+    ),
+    plant("notification-persist-question-kept", "notification-store", "questions are persisted too"),
+    plant(
+        "notification-persist-failure-raw",
+        "notification-store",
+        "an error is persisted with its failure as given",
+    ),
     plant("notification-duplicates-kept", "notification-store", "a duplicate attempt is appended"),
     plant(
         "notification-error-code-ignored",
@@ -2839,6 +2864,61 @@ pub const PLANTS: &[Plant] = &[
         "session-prefetch-cache-reset-keeps-counter",
         "session-prefetch-cache",
         "the reset keeps the revision counter",
+    ),
+    plant(
+        "message-pagination-backslash-kept",
+        "message-pagination-store",
+        "backslashes stay in the directory key",
+    ),
+    plant(
+        "message-pagination-trailing-slash-kept",
+        "message-pagination-store",
+        "trailing slashes stay in the directory key",
+    ),
+    plant(
+        "message-pagination-key-unseparated",
+        "message-pagination-store",
+        "the key joins directory and session with no newline",
+    ),
+    plant(
+        "message-pagination-equal-ignores-cursor",
+        "message-pagination-store",
+        "a patch that changes only the cursor is a no-op",
+    ),
+    plant(
+        "message-pagination-no-op-written",
+        "message-pagination-store",
+        "a patch that changes nothing is written",
+    ),
+    plant(
+        "message-pagination-empty-id-cleared",
+        "message-pagination-store",
+        "an empty session id is cleared too",
+    ),
+    plant(
+        "message-pagination-clear-keeps-token",
+        "message-pagination-store",
+        "a cleared session keeps its load token",
+    ),
+    plant(
+        "message-pagination-clear-always-fresh",
+        "message-pagination-store",
+        "clearing nothing stored still writes a fresh state",
+    ),
+    plant(
+        "message-pagination-prefix-unbounded",
+        "message-pagination-store",
+        "a directory clear takes every key it prefixes",
+    ),
+    plant(
+        "message-pagination-reset-keeps-token",
+        "message-pagination-store",
+        "the test reset keeps the token counter",
+    ),
+    plant(
+        "message-pagination-load-always-current",
+        "message-pagination-store",
+        "every load token is current",
     ),
     plant(
         "primary-recovery-absent-optional-kept",
@@ -3117,6 +3197,7 @@ mod tests {
         ("pending-part-deltas", include_str!("families/pending_part_deltas.rs")),
         ("notification-store", include_str!("families/notification_store.rs")),
         ("session-prefetch-cache", include_str!("families/session_prefetch_cache.rs")),
+        ("message-pagination-store", include_str!("families/message_pagination_store.rs")),
         ("primary-recovery-store", include_str!("families/primary_recovery_store.rs")),
         ("provider-recovery-store", include_str!("families/provider_recovery_store.rs")),
         ("synthetic", include_str!("families/synthetic.rs")),

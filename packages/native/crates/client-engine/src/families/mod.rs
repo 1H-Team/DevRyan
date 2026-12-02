@@ -37,6 +37,9 @@
 //! functions over injected dependencies on the promise model, `provider-stall-recovery` (with a module port to the
 //! primary recovery store) and `long-running-tool-recovery`. Package C15 adds the `feature-flags-store` store (the
 //! session message loader's fast-load flag); the loader and the session history are not families yet (C15 report).
+//! Package C16a adds `message-pagination-store` (a vanilla store in a module binding, `StoreFamily::STORE_BINDING`) and
+//! `notification-store`'s storage writes, through the load it runs against the recording's load calls
+//! (`Instance::load`).
 
 pub mod abort_guard;
 pub mod actionable_plan;
@@ -60,6 +63,7 @@ pub mod long_running_tool_recovery;
 pub mod materialization;
 pub mod message_fetch;
 pub mod message_order;
+pub mod message_pagination_store;
 pub mod native_cursor_text;
 pub mod notification_store;
 pub mod optimistic;
@@ -149,6 +153,19 @@ pub trait Instance {
     fn method(&mut self, _holder: &crate::js::Obj, _key: &str) -> Option<Value> {
         None
     }
+
+    /// Whether the module's own load makes port calls this port reproduces (package C16a): the runner then runs
+    /// `load` with a context that answers them from the recording's load calls (`load.calls`), which must be made
+    /// exactly, in order. `false`: the unit loads without ports (a recording's load calls are not used).
+    fn loads_through_ports(&self) -> bool {
+        false
+    }
+
+    /// The module's load-time port calls (package C16a), with no case open: a context whose host answers only the
+    /// recording's load calls. Runs once, right after the unit is made.
+    fn load(&mut self, _ctx: &mut Ctx<'_>) -> Js<()> {
+        Ok(())
+    }
 }
 
 impl<F: store::StoreFamily> Instance for store::Unit<F> {
@@ -170,6 +187,14 @@ impl<F: store::StoreFamily> Instance for store::Unit<F> {
 
     fn owns(&self, function: &crate::js::Obj) -> bool {
         self.core.callable(function).is_some()
+    }
+
+    fn loads_through_ports(&self) -> bool {
+        F::LOADS_THROUGH_PORTS
+    }
+
+    fn load(&mut self, ctx: &mut Ctx<'_>) -> Js<()> {
+        F::loaded(self, ctx)
     }
 }
 
@@ -575,6 +600,15 @@ pub const FAMILIES: &[Family] = &[
         make: Make::Stateful(session_prefetch_cache::instance),
         ports: &[],
         module_state: &["cache", "inflight", "rev", "nextRevision"],
+        injected: &[],
+        store: None,
+    },
+    Family {
+        name: "message-pagination-store",
+        exports: message_pagination_store::EXPORTS,
+        make: Make::Stateful(message_pagination_store::instance),
+        ports: &[],
+        module_state: &["paginationStore", "inflight", "activeTokens", "nextToken"],
         injected: &[],
         store: None,
     },

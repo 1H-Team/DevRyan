@@ -37,7 +37,8 @@ fn hello_names_protocol_5_and_the_families_it_implements() {
     assert!(families.contains(&Json::str("bootstrap")));
     assert!(families.contains(&Json::str("actionable-plan")) && families.contains(&Json::str("session-plan-selection")));
     assert!(families.contains(&Json::str("streaming")) && families.contains(&Json::str("notification-store")));
-    assert_eq!(families.len(), 68, "the 67 families of the port map and the toy");
+    assert!(families.contains(&Json::str("message-pagination-store")));
+    assert_eq!(families.len(), 69, "the 68 families of the port map and the toy");
     assert_eq!(lines[1], r#"{"id":2,"ok":true}"#);
 }
 
@@ -2314,4 +2315,64 @@ fn an_input_that_came_together_with_one_that_opened_in_a_job_runs_inside_that_jo
         text(&Json::Array(last.clone()))
     );
     assert_eq!(last[2].get("args").map(text).as_deref(), Some(format!(r#"["{url}"]"#).as_str()));
+}
+
+/// notification-store's descriptor (package C16a), with the recording's load calls given as `load`.
+fn open_notifications(load: &str) -> String {
+    format!(
+        r#"{{"id":1,"op":"open","unit":1,"family":{{"name":"notification-store","module":"/x/n.ts","state":null,"store":"useNotificationStore","moduleState":{{"bindings":["failureIndexList","unresolvedFailureSessions"]}},"entries":[],"injected":[{{"entry":"useNotificationStore.setState","arg":0,"name":"updater","onlyFunction":true}},{{"entry":"useNotificationStore.subscribe","arg":0,"name":"subscriber","perStep":true,"onlyFunction":true}},{{"entry":"useNotificationStore.subscribe","arg":1,"name":"subscriber.listener","perStep":true,"onlyFunction":true}}],"injectedNames":[],"wrapAnswers":[],"ports":[{{"export":"isGitGenerationSession","name":"module:g#isGitGenerationSession"}},{{"export":"getSafeStorage","name":"module:s#getSafeStorage"}}],"unordered":[]}},"load":{{"calls":{load}}},"plants":[]}}"#
+    )
+}
+
+const TAKE_STORAGE: &str = r#"{"port":"module:s#getSafeStorage","args":[],"answer":{"$dr":"port","name":"module:s#getSafeStorage#load1"}}"#;
+const READ_NOTHING: &str = r#"{"port":"module:s#getSafeStorage#load1.getItem","args":["devryan:notification-completions:v1"],"answer":null}"#;
+
+#[test]
+fn a_module_s_load_time_port_calls_are_answered_by_the_recording_s_load_calls_in_order_and_exactly() {
+    // The recorded load: the storage taken, nothing stored read from it; then a step's write is a call of that storage.
+    let lines = run(&[
+        &open_notifications(&format!("[{TAKE_STORAGE},{READ_NOTHING}]")),
+        r#"{"id":2,"op":"case","unit":1}"#,
+        r#"{"id":3,"op":"step","unit":1,"step":{"input":{"kind":"call","entry":"appendNotification","args":[{"type":"turn-complete","session":"s","time":1000,"viewed":false}],"now":1000},"env":[{"kind":"port","port":"module:g#isGitGenerationSession","call":1,"answer":false},{"kind":"clock","source":"Date.now","value":1000},{"kind":"clock","source":"Date.now","value":1000},{"kind":"port","port":"module:s#getSafeStorage#load1.setItem","call":2,"answer":{"$dr":"undefined"}}],"bind":[]}}"#,
+        r#"{"id":4,"op":"end","unit":1}"#,
+    ]);
+    assert_eq!(answer(&lines[0]).get("ok"), Some(&Json::Bool(true)), "{}", lines[0]);
+    assert_eq!(answer(&lines[2]).get("halted"), Some(&Json::Null), "{}", lines[2]);
+    let replayed = replayed_of(&lines[3]);
+    assert_eq!(replayed.get("halt"), Some(&Json::Null), "{}", lines[3]);
+    let effects = effects_in(&replayed, 0);
+    let write = effects
+        .iter()
+        .find(|effect| effect.text("port").as_deref() == Some("module:s#getSafeStorage#load1.setItem"));
+    let write = write.unwrap_or_else(|| panic!("no write of the storage: {}", text(&Json::Array(effects.clone()))));
+    assert_eq!(
+        write.get("args").map(text).as_deref(),
+        Some(r#"["devryan:notification-completions:v1","[{\"type\":\"turn-complete\",\"session\":\"s\",\"time\":1000,\"viewed\":false}]"]"#)
+    );
+    // Another port first, a call short, a call too many, and a stored list (pruned by a clock with no case open): the
+    // unit cannot open.
+    let failures = [
+        (
+            format!("[{READ_NOTHING},{TAKE_STORAGE}]"),
+            "the recording's load call 1 of 2 is port module:s#getSafeStorage#load1.getItem",
+        ),
+        (
+            format!("[{TAKE_STORAGE}]"),
+            "used module:s#getSafeStorage#load1.getItem while it loaded, past the recording's 1 load calls",
+        ),
+        (
+            format!("[{TAKE_STORAGE},{READ_NOTHING},{TAKE_STORAGE}]"),
+            "made 3 load calls while it loaded; the Rust port made 2",
+        ),
+        (
+            format!(r#"[{TAKE_STORAGE},{{"port":"module:s#getSafeStorage#load1.getItem","args":["devryan:notification-completions:v1"],"answer":"[]"}}]"#),
+            "a persisted notification list while the module loads",
+        ),
+    ];
+    for (load, wanted) in failures {
+        let lines = run(&[&open_notifications(&load)]);
+        let opened = answer(&lines[0]);
+        assert_eq!(opened.get("ok"), Some(&Json::Bool(false)), "{}", lines[0]);
+        assert!(opened.text("error").unwrap_or_default().contains(wanted), "{}", lines[0]);
+    }
 }

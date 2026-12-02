@@ -48,7 +48,10 @@ export const TOY_CLOSURE_COUNTS = Object.freeze({
   // Package CH1: two store cases whose arguments hold weak collections (one at an injected port position), and the
   // two cases of the load-call toy (toy-loaded), which open the family with the port calls its module made as it loaded,
   // and a box the toy store handed out answered by a port of toy-loaded (one case of each family).
-  own: { cases: 34, reproduced: 30, different: 1, inconclusive: 0, unrecordable: 3, 'no-reference': 0, 'not-replayable': 0 },
+  // Package C16a: two store cases of a vanilla store in a module binding (moduleState.stores), the second naming the
+  // store a test getter handed out again in its own case, and a load-call case whose test opens a storage of its own
+  // (an atLoad port).
+  own: { cases: 37, reproduced: 33, different: 1, inconclusive: 0, unrecordable: 3, 'no-reference': 0, 'not-replayable': 0 },
 });
 /** Families the toy closure must report as not replayable yet, by name. */
 export const TOY_NOT_REPLAYABLE = Object.freeze(['toy-gate', 'toy-guard', 'toy-sched', 'toy-timers']);
@@ -244,6 +247,12 @@ export const REPLAYER_PLANTS = Object.freeze([
   // Package CH1: engine code another family handed out, answered by a port, is a port of the family it is answered to.
   { name: 'ch1-handout-answer-not-a-port', origin: 'CH1', file: 'recorder.mjs', anchor: '    if (!plainAnswers && handedBy !== undefined && handedBy !== family) {', replacement: '    if (false) {', fails: 'closure', check: 'a box another family handed out' },
   { name: 'ch1-handout-port-per-call', origin: 'CH1', file: 'recorder.mjs', anchor: '      let answered = apply(WeakMapGet, handedPorts, [result]);', replacement: '      let answered;', fails: 'closure', check: 'toy-loaded' },
+  // Package C16a: a port a family calls only while its module loads (atLoad), a vanilla store in a module binding
+  // (moduleState.stores), and one hand-out wrapper per case.
+  { name: 'c16a-at-load-port-flagged', origin: 'C16a', file: 'recorder.mjs', anchor: '    if (!engine && families) flagOutside(withoutAtLoad(families, atLoad), name);', replacement: '    if (!engine && families) flagOutside(families, name);', fails: 'closure', check: 'port-no-line' },
+  { name: 'c16a-store-binding-read-raw', origin: 'C16a', file: 'recorder.mjs', anchor: "        out.module[binding] = store !== null && store !== undefined && typeof store.getState === 'function' ? store.getState() : undefined;", replacement: '', fails: 'closure', check: 'a vanilla store in a module binding is the family state' },
+  { name: 'c16a-store-binding-not-seeded', origin: 'C16a', file: ET, anchor: '          store.setState(rebuilt.module[name], true);', replacement: '', fails: 'closure', check: 'entry-state/value at /entry/state/module/shelf' },
+  { name: 'c16a-handout-named-once', origin: 'C16a', file: 'recorder.mjs', anchor: '  if (known && apply(WeakMapGet, handedIn, [known]) === owner) return known;', replacement: '  if (known) return known;', fails: 'closure', check: 'shelfForTest#1.getState names nothing' },
   { name: 'ch1-load-port-object-unlisted', origin: 'CH1', file: 'recorder.mjs', anchor: 'answered = portObject(`${name}#load${count}`, result, { families, wrapAnswers }); }', replacement: 'answered = portObject(`${name}#load${count}`, result, { wrapAnswers }); }', fails: 'closure', check: 'toy-loaded' },
 ]);
 /** The replayer plants the per-push self-test runs: those its cheap parts (compare, judge) catch, and one each of the closure and the engines. */

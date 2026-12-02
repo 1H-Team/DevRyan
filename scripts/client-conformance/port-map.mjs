@@ -22,7 +22,12 @@
 //                                                                       // every notification an effect
 //     "moduleState": { "bindings": ["records", "executor"],             // module-level bindings no export exposes,
 //                      "reason": "..." },                               // read (and seeded) through the loader
+//     // "stores": ["paginationStore"] in moduleState (package C16a): bindings among them that hold a zustand vanilla
+//     // store (`createStore`): read as its `getState()`, seeded with `setState(state, true)`
 //     "ports": [{ "module": "<path>", "exports": ["log"] }],             // may be another family's entry: also its input
+//     // "atLoad": true on a port (package C16a): the family's module calls it only while it loads (`load.calls`); a
+//     // call of it by test code is then no use of this family's port (no outside-chain, no port-no-line for it),
+//     // while an engine call in a step is still its effect. It needs a reason.
 //     "injected": [{ "entry": "connect", "arg": 0, "name": "sdk" },       // an object handed in is a port
 //                  { "entry": "connect", "arg": 1, "key": "onEvent", "name": "onEvent" },
 //                  { "entry": "Manager", "member": "configure", "arg": 0, "key": "onEvict", "name": "onEvict" }],
@@ -45,7 +50,7 @@ import path from 'node:path';
 
 const FAMILY_KEYS = new Set(['name', 'module', 'entries', 'state', 'store', 'moduleState', 'ports', 'injected', 'unorderedPorts', 'note', 'allExports', 'inline']);
 const ENTRY_KEYS = new Set(['export', 'draft', 'returns', 'reason']);
-const PORT_KEYS = new Set(['module', 'exports', 'wrapAnswers', 'reason']);
+const PORT_KEYS = new Set(['module', 'exports', 'wrapAnswers', 'atLoad', 'reason']);
 const INLINE_KEYS = new Set(['export', 'reason']);
 const INJECTED_KEYS = new Set(['entry', 'member', 'arg', 'key', 'name', 'wrapAnswers', 'onlyFunction', 'plainAnswers', 'reason']);
 const GLOBAL_PORTS = new Set(['fetch', 'WebSocket', 'EventSource', 'localStorage', 'sessionStorage', 'document', 'window', 'crypto', 'performance']);
@@ -135,9 +140,10 @@ export function loadPortMap(file, { root } = {}) {
     if (family.state !== undefined && typeof family.state !== 'string') fail(file, `${where}: state must be an export name`);
     if (family.store !== undefined && (typeof family.store !== 'string' || !/^[A-Za-z_$][\w$]*$/.test(family.store))) fail(file, `${where}: store must be an export name`);
     if (family.moduleState !== undefined) {
-      onlyKeys(file, `${where} moduleState`, family.moduleState, new Set(['bindings', 'reason']));
-      const { bindings, reason } = family.moduleState;
+      onlyKeys(file, `${where} moduleState`, family.moduleState, new Set(['bindings', 'stores', 'reason']));
+      const { bindings, stores, reason } = family.moduleState;
       if (!Array.isArray(bindings) || bindings.length === 0 || bindings.some((name) => typeof name !== 'string' || !/^[A-Za-z_$][\w$]*$/.test(name)) || new Set(bindings).size !== bindings.length) fail(file, `${where}: moduleState.bindings must be distinct identifiers`);
+      if (stores !== undefined && (!Array.isArray(stores) || stores.length === 0 || stores.some((name) => !bindings.includes(name)) || new Set(stores).size !== stores.length)) fail(file, `${where}: moduleState.stores must be distinct names among its bindings`);
       if (typeof reason !== 'string' || !reason.trim()) fail(file, `${where}: moduleState needs a reason`);
     }
     if (family.state !== undefined && (family.store !== undefined || family.moduleState !== undefined)) fail(file, `${where}: state (an export) and store or moduleState are two ways to say the same: use one`);
@@ -148,12 +154,15 @@ export function loadPortMap(file, { root } = {}) {
       if (!Array.isArray(port.exports) || port.exports.length === 0) fail(file, `${where} port ${portIndex}: exports must be a list`);
       if (port.wrapAnswers !== undefined && typeof port.wrapAnswers !== 'boolean') fail(file, `${where} port ${portIndex}: wrapAnswers must be true or false`);
       if (port.reason !== undefined && (typeof port.reason !== 'string' || !port.reason.trim())) fail(file, `${where} port ${portIndex}: reason must be text`);
+      if (port.atLoad !== undefined && port.atLoad !== true) fail(file, `${where} port ${portIndex}: atLoad must be true when given (the family's module calls the port only while it loads)`);
+      if (port.atLoad === true && (typeof port.reason !== 'string' || !port.reason.trim())) fail(file, `${where} port ${portIndex}: an atLoad port needs a reason (why the module calls it only while it loads)`);
       const portTarget = moduleEntry(portPath);
       for (const name of port.exports) {
         if (typeof name !== 'string' || !name) fail(file, `${where} port ${portIndex}: export names must be strings`);
-        if (!portTarget.ports.has(name)) portTarget.ports.set(name, { name: `module:${rel(portPath)}#${name}`, families: [], wrapAnswers: port.wrapAnswers === true });
+        if (!portTarget.ports.has(name)) portTarget.ports.set(name, { name: `module:${rel(portPath)}#${name}`, families: [], wrapAnswers: port.wrapAnswers === true, atLoad: [] });
         const entry = portTarget.ports.get(name);
         if (entry.families.includes(family.name)) fail(file, `${where}: port ${name} is listed twice`);
+        if (port.atLoad === true) entry.atLoad.push(family.name);
         // One wrapper serves every family that lists the port, so they must agree on how its answers are seen.
         if (entry.wrapAnswers !== (port.wrapAnswers === true)) fail(file, `${where}: port ${name} is listed with another wrapAnswers by another family`);
         entry.families.push(family.name);

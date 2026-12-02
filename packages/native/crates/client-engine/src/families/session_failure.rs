@@ -242,7 +242,7 @@ pub(crate) fn describe_session_failure(error: &Value) -> Js<(String, String)> {
 }
 
 /// `sessionFailureRetryAt(error, at)`.
-fn session_failure_retry_at(error: &Value, at: &Value) -> Js {
+pub(crate) fn session_failure_retry_at(error: &Value, at: &Value) -> Js {
     let (code, _) = describe_session_failure(error)?;
     let mut reset = vec!["provider_rate_limited", "provider_quota_exceeded"];
     if !plant::on("session-failure-free-limit-no-reset") {

@@ -103,7 +103,7 @@ export function familyDescriptor(portMap, name) {
   return {
     name, module: family.module, state: family.state ?? null,
     ...(family.store ? { store: family.store } : {}),
-    ...(family.moduleState ? { moduleState: { bindings: [...family.moduleState.bindings] } } : {}),
+    ...(family.moduleState ? { moduleState: { bindings: [...family.moduleState.bindings], ...(family.moduleState.stores ? { stores: [...family.moduleState.stores] } : {}) } } : {}),
     entries: (family.entries ?? []).map((entry) => ({ export: entry.export, ...(entry.draft !== undefined ? { draft: entry.draft } : {}) })),
     injected,
     injectedNames: injected.map(portNamePattern),

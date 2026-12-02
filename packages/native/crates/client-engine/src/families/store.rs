@@ -68,6 +68,8 @@ pub struct Core {
     hook: Obj,
     functions: HashMap<u64, (Obj, Callable)>,
     exports: Vec<(&'static str, Obj)>,
+    /// The vanilla API object handed out (`vanilla_api`), once made.
+    vanilla: Option<Obj>,
 }
 
 /// A function object the module made, named as JavaScript names it.
@@ -87,6 +89,7 @@ impl Core {
             hook: hook.clone(),
             functions: HashMap::new(),
             exports: Vec::new(),
+            vanilla: None,
         };
         core.functions.insert(hook.id(), (hook.clone(), Callable::Hook));
         for name in STORE_API {
@@ -113,6 +116,21 @@ impl Core {
     pub fn init(&mut self, state: Value) {
         self.initial = state.clone();
         self.state = state;
+    }
+
+    /// The vanilla store's API object (`createStore`'s `{ setState, getState, getInitialState, subscribe }`, package
+    /// C16a), the same object every time.
+    pub fn vanilla_api(&mut self) -> Value {
+        if let Some(api) = &self.vanilla {
+            return Value::Object(api.clone());
+        }
+        let mut props = Props::default();
+        for name in STORE_API {
+            props.set(s(name), member(&Value::Object(self.hook.clone()), &s(name)).unwrap_or(Value::Undefined));
+        }
+        let api = Obj::new(Kind::Object(crate::js::Proto::Object), props);
+        self.vanilla = Some(api.clone());
+        Value::Object(api)
     }
 
     /// `getInitialState()`.
@@ -300,6 +318,16 @@ pub trait StoreFamily: Sized + 'static {
 
     /// The module loads: its bindings, and the store's initial state (through `core.action` and `core.init`).
     fn load(core: &mut Core) -> Self;
+    /// Whether the module's load makes port calls this port reproduces (`loaded`; package C16a).
+    const LOADS_THROUGH_PORTS: bool = false;
+    /// A module binding (among `LET_BINDINGS`) that holds a zustand vanilla store, which the unit's `core` is (the
+    /// port map's `moduleState.stores`, package C16a): its value in the state is the store's state, a seed replaces
+    /// that state, and no listener of the recorder's is subscribed to it (no `notify` effect).
+    const STORE_BINDING: Option<&'static str> = None;
+    /// The module's load-time port calls (package C16a), answered by the recording's load calls: run once after `load`.
+    fn loaded(_unit: &mut Unit<Self>, _ctx: &mut Ctx<'_>) -> Js<()> {
+        Ok(())
+    }
     /// The module state bindings' values, in `BINDINGS` order.
     fn bindings(&self) -> Vec<Value>;
     /// A seed assigns a `let` binding.
@@ -317,6 +345,9 @@ pub struct Unit<F: StoreFamily> {
 impl<F: StoreFamily> Unit<F> {
     pub fn load() -> Unit<F> {
         let mut core = Core::new(F::STORE, F::EXPORTS);
+        if F::STORE_BINDING.is_some() {
+            core.listeners.clear();
+        }
         let family = F::load(&mut core);
         Unit { family, core }
     }
@@ -378,7 +409,12 @@ impl<F: StoreFamily> StoreInstance for Unit<F> {
     fn state(&self) -> Value {
         let mut members = if F::HAS_STORE { vec![(s("store"), self.core.state())] } else { Vec::new() };
         if !F::BINDINGS.is_empty() {
-            let values = self.family.bindings();
+            let mut values = self.family.bindings();
+            if let Some(at) = F::STORE_BINDING.and_then(|binding| F::BINDINGS.iter().position(|name| *name == binding))
+                && at < values.len()
+            {
+                values[at] = self.core.state();
+            }
             let module = Obj::object_from(F::BINDINGS.iter().zip(values).map(|(name, value)| (s(name), value)).collect());
             members.push((s("module"), Value::Object(module)));
         }
@@ -408,7 +444,11 @@ impl<F: StoreFamily> StoreInstance for Unit<F> {
                 if let Some(value) = value
                     && !crate::plant::on("store-seed-lets-unassigned")
                 {
-                    self.family.assign(name, value);
+                    if F::STORE_BINDING == Some(*name) {
+                        self.core.seed(value);
+                    } else {
+                        self.family.assign(name, value);
+                    }
                 }
             }
         }

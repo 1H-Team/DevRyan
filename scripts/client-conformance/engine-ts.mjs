@@ -948,9 +948,16 @@ function workerThread() {
     if (unit.family.moduleState) {
       if (!unit.moduleRead) throw new Error(`the module state of ${unit.family.name} was never registered`);
       out.module = unit.moduleRead();
+      // A binding that holds a vanilla store (`moduleState.stores`, package C16a) is its state, as the recorder reads it.
+      for (const binding of unit.family.moduleState.stores ?? []) {
+        const store = out.module[binding];
+        out.module[binding] = store !== null && store !== undefined && typeof store.getState === 'function' ? store.getState() : undefined;
+      }
     }
     return out;
   }
+  // The bindings that hold a vanilla store (`moduleState.stores`, package C16a).
+  const bindingStores = () => unit.family.moduleState?.stores ?? [];
   // The root and its `module` member are fresh objects at every read: no identity of the family's.
   const freshPath = (where) => where.length === 0 || (where.length === 1 && where[0] === 'module');
   const statePaths = () => identityPaths(familyState()).filter(([where]) => !freshPath(where));
@@ -987,7 +994,7 @@ function workerThread() {
     if (moduleTree && live.module) {
       let fresh = 0;
       for (const name of objectKeys(moduleTree)) {
-        if ((unit.letBindings ?? []).includes(name)) continue;
+        if ((unit.letBindings ?? []).includes(name) || bindingStores().includes(name)) continue;
         const value = live.module[name];
         if (value === null || typeof value !== 'object') continue;
         if (!isId(moduleTree[name])) moduleTree[name] = { $dr: 'id', n: (fresh -= 1), value: moduleTree[name] };
@@ -1018,6 +1025,16 @@ function workerThread() {
     unit.seeding = true;
     try {
       if (moduleTree && unit.moduleSeed) unit.moduleSeed(rebuilt.module);
+      // A binding's vanilla store (package C16a): its state replaced by the recorded one, as a store export's is.
+      if (moduleTree && rebuilt.module) {
+        const raw = bindingStores().length ? unit.moduleRead() : null;
+        for (const name of bindingStores()) {
+          if (!hasOwn(rebuilt.module, name)) continue;
+          const store = raw[name];
+          if (store === null || store === undefined || typeof store.setState !== 'function') throw new Error(`the module binding ${name} of ${unit.family.name} holds no store`);
+          store.setState(rebuilt.module[name], true);
+        }
+      }
       if (unit.family.store && rebuilt.store !== null && typeof rebuilt.store === 'object') {
         keepLive(rebuilt.store, liveStore, 1);
         unit.namespace[unit.family.store].setState(rebuilt.store, true);

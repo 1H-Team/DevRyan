@@ -1,6 +1,6 @@
 {
   "version": 1,
-  "note": "Port map of the replayer's own toy family (package C0d): a pure family whose effects come from a microtask, two port calls in one step, hidden module state, aliasing, UTF-16 text, a draft with a clock time and a random id. Package C0e adds a store and timer family: a zustand-like store with module state beside it, timeouts, a timer that sets another, an interval its own callback clears, fake timers. Package CH1 adds a family that calls its ports while its module loads: a flag, a store another family owns and a storage it writes in later steps.",
+  "note": "Port map of the replayer's own toy family (package C0d): a pure family whose effects come from a microtask, two port calls in one step, hidden module state, aliasing, UTF-16 text, a draft with a clock time and a random id. Package C0e adds a store and timer family: a zustand-like store with module state beside it, timeouts, a timer that sets another, an interval its own callback clears, fake timers. Package CH1 adds a family that calls its ports while its module loads: a flag, a store another family owns and a storage it writes in later steps. Package C16a adds a vanilla store in a module binding (moduleState.stores) and an atLoad port.",
   "families": [
     {
       "name": "toy-relay",
@@ -32,9 +32,13 @@
         "bindings": [
           "remembered",
           "boxes",
-          "ticks"
+          "ticks",
+          "shelf"
         ],
-        "reason": "a module Map, the boxes it handed out by name and a tick counter beside the store, which no export snapshots"
+        "stores": [
+          "shelf"
+        ],
+        "reason": "a module Map, the boxes it handed out by name, a tick counter beside the store, which no export snapshots, and a vanilla store held in a module binding (package C16a: read through its getState, seeded with setState)"
       },
       "ports": [
         {
@@ -68,10 +72,17 @@
         {
           "module": "toy-loaded-host.mjs",
           "exports": [
-            "readFlag",
+            "readFlag"
+          ],
+          "reason": "the flag the module takes while it loads (package CH1)"
+        },
+        {
+          "module": "toy-loaded-host.mjs",
+          "exports": [
             "openStore"
           ],
-          "reason": "the flag and the storage the module takes while it loads (package CH1)"
+          "atLoad": true,
+          "reason": "the storage the module takes while it loads (package CH1), and calls nowhere else: a test that opens a storage of its own makes no use of this family's port (package C16a)"
         },
         {
           "module": "toy-store.mjs",
