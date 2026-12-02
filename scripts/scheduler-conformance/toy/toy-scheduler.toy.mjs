@@ -315,12 +315,23 @@ test('setSystemTime alone installs no fake timers: a real timer is a rest point'
 });
 
 // Work the scheduler queues of its own, outside its options (O0c review 3, S4; checks.mjs `own-macrotask`): after it
-// no input is at rest. Each route its own case, since the first one ends rest marks for the case.
+// no input is at rest. Each route its own case, since the first one ends rest marks for the case. The test waits for
+// that work by order, not by time: a wait of its own queued behind it through the same route (each route runs its
+// callbacks in the order they were queued), then a real timer of its own, whose entry is a rest point the work's
+// note must keep from marking the next call (a timer or sleep of 1 ms runs before it by its deadline). A 5 ms timer
+// alone raced the work: Bun runs an immediate or a message queued from an immediate's continuation in the next
+// turn, after any timer due by then, and a runner that stalled the thread for 5 ms after the timer was set fired the
+// timer first (CI run 46928792282).
+const queuedBehind = {
+  setImmediate: () => new Promise((resolve) => { setImmediate(resolve); }),
+  postMessage: () => new Promise((resolve) => { const channel = new MessageChannel(); channel.port1.onmessage = () => { channel.port1.close(); resolve(); }; channel.port2.postMessage(0); }),
+};
 for (const route of ['setTimeout', 'setInterval', 'setImmediate', 'Bun.sleep', 'postMessage']) {
   test(`a scheduler that queues work of its own through ${route}: no rest mark after it`, async () => {
     const s = harness().scheduler;
     await rest();
     s.queueOwn(route); // rest
+    await queuedBehind[route]?.();
     await new Promise((resolve) => { setTimeout(resolve, 5); });
     expect(s.ownWork()).toBe(1); // busy
   });
