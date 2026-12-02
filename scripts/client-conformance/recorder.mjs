@@ -101,9 +101,10 @@ export const RAW_VERSION = 6;
 // wraps its answers is settled with the port object the engine got, on the promise the engine holds; inputs that arrive
 // together are marked so; answers that settle in their call's drain are `immediate`; the platform's own transports flag
 // `real-transport`; a signal the test aborts after handing it in flags `signal-aborted`.
-// 10 (package CH1): a port call a family's module graph makes while that module loads (no case open) is recorded with
-// its answer in the file's `loadCalls` (the container header's `load.calls`), never as the test's own call, so a replay
-// can open the family with those answers; what it answered with behaviour is a port from then on.
+// 10 (package CH1): a port call a family module makes while its own body loads (no case open; package C17: not the
+// modules its imports evaluate first) is recorded with its answer in the file's `loadCalls` (the container header's
+// `load.calls`), never as the test's own call, so a replay can open the family with those answers; what it answered
+// with behaviour is a port from then on.
 export const RECORDING_VERSION = 10;
 /** How long the recorder's own hook that writes a file's recording may take. */
 export const WRITE_TIMEOUT_MS = 600000;
@@ -2353,23 +2354,25 @@ if (portMap) {
   };
   defineProperty(globalThis, API, { value: api, configurable: true, enumerable: false, writable: false });
   const files = [...portMap.modules.keys()];
-  const filter = new RegExp(`^(?:${files.map(escapeRegExp).join('|')})(?:\\?conformance-(?:real|loading))?$`);
+  const filter = new RegExp(`^(?:${files.map(escapeRegExp).join('|')})(?:\\?conformance-real)?$`);
   Bun.plugin({
     name: 'devryan-client-conformance',
     setup(build) {
       build.onLoad({ filter }, (args) => {
         const [file, query] = args.path.split('?');
-        // The marker a family module's facade imports first: its load window opens here (package CH1).
-        if (query === 'conformance-loading') return { contents: `globalThis[Symbol.for('devryan.client-conformance')].loading(${JSON.stringify(file)});`, loader: 'js' };
         const source = readFileSync(file, 'utf8');
-        if (query === 'conformance-real' || !portMap.modules.has(file)) return { contents: portMap.modules.has(file) ? source + moduleStateSource(file) : source, loader: loaderFor(file) };
+        // A family module's load window opens where its own body starts (package CH1; package C17: its body, not the
+        // modules its imports evaluate first, which may be another module's graph that a port module pulls in and that
+        // an earlier import of the test file may have loaded already). The opening call goes before the source on its
+        // first line, so the module's line numbers are kept; import declarations are hoisted above it.
+        const opens = portMap.modules.get(file)?.families.length > 0 ? `globalThis[Symbol.for('devryan.client-conformance')].loading(${JSON.stringify(file)});` : '';
+        if (query === 'conformance-real' || !portMap.modules.has(file)) return { contents: portMap.modules.has(file) ? opens + source + moduleStateSource(file) : source, loader: loaderFor(file) };
         const target = portMap.modules.get(file);
         const exports = new Bun.Transpiler({ loader: loaderFor(file) }).scan(source).exports;
         apply(MapSet, scannedModules, [file, [...exports].sort()]);
         const real = JSON.stringify(`${file}?conformance-real`);
         const key = JSON.stringify(file);
-        const marker = target.families.length > 0 ? [`import ${JSON.stringify(`${file}?conformance-loading`)};`] : [];
-        const lines = [...marker, `import * as __real from ${real};`, `const __api = globalThis[Symbol.for('devryan.client-conformance')];`, `__api.loaded(${key}, __real);`, `export * from ${real};`];
+        const lines = [`import * as __real from ${real};`, `const __api = globalThis[Symbol.for('devryan.client-conformance')];`, `__api.loaded(${key}, __real);`, `export * from ${real};`];
         for (const name of exports) {
           const wrapped = target.entries.has(name) || target.ports.has(name) || entryOf(target, name) !== null || storeOf(target, name) !== null;
           if (name === 'default') lines.push(wrapped ? `export default __api.wrap(${key}, "default", __real.default);` : `export { default } from ${real};`);

@@ -57,7 +57,9 @@ export const TOY_CLOSURE_COUNTS = Object.freeze({
   // in a step through its port (its action a step of the toy store) and spread (the `keys` effect), a header three plain
   // levels down in a wrapped answer, a client port listed with `members` used by the test itself, and two fixtures
   // (a Map of functions in a port object, a member the port does not list).
-  own: { cases: 47, reproduced: 41, different: 1, inconclusive: 0, unrecordable: 5, 'no-reference': 0, 'not-replayable': 0 },
+  // Package C17: three cases of a store whose setState persists to a storage the module took while it loaded (toy-persisted),
+  // replayed alone through a seed whose own write is the harness's, no effect of the case.
+  own: { cases: 50, reproduced: 44, different: 1, inconclusive: 0, unrecordable: 5, 'no-reference': 0, 'not-replayable': 0 },
 });
 /** Families the toy closure must report as not replayable yet, by name. */
 export const TOY_NOT_REPLAYABLE = Object.freeze(['toy-gate', 'toy-guard', 'toy-sched', 'toy-timers']);
@@ -247,8 +249,8 @@ export const REPLAYER_PLANTS = Object.freeze([
   { name: 'ch1-weak-argument-refused', origin: 'CH1', file: RC, anchor: "    const held = holdsTag(valueOf(input.args), ['promise', 'response', 'request', 'opaque', 'unencodable']);", replacement: "    const held = holdsTag(valueOf(input.args), ['promise', 'response', 'request', 'opaque', 'unencodable', 'weak']);", fails: 'closure', check: '"not-replayable":2' },
   { name: 'ch1-weak-rebuilt-as-object', origin: 'CH1', file: 'codec.mjs', anchor: "      case 'weak': return item.type === 'WeakMap' ? new RealWeakMap() : item.type === 'WeakSet' ? new RealWeakSet() : new RealWeakRef({});", replacement: "      case 'weak': return {};", fails: 'closure', check: 'input/value' },
   // Package CH1: port calls a family's module makes while it loads are recorded (`load.calls`) and answered by a replay.
-  { name: 'ch1-load-window-never-opens', origin: 'CH1', file: 'recorder.mjs', anchor: "        const marker = target.families.length > 0 ? [`import ${JSON.stringify(`${file}?conformance-loading`)};`] : [];", replacement: '        const marker = [];', fails: 'closure', check: 'toy-loaded' },
-  { name: 'ch1-load-answers-ignored', origin: 'CH1', file: ET, anchor: '    if (!unit.open && unit.loadCalls.length) return loadAnswer(name);\n', replacement: '', fails: 'closure', check: 'toy-loaded' },
+  { name: 'ch1-load-window-never-opens', origin: 'CH1', file: 'recorder.mjs', anchor: "        const opens = portMap.modules.get(file)?.families.length > 0 ?", replacement: '        const opens = false ?', fails: 'closure', check: 'toy-loaded' },
+  { name: 'ch1-load-answers-ignored', origin: 'CH1', file: ET, anchor: '    if (!unit.open && unit.bodyLoading && unit.loadCalls.length) return loadAnswer(name);\n', replacement: '', fails: 'closure', check: 'toy-loaded' },
   { name: 'ch1-load-store-read-unrecorded', origin: 'CH1', file: 'recorder.mjs', anchor: "            if (crossing && originOf(store) !== 'engine') {", replacement: '            if (false) {', fails: 'closure', check: 'toy-loaded' },
   // Package CH1: engine code another family handed out, answered by a port, is a port of the family it is answered to.
   { name: 'ch1-handout-answer-not-a-port', origin: 'CH1', file: 'recorder.mjs', anchor: '    if (!plainAnswers && handedBy !== undefined && handedBy !== family) {', replacement: '    if (false) {', fails: 'closure', check: 'a box another family handed out' },
@@ -277,6 +279,9 @@ export const REPLAYER_PLANTS = Object.freeze([
   { name: 'c16c-members-ignored', origin: 'C16c', file: 'recorder.mjs', anchor: "    if (!scope || !families || typeof key !== 'string') return families;", replacement: '    return families;', fails: 'closure', check: 'toy-loaded' },
   { name: 'c16c-member-unlisted-unflagged', origin: 'C16c', file: 'recorder.mjs', anchor: "    if (listed && !listed.includes(key)) guard(", replacement: '    if (false) guard(', fails: 'closure', check: 'port-member-unlisted' },
   { name: 'c16c-port-walked-as-state', origin: 'C16c', file: 'recorder.mjs', anchor: "typeof value === 'function' || apply(WeakMapHas, portNames, [value])) return;", replacement: "typeof value === 'function') return;", fails: 'closure', check: 'state-changes' },
+  { name: 'c17-seed-port-call-is-effect', origin: 'C17', file: ET, anchor: '    if (unit.seeding) { kase.seedPortCalls = (kase.seedPortCalls ?? 0) + 1; return undefined; }\n', replacement: '', fails: 'closure', check: 'toy-persisted' },
+  { name: 'c17-seed-port-member-unanswered', origin: 'C17', file: ET, anchor: '        if (unit.seeding && kase) {\n', replacement: '        if (false) {\n', fails: 'closure', check: 'toy-persisted' },
+  { name: 'c17-load-window-includes-imports', origin: 'C17', file: ET, anchor: '    if (!unit.open && unit.bodyLoading && unit.loadCalls.length) return loadAnswer(name);\n', replacement: '    if (!unit.open && unit.loadCalls.length) return loadAnswer(name);\n', fails: 'closure', check: 'toy-persisted' },
   { name: 'ch1-load-port-object-unlisted', origin: 'CH1', file: 'recorder.mjs', anchor: 'answered = portObject(`${name}#load${count}`, result, { families, wrapAnswers }); }', replacement: 'answered = portObject(`${name}#load${count}`, result, { wrapAnswers }); }', fails: 'closure', check: 'toy-loaded' },
 ]);
 /** The replayer plants the per-push self-test runs: those its cheap parts (compare, judge) catch, and one each of the closure and the engines. */

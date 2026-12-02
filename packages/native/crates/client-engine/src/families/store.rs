@@ -47,6 +47,9 @@ pub enum Callable {
     Export(&'static str),
     /// The function `subscribe` handed out (`() => listeners.delete(listener)`).
     Unsubscribe(Value),
+    /// A closure an export of the module made and handed out (package C17: `trackQueuedDispatch`'s `isCurrent` and
+    /// `release`), by its name and the values it closed over.
+    Handed(&'static str, Vec<Value>),
 }
 
 /// A listener of the store.
@@ -116,6 +119,13 @@ impl Core {
     pub fn init(&mut self, state: Value) {
         self.initial = state.clone();
         self.state = state;
+    }
+
+    /// A closure the module hands out (`Callable::Handed`), named as JavaScript names it, made once per call.
+    pub fn hand_out(&mut self, name: &'static str, captures: Vec<Value>) -> Value {
+        let made = function(name);
+        self.functions.insert(made.id(), (made.clone(), Callable::Handed(name, captures)));
+        Value::Object(made)
     }
 
     /// The vanilla store's API object (`createStore`'s `{ setState, getState, getInitialState, subscribe }`, package
@@ -334,6 +344,13 @@ pub trait StoreFamily: Sized + 'static {
     fn assign(&mut self, name: &str, value: Value);
     /// An action of the state (by its path) or a plain export (by name) runs.
     fn run(unit: &mut Unit<Self>, ctx: &mut Ctx<'_>, callable: &Callable, args: &[Value]) -> Js;
+    /// Whether the store sits behind zustand's persist middleware (package C17, `persist.rs`): the API's `setState`
+    /// then writes the state to the storage after it sets it, and answers what that write answered (`persist`).
+    const PERSISTED: bool = false;
+    /// The persist middleware's write after a `setState` of the API (`savedSetState(...); return setItem()`).
+    fn persist(_unit: &mut Unit<Self>, _ctx: &mut Ctx<'_>) -> Js {
+        Ok(Value::Undefined)
+    }
 }
 
 /// A unit of a store family: the module's bindings and its store.
@@ -357,9 +374,12 @@ impl<F: StoreFamily> Unit<F> {
         let callable = self.core.callable(function)?;
         Some(match &callable {
             Callable::Hook => Err(ctx.refuse("a call of the store's React hook, which the Rust runner does not render".into())),
+            Callable::Api(name) if *name == "setState" && F::PERSISTED && !crate::plant::on("persist-test-set-unwritten") => {
+                self.core.api(ctx, name, args).and_then(|_| F::persist(self, ctx))
+            }
             Callable::Api(name) => self.core.api(ctx, name, args),
             Callable::Unsubscribe(listener) => Ok(Value::Bool(self.core.unsubscribe(listener))),
-            Callable::Action(_) | Callable::Export(_) => F::run(self, ctx, &callable, args),
+            Callable::Action(_) | Callable::Export(_) | Callable::Handed(..) => F::run(self, ctx, &callable, args),
         })
     }
 

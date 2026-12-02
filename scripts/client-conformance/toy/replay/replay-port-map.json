@@ -142,6 +142,22 @@
           "reason": "the caller's source, which holds a Map of functions (package C16c)"
         }
       ]
+    },
+    {
+      "name": "toy-persisted",
+      "module": "toy-stored.mjs",
+      "allExports": true,
+      "store": "notesStore",
+      "ports": [
+        {
+          "module": "toy-loaded-host.mjs",
+          "exports": [
+            "openStore"
+          ],
+          "atLoad": true,
+          "reason": "the storage the persisting setState writes to, taken while the module loads (package C17)"
+        }
+      ]
     }
   ]
 }

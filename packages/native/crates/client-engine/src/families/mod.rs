@@ -68,11 +68,13 @@ pub mod materialization;
 pub mod message_fetch;
 pub mod message_order;
 pub mod message_pagination_store;
+pub mod message_queue_store;
 pub mod native_cursor_text;
 pub mod notification_store;
 pub mod optimistic;
 pub mod part_delta;
 pub mod pending_part_deltas;
+pub mod persist;
 pub mod plan_completion_detection;
 pub mod plan_idle_settlement;
 pub mod plan_implementation_detection;
@@ -100,6 +102,7 @@ pub mod session_failure;
 pub mod session_history;
 pub mod session_materializer;
 pub mod session_message_loader;
+pub mod session_plan_file_store;
 pub mod session_plan_selection;
 pub mod session_prefetch_cache;
 pub mod session_recency;
@@ -114,6 +117,7 @@ pub mod streaming;
 pub mod subtask_agent;
 pub mod subtask_parent_materialization;
 pub mod synthetic;
+pub mod todos_persist_store;
 pub mod tool_output;
 pub mod tool_status;
 pub mod transient_recovery;
@@ -662,6 +666,27 @@ pub const FAMILIES: &[Family] = &[
     ),
     pure("synthetic", synthetic::EXPORTS, synthetic::call),
     store_family("feature-flags-store", &["useFeatureFlagsStore"], &[], &[], feature_flags_store::instance),
+    store_family(
+        "session-plan-file-store",
+        &["useSessionPlanFileStore"],
+        &[],
+        &[],
+        session_plan_file_store::instance,
+    ),
+    store_family(
+        "todos-persist-store",
+        &["useTodosPersistStore"],
+        &["getSafeStorage"],
+        &[],
+        todos_persist_store::instance,
+    ),
+    store_family(
+        "message-queue-store",
+        &["useMessageQueueStore", "trackQueuedDispatch"],
+        &["getSafeStorage", "updateDesktopSettings"],
+        &["dispatches", "durableClaims"],
+        message_queue_store::instance,
+    ),
     Family {
         name: "transient-recovery",
         exports: transient_recovery::EXPORTS,

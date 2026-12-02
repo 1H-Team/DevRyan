@@ -428,6 +428,11 @@
       "family": "session-materializer",
       "export": "ARCHIVED_OFFLOAD_TTL_MS",
       "reason": "a constant session-history re-exports: data, no entry can exercise it"
+    },
+    {
+      "family": "session-plan-file-store",
+      "export": "useSessionPlanFileStore.markWaiting",
+      "reason": "no test calls markWaiting (a coverage gap of the plan file store's own test); its Rust port is written from the source and is unjudged until a test calls it (package C17)"
     }
   ],
   "eventTypes": [],
@@ -667,20 +672,6 @@
       "flag": "port-no-line",
       "family": "event-pipeline",
       "reason": "test code (by the stack) calls one of the pipeline's ports itself (the API client opencodeClient, which component and store tests drive and stub, the session event bus, the primary recovery store, the stream counters, syncDebug or the retention signal) while the pipeline has no step in the case: the case gets a line for the pipeline with no step in it (a closure of the pipeline whose frame a tail call removed would look the same), so there is nothing of the pipeline to replay"
-    },
-    {
-      "file": "packages/ui/src/hooks/useQueuedMessageAutoSend.plan-selection.test.tsx",
-      "test": "held refusal consumes an idle edge safely: retry",
-      "flag": "global-defined:document",
-      "family": "live-aggregate",
-      "reason": "the test's DOM setup defines document and window as data properties the recorder did not wrap, so what engine code does through them is not recorded; package C0f records reads of these globals and their members when a test assigns them, not when it defines them, so recording them needs the test to assign them (a tests-only change)"
-    },
-    {
-      "file": "packages/ui/src/hooks/useQueuedMessageAutoSend.plan-selection.test.tsx",
-      "test": "held refusal consumes an idle edge safely: retry",
-      "flag": "global-defined:window",
-      "family": "live-aggregate",
-      "reason": "the test's DOM setup defines document and window as data properties the recorder did not wrap, so what engine code does through them is not recorded; package C0f records reads of these globals and their members when a test assigns them, not when it defines them, so recording them needs the test to assign them (a tests-only change)"
     },
     {
       "file": "packages/ui/src/hooks/useQueuedMessageAutoSend.plan-selection.test.tsx",
@@ -2323,36 +2314,6 @@
       "reason": "the test calls a port of this family itself (getStoragePrincipal or getSafeStorage, to prepare or restore the storage principal) while the family has no step in the case; the recorder cannot tell that from a closure of the family whose frame a tail call removed (package C0e); the file is recorded since package C12 mapped subtask-agent and question-orphan, which its code under test calls"
     },
     {
-      "file": "packages/ui/src/hooks/useQueuedMessageAutoSend.plan-selection.test.tsx",
-      "tests": [
-        "held refusal consumes an idle edge safely: repeat-refusal",
-        "held refusal consumes an idle edge safely: retry"
-      ],
-      "flag": "global-defined:document",
-      "family": "question-orphan",
-      "reason": "the test's DOM setup defines document and window as data properties the recorder did not wrap, so what engine code does through them is not recorded; package C0f records reads of these globals and their members when a test assigns them, not when it defines them, so recording them needs the test to assign them (a tests-only change); the file is recorded for this family since package C12 mapped it"
-    },
-    {
-      "file": "packages/ui/src/hooks/useQueuedMessageAutoSend.plan-selection.test.tsx",
-      "tests": [
-        "held refusal consumes an idle edge safely: repeat-refusal",
-        "held refusal consumes an idle edge safely: retry"
-      ],
-      "flag": "global-defined:window",
-      "family": "question-orphan",
-      "reason": "the test's DOM setup defines document and window as data properties the recorder did not wrap, so what engine code does through them is not recorded; package C0f records reads of these globals and their members when a test assigns them, not when it defines them, so recording them needs the test to assign them (a tests-only change); the file is recorded for this family since package C12 mapped it"
-    },
-    {
-      "file": "packages/ui/src/hooks/useQueuedMessageAutoSend.plan-selection.test.tsx",
-      "tests": [
-        "held refusal consumes an idle edge safely: repeat-refusal",
-        "held refusal consumes an idle edge safely: retry"
-      ],
-      "flag": "test-function",
-      "family": "question-orphan",
-      "reason": "the test hands the entry a value holding functions of its own (a zustand store or a store state with its actions) that the port map does not declare as ports, so what the engine would do with them cannot be recorded (test-function); declaring them would make each a port of this family for every caller (package C12)"
-    },
-    {
       "file": "packages/ui/src/sync/session-actions.test.ts",
       "tests": [
         "preserves High in the latest-user choice before a delayed canonical echo",
@@ -3346,6 +3307,403 @@
       "flag": "port-no-line",
       "family": "session-message-loader",
       "reason": "the test sets the API client's getScopedSdkClient itself (the member the loader uses), which the stack cannot tell from a loader closure whose frame a tail call removed (C16c)"
+    },
+    {
+      "file": "packages/ui/src/components/chat/QueuedMessageTab.test.tsx",
+      "test": "hooks after 0 tests",
+      "flag": "outside-chain",
+      "family": "primary-recovery-store",
+      "reason": "the file's hooks case: a mounted component (no family maps it) touches the primary recovery store while no step is open; the file loads a family since package C17 maps the message queue, plan file and todos stores it imports, so it is recorded now (package C17)"
+    },
+    {
+      "file": "packages/ui/src/components/chat/QueuedMessageTab.test.tsx",
+      "test": "the connected tab forwards Steer, Edit and Remove to the queue store and caller",
+      "flag": "global-defined:document",
+      "family": "message-queue-store",
+      "reason": "the test's DOM setup defines document and window as data properties the recorder did not wrap, so what engine code does through them is not recorded (package C0f); the queue store runs under that DOM in the mounted hook and component tests (package C17)"
+    },
+    {
+      "file": "packages/ui/src/components/chat/QueuedMessageTab.test.tsx",
+      "test": "the connected tab forwards Steer, Edit and Remove to the queue store and caller",
+      "flag": "global-defined:window",
+      "family": "message-queue-store",
+      "reason": "the test's DOM setup defines document and window as data properties the recorder did not wrap, so what engine code does through them is not recorded (package C0f); the queue store runs under that DOM in the mounted hook and component tests (package C17)"
+    },
+    {
+      "file": "packages/ui/src/components/chat/QueuedMessageTab.test.tsx",
+      "test": "the connected tab forwards Steer, Edit and Remove to the queue store and caller",
+      "flag": "outside-chain",
+      "family": "message-queue-store",
+      "reason": "this family's code runs with no step open: engine code no family maps (sync context's lifecycle handlers, a mounted component's effect, a hook's module load) calls the queue store, and what it does is no step of any input; mapping the caller records it as that caller's step (package C17)"
+    },
+    {
+      "file": "packages/ui/src/components/chat/QueuedMessageTab.test.tsx",
+      "test": "the connected tab forwards Steer, Edit and Remove to the queue store and caller",
+      "flag": "state-moved",
+      "family": "message-queue-store",
+      "reason": "code that is no step of this family changes the queue store's state while the test runs: engine code no family maps yet (the session UI store's send path, the queued-send helper, sync context's session deletion, components) calls its actions or setState and leaves the state changed; mapping those callers (C18) records them as their steps (package C17)"
+    },
+    {
+      "file": "packages/ui/src/components/chat/StatusRow.test.tsx",
+      "test": "hooks after 0 tests",
+      "flag": "outside-chain",
+      "family": "primary-recovery-store",
+      "reason": "the file's hooks case: a mounted component (no family maps it) touches the primary recovery store while no step is open; the file loads a family since package C17 maps the message queue, plan file and todos stores it imports, so it is recorded now (package C17)"
+    },
+    {
+      "file": "packages/ui/src/components/chat/StatusRow.test.tsx",
+      "tests": [
+        "hides the tucked tab without unmounting plan effects and collapses an expanded list",
+        "keeps auto-revealing a saved plan while the tab is suppressed",
+        "widens the tucked-tab summary without colliding with Plan or changing the non-tab path"
+      ],
+      "flag": "global-defined:document",
+      "family": "todos-persist-store",
+      "reason": "the test's DOM setup defines document and window as data properties the recorder did not wrap, so what engine code does through them is not recorded (package C0f); the todos store runs under that DOM in the mounted status row test (package C17)"
+    },
+    {
+      "file": "packages/ui/src/components/chat/StatusRow.test.tsx",
+      "tests": [
+        "hides the tucked tab without unmounting plan effects and collapses an expanded list",
+        "keeps auto-revealing a saved plan while the tab is suppressed",
+        "widens the tucked-tab summary without colliding with Plan or changing the non-tab path"
+      ],
+      "flag": "global-defined:window",
+      "family": "todos-persist-store",
+      "reason": "the test's DOM setup defines document and window as data properties the recorder did not wrap, so what engine code does through them is not recorded (package C0f); the todos store runs under that DOM in the mounted status row test (package C17)"
+    },
+    {
+      "file": "packages/ui/src/components/chat/StatusRow.test.tsx",
+      "tests": [
+        "hides the tucked tab without unmounting plan effects and collapses an expanded list",
+        "keeps auto-revealing a saved plan while the tab is suppressed",
+        "widens the tucked-tab summary without colliding with Plan or changing the non-tab path"
+      ],
+      "flag": "global-defined:document",
+      "family": "session-plan-file-store",
+      "reason": "the test's DOM setup defines document and window as data properties the recorder did not wrap, so what engine code does through them is not recorded (package C0f); the plan file store runs under that DOM in the mounted status row test (package C17)"
+    },
+    {
+      "file": "packages/ui/src/components/chat/StatusRow.test.tsx",
+      "tests": [
+        "hides the tucked tab without unmounting plan effects and collapses an expanded list",
+        "keeps auto-revealing a saved plan while the tab is suppressed",
+        "widens the tucked-tab summary without colliding with Plan or changing the non-tab path"
+      ],
+      "flag": "global-defined:window",
+      "family": "session-plan-file-store",
+      "reason": "the test's DOM setup defines document and window as data properties the recorder did not wrap, so what engine code does through them is not recorded (package C0f); the plan file store runs under that DOM in the mounted status row test (package C17)"
+    },
+    {
+      "file": "packages/ui/src/components/chat/StatusRow.test.tsx",
+      "test": "keeps auto-revealing a saved plan while the tab is suppressed",
+      "flag": "outside-chain",
+      "family": "todos-persist-store",
+      "reason": "this family's code runs with no step open: a mounted component (no family maps it) reads or writes the todos store, and what it does is no step of any input (package C17)"
+    },
+    {
+      "file": "packages/ui/src/components/chat/StatusRow.test.tsx",
+      "test": "keeps auto-revealing a saved plan while the tab is suppressed",
+      "flag": "outside-chain",
+      "family": "session-plan-file-store",
+      "reason": "this family's code runs with no step open: engine code no family maps (sync context's lifecycle handlers, a mounted component) calls the plan file store, and what it does is no step of any input; mapping the caller records it as that caller's step (package C17)"
+    },
+    {
+      "file": "packages/ui/src/components/chat/StatusRow.test.tsx",
+      "test": "keeps auto-revealing a saved plan while the tab is suppressed",
+      "flag": "state-moved",
+      "family": "session-plan-file-store",
+      "reason": "code that is no step of this family changes the plan file store's state while the test runs: engine code no family maps yet (sync context's plan lifecycle, the plan persistence helper, the session UI store) calls its actions and leaves the state changed; mapping those callers records them as their steps (package C17)"
+    },
+    {
+      "file": "packages/ui/src/components/chat/queuedSend.test.ts",
+      "tests": [
+        "authorizes each captured agent at dispatch time and restores blocked Builder work",
+        "clearing a manually dispatched message prevents rollback resurrection",
+        "clearing a session during rejection cannot restore its claimed queue",
+        "clearing during authorization prevents the pending send",
+        "clearing during the interrupt gate prevents transport and rollback",
+        "does not start the interrupt when no steering is needed",
+        "in-flight input remains persisted with its dispatch identity until accepted",
+        "keeps canonical provider default through queue persistence, reload, failure, and retry against a High fallback",
+        "keeps claimed queue ownership visible until every claimed turn settles",
+        "lets only one sender claim a manually dispatched queue row",
+        "natural FIFO opts into child-safe queue delivery while explicit send-now stays steer",
+        "persisted pending tail stays ahead of newer input after partial acceptance",
+        "restores a manually claimed row when dispatch identity creation fails",
+        "restores every queued message when the first sequential send fails",
+        "restores only unsent queued messages after a later send fails",
+        "restores the whole queue when the steered interrupt fails",
+        "retries one manually dispatched row with the same identity after an ambiguous failure",
+        "sends claimed queued messages as sequential turns with captured config",
+        "steers in the background: the first send is inserted at click time and posts once the gate settles",
+        "uses the original queued session even when another session is current",
+        "waits for each queued turn before sending the next queued message",
+        "waits for the current correlated turn before the first natural auto-send"
+      ],
+      "flag": "state-moved",
+      "family": "message-queue-store",
+      "reason": "code that is no step of this family changes the queue store's state while the test runs: engine code no family maps yet (the session UI store's send path, the queued-send helper, sync context's session deletion, components) calls its actions or setState and leaves the state changed; mapping those callers (C18) records them as their steps (package C17)"
+    },
+    {
+      "file": "packages/ui/src/components/chat/queuedSend.test.ts",
+      "test": "sends claimed queued messages as sequential turns with captured config",
+      "flag": "opaque",
+      "family": "message-queue-store",
+      "reason": "the test hands the queued-send helper a value the codec writes as opaque (a File or Blob attachment), so a replay could not rebuild what the queue store holds (design §2.7; package C17)"
+    },
+    {
+      "file": "packages/ui/src/hooks/useQueuedMessageAutoSend.plan-selection.test.tsx",
+      "tests": [
+        "dispatches fully captured OFF/ON rows without resolving live history",
+        "handles missing capture in row 1 without claiming the queue or leaking a rejection",
+        "handles missing capture in row 2 without claiming the queue or leaking a rejection",
+        "held refusal consumes an idle edge safely: disabled",
+        "held refusal consumes an idle edge safely: disconnected",
+        "held refusal consumes an idle edge safely: removed",
+        "held refusal consumes an idle edge safely: repeat-refusal",
+        "held refusal consumes an idle edge safely: retry",
+        "held refusal consumes an idle edge safely: unmounted",
+        "idle root dispatches the captured ID once after its busy descendant settles",
+        "idle root dispatches the captured ID once after its raced descendant settles",
+        "idle root dispatches the captured ID once after its unknown descendant settles"
+      ],
+      "flag": "global-defined:document",
+      "family": "message-queue-store",
+      "reason": "the test's DOM setup defines document and window as data properties the recorder did not wrap, so what engine code does through them is not recorded (package C0f); the queue store runs under that DOM in the mounted hook and component tests (package C17)"
+    },
+    {
+      "file": "packages/ui/src/hooks/useQueuedMessageAutoSend.plan-selection.test.tsx",
+      "tests": [
+        "dispatches fully captured OFF/ON rows without resolving live history",
+        "handles missing capture in row 1 without claiming the queue or leaking a rejection",
+        "handles missing capture in row 2 without claiming the queue or leaking a rejection",
+        "held refusal consumes an idle edge safely: disabled",
+        "held refusal consumes an idle edge safely: disconnected",
+        "held refusal consumes an idle edge safely: removed",
+        "held refusal consumes an idle edge safely: repeat-refusal",
+        "held refusal consumes an idle edge safely: retry",
+        "held refusal consumes an idle edge safely: unmounted",
+        "idle root dispatches the captured ID once after its busy descendant settles",
+        "idle root dispatches the captured ID once after its raced descendant settles",
+        "idle root dispatches the captured ID once after its unknown descendant settles"
+      ],
+      "flag": "global-defined:window",
+      "family": "message-queue-store",
+      "reason": "the test's DOM setup defines document and window as data properties the recorder did not wrap, so what engine code does through them is not recorded (package C0f); the queue store runs under that DOM in the mounted hook and component tests (package C17)"
+    },
+    {
+      "file": "packages/ui/src/hooks/useQueuedMessageAutoSend.plan-selection.test.tsx",
+      "tests": [
+        "held refusal consumes an idle edge safely: repeat-refusal",
+        "held refusal consumes an idle edge safely: retry"
+      ],
+      "flag": "interleaved",
+      "family": "message-queue-store",
+      "reason": "the mounted hook the test renders (code no family maps) delivers several queue store inputs in one microtask drain and their continuations interleave, so which input an effect belongs to is decided by microtask order (package C0f); the case was unrecordable for other families already (package C17)"
+    },
+    {
+      "file": "packages/ui/src/hooks/useQueuedMessageAutoSend.plan-selection.test.tsx",
+      "tests": [
+        "held refusal consumes an idle edge safely: repeat-refusal",
+        "held refusal consumes an idle edge safely: retry"
+      ],
+      "flag": "port-collection-code",
+      "family": "message-queue-store",
+      "reason": "the mounted provider's engine code reads a Map of directory stores from a port object and calls them, which no answer inside a Map records (C16c); the case was unrecordable already (global-defined; package C17)"
+    },
+    {
+      "file": "packages/ui/src/lib/plans/sessionPlanPersistence.test.ts",
+      "tests": [
+        "a late same-source validation cannot overwrite a newer successful settlement",
+        "a terminal settlement refusal is a failure, kept until a new attempt or an explicit retry",
+        "deduplicates concurrent saves for the same plan revision",
+        "does not let a late older revision replace the latest saved pointer",
+        "keeps failures stable until an explicit retry succeeds",
+        "reuses an existing file and skips subsequent saved-revision work",
+        "waits out a transient settlement refusal and retries it without caching a failure"
+      ],
+      "flag": "state-moved",
+      "family": "session-plan-file-store",
+      "reason": "code that is no step of this family changes the plan file store's state while the test runs: engine code no family maps yet (sync context's plan lifecycle, the plan persistence helper, the session UI store) calls its actions and leaves the state changed; mapping those callers records them as their steps (package C17)"
+    },
+    {
+      "file": "packages/ui/src/stores/messageQueueStore.test.ts",
+      "tests": [
+        "a claim hides the row but the persisted copy keeps it in place",
+        "a claimed message can be updated before it is acknowledged",
+        "a restore counts the claims still hidden before it",
+        "a restored claim returns to its place among the visible rows",
+        "an acknowledged claim leaves the persisted copy and later claims move up",
+        "claiming a whole queue hands it back and keeps every row persisted",
+        "claiming the only row drops the session but persists the claim",
+        "clearing a queue invalidates its dispatches and forgets its claims",
+        "clearing every queue invalidates every dispatch and drops every claim",
+        "removing a visible row moves a later claim up in the persisted copy",
+        "restoring a row that is visible again changes nothing but drops the claim",
+        "the queue mode is a plain flag that is persisted"
+      ],
+      "flag": "port-no-line",
+      "family": "session-creation",
+      "reason": "the test reads the store's persisted copy back with getSafeStorage() itself (package C17's characterization tests), and getSafeStorage is a port of this family that the test's call reaches while session-creation has no step in the case"
+    },
+    {
+      "file": "packages/ui/src/stores/useTodosPersistStore.test.ts",
+      "tests": [
+        "a write that changes nothing still rewrites the persisted copy",
+        "every write is persisted as the sessions alone with version one"
+      ],
+      "flag": "port-no-line",
+      "family": "session-creation",
+      "reason": "the test reads the store's persisted copy back with getSafeStorage() itself (package C17's characterization tests), and getSafeStorage is a port of this family that the test's call reaches while session-creation has no step in the case"
+    },
+    {
+      "file": "packages/ui/src/sync/__tests__/session-switch-resync.test.ts",
+      "tests": [
+        "foreground recovery replaces a stale completed snapshot and restores the proposed plan lifecycle",
+        "restores a background session's proposed-plan indicator after gap recovery"
+      ],
+      "flag": "state-moved",
+      "family": "session-plan-file-store",
+      "reason": "code that is no step of this family changes the plan file store's state while the test runs: engine code no family maps yet (sync context's plan lifecycle, the plan persistence helper, the session UI store) calls its actions and leaves the state changed; mapping those callers records them as their steps (package C17)"
+    },
+    {
+      "file": "packages/ui/src/sync/input-subscription.mounted.test.tsx",
+      "test": "hooks after 0 tests",
+      "flag": "outside-chain",
+      "family": "message-queue-store",
+      "reason": "this family's code runs with no step open: engine code no family maps (sync context's lifecycle handlers, a mounted component's effect, a hook's module load) calls the queue store, and what it does is no step of any input; mapping the caller records it as that caller's step (package C17)"
+    },
+    {
+      "file": "packages/ui/src/sync/input-subscription.mounted.test.tsx",
+      "test": "hooks after 0 tests",
+      "flag": "outside-chain",
+      "family": "todos-persist-store",
+      "reason": "this family's code runs with no step open: a mounted component (no family maps it) reads or writes the todos store, and what it does is no step of any input (package C17)"
+    },
+    {
+      "file": "packages/ui/src/sync/session-ui-store.send.test.ts",
+      "test": "retireDeletedSession removes only exact session UI ownership and persisted plan state",
+      "flag": "state-moved",
+      "family": "session-plan-file-store",
+      "reason": "code that is no step of this family changes the plan file store's state while the test runs: engine code no family maps yet (sync context's plan lifecycle, the plan persistence helper, the session UI store) calls its actions and leaves the state changed; mapping those callers records them as their steps (package C17)"
+    },
+    {
+      "file": "packages/ui/src/sync/session-ui-store.send.test.ts",
+      "tests": [
+        "sendMessageToSession dismisses descendant questions before queueing next turn",
+        "sendMessageToSession ignores already-gone question dismiss errors",
+        "sendMessageToSession queues next turn and dismisses root-session questions",
+        "sendMessageToSession surfaces real question dismiss failures without dropping queued prompt"
+      ],
+      "flag": "state-moved",
+      "family": "message-queue-store",
+      "reason": "code that is no step of this family changes the queue store's state while the test runs: engine code no family maps yet (the session UI store's send path, the queued-send helper, sync context's session deletion, components) calls its actions or setState and leaves the state changed; mapping those callers (C18) records them as their steps (package C17)"
+    },
+    {
+      "file": "packages/ui/src/sync/sync-context.plan-lifecycle.test.ts",
+      "tests": [
+        "applies an older meaningful title projection without rolling newer session fields back",
+        "cancels late plan lifecycle restoration for a deleted session",
+        "clears only the currently selected session when authoritative deletion arrives",
+        "clears only the deleted session from persisted context state",
+        "clears only the deleted session's persisted queued prompts",
+        "clears per-session selections when an authoritative delete event lands",
+        "deletes a session from every initialized child store despite a wrong event directory",
+        "does not restore deleted messages from late snapshot materialization",
+        "does not restore deleted messages from late unexpected-abort reconciliation",
+        "does not resurrect a deleted session from late blocking-request materialization",
+        "does not supersede errors after deleted",
+        "late proof cannot restore unread completion after deleted",
+        "lets an event older by updated advance lifecycle facts in the store and snapshot replay",
+        "mirrors inactive-directory session lifecycle without allocating a child store",
+        "preserves completion notification and settlement when a session is archived",
+        "preserves session UI ownership when a session is archived",
+        "removes only the deleted session's persisted composer text and mentions",
+        "retires an exact abort-retry guard only on permanent deletion",
+        "retires exact session UI ownership when authoritative deletion arrives",
+        "retires notifications and pending completion settlement only after authoritative deletion",
+        "retires permission auto-accept only after authoritative deletion",
+        "treats empty session snapshots as authoritative while replaying concurrent lifecycle events"
+      ],
+      "flag": "outside-chain",
+      "family": "session-plan-file-store",
+      "reason": "this family's code runs with no step open: engine code no family maps (sync context's lifecycle handlers, a mounted component) calls the plan file store, and what it does is no step of any input; mapping the caller records it as that caller's step (package C17)"
+    },
+    {
+      "file": "packages/ui/src/sync/sync-context.plan-lifecycle.test.ts",
+      "tests": [
+        "applies an older meaningful title projection without rolling newer session fields back",
+        "cancels late plan lifecycle restoration for a deleted session",
+        "clears only the currently selected session when authoritative deletion arrives",
+        "clears only the deleted session from persisted context state",
+        "clears only the deleted session's persisted queued prompts",
+        "clears per-session selections when an authoritative delete event lands",
+        "deletes a session from every initialized child store despite a wrong event directory",
+        "does not restore deleted messages from late snapshot materialization",
+        "does not restore deleted messages from late unexpected-abort reconciliation",
+        "does not resurrect a deleted session from late blocking-request materialization",
+        "does not supersede errors after deleted",
+        "late proof cannot restore unread completion after deleted",
+        "lets an event older by updated advance lifecycle facts in the store and snapshot replay",
+        "mirrors inactive-directory session lifecycle without allocating a child store",
+        "preserves completion notification and settlement when a session is archived",
+        "preserves session UI ownership when a session is archived",
+        "removes only the deleted session's persisted composer text and mentions",
+        "retires an exact abort-retry guard only on permanent deletion",
+        "retires exact session UI ownership when authoritative deletion arrives",
+        "retires notifications and pending completion settlement only after authoritative deletion",
+        "retires permission auto-accept only after authoritative deletion",
+        "treats empty session snapshots as authoritative while replaying concurrent lifecycle events"
+      ],
+      "flag": "outside-chain",
+      "family": "message-queue-store",
+      "reason": "this family's code runs with no step open: engine code no family maps (sync context's lifecycle handlers, a mounted component's effect, a hook's module load) calls the queue store, and what it does is no step of any input; mapping the caller records it as that caller's step (package C17)"
+    },
+    {
+      "file": "packages/ui/src/sync/sync-context.plan-lifecycle.test.ts",
+      "tests": [
+        "cancels late plan lifecycle restoration for a deleted session",
+        "clears only the currently selected session when authoritative deletion arrives",
+        "clears only the deleted session from persisted context state",
+        "clears only the deleted session's persisted queued prompts",
+        "clears per-session selections when an authoritative delete event lands",
+        "deletes a session from every initialized child store despite a wrong event directory",
+        "does not restore deleted messages from late snapshot materialization",
+        "does not restore deleted messages from late unexpected-abort reconciliation",
+        "does not resurrect a deleted session from late blocking-request materialization",
+        "does not supersede errors after deleted",
+        "late proof cannot restore unread completion after deleted",
+        "mirrors inactive-directory session lifecycle without allocating a child store",
+        "removes only the deleted session's persisted composer text and mentions",
+        "retires an exact abort-retry guard only on permanent deletion",
+        "retires exact session UI ownership when authoritative deletion arrives",
+        "retires notifications and pending completion settlement only after authoritative deletion",
+        "retires permission auto-accept only after authoritative deletion",
+        "treats empty session snapshots as authoritative while replaying concurrent lifecycle events"
+      ],
+      "flag": "state-moved",
+      "family": "message-queue-store",
+      "reason": "code that is no step of this family changes the queue store's state while the test runs: engine code no family maps yet (the session UI store's send path, the queued-send helper, sync context's session deletion, components) calls its actions or setState and leaves the state changed; mapping those callers (C18) records them as their steps (package C17)"
+    },
+    {
+      "file": "packages/ui/src/sync/sync-context.plan-lifecycle.test.ts",
+      "tests": [
+        "a plan whose run never settles fails with Retry once its schedule is spent",
+        "a terminal settlement refusal fails at once, with no retries",
+        "a waiting plan is saved again on its own schedule, with no new events",
+        "authoritatively refreshes a pending background plan on idle without opening the session",
+        "marks sessionPlanIndicator proposed when structured plan text arrives via delta on an idle session",
+        "renders plan-ready yellow only after part, message, and authoritative idle updates settle the plan",
+        "restores a persisted proposed plan indicator from authoritative materialized messages",
+        "restores the saved plan pointer without mounting the chat after a reload",
+        "saves a completed background plan before its PlanCard mounts",
+        "waits for authoritative idle before marking a completed Cursor plan proposed",
+        "waits out a transient settlement refusal and saves on the next authoritative idle transition"
+      ],
+      "flag": "state-moved",
+      "family": "session-plan-file-store",
+      "reason": "code that is no step of this family changes the plan file store's state while the test runs: engine code no family maps yet (sync context's plan lifecycle, the plan persistence helper, the session UI store) calls its actions and leaves the state changed; mapping those callers records them as their steps (package C17)"
     }
   ],
   "excludedFiles": [

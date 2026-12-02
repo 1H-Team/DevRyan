@@ -42,7 +42,8 @@ fn hello_names_protocol_5_and_the_families_it_implements() {
     assert!(families.contains(&Json::str("actionable-plan")) && families.contains(&Json::str("session-plan-selection")));
     assert!(families.contains(&Json::str("streaming")) && families.contains(&Json::str("notification-store")));
     assert!(families.contains(&Json::str("message-pagination-store")));
-    assert_eq!(families.len(), 72, "the 71 families of the port map and the toy");
+    assert!(families.contains(&Json::str("message-queue-store")) && families.contains(&Json::str("todos-persist-store")));
+    assert_eq!(families.len(), 75, "the 74 families of the port map and the toy");
     assert_eq!(lines[1], r#"{"id":2,"ok":true}"#);
 }
 

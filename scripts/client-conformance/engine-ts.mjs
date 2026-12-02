@@ -464,7 +464,7 @@ function workerThread() {
 
   // ------------------------------------------------------------- load calls (package CH1)
   // Whether the recording's next load call is of port `name` (a member the module is about to call while it loads).
-  const loadHolds = (name) => !unit.open && unit.loadCalls[unit.loadNext]?.port === name;
+  const loadHolds = (name) => !unit.open && unit.bodyLoading && unit.loadCalls[unit.loadNext]?.port === name;
   class LoadMismatch extends RealError {}
   /**
    * The recording's next load call answers a port call the module makes while it loads: its answer rebuilt (a port it
@@ -494,10 +494,14 @@ function workerThread() {
   function callPort(name, args, { isNew = false } = {}) {
     // While the module loads no case is open: a port call it makes then is answered by the recording's next load call
     // (`load.calls`, package CH1), which must name this port; a recording that holds none keeps the earlier rule below.
-    if (!unit.open && unit.loadCalls.length) return loadAnswer(name);
+    if (!unit.open && unit.bodyLoading && unit.loadCalls.length) return loadAnswer(name);
     // Without load calls, a port it reads then (the storage principal, a stored cache) answers as
     // the real module does, and the read is noted (reported, not compared: replay-compare.mjs NOT_COMPARED).
     if (!unit.open && portReal.has(name)) { noteOutside(`port ${name} while the module loaded (answered by the module itself)`); return apply(portReal.get(name), undefined, args); }
+    // A seed is the harness's own setState (package C17): a store behind zustand's persist middleware writes the seeded
+    // state back to its storage, a port call no case made. It is answered undefined and is no effect; seedState discards
+    // what setState returns, and the entry state taken after the seed is compared, so an answer that mattered shows.
+    if (unit.seeding) { kase.seedPortCalls = (kase.seedPortCalls ?? 0) + 1; return undefined; }
     if (!current || !kase) { noteOutside(`port ${name}`); throw new ReplayHalt(`port ${name} used while no step is open`); }
     if (kase.halt) throw new ReplayHalt('the case has halted');
     kase.portCalls += 1;
@@ -605,6 +609,11 @@ function workerThread() {
         if (key === 'then') return undefined;
         // A method the module calls while it loads, the recording's next load call (package CH1).
         if (loadHolds(`${name}.${key}`)) {
+          if (!methods.has(key)) methods.set(key, { [key]: function (...args) { return callPort(`${name}.${key}`, args); } }[key]);
+          return methods.get(key);
+        }
+        // While a seed runs (package C17), a member the module reads is the port function: its call is no effect (callPort).
+        if (unit.seeding && kase) {
           if (!methods.has(key)) methods.set(key, { [key]: function (...args) { return callPort(`${name}.${key}`, args); } }[key]);
           return methods.get(key);
         }
@@ -785,8 +794,8 @@ function workerThread() {
     for (const port of family.ports) { if (!ports.has(port.module)) ports.set(port.module, []); ports.get(port.module).push(port); }
     const planted = new RealMap(plants.map((plant) => [plant.module, plant.source]));
     const ownState = family.moduleState ? family.module : null;
-    const files = [...new RealSet([...ports.keys(), ...planted.keys(), ...(ownState ? [ownState] : [])])];
-    if (files.length === 0) return;
+    // The family module is always loaded through this loader: its body marks where its load calls start (package C17).
+    const files = [...new RealSet([...ports.keys(), ...planted.keys(), family.module])];
     const filter = new RegExp(`^(?:${files.map(escapeRegExp).join('|')})(?:\\?.*)?$`);
     const hook = {
       portExport(name, value) {
@@ -801,6 +810,9 @@ function workerThread() {
       },
       // The family module's own load registers how its module-state bindings are read and seeded.
       moduleState(read, seed) { unit.moduleRead = read; unit.moduleSeed = seed; },
+      // The family module's own body starts (package C17): its load calls are made from here on, not by the modules
+      // its imports evaluated before it, as the recorder's load window opens (recorder.mjs).
+      bodyStarts() { unit.bodyLoading = true; },
     };
     globalThis[HOOK] = hook;
     Bun.plugin({
@@ -809,7 +821,11 @@ function workerThread() {
         build.onLoad({ filter }, (args) => {
           const [file, query = ''] = args.path.split('?');
           const source = () => (planted.has(file) ? planted.get(file) : readFileSync(file, 'utf8'));
-          if (file === ownState && !query.includes(REAL_QUERY)) { const text = source(); return { contents: text + moduleStateSource(family, text), loader: loaderOf(file) }; }
+          if (file === family.module && !query.includes(REAL_QUERY)) {
+            const text = source();
+            const opens = `globalThis[Symbol.for(${JSONStringify(HOOK.description)})].bodyStarts();`;
+            return { contents: opens + text + (file === ownState ? moduleStateSource(family, text) : ''), loader: loaderOf(file) };
+          }
           if (query.includes(REAL_QUERY) || !ports.has(file)) return { contents: source(), loader: loaderOf(file) };
           const real = JSONStringify(`${file}?${REAL_QUERY}`);
           const lines = [`import * as real from ${real};`, `export * from ${real};`];
@@ -914,6 +930,7 @@ function workerThread() {
     installPlatform();
     installLoader(family, plants);
     const namespace = await import(family.module);
+    unit.bodyLoading = false;
     // Every load call the recording holds was made, in order, and no other (a mismatch caught by the module is still one).
     if (unit.loadMismatch) throw unit.loadMismatch;
     if (unit.loadNext !== unit.loadCalls.length) throw new Error(`the recording's module made ${unit.loadCalls.length} load calls while it loaded; this engine's made ${unit.loadNext}`);

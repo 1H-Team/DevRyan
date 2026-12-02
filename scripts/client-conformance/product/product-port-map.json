@@ -333,7 +333,23 @@
         { "entry": "stopLongRunningTool", "arg": 1, "key": "abort", "name": "abort" }
       ] },
     { "name": "feature-flags-store", "module": "../../../packages/ui/src/stores/useFeatureFlagsStore.ts", "allExports": true, "store": "useFeatureFlagsStore",
-      "note": "The feature flag store (design §1.6; C15): a zustand store of four flags and their setters. The session message loader reads its fast-load flag and the loader's tests set it, so it is a family (its actions and the test's setState are steps) rather than a port the tests would call themselves (port-no-line)." }
+      "note": "The feature flag store (design §1.6; C15): a zustand store of four flags and their setters. The session message loader reads its fast-load flag and the loader's tests set it, so it is a family (its actions and the test's setState are steps) rather than a port the tests would call themselves (port-no-line)." },
+    { "name": "session-plan-file-store", "module": "../../../packages/ui/src/stores/useSessionPlanFileStore.ts", "allExports": true, "store": "useSessionPlanFileStore",
+      "note": "The plan file save status per session (design §1.6; C17): a zustand store of records keyed by trimmed session id, whose actions hand back the state itself when nothing changes." },
+    { "name": "todos-persist-store", "module": "../../../packages/ui/src/stores/useTodosPersistStore.ts", "allExports": true, "store": "useTodosPersistStore",
+      "note": "The last todo list per session (design §1.6; C17): a zustand store behind the persist middleware (inlined, zustand 5.0.15) and the dev-gated devtools middleware (a pass-through outside a development build), bounded to fifty sessions by touch time.",
+      "ports": [
+        { "module": "../../../packages/ui/src/stores/utils/safeStorage.ts", "exports": ["getSafeStorage"], "atLoad": true,
+          "reason": "storage (package C17): zustand's persist middleware (createJSONStorage(() => getSafeStorage())) takes the safe storage once, while the module loads, and reads the persisted copy from it then (load calls); after every set, the test's setState included, it writes the partialized state back as JSON, a port call on that storage (an effect of the step). The test's own getSafeStorage() (reading the persisted copy back) is no use of this family's port, since the module calls the export nowhere else" }
+      ] },
+    { "name": "message-queue-store", "module": "../../../packages/ui/src/stores/messageQueueStore.ts", "allExports": true, "store": "useMessageQueueStore",
+      "note": "The queued messages per session and the queue mode (design §1.6; C17): a zustand store behind the persist middleware (inlined) whose persisted copy keeps claimed rows at their place, with two module Maps beside it (in-flight dispatch claims, durable row claims).",
+      "moduleState": { "bindings": ["dispatches", "durableClaims"], "reason": "the in-flight dispatch claims and the durable row claims live in module Maps beside the store; the persisted copy is built from them" },
+      "ports": [
+        { "module": "../../../packages/ui/src/stores/utils/safeStorage.ts", "exports": ["getSafeStorage"], "atLoad": true,
+          "reason": "storage (package C17): zustand's persist middleware (createJSONStorage(() => getSafeStorage())) takes the safe storage once, while the module loads, and reads the persisted copy from it then (load calls); after every set, the test's setState included, it writes the partialized state back as JSON, a port call on that storage (an effect of the step). The test's own getSafeStorage() (reading the persisted copy back) is no use of this family's port, since the module calls the export nowhere else" },
+        { "module": "../../../packages/ui/src/lib/persistence.ts", "exports": ["updateDesktopSettings"], "reason": "the desktop settings file is the shell's (lib/persistence): setQueueMode hands it the flag and drops the promise" }
+      ] }
   ],
   "globals": { "fetch": { "wrapAnswers": true } }
 }

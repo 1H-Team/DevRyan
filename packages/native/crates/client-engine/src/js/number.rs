@@ -22,6 +22,101 @@ pub fn to_string(x: f64) -> String {
     shared::number_to_string(x)
 }
 
+/// `x.toString(radix)` (`Number.prototype.toString`) for a radix from 2 to 36 (package C17, the queue store's
+/// `Math.random().toString(36)`): V8's `DoubleToRadixCString` (`src/numbers/conversions.cc`), V8 being the reference
+/// where engines differ (decision CD2). Fraction digits are written up to the input's precision (half the gap to the
+/// next double), rounded half to even with a carry back through the digits written; integer digits a double cannot
+/// represent are written as zeros. JavaScriptCore writes the fraction with exact arithmetic and the integer digits
+/// exactly, so the two can differ in the last fraction digit and in the digits of an integer above 2^53
+/// (`tests/radix-vectors.tsv` holds V8's answers; docs/TESTING.md, "Engine differences").
+pub fn to_string_radix(x: f64, radix: u32) -> String {
+    if radix == 10 {
+        return to_string(x);
+    }
+    if x.is_nan() {
+        return "NaN".to_owned();
+    }
+    if x.is_infinite() {
+        return if x > 0.0 { "Infinity" } else { "-Infinity" }.to_owned();
+    }
+    if x == 0.0 {
+        return "0".to_owned();
+    }
+    const CHARS: &[u8; 36] = b"0123456789abcdefghijklmnopqrstuvwxyz";
+    let radix_f = f64::from(radix);
+    let negative = x < 0.0;
+    let value = x.abs();
+    let mut integer = value.floor();
+    let mut fraction = value - integer;
+    // `0.5 * (Double(value).NextDouble() - value)`, at least the smallest denormal.
+    let next = f64::from_bits(value.to_bits() + 1);
+    let mut delta = (0.5 * (next - value)).max(f64::from_bits(1));
+    let mut digits: Vec<u8> = Vec::new();
+    let mut point = false;
+    if fraction >= delta {
+        point = true;
+        loop {
+            fraction *= radix_f;
+            delta *= radix_f;
+            let digit = fraction as u32;
+            digits.push(CHARS[digit as usize]);
+            fraction -= f64::from(digit);
+            let round_up = if crate::plant::on("rv-radix-round-half-up") {
+                fraction >= 0.5
+            } else {
+                fraction > 0.5 || (fraction == 0.5 && digit & 1 == 1)
+            };
+            if round_up && fraction + delta > 1.0 {
+                // A carry back through the digits written: past the point it reaches the integer part.
+                loop {
+                    let Some(last) = digits.pop() else {
+                        point = false;
+                        integer += 1.0;
+                        break;
+                    };
+                    let value = if last > b'9' { u32::from(last - b'a') + 10 } else { u32::from(last - b'0') };
+                    if value + 1 < radix {
+                        digits.push(CHARS[(value + 1) as usize]);
+                        break;
+                    }
+                }
+                break;
+            }
+            if fraction < delta {
+                break;
+            }
+        }
+    }
+    // `Double(integer / radix).Exponent() > 0`: digits below a double's precision are written as zeros.
+    let exponent = |number: f64| -> i64 {
+        let biased = ((number.to_bits() >> 52) & 0x7ff) as i64;
+        if biased == 0 { 1 - 0x3ff - 52 } else { biased - 0x3ff - 52 }
+    };
+    let mut integer_digits: Vec<u8> = Vec::new();
+    while exponent(integer / radix_f) > 0 {
+        integer /= radix_f;
+        integer_digits.push(b'0');
+    }
+    loop {
+        let remainder = integer % radix_f;
+        integer_digits.push(CHARS[remainder as usize]);
+        integer = (integer - remainder) / radix_f;
+        if integer <= 0.0 {
+            break;
+        }
+    }
+    let mut out = String::with_capacity(integer_digits.len() + digits.len() + 2);
+    if negative {
+        out.push('-');
+    }
+    out.extend(integer_digits.iter().rev().map(|byte| char::from(*byte)));
+    if point && !digits.is_empty() {
+        out.push('.');
+        out.extend(digits.iter().map(|byte| char::from(*byte)));
+    }
+    out
+}
+
 /// `Number(text)` for a string (ECMA-262 `StringToNumber`): surrounding
 /// white space ignored, the empty string 0, `Infinity` with a sign, `0x`,
 /// `0o` and `0b` integers without one, and decimal literals; anything else NaN.
