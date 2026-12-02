@@ -760,14 +760,16 @@ async function killAfterStep(ctx, result, entry) {
   ctx.last = { result, snapshot: result.afterRestart, armSeq: null };
 }
 
+/** An external change's path: under the data root, or under the arm's HOME when it starts `home:` (BH12). */
+const externalTarget = (ctx, relative) => (relative.startsWith('home:') ? path.join(ctx.home, ...relative.slice(5).split('/')) : path.join(ctx.dataRoot, ...relative.split('/')));
 async function externalStep(ctx, result, { change }) {
-  const target = path.join(ctx.dataRoot, ...change.path.split('/'));
+  const target = externalTarget(ctx, change.path);
   trace(ctx, `external:${change.op}`);
   // A change the tree no longer allows (a file the arm removed, a directory in the way) is the step's problem; the run goes on.
   try {
     if (change.op === 'write') { fs.mkdirSync(path.dirname(target), { recursive: true }); fs.writeFileSync(target, change.data, change.mode === undefined ? {} : { mode: change.mode }); if (change.mode !== undefined) fs.chmodSync(target, change.mode); }
     if (change.op === 'delete') fs.rmSync(target, { recursive: true });
-    if (change.op === 'rename') fs.renameSync(target, path.join(ctx.dataRoot, ...change.to.split('/')));
+    if (change.op === 'rename') fs.renameSync(target, externalTarget(ctx, change.to));
     if (change.op === 'mkdir') fs.mkdirSync(target, { mode: change.mode ?? 0o755 });
     if (change.op === 'symlink') fs.symlinkSync(change.target, target);
     if (change.op === 'chmod') fs.chmodSync(target, change.mode);
@@ -882,7 +884,7 @@ export async function runScenario({ scenario, arm, run, label, limits = DRIVER_L
   ctx.armValues.path('home', ctx.home);
   recording.mtimeGranularityMs = mtimeGranularity(ctx);
   // The fixture registers what it writes (an arm may echo it), so it runs before the registry is closed.
-  await scenario.fixture(ctx.dataRoot, ctx.values);
+  await scenario.fixture(ctx.dataRoot, ctx.values, { home: ctx.home });
   // The principals' own request headers are supplied values too (an arm may echo a forwarded address).
   for (const [name, principal] of Object.entries(scenario.principals)) for (const [header, value] of principal.headers) ctx.values.text(`principal.${name}.${header.toLowerCase()}`, value);
   const steps = validateSteps(scenario, scenario.steps(ctx.values));

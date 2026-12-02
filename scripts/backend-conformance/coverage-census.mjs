@@ -280,6 +280,28 @@ export function judgeCensus({ group, items: codeItems, routes, recordings, rows,
     }
     return null;
   };
+  // The times at declared keys of a body (a number, or a Date#toISOString text), as compare.mjs labelTimes finds them.
+  const ISO_TIME = /^\d{4}-\d\d-\d\dT\d\d:\d\d:\d\d\.\d{3}Z$/;
+  const timesIn = (text, keys) => keys.flatMap((key) => text.split(`${JSON.stringify(key)}:`).slice(1).map((rest) => {
+    const number = /^\s*(-?\d+(?:\.\d+)?)/.exec(rest);
+    if (number) return Number(number[1]);
+    const iso = /^\s*"([^"]*)"/.exec(rest);
+    return iso && ISO_TIME.test(iso[1]) ? Date.parse(iso[1]) : NaN;
+  }));
+  const timeRow = (keys) => {
+    for (const { scenario, recording } of recordings) {
+      const windows = (recording.steps ?? []).flatMap((step) => (step.exchanges ?? []).map((record) => record.response)).filter((response) => Number.isFinite(response?.t0) && Number.isFinite(response?.t1));
+      for (const step of recording.steps ?? []) {
+        const row = rows.find((entry) => entry.id === `${scenario}/${step.id}`);
+        if (row?.outcome !== 'passed' || row.waived) continue;
+        for (const record of step.exchanges ?? []) {
+          const text = typeof record.response?.body === 'string' ? Buffer.from(record.response.body, 'base64').toString('latin1') : '';
+          if (timesIn(text, keys).some((at) => windows.some((window) => at >= window.t0 && at <= window.t1))) return row.id;
+        }
+      }
+    }
+    return null;
+  };
   for (const [key, rule] of [['identifierKeys', 'P (identifiers paired by position)'], ['timeKeys', 'W (times against windows)'], ['effects', 'effects (hub events, outbound calls, children)']]) {
     if (!declarations) continue;
     if ((declarations[key] ?? []).length === 0) notes.push(`rule ${rule}: unused, the group declares nothing for it`);
@@ -289,6 +311,12 @@ export function judgeCensus({ group, items: codeItems, routes, recordings, rows,
         if (at) notes.push(`rule ${rule}: ${kind} compared at the passed row ${at}`);
         else problems.push(`rule ${rule}: ${kind} is declared, and no passed row compared one`);
       }
+    }
+    else if (key === 'timeKeys') {
+      // BH12: rule W applied where a passed row's reference answer holds a declared time inside an exchange window of its recording.
+      const at = timeRow(declarations.timeKeys);
+      if (at) notes.push(`rule ${rule}: ${declarations.timeKeys.join(', ')} compared by window at the passed row ${at}`);
+      else problems.push(`rule ${rule}: declared for ${declarations[key].join(', ')}, and no passed row's answer held one in a window`);
     }
     else problems.push(`rule ${rule} is declared for ${declarations[key].join(', ')}, and the census cannot yet show that it applied at a passed row`);
   }

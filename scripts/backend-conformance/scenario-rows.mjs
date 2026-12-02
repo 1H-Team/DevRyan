@@ -23,16 +23,17 @@ import { RUST_GROUPS, rustCandidateCommand } from './rust-candidate.mjs';
 import { CENSUS_ERRORS as MAGIC_PROMPTS_ERRORS, CENSUS_WAIVERS as MAGIC_PROMPTS_CENSUS, SCENARIOS as MAGIC_PROMPTS } from './scenarios/magic-prompts.mjs';
 import { CENSUS_ERRORS as SESSION_FOLDERS_ERRORS, CENSUS_WAIVERS as SESSION_FOLDERS_CENSUS, SCENARIOS as SESSION_FOLDERS } from './scenarios/session-folders.mjs';
 import { CENSUS_ERRORS as PLANS_ERRORS, CENSUS_WAIVERS as PLANS_CENSUS, SCENARIOS as PLANS } from './scenarios/plans.mjs';
+import { CENSUS_ERRORS as AGENTS_MD_ERRORS, CENSUS_WAIVERS as AGENTS_MD_CENSUS, SCENARIOS as AGENTS_MD } from './scenarios/global-agents-md.mjs';
 
 /** How each `--candidate` name of a group becomes a command (RunRefused when it cannot be run, with how to make it runnable). */
 export const CANDIDATE_COMMANDS = Object.freeze(Object.fromEntries(RUST_GROUPS.map((group) => [group, Object.freeze({ rust: () => rustCandidateCommand({ group }) })])));
 
 /** The scenarios of each group the harness has scenarios for. */
-export const SCENARIOS_BY_GROUP = Object.freeze({ 'magic-prompts': MAGIC_PROMPTS, 'session-folders': SESSION_FOLDERS, plans: PLANS });
+export const SCENARIOS_BY_GROUP = Object.freeze({ 'magic-prompts': MAGIC_PROMPTS, 'session-folders': SESSION_FOLDERS, plans: PLANS, 'global-agents-md': AGENTS_MD });
 /** Each group's census waivers: items no scenario can exercise, each with why. */
-export const CENSUS_WAIVERS_BY_GROUP = Object.freeze({ 'magic-prompts': MAGIC_PROMPTS_CENSUS, 'session-folders': SESSION_FOLDERS_CENSUS, plans: PLANS_CENSUS });
+export const CENSUS_WAIVERS_BY_GROUP = Object.freeze({ 'magic-prompts': MAGIC_PROMPTS_CENSUS, 'session-folders': SESSION_FOLDERS_CENSUS, plans: PLANS_CENSUS, 'global-agents-md': AGENTS_MD_CENSUS });
 /** Each group's declared write errors: the errors a write call can meet in a data-root state (census `error` items). */
-export const CENSUS_ERRORS_BY_GROUP = Object.freeze({ 'magic-prompts': MAGIC_PROMPTS_ERRORS, 'session-folders': SESSION_FOLDERS_ERRORS, plans: PLANS_ERRORS });
+export const CENSUS_ERRORS_BY_GROUP = Object.freeze({ 'magic-prompts': MAGIC_PROMPTS_ERRORS, 'session-folders': SESSION_FOLDERS_ERRORS, plans: PLANS_ERRORS, 'global-agents-md': AGENTS_MD_ERRORS });
 
 /** The limit printed when --scenario chose some of the group's scenarios: the census needs all of them. */
 export const CENSUS_PARTIAL_LIMIT = Object.freeze({

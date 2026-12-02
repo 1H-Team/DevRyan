@@ -578,6 +578,9 @@ export const CHECKS = {
     assert.deepEqual(none.problems, []);
     const declared = judge(m, { declarations: { identifierKeys: [], timeKeys: ['updatedAt'], effects: [] } });
     assert.ok(declared.problems.some((line) => /^rule W .* declared for updatedAt/.test(line)));
+    // BH12: rule P has no evidence reader yet: declared, it stays a problem.
+    const paired = judge(m, { declarations: { identifierKeys: ['id'], timeKeys: [], effects: [] } });
+    assert.ok(paired.problems.some((line) => /^rule P .* is declared for id/.test(line)));
   },
   'every request form: the routes it applies to, and observations that have it and that do not': (m) => {
     assert.deepEqual(m.census.FORMS.map((form) => form.id).sort(), Object.keys(FORM_CASES).sort(), 'every form of the catalog has cases');
@@ -674,6 +677,7 @@ const REVIEWER = [
   ['registrations-differ-silent', 'coverage-census.mjs', '    if (mine !== JSON.stringify(registrations.map(', '    if (false && mine !== JSON.stringify(registrations.map('],
   ['duplicate-ids-silent', 'coverage-census.mjs', '  for (const item of items) { if (ids.has(item.id)) problems.push(`item ${item.id} appears twice`); ids.add(item.id); }', ''],
   ['declared-rules-silent', 'coverage-census.mjs', '    else problems.push(`rule ${rule} is declared for', '    else notes.push(`rule ${rule} is declared for'],
+  ['time-rule-silent', 'coverage-census.mjs', "      else problems.push(`rule ${rule}: declared for", "      else notes.push(`rule ${rule}: declared for"],
   ['census-gaps-not-counted', 'scenario-rows.mjs', '    gaps.push(...census.gaps, ...census.problems.map(', '    gaps.push(...census.problems.map('],
   ['census-problems-not-counted', 'scenario-rows.mjs', '    gaps.push(...census.gaps, ...census.problems.map((problem) => `${name}: census problem: ${problem}`));', '    gaps.push(...census.gaps);'],
   ['census-never-judged', 'scenario-rows.mjs', '  if (chosen.length < scenarios.length) { runLimits.push(', '  if (true) { runLimits.push('],

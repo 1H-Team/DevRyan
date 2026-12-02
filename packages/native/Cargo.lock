@@ -68,6 +68,14 @@ dependencies = [
 ]
 
 [[package]]
+name = "devryan-route-global-agents-md"
+version = "0.1.0"
+dependencies = [
+ "devryan-config-text",
+ "devryan-route-common",
+]
+
+[[package]]
 name = "devryan-route-magic-prompts"
 version = "0.1.0"
 dependencies = [

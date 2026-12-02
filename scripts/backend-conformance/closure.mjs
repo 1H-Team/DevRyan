@@ -54,6 +54,13 @@ export const DECLARATIONS = Object.freeze({
     effects: Object.freeze(['events']),
     diagnostics: Object.freeze({ channel: 'diagnostic', durations: Object.freeze(['elapsedMs', 'waitMs', 'holdMs']), elapsed: 'elapsedMs', identifiers: Object.freeze(['requestId']) }),
   }),
+  // BH12: a save answers the apply coordinator's status, whose changedAt is the time of the last change it marked
+  // (Date#toISOString, rule W); it writes no time in a file, publishes nothing and calls nothing outside.
+  'global-agents-md': Object.freeze({
+    identifierKeys: Object.freeze([]),
+    timeKeys: Object.freeze(['changedAt']),
+    effects: Object.freeze([]),
+  }),
 });
 export const declarationsFor = (name, group = GROUPS[name]) => ({ ...(DECLARATIONS[name] ?? {}), edgeFiles: [...REFERENCE_EDGE_FILES, ...(group?.edgeFiles ?? [])], startupFiles: [...REFERENCE_EDGE_STARTUP_FILES] });
 

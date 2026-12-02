@@ -204,6 +204,19 @@ describe('the comparer', () => {
     assertOnly(compare(...pair([['a', { body: (arm) => JSON.stringify({ at: arm.t + 1 }) }]])), 'body', 'bytes');
     const labelled = labelTimes(Buffer.from('{"updatedAt":105}'), { keys: ['updatedAt'], windows: [{ label: 'w', start: 100, end: 110 }] });
     assert.equal(labelled.buffer.toString(), '{"updatedAt":<time w #1 of 1>}');
+    // BH12: a Date#toISOString text at a declared key is a time; a text of another form, or outside every window, stays.
+    const iso = (at) => new Date(at).toISOString();
+    const windows = [{ label: 'w', start: T0, end: T0 + 10 }];
+    assert.equal(labelTimes(Buffer.from(`{"changedAt":"${iso(T0 + 5)}","x":1}`), { keys: ['changedAt'], windows }).buffer.toString(), '{"changedAt":"<time w #1 of 1>","x":1}');
+    assert.equal(labelTimes(Buffer.from(`{"changedAt":"${iso(T0 + 50)}"}`), { keys: ['changedAt'], windows }).buffer.toString(), `{"changedAt":"${iso(T0 + 50)}"}`);
+    assert.equal(labelTimes(Buffer.from(`{"changedAt":"${iso(T0 + 5).replace('.', ',')}"}`), { keys: ['changedAt'], windows }).labelled.length, 0);
+    assert.equal(labelTimes(Buffer.from(`{"changedAt":"${iso(T0 + 5).slice(0, -1)}+00:00"}`), { keys: ['changedAt'], windows }).labelled.length, 0);
+    // A body holding a declared time differs by arm, so its ETag is judged as the weak ETag of each side's own body.
+    const timed = { timeKeys: ['changedAt'] };
+    const stamped = (arm) => JSON.stringify({ changedAt: new Date(arm.t + 1).toISOString() });
+    const ownEtag = (arm) => [...GROUP_JSON, ['ETag', weakEtagOf(Buffer.from(stamped(arm)))]];
+    assertEqual(compare(...pair([['put', { body: stamped, group: ownEtag }]]), { declarations: timed }));
+    assertOnly(compare(...pair([['put', { body: stamped, group: ownEtag }]], [['put', { body: stamped, group: () => [...GROUP_JSON, ['ETag', weakEtagOf(Buffer.from(stamped(ARMS.R)))]] }]]), { declarations: timed }), 'headers.etag', 'etag');
   });
 
   test('rule W: the Date header falls in its exchange\'s window', () => {

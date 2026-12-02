@@ -181,7 +181,7 @@ const FEATURE_ROUTES = Object.freeze({
     { class: 'composed', step: 'group', digest: '9b2798acd017f291', text: 'const { crypto, fs, os, path, fsPromises, spawn, resolveGitBinaryForSpawn, createFsSearchR…', reads: ['routeDependencies'], reason: 'the dependencies the group\'s call reads' },
     { registrar: 'registerSettingsUtilityRoutes', routes: 'the settings utility routes', digest: '2a12ac760744fb44', text: 'registerSettingsUtilityRoutes(app, { readCustomThemesFromDisk, });' },
     { registrar: 'registerConfigApplyRoutes', routes: 'the config apply routes', digest: '63e9d91868057add', text: 'registerConfigApplyRoutes(app, { coordinator: configApplyCoordinator, markConfigChange, ca…' },
-    { registrar: 'registerOpenCodeRoutes', routes: 'the OpenCode routes', digest: '3565cf7c6cca8688', text: 'registerOpenCodeRoutes(app, { openCodeClient, recordDiagnostic: routeDependencies.recordDi…' },
+    { registrar: 'registerOpenCodeRoutes', routes: 'the OpenCode routes', digest: '3565cf7c6cca8688', text: 'registerOpenCodeRoutes(app, { openCodeClient, recordDiagnostic: routeDependencies.recordDi…', groupReads: ['markConfigChange', 'isExternalOpenCode'] },
     { registrar: 'registerProjectIconRoutes', routes: 'the project icon routes', digest: '13944067baab9018', text: 'registerProjectIconRoutes(app, { fsPromises, path, crypto, devryanDataDir, projectIconStor…' },
     { registrar: 'registerScheduledTaskRoutes', routes: 'the scheduled task routes', digest: 'e50ddb0673378db9', text: 'registerScheduledTaskRoutes(app, { readSettingsFromDiskMigrated, sanitizeProjects, project…' },
     { registrar: 'registerReadonlyPluginRoutes', routes: 'the read-only plugin routes', digest: '423ee6dbb68f1b7f', text: 'registerReadonlyPluginRoutes(app, { resolveOptionalProjectDirectory, listPlugins: pluginRe…' },
@@ -274,15 +274,74 @@ export function featureRoutesTable(call) {
   });
 }
 
+/**
+ * lib/opencode/routes.js, registerOpenCodeRoutes up to the global AGENTS.md registrar's call (BH12): the group's
+ * own call and the statement that makes its runtime are composed (agents-md-composition.mjs); every layer before
+ * it is not applicable (the reach check), every statement that touches no request is classified so.
+ */
+const OPENCODE_ROUTES_TABLE = Object.freeze({
+  file: 'lib/opencode/routes.js',
+  spec: Object.freeze({ functionNamed: 'registerOpenCodeRoutes', endCall: 'registerGlobalAgentsMdRoutes' }),
+  roots: 'first-parameter',
+  entries: Object.freeze([
+    entry('composed', 'group-call', '8b1170909651f65a', 'const { getOpenCodeResolutionSnapshot, openCodeUpdateCheckFetch, formatSettingsResponse, readSettingsFromDisk, …', ['dependencies'], 'the dependencies the group\'s runtime reads (markConfigChange, isExternalOpenCode; no injected runtime: the feature routes pass none)'),
+    entry('composed', 'group-call', 'c5a514c4f2c4cee0', 'const globalAgentsMdRuntime = injectedGlobalAgentsMdRuntime || createGlobalAgentsMdRuntime({ agentsMdPath: pat…', ['injectedGlobalAgentsMdRuntime', 'createGlobalAgentsMdRuntime', 'OPENCODE_CONFIG_DIR', 'path', 'markConfigChange', 'isExternalOpenCode'], 'the group\'s runtime: re-stated in agents-md-composition.mjs'),
+    entry('not-applicable', null, '82048901cf28b048', "registerQuestionRoutes(app, { openCodeClient, cursorSdkRuntime, buildOpenCodeUrl, getOpenC…", ['registerQuestionRoutes'], BEFORE_GROUP('the question routes')),
+    entry('composed', 'group-call', 'b198946782dbea2f', "registerGlobalAgentsMdRoutes(app, { runtime: globalAgentsMdRuntime });", ['registerGlobalAgentsMdRoutes', 'globalAgentsMdRuntime'], 'the group\'s own call, with the runtime agents-md-composition.mjs makes as the statement before it does'),
+    entry('not-applicable', null, '40e75a1cc538f030', "app.put('/api/auth/:providerId', async (req, res, next) => { const providerId = typeof req…", [], AFTER_GROUP),
+    entry('not-applicable', null, 'fbba4b63f1887da9', "app.get('/api/config/settings', async (_req, res) => { try { const settings = await readSe…", [], AFTER_GROUP),
+    entry('not-applicable', null, '0d99bfaa077ea42e', "app.get('/api/config/opencode-resolution', async (_req, res) => { try { const settings = a…", [], AFTER_GROUP),
+    entry('not-applicable', null, '692764841206f26e', "app.get('/api/config/opencode-update-check', createOpenCodeUpdateCheckHandler({ fetchImpl:…", [], AFTER_GROUP),
+    entry('not-applicable', null, 'd4d3482262a08b95', "app.put('/api/config/settings', async (req, res) => { console.log('[API:PUT /api/config/se…", [], AFTER_GROUP),
+    entry('not-applicable', null, '1f0267f42a8f82b4', "app.post('/api/mcp/auth/pending', express.json({ limit: '16kb' }), async (req, res) => { t…", [], AFTER_GROUP),
+    entry('not-applicable', null, 'f868a991fa8652d5', "app.get('/api/mcp/auth/pending', async (req, res) => { try { pruneExpiredPendingMcpAuthCon…", [], AFTER_GROUP),
+    entry('not-applicable', null, 'd017bc470ac7b010', "app.delete('/api/mcp/auth/pending', async (req, res) => { try { const state = normalizePen…", [], AFTER_GROUP),
+    entry('not-applicable', null, '6017ba1c026a17bf', "app.use('/api/provider/openai/oauth', (req, res, next) => { if (!isDirectLocalRequest(req)…", [], AFTER_GROUP),
+    entry('not-applicable', null, 'ee516b21cf8ec09d', "app.get('/api/provider/cursor-acp/runtime-status', async (req, res) => { try { if (!cursor…", [], AFTER_GROUP),
+    entry('not-applicable', null, 'a8e3f5d8e417d2f4', "app.post('/api/provider/cursor-acp/session-prewarm', async (req, res) => { try { if (!curs…", [], AFTER_GROUP),
+    entry('not-applicable', null, '33628162ca6d5c2a', "app.post('/api/provider/cursor-acp/configure', async (req, res) => { try { if (!cursorSdkR…", [], AFTER_GROUP),
+    entry('not-applicable', null, 'ebd22dd5bdae6394', "app.get('/api/session', async (req, res, next) => { try { const directory = await resolveR…", [], AFTER_GROUP),
+    entry('not-applicable', null, 'a5c1237152fdca12', "app.get('/api/config/providers', async (req, res) => { let upstreamPayload = { providers: …", [], AFTER_GROUP),
+    entry('not-applicable', null, 'b756e3b2cb71da04', "app.get('/api/session/status', async (req, res) => { try { const client = resolveGen2OpenC…", [], AFTER_GROUP),
+    entry('not-applicable', null, '3efca6dc2216f5d5', "app.post('/api/session/:sessionID/prompt_async', (req, _res, next) => { if (req.body && ty…", [], AFTER_GROUP),
+    entry('not-applicable', null, '2528b8b62249c4c4', "app.post('/api/session/:sessionID/prompt_async', async (req, res, next) => { const session…", [], AFTER_GROUP),
+    entry('not-applicable', null, 'f1ec836df689fbba', "app.post('/api/session/:sessionID/prompt_async', async (req, res, next) => { try { if (!cu…", [], AFTER_GROUP),
+    entry('not-applicable', null, 'c159de8027f7b697', "app.post('/api/session/:sessionID/abort', async (req, res, next) => { try { if (!cursorSdk…", [], AFTER_GROUP),
+    entry('not-applicable', null, '54d947b54bb5560b', "app.delete('/api/session/:sessionID', (req, res, next) => { const { sessionID } = req.para…", [], AFTER_GROUP),
+    entry('not-applicable', null, '6a858cab83490ae2', "app.patch('/api/session/:sessionID', async (req, res, next) => { try { const client = reso…", [], AFTER_GROUP),
+    entry('not-applicable', null, '703d2e58a9827bd5', "app.all('/api/session/:sessionID/message', async (req, res, next) => { try { const client …", [], AFTER_GROUP),
+    entry('not-applicable', null, '9dacf8415ad287a5', "app.get('/api/provider/cursor-acp/usage-auth/status', async (_req, res) => { try { return …", [], AFTER_GROUP),
+    entry('not-applicable', null, 'be6b054ec3d1ae3e', "app.put('/api/provider/cursor-acp/usage-auth', async (req, res) => { try { const sessionTo…", [], AFTER_GROUP),
+    entry('not-applicable', null, 'bb063292c8bf07b3', "app.delete('/api/provider/cursor-acp/usage-auth', async (_req, res) => { try { const { rea…", [], AFTER_GROUP),
+    entry('not-applicable', null, 'cbb709fa53eb138e', "app.get('/api/provider/:providerId/source', async (req, res) => { try { const { providerId…", [], AFTER_GROUP),
+    entry('not-applicable', null, 'c2c7c8c1fb8c0eb8', "app.delete('/api/provider/:providerId/auth', async (req, res, next) => { try { const { pro…", [], AFTER_GROUP),
+    entry('not-applicable', null, '120bcfdf7a595cea', "app.post('/api/opencode/directory', async (req, res) => { try { const requestedPath = type…", [], AFTER_GROUP),
+  ]),
+  definitions: Object.freeze({
+    dependencies: def(['2188dfc2d889b532'], [], 'the parameter the feature routes\' call fills', 'dependencies'),
+    registerGlobalAgentsMdRoutes: def(['d19558c54c83226c'], [], 'imported from the registrar the group table names', "import { registerGlobalAgentsMdRoutes } from './global-agents-md-routes.js';"),
+    registerQuestionRoutes: def(['b1b6fcc4ff188623'], [], 'the registrar\'s module, pinned: the reach check reads the census, which imports its own copy of it', "import { registerQuestionRoutes } from './question-routes.js';"),
+    createGlobalAgentsMdRuntime: def(['ad9904e2edb18db1'], [], 'imported from the module the composition imports', "import { createGlobalAgentsMdRuntime } from './global-agents-md-runtime.js';"),
+    OPENCODE_CONFIG_DIR: def(['d27d7de457a9c494'], [], 'imported from the module the composition imports (shared.js, without a runtime bundle binding: <HOME>/.config/opencode)', "import { OPENCODE_CONFIG_DIR } from './shared.js';"),
+    path: def(['3fc2db591253a5d5'], [], 'node:path', "import path from 'path';"),
+  }),
+});
+
 /** feature-routes-runtime.js up to each group's own call, per group (groups.mjs names each group's registrar). */
 export const GROUP_TABLES = Object.freeze({
   'magic-prompts': featureRoutesTable('registerMagicPromptRoutes'),
   'session-folders': featureRoutesTable('registerSessionFoldersRoutes'),
   plans: featureRoutesTable('registerSessionPlanRoutes'),
+  // BH12: the group's call is inside registerOpenCodeRoutes: the feature routes up to that call, then that function
+  // up to the group's own call (a third table, agents-md-seams.mjs).
+  'global-agents-md': Object.freeze([featureRoutesTable('registerOpenCodeRoutes'), OPENCODE_ROUTES_TABLE]),
 });
+/** The tables of a group, in order after application.js's (one, or several when the group's call is nested). */
+export const groupTablesOf = (group) => (Object.hasOwn(GROUP_TABLES, group) ? [GROUP_TABLES[group]].flat() : []);
 /** Per group, the pins of the seams its composition re-states outside the two spans (a function of the server root returning problems). */
 export const GROUP_SEAMS = Object.freeze({
   plans: async ({ serverRoot, readFile }) => (await import('./plans-seams.mjs')).seamDrift({ serverRoot, readFile }),
+  'global-agents-md': async ({ serverRoot, readFile }) => (await import('./agents-md-seams.mjs')).seamDrift({ serverRoot, readFile }),
 });
 
 /** The composed steps of a table, in order, each once. */
@@ -299,10 +358,10 @@ export async function compositionSeamDrift({ group, serverRoot = SERVER_ROOT, re
 }
 export function compositionTextDrift({ group, serverRoot = SERVER_ROOT, readFile = (file) => fs.readFileSync(file, 'utf8'), groupEntry = GROUPS[group] }) {
   const problems = [];
-  const groupTable = Object.hasOwn(GROUP_TABLES, group) ? GROUP_TABLES[group] : null;
-  if (!groupTable) return [`no composition table for group ${group}`];
+  const groupTables = groupTablesOf(group);
+  if (!groupTables.length) return [`no composition table for group ${group}`];
   const applicationTable = applicationTableFor(groupEntry);
-  for (const table of [applicationTable, groupTable]) {
+  for (const table of [applicationTable, ...groupTables]) {
     let text;
     try { text = readFile(path.join(serverRoot, table.file)); } catch (error) { problems.push(`${table.file}: cannot be read (${error.code ?? error.message})`); continue; }
     problems.push(...checkSpan({ table, text }).problems);
@@ -315,7 +374,7 @@ export function compositionTextDrift({ group, serverRoot = SERVER_ROOT, readFile
 
 /** The statements of each span as they are now, with digests (for re-reviewing the table). */
 export function compositionDraft({ group, serverRoot = SERVER_ROOT }) {
-  return [applicationTableFor(GROUPS[group]), GROUP_TABLES[group]].map((table) => ({ file: table.file, statements: draftTable({ table, text: fs.readFileSync(path.join(serverRoot, table.file), 'utf8') }) }));
+  return [applicationTableFor(GROUPS[group]), ...groupTablesOf(group)].map((table) => ({ file: table.file, statements: draftTable({ table, text: fs.readFileSync(path.join(serverRoot, table.file), 'utf8') }) }));
 }
 
 /** The probes' expectations must be the server's own text (the statements the table classifies as those steps). */

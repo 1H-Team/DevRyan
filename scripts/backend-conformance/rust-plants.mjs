@@ -26,6 +26,7 @@ import { RunRefused, createBackendRun } from './run-scratch.mjs';
 import { FILE_STATES, READS_AND_WRITES, REQUEST_FORMS, RESTARTS, ROUTES_AND_FORMS, OVERLAPPING_WRITES, TEXTS_AND_FILES, UMASK, WRITE_LOCK, WRITE_ORDER } from './scenarios/magic-prompts.mjs';
 import * as SF from './scenarios/session-folders.mjs';
 import * as PL from './scenarios/plans.mjs';
+import * as AM from './scenarios/global-agents-md.mjs';
 import { SCENARIOS_BY_GROUP } from './scenario-rows.mjs';
 
 const RW = READS_AND_WRITES.id;
@@ -255,8 +256,67 @@ export const PLANS_PLANTS = Object.freeze([
   { id: 'gzip-first-member-only', scenario: PL_RF, expect: 'by-design', why: 'no plans form sends a gzip body of two members (the first two groups\' rows judge the shared inflater)' },
 ].map((plant) => ({ expect: 'caught', ...plant })));
 
+
+const AM_RW = AM.READS_AND_WRITES.id;
+const AM_LIM = AM.LIMIT.id;
+const AM_FS = AM.FILE_STATES.id;
+const AM_RF = AM.REQUEST_FORMS.id;
+const AM_FILE = 'tree.home:.config/opencode/AGENTS.md';
+const AM_ORDER = 'the group has no concurrent or staged scenario (named limit: the admissible serialisations compare raw answers that carry the coordinator\'s changedAt and in-memory revision, so no reference concurrent result is linearisable), so no row judges the order of writes';
+/** The fourth group's plants (BH12): its own (src/plant.rs of devryan-route-global-agents-md) and the shared path's 14. */
+export const AGENTS_MD_PLANTS = Object.freeze([
+  { id: 'no-final-newline', scenario: AM_RW, step: 'put-first', component: 'body', rule: 'bytes' },
+  { id: 'trim-ascii-only', scenario: AM_RW, step: 'put-unicode-spaces', component: 'body', rule: 'bytes' },
+  { id: 'limit-off-by-one', scenario: AM_LIM, step: 'put-form-at-limit', component: 'status', rule: 'bytes' },
+  { id: 'limit-in-units', scenario: AM_LIM, step: 'put-form-two-byte-over', component: 'status', rule: 'bytes' },
+  { id: 'limit-status-400', scenario: AM_LIM, step: 'put-form-over-limit', component: 'status', rule: 'bytes' },
+  { id: 'limit-text', scenario: AM_LIM, step: 'put-form-over-limit', component: 'body', rule: 'bytes' },
+  { id: 'always-write', scenario: AM_RW, step: 'put-same', component: AM_FILE, rule: 'last-writer' },
+  { id: 'revision-on-unchanged', scenario: AM_RW, step: 'put-empty-first', component: 'body', rule: 'bytes' },
+  { id: 'changed-at-missing', scenario: AM_RW, step: 'put-first', component: 'body', rule: 'bytes' },
+  { id: 'changed-at-on-unchanged', scenario: AM_RW, step: 'put-same', component: 'body', rule: 'bytes' },
+  { id: 'no-mark-when-unchanged', scenario: AM_RW, step: 'put-empty-first', component: 'body', rule: 'bytes' },
+  { id: 'scope-agents', scenario: AM_RW, step: 'put-first', component: 'body', rule: 'bytes' },
+  { id: 'can-force-false', scenario: AM_RW, step: 'put-first', component: 'body', rule: 'bytes' },
+  { id: 'revision-starts-at-1', scenario: AM_RW, step: 'put-empty-first', component: 'body', rule: 'bytes' },
+  { id: 'clear-truncates', scenario: AM_RW, step: 'put-whitespace', component: AM_FILE, rule: 'inode' },
+  { id: 'no-mkdir', scenario: AM_RW, step: 'put-first', component: 'status', rule: 'bytes' },
+  { id: 'folder-mode-700', scenario: AM_RW, step: 'put-first', component: 'tree.home:.config', rule: 'inode' },
+  { id: 'file-mode-600', scenario: AM_RW, step: 'put-first', component: `${AM_FILE}.mode`, rule: 'inode' },
+  { id: 'replaced-not-in-place', scenario: AM_RW, step: 'put-edit', component: AM_FILE, rule: 'inode' },
+  { id: 'bom-stripped', scenario: AM_FS, step: 'get-bom-and-invalid', component: 'body', rule: 'bytes' },
+  { id: 'invalid-bytes-dropped', scenario: AM_FS, step: 'get-bom-and-invalid', component: 'body', rule: 'bytes' },
+  { id: 'missing-is-404', scenario: AM_RW, step: 'get-missing', component: 'status', rule: 'bytes' },
+  { id: 'exists-when-missing', scenario: AM_RW, step: 'get-missing', component: 'body', rule: 'bytes' },
+  { id: 'error-status-400', scenario: AM_FS, step: 'get-unreadable', component: 'status', rule: 'bytes' },
+  { id: 'error-text-without-path', scenario: AM_FS, step: 'get-unreadable', component: 'body', rule: 'bytes' },
+  { id: 'number-as-string', scenario: AM_RW, step: 'put-number', component: 'body', rule: 'bytes' },
+  { id: 'form-ignored', scenario: AM_RF, step: 'put-form', component: 'body', rule: 'bytes' },
+  { id: 'key-order', scenario: AM_RW, step: 'get-after-put', component: 'body', rule: 'bytes' },
+  { id: 'echo-saved', scenario: AM_RW, step: 'put-lone-surrogate', component: 'body', rule: 'bytes' },
+  { id: 'compare-bytes', scenario: AM_RW, step: 'put-lone-surrogate-again', component: 'body', rule: 'bytes' },
+  { id: 'case-sensitive-routes', scenario: AM_RF, step: 'get-other-case', component: 'status', rule: 'bytes' },
+  { id: 'no-save-order', scenario: AM_RW, expect: 'by-design', why: AM_ORDER },
+  { id: 'rm-text', scenario: AM_FS, step: 'put-clear-read-only-folder', component: 'body', rule: 'bytes' },
+  // The shared path's 14.
+  { id: 'etag-dropped', scenario: AM_RW, step: 'get-missing', component: 'headers.etag', rule: 'headers' },
+  { id: 'head-with-body', scenario: AM_RF, step: 'head', fault: 'response-trailing' },
+  { id: 'headers-reordered', scenario: AM_RW, expect: 'by-design', why: ORDER },
+  { id: 'extra-header', scenario: AM_RW, step: 'get-missing', component: 'headers.x-powered-by', rule: 'headers' },
+  { id: 'content-type-no-charset', scenario: AM_RW, step: 'get-missing', component: 'headers.content-type', rule: 'headers' },
+  { id: 'content-length-off-by-one', scenario: AM_RW, step: 'get-missing', fault: 'response-incomplete' },
+  { id: 'brotli-unsupported', scenario: AM_RF, step: 'put-brotli', component: 'status', rule: 'bytes' },
+  { id: 'envelope-echoed', scenario: AM_RW, step: 'get-missing', component: 'headers.x-devryan-harness-seq', rule: 'headers' },
+  { id: 'duplicate-key-first-wins', scenario: AM_RF, step: 'put-duplicate-keys', component: 'body', rule: 'bytes' },
+  { id: 'never-not-modified', scenario: AM_RF, step: 'get-if-none-match', component: 'status', rule: 'bytes' },
+  { id: 'tickets-at-body-end', scenario: AM_RW, expect: 'by-design', why: AM_ORDER },
+  { id: 'compressed-ticket-at-body-end', scenario: AM_RW, expect: 'by-design', why: AM_ORDER },
+  { id: 'accept-order', scenario: AM_RW, expect: 'by-design', why: AM_ORDER },
+  { id: 'gzip-first-member-only', scenario: AM_RF, expect: 'by-design', why: 'no form of this group sends a gzip body of two members (the first two groups\' rows judge the shared inflater)' },
+].map((plant) => ({ expect: 'caught', ...plant })));
+
 /** Each group's plant table. */
-export const RUST_PLANTS_BY_GROUP = Object.freeze({ 'magic-prompts': RUST_PLANTS, 'session-folders': SESSION_FOLDERS_PLANTS, plans: PLANS_PLANTS });
+export const RUST_PLANTS_BY_GROUP = Object.freeze({ 'magic-prompts': RUST_PLANTS, 'session-folders': SESSION_FOLDERS_PLANTS, plans: PLANS_PLANTS, 'global-agents-md': AGENTS_MD_PLANTS });
 for (const [group, table] of Object.entries(RUST_PLANTS_BY_GROUP)) if (new Set(table.map((plant) => plant.id)).size !== table.length) throw new Error(`rust plants: an id of ${group} is given twice`);
 
 /** The rows a group's scenarios leave open, each with its one check (their waivers). */

@@ -604,3 +604,11 @@ node --import=./scripts/test-isolation-preload.mjs --test scripts/backend-confor
 node scripts/test-isolation-guard.mjs node scripts/backend-conformance/conformance.mjs --group=plans --candidate=rust
 node scripts/test-isolation-guard.mjs node scripts/backend-conformance/rust-plants.mjs --group=plans
 ```
+
+**The global AGENTS.md group (BH12).** `global-agents-md` (`GET`/`PUT /api/behavior/agents-md`) is composed by `agents-md-composition.mjs`: the server's runtime over `<HOME>/.config/opencode/AGENTS.md` (the arm's HOME) and its configuration apply coordinator, with the options application.js passes re-stated and pinned (`agents-md-seams.mjs`); its registrar is called inside `registerOpenCodeRoutes`, so its composition has a third table (lib/opencode/routes.js up to the group's call, `GROUP_TABLES`). Scenario fixtures get the arm's HOME (`fixture(root, values, { home })`) and an external step's path starting `home:` is under it. Rule W reads a `Date#toISOString` text at a declared key as a time, and an ETag over a body holding such a time is judged as the weak ETag of each side's own body; the census shows rule W applied at a passed row. The Rust candidate is `packages/native/crates/route-global-agents-md` (its plants in `rust-plants.mjs`, `AGENTS_MD_PLANTS`).
+
+```sh
+node scripts/test-isolation-guard.mjs node scripts/backend-conformance/conformance.mjs --group=global-agents-md [--candidate=rust]
+node scripts/test-isolation-guard.mjs node scripts/backend-conformance/composition-drift.mjs --group=global-agents-md
+node scripts/test-isolation-guard.mjs node scripts/backend-conformance/rust-plants.mjs --group=global-agents-md
+```

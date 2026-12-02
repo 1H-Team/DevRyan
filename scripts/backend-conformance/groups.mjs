@@ -11,6 +11,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 
 let plansComposition = null;
+let agentsMdComposition = null;
 
 export const GROUPS = Object.freeze({
   'magic-prompts': Object.freeze({
@@ -84,6 +85,25 @@ export const GROUPS = Object.freeze({
         'packages/harness-runtime/native/ledger/ledger-io/src/atomic.rs',
       ]),
     }),
+  }),
+  // BH12: the global AGENTS.md editor (GET and PUT /api/behavior/agents-md), registered inside registerOpenCodeRoutes.
+  // Its file is <HOME>/.config/opencode/AGENTS.md (the arm's HOME); a save marks a configuration change on the
+  // server's apply coordinator (agents-md-composition.mjs), whose status the answer carries.
+  'global-agents-md': Object.freeze({
+    edge: 'web-api',
+    registrar: Object.freeze({ module: 'packages/web/server/lib/opencode/global-agents-md-routes.js', export: 'registerGlobalAgentsMdRoutes' }),
+    // The handlers and the runtime they call. The apply coordinator (@devryan/shared-runtime) is outside the group's
+    // files: its marking and status are judged by the rows (revision, state, scopes, changedAt), not by census items.
+    files: Object.freeze(['packages/web/server/lib/opencode/global-agents-md-routes.js', 'packages/web/server/lib/opencode/global-agents-md-runtime.js']),
+    prepare: async () => { agentsMdComposition ??= await import('./agents-md-composition.mjs'); },
+    dependencies: () => {
+      if (!agentsMdComposition) throw new Error('groups: the global-agents-md group\'s dependencies need its prepare() first');
+      return agentsMdComposition.agentsMdDependencies();
+    },
+    parameterValues: Object.freeze({}),
+    handlerFactories: Object.freeze([]),
+    declaredBackground: Object.freeze([]),
+    rust: Object.freeze({ crate: 'devryan-route-global-agents-md', dir: 'route-global-agents-md' }),
   }),
 });
 

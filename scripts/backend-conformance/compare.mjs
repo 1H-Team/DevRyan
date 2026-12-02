@@ -29,8 +29,8 @@ export const RULES = Object.freeze({
   supplied: 'S: a supplied value (a root: the data root, HOME; a listen or stub port) is replaced by the other arm\'s value of the same name, in each spelling (as given, canonical, the firmlink alias /var for /private/var, URL-encoded), only where it stands as a whole path (or a whole port after a colon); a value that merely contains a root as text, or a path outside every supplied root, is compared as it is',
   paired: 'P: an identifier at a place the group declares is paired with the value the other arm put at the same place (same JSON path), one to one; a conflict is a difference; a value only one side has is never paired; a pair seen only once is reported',
   temporary: 'T: a temporary file name the group declares (<file>.tmp-<pid>-<UUID v4>, the form of a per-save temporary file) is written, in each arm, as its file, {pid} when the number is the pid of one of that arm\'s processes (otherwise the number stays), and its random part\'s rank among that arm\'s own, in the order they first appear (steps in order: each step\'s answers, then its trees\' paths); wherever it stands (bodies, file bytes, paths); a name not of that form is compared as it is',
-  'time-window': 'W: a time at a key the group declares, a file\'s mtime and the Date header must fall in the window the harness observed (the exchange\'s, or between two snapshots); times are compared as their window and rank (order and equality within one record); a time outside every window is compared as it is',
-  etag: 'ETag is compared exactly (a contract: clients send it back); over a body holding a supplied value (its bytes differ by arm) it must be, on each side, Express\'s weak ETag of that side\'s own body, which the reference\'s value is checked to be (otherwise inconclusive)',
+  'time-window': 'W: a time at a key the group declares (a number of milliseconds, or a Date#toISOString text), a file\'s mtime and the Date header must fall in the window the harness observed (the exchange\'s, or between two snapshots); times are compared as their window and rank (order and equality within one record); a time outside every window is compared as it is',
+  etag: 'ETag is compared exactly (a contract: clients send it back); over a body holding a supplied value or a rule W time (its bytes differ by arm) it must be, on each side, Express\'s weak ETag of that side\'s own body, which the reference\'s value is checked to be (otherwise inconclusive)',
   inode: 'a file is compared as replaced or rewritten in place (descriptors the driver held across the exchange), with its type, mode, bytes and link target; inode numbers and timestamps are never compared as values',
   'last-writer': 'the step that last changed each path (a change of any fact, mtime and inode included) is compared',
   'listing-order': 'each directory\'s listing order is compared exactly (both arms read one file system in one run)',
@@ -301,7 +301,10 @@ export function labelTimes(buffer, { keys = [], windows = [] } = {}) {
     while (at !== -1) {
       const start = at + quoted.length + 1;
       const match = /^\s*(-?\d+(?:\.\d+)?)/.exec(text.slice(start, start + 40));
+      // BH12: a time written as Date#toISOString (a string, millisecond precision, UTC) is a time too.
+      const iso = match ? null : /^\s*"(\d{4}-\d\d-\d\dT\d\d:\d\d:\d\d\.\d{3}Z)"/.exec(text.slice(start, start + 48));
       if (match) found.push({ key, start: start + match[0].length - match[1].length, end: start + match[0].length, value: Number(match[1]) });
+      else if (iso && Number.isFinite(Date.parse(iso[1])) && new Date(Date.parse(iso[1])).toISOString() === iso[1]) found.push({ key, start: start + iso[0].length - iso[1].length - 1, end: start + iso[0].length - 1, value: Date.parse(iso[1]) });
       at = text.indexOf(`${quoted}:`, at + 1);
     }
   }
@@ -479,7 +482,10 @@ function contentLengthCheck(ctx, side, headers, body) {
 }
 /** Whether a body's bytes differ by arm by rule: it holds a supplied value (rule S), or a temporary name on either side (rule T). */
 const bodyVaries = (ctx, referenceBody, otherBody) => Buffer.compare(ctx.substitution.apply(referenceBody), referenceBody) !== 0
-  || ctx.temporary.reference.changes(referenceBody) || ctx.temporary.other.changes(otherBody);
+  || ctx.temporary.reference.changes(referenceBody) || ctx.temporary.other.changes(otherBody)
+  // BH12: a time at a declared key falling in a window of its arm (rule W) differs by arm too.
+  || labelTimes(referenceBody, { keys: ctx.declarations.timeKeys ?? [], windows: ctx.windows.reference }).labelled.some((item) => item.label)
+  || labelTimes(otherBody, { keys: ctx.declarations.timeKeys ?? [], windows: ctx.windows.other }).labelled.some((item) => item.label);
 /** Express's default weak ETag of a body (the etag package: the length in hex, then 27 characters of the SHA-1 in base64). */
 export const weakEtagOf = (body) => `W/"${body.length.toString(16)}-${crypto.createHash('sha1').update(body).digest('base64').slice(0, 27)}"`;
 /** Header sets by name: the reference's (group or whole) against the other's; `bodies` are each side's own body bytes. */

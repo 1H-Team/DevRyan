@@ -5,7 +5,8 @@
 // A scenario is a plain object made by defineScenario():
 //   { id, group, description,
 //     principals: { <name>: PRINCIPALS entry },  the principal envelopes it uses
-//     fixture(root, values),                      builds the starting data root (no files from git)
+//     fixture(root, values, { home }),            builds the starting data root (no files from git), and the
+//                                                 arm's HOME when the group's files live there (BH12)
 //     steps(values) -> [step, ...],               the ordered steps; every value an arm will echo
 //                                                 or store comes from `values` (the registry)
 //     umask (optional): the arms' umask for this scenario instead of 022 (arms.mjs)
@@ -24,7 +25,7 @@
 //                 judged exactly, step by step as for exchanges (no admissible set; R against R' says
 //                 whether the reference's own order is stable)
 //   external      the harness changes the data root between exchanges (write, delete, rename, mkdir, symlink, chmod;
-//                 a chmod of '.' changes the data root's own mode)
+//                 a chmod of '.' changes the data root's own mode); a path starting `home:` is under the arm's HOME
 //   restart       the arm stops and starts again on the tree it left
 //   kill-after    one exchange, the arm SIGKILLed after a named point, then started again
 //   stream-open, stream-barrier <n items>, stream-close (by the client or the server's end)

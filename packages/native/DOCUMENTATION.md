@@ -1,6 +1,6 @@
 # packages/native
 
-The product's Cargo workspace. It pins Rust in `rust-toolchain.toml`, tracks `Cargo.lock`, and has twelve crates: `crates/front` ([devryan-front](#devryan-front)), `crates/config-text` ([devryan-config-text](#devryan-config-text)), `crates/route-common` ([devryan-route-common](#devryan-route-common)), `crates/route-magic-prompts` ([devryan-route-magic-prompts](#devryan-route-magic-prompts)), `crates/route-session-folders` ([devryan-route-session-folders](#devryan-route-session-folders)), `crates/route-plans` ([devryan-route-plans](#devryan-route-plans)), `crates/client-engine` with `crates/client-engine-runner` ([devryan-client-engine](#devryan-client-engine-and-its-runner)), and `crates/js-layer` ([devryan-js-layer](#devryan-js-layer)) with `crates/scheduler-policy` ([devryan-scheduler-policy](#devryan-scheduler-policy)) and `crates/scheduler-core` ([devryan-scheduler-core](#devryan-scheduler-core)), and `crates/plans-store` ([devryan-plans-store](#devryan-plans-store)). Nothing here ships in the app, and nothing in the product starts or calls it.
+The product's Cargo workspace. It pins Rust in `rust-toolchain.toml`, tracks `Cargo.lock`, and has thirteen crates: `crates/front` ([devryan-front](#devryan-front)), `crates/config-text` ([devryan-config-text](#devryan-config-text)), `crates/route-common` ([devryan-route-common](#devryan-route-common)), `crates/route-magic-prompts` ([devryan-route-magic-prompts](#devryan-route-magic-prompts)), `crates/route-session-folders` ([devryan-route-session-folders](#devryan-route-session-folders)), `crates/route-plans` ([devryan-route-plans](#devryan-route-plans)), `crates/route-global-agents-md` ([devryan-route-global-agents-md](#devryan-route-global-agents-md)), `crates/client-engine` with `crates/client-engine-runner` ([devryan-client-engine](#devryan-client-engine-and-its-runner)), and `crates/js-layer` ([devryan-js-layer](#devryan-js-layer)) with `crates/scheduler-policy` ([devryan-scheduler-policy](#devryan-scheduler-policy)) and `crates/scheduler-core` ([devryan-scheduler-core](#devryan-scheduler-core)), and `crates/plans-store` ([devryan-plans-store](#devryan-plans-store)). Nothing here ships in the app, and nothing in the product starts or calls it.
 
 ## devryan-front
 
@@ -246,6 +246,35 @@ node scripts/test-isolation-guard.mjs node scripts/backend-conformance/rust-plan
 - **The 500 page past the stack** has the reference's status and first line, not its stack: the harness classes a reference answer with a stack unrecordable and never judges it. Where V8's stack runs out is not reproduced exactly either: it depends on V8's frames for objects and arrays (one more array level fits than object levels) and on how deep the handler is called (from zlib's callback for a compressed body, a few levels lower); the crate refuses past one measured depth, so near it one arm answers 413 (a document over 4 MiB, which every body that deep is) where the other answers the 500 page; neither stores anything.
 - **The cleanup stopped midway**: a removal refused while the folder stays writable (an immutable flag) would stop the cleanup at that name, in sorted order; no data-root state the harness can make produces one.
 - **A kill between the write and the rename** leaves a temporary file in either arm; whether a kill right after the request is sent lands there is timing, as for the first group.
+
+## devryan-route-global-agents-md
+
+`crates/route-global-agents-md` (`devryan-route-global-agents-md`) is the web server's global AGENTS.md editor (`packages/web/server/lib/opencode/global-agents-md-routes.js` and `global-agents-md-runtime.js`, composed inside `registerOpenCodeRoutes` with the server's configuration apply coordinator from `@devryan/shared-runtime`) as a standalone candidate for the backend conformance harness (BH12), on `devryan-route-common`. **Nothing in the product starts, calls or ships it.**
+
+### What it reproduces
+
+- **Routing**: `GET` (and HEAD) and `PUT /api/behavior/agents-md`, case-insensitive, one optional trailing slash, the query ignored. The shared parser's limit on `/api/behavior` is 1 MiB, with a Content-Length over it refused first; a spelling the shared parser does not match leaves the body unparsed (`content` is then `''`).
+- **The file** is `<HOME>/.config/opencode/AGENTS.md` (OPENCODE_CONFIG_DIR without a runtime bundle binding; HOME from the environment, not the data root).
+- **GET**: `{content, exists, editable}`, the bytes decoded as Node decodes UTF-8 (replacement characters, a byte-order mark kept); a missing file is `{"content":"","exists":false,"editable":true}`; another failure answers 500 with Node's text.
+- **PUT**: `req.body?.content` when a string; a text with no non-whitespace character (JavaScript's `trim`) is `''`, any other gets a final newline; over 1 MiB of UTF-8 is 413; the file is read (ENOENT is `''`) and, when the text differs, written in place after `mkdir -p` (mode 0666 and 0777 before the umask) or removed for `''` (a refused removal names `unlink`, as Node's `rm` does for a file); a failed file call answers 500 with Node's text and marks nothing. Then the coordinator's mark: the revision counts changes since the process started, `changedAt` is the last change's time, the state `pending` once a change is marked (`external_restart_required` with `OPENCODE_SKIP_START` or `DEVRYAN_SKIP_OPENCODE_START` true, where GET answers the unavailable reason and PUT 409), `canForceRestart` true for the local administrator or with no principal. The answer is the runtime's result with the marker's fields spread over it, as res.json writes it (a lone surrogate submitted is answered as sent and saved as U+FFFD).
+- Saves run one at a time in their handlers' order; a read never waits.
+
+### How equality is proven
+
+The conformance command with `--candidate=rust` on the group's six scenarios (rule W of the comparer reads `changedAt` as a time by window, and an ETag over such a body as the weak ETag of each side's own body); `rust-plants.mjs --group=global-agents-md` runs its 47 planted changes (33 of the group's `plant.rs`, 14 shared). `cargo test -p devryan-route-global-agents-md` runs its unit tests (routing, normalisation, `toISOString`).
+
+```sh
+node scripts/test-isolation-guard.mjs node scripts/backend-conformance/conformance.mjs --group=global-agents-md --candidate=rust
+node scripts/test-isolation-guard.mjs node scripts/backend-conformance/rust-plants.mjs --group=global-agents-md [--plant=<id>,...]
+```
+
+### Named limits
+
+- The first group's limits of the shared path apply.
+- **No concurrency judged**: the JavaScript takes no lock (two saves can both find the file as it was and both mark a change); the crate saves one at a time. The harness's admissible serialisations compare raw answers on a restarted arm, which a time and an in-memory revision never match, so the group has no concurrent scenario.
+- **The external runtime** (`OPENCODE_SKIP_START`) is read as the server reads it but judged by no scenario (every arm gets the harness's one environment).
+- **The principal's role** is not read: only `scope` reaches the crate (`server::current_scope`), which decides `canForceRestart` for every principal the harness judges (the local administrator).
+- **HOME** must be set (the harness always sets it); Node would fall back to the password database.
 
 ## devryan-route-plans
 
