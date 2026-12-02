@@ -10,7 +10,9 @@
 // in (a promise answer that may settle after the test ended). Package C16a
 // adds a vanilla store held in a module binding, which a test getter hands out.
 // Package C16c adds an owner the caller registers and later clears by identity,
-// as session-materializer holds the provider's SessionHistory.
+// as session-materializer holds the provider's SessionHistory. Package C18
+// adds a debounce timer whose handle a `let` binding holds across cases, as
+// the session folders store holds its write timers.
 // Product code never imports it.
 import { log } from '../toy-log.mjs';
 
@@ -95,6 +97,23 @@ export function tickTwice(label) {
 export function cancel(handle) {
   clearTimeout(handle);
   return 'cancelled';
+}
+
+// A debounce timer's handle held in a `let` binding (package C18): a later case clears the handle an earlier case set, a
+// value of the module state that a case replayed alone is seeded with.
+let debounceTimer;
+
+/** Clears the pending debounce timer, whichever case set it, and sets a new one. */
+export function debounce(label) {
+  clearTimeout(debounceTimer);
+  debounceTimer = setTimeout(() => { log('debounced', label); }, 1000);
+  return label;
+}
+
+/** Clears the pending debounce timer and forgets its handle. */
+export function flush() {
+  clearTimeout(debounceTimer);
+  debounceTimer = undefined;
 }
 
 export function stamp(label) {

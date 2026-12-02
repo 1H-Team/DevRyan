@@ -34,12 +34,13 @@
           "boxes",
           "ticks",
           "shelf",
-          "registered"
+          "registered",
+          "debounceTimer"
         ],
         "stores": [
           "shelf"
         ],
-        "reason": "a module Map, the boxes it handed out by name, a tick counter beside the store, which no export snapshots, and a vanilla store held in a module binding (package C16a: read through its getState, seeded with setState), and the owner the caller registered (package C16c)"
+        "reason": "a module Map, the boxes it handed out by name, a tick counter beside the store, which no export snapshots, and a vanilla store held in a module binding (package C16a: read through its getState, seeded with setState), and the owner the caller registered (package C16c), and the handle of a debounce timer a later case clears (package C18)"
       },
       "ports": [
         {
@@ -111,6 +112,13 @@
           "reason": "the toy store, another family's store, read while the module loads (package CH1); read in a step too (package C16c): a port call answered by a port object"
         },
         {
+          "module": "toy-store.mjs",
+          "exports": [
+            "memoOf"
+          ],
+          "reason": "the toy store's memoOf, handed this family's own port object (labelVia's source): a crossing, a port call of this family and a step of the toy store, whose reads of that port object are its own (package C18)"
+        },
+        {
           "module": "toy-loaded-host.mjs",
           "exports": [
             "client"
@@ -122,6 +130,12 @@
         }
       ],
       "injected": [
+        {
+          "entry": "labelVia",
+          "arg": 0,
+          "name": "source",
+          "reason": "the caller's source, a port object this family hands the toy store in a crossing (package C18)"
+        },
         {
           "entry": "sizeVia",
           "arg": 0,

@@ -7,7 +7,7 @@
 // fast the machine is.
 import { describe, expect, jest, test } from 'bun:test';
 import { addFromHost, fillBox, recallFromHost, rememberFromHost } from './toy-store-host.mjs';
-import { cancel, chain, counterStore, holderOf, later, laterThen, loadInto, loadVia, makeBox, memoOf, nudge, register, rememberLater, shelfForTest, shelve, stamp, tickTwice, unregister } from './toy-store.mjs';
+import { cancel, chain, counterStore, debounce, flush, holderOf, later, laterThen, loadInto, loadVia, makeBox, memoOf, nudge, register, rememberLater, shelfForTest, shelve, stamp, tickTwice, unregister } from './toy-store.mjs';
 
 const resetStore = () => counterStore.setState({ count: 0, items: [], tags: new Set() });
 
@@ -193,6 +193,15 @@ describe('toy timers', () => {
   test('the store a test getter hands out again in a later case is named in that case (package C16a)', () => {
     expect(shelve('b')).toBe(2);
     expect(shelfForTest().getState().items).toEqual(['a', 'b']);
+  });
+
+  test('a debounce timer set in one case is left pending in a module binding (package C18)', () => {
+    expect(debounce('a')).toBe('a');
+  });
+
+  test('a later case clears the handle the binding holds, a timer of an earlier case, alone too (package C18)', () => {
+    expect(debounce('b')).toBe('b');
+    flush();
   });
 
   test('a clear of a timer the test set itself names its handle, not a timer of the family', () => {

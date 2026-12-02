@@ -1556,7 +1556,10 @@ function callEntry(family, spec, label, target, thisArg, args, newTarget, crossi
   const input = { kind: spec.input ?? (newTarget !== undefined ? 'new' : 'call'), entry: label, args: ref(listOf(args), kase) };
   if (portEffect) input.caller = store.family;
   const step = guard('entry', () => openStep(family, input, portEffect ? null : store, kase), null);
-  if (step) guard('entry', () => watchSignals(family, kase, args));
+  // The harness's own look for signals in the arguments is no use of them (package C18): in a crossing they can hold the
+  // calling family's port objects (the loader hands the change attribution store its directory store's state), whose
+  // keys listed here were otherwise that family's `keys` effects.
+  if (step) guard('entry', () => als.run({ kind: 'harness' }, () => watchSignals(family, kase, args)));
   if (!step) return invoke(args);
   const draft = spec.draft;
   const before = draft !== undefined ? guard('entry', () => identityPaths(args[draft]), null) : null;

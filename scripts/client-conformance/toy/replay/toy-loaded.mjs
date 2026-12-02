@@ -7,9 +7,11 @@
 // store in a step (a port call answered by a port object, its action a step
 // of the toy store), a spread of that state (the `keys` effect), a header
 // deep in a wrapped answer, a Map of functions in a port object (flagged),
-// and a client port listed with `members`. Product code never imports it.
+// and a client port listed with `members`. Package C18 adds a crossing whose
+// argument holds this family's port object, which the toy store reads.
+// Product code never imports it.
 import { client, openStore, readFlag } from './toy-loaded-host.mjs';
-import { counterStore } from './toy-store.mjs';
+import { counterStore, memoOf } from './toy-store.mjs';
 
 const fastAtLoad = readFlag('fast');
 const countAtLoad = counterStore.getState().count;
@@ -68,4 +70,13 @@ export function openVia(name) {
 /** Uses a member of the client the port does not list (package C16c): the case is flagged port-member-unlisted. */
 export function otherVia() {
   return client.other();
+}
+
+/**
+ * Hands the caller's source, this family's port object, to the toy store (package C18), as the session message loader
+ * hands the change attribution store its directory store's state: a crossing. What the store reads of it is the store's
+ * step's, and the harness's own look into the arguments is no use of it, so no key of it is this family's effect.
+ */
+export function labelVia(source) {
+  return memoOf(source).label;
 }

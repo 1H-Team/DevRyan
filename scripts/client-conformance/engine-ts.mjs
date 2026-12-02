@@ -145,6 +145,8 @@ function workerThread() {
   let activity = 0;
   let jobOrigin = null; // the case whose job (setImmediate, queueMicrotask) is running
   const timerHandles = new RealWeakMap(); // a Timeout handle -> { owner case, id }
+  // The owner of a handle a seed brought into a `let` binding (package C18): a case before the one replayed.
+  const EARLIER_CASE = Object.freeze({ earlier: true });
   const engineWrapped = new RealWeakMap(); // a wrapper the engine made around a test's object (an injected port in it) -> the object
 
   class ReplayHalt extends RealError {}
@@ -1076,6 +1078,14 @@ function workerThread() {
     };
     if (liveStore) prebind(storeTree, liveStore, 1);
     const rebuilt = rebuild(tree);
+    // A timer handle a `let` binding holds at the case's entry (package C18: the folders store's debounce timers) was
+    // set before this case began: its clear is named by its handle and marked earlier, as the recorder marks it.
+    if (moduleTree && rebuilt.module) {
+      for (const name of unit.letBindings ?? []) {
+        const value = hasOwn(rebuilt.module, name) ? rebuilt.module[name] : undefined;
+        if (value !== null && typeof value === 'object' && getPrototypeOf(value)?.constructor?.name === 'Timeout' && !timerHandles.has(value)) timerHandles.set(value, { owner: EARLIER_CASE, id: 0 });
+      }
+    }
     unit.seeding = true;
     try {
       if (moduleTree && unit.moduleSeed) unit.moduleSeed(rebuilt.module);

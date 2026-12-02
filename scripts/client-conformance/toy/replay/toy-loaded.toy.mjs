@@ -4,7 +4,7 @@
 // each case uses what it took.
 import { describe, expect, test } from 'bun:test';
 import { client, openStore } from './toy-loaded-host.mjs';
-import { copyState, countNow, firstOf, headerVia, openVia, otherVia, recall, remember, sizeVia } from './toy-loaded.mjs';
+import { copyState, countNow, firstOf, headerVia, labelVia, openVia, otherVia, recall, remember, sizeVia } from './toy-loaded.mjs';
 import { boxHook, counterStore, makeBox } from './toy-store.mjs';
 
 describe('toy loaded', () => {
@@ -53,5 +53,9 @@ describe('toy loaded', () => {
 
   test('the family using a client member its port does not list is flagged (package C16c)', () => {
     expect(otherVia()).toBe('other');
+  });
+
+  test('this family\'s port object handed to the toy store in a crossing is read by the store\'s step, never listed as this family\'s keys (package C18)', () => {
+    expect(labelVia({ memo: null, label: 'via' })).toBe('via');
   });
 });
