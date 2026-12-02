@@ -4,8 +4,12 @@
 use devryan_client_engine_runner::json::{Json, parse};
 use devryan_client_engine_runner::serve;
 
-/// The answers to `requests` (one JSON text each), as parsed lines.
+/// The answers to `requests` (one JSON text each), as parsed lines. A planted difference named by
+/// `CLIENT_ENGINE_PLANT` is turned on first (how a runner plant is scored here: some test must fail with it).
 fn run(requests: &[&str]) -> Vec<String> {
+    if let Ok(id) = std::env::var("CLIENT_ENGINE_PLANT") {
+        let _ = devryan_client_engine::plant::activate(&id);
+    }
     let input: String = requests.iter().map(|line| format!("{line}\n")).collect();
     let mut output = Vec::new();
     serve(input.as_bytes(), &mut output).expect("serve");
@@ -38,8 +42,40 @@ fn hello_names_protocol_5_and_the_families_it_implements() {
     assert!(families.contains(&Json::str("actionable-plan")) && families.contains(&Json::str("session-plan-selection")));
     assert!(families.contains(&Json::str("streaming")) && families.contains(&Json::str("notification-store")));
     assert!(families.contains(&Json::str("message-pagination-store")));
-    assert_eq!(families.len(), 69, "the 68 families of the port map and the toy");
+    assert_eq!(families.len(), 70, "the 69 families of the port map and the toy");
     assert_eq!(lines[1], r#"{"id":2,"ok":true}"#);
+}
+
+/// Decision CD6: `open` takes the recording's engine (`engine`: `v8` or `javascriptcore`; none is V8, the reference)
+/// and names the one it took in its answer, which the replayer checks against the recording's; any other name is
+/// refused. `hello` lists the engines the runner reproduces.
+#[test]
+fn open_takes_the_recording_s_engine_names_it_back_and_refuses_an_unknown_one() {
+    let with = |unit: u32, engine: &str| {
+        OPEN_STATUS
+            .replace(r#""unit":1"#, &format!(r#""unit":{unit}"#))
+            .replace(r#","plants":[]}"#, &format!(r#","plants":[]{engine}}}"#))
+    };
+    let lines = run(&[
+        r#"{"id":1,"op":"hello","protocol":5}"#,
+        &with(1, r#","engine":"javascriptcore""#),
+        &with(2, r#","engine":"v8""#),
+        &with(3, ""),
+        &with(4, r#","engine":"spidermonkey""#),
+        &with(5, r#","engine":7"#),
+    ]);
+    let engines = answer(&lines[0]).get("engines").and_then(Json::as_array).expect("engines").to_vec();
+    assert_eq!(engines, vec![Json::str("v8"), Json::str("javascriptcore")]);
+    for (line, engine) in lines[1..4].iter().zip(["javascriptcore", "v8", "v8"]) {
+        let opened = answer(line);
+        assert_eq!(opened.get("ok"), Some(&Json::Bool(true)), "{line}");
+        assert_eq!(opened.text("engine").as_deref(), Some(engine), "{line}");
+    }
+    for line in &lines[4..] {
+        let refused = answer(line);
+        assert_eq!(refused.get("ok"), Some(&Json::Bool(false)), "{line}");
+        assert!(refused.text("error").unwrap().contains("neither v8 nor javascriptcore"), "{line}");
+    }
 }
 
 #[test]

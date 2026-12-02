@@ -12,8 +12,8 @@
 //! The connection loop is the module's async IIFE (one task, `promise::async_call`): each `await` is one
 //! `promise::await_value`, `for await` is the iterator protocol written out (`next()` called, its result awaited,
 //! `done` and `value` read), `new Promise` is `promise::construct`, and the IIFE's `.finally(flushAll)` is
-//! `promise::finally` (an engine-dependent site, decision CD2: `flushAll` runs one job after the loop's promise
-//! settles on both engines; only the derived promise, which nobody holds, settles later on V8). The module's Maps and
+//! `promise::finally_by_engine` (an engine-dependent site, decisions OD3 and CD6: `flushAll` runs one job after the
+//! loop's promise settles on both engines; only the derived promise, which nobody holds, settles later on V8). The module's Maps and
 //! Sets are kept with JavaScript's iteration rule (an entry deleted is skipped, one added is visited), since a flush
 //! that calls a port can re-enter the module (a test's `onEvent` calling `cleanup`).
 //!
@@ -2529,7 +2529,7 @@ fn create(ctx: &mut Ctx<'_>, made: &Rc<RefCell<Vec<Obj>>>, input: &Value) -> Js 
             Ok(Value::Undefined)
         })
     };
-    let _ = promise::finally(ctx.jobs(), &running, flush);
+    let _ = promise::finally_by_engine(ctx.jobs(), &running, flush, "event-pipeline.loop");
     let on_visibility = {
         let pipe = p.clone();
         closure("onVisibility", move |ctx, _| {

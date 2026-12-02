@@ -54,6 +54,25 @@ test('an answer one generation past the cap is flagged', async () => {
   expect(events).toEqual(['first']);
 });
 
+// A call the test makes in a job of the drain, between two immediate answers (package C16b, session-history's
+// "metadata completing after an offload"): the aside answer's port resolves the test's promise inside its call, the
+// test awaits it and sends, and both answers settle later in the same drain. The first answer waits behind the send,
+// and the second, though its generations ran out, waits behind that answer: the members open in the recorded order.
+test('an immediate answer waits behind an earlier answer that waits behind the test\'s call', async () => {
+  globalThis.WebSocket = FakeSocket;
+  let requested = null;
+  const request = new Promise((resolve) => { requested = resolve; });
+  globalThis.fetch = (url) => { if (url.endsWith('/y')) requested(); return hops(url.endsWith('/x') ? 3 : 6, { ok: true }); };
+  const events = [];
+  const connection = connect(stream, { url: 'http://toy.invalid', onEvent: (event) => { events.push(event.type); } });
+  const loading = connection.loadAside(['x', 'y']);
+  await request;
+  connection.send({ type: 'hello' });
+  expect(await loading).toBe(true);
+  await settleOne();
+  expect(events.sort()).toEqual(['aside', 'first']);
+});
+
 // A timer's callback begins a drain of its own (the review's S7): the test's first timer is due 20 ms after it is set,
 // its second 5 ms after it is set, 40 ms of real time later, so the first fires first in real time and, under the
 // recorder, is held until the second (due earlier on the timer clock) fired. The second's callback lets the module ask

@@ -34,7 +34,7 @@ pub fn call(_ctx: &mut crate::ctx::Ctx<'_>, export: &str, args: &[Value]) -> Opt
 
 /// `pickSessionCacheEvictions(input)`: evicts the oldest seen sessions over the limit, never `keep` or what `preserve`
 /// lists; `input.seen` is changed in place (`keep` moved last, the evicted removed).
-fn pick_session_cache_evictions(input: &Value) -> Js {
+pub(crate) fn pick_session_cache_evictions(input: &Value) -> Js {
     let mut stale: Vec<Value> = Vec::new();
     let keep_id = get(input, "keep", "input.keep")?;
     let keep = new_set();

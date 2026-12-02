@@ -39,7 +39,8 @@
 //! session message loader's fast-load flag); the loader and the session history are not families yet (C15 report).
 //! Package C16a adds `message-pagination-store` (a vanilla store in a module binding, `StoreFamily::STORE_BINDING`) and
 //! `notification-store`'s storage writes, through the load it runs against the recording's load calls
-//! (`Instance::load`).
+//! (`Instance::load`). Package C16b adds `session-history` (a class over port objects: the child store manager, the
+//! loader and the SDK `getSdk` answers; its metadata promise's `.finally` an engine-dependent site, decision CD6).
 
 pub mod abort_guard;
 pub mod actionable_plan;
@@ -93,6 +94,7 @@ pub mod session_children;
 pub mod session_creation;
 pub mod session_diff_stats;
 pub mod session_failure;
+pub mod session_history;
 pub mod session_plan_selection;
 pub mod session_prefetch_cache;
 pub mod session_recency;
@@ -601,6 +603,15 @@ pub const FAMILIES: &[Family] = &[
         ports: &[],
         module_state: &["cache", "inflight", "rev", "nextRevision"],
         injected: &[],
+        store: None,
+    },
+    Family {
+        name: "session-history",
+        exports: session_history::EXPORTS,
+        make: Make::Stateful(session_history::instance),
+        ports: session_history::PORTS,
+        module_state: &[],
+        injected: session_history::INJECTED,
         store: None,
     },
     Family {

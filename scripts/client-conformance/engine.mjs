@@ -24,7 +24,7 @@
 //
 //   {id, op:"hello", protocol}                  -> {id, ok, engine, protocol}
 //       The replayer refuses an engine whose `protocol` is not PROTOCOL.
-//   {id, op:"open", unit, family, plants?, load?} -> {id, ok, exports}
+//   {id, op:"open", unit, family, plants?, load?, engine?} -> {id, ok, exports, engine?}
 //       `unit` is an opaque number of the run. A unit is one fresh module
 //       instance of a family, all of whose module state starts as the module's
 //       own load leaves it. Every case of the unit runs on it, in the order the
@@ -38,7 +38,11 @@
 //       what the family's module graph took when it loaded, the same for every
 //       case of the container: `portData`, a data port export's value by port
 //       name (a client id the module drew), which the module must get instead
-//       of what the engine's own load made. `family.wrapAnswers` names the ports
+//       of what the engine's own load made. `engine` (package C16b, decision
+//       CD6) is the JavaScript engine the recording ran on (`javascriptcore`,
+//       `v8`, from the container header): the engine follows its job order at
+//       its engine-dependent sites and names the engine it took in its answer,
+//       or refuses the open when it cannot reproduce that engine. `family.wrapAnswers` names the ports
 //       whose answers with behaviour are port objects a microtask later (and
 //       every port named after one of them). A stateful family (`store`:
 //       a zustand store export; `moduleState`: module bindings no export

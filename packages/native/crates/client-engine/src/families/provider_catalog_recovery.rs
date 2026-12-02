@@ -4,7 +4,8 @@
 //! the two functions of `deps` are injected ports. `handle` queues the reload as
 //! `Promise.resolve().then(async () => ...).catch(() => {}).finally(() => pending.delete(scope))` on the engine's
 //! promise model; the derived promise of `.finally` is kept only in the closure's `pending` Map, which nothing
-//! observes but `has`, so V8's and JavaScriptCore's `.finally` job counts give the same observables (OD3).
+//! observes but `has`, so V8's and JavaScriptCore's `.finally` job counts give the same observables (OD3); it is an
+//! engine-dependent site all the same (`promise::ENGINE_DEPENDENT_SITES`, decision CD6).
 
 use std::cell::{Cell, RefCell};
 use std::rc::Rc;
@@ -126,7 +127,7 @@ fn handle(ctx: &mut Ctx<'_>, recovery: &Rc<Recovery>, args: &[Value]) -> Js {
     let caught = promise::catch(ctx.jobs(), &loaded, Box::new(|_: &mut Ctx<'_>, _: Value| Ok(Value::Undefined)));
     // .finally(() => { pending.delete(scope) })
     let (final_recovery, final_scope) = (recovery.clone(), scope.clone());
-    let _operation = promise::finally(
+    let _operation = promise::finally_by_engine(
         ctx.jobs(),
         &caught,
         Rc::new(move |_: &mut Ctx<'_>| {
@@ -135,6 +136,7 @@ fn handle(ctx: &mut Ctx<'_>, recovery: &Rc<Recovery>, args: &[Value]) -> Js {
             }
             Ok(Value::Undefined)
         }),
+        "provider-catalog-recovery.operation",
     );
     if !recovery.pending_has(&scope) {
         recovery.pending.borrow_mut().push(scope);

@@ -186,6 +186,10 @@ struct Record {
     syncing: bool,
     next_now: Option<Next>,
     then_deliver: Option<usize>,
+    /// An immediate answer that waits behind a member that has not opened (engine-ts.mjs `waiting`, package C16b), and
+    /// the immediate answer that keeps its distance from it, in generations (`trailing`).
+    waiting: bool,
+    trailing: Option<(usize, i64)>,
 }
 
 /// What a member delivers right after its synchronous part (engine-ts.mjs `nextNow`).
@@ -360,6 +364,12 @@ struct Unit {
     /// tree by the port map's name of the port.
     data: HashMap<String, Json>,
     case: Option<Case>,
+    /// The engine whose job order the unit's deliveries take at the engine-dependent sites (decision CD6): the
+    /// recording's, as `open` names it (`engine`), V8 when it names none.
+    engine: promise::Engine,
+    /// The module's copies of objects the test handed in with port objects at injected keys, and the test's objects
+    /// (package C16b, `codec::alias`): in force while the unit's requests run.
+    aliases: crate::codec::Aliases,
     /// How many cases the unit opened, and the timer handles its cases made (see `Case::handles`).
     cases: u64,
     handles: HashMap<u64, (u64, usize)>,
@@ -385,6 +395,7 @@ impl Runner {
                 ("engine", Json::str("rust")),
                 ("protocol", Json::Number(PROTOCOL)),
                 ("families", Json::Array(implemented().into_iter().map(Json::str).collect())),
+                ("engines", Json::Array(vec![Json::str("v8"), Json::str("javascriptcore")])),
             ]),
             "stop" => return (Answer::Ok(Vec::new()), true),
             "open" => match unit {
@@ -392,7 +403,7 @@ impl Runner {
                 None => fail("open needs a unit"),
             },
             "case" | "seed" | "step" | "end" | "close" => match unit {
-                Some(id) if self.units.contains_key(&id) => match op.as_str() {
+                Some(id) if self.units.contains_key(&id) => crate::codec::with_aliases(self.units[&id].aliases.clone(), || match op.as_str() {
                     "case" => self.open_case(id),
                     "seed" => self.seed(id, request),
                     "step" => self.step(id, request.get("step").unwrap_or(&Json::Null)),
@@ -401,7 +412,7 @@ impl Runner {
                         self.units.remove(&id);
                         Answer::Ok(vec![("between", Json::Array(Vec::new()))])
                     }
-                },
+                }),
                 Some(id) => fail(format!("unit {id} is not open")),
                 None => fail(format!("{op} needs a unit")),
             },
@@ -548,6 +559,16 @@ impl Runner {
             }
             Some(_) => return fail("load-time port data that is no object"),
         }
+        // Decision CD6: the recording's engine, which the promise model follows at the engine-dependent sites; V8 when
+        // the request names none (the reference); any other name is refused.
+        let engine = match request.get("engine") {
+            None | Some(Json::Null) => promise::Engine::V8,
+            Some(given) => match given.as_string().as_deref().and_then(promise::Engine::named) {
+                Some(engine) => engine,
+                None => return fail(format!("the recording's engine {given:?} is neither v8 nor javascriptcore")),
+            },
+        };
+        let engine = if plant::on("runner-engine-ignored") { promise::Engine::V8 } else { engine };
         let mut drafts = HashMap::new();
         for entry in descriptor.get("entries").and_then(Json::as_array).unwrap_or_default() {
             if let (Some(export), Some(draft)) = (entry.text("export"), entry.integer("draft")) {
@@ -563,7 +584,7 @@ impl Runner {
                 .and_then(|load| load.get("calls"))
                 .and_then(Json::as_array)
                 .unwrap_or_default();
-            if let Err(error) = run_load(&mut *instance, &port_names, calls) {
+            if let Err(error) = run_load(&mut *instance, &port_names, calls, engine) {
                 return fail(format!("{name}: {error}"));
             }
         }
@@ -578,6 +599,8 @@ impl Runner {
                 wraps,
                 data,
                 case: None,
+                engine,
+                aliases: std::rc::Rc::default(),
                 cases: 0,
                 handles: HashMap::new(),
             },
@@ -586,6 +609,13 @@ impl Runner {
             ("exports", Json::Array(family.exports.iter().map(|name| Json::str(name)).collect())),
             ("portObjects", Json::Array(Vec::new())),
             ("load", Json::Array(Vec::new())),
+            (
+                "engine",
+                Json::str(match engine {
+                    promise::Engine::V8 => "v8",
+                    promise::Engine::JavaScriptCore => "javascriptcore",
+                }),
+            ),
         ])
     }
 
@@ -675,8 +705,10 @@ impl Runner {
             wraps,
             data,
             case,
+            engine,
             ..
         } = unit;
+        let engine = *engine;
         let Some(case) = case.as_mut() else { return fail("no case is open") };
         let names = Names {
             family,
@@ -756,6 +788,8 @@ impl Runner {
             syncing: false,
             next_now: None,
             then_deliver: None,
+            waiting: false,
+            trailing: None,
         };
         case.records.push(record);
         let index = case.records.len() - 1;
@@ -815,6 +849,7 @@ impl Runner {
         // The first member is delivered now; each later one once the member before it opened: right after it when it
         // came together with it, else once the engine ran out (engine-ts.mjs `scheduleNext`).
         let mut jobs = Jobs::default();
+        jobs.engine = engine;
         let mut sync = Sync {
             family,
             instance: instance.as_mut(),
@@ -1276,7 +1311,7 @@ impl Host for LoadHost<'_> {
 
 /// Runs a unit's load against the recording's load calls (package C16a): every call made in order, none left over, no
 /// job left queued; else why the unit cannot open.
-fn run_load(instance: &mut dyn Instance, ports: &HashMap<String, Str>, calls: &[Json]) -> Result<(), String> {
+fn run_load(instance: &mut dyn Instance, ports: &HashMap<String, Str>, calls: &[Json], engine: promise::Engine) -> Result<(), String> {
     let mut host = LoadHost {
         ports,
         calls,
@@ -1284,6 +1319,7 @@ fn run_load(instance: &mut dyn Instance, ports: &HashMap<String, Str>, calls: &[
         failure: None,
     };
     let mut jobs = Jobs::default();
+    jobs.engine = engine;
     let result = {
         let mut ctx = Ctx::new(None, &mut host, &mut jobs);
         instance.load(&mut ctx)
@@ -1592,6 +1628,8 @@ impl CaseHost<'_, '_> {
                 syncing: false,
                 next_now: None,
                 then_deliver: None,
+                waiting: false,
+                trailing: None,
             });
             let index = self.case.records.len() - 1;
             let saved = (self.n, self.case.current);
@@ -2398,16 +2436,43 @@ fn deliver_settle(case: &mut Case, jobs: &mut Jobs, index: usize) {
             detail: "a settle input's value is an object whose then is code this engine does not have".into(),
         });
     }
+    // An immediate answer that kept its distance from this one (package C16b, `give`): given that many generations on.
+    case.records[index].waiting = false;
+    if let Some((member, count)) = case.records[index].trailing.take() {
+        let Some(answer) = case.records[member]
+            .given
+            .integer("call")
+            .and_then(|call| case.deferred.get(&call))
+            .map(|(_, answer)| *answer)
+        else {
+            return;
+        };
+        if count <= 0 {
+            give(case, jobs, member, answer);
+        } else {
+            case.gives.insert(answer, member);
+            jobs.queue(generations(count, answer));
+        }
+    }
 }
 
 /// engine-ts.mjs `give`: an immediate answer's generations ran out. Never before an input the test made before it (a
-/// call, a callback) was delivered: then right after that one opens; else it settles now, if its call still waits.
+/// call, a callback) was delivered: then right after that one opens; nor before an answer that waits behind one
+/// (package C16b): then right after that answer opens; else it settles now, if its call still waits.
 fn give(case: &mut Case, jobs: &mut Jobs, index: usize, answer: u64) {
     let (delivery, at) = (case.records[index].delivery, case.records[index].index);
     if at > 0 {
         let before = case.deliveries[delivery][at - 1];
         if !case.records[before].opened && case.records[before].given.text("kind").as_deref() != Some("settle") {
             case.records[before].then_deliver = Some(index);
+            case.records[index].waiting = true;
+            return;
+        }
+        // An answer that waits behind such an input: this one keeps its distance from it (engine-ts.mjs `trailing`).
+        if !case.records[before].opened && case.records[before].waiting && !plant::on("runner-immediate-passes-waiting-answer") {
+            let mine = case.records[index].given.integer("immediate").unwrap_or(0);
+            let theirs = case.records[before].given.integer("immediate").unwrap_or(0);
+            case.records[before].trailing = Some((index, (mine - theirs).max(0)));
             return;
         }
     }
@@ -2649,8 +2714,9 @@ fn hand_in_ports(
         }
     }
     // engine-ts.mjs deliverCall wraps the holder in a proxy whose member at the key is the port object; the module here
-    // gets a copy of the holder's own members with the port at the key (the ported modules only read the holder's
-    // members, never hand the holder out or write it, so no observer tells the copy from the proxy).
+    // gets a copy of the holder's own members with the port at the key. The ported modules read the holder's members
+    // and never write it; one keeps it (session-history's `options`), and a snapshot writes the test's object wherever
+    // the copy is (`codec::alias`), as the TypeScript engine's codec unwraps its proxy.
     for (arg, key, name) in port_objects {
         let Value::Object(holder) = final_list[arg].clone() else { continue };
         let copy = Obj::object();
@@ -2658,6 +2724,11 @@ fn hand_in_ports(
             copy.borrow_mut().props.set(member, value);
         }
         copy.borrow_mut().props.set(key, Value::Object(Obj::new(Kind::Port(name), Props::default())));
+        // The copy stands for the test's object wherever the module keeps it (engine-ts.mjs `engineWrapped`): a
+        // snapshot writes the test's object (package C16b). The first copy made from it is the one noted.
+        if let Value::Object(original) = &list[arg] {
+            crate::codec::alias(&copy, original);
+        }
         final_list[arg] = Value::Object(copy);
         // The planted difference: the arguments as the test passed them show the module's copy with the port.
         if plant::on("runner-injected-object-in-after") {

@@ -70,7 +70,7 @@ for await (const line of createInterface({ input: process.stdin })) {
   const { id, op, unit } = message;
   if (op === 'hello') { write({ id, ok: true, engine: `fake-${mode}`, protocol: mode === 'protocol-1' ? 1 : PROTOCOL }); continue; }
   if (op === 'stop') { write({ id, ok: true }); process.exit(0); }
-  if (op === 'open') { write({ id, ok: true, exports: [] }); continue; }
+  if (op === 'open') { write({ id, ok: true, exports: [], ...(message.engine ? { engine: message.engine } : {}) }); continue; }
   // The review's lookup: by the id the request names (`message.case`, which protocol 2 never sends).
   if (op === 'case') { open.set(unit, { asked: message.case, steps: [], strings: [], seeded: undefined }); write({ id, ok: true, between: [] }); continue; }
   if (op === 'seed') { const kase = open.get(unit); for (const text of message.strings ?? []) kase.strings.push(text); kase.seeded = expandStrings(message.state, kase.strings); write({ id, ok: true, seeded: true }); continue; }

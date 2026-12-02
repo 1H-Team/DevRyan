@@ -544,6 +544,44 @@ pub struct Snapshot {
     nodes: Vec<(u64, usize, Body)>,
 }
 
+/// A unit's wrapped holders: the module's copy's identity, and the test's object it stands for.
+pub type Aliases = std::rc::Rc<std::cell::RefCell<HashMap<u64, Obj>>>;
+
+thread_local! {
+    /// The unit's wrapped holders (package C16b, engine-ts.mjs `engineWrapped`): the module's copy of an object the
+    /// test handed in with port objects at its injected keys, by the copy's identity, and the test's object it stands
+    /// for. A snapshot writes the test's object wherever the module's copy is (its identity and its content), as the
+    /// TypeScript engine's codec unwraps its proxy, so a field that holds the handed-in object shows the test's.
+    static ALIASES: std::cell::RefCell<Option<Aliases>> = const { std::cell::RefCell::new(None) };
+}
+
+/// The unit's wrapped holders, in force while `run` runs (the runner installs its unit's for each request).
+pub fn with_aliases<R>(aliases: Aliases, run: impl FnOnce() -> R) -> R {
+    let before = ALIASES.with(|held| held.borrow_mut().replace(aliases));
+    let result = run();
+    ALIASES.with(|held| *held.borrow_mut() = before);
+    result
+}
+
+/// Notes that `copy` is the module's copy of the test's `original` (for the unit whose aliases are in force).
+pub fn alias(copy: &Obj, original: &Obj) {
+    ALIASES.with(|held| {
+        if let Some(map) = held.borrow().as_ref() {
+            map.borrow_mut().insert(copy.id(), original.clone());
+        }
+    });
+}
+
+/// The object a snapshot writes for `object`: the test's object when `object` is the module's copy of one.
+fn unaliased(object: &Obj) -> Obj {
+    if devryan_client_engine::plant::on("runner-wrapped-holder-written-as-copy") {
+        return object.clone();
+    }
+    ALIASES
+        .with(|held| held.borrow().as_ref().and_then(|map| map.borrow().get(&object.id()).cloned()))
+        .unwrap_or_else(|| object.clone())
+}
+
 /// Takes `value`'s content now (codec.mjs `snapshot`).
 pub fn snapshot(value: &Value) -> Snapshot {
     let mut nodes: Vec<(u64, usize, Body)> = Vec::new();
@@ -578,6 +616,7 @@ fn build(value: &Value, nodes: &mut Vec<(u64, usize, Body)>, index: &mut HashMap
         Value::Number(value) => Slot::Tree(number_tree(*value)),
         Value::String(text) => Slot::Tree(Json::String(text.clone())),
         Value::Object(object) => {
+            let object = &unaliased(object);
             let id = object.id();
             if let Some(at) = index.get(&id) {
                 nodes[*at].1 += 1;

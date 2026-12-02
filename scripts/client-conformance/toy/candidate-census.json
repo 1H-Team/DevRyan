@@ -9,7 +9,7 @@
     "toy-relay": {"cases": 9, "exports": ["ids", "label", "note", "pair", "relay", "settle", "share", "stamp", "tally"], "ports": ["module:scripts/client-conformance/toy/toy-log.mjs#log"], "events": []},
     "toy-sched": {"cases": 1, "exports": ["visit"], "ports": [], "events": []},
     "toy-store": {"cases": 20, "exports": ["boxHook", "cancel", "chain", "counterStore", "counterStore.add", "counterStore.keep", "counterStore.persist", "counterStore.recall", "counterStore.remember", "counterStore.setState", "counterStore.subscribe", "counterStore.tag", "later", "laterThen", "loadInto", "loadVia", "makeBox", "memoOf", "rememberLater", "shelfForTest", "shelve", "stamp", "tickTwice"], "ports": ["module:scripts/client-conformance/toy/toy-log.mjs#log"], "events": []},
-    "toy-transport": {"cases": 27, "exports": ["connect"], "ports": ["module:scripts/client-conformance/toy/toy-log.mjs#log", "module:scripts/client-conformance/toy/toy-log.mjs#logSession"], "events": []}
+    "toy-transport": {"cases": 28, "exports": ["connect"], "ports": ["module:scripts/client-conformance/toy/toy-log.mjs#log", "module:scripts/client-conformance/toy/toy-log.mjs#logSession"], "events": []}
   },
   "items": [
     {"family": "toy-gate", "kind": "family", "reason": "the gate toy snapshots its module state through an export (gateState) instead of naming its store or bindings, so no case of it is replayable until the toy port map names them (the replayer's later package for state)"},

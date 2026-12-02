@@ -27,7 +27,7 @@ import { fileURLToPath, pathToFileURL } from 'node:url';
 import { loadCensus } from './census.mjs';
 import { CODEC_VERSION } from './codec.mjs';
 import { compareContainers } from './compare.mjs';
-import { createContainerWriter, pathStem } from './container.mjs';
+import { createContainerWriter, pathStem, rawEngine } from './container.mjs';
 import { parseJunit, testKeys } from './junit.mjs';
 import { loadPortMap } from './port-map.mjs';
 import { createRunRoot, scratchParent } from '../qa/run-root.mjs';
@@ -331,7 +331,7 @@ export function buildContainers({ raws, junit, root = REPOSITORY_ROOT, expectedF
       }
       for (const [family, data] of Object.entries(recorded.families)) {
         if (!data) { incomplete.push({ check: 'recorder-error', file: raw.file, detail: `a case of ${family} could not be written` }); continue; }
-        if (!writers.has(family)) writers.set(family, createContainerWriter({ codec: CODEC_VERSION, recording: raw.recording ?? null, portMap: raw.portMap, modulesDigest: raw.modules?.[family] ?? null, testFile: raw.file, testFileDigest, family, ...loadOf(raw, family) }, { table }));
+        if (!writers.has(family)) writers.set(family, createContainerWriter({ codec: CODEC_VERSION, recording: raw.recording ?? null, ...(rawEngine(raw) ? { engine: rawEngine(raw) } : {}), portMap: raw.portMap, modulesDigest: raw.modules?.[family] ?? null, testFile: raw.file, testFileDigest, family, ...loadOf(raw, family) }, { table }));
         const base = test ? `${test.key}` : `${raw.file} #hooks:${recorded.hooks}`;
         const id = `${base}/${family}`;
         const status = test ? test.status : 'ran';

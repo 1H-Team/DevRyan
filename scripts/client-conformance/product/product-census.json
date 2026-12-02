@@ -40,11 +40,6 @@
       "reason": "no test calls it: a coverage gap of the product's tests, listed for the owner in the C0e report (it needs a test, not a waiver of the harness)"
     },
     {
-      "family": "selection-store",
-      "export": "useSelectionStore.hasExplicitSessionPlanMode",
-      "reason": "no test calls it: a coverage gap of the product's tests, listed for the owner in the C0e report (it needs a test, not a waiver of the harness)"
-    },
-    {
       "family": "input-store",
       "export": "getAttachmentMutationRevision",
       "reason": "no test calls it: a coverage gap of the product's tests, listed for the owner in the C0e report (it needs a test, not a waiver of the harness)"
@@ -321,11 +316,6 @@
     },
     {
       "family": "session-prefetch-cache",
-      "export": "clearSessionPrefetch",
-      "reason": "no test calls it: a coverage gap of the product's tests, listed for the owner in the CT1b report (it needs a test, not a waiver of the harness); session-message-loader and sync-context call it"
-    },
-    {
-      "family": "session-prefetch-cache",
       "export": "runSessionPrefetch",
       "reason": "its two test calls (session-prefetch-cache.test.ts) hand it a task of the test's own (test-function) under a beforeEach whose reset has no frame (no-frame), so no recorded case exercises it; the task needs declaring as an injected port and the tests the CT1 shape first"
     },
@@ -413,6 +403,21 @@
       "family": "message-pagination-store",
       "export": "runSessionMessageLoad",
       "reason": "its test calls hand it a task of the test's own (test-function) under a beforeEach whose reset has no frame (no-frame), so no recorded case exercises it; no product module calls it"
+    },
+    {
+      "family": "session-history",
+      "export": "ARCHIVED_OFFLOAD_TTL_MS",
+      "reason": "a constant: no entry can exercise it (tests read it; the module's own uses of it are inlined and judged through the entries that read it)"
+    },
+    {
+      "family": "session-history",
+      "export": "VIEWED_TRIM_KEEP_PROMPTS",
+      "reason": "a constant: no entry can exercise it (tests read it; the module's own uses of it are inlined and judged through the entries that read it)"
+    },
+    {
+      "family": "session-history",
+      "export": "VIEWED_TRIM_MAX_RECORDS",
+      "reason": "a constant: no entry can exercise it (tests read it; the module's own uses of it are inlined and judged through the entries that read it)"
     }
   ],
   "eventTypes": [],
@@ -1393,16 +1398,6 @@
     {
       "file": "packages/ui/src/sync/session-history.test.ts",
       "tests": [
-        "a failed first page is a materialization error, not a loaded page",
-        "a late materialization completion does not recreate released state",
-        "archiving never arms state or timers for a retired directory",
-        "materializes a background directory with no mounted consumer",
-        "metadata completing after an offload does not overwrite the kept summary",
-        "metadata completing after delete does not republish the session",
-        "offload during paging drops the late older page and keeps the session summary",
-        "offloading one session leaves unrelated session references unchanged",
-        "releases state and timers for only the disposed directory",
-        "timers firing after their directory retired neither recreate the store nor republish state",
         "unarchive with no mounted rows materializes through the provider owner"
       ],
       "flag": "handed-out-touched",
@@ -1412,12 +1407,6 @@
     {
       "file": "packages/ui/src/sync/session-history.test.ts",
       "tests": [
-        "a failed first page is a materialization error, not a loaded page",
-        "materializes a background directory with no mounted consumer",
-        "offload during paging drops the late older page and keeps the session summary",
-        "offloading one session leaves unrelated session references unchanged",
-        "releases state and timers for only the disposed directory",
-        "timers firing after their directory retired neither recreate the store nor republish state",
         "unarchive with no mounted rows materializes through the provider owner"
       ],
       "flag": "outside-chain",
@@ -1427,20 +1416,11 @@
     {
       "file": "packages/ui/src/sync/session-history.viewed-trim.test.ts",
       "tests": [
-        "bounds a settled transcript and reloads the dropped history on demand",
-        "refuses to trim anything live, reverting or in flight",
-        "resumes below an anchor that ends a page exactly"
+        "refuses to trim anything live, reverting or in flight"
       ],
       "flag": "handed-out-touched",
       "family": "child-store",
       "reason": "engine code no family maps yet calls the methods of the ChildStoreManager, or writes the directory stores, that this family handed the test; the family records no state of those objects (they are its instances, not module state), so whether a call changed them is not known and a replay that does not make the call cannot follow; mapping that code (C1 and after) makes those calls steps (package C0e fix round)"
-    },
-    {
-      "file": "packages/ui/src/sync/session-history.viewed-trim.test.ts",
-      "test": "bounds a settled transcript and reloads the dropped history on demand",
-      "flag": "outside-chain",
-      "family": "child-store",
-      "reason": "this family's code runs with no step open: as the continuation of a call that engine code no family maps made into it (after an await or on a timer, once the passed-through call had returned), or reading its port while its module loads; mapping the caller records it as that caller's step (package C0e)"
     },
     {
       "file": "packages/ui/src/sync/session-history.viewed-trim.test.ts",
@@ -3204,21 +3184,8 @@
     {
       "file": "packages/ui/src/sync/session-history.test.ts",
       "tests": [
-        "a failed first page is a materialization error, not a loaded page",
-        "materializes a background directory with no mounted consumer",
-        "offload during paging drops the late older page and keeps the session summary",
-        "offloading one session leaves unrelated session references unchanged",
-        "releases state and timers for only the disposed directory",
-        "timers firing after their directory retired neither recreate the store nor republish state",
         "unarchive with no mounted rows materializes through the provider owner"
       ],
-      "flag": "outside-chain",
-      "family": "feature-flags-store",
-      "reason": "the session message loader, which no family maps (research file 34 §1.5; C15 report: its replay needs harness work), reads the fast-load flag in its continuations (after an await of a page), so those reads run with no step open; mapping the loader makes them its port calls (package C15)"
-    },
-    {
-      "file": "packages/ui/src/sync/session-history.viewed-trim.test.ts",
-      "test": "bounds a settled transcript and reloads the dropped history on demand",
       "flag": "outside-chain",
       "family": "feature-flags-store",
       "reason": "the session message loader, which no family maps (research file 34 §1.5; C15 report: its replay needs harness work), reads the fast-load flag in its continuations (after an await of a page), so those reads run with no step open; mapping the loader makes them its port calls (package C15)"
@@ -3293,6 +3260,168 @@
       "flag": "interleaved",
       "family": "message-pagination-store",
       "reason": "two inputs of the family run at once (the test's load and its cleanup while the load's task waits on the test's gate): their continuations interleave in one microtask drain, so which input an effect belongs to is decided by microtask order, which a replay does not follow (package C16a)"
+    },
+    {
+      "file": "packages/ui/src/sync/session-history.test.ts",
+      "tests": [
+        "materializes a background directory with no mounted consumer",
+        "offload during paging drops the late older page and keeps the session summary",
+        "offloading one session leaves unrelated session references unchanged",
+        "releases state and timers for only the disposed directory",
+        "timers firing after their directory retired neither recreate the store nor republish state",
+        "unarchive with no mounted rows materializes through the provider owner"
+      ],
+      "flag": "test-function",
+      "family": "materialization",
+      "reason": "the session message loader (no family yet) runs for real inside session-history's loader port calls and hands this export a function of its own, which no port declares (test-function)"
+    },
+    {
+      "file": "packages/ui/src/sync/session-history.test.ts",
+      "tests": [
+        "materializes a background directory with no mounted consumer",
+        "offload during paging drops the late older page and keeps the session summary",
+        "offloading one session leaves unrelated session references unchanged",
+        "releases state and timers for only the disposed directory",
+        "timers firing after their directory retired neither recreate the store nor republish state",
+        "unarchive with no mounted rows materializes through the provider owner"
+      ],
+      "flag": "test-function",
+      "family": "revert-transactions",
+      "reason": "the session message loader (no family yet) runs for real inside session-history's loader port calls and hands this export a function of its own, which no port declares (test-function)"
+    },
+    {
+      "file": "packages/ui/src/sync/session-history.test.ts",
+      "tests": [
+        "metadata completing after delete does not republish the session",
+        "unarchive with no mounted rows materializes through the provider owner"
+      ],
+      "flag": "handed-out-touched",
+      "family": "session-history",
+      "reason": "session-materializer (no family yet: its own state is this family's handout, the SessionHistory, handed in twice) calls the history the test made, so whether the call changed it is not recorded (C16a, C16b report)"
+    },
+    {
+      "file": "packages/ui/src/sync/session-history.test.ts",
+      "test": "unarchive with no mounted rows materializes through the provider owner",
+      "flag": "outside-chain",
+      "family": "session-history",
+      "reason": "session-materializer (no family yet) calls the history the test made with no engine chain, so what the history did there is no step of any input (C16a, C16b report)"
+    },
+    {
+      "file": "packages/ui/src/sync/session-history.test.ts",
+      "test": "unarchive with no mounted rows materializes through the provider owner",
+      "flag": "outside-chain",
+      "family": "session-prefetch-cache",
+      "reason": "the session materializer (no family yet) drives the history and through it the loader with no engine chain, so what this family's export did there is no step of any input"
+    },
+    {
+      "file": "packages/ui/src/sync/session-history.test.ts",
+      "test": "unarchive with no mounted rows materializes through the provider owner",
+      "flag": "outside-chain",
+      "family": "message-pagination-store",
+      "reason": "the session materializer (no family yet) drives the history and through it the loader with no engine chain, so what this family's export did there is no step of any input"
+    },
+    {
+      "file": "packages/ui/src/sync/session-history.test.ts",
+      "test": "unarchive with no mounted rows materializes through the provider owner",
+      "flag": "outside-chain",
+      "family": "materialization",
+      "reason": "the session materializer (no family yet) drives the history and through it the loader with no engine chain, so what this family's export did there is no step of any input"
+    },
+    {
+      "file": "packages/ui/src/sync/session-history.test.ts",
+      "test": "unarchive with no mounted rows materializes through the provider owner",
+      "flag": "outside-chain",
+      "family": "message-fetch",
+      "reason": "the session materializer (no family yet) drives the history and through it the loader with no engine chain, so what this family's export did there is no step of any input"
+    },
+    {
+      "file": "packages/ui/src/sync/session-history.test.ts",
+      "test": "unarchive with no mounted rows materializes through the provider owner",
+      "flag": "outside-chain",
+      "family": "sanitize",
+      "reason": "the session materializer (no family yet) drives the history and through it the loader with no engine chain, so what this family's export did there is no step of any input"
+    },
+    {
+      "file": "packages/ui/src/sync/session-history.test.ts",
+      "test": "unarchive with no mounted rows materializes through the provider owner",
+      "flag": "outside-chain",
+      "family": "message-order",
+      "reason": "the session materializer (no family yet) drives the history and through it the loader with no engine chain, so what this family's export did there is no step of any input"
+    },
+    {
+      "file": "packages/ui/src/sync/session-history.test.ts",
+      "test": "unarchive with no mounted rows materializes through the provider owner",
+      "flag": "outside-chain",
+      "family": "optimistic",
+      "reason": "the session materializer (no family yet) drives the history and through it the loader with no engine chain, so what this family's export did there is no step of any input"
+    },
+    {
+      "file": "packages/ui/src/sync/session-history.test.ts",
+      "test": "unarchive with no mounted rows materializes through the provider owner",
+      "flag": "outside-chain",
+      "family": "revert-transactions",
+      "reason": "the session materializer (no family yet) drives the history and through it the loader with no engine chain, so what this family's export did there is no step of any input"
+    },
+    {
+      "file": "packages/ui/src/sync/session-history.test.ts",
+      "test": "unarchive with no mounted rows materializes through the provider owner",
+      "flag": "outside-chain",
+      "family": "notification-store",
+      "reason": "the session materializer (no family yet) drives the history and through it the loader with no engine chain, so what this family's export did there is no step of any input"
+    },
+    {
+      "file": "packages/ui/src/sync/session-history.test.ts",
+      "test": "metadata completing after delete does not republish the session",
+      "flag": "state-moved",
+      "family": "message-pagination-store",
+      "reason": "the session message loader (no family yet) runs for real inside session-history's loader port calls and moves this store's state through its entries (passed through), which is no step of this family"
+    },
+    {
+      "file": "packages/ui/src/sync/session-history.viewed-trim.test.ts",
+      "tests": [
+        "bounds a settled transcript and reloads the dropped history on demand",
+        "refuses to trim anything live, reverting or in flight",
+        "resumes below an anchor that ends a page exactly"
+      ],
+      "flag": "test-function",
+      "family": "materialization",
+      "reason": "the session message loader (no family yet) runs for real inside session-history's loader port calls and hands this export a function of its own, which no port declares (test-function)"
+    },
+    {
+      "file": "packages/ui/src/sync/session-history.viewed-trim.test.ts",
+      "tests": [
+        "bounds a settled transcript and reloads the dropped history on demand",
+        "refuses to trim anything live, reverting or in flight",
+        "resumes below an anchor that ends a page exactly"
+      ],
+      "flag": "test-function",
+      "family": "revert-transactions",
+      "reason": "the session message loader (no family yet) runs for real inside session-history's loader port calls and hands this export a function of its own, which no port declares (test-function)"
+    },
+    {
+      "file": "packages/ui/src/sync/session-history.viewed-trim.test.ts",
+      "tests": [
+        "bounds a settled transcript and reloads the dropped history on demand",
+        "refuses to trim anything live, reverting or in flight",
+        "resumes below an anchor that ends a page exactly"
+      ],
+      "flag": "test-function",
+      "family": "session-plan-selection",
+      "reason": "the session message loader (no family yet) runs for real inside session-history's loader port calls and hands this export a function of its own, which no port declares (test-function)"
+    },
+    {
+      "file": "packages/ui/src/sync/session-history.viewed-trim.test.ts",
+      "test": "refuses to trim anything live, reverting or in flight",
+      "flag": "state-moved",
+      "family": "session-prefetch-cache",
+      "reason": "the session message loader (no family yet) runs for real inside session-history's loader port calls and moves this family's module state through its entries (passed through), which is no step of this family"
+    },
+    {
+      "file": "packages/ui/src/sync/session-history.viewed-trim.test.ts",
+      "test": "refuses to trim anything live, reverting or in flight",
+      "flag": "state-moved",
+      "family": "message-pagination-store",
+      "reason": "the session message loader (no family yet) runs for real inside session-history's loader port calls and moves this store's state through its entries (passed through), which is no step of this family"
     }
   ],
   "excludedFiles": [

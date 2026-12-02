@@ -23,17 +23,18 @@
 //! - a rejection with no handler is tracked (`Jobs::rejected`) until a
 //!   reaction handles it, as the host's rejection tracker does.
 //!
-//! `promise.finally` (package C8, `finally`) takes V8's steps: JavaScriptCore
-//! (the recordings' engine) settles the derived promise of a plain `.finally`
-//! in one job, V8 in three (decision OD3, found in the scheduler core); the
-//! callback itself runs one job after the promise settles on both. A family
-//! that uses it names its site as engine-dependent
-//! (packages/native/DOCUMENTATION.md): `event-pipeline`'s
-//! `(async () => ...)().finally(flushAll)`, whose derived promise nobody holds.
+//! `promise.finally` (package C8, `finally`) takes V8's steps. The engines differ there (decisions OD3, CD6): with an
+//! `onFinally` that returns no thenable, JavaScriptCore (Bun, the recordings' engine) settles the derived promise in
+//! one job, as `then`; V8 (the desktop renderer, the reference) in three; the callback itself runs one job after the
+//! promise settles on both. So a family's `.finally` goes through `finally_by_engine`, which takes the delivery's
+//! engine setting (`Jobs::engine`, V8 unless the runner was told the recording's engine), and every such call names its
+//! site in `ENGINE_DEPENDENT_SITES`, the whole list of places the setting is read (a test checks the sources against
+//! it; packages/native/DOCUMENTATION.md has the same list).
 //!
-//! `Promise.race` (package C7, `race`) and `Promise.allSettled` (package C9,
-//! `all_settled`) take the same jobs on both engines: one `then` reaction per
-//! item, the combined promise settled in the reaction job that decides it.
+//! `Promise.race` (package C7, `race`), `Promise.allSettled` (package C9, `all_settled`) and `Promise.all` (package
+//! C16b, `all`) take the same jobs on both engines: one `then` reaction per item, the combined promise settled in the
+//! reaction job that decides it (measured on Bun and Node: an `all` of a settled promise and a value settles
+//! one job after a `then` on that promise on both).
 //!
 //! The order this model gives is checked against the native ledger's job
 //! layer (`devryan_js_layer::jobs`, proven against Node) on the same programs
@@ -317,6 +318,94 @@ pub fn finally(jobs: &mut Jobs, promise: &Obj, on_finally: OnFinally) -> Obj {
     )
 }
 
+/// The JavaScript engine whose job order the model takes at an engine-dependent site (decision CD6, as OD3 for the
+/// scheduler core): V8 is the reference (the desktop renderer runs it); JavaScriptCore only when the runner was told
+/// the recording was made on it (the harness passes the container header's `engine`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum Engine {
+    #[default]
+    V8,
+    JavaScriptCore,
+}
+
+impl Engine {
+    /// The protocol's name of an engine (`open`'s `engine`): `v8` or `javascriptcore`; `None` for any other.
+    pub fn named(name: &str) -> Option<Engine> {
+        match name {
+            "v8" => Some(Engine::V8),
+            "javascriptcore" => Some(Engine::JavaScriptCore),
+            _ => None,
+        }
+    }
+}
+
+/// The engine-dependent sites (decision CD6): every place the engines take a different number of jobs, by an id the
+/// call names (`finally_by_engine`) and the TypeScript it ports. Only these read the engine setting; any further
+/// difference found goes on this list the same way. packages/native/DOCUMENTATION.md lists the same sites.
+pub const ENGINE_DEPENDENT_SITES: &[(&str, &str)] = &[
+    (
+        "session-history.startMetadata",
+        "sync/session-history.ts:389 startMetadata's `.finally(() => { if (this.metadataInflight.get(key) === promise) this.metadataInflight.delete(key) })`, whose derived promise is the metadata promise `ensureRenderable` awaits through `Promise.all`",
+    ),
+    (
+        "event-pipeline.loop",
+        "sync/event-pipeline.ts:1167 the connection loop's `(async () => { ... })().finally(flushAll)`, whose derived promise nobody holds",
+    ),
+    (
+        "provider-catalog-recovery.operation",
+        "sync/provider-catalog-recovery.ts:25 `.catch(() => {}).finally(() => { pending.delete(scope) })`, whose derived promise only the closure's `pending` Map holds",
+    ),
+];
+
+/// `promise.finally(onFinally)` at the engine-dependent site `site` (one of `ENGINE_DEPENDENT_SITES`): V8's steps
+/// (`finally`) under the V8 setting, JavaScriptCore's (`finally_plain`) under that one.
+pub fn finally_by_engine(jobs: &mut Jobs, promise: &Obj, on_finally: OnFinally, site: &'static str) -> Obj {
+    debug_assert!(ENGINE_DEPENDENT_SITES.iter().any(|(id, _)| *id == site), "{site} is no engine-dependent site");
+    let engine = if plant::on("promise-engine-settings-swapped") {
+        // The planted difference: each setting takes the other engine's steps.
+        match jobs.engine {
+            Engine::V8 => Engine::JavaScriptCore,
+            Engine::JavaScriptCore => Engine::V8,
+        }
+    } else {
+        jobs.engine
+    };
+    match engine {
+        Engine::V8 => finally(jobs, promise, on_finally),
+        Engine::JavaScriptCore => finally_plain(jobs, promise, on_finally),
+    }
+}
+
+/// `promise.finally(onFinally)` as JavaScriptCore (Bun 1.4.4) runs it when `onFinally` returns no thenable: one
+/// reaction, as `then` (the value passed on, the reason thrown again, what `onFinally` throws thrown instead), so the
+/// derived promise settles in the job `onFinally` runs in. Measured there: a `.finally(() => undefined).then(...)`
+/// runs one job after a `then` on the same settled promise (V8: three). An `onFinally` that returns a thenable takes
+/// two jobs there, neither the specification's steps nor one reaction: that is refused, never guessed.
+pub fn finally_plain(jobs: &mut Jobs, promise: &Obj, on_finally: OnFinally) -> Obj {
+    let again = on_finally.clone();
+    let plain = |ctx: &mut Ctx<'_>, result: &Value| -> Js<()> {
+        let thenable = as_promise(result).is_some() || matches!(member(result, &s("then")), Some(Value::Object(then)) if then.is_function());
+        if thenable {
+            return Err(ctx.refuse("a .finally callback that returned a thenable under the JavaScriptCore setting (its job count is not modelled)".into()));
+        }
+        Ok(())
+    };
+    then(
+        jobs,
+        promise,
+        Some(Box::new(move |ctx: &mut Ctx<'_>, value: Value| {
+            let result = on_finally(ctx)?;
+            plain(ctx, &result)?;
+            Ok(value)
+        })),
+        Some(Box::new(move |ctx: &mut Ctx<'_>, reason: Value| {
+            let result = again(ctx)?;
+            plain(ctx, &result)?;
+            Err(reason)
+        })),
+    )
+}
+
 /// A function the engine made (an arrow function's name is `""`).
 pub fn closure(name: &str, code: Native) -> Value {
     Value::Object(Obj::new(Kind::Closure { name: s(name), code }, Props::default()))
@@ -573,6 +662,83 @@ pub fn all_settled(ctx: &mut Ctx<'_>, items: &[Value]) -> Js<Obj> {
     remaining.set(remaining.get() - 1);
     if remaining.get() == 0 {
         finish(ctx);
+    }
+    Ok(result)
+}
+
+/// `Promise.all(items)` (ECMA-262 §27.2.4.1, `PerformPromiseAll`, package C16b) for a list the module builds: a fresh
+/// promise and its resolving functions (one "already resolved" flag); `remainingElementsCount` starts at 1; for each
+/// item in order a slot in the values list, `Promise.resolve(item)` (a native promise as it is, anything else a promise
+/// resolved with it), the count raised by one, and `.then(resolveElement, reject)` on that, whose derived promise
+/// nobody holds. Each resolve element function (guarded by its own "already called" flag) stores its value at its index
+/// and lowers the count; the one that brings it to 0 resolves the promise with the values array (an array, so no
+/// thenable job). A rejection rejects the promise at once through the shared reject function (a later one is ignored).
+/// After the loop the count is lowered once more (an empty list resolves at once). So the promise fulfils in the
+/// reaction job of the last item to fulfil, or rejects in that of the first to reject.
+pub fn all(ctx: &mut Ctx<'_>, items: &[Value]) -> Js<Obj> {
+    let result = new_promise();
+    let (resolve_fn, reject_fn) = resolving_functions(&result);
+    let values: Rc<std::cell::RefCell<Vec<Value>>> = Rc::default();
+    let remaining = Rc::new(Cell::new(1usize));
+    let finish = {
+        let (values, resolve_fn) = (values.clone(), resolve_fn.clone());
+        Rc::new(move |ctx: &mut Ctx<'_>| -> Js<()> {
+            let array = Value::Object(Obj::array(values.borrow().clone()));
+            if plant::on("promise-all-one-job-late") {
+                // The planted difference: the values are handed over one job after the last element fulfilled.
+                let resolve_fn = resolve_fn.clone();
+                ctx.queue(Box::new(move |ctx: &mut Ctx<'_>| ctx.call(&resolve_fn, &[array], "resolve").map(|_| ())));
+                return Ok(());
+            }
+            ctx.call(&resolve_fn, &[array], "resolve").map(|_| ())
+        })
+    };
+    for (index, item) in items.iter().enumerate() {
+        values.borrow_mut().push(Value::Undefined);
+        // PromiseResolve(%Promise%, item): a native promise whose constructor is %Promise% is itself.
+        let next = match as_promise(item) {
+            Some(promise) if !promise.borrow().props.has(&s("constructor")) && !promise.borrow().props.has(&s("then")) => promise,
+            Some(_) => return Err(ctx.refuse("Promise.all of a promise whose then or constructor the module replaced".into())),
+            None => {
+                let made = new_promise();
+                resolve_or_refuse(ctx, &made, item.clone())?;
+                made
+            }
+        };
+        remaining.set(remaining.get() + 1);
+        let called = Rc::new(Cell::new(false));
+        let fulfilled: Handler = {
+            let (values, remaining, finish) = (values.clone(), remaining.clone(), finish.clone());
+            Box::new(move |ctx: &mut Ctx<'_>, value: Value| {
+                if called.replace(true) {
+                    return Ok(Value::Undefined);
+                }
+                let at = if plant::on("promise-all-settle-order") {
+                    // The planted difference: the values are listed in the order the items fulfilled, not by index.
+                    values.borrow().iter().position(|slot| matches!(slot, Value::Undefined)).unwrap_or(index)
+                } else {
+                    index
+                };
+                values.borrow_mut()[at] = value;
+                remaining.set(remaining.get() - 1);
+                if remaining.get() == 0 {
+                    finish(ctx)?;
+                }
+                Ok(Value::Undefined)
+            })
+        };
+        let on_reason = reject_fn.clone();
+        let rejected: Handler = if plant::on("promise-all-rejection-ignored") {
+            // The planted difference: a rejected item leaves the promise pending.
+            Box::new(|_: &mut Ctx<'_>, _: Value| Ok(Value::Undefined))
+        } else {
+            Box::new(move |ctx: &mut Ctx<'_>, reason: Value| ctx.call(&on_reason, &[reason], "reject"))
+        };
+        let _ = then(ctx.jobs(), &next, Some(fulfilled), Some(rejected));
+    }
+    remaining.set(remaining.get() - 1);
+    if remaining.get() == 0 {
+        finish(ctx)?;
     }
     Ok(result)
 }

@@ -43,8 +43,9 @@ export const TOY_CLOSURE_COUNTS = Object.freeze({
   // Package C0f: the transport toys are replayed (toy-clock, toy-flow, toy-transport), and the corpus gained transport
   // cases and the arrival cases (toy-arrivals: the gate toy's family, not replayable yet).
   // The C0f fix round adds the immediates toy (answers at and past the cap, the exact generation), a zero-delay poll
-  // and an api injected at a key of the transport's options, and an answer a released timer gives.
-  corpus: { cases: 148, reproduced: 76, different: 0, inconclusive: 0, unrecordable: 37, 'no-reference': 0, 'not-replayable': 35 },
+  // and an api injected at a key of the transport's options, and an answer a released timer gives. Package C16b: an
+  // immediate answer that waits behind an earlier answer waiting behind the test's call.
+  corpus: { cases: 149, reproduced: 77, different: 0, inconclusive: 0, unrecordable: 37, 'no-reference': 0, 'not-replayable': 35 },
   // Package CH1: two store cases whose arguments hold weak collections (one at an injected port position), and the
   // two cases of the load-call toy (toy-loaded), which open the family with the port calls its module made as it loaded,
   // and a box the toy store handed out answered by a port of toy-loaded (one case of each family).
@@ -252,6 +253,10 @@ export const REPLAYER_PLANTS = Object.freeze([
   { name: 'c16a-at-load-port-flagged', origin: 'C16a', file: 'recorder.mjs', anchor: '    if (!engine && families) flagOutside(withoutAtLoad(families, atLoad), name);', replacement: '    if (!engine && families) flagOutside(families, name);', fails: 'closure', check: 'port-no-line' },
   { name: 'c16a-store-binding-read-raw', origin: 'C16a', file: 'recorder.mjs', anchor: "        out.module[binding] = store !== null && store !== undefined && typeof store.getState === 'function' ? store.getState() : undefined;", replacement: '', fails: 'closure', check: 'a vanilla store in a module binding is the family state' },
   { name: 'c16a-store-binding-not-seeded', origin: 'C16a', file: ET, anchor: '          store.setState(rebuilt.module[name], true);', replacement: '', fails: 'closure', check: 'entry-state/value at /entry/state/module/shelf' },
+  { name: 'c16b-engine-not-sent', origin: 'C16b', file: RP, anchor: "{ op: 'open', unit: id, family: container.family, plants, engine: container.header.engine, ", replacement: "{ op: 'open', unit: id, family: container.family, plants, ", fails: 'closure', check: 'the engine opened the unit as null' },
+  { name: 'c16b-engineless-container-planned', origin: 'C16b', file: RP, anchor: "    if (!ENGINES.includes(header.engine)) { problems.push(", replacement: "    if (false) { problems.push(", fails: 'judge', check: 'engine-missing-refused' },
+  { name: 'c16b-ts-engine-takes-any-engine', origin: 'C16b', file: ET, anchor: "    if (engine !== null && engine !== 'javascriptcore') throw ", replacement: "    if (false) throw ", fails: 'protocol', check: 'protocol-open-v8-refused' },
+  { name: 'c16b-immediate-passes-waiting-answer', origin: 'C16b', file: ET, anchor: "          if (before && !before.opened && before.waiting) { before.trailing = { member: immediate, generations: Math.max(0, immediate.given.immediate - before.given.immediate) }; return; }\n", replacement: '', fails: 'closure', check: 'an immediate answer waits behind an earlier answer' },
   { name: 'c16a-handout-named-once', origin: 'C16a', file: 'recorder.mjs', anchor: '  if (known && apply(WeakMapGet, handedIn, [known]) === owner) return known;', replacement: '  if (known) return known;', fails: 'closure', check: 'shelfForTest#1.getState names nothing' },
   { name: 'ch1-load-port-object-unlisted', origin: 'CH1', file: 'recorder.mjs', anchor: 'answered = portObject(`${name}#load${count}`, result, { families, wrapAnswers }); }', replacement: 'answered = portObject(`${name}#load${count}`, result, { wrapAnswers }); }', fails: 'closure', check: 'toy-loaded' },
 ]);
@@ -419,7 +424,7 @@ export function compareChecks(compare, codec) {
 }
 
 /** The judgement on fixed results: each `[name, problem or null]`. `replay` is replay.mjs, `EXIT` record.mjs's. */
-export function judgeChecks({ judgeReplay, caseOutcome, notPortedProblems }, EXIT) {
+export function judgeChecks({ judgeReplay, caseOutcome, notPortedProblems, planContainers }, EXIT) {
   const entry = (outcome, differences = []) => ({ outcome, differences, stepsCompared: outcome === 'reproduced' ? 1 : 0, steps: 1, detail: outcome === 'inconclusive' ? 'the engine did not answer' : null });
   const difference = { check: 'result', kind: 'value', step: 1, path: '/steps/0/returns', expected: '1', actual: '2' };
   const kase = (id, family, outcome, modes) => ({ container: 'c.ndjson', family, id, outcome, modes, reason: null, later: null });
@@ -463,6 +468,18 @@ export function judgeChecks({ judgeReplay, caseOutcome, notPortedProblems }, EXI
   problemCheck('not-ported-partly-problem', [{ family: 'g', mode: 'file', refused: true }, { family: 'g', mode: 'isolated', refused: false }], null, ['not-ported-partly']);
   problemCheck('not-ported-everywhere-no-problem', [{ family: 'g', mode: 'file', refused: true }, { family: 'g', mode: 'isolated', refused: true }, { family: 'f', mode: 'file', refused: false }], { families: ['f'] }, []);
   problemCheck('not-ported-listed-problem', [{ family: 'g', mode: 'file', refused: true }], { families: ['g'] }, ['not-ported-listed']);
+  // Decision CD6 (package C16b): a container that names no engine it ran on, or one no engine reproduces, is refused
+  // before any unit opens; one that names its engine is planned.
+  const engineless = (engine) => {
+    const header = { format: 'devryan-client-conformance', version: 7, codec: 4, recording: 10, ...(engine === undefined ? {} : { engine }), portMap: 'sha256:x', testFile: 'a.toy.mjs', family: 'f' };
+    const text = `${JSON.stringify(header)}\n{"values":{}}\n`;
+    const map = { digest: 'sha256:x', families: [{ name: 'f', module: '/x/f.mjs' }], modules: new Map(), globals: {} };
+    try { return planContainers([{ name: 'c.ndjson', text }], map).problems.map((problem) => problem.check); } catch (error) { return [`threw ${error.message}`]; }
+  };
+  for (const [name, engine, wanted] of [['engine-missing-refused', undefined, ['engine']], ['engine-unknown-refused', 'spidermonkey', ['engine']], ['engine-named-planned', 'javascriptcore', []]]) {
+    const got = engineless(engine);
+    checks.push([name, JSON.stringify(got) === JSON.stringify(wanted) ? null : `problems ${JSON.stringify(got)}, expected ${JSON.stringify(wanted)}`]);
+  }
   return checks;
 }
 
@@ -625,8 +642,12 @@ export async function protocolChecks({ harnessDir, root }) {
     checks.push(['protocol-version', hello.ok && hello.protocol === PROTOCOL ? null : `the engine speaks ${hello.protocol}`]);
     const family = { name: 'toy-store', module: path.join(harnessDir, 'toy/replay/toy-store.mjs'), store: 'counterStore', moduleState: { bindings: ['remembered', 'ticks'] }, entries: [], ports: [{ module: path.join(harnessDir, 'toy/toy-log.mjs'), export: 'log', name: 'module:toy-log#log' }],
       injected: [{ entry: 'counterStore.subscribe', arg: 0, name: 'subscriber', perStep: true }] };
-    const opened = await engine.request({ op: 'open', unit: 1, family });
+    // Decision CD6 (package C16b): this engine runs on JavaScriptCore; a recording made on V8 is refused at open.
+    const onV8 = await engine.request({ op: 'open', unit: 9, family, engine: 'v8' });
+    checks.push(['protocol-open-v8-refused', onV8.ok === false && String(onV8.error).includes('JavaScriptCore') ? null : `opened a V8 recording: ${JSON.stringify(onV8).slice(0, 200)}`]);
+    const opened = await engine.request({ op: 'open', unit: 1, family, engine: 'javascriptcore' });
     checks.push(['protocol-open-store', opened.ok ? null : opened.error]);
+    checks.push(['protocol-open-engine-named', opened.engine === 'javascriptcore' ? null : `opened as ${JSON.stringify(opened.engine)}`]);
     const step = (input, extra = {}) => engine.request({ op: 'step', unit: 1, step: { input: { now: 0, ...input }, env: [], bind: [], ...extra } });
     // A timer this case never set: refused, never run.
     await engine.request({ op: 'case', unit: 1 });

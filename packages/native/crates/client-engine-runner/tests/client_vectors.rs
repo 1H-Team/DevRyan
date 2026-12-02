@@ -217,6 +217,7 @@ const WITHOUT_VECTORS: &[&str] = &[
     "long-running-tool-recovery",
     "feature-flags-store",
     "message-pagination-store",
+    "session-history",
 ];
 
 /// Pure families with no vectors yet (packages C11, C12, C14): judged on the product recordings only, until the harness has

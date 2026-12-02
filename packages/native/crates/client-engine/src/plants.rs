@@ -515,6 +515,68 @@ pub const PLANTS: &[Plant] = &[
         "runner",
         "a load call is answered by the recording's next one whatever port it names, and a short load passes",
     ),
+    plant("sh-state-error-dropped", "session-history", "a materialization state never carries its error"),
+    plant(
+        "sh-nothing-protected",
+        "session-history",
+        "no session is protected from the cache LRU or the viewed trim",
+    ),
+    plant("sh-search-reversed", "session-history", "Binary.search goes left where it should go right"),
+    plant(
+        "sh-client-role-ignored",
+        "session-history",
+        "a message's clientRole is ignored when deciding a prompt",
+    ),
+    plant("sh-viewed-keep-one-more", "session-history", "the viewed trim keeps eleven prompts"),
+    plant(
+        "sh-metadata-not-awaited",
+        "session-history",
+        "ensureRenderable awaits the loader alone, not the metadata",
+    ),
+    plant(
+        "sh-viewed-trim-off-by-one",
+        "session-history",
+        "the viewed trim keeps one message fewer than its anchor",
+    ),
+    plant("sh-first-page-level", "session-history", "a loaded first page is recorded as summaryOnly"),
+    plant("sh-archived-offload-unscheduled", "session-history", "markArchived arms no offload timer"),
+    plant(
+        "sh-release-timers-kept",
+        "session-history",
+        "releaseDirectory leaves the archived-offload timers running",
+    ),
+    plant("sh-archived-ttl-short", "session-history", "the archived offload TTL is ten minutes"),
+    plant("sh-metadata-kept", "session-history", "the metadata promise stays in flight after it settled"),
+    plant("sh-stale-metadata-published", "session-history", "a stale metadata answer is published"),
+    plant(
+        "sh-metadata-appended",
+        "session-history",
+        "new session metadata is appended, not inserted in order",
+    ),
+    plant("sh-retry-never", "session-history", "the metadata request is never retried"),
+    plant("sh-cache-limit-small", "session-history", "the session cache LRU keeps one session"),
+    plant("sh-evict-drops-nothing", "session-history", "an eviction drops no cache"),
+    plant("sh-evict-loader-kept", "session-history", "an eviction leaves the loader's sessions valid"),
+    plant(
+        "sh-trim-timer-not-cleared",
+        "session-history",
+        "re-arming the background trim leaves the old timer",
+    ),
+    plant(
+        "runner-immediate-passes-waiting-answer",
+        "runner",
+        "an immediate answer settles before an answer that waits behind a test's input",
+    ),
+    plant(
+        "runner-wrapped-holder-written-as-copy",
+        "runner",
+        "a snapshot writes the module's copy of a handed-in holder, not the test's object",
+    ),
+    plant(
+        "runner-engine-ignored",
+        "runner",
+        "the runner takes V8's job order whatever engine the recording names",
+    ),
     // The toys (src/toys.rs): what the runner does with port calls, continuations and module state, planted.
     plant("toy-relay-settle-one-hop-early", "toy-relay", "the settle chain logs one job early"),
     plant("toy-relay-tally-stateless", "toy-relay", "the call counter is not kept between calls"),
@@ -1432,6 +1494,22 @@ pub const PLANTS: &[Plant] = &[
         "promise-all-settled-first-settles",
         "runner",
         "Promise.allSettled fulfils when its first item settles",
+    ),
+    plant(
+        "promise-all-one-job-late",
+        "runner",
+        "Promise.all fulfils one job after its last item's reaction",
+    ),
+    plant(
+        "promise-all-settle-order",
+        "runner",
+        "Promise.all lists its values in the order the items fulfilled",
+    ),
+    plant("promise-all-rejection-ignored", "runner", "a rejected item leaves Promise.all pending"),
+    plant(
+        "promise-engine-settings-swapped",
+        "runner",
+        "an engine-dependent .finally takes JavaScriptCore's steps under the V8 setting and V8's under JavaScriptCore's",
     ),
     plant("bs-unwrap-status-dropped", "bootstrap", "an SDK error's message leaves out the HTTP status"),
     plant("bs-records-unsorted", "bootstrap", "projects, questions and permissions are not sorted by id"),
@@ -3205,6 +3283,7 @@ mod tests {
         ("transient-recovery", include_str!("families/transient_recovery.rs")),
         ("provider-stall-recovery", include_str!("families/provider_stall_recovery.rs")),
         ("long-running-tool-recovery", include_str!("families/long_running_tool_recovery.rs")),
+        ("session-history", include_str!("families/session_history.rs")),
         ("runner", include_str!("promise.rs")),
         ("runner", include_str!("signal.rs")),
         ("toy-relay", include_str!("toys.rs")),
@@ -3228,6 +3307,33 @@ mod tests {
             .skip(1)
             .filter_map(|rest| rest.split_once('"').map(|(id, _)| id.to_owned()))
             .collect()
+    }
+
+    /// Decision CD6: the engine setting is read only at the written engine-dependent sites. Every call of
+    /// `finally_by_engine` in the families names one listed site, and every listed site is named by exactly one call.
+    #[test]
+    fn every_engine_dependent_site_is_listed_and_every_listed_site_is_one_call() {
+        let mut named = std::collections::BTreeMap::new();
+        let mut calls = 0;
+        for (_, source) in SOURCES {
+            for block in source.split("finally_by_engine(").skip(1) {
+                if block.starts_with("jobs: &mut Jobs") {
+                    continue; // the definition
+                }
+                calls += 1;
+                // The call's arguments: its site is its last, a string literal, within the call's text.
+                let call = &block[..block.len().min(800)];
+                let site = crate::promise::ENGINE_DEPENDENT_SITES
+                    .iter()
+                    .find(|(id, _)| call.contains(&format!("\"{id}\"")))
+                    .unwrap_or_else(|| panic!("a finally_by_engine call names no listed site: {}", &call[..call.len().min(200)]));
+                *named.entry(site.0).or_insert(0) += 1;
+            }
+        }
+        assert_eq!(calls, crate::promise::ENGINE_DEPENDENT_SITES.len(), "one call per listed site");
+        for (id, _) in crate::promise::ENGINE_DEPENDENT_SITES {
+            assert_eq!(named.get(id), Some(&1), "{id} is named by exactly one call");
+        }
     }
 
     #[test]

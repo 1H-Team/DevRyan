@@ -153,6 +153,9 @@ pub struct Jobs {
     pub(crate) rejected: Vec<Obj>,
     /// A host asked the run to stop after the job that runs now (package C13: an input to deliver inside that job).
     paused: bool,
+    /// The engine whose job order the promise model takes at its engine-dependent sites (decision CD6): V8 unless the
+    /// runner was told the recording's engine is JavaScriptCore (`promise::ENGINE_DEPENDENT_SITES`).
+    pub engine: crate::promise::Engine,
 }
 
 /// How running a delivery's jobs ended.

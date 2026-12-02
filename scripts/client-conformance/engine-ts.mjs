@@ -535,11 +535,15 @@ function workerThread() {
         kase.immediates.delete(item.call ?? record.call);
         const give = () => {
           // Never before an input the test made before it (a call, a callback) was delivered: then right after it. An
-          // answer before it keeps its own place, which its own call's generations give.
+          // answer before it keeps its own place, which its own call's generations give, unless that answer itself
+          // waits behind such an input (package C16b): then this one keeps its distance from that answer, as many
+          // generations after that answer is given as the recording counted between the two.
           const before = immediate.group?.[immediate.groupIndex - 1];
-          if (before && !before.opened && before.given.kind !== 'settle') { before.thenDeliver = immediate; return; }
+          if (before && !before.opened && before.given.kind !== 'settle') { before.thenDeliver = immediate; immediate.waiting = true; return; }
+          if (before && !before.opened && before.waiting) { before.trailing = { member: immediate, generations: Math.max(0, immediate.given.immediate - before.given.immediate) }; return; }
           if (kase.deferred.get(item.call ?? record.call) === settle) deliverSettle(immediate, immediate.given);
         };
+        immediate.give = give;
         // Generation 0: the port's promise had settled when the call returned; else it settles inside that marker.
         if (immediate.given.immediate === 0) give();
         else {
@@ -868,7 +872,10 @@ function workerThread() {
   }
 
   async function open(message) {
-    const { family, plants = [], load = null } = message;
+    const { family, plants = [], load = null, engine = null } = message;
+    // Decision CD6: this engine runs on Bun, so it reproduces JavaScriptCore's job order only; a recording made on
+    // another engine is refused. It names the engine it was asked for (none, when none was asked).
+    if (engine !== null && engine !== 'javascriptcore') throw new Error(`this engine runs on JavaScriptCore (Bun ${Bun.version}); the recording ran on ${engine}`);
     unit.family = family;
     unit.load = load;
     unit.loadCalls = isArray(load?.calls) ? load.calls : [];
@@ -899,7 +906,7 @@ function workerThread() {
     }
     unit.open = true;
     // What module load did (a clock read, say) is reported, not charged to a case: no case was open (replay-compare.mjs NOT_COMPARED).
-    return { exports: [...unit.entries.keys()], portObjects: unit.portObjects, load: takeBetween() };
+    return { exports: [...unit.entries.keys()], portObjects: unit.portObjects, load: takeBetween(), ...(engine === null ? {} : { engine }) };
   }
 
   // What the unit noted while no case was open since the previous case ended (charged to that case by the replayer).
@@ -1384,6 +1391,18 @@ function workerThread() {
     current = before;
     settle.opens = record;
     if (input.outcome === 'rejected') settle.reject(value); else settle.resolve(value);
+    // An immediate answer that kept its distance from this one (package C16b, `give`): given that many generations on.
+    record.waiting = false;
+    const trailing = record.trailing;
+    record.trailing = null;
+    if (trailing) {
+      if (trailing.generations === 0) trailing.member.give();
+      else {
+        let ticks = 0;
+        const tick = () => { ticks += 1; if (ticks < trailing.generations) realQueueMicrotask(tick); else trailing.member.give(); };
+        realQueueMicrotask(tick);
+      }
+    }
   }
 
   // The jobs a case scheduled (setImmediate, queueMicrotask) run before it ends: what they do or throw is the case's.

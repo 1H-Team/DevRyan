@@ -12,7 +12,7 @@ use std::rc::Rc;
 
 use devryan_client_engine::ctx::{Ctx, Jobs, NoHost};
 use devryan_client_engine::js::{Js, Obj, Value};
-use devryan_client_engine::promise::{self, Flow, Outcome};
+use devryan_client_engine::promise::{self, Engine, Flow, Outcome};
 use devryan_js_layer::jobs::{self as layer, Promise, Resolution};
 
 type P = Promise<i64, i64>;
@@ -59,9 +59,15 @@ fn planted() {
 }
 
 fn on_model(program: impl FnOnce(&mut Ctx<'_>, &Trace, &Rc<Cell<i64>>)) -> Vec<String> {
+    on_model_as(Engine::V8, program)
+}
+
+/// `on_model` with the delivery's engine setting (decision CD6) given.
+fn on_model_as(engine: Engine, program: impl FnOnce(&mut Ctx<'_>, &Trace, &Rc<Cell<i64>>)) -> Vec<String> {
     planted();
     let mut host = NoHost;
     let mut jobs = Jobs::default();
+    jobs.engine = engine;
     let trace: Trace = Rc::default();
     let tick = Rc::new(Cell::new(0));
     fn spin(tick: Rc<Cell<i64>>) -> devryan_client_engine::ctx::Job {
@@ -648,7 +654,8 @@ fn a_race_of_an_async_retry_against_an_abort_settles_one_reaction_after_its_winn
 
 /// event-pipeline (package C8): the connection loop's async IIFE with `.finally(flushAll)`: `flushAll` runs in the
 /// reaction's job, and the derived promise follows `Promise.resolve(result).then(...)` (V8's steps, the layer's);
-/// fulfilled and rejected, a reaction on the derived promise observing when it settles.
+/// fulfilled and rejected, a reaction on the derived promise observing when it settles. The engine-dependent site
+/// `event-pipeline.loop` (decision CD6) under the V8 setting.
 #[test]
 fn a_finally_callback_runs_one_job_after_its_promise_and_its_derived_promise_follows_a_promise() {
     for rejects in [false, true] {
@@ -690,13 +697,14 @@ fn a_finally_callback_runs_one_job_after_its_promise_and_its_derived_promise_fol
             })
             .expect("entry");
             let n = note.clone();
-            let derived = promise::finally(
+            let derived = promise::finally_by_engine(
                 ctx.jobs(),
                 &entry,
                 Rc::new(move |_: &mut Ctx<'_>| {
                     n("finally");
                     Ok(Value::Number(0.0))
                 }),
+                "event-pipeline.loop",
             );
             let n = note.clone();
             promise::react(
@@ -965,5 +973,469 @@ fn all_settled_fulfils_in_the_reaction_job_of_its_last_item_and_lists_by_index()
             on_model_trace.iter().any(|line| line.starts_with("entry:fulfilled11,rejected2,fulfilled7@")),
             "{on_model_trace:?}"
         );
+    }
+}
+
+/// session-history (package C16b): `ensureRenderable` with metadata to fetch. `startMetadata` holds
+/// `retry(() => sdk.session.get(...).then(unwrap)).then(handle).catch(log).finally(cleanup)` (the engine-dependent
+/// site `session-history.startMetadata` under the V8 setting: the derived promise follows
+/// `Promise.resolve(undefined).then(...)`), and the entry awaits `Promise.all([metadata, loader.ensure(...)])`; each
+/// port answer has the engine's opening reaction first, and the engine observes the entry's promise. The two answers
+/// settle in one job in either order, or the metadata request rejects (caught by the `.catch`).
+#[test]
+fn ensure_renderable_awaits_the_held_finally_of_its_metadata_beside_the_loader_through_promise_all() {
+    for (get_first, get_rejects) in [(true, false), (false, false), (true, true)] {
+        let on_layer_trace = on_layer(|trace, tick| {
+            let (get, settle_get) = P::with_resolvers();
+            let (ensure, settle_ensure) = P::with_resolvers();
+            for (name, port) in [("get", &get), ("ensure", &ensure)] {
+                let (t1, k1, t2, k2) = (trace.clone(), tick.clone(), trace.clone(), tick.clone());
+                let _ = port.then(
+                    move |v| {
+                        note(&t1, &k1, &format!("{name}:open:ok{v}"));
+                        ok(0)
+                    },
+                    move |e| {
+                        note(&t2, &k2, &format!("{name}:open:err{e}"));
+                        ok(0)
+                    },
+                );
+            }
+            let unwrapped = get.then_ok(|v| ok(v + 1));
+            let retried = layer::async_fn(async move { unwrapped.await.map(Resolution::Value) });
+            let (t, k) = (trace.clone(), tick.clone());
+            let handled = retried.then_ok(move |v| {
+                note(&t, &k, &format!("handled{v}"));
+                ok(0)
+            });
+            let (t, k) = (trace.clone(), tick.clone());
+            let caught = handled.catch(move |e| {
+                note(&t, &k, &format!("caught{e}"));
+                ok(0)
+            });
+            let (t, k) = (trace.clone(), tick.clone());
+            let metadata = caught.finally(move || {
+                note(&t, &k, "finally");
+                ok(0)
+            });
+            let (t, k) = (trace.clone(), tick.clone());
+            let entry = layer::async_fn(async move {
+                let all = Promise::all(vec![Resolution::Promise(metadata), Resolution::Promise(ensure)]).await;
+                note(&t, &k, &format!("all:{}", all.as_ref().map(|values| format!("{values:?}")).unwrap_or_default()));
+                all.map(|_| Resolution::Value(1))
+            });
+            let (t1, k1, t2, k2) = (trace.clone(), tick.clone(), trace.clone(), tick.clone());
+            let _ = entry.then(
+                move |v| {
+                    note(&t1, &k1, &format!("settled:ok{v}"));
+                    ok(0)
+                },
+                move |e| {
+                    note(&t2, &k2, &format!("settled:err{e}"));
+                    ok(0)
+                },
+            );
+            layer::queue_microtask(move || {
+                let get = move || if get_rejects { settle_get.reject(9) } else { settle_get.fulfill(5) };
+                if get_first {
+                    get();
+                    settle_ensure.fulfill(6);
+                } else {
+                    settle_ensure.fulfill(6);
+                    get();
+                }
+            });
+        });
+        let on_model_trace = on_model(|ctx, trace, tick| {
+            let note = record(trace, tick);
+            let (get, ensure) = (promise::new_promise(), promise::new_promise());
+            for (name, port) in [("get", &get), ("ensure", &ensure)] {
+                let n = note.clone();
+                promise::react(
+                    ctx.jobs(),
+                    port,
+                    Box::new(move |_, outcome| {
+                        n(&format!("{name}:open:{}", outcome_label(&outcome)));
+                        Ok(())
+                    }),
+                );
+            }
+            let unwrapped = promise::then(
+                ctx.jobs(),
+                &get,
+                Some(Box::new(|_: &mut Ctx<'_>, v: Value| Ok(Value::Number(num(&v) as f64 + 1.0)))),
+                None,
+            );
+            let retried = promise::async_call(ctx, move |ctx, task| {
+                promise::await_value(ctx, task, Value::Object(unwrapped), |_, outcome| outcome.map(Flow::Return))
+            })
+            .expect("retry");
+            let n = note.clone();
+            let handled = promise::then(
+                ctx.jobs(),
+                &retried,
+                Some(Box::new(move |_: &mut Ctx<'_>, v: Value| {
+                    n(&format!("handled{}", num(&v)));
+                    Ok(Value::Number(0.0))
+                })),
+                None,
+            );
+            let n = note.clone();
+            let caught = promise::catch(
+                ctx.jobs(),
+                &handled,
+                Box::new(move |_: &mut Ctx<'_>, e: Value| {
+                    n(&format!("caught{}", num(&e)));
+                    Ok(Value::Number(0.0))
+                }),
+            );
+            let n = note.clone();
+            let metadata = promise::finally_by_engine(
+                ctx.jobs(),
+                &caught,
+                Rc::new(move |_: &mut Ctx<'_>| {
+                    n("finally");
+                    Ok(Value::Undefined)
+                }),
+                "session-history.startMetadata",
+            );
+            let (n, waited) = (note.clone(), ensure.clone());
+            let entry = promise::async_call(ctx, move |ctx, task| {
+                let all = promise::all(ctx, &[Value::Object(metadata), Value::Object(waited)])?;
+                promise::await_value(ctx, task, Value::Object(all), move |_, outcome| {
+                    let listed = match &outcome {
+                        Ok(Value::Object(array)) => format!(
+                            "{:?}",
+                            array
+                                .elements()
+                                .and_then(Result::ok)
+                                .unwrap_or_default()
+                                .iter()
+                                .map(|v| if matches!(v, Value::Undefined) { 0 } else { num(v) })
+                                .collect::<Vec<_>>()
+                        ),
+                        _ => String::new(),
+                    };
+                    n(&format!("all:{listed}"));
+                    outcome.map(|_| Flow::Return(Value::Number(1.0)))
+                })
+            })
+            .expect("entry");
+            let n = note.clone();
+            promise::react(
+                ctx.jobs(),
+                &entry,
+                Box::new(move |_, outcome| {
+                    n(&format!("settled:{}", outcome_label(&outcome)));
+                    Ok(())
+                }),
+            );
+            ctx.queue(Box::new(move |ctx: &mut Ctx<'_>| {
+                let settle_get = |ctx: &mut Ctx<'_>| {
+                    if get_rejects {
+                        promise::settle(ctx.jobs(), &get, Err(Value::Number(9.0)));
+                    } else {
+                        promise::resolve(ctx.jobs(), &get, Value::Number(5.0)).expect("a number");
+                    }
+                };
+                if get_first {
+                    settle_get(ctx);
+                    promise::resolve(ctx.jobs(), &ensure, Value::Number(6.0)).expect("a number");
+                } else {
+                    promise::resolve(ctx.jobs(), &ensure, Value::Number(6.0)).expect("a number");
+                    settle_get(ctx);
+                }
+                Ok(())
+            }));
+        });
+        assert_eq!(on_model_trace, on_layer_trace, "get first: {get_first}, get rejects: {get_rejects}");
+        assert!(on_model_trace.iter().any(|line| line.starts_with("settled:ok1@")), "{on_model_trace:?}");
+    }
+}
+
+/// `Promise.all` (package C16b) on its own: two wrapped port answers and a plain value; both fulfil (in either order),
+/// or one rejects first (the promise rejects in that reaction's job, the other's late fulfilment changes nothing); an
+/// empty `Promise.all` beside it fulfils at once. A reaction on the promise and an async entry's await observe it.
+#[test]
+fn promise_all_fulfils_with_the_last_item_and_rejects_with_the_first_rejection() {
+    for (b_first, b_rejects) in [(false, false), (true, false), (true, true)] {
+        let on_layer_trace = on_layer(|trace, tick| {
+            let mut ports = Vec::new();
+            let mut items = Vec::new();
+            for name in ["a", "b"] {
+                let (raw, settle) = P::with_resolvers();
+                let wrapped = raw.then(ok, Err);
+                let (t, k) = (trace.clone(), tick.clone());
+                let _ = wrapped.then_ok(move |v| {
+                    note(&t, &k, &format!("{name}:open{v}"));
+                    ok(0)
+                });
+                items.push(Resolution::Promise(wrapped));
+                ports.push(settle);
+            }
+            items.push(Resolution::Value(7));
+            let all = Promise::all(items);
+            let label = |values: &Vec<i64>| values.iter().map(i64::to_string).collect::<Vec<_>>().join(",");
+            let (t1, k1, t2, k2) = (trace.clone(), tick.clone(), trace.clone(), tick.clone());
+            let _ = all.then(
+                move |values| {
+                    note(&t1, &k1, &format!("all:ok{}", label(&values)));
+                    Ok(Resolution::Value(()))
+                },
+                move |e| {
+                    note(&t2, &k2, &format!("all:err{e}"));
+                    Ok(Resolution::Value(()))
+                },
+            );
+            let (t, k) = (trace.clone(), tick.clone());
+            let _ = Promise::<i64, i64>::all(Vec::new()).then_ok(move |values| {
+                note(&t, &k, &format!("empty:{}", values.len()));
+                Ok(Resolution::Value(()))
+            });
+            let (t, k) = (trace.clone(), tick.clone());
+            let _entry = layer::async_fn(async move {
+                let values = all.await;
+                note(&t, &k, &format!("entry:{}", values.as_ref().map(label).unwrap_or_else(|e| format!("err{e}"))));
+                Ok::<Resolution<i64, i64>, i64>(Resolution::Value(0))
+            });
+            layer::queue_microtask(move || {
+                let mut ports = ports.into_iter();
+                let (a, b) = (ports.next().expect("a"), ports.next().expect("b"));
+                let b_settle = move || if b_rejects { b.reject(2) } else { b.fulfill(2) };
+                if b_first {
+                    b_settle();
+                    a.fulfill(1);
+                } else {
+                    a.fulfill(1);
+                    b_settle();
+                }
+            });
+        });
+        let on_model_trace = on_model(|ctx, trace, tick| {
+            let note = record(trace, tick);
+            let label = |values: &Value| -> String {
+                let Value::Object(array) = values else { return "?".into() };
+                array
+                    .elements()
+                    .and_then(Result::ok)
+                    .unwrap_or_default()
+                    .iter()
+                    .map(|v| num(v).to_string())
+                    .collect::<Vec<_>>()
+                    .join(",")
+            };
+            let mut ports = Vec::new();
+            let mut items = Vec::new();
+            for name in ["a", "b"] {
+                let raw = promise::new_promise();
+                let wrapped = promise::then(ctx.jobs(), &raw, None, None);
+                let n = note.clone();
+                let _ = promise::then(
+                    ctx.jobs(),
+                    &wrapped,
+                    Some(Box::new(move |_: &mut Ctx<'_>, v: Value| {
+                        n(&format!("{name}:open{}", num(&v)));
+                        Ok(Value::Number(0.0))
+                    })),
+                    None,
+                );
+                items.push(Value::Object(wrapped));
+                ports.push(raw);
+            }
+            items.push(Value::Number(7.0));
+            let all = promise::all(ctx, &items).expect("all");
+            let n = note.clone();
+            promise::react(
+                ctx.jobs(),
+                &all,
+                Box::new(move |_, outcome| {
+                    match outcome {
+                        Ok(values) => n(&format!("all:ok{}", label(&values))),
+                        Err(e) => n(&format!("all:err{}", num(&e))),
+                    }
+                    Ok(())
+                }),
+            );
+            let empty = promise::all(ctx, &[]).expect("empty all");
+            let n = note.clone();
+            promise::react(
+                ctx.jobs(),
+                &empty,
+                Box::new(move |_, outcome| {
+                    let count = match outcome {
+                        Ok(Value::Object(array)) => array.array_len().unwrap_or(0),
+                        _ => 99,
+                    };
+                    n(&format!("empty:{count}"));
+                    Ok(())
+                }),
+            );
+            let n = note.clone();
+            let _entry = promise::async_call(ctx, move |ctx, task| {
+                promise::await_value(ctx, task, Value::Object(all), move |_, outcome| {
+                    match outcome {
+                        Ok(values) => n(&format!("entry:{}", label(&values))),
+                        Err(e) => n(&format!("entry:err{}", num(&e))),
+                    }
+                    Ok(Flow::Return(Value::Number(0.0)))
+                })
+            })
+            .expect("entry");
+            ctx.queue(Box::new(move |ctx: &mut Ctx<'_>| {
+                let (a, b) = (ports[0].clone(), ports[1].clone());
+                let b_settle = |ctx: &mut Ctx<'_>| {
+                    if b_rejects {
+                        promise::settle(ctx.jobs(), &b, Err(Value::Number(2.0)));
+                    } else {
+                        promise::resolve(ctx.jobs(), &b, Value::Number(2.0)).expect("a number");
+                    }
+                };
+                if b_first {
+                    b_settle(ctx);
+                    promise::resolve(ctx.jobs(), &a, Value::Number(1.0)).expect("a number");
+                } else {
+                    promise::resolve(ctx.jobs(), &a, Value::Number(1.0)).expect("a number");
+                    b_settle(ctx);
+                }
+                Ok(())
+            }));
+        });
+        assert_eq!(on_model_trace, on_layer_trace, "b first: {b_first}, b rejects: {b_rejects}");
+        let expected = if b_rejects { "entry:err2@" } else { "entry:1,2,7@" };
+        assert!(on_model_trace.iter().any(|line| line.starts_with(expected)), "{on_model_trace:?}");
+    }
+}
+
+/// provider-catalog-recovery (package C13): `Promise.resolve().then(async () => { await port }).catch(() => {})
+/// .finally(() => pending.delete(scope))`, a reaction on the derived promise observing when it settles (in the product
+/// only the closure's `pending` Map holds it). The engine-dependent site `provider-catalog-recovery.operation`
+/// (decision CD6) under the V8 setting; the port fulfils or rejects.
+#[test]
+fn a_reload_s_finally_runs_one_job_after_its_catch_and_its_derived_promise_follows_a_promise() {
+    for rejects in [false, true] {
+        let on_layer_trace = on_layer(|trace, tick| {
+            let (port, settle) = P::with_resolvers();
+            let (t, k) = (trace.clone(), tick.clone());
+            let loaded = Promise::<i64, i64>::resolve(Resolution::Value(0)).then_ok(move |_| {
+                let (t, k) = (t.clone(), k.clone());
+                Ok(Resolution::Promise(layer::async_fn(async move {
+                    let value = port.await;
+                    note(&t, &k, "reloaded");
+                    value.map(Resolution::Value)
+                })))
+            });
+            let caught = loaded.catch(|_| ok(0));
+            let (t, k) = (trace.clone(), tick.clone());
+            let derived = caught.finally(move || {
+                note(&t, &k, "finally");
+                ok(0)
+            });
+            let (t, k) = (trace.clone(), tick.clone());
+            let _ = derived.then_ok(move |v| {
+                note(&t, &k, &format!("settled{v}"));
+                ok(0)
+            });
+            layer::queue_microtask(move || if rejects { settle.reject(4) } else { settle.fulfill(3) });
+        });
+        let on_model_trace = on_model(|ctx, trace, tick| {
+            let note = record(trace, tick);
+            let port = promise::new_promise();
+            let started = promise::promise_resolve(ctx, Value::Undefined).expect("Promise.resolve()");
+            let (n, awaited) = (note.clone(), port.clone());
+            let loaded = promise::then(
+                ctx.jobs(),
+                &started,
+                Some(Box::new(move |ctx: &mut Ctx<'_>, _: Value| {
+                    let task = promise::async_call(ctx, move |ctx, task| {
+                        promise::await_value(ctx, task, Value::Object(awaited), move |_, outcome| {
+                            n("reloaded");
+                            outcome.map(Flow::Return)
+                        })
+                    })?;
+                    Ok(Value::Object(task))
+                })),
+                None,
+            );
+            let caught = promise::catch(ctx.jobs(), &loaded, Box::new(|_: &mut Ctx<'_>, _: Value| Ok(Value::Number(0.0))));
+            let n = note.clone();
+            let derived = promise::finally_by_engine(
+                ctx.jobs(),
+                &caught,
+                Rc::new(move |_: &mut Ctx<'_>| {
+                    n("finally");
+                    Ok(Value::Undefined)
+                }),
+                "provider-catalog-recovery.operation",
+            );
+            let n = note.clone();
+            let _ = promise::then(
+                ctx.jobs(),
+                &derived,
+                Some(Box::new(move |_: &mut Ctx<'_>, v: Value| {
+                    n(&format!("settled{}", num(&v)));
+                    Ok(Value::Number(0.0))
+                })),
+                None,
+            );
+            ctx.queue(Box::new(move |ctx: &mut Ctx<'_>| {
+                if rejects {
+                    promise::settle(ctx.jobs(), &port, Err(Value::Number(4.0)));
+                } else {
+                    promise::resolve(ctx.jobs(), &port, Value::Number(3.0)).expect("a number");
+                }
+                Ok(())
+            }));
+        });
+        assert_eq!(on_model_trace, on_layer_trace, "rejects: {rejects}");
+        assert!(on_model_trace.iter().any(|line| line.starts_with("settled")), "{on_model_trace:?}");
+    }
+}
+
+/// The two settings of an engine-dependent `.finally` (decision CD6), measured as the engines measure it: on one
+/// settled promise (fulfilled, then rejected), a `then` and a `.finally(() => undefined).then(...)`, with a microtask
+/// counter spinning. The same program in JavaScript gives a lag of 3 on Node (V8) and 1 on Bun
+/// (JavaScriptCore) for both outcomes (package report C16b). The V8 setting is the layer's `.finally`, which the
+/// programs above check against the layer; this pins the JavaScriptCore setting to Bun's measured count.
+#[test]
+fn an_engine_dependent_finally_takes_three_jobs_under_v8_and_one_under_javascriptcore() {
+    for rejected in [false, true] {
+        for (engine, expected) in [(Engine::V8, 3), (Engine::JavaScriptCore, 1)] {
+            let trace = on_model_as(engine, |ctx, trace, tick| {
+                let note = record(trace, tick);
+                let settled = promise::new_promise();
+                promise::settle(ctx.jobs(), &settled, if rejected { Err(Value::Number(1.0)) } else { Ok(Value::Number(1.0)) });
+                let n = note.clone();
+                promise::react(
+                    ctx.jobs(),
+                    &settled,
+                    Box::new(move |_, _| {
+                        n("then");
+                        Ok(())
+                    }),
+                );
+                let derived = promise::finally_by_engine(
+                    ctx.jobs(),
+                    &settled,
+                    Rc::new(|_: &mut Ctx<'_>| Ok(Value::Undefined)),
+                    "session-history.startMetadata",
+                );
+                let n = note.clone();
+                promise::react(
+                    ctx.jobs(),
+                    &derived,
+                    Box::new(move |_, _| {
+                        n("finally");
+                        Ok(())
+                    }),
+                );
+            });
+            let at = |label: &str| -> i64 {
+                trace
+                    .iter()
+                    .find_map(|line| line.strip_prefix(&format!("{label}@")).and_then(|tick| tick.parse().ok()))
+                    .unwrap_or(-100)
+            };
+            assert_eq!(at("finally") - at("then"), expected, "{engine:?}, rejected: {rejected}: {trace:?}");
+        }
     }
 }

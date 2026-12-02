@@ -33,7 +33,7 @@ import { existsSync, readdirSync, readFileSync, realpathSync, statSync, writeFil
 import { availableParallelism } from 'node:os';
 import path from 'node:path';
 import { pathToFileURL } from 'node:url';
-import { readContainer, VALUE_REF } from './container.mjs';
+import { ENGINES, readContainer, VALUE_REF } from './container.mjs';
 import { expandStrings, openEngine, PROTOCOL, shareStrings, typescriptEngine } from './engine.mjs';
 import { checkManifest, readManifestText, recordedFamilies } from './manifest.mjs';
 import { loadPortMap } from './port-map.mjs';
@@ -186,6 +186,9 @@ export function planContainers(list, portMap, { families = null } = {}) {
     if (!family) { problems.push({ check: 'family', container: name, detail: `family ${header.family} is not in the port map` }); continue; }
     if (header.portMap !== portMap.digest) { problems.push({ check: 'header', container: name, detail: `recorded with port map ${header.portMap}, replayed with ${portMap.digest}` }); continue; }
     if (header.recording !== RECORDING) { problems.push({ check: 'header', container: name, detail: `made by recording ${header.recording}, and this replayer reads recording ${RECORDING} only: record it again` }); continue; }
+    // Decision CD6: the engine the recording ran on decides the job order at the engine-dependent sites, so a container
+    // that names none (or one no engine reproduces) is refused, never replayed with a default.
+    if (!ENGINES.includes(header.engine)) { problems.push({ check: 'engine', container: name, detail: `the recording names no engine it ran on (${JSON.stringify(header.engine ?? null)}), so whose job order to reproduce is unknown: record it again` }); continue; }
     const cases = reader.cases.map((record) => {
       const verdict = { id: record.id, outcome: record.outcome, judge: false, reason: null, later: null, deliver: false };
       if (record.outcome === 'unrecordable') verdict.reason = record.reason ?? 'unrecordable';
@@ -255,7 +258,10 @@ async function runUnit(engine, unit, plants, results, notes, compare = compareCl
   const { container, mode, items, id } = unit;
   const where = `${container.name} (${mode})`;
   // What the family's module graph took when it loaded (container format 5): the same for every case of the container.
-  const opened = await engine.request({ op: 'open', unit: id, family: container.family, plants, ...(container.header.load ? { load: container.header.load } : {}) }, { what: `open of ${container.family.name} for ${where}` }).catch((error) => ({ ok: false, error: error.message, lost: true }));
+  // The recording's engine (decision CD6): the engine follows its job order at the engine-dependent sites and names the
+  // one it took; one that took another is refused (its cases inconclusive), never judged.
+  const asked = await engine.request({ op: 'open', unit: id, family: container.family, plants, engine: container.header.engine, ...(container.header.load ? { load: container.header.load } : {}) }, { what: `open of ${container.family.name} for ${where}` }).catch((error) => ({ ok: false, error: error.message, lost: true }));
+  const opened = asked.ok && asked.engine !== container.header.engine ? { ok: false, error: `the engine opened the unit as ${JSON.stringify(asked.engine ?? null)}; the recording ran on ${container.header.engine}` } : asked;
   const judgeAll = (outcome, detail) => { for (const item of items) if (item.verdict.judge) results.get(item.key)[mode] = { outcome, differences: [], detail, stepsCompared: 0 }; };
   // An engine that does not implement the family says so (`notPorted`, package C0i): its cases are not ported, never
   // judged, and a run that holds them is partial (candidate.mjs), never a pass.
