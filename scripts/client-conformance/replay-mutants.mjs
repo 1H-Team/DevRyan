@@ -51,8 +51,13 @@ export const TOY_CLOSURE_COUNTS = Object.freeze({
   // and a box the toy store handed out answered by a port of toy-loaded (one case of each family).
   // Package C16a: two store cases of a vanilla store in a module binding (moduleState.stores), the second naming the
   // store a test getter handed out again in its own case, and a load-call case whose test opens a storage of its own
-  // (an atLoad port).
-  own: { cases: 37, reproduced: 33, different: 1, inconclusive: 0, unrecordable: 3, 'no-reference': 0, 'not-replayable': 0 },
+  // (an atLoad port). Package C16c: two store cases of an owner the test registers and clears by identity (an injected
+  // port object handed in twice; another object of equal content is another port object), and a holder of a port
+  // object handed over again (rebuilt in place, the port object never read); six load-call toy cases: the toy store read
+  // in a step through its port (its action a step of the toy store) and spread (the `keys` effect), a header three plain
+  // levels down in a wrapped answer, a client port listed with `members` used by the test itself, and two fixtures
+  // (a Map of functions in a port object, a member the port does not list).
+  own: { cases: 47, reproduced: 41, different: 1, inconclusive: 0, unrecordable: 5, 'no-reference': 0, 'not-replayable': 0 },
 });
 /** Families the toy closure must report as not replayable yet, by name. */
 export const TOY_NOT_REPLAYABLE = Object.freeze(['toy-gate', 'toy-guard', 'toy-sched', 'toy-timers']);
@@ -198,7 +203,7 @@ export const REPLAYER_PLANTS = Object.freeze([
   { name: 'c0e-review-engine-omits-return-position', origin: 'C0e review', file: ET, anchor: '      if (record.returnedAt !== undefined) shape.returnedAt = record.returnedAt;', replacement: '', fails: 'closure', check: 'return-position' },
   { name: 'c0e-review-engine-omits-position-and-compare-needs-both', origin: 'C0e review', file: ET, anchor: '      if (record.returnedAt !== undefined) shape.returnedAt = record.returnedAt;', replacement: '',
     also: [{ file: RC, anchor: "(Object.prototype.hasOwnProperty.call(expected, 'returnedAt') || Object.prototype.hasOwnProperty.call(actual, 'returnedAt'))", replacement: "(Object.prototype.hasOwnProperty.call(expected, 'returnedAt') && Object.prototype.hasOwnProperty.call(actual, 'returnedAt'))" }], fails: 'compare', check: 'compare-return-position-not-reported' },
-  { name: 'c0e-review-engine-serves-any-port-answer', origin: 'C0e review', file: ET, anchor: "    const matches = (item) => item.kind === kind && (kind === 'port' || kind === 'new' ? item.port === name :", replacement: "    const matches = (item) => item.kind === kind && (kind === 'port' || kind === 'new' ? true :", fails: 'protocol', check: 'protocol-port-served-by-name' },
+  { name: 'c0e-review-engine-serves-any-port-answer', origin: 'C0e review', file: ET, anchor: "    const matches = (item) => item.kind === kind && (kind === 'port' || kind === 'new' || kind === 'keys' ? item.port === name :", replacement: "    const matches = (item) => item.kind === kind && (kind === 'port' || kind === 'new' || kind === 'keys' ? true :", fails: 'protocol', check: 'protocol-port-served-by-name' },
   { name: 'c0e-review-engine-timeout-may-fire-twice', origin: 'C0e review', file: ET, anchor: '    if (!timer || timer.cleared || (!timer.repeat && timer.fired > 0)) {', replacement: '    if (!timer || timer.cleared) {', fails: 'protocol', check: 'protocol-timeout-fires-once' },
   { name: 'c0e-review-engine-unknown-clear-takes-last-id', origin: 'C0e review', file: ET, anchor: "      if (!known) { effect({ kind: 'timer.clear', id: null, handle: snap(handle) }); return; }", replacement: "      if (!known) { effect({ kind: 'timer.clear', id: kase.timerCount || null }); return; }", fails: 'closure', check: 'effects/value' },
   { name: 'c0e-review-recorder-timer-position-counted-late', origin: 'C0e review', file: 'recorder.mjs', anchor: '        step.returnedAt = step.effects.length;\n        stateAfter(store.family, step, beforeState, store.case);', replacement: '        apply(PromiseThen, Promise.resolve(), [() => { step.returnedAt = step.effects.length; }]);\n        stateAfter(store.family, step, beforeState, store.case);', fails: 'closure', check: 'return-position' },
@@ -244,7 +249,7 @@ export const REPLAYER_PLANTS = Object.freeze([
   // Package CH1: port calls a family's module makes while it loads are recorded (`load.calls`) and answered by a replay.
   { name: 'ch1-load-window-never-opens', origin: 'CH1', file: 'recorder.mjs', anchor: "        const marker = target.families.length > 0 ? [`import ${JSON.stringify(`${file}?conformance-loading`)};`] : [];", replacement: '        const marker = [];', fails: 'closure', check: 'toy-loaded' },
   { name: 'ch1-load-answers-ignored', origin: 'CH1', file: ET, anchor: '    if (!unit.open && unit.loadCalls.length) return loadAnswer(name);\n', replacement: '', fails: 'closure', check: 'toy-loaded' },
-  { name: 'ch1-load-store-read-unrecorded', origin: 'CH1', file: 'recorder.mjs', anchor: "            if (crossing && originOf(storeNow()) !== 'engine') {", replacement: '            if (false) {', fails: 'closure', check: 'toy-loaded' },
+  { name: 'ch1-load-store-read-unrecorded', origin: 'CH1', file: 'recorder.mjs', anchor: "            if (crossing && originOf(store) !== 'engine') {", replacement: '            if (false) {', fails: 'closure', check: 'toy-loaded' },
   // Package CH1: engine code another family handed out, answered by a port, is a port of the family it is answered to.
   { name: 'ch1-handout-answer-not-a-port', origin: 'CH1', file: 'recorder.mjs', anchor: '    if (!plainAnswers && handedBy !== undefined && handedBy !== family) {', replacement: '    if (false) {', fails: 'closure', check: 'a box another family handed out' },
   { name: 'ch1-handout-port-per-call', origin: 'CH1', file: 'recorder.mjs', anchor: '      let answered = apply(WeakMapGet, handedPorts, [result]);', replacement: '      let answered;', fails: 'closure', check: 'toy-loaded' },
@@ -258,6 +263,20 @@ export const REPLAYER_PLANTS = Object.freeze([
   { name: 'c16b-ts-engine-takes-any-engine', origin: 'C16b', file: ET, anchor: "    if (engine !== null && engine !== 'javascriptcore') throw ", replacement: "    if (false) throw ", fails: 'protocol', check: 'protocol-open-v8-refused' },
   { name: 'c16b-immediate-passes-waiting-answer', origin: 'C16b', file: ET, anchor: "          if (before && !before.opened && before.waiting) { before.trailing = { member: immediate, generations: Math.max(0, immediate.given.immediate - before.given.immediate) }; return; }\n", replacement: '', fails: 'closure', check: 'an immediate answer waits behind an earlier answer' },
   { name: 'c16a-handout-named-once', origin: 'C16a', file: 'recorder.mjs', anchor: '  if (known && apply(WeakMapGet, handedIn, [known]) === owner) return known;', replacement: '  if (known) return known;', fails: 'closure', check: 'shelfForTest#1.getState names nothing' },
+  // Package C16c: one port object per object the recording names at an injected position, and a port object as a leaf
+  // of the recorder's change walk.
+  { name: 'c16c-injected-port-per-hand-over', origin: 'C16c', file: ET, anchor: '    const known = kase.injectedPorts.get(value);\n    if (known) return known;\n', replacement: '    const known = undefined;\n', fails: 'closure', check: 'toy-store' },
+  { name: 'c16c-injected-port-by-name', origin: 'C16c', file: ET, anchor: '    const port = kase.injectedStubs.has(named) ? portObjectStub(name, { fresh: true }) : named;', replacement: '    const port = named;', fails: 'closure', check: 'toy-store' },
+  { name: 'c16c-reconcile-reads-port', origin: 'C16c', file: ET, anchor: "keys.forEach((key, index) => { if (isTagged(members[key], 'accessor')) accessorOn(target, key, members[key]); else", replacement: "keys.forEach((key, index) => { if (isTagged(values[index], 'accessor')) accessorOn(target, key, values[index]); else", fails: 'closure', check: 'toy-store' },
+  { name: 'c16c-engine-walks-port', origin: 'C16c', file: ET, anchor: "if (visited.has(value) || typeof value === 'function' || unit.names.has(value)) return;", replacement: "if (visited.has(value) || typeof value === 'function') return;", fails: 'closure', check: 'toy-store' },
+  { name: 'c16c-store-read-unrecorded', origin: 'C16c', file: 'recorder.mjs', anchor: "if (crossing && originOf(store) === 'engine' && store.family !== family && apply(SetHas, crossing.families, [store.family])) {", replacement: 'if (false) {', fails: 'closure', check: 'toy-loaded' },
+  { name: 'c16c-keys-unrecorded', origin: 'C16c', file: 'recorder.mjs', anchor: "      if (origin === 'engine' && (!families || apply(SetHas, families, [store.family]))) {\n        guard('port.keys'", replacement: "      if (false) {\n        guard('port.keys'", fails: 'closure', check: 'toy-loaded' },
+  { name: 'c16c-keys-not-answered', origin: 'C16c', file: ET, anchor: "        if (!current || !kase) { noteOutside(`keys ${name}`); return []; }", replacement: '        return [];', fails: 'closure', check: 'toy-loaded' },
+  { name: 'c16c-answer-depth-one', origin: 'C16c', file: 'recorder.mjs', anchor: "    if (depth > 1 && member !== null && typeof member === 'object' && answerLike(member, depth - 1)) return true;", replacement: '', fails: 'closure', check: 'toy-loaded' },
+  { name: 'c16c-collection-code-unflagged', origin: 'C16c', file: 'recorder.mjs', anchor: "if (answer === value && guard('port.read', () => collectionCode(value), false))", replacement: 'if (false)', fails: 'closure', check: 'port-collection-code' },
+  { name: 'c16c-members-ignored', origin: 'C16c', file: 'recorder.mjs', anchor: "    if (!scope || !families || typeof key !== 'string') return families;", replacement: '    return families;', fails: 'closure', check: 'toy-loaded' },
+  { name: 'c16c-member-unlisted-unflagged', origin: 'C16c', file: 'recorder.mjs', anchor: "    if (listed && !listed.includes(key)) guard(", replacement: '    if (false) guard(', fails: 'closure', check: 'port-member-unlisted' },
+  { name: 'c16c-port-walked-as-state', origin: 'C16c', file: 'recorder.mjs', anchor: "typeof value === 'function' || apply(WeakMapHas, portNames, [value])) return;", replacement: "typeof value === 'function') return;", fails: 'closure', check: 'state-changes' },
   { name: 'ch1-load-port-object-unlisted', origin: 'CH1', file: 'recorder.mjs', anchor: 'answered = portObject(`${name}#load${count}`, result, { families, wrapAnswers }); }', replacement: 'answered = portObject(`${name}#load${count}`, result, { wrapAnswers }); }', fails: 'closure', check: 'toy-loaded' },
 ]);
 /** The replayer plants the per-push self-test runs: those its cheap parts (compare, judge) catch, and one each of the closure and the engines. */

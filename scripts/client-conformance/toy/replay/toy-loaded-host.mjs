@@ -16,3 +16,9 @@ export function openStore(name) {
     setItem(key, value) { items.set(key, String(value)); },
   };
 }
+
+/** A client object with two members (package C16c): the toy family's port lists only `open` (`members`). */
+export const client = {
+  open(name) { return `open:${name}`; },
+  other() { return 'other'; },
+};

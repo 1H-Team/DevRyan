@@ -910,13 +910,18 @@ export async function commandChecks({ harnessDir = HARNESS_DIR, workDir, recordi
   writeFileSync(censusFile, `${JSON.stringify({ version: 1, note: 'the replayer toys', unrecordable: [
     { file: 'scripts/client-conformance/toy/replay/toy-store.toy.mjs', tests: ['a module no family maps moves the state between the test\'s own calls (unrecordable: state-moved)', 'a module no family maps writes the module state, with no notification, between the test\'s own calls (unrecordable: state-moved)'], flag: 'state-moved', reason: 'fixture' },
     { file: 'scripts/client-conformance/toy/replay/toy-store.toy.mjs', test: 'a module no family maps writes a box the family handed out, through the family\'s own reference (unrecordable: handed-out-touched)', flag: 'handed-out-touched', reason: 'fixture' },
+    // Package C16c's two fixtures of the load-call toy.
+    { file: 'scripts/client-conformance/toy/replay/toy-loaded.toy.mjs', test: 'a function in a Map a port object holds is flagged, never called unrecorded (package C16c)', flag: 'port-collection-code', reason: 'fixture' },
+    { file: 'scripts/client-conformance/toy/replay/toy-loaded.toy.mjs', test: 'the family using a client member its port does not list is flagged (package C16c)', flag: 'port-member-unlisted', reason: 'fixture' },
   ] })}\n`);
   const toyContract = censusModule.loadContract(path.join(harnessDir, 'toy', 'candidate-census.json'));
   const contractFile = path.join(workDir, 'contract.json');
   const pins = Object.fromEntries(portMap.families.map((family) => [family.name, toyContract.judged[family.name]]).filter(([, pin]) => pin));
   // File order only: the replayer's hidden-state fixture differs alone, by design, so its family judges one case more.
   if (pins['toy-relay']) pins['toy-relay'] = { ...pins['toy-relay'], cases: pins['toy-relay'].cases + 1 };
-  writeFileSync(contractFile, `${JSON.stringify({ version: censusModule.CONTRACT_VERSION, judged: pins, items: [], unjudged: [] })}\n`);
+  // The toy contract's item waivers of these families (package C16c: exports only the fixtures call).
+  const waived = (toyContract.items ?? []).filter((item) => portMap.families.some((family) => family.name === item.family));
+  writeFileSync(contractFile, `${JSON.stringify({ version: censusModule.CONTRACT_VERSION, judged: pins, items: waived, unjudged: [] })}\n`);
   // The items of each family, as a family command would write them: the exports its cases call and the map's ports.
   const items = {};
   for (const family of portMap.families) {

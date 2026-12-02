@@ -89,6 +89,9 @@ export function notReplayable(kase, family, { resolve = null } = {}) {
       // A read is answered from the recording: of a port object a port answered or the engine was handed, and of the
       // global itself (`globalThis`: whether a transport or DOM global is there, and the port it is), package C0f.
       if (item.kind === 'read') continue;
+      // The keys of a port object the engine listed (package C16c): answered from the recording, unless the object
+      // had a key no replay rebuilds (a symbol, a non-enumerable key, an accessor).
+      if (item.kind === 'keys') { if (item.hidden === true) return { feature: 'a port object\'s own keys listed, one of them a symbol, non-enumerable or an accessor', later: LATER.mocked }; continue; }
       if (item.kind !== 'port' && item.kind !== 'new') return { feature: `a ${item.kind} effect`, later: LATER.mocked };
       // A module port the map does not list is a module the test mocked (mock.module): its exports answer from the test's factory.
       if (item.port.startsWith('module:') && family.ports) {
@@ -122,6 +125,8 @@ export function envOf(step) {
     else if (item.kind === 'clock' || item.kind === 'draw') env.push({ kind: item.kind, source: item.source, value: item.value });
     // A port object's data member the engine read (its methods are port calls): what the read answered.
     else if (item.kind === 'read') env.push({ kind: 'read', port: item.port, key: item.key, value: item.value });
+    // A port object's own keys the engine listed (a spread, package C16c): the keys, and which of them hold a function.
+    else if (item.kind === 'keys') env.push({ kind: 'keys', port: item.port, value: item.value, ...(item.functions ? { functions: item.functions } : {}) });
   }
   return env;
 }

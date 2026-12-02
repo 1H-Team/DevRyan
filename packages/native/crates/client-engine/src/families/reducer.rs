@@ -682,7 +682,7 @@ fn find_session(draft: &Value, session_id: &Value) -> Js {
 }
 
 /// `updateSessionUserActivityFromMessages(draft, sessionID)`.
-fn update_activity_from_messages(draft: &Value, session_id: &Value) -> Js<bool> {
+pub(crate) fn update_activity_from_messages(draft: &Value, session_id: &Value) -> Js<bool> {
     let session = find_session(draft, session_id)?;
     let messages = at(&get(draft, "message", "draft.message")?, session_id, "draft.message[sessionID]")?;
     let latest = last_visible_user_message_at(&session, &messages, draft)?;

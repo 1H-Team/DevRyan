@@ -352,6 +352,18 @@ pub const ENGINE_DEPENDENT_SITES: &[(&str, &str)] = &[
         "sync/event-pipeline.ts:1167 the connection loop's `(async () => { ... })().finally(flushAll)`, whose derived promise nobody holds",
     ),
     (
+        "session-message-loader.startLoad",
+        "sync/session-message-loader.ts:554 startLoad's `.finally(() => { if (entry.inflight === promise) entry.inflight = null })`, whose derived promise is the entry's `inflight`, which `ensure`, `prefetch`, `loadOlder` and `refreshTail` hand on or chain",
+    ),
+    (
+        "session-message-loader.ensurePlanSelection",
+        "sync/session-message-loader.ts:665 ensurePlanSelection's `.finally(() => { if (entry.planSelectionOwner === owner) entry.planSelectionOwner = null })`, whose derived promise is the owner's promise a selected `ensure` answers",
+    ),
+    (
+        "session-message-loader.loadToolOutput",
+        "sync/session-message-loader.ts:403 loadToolOutput's `(async () => { ... })().finally(() => { this.toolOutputLoads.delete(key) })`, whose derived promise `loadToolOutput` answers and shares in `toolOutputLoads`",
+    ),
+    (
         "provider-catalog-recovery.operation",
         "sync/provider-catalog-recovery.ts:25 `.catch(() => {}).finally(() => { pending.delete(scope) })`, whose derived promise only the closure's `pending` Map holds",
     ),

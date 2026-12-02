@@ -1439,3 +1439,332 @@ fn an_engine_dependent_finally_takes_three_jobs_under_v8_and_one_under_javascrip
         }
     }
 }
+
+/// What a program observes of a derived promise on the model: a reaction noting how it settled.
+fn observe(ctx: &mut Ctx<'_>, promise: &Obj, note: impl Fn(&str) + 'static, label: &'static str) {
+    promise::react(
+        ctx.jobs(),
+        promise,
+        Box::new(move |_, outcome| {
+            note(&format!("{label}:{}", outcome_label(&outcome)));
+            Ok(())
+        }),
+    );
+}
+
+/// The same observation on the layer.
+fn observe_layer(trace: &Trace, tick: &Rc<Cell<i64>>, promise: &P, label: &'static str) {
+    let (t1, k1, t2, k2) = (trace.clone(), tick.clone(), trace.clone(), tick.clone());
+    let _ = promise.then(
+        move |v| {
+            note(&t1, &k1, &format!("{label}:ok{v}"));
+            ok(0)
+        },
+        move |e| {
+            note(&t2, &k2, &format!("{label}:err{e}"));
+            ok(0)
+        },
+    );
+}
+
+/// A port's promise answer with the engine's opening reaction first, on the layer.
+fn opened_port_layer(trace: &Trace, tick: &Rc<Cell<i64>>) -> (P, layer::Resolvers<i64, i64>) {
+    let (port, settle) = P::with_resolvers();
+    observe_layer(trace, tick, &port, "port:open");
+    (port, settle)
+}
+
+/// A port's promise answer with the engine's opening reaction first, on the model.
+fn opened_port_model(ctx: &mut Ctx<'_>, note: impl Fn(&str) + 'static) -> Obj {
+    let port = promise::new_promise();
+    observe(ctx, &port, note, "port:open");
+    port
+}
+
+/// Settles the model's port in a job (as the layer's `queue_microtask` does).
+fn settle_model_port(ctx: &mut Ctx<'_>, port: Obj, rejects: bool) {
+    ctx.queue(Box::new(move |ctx: &mut Ctx<'_>| {
+        if rejects {
+            promise::settle(ctx.jobs(), &port, Err(Value::Number(4.0)));
+        } else {
+            promise::resolve(ctx.jobs(), &port, Value::Number(3.0)).expect("a number");
+        }
+        Ok(())
+    }));
+}
+
+/// session-message-loader (package C16c): `startLoad`'s `Promise.resolve().then(() => run(isCurrent)).then(() =>
+/// finish(...)).catch(...).finally(() => { if (entry.inflight === promise) entry.inflight = null })`, where `run` is an
+/// async function awaiting a port's answer; the derived promise is the entry's `inflight`, which an async caller awaits
+/// (`ensure`'s caller, `loadOlder`'s chained reload) and a reaction observes. The engine-dependent site
+/// `session-message-loader.startLoad` under the V8 setting; the port fulfils or rejects.
+#[test]
+fn a_load_s_inflight_promise_is_the_finally_of_its_run_and_follows_a_promise_under_v8() {
+    for rejects in [false, true] {
+        let on_layer_trace = on_layer(|trace, tick| {
+            let (port, settle) = opened_port_layer(trace, tick);
+            let (t, k) = (trace.clone(), tick.clone());
+            let ran = Promise::<i64, i64>::resolve(Resolution::Value(0)).then_ok(move |_| {
+                let (t, k) = (t.clone(), k.clone());
+                Ok(Resolution::Promise(layer::async_fn(async move {
+                    let value = port.await;
+                    note(&t, &k, "ran");
+                    value.map(Resolution::Value)
+                })))
+            });
+            let (t, k) = (trace.clone(), tick.clone());
+            let finished = ran.then_ok(move |v| {
+                note(&t, &k, &format!("finish{v}"));
+                ok(0)
+            });
+            let (t, k) = (trace.clone(), tick.clone());
+            let failed = finished.catch(move |e| {
+                note(&t, &k, &format!("caught{e}"));
+                ok(0)
+            });
+            let (t, k) = (trace.clone(), tick.clone());
+            let inflight = failed.finally(move || {
+                note(&t, &k, "finally");
+                ok(0)
+            });
+            observe_layer(trace, tick, &inflight, "inflight");
+            let (t, k) = (trace.clone(), tick.clone());
+            let caller = layer::async_fn(async move {
+                let value = inflight.await;
+                note(&t, &k, "awaited");
+                value.map(|_| Resolution::Value(1))
+            });
+            observe_layer(trace, tick, &caller, "caller");
+            layer::queue_microtask(move || if rejects { settle.reject(4) } else { settle.fulfill(3) });
+        });
+        let on_model_trace = on_model(|ctx, trace, tick| {
+            let note = record(trace, tick);
+            let port = opened_port_model(ctx, note.clone());
+            let started = promise::promise_resolve(ctx, Value::Number(0.0)).expect("Promise.resolve()");
+            let (n, awaited) = (note.clone(), port.clone());
+            let ran = promise::then(
+                ctx.jobs(),
+                &started,
+                Some(Box::new(move |ctx: &mut Ctx<'_>, _: Value| {
+                    let task = promise::async_call(ctx, move |ctx, task| {
+                        promise::await_value(ctx, task, Value::Object(awaited), move |_, outcome| {
+                            n("ran");
+                            outcome.map(Flow::Return)
+                        })
+                    })?;
+                    Ok(Value::Object(task))
+                })),
+                None,
+            );
+            let n = note.clone();
+            let finished = promise::then(
+                ctx.jobs(),
+                &ran,
+                Some(Box::new(move |_: &mut Ctx<'_>, v: Value| {
+                    n(&format!("finish{}", num(&v)));
+                    Ok(Value::Number(0.0))
+                })),
+                None,
+            );
+            let n = note.clone();
+            let failed = promise::catch(
+                ctx.jobs(),
+                &finished,
+                Box::new(move |_: &mut Ctx<'_>, e: Value| {
+                    n(&format!("caught{}", num(&e)));
+                    Ok(Value::Number(0.0))
+                }),
+            );
+            let n = note.clone();
+            let inflight = promise::finally_by_engine(
+                ctx.jobs(),
+                &failed,
+                Rc::new(move |_: &mut Ctx<'_>| {
+                    n("finally");
+                    Ok(Value::Undefined)
+                }),
+                "session-message-loader.startLoad",
+            );
+            observe(ctx, &inflight, note.clone(), "inflight");
+            let (n, held) = (note.clone(), inflight.clone());
+            let caller = promise::async_call(ctx, move |ctx, task| {
+                promise::await_value(ctx, task, Value::Object(held), move |_, outcome| {
+                    n("awaited");
+                    outcome.map(|_| Flow::Return(Value::Number(1.0)))
+                })
+            })
+            .expect("caller");
+            observe(ctx, &caller, note.clone(), "caller");
+            settle_model_port(ctx, port, rejects);
+        });
+        assert_eq!(on_model_trace, on_layer_trace, "rejects: {rejects}");
+        assert!(on_model_trace.iter().any(|line| line.starts_with("caller:ok1@")), "{on_model_trace:?}");
+    }
+}
+
+/// session-message-loader (package C16c): `ensurePlanSelection`'s `Promise.resolve().then(async () => { await
+/// initialLoad; ... }).catch(() => { ... }).finally(() => { if (entry.planSelectionOwner === owner) ... })`, the
+/// derived promise the owner's, which a selected `ensure` answers and `loadOlder` chains on (`.then(() => ...)`). The
+/// engine-dependent site `session-message-loader.ensurePlanSelection` under the V8 setting; the initial load (a port's
+/// answer here) fulfils or rejects.
+#[test]
+fn a_plan_selection_owner_s_promise_is_the_finally_of_its_read_and_follows_a_promise_under_v8() {
+    for rejects in [false, true] {
+        let on_layer_trace = on_layer(|trace, tick| {
+            let (initial, settle) = opened_port_layer(trace, tick);
+            let (t, k) = (trace.clone(), tick.clone());
+            let read = Promise::<i64, i64>::resolve(Resolution::Value(0)).then_ok(move |_| {
+                let (t, k) = (t.clone(), k.clone());
+                Ok(Resolution::Promise(layer::async_fn(async move {
+                    let value = initial.await;
+                    note(&t, &k, "read");
+                    value.map(Resolution::Value)
+                })))
+            });
+            let (t, k) = (trace.clone(), tick.clone());
+            let failed = read.catch(move |e| {
+                note(&t, &k, &format!("caught{e}"));
+                ok(0)
+            });
+            let (t, k) = (trace.clone(), tick.clone());
+            let owned = failed.finally(move || {
+                note(&t, &k, "finally");
+                ok(0)
+            });
+            observe_layer(trace, tick, &owned, "owner");
+            let (t, k) = (trace.clone(), tick.clone());
+            let chained = owned.then_ok(move |v| {
+                note(&t, &k, &format!("older{v}"));
+                ok(7)
+            });
+            observe_layer(trace, tick, &chained, "chained");
+            layer::queue_microtask(move || if rejects { settle.reject(4) } else { settle.fulfill(3) });
+        });
+        let on_model_trace = on_model(|ctx, trace, tick| {
+            let note = record(trace, tick);
+            let initial = opened_port_model(ctx, note.clone());
+            let started = promise::promise_resolve(ctx, Value::Number(0.0)).expect("Promise.resolve()");
+            let (n, awaited) = (note.clone(), initial.clone());
+            let read = promise::then(
+                ctx.jobs(),
+                &started,
+                Some(Box::new(move |ctx: &mut Ctx<'_>, _: Value| {
+                    let task = promise::async_call(ctx, move |ctx, task| {
+                        promise::await_value(ctx, task, Value::Object(awaited), move |_, outcome| {
+                            n("read");
+                            outcome.map(Flow::Return)
+                        })
+                    })?;
+                    Ok(Value::Object(task))
+                })),
+                None,
+            );
+            let n = note.clone();
+            let failed = promise::catch(
+                ctx.jobs(),
+                &read,
+                Box::new(move |_: &mut Ctx<'_>, e: Value| {
+                    n(&format!("caught{}", num(&e)));
+                    Ok(Value::Number(0.0))
+                }),
+            );
+            let n = note.clone();
+            let owned = promise::finally_by_engine(
+                ctx.jobs(),
+                &failed,
+                Rc::new(move |_: &mut Ctx<'_>| {
+                    n("finally");
+                    Ok(Value::Undefined)
+                }),
+                "session-message-loader.ensurePlanSelection",
+            );
+            observe(ctx, &owned, note.clone(), "owner");
+            let n = note.clone();
+            let chained = promise::then(
+                ctx.jobs(),
+                &owned,
+                Some(Box::new(move |_: &mut Ctx<'_>, v: Value| {
+                    n(&format!("older{}", num(&v)));
+                    Ok(Value::Number(7.0))
+                })),
+                None,
+            );
+            observe(ctx, &chained, note.clone(), "chained");
+            settle_model_port(ctx, initial, rejects);
+        });
+        assert_eq!(on_model_trace, on_layer_trace, "rejects: {rejects}");
+        assert!(on_model_trace.iter().any(|line| line.starts_with("chained:ok7@")), "{on_model_trace:?}");
+    }
+}
+
+/// session-message-loader (package C16c): `loadToolOutput`'s `(async () => { const record = await retry(...); ...
+/// })().finally(() => { this.toolOutputLoads.delete(key) })`, the derived promise the one `loadToolOutput` answers (and
+/// shares through `toolOutputLoads`), awaited by a caller. The engine-dependent site
+/// `session-message-loader.loadToolOutput` under the V8 setting; the read (a port's answer) fulfils or rejects.
+#[test]
+fn an_expand_read_s_shared_promise_is_the_finally_of_its_async_body_and_follows_a_promise_under_v8() {
+    for rejects in [false, true] {
+        let on_layer_trace = on_layer(|trace, tick| {
+            let (port, settle) = opened_port_layer(trace, tick);
+            let (t, k) = (trace.clone(), tick.clone());
+            let body = layer::async_fn(async move {
+                let value = port.await;
+                note(&t, &k, "merged");
+                value.map(Resolution::Value)
+            });
+            let (t, k) = (trace.clone(), tick.clone());
+            let load = body.finally(move || {
+                note(&t, &k, "finally");
+                ok(0)
+            });
+            observe_layer(trace, tick, &load, "load");
+            let (t, k) = (trace.clone(), tick.clone());
+            let caller = layer::async_fn(async move {
+                let value = load.await;
+                note(&t, &k, "awaited");
+                Ok(Resolution::Value(value.unwrap_or(-1)))
+            });
+            observe_layer(trace, tick, &caller, "caller");
+            layer::queue_microtask(move || if rejects { settle.reject(4) } else { settle.fulfill(3) });
+        });
+        let on_model_trace = on_model(|ctx, trace, tick| {
+            let note = record(trace, tick);
+            let port = opened_port_model(ctx, note.clone());
+            let (n, awaited) = (note.clone(), port.clone());
+            let body = promise::async_call(ctx, move |ctx, task| {
+                promise::await_value(ctx, task, Value::Object(awaited), move |_, outcome| {
+                    n("merged");
+                    outcome.map(Flow::Return)
+                })
+            })
+            .expect("the async body");
+            let n = note.clone();
+            let load = promise::finally_by_engine(
+                ctx.jobs(),
+                &body,
+                Rc::new(move |_: &mut Ctx<'_>| {
+                    n("finally");
+                    Ok(Value::Undefined)
+                }),
+                "session-message-loader.loadToolOutput",
+            );
+            observe(ctx, &load, note.clone(), "load");
+            let (n, held) = (note.clone(), load.clone());
+            let caller = promise::async_call(ctx, move |ctx, task| {
+                promise::await_value(ctx, task, Value::Object(held), move |_, outcome| {
+                    n("awaited");
+                    Ok(Flow::Return(match outcome {
+                        Ok(value) => value,
+                        Err(_) => Value::Number(-1.0),
+                    }))
+                })
+            })
+            .expect("caller");
+            observe(ctx, &caller, note.clone(), "caller");
+            settle_model_port(ctx, port, rejects);
+        });
+        assert_eq!(on_model_trace, on_layer_trace, "rejects: {rejects}");
+        let expected = if rejects { "caller:ok-1@" } else { "caller:ok3@" };
+        assert!(on_model_trace.iter().any(|line| line.starts_with(expected)), "{on_model_trace:?}");
+    }
+}

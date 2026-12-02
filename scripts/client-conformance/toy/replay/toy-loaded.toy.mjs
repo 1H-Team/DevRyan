@@ -3,9 +3,9 @@
 // module took a flag, the toy store's count and a storage while it loaded;
 // each case uses what it took.
 import { describe, expect, test } from 'bun:test';
-import { openStore } from './toy-loaded-host.mjs';
-import { recall, remember, sizeVia } from './toy-loaded.mjs';
-import { boxHook, makeBox } from './toy-store.mjs';
+import { client, openStore } from './toy-loaded-host.mjs';
+import { copyState, countNow, firstOf, headerVia, openVia, otherVia, recall, remember, sizeVia } from './toy-loaded.mjs';
+import { boxHook, counterStore, makeBox } from './toy-store.mjs';
 
 describe('toy loaded', () => {
   test('a write to the storage the module took while it loaded is an effect of the step', () => {
@@ -26,5 +26,32 @@ describe('toy loaded', () => {
     const mine = openStore('mine');
     mine.setItem('x', 1);
     expect(remember('c', 3)).toBe('fast:c');
+  });
+
+  test('a read of another family\'s store in a step is a port call, and its action there a step of that family (package C16c)', () => {
+    counterStore.setState({ count: 4 });
+    expect(countNow('now')).toBe(4);
+    expect(counterStore.getState().recall('now')).toBe(4);
+  });
+
+  test('a spread of that store\'s state lists its keys, then reads each data member (package C16c)', () => {
+    expect(copyState()).toEqual({ count: 4, items: 0, add: 'function' });
+  });
+
+  test('a header three plain levels down in a wrapped answer is read through the port (package C16c)', async () => {
+    expect(await headerVia({ fetch: async () => ({ data: 1, response: { headers: { get: (name) => `got:${name}` } } }) })).toBe('got:x-next');
+  });
+
+  test('a function in a Map a port object holds is flagged, never called unrecorded (package C16c)', () => {
+    expect(firstOf({ runs: new Map([['a', () => 7]]) })).toBe(7);
+  });
+
+  test('the test using a client member the family\'s port does not list is no use of that port (members, package C16c)', () => {
+    expect(client.other()).toBe('other');
+    expect(openVia('a')).toBe('open:a');
+  });
+
+  test('the family using a client member its port does not list is flagged (package C16c)', () => {
+    expect(otherVia()).toBe('other');
   });
 });

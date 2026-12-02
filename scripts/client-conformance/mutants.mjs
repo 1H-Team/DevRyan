@@ -172,7 +172,7 @@ export const PLANTED = Object.freeze([
   { name: 'fix-s6-concurrent-unflagged', toys: ['toy-concurrent.toy.mjs'], origin: 'fix S6: overlapping tests are unrecordable', file: R, tool: 'corpus', expect: { container: /toy-concurrent\.toy\.mjs\.toy-reducer/, check: 'case-set' },
     anchor: "    if (overlap) current.flags.add('concurrent');\n    closeCase();", replacement: '    closeCase();' },
   { name: 'fix-s8-reads-unrecorded', toys: ['toy-clock.toy.mjs'], origin: 'fix S8: data reads on port objects are inputs', file: R, tool: 'corpus', expect: { case: toyCase('reads of navigator are inputs'), check: 'effects', step: 1 },
-    anchor: "        if (origin === 'engine' && (!families || apply(SetHas, families, [store.family]))) guard('port.read',", replacement: "        if (false) guard('port.read'," },
+    anchor: "        if (origin === 'engine' && (!families || apply(SetHas, families, [store.family]))) {\n          guard('port.read', () => record(", replacement: "        if (false) {\n          guard('port.read', () => record(" },
 
   // ------------------------------------------------------------ the second review's (C0ab review 2)
   { name: 'stability-problems-ignored', origin: 'review 2: S2, a stability recording\'s own incompleteness dropped', file: 'stability.mjs', tool: 'tools', expect: { check: 'stability-recording-incomplete' },
@@ -467,9 +467,9 @@ export const PLANTED = Object.freeze([
   { name: "c0c2-r12-mocked-fn-method-unmarked", toys: ['toy-mocked.toy.mjs'], origin: "C0c2 review R12: mocked not passed on to a mocked function's methods", file: R, tool: 'corpus', expect: { case: toyCase("the engine's call of a mocked object's method"), check: 'context' },
     anchor: "{ thisArg: fnTarget, families, wrapAnswers, mocked }", replacement: "{ thisArg: fnTarget, families, wrapAnswers }" },
   { name: "c0c2-r13-mocked-object-method-unmarked", toys: ['toy-mocked.toy.mjs'], origin: "C0c2 review R13: mocked not passed on to a mocked object's methods", file: R, tool: 'corpus', expect: { case: toyCase("the engine's call of a mocked object's method"), check: 'context' },
-    anchor: "{ thisArg: object, families, wrapAnswers, mocked }", replacement: "{ thisArg: object, families, wrapAnswers }" },
+    anchor: "{ thisArg: object, families: keyFamilies, wrapAnswers, mocked }", replacement: "{ thisArg: object, families: keyFamilies, wrapAnswers }" },
   { name: "c0c2-r14-mocked-nested-unmarked", toys: ['toy-mocked.toy.mjs'], origin: "C0c2 review R14: mocked not passed on to nested port objects", file: R, tool: 'corpus', expect: { case: toyCase("the engine's call of a mocked object's method"), check: 'context' },
-    anchor: "value, { families, wrapAnswers, mocked })", replacement: "value, { families, wrapAnswers })" },
+    anchor: "value, { families: keyFamilies, wrapAnswers, mocked })", replacement: "value, { families: keyFamilies, wrapAnswers })" },
   { name: "c0c2-r15-mocked-method-dropped-in-chain", toys: ['toy-mocked.toy.mjs'], origin: "C0c2 review R15: the engine's call of a mocked object's method dropped inside a chain", file: R, tool: 'corpus', expect: { case: toyCase("the engine's call of a mocked object's method"), check: 'flags' },
     anchor: "if (!engine && mocked) { checkOutside(); return invoke(args); }", replacement: "if ((!engine || thisArg !== undefined) && mocked) { checkOutside(); return invoke(args); }" },
   { name: "c0c2-r15b-mocked-method-dropped-in-chain", toys: ['toy-mocked.toy.mjs'], origin: "C0c2 review R15b: the same, as a line before", file: R, tool: 'corpus', expect: { case: toyCase("the engine's call of a mocked object's method"), check: 'effects', step: 1 },

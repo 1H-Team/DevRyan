@@ -111,6 +111,13 @@ pub trait Host {
     fn port_function_member(&mut self, _port: &Str, _key: &Str) -> Option<Value> {
         None
     }
+    /// The own keys of the port object the recording names `port`, listed by the module (a spread `{ ...state }`;
+    /// package C16c, engine-ts.mjs `portObjectStub` ownKeys): a `keys` effect, answered by the group's next `keys` of
+    /// that port. A later read of a key the answer lists as holding a function is the port function `<port>.<key>`
+    /// (no read), as the recorder's get gives it.
+    fn port_keys(&mut self, _port: &Str) -> Result<Vec<Str>, Halted> {
+        Err(Halted)
+    }
     /// A module port export that is a function (a store hook whose members are ports), as the module holds it.
     fn port_function(&mut self, _export: &str) -> Result<Value, Halted> {
         Err(Halted)
@@ -327,6 +334,24 @@ impl<'a> Ctx<'a> {
             return Ok(member);
         }
         get(base, key, expression)
+    }
+
+    /// The own enumerable string keys of `base` in order (`Object.keys`, what a spread copies): on a port object the
+    /// host's answer (a `keys` effect, package C16c), on any other object its own keys; anything else halts the case.
+    pub fn keys(&mut self, base: &Value, expression: &str) -> Js<Vec<Str>> {
+        match base {
+            Value::Object(object) => {
+                let port = match &object.borrow().kind {
+                    Kind::Port(name) => Some(name.clone()),
+                    _ => None,
+                };
+                match port {
+                    Some(name) => self.hosted(|host| host.port_keys(&name)),
+                    None => Ok(crate::js::own_keys(object)),
+                }
+            }
+            _ => Err(self.refuse(format!("the keys of {expression}, which is no object"))),
+        }
     }
 
     /// A global the recorder takes as an input (package C8): its `read` effect and the recording's value.

@@ -42,7 +42,7 @@ fn hello_names_protocol_5_and_the_families_it_implements() {
     assert!(families.contains(&Json::str("actionable-plan")) && families.contains(&Json::str("session-plan-selection")));
     assert!(families.contains(&Json::str("streaming")) && families.contains(&Json::str("notification-store")));
     assert!(families.contains(&Json::str("message-pagination-store")));
-    assert_eq!(families.len(), 70, "the 69 families of the port map and the toy");
+    assert_eq!(families.len(), 72, "the 71 families of the port map and the toy");
     assert_eq!(lines[1], r#"{"id":2,"ok":true}"#);
 }
 
@@ -2411,4 +2411,150 @@ fn a_module_s_load_time_port_calls_are_answered_by_the_recording_s_load_calls_in
         assert_eq!(opened.get("ok"), Some(&Json::Bool(false)), "{}", lines[0]);
         assert!(opened.text("error").unwrap_or_default().contains(wanted), "{}", lines[0]);
     }
+}
+
+fn open_materializer() -> String {
+    r#"{"id":1,"op":"open","unit":1,"family":{"name":"session-materializer","module":"/x/m.ts","state":null,"moduleState":{"bindings":["owner"]},"entries":[],"injected":[{"entry":"setSessionMaterializer","arg":0,"name":"owner"},{"entry":"clearSessionMaterializer","arg":0,"name":"owner"}],"injectedNames":[],"wrapAnswers":[],"ports":[],"unordered":[]},"plants":[]}"#.to_owned()
+}
+
+#[test]
+fn an_object_handed_over_again_at_an_injected_position_is_the_port_object_it_stood_for_and_another_object_another() {
+    // Package C16c: the recording numbers the history handed to set and then to clear (`id` 1 both times, its content
+    // changed in between); the runner gives the module the same port object, so the clear's identity check holds.
+    // Another object of equal content (no shared number) is another port object: the registration stays.
+    let same = |first: u32| {
+        vec![
+            r#"{"id":%,"op":"case","unit":1}"#.replace('%', &first.to_string()),
+            plain_step(
+                first + 1,
+                "call",
+                "setSessionMaterializer",
+                r#"[{"$dr":"id","n":1,"value":{"label":"a"}}]"#,
+                "[]",
+                "[]",
+                "",
+            ),
+            plain_step(
+                first + 2,
+                "call",
+                "clearSessionMaterializer",
+                r#"[{"$dr":"id","n":1,"value":{"label":"b"}}]"#,
+                "[]",
+                "[]",
+                "",
+            ),
+            format!(r#"{{"id":{},"op":"end","unit":1}}"#, first + 3),
+        ]
+    };
+    let other = vec![
+        r#"{"id":20,"op":"case","unit":1}"#.to_owned(),
+        r#"{"id":21,"op":"seed","unit":1,"state":{"module":{"owner":null}},"bind":[]}"#.to_owned(),
+        plain_step(22, "call", "setSessionMaterializer", r#"[{"label":"a"}]"#, "[]", "[]", ""),
+        plain_step(23, "call", "clearSessionMaterializer", r#"[{"label":"a"}]"#, "[]", "[]", ""),
+        r#"{"id":24,"op":"end","unit":1}"#.to_owned(),
+    ];
+    let mut requests = vec![open_materializer()];
+    requests.extend(same(2));
+    requests.extend(other);
+    let refs: Vec<&str> = requests.iter().map(String::as_str).collect();
+    let lines = run(&refs);
+    let cleared = replayed_of(&lines[4]);
+    assert_eq!(cleared.get("halt"), Some(&Json::Null), "{}", lines[4]);
+    assert_eq!(text(cleared.get("end").unwrap()), r#"{"module":{"owner":null}}"#, "{}", lines[4]);
+    let kept = replayed_of(&lines[9]);
+    assert_eq!(kept.get("halt"), Some(&Json::Null), "{}", lines[9]);
+    assert_eq!(
+        text(kept.get("end").unwrap()),
+        r#"{"module":{"owner":{"$dr":"id","n":2,"value":{"$dr":"port","name":"owner"}}}}"#,
+        "{}",
+        lines[9]
+    );
+}
+
+const LOADER_PORTS: &str = r#"[{"module":"/x/client.ts","export":"opencodeClient","name":"module:o#opencodeClient"},{"module":"/x/flags.ts","export":"useFeatureFlagsStore","name":"module:f#useFeatureFlagsStore"},{"module":"/x/debug.ts","export":"streamPerfObserve","name":"module:d#streamPerfObserve"},{"module":"/x/attr.ts","export":"reconcileSessionChangeAttribution","name":"module:a#reconcileSessionChangeAttribution"},{"module":"/x/cache.ts","export":"clearSessionPrefetch","name":"module:c#clearSessionPrefetch"},{"module":"/x/cache.ts","export":"getSessionPrefetch","name":"module:c#getSessionPrefetch"},{"module":"/x/cache.ts","export":"setSessionPrefetch","name":"module:c#setSessionPrefetch"},{"module":"/x/pages.ts","export":"clearSessionMessagePagination","name":"module:p#clearSessionMessagePagination"},{"module":"/x/pages.ts","export":"setSessionMessagePagination","name":"module:p#setSessionMessagePagination"},{"module":"/x/perf.ts","export":"startSessionLoadPerformanceEvent","name":"module:l#startSessionLoadPerformanceEvent"},{"module":"/x/notes.ts","export":"reconcileSessionFailureNotifications","name":"module:n#reconcileSessionFailureNotifications"},{"module":"/x/select.ts","export":"useSelectionStore","name":"module:s#useSelectionStore"},{"module":"/x/refs.ts","export":"getSessionUIStoreIfInitialized","name":"module:r#getSessionUIStoreIfInitialized"}]"#;
+
+fn open_loader() -> String {
+    format!(
+        r#"{{"id":1,"op":"open","unit":1,"family":{{"name":"session-message-loader","module":"/x/loader.ts","state":null,"entries":[],"injected":[{{"entry":"SessionMessageLoader","arg":0,"name":"childStores"}}],"injectedNames":[],"wrapAnswers":[],"ports":{LOADER_PORTS},"unordered":[]}},"load":{{"calls":[{{"port":"module:f#useFeatureFlagsStore.getState","args":[],"answer":{{"sessionFastLoadEnabled":true}}}}]}},"plants":[],"engine":"javascriptcore"}}"#
+    )
+}
+
+#[test]
+fn a_spread_of_a_port_object_s_state_lists_its_keys_and_reads_each_data_key_but_no_function_key() {
+    // Package C16c: the session message loader's optimisticRemove spreads the directory store's state
+    // (`{ ...current, message, part, ... }`). The engine lists the port object's keys (the `keys` effect, with the keys
+    // holding functions), then reads each data key in order; `patch`, a function the answer listed, is the port
+    // function `<state>.patch`, never a read (the recording holds none).
+    let state = "childStores.ensureChild#4.getState#5";
+    let read = |key: &str, value: &str| format!(r#"{{"kind":"read","port":"{state}","key":"{key}","value":{value}}}"#);
+    let messages = r#"{"s":[{"id":"m","sessionID":"s","role":"user"}]}"#;
+    let env = [
+        r#"{"kind":"port","port":"module:c#getSessionPrefetch","call":1,"answer":{"$dr":"undefined"}}"#.to_owned(),
+        r#"{"kind":"port","port":"module:f#useFeatureFlagsStore.getState","call":2,"answer":{"$dr":"port","name":"module:f#useFeatureFlagsStore.getState#2"}}"#
+            .to_owned(),
+        r#"{"kind":"read","port":"module:f#useFeatureFlagsStore.getState#2","key":"sessionFastLoadEnabled","value":true}"#.to_owned(),
+        r#"{"kind":"port","port":"module:p#setSessionMessagePagination","call":3,"answer":{"$dr":"undefined"}}"#.to_owned(),
+        r#"{"kind":"port","port":"childStores.ensureChild","call":4,"answer":{"$dr":"function","name":"useBoundStore","port":"childStores.ensureChild#4"}}"#
+            .to_owned(),
+        format!(r#"{{"kind":"port","port":"childStores.ensureChild#4.getState","call":5,"answer":{{"$dr":"port","name":"{state}"}}}}"#),
+        read("message", messages),
+        read("part", r#"{"m":[]}"#),
+        read("message", messages),
+        format!(r#"{{"kind":"keys","port":"{state}","value":["message","part","session","session_user_activity","patch"],"functions":["patch"]}}"#),
+        read("message", messages),
+        read("part", r#"{"m":[]}"#),
+        read("session", "[]"),
+        read("session_user_activity", "{}"),
+        read("session_user_activity", "{}"),
+        r#"{"kind":"port","port":"childStores.ensureChild#4.setState","call":6,"answer":{"$dr":"undefined"}}"#.to_owned(),
+    ];
+    let lines = run(&[
+        &open_loader(),
+        r#"{"id":2,"op":"case","unit":1}"#,
+        &plain_step(
+            3,
+            "new",
+            "SessionMessageLoader",
+            r#"[{"$dr":"id","n":1,"value":{"label":"manager"}}]"#,
+            "[]",
+            r#"[{"slot":"returns","path":[],"name":"SessionMessageLoader#1"}]"#,
+            "",
+        ),
+        &plain_step(
+            4,
+            "call",
+            "SessionMessageLoader#1.optimisticRemove",
+            r#"[{"directory":"/r","sessionID":"s","messageID":"m"}]"#,
+            &format!("[{}]", env.join(",")),
+            "[]",
+            "",
+        ),
+        r#"{"id":5,"op":"end","unit":1}"#,
+    ]);
+    assert_eq!(answer(&lines[0]).get("ok"), Some(&Json::Bool(true)), "{}", lines[0]);
+    for line in &lines[2..4] {
+        assert_eq!(answer(line).get("halted"), Some(&Json::Null), "{line}");
+    }
+    let replayed = replayed_of(&lines[4]);
+    assert_eq!(replayed.get("halt"), Some(&Json::Null), "{}", lines[4]);
+    let effects = effects_in(&replayed, 1);
+    assert_eq!(
+        effects.iter().map(|effect| effect.text("kind").unwrap_or_default()).collect::<Vec<_>>(),
+        [
+            "port", "port", "read", "port", "port", "port", "read", "read", "read", "keys", "read", "read", "read", "read", "read", "port"
+        ],
+        "{}",
+        text(&Json::Array(effects.clone()))
+    );
+    assert_eq!(
+        text(&effects[9]),
+        format!(r#"{{"kind":"keys","port":"{state}","value":["message","part","session","session_user_activity","patch"],"functions":["patch"]}}"#),
+    );
+    assert!(
+        !effects.iter().any(|effect| effect.text("key").as_deref() == Some("patch")),
+        "the function key is no read: {}",
+        text(&Json::Array(effects.clone()))
+    );
+    let written = effects.last().and_then(|effect| effect.get("args")).map(text);
+    assert_eq!(written.as_deref(), Some(r#"[{"message":{"s":[]},"part":{}}]"#));
 }

@@ -174,12 +174,12 @@ function workerThread() {
   const snap = (value) => new Taken(snapshot(value, kase.codec));
 
   // ------------------------------------------------------------- the env
-  const describeItem = (item) => (item ? `${item.kind} ${item.kind === 'port' || item.kind === 'new' || item.kind === 'read' ? item.port : item.source}${item.kind === 'read' ? `.${String(item.key)}` : ''}` : 'nothing');
+  const describeItem = (item) => (item ? `${item.kind} ${item.kind === 'port' || item.kind === 'new' || item.kind === 'read' || item.kind === 'keys' ? item.port : item.source}${item.kind === 'read' ? `.${String(item.key)}` : ''}` : 'nothing');
   function take(kind, name, key) {
     // Protocol 5: a group's answers are one list in the order its effects were made, whichever step makes them.
     const step = current.cg;
     const items = step.env;
-    const matches = (item) => item.kind === kind && (kind === 'port' || kind === 'new' ? item.port === name : kind === 'read' ? item.port === name && item.key === key : item.source === name);
+    const matches = (item) => item.kind === kind && (kind === 'port' || kind === 'new' || kind === 'keys' ? item.port === name : kind === 'read' ? item.port === name && item.key === key : item.source === name);
     const unordered = (kind === 'port' || kind === 'new') && unit.unordered.has(name);
     if (unordered) {
       const index = items.findIndex((item, at) => at >= step.envNext && !step.used.has(at) && matches(item));
@@ -399,7 +399,9 @@ function workerThread() {
       if (!sameKeys(now, keys)) {
         for (const key of now) if (!delete target[key]) throw new RebuildError(`cannot remove ${key} from an object the test changed`);
       }
-      keys.forEach((key, index) => { if (isTagged(values[index], 'accessor')) accessorOn(target, key, values[index]); else setMember(target, key, values[index]); });
+      // Whether a member is an accessor is the tree's (its node), never a read of the rebuilt value: that may be a port
+      // object, whose reads are the module's effects (package C16c).
+      keys.forEach((key, index) => { if (isTagged(members[key], 'accessor')) accessorOn(target, key, members[key]); else setMember(target, key, values[index]); });
     };
     const reconcileArray = (target, items) => {
       const { entries, length } = arrayItems(items);
@@ -570,7 +572,26 @@ function workerThread() {
     const known = unit.portStubs.get(name) ?? (fresh ? undefined : cache.get(name));
     if (known) return known;
     const methods = new RealMap();
+    // The keys the module last listed on this port object (package C16c): data keys its get reads, function keys a get
+    // answers with the port function `<port>.<key>`.
+    let listed = null;
     const stub = new RealProxy({}, {
+      // The module lists the object's own keys (a spread): the step's next `keys` answer of this port.
+      ownKeys() {
+        if (!current || !kase) { noteOutside(`keys ${name}`); return []; }
+        const item = take('keys', name);
+        const keys = rebuild(item.value);
+        if (!isArray(keys) || keys.some((key) => typeof key !== 'string')) return halt('unplaced', `the keys of ${name} are no list of strings`);
+        listed = { keys: new RealSet(keys), functions: new RealSet(item.functions ?? []) };
+        const made = { kind: 'keys', port: name, value: snap(keys) };
+        if (item.functions) made.functions = item.functions;
+        effect(made);
+        return keys;
+      },
+      getOwnPropertyDescriptor(object, key) {
+        if (typeof key === 'string' && listed?.keys.has(key)) return { value: undefined, writable: true, enumerable: true, configurable: true };
+        return undefined;
+      },
       get(object, key) {
         // A symbol-keyed method (an async iterator's Symbol.asyncIterator) is a port call `<port>.Symbol(...)`, as the
         // recorder names it, when the step calls it next; any other symbol read is the runtime's own (C0f).
@@ -595,7 +616,8 @@ function workerThread() {
           const item = items[at];
           if ((item.kind === 'read' && item.port === name && item.key === key) || (item.kind === 'port' && item.port === `${name}.${key}`)) { found = item; break; }
         }
-        if (found && found.kind === 'port') {
+        // A function member the keys named (package C16c): the port function, as the recorder's get gives it, with no read.
+        if ((found && found.kind === 'port') || (!found && listed?.functions.has(key))) {
           if (!methods.has(key)) methods.set(key, { [key]: function (...args) { return callPort(`${name}.${key}`, args); } }[key]);
           return methods.get(key);
         }
@@ -805,11 +827,18 @@ function workerThread() {
   const functionStubFor = (name, functionName) => portFunctionStub(name, functionName);
   // The recorder's rule for an answer with behaviour (its portLike), on a live value.
   const DATA_PROTOTYPES = [RealMap, RealSet, RealDate, RegExp, RealError, ArrayBuffer, getPrototypeOf(RealUint8Array), RealPromise, RealWeakMap, WeakSet].map((constructor) => constructor.prototype);
-  // The recorder's answerLike: behaviour at the top or in an own member (a namespace of methods).
-  function answerLikeValue(value) {
+  // The recorder's answerLike: behaviour at the top or in an own member (a namespace of methods), at most three plain
+  // levels down (package C16c).
+  function answerLikeValue(value, depth = 3) {
     if (portLikeValue(value)) return true;
     if (value === null || typeof value !== 'object' || isPromise(value)) return false;
-    return ownKeys(value).some((key) => { const descriptor = getOwnPropertyDescriptor(value, key); return Boolean(descriptor && hasOwn(descriptor, 'value') && (typeof descriptor.value === 'function' || portLikeValue(descriptor.value))); });
+    if (isArray(value) && value.length > 64) return false;
+    return ownKeys(value).some((key) => {
+      const descriptor = getOwnPropertyDescriptor(value, key);
+      if (!descriptor || !hasOwn(descriptor, 'value')) return false;
+      const member = descriptor.value;
+      return typeof member === 'function' || portLikeValue(member) || (depth > 1 && member !== null && typeof member === 'object' && answerLikeValue(member, depth - 1));
+    });
   }
   function portLikeValue(value) {
     if (value === null || typeof value !== 'object' || isArray(value)) return false;
@@ -826,7 +855,8 @@ function workerThread() {
     const walk = (value, where) => {
       if (value === null || (typeof value !== 'object' && typeof value !== 'function')) return;
       paths.push([where, value]);
-      if (visited.has(value) || typeof value === 'function') return;
+      // A port object is a leaf, as the recorder's walk has it (package C16c).
+      if (visited.has(value) || typeof value === 'function' || unit.names.has(value)) return;
       visited.add(value);
       if (apply(isPrototypeOf, MapProto, [value])) {
         for (const [key, entry] of apply(MapEntries, value, [])) walk(entry, [...where, { map: key }]);
@@ -915,7 +945,7 @@ function workerThread() {
     if (kase) throw new Error('a case is open: end it first');
     unit.cases += 1;
     kase = { ordinal: unit.cases, codec: createCodecContext({ names: unit.names, unwrap: (item) => engineWrapped.get(item), unifyWrapped: true }), bound: new RealMap(), names: new RealMap(), symbols: new RealMap(), steps: [], portCalls: 0, halt: null, outside: [], bindFailures: [], strings: [], jobs: 0, ended: false,
-      nextN: 1, timers: new RealMap(), timerNames: new RealMap(), timerCount: 0, deferred: new RealMap(), immediates: new RealMap(), portStubs: new RealMap(), portFunctions: new RealMap(), group: [], groups: [], slots: {} };
+      nextN: 1, timers: new RealMap(), timerNames: new RealMap(), timerCount: 0, deferred: new RealMap(), immediates: new RealMap(), portStubs: new RealMap(), portFunctions: new RealMap(), injectedPorts: new RealMap(), injectedStubs: new RealSet(), group: [], groups: [], slots: {} };
     return { between: takeBetween() };
   }
   /** Seeds the state the case starts from (engine.mjs `seed`): before its first step, and then takes the entry state. */
@@ -1258,6 +1288,22 @@ function workerThread() {
     if (beforeState) takeState(record, beforeState);
     if (threw) { record.slots.throws = snap(result); bindSlot('throws', result); } else { record.slots.returns = snap(result); bindSlot('returns', result); }
   }
+  /**
+   * The port object a whole object handed in at an injected position stands for (package C16c): one per object the
+   * recording names. The rebuilt argument is the case's object for the recording's number (`kase.bound`), so the same
+   * object handed over again (the materializer's SessionHistory, set and then cleared) is the same port object, and
+   * another object, equal in content or not, is another port object of the same name. Identity comes from the
+   * recording's numbering, never from the port's name.
+   */
+  function injectedPort(name, value) {
+    const known = kase.injectedPorts.get(value);
+    if (known) return known;
+    const named = portObjectStub(name);
+    const port = kase.injectedStubs.has(named) ? portObjectStub(name, { fresh: true }) : named;
+    kase.injectedPorts.set(value, port);
+    kase.injectedStubs.add(port);
+    return port;
+  }
   /** The synchronous part of a call, `new` or `get` step: rebuild the arguments, call, take what it returned. */
   function deliverCall(record) {
     const input = record.given;
@@ -1279,8 +1325,8 @@ function workerThread() {
         // An object handed in (an SDK) is a port object, as the recorder wraps it: the module gets the port, the
         // arguments as the test passed them keep the test's object (package C0f).
         if (!item.onlyFunction && value !== null && typeof value === 'object' && !stubs.has(value)) {
+          if (item.key === undefined) { finalArgs[item.arg] = injectedPort(item.name, value); continue; }
           const port = portObjectStub(item.name);
-          if (item.key === undefined) { finalArgs[item.arg] = port; continue; }
           const inner = finalArgs[item.arg];
           const wrapped = new RealProxy(inner, { get: (object, key, receiver) => (key === item.key ? port : reflectGet(object, key, receiver)) });
           // The codec writes the wrapper as what it wraps, identity included, as the recorder's codec does (unifyWrapped).

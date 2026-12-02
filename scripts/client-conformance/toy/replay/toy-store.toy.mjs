@@ -7,7 +7,7 @@
 // fast the machine is.
 import { describe, expect, jest, test } from 'bun:test';
 import { addFromHost, fillBox, recallFromHost, rememberFromHost } from './toy-store-host.mjs';
-import { cancel, chain, counterStore, later, laterThen, loadInto, loadVia, makeBox, memoOf, rememberLater, shelfForTest, shelve, stamp, tickTwice } from './toy-store.mjs';
+import { cancel, chain, counterStore, holderOf, later, laterThen, loadInto, loadVia, makeBox, memoOf, nudge, register, rememberLater, shelfForTest, shelve, stamp, tickTwice, unregister } from './toy-store.mjs';
 
 const resetStore = () => counterStore.setState({ count: 0, items: [], tags: new Set() });
 
@@ -122,6 +122,40 @@ describe('toy store', () => {
     const result = memoOf({ memo, label: 'weak' });
     expect(result.memo).toBe(memo);
     expect(result.again).toBe(memo);
+  });
+});
+
+describe('toy owner (package C16c)', () => {
+  const owner = (label) => {
+    const seen = [];
+    return { label, seen, nudge(name) { seen.push(name); } };
+  };
+
+  test('the owner handed in again is the same object: clearing it by identity clears the registration', () => {
+    const first = owner('first');
+    register(first);
+    nudge('a');
+    first.label = 'changed between the two hand-overs';
+    unregister(first);
+    nudge('b');
+    expect(first.seen).toEqual(['a']);
+  });
+
+  test('another object with the same content is no owner: clearing it leaves the registration', () => {
+    const first = owner('same');
+    register(first);
+    unregister(owner('same'));
+    nudge('c');
+    expect(first.seen).toEqual(['c']);
+    unregister(first);
+  });
+
+  test('a holder of a port object handed over again is rebuilt in place, the port object untouched', () => {
+    const holder = holderOf({ label: 'held', load: () => 1 });
+    register(holder);
+    holder.note = 'added by the test';
+    unregister(holder);
+    expect(holder.source.label).toBe('held');
   });
 });
 

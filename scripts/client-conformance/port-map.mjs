@@ -28,6 +28,9 @@
 //     // "atLoad": true on a port (package C16a): the family's module calls it only while it loads (`load.calls`); a
 //     // call of it by test code is then no use of this family's port (no outside-chain, no port-no-line for it),
 //     // while an engine call in a step is still its effect. It needs a reason.
+//     // "members": ["getScopedSdkClient"] on a port of an object export (package C16c): the members the family uses;
+//     // the test's own use of another member is no use of this family's port (no outside-chain, no port-no-line for
+//     // it), and the family's engine reading another member flags its case `port-member-unlisted`. It needs a reason.
 //     "injected": [{ "entry": "connect", "arg": 0, "name": "sdk" },       // an object handed in is a port
 //                  { "entry": "connect", "arg": 1, "key": "onEvent", "name": "onEvent" },
 //                  { "entry": "Manager", "member": "configure", "arg": 0, "key": "onEvict", "name": "onEvict" }],
@@ -50,7 +53,7 @@ import path from 'node:path';
 
 const FAMILY_KEYS = new Set(['name', 'module', 'entries', 'state', 'store', 'moduleState', 'ports', 'injected', 'unorderedPorts', 'note', 'allExports', 'inline']);
 const ENTRY_KEYS = new Set(['export', 'draft', 'returns', 'reason']);
-const PORT_KEYS = new Set(['module', 'exports', 'wrapAnswers', 'atLoad', 'reason']);
+const PORT_KEYS = new Set(['module', 'exports', 'wrapAnswers', 'atLoad', 'members', 'reason']);
 const INLINE_KEYS = new Set(['export', 'reason']);
 const INJECTED_KEYS = new Set(['entry', 'member', 'arg', 'key', 'name', 'wrapAnswers', 'onlyFunction', 'plainAnswers', 'reason']);
 const GLOBAL_PORTS = new Set(['fetch', 'WebSocket', 'EventSource', 'localStorage', 'sessionStorage', 'document', 'window', 'crypto', 'performance']);
@@ -156,6 +159,8 @@ export function loadPortMap(file, { root } = {}) {
       if (port.reason !== undefined && (typeof port.reason !== 'string' || !port.reason.trim())) fail(file, `${where} port ${portIndex}: reason must be text`);
       if (port.atLoad !== undefined && port.atLoad !== true) fail(file, `${where} port ${portIndex}: atLoad must be true when given (the family's module calls the port only while it loads)`);
       if (port.atLoad === true && (typeof port.reason !== 'string' || !port.reason.trim())) fail(file, `${where} port ${portIndex}: an atLoad port needs a reason (why the module calls it only while it loads)`);
+      if (port.members !== undefined && (!Array.isArray(port.members) || port.members.length === 0 || port.members.some((member) => typeof member !== 'string' || !member))) fail(file, `${where} port ${portIndex}: members must be a list of member names`);
+      if (port.members !== undefined && (typeof port.reason !== 'string' || !port.reason.trim())) fail(file, `${where} port ${portIndex}: a port with members needs a reason (why the family uses only those)`);
       const portTarget = moduleEntry(portPath);
       for (const name of port.exports) {
         if (typeof name !== 'string' || !name) fail(file, `${where} port ${portIndex}: export names must be strings`);
@@ -163,6 +168,7 @@ export function loadPortMap(file, { root } = {}) {
         const entry = portTarget.ports.get(name);
         if (entry.families.includes(family.name)) fail(file, `${where}: port ${name} is listed twice`);
         if (port.atLoad === true) entry.atLoad.push(family.name);
+        if (port.members !== undefined) { entry.members ??= {}; entry.members[family.name] = [...port.members]; }
         // One wrapper serves every family that lists the port, so they must agree on how its answers are seen.
         if (entry.wrapAnswers !== (port.wrapAnswers === true)) fail(file, `${where}: port ${name} is listed with another wrapAnswers by another family`);
         entry.families.push(family.name);

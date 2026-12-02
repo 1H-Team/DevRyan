@@ -49,14 +49,14 @@ const DEFAULT_MESSAGE_LIMIT: f64 = 200.0;
 const UNKNOWN_ERROR_MESSAGE: &str = "Unknown error";
 
 /// `typeof record?.info?.id === "string" && record.info.id.length > 0`.
-fn has_message_record_info(record: &Value) -> bool {
+pub(crate) fn has_message_record_info(record: &Value) -> bool {
     let id = get_opt(&get_opt(record, "info"), "id");
     id.as_str().is_some_and(|text| !text.is_empty() || plant::on("message-fetch-empty-id-counts"))
 }
 
 /// `normalizeMessageFetchLimit(limit, fallback = DEFAULT_MESSAGE_LIMIT)`: a finite positive number floored, else the
 /// fallback (a limit between 0 and 1 is 0).
-fn normalize_message_fetch_limit(limit: &Value, fallback: &Value) -> Value {
+pub(crate) fn normalize_message_fetch_limit(limit: &Value, fallback: &Value) -> Value {
     let fallback = if matches!(fallback, Value::Undefined) {
         Value::Number(DEFAULT_MESSAGE_LIMIT)
     } else {
@@ -202,7 +202,7 @@ fn normalize_record(ctx: &mut Ctx<'_>, record: &Value) -> Js {
 }
 
 /// `normalizeFetchedMessageRecords(records)`: `records.map(...)`.
-fn normalize_fetched_message_records(ctx: &mut Ctx<'_>, records: &Value) -> Js {
+pub(crate) fn normalize_fetched_message_records(ctx: &mut Ctx<'_>, records: &Value) -> Js {
     match records {
         Value::Object(object) if object.is_array() => Ok(Value::Object(map_present(object, |record| normalize_record(ctx, &record))?)),
         other => Err(not_mappable(other, "records.map")),

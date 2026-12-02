@@ -594,7 +594,9 @@ function identityPaths(root) {
     const value = canonical(given);
     if (value === null || (typeof value !== 'object' && typeof value !== 'function')) return;
     paths.push([where, value]);
-    if (apply(SetHas, visited, [value]) || typeof value === 'function') return;
+    // A port object is a leaf, as the codec writes it (`port`): what it holds is no state of the family that holds
+    // it (package C16c: the materializer's registered SessionHistory, another family's handout).
+    if (apply(SetHas, visited, [value]) || typeof value === 'function' || apply(WeakMapHas, portNames, [value])) return;
     apply(SetAdd, visited, [value]);
     if (apply(isPrototypeOf, RealMap.prototype, [value])) {
       apply(MapForEach, value, [(entry, key) => walk(entry, [...where, { map: key }])]);
@@ -1369,54 +1371,132 @@ function portFunction(name, target, { thisArg, wrapAnswers = false, families = n
   return wrapper;
 }
 
+/**
+ * Whether data a port object answered a read with holds a function inside a Map or a Set (at most three levels
+ * down; package C16c: the child store manager's `children`, a store per directory). No answer is wrapped there, so
+ * what the engine does with such a function would be no effect of its; a port function is one.
+ */
+function collectionCode(value, depth = 3, inCollection = false) {
+  if (typeof value === 'function') return inCollection && !apply(WeakMapHas, portNames, [value]);
+  if (value === null || typeof value !== 'object' || depth === 0 || apply(WeakMapHas, portNames, [value]) || isPromise(value)) return false;
+  let found = false;
+  if (apply(isPrototypeOf, RealMap.prototype, [value])) { apply(MapForEach, value, [(entry) => { if (!found && collectionCode(entry, depth - 1, true)) found = true; }]); return found; }
+  if (apply(isPrototypeOf, RealSet.prototype, [value])) { apply(SetForEach, value, [(entry) => { if (!found && collectionCode(entry, depth - 1, true)) found = true; }]); return found; }
+  if (ArrayIsArray(value) && value.length > 64) return false;
+  for (const key of ownKeys(value)) {
+    const descriptor = getOwnPropertyDescriptor(value, key);
+    if (descriptor && hasOwn(descriptor, 'value') && collectionCode(descriptor.value, depth - 1, inCollection)) return true;
+  }
+  return false;
+}
+
 // Reads the runtime makes on its own (an await's thenable check, iteration and conversion protocols) are not inputs.
 const IMPLICIT_READS = new RealSet(['then']);
 const portObjects = new RealWeakMap(); // target -> proxy
 /**
  * An answer worth wrapping when a port wraps its answers (`wrapAnswers`): one with behaviour, or a plain
- * object or array one of whose own members has behaviour (`{ items: <async iterator> }`).
+ * object or array one of whose own members has behaviour (`{ items: <async iterator> }`), at most
+ * `ANSWER_DEPTH` plain levels down (package C16c: an SDK answer's `response.headers.get`).
  */
-function answerLike(value) {
+const ANSWER_DEPTH = 3;
+function answerLike(value, depth = ANSWER_DEPTH) {
   if (portLike(value)) return true;
   if (value === null || typeof value !== 'object' || apply(WeakMapHas, portNames, [value]) || isPromise(value)) return false;
+  if (ArrayIsArray(value) && value.length > 64) return false;
   for (const key of ownKeys(value)) {
     const descriptor = getOwnPropertyDescriptor(value, key);
-    if (descriptor && hasOwn(descriptor, 'value') && (typeof descriptor.value === 'function' || portLike(descriptor.value))) return true;
+    if (!descriptor || !hasOwn(descriptor, 'value')) continue;
+    const member = descriptor.value;
+    if (typeof member === 'function' || portLike(member)) return true;
+    if (depth > 1 && member !== null && typeof member === 'object' && answerLike(member, depth - 1)) return true;
   }
   return false;
 }
 
 /** An object with behaviour handed to or answered to the engine: method calls are effects, data reads are inputs. */
-function portObject(name, target, { families = null, wrapAnswers = false, mocked = false } = {}) {
+function portObject(name, target, { families = null, wrapAnswers = false, mocked = false, scope = null } = {}) {
   if (apply(WeakMapHas, portObjects, [target])) return apply(WeakMapGet, portObjects, [target]);
   const methods = new RealMap();
+  // A port listed with `members` by some of its families (package C16c): the families a member is a port of are those
+  // that list no members, and those that list it. Engine code of a family reading a member it does not list flags its
+  // case (`port-member-unlisted`): the listing is checked in every case, never trusted.
+  const memberFamilies = new RealMap();
+  const familiesOf = (key) => {
+    if (!scope || !families || typeof key !== 'string') return families;
+    if (!apply(MapHas, memberFamilies, [key])) {
+      const out = new RealSet();
+      apply(SetForEach, families, [(family) => { const listed = scope[family]; if (!listed || listed.includes(key)) apply(SetAdd, out, [family]); }]);
+      apply(MapSet, memberFamilies, [key, out]);
+    }
+    return apply(MapGet, memberFamilies, [key]);
+  };
+  const checkListed = (key) => {
+    if (!scope || typeof key !== 'string') return;
+    const store = storeNow();
+    if (originOf(store) !== 'engine' || !families || !apply(SetHas, families, [store.family])) return;
+    const listed = scope[store.family];
+    if (listed && !listed.includes(key)) guard('port.read', () => familyRecord(store.family, store.case).flags.add('port-member-unlisted'));
+  };
   const proxy = new RealProxy(target, {
     get(object, key) {
       const value = reflectGet(object, key);
       if (!substitutable(object, key)) return value;
+      checkListed(key);
+      const keyFamilies = familiesOf(key);
       if (typeof value === 'function') {
         let byValue = apply(MapGet, methods, [key]);
-        if (!byValue || byValue.value !== value) { byValue = { value, wrapper: portFunction(`${name}.${String(key)}`, value, { thisArg: object, families, wrapAnswers, mocked }) }; apply(MapSet, methods, [key, byValue]); }
+        if (!byValue || byValue.value !== value) { byValue = { value, wrapper: portFunction(`${name}.${String(key)}`, value, { thisArg: object, families: keyFamilies, wrapAnswers, mocked }) }; apply(MapSet, methods, [key, byValue]); }
         return byValue.wrapper;
       }
-      const answer = typeof key === 'string' && (portLike(value) || (wrapAnswers && answerLike(value))) ? portObject(`${name}.${key}`, value, { families, wrapAnswers, mocked }) : value;
+      const answer = typeof key === 'string' && (portLike(value) || (wrapAnswers && answerLike(value))) ? portObject(`${name}.${key}`, value, { families: keyFamilies, wrapAnswers, mocked }) : value;
       if (typeof key === 'string' && !apply(SetHas, IMPLICIT_READS, [key])) {
         const store = storeNow();
         const origin = originOf(store);
-        if (origin === 'engine' && (!families || apply(SetHas, families, [store.family]))) guard('port.read', () => record({ kind: 'read', port: name, key: ref(key), value: ref(answer) }, store));
-        else if (origin === 'test' || origin === 'passthrough') { if (families) flagOutside(families, name); else checkOutside(); }
+        if (origin === 'engine' && (!families || apply(SetHas, families, [store.family]))) {
+          guard('port.read', () => record({ kind: 'read', port: name, key: ref(key), value: ref(answer) }, store));
+          if (answer === value && guard('port.read', () => collectionCode(value), false)) guard('port.read', () => familyRecord(store.family, store.case).flags.add('port-collection-code'));
+        }
+        else if (origin === 'test' || origin === 'passthrough') { if (keyFamilies) flagOutside(keyFamilies, name); else checkOutside(); }
       }
       return answer;
     },
     set(object, key, value) {
       const store = storeNow();
       let stored = value;
-      if (originOf(store) === 'test' || originOf(store) === 'passthrough') { if (families) flagOutside(families, name); else checkOutside(); }
+      checkListed(key);
+      if (originOf(store) === 'test' || originOf(store) === 'passthrough') { const keyFamilies = familiesOf(key); if (keyFamilies) flagOutside(keyFamilies, name); else checkOutside(); }
       if (originOf(store) === 'engine' && (!families || apply(SetHas, families, [store.family]))) {
         guard('port.set', () => record({ kind: 'set', port: name, key: ref(key), value: ref(value) }, store));
         if (typeof value === 'function') stored = callbackFor(store.family, `${name}.${String(key)}`, value, store);
       }
       return reflectSet(object, key, stored);
+    },
+    // Engine code that lists a port object's own keys (a spread `{ ...state }`, Object.keys) is given them: an input,
+    // the `keys` effect (package C16c): the own enumerable data keys in order, and which of them hold a function (a
+    // get of one is a port function, no read). A symbol key, a non-enumerable key or an accessor is marked `hidden`:
+    // no replay rebuilds those, so the replay refuses the case.
+    ownKeys(object) {
+      const keys = ownKeys(object);
+      const store = storeNow();
+      const origin = originOf(store);
+      if (origin === 'engine' && (!families || apply(SetHas, families, [store.family]))) {
+        guard('port.keys', () => {
+          const listed = [];
+          const functions = [];
+          let hidden = false;
+          for (const key of keys) {
+            const descriptor = typeof key === 'string' ? getOwnPropertyDescriptor(object, key) : undefined;
+            if (!descriptor || !descriptor.enumerable || !hasOwn(descriptor, 'value')) { hidden = true; continue; }
+            listed.push(key);
+            if (typeof descriptor.value === 'function') functions.push(key);
+          }
+          const item = { kind: 'keys', port: name, value: ref(listed) };
+          if (functions.length) item.functions = functions;
+          if (hidden) item.hidden = true;
+          record(item, store);
+        });
+      }
+      return keys;
     },
   });
   apply(WeakMapSet, portObjects, [target, proxy]);
@@ -1718,7 +1798,9 @@ const GENERIC_HOLDERS = new RealSet([ObjectPrototype, Array.prototype, Function.
 function markForeign(value) {
   if (value === null || (typeof value !== 'object' && typeof value !== 'function')) return;
   apply(WeakMapSet, foreign, [value, true]);
-  if (typeof value !== 'object' || ArrayIsArray(value) && value.length > 64) return;
+  // A port object's members are the port's (its target was marked when it was answered): listing its keys here would be
+  // the harness's own `keys` read in the engine's chain (package C16c).
+  if (typeof value !== 'object' || ArrayIsArray(value) && value.length > 64 || apply(WeakMapHas, portNames, [value])) return;
   for (const key of ownKeys(value)) {
     const descriptor = getOwnPropertyDescriptor(value, key);
     const member = descriptor && hasOwn(descriptor, 'value') ? descriptor.value : undefined;
@@ -2021,10 +2103,18 @@ function storeWrapper(family, spec, label, target, crossing) {
       if (key === 'getState') {
         return member(key, value, () => {
           const getter = { getState(...args) {
+            const store = storeNow();
             // Another family that lists this store as a port, reading it while its own module loads (package CH1): a load call of that family, answered by the state as data.
-            if (crossing && originOf(storeNow()) !== 'engine') {
+            if (crossing && originOf(store) !== 'engine') {
               const loading = loadingAmong(crossing.families);
               if (loading.length) return stateView(family, label, loadCall(loading, `${crossing.name}.getState`, args, () => apply(value, this === proxy ? object : this, args), { plainAnswers: true }));
+            }
+            // Another family that lists this store as a port, reading it in a step (package C16c): a port call of that
+            // family, `<port>.getState`, answered by the state as a port object, so what it reads there is a `read`
+            // effect and what it calls (an action of this store) a port call of its own, each one a step of this family.
+            if (crossing && originOf(store) === 'engine' && store.family !== family && apply(SetHas, crossing.families, [store.family])) {
+              const read = member('getState.port', value, () => portFunction(`${crossing.name}.getState`, { getState(...given) { return stateView(family, label, apply(value, object, given)); } }.getState, { families: crossing.families, wrapAnswers: crossing.wrapAnswers }));
+              return apply(read, undefined, args);
             }
             return stateView(family, label, apply(value, this === proxy ? object : this, args));
           } }.getState;
@@ -2253,7 +2343,7 @@ if (portMap) {
       }
       if (port && typeof value === 'function') return portFunction(port.name, value, { families: crossing.families, wrapAnswers: crossing.wrapAnswers, atLoad: new RealSet(port.atLoad ?? []) });
       // A namespace of methods (syncDebug: { pipeline: { flush } }) has behaviour one level down: a port object too (C0f).
-      if (port && (portLike(value) || answerLike(value))) return portObject(port.name, value, { families: crossing.families, wrapAnswers: crossing.wrapAnswers });
+      if (port && (portLike(value) || answerLike(value))) return portObject(port.name, value, { families: crossing.families, wrapAnswers: crossing.wrapAnswers, scope: port.members ?? null });
       // A port export that is data (a client id the module drew when it loaded) is an input of every case: its value
       // as the module exported it is written with the recording (`portData`), so a replay's module gets that very value
       // (package C0f). The module's own load is no step, so nothing else of it is recorded.

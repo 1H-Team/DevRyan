@@ -3,8 +3,12 @@
 // session message loader reads the feature flag store and the notification
 // store takes its storage. What it took then (a flag, a store's state, a
 // storage it later writes) shapes every later step, so a replay must open the
-// family with the recording's answers. Product code never imports it.
-import { openStore, readFlag } from './toy-loaded-host.mjs';
+// family with the recording's answers. Package C16c adds reads of the toy
+// store in a step (a port call answered by a port object, its action a step
+// of the toy store), a spread of that state (the `keys` effect), a header
+// deep in a wrapped answer, a Map of functions in a port object (flagged),
+// and a client port listed with `members`. Product code never imports it.
+import { client, openStore, readFlag } from './toy-loaded-host.mjs';
 import { counterStore } from './toy-store.mjs';
 
 const fastAtLoad = readFlag('fast');
@@ -29,4 +33,39 @@ export function sizeVia(source, name) {
   const box = source.open(name);
   const again = source.open(name);
   return { size: box.getState().items.length, same: box === again };
+}
+
+/** Reads the toy store in a step (package C16c): a port call answered by a port object; its action a step of the toy store. */
+export function countNow(key) {
+  const state = counterStore.getState();
+  state.remember(key, state.count);
+  return state.count;
+}
+
+/** Copies the toy store's state with a spread (package C16c): the `keys` effect, then a read per data key. */
+export function copyState() {
+  const copy = { ...counterStore.getState() };
+  return { count: copy.count, items: copy.items.length, add: typeof copy.add };
+}
+
+/** Reads a header deep in what the caller's api answers (package C16c): a wrapped answer, three plain levels down. */
+export async function headerVia(api) {
+  const answer = await api.fetch();
+  return answer.response.headers.get('x-next');
+}
+
+/** Calls the first function of a Map the caller's source holds (package C16c): the case is flagged port-collection-code. */
+export function firstOf(source) {
+  for (const [, run] of source.runs) return run();
+  return null;
+}
+
+/** Opens through the client, a port this family lists with `members: ["open"]` (package C16c). */
+export function openVia(name) {
+  return client.open(name);
+}
+
+/** Uses a member of the client the port does not list (package C16c): the case is flagged port-member-unlisted. */
+export function otherVia() {
+  return client.other();
 }

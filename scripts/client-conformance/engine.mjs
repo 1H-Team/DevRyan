@@ -94,7 +94,11 @@
 //       the port `globalThis` (`key` a transport or DOM global the engine reads
 //       itself: fetch, WebSocket, EventSource, localStorage, sessionStorage,
 //       document, window, navigator; `value` undefined, a port function or a
-//       port object). A port call, read, clock read or draw is
+//       port object), and (package C16c, an added kind of protocol 5)
+//       {kind:"keys", port, value, functions?} (the own keys of a port object
+//       the module listed, a spread: the keys in order and those holding a
+//       function, whose later read is the port function `<port>.<key>` with no
+//       read). A port call, read, keys, clock read or draw is
 //       served the next item when that item is of its kind and name; anything
 //       else halts the case (check `effect-order` when what was asked is later
 //       in `env`, `unanswered` when it is not there). An answer {"$dr":

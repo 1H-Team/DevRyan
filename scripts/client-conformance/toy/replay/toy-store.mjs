@@ -9,6 +9,8 @@
 // its own (boxes, kept in a module Map), and waits on a loader the caller hands
 // in (a promise answer that may settle after the test ended). Package C16a
 // adds a vanilla store held in a module binding, which a test getter hands out.
+// Package C16c adds an owner the caller registers and later clears by identity,
+// as session-materializer holds the provider's SessionHistory.
 // Product code never imports it.
 import { log } from '../toy-log.mjs';
 
@@ -35,6 +37,8 @@ function createStore(initializer) {
 const remembered = new Map();
 const boxes = new Map();
 let ticks = 0;
+// The owner the caller registered (package C16c): an injected port object, compared by identity when cleared.
+let registered = null;
 // A vanilla store held in a module binding, as message-pagination-store holds its pagination (package C16a): its state is
 // the family's (`moduleState.stores`), and a test getter hands the store itself out.
 const shelf = createStore(() => ({ items: [] }));
@@ -150,4 +154,24 @@ export function shelve(item) {
 /** Hands the shelf store itself out, the same object in every case, as a test getter of a module's store does. */
 export function shelfForTest() {
   return shelf;
+}
+
+/** Registers the caller's owner (package C16c), as setSessionMaterializer does. */
+export function register(owner) {
+  registered = owner;
+}
+
+/** Clears the registration only when `owner` is the registered object itself, as clearSessionMaterializer does. */
+export function unregister(owner) {
+  if (registered === owner) registered = null;
+}
+
+/** Hands a name to the registered owner, if any (a port call of the owner). */
+export function nudge(name) {
+  registered?.nudge(name);
+}
+
+/** Hands the caller's source back in a plain holder (package C16c): the holder holds the port object the module got. */
+export function holderOf(source) {
+  return { source };
 }

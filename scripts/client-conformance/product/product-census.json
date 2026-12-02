@@ -418,6 +418,16 @@
       "family": "session-history",
       "export": "VIEWED_TRIM_MAX_RECORDS",
       "reason": "a constant: no entry can exercise it (tests read it; the module's own uses of it are inlined and judged through the entries that read it)"
+    },
+    {
+      "family": "session-message-loader",
+      "export": "EMPTY_SESSION_MESSAGE_LOAD_STATE",
+      "reason": "a frozen constant (the default load state): data, no entry can exercise it"
+    },
+    {
+      "family": "session-materializer",
+      "export": "ARCHIVED_OFFLOAD_TTL_MS",
+      "reason": "a constant session-history re-exports: data, no entry can exercise it"
     }
   ],
   "eventTypes": [],
@@ -1396,33 +1406,6 @@
       "reason": "the injected dispatch's answer settles in the microtask drain of its call more than 64 promise generations after it (the cancelled attempt's late answer), so at which generation is not known; before the C0f fix round it was written at the cap, as if 64 (C0f fix round, immediate-expired)"
     },
     {
-      "file": "packages/ui/src/sync/session-history.test.ts",
-      "tests": [
-        "unarchive with no mounted rows materializes through the provider owner"
-      ],
-      "flag": "handed-out-touched",
-      "family": "child-store",
-      "reason": "engine code no family maps yet calls the methods of the ChildStoreManager, or writes the directory stores, that this family handed the test; the family records no state of those objects (they are its instances, not module state), so whether a call changed them is not known and a replay that does not make the call cannot follow; mapping that code (C1 and after) makes those calls steps (package C0e fix round)"
-    },
-    {
-      "file": "packages/ui/src/sync/session-history.test.ts",
-      "tests": [
-        "unarchive with no mounted rows materializes through the provider owner"
-      ],
-      "flag": "outside-chain",
-      "family": "child-store",
-      "reason": "this family's code runs with no step open: as the continuation of a call that engine code no family maps made into it (after an await or on a timer, once the passed-through call had returned), or reading its port while its module loads; mapping the caller records it as that caller's step (package C0e)"
-    },
-    {
-      "file": "packages/ui/src/sync/session-history.viewed-trim.test.ts",
-      "tests": [
-        "refuses to trim anything live, reverting or in flight"
-      ],
-      "flag": "handed-out-touched",
-      "family": "child-store",
-      "reason": "engine code no family maps yet calls the methods of the ChildStoreManager, or writes the directory stores, that this family handed the test; the family records no state of those objects (they are its instances, not module state), so whether a call changed them is not known and a replay that does not make the call cannot follow; mapping that code (C1 and after) makes those calls steps (package C0e fix round)"
-    },
-    {
       "file": "packages/ui/src/sync/session-history.viewed-trim.test.ts",
       "test": "resumes below an anchor that ends a page exactly",
       "flag": "port-no-line",
@@ -1434,16 +1417,8 @@
       "tests": [
         "a forced selected reload replaces the older-page owner before its stale error",
         "a forced selected reload replaces the older-page owner before its stale success",
-        "caps retained authority search at 1,000 records",
         "complete empty history is an authoritative fresh-session OFF choice",
-        "discarded directory ownership cannot commit history or errors to another selection",
-        "discarded selection ownership cannot commit history or errors to another selection",
-        "discarded session ownership cannot commit history or errors to another selection",
-        "exhausted maintenance-only history remains unresolved until an explicit local choice",
         "promotes and deduplicates an in-flight prefetch using the server's opaque older cursor",
-        "rejects an oversized authority page before materializing it",
-        "rejects same-cursor without silently restoring OFF",
-        "rejects same-records without silently restoring OFF",
         "retrieval failure blocks new captures, preserves captured OFF, and explicit retry recovers"
       ],
       "flag": "handed-out-touched",
@@ -1470,51 +1445,6 @@
       "flag": "port-no-line",
       "family": "event-pipeline",
       "reason": "test code (by the stack) calls one of the pipeline's ports itself (the API client opencodeClient, which component and store tests drive and stub, the session event bus, the primary recovery store, the stream counters, syncDebug or the retention signal) while the pipeline has no step in the case: the case gets a line for the pipeline with no step in it (a closure of the pipeline whose frame a tail call removed would look the same), so there is nothing of the pipeline to replay"
-    },
-    {
-      "file": "packages/ui/src/sync/session-message-loader.plan-selection.test.ts",
-      "tests": [
-        "a forced selected reload replaces the older-page owner before its stale error",
-        "a forced selected reload replaces the older-page owner before its stale success",
-        "complete empty history is an authoritative fresh-session OFF choice",
-        "discarded directory ownership cannot commit history or errors to another selection",
-        "discarded selection ownership cannot commit history or errors to another selection",
-        "discarded session ownership cannot commit history or errors to another selection",
-        "promotes and deduplicates an in-flight prefetch using the server's opaque older cursor",
-        "retrieval failure blocks new captures, preserves captured OFF, and explicit retry recovers"
-      ],
-      "flag": "state-moved",
-      "family": "selection-store",
-      "reason": "code that is no step of this family changes its state while the test runs: engine code no family maps yet (the session UI store, sync context, session actions, the config and agents stores, the message loader, components) calls one of its entries and leaves the state changed (a call that only reads does not flag the case, C0e fix round), another family's chain inlines one and changes it, its store notifies while none of its steps runs, or a timer an earlier case left changes it when it fires; a replay cannot reproduce the steps after that; mapping that code (C1 and after) makes those calls steps (package C0e)"
-    },
-    {
-      "file": "packages/ui/src/sync/session-message-loader.test.ts",
-      "tests": [
-        "canonical hydration clears an older failure without accepting an optimistic retry",
-        "deduplicates callers and adaptively expands until a user boundary",
-        "discarded directory results cannot repopulate a replaced store",
-        "escape hatch restores a 200-message first page and disables prefetch",
-        "keeps gen-2 cursors through short and empty pages to reach older history",
-        "reconciles an echoed optimistic message without duplicating it",
-        "rejects a repeated gen-2 cursor and preserves the previous history boundary",
-        "retains gen-1 short-page completion even when the response includes a cursor",
-        "selected cold history retrieves human Plan authority beyond a maintenance-only first page",
-        "selected prefetched history retrieves human Plan authority beyond a maintenance-only first page",
-        "tail refresh preserves the established older-history cursor"
-      ],
-      "flag": "handed-out-touched",
-      "family": "child-store",
-      "reason": "engine code no family maps yet calls the methods of the ChildStoreManager, or writes the directory stores, that this family handed the test; the family records no state of those objects (they are its instances, not module state), so whether a call changed them is not known and a replay that does not make the call cannot follow; mapping that code (C1 and after) makes those calls steps (package C0e fix round)"
-    },
-    {
-      "file": "packages/ui/src/sync/session-message-loader.test.ts",
-      "tests": [
-        "selected cold history retrieves human Plan authority beyond a maintenance-only first page",
-        "selected prefetched history retrieves human Plan authority beyond a maintenance-only first page"
-      ],
-      "flag": "state-moved",
-      "family": "selection-store",
-      "reason": "code that is no step of this family changes its state while the test runs: engine code no family maps yet (the session UI store, sync context, session actions, the config and agents stores, the message loader, components) calls one of its entries and leaves the state changed (a call that only reads does not flag the case, C0e fix round), another family's chain inlines one and changes it, its store notifies while none of its steps runs, or a timer an earlier case left changes it when it fires; a replay cannot reproduce the steps after that; mapping that code (C1 and after) makes those calls steps (package C0e)"
     },
     {
       "file": "packages/ui/src/sync/session-message-loader.tool-output.test.ts",
@@ -2583,13 +2513,6 @@
       "reason": "the test aborts the AbortController it handed bootstrapDirectory and releases a held answer: the bootstrap code that the abort and the release resume calls settleStreamingSessions (the bootstrap's port, this family's entry) from a continuation test code released, which is no input of this family (package C13)"
     },
     {
-      "file": "packages/ui/src/sync/session-message-loader.test.ts",
-      "test": "canonical hydration clears an older failure without accepting an optimistic retry",
-      "flag": "state-moved",
-      "family": "notification-store",
-      "reason": "code that is no step of this family changes its state while the test runs: engine code no family maps yet (sync-context, session actions, the session UI store, the message loader) calls one of its entries (appendNotification, markSessionViewed, reconcileSessionFailureNotifications, updateStreamingState, settleStreamingSessions) and leaves the store changed; mapping that code (research file 34, C15 and C17) makes those calls its steps (package C13)"
-    },
-    {
       "file": "packages/ui/src/sync/session-ui-store.send.test.ts",
       "test": "selecting a session synchronously marks root and descendant completion notifications read",
       "flag": "state-moved",
@@ -3182,15 +3105,6 @@
       "reason": "this family's code runs with no step open: sync-context, which no family maps, calls the store's actions and reads it as continuations of calls it made (after an await, in event handlers), so what runs is no step of any input of this family; mapping sync-context (research file 34, C17) makes those calls steps (package C14)"
     },
     {
-      "file": "packages/ui/src/sync/session-history.test.ts",
-      "tests": [
-        "unarchive with no mounted rows materializes through the provider owner"
-      ],
-      "flag": "outside-chain",
-      "family": "feature-flags-store",
-      "reason": "the session message loader, which no family maps (research file 34 §1.5; C15 report: its replay needs harness work), reads the fast-load flag in its continuations (after an await of a page), so those reads run with no step open; mapping the loader makes them its port calls (package C15)"
-    },
-    {
       "file": "packages/ui/src/sync/session-message-loader.plan-selection.test.ts",
       "tests": [
         "a forced selected reload replaces the older-page owner before its stale error",
@@ -3262,166 +3176,176 @@
       "reason": "two inputs of the family run at once (the test's load and its cleanup while the load's task waits on the test's gate): their continuations interleave in one microtask drain, so which input an effect belongs to is decided by microtask order, which a replay does not follow (package C16a)"
     },
     {
-      "file": "packages/ui/src/sync/session-history.test.ts",
+      "file": "packages/ui/src/hooks/useQueuedMessageAutoSend.plan-selection.test.tsx",
       "tests": [
-        "materializes a background directory with no mounted consumer",
-        "offload during paging drops the late older page and keeps the session summary",
-        "offloading one session leaves unrelated session references unchanged",
-        "releases state and timers for only the disposed directory",
-        "timers firing after their directory retired neither recreate the store nor republish state",
-        "unarchive with no mounted rows materializes through the provider owner"
+        "held refusal consumes an idle edge safely: disabled",
+        "held refusal consumes an idle edge safely: disconnected",
+        "held refusal consumes an idle edge safely: removed",
+        "held refusal consumes an idle edge safely: repeat-refusal",
+        "held refusal consumes an idle edge safely: retry",
+        "held refusal consumes an idle edge safely: unmounted",
+        "idle root dispatches the captured ID once after its busy descendant settles",
+        "idle root dispatches the captured ID once after its raced descendant settles",
+        "idle root dispatches the captured ID once after its unknown descendant settles"
       ],
-      "flag": "test-function",
-      "family": "materialization",
-      "reason": "the session message loader (no family yet) runs for real inside session-history's loader port calls and hands this export a function of its own, which no port declares (test-function)"
+      "flag": "port-collection-code",
+      "family": "child-store",
+      "reason": "the mounted provider's engine code reads a Map of directory stores from a port object and calls them, which no answer inside a Map records (C16c); the case was unrecordable already (global-defined)"
     },
     {
-      "file": "packages/ui/src/sync/session-history.test.ts",
+      "file": "packages/ui/src/hooks/useQueuedMessageAutoSend.plan-selection.test.tsx",
       "tests": [
-        "materializes a background directory with no mounted consumer",
-        "offload during paging drops the late older page and keeps the session summary",
-        "offloading one session leaves unrelated session references unchanged",
-        "releases state and timers for only the disposed directory",
-        "timers firing after their directory retired neither recreate the store nor republish state",
-        "unarchive with no mounted rows materializes through the provider owner"
+        "dispatches fully captured OFF/ON rows without resolving live history",
+        "handles missing capture in row 1 without claiming the queue or leaking a rejection",
+        "handles missing capture in row 2 without claiming the queue or leaking a rejection",
+        "held refusal consumes an idle edge safely: disabled",
+        "held refusal consumes an idle edge safely: disconnected",
+        "held refusal consumes an idle edge safely: removed",
+        "held refusal consumes an idle edge safely: repeat-refusal",
+        "held refusal consumes an idle edge safely: retry",
+        "held refusal consumes an idle edge safely: unmounted",
+        "idle root dispatches the captured ID once after its busy descendant settles",
+        "idle root dispatches the captured ID once after its raced descendant settles",
+        "idle root dispatches the captured ID once after its unknown descendant settles"
       ],
-      "flag": "test-function",
-      "family": "revert-transactions",
-      "reason": "the session message loader (no family yet) runs for real inside session-history's loader port calls and hands this export a function of its own, which no port declares (test-function)"
+      "flag": "global-defined:document",
+      "family": "session-message-loader",
+      "reason": "the test mounts React with a DOM it defines itself (document, window); the loader runs inside the mounted provider, and what it does through those globals is not recorded (C16c)"
     },
     {
-      "file": "packages/ui/src/sync/session-history.test.ts",
+      "file": "packages/ui/src/hooks/useQueuedMessageAutoSend.plan-selection.test.tsx",
       "tests": [
-        "metadata completing after delete does not republish the session",
-        "unarchive with no mounted rows materializes through the provider owner"
+        "dispatches fully captured OFF/ON rows without resolving live history",
+        "handles missing capture in row 1 without claiming the queue or leaking a rejection",
+        "handles missing capture in row 2 without claiming the queue or leaking a rejection",
+        "held refusal consumes an idle edge safely: disabled",
+        "held refusal consumes an idle edge safely: disconnected",
+        "held refusal consumes an idle edge safely: removed",
+        "held refusal consumes an idle edge safely: repeat-refusal",
+        "held refusal consumes an idle edge safely: retry",
+        "held refusal consumes an idle edge safely: unmounted",
+        "idle root dispatches the captured ID once after its busy descendant settles",
+        "idle root dispatches the captured ID once after its raced descendant settles",
+        "idle root dispatches the captured ID once after its unknown descendant settles"
+      ],
+      "flag": "global-defined:window",
+      "family": "session-message-loader",
+      "reason": "the test mounts React with a DOM it defines itself (document, window); the loader runs inside the mounted provider, and what it does through those globals is not recorded (C16c)"
+    },
+    {
+      "file": "packages/ui/src/hooks/useQueuedMessageAutoSend.plan-selection.test.tsx",
+      "tests": [
+        "handles missing capture in row 1 without claiming the queue or leaking a rejection",
+        "handles missing capture in row 2 without claiming the queue or leaking a rejection"
       ],
       "flag": "handed-out-touched",
-      "family": "session-history",
-      "reason": "session-materializer (no family yet: its own state is this family's handout, the SessionHistory, handed in twice) calls the history the test made, so whether the call changed it is not recorded (C16a, C16b report)"
+      "family": "session-message-loader",
+      "reason": "engine code no family maps (send-config's capture, the session UI store) calls the SessionMessageLoader the test made, so whether the call changed it is not recorded (C16a, C16c report)"
     },
     {
-      "file": "packages/ui/src/sync/session-history.test.ts",
-      "test": "unarchive with no mounted rows materializes through the provider owner",
-      "flag": "outside-chain",
-      "family": "session-history",
-      "reason": "session-materializer (no family yet) calls the history the test made with no engine chain, so what the history did there is no step of any input (C16a, C16b report)"
-    },
-    {
-      "file": "packages/ui/src/sync/session-history.test.ts",
-      "test": "unarchive with no mounted rows materializes through the provider owner",
-      "flag": "outside-chain",
-      "family": "session-prefetch-cache",
-      "reason": "the session materializer (no family yet) drives the history and through it the loader with no engine chain, so what this family's export did there is no step of any input"
-    },
-    {
-      "file": "packages/ui/src/sync/session-history.test.ts",
-      "test": "unarchive with no mounted rows materializes through the provider owner",
-      "flag": "outside-chain",
-      "family": "message-pagination-store",
-      "reason": "the session materializer (no family yet) drives the history and through it the loader with no engine chain, so what this family's export did there is no step of any input"
-    },
-    {
-      "file": "packages/ui/src/sync/session-history.test.ts",
-      "test": "unarchive with no mounted rows materializes through the provider owner",
-      "flag": "outside-chain",
-      "family": "materialization",
-      "reason": "the session materializer (no family yet) drives the history and through it the loader with no engine chain, so what this family's export did there is no step of any input"
-    },
-    {
-      "file": "packages/ui/src/sync/session-history.test.ts",
-      "test": "unarchive with no mounted rows materializes through the provider owner",
-      "flag": "outside-chain",
-      "family": "message-fetch",
-      "reason": "the session materializer (no family yet) drives the history and through it the loader with no engine chain, so what this family's export did there is no step of any input"
-    },
-    {
-      "file": "packages/ui/src/sync/session-history.test.ts",
-      "test": "unarchive with no mounted rows materializes through the provider owner",
-      "flag": "outside-chain",
-      "family": "sanitize",
-      "reason": "the session materializer (no family yet) drives the history and through it the loader with no engine chain, so what this family's export did there is no step of any input"
-    },
-    {
-      "file": "packages/ui/src/sync/session-history.test.ts",
-      "test": "unarchive with no mounted rows materializes through the provider owner",
-      "flag": "outside-chain",
-      "family": "message-order",
-      "reason": "the session materializer (no family yet) drives the history and through it the loader with no engine chain, so what this family's export did there is no step of any input"
-    },
-    {
-      "file": "packages/ui/src/sync/session-history.test.ts",
-      "test": "unarchive with no mounted rows materializes through the provider owner",
-      "flag": "outside-chain",
-      "family": "optimistic",
-      "reason": "the session materializer (no family yet) drives the history and through it the loader with no engine chain, so what this family's export did there is no step of any input"
-    },
-    {
-      "file": "packages/ui/src/sync/session-history.test.ts",
-      "test": "unarchive with no mounted rows materializes through the provider owner",
-      "flag": "outside-chain",
-      "family": "revert-transactions",
-      "reason": "the session materializer (no family yet) drives the history and through it the loader with no engine chain, so what this family's export did there is no step of any input"
-    },
-    {
-      "file": "packages/ui/src/sync/session-history.test.ts",
-      "test": "unarchive with no mounted rows materializes through the provider owner",
-      "flag": "outside-chain",
-      "family": "notification-store",
-      "reason": "the session materializer (no family yet) drives the history and through it the loader with no engine chain, so what this family's export did there is no step of any input"
-    },
-    {
-      "file": "packages/ui/src/sync/session-history.test.ts",
-      "test": "metadata completing after delete does not republish the session",
-      "flag": "state-moved",
-      "family": "message-pagination-store",
-      "reason": "the session message loader (no family yet) runs for real inside session-history's loader port calls and moves this store's state through its entries (passed through), which is no step of this family"
+      "file": "packages/ui/src/sync/session-actions.test.ts",
+      "test": "hooks after 0 tests",
+      "flag": "port-no-line",
+      "family": "session-message-loader",
+      "reason": "the test sets the API client's getScopedSdkClient itself (the member the loader uses), which the stack cannot tell from a loader closure whose frame a tail call removed (C16c)"
     },
     {
       "file": "packages/ui/src/sync/session-history.viewed-trim.test.ts",
+      "test": "resumes below an anchor that ends a page exactly",
+      "flag": "outside-chain",
+      "family": "session-message-loader",
+      "reason": "the viewed trim drives the loader through a timer callback the recorder did not wrap, so what the loader did there is no step of any input (C16c)"
+    },
+    {
+      "file": "packages/ui/src/sync/session-message-loader.plan-selection.test.ts",
       "tests": [
-        "bounds a settled transcript and reloads the dropped history on demand",
-        "refuses to trim anything live, reverting or in flight",
-        "resumes below an anchor that ends a page exactly"
+        "a forced selected reload replaces the older-page owner before its stale error",
+        "a forced selected reload replaces the older-page owner before its stale success",
+        "caps retained authority search at 1,000 records",
+        "complete empty history is an authoritative fresh-session OFF choice",
+        "exhausted maintenance-only history remains unresolved until an explicit local choice",
+        "promotes and deduplicates an in-flight prefetch using the server's opaque older cursor",
+        "rejects an oversized authority page before materializing it",
+        "rejects same-cursor without silently restoring OFF",
+        "rejects same-records without silently restoring OFF",
+        "retrieval failure blocks new captures, preserves captured OFF, and explicit retry recovers"
       ],
-      "flag": "test-function",
-      "family": "materialization",
-      "reason": "the session message loader (no family yet) runs for real inside session-history's loader port calls and hands this export a function of its own, which no port declares (test-function)"
+      "flag": "handed-out-touched",
+      "family": "session-message-loader",
+      "reason": "engine code no family maps (send-config's capture, the session UI store) calls the SessionMessageLoader the test made, so whether the call changed it is not recorded (C16a, C16c report)"
     },
     {
-      "file": "packages/ui/src/sync/session-history.viewed-trim.test.ts",
+      "file": "packages/ui/src/sync/session-message-loader.plan-selection.test.ts",
       "tests": [
-        "bounds a settled transcript and reloads the dropped history on demand",
-        "refuses to trim anything live, reverting or in flight",
-        "resumes below an anchor that ends a page exactly"
+        "a forced selected reload replaces the older-page owner before its stale error",
+        "a forced selected reload replaces the older-page owner before its stale success",
+        "promotes and deduplicates an in-flight prefetch using the server's opaque older cursor"
       ],
-      "flag": "test-function",
-      "family": "revert-transactions",
-      "reason": "the session message loader (no family yet) runs for real inside session-history's loader port calls and hands this export a function of its own, which no port declares (test-function)"
+      "flag": "interleaved",
+      "family": "session-message-loader",
+      "reason": "two loader inputs whose continuations interleave in one microtask drain (answers that arrive together while the earlier load is still running), which no replay that gives what follows an input to that input can follow (C16c)"
     },
     {
-      "file": "packages/ui/src/sync/session-history.viewed-trim.test.ts",
+      "file": "packages/ui/src/sync/session-message-loader.plan-selection.test.ts",
       "tests": [
-        "bounds a settled transcript and reloads the dropped history on demand",
-        "refuses to trim anything live, reverting or in flight",
-        "resumes below an anchor that ends a page exactly"
+        "a forced selected reload replaces the older-page owner before its stale error",
+        "a forced selected reload replaces the older-page owner before its stale success",
+        "caps retained authority search at 1,000 records",
+        "complete empty history is an authoritative fresh-session OFF choice",
+        "discarded directory ownership cannot commit history or errors to another selection",
+        "discarded selection ownership cannot commit history or errors to another selection",
+        "discarded session ownership cannot commit history or errors to another selection",
+        "exhausted maintenance-only history remains unresolved until an explicit local choice",
+        "promotes and deduplicates an in-flight prefetch using the server's opaque older cursor",
+        "rejects an oversized authority page before materializing it",
+        "rejects same-cursor without silently restoring OFF",
+        "rejects same-records without silently restoring OFF",
+        "retrieval failure blocks new captures, preserves captured OFF, and explicit retry recovers"
+      ],
+      "flag": "port-no-line",
+      "family": "session-message-loader",
+      "reason": "the test sets the API client's getScopedSdkClient itself (the member the loader uses), which the stack cannot tell from a loader closure whose frame a tail call removed (C16c)"
+    },
+    {
+      "file": "packages/ui/src/sync/session-message-loader.test.ts",
+      "tests": [
+        "selected cold history retrieves human Plan authority beyond a maintenance-only first page",
+        "selected prefetched history retrieves human Plan authority beyond a maintenance-only first page"
       ],
       "flag": "test-function",
       "family": "session-plan-selection",
-      "reason": "the session message loader (no family yet) runs for real inside session-history's loader port calls and hands this export a function of its own, which no port declares (test-function)"
+      "reason": "the test hands the plan selection selector a function of its own, which no port declares; before C16c this case ran inside the history's loader port calls (C16c report)"
     },
     {
-      "file": "packages/ui/src/sync/session-history.viewed-trim.test.ts",
-      "test": "refuses to trim anything live, reverting or in flight",
-      "flag": "state-moved",
-      "family": "session-prefetch-cache",
-      "reason": "the session message loader (no family yet) runs for real inside session-history's loader port calls and moves this family's module state through its entries (passed through), which is no step of this family"
+      "file": "packages/ui/src/sync/session-message-loader.test.ts",
+      "test": "deduplicates callers and adaptively expands until a user boundary",
+      "flag": "interleaved",
+      "family": "session-message-loader",
+      "reason": "two loader inputs whose continuations interleave in one microtask drain (answers that arrive together while the earlier load is still running), which no replay that gives what follows an input to that input can follow (C16c)"
     },
     {
-      "file": "packages/ui/src/sync/session-history.viewed-trim.test.ts",
-      "test": "refuses to trim anything live, reverting or in flight",
-      "flag": "state-moved",
-      "family": "message-pagination-store",
-      "reason": "the session message loader (no family yet) runs for real inside session-history's loader port calls and moves this store's state through its entries (passed through), which is no step of this family"
+      "file": "packages/ui/src/sync/session-message-loader.tool-output.test.ts",
+      "test": "pages opt in, and expanding restores output by message id once",
+      "flag": "interleaved",
+      "family": "session-message-loader",
+      "reason": "two loader inputs whose continuations interleave in one microtask drain (answers that arrive together while the earlier load is still running), which no replay that gives what follows an input to that input can follow (C16c)"
+    },
+    {
+      "file": "packages/ui/src/sync/session-message-loader.tool-output.test.ts",
+      "tests": [
+        "a failed expand read leaves the row trimmed and can be retried",
+        "pages opt in, and expanding restores output by message id once"
+      ],
+      "flag": "port-collection-code",
+      "family": "session-message-loader",
+      "reason": "loadToolOutput walks the child store manager's `children` Map and calls getState on each store in it: no answer inside a Map is wrapped, so those calls would be lost (C16c)"
+    },
+    {
+      "file": "packages/ui/src/sync/session-presentation.integration.test.js",
+      "test": "real reconnect hydrates the backend snapshot and rejects a disposed/recreated directory owner",
+      "flag": "port-no-line",
+      "family": "session-message-loader",
+      "reason": "the test sets the API client's getScopedSdkClient itself (the member the loader uses), which the stack cannot tell from a loader closure whose frame a tail call removed (C16c)"
     }
   ],
   "excludedFiles": [

@@ -228,6 +228,8 @@ struct Effect {
     /// A `settled` effect (package C6): the step whose async entry settled, and how.
     step: Option<u32>,
     outcome: Option<&'static str>,
+    /// A `keys` effect (package C16c): the listed keys that hold a function.
+    functions: Option<Vec<Str>>,
 }
 
 impl Effect {
@@ -252,6 +254,7 @@ impl Effect {
             earlier: false,
             step: None,
             outcome: None,
+            functions: None,
         }
     }
 }
@@ -306,6 +309,13 @@ struct Case {
     /// The functions the test handed in that the port map makes injected ports, by object number: the port each
     /// stands for (engine-ts.mjs deliverCall: a stub's port is the injected item's name, from that step on).
     injected: HashMap<u64, Str>,
+    /// The port object each object handed in whole at an injected position stands for, by the handed-in object's
+    /// number (package C16c, engine-ts.mjs `injectedPort`): one per object the recording names, and the object
+    /// is the case's object for the recording's number (`bound`), so a second hand-over of it is the same port.
+    injected_ports: HashMap<u64, Obj>,
+    /// The keys a `keys` answer listed as holding a function, by port object (package C16c): a later read of one of
+    /// them that the group neither reads nor calls is the port function, as the recorder's get gives it.
+    listed_functions: HashMap<Str, HashSet<Str>>,
     /// What was made while no step of the case was open (what a continuation threw, uncaught).
     outside: Vec<Json>,
     /// Engine code a step handed the test, by the name later steps call it by (`<entry>#<n>`), and what a step's
@@ -635,6 +645,8 @@ impl Runner {
             bind_failures: Vec::new(),
             port_calls: 0,
             injected: HashMap::new(),
+            injected_ports: HashMap::new(),
+            listed_functions: HashMap::new(),
             outside: Vec::new(),
             names: HashMap::new(),
             entry: None,
@@ -1060,6 +1072,10 @@ impl Runner {
                                 out.push((key, value));
                             }
                         }
+                        // A `keys` effect's function keys: `{kind, port, value, functions?}` (engine-ts.mjs).
+                        if let Some(functions) = &effect.functions {
+                            out.push(("functions", Json::Array(functions.iter().map(|key| Json::String(key.clone())).collect())));
+                        }
                         Json::object(out)
                     })
                     .collect();
@@ -1284,6 +1300,39 @@ impl Host for LoadHost<'_> {
         self.answer(port)
     }
 
+    /// A module port export that is a function (a store hook, package C16c: the session message loader's load reads
+    /// `useFeatureFlagsStore.getState()`), as the module holds it; taking it is no load call.
+    fn port_function(&mut self, export: &str) -> Result<Value, Halted> {
+        let Some(name) = self.ports.get(export).cloned() else {
+            return Err(self.stop(format!(
+                "the Rust port holds {export} while its module loaded, which the port map does not give it"
+            )));
+        };
+        Ok(Value::Object(Obj::new(
+            Kind::Function {
+                name: devryan_client_engine::js::s(export),
+                port: Some(name),
+            },
+            Props::default(),
+        )))
+    }
+
+    /// `function.key` on a port function while the module loads: the port function `<port>.<key>` when the recording's
+    /// next load call is a call of it (its call is that load call); `None` (the function's own member) otherwise.
+    fn port_function_member(&mut self, port: &Str, key: &Str) -> Option<Value> {
+        let function: Str = [&port[..], &[u16::from(b'.')], &key[..]].concat().into();
+        let next = self.calls.get(self.next).and_then(|item| item.get("port")).and_then(Json::as_str);
+        (next == Some(&function)).then(|| {
+            Value::Object(Obj::new(
+                Kind::Function {
+                    name: key.clone(),
+                    port: Some(function),
+                },
+                Props::default(),
+            ))
+        })
+    }
+
     fn refuse(&mut self, detail: String) -> Halted {
         self.stop(detail)
     }
@@ -1479,6 +1528,7 @@ impl CaseHost<'_, '_> {
             earlier: false,
             step: None,
             outcome: None,
+            functions: None,
         });
         let binds = self.case.groups[group].binds.clone();
         let n = self.n;
@@ -1785,6 +1835,49 @@ impl Host for CaseHost<'_, '_> {
         Ok(Value::Object(Obj::new(Kind::Port(name), Props::default())))
     }
 
+    fn port_keys(&mut self, port: &Str) -> Result<Vec<Str>, Halted> {
+        self.require_open("a port object's keys")?;
+        // engine-ts.mjs portObjectStub ownKeys (package C16c): the group's next `keys` answer of this port.
+        let item = self.take("keys", port, None)?;
+        let value = match item.get("value") {
+            Some(tree) => self.rebuild(tree)?,
+            None => Value::Undefined,
+        };
+        let keys: Option<Vec<Str>> = match &value {
+            Value::Object(list) => {
+                let data = list.borrow();
+                match &data.kind {
+                    Kind::Array { elements, .. } => elements
+                        .present()
+                        .map(|(_, item)| match item {
+                            Value::String(key) => Some(key.clone()),
+                            _ => None,
+                        })
+                        .collect(),
+                    _ => None,
+                }
+            }
+            _ => None,
+        };
+        let Some(keys) = keys else {
+            return Err(self.halt("unplaced", format!("the keys of {} are no list of strings", String::from_utf16_lossy(port))));
+        };
+        let functions: Option<Vec<Str>> = item
+            .get("functions")
+            .map(|list| list.as_array().unwrap_or_default().iter().filter_map(|key| key.as_str().cloned()).collect());
+        self.case.listed_functions.insert(port.clone(), functions.iter().flatten().cloned().collect());
+        if !plant::on("runner-keys-unrecorded") {
+            let group = self.group;
+            let mut effect = Effect::bare("keys");
+            effect.name_key = "port";
+            effect.name = port.clone();
+            effect.value = Some(snapshot(&value));
+            effect.functions = functions;
+            self.case.groups[group].effects.push(effect);
+        }
+        Ok(keys)
+    }
+
     fn port_member(&mut self, port: &Str, key: &Str) -> Result<Value, Halted> {
         self.require_open("a port object's member")?;
         // engine-ts.mjs portObjectStub: the first unused env item from the group's next one that reads this member
@@ -1796,12 +1889,15 @@ impl Host for CaseHost<'_, '_> {
                 && item.get("port").and_then(Json::as_str) == Some(name)
                 && member.is_none_or(|member| item.get("key").and_then(Json::as_str) == Some(member))
         };
-        let called = !plant::on("runner-port-member-always-read")
-            && (group.env_next..group.env.len())
-                .filter(|at| !group.used.contains(at))
-                .map(|at| &group.env[at])
-                .find(|item| is(item, "read", port, Some(key)) || is(item, "port", &function, None))
-                .is_some_and(|item| item.text("kind").as_deref() == Some("port"));
+        let found = (group.env_next..group.env.len())
+            .filter(|at| !group.used.contains(at))
+            .map(|at| &group.env[at])
+            .find(|item| is(item, "read", port, Some(key)) || is(item, "port", &function, None))
+            .map(|item| item.text("kind").as_deref() == Some("port"));
+        // A function member a `keys` answer named, which the group neither reads nor calls (a spread's copy of it;
+        // package C16c).
+        let listed = !plant::on("runner-keys-functions-ignored") && self.case.listed_functions.get(port).is_some_and(|keys| keys.contains(key));
+        let called = !plant::on("runner-port-member-always-read") && found.unwrap_or(listed);
         if called {
             return Ok(Value::Object(Obj::new(
                 Kind::Function {
@@ -1842,6 +1938,7 @@ impl Host for CaseHost<'_, '_> {
                 earlier: false,
                 step: None,
                 outcome: None,
+                functions: None,
             });
         }
         Ok(value)
@@ -2068,6 +2165,7 @@ impl Host for CaseHost<'_, '_> {
                 earlier: false,
                 step: None,
                 outcome: None,
+                functions: None,
             });
         }
         Ok(value)
@@ -2098,6 +2196,7 @@ impl Host for CaseHost<'_, '_> {
             earlier: false,
             step: None,
             outcome: None,
+            functions: None,
         });
         let binds = if plant::on("runner-notify-state-unbound") {
             Vec::new()
@@ -2207,6 +2306,7 @@ impl Host for CaseHost<'_, '_> {
             earlier: false,
             step: None,
             outcome: None,
+            functions: None,
         });
         Ok(value)
     }
@@ -2672,7 +2772,17 @@ fn hand_in_ports(
                     );
                     return false;
                 }
-                final_list[item.arg] = Value::Object(Obj::new(Kind::Port(devryan_client_engine::js::s(item.name)), Props::default()));
+                // One port object per object the recording names (package C16c): the same object handed over again
+                // (the materializer's history, set and then cleared) is the same port, another object another port.
+                let port = match case.injected_ports.get(&holder.id()) {
+                    Some(port) if !plant::on("runner-injected-port-per-hand-over") => port.clone(),
+                    _ => {
+                        let port = Obj::new(Kind::Port(devryan_client_engine::js::s(item.name)), Props::default());
+                        case.injected_ports.insert(holder.id(), port.clone());
+                        port
+                    }
+                };
+                final_list[item.arg] = Value::Object(port);
                 continue;
             }
             if owns(&holder) {

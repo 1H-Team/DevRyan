@@ -41,6 +41,9 @@
 //! `notification-store`'s storage writes, through the load it runs against the recording's load calls
 //! (`Instance::load`). Package C16b adds `session-history` (a class over port objects: the child store manager, the
 //! loader and the SDK `getSdk` answers; its metadata promise's `.finally` an engine-dependent site, decision CD6).
+//! Package C16c adds `session-materializer` and `session-message-loader` (a class over the child store manager, the
+//! scoped SDK and the stores of other families, all port objects; a spread of a port object's state is a `keys` effect;
+//! three `.finally` sites engine-dependent).
 
 pub mod abort_guard;
 pub mod actionable_plan;
@@ -95,6 +98,8 @@ pub mod session_creation;
 pub mod session_diff_stats;
 pub mod session_failure;
 pub mod session_history;
+pub mod session_materializer;
+pub mod session_message_loader;
 pub mod session_plan_selection;
 pub mod session_prefetch_cache;
 pub mod session_recency;
@@ -612,6 +617,24 @@ pub const FAMILIES: &[Family] = &[
         ports: session_history::PORTS,
         module_state: &[],
         injected: session_history::INJECTED,
+        store: None,
+    },
+    Family {
+        name: "session-materializer",
+        exports: session_materializer::EXPORTS,
+        make: Make::Stateful(session_materializer::instance),
+        ports: &[],
+        module_state: &["owner"],
+        injected: session_materializer::INJECTED,
+        store: None,
+    },
+    Family {
+        name: "session-message-loader",
+        exports: session_message_loader::EXPORTS,
+        make: Make::Stateful(session_message_loader::instance),
+        ports: session_message_loader::PORTS,
+        module_state: &[],
+        injected: session_message_loader::INJECTED,
         store: None,
     },
     Family {

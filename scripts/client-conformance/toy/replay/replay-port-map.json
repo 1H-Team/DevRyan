@@ -1,6 +1,6 @@
 {
   "version": 1,
-  "note": "Port map of the replayer's own toy family (package C0d): a pure family whose effects come from a microtask, two port calls in one step, hidden module state, aliasing, UTF-16 text, a draft with a clock time and a random id. Package C0e adds a store and timer family: a zustand-like store with module state beside it, timeouts, a timer that sets another, an interval its own callback clears, fake timers. Package CH1 adds a family that calls its ports while its module loads: a flag, a store another family owns and a storage it writes in later steps. Package C16a adds a vanilla store in a module binding (moduleState.stores) and an atLoad port.",
+  "note": "Port map of the replayer's own toy family (package C0d): a pure family whose effects come from a microtask, two port calls in one step, hidden module state, aliasing, UTF-16 text, a draft with a clock time and a random id. Package C0e adds a store and timer family: a zustand-like store with module state beside it, timeouts, a timer that sets another, an interval its own callback clears, fake timers. Package CH1 adds a family that calls its ports while its module loads: a flag, a store another family owns and a storage it writes in later steps. Package C16a adds a vanilla store in a module binding (moduleState.stores) and an atLoad port. Package C16c adds an owner registered and cleared by identity (an injected port object handed in twice).",
   "families": [
     {
       "name": "toy-relay",
@@ -33,12 +33,13 @@
           "remembered",
           "boxes",
           "ticks",
-          "shelf"
+          "shelf",
+          "registered"
         ],
         "stores": [
           "shelf"
         ],
-        "reason": "a module Map, the boxes it handed out by name, a tick counter beside the store, which no export snapshots, and a vanilla store held in a module binding (package C16a: read through its getState, seeded with setState)"
+        "reason": "a module Map, the boxes it handed out by name, a tick counter beside the store, which no export snapshots, and a vanilla store held in a module binding (package C16a: read through its getState, seeded with setState), and the owner the caller registered (package C16c)"
       },
       "ports": [
         {
@@ -61,6 +62,24 @@
           "arg": 0,
           "name": "source",
           "reason": "the caller's source, a port object that holds weak collections of its own (package CH1)"
+        },
+        {
+          "entry": "register",
+          "arg": 0,
+          "name": "owner",
+          "reason": "the caller's owner, a port object the module keeps (package C16c)"
+        },
+        {
+          "entry": "unregister",
+          "arg": 0,
+          "name": "owner",
+          "reason": "the owner being cleared, compared by identity with the registered one: one port object per object the recording names (package C16c)"
+        },
+        {
+          "entry": "holderOf",
+          "arg": 0,
+          "name": "source",
+          "reason": "the caller's source, a port object the module hands back in a plain holder (package C16c)"
         }
       ]
     },
@@ -89,7 +108,17 @@
           "exports": [
             "counterStore"
           ],
-          "reason": "the toy store, another family's store, read while the module loads (package CH1)"
+          "reason": "the toy store, another family's store, read while the module loads (package CH1); read in a step too (package C16c): a port call answered by a port object"
+        },
+        {
+          "module": "toy-loaded-host.mjs",
+          "exports": [
+            "client"
+          ],
+          "members": [
+            "open"
+          ],
+          "reason": "a client object of which the family uses `open` alone (package C16c): the test's own use of `other` is no use of this port"
         }
       ],
       "injected": [
@@ -98,6 +127,19 @@
           "arg": 0,
           "name": "source",
           "reason": "the caller's source, whose answers are boxes the toy store handed out (package CH1)"
+        },
+        {
+          "entry": "headerVia",
+          "arg": 0,
+          "name": "api",
+          "wrapAnswers": true,
+          "reason": "the caller's api, whose answers are port objects down to a header's get (package C16c)"
+        },
+        {
+          "entry": "firstOf",
+          "arg": 0,
+          "name": "source",
+          "reason": "the caller's source, which holds a Map of functions (package C16c)"
         }
       ]
     }
