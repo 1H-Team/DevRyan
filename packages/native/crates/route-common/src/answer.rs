@@ -72,50 +72,82 @@ fn compress_portable(state: &mut [u32; 5], blocks: &[[u8; 64]]) {
 }
 
 /// Twenty groups of four rounds with SHA1C, SHA1P, SHA1M, SHA1P; the schedule four words at a time
-/// (group n + 4 = SHA1SU1(SHA1SU0(n, n + 1, n + 2), n + 3)).
+/// (group n + 4 = SHA1SU1(SHA1SU0(n, n + 1, n + 2), n + 3)). The block is loaded as four vectors with each word's
+/// bytes reversed (big-endian words), and the twenty groups are written out (`sha1_group`, its group a constant),
+/// so the round function and the schedule need no indexing at run time: about 2.7 times the throughput of the
+/// loop it replaces (BH13), which Express's ETag of a large answer made visible.
 #[cfg(all(target_arch = "aarch64", target_feature = "sha2"))]
 fn compress_arm(state: &mut [u32; 5], blocks: &[[u8; 64]]) {
-    use std::arch::aarch64::{
-        vaddq_u32, vdupq_n_u32, vgetq_lane_u32, vld1q_u32, vsha1cq_u32, vsha1h_u32, vsha1mq_u32, vsha1pq_u32, vsha1su0q_u32, vsha1su1q_u32, vst1q_u32,
-    };
+    use std::arch::aarch64::{vaddq_u32, vdupq_n_u32, vld1q_u8, vld1q_u32, vreinterpretq_u32_u8, vrev32q_u8, vst1q_u32};
     const K: [u32; 4] = [0x5a82_7999, 0x6ed9_eba1, 0x8f1b_bcdc, 0xca62_c1d6];
-    let first = [state[0], state[1], state[2], state[3]];
-    // SAFETY: the `sha2` target feature (the SHA-1 instructions) is enabled for this build (the cfg above); every
-    // load reads four u32 from a local array and the store writes four into one.
+    // SAFETY: the `sha2` target feature (the SHA-1 instructions, and NEON) is enabled for this build (the cfg
+    // above); the state loads and stores four u32 of `state`, and each block load reads sixteen bytes inside the
+    // 64-byte block (offsets 0, 16, 32 and 48).
     unsafe {
-        let mut abcd = vld1q_u32(first.as_ptr());
+        let mut abcd = vld1q_u32(state.as_ptr());
         let mut e0 = state[4];
+        let k = [vdupq_n_u32(K[0]), vdupq_n_u32(K[1]), vdupq_n_u32(K[2]), vdupq_n_u32(K[3])];
         for block in blocks {
             let (saved_abcd, saved_e) = (abcd, e0);
-            let mut msg = [vdupq_n_u32(0); 4];
-            for (group, slot) in msg.iter_mut().enumerate() {
-                let words: [u32; 4] = std::array::from_fn(|index| {
-                    let at = group * 16 + index * 4;
-                    u32::from_be_bytes([block[at], block[at + 1], block[at + 2], block[at + 3]])
-                });
-                *slot = vld1q_u32(words.as_ptr());
-            }
+            let bytes = block.as_ptr();
+            let mut msg = [
+                vreinterpretq_u32_u8(vrev32q_u8(vld1q_u8(bytes))),
+                vreinterpretq_u32_u8(vrev32q_u8(vld1q_u8(bytes.add(16)))),
+                vreinterpretq_u32_u8(vrev32q_u8(vld1q_u8(bytes.add(32)))),
+                vreinterpretq_u32_u8(vrev32q_u8(vld1q_u8(bytes.add(48)))),
+            ];
             let mut e = e0;
-            for group in 0..20 {
-                let wk = vaddq_u32(msg[group % 4], vdupq_n_u32(K[group / 5]));
-                let next_e = vsha1h_u32(vgetq_lane_u32::<0>(abcd));
-                abcd = match group / 5 {
-                    0 => vsha1cq_u32(abcd, e, wk),
-                    2 => vsha1mq_u32(abcd, e, wk),
-                    _ => vsha1pq_u32(abcd, e, wk),
-                };
-                e = next_e;
-                if group < 16 {
-                    msg[group % 4] = vsha1su1q_u32(vsha1su0q_u32(msg[group % 4], msg[(group + 1) % 4], msg[(group + 2) % 4]), msg[(group + 3) % 4]);
-                }
-            }
+            sha1_group::<0>(&mut abcd, &mut e, &mut msg, &k);
+            sha1_group::<1>(&mut abcd, &mut e, &mut msg, &k);
+            sha1_group::<2>(&mut abcd, &mut e, &mut msg, &k);
+            sha1_group::<3>(&mut abcd, &mut e, &mut msg, &k);
+            sha1_group::<4>(&mut abcd, &mut e, &mut msg, &k);
+            sha1_group::<5>(&mut abcd, &mut e, &mut msg, &k);
+            sha1_group::<6>(&mut abcd, &mut e, &mut msg, &k);
+            sha1_group::<7>(&mut abcd, &mut e, &mut msg, &k);
+            sha1_group::<8>(&mut abcd, &mut e, &mut msg, &k);
+            sha1_group::<9>(&mut abcd, &mut e, &mut msg, &k);
+            sha1_group::<10>(&mut abcd, &mut e, &mut msg, &k);
+            sha1_group::<11>(&mut abcd, &mut e, &mut msg, &k);
+            sha1_group::<12>(&mut abcd, &mut e, &mut msg, &k);
+            sha1_group::<13>(&mut abcd, &mut e, &mut msg, &k);
+            sha1_group::<14>(&mut abcd, &mut e, &mut msg, &k);
+            sha1_group::<15>(&mut abcd, &mut e, &mut msg, &k);
+            sha1_group::<16>(&mut abcd, &mut e, &mut msg, &k);
+            sha1_group::<17>(&mut abcd, &mut e, &mut msg, &k);
+            sha1_group::<18>(&mut abcd, &mut e, &mut msg, &k);
+            sha1_group::<19>(&mut abcd, &mut e, &mut msg, &k);
             abcd = vaddq_u32(abcd, saved_abcd);
             e0 = e.wrapping_add(saved_e);
         }
-        let mut out = [0u32; 4];
-        vst1q_u32(out.as_mut_ptr(), abcd);
-        state[..4].copy_from_slice(&out);
+        vst1q_u32(state.as_mut_ptr(), abcd);
         state[4] = e0;
+    }
+}
+
+/// Group `G` (four rounds) of [`compress_arm`], and the schedule's next four words while there are any to make.
+#[cfg(all(target_arch = "aarch64", target_feature = "sha2"))]
+#[inline(always)]
+fn sha1_group<const G: usize>(
+    abcd: &mut std::arch::aarch64::uint32x4_t,
+    e: &mut u32,
+    msg: &mut [std::arch::aarch64::uint32x4_t; 4],
+    k: &[std::arch::aarch64::uint32x4_t; 4],
+) {
+    use std::arch::aarch64::{vaddq_u32, vgetq_lane_u32, vsha1cq_u32, vsha1h_u32, vsha1mq_u32, vsha1pq_u32, vsha1su0q_u32, vsha1su1q_u32};
+    // SAFETY: the `sha2` target feature is enabled for this build (the cfg above); these are register operations.
+    unsafe {
+        let wk = vaddq_u32(msg[G % 4], k[G / 5]);
+        let next_e = vsha1h_u32(vgetq_lane_u32::<0>(*abcd));
+        *abcd = match G / 5 {
+            0 => vsha1cq_u32(*abcd, *e, wk),
+            2 => vsha1mq_u32(*abcd, *e, wk),
+            _ => vsha1pq_u32(*abcd, *e, wk),
+        };
+        *e = next_e;
+        if G < 16 {
+            msg[G % 4] = vsha1su1q_u32(vsha1su0q_u32(msg[G % 4], msg[(G + 1) % 4], msg[(G + 2) % 4]), msg[(G + 3) % 4]);
+        }
     }
 }
 
