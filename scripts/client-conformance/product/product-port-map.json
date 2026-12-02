@@ -302,7 +302,9 @@
         { "entry": "stopLongRunningTool", "arg": 1, "key": "getState", "name": "getState" },
         { "entry": "stopLongRunningTool", "arg": 1, "key": "isCurrent", "name": "isCurrent" },
         { "entry": "stopLongRunningTool", "arg": 1, "key": "abort", "name": "abort" }
-      ] }
+      ] },
+    { "name": "feature-flags-store", "module": "../../../packages/ui/src/stores/useFeatureFlagsStore.ts", "allExports": true, "store": "useFeatureFlagsStore",
+      "note": "The feature flag store (design §1.6; C15): a zustand store of four flags and their setters. The session message loader reads its fast-load flag and the loader's tests set it, so it is a family (its actions and the test's setState are steps) rather than a port the tests would call themselves (port-no-line)." }
   ],
   "globals": { "fetch": { "wrapAnswers": true } }
 }

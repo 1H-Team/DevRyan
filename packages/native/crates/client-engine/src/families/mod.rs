@@ -35,7 +35,8 @@
 //! adds two stores, `primary-recovery-store` (a hand-written zod schema, `JSON.stringify` bounds) and
 //! `provider-recovery-store`, the pure `synthetic` and `transient-recovery` (an injected parts reader), and two async
 //! functions over injected dependencies on the promise model, `provider-stall-recovery` (with a module port to the
-//! primary recovery store) and `long-running-tool-recovery`.
+//! primary recovery store) and `long-running-tool-recovery`. Package C15 adds the `feature-flags-store` store (the
+//! session message loader's fast-load flag); the loader and the session history are not families yet (C15 report).
 
 pub mod abort_guard;
 pub mod actionable_plan;
@@ -50,6 +51,7 @@ pub mod event_pipeline;
 pub mod event_pipeline_connection_state;
 pub mod eviction;
 pub mod execution_failure;
+pub mod feature_flags_store;
 pub mod global_sync_store;
 pub mod input_store;
 pub mod integration_ui_events;
@@ -591,6 +593,7 @@ pub const FAMILIES: &[Family] = &[
         provider_recovery_store::instance,
     ),
     pure("synthetic", synthetic::EXPORTS, synthetic::call),
+    store_family("feature-flags-store", &["useFeatureFlagsStore"], &[], &[], feature_flags_store::instance),
     Family {
         name: "transient-recovery",
         exports: transient_recovery::EXPORTS,

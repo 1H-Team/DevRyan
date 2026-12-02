@@ -383,6 +383,21 @@
       "family": "provider-stall-recovery",
       "export": "PROVIDER_TOOL_INPUT_STALL_REASON",
       "reason": "a constant: no entry can exercise it (tests read it; the module's own uses of it are inlined and judged through the entries that read it)"
+    },
+    {
+      "family": "feature-flags-store",
+      "export": "useFeatureFlagsStore.setLongTurnActivityWindowingEnabled",
+      "reason": "only mounted components read or set it (MessageList, Header, PlanView, ChatMessage), in tests that are not recorded; no recorded case calls it: a coverage gap (package C15)"
+    },
+    {
+      "family": "feature-flags-store",
+      "export": "useFeatureFlagsStore.setMessageListVirtualizationEnabled",
+      "reason": "only mounted components read or set it (MessageList, Header, PlanView, ChatMessage), in tests that are not recorded; no recorded case calls it: a coverage gap (package C15)"
+    },
+    {
+      "family": "feature-flags-store",
+      "export": "useFeatureFlagsStore.setPlanModeEnabled",
+      "reason": "only mounted components read or set it (MessageList, Header, PlanView, ChatMessage), in tests that are not recorded; no recorded case calls it: a coverage gap (package C15)"
     }
   ],
   "eventTypes": [],
@@ -3817,6 +3832,49 @@
       "flag": "outside-chain",
       "family": "provider-recovery-store",
       "reason": "this family's code runs with no step open: sync-context, which no family maps, calls the store's actions and reads it as continuations of calls it made (after an await, in event handlers), so what runs is no step of any input of this family; mapping sync-context (research file 34, C17) makes those calls steps (package C14)"
+    },
+    {
+      "file": "packages/ui/src/sync/session-history.test.ts",
+      "tests": [
+        "a failed first page is a materialization error, not a loaded page",
+        "materializes a background directory with no mounted consumer",
+        "offload during paging drops the late older page and keeps the session summary",
+        "offloading one session leaves unrelated session references unchanged",
+        "releases state and timers for only the disposed directory",
+        "timers firing after their directory retired neither recreate the store nor republish state",
+        "unarchive with no mounted rows materializes through the provider owner"
+      ],
+      "flag": "outside-chain",
+      "family": "feature-flags-store",
+      "reason": "the session message loader, which no family maps (research file 34 §1.5; C15 report: its replay needs harness work), reads the fast-load flag in its continuations (after an await of a page), so those reads run with no step open; mapping the loader makes them its port calls (package C15)"
+    },
+    {
+      "file": "packages/ui/src/sync/session-history.viewed-trim.test.ts",
+      "test": "bounds a settled transcript and reloads the dropped history on demand",
+      "flag": "outside-chain",
+      "family": "feature-flags-store",
+      "reason": "the session message loader, which no family maps (research file 34 §1.5; C15 report: its replay needs harness work), reads the fast-load flag in its continuations (after an await of a page), so those reads run with no step open; mapping the loader makes them its port calls (package C15)"
+    },
+    {
+      "file": "packages/ui/src/sync/session-message-loader.plan-selection.test.ts",
+      "tests": [
+        "a forced selected reload replaces the older-page owner before its stale error",
+        "a forced selected reload replaces the older-page owner before its stale success",
+        "caps retained authority search at 1,000 records",
+        "complete empty history is an authoritative fresh-session OFF choice",
+        "discarded directory ownership cannot commit history or errors to another selection",
+        "discarded selection ownership cannot commit history or errors to another selection",
+        "discarded session ownership cannot commit history or errors to another selection",
+        "exhausted maintenance-only history remains unresolved until an explicit local choice",
+        "promotes and deduplicates an in-flight prefetch using the server's opaque older cursor",
+        "rejects an oversized authority page before materializing it",
+        "rejects same-cursor without silently restoring OFF",
+        "rejects same-records without silently restoring OFF",
+        "retrieval failure blocks new captures, preserves captured OFF, and explicit retry recovers"
+      ],
+      "flag": "no-frame",
+      "family": "feature-flags-store",
+      "reason": "the file's beforeEach(() => useFeatureFlagsStore.getState().setSessionFastLoadEnabled(true)) is an expression body, a proper tail call with no frame, so the call could be the test's or engine code's (no-frame) (package C15)"
     }
   ],
   "excludedFiles": [
@@ -3839,6 +3897,10 @@
     {
       "file": "packages/ui/src/sync/use-sync.mounted.test.tsx",
       "reason": "its one test is unrecordable (outside-chain and global-defined for child-store: engine code runs as continuations of calls no family maps, and its DOM helper defines document and window), and two recordings of it differ by load (C0e fix round, ten recordings, half beside a CPU hog): its own real timers (React's scheduler, its waits, the history budget's 500 ms accounting timer) fire before or after its test ends by how long the test takes, so its context and the clock its steps see differ, and so do the values its container shares with no other case, which no case waiver can cover. Excluding it loses no judged case"
+    },
+    {
+      "file": "packages/ui/src/components/chat/MessageList.longTurn.test.tsx",
+      "reason": "it loads a family module only since package C15 made useFeatureFlagsStore a family, and it reaches that store only through the mounted MessageList: every one of its cases is unrecordable for feature-flags-store (global-defined:document and global-defined:window, its DOM setup), and five of them are unstable (the mounted tree's values in the case context differ between recordings, with the container's value table). Recording it would judge nothing and add only waivers; before C15 it was not recorded at all, so excluding it keeps every other family's cases as they were"
     }
   ],
   "families": [],
