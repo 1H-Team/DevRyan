@@ -71,7 +71,7 @@ const within = (promise, what) => {
   return Promise.race([promise, deadline]).finally(() => clearTimeout(timer));
 };
 /** A row's failure, with the platform and both arms' raw values. */
-const explain = (name, row) => `${name} (${process.platform} ${process.arch}): ${row.outcome}; ${row.compared} calls compared, not judged: ${row.notJudged.join(', ') || 'none'}\n${row.differences.slice(0, 12).map((difference) => `  ${difference.category} | ${difference.where} | ${JSON.stringify(difference.detail)}`).join('\n')}`;
+const explain = (name, row) => `${name} (${process.platform} ${process.arch}): ${row.outcome}; ${row.compared} calls compared, not judged: ${row.notJudged.join(', ') || 'none'}; ${row.differences.length} differences${row.differences.length > 12 ? ', the first 12' : ''}\n${row.differences.slice(0, 12).map((difference) => `  ${difference.category} | ${difference.where} | ${JSON.stringify(difference.detail)}`).join('\n')}`;
 /**
  * One cut, which must pass. On the product build a row whose calls after the
  * cut draw identifiers that reach disk is not judged (`unseeded-draws`): it

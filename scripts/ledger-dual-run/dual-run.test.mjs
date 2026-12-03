@@ -11,6 +11,7 @@
 // `node scripts/ledger-dual-run/dual-run-harness.mjs` (docs/TESTING.md).
 import assert from 'node:assert/strict';
 import { existsSync, readFileSync } from 'node:fs';
+import fs from 'node:fs/promises';
 import path from 'node:path';
 import { test } from 'node:test';
 import { createRequire } from 'node:module';
@@ -18,7 +19,7 @@ import { compareTraces, createDifferences, createMasker, lockProblems } from './
 import { createWorkspace, dualRun } from './dual-run.mjs';
 import { createIdentityMap } from './dual-run-identity.mjs';
 import { MUTANTS, buildMutant, catching } from './dual-run-mutants.mjs';
-import { PRODUCT_LIB } from './dual-run-runner.mjs';
+import { PRODUCT_LIB, applyFileStep, removedHold } from './dual-run-runner.mjs';
 import { scenarioNamed } from './dual-run-scenarios.mjs';
 import { PORTED_METHODS, gitCommands, segmentPlan, segmentReplay } from './dual-run-segments.mjs';
 import { SESSION_MUTATION_METHODS } from '../../packages/harness-runtime/lib/session-mutation-host.js';
@@ -102,6 +103,41 @@ test('a stored stamp is judged by the harness\'s own observation of the file', (
   assert.notEqual(timeline.text('{"createdAt":1001,"updatedAt":1009}'), timeline.text('{"createdAt":1009,"updatedAt":1001}'));
   assert.notEqual(timeline.text('{"createdAt":1003,"updatedAt":1003}'), timeline.text('{"createdAt":1003,"updatedAt":1004}'));
   assert.equal(timeline.text('{"createdAt":1001,"updatedAt":1009}'), timeline.text('{"createdAt":1002,"updatedAt":1008}'));
+});
+
+test('a path a script removes keeps its inode until the run ends, so no file the script creates next can take its identity', async () => {
+  // finishOwned pairs a new view path with a base file of the same dev:ino as a rename. On Linux a freed inode number is
+  // handed to the next file created, at random: segment-lease@1 failed on CI when links/new-link took src/m2/f2.js's.
+  const { workspace, stage } = await (async () => {
+    const created = createWorkspace({ owner: 'dual-run-removed-hold' });
+    const at = path.join(created.dir, 'stage');
+    await fs.mkdir(path.join(at, 'view'), { recursive: true });
+    return { workspace: created, stage: at };
+  })();
+  try {
+    const hold = removedHold(stage), file = (name) => path.join(stage, 'view', name);
+    const inode = async (target) => (await fs.lstat(target, { bigint: true })).ino;
+    const held = async () => Promise.all((await fs.readdir(hold).catch(() => [])).map((name) => inode(path.join(hold, name))));
+    await fs.writeFile(file('removed.js'), 'removed\n');
+    await fs.symlink('removed.js', file('link'));
+    await fs.writeFile(file('replaced.js'), 'replaced\n');
+    await fs.writeFile(file('source.js'), 'source\n');
+    const removed = await inode(file('removed.js')), link = await inode(file('link')), replaced = await inode(file('replaced.js'));
+    await applyFileStep({ action: 'rm', path: file('removed.js') }, { hold });
+    await applyFileStep({ action: 'rm', path: file('link') }, { hold });
+    await applyFileStep({ action: 'rm', path: file('absent.js') }, { hold });
+    await applyFileStep({ action: 'rename', path: file('source.js'), to: file('replaced.js') }, { hold });
+    assert.ok(!existsSync(file('removed.js')) && !existsSync(file('source.js')));
+    await assert.rejects(fs.lstat(file('link')), { code: 'ENOENT' });
+    assert.equal(await fs.readFile(file('replaced.js'), 'utf8'), 'source\n');
+    assert.deepEqual((await held()).sort(), [removed, link, replaced].sort(), 'every removed or replaced inode is still allocated, outside the stage');
+    // Without a hold (a caller outside a run) the step removes as before.
+    await fs.writeFile(file('plain.js'), 'plain\n');
+    await applyFileStep({ action: 'rm', path: file('plain.js') });
+    assert.ok(!existsSync(file('plain.js')));
+  } finally {
+    workspace.finish('passed');
+  }
 });
 
 test('owner.lock bytes are held to the documented format', () => {

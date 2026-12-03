@@ -312,7 +312,7 @@ export async function recordScenario({ stage, scenario, crash, audit, ids = DEFA
   };
   const fileStep = async (step) => {
     recording.steps.push({ op: 'fs', ...step, data: step.data ? step.data.toString('base64') : undefined });
-    await applyFileStep(step);
+    await applyFileStep(step, { hold: removedHold(stage) });
     observe();
   };
   try {
@@ -325,6 +325,7 @@ export async function recordScenario({ stage, scenario, crash, audit, ids = DEFA
     await flush();
   } finally {
     await arm?.close();
+    await fs.rm(removedHold(stage), { recursive: true, force: true });
   }
   observe();
   for (const record of recording.generations) record.untied = untied(record.entries);
@@ -337,12 +338,45 @@ function armCrash(crash, label) {
   if (crash?.armFile && crash.label === label) writeFileSync(crash.armFile, `${label}\n`);
 }
 
-export async function applyFileStep(step) {
+/**
+ * Where a script's file steps put what they remove (`removedHold(stage)`):
+ * beside the stage, on its file system, and outside everything a run observes.
+ * A path the script removes is moved there, not unlinked, so its inode stays
+ * allocated until the recording or replay ends. A file the ledger finds in a
+ * view at a new path with a base file's inode (`dev:ino`) is that file
+ * renamed (finishOwned's identity pairing); had the removed inode been freed,
+ * a file the script creates next could be given the same number, which ext4
+ * does at random (APFS never reuses one), and the two runs would publish
+ * different changes from the same steps: one run a deletion and a new
+ * document, the other a rename and one document fewer, every later seeded
+ * document identifier then drawn one place earlier.
+ */
+export const removedHold = (stage) => `${stage}.removed`;
+
+/** Moves `target` into `hold` (same file system); false when there is nothing to move. */
+async function holdRemoved(target, hold) {
+  await fs.mkdir(hold, { recursive: true, mode: 0o700 });
+  const parked = path.join(hold, `${(await fs.readdir(hold)).length}`);
+  try { await fs.rename(target, parked); return true; }
+  catch (cause) {
+    if (['ENOENT', 'ENOTDIR'].includes(cause.code)) return false;
+    if (cause.code !== 'EXDEV') throw cause;
+    await fs.rm(target, { recursive: true, force: true });
+    return false;
+  }
+}
+
+/** Applies one file step of a scenario; with `hold`, removed paths keep their inodes there (`removedHold`). */
+export async function applyFileStep(step, { hold } = {}) {
   switch (step.action) {
     case 'write': await fs.mkdir(path.dirname(step.path), { recursive: true }); await fs.writeFile(step.path, step.data, { flag: step.flag ?? 'w', ...(step.mode ? { mode: step.mode } : {}) }); return;
     case 'append': await fs.appendFile(step.path, step.data); return;
-    case 'rm': await fs.rm(step.path, { recursive: true, force: true }); return;
-    case 'rename': await fs.mkdir(path.dirname(step.to), { recursive: true }); await fs.rename(step.path, step.to); return;
+    case 'rm': if (hold) await holdRemoved(step.path, hold); else await fs.rm(step.path, { recursive: true, force: true }); return;
+    case 'rename':
+      await fs.mkdir(path.dirname(step.to), { recursive: true });
+      // A replaced target's inode is held like a removed path's.
+      if (hold) await fs.lstat(step.to).then((stat) => (stat.isDirectory() ? null : holdRemoved(step.to, hold)), (cause) => { if (cause.code !== 'ENOENT') throw cause; });
+      await fs.rename(step.path, step.to); return;
     case 'symlink': await fs.symlink(step.target, step.path); return;
     case 'chmod': await fs.chmod(step.path, step.mode); return;
     case 'mkdir': await fs.mkdir(step.path, { recursive: true }); return;
@@ -439,7 +473,7 @@ export async function replayRecording({ stage, recording, libDir = PRODUCT_LIB, 
         }
         case 'fs': {
           const data = step.data ? Buffer.from(step.data, 'base64') : undefined;
-          await applyFileStep({ ...step, path: identities.substituteText(step.path), to: step.to ? identities.substituteText(step.to) : undefined, data });
+          await applyFileStep({ ...step, path: identities.substituteText(step.path), to: step.to ? identities.substituteText(step.to) : undefined, data }, { hold: removedHold(stage) });
           observe();
           break;
         }
@@ -454,6 +488,7 @@ export async function replayRecording({ stage, recording, libDir = PRODUCT_LIB, 
     if (arm) {
       if (run.crashed) await arm.kill(); else await arm.close();
     }
+    await fs.rm(removedHold(stage), { recursive: true, force: true });
   }
   if (!run.crashed) observe();
   run.crashLabel = crashLabel ?? null;
