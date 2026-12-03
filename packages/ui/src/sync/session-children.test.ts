@@ -224,3 +224,46 @@ describe('session children helpers', () => {
     expect(cache.has(getSessionChildrenFetchKey('/repo/a', 'parent-a'))).toBe(false);
   });
 });
+
+describe('mergeChildSessions characterization (CT1)', () => {
+  const bare = (id: string, extra: Record<string, unknown> = {}): Session => ({
+    id,
+    slug: id,
+    projectID: 'project',
+    title: id,
+    time: { created: 1, updated: 1 },
+    ...extra,
+  } as unknown as Session);
+  const directoryOf = (sessions: Session[], id: string) =>
+    (sessions.find((entry) => entry.id === id) as (Session & { directory?: string }) | undefined)?.directory;
+
+  test('a child takes its parent session directory before the option directory', () => {
+    const parent = { ...session('parent'), directory: '/parent-dir' } as Session;
+    const merged = mergeChildSessions([parent], [bare('child', { parentID: 'parent' })], { directory: '/option-dir' });
+    expect(directoryOf(merged, 'child')).toBe('/parent-dir');
+  });
+
+  test('a child with a project worktree counts as having a directory and is not rewritten', () => {
+    const child = bare('child', { project: { worktree: '/worktree' } });
+    const merged = mergeChildSessions([session('root')], [child], { directory: '/option-dir' });
+    expect(merged.find((entry) => entry.id === 'child')).toBe(child);
+    expect(directoryOf(merged, 'child')).toBeUndefined();
+  });
+
+  test('only children with an empty id leave the list as it was', () => {
+    const sessions = [session('root')];
+    expect(mergeChildSessions(sessions, [bare('')])).toBe(sessions);
+  });
+
+  test('a merge that changes nothing returns the same list unsorted', () => {
+    const second = session('b-second');
+    const first = session('a-first');
+    const sessions = [second, first];
+    expect(mergeChildSessions(sessions, [first])).toBe(sessions);
+  });
+
+  test('merged sessions sort with localeCompare, not by code units', () => {
+    const merged = mergeChildSessions([session('ses_B')], [session('ses_a')]);
+    expect(merged.map((entry) => entry.id)).toEqual(['ses_a', 'ses_B']);
+  });
+});

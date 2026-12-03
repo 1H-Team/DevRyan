@@ -181,3 +181,33 @@ describe("isSessionTurnSettledForCompletion", () => {
     })).toBe(false)
   })
 })
+
+describe("isSessionTurnSettledForCompletion characterization (CT1)", () => {
+  const idle = { [SESSION_ID]: { type: "idle" } as SessionStatus }
+
+  test("messages hidden by a session revert are not the trailing message", () => {
+    const state = buildState({
+      session_status: idle,
+      session: [{ id: SESSION_ID, title: "s", time: { created: 1, updated: 1 }, revert: { messageID: "msg_3_user" } } as unknown as State["session"][number]],
+      message: {
+        [SESSION_ID]: [
+          userMessage(USER_ID, 1),
+          assistantMessage(PLAN_ASSISTANT_ID, 2, 3),
+          userMessage("msg_3_user", 4),
+          assistantMessage("msg_4_assistant", 5, 6),
+        ],
+      },
+      part: { [PLAN_ASSISTANT_ID]: [textPart(PLAN_ASSISTANT_ID)], msg_4_assistant: [textPart("msg_4_assistant")] },
+    })
+    expect(isSessionTurnSettledForCompletion({ sessionID: SESSION_ID, state, completedMessageId: PLAN_ASSISTANT_ID })).toBe(true)
+  })
+
+  test("the trailing assistant must be the completed message", () => {
+    const state = buildState({
+      session_status: idle,
+      part: { [PLAN_ASSISTANT_ID]: [textPart(PLAN_ASSISTANT_ID)], msg_other: [textPart("msg_other")] },
+    })
+    expect(isSessionTurnSettledForCompletion({ sessionID: SESSION_ID, state, completedMessageId: PLAN_ASSISTANT_ID })).toBe(true)
+    expect(isSessionTurnSettledForCompletion({ sessionID: SESSION_ID, state, completedMessageId: "msg_other" })).toBe(false)
+  })
+})

@@ -1,0 +1,34 @@
+[package]
+name = "devryan-plans-store"
+version = "0.1.0"
+description = "The plans route group's storage core (lib/plans/revisions.js and the helpers it imports) in Rust, on the native ledger's own lock and file-system port compiled in by path (tests only; nothing calls it yet)"
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+publish.workspace = true
+
+# The ledger's `fs.rs`, `path.rs` and `atomic.rs` are compiled into this
+# library by path (src/lib.rs). Their own unit tests need the ledger's other
+# modules and run in the ledger's workspace, so the library has no unit-test
+# target; this crate's tests are under tests/.
+[lib]
+path = "src/lib.rs"
+test = false
+doctest = false
+
+# Test-only: reads one request per line on stdin and answers one line, so
+# tests/plans-store-differential.mjs can run the same cases through the
+# JavaScript and through this crate.
+[[bin]]
+name = "plans-store-probe"
+path = "src/bin/plans-store-probe.rs"
+
+[dependencies]
+# The ledger's JavaScript strings, values and JSON (`ledger_core::js`, which
+# `atomic.rs` imports under that name; src/lib.rs aliases it).
+devryan-js-layer.workspace = true
+# The system calls `fs.rs` makes.
+libc.workspace = true
+
+[lints]
+workspace = true

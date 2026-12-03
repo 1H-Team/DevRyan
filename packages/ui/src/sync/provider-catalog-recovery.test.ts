@@ -47,3 +47,24 @@ test('global notifications refresh only global configuration, and scope changes 
   recovery.dispose(); await flush(); expect(calls).toBe(1)
   expect(recovery.handle('/repo', event())).toBe(false)
 })
+
+test('characterization (CT1): a directory of exactly 4,096 units is accepted, one more is refused', async () => {
+  const edge = `/${'a'.repeat(4_095)}`
+  let calls = 0
+  const recovery = createProviderCatalogRecovery({ directory: () => edge, loadProviders: async () => { calls++ } })
+  expect(edge.length).toBe(4_096)
+  expect(recovery.handle(edge, event(edge))).toBe(true)
+  expect(recovery.handle(`${edge}a`, event(`${edge}a`))).toBe(false)
+  await flush(); expect(calls).toBe(1); recovery.dispose()
+})
+
+test('characterization (CT1): a settled reload leaves the scope free for the next notification', async () => {
+  const calls: unknown[] = []
+  const recovery = createProviderCatalogRecovery({ directory: () => '/repo', loadProviders: async options => { calls.push(options) } })
+  expect(recovery.handle('/repo', event())).toBe(true)
+  await flush()
+  expect(recovery.handle('/repo', event())).toBe(true)
+  await flush()
+  expect(calls).toHaveLength(2)
+  recovery.dispose()
+})
