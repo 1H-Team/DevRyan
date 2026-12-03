@@ -75,7 +75,13 @@
 //! inside that call, after its effect and before it answers, each a step of
 //! its own numbered right after the step that holds it, in its group; only
 //! engine code a step handed out (a function the engine made, which runs
-//! without the unit) is called so. Their group binds are the group's.
+//! without the unit) is called so. Their group binds are the group's. A
+//! store family whose unit is re-entrant (package C21b,
+//! `StoreInstance::reentry`: its code holds no borrow of the unit across a
+//! port call) takes any input nested in its port calls, an export or a
+//! callback, as it takes a step (`deliver_store`: returns, `after`, state
+//! and change set), through another handle on the unit while the outer
+//! call still runs.
 //!
 //! Load calls (package C16a, engine-ts.mjs `loadAnswer`): a family whose port reproduces its module's load
 //! (`Instance::loads_through_ports`) runs that load when the unit opens, its port calls (and the calls of the port
@@ -94,8 +100,8 @@
 //! did not set or cleared (`fired-unknown-timer`), a settle of a call the
 //! case did not make (`settled-unknown-call`), and a `get`, a `new` of
 //! anything but a class export, an input nested in a port call that needs the
-//! unit (an export, an entry with injected ports, any of a store family) or is
-//! no call (the step halts `unplaced`, which the replayer counts as
+//! unit (an export, an entry with injected ports, any of a store family whose
+//! unit is not re-entrant) or is no call (the step halts `unplaced`, which the replayer counts as
 //! inconclusive, never as reproduced).
 
 use std::collections::{HashMap, HashSet, VecDeque};
@@ -355,6 +361,9 @@ struct Case {
     gives: HashMap<u64, usize>,
     /// How many promise answers the case made (the answers' numbers).
     answers: u64,
+    /// Another handle on a re-entrant store unit (package C21b, `StoreInstance::reentry`): an input nested in one of
+    /// its port calls is delivered to the unit through it, while the outer step's call is still running.
+    reentry: Option<Box<dyn StoreInstance>>,
 }
 
 struct Unit {
@@ -666,6 +675,7 @@ impl Runner {
             immediates: HashMap::new(),
             gives: HashMap::new(),
             answers: 0,
+            reentry: unit.instance.store().and_then(|store| store.reentry()),
         });
         unit.cases += 1;
         Answer::Ok(vec![("between", Json::Array(Vec::new()))])
@@ -1264,8 +1274,14 @@ impl Host for LoadHost<'_> {
         Err(self.stop(format!("a draw of {source} while the module loaded, which no recording answers")))
     }
 
+    /// A port object whose member the module calls while it loads (package C21: `sessionEvents.onGitRefreshHint(...)`):
+    /// the port itself, its member read answered by `port_member` (the next load call or none).
     fn port_object(&mut self, export: &str) -> Result<Value, Halted> {
-        Err(self.stop(format!("the port object {export} while the module loaded")))
+        let name = self.ports.get(export).cloned().filter(|_| !plant::on("runner-load-port-object-refused"));
+        let Some(name) = name else {
+            return Err(self.stop(format!("the port object {export} while the module loaded")));
+        };
+        Ok(Value::Object(Obj::new(Kind::Port(name), Props::default())))
     }
 
     fn port_member(&mut self, port: &Str, key: &Str) -> Result<Value, Halted> {
@@ -1617,7 +1633,8 @@ impl CaseHost<'_, '_> {
     /// of its own in the open step's group, numbered right after the step that holds it (package C7). Only engine code
     /// a step handed out (a function this engine made, which runs without the unit) is called so; an export, a
     /// function the unit keeps, an entry with injected ports or another kind of input needs the unit, which a port
-    /// call cannot reach, and halts the case `unplaced`.
+    /// call cannot reach, and halts the case `unplaced`, unless the unit is a re-entrant store unit (package C21b,
+    /// `nested_call`).
     fn deliver_nested(&mut self, call: i64, jobs: &mut Jobs) -> Result<(), Halted> {
         let Some(outer) = self.case.records.iter().position(|record| record.n == self.n) else {
             return Ok(());
@@ -1696,6 +1713,17 @@ impl CaseHost<'_, '_> {
     /// A nested input's synchronous part: a call of engine code a step handed out, by its name.
     fn nested_call(&mut self, index: usize, jobs: &mut Jobs) -> Result<(), Halted> {
         let n = self.n;
+        // A re-entrant store unit (package C21b): the nested input is delivered to the unit as any step of a store
+        // family is (its returns, `after`, state and change set), through another handle on it, while the outer
+        // call still runs.
+        if let Some(mut store) = self.case.reentry.as_ref().and_then(|store| store.reentry()) {
+            deliver_store(self.names.family, &mut *store, self.names, self.case, jobs, index);
+            if plant::on("runner-nested-store-unstated") {
+                self.case.records[index].state = None;
+                self.case.records[index].state_changes = None;
+            }
+            return if self.case.halt.is_some() { Err(Halted) } else { Ok(()) };
+        }
         let given = self.case.records[index].given.clone();
         let kind = given.text("kind").unwrap_or_default();
         let entry = given.text("entry").unwrap_or_default();
@@ -2607,8 +2635,8 @@ fn deliver(
         deliver_timer(instance, names, case, jobs, index);
         return;
     }
-    if instance.store().is_some() {
-        deliver_store(family, instance, names, case, jobs, index);
+    if let Some(store) = instance.store() {
+        deliver_store(family, store, names, case, jobs, index);
         return;
     }
     if kind == "callback" {
@@ -3235,16 +3263,19 @@ fn member_or_method(holder: &Value, key: &str, methods: &mut dyn FnMut(&Obj, &st
 /// Delivers a member of a delivery to a store family: a call of what its entry names (engine-ts.mjs `deliverCall`)
 /// or of engine code the test was handed (`callback`, engine-ts.mjs `deliverCallback`), with the state and change set
 /// after its synchronous part.
-fn deliver_store(family: &'static Family, instance: &mut dyn Instance, names: &Names<'_>, case: &mut Case, jobs: &mut Jobs, index: usize) {
+///
+/// An input nested in one of the unit's port calls comes here too (package C21b, `CaseHost::nested_call`), through
+/// another handle on a re-entrant unit (`Case::reentry`): a unit that is not re-entrant cannot be reached from inside
+/// its own port call, and a step with nested inputs halts `unplaced` there.
+fn deliver_store(family: &'static Family, store: &mut dyn StoreInstance, names: &Names<'_>, case: &mut Case, jobs: &mut Jobs, index: usize) {
     let n = case.records[index].n;
     let halt = |case: &mut Case, check: &'static str, detail: String| {
         case.halt.get_or_insert(Halt { step: Some(n), check, detail });
     };
-    let Some(store) = instance.store() else { return };
     let given = case.records[index].given.clone();
     let kind = given.text("kind").unwrap_or_default();
     let group = case.records[index].group.unwrap_or(0);
-    if !case.records[index].during.is_empty() {
+    if !case.records[index].during.is_empty() && case.reentry.is_none() {
         // A store family's nested inputs call back into its store (the unit's code, which a port call cannot reach).
         halt(
             case,

@@ -1780,6 +1780,11 @@ pub const PLANTS: &[Plant] = &[
     ),
     plant("runner-nested-binds-unpooled", "runner", "the group binds of nested inputs are not the group's"),
     plant(
+        "runner-nested-store-unstated",
+        "runner",
+        "an input nested in a re-entrant store unit's port call reports no state and no change set",
+    ),
+    plant(
         "ep-legacy-type-kept",
         "event-pipeline",
         "an openchamber:* event type is not canonicalised to devryan:*",
@@ -3861,6 +3866,11 @@ pub const PLANTS: &[Plant] = &[
         "pcu-clear-new-state",
         "provider-context-usage-store",
         "clearing with nothing to drop sets a new state",
+    ),
+    plant(
+        "runner-load-port-object-refused",
+        "runner",
+        "a port object the module calls a member of while it loads is refused",
     ),
 ];
 

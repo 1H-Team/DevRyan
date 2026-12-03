@@ -130,6 +130,14 @@ impl Core {
         Value::Object(made)
     }
 
+    /// An arrow function the module hands out (`Callable::Handed`, package C21: a returned `() => {}`, a timer's
+    /// callback), which JavaScript names `""`; `name` is what the family runs it as.
+    pub fn hand_out_anonymous(&mut self, name: &'static str, captures: Vec<Value>) -> Value {
+        let made = function("");
+        self.functions.insert(made.id(), (made.clone(), Callable::Handed(name, captures)));
+        Value::Object(made)
+    }
+
     /// A function the module hands a port while it loads (package C21: a listener it subscribes), named by the label
     /// the recorder gives it (`<port>:<arg>#load<n>`), so a later callback input that names it calls this one; the
     /// family runs it as `Callable::Handed(name, [])`. JavaScript names such an arrow function `""`.
@@ -201,8 +209,19 @@ impl Core {
 
     /// `setState(partial, replace)` with `partial` already applied (`nextState`).
     pub fn set(&mut self, ctx: &mut Ctx<'_>, next: Value, replace: &Value) -> Js<()> {
-        if same_value(&next, &self.state) && !crate::plant::on("store-set-same-notifies") {
+        let Some(previous) = self.commit(next, replace)? else {
             return Ok(());
+        };
+        let listeners = self.listeners_in_order();
+        let state = self.state.clone();
+        notify_each(ctx, listeners, &previous, &mut |_: &mut Ctx<'_>| Ok(state.clone()))
+    }
+
+    /// `setState`'s state change without its notification: `None` when `nextState` is the state (`Object.is`), else
+    /// the previous state (package C21b: a re-entrant unit notifies with no borrow of it held, `set_detached`).
+    fn commit(&mut self, next: Value, replace: &Value) -> Js<Option<Value>> {
+        if same_value(&next, &self.state) && !crate::plant::on("store-set-same-notifies") {
+            return Ok(None);
         }
         let previous = self.state.clone();
         let whole = if replace.is_nullish() {
@@ -215,7 +234,7 @@ impl Core {
         } else {
             Value::Object(assign(&previous, &next)?)
         };
-        self.notify(ctx, &previous)
+        Ok(Some(previous))
     }
 
     /// `setState(updater)` where the updater is the module's own (`set((s) => ...)`).
@@ -224,35 +243,13 @@ impl Core {
         self.set(ctx, next, &Value::Undefined)
     }
 
-    /// `listeners.forEach((listener) => listener(state, previousState))`: the engine's own first, then the test's.
-    fn notify(&mut self, ctx: &mut Ctx<'_>, previous: &Value) -> Js<()> {
+    /// The listeners a notification calls, in the order it calls them (the Set's, taken when it starts).
+    fn listeners_in_order(&self) -> Vec<Listener> {
         let mut listeners = self.listeners.clone();
         if crate::plant::on("store-listeners-reversed") {
             listeners.reverse();
         }
-        for listener in listeners {
-            let state = self.state.clone();
-            match listener {
-                Listener::Engine => {
-                    if crate::plant::on("store-notify-skipped") {
-                        continue;
-                    }
-                    let shown = if crate::plant::on("store-notify-previous-is-state") {
-                        state.clone()
-                    } else {
-                        previous.clone()
-                    };
-                    ctx.notify(&state, &shown)?;
-                    if crate::plant::on("store-notify-doubled") {
-                        ctx.notify(&state, &shown)?;
-                    }
-                }
-                Listener::Test(function) => {
-                    ctx.call(&function, &[state, previous.clone()], "listener")?;
-                }
-            }
-        }
-        Ok(())
+        listeners
     }
 
     /// A seed's `setState(state, true)`: the state replaced, no notification (the engine's listener is silent and
@@ -312,6 +309,34 @@ impl Core {
             _ => Ok(Value::Undefined),
         }
     }
+}
+
+/// `listeners.forEach((listener) => listener(state, previousState))`: the engine's own first, then the test's; `state`
+/// reads the store's state at each call, as the module's `state` binding is read at each.
+fn notify_each(ctx: &mut Ctx<'_>, listeners: Vec<Listener>, previous: &Value, state: &mut dyn FnMut(&mut Ctx<'_>) -> Js) -> Js<()> {
+    for listener in listeners {
+        let state = state(ctx)?;
+        match listener {
+            Listener::Engine => {
+                if crate::plant::on("store-notify-skipped") {
+                    continue;
+                }
+                let shown = if crate::plant::on("store-notify-previous-is-state") {
+                    state.clone()
+                } else {
+                    previous.clone()
+                };
+                ctx.notify(&state, &shown)?;
+                if crate::plant::on("store-notify-doubled") {
+                    ctx.notify(&state, &shown)?;
+                }
+            }
+            Listener::Test(function) => {
+                ctx.call(&function, &[state, previous.clone()], "listener")?;
+            }
+        }
+    }
+    Ok(())
 }
 
 /// `Object.is(left, right)`.
@@ -378,6 +403,14 @@ pub trait StoreFamily: Sized + 'static {
     }
     /// A shared unit's family gets its handle once the unit loaded (`Shared`, package C19); other families ignore it.
     fn bind(&mut self, _handle: Handle<Self>) {}
+    /// Whether the family's code runs re-entrantly (package C21b): a `Shared` unit then calls `run_detached` with no
+    /// borrow of the unit held, and the family's code borrows it only between port calls, so a test that calls back
+    /// into the module from inside a port call (an input nested in it) reaches the same unit.
+    const REENTRANT: bool = false;
+    /// An action, export or handed-out closure of a re-entrant family (`REENTRANT`), given the unit's handle.
+    fn run_detached(_handle: &Handle<Self>, ctx: &mut Ctx<'_>, _callable: &Callable, _args: &[Value]) -> Js {
+        Err(ctx.refuse("a re-entrant call of a family whose code borrows its unit across port calls".into()))
+    }
 }
 
 /// A unit of a store family: the module's bindings and its store.
@@ -441,6 +474,11 @@ pub trait StoreInstance {
     fn owns(&self, function: &Obj) -> bool;
     /// The function the module handed a port while it loaded, by the recorder's label (package C21).
     fn load_callback(&self, label: &[u16]) -> Option<Obj>;
+    /// Another handle on this same unit, for an input nested in one of its port calls (package C21b): `Some` only for
+    /// a unit whose code holds no borrow of it across a port call (`StoreFamily::REENTRANT` on a `Shared` unit).
+    fn reentry(&self) -> Option<Box<dyn StoreInstance>> {
+        None
+    }
     /// A seed: the `let` bindings assigned from `module` (its own members), then the store's state replaced by
     /// `store` (its functions the module's own where the live state has one: engine-ts.mjs `keepLive`), silently.
     fn seed(&mut self, store: Option<Value>, module: Option<Value>);
@@ -534,6 +572,14 @@ impl<F: StoreFamily> Shared<F> {
     }
 }
 
+impl<F: StoreFamily> Shared<F> {
+    /// The module's load-time port calls (`StoreFamily::loaded`, package C21: a shared unit's module loads through its
+    /// ports too).
+    pub fn loaded(&mut self, ctx: &mut Ctx<'_>) -> Js<()> {
+        F::loaded(&mut self.0.borrow_mut(), ctx)
+    }
+}
+
 /// Runs `run` on the unit a job's handle names; a unit gone or taken halts the case.
 pub fn with_unit<F: StoreFamily, T>(ctx: &mut Ctx<'_>, handle: &Handle<F>, run: impl FnOnce(&mut Unit<F>, &mut Ctx<'_>) -> Js<T>) -> Js<T> {
     let Some(unit) = handle.upgrade() else {
@@ -563,11 +609,21 @@ impl<F: StoreFamily> StoreInstance for Shared<F> {
     }
 
     fn invoke(&mut self, ctx: &mut Ctx<'_>, function: &Obj, args: &[Value]) -> Option<Js> {
-        Unit::invoke(&mut self.0.borrow_mut(), ctx, function, args)
+        if F::REENTRANT {
+            return invoke_detached(&self.0, ctx, function, args);
+        }
+        let Ok(mut unit) = self.0.try_borrow_mut() else {
+            return Some(Err(ctx.refuse("a call into a unit that is running another call".into())));
+        };
+        Unit::invoke(&mut unit, ctx, function, args)
     }
 
     fn test_listeners(&self) -> usize {
         self.0.borrow().core.test_listeners()
+    }
+
+    fn reentry(&self) -> Option<Box<dyn StoreInstance>> {
+        F::REENTRANT.then(|| Box::new(Shared(self.0.clone())) as Box<dyn StoreInstance>)
     }
 
     fn owns(&self, function: &Obj) -> bool {
@@ -581,6 +637,70 @@ impl<F: StoreFamily> StoreInstance for Shared<F> {
     fn seed(&mut self, store: Option<Value>, module: Option<Value>) {
         StoreInstance::seed(&mut *self.0.borrow_mut(), store, module);
     }
+}
+
+/// A call of a function a re-entrant unit's module made (package C21b), with no borrow of the unit held across a
+/// port call: the store's API borrows it only to read or commit its state (a test's updater and listeners are called
+/// with none held, `set_detached`), the family's own code gets the handle (`StoreFamily::run_detached`). `None` for a
+/// function the module did not make.
+fn invoke_detached<F: StoreFamily>(cell: &Rc<RefCell<Unit<F>>>, ctx: &mut Ctx<'_>, function: &Obj, args: &[Value]) -> Option<Js> {
+    let callable = match cell.try_borrow() {
+        Ok(unit) => unit.core.callable(function)?,
+        Err(_) => return Some(Err(ctx.refuse("a call into a unit that is running another call".into()))),
+    };
+    let handle = Rc::downgrade(cell);
+    Some(match &callable {
+        Callable::Hook => Err(ctx.refuse("a call of the store's React hook, which the Rust runner does not render".into())),
+        Callable::Api(_) if F::PERSISTED => Err(ctx.refuse("the persist middleware on a re-entrant unit, which no family has".into())),
+        Callable::Api(name) => api_detached(ctx, &handle, name, args),
+        Callable::Unsubscribe(listener) => with_unit(ctx, &handle, |unit, _| Ok(Value::Bool(unit.core.unsubscribe(listener)))),
+        Callable::Action(_) | Callable::Export(_) | Callable::Handed(..) => F::run_detached(&handle, ctx, &callable, args),
+    })
+}
+
+/// A call of the store's API on a re-entrant unit (`Core::api` with no borrow held while the test's updater runs).
+fn api_detached<F: StoreFamily>(ctx: &mut Ctx<'_>, handle: &Handle<F>, name: &str, args: &[Value]) -> Js {
+    let first = args.first().cloned().unwrap_or(Value::Undefined);
+    match name {
+        "setState" => {
+            let replace = args.get(1).cloned().unwrap_or(Value::Undefined);
+            // `typeof partial === "function"`: the test's updater (a port, `updater`), called with the state.
+            let next = if matches!(&first, Value::Object(object) if object.is_function()) {
+                let state = detached_state(ctx, handle)?;
+                ctx.call(&first, &[state], "partial")?
+            } else {
+                first
+            };
+            set_detached(ctx, handle, next, &replace)?;
+            Ok(Value::Undefined)
+        }
+        _ => with_unit(ctx, handle, |unit, ctx| unit.core.api(ctx, name, args)),
+    }
+}
+
+/// `getState()` of a re-entrant unit.
+pub fn detached_state<F: StoreFamily>(ctx: &mut Ctx<'_>, handle: &Handle<F>) -> Js {
+    with_unit(ctx, handle, |unit, _| Ok(unit.core.state()))
+}
+
+/// `setState(nextState, replace)` on a re-entrant unit (package C21b): the state committed under a borrow, the
+/// listeners called with none held (each call reads the state then, as zustand's loop reads its `state` binding).
+pub fn set_detached<F: StoreFamily>(ctx: &mut Ctx<'_>, handle: &Handle<F>, next: Value, replace: &Value) -> Js<()> {
+    let committed = with_unit(ctx, handle, |unit, _| {
+        Ok(unit.core.commit(next, replace)?.map(|previous| (previous, unit.core.listeners_in_order())))
+    })?;
+    let Some((previous, listeners)) = committed else {
+        return Ok(());
+    };
+    notify_each(ctx, listeners, &previous, &mut |ctx: &mut Ctx<'_>| detached_state(ctx, handle))
+}
+
+/// `set((state) => ...)` with the module's own updater on a re-entrant unit (`Core::update`; the updater makes no
+/// port call).
+pub fn update_detached<F: StoreFamily>(ctx: &mut Ctx<'_>, handle: &Handle<F>, updater: impl FnOnce(&Value) -> Js) -> Js<()> {
+    let state = detached_state(ctx, handle)?;
+    let next = updater(&state)?;
+    set_detached(ctx, handle, next, &Value::Undefined)
 }
 
 /// engine-ts.mjs `keepLive`: a member that is a function where the live state has a function is the live one (the

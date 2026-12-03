@@ -243,6 +243,14 @@ impl<F: store::StoreFamily> Instance for store::Shared<F> {
     fn owns(&self, function: &crate::js::Obj) -> bool {
         store::StoreInstance::owns(self, function)
     }
+
+    fn loads_through_ports(&self) -> bool {
+        F::LOADS_THROUGH_PORTS
+    }
+
+    fn load(&mut self, ctx: &mut Ctx<'_>) -> Js<()> {
+        self.loaded(ctx)
+    }
 }
 
 /// A call of a family that keeps no module state.
