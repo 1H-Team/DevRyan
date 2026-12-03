@@ -4,7 +4,7 @@
 // each case uses what it took.
 import { describe, expect, test } from 'bun:test';
 import { client, hostFailure, openStore, signal } from './toy-loaded-host.mjs';
-import { classify, copyState, countNow, finishVia, firstOf, homeNow, loadedGlobals, startRead, headerVia, labelVia, openVia, otherVia, recall, remember, saveVia, sizeVia } from './toy-loaded.mjs';
+import { classify, copyState, countNow, finishVia, firstOf, homeNow, loadedGlobals, peerNow, startRead, headerVia, labelVia, openVia, otherVia, recall, remember, saveVia, sizeVia } from './toy-loaded.mjs';
 import { boxHook, counterStore, makeBox } from './toy-store.mjs';
 
 describe('toy loaded', () => {
@@ -91,5 +91,9 @@ describe('toy loaded', () => {
     expect(saveVia(saver, 'first')).toBe('first');
     expect(await finishVia(saver, 'second')).toBe('second');
     expect(saved).toEqual(['first', 'second']);
+  });
+
+  test('what a module the family imports read of its client port while it loaded is that module\'s, answered by the real client (package C23)', () => {
+    expect(peerNow()).toBe('other');
   });
 });

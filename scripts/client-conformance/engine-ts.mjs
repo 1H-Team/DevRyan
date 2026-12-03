@@ -43,6 +43,7 @@ const realProcess = process;
 const realClearImmediate = clearImmediate;
 const realQueueMicrotask = queueMicrotask;
 const { apply, construct, ownKeys, get: reflectGet, getOwnPropertyDescriptor } = Reflect;
+const FunctionBind = Function.prototype.bind;
 const { defineProperty, getPrototypeOf, create, keys: objectKeys } = Object;
 const hasOwn = (object, key) => Object.prototype.hasOwnProperty.call(object, key);
 const isArray = Array.isArray;
@@ -657,6 +658,15 @@ function workerThread() {
           if (!methods.has(key)) methods.set(key, { [key]: function (...args) { return callPort(`${name}.${key}`, args); } }[key]);
           return methods.get(key);
         }
+        // A member another module reads while the family's imports load, before its own body starts (package C23: the
+        // directory store a port module imports sets the API client's directory): that module's, answered by the real
+        // object as a port function called then is (callPort), and noted; a method is bound to the real object.
+        if (!unit.open && !unit.bodyLoading && portRealObjects.has(name)) {
+          noteOutside(`read ${name}.${key} while the family's imports loaded (answered by the module itself)`);
+          const real = portRealObjects.get(name);
+          const found = reflectGet(real, key);
+          return typeof found === 'function' ? apply(FunctionBind, found, [real]) : found;
+        }
         if (!current || !kase) { noteOutside(`read ${name}.${key}`); return undefined; }
         const items = current.cg.env;
         let found = null;
@@ -849,7 +859,7 @@ function workerThread() {
         // An object with behaviour (an API client, an event bus) is a port object, as the recorder wraps it (C0f): its
         // reads and calls answer from the step; data (a client id the module drew as it loaded) is the value the
         // recording's module exported (`load.portData`), never what this engine's load made of it.
-        if (portLikeValue(value) || answerLikeValue(value)) return portObjectStub(name);
+        if (portLikeValue(value) || answerLikeValue(value)) { portRealObjects.set(name, value); return portObjectStub(name); }
         unit.portObjects.push(name);
         if (unit.load?.portData && hasOwn(unit.load.portData, name)) return decode(unit.load.portData[name]);
         return value;
@@ -886,6 +896,8 @@ function workerThread() {
   }
   // A module port's stub: one per port, made when its module loads; it answers from the open step.
   const portReal = new RealMap(); // a module port's name -> the real export (what the module reads while it loads)
+  // A module port's object's name -> the real export (package C23): what the family's imports read of it while they load.
+  const portRealObjects = new RealMap();
   const functionStubFor = (name, functionName) => portFunctionStub(name, functionName);
   // The recorder's rule for an answer with behaviour (its portLike), on a live value.
   const DATA_PROTOTYPES = [RealMap, RealSet, RealDate, RegExp, RealError, ArrayBuffer, getPrototypeOf(RealUint8Array), RealPromise, RealWeakMap, WeakSet].map((constructor) => constructor.prototype);

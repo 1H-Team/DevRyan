@@ -15,9 +15,12 @@
 // async function (flagged interleaved). Package C22 adds reads of `window` and
 // `process` while the module loads (load reads), one of `process` in a step
 // (flagged process-read), and an answer settled when its call returned,
-// before an async entry the test calls right after it.
+// before an async entry the test calls right after it. Package C23 adds a
+// module it imports that reads a member of its client port while it loads,
+// before the toy's own body starts.
 // Product code never imports it.
 import { client, HostError, onSignal, openStore, readFlag } from './toy-loaded-host.mjs';
+import { peerAtLoad } from './toy-loaded-peer.mjs';
 import { counterStore, memoOf } from './toy-store.mjs';
 
 const fastAtLoad = readFlag('fast');
@@ -135,4 +138,9 @@ export function saveVia(saver, value) {
 export async function finishVia(saver, value) {
   void saver.save(value);
   return value;
+}
+
+/** What the module it imports read of the client port while it loaded (package C23): the real client's answer. */
+export function peerNow() {
+  return peerAtLoad;
 }
