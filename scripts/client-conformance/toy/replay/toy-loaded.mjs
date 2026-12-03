@@ -17,9 +17,10 @@
 // (flagged process-read), and an answer settled when its call returned,
 // before an async entry the test calls right after it. Package C23 adds a
 // module it imports that reads a member of its client port while it loads,
-// before the toy's own body starts.
+// before the toy's own body starts, and a Map of stores a port answers (listed
+// with `collections`), whose entries' getState it calls.
 // Product code never imports it.
-import { client, HostError, onSignal, openStore, readFlag } from './toy-loaded-host.mjs';
+import { childStores, client, HostError, onSignal, openStore, readFlag } from './toy-loaded-host.mjs';
 import { peerAtLoad } from './toy-loaded-peer.mjs';
 import { counterStore, memoOf } from './toy-store.mjs';
 
@@ -143,4 +144,11 @@ export async function finishVia(saver, value) {
 /** What the module it imports read of the client port while it loaded (package C23): the real client's answer. */
 export function peerNow() {
   return peerAtLoad;
+}
+
+/** Sums the counts of the stores a port answers in a Map (package C23): each entry's getState is a port call. */
+export function totalOf() {
+  let total = 0;
+  for (const store of childStores().children.values()) total += store.getState().count;
+  return total;
 }

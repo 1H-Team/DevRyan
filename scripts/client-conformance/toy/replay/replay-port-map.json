@@ -149,6 +149,14 @@
             "HostError"
           ],
           "reason": "an error class of the port module (package C21): classify tests a value against it with instanceof, a port call of its Symbol.hasInstance"
+        },
+        {
+          "module": "toy-loaded-host.mjs",
+          "exports": [
+            "childStores"
+          ],
+          "collections": true,
+          "reason": "stores by directory in a Map, each with a getState the family calls (package C23): with collections, each entry is a port object and its getState a port call"
         }
       ],
       "injected": [

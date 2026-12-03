@@ -1260,7 +1260,7 @@ const portFunctions = new RealWeakMap(); // target -> Map(name -> wrapper)
  * an export of a module the test mocked (the mock-module layer), whose calls
  * with no engine chain record nothing (see there).
  */
-function portFunction(name, target, { thisArg, wrapAnswers = false, families = null, mocked = false, loadFamilies = null, plainAnswers = false, realTransport = false, atLoad = null } = {}) {
+function portFunction(name, target, { thisArg, wrapAnswers = false, families = null, mocked = false, loadFamilies = null, plainAnswers = false, realTransport = false, atLoad = null, collections = false } = {}) {
   let byName = apply(WeakMapGet, portFunctions, [target]);
   if (!byName) { byName = new RealMap(); apply(WeakMapSet, portFunctions, [target, byName]); }
   const cacheKey = thisArg === undefined ? name : null;
@@ -1365,7 +1365,13 @@ function portFunction(name, target, { thisArg, wrapAnswers = false, families = n
     // contents as data, it reads and calls them through the port, and those reads and calls are effects (package C0e).
     // A port whose answer is data by its nature (a store updater's next state, which carries the store's actions) never answers a port object.
     if (!plainAnswers && (isNew || portLike(result) || (wrapAnswers && answerLike(result)))) {
-      const answered = portObject(`${name}#${effect.call}`, result, { wrapAnswers });
+      const answered = portObject(`${name}#${effect.call}`, result, { wrapAnswers, collections });
+      guard('port', () => { effect.answer = ref(answered); });
+      return answered;
+    }
+    // A port listed with `collections` (package C23): an answer holding a function in a Map or a Set is a port too.
+    if (!plainAnswers && collections && guard('port', () => collectionCode(result), false)) {
+      const answered = collectionAnswer(`${name}#${effect.call}`, result, { families, wrapAnswers, mocked, loadFamilies });
       guard('port', () => { effect.answer = ref(answered); });
       return answered;
     }
@@ -1410,6 +1416,33 @@ function collectionCode(value, depth = 3, inCollection = false) {
   return false;
 }
 
+const collectionCopies = new RealWeakMap(); // a Map or a Set a `collections` port answered -> the copy the engine is given
+/**
+ * What a port listed with `collections` answers for `value`, which holds a function inside a Map or a Set (package
+ * C23): a Map or a Set is a copy (one per collection, so its identity holds across reads) whose entries with behaviour
+ * are ports named `<name>[<index>]` by their place (a function a port function, an object with behaviour or holding a
+ * collection of functions a port object), the rest as they are; any other object is a port object, whose member reads
+ * answer its collections the same way. What the engine then calls there is an effect with an answer.
+ */
+function collectionAnswer(name, value, options) {
+  const isMap = apply(isPrototypeOf, RealMap.prototype, [value]);
+  if (!isMap && !apply(isPrototypeOf, RealSet.prototype, [value])) return portObject(name, value, { ...options, collections: true });
+  if (apply(WeakMapHas, collectionCopies, [value])) return apply(WeakMapGet, collectionCopies, [value]);
+  let index = 0;
+  const port = (entry) => {
+    const at = `${name}[${index}]`;
+    index += 1;
+    if (typeof entry === 'function') return apply(WeakMapHas, portNames, [entry]) ? entry : portFunction(at, entry, { ...options, collections: true });
+    if (portLike(entry) || collectionCode(entry)) return portObject(at, entry, { ...options, collections: true });
+    return entry;
+  };
+  const copy = isMap ? new RealMap() : new RealSet();
+  if (isMap) apply(MapForEach, value, [(entry, key) => { apply(MapSet, copy, [key, port(entry)]); }]);
+  else apply(SetForEach, value, [(entry) => { apply(SetAdd, copy, [port(entry)]); }]);
+  apply(WeakMapSet, collectionCopies, [value, copy]);
+  return copy;
+}
+
 // Reads the runtime makes on its own (an await's thenable check, iteration and conversion protocols) are not inputs.
 const IMPLICIT_READS = new RealSet(['then']);
 const portObjects = new RealWeakMap(); // target -> proxy
@@ -1434,7 +1467,7 @@ function answerLike(value, depth = ANSWER_DEPTH) {
 }
 
 /** An object with behaviour handed to or answered to the engine: method calls are effects, data reads are inputs. */
-function portObject(name, target, { families = null, wrapAnswers = false, mocked = false, loadFamilies = null, scope = null } = {}) {
+function portObject(name, target, { families = null, wrapAnswers = false, mocked = false, loadFamilies = null, scope = null, collections = false } = {}) {
   if (apply(WeakMapHas, portObjects, [target])) return apply(WeakMapGet, portObjects, [target]);
   const methods = new RealMap();
   // A port listed with `members` by some of its families (package C16c): the families a member is a port of are those
@@ -1465,10 +1498,12 @@ function portObject(name, target, { families = null, wrapAnswers = false, mocked
       const keyFamilies = familiesOf(key);
       if (typeof value === 'function') {
         let byValue = apply(MapGet, methods, [key]);
-        if (!byValue || byValue.value !== value) { byValue = { value, wrapper: portFunction(`${name}.${String(key)}`, value, { thisArg: object, families: keyFamilies, wrapAnswers, mocked, loadFamilies }) }; apply(MapSet, methods, [key, byValue]); }
+        if (!byValue || byValue.value !== value) { byValue = { value, wrapper: portFunction(`${name}.${String(key)}`, value, { thisArg: object, families: keyFamilies, wrapAnswers, mocked, loadFamilies, collections }) }; apply(MapSet, methods, [key, byValue]); }
         return byValue.wrapper;
       }
-      const answer = typeof key === 'string' && (portLike(value) || (wrapAnswers && answerLike(value))) ? portObject(`${name}.${key}`, value, { families: keyFamilies, wrapAnswers, mocked, loadFamilies }) : value;
+      let answer = typeof key === 'string' && (portLike(value) || (wrapAnswers && answerLike(value))) ? portObject(`${name}.${key}`, value, { families: keyFamilies, wrapAnswers, mocked, loadFamilies, collections }) : value;
+      // A port listed with `collections` (package C23): a member holding a function in a Map or a Set is answered as a port.
+      if (collections && answer === value && typeof key === 'string' && guard('port.read', () => collectionCode(value), false)) answer = collectionAnswer(`${name}.${key}`, value, { families: keyFamilies, wrapAnswers, mocked, loadFamilies });
       if (typeof key === 'string' && !apply(SetHas, IMPLICIT_READS, [key])) {
         const store = storeNow();
         const origin = originOf(store);
@@ -2418,9 +2453,9 @@ if (portMap) {
         const spec = { ...entry.spec, injected: apply(MapGet, injectedByEntry, [`${entry.family}:${exportName}`]) };
         return wrapEntry(entry.family, spec, exportName, value, crossing);
       }
-      if (port && typeof value === 'function') return portFunction(port.name, value, { families: crossing.families, wrapAnswers: crossing.wrapAnswers, atLoad: new RealSet(port.atLoad ?? []) });
+      if (port && typeof value === 'function') return portFunction(port.name, value, { families: crossing.families, wrapAnswers: crossing.wrapAnswers, atLoad: new RealSet(port.atLoad ?? []), collections: port.collections === true });
       // A namespace of methods (syncDebug: { pipeline: { flush } }) has behaviour one level down: a port object too (C0f).
-      if (port && (portLike(value) || answerLike(value))) return portObject(port.name, value, { families: crossing.families, wrapAnswers: crossing.wrapAnswers, scope: port.members ?? null });
+      if (port && (portLike(value) || answerLike(value))) return portObject(port.name, value, { families: crossing.families, wrapAnswers: crossing.wrapAnswers, scope: port.members ?? null, collections: port.collections === true });
       // A port export that is data (a client id the module drew when it loaded) is an input of every case: its value
       // as the module exported it is written with the recording (`portData`), so a replay's module gets that very value
       // (package C0f). The module's own load is no step, so nothing else of it is recorded.
@@ -2470,10 +2505,10 @@ if (layers.has('mock-module')) {
   const specifierOf = new RealMap(); // a mocked module's port name -> the specifier the test mocked it by
   // The families that list a mocked module's export as a port (package C22): a call of it while one of them loads is
   // that family's load call.
-  const portFamiliesOf = (name, key) => guard('mock.module', () => {
-    const port = portMap?.modules.get(realpathSync(Bun.resolveSync(String(specifierOf.get(name) ?? ''), path.dirname(Bun.main))))?.ports.get(key);
-    return port ? new RealSet(port.families) : null;
-  }, null);
+  const mockedPortOf = (name, key) => guard('mock.module', () => portMap?.modules.get(realpathSync(Bun.resolveSync(String(specifierOf.get(name) ?? ''), path.dirname(Bun.main))))?.ports.get(key) ?? null, null);
+  const portFamiliesOf = (name, key) => { const port = mockedPortOf(name, key); return port ? new RealSet(port.families) : null; };
+  // A mocked export of a port listed with `collections` (package C23) answers its collections of functions as ports too.
+  const collectionsOf = (name, key) => mockedPortOf(name, key)?.collections === true;
   const wrapExports = (name, exports) => {
     if (exports === null || typeof exports !== 'object') return exports;
     return guard('mock.module', () => {
@@ -2483,8 +2518,8 @@ if (layers.has('mock-module')) {
         if (!descriptor) continue;
         if (hasOwn(descriptor, 'value') && typeof key === 'string') {
           const value = descriptor.value;
-          if (typeof value === 'function') descriptor.value = portFunction(`${name}#${key}`, value, { mocked: true, loadFamilies: portFamiliesOf(name, key) });
-          else if (portLike(value)) descriptor.value = portObject(`${name}#${key}`, value, { mocked: true, loadFamilies: portFamiliesOf(name, key) });
+          if (typeof value === 'function') descriptor.value = portFunction(`${name}#${key}`, value, { mocked: true, loadFamilies: portFamiliesOf(name, key), collections: collectionsOf(name, key) });
+          else if (portLike(value)) descriptor.value = portObject(`${name}#${key}`, value, { mocked: true, loadFamilies: portFamiliesOf(name, key), collections: collectionsOf(name, key) });
           // A data export of a mocked port module is the mock's (package C0f): the module that imports it after the mock
           // gets that value, so it is the recording's `portData` for the port (the last mock wins, as for mock.module).
           else guard('port.data', () => {

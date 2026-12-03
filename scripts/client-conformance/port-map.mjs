@@ -31,6 +31,12 @@
 //     // "members": ["getScopedSdkClient"] on a port of an object export (package C16c): the members the family uses;
 //     // the test's own use of another member is no use of this family's port (no outside-chain, no port-no-line for
 //     // it), and the family's engine reading another member flags its case `port-member-unlisted`. It needs a reason.
+//     // "collections": true on a port (package C23): what it answers (a call's value, a member read of a port object it
+//     // answered) that holds a function inside a Map or a Set is a port too: a plain object holding one is answered as a
+//     // port object, and a Map or a Set read from it as a copy whose entries with behaviour are port objects (a function a
+//     // port function), named `<port>[<index>]` by the entry's place, so what the engine calls there is an effect with an
+//     // answer (the sync refs' child stores by directory, each with its getState). Without it such a read flags the case
+//     // `port-collection-code`. Every family that lists the export must agree. It needs a reason.
 //     "injected": [{ "entry": "connect", "arg": 0, "name": "sdk" },       // an object handed in is a port
 //                  { "entry": "connect", "arg": 1, "key": "onEvent", "name": "onEvent" },
 //                  { "entry": "Manager", "member": "configure", "arg": 0, "key": "onEvict", "name": "onEvict" }],
@@ -59,7 +65,7 @@ const FAMILY_KEYS = new Set(['name', 'module', 'entries', 'state', 'store', 'mod
 /** The globals a family may read while its module loads as load calls (package C22): `window` (a DOM global) and `process`. */
 export const LOAD_GLOBALS = new Set(['window', 'process']);
 const ENTRY_KEYS = new Set(['export', 'draft', 'returns', 'reason']);
-const PORT_KEYS = new Set(['module', 'exports', 'wrapAnswers', 'atLoad', 'members', 'reason']);
+const PORT_KEYS = new Set(['module', 'exports', 'wrapAnswers', 'atLoad', 'members', 'collections', 'reason']);
 const INLINE_KEYS = new Set(['export', 'reason']);
 const INJECTED_KEYS = new Set(['entry', 'member', 'arg', 'key', 'name', 'wrapAnswers', 'onlyFunction', 'plainAnswers', 'reason']);
 const GLOBAL_PORTS = new Set(['fetch', 'WebSocket', 'EventSource', 'localStorage', 'sessionStorage', 'document', 'window', 'crypto', 'performance']);
@@ -167,16 +173,19 @@ export function loadPortMap(file, { root } = {}) {
       if (port.atLoad === true && (typeof port.reason !== 'string' || !port.reason.trim())) fail(file, `${where} port ${portIndex}: an atLoad port needs a reason (why the module calls it only while it loads)`);
       if (port.members !== undefined && (!Array.isArray(port.members) || port.members.length === 0 || port.members.some((member) => typeof member !== 'string' || !member))) fail(file, `${where} port ${portIndex}: members must be a list of member names`);
       if (port.members !== undefined && (typeof port.reason !== 'string' || !port.reason.trim())) fail(file, `${where} port ${portIndex}: a port with members needs a reason (why the family uses only those)`);
+      if (port.collections !== undefined && port.collections !== true) fail(file, `${where} port ${portIndex}: collections must be true when given (its answers' Maps and Sets of functions are ports)`);
+      if (port.collections === true && (typeof port.reason !== 'string' || !port.reason.trim())) fail(file, `${where} port ${portIndex}: a port with collections needs a reason (what collection of functions it answers)`);
       const portTarget = moduleEntry(portPath);
       for (const name of port.exports) {
         if (typeof name !== 'string' || !name) fail(file, `${where} port ${portIndex}: export names must be strings`);
-        if (!portTarget.ports.has(name)) portTarget.ports.set(name, { name: `module:${rel(portPath)}#${name}`, families: [], wrapAnswers: port.wrapAnswers === true, atLoad: [] });
+        if (!portTarget.ports.has(name)) portTarget.ports.set(name, { name: `module:${rel(portPath)}#${name}`, families: [], wrapAnswers: port.wrapAnswers === true, collections: port.collections === true, atLoad: [] });
         const entry = portTarget.ports.get(name);
         if (entry.families.includes(family.name)) fail(file, `${where}: port ${name} is listed twice`);
         if (port.atLoad === true) entry.atLoad.push(family.name);
         if (port.members !== undefined) { entry.members ??= {}; entry.members[family.name] = [...port.members]; }
         // One wrapper serves every family that lists the port, so they must agree on how its answers are seen.
         if (entry.wrapAnswers !== (port.wrapAnswers === true)) fail(file, `${where}: port ${name} is listed with another wrapAnswers by another family`);
+        if (entry.collections !== (port.collections === true)) fail(file, `${where}: port ${name} is listed with another collections by another family`);
         entry.families.push(family.name);
       }
     }

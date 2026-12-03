@@ -49,3 +49,11 @@ export class HostError extends Error {
 export function hostFailure(status) {
   return new HostError('restart', status);
 }
+
+/**
+ * Stores by directory (package C23), as the sync refs answer the child stores: a Map whose entries are objects with a
+ * getState. The toy family's port lists it with `collections`, so each entry is a port object and getState a port call.
+ */
+export function childStores() {
+  return { children: new Map([['/a', { getState: () => ({ count: 1 }) }], ['/b', { getState: () => ({ count: 2 }) }]]) };
+}

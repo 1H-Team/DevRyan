@@ -73,8 +73,9 @@ export const TOY_CLOSURE_COUNTS = Object.freeze({
   // answer settled when its call returned, before an async entry the test calls right after (its first reaction before
   // the entry's settled one).
   // Package C23: a load-call toy case of what a module the family imports read of its client port while it loaded (before
-  // the family's own body; answered by the real client).
-  own: { cases: 64, reproduced: 55, different: 1, inconclusive: 0, unrecordable: 8, 'no-reference': 0, 'not-replayable': 0 },
+  // the family's own body; answered by the real client), and two of the stores a port listed with `collections` answers
+  // in a Map (the real port, and the port mocked), each entry a port object whose getState is a port call.
+  own: { cases: 66, reproduced: 57, different: 1, inconclusive: 0, unrecordable: 8, 'no-reference': 0, 'not-replayable': 0 },
 });
 /** Families the toy closure must report as not replayable yet, by name. */
 export const TOY_NOT_REPLAYABLE = Object.freeze(['toy-gate', 'toy-guard', 'toy-sched', 'toy-timers']);
@@ -313,6 +314,8 @@ export const REPLAYER_PLANTS = Object.freeze([
   { name: 'c22-load-port-code-recorded', origin: 'C22', file: 'recorder.mjs', anchor: '    if (!engine && loadPortDepth > 0) return invoke(args);\n', replacement: '', fails: 'closure', check: 'toy-loaded' },
   { name: 'c22-together-answer-waits', origin: 'C22', file: ET, anchor: "before.given.kind !== 'settle' && !settledBefore)", replacement: "before.given.kind !== 'settle')", fails: 'closure', check: 'toy-loaded' },
   { name: 'c23-imports-member-read-unanswered', origin: 'C23', file: ET, anchor: "        if (!unit.open && !unit.bodyLoading && portRealObjects.has(name)) {", replacement: '        if (false) {', fails: 'closure', check: 'toy-loaded' },
+  { name: 'c23-collection-answer-unported', origin: 'C23', file: 'recorder.mjs', anchor: '    if (!plainAnswers && collections && guard(', replacement: '    if (false && collections && guard(', fails: 'closure', check: 'toy-loaded' },
+  { name: 'c23-collection-entries-unported', origin: 'C23', file: 'recorder.mjs', anchor: "    if (portLike(entry) || collectionCode(entry)) return portObject(at, entry, { ...options, collections: true });\n", replacement: '', fails: 'closure', check: 'toy-loaded' },
   { name: 'ch1-load-port-object-unlisted', origin: 'CH1', file: 'recorder.mjs', anchor: 'answered = portObject(`${name}#load${count}`, result, { families, wrapAnswers }); }', replacement: 'answered = portObject(`${name}#load${count}`, result, { wrapAnswers }); }', fails: 'closure', check: 'toy-loaded' },
 ]);
 /** The replayer plants the per-push self-test runs: those its cheap parts (compare, judge) catch, and one each of the closure and the engines. */
