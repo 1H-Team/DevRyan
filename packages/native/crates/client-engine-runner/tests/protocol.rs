@@ -48,8 +48,8 @@ fn hello_names_protocol_5_and_the_families_it_implements() {
     assert!(families.contains(&Json::str("model-context-capacity")) && families.contains(&Json::str("context-usage")));
     assert!(families.contains(&Json::str("provider-context-usage-store")));
     assert!(families.contains(&Json::str("session-tree-changes-store")));
-    assert!(families.contains(&Json::str("directory-store")));
-    assert_eq!(families.len(), 84, "the 83 families of the port map and the toy");
+    assert!(families.contains(&Json::str("directory-store")) && families.contains(&Json::str("permission-store")));
+    assert_eq!(families.len(), 85, "the 84 families of the port map and the toy");
     assert_eq!(lines[1], r#"{"id":2,"ok":true}"#);
 }
 
@@ -2772,4 +2772,142 @@ fn an_answer_settled_at_its_call_before_an_input_that_came_together_after_it_ope
         Some(Json::Number(15.0)),
         "goHome's own settings write's answer opens with it"
     );
+}
+
+// ------------------------------------------------------------------ package C23: the permission store
+
+const PERMISSION_PORTS: &str = r#"[{"export":"getSafeStorage","name":"module:s#getSafeStorage"},{"export":"getAllSyncSessions","name":"module:r#getAllSyncSessions"},{"export":"getSyncChildStores","name":"module:r#getSyncChildStores"},{"export":"opencodeClient","name":"module:o#opencodeClient"},{"export":"respondToPermission","name":"module:a#respondToPermission"},{"export":"useSessionUIStore","name":"module:u#useSessionUIStore"},{"export":"sessionEvents","name":"module:e#sessionEvents"}]"#;
+
+fn open_permissions() -> String {
+    let load = r#"[{"port":"module:s#getSafeStorage","args":[],"answer":{"$dr":"port","name":"module:s#getSafeStorage#load1"}},{"port":"module:s#getSafeStorage#load1.getItem","args":["permission-store"],"answer":null},{"port":"module:e#sessionEvents.onRootSessionCreated","args":[{"$dr":"function","name":"","port":"module:packages/ui/src/lib/sessionEvents.ts#sessionEvents.onRootSessionCreated:0#load1"}],"answer":{"$dr":"function","name":""}}]"#;
+    format!(
+        r#"{{"id":1,"op":"open","unit":1,"family":{{"name":"permission-store","module":"/x/p.ts","state":null,"store":"usePermissionStore","moduleState":{{"bindings":["autoAcceptMirrorTailBySession"]}},"entries":[],"injected":[{{"entry":"usePermissionStore.setState","arg":0,"name":"updater","onlyFunction":true}},{{"entry":"usePermissionStore.subscribe","arg":0,"name":"subscriber","perStep":true,"onlyFunction":true}},{{"entry":"usePermissionStore.subscribe","arg":1,"name":"subscriber.listener","perStep":true,"onlyFunction":true}}],"injectedNames":[],"wrapAnswers":["fetch"],"ports":{PERMISSION_PORTS},"unordered":[]}},"load":{{"calls":{load}}},"plants":[]}}"#
+    )
+}
+
+/// A step whose env answers the given port calls (`env`: the env items, JSON).
+fn permission_step(id: u32, input: &str, env: &str) -> String {
+    format!(r#"{{"id":{id},"op":"step","unit":1,"step":{{"input":{input},"env":{env},"bind":[]}}}}"#)
+}
+
+const FETCH_READ: &str = r#"{"kind":"read","port":"globalThis","key":"fetch","value":{"$dr":"function","name":"","port":"fetch"}}"#;
+
+#[test]
+fn a_session_s_mirror_requests_wait_for_the_one_before_and_only_the_last_stays_its_tail() {
+    // Two disables of one session: the second's request waits for the first's (no fetch in its step), goes out when
+    // the first settles, and stays the session's tail after the first's finally ran.
+    let set = |id: u32, sessions_call: u32, write_call: u32, fetch: Option<u32>| {
+        let mut env = vec![
+            format!(r#"{{"kind":"port","port":"module:r#getAllSyncSessions","call":{sessions_call},"answer":[]}}"#),
+            format!(r#"{{"kind":"port","port":"module:s#getSafeStorage#load1.setItem","call":{write_call},"answer":{{"$dr":"undefined"}}}}"#),
+        ];
+        if let Some(call) = fetch {
+            env.push(FETCH_READ.into());
+            env.push(format!(r#"{{"kind":"port","port":"fetch","call":{call},"answer":{{"$dr":"promise"}}}}"#));
+        }
+        permission_step(
+            id,
+            r#"{"kind":"call","entry":"usePermissionStore.setSessionAutoAccept","args":["a",false],"now":1}"#,
+            &format!("[{}]", env.join(",")),
+        )
+    };
+    let settle_first = permission_step(
+        5,
+        r#"{"kind":"settle","port":"fetch","call":3,"outcome":"fulfilled","value":null,"now":1}"#,
+        &format!(r#"[{FETCH_READ},{{"kind":"port","port":"fetch","call":6,"answer":{{"$dr":"promise"}}}}]"#),
+    );
+    let lines = run(&[
+        &open_permissions(),
+        r#"{"id":2,"op":"case","unit":1}"#,
+        &set(3, 1, 2, Some(3)),
+        &set(4, 4, 5, None),
+        &settle_first,
+        r#"{"id":6,"op":"end","unit":1}"#,
+    ]);
+    assert_eq!(answer(&lines[0]).get("ok"), Some(&Json::Bool(true)), "{}", lines[0]);
+    let replayed = replayed_of(&lines[5]);
+    assert_eq!(replayed.get("halt"), Some(&Json::Null), "{}", lines[5]);
+    let ports = |group: usize| -> Vec<String> {
+        effects_in(&replayed, group)
+            .iter()
+            .filter(|effect| {
+                effect
+                    .get("kind")
+                    .and_then(Json::as_str)
+                    .is_some_and(|kind| kind[..] == *devryan_client_engine::js::s("port"))
+            })
+            .map(|effect| text(effect.get("port").unwrap()))
+            .collect()
+    };
+    assert_eq!(
+        ports(1),
+        [r#""module:r#getAllSyncSessions""#, r#""module:s#getSafeStorage#load1.setItem""#],
+        "{}",
+        lines[5]
+    );
+    assert_eq!(ports(2), [r#""fetch""#], "{}", lines[5]);
+    let tails = text(replayed.get("end").and_then(|end| end.get("module")).unwrap());
+    assert!(tails.contains(r#""entries":[["a""#), "the second request is the session's tail: {tails}");
+}
+
+#[test]
+fn enabling_answers_the_pending_permissions_of_the_stores_a_port_s_map_holds_once_each() {
+    // getSyncChildStores answers a port object whose children Map holds a port (a `collections` port's answer):
+    // its getState is called and the permission it lists answered "once".
+    let env = [
+        r#"{"kind":"port","port":"module:r#getAllSyncSessions","call":1,"answer":[]}"#,
+        r#"{"kind":"port","port":"module:s#getSafeStorage#load1.setItem","call":2,"answer":{"$dr":"undefined"}}"#,
+        FETCH_READ,
+        r#"{"kind":"port","port":"fetch","call":3,"answer":{"$dr":"promise"}}"#,
+        r#"{"kind":"port","port":"module:u#useSessionUIStore.getState","call":4,"answer":{"$dr":"port","name":"module:u#useSessionUIStore.getState#4"}}"#,
+        r#"{"kind":"port","port":"module:u#useSessionUIStore.getState#4.getDirectoryForSession","call":5,"answer":null}"#,
+        r#"{"kind":"port","port":"module:o#opencodeClient.getDirectory","call":6,"answer":" /repo "}"#,
+        r#"{"kind":"port","port":"module:u#useSessionUIStore.getState","call":7,"answer":{"$dr":"port","name":"module:u#useSessionUIStore.getState#7"}}"#,
+        r#"{"kind":"port","port":"module:u#useSessionUIStore.getState#7.getDirectoryForSession","call":8,"answer":null}"#,
+        r#"{"kind":"port","port":"module:r#getSyncChildStores","call":9,"answer":{"$dr":"port","name":"module:r#getSyncChildStores#9"}}"#,
+        r#"{"kind":"read","port":"module:r#getSyncChildStores#9","key":"children","value":{"$dr":"map","entries":[["/repo",{"$dr":"port","name":"module:r#getSyncChildStores#9.children[0]"}]]}}"#,
+        r#"{"kind":"port","port":"module:r#getSyncChildStores#9.children[0].getState","call":10,"answer":{"permission":{"a":[{"id":"p1"}]}}}"#,
+        r#"{"kind":"port","port":"module:o#opencodeClient.listPendingPermissions","call":11,"answer":{"$dr":"promise"}}"#,
+    ];
+    let enable = permission_step(
+        3,
+        r#"{"kind":"call","entry":"usePermissionStore.setSessionAutoAccept","args":["a",true],"now":1}"#,
+        &format!("[{}]", env.join(",")),
+    );
+    let listed = permission_step(
+        4,
+        r#"{"kind":"settle","port":"module:o#opencodeClient.listPendingPermissions","call":11,"outcome":"fulfilled","value":[],"now":1}"#,
+        r#"[{"kind":"port","port":"module:a#respondToPermission","call":12,"answer":{"$dr":"promise"}}]"#,
+    );
+    let lines = run(&[
+        &open_permissions(),
+        r#"{"id":2,"op":"case","unit":1}"#,
+        &enable,
+        &listed,
+        r#"{"id":5,"op":"end","unit":1}"#,
+    ]);
+    let replayed = replayed_of(&lines[4]);
+    assert_eq!(replayed.get("halt"), Some(&Json::Null), "{}", lines[4]);
+    let replies: Vec<Json> = effects_in(&replayed, 1)
+        .into_iter()
+        .filter(|effect| effect.get("port").map(text).as_deref() == Some(r#""module:a#respondToPermission""#))
+        .collect();
+    assert_eq!(replies.len(), 1, "{}", lines[4]);
+    assert_eq!(text(replies[0].get("args").unwrap()), r#"["a","p1","once"]"#);
+}
+
+#[test]
+fn a_stored_copy_with_an_enabled_session_is_refused_at_load_since_its_rehydration_would_fetch() {
+    // The merge coerces a stored 1 to true; the rehydration callback then mirrors that session to the server while the
+    // module loads, a fetch no recording holds: the open is refused. A stored 0 coerces to false and loads.
+    for (stored, refused) in [(1, true), (0, false)] {
+        let copy = format!(r#"{{"state":{{"autoAccept":{{"a":{stored}}},"defaultAutoAccept":false}},"version":0}}"#);
+        let open = open_permissions().replace(
+            r#""args":["permission-store"],"answer":null"#,
+            &format!(r#""args":["permission-store"],"answer":{}"#, text(&Json::str(&copy))),
+        );
+        let lines = run(&[&open]);
+        let ok = answer(&lines[0]).get("ok") == Some(&Json::Bool(true));
+        assert_eq!(ok, !refused, "stored {stored}: {}", lines[0]);
+    }
 }

@@ -397,7 +397,14 @@ fn fill(target: &Obj, node: &Json, bound: &mut HashMap<i64, Obj>, local: &mut Ha
                     .as_array()
                     .filter(|pair| pair.len() == 2)
                     .ok_or_else(|| RebuildError("a map entry that is no pair".into()))?;
-                made.push((visit(&pair[0], bound, local)?, visit(&pair[1], bound, local)?));
+                let mut value = visit(&pair[1], bound, local)?;
+                if devryan_client_engine::plant::on("runner-map-port-entry-plain")
+                    && matches!(&value, Value::Object(object) if matches!(object.borrow().kind, Kind::Port(_)))
+                {
+                    // The planted difference: a port held in a Map (a `collections` port's answer) arrives as a plain object.
+                    value = Value::Object(Obj::new(Kind::Object(Proto::Object), Props::default()));
+                }
+                made.push((visit(&pair[0], bound, local)?, value));
             }
             // A later entry of the same key replaces the value in the first one's place, as Map.prototype.set.
             let mut unique: Vec<(Value, Value)> = Vec::with_capacity(made.len());

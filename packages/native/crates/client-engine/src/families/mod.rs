@@ -56,6 +56,9 @@
 //! awaiting another async function).
 //! Package C22 adds `directory-store` (reads of globals while the module loads, each a load read of the recording's; a
 //! window or a process read in a step refused).
+//! Package C23 adds `permission-store` (a stored copy hydrated through the store's own `merge` while the module loads,
+//! judged as the first case's entry state; the global `fetch` of the server mirror; the directory stores in a Map a
+//! port answered, each a port).
 
 pub mod abort_guard;
 pub mod actionable_plan;
@@ -90,6 +93,7 @@ pub mod objective_verification_store;
 pub mod optimistic;
 pub mod part_delta;
 pub mod pending_part_deltas;
+pub mod permission_store;
 pub mod persist;
 pub mod plan_completion_detection;
 pub mod plan_idle_settlement;
@@ -833,6 +837,13 @@ pub const FAMILIES: &[Family] = &[
         directory_store::PORTS,
         &["cachedHomeDirectory"],
         directory_store::instance,
+    ),
+    store_family(
+        "permission-store",
+        &["usePermissionStore"],
+        permission_store::PORTS,
+        &["autoAcceptMirrorTailBySession"],
+        permission_store::instance,
     ),
     Family {
         name: "transient-recovery",
