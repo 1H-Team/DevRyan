@@ -951,6 +951,11 @@ pub const PLANTS: &[Plant] = &[
     plant("sfs-archived-not-pruned", "session-folders-store", "an archived scope keeps its empty folders"),
     plant("sfs-last-folder-wins", "session-folders-store", "a session's folder is the last that lists it"),
     plant(
+        "runner-load-callback-unresolved",
+        "runner",
+        "a callback input naming a function the module handed a port while it loaded is not resolved to it",
+    ),
+    plant(
         "runner-seeded-handle-not-earlier",
         "runner",
         "a timer handle a seed restores is not an earlier case's",

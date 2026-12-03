@@ -64,7 +64,9 @@ export const TOY_CLOSURE_COUNTS = Object.freeze({
   // store in a crossing (one case of each family).
   // Package C19: a test whose host call starts a promise job of the toy store that writes it with no step open (the
   // toy store's case unrecordable, flagged on its own line) and that calls the toy relay itself (recorded).
-  own: { cases: 56, reproduced: 49, different: 1, inconclusive: 0, unrecordable: 6, 'no-reference': 0, 'not-replayable': 0 },
+  // Package C21: a load-call toy case of a listener the module subscribed while it loaded, called back from outside (a
+  // callback input naming the load call's argument), and one of an `instanceof` of a port module's class.
+  own: { cases: 58, reproduced: 51, different: 1, inconclusive: 0, unrecordable: 6, 'no-reference': 0, 'not-replayable': 0 },
 });
 /** Families the toy closure must report as not replayable yet, by name. */
 export const TOY_NOT_REPLAYABLE = Object.freeze(['toy-gate', 'toy-guard', 'toy-sched', 'toy-timers']);
@@ -290,6 +292,9 @@ export const REPLAYER_PLANTS = Object.freeze([
   { name: 'c18-seeded-timer-handle-not-earlier', origin: 'C18', file: ET, anchor: "&& !timerHandles.has(value)) timerHandles.set(value, { owner: EARLIER_CASE, id: 0 });", replacement: "&& false) timerHandles.set(value, { owner: EARLIER_CASE, id: 0 });", fails: 'closure', check: 'toy-store' },
   { name: 'c18-crossing-argument-keys-charged-to-caller', origin: 'C18', file: 'recorder.mjs', anchor: "  if (step) guard('entry', () => als.run({ kind: 'harness' }, () => watchSignals(family, kase, args)));", replacement: "  if (step) guard('entry', () => watchSignals(family, kase, args));", fails: 'closure', check: 'toy-loaded' },
   { name: 'c19-passthrough-job-flags-case', origin: 'C19', file: 'recorder.mjs', anchor: "if (inherited !== undefined && inherited.kind === 'passthrough' && inherited.timer !== true) { for", replacement: 'if (false) { for', fails: 'closure', check: 'toy-store' },
+  { name: 'c21-port-class-instanceof-unanswered', origin: 'C21', file: ET, anchor: "const member = typeof key === 'string' ? key : key === RealSymbol.hasInstance ? 'Symbol(Symbol.hasInstance)' : null;", replacement: "const member = typeof key === 'string' ? key : null;", fails: 'closure', check: 'toy-loaded' },
+  { name: 'c21-load-callback-not-the-engine-function', origin: 'C21', file: ET, anchor: '    if (port !== null && port !== undefined && unit.loadCallbacks.has(port)) return unit.loadCallbacks.get(port);\n', replacement: '', fails: 'closure', check: 'toy-loaded' },
+  { name: 'c21-load-callback-unwrapped', origin: 'C21', file: 'recorder.mjs', anchor: '    return callbackFor(family, `${name}:${index}`, arg, null);', replacement: '    return arg;', fails: 'closure', check: 'toy-loaded' },
   { name: 'ch1-load-port-object-unlisted', origin: 'CH1', file: 'recorder.mjs', anchor: 'answered = portObject(`${name}#load${count}`, result, { families, wrapAnswers }); }', replacement: 'answered = portObject(`${name}#load${count}`, result, { wrapAnswers }); }', fails: 'closure', check: 'toy-loaded' },
 ]);
 /** The replayer plants the per-push self-test runs: those its cheap parts (compare, judge) catch, and one each of the closure and the engines. */

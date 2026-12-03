@@ -22,3 +22,30 @@ export const client = {
   open(name) { return `open:${name}`; },
   other() { return 'other'; },
 };
+
+/**
+ * A listener registry (package C21): the toy family subscribes one while its module loads, as the session tree changes
+ * store subscribes to the git refresh hints; `signal` calls it back from outside any engine chain.
+ */
+const listeners = new Set();
+export function onSignal(listener) {
+  listeners.add(listener);
+  return () => { listeners.delete(listener); };
+}
+export function signal(value) {
+  for (const listener of listeners) listener(value);
+}
+
+/** An error class of the port module (package C21): the toy family tests a value with `instanceof` against it. */
+export class HostError extends Error {
+  constructor(message, status) {
+    super(message);
+    this.name = 'HostError';
+    this.status = status;
+  }
+}
+
+/** A HostError made inside the port module (no use of the family's port by the test). */
+export function hostFailure(status) {
+  return new HostError('restart', status);
+}

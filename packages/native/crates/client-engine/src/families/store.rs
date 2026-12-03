@@ -130,6 +130,29 @@ impl Core {
         Value::Object(made)
     }
 
+    /// A function the module hands a port while it loads (package C21: a listener it subscribes), named by the label
+    /// the recorder gives it (`<port>:<arg>#load<n>`), so a later callback input that names it calls this one; the
+    /// family runs it as `Callable::Handed(name, [])`. JavaScript names such an arrow function `""`.
+    pub fn hand_to_port_at_load(&mut self, label: &str, name: &'static str) -> Value {
+        let made = Obj::new(
+            Kind::Function {
+                name: s(""),
+                port: Some(s(label)),
+            },
+            Props::default(),
+        );
+        self.functions.insert(made.id(), (made.clone(), Callable::Handed(name, Vec::new())));
+        Value::Object(made)
+    }
+
+    /// The function the module handed a port while it loaded under `label` (`hand_to_port_at_load`).
+    pub fn load_callback(&self, label: &[u16]) -> Option<Obj> {
+        self.functions.values().find_map(|(made, _)| match &made.borrow().kind {
+            Kind::Function { port: Some(port), .. } if **port == *label => Some(made.clone()),
+            _ => None,
+        })
+    }
+
     /// The vanilla store's API object (`createStore`'s `{ setState, getState, getInitialState, subscribe }`, package
     /// C16a), the same object every time.
     pub fn vanilla_api(&mut self) -> Value {
@@ -416,6 +439,8 @@ pub trait StoreInstance {
     fn test_listeners(&self) -> usize;
     /// Whether the module made this function (engine code, not one the test handed in).
     fn owns(&self, function: &Obj) -> bool;
+    /// The function the module handed a port while it loaded, by the recorder's label (package C21).
+    fn load_callback(&self, label: &[u16]) -> Option<Obj>;
     /// A seed: the `let` bindings assigned from `module` (its own members), then the store's state replaced by
     /// `store` (its functions the module's own where the live state has one: engine-ts.mjs `keepLive`), silently.
     fn seed(&mut self, store: Option<Value>, module: Option<Value>);
@@ -459,6 +484,10 @@ impl<F: StoreFamily> StoreInstance for Unit<F> {
 
     fn owns(&self, function: &Obj) -> bool {
         self.core.callable(function).is_some()
+    }
+
+    fn load_callback(&self, label: &[u16]) -> Option<Obj> {
+        self.core.load_callback(label)
     }
 
     fn seed(&mut self, store: Option<Value>, module: Option<Value>) {
@@ -543,6 +572,10 @@ impl<F: StoreFamily> StoreInstance for Shared<F> {
 
     fn owns(&self, function: &Obj) -> bool {
         self.0.borrow().core.callable(function).is_some()
+    }
+
+    fn load_callback(&self, label: &[u16]) -> Option<Obj> {
+        self.0.borrow().core.load_callback(label)
     }
 
     fn seed(&mut self, store: Option<Value>, module: Option<Value>) {

@@ -9,14 +9,18 @@
 // deep in a wrapped answer, a Map of functions in a port object (flagged),
 // and a client port listed with `members`. Package C18 adds a crossing whose
 // argument holds this family's port object, which the toy store reads.
+// Package C21 adds a listener the module subscribes while it loads (called
+// back later from outside) and an `instanceof` of a port module's class.
 // Product code never imports it.
-import { client, openStore, readFlag } from './toy-loaded-host.mjs';
+import { client, HostError, onSignal, openStore, readFlag } from './toy-loaded-host.mjs';
 import { counterStore, memoOf } from './toy-store.mjs';
 
 const fastAtLoad = readFlag('fast');
 const countAtLoad = counterStore.getState().count;
 const storage = openStore('toy-loaded');
 const seenAtLoad = storage.getItem('seen');
+// A listener handed to a port while the module loads (package C21): a call of it from outside is this family's input.
+onSignal((value) => { storage.setItem('heard', value); });
 
 export function remember(key, value) {
   storage.setItem(key, value);
@@ -79,4 +83,9 @@ export function otherVia() {
  */
 export function labelVia(source) {
   return memoOf(source).label;
+}
+
+/** Tests an error against the port module's class (package C21): `instanceof` asks the port's Symbol.hasInstance. */
+export function classify(error) {
+  return error instanceof HostError ? `host:${error.status}` : 'other';
 }

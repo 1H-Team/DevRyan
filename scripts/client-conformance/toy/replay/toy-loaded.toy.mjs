@@ -3,8 +3,8 @@
 // module took a flag, the toy store's count and a storage while it loaded;
 // each case uses what it took.
 import { describe, expect, test } from 'bun:test';
-import { client, openStore } from './toy-loaded-host.mjs';
-import { copyState, countNow, firstOf, headerVia, labelVia, openVia, otherVia, recall, remember, sizeVia } from './toy-loaded.mjs';
+import { client, hostFailure, openStore, signal } from './toy-loaded-host.mjs';
+import { classify, copyState, countNow, firstOf, headerVia, labelVia, openVia, otherVia, recall, remember, sizeVia } from './toy-loaded.mjs';
 import { boxHook, counterStore, makeBox } from './toy-store.mjs';
 
 describe('toy loaded', () => {
@@ -57,5 +57,15 @@ describe('toy loaded', () => {
 
   test('this family\'s port object handed to the toy store in a crossing is read by the store\'s step, never listed as this family\'s keys (package C18)', () => {
     expect(labelVia({ memo: null, label: 'via' })).toBe('via');
+  });
+
+  test('a listener the module subscribed while it loaded, called back from outside, is a callback step of the family (package C21)', () => {
+    signal('ping');
+    expect(recall('heard').value).toBe('ping');
+  });
+
+  test('instanceof a port module\'s class is a port call of its Symbol.hasInstance (package C21)', () => {
+    expect(classify(new Error('plain'))).toBe('other');
+    expect(classify(hostFailure(503))).toBe('host:503');
   });
 });

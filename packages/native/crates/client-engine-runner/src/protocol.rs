@@ -3278,6 +3278,18 @@ fn deliver_store(family: &'static Family, instance: &mut dyn Instance, names: &N
                     return;
                 }
             };
+            // A function the module handed a port while it loaded (package C21): the recording names it by its label,
+            // and it is the unit's own function of that label.
+            let target = match &target {
+                Value::Object(function) if !store.owns(function) && !plant::on("runner-load-callback-unresolved") => {
+                    let label = match &function.borrow().kind {
+                        Kind::Function { port: Some(label), .. } => Some(label.clone()),
+                        _ => None,
+                    };
+                    label.and_then(|label| store.load_callback(&label)).map(Value::Object).unwrap_or(target)
+                }
+                _ => target,
+            };
             let args = rebuilt(case, "args");
             let engine = matches!(&target, Value::Object(function) if function.is_function() && store.owns(function));
             if !engine {

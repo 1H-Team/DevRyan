@@ -1270,7 +1270,7 @@ function portFunction(name, target, { thisArg, wrapAnswers = false, families = n
     // A call made while a family that lists this port is loading its module (package CH1): one of that family's load calls.
     if (!engine && !mocked && !isLate(store)) {
       const loading = loadingAmong(families);
-      if (loading.length) return loadCall(loading, name, args, () => invoke(args), { families, wrapAnswers, plainAnswers, isNew });
+      if (loading.length) return loadCall(loading, name, args, (handed) => invoke(handed), { families, wrapAnswers, plainAnswers, isNew });
     }
     // A mocked module's export called with no engine chain (the test, or a component it renders, calling its own
     // stub) is no effect of any step: it records nothing and takes no copy of its arguments or answer, which on a
@@ -2272,6 +2272,7 @@ const loadedFamilies = new RealMap(); // family -> real module namespace
 const loadingFiles = [];
 const loadCalls = new RealMap(); // family -> [{ port, args, answer } | { port, args, throws }], codec trees, in call order
 const loadCallsOfPort = new RealMap(); // port name -> how many load calls it answered (names `<port>#load<n>`)
+const loadCallbacksOfPort = new RealMap(); // family and port name -> how many load calls of the port that family's load made (names `<port>:<arg>#load<n>`)
 /** The families of `families` (a Set; null for none) whose module is loading now. */
 function loadingAmong(families) {
   if (loadingFiles.length === 0 || !families || !portMap) return [];
@@ -2288,12 +2289,24 @@ function loadingAmong(families) {
  * family's module awaits a port while it loads today).
  */
 function loadCall(loading, name, args, run, { families = null, wrapAnswers = false, plainAnswers = false, isNew = false } = {}) {
+  // A function the module hands the port while it loads (a listener it subscribes; package C21) is engine code the port
+  // may call back later: named `<port>:<arg>#load<n>` (n counts the port's load calls) and handed over as a callback of
+  // the innermost loading family, so a call of it from outside is that family's `callback` input naming it.
+  const family = loading[loading.length - 1];
+  const counted = `${family}\0${name}`;
+  const loadIndex = (apply(MapGet, loadCallbacksOfPort, [counted]) ?? 0) + 1;
+  apply(MapSet, loadCallbacksOfPort, [counted, loadIndex]);
+  const finalArgs = args.map((arg, index) => {
+    if (typeof arg !== 'function' || apply(WeakMapHas, rawOf, [arg]) || apply(WeakMapHas, portNames, [arg])) return arg;
+    apply(WeakMapSet, portNames, [arg, `${name}:${index}#load${loadIndex}`]);
+    return callbackFor(family, `${name}:${index}`, arg, null);
+  });
   const context = createCodecContext({ names: portNames, unwrap, unifyWrapped: true });
   const entry = guard('load', () => ({ port: name, args: encode(listOf(args), context) }), null);
   const keep = () => { if (entry) guard('load', () => { for (const family of loading) { if (!apply(MapHas, loadCalls, [family])) apply(MapSet, loadCalls, [family, []]); apply(MapGet, loadCalls, [family]).push(entry); } }); };
   let result;
   try {
-    result = run();
+    result = run(finalArgs);
   } catch (error) {
     if (entry) guard('load', () => { entry.throws = encode(error, context); });
     keep();

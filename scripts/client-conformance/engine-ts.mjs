@@ -139,7 +139,7 @@ async function mainThread() {
 
 function workerThread() {
   // Port names outlive a case (a port the module keeps in its state is still that port in the next case), as the recorder's do.
-  const unit = { open: false, family: null, namespace: null, entries: new RealMap(), between: [], portObjects: [], cases: 0, names: new RealWeakMap(), portFunctions: new RealMap(), portStubs: new RealMap(), loadCalls: [], loadNext: 0, loadMismatch: null };
+  const unit = { open: false, family: null, namespace: null, entries: new RealMap(), between: [], portObjects: [], cases: 0, names: new RealWeakMap(), portFunctions: new RealMap(), portStubs: new RealMap(), loadCalls: [], loadNext: 0, loadMismatch: null, loadCallbacks: new RealMap(), loadCallbackCounts: new RealMap() };
   let kase = null; // the open case
   let current = null; // the step whose input is being delivered or quiesced
   let activity = 0;
@@ -242,6 +242,9 @@ function workerThread() {
   // ------------------------------------------------------------- rebuilding inputs
   const stubs = new RealWeakMap(); // stub function -> { name, port }
   function functionStub(name, port) {
+    // A function the module handed a port while it loaded (package C21): the recording names it `<port>:<arg>#load<n>`,
+    // and it is this engine's own function, handed in the same load call.
+    if (port !== null && port !== undefined && unit.loadCallbacks.has(port)) return unit.loadCallbacks.get(port);
     // A function the recording names as a port (one a port answered, a global the engine read) is a port function:
     // its members, `new` and calls are the port's (C0f). One with no port is the test's own function.
     if (port !== null && port !== undefined) return portFunctionStub(port, name);
@@ -289,9 +292,11 @@ function workerThread() {
     const members = new RealMap();
     const stub = new RealProxy(base, {
       get(target, key, receiver) {
-        if (typeof key === 'string' && !FUNCTION_OWN.has(key) && (envHolds(`${port}.${key}`) || loadHolds(`${port}.${key}`))) {
-          if (!members.has(key)) members.set(key, portFunctionStub(`${port}.${key}`, key));
-          return members.get(key);
+        // `instanceof` of a port class (package C21): the recorder names its Symbol.hasInstance member as String(key).
+        const member = typeof key === 'string' ? key : key === RealSymbol.hasInstance ? 'Symbol(Symbol.hasInstance)' : null;
+        if (member !== null && !FUNCTION_OWN.has(member) && (envHolds(`${port}.${member}`) || loadHolds(`${port}.${member}`))) {
+          if (!members.has(member)) members.set(member, portFunctionStub(`${port}.${member}`, typeof key === 'string' ? key : '[Symbol.hasInstance]'));
+          return members.get(member);
         }
         return reflectGet(target, key, receiver);
       },
@@ -473,7 +478,7 @@ function workerThread() {
    * names is the unit's port from then on), or what it threw. A call of another port, or one past the recording's,
    * means this module's load is not the recorded one: the unit cannot open (open throws, the replayer's inconclusive).
    */
-  function loadAnswer(name) {
+  function loadAnswer(name, args = []) {
     const item = unit.loadCalls[unit.loadNext];
     if (!item || item.port !== name) {
       const error = new LoadMismatch(`while its module loaded the family called port ${name}; the recording's load call ${unit.loadNext + 1} of ${unit.loadCalls.length} is ${item ? `port ${item.port}` : 'none'}`);
@@ -482,6 +487,17 @@ function workerThread() {
     }
     unit.loadNext += 1;
     noteOutside(`port ${name} while the module loaded (load call ${unit.loadNext})`);
+    // A function the module hands the port while it loads (a listener it subscribes, package C21) is named as the
+    // recorder names it, `<port>:<arg>#load<n>` (n counts that port's load calls), so a later callback input that names
+    // it calls this engine's own function.
+    const count = (unit.loadCallbackCounts.get(name) ?? 0) + 1;
+    unit.loadCallbackCounts.set(name, count);
+    args.forEach((arg, index) => {
+      if (typeof arg !== 'function') return;
+      const label = `${name}:${index}#load${count}`;
+      unit.loadCallbacks.set(label, arg);
+      unit.names.set(arg, label);
+    });
     activity += 1;
     // One identity scope per load call, as the recorder writes it; no case is open, so the scope is a scratch one.
     const saved = kase;
@@ -496,7 +512,7 @@ function workerThread() {
   function callPort(name, args, { isNew = false } = {}) {
     // While the module loads no case is open: a port call it makes then is answered by the recording's next load call
     // (`load.calls`, package CH1), which must name this port; a recording that holds none keeps the earlier rule below.
-    if (!unit.open && unit.bodyLoading && unit.loadCalls.length) return loadAnswer(name);
+    if (!unit.open && unit.bodyLoading && unit.loadCalls.length) return loadAnswer(name, args);
     // Without load calls, a port it reads then (the storage principal, a stored cache) answers as
     // the real module does, and the read is noted (reported, not compared: replay-compare.mjs NOT_COMPARED).
     if (!unit.open && portReal.has(name)) { noteOutside(`port ${name} while the module loaded (answered by the module itself)`); return apply(portReal.get(name), undefined, args); }
@@ -928,6 +944,8 @@ function workerThread() {
     unit.load = load;
     unit.loadCalls = isArray(load?.calls) ? load.calls : [];
     unit.loadNext = 0;
+    unit.loadCallbacks.clear();
+    unit.loadCallbackCounts.clear();
     unit.unordered = new RealSet(family.unordered ?? []);
     installPlatform();
     installLoader(family, plants);
