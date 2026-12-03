@@ -68,12 +68,12 @@ exit 127
  * The observation of one arm of one scenario, under `<label>/observe` of the run. `children`: whether
  * this arm gets the PATH shim (candidates; the reference's children are the tap's).
  */
-export async function createObservation({ run, label, children, env = process.env, stubNames = STUB_NAMES, scripts = null }) {
+export async function createObservation({ run, label, children, env = process.env, stubNames = STUB_NAMES, scripts = null, roots = {} }) {
   const root = run.makeDirectory(`${label}/observe`);
   const stubs = new Map();
   const scripted = new Map();
   const received = [];
-  for (const [name, entries] of Object.entries(scripts ?? {})) scripted.set(name, await startScriptedStub({ name, entries }));
+  for (const [name, entries] of Object.entries(scripts ?? {})) scripted.set(name, await startScriptedStub({ name, entries, roots }));
   for (const name of stubNames) {
     const server = http.createServer((req, res) => {
       const chunks = [];

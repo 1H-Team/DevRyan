@@ -194,8 +194,11 @@ const FEATURE_ROUTES = Object.freeze({
     { registrar: 'registerMagicPromptRoutes', routes: 'the magic prompt routes', digest: 'da21242b613e57e7', text: 'registerMagicPromptRoutes(app, { fsPromises, path, devryanDataDir, });', groupReads: ['fsPromises', 'path', 'devryanDataDir'] },
     { registrar: 'registerSessionFoldersRoutes', routes: 'the session folder routes', digest: 'd9f166918827ed58', text: 'registerSessionFoldersRoutes(app, { fsPromises, path, devryanDataDir, });', groupReads: ['fsPromises', 'path', 'devryanDataDir'] },
     { registrar: 'registerSessionPlanRoutes', routes: 'the session plan routes', digest: '63ad587c7369a090', text: 'registerSessionPlanRoutes(app, { dataDirectory: devryanDataDir, fsPromises, path, ownsSess…', groupReads: ['devryanDataDir', 'fsPromises', 'path', 'ownsSession', 'resolveOwnedSessionPlanContext', 'emitSyntheticOpenCodeEvent', 'recordPlanDiagnostic', 'readCanonicalPlanIdentity'] },
-    { class: 'no-request', digest: 'faea4d13595beabc', text: 'const imageAssetsRuntime = createImageAssetsRuntime({ openCodeClient, fsPromises, path, os…', reads: ['createImageAssetsRuntime'], reason: (after) => `creates the image assets runtime; its routes are registered ${after ? 'after' : 'before'} the group by a not-applicable statement below` },
-    { through: 'imageAssetsRuntime', routes: 'the image assets routes', digest: '8d5d6b01f6ca7848', text: 'imageAssetsRuntime.registerRoutes(app);' },
+    // BH15: the image assets group's runtime is made by this statement and its routes registered by the next; in that
+    // group's table both are composed (image-assets-composition.mjs re-states the creation), in every other table the
+    // creation touches no request and the registration is not applicable.
+    { class: 'no-request', composedFor: 'imageAssetsRuntime.registerRoutes', digest: 'faea4d13595beabc', text: 'const imageAssetsRuntime = createImageAssetsRuntime({ openCodeClient, fsPromises, path, os…', reads: ['createImageAssetsRuntime'], groupReads: ['openCodeClient', 'fsPromises', 'path', 'os', 'crypto', 'buildOpenCodeUrl', 'getOpenCodeAuthHeaders', 'ownsSession'], reason: (after) => `creates the image assets runtime; its routes are registered ${after ? 'after' : 'before'} the group by a not-applicable statement below` },
+    { through: 'imageAssetsRuntime', creator: 'createImageAssetsRuntime', routes: 'the image assets routes', digest: '8d5d6b01f6ca7848', text: 'imageAssetsRuntime.registerRoutes(app);' },
     { registrar: 'registerFsRoutes', routes: 'the fs routes', digest: '7d78e1dc6fb88bcc', text: 'registerFsRoutes(app, { os, path, fsPromises, spawn, crypto, normalizeDirectoryPath, resol…' },
   ]),
   // Each registrar's import (a not-applicable call's definition decides which module the reach check reads).
@@ -250,19 +253,22 @@ const AFTER_GROUP = 'registered after the group\'s call: Express runs it for the
  * group's own, `group-call`), every other call not applicable by its place before or after it.
  */
 export function featureRoutesTable(call) {
-  const at = FEATURE_ROUTES.statements.findIndex((statement) => statement.registrar === call);
+  // A group's call is a registrar's, or (BH15) `<runtime>.registerRoutes` of a runtime a statement before it makes.
+  const at = FEATURE_ROUTES.statements.findIndex((statement) => statement.registrar === call || (statement.through && `${statement.through}.registerRoutes` === call));
   if (at < 0) throw new Error(`composition: no registrar call ${call} in the feature routes table`);
   const entries = FEATURE_ROUTES.statements.map((statement, index) => {
+    if (statement.composedFor === call) return entry('composed', 'group-call', statement.digest, statement.text, [...statement.reads, ...(statement.groupReads ?? [])], 'the group\'s runtime, re-stated by the group\'s composition');
     if (!statement.registrar && !statement.through) return entry(statement.class, statement.step ?? null, statement.digest, statement.text, statement.reads, typeof statement.reason === 'function' ? statement.reason(index > at) : statement.reason);
-    if (index === at) return entry('composed', 'group-call', statement.digest, statement.text, [statement.registrar, ...(statement.groupReads ?? [])], 'the group\'s own call, composed by the group table');
+    if (index === at) return entry('composed', 'group-call', statement.digest, statement.text, statement.registrar ? [statement.registrar, ...(statement.groupReads ?? [])] : [statement.through], 'the group\'s own call, composed by the group table');
     return entry('not-applicable', null, statement.digest, statement.text, [statement.registrar ?? statement.through], index < at ? BEFORE_GROUP(statement.routes) : AFTER_GROUP);
   });
   // The definitions in one fixed order, the pilot's literal table's: the group's own registrar, the parameter, then
   // every other registrar by name. composition.mjs reports pinned definitions no statement reads in this order, so
   // a table's problem lines come out in the same order on every run and for every group.
-  const own = FEATURE_ROUTES.registrars[call];
-  const definitions = { [call]: def([own.digest], [], 'imported from the registrar the group table names', own.text), ...FEATURE_ROUTES.definitions };
-  for (const [name, { digest, text }] of Object.entries(FEATURE_ROUTES.registrars).filter(([name]) => name !== call).sort(([a], [b]) => (a < b ? -1 : a > b ? 1 : 0))) {
+  const ownName = FEATURE_ROUTES.statements[at].registrar ?? FEATURE_ROUTES.statements[at].creator;
+  const own = FEATURE_ROUTES.registrars[ownName];
+  const definitions = { [ownName]: def([own.digest], [], 'imported from the registrar the group table names', own.text), ...FEATURE_ROUTES.definitions };
+  for (const [name, { digest, text }] of Object.entries(FEATURE_ROUTES.registrars).filter(([name]) => name !== ownName).sort(([a], [b]) => (a < b ? -1 : a > b ? 1 : 0))) {
     definitions[name] = def([digest], [], 'the registrar\'s module, pinned: the reach check reads the census, which imports its own copy of it', text);
   }
   return Object.freeze({
@@ -337,6 +343,9 @@ export const GROUP_TABLES = Object.freeze({
   'global-agents-md': Object.freeze([featureRoutesTable('registerOpenCodeRoutes'), OPENCODE_ROUTES_TABLE]),
   // BH14: the first registrar call of the feature routes; its dependency comes from application.js (themes-seams.mjs).
   themes: featureRoutesTable('registerSettingsUtilityRoutes'),
+  // BH15: the runtime the feature routes make, then its registerRoutes; the runtime's dependencies come from
+  // application.js (image-assets-seams.mjs).
+  'image-assets': featureRoutesTable('imageAssetsRuntime.registerRoutes'),
 });
 /** The tables of a group, in order after application.js's (one, or several when the group's call is nested). */
 export const groupTablesOf = (group) => (Object.hasOwn(GROUP_TABLES, group) ? [GROUP_TABLES[group]].flat() : []);
@@ -345,6 +354,7 @@ export const GROUP_SEAMS = Object.freeze({
   plans: async ({ serverRoot, readFile }) => (await import('./plans-seams.mjs')).seamDrift({ serverRoot, readFile }),
   'global-agents-md': async ({ serverRoot, readFile }) => (await import('./agents-md-seams.mjs')).seamDrift({ serverRoot, readFile }),
   themes: async ({ serverRoot, readFile }) => (await import('./themes-seams.mjs')).seamDrift({ serverRoot, readFile }),
+  'image-assets': async ({ serverRoot, readFile }) => (await import('./image-assets-seams.mjs')).seamDrift({ serverRoot, readFile }),
 });
 
 /** The composed steps of a table, in order, each once. */

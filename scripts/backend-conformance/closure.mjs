@@ -68,6 +68,14 @@ export const DECLARATIONS = Object.freeze({
     timeKeys: Object.freeze([]),
     effects: Object.freeze([]),
   }),
+  // BH15: the message read goes to the scripted stubs (rule scripted); the client's route refusals are diagnostics on
+  // the hub (channel diagnostic, no timings or identifiers of their own). Grant tokens are supplied values (rule S);
+  // the group writes nothing and answers no time.
+  'image-assets': Object.freeze({
+    identifierKeys: Object.freeze([]),
+    timeKeys: Object.freeze([]),
+    effects: Object.freeze(['events']),
+  }),
 });
 export const declarationsFor = (name, group = GROUPS[name]) => ({ ...(DECLARATIONS[name] ?? {}), edgeFiles: [...REFERENCE_EDGE_FILES, ...(group?.edgeFiles ?? [])], startupFiles: [...REFERENCE_EDGE_STARTUP_FILES] });
 

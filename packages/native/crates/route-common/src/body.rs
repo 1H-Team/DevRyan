@@ -475,7 +475,8 @@ pub enum Plan {
     Read { limit: usize, encoding: Encoding, reader: Reader },
 }
 
-fn json_plan(headers: &Headers, limit: usize) -> Option<Plan> {
+/// body-parser's `json({ limit })` on this head: None when it does not read the body (no body, another type).
+pub fn json_plan(headers: &Headers, limit: usize) -> Option<Plan> {
     if !has_body(headers) || !type_is(headers, "application/json") {
         return None;
     }

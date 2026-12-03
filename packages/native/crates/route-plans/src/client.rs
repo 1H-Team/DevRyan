@@ -117,7 +117,7 @@ pub fn record(entry: &Value) {
 }
 
 /// The fixed harness auth header the composition hands the clients (`OPENCODE_AUTH_HEADERS`; not a secret).
-const AUTHORIZATION: &str = "Basic aGFybmVzczpub3QtYS1zZWNyZXQ=";
+pub const AUTHORIZATION: &str = "Basic aGFybmVzczpub3QtYS1zZWNyZXQ=";
 const NATIVE_FALLBACK: &str = "http://127.0.0.1:9";
 /// A stand-in's `fetch` has no deadline; this only bounds a stub that never answers.
 const NATIVE_DEADLINE: Duration = Duration::from_secs(120);
@@ -141,12 +141,12 @@ impl Stubs {
 }
 
 /// `fetch failed`: the TypeError a refused or broken connection gives.
-fn fetch_failed() -> Thrown {
+pub fn fetch_failed() -> Thrown {
     Thrown::error("TypeError", "fetch failed")
 }
 
 /// The `DOMException` `AbortSignal.timeout` aborts with (its `code` is 23, `TIMEOUT_ERR`).
-fn timed_out() -> Thrown {
+pub fn timed_out() -> Thrown {
     Thrown::error("TimeoutError", "The operation was aborted due to timeout").with("code", Value::Number(23.0))
 }
 
@@ -192,7 +192,7 @@ pub fn native(stubs: &Stubs, name: &str, args: Vec<Value>) -> Result<Value, Thro
 }
 
 /// A gen-2 client error (`OpenCodeClientError`): `code`, `statusCode` and the message.
-fn client_error(code: &str, status: u16, message: &str) -> Thrown {
+pub fn client_error(code: &str, status: u16, message: &str) -> Thrown {
     Thrown::error("OpenCodeClientError", message)
         .with("code", s(code))
         .with("statusCode", Value::Number(f64::from(status)))
@@ -250,7 +250,7 @@ fn truncate(text: &JsStr) -> JsStr {
 }
 
 /// errors.js `createV2HttpError({ status, body, bodyText, label })`.
-fn http_error(status: u16, body: &Value, text: &JsStr, label: &str) -> Thrown {
+pub fn http_error(status: u16, body: &Value, text: &JsStr, label: &str) -> Thrown {
     let (code, mapped, tag) = map_error(status, body);
     let upstream = match as_str(get(body, "message")) {
         Some(message) if is_record(body) => message.clone(),

@@ -28,6 +28,7 @@ import * as SF from './scenarios/session-folders.mjs';
 import * as PL from './scenarios/plans.mjs';
 import * as AM from './scenarios/global-agents-md.mjs';
 import * as TH from './scenarios/themes.mjs';
+import * as IA from './scenarios/image-assets.mjs';
 import { SCENARIOS_BY_GROUP } from './scenario-rows.mjs';
 
 const RW = READS_AND_WRITES.id;
@@ -369,8 +370,61 @@ export const THEMES_PLANTS = Object.freeze([
   { id: 'gzip-first-member-only', scenario: TH_RF, expect: 'by-design', why: 'no form of this group sends a gzip body (the first two groups\' rows judge the shared inflater)' },
 ].map((plant) => ({ expect: 'caught', ...plant })));
 
+const IA_MS = IA.MESSAGES.id;
+const IA_SO = IA.SOURCES.id;
+const IA_RF = IA.REQUEST_FORMS.id;
+const IA_NO_WRITES = 'the image-assets group writes nothing and releases its place in the order of writes at once, so no row of it judges the order of writes; the first two groups\' write-order rows judge it';
+/** The sixth group's plants (BH15): its own (src/plant.rs of devryan-route-image-assets) and the shared path's 14. */
+export const IMAGE_ASSETS_PLANTS = Object.freeze([
+  { id: 'case-sensitive-route', scenario: IA_RF, step: 'letter-case', component: 'status', rule: 'bytes' },
+  { id: 'route-limit-shared', scenario: IA_RF, expect: 'by-design', why: 'only a body over the route\'s 64 KiB and under the shared 50 MiB shows the limit, and the reference refuses it through Express\'s finalhandler, whose page prints the error\'s stack (composition text no candidate is held to), so no scenario sends one (the named limit of BH15); the row body-at-route-limit judges that a body at the limit is read, and the crate\'s unit tests hold the limit' },
+  { id: 'ids-untrimmed', scenario: IA_MS, step: 'ids-trimmed', component: 'status', rule: 'bytes' },
+  { id: 'max-sources-off-by-one', scenario: IA_MS, step: 'sources-thirteen', component: 'status', rule: 'bytes' },
+  { id: 'blank-source-accepted', scenario: IA_MS, step: 'source-blank', component: 'status', rule: 'bytes' },
+  { id: 'web-operation-skipped', scenario: IA_MS, step: 'sources-twelve', component: 'scripted', rule: 'scripted' },
+  { id: 'auth-header-dropped', scenario: IA_MS, step: 'sources-twelve', component: 'scripted', rule: 'scripted' },
+  { id: 'message-page-skipped', scenario: IA_MS, step: 'sources-twelve', component: 'scripted', rule: 'scripted' },
+  { id: 'route-patterns-ignored', scenario: IA_MS, step: 'message-id-not-msg', component: 'status', rule: 'bytes' },
+  { id: 'deny-diagnostic-dropped', scenario: IA_MS, step: 'message-id-not-msg', component: 'events', rule: 'effects' },
+  { id: 'not-found-throws', scenario: IA_MS, expect: 'by-design', why: 'the route asks sessions.message with allowNotFound, so a missing record is null; without it the client throws its not-found error, whose statusCode 404 the route\'s catch also turns into null (runtime.js:237-244): the same 404 Message not found either way' },
+  { id: 'client-errors-are-502', scenario: IA_MS, step: 'message-host-500', component: 'status', rule: 'bytes' },
+  { id: 'role-unchecked', scenario: IA_MS, step: 'user-message', component: 'status', rule: 'bytes' },
+  { id: 'completed-zero-accepted', scenario: IA_MS, step: 'completed-zero', component: 'status', rule: 'bytes' },
+  { id: 'incomplete-status-400', scenario: IA_MS, step: 'incomplete', component: 'status', rule: 'bytes' },
+  { id: 'unfinished-tool-accepted', scenario: IA_SO, step: 'temporary', component: 'body', rule: 'bytes' },
+  { id: 'mime-case-sensitive', scenario: IA_SO, step: 'temporary', component: 'body', rule: 'bytes' },
+  { id: 'text-wins-over-tool', scenario: IA_SO, step: 'temporary', component: 'body', rule: 'bytes' },
+  { id: 'canonical-prepared', scenario: IA_SO, step: 'absolute', component: 'body', rule: 'bytes' },
+  { id: 'traversal-ignored', scenario: IA_SO, step: 'paths', component: 'body', rule: 'bytes' },
+  { id: 'remote-check-case-sensitive', scenario: IA_SO, step: 'paths', component: 'body', rule: 'bytes' },
+  { id: 'dot-dot-name-inside', scenario: IA_SO, step: 'paths', component: 'body', rule: 'bytes' },
+  { id: 'temporary-for-text', scenario: IA_SO, step: 'temporary', component: 'body', rule: 'bytes' },
+  { id: 'link-escape-ignored', scenario: IA_SO, step: 'refused', component: 'body', rule: 'bytes' },
+  { id: 'extension-case-sensitive', scenario: IA_SO, step: 'ready', component: 'body', rule: 'bytes' },
+  { id: 'size-limit-inclusive', scenario: IA_SO, step: 'ready', component: 'body', rule: 'bytes' },
+  { id: 'mismatch-accepted', scenario: IA_SO, step: 'refused', component: 'body', rule: 'bytes' },
+  { id: 'directory-lexical', scenario: IA_SO, step: 'linked-workspace', component: 'body', rule: 'bytes' },
+  { id: 'token-dashes-kept', scenario: IA_SO, step: 'temporary', component: 'body', rule: 'bytes' },
+  { id: 'filename-from-source', scenario: IA_SO, step: 'ready', component: 'body', rule: 'bytes' },
+  // The shared path's 14.
+  { id: 'etag-dropped', scenario: IA_MS, step: 'no-message-id', component: 'headers.etag', rule: 'headers' },
+  { id: 'head-with-body', scenario: IA_RF, expect: 'by-design', why: 'the route takes POST only: a HEAD is a tail exchange no candidate is sent, so no row of this group judges a HEAD answer (the first groups\' rows judge it)' },
+  { id: 'headers-reordered', scenario: IA_MS, expect: 'by-design', why: ORDER },
+  { id: 'extra-header', scenario: IA_MS, step: 'no-message-id', component: 'headers.x-powered-by', rule: 'headers' },
+  { id: 'content-type-no-charset', scenario: IA_MS, step: 'no-message-id', component: 'headers.content-type', rule: 'headers' },
+  { id: 'content-length-off-by-one', scenario: IA_MS, step: 'no-message-id', fault: 'response-incomplete' },
+  { id: 'brotli-unsupported', scenario: IA_RF, step: 'encoding-br', component: 'status', rule: 'bytes' },
+  { id: 'envelope-echoed', scenario: IA_MS, step: 'no-message-id', component: 'headers.x-devryan-harness-seq', rule: 'headers' },
+  { id: 'duplicate-key-first-wins', scenario: IA_RF, expect: 'by-design', why: 'the switch lives in the shared path\'s JSON readers; this group reads a JSON body with the ledger\'s JSON.parse (devryan-js-layer, through devryan-route-plans\'s reader), which the switch does not reach; the row json-duplicate-key judges that parser\'s last-wins' },
+  { id: 'never-not-modified', scenario: IA_RF, expect: 'by-design', why: 'the route answers POST only and a POST is never answered 304, so no row expects one' },
+  { id: 'tickets-at-body-end', scenario: IA_MS, expect: 'by-design', why: IA_NO_WRITES },
+  { id: 'compressed-ticket-at-body-end', scenario: IA_MS, expect: 'by-design', why: IA_NO_WRITES },
+  { id: 'accept-order', scenario: IA_MS, expect: 'by-design', why: IA_NO_WRITES },
+  { id: 'gzip-first-member-only', scenario: IA_RF, expect: 'by-design', why: 'no form of this group sends a gzip body of two members (the first two groups\' rows judge the shared inflater)' },
+].map((plant) => ({ expect: 'caught', ...plant })));
+
 /** Each group's plant table. */
-export const RUST_PLANTS_BY_GROUP = Object.freeze({ 'magic-prompts': RUST_PLANTS, 'session-folders': SESSION_FOLDERS_PLANTS, plans: PLANS_PLANTS, 'global-agents-md': AGENTS_MD_PLANTS, themes: THEMES_PLANTS });
+export const RUST_PLANTS_BY_GROUP = Object.freeze({ 'magic-prompts': RUST_PLANTS, 'session-folders': SESSION_FOLDERS_PLANTS, plans: PLANS_PLANTS, 'global-agents-md': AGENTS_MD_PLANTS, themes: THEMES_PLANTS, 'image-assets': IMAGE_ASSETS_PLANTS });
 for (const [group, table] of Object.entries(RUST_PLANTS_BY_GROUP)) if (new Set(table.map((plant) => plant.id)).size !== table.length) throw new Error(`rust plants: an id of ${group} is given twice`);
 
 /** The rows a group's scenarios leave open, each with its one check (their waivers). */

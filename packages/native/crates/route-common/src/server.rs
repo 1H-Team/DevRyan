@@ -75,6 +75,11 @@ pub trait Group: Send + Sync + Sized + 'static {
     fn with_stubs(data_root: &str, _stubs: &[(String, String)]) -> Self {
         Self::new(data_root)
     }
+    /// How the request's body is read, decided from its head: the shared parsers' plan ([`body::plan`]) by default; a
+    /// group whose route mounts a parser of its own (BH15: `express.json({ limit })` on the route) adds that one.
+    fn plan(_method: &str, headers: &Headers, pathname: &str) -> Plan {
+        body::plan(headers, pathname)
+    }
     /// Answers one request: `body` is what the product's decoding left in `req.body` (or the edge's refusal),
     /// `envelope` the protocol's check of the principal envelope, `ticket` the request's place in the order of
     /// writes, to release as soon as the request is known not to write.
@@ -743,7 +748,7 @@ impl<G: Group> EventLoop<G> {
     /// The head is complete: the plan decides when the handler goes.
     fn begin(&mut self, mut connection: Connection, request: Started, framing: Framing, rest: Vec<u8>, ended: bool) -> Option<Connection> {
         let path = http::pathname(&request.target).to_owned();
-        let plan = body::plan(&request.headers, &path);
+        let plan = G::plan(&request.method, &request.headers, &path);
         let decoder = BodyDecoder::new(framing);
         match plan {
             Plan::Unread if !plant::on(Plant::TicketsAtBodyEnd) => {

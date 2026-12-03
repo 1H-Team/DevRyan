@@ -46,7 +46,7 @@ import http from 'node:http';
 import path from 'node:path';
 import { pathToFileURL } from 'node:url';
 import { REPOSITORY_ROOT, SERVER_ROOT, createAbsentDependencies, importFromServer } from './edge.mjs';
-import { GROUPS } from './groups.mjs';
+import { GROUPS, registerGroup } from './groups.mjs';
 import { createEventLog } from './hub-events.mjs';
 
 const args = process.argv.slice(2);
@@ -122,7 +122,7 @@ if (composeFile) {
 const events = createEventLog();
 const hub = (channel) => (payload) => events.publish(owners.get(executionAsyncId())?.seq ?? null, channel, payload);
 const absent = createAbsentDependencies();
-register(app, group.dependencies({ dataRoot, stubs, hub, absent, factories: {} }));
+await registerGroup(group, register, app, group.dependencies({ dataRoot, stubs, hub, absent, factories: {} }));
 absent.seal();
 
 const listen = http.createServer((req, res) => {

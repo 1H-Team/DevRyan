@@ -40,7 +40,7 @@ import { pathToFileURL, fileURLToPath } from 'node:url';
 import { tap } from './tap.mjs';
 import { isolationRefusal } from './run-scratch.mjs';
 import { REPOSITORY_ROOT, SERVER_ROOT, composeEdge, createAbsentDependencies, importFromServer, stepsFor } from './edge.mjs';
-import { GROUPS } from './groups.mjs';
+import { GROUPS, registerGroup as callRegistrar } from './groups.mjs';
 import { startBlockCoverage } from './block-coverage.mjs';
 import { groupSpans } from './group-spans.mjs';
 
@@ -245,7 +245,7 @@ export async function main(argv = process.argv.slice(2)) {
     tap.markTopRouter(app.router);
     const registerGroup = async () => {
       tap.beginGroupRegistration(options.group);
-      try { await registrar(app, group.dependencies({ dataRoot: root, hub, factories, absent, stubs })); } finally { tap.endGroupRegistration(); }
+      try { await callRegistrar(group, registrar, app, group.dependencies({ dataRoot: root, hub, factories, absent, stubs })); } finally { tap.endGroupRegistration(); }
     };
     if (group.edge === 'web-api') {
       const replace = { ...(group.edgeReplace?.({ factories }) ?? {}), ...(variant ? group.variants[variant]({ factories }) : {}) };

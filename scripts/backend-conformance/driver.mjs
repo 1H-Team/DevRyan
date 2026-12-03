@@ -42,7 +42,7 @@ import { forgetRecord, keepRecord, killRecorded, processFacts, recordFor } from 
 import { openExchange, sseItems } from './http-exchange.mjs';
 import { readRecords } from './arms.mjs';
 import { createObservation } from './observe.mjs';
-import { HARNESS_HEADERS, PRINCIPALS, ScenarioError, createSuppliedValues, envelopeFor, validateSteps } from './scenario.mjs';
+import { HARNESS_HEADERS, PRINCIPALS, bodyBytes, ScenarioError, createSuppliedValues, envelopeFor, validateSteps } from './scenario.mjs';
 import { scriptProblems } from './scripted-stub.mjs';
 import {
   DeadlineError, copyTree, escapedDescendants, groupGone, groupMembers, liveOnly, holdDescriptors, openFilesUnder, releaseAllHeld, restoreTree, signalGroup,
@@ -169,11 +169,25 @@ function newContext({ scenario, arm, run, label, limits, hooks }) {
 }
 const trace = (ctx, event) => { ctx.trace.push(event); };
 
+/**
+ * What a scenario adds to an arm's environment (BH15, `environment({ home, dataRoot, values })`): variables of the
+ * arm's own roots (a TMPDIR under its HOME, a supplied path by rule S) or of the scenario's supplied values (the
+ * same on every arm). Names are plain upper-case words; the harness's own variables are not a scenario's.
+ */
+function armEnvironment(ctx) {
+  const extra = typeof ctx.scenario.environment === 'function' ? ctx.scenario.environment({ home: ctx.home, dataRoot: ctx.dataRoot, values: ctx.values }) : {};
+  for (const [name, value] of Object.entries(extra ?? {})) {
+    if (!/^[A-Z][A-Z0-9_]*$/.test(name) || /^DEVRYAN_(?:BACKEND|HARNESS_STUB|TEST)/.test(name) || ['HOME', 'PATH'].includes(name) || name.startsWith('XDG_')) throw new ScenarioError(ctx.scenario.id, [`environment: ${name} is not a variable a scenario may set`]);
+    if (typeof value !== 'string') throw new ScenarioError(ctx.scenario.id, [`environment: ${name} is not a string`]);
+  }
+  return extra ?? {};
+}
+
 async function startArm(ctx, result) {
   trace(ctx, 'start');
   ctx.starts += 1;
   let proc;
-  try { proc = await ctx.arm.start({ dataRoot: ctx.dataRoot, home: ctx.home, stubs: ctx.stubUrls, environment: ctx.observation?.environment() ?? {}, ...(ctx.scenario.umask === undefined ? {} : { umask: ctx.scenario.umask }) }); } catch (error) {
+  try { proc = await ctx.arm.start({ dataRoot: ctx.dataRoot, home: ctx.home, stubs: ctx.stubUrls, environment: { ...(ctx.observation?.environment() ?? {}), ...armEnvironment(ctx) }, ...(ctx.scenario.umask === undefined ? {} : { umask: ctx.scenario.umask }) }); } catch (error) {
     problem(result, 'arm-start', errorText(error));
     ctx.dead = true;
     return false;
@@ -330,9 +344,10 @@ function stepEffects(ctx, result, snapshots, seqs) {
  * a digest alone cannot be compared). Read while the walk's conditions hold
  * (the arm frozen or gone); bytes whose digest is not the walk's are not kept
  * (the comparer then says the file's bytes are unknown). The limit is above the largest file a group writes
- * (session-folders refuses a document over 4 MiB, so one at its limit is kept).
+ * (session-folders refuses a document over 4 MiB, so one at its limit is kept) and above the largest file a scenario
+ * seeds (image-assets seeds images of 10 MiB and 10 MiB + 1 byte, its size limit's two sides: BH15).
  */
-export const BLOB_LIMIT = 5 * 1024 * 1024;
+export const BLOB_LIMIT = 11 * 1024 * 1024;
 function keepBlobs(ctx, root, entries) {
   for (const entry of entries) {
     if (entry.type !== 'file' || !entry.sha256 || entry.size > BLOB_LIMIT || ctx.blobs.has(entry.sha256)) continue;
@@ -356,7 +371,7 @@ function restingSnapshot(ctx, result, what) {
 function launch(ctx, spec, hooks = {}) {
   const principal = ctx.scenario.principals[spec.principal] ?? PRINCIPALS[spec.principal];
   const seq = ++ctx.seq;
-  const request = { method: spec.method, target: spec.target, headers: [...spec.headers, ...principal.headers], body: spec.body?.bytes ?? null };
+  const request = { method: spec.method, target: spec.target, headers: [...spec.headers, ...principal.headers], body: bodyBytes(spec.body, { home: ctx.home, dataRoot: ctx.dataRoot }) };
   const envelope = ctx.arm.capabilities.envelope ? envelopeFor(principal, { originalUrl: spec.target, seq }) : null;
   const wire = ctx.arm.prepare(request, { seq, envelope });
   const open = openExchange(ctx.proc.listen, wire, { deadlineMs: hooks.deadlineMs ?? ctx.limits.exchangeMs, ...hooks });
@@ -431,7 +446,7 @@ function tapChecks(ctx, result, armSeq, spec, recordsNow) {
       // The group answered before the body arrived and nothing had read it (no parser, no consumer): the body
       // could not reach the group, and the bytes are known (the driver sent them). A fact of the exchange, not a blind spot.
       const unread = !record.aborted && record.response && record.entry?.bodyParsedByEdge === false && record.entry?.bodyConsumedBeforeEntry === false;
-      if (unread) result.requestBodyUnread = { seq: armSeq, sentBytes: spec.body?.bytes.length ?? 0, seenByTap: Buffer.from(record.request.body ?? '', 'base64').length };
+      if (unread) result.requestBodyUnread = { seq: armSeq, sentBytes: bodyBytes(spec.body, { home: ctx.home, dataRoot: ctx.dataRoot })?.length ?? 0, seenByTap: Buffer.from(record.request.body ?? '', 'base64').length };
       else problem(result, 'tap-marks', `exchange ${armSeq}: the request body was not complete`);
     }
     if (record.response?.bodyHasStack) problem(result, 'body-has-stack', `exchange ${armSeq}: the group's body prints a stack`);
@@ -893,7 +908,7 @@ export async function runScenario({ scenario, arm, run, label, limits = DRIVER_L
   if (scripts) { const found = scriptProblems(scripts, steps); if (found.length) throw new ScenarioError(scenario.id, found); }
   ctx.values.close();
   // Every arm gets the stubs, a candidate also the PATH shim and the process-group look (observe.mjs).
-  ctx.observation = await createObservation({ run, label, children: Boolean(arm.capabilities.observedFromOutside), scripts });
+  ctx.observation = await createObservation({ run, label, children: Boolean(arm.capabilities.observedFromOutside), scripts, roots: { home: ctx.home, dataRoot: ctx.dataRoot } });
   ctx.stubUrls = ctx.observation.stubUrls;
   for (const [name, port] of Object.entries(ctx.observation.stubPorts)) ctx.armValues.port(`stub.${name}`, port);
   recording.lateEffects = 'checked from each step\'s last snapshot until the next step (the claim asked again, an idle listen connection, a frozen snapshot); work an arm defers until it receives the next request, or runs on a later timer, lands in the step named by lateUntil and is found only by the comparer (this step\'s snapshots against the reference\'s)';

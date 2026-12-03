@@ -13,6 +13,7 @@ import path from 'node:path';
 let plansComposition = null;
 let agentsMdComposition = null;
 let themesComposition = null;
+let imageAssetsComposition = null;
 
 export const GROUPS = Object.freeze({
   'magic-prompts': Object.freeze({
@@ -125,7 +126,49 @@ export const GROUPS = Object.freeze({
     declaredBackground: Object.freeze([]),
     rust: Object.freeze({ crate: 'devryan-route-themes', dir: 'route-themes' }),
   }),
+  // BH15: the assistant image preparation (POST /api/devryan/sessions/:sessionId/image-assets/prepare): the message
+  // read from OpenCode (scripted, as for plans), its image references parsed (@devryan/shared-runtime, outside the
+  // group's files: judged by the rows), each requested local file checked on the arm's file system (the workspace
+  // the scripted message names and the arm's TMPDIR, both under the arm's HOME) and answered as a raw-file URL, a
+  // file outside the workspace with a grant token (the scenario's supplied UUIDs, image-assets-composition.mjs).
+  // The group is a runtime the feature routes make and then register (`register`).
+  'image-assets': Object.freeze({
+    edge: 'web-api',
+    registrar: Object.freeze({ module: 'packages/web/server/lib/image-assets/runtime.js', export: 'createImageAssetsRuntime' }),
+    // feature-routes-runtime.js: `const imageAssetsRuntime = createImageAssetsRuntime({...}); imageAssetsRuntime.registerRoutes(app);`
+    register: (createImageAssetsRuntime, app, dependencies) => createImageAssetsRuntime(dependencies).registerRoutes(app),
+    files: Object.freeze(['packages/web/server/lib/image-assets/runtime.js']),
+    // The client seam's two helpers (the generation check and an error's status); the client itself is the server's.
+    outsideModules: Object.freeze(['packages/web/server/lib/opencode/opencode-client-seam.js']),
+    prepare: async () => { imageAssetsComposition ??= await import('./image-assets-composition.mjs'); },
+    dependencies: ({ hub = () => () => {}, stubs = {} }) => {
+      if (!imageAssetsComposition) throw new Error('groups: the image-assets group\'s dependencies need its prepare() first');
+      return imageAssetsComposition.imageAssetsDependencies({ hub, stubs });
+    },
+    parameterValues: Object.freeze({ sessionId: 'ses_image1' }),
+    handlerFactories: Object.freeze([]),
+    declaredBackground: Object.freeze([]),
+    scriptedStubs: Object.freeze(['opencode', 'native']),
+    rust: Object.freeze({
+      crate: 'devryan-route-image-assets',
+      dir: 'route-image-assets',
+      // devryan-route-plans (the client's requester pieces and the v1 projection) and everything it compiles in.
+      inputs: Object.freeze([
+        'packages/native/crates/route-plans',
+        'packages/native/crates/plans-store',
+        'packages/native/crates/js-layer',
+        'packages/harness-runtime/native/ledger-core/src/js',
+        'packages/harness-runtime/native/ledger/ledger-native/src/js.rs',
+        'packages/harness-runtime/native/ledger/ledger-io/src/fs.rs',
+        'packages/harness-runtime/native/ledger/ledger-io/src/path.rs',
+        'packages/harness-runtime/native/ledger/ledger-io/src/atomic.rs',
+      ]),
+    }),
+  }),
 });
+
+/** How a group's registrar export is called: `registrar(app, dependencies)`, or the group's own `register`. */
+export const registerGroup = (group, registrar, app, dependencies) => (typeof group.register === 'function' ? group.register(registrar, app, dependencies) : registrar(app, dependencies));
 
 /** A group entry, or null. */
 export const groupNamed = (name, table = GROUPS) => (Object.hasOwn(table, name) ? table[name] : null);

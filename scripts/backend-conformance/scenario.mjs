@@ -58,6 +58,21 @@ export class ScenarioError extends Error {
 export const jsonBody = (value) => Object.freeze({ kind: 'json', bytes: Buffer.from(JSON.stringify(value), 'utf8') });
 /** A body given as bytes (or text in an encoding): malformed JSON, duplicate keys, non-UTF-8 bytes. */
 export const rawBody = (bytes, encoding = 'utf8') => Object.freeze({ kind: 'raw', bytes: Buffer.isBuffer(bytes) ? Buffer.from(bytes) : Buffer.from(String(bytes), encoding) });
+/**
+ * A body that names the arm's own roots (BH15: an absolute path under its HOME, which differs per arm):
+ * `make({ home, dataRoot })` returns its bytes on each arm. It is sent with chunked coding as one chunk (the
+ * scenario gives `Transfer-Encoding: chunked`), so no header depends on the length of an arm's path; the
+ * comparer substitutes the paths by rule S, as in any recorded byte.
+ */
+export const armBody = (make) => Object.freeze({ kind: 'arm', make });
+/** The bytes on the wire of a step's body on the arm whose roots are `roots` (an arm body chunked as one chunk). */
+export function bodyBytes(body, roots) {
+  if (!body) return null;
+  if (body.kind !== 'arm') return body.bytes;
+  const made = body.make(roots);
+  const payload = Buffer.isBuffer(made) ? made : Buffer.from(typeof made === 'string' ? made : JSON.stringify(made), 'utf8');
+  return Buffer.concat([Buffer.from(`${payload.length.toString(16)}\r\n`, 'latin1'), payload, Buffer.from('\r\n0\r\n\r\n', 'latin1')]);
+}
 
 // ------------------------------------------------------------------ steps
 const request = ({ method, target, headers = [], body = null, principal, edge = false, tail = false }) => ({ method, target, headers: headers.map(([name, value]) => [name, value]), body, principal, edge: edge || tail, tail });
@@ -220,7 +235,10 @@ const requestProblems = (where, spec, scenario) => {
   if (typeof spec.target !== 'string' || !spec.target.startsWith('/') || /[\s]/.test(spec.target)) problems.push(`${where}: target must start with / and hold no whitespace`);
   if (!Array.isArray(spec.headers) || spec.headers.some((pair) => !Array.isArray(pair) || pair.length !== 2 || !TOKEN.test(pair[0]) || typeof pair[1] !== 'string' || /[\r\n]/.test(pair[1]))) problems.push(`${where}: headers must be [name, value] pairs without line breaks`);
   else if (spec.headers.some(([name]) => [ENVELOPE_HEADER, SEQ_HEADER].some((reserved) => reserved.toLowerCase() === name.toLowerCase()))) problems.push(`${where}: the harness headers are the driver's`);
-  if (spec.body !== null && !(spec.body && ['json', 'raw'].includes(spec.body.kind) && Buffer.isBuffer(spec.body.bytes))) problems.push(`${where}: body must be jsonBody(), rawBody() or null`);
+  if (spec.body?.kind === 'arm') {
+    if (typeof spec.body.make !== 'function') problems.push(`${where}: an armBody() needs a function of the arm's roots`);
+    if (!spec.headers?.some?.(([name, value]) => name.toLowerCase() === 'transfer-encoding' && value === 'chunked')) problems.push(`${where}: an armBody() is sent chunked; give Transfer-Encoding: chunked`);
+  } else if (spec.body !== null && !(spec.body && ['json', 'raw'].includes(spec.body.kind) && Buffer.isBuffer(spec.body.bytes))) problems.push(`${where}: body must be jsonBody(), rawBody(), armBody() or null`);
   if (!Object.hasOwn(scenario.principals, spec.principal)) problems.push(`${where}: principal ${JSON.stringify(spec.principal)} is not one of the scenario's`);
   else if (scenario.principals[spec.principal].edgeAnswered && !spec.edge) problems.push(`${where}: principal ${spec.principal} is answered by the edge, so the exchange must be marked edge`);
   return problems;

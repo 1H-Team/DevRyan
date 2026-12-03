@@ -6,7 +6,10 @@
 // A script: `{ <stub name>: [entry, ...] }`, each entry
 //   { step: <step id>, method, path, query: [[name, value], ...] | null, times: n (default 1),
 //     phase: <plain id> | undefined, reason (with a phase),
-//     answer: { status, headers: [[name, value], ...], body: <Buffer | string | JSON value> } }
+//     answer: { status, headers: [[name, value], ...], body: <Buffer | string | JSON value | function> } }
+// A body that is a function (BH15) is called with the arm's roots ({ home, dataRoot }) and answers what it returns:
+// an answer that names a path of the arm (a workspace under its HOME), which rule S maps back on everything the arm
+// says. Only the answer differs by arm; what each arm asked is compared as for any other entry.
 // A request is answered by the first entry of the current step (the driver says which step runs)
 // with the same method, path and query (query pairs as a multiset; `null` is no query at all) that
 // has uses left. A request no entry matches is answered 599 with a harness text and recorded
@@ -70,7 +73,7 @@ export function scriptProblems(script, steps) {
  * setStep(id), take(), unused(stepId), close() }`: `take()` returns the requests received since the
  * last take, in arrival order.
  */
-export async function startScriptedStub({ name, entries }) {
+export async function startScriptedStub({ name, entries, roots = {} }) {
   const uses = entries.map(() => 0);
   const received = [];
   let taken = 0;
@@ -95,7 +98,7 @@ export async function startScriptedStub({ name, entries }) {
       }
       uses[index] += 1;
       const answer = entries[index].answer;
-      const bytes = answerBytes(answer.body);
+      const bytes = answerBytes(typeof answer.body === 'function' ? answer.body(roots) : answer.body);
       const headers = [...(answer.headers ?? []), ['Content-Length', String(bytes.length)], ['Connection', 'close']];
       record.status = answer.status;
       res.writeHead(answer.status, headers.flat());
