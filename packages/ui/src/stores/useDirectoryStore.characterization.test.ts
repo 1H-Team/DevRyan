@@ -112,7 +112,9 @@ describe('directory store characterization (C22)', () => {
     expect(state().currentDirectory).toBe(HOME)
     useDirectoryStore.getState().setDirectory('~other/x')
     expect(state().currentDirectory).toBe('~other/x')
-    expect(directoriesSet).toEqual([`${HOME}/projects/app`, HOME, '~other/x'])
+    useDirectoryStore.getState().setDirectory('~\\work')
+    expect(state().currentDirectory).toBe(`${HOME}/work`)
+    expect(directoriesSet).toEqual([`${HOME}/projects/app`, HOME, '~other/x', `${HOME}/work`])
     end()
   })
 
