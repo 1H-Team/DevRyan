@@ -67,7 +67,9 @@ export const TOY_CLOSURE_COUNTS = Object.freeze({
   // Package C21: a load-call toy case of a listener the module subscribed while it loaded, called back from outside (a
   // callback input naming the load call's argument), one of an `instanceof` of a port module's class, and a fixture of
   // three reads whose answers settle in one turn, each awaiting another async function (unrecordable: interleaved).
-  own: { cases: 59, reproduced: 51, different: 1, inconclusive: 0, unrecordable: 7, 'no-reference': 0, 'not-replayable': 0 },
+  // Package C22: a load-call toy case of the globals the module read while it loaded (window and process.env.HOME, load
+  // reads), and a fixture reading process in a step (unrecordable: process-read).
+  own: { cases: 61, reproduced: 52, different: 1, inconclusive: 0, unrecordable: 8, 'no-reference': 0, 'not-replayable': 0 },
 });
 /** Families the toy closure must report as not replayable yet, by name. */
 export const TOY_NOT_REPLAYABLE = Object.freeze(['toy-gate', 'toy-guard', 'toy-sched', 'toy-timers']);
@@ -297,6 +299,10 @@ export const REPLAYER_PLANTS = Object.freeze([
   { name: 'c21-load-callback-not-the-engine-function', origin: 'C21', file: ET, anchor: '    if (port !== null && port !== undefined && unit.loadCallbacks.has(port)) return unit.loadCallbacks.get(port);\n', replacement: '', fails: 'closure', check: 'toy-loaded' },
   { name: 'c21-load-callback-unwrapped', origin: 'C21', file: 'recorder.mjs', anchor: '    return callbackFor(family, `${name}:${index}`, arg, null);', replacement: '    return arg;', fails: 'closure', check: 'toy-loaded' },
   { name: 'c21-settle-forward-after-effects-unflagged', origin: 'C21', file: 'recorder.mjs', anchor: "  if (step !== given && given.input.kind === 'settle' && given.effects.length > 0", replacement: "  if (false && given.input.kind === 'settle' && given.effects.length > 0", fails: 'closure', check: 'toy-loaded' },
+  { name: 'c22-load-read-of-process-unrecorded', origin: 'C22', file: 'recorder.mjs', anchor: "        return family ? loadRead(family, 'globalThis', 'process', realProcess) : realProcess;", replacement: '        return realProcess;', fails: 'closure', check: 'toy-loaded' },
+  { name: 'c22-load-read-of-window-unanswered', origin: 'C22', file: ET, anchor: "    if (loadReadHolds('globalThis', name)) return loadReadAnswer('globalThis', name);\n", replacement: '', fails: 'closure', check: 'toy-loaded' },
+  { name: 'c22-load-read-member-unanswered', origin: 'C22', file: ET, anchor: "        if (typeof key === 'string' && loadReadHolds(name, key)) return loadReadAnswer(name, key);\n", replacement: '', fails: 'closure', check: 'toy-loaded' },
+  { name: 'c22-process-read-in-a-step-unflagged', origin: 'C22', file: 'recorder.mjs', anchor: "guard('process', () => familyRecord(store.family, store.case).flags.add('process-read'));", replacement: 'void 0;', fails: 'closure', check: 'toy-loaded' },
   { name: 'ch1-load-port-object-unlisted', origin: 'CH1', file: 'recorder.mjs', anchor: 'answered = portObject(`${name}#load${count}`, result, { families, wrapAnswers }); }', replacement: 'answered = portObject(`${name}#load${count}`, result, { wrapAnswers }); }', fails: 'closure', check: 'toy-loaded' },
 ]);
 /** The replayer plants the per-push self-test runs: those its cheap parts (compare, judge) catch, and one each of the closure and the engines. */

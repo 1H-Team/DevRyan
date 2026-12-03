@@ -12,7 +12,9 @@
 // Package C21 adds a listener the module subscribes while it loads (called
 // back later from outside) and an `instanceof` of a port module's class, and
 // reads whose answers settle in one turn, each continuation awaiting another
-// async function (flagged interleaved).
+// async function (flagged interleaved). Package C22 adds reads of `window` and
+// `process` while the module loads (load reads), and one of `process` in a
+// step (flagged process-read).
 // Product code never imports it.
 import { client, HostError, onSignal, openStore, readFlag } from './toy-loaded-host.mjs';
 import { counterStore, memoOf } from './toy-store.mjs';
@@ -23,6 +25,10 @@ const storage = openStore('toy-loaded');
 const seenAtLoad = storage.getItem('seen');
 // A listener handed to a port while the module loads (package C21): a call of it from outside is this family's input.
 onSignal((value) => { storage.setItem('heard', value); });
+// Globals the body reads while it loads (package C22, `globalsAtLoad`): whether a window is there, and the process's
+// HOME (the isolated HOME of the run, written as <isolation-root>): load reads, answered from the recording.
+const windowAtLoad = typeof window;
+const homeAtLoad = typeof process === 'undefined' ? null : (process.env.HOME ?? null);
 
 export function remember(key, value) {
   storage.setItem(key, value);
@@ -107,3 +113,14 @@ export function startRead(source, id) {
   void (async () => { await readOne(source, id); source.done(id); })();
   return id;
 }
+
+/** What the body read of the globals while it loaded (package C22): the recording's load reads, never this run's. */
+export function loadedGlobals() {
+  return { windowAtLoad, homeAtLoad };
+}
+
+/** Reads `process` in a step (package C22): no input the recorder takes, so the case is flagged process-read. */
+export function homeNow() {
+  return process.env.HOME ?? null;
+}
+

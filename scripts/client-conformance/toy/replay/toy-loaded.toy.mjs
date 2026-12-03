@@ -4,7 +4,7 @@
 // each case uses what it took.
 import { describe, expect, test } from 'bun:test';
 import { client, hostFailure, openStore, signal } from './toy-loaded-host.mjs';
-import { classify, copyState, countNow, firstOf, startRead, headerVia, labelVia, openVia, otherVia, recall, remember, sizeVia } from './toy-loaded.mjs';
+import { classify, copyState, countNow, firstOf, homeNow, loadedGlobals, startRead, headerVia, labelVia, openVia, otherVia, recall, remember, sizeVia } from './toy-loaded.mjs';
 import { boxHook, counterStore, makeBox } from './toy-store.mjs';
 
 describe('toy loaded', () => {
@@ -75,5 +75,13 @@ describe('toy loaded', () => {
     expect(['a', 'b', 'c'].map((id) => startRead(source, id))).toEqual(['a', 'b', 'c']);
     await new Promise((resolve) => { setTimeout(resolve, 0); });
     expect(seen).toEqual(['a', 'b', 'c', 'done:a', 'done:b', 'done:c']);
+  });
+
+  test('what the body read of window and process while it loaded is answered by the recording\'s load reads (package C22)', () => {
+    expect(loadedGlobals()).toEqual({ windowAtLoad: 'undefined', homeAtLoad: process.env.HOME ?? null });
+  });
+
+  test('a read of process in a step is no input the recorder takes, and is flagged (package C22)', () => {
+    expect(homeNow()).toBe(process.env.HOME ?? null);
   });
 });

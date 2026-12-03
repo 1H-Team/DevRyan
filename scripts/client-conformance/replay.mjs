@@ -74,6 +74,8 @@ export const REPLAY_UNRECORDABLE = Object.freeze([
   // Package C21: answers settling in one turn for reads the test started in a row, each continuation awaiting another
   // async function: the first answer's settle step holds what ran between the arrivals and forwards the rest.
   { file: 'toy-loaded.toy.mjs', name: 'reads whose answers settle in one turn, each awaiting another async function, are flagged interleaved (package C21)', flags: ['interleaved'] },
+  // Package C22: a read of `process` in a step of a family that lists it in globalsAtLoad.
+  { file: 'toy-loaded.toy.mjs', name: 'a read of process in a step is no input the recorder takes, and is flagged (package C22)', flags: ['process-read'] },
 ]);
 /**
  * The replayer's own toy families: a pure one (C0d), a store and timer one (C0e), one that calls its ports while it
@@ -116,6 +118,8 @@ export function familyDescriptor(portMap, name) {
     name, module: family.module, state: family.state ?? null,
     ...(family.store ? { store: family.store } : {}),
     ...(family.moduleState ? { moduleState: { bindings: [...family.moduleState.bindings], ...(family.moduleState.stores ? { stores: [...family.moduleState.stores] } : {}) } } : {}),
+    // The globals whose reads by the module's body while it loads are load calls (package C22).
+    ...(family.globalsAtLoad ? { globalsAtLoad: [...family.globalsAtLoad.names] } : {}),
     entries: (family.entries ?? []).map((entry) => ({ export: entry.export, ...(entry.draft !== undefined ? { draft: entry.draft } : {}) })),
     injected,
     injectedNames: injected.map(portNamePattern),

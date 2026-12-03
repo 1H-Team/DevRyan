@@ -2279,6 +2279,8 @@ const loadingFiles = [];
 const loadCalls = new RealMap(); // family -> [{ port, args, answer } | { port, args, throws }], codec trees, in call order
 const loadCallsOfPort = new RealMap(); // port name -> how many load calls it answered (names `<port>#load<n>`)
 const loadCallbacksOfPort = new RealMap(); // family and port name -> how many load calls of the port that family's load made (names `<port>:<arg>#load<n>`)
+// How many load calls are running (package C22): a global the port's own code reads then is no read of the family's body.
+let loadPortDepth = 0;
 /** The families of `families` (a Set; null for none) whose module is loading now. */
 function loadingAmong(families) {
   if (loadingFiles.length === 0 || !families || !portMap) return [];
@@ -2311,12 +2313,15 @@ function loadCall(loading, name, args, run, { families = null, wrapAnswers = fal
   const entry = guard('load', () => ({ port: name, args: encode(listOf(args), context) }), null);
   const keep = () => { if (entry) guard('load', () => { for (const family of loading) { if (!apply(MapHas, loadCalls, [family])) apply(MapSet, loadCalls, [family, []]); apply(MapGet, loadCalls, [family]).push(entry); } }); };
   let result;
+  loadPortDepth += 1;
   try {
     result = run(finalArgs);
   } catch (error) {
     if (entry) guard('load', () => { entry.throws = encode(error, context); });
     keep();
     throw error;
+  } finally {
+    loadPortDepth -= 1;
   }
   let answered = result;
   if (!plainAnswers && !isPromise(result) && !apply(WeakMapHas, rawOf, [result]) && !apply(WeakMapHas, portNames, [result])) {
@@ -2327,6 +2332,42 @@ function loadCall(loading, name, args, run, { families = null, wrapAnswers = fal
   if (entry) guard('load', () => { entry.answer = encode(answered, context); });
   keep();
   return answered;
+}
+/**
+ * The family whose own module body is loading now and lists the global `name` in `globalsAtLoad` (package C22), or
+ * null: none is loading, a load call's port code is running (what a port reads is the port's), or engine code is.
+ */
+function loadReader(name) {
+  if (loadingFiles.length === 0 || loadPortDepth > 0 || !portMap) return null;
+  if (originOf(storeNow()) === 'engine') return null;
+  for (const family of portMap.modules.get(loadingFiles[loadingFiles.length - 1])?.families ?? []) {
+    if (apply(MapGet, FAMILY_BY_NAME, [family])?.globalsAtLoad?.names?.includes(name)) return family;
+  }
+  return null;
+}
+/**
+ * A read the loading module's body makes of a global it lists in `globalsAtLoad`, or of a member of what such a read
+ * answered (package C22): a load call `{ port, key, answer }` of that family, in order with its port load calls. An
+ * object answered is named `<port>.<key>` (`globalThis.process`, `globalThis.process.env`): what the body reads of it is
+ * a load read too, and a function member it calls is a load call of `<port>.<key>`.
+ */
+function loadRead(family, port, key, value, root = key) {
+  const context = createCodecContext({ names: portNames, unwrap, unifyWrapped: true });
+  const name = port === 'globalThis' ? `globalThis.${key}` : `${port}.${key}`;
+  const object = value !== null && typeof value === 'object' && !apply(WeakMapHas, rawOf, [value]);
+  const entry = guard('load', () => ({ port, key, answer: object ? { $dr: 'port', name } : encode(value, context) }), null);
+  if (entry) guard('load', () => { if (!apply(MapHas, loadCalls, [family])) apply(MapSet, loadCalls, [family, []]); apply(MapGet, loadCalls, [family]).push(entry); });
+  if (!object) return value;
+  return new RealProxy(value, {
+    get(target, member) {
+      const found = reflectGet(target, member);
+      if (typeof member !== 'string') return found;
+      const reader = loadReader(root);
+      if (!reader) return found;
+      if (typeof found === 'function') return function (...args) { return loadCall([reader], `${name}.${member}`, args, (given) => apply(found, target, given), { plainAnswers: true }); };
+      return loadRead(reader, name, member, found, root);
+    },
+  });
 }
 const portData = new RealMap(); // a data port export's name -> { families that list it, its codec tree as the module exported it }
 const loadedModules = new RealMap(); // mapped module file -> real module namespace (its exports are reported for the census)
@@ -2524,7 +2565,9 @@ const installGlobal = (name, wrap) => installProperty(globalThis, name, wrap);
  */
 function noteGlobalRead(name, value) {
   const store = storeNow();
-  if (originOf(store) !== 'engine' || isLate(store)) return;
+  // While a family's own module body loads, a global it lists in `globalsAtLoad` is a load read (package C22).
+  if (originOf(store) !== 'engine') { const family = loadReader(name); if (family) loadRead(family, 'globalThis', name, value); return; }
+  if (isLate(store)) return;
   record({ kind: 'read', port: 'globalThis', key: ref(name), value: ref(value) }, store);
 }
 const rearmGlobals = () => { apply(MapForEach, controls, [(byKey) => apply(MapForEach, byKey, [(control) => { guard('global.rearm', () => control.rearm()); }])]); };
@@ -2660,6 +2703,24 @@ if (layers.has('globals')) {
   for (const name of ['clearTimeout', 'clearInterval']) installGlobal(name, (value) => (typeof value === 'function' ? clearTimerWrapper(name, value) : value));
   for (const name of ['localStorage', 'sessionStorage', 'document', 'window', 'navigator']) installGlobal(name, (value) => (typeof value === 'object' ? portObject(name, value) : value));
   installGlobal('Date', (value) => (value === RealDate ? NominalDate : value));
+  // `process`, read by a family that lists it in `globalsAtLoad` (package C22): while its body loads, a load read whose
+  // answer reads on (`process.env.HOME`); in a step, an input the recorder does not take, which flags the case.
+  const processReaders = new RealSet((portMap?.families ?? []).filter((family) => family.globalsAtLoad?.names?.includes('process')).map((family) => family.name));
+  if (processReaders.size > 0) guard('process', () => {
+    const realProcess = globalThis.process;
+    defineProperty(globalThis, 'process', {
+      configurable: true, enumerable: getOwnPropertyDescriptor(globalThis, 'process')?.enumerable ?? false,
+      get() {
+        const store = storeNow();
+        if (originOf(store) === 'engine') {
+          if (apply(SetHas, processReaders, [store.family]) && !isLate(store)) guard('process', () => familyRecord(store.family, store.case).flags.add('process-read'));
+          return realProcess;
+        }
+        const family = loadReader('process');
+        return family ? loadRead(family, 'globalThis', 'process', realProcess) : realProcess;
+      },
+    });
+  });
   const original = { crypto: globalThis.crypto, performance: globalThis.performance };
   for (const name of ['crypto', 'performance']) installGlobal(name, (value) => (value === original[name] || typeof value !== 'object' ? value : portObject(name, value)));
   // spyOn(globalThis, 'fetch') must keep working: bun:test is re-exported with a spyOn that lowers the accessor around the call.
@@ -2839,13 +2900,12 @@ function finalizeFamily(entry, steps, end, context, flags = null, pendingTimers 
     if (trees.slice(0, entryCount.length).some((tree) => holdsNode(tree, ['promise']))) flags.add('state-promise');
   }
   const slots = new RealMap();
-  // The test's own context (never replayed or compared) is written with the run's isolated root as `<isolation-root>`
-  // (package C0f): a test hands its own calls paths under its private HOME, which is another directory every run.
-  const contextItems = [];
-  collectPending({ context }, contextItems);
-  const contextSet = new RealSet(contextItems);
+  // The run's isolated root is written as `<isolation-root>` (package C0f: the test's own context, where a test hands
+  // its own calls paths under its private HOME, which is another directory every run; package C22: every tree, since a
+  // family that reads `process.env.HOME` while it loads keeps that HOME in its state). A replay is answered from the
+  // recording, so it computes on `<isolation-root>` throughout.
   pending.forEach((item, index) => {
-    const tree = ISOLATION_ROOTS.length && apply(SetHas, contextSet, [item]) ? withoutIsolationRoot(trees[index]) : trees[index];
+    const tree = ISOLATION_ROOTS.length ? withoutIsolationRoot(trees[index]) : trees[index];
     // Large subtrees and strings are stored once, as slices (container.mjs).
     const text = sliceTree(tree, (sliceHash, sliceText) => { if (!apply(MapHas, values, [sliceHash])) apply(MapSet, values, [sliceHash, sliceText]); });
     const hash = hashText(text);
@@ -2992,7 +3052,7 @@ afterAll(() => {
     exports: guard('exports', () => moduleExports(), {}), scanned: guard('exports', () => scannedExports(), {}),
     actions: guard('exports', () => { const out = {}; apply(MapForEach, storeActions, [(actions, file) => { out[relative(file)] = actions; }]); return out; }, {}),
     passed, unmapped: sortedTable(unmapped), callers: sortedTable(callers), portCallers: sortedTable(portCallers), noFrame: sortedTable(noFrame),
-    cases: kept.map((entry) => entry.out), values: Object.fromEntries(values), errors, unplaced, portData: Object.fromEntries(portData), loadCalls: Object.fromEntries(loadCalls),
+    cases: kept.map((entry) => entry.out), values: Object.fromEntries(values), errors, unplaced, portData: Object.fromEntries(portData), loadCalls: withoutIsolationRoot(Object.fromEntries(loadCalls)),
   };
   mkdirSync(OUT, { recursive: true });
   // Never overwrite: two test files must never share a recording.

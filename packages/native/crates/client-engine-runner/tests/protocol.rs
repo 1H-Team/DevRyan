@@ -2419,6 +2419,28 @@ fn a_module_s_load_time_port_calls_are_answered_by_the_recording_s_load_calls_in
     }
 }
 
+#[test]
+fn a_load_read_is_no_load_call_and_a_global_the_load_reads_must_be_the_recordings_next_load_read() {
+    // Package C22: a load read (`{ port, key, answer }`) where the module calls a port is refused, even when it names
+    // that port; and a module that calls a port where the recording read a global cannot open either.
+    let failures = [
+        (
+            format!(r#"[{{"port":"module:s#getSafeStorage","key":"window","answer":{{"$dr":"port","name":"module:s#getSafeStorage#load1"}}}},{READ_NOTHING}]"#),
+            "the recording's load call 1 of 2 is a read of module:s#getSafeStorage.window",
+        ),
+        (
+            format!(r#"[{{"port":"globalThis","key":"window","answer":{{"$dr":"undefined"}}}},{TAKE_STORAGE},{READ_NOTHING}]"#),
+            "the recording's load call 1 of 3 is a read of globalThis.window",
+        ),
+    ];
+    for (load, wanted) in failures {
+        let lines = run(&[&open_notifications(&load)]);
+        let opened = answer(&lines[0]);
+        assert_eq!(opened.get("ok"), Some(&Json::Bool(false)), "{}", lines[0]);
+        assert!(opened.text("error").unwrap_or_default().contains(wanted), "{}", lines[0]);
+    }
+}
+
 fn open_materializer() -> String {
     r#"{"id":1,"op":"open","unit":1,"family":{"name":"session-materializer","module":"/x/m.ts","state":null,"moduleState":{"bindings":["owner"]},"entries":[],"injected":[{"entry":"setSessionMaterializer","arg":0,"name":"owner"},{"entry":"clearSessionMaterializer","arg":0,"name":"owner"}],"injectedNames":[],"wrapAnswers":[],"ports":[],"unordered":[]},"plants":[]}"#.to_owned()
 }

@@ -1204,8 +1204,10 @@ impl Names<'_> {
 
 /// Answers the port calls a module makes while it loads (package C16a; engine-ts.mjs `loadAnswer`): each must be the
 /// recording's next load call, of that port (a module port by the port map's name, or a member of a port object a load
-/// call answered); its answer rebuilt in one scratch identity scope per call, or what it threw. Anything else a load
-/// asks (a clock, a draw, a read, a timer) fails the open.
+/// call answered); its answer rebuilt in one scratch identity scope per call, or what it threw. A read of a global the
+/// family lists in `globalsAtLoad`, or of a member of what such a read answered, is the next load call naming that port
+/// and key (package C22: `{ port, key, answer }`, engine-ts.mjs `loadReadAnswer`). Anything else a load asks (a clock, a
+/// draw, a timer, a read of any other global) fails the open.
 struct LoadHost<'u> {
     ports: &'u HashMap<String, Str>,
     calls: &'u [Json],
@@ -1226,11 +1228,15 @@ impl LoadHost<'_> {
             self.next += 1;
         } else {
             match item {
-                Some(item) if item.get("port").and_then(Json::as_str) == Some(name) => self.next += 1,
+                // A load read (package C22) is no call, even of a port of the same name.
+                Some(item)
+                    if item.get("port").and_then(Json::as_str) == Some(name)
+                        && (item.get("key").is_none() || plant::on("runner-load-read-taken-as-call")) =>
+                {
+                    self.next += 1
+                }
                 _ => {
-                    let recorded = item
-                        .and_then(|item| item.text("port"))
-                        .map_or_else(|| "none".to_owned(), |port| format!("port {port}"));
+                    let recorded = item.map_or_else(|| "none".to_owned(), describe_load_call);
                     let detail = format!(
                         "while its module loaded the Rust port called port {wanted}; the recording's load call {} of {} is {recorded}",
                         self.next + 1,
@@ -1257,6 +1263,29 @@ impl LoadHost<'_> {
             }
         };
         Ok(if thrown { Err(value) } else { Ok(value) })
+    }
+
+    /// The recording's next load call when it is a read of `key` on `port` (package C22), its answer rebuilt (an
+    /// object it names is a port object); `None` when the next load call is anything else.
+    fn read(&mut self, port: &str, key: &str) -> Option<Result<Value, Halted>> {
+        let item = self.calls.get(self.next)?;
+        if item.text("port").as_deref() != Some(port) || item.text("key").as_deref() != Some(key) {
+            return None;
+        }
+        self.next += 1;
+        let Some(tree) = item.get("answer") else {
+            return Some(Ok(Value::Undefined));
+        };
+        Some(rebuild(tree, &mut HashMap::new()).map_err(|error| self.stop(format!("load call {}: {}", self.next, error.0))))
+    }
+}
+
+/// A load call as a refusal names it: `port <name>` for a call, `a read of <port>.<key>` for a load read (package C22).
+fn describe_load_call(item: &Json) -> String {
+    match (item.text("port"), item.text("key")) {
+        (Some(port), Some(key)) => format!("a read of {port}.{key}"),
+        (Some(port), None) => format!("port {port}"),
+        _ => "none".to_owned(),
     }
 }
 
@@ -1285,8 +1314,14 @@ impl Host for LoadHost<'_> {
     }
 
     fn port_member(&mut self, port: &Str, key: &Str) -> Result<Value, Halted> {
-        // A member the module calls next is the port function `<port>.<key>` (its call is the load call); a read of a
-        // member is no load call the recorder writes.
+        // A member the module reads of what a load read answered (package C22: `process.env`), the next load read.
+        if !plant::on("runner-load-member-read-refused")
+            && let Some(read) = self.read(&String::from_utf16_lossy(port), &String::from_utf16_lossy(key))
+        {
+            return read;
+        }
+        // A member the module calls next is the port function `<port>.<key>` (its call is the load call); any other
+        // read of a member is no load call the recorder writes.
         let function: Str = [&port[..], &[u16::from(b'.')], &key[..]].concat().into();
         if self.next >= self.calls.len() && !plant::on("runner-load-calls-unchecked") {
             let detail = format!(
@@ -1351,6 +1386,21 @@ impl Host for LoadHost<'_> {
 
     fn refuse(&mut self, detail: String) -> Halted {
         self.stop(detail)
+    }
+
+    /// A global the module's body reads while it loads (package C22: `window`, `process`): the recording's next load
+    /// call when it is a read of that global, else the open fails.
+    fn global(&mut self, name: &str) -> Result<Value, Halted> {
+        if let Some(read) = self.read("globalThis", name) {
+            return read;
+        }
+        let recorded = self.calls.get(self.next).map_or_else(|| "none".to_owned(), describe_load_call);
+        let detail = format!(
+            "a read of the global {name} while the module loaded; the recording's load call {} of {} is {recorded}",
+            self.next + 1,
+            self.calls.len()
+        );
+        Err(self.stop(detail))
     }
 
     fn injected(&mut self, _function: &Obj) -> Option<Str> {

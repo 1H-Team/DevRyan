@@ -918,6 +918,8 @@ export async function commandChecks({ harnessDir = HARNESS_DIR, workDir, recordi
     { file: 'scripts/client-conformance/toy/replay/toy-loaded.toy.mjs', test: 'the family using a client member its port does not list is flagged (package C16c)', flag: 'port-member-unlisted', reason: 'fixture' },
     // Package C21's fixture: reads whose answers settle in one turn, each awaiting another async function.
     { file: 'scripts/client-conformance/toy/replay/toy-loaded.toy.mjs', test: 'reads whose answers settle in one turn, each awaiting another async function, are flagged interleaved (package C21)', flag: 'interleaved', reason: 'fixture' },
+    // Package C22's fixture: a read of process in a step.
+    { file: 'scripts/client-conformance/toy/replay/toy-loaded.toy.mjs', test: 'a read of process in a step is no input the recorder takes, and is flagged (package C22)', flag: 'process-read', reason: 'fixture' },
   ] })}\n`);
   const toyContract = censusModule.loadContract(path.join(harnessDir, 'toy', 'candidate-census.json'));
   const contractFile = path.join(workDir, 'contract.json');

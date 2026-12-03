@@ -3984,6 +3984,16 @@ pub const PLANTS: &[Plant] = &[
         "runner",
         "a port object the module calls a member of while it loads is refused",
     ),
+    plant(
+        "runner-load-read-taken-as-call",
+        "runner",
+        "a load read of a global is answered as a call of the port it names",
+    ),
+    plant(
+        "runner-load-member-read-refused",
+        "runner",
+        "a member read of what a load read answered is refused while the module loads",
+    ),
 ];
 
 #[cfg(test)]

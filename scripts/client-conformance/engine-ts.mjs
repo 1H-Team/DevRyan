@@ -39,6 +39,7 @@ const RealUint8Array = Uint8Array;
 const RealError = Error;
 const RealSymbol = Symbol;
 const realSetImmediate = setImmediate;
+const realProcess = process;
 const realClearImmediate = clearImmediate;
 const realQueueMicrotask = queueMicrotask;
 const { apply, construct, ownKeys, get: reflectGet, getOwnPropertyDescriptor } = Reflect;
@@ -480,7 +481,7 @@ function workerThread() {
    */
   function loadAnswer(name, args = []) {
     const item = unit.loadCalls[unit.loadNext];
-    if (!item || item.port !== name) {
+    if (!item || item.port !== name || hasOwn(item, 'key')) {
       const error = new LoadMismatch(`while its module loaded the family called port ${name}; the recording's load call ${unit.loadNext + 1} of ${unit.loadCalls.length} is ${item ? `port ${item.port}` : 'none'}`);
       unit.loadMismatch ??= error;
       throw error;
@@ -506,6 +507,20 @@ function workerThread() {
     try { value = rebuild(hasOwn(item, 'throws') ? item.throws : item.answer); } finally { kase = saved; }
     if (hasOwn(item, 'throws')) throw value;
     return value;
+  }
+
+  // Whether the recording's next load call is a read of `key` on `port` (package C22): a global the module's body lists in
+  // `globalsAtLoad` (`port` globalThis), or a member of what such a read answered (`globalThis.process.env`).
+  const loadReadHolds = (port, key) => !unit.open && unit.bodyLoading && unit.loadCalls[unit.loadNext]?.port === port && unit.loadCalls[unit.loadNext]?.key === key;
+  /** The recording's next load call answers the read: its answer rebuilt (an object it names is a port object). */
+  function loadReadAnswer(port, key) {
+    const item = unit.loadCalls[unit.loadNext];
+    unit.loadNext += 1;
+    noteOutside(`read ${port}.${key} while the module loaded (load call ${unit.loadNext})`);
+    activity += 1;
+    const saved = kase;
+    kase = { bound: new RealMap(), symbols: new RealMap(), halt: null };
+    try { return rebuild(item.answer); } finally { kase = saved; }
   }
 
   // ------------------------------------------------------------- ports and platform sources
@@ -625,6 +640,8 @@ function workerThread() {
         }
         // What the runtime reads on its own (an await's thenable check, conversions) is no read of the module's.
         if (key === 'then') return undefined;
+        // A member the module reads while it loads, the recording's next load read (package C22: `process.env.HOME`).
+        if (typeof key === 'string' && loadReadHolds(name, key)) return loadReadAnswer(name, key);
         // A method the module calls while it loads, the recording's next load call (package CH1).
         if (loadHolds(`${name}.${key}`)) {
           if (!methods.has(key)) methods.set(key, { [key]: function (...args) { return callPort(`${name}.${key}`, args); } }[key]);
@@ -668,6 +685,7 @@ function workerThread() {
   }
   const valueOf = (tree) => decode(tree);
   function readGlobal(name) {
+    if (loadReadHolds('globalThis', name)) return loadReadAnswer('globalThis', name);
     if (!current || !kase) { noteOutside(`a read of the global ${name}`); return undefined; }
     if (kase.halt) throw new ReplayHalt('the case has halted');
     const item = take('read', 'globalThis', name);
@@ -762,6 +780,11 @@ function workerThread() {
     // object such as its window), so whether a global is there is an input, as the test decided it.
     for (const name of GLOBAL_READS) {
       defineProperty(globalThis, name, { get() { return readGlobal(name); }, set() { noteOutside(`a write of the global ${name}`); }, configurable: true, enumerable: false });
+    }
+    // `process`, for a family that lists it in `globalsAtLoad` (package C22): what its body reads of it while it loads is
+    // answered by the recording's load reads; anything else (this engine's own use) is the real process.
+    if (unit.family?.globalsAtLoad?.includes('process')) {
+      defineProperty(globalThis, 'process', { get() { return loadReadHolds('globalThis', 'process') ? loadReadAnswer('globalThis', 'process') : realProcess; }, configurable: true, enumerable: false });
     }
     // A rejection the engine leaves unhandled (a halt thrown into one of its promise jobs, say) must not end the
     // unit: it is noted where it belongs (the case's `outside`, so the case differs; replay-compare.mjs `outside`).

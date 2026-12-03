@@ -43,6 +43,10 @@
 //     "allExports": true,                                               // every function export of the module is an entry,
 //                                                                       // found at load time ("entries" only add specs)
 //     "inline": [{ "export": "beginX", "reason": "..." }]               // with allExports: exports left unwrapped, each with a reason
+//     "globalsAtLoad": { "names": ["window", "process"], "reason": "..." } // package C22: what the module's own body reads of
+//     // these globals while it loads (whether they are there; of `process`, the members it reads, `process.env.HOME`) are
+//     // load calls `{ port, key, answer }`, so a replay opens the module with the recording's answers; a read of `process`
+//     // by the family's engine code in a step is no input the recorder takes, and flags its case `process-read`
 //   }],
 // A port may carry a "reason" (why it is a seam), and so may an entry.
 //   "globals": { "fetch": { "wrapAnswers": true } }                     // answers wrapped as port objects
@@ -51,7 +55,9 @@ import { createHash } from 'node:crypto';
 import { existsSync, readFileSync, realpathSync } from 'node:fs';
 import path from 'node:path';
 
-const FAMILY_KEYS = new Set(['name', 'module', 'entries', 'state', 'store', 'moduleState', 'ports', 'injected', 'unorderedPorts', 'note', 'allExports', 'inline']);
+const FAMILY_KEYS = new Set(['name', 'module', 'entries', 'state', 'store', 'moduleState', 'ports', 'injected', 'unorderedPorts', 'note', 'allExports', 'inline', 'globalsAtLoad']);
+/** The globals a family may read while its module loads as load calls (package C22): `window` (a DOM global) and `process`. */
+export const LOAD_GLOBALS = new Set(['window', 'process']);
 const ENTRY_KEYS = new Set(['export', 'draft', 'returns', 'reason']);
 const PORT_KEYS = new Set(['module', 'exports', 'wrapAnswers', 'atLoad', 'members', 'reason']);
 const INLINE_KEYS = new Set(['export', 'reason']);
@@ -182,6 +188,12 @@ export function loadPortMap(file, { root } = {}) {
       if (injected.onlyFunction !== undefined && injected.onlyFunction !== true) fail(file, `${where} injected ${injectedIndex}: onlyFunction must be true when given (an argument that is no function is passed as it is)`);
       if (!Number.isInteger(injected.arg) || typeof injected.name !== 'string') fail(file, `${where} injected ${injectedIndex}: arg and name are required`);
       if (injected.wrapAnswers !== undefined && typeof injected.wrapAnswers !== 'boolean') fail(file, `${where} injected ${injectedIndex}: wrapAnswers must be true or false`);
+    }
+    if (family.globalsAtLoad !== undefined) {
+      onlyKeys(file, `${where} globalsAtLoad`, family.globalsAtLoad, new Set(['names', 'reason']));
+      const { names: globalNames, reason } = family.globalsAtLoad;
+      if (!Array.isArray(globalNames) || globalNames.length === 0 || globalNames.some((name) => !LOAD_GLOBALS.has(name)) || new Set(globalNames).size !== globalNames.length) fail(file, `${where}: globalsAtLoad.names must be distinct names among ${[...LOAD_GLOBALS].join(', ')}`);
+      if (typeof reason !== 'string' || !reason.trim()) fail(file, `${where}: globalsAtLoad needs a reason`);
     }
     for (const waiver of family.unorderedPorts ?? []) {
       if (typeof waiver?.port !== 'string' || typeof waiver?.reason !== 'string' || !waiver.reason.trim()) fail(file, `${where}: every unordered port needs a reason`);

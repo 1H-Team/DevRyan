@@ -88,6 +88,13 @@
       "name": "toy-loaded",
       "module": "toy-loaded.mjs",
       "allExports": true,
+      "globalsAtLoad": {
+        "names": [
+          "window",
+          "process"
+        ],
+        "reason": "the body reads whether a window is there and the process's HOME while it loads (package C22): load reads"
+      },
       "ports": [
         {
           "module": "toy-loaded-host.mjs",
