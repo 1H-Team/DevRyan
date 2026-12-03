@@ -13,8 +13,9 @@
 // back later from outside) and an `instanceof` of a port module's class, and
 // reads whose answers settle in one turn, each continuation awaiting another
 // async function (flagged interleaved). Package C22 adds reads of `window` and
-// `process` while the module loads (load reads), and one of `process` in a
-// step (flagged process-read).
+// `process` while the module loads (load reads), one of `process` in a step
+// (flagged process-read), and an answer settled when its call returned,
+// before an async entry the test calls right after it.
 // Product code never imports it.
 import { client, HostError, onSignal, openStore, readFlag } from './toy-loaded-host.mjs';
 import { counterStore, memoOf } from './toy-store.mjs';
@@ -124,3 +125,14 @@ export function homeNow() {
   return process.env.HOME ?? null;
 }
 
+/** Saves through the caller's saver, not awaiting its answer (package C22, as the directory store writes its settings). */
+export function saveVia(saver, value) {
+  void saver.save(value);
+  return value;
+}
+
+/** An async function with no await that saves the same way (package C22, as the directory store's goHome with a known home). */
+export async function finishVia(saver, value) {
+  void saver.save(value);
+  return value;
+}

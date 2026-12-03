@@ -182,6 +182,18 @@
           "arg": 0,
           "name": "reader",
           "reason": "the caller's reader (package C21): its read answers settle in one turn, and the case is flagged interleaved"
+        },
+        {
+          "entry": "saveVia",
+          "arg": 0,
+          "name": "saver",
+          "reason": "the caller's saver, whose save answers a promise settled when the call returned (package C22)"
+        },
+        {
+          "entry": "finishVia",
+          "arg": 0,
+          "name": "saver",
+          "reason": "the caller's saver, the same save, called by an async function with no await (package C22)"
         }
       ]
     },

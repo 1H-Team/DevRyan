@@ -578,7 +578,12 @@ function workerThread() {
           // waits behind such an input (package C16b): then this one keeps its distance from that answer, as many
           // generations after that answer is given as the recording counted between the two.
           const before = immediate.group?.[immediate.groupIndex - 1];
-          if (before && !before.opened && before.given.kind !== 'settle') { before.thenDeliver = immediate; immediate.waiting = true; return; }
+          // An answer settled when its call returned (generation 0) before an input that arrived together with, right
+          // after, the input making the call (package C22): no job runs between the two, so it settles now, and its first
+          // reaction still comes after that input's synchronous part, before any job that input queues (the harness's
+          // own included).
+          const settledBefore = immediate.given.immediate === 0 && before?.given.together === true && current !== null && before.groupIndex === current.groupIndex + 1 && before.group === current.group;
+          if (before && !before.opened && before.given.kind !== 'settle' && !settledBefore) { before.thenDeliver = immediate; immediate.waiting = true; return; }
           if (before && !before.opened && before.waiting) { before.trailing = { member: immediate, generations: Math.max(0, immediate.given.immediate - before.given.immediate) }; return; }
           if (kase.deferred.get(item.call ?? record.call) === settle) deliverSettle(immediate, immediate.given);
         };

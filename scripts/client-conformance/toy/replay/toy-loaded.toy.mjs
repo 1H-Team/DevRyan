@@ -4,7 +4,7 @@
 // each case uses what it took.
 import { describe, expect, test } from 'bun:test';
 import { client, hostFailure, openStore, signal } from './toy-loaded-host.mjs';
-import { classify, copyState, countNow, firstOf, homeNow, loadedGlobals, startRead, headerVia, labelVia, openVia, otherVia, recall, remember, sizeVia } from './toy-loaded.mjs';
+import { classify, copyState, countNow, finishVia, firstOf, homeNow, loadedGlobals, startRead, headerVia, labelVia, openVia, otherVia, recall, remember, saveVia, sizeVia } from './toy-loaded.mjs';
 import { boxHook, counterStore, makeBox } from './toy-store.mjs';
 
 describe('toy loaded', () => {
@@ -83,5 +83,13 @@ describe('toy loaded', () => {
 
   test('a read of process in a step is no input the recorder takes, and is flagged (package C22)', () => {
     expect(homeNow()).toBe(process.env.HOME ?? null);
+  });
+
+  test('an answer settled when its call returned comes before the jobs of the async entry the test calls right after (package C22)', async () => {
+    const saved = [];
+    const saver = { save: async (value) => { saved.push(value); } };
+    expect(saveVia(saver, 'first')).toBe('first');
+    expect(await finishVia(saver, 'second')).toBe('second');
+    expect(saved).toEqual(['first', 'second']);
   });
 });
