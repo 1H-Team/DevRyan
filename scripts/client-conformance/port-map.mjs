@@ -53,6 +53,10 @@
 //     // these globals while it loads (whether they are there; of `process`, the members it reads, `process.env.HOME`) are
 //     // load calls `{ port, key, answer }`, so a replay opens the module with the recording's answers; a read of `process`
 //     // by the family's engine code in a step is no input the recorder takes, and flags its case `process-read`
+//     "loadState": { "reason": "..." }                                  // package C23: a stateful family whose state its own
+//     // load makes from its inputs (a persisted store hydrating a stored copy through its merge): the recorder writes the
+//     // state the module's load left (`load.state`), and in file order a replay does not seed the first case when its
+//     // recorded entry state is that state, so the engine's own load is judged by the first case's entry state
 //   }],
 // A port may carry a "reason" (why it is a seam), and so may an entry.
 //   "globals": { "fetch": { "wrapAnswers": true } }                     // answers wrapped as port objects
@@ -61,7 +65,7 @@ import { createHash } from 'node:crypto';
 import { existsSync, readFileSync, realpathSync } from 'node:fs';
 import path from 'node:path';
 
-const FAMILY_KEYS = new Set(['name', 'module', 'entries', 'state', 'store', 'moduleState', 'ports', 'injected', 'unorderedPorts', 'note', 'allExports', 'inline', 'globalsAtLoad']);
+const FAMILY_KEYS = new Set(['name', 'module', 'entries', 'state', 'store', 'moduleState', 'ports', 'injected', 'unorderedPorts', 'note', 'allExports', 'inline', 'globalsAtLoad', 'loadState']);
 /** The globals a family may read while its module loads as load calls (package C22): `window` (a DOM global) and `process`. */
 export const LOAD_GLOBALS = new Set(['window', 'process']);
 const ENTRY_KEYS = new Set(['export', 'draft', 'returns', 'reason']);
@@ -197,6 +201,11 @@ export function loadPortMap(file, { root } = {}) {
       if (injected.onlyFunction !== undefined && injected.onlyFunction !== true) fail(file, `${where} injected ${injectedIndex}: onlyFunction must be true when given (an argument that is no function is passed as it is)`);
       if (!Number.isInteger(injected.arg) || typeof injected.name !== 'string') fail(file, `${where} injected ${injectedIndex}: arg and name are required`);
       if (injected.wrapAnswers !== undefined && typeof injected.wrapAnswers !== 'boolean') fail(file, `${where} injected ${injectedIndex}: wrapAnswers must be true or false`);
+    }
+    if (family.loadState !== undefined) {
+      onlyKeys(file, `${where} loadState`, family.loadState, new Set(['reason']));
+      if (typeof family.loadState.reason !== 'string' || !family.loadState.reason.trim()) fail(file, `${where}: loadState needs a reason`);
+      if (family.store === undefined && family.moduleState === undefined) fail(file, `${where}: loadState needs a store or moduleState (the state a load leaves)`);
     }
     if (family.globalsAtLoad !== undefined) {
       onlyKeys(file, `${where} globalsAtLoad`, family.globalsAtLoad, new Set(['names', 'reason']));

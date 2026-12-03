@@ -2442,6 +2442,47 @@ fn a_load_read_is_no_load_call_and_a_global_the_load_reads_must_be_the_recording
     }
 }
 
+/// todos-persist-store's descriptor (package C17), with the recording's load calls given as `load`.
+fn open_todos(load: &str) -> String {
+    format!(
+        r#"{{"id":1,"op":"open","unit":1,"family":{{"name":"todos-persist-store","module":"/x/t.ts","state":null,"store":"useTodosPersistStore","entries":[],"injected":[{{"entry":"useTodosPersistStore.setState","arg":0,"name":"updater","onlyFunction":true}},{{"entry":"useTodosPersistStore.subscribe","arg":0,"name":"subscriber","perStep":true,"onlyFunction":true}},{{"entry":"useTodosPersistStore.subscribe","arg":1,"name":"subscriber.listener","perStep":true,"onlyFunction":true}}],"injectedNames":[],"wrapAnswers":[],"ports":[{{"export":"getSafeStorage","name":"module:s#getSafeStorage"}}],"unordered":[]}},"load":{{"calls":{load}}},"plants":[]}}"#
+    )
+}
+
+#[test]
+fn a_stored_copy_of_the_store_s_version_hydrates_through_the_merge_and_another_version_or_no_json_leaves_the_made_state() {
+    // Package C23: the persist middleware reads the stored copy while the module loads and merges its `state` into the
+    // state the module made (zustand's `{ ...made, ...persisted }` for the todos store, version 1); a copy of another
+    // version is not migrated and text that is no JSON is the hydration's catch: both leave the sessions empty.
+    let take = r#"{"port":"module:s#getSafeStorage","args":[],"answer":{"$dr":"port","name":"module:s#getSafeStorage#load1"}}"#;
+    let stored = |copy: &str| {
+        format!(
+            r#"[{take},{{"port":"module:s#getSafeStorage#load1.getItem","args":["devryan-session-todos"],"answer":{}}}]"#,
+            self::text(&Json::str(copy))
+        )
+    };
+    let copy = |version: u32| format!(r#"{{"state":{{"sessions":{{"s":{{"todos":["t"],"touchedAt":5}}}}}},"version":{version}}}"#);
+    let read = r#"{"id":3,"op":"step","unit":1,"step":{"input":{"kind":"call","entry":"useTodosPersistStore.getSessionTodos","args":["s"],"now":1000},"env":[],"bind":[]}}"#;
+    let cases = [
+        (stored(&copy(1)), r#"{"$dr":"id","n":4,"value":["t"]}"#),
+        (stored(&copy(0)), r#"{"$dr":"undefined"}"#),
+        (stored("{"), r#"{"$dr":"undefined"}"#),
+    ];
+    for (load, wanted) in cases {
+        let lines = run(&[&open_todos(&load), r#"{"id":2,"op":"case","unit":1}"#, read, r#"{"id":4,"op":"end","unit":1}"#]);
+        assert_eq!(answer(&lines[0]).get("ok"), Some(&Json::Bool(true)), "{}", lines[0]);
+        let replayed = replayed_of(&lines[3]);
+        assert_eq!(replayed.get("halt"), Some(&Json::Null), "{}", lines[3]);
+        let returned = replayed
+            .get("steps")
+            .and_then(Json::as_array)
+            .and_then(|steps| steps.first())
+            .and_then(|step| step.get("returns"))
+            .map(text);
+        assert_eq!(returned.as_deref(), Some(wanted), "{load}: {}", lines[3]);
+    }
+}
+
 fn open_materializer() -> String {
     r#"{"id":1,"op":"open","unit":1,"family":{"name":"session-materializer","module":"/x/m.ts","state":null,"moduleState":{"bindings":["owner"]},"entries":[],"injected":[{"entry":"setSessionMaterializer","arg":0,"name":"owner"},{"entry":"clearSessionMaterializer","arg":0,"name":"owner"}],"injectedNames":[],"wrapAnswers":[],"ports":[],"unordered":[]},"plants":[]}"#.to_owned()
 }

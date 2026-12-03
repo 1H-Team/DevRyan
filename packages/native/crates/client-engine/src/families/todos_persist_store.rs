@@ -124,7 +124,7 @@ impl StoreFamily for TodosPersistStore {
     }
 
     fn loaded(unit: &mut Unit<Self>, ctx: &mut Ctx<'_>) -> Js<()> {
-        unit.family.storage = persist::hydrate(&mut unit.core, ctx, NAME)?;
+        unit.family.storage = persist::hydrate(&mut unit.core, ctx, NAME, &persist::Hydration::plain(1.0))?;
         Ok(())
     }
 

@@ -6,13 +6,17 @@
 // setState too: its write is the harness's, no effect of the case. It imports
 // a module that takes a storage while it loads (toy-shell.mjs), which the test
 // file loads first: that call is no load call of this family, whose load window
-// is its own body. Product code never imports it.
+// is its own body. Package C23: it hydrates while it loads as zustand's persist
+// does, from the stored copy its storage holds (the test stores one before the
+// module loads): a callback before the read, the read, a merge of the copy into
+// the state it made, and the callback's own callback after, which writes to
+// the storage: each read and write a load call. Product code never imports it.
 import { openStore } from './toy-loaded-host.mjs';
 import './toy-shell.mjs';
 
 const storage = openStore('toy-persisted');
 
-function createPersisted(initializer) {
+function createPersisted(initializer, { merge, onRehydrate }) {
   let state;
   const listeners = new Set();
   const getState = () => state;
@@ -32,6 +36,10 @@ function createPersisted(initializer) {
   };
   const api = { getState, setState, subscribe };
   state = initializer(setState, getState, api);
+  const after = onRehydrate(state);
+  const text = storage.getItem('notes');
+  if (text) state = merge(JSON.parse(text), state);
+  after(state);
   return api;
 }
 
@@ -39,4 +47,8 @@ export const notesStore = createPersisted((set) => ({
   notes: [],
   add: (note) => set((state) => ({ notes: [...state.notes, note] })),
   clear: () => set((state) => (state.notes.length ? { notes: [] } : state)),
-}));
+}), {
+  // The stored notes, trimmed, the empty ones dropped.
+  merge: (persisted, current) => ({ ...current, notes: (persisted.notes ?? []).map((note) => note.trim()).filter(Boolean) }),
+  onRehydrate: () => (state) => { storage.setItem('hydrated', String(state.notes.length)); },
+});

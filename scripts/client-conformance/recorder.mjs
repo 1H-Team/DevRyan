@@ -2313,6 +2313,8 @@ if (DISCOVER && PORT_MAP_FILE && OUT) {
 }
 
 const loadedFamilies = new RealMap(); // family -> real module namespace
+// The state a family that lists `loadState` had when its module finished loading (package C23), a codec tree.
+const loadStates = new RealMap();
 // Module load windows (package CH1): the mapped family modules whose load is running, outermost first. A facade imports a
 // marker module before the real one, so the window opens before the real module's own imports evaluate and closes when the
 // facade runs (`loaded`).
@@ -2433,6 +2435,11 @@ if (portMap) {
       if (at >= 0) loadingFiles.splice(at, 1);
       apply(MapSet, loadedModules, [file, namespace]);
       for (const name of portMap.modules.get(file)?.families ?? []) apply(MapSet, loadedFamilies, [name, namespace]);
+      // The state the module's load left, for a family whose own load makes it from its inputs (package C23, `loadState`).
+      for (const name of portMap.modules.get(file)?.families ?? []) {
+        if (!apply(MapGet, FAMILY_BY_NAME, [name])?.loadState) continue;
+        guard('load', () => { apply(MapSet, loadStates, [name, encode(familyState(name), createCodecContext({ names: portNames, unwrap, unifyWrapped: true }))]); });
+      }
       listenToStores(file, namespace);
     },
     moduleState(file, read) { apply(MapSet, moduleStates, [file, read]); },
@@ -3100,6 +3107,7 @@ afterAll(() => {
     actions: guard('exports', () => { const out = {}; apply(MapForEach, storeActions, [(actions, file) => { out[relative(file)] = actions; }]); return out; }, {}),
     passed, unmapped: sortedTable(unmapped), callers: sortedTable(callers), portCallers: sortedTable(portCallers), noFrame: sortedTable(noFrame),
     cases: kept.map((entry) => entry.out), values: Object.fromEntries(values), errors, unplaced, portData: Object.fromEntries(portData), loadCalls: withoutIsolationRoot(Object.fromEntries(loadCalls)),
+    ...(loadStates.size ? { loadStates: withoutIsolationRoot(Object.fromEntries(loadStates)) } : {}),
   };
   mkdirSync(OUT, { recursive: true });
   // Never overwrite: two test files must never share a recording.

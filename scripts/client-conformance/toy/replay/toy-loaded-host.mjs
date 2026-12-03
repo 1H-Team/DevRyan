@@ -7,9 +7,18 @@ export function readFlag(name) {
   return flags[name] === true;
 }
 
+// What a test stored for a storage before a module opens it (package C23): the persisted toy hydrates from it.
+const stored = new Map();
+
+/** Stores `value` under `key` for the next storage opened by `name` (package C23); no port of any toy family. */
+export function storeBeforeOpen(name, key, value) {
+  if (!stored.has(name)) stored.set(name, new Map());
+  stored.get(name).set(key, String(value));
+}
+
 /** A storage with behaviour (a port object when a port answers it): what it holds lives here, not in the family. */
 export function openStore(name) {
-  const items = new Map();
+  const items = new Map(stored.get(name) ?? []);
   return {
     name,
     getItem(key) { return items.has(key) ? items.get(key) : null; },

@@ -710,7 +710,12 @@ pub const PLANTS: &[Plant] = &[
     plant(
         "persist-hydrate-keeps-made-state",
         "runner",
-        "an empty storage leaves the state the module made, not a copy of it",
+        "the hydration leaves the state the module made, not what the merge made of the stored copy",
+    ),
+    plant(
+        "persist-stored-version-unchecked",
+        "runner",
+        "a stored copy of another version is merged as if it were the store's",
     ),
     plant("spf-ids-untrimmed", "session-plan-file-store", "session and message ids are not trimmed"),
     plant(

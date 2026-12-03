@@ -160,6 +160,29 @@ const deliverable = (kase) => kase.steps.every((step) => ['call', 'new', 'get', 
 export const compareClosure = (kase, replayed, options) => compareCandidate(kase, replayed, { ...options, rules: 'exact' });
 
 /** Two codec trees with the same content, identity numbers aside (each read alone, its numbers by first appearance). */
+/**
+ * Whether a state the module's load left (`load.state`, package C23: taken alone, so with no identity wrappers) is the
+ * content of a case's entry state, whose identity wrappers (`id`, `ref`) follow what the whole case line shares: both
+ * compared with every `id` replaced by its value and every `ref` by the value of its `id`. Sharing is not compared here;
+ * a first case not seeded on this has its entry state compared exactly, identities included.
+ */
+export function sameLoadState(loadState, entryState) {
+  const plain = (tree) => {
+    const values = new Map();
+    const walk = (node) => {
+      if (Array.isArray(node)) return node.map(walk);
+      if (node === null || typeof node !== 'object') return node;
+      if (node.$dr === 'id' && Number.isInteger(node.n)) { const value = walk(node.value); values.set(node.n, value); return value; }
+      if (node.$dr === 'ref' && Number.isInteger(node.n)) return values.has(node.n) ? values.get(node.n) : node;
+      const out = {};
+      for (const key of Object.keys(node)) out[key] = walk(node[key]);
+      return out;
+    };
+    return JSON.stringify(walk(tree));
+  };
+  return plain(loadState) === plain(entryState);
+}
+
 export function sameContent(left, right) {
   const canonical = (tree) => {
     const numbers = new Map();
@@ -276,7 +299,9 @@ async function runUnit(engine, unit, plants, results, notes, compare = compareCl
   // What the family's module graph took when it loaded (container format 5): the same for every case of the container.
   // The recording's engine (decision CD6): the engine follows its job order at the engine-dependent sites and names the
   // one it took; one that took another is refused (its cases inconclusive), never judged.
-  const asked = await engine.request({ op: 'open', unit: id, family: container.family, plants, engine: container.header.engine, ...(container.header.load ? { load: container.header.load } : {}) }, { what: `open of ${container.family.name} for ${where}` }).catch((error) => ({ ok: false, error: error.message, lost: true }));
+  // The state the module's load left (`load.state`, package C23) is a recorded output: the engine is never told it.
+  const { state: loadState, ...load } = container.header.load ?? {};
+  const asked = await engine.request({ op: 'open', unit: id, family: container.family, plants, engine: container.header.engine, ...(container.header.load ? { load } : {}) }, { what: `open of ${container.family.name} for ${where}` }).catch((error) => ({ ok: false, error: error.message, lost: true }));
   const opened = asked.ok && asked.engine !== container.header.engine ? { ok: false, error: `the engine opened the unit as ${JSON.stringify(asked.engine ?? null)}; the recording ran on ${container.header.engine}` } : asked;
   const judgeAll = (outcome, detail) => { for (const item of items) if (item.verdict.judge) results.get(item.key)[mode] = { outcome, differences: [], detail, stepsCompared: 0 }; };
   // An engine that does not implement the family says so (`notPorted`, package C0i): its cases are not ported, never
@@ -297,7 +322,10 @@ async function runUnit(engine, unit, plants, results, notes, compare = compareCl
     entry.differences.push(outsideDifference(entries, when));
   };
   let lost = null;
-  let endedWith = null; // the recorded end state of the case delivered before, in file order
+  // The recorded end state of the case delivered before, in file order; before the first, the state the module's load
+  // left when the recording has it (package C23), so a first case that starts there is not seeded and the engine's own
+  // load is judged by its entry state.
+  let endedWith = mode === 'file' && loadState !== undefined ? loadState : null;
   for (const item of items) {
     if (lost) { if (item.verdict.judge) results.get(item.key)[mode] = { outcome: 'inconclusive', differences: [], detail: lost, stepsCompared: 0 }; continue; }
     const kase = resolveCase(item.record, container.reader.resolve);
@@ -316,7 +344,7 @@ async function runUnit(engine, unit, plants, results, notes, compare = compareCl
         const start = kase.entry.state;
         // In file order the first case is seeded too: what the module's load and the code before the first case (an
         // engine module no family maps, setting the guard's executor while it loads) left is recorded, not rebuilt.
-        const seedIt = mode === 'isolated' || endedWith === null || !sameContent(endedWith, start);
+        const seedIt = mode === 'isolated' || endedWith === null || !(loadState !== undefined && endedWith === loadState ? sameLoadState(loadState, start) : sameContent(endedWith, start));
         if (seedIt) {
           const before = table.length;
           const state = shareStrings(start, table);

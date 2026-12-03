@@ -210,6 +210,9 @@
       "module": "toy-stored.mjs",
       "allExports": true,
       "store": "notesStore",
+      "loadState": {
+        "reason": "the store hydrates while it loads from the stored copy its storage holds, through its merge (package C23): the state its load left is judged by the first case's entry state"
+      },
       "ports": [
         {
           "module": "toy-loaded-host.mjs",

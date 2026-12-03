@@ -284,7 +284,9 @@ function loadOf(raw, family) {
   const portData = {};
   for (const name of Object.keys(raw.portData ?? {}).sort()) if (raw.portData[name].families.includes(family)) portData[name] = raw.portData[name].value;
   const calls = raw.loadCalls?.[family] ?? [];
-  const load = { ...(Object.keys(portData).length ? { portData } : {}), ...(calls.length ? { calls } : {}) };
+  // Package C23: the state the module's load left, for a family that lists `loadState`.
+  const state = raw.loadStates?.[family];
+  const load = { ...(Object.keys(portData).length ? { portData } : {}), ...(calls.length ? { calls } : {}), ...(state !== undefined ? { state } : {}) };
   return Object.keys(load).length ? { load } : {};
 }
 
