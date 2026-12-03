@@ -419,6 +419,12 @@
         { "module": "../../../packages/ui/src/sync/session-actions.ts", "exports": ["respondToPermission"], "reason": "the reply to a pending permission (a network call; its promise a settle input settles)" },
         { "module": "../../../packages/ui/src/sync/session-ui-store.ts", "exports": ["useSessionUIStore"], "reason": "another store: the directory of each session in scope" },
         { "module": "../../../packages/ui/src/lib/sessionEvents.ts", "exports": ["sessionEvents"], "members": ["onRootSessionCreated"], "reason": "the module subscribes to new root sessions while it loads (a load call); a later callback input names the listener it handed" }
+      ] },
+    { "name": "global-sessions-store", "module": "../../../packages/ui/src/stores/useGlobalSessionsStore.ts", "allExports": true, "store": "useGlobalSessionsStore",
+      "note": "Every session of every project, active and archived, with the active ones by directory (design §1.6; C24): a zustand store whose loads page through the API's session history (stores/globalSessions.ts, inlined, with the retry of sync/retry.ts), beside two overlays a snapshot is reconciled with: the membership mutations in flight (archive, delete, unarchive) and the remote lifecycle events not yet confirmed. Inlined as well: session-recency, display-session and sessionTitles (pure).",
+      "moduleState": { "bindings": ["inflightLoad", "postMutationRefreshRequested", "postMutationRefreshPromise", "nextMembershipMutationVersion", "membershipMutationShadow", "nextLifecycleVersion", "lifecycleShadow"], "reason": "the load in flight (every caller shares it), the refresh queued after mutations and whether another was asked for, and the two overlays with their version counters live in module bindings beside the store" },
+      "ports": [
+        { "module": "../../../packages/ui/src/lib/opencode/client.ts", "exports": ["opencodeClient"], "wrapAnswers": true, "members": ["getSdkClient"], "reason": "the API client (decision CD5: the generated SDK client is a port object): a load takes its SDK client and pages through experimental.session.list, whose results (the data, the response's ok and status, the result's headers) are read as port objects" }
       ] }
   ],
   "globals": { "fetch": { "wrapAnswers": true } }

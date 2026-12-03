@@ -232,6 +232,7 @@ const WITHOUT_VECTORS: &[&str] = &[
     "session-tree-changes-store",
     "directory-store",
     "permission-store",
+    "global-sessions-store",
 ];
 
 /// Pure families with no vectors yet (packages C11, C12, C14): judged on the product recordings only, until the harness has

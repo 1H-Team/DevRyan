@@ -367,6 +367,10 @@ pub const ENGINE_DEPENDENT_SITES: &[(&str, &str)] = &[
         "provider-catalog-recovery.operation",
         "sync/provider-catalog-recovery.ts:25 `.catch(() => {}).finally(() => { pending.delete(scope) })`, whose derived promise only the closure's `pending` Map holds",
     ),
+    (
+        "global-sessions-store.queueRefresh",
+        "stores/useGlobalSessionsStore.ts:1088 queueGlobalSessionsRefreshAfterMutation's `runRefreshLoop().finally(() => { postMutationRefreshPromise = null; ... })`, whose derived promise every caller gets",
+    ),
 ];
 
 /// `promise.finally(onFinally)` at the engine-dependent site `site` (one of `ENGINE_DEPENDENT_SITES`): V8's steps

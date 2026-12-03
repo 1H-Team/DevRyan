@@ -1768,3 +1768,90 @@ fn an_expand_read_s_shared_promise_is_the_finally_of_its_async_body_and_follows_
         assert!(on_model_trace.iter().any(|line| line.starts_with(expected)), "{on_model_trace:?}");
     }
 }
+
+/// global-sessions-store (package C24): `queueGlobalSessionsRefreshAfterMutation`'s `runRefreshLoop().finally(() => {
+/// postMutationRefreshPromise = null; ... })`, where the loop awaits the load in flight and then a new load (two port
+/// answers in turn); the derived promise is what every caller gets, awaited by a caller. The engine-dependent site
+/// `global-sessions-store.queueRefresh` under the V8 setting; the second load fulfils or rejects.
+#[test]
+fn a_queued_refresh_s_shared_promise_is_the_finally_of_its_loop_and_follows_two_awaits_under_v8() {
+    for rejects in [false, true] {
+        let on_layer_trace = on_layer(|trace, tick| {
+            let (first, settle_first) = opened_port_layer(trace, tick);
+            let (second, settle_second) = opened_port_layer(trace, tick);
+            let (t, k) = (trace.clone(), tick.clone());
+            let looping = layer::async_fn(async move {
+                let _ = first.await;
+                note(&t, &k, "inflight");
+                let value = second.await;
+                note(&t, &k, "loaded");
+                value.map(Resolution::Value)
+            });
+            let (t, k) = (trace.clone(), tick.clone());
+            let refresh = looping.finally(move || {
+                note(&t, &k, "finally");
+                ok(0)
+            });
+            observe_layer(trace, tick, &refresh, "refresh");
+            let (t, k) = (trace.clone(), tick.clone());
+            let caller = layer::async_fn(async move {
+                let value = refresh.await;
+                note(&t, &k, "awaited");
+                Ok(Resolution::Value(value.unwrap_or(-1)))
+            });
+            observe_layer(trace, tick, &caller, "caller");
+            layer::queue_microtask(move || {
+                settle_first.fulfill(1);
+                layer::queue_microtask(move || if rejects { settle_second.reject(4) } else { settle_second.fulfill(3) });
+            });
+        });
+        let on_model_trace = on_model(|ctx, trace, tick| {
+            let note = record(trace, tick);
+            let first = opened_port_model(ctx, note.clone());
+            let second = opened_port_model(ctx, note.clone());
+            let (n, awaited_first, awaited_second) = (note.clone(), first.clone(), second.clone());
+            let looping = promise::async_call(ctx, move |ctx, task| {
+                let resumed = task.clone();
+                promise::await_value(ctx, task, Value::Object(awaited_first), move |ctx, _| {
+                    n("inflight");
+                    promise::await_value(ctx, &resumed, Value::Object(awaited_second), move |_, outcome| {
+                        n("loaded");
+                        outcome.map(Flow::Return)
+                    })
+                })
+            })
+            .expect("the refresh loop");
+            let n = note.clone();
+            let refresh = promise::finally_by_engine(
+                ctx.jobs(),
+                &looping,
+                Rc::new(move |_: &mut Ctx<'_>| {
+                    n("finally");
+                    Ok(Value::Undefined)
+                }),
+                "global-sessions-store.queueRefresh",
+            );
+            observe(ctx, &refresh, note.clone(), "refresh");
+            let (n, held) = (note.clone(), refresh.clone());
+            let caller = promise::async_call(ctx, move |ctx, task| {
+                promise::await_value(ctx, task, Value::Object(held), move |_, outcome| {
+                    n("awaited");
+                    Ok(Flow::Return(match outcome {
+                        Ok(value) => value,
+                        Err(_) => Value::Number(-1.0),
+                    }))
+                })
+            })
+            .expect("caller");
+            observe(ctx, &caller, note.clone(), "caller");
+            ctx.queue(Box::new(move |ctx: &mut Ctx<'_>| {
+                promise::resolve(ctx.jobs(), &first, Value::Number(1.0)).expect("a number");
+                settle_model_port(ctx, second, rejects);
+                Ok(())
+            }));
+        });
+        assert_eq!(on_model_trace, on_layer_trace, "rejects: {rejects}");
+        let expected = if rejects { "caller:ok-1@" } else { "caller:ok3@" };
+        assert!(on_model_trace.iter().any(|line| line.starts_with(expected)), "{on_model_trace:?}");
+    }
+}

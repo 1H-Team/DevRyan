@@ -59,6 +59,8 @@
 //! Package C23 adds `permission-store` (a stored copy hydrated through the store's own `merge` while the module loads,
 //! judged as the first case's entry state; the global `fetch` of the server mirror; the directory stores in a Map a
 //! port answered, each a port).
+//! Package C24 adds `global-sessions-store` (seven module bindings, two of them Maps of overlays; paging with a retry
+//! whose sleep is a timer; a refresh queue whose `.finally` is an engine-dependent site).
 
 pub mod abort_guard;
 pub mod actionable_plan;
@@ -76,6 +78,7 @@ pub mod event_pipeline_connection_state;
 pub mod eviction;
 pub mod execution_failure;
 pub mod feature_flags_store;
+pub mod global_sessions_store;
 pub mod global_sync_store;
 pub mod input_store;
 pub mod integration_ui_events;
@@ -844,6 +847,25 @@ pub const FAMILIES: &[Family] = &[
         permission_store::PORTS,
         &["autoAcceptMirrorTailBySession"],
         permission_store::instance,
+    ),
+    store_family(
+        "global-sessions-store",
+        &[
+            "useGlobalSessionsStore",
+            "resolveGlobalSessionDirectory",
+            "applyGlobalSessionLifecycleEvent",
+            "captureGlobalSessionLifecycleRevision",
+            "isGlobalSessionDeletionPending",
+            "resetGlobalSessionLifecycleOverlayForTest",
+            "beginGlobalSessionMembershipMutation",
+            "settleGlobalSessionMembershipMutation",
+            "queueGlobalSessionsRefreshAfterMutation",
+            "ensureGlobalSessionsLoaded",
+            "refreshGlobalSessions",
+        ],
+        global_sessions_store::PORTS,
+        global_sessions_store::BINDINGS,
+        global_sessions_store::instance,
     ),
     Family {
         name: "transient-recovery",
