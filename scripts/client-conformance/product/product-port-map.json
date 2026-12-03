@@ -394,7 +394,20 @@
         {"module": "../../../packages/ui/src/lib/sessionEvents.ts", "exports": ["sessionEvents"], "members": ["onGitRefreshHint"], "reason": "the git refresh hints the module subscribes to while it loads; a hint refreshes every subscribed tree of its directory"},
         {"module": "../../../packages/ui/src/sync/retry.ts", "exports": ["isTransientError"], "reason": "the transient-error rule of the sync layer, a module of its own"}
       ],
-      "injected": [{"entry": "setSessionTreeChangesFetcher", "arg": 0, "name": "fetcher", "onlyFunction": true, "reason": "a test's fetcher replaces the network read (setSessionTreeChangesFetcher); the store hands it the root session, the directory and the request's AbortSignal"}] }
+      "injected": [{"entry": "setSessionTreeChangesFetcher", "arg": 0, "name": "fetcher", "onlyFunction": true, "reason": "a test's fetcher replaces the network read (setSessionTreeChangesFetcher); the store hands it the root session, the directory and the request's AbortSignal"}] },
+    { "name": "directory-store", "module": "../../../packages/ui/src/stores/useDirectoryStore.ts", "allExports": true, "store": "useDirectoryStore",
+      "globalsAtLoad": { "names": ["window", "process"], "reason": "the module's body resolves the initial home while it loads: with no window (the test environment) from process.env (HOME, then USERPROFILE, HOMEDRIVE and HOMEPATH, then process.cwd()); those reads are load calls, the isolated HOME written as <isolation-root>" },
+      "note": "The current directory, its history and the home directory (design §1.6; C22): a zustand store behind the dev-gated devtools middleware (a pass-through outside a development build) whose moves resolve a leading ~ against the home, normalize separators, a drive letter and trailing slashes, store the last directory and write it to the desktop settings unless the account is managed and no admin; the home refresh tries the filesystem, the system info and the desktop shell in turn.",
+      "moduleState": { "bindings": ["cachedHomeDirectory"], "reason": "the home directory the module last resolved or was handed lives in a module binding beside the store; the moves prefer it to the state's" },
+      "ports": [
+        { "module": "../../../packages/ui/src/stores/utils/safeStorage.ts", "exports": ["getSafeStorage"], "atLoad": true, "reason": "storage (package C22): the module takes the safe storage once, while it loads, and reads the stored last directory from it then (load calls); its moves write and remove the last directory and read the stored home, port calls on that storage. The test's own getSafeStorage() is no use of this family's port, since the module calls the export nowhere else" },
+        { "module": "../../../packages/ui/src/lib/opencode/client.ts", "exports": ["opencodeClient"], "wrapAnswers": true, "members": ["setDirectory", "getFilesystemHome", "getSystemInfo"], "reason": "the API client: the directory it scopes requests to (written while the module loads and on every move) and the two network reads of the home" },
+        { "module": "../../../packages/ui/src/lib/desktop.ts", "exports": ["getDesktopHomeDirectory"], "reason": "the desktop shell's home directory, the home refresh's third source" },
+        { "module": "../../../packages/ui/src/lib/persistence.ts", "exports": ["updateDesktopSettings"], "reason": "the desktop settings file is the shell's: the module hands it the last directory and the home and drops the promise" },
+        { "module": "../../../packages/ui/src/stores/useFileSearchStore.ts", "exports": ["useFileSearchStore"], "reason": "the file search store, whose cache a move invalidates (getState().invalidateDirectory)" },
+        { "module": "../../../packages/ui/src/stores/utils/streamDebug.ts", "exports": ["streamDebugEnabled"], "reason": "the stream debug switch, which gates a log line of setDirectory" },
+        { "module": "../../../packages/ui/src/lib/authSession.ts", "exports": ["getAuthPrincipal"], "reason": "the signed-in principal: a managed account that is no admin never writes the desktop settings" }
+      ] }
   ],
   "globals": { "fetch": { "wrapAnswers": true } }
 }

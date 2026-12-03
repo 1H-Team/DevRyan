@@ -1230,8 +1230,7 @@ impl LoadHost<'_> {
             match item {
                 // A load read (package C22) is no call, even of a port of the same name.
                 Some(item)
-                    if item.get("port").and_then(Json::as_str) == Some(name)
-                        && (item.get("key").is_none() || plant::on("runner-load-read-taken-as-call")) =>
+                    if item.get("port").and_then(Json::as_str) == Some(name) && (item.get("key").is_none() || plant::on("runner-load-read-taken-as-call")) =>
                 {
                     self.next += 1
                 }
@@ -2641,7 +2640,15 @@ fn give(case: &mut Case, jobs: &mut Jobs, index: usize, answer: u64) {
     let (delivery, at) = (case.records[index].delivery, case.records[index].index);
     if at > 0 {
         let before = case.deliveries[delivery][at - 1];
-        if !case.records[before].opened && case.records[before].given.text("kind").as_deref() != Some("settle") {
+        // An answer settled when its call returned (generation 0) before an input that arrived together with, right
+        // after, the input making the call (package C22): no job runs between the two, so it settles now, and its first
+        // reaction still comes after that input's synchronous part, before any job that input queues.
+        let settled_before = case.records[index].given.integer("immediate") == Some(0)
+            && case.records[before].given.get("together") == Some(&Json::Bool(true))
+            && at >= 2
+            && case.current == Some(case.deliveries[delivery][at - 2])
+            && !plant::on("runner-together-answer-waits");
+        if !case.records[before].opened && case.records[before].given.text("kind").as_deref() != Some("settle") && !settled_before {
             case.records[before].then_deliver = Some(index);
             case.records[index].waiting = true;
             return;

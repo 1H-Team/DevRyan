@@ -48,7 +48,8 @@ fn hello_names_protocol_5_and_the_families_it_implements() {
     assert!(families.contains(&Json::str("model-context-capacity")) && families.contains(&Json::str("context-usage")));
     assert!(families.contains(&Json::str("provider-context-usage-store")));
     assert!(families.contains(&Json::str("session-tree-changes-store")));
-    assert_eq!(families.len(), 83, "the 82 families of the port map and the toy");
+    assert!(families.contains(&Json::str("directory-store")));
+    assert_eq!(families.len(), 84, "the 83 families of the port map and the toy");
     assert_eq!(lines[1], r#"{"id":2,"ok":true}"#);
 }
 
@@ -2708,4 +2709,26 @@ fn an_export_nested_in_a_re_entrant_store_unit_s_port_call_runs_on_the_same_unit
     let timed = text(steps[3].get("state").expect("the second nested input's state"));
     assert!(!dirty.contains(r#""name":"Timeout""#), "{dirty}");
     assert!(timed.contains(r#""debounceTimers":{"$dr":"id","n":3,"value":{"$dr":"map","entries":[["[\"/api\",\"p\",\"/repo\",\"root\"]",{"$dr":"id","n":18,"value":{"$dr":"class","name":"Timeout""#), "{timed}");
+}
+
+/// useDirectoryStore.home.test.ts's "going home after the last project is removed" (package C22), as the replayer sends
+/// it: `setDirectory` writes the desktop settings (call 13), `goHome` came together right after it, and call 13's
+/// answer was settled when the call returned (generation 0). No job runs between the two inputs, so the answer settles
+/// before `goHome` is delivered and its first reaction opens as `goHome`'s synchronous part returns (at 15, as recorded),
+/// not one job later behind it.
+#[test]
+fn an_answer_settled_at_its_call_before_an_input_that_came_together_after_it_opens_as_that_input_returns() {
+    let requests: Vec<&str> = include_str!("protocol-cases/directory-store-go-home-together.ndjson").lines().collect();
+    let lines = run(&requests);
+    let replayed = replayed_of(lines.last().expect("the end's answer"));
+    assert_eq!(replayed.get("halt"), Some(&Json::Null), "{}", lines.last().unwrap());
+    let steps = replayed.get("steps").and_then(Json::as_array).expect("steps");
+    let at = |step: usize, key: &str| steps[step].get(key).cloned();
+    assert_eq!(at(3, "returnedAt"), Some(Json::Number(15.0)), "goHome returns at 15");
+    assert_eq!(at(4, "openedAt"), Some(Json::Number(15.0)), "call 13's answer opens as goHome returns");
+    assert_eq!(
+        at(5, "openedAt"),
+        Some(Json::Number(15.0)),
+        "goHome's own settings write's answer opens with it"
+    );
 }

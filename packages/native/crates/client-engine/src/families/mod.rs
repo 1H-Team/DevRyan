@@ -54,6 +54,8 @@
 //! Package C21 adds `session-tree-changes-store` (two listeners handed to ports while the module loads, which later
 //! callback inputs name; `AbortController`s, debounce timers in a Map, `instanceof` of a port class, a read loop
 //! awaiting another async function).
+//! Package C22 adds `directory-store` (reads of globals while the module loads, each a load read of the recording's; a
+//! window or a process read in a step refused).
 
 pub mod abort_guard;
 pub mod actionable_plan;
@@ -64,6 +66,7 @@ pub mod client_message_id;
 pub mod context_usage;
 pub mod directory_bootstrap_request;
 pub mod directory_disposal;
+pub mod directory_store;
 pub mod display_session;
 pub mod event_pipeline;
 pub mod event_pipeline_connection_state;
@@ -824,6 +827,13 @@ pub const FAMILIES: &[Family] = &[
         }],
         store: Some("useSessionTreeChangesStore"),
     },
+    store_family(
+        "directory-store",
+        &["useDirectoryStore"],
+        directory_store::PORTS,
+        &["cachedHomeDirectory"],
+        directory_store::instance,
+    ),
     Family {
         name: "transient-recovery",
         exports: transient_recovery::EXPORTS,
