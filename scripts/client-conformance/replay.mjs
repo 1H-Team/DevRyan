@@ -53,7 +53,7 @@ export const MODES = Object.freeze(['file', 'isolated']);
 export const RECORDING = 10;
 export const REPLAY_TOY_DIR = path.join(HARNESS_DIR, 'toy', 'replay');
 export const REPLAY_PORT_MAP = path.join(REPLAY_TOY_DIR, 'replay-port-map.json');
-export const REPLAY_TOYS = Object.freeze(['toy-relay.toy.mjs', 'toy-store.toy.mjs', 'toy-loaded.toy.mjs', 'toy-stored.toy.mjs']);
+export const REPLAY_TOYS = Object.freeze(['toy-relay.toy.mjs', 'toy-store.toy.mjs', 'toy-loaded.toy.mjs', 'toy-stored.toy.mjs', 'toy-loaded-mocked.toy.mjs']);
 /**
  * Cases of the replayer's own toys that must be recorded unrecordable with exactly this flag (fixtures, never a
  * waiver): a module no family maps that writes the toy store, its module state or a box it handed out moves what

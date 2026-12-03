@@ -68,8 +68,9 @@ export const TOY_CLOSURE_COUNTS = Object.freeze({
   // callback input naming the load call's argument), one of an `instanceof` of a port module's class, and a fixture of
   // three reads whose answers settle in one turn, each awaiting another async function (unrecordable: interleaved).
   // Package C22: a load-call toy case of the globals the module read while it loaded (window and process.env.HOME, load
-  // reads), and a fixture reading process in a step (unrecordable: process-read).
-  own: { cases: 61, reproduced: 52, different: 1, inconclusive: 0, unrecordable: 8, 'no-reference': 0, 'not-replayable': 0 },
+  // reads), a fixture reading process in a step (unrecordable: process-read), and a load-call toy case whose test mocks
+  // the toy's port module before it loads (its load-time calls of the mocked exports are load calls).
+  own: { cases: 62, reproduced: 53, different: 1, inconclusive: 0, unrecordable: 8, 'no-reference': 0, 'not-replayable': 0 },
 });
 /** Families the toy closure must report as not replayable yet, by name. */
 export const TOY_NOT_REPLAYABLE = Object.freeze(['toy-gate', 'toy-guard', 'toy-sched', 'toy-timers']);
@@ -303,6 +304,9 @@ export const REPLAYER_PLANTS = Object.freeze([
   { name: 'c22-load-read-of-window-unanswered', origin: 'C22', file: ET, anchor: "    if (loadReadHolds('globalThis', name)) return loadReadAnswer('globalThis', name);\n", replacement: '', fails: 'closure', check: 'toy-loaded' },
   { name: 'c22-load-read-member-unanswered', origin: 'C22', file: ET, anchor: "        if (typeof key === 'string' && loadReadHolds(name, key)) return loadReadAnswer(name, key);\n", replacement: '', fails: 'closure', check: 'toy-loaded' },
   { name: 'c22-process-read-in-a-step-unflagged', origin: 'C22', file: 'recorder.mjs', anchor: "guard('process', () => familyRecord(store.family, store.case).flags.add('process-read'));", replacement: 'void 0;', fails: 'closure', check: 'toy-loaded' },
+  { name: 'c22-mocked-load-call-unrecorded', origin: 'C22', file: 'recorder.mjs', anchor: '      const loading = loadingAmong(mocked ? loadFamilies : families);', replacement: '      const loading = loadingAmong(mocked ? null : families);', fails: 'closure', check: 'toy-loaded' },
+  { name: 'c22-mocked-load-answer-familyless', origin: 'C22', file: 'recorder.mjs', anchor: '{ families: mocked ? loadFamilies : families, wrapAnswers, plainAnswers, isNew }', replacement: '{ families, wrapAnswers, plainAnswers, isNew }', fails: 'closure', check: 'toy-loaded' },
+  { name: 'c22-load-port-code-recorded', origin: 'C22', file: 'recorder.mjs', anchor: '    if (!engine && loadPortDepth > 0) return invoke(args);\n', replacement: '', fails: 'closure', check: 'toy-loaded' },
   { name: 'ch1-load-port-object-unlisted', origin: 'CH1', file: 'recorder.mjs', anchor: 'answered = portObject(`${name}#load${count}`, result, { families, wrapAnswers }); }', replacement: 'answered = portObject(`${name}#load${count}`, result, { wrapAnswers }); }', fails: 'closure', check: 'toy-loaded' },
 ]);
 /** The replayer plants the per-push self-test runs: those its cheap parts (compare, judge) catch, and one each of the closure and the engines. */

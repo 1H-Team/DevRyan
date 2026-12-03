@@ -1260,7 +1260,7 @@ const portFunctions = new RealWeakMap(); // target -> Map(name -> wrapper)
  * an export of a module the test mocked (the mock-module layer), whose calls
  * with no engine chain record nothing (see there).
  */
-function portFunction(name, target, { thisArg, wrapAnswers = false, families = null, mocked = false, plainAnswers = false, realTransport = false, atLoad = null } = {}) {
+function portFunction(name, target, { thisArg, wrapAnswers = false, families = null, mocked = false, loadFamilies = null, plainAnswers = false, realTransport = false, atLoad = null } = {}) {
   let byName = apply(WeakMapGet, portFunctions, [target]);
   if (!byName) { byName = new RealMap(); apply(WeakMapSet, portFunctions, [target, byName]); }
   const cacheKey = thisArg === undefined ? name : null;
@@ -1274,9 +1274,15 @@ function portFunction(name, target, { thisArg, wrapAnswers = false, families = n
     if (origin === 'engine' && families && !apply(SetHas, families, [store.family])) return invoke(args); // inlined for this family
     const engine = origin === 'engine';
     // A call made while a family that lists this port is loading its module (package CH1): one of that family's load calls.
-    if (!engine && !mocked && !isLate(store)) {
-      const loading = loadingAmong(families);
-      if (loading.length) return loadCall(loading, name, args, (handed) => invoke(handed), { families, wrapAnswers, plainAnswers, isNew });
+    // A mocked module's export is one too (package C22: a test that mocks the client before the store loads; the
+    // families that list the port are `loadFamilies`, the mock knowing no other): the module made the call, and a replay
+    // must open the family with its answer.
+    // What a load call's own port code calls (a mock handing on to the real export it spread) is the port's: no load
+    // call, and no use of the port outside a chain (package C22).
+    if (!engine && loadPortDepth > 0) return invoke(args);
+    if (!engine && !isLate(store)) {
+      const loading = loadingAmong(mocked ? loadFamilies : families);
+      if (loading.length) return loadCall(loading, name, args, (handed) => invoke(handed), { families: mocked ? loadFamilies : families, wrapAnswers, plainAnswers, isNew });
     }
     // A mocked module's export called with no engine chain (the test, or a component it renders, calling its own
     // stub) is no effect of any step: it records nothing and takes no copy of its arguments or answer, which on a
@@ -1428,7 +1434,7 @@ function answerLike(value, depth = ANSWER_DEPTH) {
 }
 
 /** An object with behaviour handed to or answered to the engine: method calls are effects, data reads are inputs. */
-function portObject(name, target, { families = null, wrapAnswers = false, mocked = false, scope = null } = {}) {
+function portObject(name, target, { families = null, wrapAnswers = false, mocked = false, loadFamilies = null, scope = null } = {}) {
   if (apply(WeakMapHas, portObjects, [target])) return apply(WeakMapGet, portObjects, [target]);
   const methods = new RealMap();
   // A port listed with `members` by some of its families (package C16c): the families a member is a port of are those
@@ -1459,10 +1465,10 @@ function portObject(name, target, { families = null, wrapAnswers = false, mocked
       const keyFamilies = familiesOf(key);
       if (typeof value === 'function') {
         let byValue = apply(MapGet, methods, [key]);
-        if (!byValue || byValue.value !== value) { byValue = { value, wrapper: portFunction(`${name}.${String(key)}`, value, { thisArg: object, families: keyFamilies, wrapAnswers, mocked }) }; apply(MapSet, methods, [key, byValue]); }
+        if (!byValue || byValue.value !== value) { byValue = { value, wrapper: portFunction(`${name}.${String(key)}`, value, { thisArg: object, families: keyFamilies, wrapAnswers, mocked, loadFamilies }) }; apply(MapSet, methods, [key, byValue]); }
         return byValue.wrapper;
       }
-      const answer = typeof key === 'string' && (portLike(value) || (wrapAnswers && answerLike(value))) ? portObject(`${name}.${key}`, value, { families: keyFamilies, wrapAnswers, mocked }) : value;
+      const answer = typeof key === 'string' && (portLike(value) || (wrapAnswers && answerLike(value))) ? portObject(`${name}.${key}`, value, { families: keyFamilies, wrapAnswers, mocked, loadFamilies }) : value;
       if (typeof key === 'string' && !apply(SetHas, IMPLICIT_READS, [key])) {
         const store = storeNow();
         const origin = originOf(store);
@@ -2462,6 +2468,12 @@ if (layers.has('mock-module')) {
     try { return `module:${relative(realpathSync(Bun.resolveSync(specifier, path.dirname(Bun.main))))}`; } catch { return `mock:${specifier}`; }
   };
   const specifierOf = new RealMap(); // a mocked module's port name -> the specifier the test mocked it by
+  // The families that list a mocked module's export as a port (package C22): a call of it while one of them loads is
+  // that family's load call.
+  const portFamiliesOf = (name, key) => guard('mock.module', () => {
+    const port = portMap?.modules.get(realpathSync(Bun.resolveSync(String(specifierOf.get(name) ?? ''), path.dirname(Bun.main))))?.ports.get(key);
+    return port ? new RealSet(port.families) : null;
+  }, null);
   const wrapExports = (name, exports) => {
     if (exports === null || typeof exports !== 'object') return exports;
     return guard('mock.module', () => {
@@ -2471,8 +2483,8 @@ if (layers.has('mock-module')) {
         if (!descriptor) continue;
         if (hasOwn(descriptor, 'value') && typeof key === 'string') {
           const value = descriptor.value;
-          if (typeof value === 'function') descriptor.value = portFunction(`${name}#${key}`, value, { mocked: true });
-          else if (portLike(value)) descriptor.value = portObject(`${name}#${key}`, value, { mocked: true });
+          if (typeof value === 'function') descriptor.value = portFunction(`${name}#${key}`, value, { mocked: true, loadFamilies: portFamiliesOf(name, key) });
+          else if (portLike(value)) descriptor.value = portObject(`${name}#${key}`, value, { mocked: true, loadFamilies: portFamiliesOf(name, key) });
           // A data export of a mocked port module is the mock's (package C0f): the module that imports it after the mock
           // gets that value, so it is the recording's `portData` for the port (the last mock wins, as for mock.module).
           else guard('port.data', () => {
