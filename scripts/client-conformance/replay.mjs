@@ -71,6 +71,9 @@ export const REPLAY_UNRECORDABLE = Object.freeze([
   // Package C16c: a function in a Map a port object holds, and a member of a port the family lists with `members` that the list does not name.
   { file: 'toy-loaded.toy.mjs', name: 'a function in a Map a port object holds is flagged, never called unrecorded (package C16c)', flags: ['port-collection-code'] },
   { file: 'toy-loaded.toy.mjs', name: 'the family using a client member its port does not list is flagged (package C16c)', flags: ['port-member-unlisted'] },
+  // Package C21: answers settling in one turn for reads the test started in a row, each continuation awaiting another
+  // async function: the first answer's settle step holds what ran between the arrivals and forwards the rest.
+  { file: 'toy-loaded.toy.mjs', name: 'reads whose answers settle in one turn, each awaiting another async function, are flagged interleaved (package C21)', flags: ['interleaved'] },
 ]);
 /**
  * The replayer's own toy families: a pure one (C0d), a store and timer one (C0e), one that calls its ports while it

@@ -10,7 +10,9 @@
 // and a client port listed with `members`. Package C18 adds a crossing whose
 // argument holds this family's port object, which the toy store reads.
 // Package C21 adds a listener the module subscribes while it loads (called
-// back later from outside) and an `instanceof` of a port module's class.
+// back later from outside) and an `instanceof` of a port module's class, and
+// reads whose answers settle in one turn, each continuation awaiting another
+// async function (flagged interleaved).
 // Product code never imports it.
 import { client, HostError, onSignal, openStore, readFlag } from './toy-loaded-host.mjs';
 import { counterStore, memoOf } from './toy-store.mjs';
@@ -88,4 +90,20 @@ export function labelVia(source) {
 /** Tests an error against the port module's class (package C21): `instanceof` asks the port's Symbol.hasInstance. */
 export function classify(error) {
   return error instanceof HostError ? `host:${error.status}` : 'other';
+}
+
+async function readOne(source, id) {
+  const value = await source.read(id);
+  source.seen(value);
+}
+
+/**
+ * Starts one read (package C21, as the session tree changes store's refresh awaits its fetch): when the test starts
+ * several in a row and their answers settle in one turn, each read's continuation after `await readOne` runs after
+ * every answer arrived, while what `readOne` did after its own await ran between them, so where those effects land
+ * follows microtask order.
+ */
+export function startRead(source, id) {
+  void (async () => { await readOne(source, id); source.done(id); })();
+  return id;
 }

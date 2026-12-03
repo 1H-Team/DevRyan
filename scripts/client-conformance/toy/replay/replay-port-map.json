@@ -169,6 +169,12 @@
           "arg": 0,
           "name": "source",
           "reason": "the caller's source, which holds a Map of functions (package C16c)"
+        },
+        {
+          "entry": "startRead",
+          "arg": 0,
+          "name": "reader",
+          "reason": "the caller's reader (package C21): its read answers settle in one turn, and the case is flagged interleaved"
         }
       ]
     },

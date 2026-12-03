@@ -543,7 +543,13 @@ function place(step, owner, effect) {
   if (written) { noteUnplaced(effect.kind); return false; }
   // A step that an input arriving together with it forwards to (or a nested input that returned, to its outer step):
   // what lands in it is the later step's.
+  const given = step;
   for (let next = apply(WeakMapGet, forwardOf, [step]); next; next = apply(WeakMapGet, forwardOf, [step])) step = next;
+  // An answer's settle step that already holds effects and forwards a later one to the input that arrived together
+  // with it (package C21: three answers settling in one turn, each continuation awaiting the next): the effects it
+  // holds were made between the answers' arrivals, which a replay delivering the group at once does not reproduce, so
+  // where they land follows microtask order.
+  if (step !== given && given.input.kind === 'settle' && given.effects.length > 0 && given.input.during === undefined) apply(MapGet, owner.families, [stepFamily(given)])?.flags.add('interleaved');
   // Interleaved inputs (package C0f): an effect of an earlier step landing after a later step of its family opened in
   // the same microtask drain (their continuations interleave, as answers that come at once do while the input before
   // is still running) belongs to that step only by microtask order, which a replay that gives what follows an input

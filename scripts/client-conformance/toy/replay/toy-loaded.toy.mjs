@@ -4,7 +4,7 @@
 // each case uses what it took.
 import { describe, expect, test } from 'bun:test';
 import { client, hostFailure, openStore, signal } from './toy-loaded-host.mjs';
-import { classify, copyState, countNow, firstOf, headerVia, labelVia, openVia, otherVia, recall, remember, sizeVia } from './toy-loaded.mjs';
+import { classify, copyState, countNow, firstOf, startRead, headerVia, labelVia, openVia, otherVia, recall, remember, sizeVia } from './toy-loaded.mjs';
 import { boxHook, counterStore, makeBox } from './toy-store.mjs';
 
 describe('toy loaded', () => {
@@ -67,5 +67,13 @@ describe('toy loaded', () => {
   test('instanceof a port module\'s class is a port call of its Symbol.hasInstance (package C21)', () => {
     expect(classify(new Error('plain'))).toBe('other');
     expect(classify(hostFailure(503))).toBe('host:503');
+  });
+
+  test('reads whose answers settle in one turn, each awaiting another async function, are flagged interleaved (package C21)', async () => {
+    const seen = [];
+    const source = { read: (id) => Promise.resolve(id), seen: (value) => { seen.push(value); }, done: (id) => { seen.push(`done:${id}`); } };
+    expect(['a', 'b', 'c'].map((id) => startRead(source, id))).toEqual(['a', 'b', 'c']);
+    await new Promise((resolve) => { setTimeout(resolve, 0); });
+    expect(seen).toEqual(['a', 'b', 'c', 'done:a', 'done:b', 'done:c']);
   });
 });
