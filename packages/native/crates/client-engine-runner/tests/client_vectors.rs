@@ -227,6 +227,7 @@ const WITHOUT_VECTORS: &[&str] = &[
     "session-change-attribution",
     "session-change-attribution-store",
     "objective-verification-store",
+    "context-usage",
 ];
 
 /// Pure families with no vectors yet (packages C11, C12, C14): judged on the product recordings only, until the harness has
@@ -252,6 +253,7 @@ const RECORDINGS_ONLY: &[&str] = &[
     "session-recency",
     "session-children",
     "synthetic",
+    "model-context-capacity",
 ];
 
 #[test]

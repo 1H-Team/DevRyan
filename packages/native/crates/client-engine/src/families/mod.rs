@@ -48,6 +48,8 @@
 //! an earlier case's handle cleared as such), `session-change-attribution` (a projection over a caller's port object,
 //! tool and path names on the in-house regular expressions, the tool status a port to the tool-status family) and
 //! `session-change-attribution-store` (a Map of those projections; the session message loader's crossing).
+//! Package C20 adds `model-context-capacity` (its unavailable constant kept by identity) and `context-usage` (token
+//! breakdowns and capacities inlined, the clock, the caller's messages reader as an injected port).
 
 pub mod abort_guard;
 pub mod actionable_plan;
@@ -55,6 +57,7 @@ pub mod bootstrap;
 pub mod child_store;
 pub mod claude_catalog_recovery;
 pub mod client_message_id;
+pub mod context_usage;
 pub mod directory_bootstrap_request;
 pub mod directory_disposal;
 pub mod display_session;
@@ -73,6 +76,7 @@ pub mod message_fetch;
 pub mod message_order;
 pub mod message_pagination_store;
 pub mod message_queue_store;
+pub mod model_context_capacity;
 pub mod native_cursor_text;
 pub mod notification_store;
 pub mod objective_verification_store;
@@ -753,6 +757,16 @@ pub const FAMILIES: &[Family] = &[
         &["pending", "sequence"],
         objective_verification_store::instance,
     ),
+    stateful("model-context-capacity", model_context_capacity::EXPORTS, model_context_capacity::instance),
+    Family {
+        name: "context-usage",
+        exports: context_usage::EXPORTS,
+        make: Make::Stateless(context_usage::call),
+        ports: &[],
+        module_state: &[],
+        injected: context_usage::INJECTED,
+        store: None,
+    },
     Family {
         name: "transient-recovery",
         exports: transient_recovery::EXPORTS,

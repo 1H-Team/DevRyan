@@ -45,7 +45,8 @@ fn hello_names_protocol_5_and_the_families_it_implements() {
     assert!(families.contains(&Json::str("message-queue-store")) && families.contains(&Json::str("todos-persist-store")));
     assert!(families.contains(&Json::str("session-folders-store")) && families.contains(&Json::str("session-change-attribution-store")));
     assert!(families.contains(&Json::str("objective-verification-store")));
-    assert_eq!(families.len(), 79, "the 78 families of the port map and the toy");
+    assert!(families.contains(&Json::str("model-context-capacity")) && families.contains(&Json::str("context-usage")));
+    assert_eq!(families.len(), 81, "the 80 families of the port map and the toy");
     assert_eq!(lines[1], r#"{"id":2,"ok":true}"#);
 }
 

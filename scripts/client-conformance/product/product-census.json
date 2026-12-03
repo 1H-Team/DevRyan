@@ -433,6 +433,11 @@
       "family": "session-plan-file-store",
       "export": "useSessionPlanFileStore.markWaiting",
       "reason": "no test calls markWaiting (a coverage gap of the plan file store's own test); its Rust port is written from the source and is unjudged until a test calls it (package C17)"
+    },
+    {
+      "family": "model-context-capacity",
+      "export": "UNAVAILABLE_MODEL_CONTEXT_CAPACITY",
+      "reason": "a constant: no entry can exercise it (tests read it and compare results to it by identity; the module's own uses of it are judged through resolveModelContextCapacity, which hands it back) (package C20)"
     }
   ],
   "eventTypes": [],
@@ -3997,6 +4002,13 @@
       "flag": "state-moved",
       "family": "objective-verification-store",
       "reason": "code that is no step of this family changes the objective verification store's state while the test runs: sync context's refreshes (pass-through calls) and their promise jobs write the entries and the pending reads (package C19)"
+    },
+    {
+      "file": "packages/ui/src/sync/context-usage-projection.test.ts",
+      "test": "hooks after 0 tests",
+      "flag": "outside-chain",
+      "family": "model-context-capacity",
+      "reason": "the file calls resolveModelContextCapacity at its top level, while the file loads and before any test runs: no case is open, so the call is no step of any input (package C20)"
     }
   ],
   "excludedFiles": [

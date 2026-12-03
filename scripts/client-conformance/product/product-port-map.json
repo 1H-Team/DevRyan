@@ -373,7 +373,12 @@
       "ports": [
         { "module": "../../../packages/ui/src/lib/orchestrationApi.ts", "exports": ["managedOrchestrationApi"], "members": ["getObjectiveVerification"], "reason": "the orchestration API client (a port object): the store reads its optional getObjectiveVerification member and calls it, and uses no other member, so a caller's or a test's use of the client's other members is no use of this family's port; the tests replace that member" },
         { "module": "../../../packages/orchestration-runtime/required-checks.js", "exports": ["decodeRequiredCheckVerification"], "reason": "the required-check verification decoder is the orchestration runtime package's contract (another package, not the client engine; its index re-exports this module)" }
-      ] }
+      ] },
+    { "name": "model-context-capacity", "module": "../../../packages/ui/src/stores/utils/modelContextCapacity.ts", "allExports": true,
+      "note": "A model's context capacity from its limits and the variant's (design §1.6; C20): pure; hands back the module's one unavailable capacity by identity when no limit is known." },
+    { "name": "context-usage", "module": "../../../packages/ui/src/stores/utils/contextUsageUtils.ts", "allExports": true,
+      "note": "Session context usage from messages, provider snapshots and sub-agent trees (design §1.6; C20): pure but for the clock (Date.now, a default argument and a fallback time) and the caller's messages reader. Inlined: tokenUtils, modelContextCapacity, contextUtils (each module's constants by identity, which the unit keeps).",
+      "injected": [{ "entry": "getSubagentContextUsageForSession", "arg": 2, "name": "getMessages", "reason": "the caller's messages reader per child session; its calls are effects, its answers inputs" }] }
   ],
   "globals": { "fetch": { "wrapAnswers": true } }
 }
