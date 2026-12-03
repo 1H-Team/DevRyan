@@ -3128,6 +3128,19 @@ fn seed_state(case: &mut Case, store: &mut dyn StoreInstance, tree: &Json) -> Re
     let rebuilt = rebuild(&tree, &mut case.bound).map_err(|error| error.0)?;
     let module = matches!(tree.get("module"), Some(node) if plain(node)).then(|| devryan_client_engine::js::get_opt(&rebuilt, "module"));
     let rebuilt_store = devryan_client_engine::js::get_opt(&rebuilt, "store");
+    // A timer handle a `let` binding holds at the case's entry (package C18, engine-ts.mjs seedState) was set before
+    // this case began: its clear is named by its handle and marked earlier.
+    if let Some(module) = &module
+        && !plant::on("runner-seeded-handle-not-earlier")
+    {
+        for name in store.let_bindings() {
+            if let Value::Object(handle) = devryan_client_engine::js::get_opt(module, name)
+                && matches!(&handle.borrow().kind, Kind::Object(devryan_client_engine::js::Proto::Class(Some(class))) if *class == devryan_client_engine::js::s("Timeout"))
+            {
+                case.handles.entry(handle.id()).or_insert((u64::MAX, 0));
+            }
+        }
+    }
     store.seed(if family_has_store(&tree) { Some(rebuilt_store) } else { None }, module);
     // zustand set the state and then called its listeners: a listener the test subscribed in an earlier case is a
     // port called while no step is open (engine-ts.mjs callPort), which stops the seed.

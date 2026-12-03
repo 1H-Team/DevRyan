@@ -44,6 +44,10 @@
 //! Package C16c adds `session-materializer` and `session-message-loader` (a class over the child store manager, the
 //! scoped SDK and the stores of other families, all port objects; a spread of a port object's state is a `keys` effect;
 //! three `.finally` sites engine-dependent).
+//! Package C18 adds `session-folders-store` (two debounce timers whose handles live in `let` bindings a seed restores,
+//! an earlier case's handle cleared as such), `session-change-attribution` (a projection over a caller's port object,
+//! tool and path names on the in-house regular expressions, the tool status a port to the tool-status family) and
+//! `session-change-attribution-store` (a Map of those projections; the session message loader's crossing).
 
 pub mod abort_guard;
 pub mod actionable_plan;
@@ -95,10 +99,13 @@ pub mod sanitize;
 pub mod selection_store;
 pub mod session_assistant_activity;
 pub mod session_cache;
+pub mod session_change_attribution;
+pub mod session_change_attribution_store;
 pub mod session_children;
 pub mod session_creation;
 pub mod session_diff_stats;
 pub mod session_failure;
+pub mod session_folders_store;
 pub mod session_history;
 pub mod session_materializer;
 pub mod session_message_loader;
@@ -686,6 +693,35 @@ pub const FAMILIES: &[Family] = &[
         &["getSafeStorage", "updateDesktopSettings"],
         &["dispatches", "durableClaims"],
         message_queue_store::instance,
+    ),
+    store_family(
+        "session-folders-store",
+        &["useSessionFoldersStore"],
+        &["getSafeStorage"],
+        &["persistFoldersTimer", "persistCollapsedTimer", "pendingFoldersMap", "pendingCollapsedIds"],
+        session_folders_store::instance,
+    ),
+    Family {
+        name: "session-change-attribution",
+        exports: session_change_attribution::EXPORTS,
+        make: Make::Stateful(session_change_attribution::instance),
+        ports: session_change_attribution::PORTS,
+        module_state: &[],
+        injected: &[],
+        store: None,
+    },
+    store_family(
+        "session-change-attribution-store",
+        &[
+            "useSessionChangeAttributionStore",
+            "getSessionChangeAttributionKey",
+            "reconcileSessionChangeAttribution",
+            "clearSessionChangeAttribution",
+            "clearDirectorySessionChangeAttributions",
+        ],
+        session_change_attribution::PORTS,
+        &[],
+        session_change_attribution_store::instance,
     ),
     Family {
         name: "transient-recovery",

@@ -223,6 +223,9 @@ const WITHOUT_VECTORS: &[&str] = &[
     "session-plan-file-store",
     "todos-persist-store",
     "message-queue-store",
+    "session-folders-store",
+    "session-change-attribution",
+    "session-change-attribution-store",
 ];
 
 /// Pure families with no vectors yet (packages C11, C12, C14): judged on the product recordings only, until the harness has

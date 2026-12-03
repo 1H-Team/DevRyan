@@ -349,6 +349,23 @@
         { "module": "../../../packages/ui/src/stores/utils/safeStorage.ts", "exports": ["getSafeStorage"], "atLoad": true,
           "reason": "storage (package C17): zustand's persist middleware (createJSONStorage(() => getSafeStorage())) takes the safe storage once, while the module loads, and reads the persisted copy from it then (load calls); after every set, the test's setState included, it writes the partialized state back as JSON, a port call on that storage (an effect of the step). The test's own getSafeStorage() (reading the persisted copy back) is no use of this family's port, since the module calls the export nowhere else" },
         { "module": "../../../packages/ui/src/lib/persistence.ts", "exports": ["updateDesktopSettings"], "reason": "the desktop settings file is the shell's (lib/persistence): setQueueMode hands it the flag and drops the promise" }
+      ] },
+    { "name": "session-folders-store", "module": "../../../packages/ui/src/stores/useSessionFoldersStore.ts", "allExports": true, "store": "useSessionFoldersStore",
+      "note": "The session folders per scope and the collapsed folder ids (design §1.6; C18): a zustand store behind the dev-gated devtools middleware (a pass-through outside a development build) whose local copies are written by two 300 ms debounce timers held in module bindings; with no window (the test environment) the disk copy and its hydration are never reached.",
+      "moduleState": { "bindings": ["persistFoldersTimer", "persistCollapsedTimer", "pendingFoldersMap", "pendingCollapsedIds"], "reason": "the two debounce timers of the local copies (their handles, which the next write clears, possibly in a later case) and the values they will write live in module bindings beside the store" },
+      "ports": [
+        { "module": "../../../packages/ui/src/stores/utils/safeStorage.ts", "exports": ["getSafeStorage"], "atLoad": true,
+          "reason": "storage (package C18): the module takes the safe storage once, while it loads, and reads the two persisted copies from it then (load calls); its write timers write them back, a port call on that storage (an effect of the timer's step). The test's own getSafeStorage() (reading the persisted copy back) is no use of this family's port, since the module calls the export nowhere else" }
+      ] },
+    { "name": "session-change-attribution", "module": "../../../packages/ui/src/lib/sessionChangeAttribution.ts", "allExports": true,
+      "note": "The files a session's successful tool calls changed (design §1.6; C18): a pure projection over the directory store's state (the visible messages up to a revert, their tool parts, tool names and candidate paths normalized on the in-house regular expressions, sorted), and the equality the store keeps its Map by. sync/message-order is inlined; the tool status normalization is the tool-status family's, a port.",
+      "ports": [
+        { "module": "../../../packages/ui/src/lib/toolStatus.ts", "exports": ["normalizeToolStatus"], "reason": "the tool status normalization is the tool-status family's (package C2): a crossing, so its calls from here stay that family's cases (they were its cases while this module was a port of the session message loader and ran inside its port calls)" }
+      ] },
+    { "name": "session-change-attribution-store", "module": "../../../packages/ui/src/stores/useSessionChangeAttributionStore.ts", "allExports": true, "store": "useSessionChangeAttributionStore",
+      "note": "The files each session changed, per directory and session (design §1.6; C18): a zustand store of one Map whose reconcile projects a session's tool parts (lib/sessionChangeAttribution, inlined: tool name and path normalization on the in-house regular expressions, sync/message-order inlined too; the tool status normalization is the tool-status family's, a port) and keeps the Map itself when nothing changed. The session message loader calls reconcile with its directory store's state (a crossing).",
+      "ports": [
+        { "module": "../../../packages/ui/src/lib/toolStatus.ts", "exports": ["normalizeToolStatus"], "reason": "the tool status normalization is the tool-status family's (package C2): a crossing, so its calls from here stay that family's cases (they were its cases while this module was a port of the session message loader and ran inside its port calls)" }
       ] }
   ],
   "globals": { "fetch": { "wrapAnswers": true } }

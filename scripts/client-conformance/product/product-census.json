@@ -3704,6 +3704,63 @@
       "flag": "state-moved",
       "family": "session-plan-file-store",
       "reason": "code that is no step of this family changes the plan file store's state while the test runs: engine code no family maps yet (sync context's plan lifecycle, the plan persistence helper, the session UI store) calls its actions and leaves the state changed; mapping those callers records them as their steps (package C17)"
+    },
+    {
+      "file": "packages/ui/src/sync/sync-context.plan-lifecycle.test.ts",
+      "tests": [
+        "applies an older meaningful title projection without rolling newer session fields back",
+        "cancels late plan lifecycle restoration for a deleted session",
+        "clears only the currently selected session when authoritative deletion arrives",
+        "clears only the deleted session from persisted context state",
+        "clears only the deleted session's persisted queued prompts",
+        "clears per-session selections when an authoritative delete event lands",
+        "deletes a session from every initialized child store despite a wrong event directory",
+        "does not restore deleted messages from late snapshot materialization",
+        "does not restore deleted messages from late unexpected-abort reconciliation",
+        "does not resurrect a deleted session from late blocking-request materialization",
+        "does not supersede errors after deleted",
+        "late proof cannot restore unread completion after deleted",
+        "lets an event older by updated advance lifecycle facts in the store and snapshot replay",
+        "mirrors inactive-directory session lifecycle without allocating a child store",
+        "preserves completion notification and settlement when a session is archived",
+        "preserves session UI ownership when a session is archived",
+        "removes only the deleted session's persisted composer text and mentions",
+        "retires an exact abort-retry guard only on permanent deletion",
+        "retires exact session UI ownership when authoritative deletion arrives",
+        "retires notifications and pending completion settlement only after authoritative deletion",
+        "retires permission auto-accept only after authoritative deletion",
+        "treats empty session snapshots as authoritative while replaying concurrent lifecycle events"
+      ],
+      "flag": "outside-chain",
+      "family": "session-change-attribution-store",
+      "reason": "this family's code runs with no step open: sync context (no family maps it) reconciles or clears a session's change attribution from its event and materialization handlers, and what it does is no step of any input; mapping sync context records them as its crossings (package C18)"
+    },
+    {
+      "file": "packages/ui/src/sync/sync-context.plan-lifecycle.test.ts",
+      "tests": [
+        "does not record normal completion from a finalized tool row before the final assistant summary",
+        "does not settle or record completion for an intermediate tool-calls assistant turn",
+        "keeps a delayed finalization tail active until authoritative idle",
+        "keeps plan implementation active through final parts until authoritative idle",
+        "projects completed file tools into the session attribution store"
+      ],
+      "flag": "state-moved",
+      "family": "session-change-attribution-store",
+      "reason": "code that is no step of this family changes the change attribution store's state while the test runs: sync context (no family maps it) reconciles a session's attribution as its parts arrive; mapping sync context records them as its crossings (package C18)"
+    },
+    {
+      "file": "packages/ui/src/sync/input-subscription.mounted.test.tsx",
+      "test": "hooks after 0 tests",
+      "flag": "outside-chain",
+      "family": "session-folders-store",
+      "reason": "this family's code runs with no step open: a hook's module load or a mounted component (no family maps it) reads the folders store, and what it does is no step of any input (package C18)"
+    },
+    {
+      "file": "packages/ui/src/stores/useSessionFoldersStore.test.ts",
+      "test": "changes reach the local copy only after the write timer",
+      "flag": "port-no-line",
+      "family": "session-creation",
+      "reason": "the folders store's characterization test reads the persisted copy back through getSafeStorage, a port session-creation lists; the test's own call is no use of that family's port, but session-creation has no step there (package C18: the test file is recorded since the folders store is a family)"
     }
   ],
   "excludedFiles": [
