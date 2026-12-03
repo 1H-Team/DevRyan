@@ -75,6 +75,7 @@ pub mod message_pagination_store;
 pub mod message_queue_store;
 pub mod native_cursor_text;
 pub mod notification_store;
+pub mod objective_verification_store;
 pub mod optimistic;
 pub mod part_delta;
 pub mod pending_part_deltas;
@@ -213,6 +214,28 @@ impl<F: store::StoreFamily> Instance for store::Unit<F> {
 
     fn load(&mut self, ctx: &mut Ctx<'_>) -> Js<()> {
         F::loaded(self, ctx)
+    }
+}
+
+impl<F: store::StoreFamily> Instance for store::Shared<F> {
+    /// A plain function export, called by name.
+    fn call(&mut self, ctx: &mut Ctx<'_>, export: &str, args: &[Value]) -> Option<Js> {
+        let Some(Value::Object(function)) = store::StoreInstance::export(self, export) else {
+            return None;
+        };
+        store::StoreInstance::invoke(self, ctx, &function, args)
+    }
+
+    fn store(&mut self) -> Option<&mut dyn store::StoreInstance> {
+        Some(self)
+    }
+
+    fn invoke(&mut self, ctx: &mut Ctx<'_>, function: &crate::js::Obj, args: &[Value]) -> Option<Js> {
+        store::StoreInstance::invoke(self, ctx, function, args)
+    }
+
+    fn owns(&self, function: &crate::js::Obj) -> bool {
+        store::StoreInstance::owns(self, function)
     }
 }
 
@@ -722,6 +745,13 @@ pub const FAMILIES: &[Family] = &[
         session_change_attribution::PORTS,
         &[],
         session_change_attribution_store::instance,
+    ),
+    store_family(
+        "objective-verification-store",
+        &["useObjectiveVerificationStore", "objectiveVerificationKey"],
+        objective_verification_store::PORTS,
+        &["pending", "sequence"],
+        objective_verification_store::instance,
     ),
     Family {
         name: "transient-recovery",

@@ -366,6 +366,13 @@
       "note": "The files each session changed, per directory and session (design §1.6; C18): a zustand store of one Map whose reconcile projects a session's tool parts (lib/sessionChangeAttribution, inlined: tool name and path normalization on the in-house regular expressions, sync/message-order inlined too; the tool status normalization is the tool-status family's, a port) and keeps the Map itself when nothing changed. The session message loader calls reconcile with its directory store's state (a crossing).",
       "ports": [
         { "module": "../../../packages/ui/src/lib/toolStatus.ts", "exports": ["normalizeToolStatus"], "reason": "the tool status normalization is the tool-status family's (package C2): a crossing, so its calls from here stay that family's cases (they were its cases while this module was a port of the session message loader and ran inside its port calls)" }
+      ] },
+    { "name": "objective-verification-store", "module": "../../../packages/ui/src/stores/useObjectiveVerificationStore.ts", "allExports": true, "store": "useObjectiveVerificationStore",
+      "note": "The objective verification proof per root session and directory (design §1.6; C19): a zustand store of entries bounded to 256 keys, whose refresh coalesces a pending read per key unless forced or scoped, and keeps only the latest request's answer.",
+      "moduleState": { "bindings": ["pending", "sequence"], "reason": "the pending reads per key (their request number and promise) and the request counter live in module bindings beside the store" },
+      "ports": [
+        { "module": "../../../packages/ui/src/lib/orchestrationApi.ts", "exports": ["managedOrchestrationApi"], "members": ["getObjectiveVerification"], "reason": "the orchestration API client (a port object): the store reads its optional getObjectiveVerification member and calls it, and uses no other member, so a caller's or a test's use of the client's other members is no use of this family's port; the tests replace that member" },
+        { "module": "../../../packages/orchestration-runtime/required-checks.js", "exports": ["decodeRequiredCheckVerification"], "reason": "the required-check verification decoder is the orchestration runtime package's contract (another package, not the client engine; its index re-exports this module)" }
       ] }
   ],
   "globals": { "fetch": { "wrapAnswers": true } }

@@ -26,7 +26,9 @@
 //! identity: one of the module's own runs as ported; any other (a function the test put in the state) is called as
 //! the context calls a function, a port effect when it is one, else a refusal (`unplaced`).
 
+use std::cell::RefCell;
 use std::collections::HashMap;
+use std::rc::{Rc, Weak};
 
 use crate::ctx::Ctx;
 use crate::js::{Js, Kind, Obj, Props, Value, error, member, not_an_object, s, same_value_zero, spread_into, truthy, type_of};
@@ -351,6 +353,8 @@ pub trait StoreFamily: Sized + 'static {
     fn persist(_unit: &mut Unit<Self>, _ctx: &mut Ctx<'_>) -> Js {
         Ok(Value::Undefined)
     }
+    /// A shared unit's family gets its handle once the unit loaded (`Shared`, package C19); other families ignore it.
+    fn bind(&mut self, _handle: Handle<Self>) {}
 }
 
 /// A unit of a store family: the module's bindings and its store.
@@ -478,6 +482,71 @@ impl<F: StoreFamily> StoreInstance for Unit<F> {
             keep_live(&made, &self.core.state(), 1);
             self.core.seed(Value::Object(made));
         }
+    }
+}
+
+/// A unit whose promise jobs reach it after the step returned (package C19: the objective verification store's
+/// `refresh` sets the store and its pending Map from a job): the unit behind a shared cell, its family handed a weak
+/// handle to it once it loaded (`StoreFamily::bind`). A job takes the unit with `with_unit`; the runner never delivers
+/// an input while a job runs (a member delivered inside a job comes after that job returned), so the cell is free
+/// then, and a job that finds it taken halts the case.
+pub struct Shared<F: StoreFamily>(Rc<RefCell<Unit<F>>>);
+
+/// The handle a shared unit's family keeps to it (a weak one: the unit owns the family).
+pub type Handle<F> = Weak<RefCell<Unit<F>>>;
+
+impl<F: StoreFamily> Shared<F> {
+    /// A fresh unit (the module loaded), its family bound to it.
+    pub fn load() -> Shared<F> {
+        let unit = Rc::new(RefCell::new(Unit::<F>::load()));
+        let handle = Rc::downgrade(&unit);
+        unit.borrow_mut().family.bind(handle);
+        Shared(unit)
+    }
+}
+
+/// Runs `run` on the unit a job's handle names; a unit gone or taken halts the case.
+pub fn with_unit<F: StoreFamily, T>(ctx: &mut Ctx<'_>, handle: &Handle<F>, run: impl FnOnce(&mut Unit<F>, &mut Ctx<'_>) -> Js<T>) -> Js<T> {
+    let Some(unit) = handle.upgrade() else {
+        return Err(ctx.refuse("a job of a unit that is gone".into()));
+    };
+    let Ok(mut unit) = unit.try_borrow_mut() else {
+        return Err(ctx.refuse("a job of a unit that is running another call".into()));
+    };
+    run(&mut unit, ctx)
+}
+
+impl<F: StoreFamily> StoreInstance for Shared<F> {
+    fn store(&self) -> &'static str {
+        F::STORE
+    }
+
+    fn export(&self, name: &str) -> Option<Value> {
+        self.0.borrow().core.export(name)
+    }
+
+    fn state(&self) -> Value {
+        StoreInstance::state(&*self.0.borrow())
+    }
+
+    fn let_bindings(&self) -> &'static [&'static str] {
+        F::LET_BINDINGS
+    }
+
+    fn invoke(&mut self, ctx: &mut Ctx<'_>, function: &Obj, args: &[Value]) -> Option<Js> {
+        Unit::invoke(&mut self.0.borrow_mut(), ctx, function, args)
+    }
+
+    fn test_listeners(&self) -> usize {
+        self.0.borrow().core.test_listeners()
+    }
+
+    fn owns(&self, function: &Obj) -> bool {
+        self.0.borrow().core.callable(function).is_some()
+    }
+
+    fn seed(&mut self, store: Option<Value>, module: Option<Value>) {
+        StoreInstance::seed(&mut *self.0.borrow_mut(), store, module);
     }
 }
 

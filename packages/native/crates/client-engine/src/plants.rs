@@ -3621,6 +3621,78 @@ pub const PLANTS: &[Plant] = &[
         "long-running-tool-recovery",
         "the state is read before the first ownership check",
     ),
+    plant(
+        "ovs-key-directory-first",
+        "objective-verification-store",
+        "the key is the JSON of the directory and the session",
+    ),
+    plant("ovs-bound-off-by-one", "objective-verification-store", "the entries are bounded to 257 keys"),
+    plant(
+        "ovs-bound-drops-newest",
+        "objective-verification-store",
+        "the bound drops the newest other key, not the oldest",
+    ),
+    plant(
+        "ovs-proof-dropped",
+        "objective-verification-store",
+        "a loading or error entry drops the proof it had",
+    ),
+    plant(
+        "ovs-latest-unchecked",
+        "objective-verification-store",
+        "an answer is written even when a later request owns the key",
+    ),
+    plant(
+        "ovs-unavailable-unchecked",
+        "objective-verification-store",
+        "a missing API member is called anyway",
+    ),
+    plant(
+        "ovs-origin-not-sent",
+        "objective-verification-store",
+        "the originating message is not sent with the request",
+    ),
+    plant(
+        "ovs-empty-objective-accepted",
+        "objective-verification-store",
+        "an empty objective id is accepted",
+    ),
+    plant(
+        "ovs-expected-unchecked",
+        "objective-verification-store",
+        "an answer of another objective than the expected one is accepted",
+    ),
+    plant(
+        "ovs-decoder-skipped",
+        "objective-verification-store",
+        "the verification is kept as answered, not decoded",
+    ),
+    plant(
+        "ovs-verification-objective-unchecked",
+        "objective-verification-store",
+        "a decoded verification of another objective is accepted",
+    ),
+    plant(
+        "ovs-confirmed-as-loading",
+        "objective-verification-store",
+        "a confirmed answer is written as loading",
+    ),
+    plant(
+        "ovs-error-unwritten",
+        "objective-verification-store",
+        "a failed request leaves the entry loading",
+    ),
+    plant("ovs-pending-kept", "objective-verification-store", "a finished request stays pending"),
+    plant(
+        "ovs-origin-coalesced",
+        "objective-verification-store",
+        "a refresh scoped to an originating message joins the pending read",
+    ),
+    plant(
+        "ovs-never-coalesced",
+        "objective-verification-store",
+        "a plain refresh never joins the pending read",
+    ),
 ];
 
 #[cfg(test)]
@@ -3710,6 +3782,7 @@ mod tests {
         ("session-change-attribution", include_str!("families/session_change_attribution.rs")),
         ("session-change-attribution-store", include_str!("families/session_change_attribution_store.rs")),
         ("session-message-loader", include_str!("families/session_message_loader.rs")),
+        ("objective-verification-store", include_str!("families/objective_verification_store.rs")),
         ("runner", include_str!("promise.rs")),
         ("runner", include_str!("signal.rs")),
         ("toy-relay", include_str!("toys.rs")),
