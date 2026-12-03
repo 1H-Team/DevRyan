@@ -50,15 +50,11 @@ describe('provider context usage store characterization (C20)', () => {
     expect(getProviderContextUsageStoreKey('ses_1')).toBe('["","ses_1"]');
   });
 
-  test('without the runtime API the entry goes loading, then unavailable', async () => {
+  // The loading state before it is the recording's first notification; a listener of the test's own would be an
+  // input nested in the port call, which the Rust runner does not deliver.
+  test('without the runtime API the entry is unavailable', async () => {
     reset();
-    const states: string[] = [];
-    const unsubscribe = useProviderContextUsageStore.subscribe((state) => {
-      states.push(state.entries.get(getProviderContextUsageStoreKey('ses_1', '/repo'))?.status ?? 'none');
-    });
     await refreshProviderContextUsage({ sessionID: 'ses_1', directory: '/repo', requestKey: 'message:1' });
-    unsubscribe();
-    expect(states).toEqual(['loading', 'unavailable']);
     expect(entry()).toEqual({ requestKey: 'message:1', status: 'unavailable', snapshot: null });
   });
 
@@ -162,6 +158,34 @@ describe('provider context usage store characterization (C20)', () => {
     expect(second).not.toBe(first);
     await Promise.all([first, second]);
     expect(entry()?.status).toBe('available');
+  });
+
+  test('a loading entry of the same request key that is not in flight is requested again', async () => {
+    let calls = 0;
+    reset(async () => {
+      calls += 1;
+      return snapshot();
+    });
+    useProviderContextUsageStore.setState({
+      entries: new Map([[getProviderContextUsageStoreKey('ses_1', '/repo'), { requestKey: 'message:1', status: 'loading', snapshot: null }]]),
+    });
+    await refreshProviderContextUsage({ sessionID: 'ses_1', directory: '/repo', requestKey: 'message:1' });
+    expect(calls).toBe(1);
+    expect(entry()?.status).toBe('available');
+  });
+
+  test('an answer for a request key the entry no longer carries is dropped', async () => {
+    const answers: Array<(value: ProviderContextUsageSnapshot) => void> = [];
+    reset(() => new Promise<ProviderContextUsageSnapshot>((resolve) => { answers.push(resolve); }));
+    const first = refreshProviderContextUsage({ sessionID: 'ses_1', directory: '/repo', requestKey: 'message:1' });
+    const second = refreshProviderContextUsage({ sessionID: 'ses_1', directory: '/repo', requestKey: 'message:2' });
+    expect(answers).toHaveLength(2);
+    answers[0]?.(snapshot({ activeInputTokens: 1 }));
+    await first;
+    expect(entry()).toEqual({ requestKey: 'message:2', status: 'loading', snapshot: null });
+    answers[1]?.(snapshot({ activeInputTokens: 2 }));
+    await second;
+    expect(entry()?.snapshot?.activeInputTokens).toBe(2);
   });
 
   test('compaction without the runtime API leaves the entry unavailable at once', () => {
