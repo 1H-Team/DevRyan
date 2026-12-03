@@ -3151,6 +3151,12 @@ pub const PLANTS: &[Plant] = &[
         "merged sessions sort by code units, not the root collation",
     ),
     plant("rv-collate-code-units", "js", "localeCompare weighs printable ASCII by code unit"),
+    plant(
+        "rv-numeric-digits-as-units",
+        "js",
+        "the numeric collator weighs digits one by one, not as numbers",
+    ),
+    plant("rv-numeric-zeros-kept", "js", "the numeric collator weighs a number's leading zeros"),
     plant("client-message-id-timestamp-kept", "client-message-id", "the last timestamp is not remembered"),
     plant(
         "client-message-id-counter-never-reset",
