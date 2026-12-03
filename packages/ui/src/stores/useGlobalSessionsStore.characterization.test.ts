@@ -482,4 +482,60 @@ describe('global sessions store characterization (C24)', () => {
     expect(state.archivedSessions).toEqual([]);
     settleGlobalSessionMembershipMutation(second, { successfulIds: [], failedIds: ['a'] });
   });
+
+  test('a failed response without an error member fails the load, and a failed load leaves a confirmed delete pending', async () => {
+    reset([session('a', '/repo'), session('b', '/repo')], []);
+    const remove = begin({ kind: 'delete', sessionIds: ['b'] });
+    settleGlobalSessionMembershipMutation(remove, { successfulIds: ['b'], failedIds: [] });
+    answers = [{ data: [session('a', '/repo')], response: { ok: false, status: 404 } }];
+    await useGlobalSessionsStore.getState().loadSessions();
+    expect(useGlobalSessionsStore.getState().status).toBe('error');
+    expect(isGlobalSessionDeletionPending('b')).toBe(true);
+    expect(ids(useGlobalSessionsStore.getState().activeSessions)).toEqual(['a']);
+  });
+
+  test('a failed load keeps a meaningful saved title over a placeholder fallback title', async () => {
+    reset([session('saved', '/repo', 2, { title: 'Kept' })], []);
+    answers = [{ error: { message: 'missing' }, response: { ok: false, status: 404 } }];
+    const result = await useGlobalSessionsStore.getState().loadSessions([
+      session('saved', '/repo', 3, { title: 'New session - 2026-01-01T00:00:00.000Z' }),
+    ]);
+    expect(result.activeSessions.map((item) => [item.id, item.title, item.time.updated])).toEqual([['saved', 'Kept', 3]]);
+  });
+
+  test('a page that adds nothing new stops the load even when its last update time moves the cursor back', async () => {
+    reset([], [], 'idle');
+    const first = Array.from({ length: 200 }, (_, index) => session(`s-${index}`, '/repo', 400 - index));
+    const repeated = [{ title: 'no identity' }, ...first.slice(2), session('s-0', '/repo', 100)];
+    answers = [page(first), page(repeated)];
+    await useGlobalSessionsStore.getState().loadSessions();
+    expect(listQueries).toEqual([
+      { archived: true, limit: 200 },
+      { archived: true, limit: 200, cursor: 201 },
+    ]);
+    expect(useGlobalSessionsStore.getState().status).toBe('ready');
+  });
+
+  test('archiving a snapshot already archived replaces it, and a session whose directory resolves to nothing is in no directory', () => {
+    const z = session('z', '/repo', 2, { time: { created: 1, updated: 2, archived: 1 } });
+    reset([session('a', '/repo')], [z]);
+    useGlobalSessionsStore.getState().archiveSessionSnapshots([session('z', '/repo', 3)], 9);
+    expect(useGlobalSessionsStore.getState().archivedSessions.map((item) => [item.id, item.time.archived])).toEqual([['z', 9]]);
+    useGlobalSessionsStore.getState().applySnapshot([session('n', '///'), session('a', '/repo')], []);
+    expect(Array.from(useGlobalSessionsStore.getState().sessionsByDirectory.keys())).toEqual(['/repo']);
+  });
+
+  test('an equal upsert does not notify, and an older upsert keeps the newer record', () => {
+    reset([session('a', '/repo', 5, { title: 'Current' })], []);
+    const notified: number[] = [];
+    const unsubscribe = useGlobalSessionsStore.subscribe(() => {
+      notified.push(notified.length);
+    });
+    useGlobalSessionsStore.getState().upsertSession(session('a', '/repo', 5, { title: 'Current' }));
+    expect(notified).toEqual([]);
+    useGlobalSessionsStore.getState().upsertSession(session('a', '/repo', 3, { title: 'Older' }));
+    unsubscribe();
+    const [kept] = useGlobalSessionsStore.getState().activeSessions;
+    expect([kept.title, kept.time.updated]).toEqual(['Current', 5]);
+  });
 });
