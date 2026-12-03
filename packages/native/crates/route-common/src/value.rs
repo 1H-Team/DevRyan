@@ -224,6 +224,34 @@ impl Obj {
         self.indexed.is_empty() && self.named.is_empty()
     }
 
+    /// Where `object[key]` finds an own property: the last definition of an index key, the slot of a named one.
+    fn slot_of(&self, key: &[u8]) -> Option<(bool, usize)> {
+        if let Some(index) = array_index(key).filter(|_| !variant().index_keys_in_place) {
+            return self.indexed.iter().rposition(|(at, _)| *at == index).map(|at| (true, at));
+        }
+        let found = match &self.positions {
+            Some(positions) => positions.find(key, |at| self.named[at].0.as_slice()),
+            None => self.named.iter().position(|(name, _)| name == key),
+        };
+        found.map(|at| (false, at))
+    }
+
+    /// `object[key]` of an own property (JSON.parse makes no other: `__proto__` is an own key too).
+    pub fn get(&self, key: &[u8]) -> Option<&V> {
+        match self.slot_of(key)? {
+            (true, at) => Some(&self.indexed[at].1),
+            (false, at) => Some(&self.named[at].1),
+        }
+    }
+
+    /// [`Obj::get`], to change the value in its place.
+    pub fn get_mut(&mut self, key: &[u8]) -> Option<&mut V> {
+        match self.slot_of(key)? {
+            (true, at) => Some(&mut self.indexed[at].1),
+            (false, at) => Some(&mut self.named[at].1),
+        }
+    }
+
     /// The properties in V8's order (index keys as their decimal text).
     pub fn entries(&mut self) -> Vec<(Vec<u8>, &V)> {
         self.settle();

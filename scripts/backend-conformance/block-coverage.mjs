@@ -28,8 +28,10 @@ function postNow(session, method, params = {}) {
 }
 
 /**
- * Starts precise block coverage in this process. Returns `{ take(files) }`,
- * which keeps only `files` (absolute paths; their real paths are matched).
+ * Starts precise block coverage in this process. Returns `{ take(files, spans) }`,
+ * which keeps only `files` (absolute paths; their real paths are matched) and,
+ * of a file `spans` names (group-spans.mjs, BH14), only the functions inside
+ * its spans.
  * It must run before the files are imported: a function compiled before has
  * no block counters.
  */
@@ -39,7 +41,7 @@ export function startBlockCoverage() {
   postNow(session, 'Profiler.enable');
   postNow(session, 'Profiler.startPreciseCoverage', { callCount: true, detailed: true, allowTriggeredUpdates: false });
   return {
-    take(files) {
+    take(files, spans = {}) {
       const wanted = new Map(files.map((file) => [fs.realpathSync(file), file]));
       const { result } = postNow(session, 'Profiler.takePreciseCoverage');
       const out = [];
@@ -48,9 +50,11 @@ export function startBlockCoverage() {
         let real;
         try { real = fs.realpathSync(fileURLToPath(script.url)); } catch { continue; }
         if (!wanted.has(real)) continue;
+        const file = wanted.get(real);
+        const inside = Object.hasOwn(spans, file) ? (fn) => spans[file].some((span) => fn.ranges[0].startOffset >= span.start && fn.ranges[0].endOffset <= span.end) : () => true;
         out.push({
-          file: wanted.get(real),
-          functions: script.functions.map((fn) => ({ name: fn.functionName, block: fn.isBlockCoverage, start: fn.ranges[0].startOffset, end: fn.ranges[0].endOffset, ranges: fn.ranges.map((range) => [range.startOffset, range.endOffset, range.count]) })),
+          file,
+          functions: script.functions.filter(inside).map((fn) => ({ name: fn.functionName, block: fn.isBlockCoverage, start: fn.ranges[0].startOffset, end: fn.ranges[0].endOffset, ranges: fn.ranges.map((range) => [range.startOffset, range.endOffset, range.count]) })),
         });
       }
       return out;

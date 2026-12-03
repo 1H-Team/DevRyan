@@ -103,6 +103,14 @@ dependencies = [
 ]
 
 [[package]]
+name = "devryan-route-themes"
+version = "0.1.0"
+dependencies = [
+ "devryan-config-text",
+ "devryan-route-common",
+]
+
+[[package]]
 name = "devryan-scheduler-core"
 version = "0.1.0"
 dependencies = [

@@ -179,7 +179,7 @@ const FEATURE_ROUTES = Object.freeze({
   file: 'lib/opencode/feature-routes-runtime.js',
   statements: Object.freeze([
     { class: 'composed', step: 'group', digest: '9b2798acd017f291', text: 'const { crypto, fs, os, path, fsPromises, spawn, resolveGitBinaryForSpawn, createFsSearchR…', reads: ['routeDependencies'], reason: 'the dependencies the group\'s call reads' },
-    { registrar: 'registerSettingsUtilityRoutes', routes: 'the settings utility routes', digest: '2a12ac760744fb44', text: 'registerSettingsUtilityRoutes(app, { readCustomThemesFromDisk, });' },
+    { registrar: 'registerSettingsUtilityRoutes', routes: 'the settings utility routes', digest: '2a12ac760744fb44', text: 'registerSettingsUtilityRoutes(app, { readCustomThemesFromDisk, });', groupReads: ['readCustomThemesFromDisk'] },
     { registrar: 'registerConfigApplyRoutes', routes: 'the config apply routes', digest: '63e9d91868057add', text: 'registerConfigApplyRoutes(app, { coordinator: configApplyCoordinator, markConfigChange, ca…' },
     { registrar: 'registerOpenCodeRoutes', routes: 'the OpenCode routes', digest: '3565cf7c6cca8688', text: 'registerOpenCodeRoutes(app, { openCodeClient, recordDiagnostic: routeDependencies.recordDi…', groupReads: ['markConfigChange', 'isExternalOpenCode'] },
     { registrar: 'registerProjectIconRoutes', routes: 'the project icon routes', digest: '13944067baab9018', text: 'registerProjectIconRoutes(app, { fsPromises, path, crypto, devryanDataDir, projectIconStor…' },
@@ -335,6 +335,8 @@ export const GROUP_TABLES = Object.freeze({
   // BH12: the group's call is inside registerOpenCodeRoutes: the feature routes up to that call, then that function
   // up to the group's own call (a third table, agents-md-seams.mjs).
   'global-agents-md': Object.freeze([featureRoutesTable('registerOpenCodeRoutes'), OPENCODE_ROUTES_TABLE]),
+  // BH14: the first registrar call of the feature routes; its dependency comes from application.js (themes-seams.mjs).
+  themes: featureRoutesTable('registerSettingsUtilityRoutes'),
 });
 /** The tables of a group, in order after application.js's (one, or several when the group's call is nested). */
 export const groupTablesOf = (group) => (Object.hasOwn(GROUP_TABLES, group) ? [GROUP_TABLES[group]].flat() : []);
@@ -342,6 +344,7 @@ export const groupTablesOf = (group) => (Object.hasOwn(GROUP_TABLES, group) ? [G
 export const GROUP_SEAMS = Object.freeze({
   plans: async ({ serverRoot, readFile }) => (await import('./plans-seams.mjs')).seamDrift({ serverRoot, readFile }),
   'global-agents-md': async ({ serverRoot, readFile }) => (await import('./agents-md-seams.mjs')).seamDrift({ serverRoot, readFile }),
+  themes: async ({ serverRoot, readFile }) => (await import('./themes-seams.mjs')).seamDrift({ serverRoot, readFile }),
 });
 
 /** The composed steps of a table, in order, each once. */

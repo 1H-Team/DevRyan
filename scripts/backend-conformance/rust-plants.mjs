@@ -27,6 +27,7 @@ import { FILE_STATES, READS_AND_WRITES, REQUEST_FORMS, RESTARTS, ROUTES_AND_FORM
 import * as SF from './scenarios/session-folders.mjs';
 import * as PL from './scenarios/plans.mjs';
 import * as AM from './scenarios/global-agents-md.mjs';
+import * as TH from './scenarios/themes.mjs';
 import { SCENARIOS_BY_GROUP } from './scenario-rows.mjs';
 
 const RW = READS_AND_WRITES.id;
@@ -315,8 +316,61 @@ export const AGENTS_MD_PLANTS = Object.freeze([
   { id: 'gzip-first-member-only', scenario: AM_RF, expect: 'by-design', why: 'no form of this group sends a gzip body of two members (the first two groups\' rows judge the shared inflater)' },
 ].map((plant) => ({ expect: 'caught', ...plant })));
 
+const TH_RD = TH.READS.id;
+const TH_VA = TH.VALIDATION.id;
+const TH_VL = TH.VALUES.id;
+const TH_FS = TH.FILE_STATES.id;
+const TH_LR = TH.LEGACY_ROOT.id;
+const TH_RF = TH.REQUEST_FORMS.id;
+const TH_NO_WRITES = 'the group writes nothing: its ticket is given back as the exchange starts, so no row judges the order of writes';
+/** The fifth group's plants (BH14): its own (src/plant.rs of devryan-route-themes) and the shared path's 14. */
+export const THEMES_PLANTS = Object.freeze([
+  { id: 'case-sensitive-route', scenario: TH_RF, step: 'get-other-case', component: 'status', rule: 'bytes' },
+  { id: 'legacy-ignored', scenario: TH_LR, step: 'get-legacy-folder', component: 'body', rule: 'bytes' },
+  { id: 'legacy-dangling-taken', scenario: TH_LR, step: 'get-dangling-legacy', component: 'body', rule: 'bytes' },
+  { id: 'trim-ascii-only', scenario: TH_VA, step: 'get-validated', component: 'body', rule: 'bytes' },
+  { id: 'variant-any-case', scenario: TH_VA, step: 'get-validated', component: 'body', rule: 'bytes' },
+  { id: 'line-number-optional', scenario: TH_VA, step: 'get-validated', component: 'body', rule: 'bytes' },
+  { id: 'blank-color-accepted', scenario: TH_VA, step: 'get-validated', component: 'body', rule: 'bytes' },
+  { id: 'id-untrimmed', scenario: TH_VA, step: 'get-validated', component: 'body', rule: 'bytes' },
+  { id: 'name-untrimmed', scenario: TH_VA, step: 'get-validated', component: 'body', rule: 'bytes' },
+  { id: 'tags-unfiltered', scenario: TH_VA, step: 'get-validated', component: 'body', rule: 'bytes' },
+  { id: 'no-description-default', scenario: TH_VA, step: 'get-validated', component: 'body', rule: 'bytes' },
+  { id: 'version-trimmed', scenario: TH_VA, step: 'get-validated', component: 'body', rule: 'bytes' },
+  { id: 'version-default-10', scenario: TH_VA, step: 'get-validated', component: 'body', rule: 'bytes' },
+  { id: 'metadata-keys-appended', scenario: TH_VA, step: 'get-validated', component: 'body', rule: 'bytes' },
+  { id: 'duplicate-untrimmed', scenario: TH_RD, step: 'get-duplicates', component: 'body', rule: 'bytes' },
+  { id: 'metadata-moved-last', scenario: TH_RD, step: 'get-one', component: 'body', rule: 'bytes' },
+  { id: 'links-followed', scenario: TH_FS, step: 'get-links', component: 'body', rule: 'bytes' },
+  { id: 'order-case-insensitive', scenario: TH_RD, step: 'get-ordered', component: 'body', rule: 'bytes' },
+  { id: 'order-unsorted', scenario: TH_RD, step: 'get-ordered', component: 'body', rule: 'bytes' },
+  { id: 'extension-case-sensitive', scenario: TH_RD, step: 'get-ordered', component: 'body', rule: 'bytes' },
+  { id: 'limit-off-by-one', scenario: TH_FS, step: 'get-limit', component: 'body', rule: 'bytes' },
+  { id: 'limit-ignored', scenario: TH_FS, step: 'get-limit', component: 'body', rule: 'bytes' },
+  { id: 'bom-stripped', scenario: TH_VL, step: 'get-refused', component: 'body', rule: 'bytes' },
+  { id: 'missing-folder-fails', scenario: TH_RD, step: 'get-no-folder', component: 'status', rule: 'bytes' },
+  { id: 'unreadable-fails', scenario: TH_FS, step: 'get-unreadable-file', component: 'status', rule: 'bytes' },
+  { id: 'duplicate-last-wins', scenario: TH_RD, step: 'get-duplicates', component: 'body', rule: 'bytes' },
+  { id: 'bare-list', scenario: TH_RD, step: 'get-one', component: 'body', rule: 'bytes' },
+  // The shared path's 14.
+  { id: 'etag-dropped', scenario: TH_RD, step: 'get-no-folder', component: 'headers.etag', rule: 'headers' },
+  { id: 'head-with-body', scenario: TH_RF, step: 'head', fault: 'response-trailing' },
+  { id: 'headers-reordered', scenario: TH_RD, expect: 'by-design', why: ORDER },
+  { id: 'extra-header', scenario: TH_RD, step: 'get-no-folder', component: 'headers.x-powered-by', rule: 'headers' },
+  { id: 'content-type-no-charset', scenario: TH_RD, step: 'get-no-folder', component: 'headers.content-type', rule: 'headers' },
+  { id: 'content-length-off-by-one', scenario: TH_RD, step: 'get-no-folder', fault: 'response-incomplete' },
+  { id: 'brotli-unsupported', scenario: TH_RF, expect: 'by-design', why: 'no body is decoded on this path (no shared parser takes it and the route reads none), so no form of this group sends a compressed body (the first two groups\' rows judge the shared inflater)' },
+  { id: 'envelope-echoed', scenario: TH_RD, step: 'get-no-folder', component: 'headers.x-devryan-harness-seq', rule: 'headers' },
+  { id: 'duplicate-key-first-wins', scenario: TH_VL, step: 'get-keys', component: 'body', rule: 'bytes' },
+  { id: 'never-not-modified', scenario: TH_RF, step: 'get-if-none-match', component: 'status', rule: 'bytes' },
+  { id: 'tickets-at-body-end', scenario: TH_RD, expect: 'by-design', why: TH_NO_WRITES },
+  { id: 'compressed-ticket-at-body-end', scenario: TH_RD, expect: 'by-design', why: TH_NO_WRITES },
+  { id: 'accept-order', scenario: TH_RD, expect: 'by-design', why: TH_NO_WRITES },
+  { id: 'gzip-first-member-only', scenario: TH_RF, expect: 'by-design', why: 'no form of this group sends a gzip body (the first two groups\' rows judge the shared inflater)' },
+].map((plant) => ({ expect: 'caught', ...plant })));
+
 /** Each group's plant table. */
-export const RUST_PLANTS_BY_GROUP = Object.freeze({ 'magic-prompts': RUST_PLANTS, 'session-folders': SESSION_FOLDERS_PLANTS, plans: PLANS_PLANTS, 'global-agents-md': AGENTS_MD_PLANTS });
+export const RUST_PLANTS_BY_GROUP = Object.freeze({ 'magic-prompts': RUST_PLANTS, 'session-folders': SESSION_FOLDERS_PLANTS, plans: PLANS_PLANTS, 'global-agents-md': AGENTS_MD_PLANTS, themes: THEMES_PLANTS });
 for (const [group, table] of Object.entries(RUST_PLANTS_BY_GROUP)) if (new Set(table.map((plant) => plant.id)).size !== table.length) throw new Error(`rust plants: an id of ${group} is given twice`);
 
 /** The rows a group's scenarios leave open, each with its one check (their waivers). */

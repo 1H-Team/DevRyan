@@ -42,6 +42,7 @@ import { isolationRefusal } from './run-scratch.mjs';
 import { REPOSITORY_ROOT, SERVER_ROOT, composeEdge, createAbsentDependencies, importFromServer, stepsFor } from './edge.mjs';
 import { GROUPS } from './groups.mjs';
 import { startBlockCoverage } from './block-coverage.mjs';
+import { groupSpans } from './group-spans.mjs';
 
 const HERE = path.dirname(fileURLToPath(import.meta.url));
 export const EXIT = Object.freeze({ stopped: 0, startup: 1, refused: 64 });
@@ -202,6 +203,11 @@ export async function main(argv = process.argv.slice(2)) {
   const groupFiles = group.files.map((file) => path.join(REPOSITORY_ROOT, file));
   const tapped = new Set(tap.setup.groupFiles);
   if (groupFiles.length !== tapped.size || groupFiles.some((file) => !tapped.has(file))) return refuse('the tap setup names other group files than the group table');
+  // BH14: files that are the group's only inside some functions; the tap setup must name the same places.
+  let spans;
+  try { spans = groupSpans(group); } catch (error) { return refuse(error.message); }
+  const placesOf = (table) => JSON.stringify(Object.entries(table).map(([file, list]) => [file, list.map(({ from, to }) => [from, to])]).sort());
+  if (placesOf(spans) !== placesOf(tap.setup.groupSpans ?? {})) return refuse('the tap setup names other group spans than the group table');
   const declared = (entries) => JSON.stringify(entries.map((entry) => [entry.file, entry.line ?? null, entry.reason]).sort());
   if (declared(group.declaredBackground.map((entry) => ({ ...entry, file: path.join(REPOSITORY_ROOT, entry.file) }))) !== declared(tap.setup.declaredBackground)) return refuse('the tap setup declares other background work than the group table');
   const stubs = {};
@@ -274,7 +280,7 @@ export async function main(argv = process.argv.slice(2)) {
 
   for (const { state } of composed) tap.tagServer(state.server);
   // What ran in the group's files, from the previous take to now, for `seq` (0: no exchange).
-  const takeCoverage = (phase, seq) => { if (coverage) tap.recordCoverage({ phase, seq, files: coverage.take(groupFiles) }); };
+  const takeCoverage = (phase, seq) => { if (coverage) tap.recordCoverage({ phase, seq, files: coverage.take(groupFiles, spans) }); };
   if (group.edge === 'web-api') tap.observeEntry(await entryObserver(composed[0].state));
   const controlServer = http.createServer((req, res) => {
     const url = new URL(req.url, 'http://127.0.0.1');

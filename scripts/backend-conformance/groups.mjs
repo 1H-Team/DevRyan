@@ -12,6 +12,7 @@ import path from 'node:path';
 
 let plansComposition = null;
 let agentsMdComposition = null;
+let themesComposition = null;
 
 export const GROUPS = Object.freeze({
   'magic-prompts': Object.freeze({
@@ -104,6 +105,25 @@ export const GROUPS = Object.freeze({
     handlerFactories: Object.freeze([]),
     declaredBackground: Object.freeze([]),
     rust: Object.freeze({ crate: 'devryan-route-global-agents-md', dir: 'route-global-agents-md' }),
+  }),
+  // BH14: the custom themes list (GET /api/config/themes): the theme files of <config root>/themes read, parsed,
+  // checked and answered (themes-composition.mjs; the config root is under the arm's HOME). Its registrar,
+  // registerSettingsUtilityRoutes, lives in lib/opencode/core-routes.js beside the edge's own registrars, so that
+  // file is the group's only inside that function (`spans`, group-spans.mjs).
+  themes: Object.freeze({
+    edge: 'web-api',
+    registrar: Object.freeze({ module: 'packages/web/server/lib/opencode/core-routes.js', export: 'registerSettingsUtilityRoutes' }),
+    files: Object.freeze(['packages/web/server/lib/opencode/core-routes.js', 'packages/web/server/lib/opencode/theme-runtime.js']),
+    spans: Object.freeze({ 'packages/web/server/lib/opencode/core-routes.js': Object.freeze(['registerSettingsUtilityRoutes']) }),
+    prepare: async () => { themesComposition ??= await import('./themes-composition.mjs'); },
+    dependencies: () => {
+      if (!themesComposition) throw new Error('groups: the themes group\'s dependencies need its prepare() first');
+      return themesComposition.themesDependencies();
+    },
+    parameterValues: Object.freeze({}),
+    handlerFactories: Object.freeze([]),
+    declaredBackground: Object.freeze([]),
+    rust: Object.freeze({ crate: 'devryan-route-themes', dir: 'route-themes' }),
   }),
 });
 

@@ -14,6 +14,7 @@ import path from 'node:path';
 import { DECLARATIONS, runClosure } from './closure.mjs';
 import { dateLagOf, writersOf } from './compare.mjs';
 import { groupItems } from './census-source.mjs';
+import { groupSpans } from './group-spans.mjs';
 import { censusLines, judgeCensus } from './coverage-census.mjs';
 import { REPOSITORY_ROOT } from './edge.mjs';
 import { CANDIDATE_EFFECT_LIMIT } from './observe.mjs';
@@ -24,16 +25,17 @@ import { CENSUS_ERRORS as MAGIC_PROMPTS_ERRORS, CENSUS_WAIVERS as MAGIC_PROMPTS_
 import { CENSUS_ERRORS as SESSION_FOLDERS_ERRORS, CENSUS_WAIVERS as SESSION_FOLDERS_CENSUS, SCENARIOS as SESSION_FOLDERS } from './scenarios/session-folders.mjs';
 import { CENSUS_ERRORS as PLANS_ERRORS, CENSUS_WAIVERS as PLANS_CENSUS, SCENARIOS as PLANS } from './scenarios/plans.mjs';
 import { CENSUS_ERRORS as AGENTS_MD_ERRORS, CENSUS_WAIVERS as AGENTS_MD_CENSUS, SCENARIOS as AGENTS_MD } from './scenarios/global-agents-md.mjs';
+import { CENSUS_ERRORS as THEMES_ERRORS, CENSUS_WAIVERS as THEMES_CENSUS, SCENARIOS as THEMES } from './scenarios/themes.mjs';
 
 /** How each `--candidate` name of a group becomes a command (RunRefused when it cannot be run, with how to make it runnable). */
 export const CANDIDATE_COMMANDS = Object.freeze(Object.fromEntries(RUST_GROUPS.map((group) => [group, Object.freeze({ rust: () => rustCandidateCommand({ group }) })])));
 
 /** The scenarios of each group the harness has scenarios for. */
-export const SCENARIOS_BY_GROUP = Object.freeze({ 'magic-prompts': MAGIC_PROMPTS, 'session-folders': SESSION_FOLDERS, plans: PLANS, 'global-agents-md': AGENTS_MD });
+export const SCENARIOS_BY_GROUP = Object.freeze({ 'magic-prompts': MAGIC_PROMPTS, 'session-folders': SESSION_FOLDERS, plans: PLANS, 'global-agents-md': AGENTS_MD, themes: THEMES });
 /** Each group's census waivers: items no scenario can exercise, each with why. */
-export const CENSUS_WAIVERS_BY_GROUP = Object.freeze({ 'magic-prompts': MAGIC_PROMPTS_CENSUS, 'session-folders': SESSION_FOLDERS_CENSUS, plans: PLANS_CENSUS, 'global-agents-md': AGENTS_MD_CENSUS });
+export const CENSUS_WAIVERS_BY_GROUP = Object.freeze({ 'magic-prompts': MAGIC_PROMPTS_CENSUS, 'session-folders': SESSION_FOLDERS_CENSUS, plans: PLANS_CENSUS, 'global-agents-md': AGENTS_MD_CENSUS, themes: THEMES_CENSUS });
 /** Each group's declared write errors: the errors a write call can meet in a data-root state (census `error` items). */
-export const CENSUS_ERRORS_BY_GROUP = Object.freeze({ 'magic-prompts': MAGIC_PROMPTS_ERRORS, 'session-folders': SESSION_FOLDERS_ERRORS, plans: PLANS_ERRORS, 'global-agents-md': AGENTS_MD_ERRORS });
+export const CENSUS_ERRORS_BY_GROUP = Object.freeze({ 'magic-prompts': MAGIC_PROMPTS_ERRORS, 'session-folders': SESSION_FOLDERS_ERRORS, plans: PLANS_ERRORS, 'global-agents-md': AGENTS_MD_ERRORS, themes: THEMES_ERRORS });
 
 /** The limit printed when --scenario chose some of the group's scenarios: the census needs all of them. */
 export const CENSUS_PARTIAL_LIMIT = Object.freeze({
@@ -70,7 +72,7 @@ export function censusInput({ name, group, recordings, rows, waivers = CENSUS_WA
   const files = group.files.map(groupFile);
   // Item ids name files from the group's own directory (the common parent of its files), so they read as the registrar's neighbours.
   const root = files.map(path.dirname).reduce((common, dir) => { while (!`${dir}${path.sep}`.startsWith(`${common}${path.sep}`)) common = path.dirname(common); return common; });
-  const { items, routes, problems } = groupItems({ files, dependencies: dependencyNames(group), root, outside: (group.outsideModules ?? []).map(groupFile) });
+  const { items, routes, problems } = groupItems({ files, dependencies: dependencyNames(group), root, outside: (group.outsideModules ?? []).map(groupFile), spans: groupSpans(group) });
   for (const item of items) item.realFile = realOf(item.file);
   const principals = Object.entries(PRINCIPALS).map(([principal, entry]) => ({ name: principal, class: entry.class }));
   const declarations = DECLARATIONS[name] ?? null;

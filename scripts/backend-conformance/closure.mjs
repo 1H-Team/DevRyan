@@ -61,6 +61,13 @@ export const DECLARATIONS = Object.freeze({
     timeKeys: Object.freeze(['changedAt']),
     effects: Object.freeze([]),
   }),
+  // BH14: the themes list reads files and answers them; it writes nothing, answers no identifier or time, publishes
+  // nothing and calls nothing outside.
+  themes: Object.freeze({
+    identifierKeys: Object.freeze([]),
+    timeKeys: Object.freeze([]),
+    effects: Object.freeze([]),
+  }),
 });
 export const declarationsFor = (name, group = GROUPS[name]) => ({ ...(DECLARATIONS[name] ?? {}), edgeFiles: [...REFERENCE_EDGE_FILES, ...(group?.edgeFiles ?? [])], startupFiles: [...REFERENCE_EDGE_STARTUP_FILES] });
 

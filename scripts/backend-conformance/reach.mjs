@@ -18,6 +18,7 @@
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { REACH_OMISSIONS, REPOSITORY_ROOT, SERVER_ROOT, importFromServer, stepsFor } from './edge.mjs';
+import { groupSpans } from './group-spans.mjs';
 
 /** The census's inline layers of application.js a composed step installs (edge.mjs `inline`; the census records them at line 0). */
 const INLINE_FILE = 'application.js';
@@ -72,10 +73,15 @@ export async function layerApplies({ express, layer, method, url }) {
 /** Methods a group route answers: its own, and HEAD for GET (the router runs GET routes for HEAD). */
 const requestMethods = (method) => (method === 'GET' ? ['GET', 'HEAD'] : method === 'ALL' ? ['GET', 'POST', 'PUT', 'DELETE', 'PATCH', 'OPTIONS'] : [method]);
 
-/** Group routes of the census: those whose file is a group file. */
+/**
+ * Group routes of the census: those whose file is a group file (and, in a file the group names `spans` for, whose
+ * line is inside one of them: group-spans.mjs, BH14).
+ */
 export const groupRoutesOf = ({ group, census }) => {
   const groupFiles = new Set(group.files.map((file) => path.relative(SERVER_ROOT, path.join(REPOSITORY_ROOT, file))));
-  return { groupFiles, routes: census.routes.filter((route) => groupFiles.has(route.file)) };
+  const spans = new Map(Object.entries(groupSpans(group)).map(([file, list]) => [path.relative(SERVER_ROOT, file), list]));
+  const isGroupRoute = (route) => groupFiles.has(route.file) && (!spans.has(route.file) || spans.get(route.file).some((span) => route.line >= span.from[0] && route.line <= span.to[0]));
+  return { groupFiles, isGroupRoute, routes: census.routes.filter(isGroupRoute) };
 };
 
 /**
@@ -85,7 +91,7 @@ export const groupRoutesOf = ({ group, census }) => {
 export async function reachProblems({ group, census, values = {}, express, omissions = REACH_OMISSIONS }) {
   express ??= await importFromServer('express');
   const problems = [];
-  const { groupFiles, routes: groupRoutes } = groupRoutesOf({ group, census });
+  const { groupFiles, isGroupRoute, routes: groupRoutes } = groupRoutesOf({ group, census });
   if (groupRoutes.length === 0) return [`reach: the census records no route from ${[...groupFiles].join(', ')}`];
   const first = Math.min(...groupRoutes.map((route) => route.order));
   const composedFiles = new Set(stepsFor(group).flatMap((step) => step.layers ?? []));
@@ -97,7 +103,7 @@ export async function reachProblems({ group, census, values = {}, express, omiss
   const probes = groupRoutes.flatMap((route) => requestMethods(route.method).map((method) => ({ method, url: concreteRequestPath(route.path, values), route })));
   const layers = [
     ...census.mounts.filter((mount) => mount.order < first).map((mount) => ({ kind: 'use', ...mount })),
-    ...census.routes.filter((route) => route.order < first && !groupFiles.has(route.file)).map((route) => ({ kind: 'route', ...route })),
+    ...census.routes.filter((route) => route.order < first && !isGroupRoute(route)).map((route) => ({ kind: 'route', ...route })),
   ];
   for (const layer of layers) {
     let hit = null;

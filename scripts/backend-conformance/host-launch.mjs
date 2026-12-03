@@ -10,6 +10,7 @@ import { fileURLToPath, pathToFileURL } from 'node:url';
 import { REPOSITORY_ROOT, SERVER_REQUIRE_BASE } from './edge.mjs';
 import { TAP_SETUP_VARIABLE } from './tap.mjs';
 import { onceFinished } from './child-finish.mjs';
+import { groupSpans } from './group-spans.mjs';
 
 const HERE = path.dirname(fileURLToPath(import.meta.url));
 export const TAP_MODULE = path.join(HERE, 'tap.mjs');
@@ -42,6 +43,7 @@ export function tapSetupFor(name, group, { outDir }) {
   return {
     v: 1, outDir, group: name, servers: 'tagged', expressFrom: SERVER_REQUIRE_BASE,
     groupFiles: group.files.map((file) => path.join(REPOSITORY_ROOT, file)),
+    ...(group.spans ? { groupSpans: Object.fromEntries(Object.entries(groupSpans(group)).map(([file, list]) => [file, list.map(({ from, to }) => ({ from, to }))])) } : {}),
     declaredBackground: group.declaredBackground.map((entry) => ({ file: path.join(REPOSITORY_ROOT, entry.file), line: entry.line ?? null, reason: entry.reason })),
   };
 }

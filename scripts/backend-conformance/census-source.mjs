@@ -140,7 +140,7 @@ const isDeclarationName = (node) => {
  * dependencies are bound to in the group's files (calls on them are `call`
  * items, a `writes` flag on file-system writes).
  */
-export function fileItems({ file, relative = path.basename(file), text = fs.readFileSync(file, 'utf8'), dependencies = [] }) {
+export function fileItems({ file, relative = path.basename(file), text = fs.readFileSync(file, 'utf8'), dependencies = [], spans = null }) {
   const source = ts.createSourceFile(file, text, ts.ScriptTarget.Latest, true, ts.ScriptKind.JS);
   const items = [];
   const routes = [];
@@ -215,9 +215,9 @@ export function fileItems({ file, relative = path.basename(file), text = fs.read
       }
     }
     if (ts.isImportDeclaration(node) || (ts.isExportDeclaration(node) && node.moduleSpecifier)) {
-      imports.push({ specifier: ts.isStringLiteralLike(node.moduleSpecifier) ? node.moduleSpecifier.text : null, line: lineOf(node.getStart(source)) });
+      imports.push({ specifier: ts.isStringLiteralLike(node.moduleSpecifier) ? node.moduleSpecifier.text : null, line: lineOf(node.getStart(source)), at: node.getStart(source), names: importNames(node) });
     } else if (ts.isCallExpression(node) && (node.expression.kind === ts.SyntaxKind.ImportKeyword || (ts.isIdentifier(node.expression) && node.expression.text === 'require'))) {
-      imports.push({ specifier: node.arguments[0] && ts.isStringLiteralLike(node.arguments[0]) ? node.arguments[0].text : null, line: lineOf(node.getStart(source)) });
+      imports.push({ specifier: node.arguments[0] && ts.isStringLiteralLike(node.arguments[0]) ? node.arguments[0].text : null, line: lineOf(node.getStart(source)), at: node.getStart(source), names: null });
     }
     if (handler && ts.isPropertyAccessExpression(node) && ts.isIdentifier(node.expression) && node.expression.text === handler.request && Object.hasOwn(REQUEST_PARTS, node.name.text)) {
       const part = REQUEST_PARTS[node.name.text];
@@ -292,7 +292,34 @@ export function fileItems({ file, relative = path.basename(file), text = fs.read
   // The module's own evaluation (at import, so at the host's start).
   items.push({ id: `${relative}:(module):module`, kind: 'module', file, relative, line: 1, label: 'the module is evaluated', fn: top[0].span, function: '(module)', probe: { at: 0 } });
   visit(source, top, null);
-  return { items, imports, routes: routes.flatMap((entry) => entry.routes.map((route) => ({ method: route.method, path: route.path, line: entry.line, file, reads: entry.opaque.length ? [...ALL_REQUEST_PARTS] : [...entry.reads].sort(), opaque: entry.opaque }))) };
+  const allRoutes = routes.flatMap((entry) => entry.routes.map((route) => ({ method: route.method, path: route.path, line: entry.line, file, reads: entry.opaque.length ? [...ALL_REQUEST_PARTS] : [...entry.reads].sort(), opaque: entry.opaque })));
+  if (!spans) return { items, imports, routes: allRoutes };
+  // BH14: a file that is the group's only inside some functions (group-spans.mjs). Its items are those whose
+  // innermost function lies inside a span (the module's own evaluation is not the group's), its routes those
+  // registered inside one, its imports those whose bindings a span reads (or, for import() and require, made
+  // inside one).
+  const inSpan = (at) => spans.some((span) => at >= span.start && at < span.end);
+  const read = new Set();
+  const collectRead = (node) => { if (ts.isIdentifier(node) && inSpan(node.getStart(source))) read.add(node.text); ts.forEachChild(node, collectRead); };
+  collectRead(source);
+  return {
+    items: items.filter((item) => item.kind !== 'module' && spans.some((span) => item.fn[0] >= span.start && item.fn[1] <= span.end)),
+    imports: imports.filter((entry) => (entry.names ? entry.names.some((name) => read.has(name)) : inSpan(entry.at))),
+    routes: allRoutes.filter((route) => spans.some((span) => route.line >= span.from[0] && route.line <= span.to[0])),
+  };
+}
+
+/** The local names an import binds; null for a re-export or a bare `import 'x'` (module evaluation, never inside a function span). */
+function importNames(node) {
+  if (ts.isExportDeclaration(node)) return null;
+  const clause = node.importClause;
+  if (!clause) return null;
+  const names = [];
+  if (clause.name) names.push(clause.name.text);
+  const bindings = clause.namedBindings;
+  if (bindings && ts.isNamespaceImport(bindings)) names.push(bindings.name.text);
+  if (bindings && ts.isNamedImports(bindings)) for (const element of bindings.elements) names.push(element.name.text);
+  return names;
 }
 
 /**
@@ -304,7 +331,7 @@ export function fileItems({ file, relative = path.basename(file), text = fs.read
  * reader cannot resolve (not a literal), and a handler whose use of the
  * request it cannot read.
  */
-export function groupItems({ files, dependencies = [], root = path.dirname(files[0] ?? ''), outside = [] }) {
+export function groupItems({ files, dependencies = [], root = path.dirname(files[0] ?? ''), outside = [], spans = {} }) {
   const items = [];
   const routes = [];
   const problems = [];
@@ -312,7 +339,7 @@ export function groupItems({ files, dependencies = [], root = path.dirname(files
   const declared = new Set(outside.map((file) => path.resolve(file)));
   for (const file of files) {
     const relative = path.relative(root, file) || path.basename(file);
-    const found = fileItems({ file, relative, dependencies });
+    const found = fileItems({ file, relative, dependencies, spans: Object.hasOwn(spans, file) ? spans[file] : null });
     items.push(...found.items);
     routes.push(...found.routes);
     for (const entry of found.imports) {

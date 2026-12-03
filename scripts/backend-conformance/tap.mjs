@@ -6,6 +6,8 @@
 // by the harness inside the run root):
 //   { "v": 1, "outDir": <absolute private directory>, "group": <name>,
 //     "groupFiles": [<absolute source files that count as the group's>],
+//     "groupSpans": { <absolute group file>: [{ "from": [line, column], "to": [line, column] }] }  (optional, BH14:
+//                   such a file is the group's only inside these places; group-spans.mjs)
 //     "expressFrom": <absolute file or directory the product resolves express from>,
 //     "declaredBackground": [{ "file": <absolute>, "line": <n|null>, "reason": <text> }],
 //     "servers": "tagged" | "all" }
@@ -104,6 +106,9 @@ function readSetup() {
   for (const key of ['outDir', 'expressFrom']) if (typeof setup[key] !== 'string' || !path.isAbsolute(setup[key])) throw new Error(`tap setup ${key} must be an absolute path`);
   if (!Array.isArray(setup.groupFiles) || setup.groupFiles.some((entry) => typeof entry !== 'string' || !path.isAbsolute(entry))) throw new Error('tap setup groupFiles must be absolute paths');
   if (!['tagged', 'all'].includes(setup.servers)) throw new Error('tap setup servers must be tagged or all');
+  const spans = setup.groupSpans ?? {};
+  const place = (value) => Array.isArray(value) && value.length === 2 && value.every((number) => Number.isInteger(number) && number > 0);
+  if (!spans || typeof spans !== 'object' || Array.isArray(spans) || Object.entries(spans).some(([file, list]) => !setup.groupFiles.includes(file) || !Array.isArray(list) || list.length === 0 || list.some((span) => !place(span?.from) || !place(span?.to)))) throw new Error('tap setup groupSpans must map group files to lists of { from, to } places');
   const declared = setup.declaredBackground ?? [];
   if (!Array.isArray(declared) || declared.some((entry) => typeof entry?.file !== 'string' || !path.isAbsolute(entry.file) || typeof entry.reason !== 'string' || !entry.reason.trim())) throw new Error('tap setup declaredBackground entries need an absolute file and a reason');
   const out = fs.lstatSync(setup.outDir);
@@ -146,10 +151,11 @@ function arm(setup) {
   // Synchronous writes create no async resource, so the tap never adds work of its own.
   const emit = (record) => { fs.writeSync(fd, `${JSON.stringify(record)}\n`); };
   const groupFiles = new Set(setup.groupFiles.map((entry) => fs.realpathSync(entry)));
+  const groupSpans = new Map(Object.entries(setup.groupSpans ?? {}).map(([file, list]) => [fs.realpathSync(file), list]));
   const declared = setup.declaredBackground.map((entry) => ({ ...entry, file: fs.realpathSync(entry.file) }));
   const problems = [];
   const problem = (text) => { problems.push(text); emit({ type: 'problem', text }); };
-  emit({ type: 'tap', v: TAP_FORMAT, pid: process.pid, node: process.version, group: setup.group ?? null, servers: setup.servers, groupFiles: [...groupFiles], declaredBackground: declared, blindSpots: TAP_BLIND_SPOTS });
+  emit({ type: 'tap', v: TAP_FORMAT, pid: process.pid, node: process.version, group: setup.group ?? null, servers: setup.servers, groupFiles: [...groupFiles], ...(groupSpans.size ? { groupSpans: Object.fromEntries(groupSpans) } : {}), declaredBackground: declared, blindSpots: TAP_BLIND_SPOTS });
 
   // ------------------------------------------------------------ stack frames
   const realCache = new Map();
@@ -186,7 +192,15 @@ function arm(setup) {
     const rest = file.slice(index + 14).split(path.sep);
     return rest[0].startsWith('@') ? `${rest[0]}/${rest[1]}` : rest[0];
   };
-  const isGroupFile = (file) => groupFiles.has(file);
+  /** Whether a frame is the group's: in a group file, and inside one of its spans when it has spans (BH14). */
+  const isGroupFrame = (frame) => {
+    if (!groupFiles.has(frame.file)) return false;
+    const spans = groupSpans.get(frame.file);
+    if (!spans) return true;
+    const at = [frame.line, frame.column ?? 0];
+    const notBefore = (a, b) => a[0] > b[0] || (a[0] === b[0] && a[1] >= b[1]);
+    return spans.some((span) => notBefore(at, span.from) && !notBefore(at, span.to));
+  };
   // The first frame outside Node; when every frame is Node's own (undici, timers), the first frame, so a pending site is never blank.
   const siteOf = (stackFrames) => { const first = stackFrames.find((frame) => !frame.node) ?? stackFrames.find((frame) => !/^node:internal\/(?:async_hooks|promise_hooks)$/.test(frame.file)); return first ? `${first.file}:${first.line}` : null; };
   /**
@@ -210,7 +224,7 @@ function arm(setup) {
     let helper = null;
     for (const frame of stackFrames) {
       if (frame.node) continue;
-      if (isGroupFile(frame.file)) return { owner: 'group', file: frame.file, line: frame.line, column: frame.column };
+      if (isGroupFrame(frame)) return { owner: 'group', file: frame.file, line: frame.line, column: frame.column };
       if (ACTS_FOR_CALLER.test(frame.file)) continue;
       const pkg = packageOf(frame.file);
       if (pkg) {
@@ -520,7 +534,7 @@ function arm(setup) {
   const routeRouter = new WeakMap();
   const claimed = new WeakSet();
   const noteRegistration = (entry, stackFrames, router, handlers) => {
-    const fromGroupFile = stackFrames.some((frame) => !frame.node && isGroupFile(frame.file));
+    const fromGroupFile = stackFrames.some((frame) => !frame.node && isGroupFrame(frame));
     const viaFactory = handlers.some((handler) => typeof handler === 'function' && claimed.has(handler));
     const group = fromGroupFile || viaFactory;
     const where = site(stackFrames);

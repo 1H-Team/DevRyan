@@ -1,6 +1,6 @@
 # packages/native
 
-The product's Cargo workspace. It pins Rust in `rust-toolchain.toml`, tracks `Cargo.lock`, and has thirteen crates: `crates/front` ([devryan-front](#devryan-front)), `crates/config-text` ([devryan-config-text](#devryan-config-text)), `crates/route-common` ([devryan-route-common](#devryan-route-common)), `crates/route-magic-prompts` ([devryan-route-magic-prompts](#devryan-route-magic-prompts)), `crates/route-session-folders` ([devryan-route-session-folders](#devryan-route-session-folders)), `crates/route-plans` ([devryan-route-plans](#devryan-route-plans)), `crates/route-global-agents-md` ([devryan-route-global-agents-md](#devryan-route-global-agents-md)), `crates/client-engine` with `crates/client-engine-runner` ([devryan-client-engine](#devryan-client-engine-and-its-runner)), and `crates/js-layer` ([devryan-js-layer](#devryan-js-layer)) with `crates/scheduler-policy` ([devryan-scheduler-policy](#devryan-scheduler-policy)) and `crates/scheduler-core` ([devryan-scheduler-core](#devryan-scheduler-core)), and `crates/plans-store` ([devryan-plans-store](#devryan-plans-store)). Nothing here ships in the app, and nothing in the product starts or calls it.
+The product's Cargo workspace. It pins Rust in `rust-toolchain.toml`, tracks `Cargo.lock`, and has fourteen crates: `crates/front` ([devryan-front](#devryan-front)), `crates/config-text` ([devryan-config-text](#devryan-config-text)), `crates/route-common` ([devryan-route-common](#devryan-route-common)), `crates/route-magic-prompts` ([devryan-route-magic-prompts](#devryan-route-magic-prompts)), `crates/route-session-folders` ([devryan-route-session-folders](#devryan-route-session-folders)), `crates/route-plans` ([devryan-route-plans](#devryan-route-plans)), `crates/route-global-agents-md` ([devryan-route-global-agents-md](#devryan-route-global-agents-md)), `crates/route-themes` ([devryan-route-themes](#devryan-route-themes)), `crates/client-engine` with `crates/client-engine-runner` ([devryan-client-engine](#devryan-client-engine-and-its-runner)), and `crates/js-layer` ([devryan-js-layer](#devryan-js-layer)) with `crates/scheduler-policy` ([devryan-scheduler-policy](#devryan-scheduler-policy)) and `crates/scheduler-core` ([devryan-scheduler-core](#devryan-scheduler-core)), and `crates/plans-store` ([devryan-plans-store](#devryan-plans-store)). Nothing here ships in the app, and nothing in the product starts or calls it.
 
 ## devryan-front
 
@@ -275,6 +275,36 @@ node scripts/test-isolation-guard.mjs node scripts/backend-conformance/rust-plan
 - **The external runtime** (`OPENCODE_SKIP_START`) is read as the server reads it but judged by no scenario (every arm gets the harness's one environment).
 - **The principal's role** is not read: only `scope` reaches the crate (`server::current_scope`), which decides `canForceRestart` for every principal the harness judges (the local administrator).
 - **HOME** must be set (the harness always sets it); Node would fall back to the password database.
+
+## devryan-route-themes
+
+`crates/route-themes` (`devryan-route-themes`) is the web server's custom themes list (`GET /api/config/themes`: `registerSettingsUtilityRoutes` in `packages/web/server/lib/opencode/core-routes.js` over `lib/opencode/theme-runtime.js`, with the folder application.js composes) as a standalone candidate for the backend conformance harness (BH14), on `devryan-route-common`. **Nothing in the product starts, calls or ships it.**
+
+### What it reproduces
+
+- **Routing**: `GET` (and HEAD) `/api/config/themes`, case-insensitive, one optional trailing slash, the query ignored; no shared parser takes the path, so a body is never read.
+- **The folder** is `<config root>/themes`, the root decided once at the start as application.js decides it without a runtime bundle binding (`resolveDevRyanDataRoot({ env: {} })`): `<HOME>/.config/openchamber` while that legacy folder holds the data (a real folder, or a link whose real path is not the DevRyan root's; a dangling link is not), else `<HOME>/.config/devryan`. HOME comes from the environment, not the data root.
+- **The list**: libuv's scandir order (names sorted by their bytes); an entry counts when its directory entry says a regular file (a link does not) and its name ends with `.json` in any letter case; `stat` must give a regular file of 512 KiB or less; the bytes are decoded as Node decodes UTF-8 (a byte-order mark kept, so JSON.parse refuses it), parsed as V8 parses (`value`), and checked as `normalizeThemeJson` checks (metadata and colors objects, a non-blank string id and name with JavaScript's `trim`, variant exactly `light` or `dark`, the 43 colour fields non-blank strings). A theme is answered as parsed with its metadata's keys redefined in place (id and name trimmed, description `''` unless a string, version `1.0.0` unless a non-blank string, the variant, tags the non-blank strings of an array or `[]`); a later file with an id seen before is skipped; any failure of one file skips it, and a folder that cannot be listed answers `{"themes":[]}`.
+- The route writes nothing: its place in the order of writes is given back at once.
+- **Cost**: a file is parsed and written in one pass (`value::transcode`) and only its `metadata` and `colors` members are parsed again as values (`group::theme_text`; under a planted variant of the shared JSON rules the tree is used throughout), so a deep or large member builds no tree; the command runs with `alloc::BigBlocksMapped`, as session-folders does, so the one pass's big buffers are not kept resident (BH14's measure: a theme with a 100 000-deep array kept 17 MiB per request resident with the system allocator alone).
+
+### How equality is proven
+
+The conformance command with `--candidate=rust` on the group's six scenarios; `rust-plants.mjs --group=themes` runs its 41 planted changes (27 of the group's `plant.rs`, 14 shared). `cargo test -p devryan-route-themes` runs its unit tests (routing, `trim`, the in-place metadata rewrite).
+
+```sh
+node scripts/test-isolation-guard.mjs node scripts/backend-conformance/conformance.mjs --group=themes --candidate=rust
+node scripts/test-isolation-guard.mjs node scripts/backend-conformance/rust-plants.mjs --group=themes [--plant=<id>,...]
+```
+
+### Named limits
+
+- The first group's limits of the shared path apply.
+- **The runtime's warnings** (`console.warn` for a skipped file) are not written: no row reads the host's output.
+- **A folder that cannot be listed** for permissions is not staged by any scenario (the driver's own walk of the tracked roots cannot read it); its readdir error takes the same path as a missing folder and a file at the folder's path, which the scenarios judge.
+- **A file replaced between readdir and stat** (a regular file by its entry that `stat` finds otherwise) is a race no step can time.
+- **A runtime bundle binding** (`webConfigDirectory`) is not read: the harness process never has one.
+- **HOME** must be set (the harness always sets it).
 
 ## devryan-route-plans
 
