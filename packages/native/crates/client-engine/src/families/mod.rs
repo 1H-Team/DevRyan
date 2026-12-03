@@ -48,8 +48,9 @@
 //! an earlier case's handle cleared as such), `session-change-attribution` (a projection over a caller's port object,
 //! tool and path names on the in-house regular expressions, the tool status a port to the tool-status family) and
 //! `session-change-attribution-store` (a Map of those projections; the session message loader's crossing).
-//! Package C20 adds `model-context-capacity` (its unavailable constant kept by identity) and `context-usage` (token
-//! breakdowns and capacities inlined, the clock, the caller's messages reader as an injected port).
+//! Package C20 adds `model-context-capacity` (its unavailable constant kept by identity), `context-usage` (token
+//! breakdowns and capacities inlined, the clock, the caller's messages reader as an injected port) and
+//! `provider-context-usage-store` (the runtime APIs a port; its request chain's promise jobs share the unit).
 
 pub mod abort_guard;
 pub mod actionable_plan;
@@ -93,6 +94,7 @@ pub mod plan_revisions;
 pub mod primary_recovery_store;
 pub mod projection;
 pub mod provider_catalog_recovery;
+pub mod provider_context_usage_store;
 pub mod provider_recovery_store;
 pub mod provider_stall_recovery;
 pub mod provider_token_expired;
@@ -767,6 +769,19 @@ pub const FAMILIES: &[Family] = &[
         injected: context_usage::INJECTED,
         store: None,
     },
+    store_family(
+        "provider-context-usage-store",
+        &[
+            "useProviderContextUsageStore",
+            "getProviderContextUsageStoreKey",
+            "refreshProviderContextUsage",
+            "invalidateProviderContextUsageForCompaction",
+            "clearAllProviderContextUsageForSession",
+        ],
+        provider_context_usage_store::PORTS,
+        &["inFlight"],
+        provider_context_usage_store::instance,
+    ),
     Family {
         name: "transient-recovery",
         exports: transient_recovery::EXPORTS,

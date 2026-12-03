@@ -4010,6 +4010,21 @@
       "family": "model-context-capacity",
       "reason": "the file calls resolveModelContextCapacity at its top level, while the file loads and before any test runs: no case is open, so the call is no step of any input (package C20)"
     }
+,
+    {
+      "file": "packages/ui/src/stores/useProviderContextUsageStore.test.ts",
+      "test": "coalesces identical refreshes and stores the provider snapshot",
+      "flag": "interleaved",
+      "family": "provider-context-usage-store",
+      "reason": "the test starts two identical refreshes before either settles, and the second one's promise follows the first one's request, so the first request's continuations (its answer written, its in-flight key dropped) and the second refresh's own promise settle in one microtask drain: which input an effect belongs to is decided by microtask order (package C20, interleaved)"
+    },
+    {
+      "file": "packages/ui/src/stores/useProviderContextUsageStore.characterization.test.ts",
+      "test": "an identical refresh while one is in flight joins it, through a promise of its own",
+      "flag": "interleaved",
+      "family": "provider-context-usage-store",
+      "reason": "the test starts two identical refreshes before either settles (the coalescing it pins), so the first request's continuations and the second refresh's promise, which follows the first, settle in one microtask drain: which input an effect belongs to is decided by microtask order (package C20, interleaved)"
+    }
   ],
   "excludedFiles": [
     {

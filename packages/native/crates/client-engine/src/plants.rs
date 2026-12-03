@@ -3761,6 +3761,102 @@ pub const PLANTS: &[Plant] = &[
         "context-usage",
         "two sub-agent rows differing only in their total are the same",
     ),
+    plant(
+        "pcu-key-backslash-kept",
+        "provider-context-usage-store",
+        "a directory's backslashes are kept in the key",
+    ),
+    plant(
+        "pcu-key-root-stripped",
+        "provider-context-usage-store",
+        "the root directory `/` becomes the empty one",
+    ),
+    plant(
+        "pcu-key-trailing-slash-kept",
+        "provider-context-usage-store",
+        "a directory's trailing slashes are kept in the key",
+    ),
+    plant(
+        "pcu-key-session-untrimmed",
+        "provider-context-usage-store",
+        "the key's session id is not trimmed",
+    ),
+    plant(
+        "pcu-written-key-kept-in-place",
+        "provider-context-usage-store",
+        "a written key keeps its place instead of moving to the end",
+    ),
+    plant("pcu-bound-off-by-one", "provider-context-usage-store", "the entries are bounded to 101"),
+    plant(
+        "pcu-bound-drops-newest",
+        "provider-context-usage-store",
+        "the bound drops the newest entry, not the oldest",
+    ),
+    plant(
+        "pcu-stale-answer-written",
+        "provider-context-usage-store",
+        "an answer is written though the entry carries another request key",
+    ),
+    plant(
+        "pcu-unavailable-snapshot-kept",
+        "provider-context-usage-store",
+        "an unavailable snapshot is stored with its data",
+    ),
+    plant(
+        "pcu-failure-ignored",
+        "provider-context-usage-store",
+        "a failed request leaves the entry loading",
+    ),
+    plant("pcu-blank-session-requested", "provider-context-usage-store", "a blank session id is requested"),
+    plant("pcu-never-coalesced", "provider-context-usage-store", "a refresh in flight is never joined"),
+    plant(
+        "pcu-settled-requested-again",
+        "provider-context-usage-store",
+        "a settled entry of the same request key is requested again",
+    ),
+    plant(
+        "pcu-loading-skipped",
+        "provider-context-usage-store",
+        "a loading entry of the same request key is skipped too",
+    ),
+    plant(
+        "pcu-no-api-left-loading",
+        "provider-context-usage-store",
+        "without the runtime API the entry stays loading",
+    ),
+    plant(
+        "pcu-directory-always-sent",
+        "provider-context-usage-store",
+        "an empty directory is sent with the request",
+    ),
+    plant(
+        "pcu-session-refresh-dropped",
+        "provider-context-usage-store",
+        "the session refresh is never sent",
+    ),
+    plant("pcu-in-flight-kept", "provider-context-usage-store", "a settled request stays in flight"),
+    plant("pcu-revision-from-zero", "provider-context-usage-store", "every compaction is revision 1"),
+    plant(
+        "pcu-compaction-entry-kept",
+        "provider-context-usage-store",
+        "compaction keeps the entry until the refresh writes",
+    ),
+    plant(
+        "pcu-compaction-session-not-refreshed",
+        "provider-context-usage-store",
+        "the compaction refresh does not refresh the session",
+    ),
+    plant("pcu-clear-trims", "provider-context-usage-store", "clearing compares trimmed session ids"),
+    plant(
+        "pcu-clear-revisions-kept",
+        "provider-context-usage-store",
+        "clearing keeps the session's compaction revisions",
+    ),
+    plant(
+        "pcu-clear-new-state",
+        "provider-context-usage-store",
+        "clearing with nothing to drop sets a new state",
+    ),
 ];
 
 #[cfg(test)]
@@ -3853,6 +3949,7 @@ mod tests {
         ("objective-verification-store", include_str!("families/objective_verification_store.rs")),
         ("model-context-capacity", include_str!("families/model_context_capacity.rs")),
         ("context-usage", include_str!("families/context_usage.rs")),
+        ("provider-context-usage-store", include_str!("families/provider_context_usage_store.rs")),
         ("runner", include_str!("promise.rs")),
         ("runner", include_str!("signal.rs")),
         ("toy-relay", include_str!("toys.rs")),

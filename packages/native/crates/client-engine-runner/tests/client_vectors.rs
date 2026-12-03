@@ -227,6 +227,7 @@ const WITHOUT_VECTORS: &[&str] = &[
     "session-change-attribution",
     "session-change-attribution-store",
     "objective-verification-store",
+    "provider-context-usage-store",
     "context-usage",
 ];
 
