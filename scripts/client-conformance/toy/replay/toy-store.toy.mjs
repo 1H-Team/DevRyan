@@ -6,7 +6,8 @@
 // as pending at its end), so what the recording holds does not depend on how
 // fast the machine is.
 import { describe, expect, jest, test } from 'bun:test';
-import { addFromHost, fillBox, recallFromHost, rememberFromHost } from './toy-store-host.mjs';
+import { addFromHost, addSoonFromHost, fillBox, recallFromHost, rememberFromHost } from './toy-store-host.mjs';
+import { label } from './toy-relay.mjs';
 import { cancel, chain, counterStore, debounce, flush, holderOf, later, laterThen, loadInto, loadVia, makeBox, memoOf, nudge, register, rememberLater, shelfForTest, shelve, stamp, tickTwice, unregister } from './toy-store.mjs';
 
 const resetStore = () => counterStore.setState({ count: 0, items: [], tags: new Set() });
@@ -61,6 +62,15 @@ describe('toy store', () => {
     addFromHost('from-host');
     counterStore.getState().add('own');
     expect(counterStore.getState().count).toBe(2);
+  });
+
+  // Package C19: a promise job the passed-through call started writes the store with no step open. That flags the toy
+  // store's line, as a port call there would, and leaves the toy relay's case of the same test recorded.
+  test('a job a module no family maps started writes the store (unrecordable: outside-chain, state-moved), the relay case stays recorded (package C19)', async () => {
+    resetStore();
+    expect(label(' soon ')).toEqual({ text: 'soon', units: 6 });
+    await addSoonFromHost('soon');
+    expect(counterStore.getState().items).toEqual(['soon']);
   });
 
   // C0e fix round: a passed-through call moves the state only when the state differs after it.

@@ -737,6 +737,12 @@ function checkOutside() {
   if (!FAMILY_FILES) return;
   const found = guard('outside', () => familiesOnStack(), []);
   if (found.length === 0) return;
+  // A promise job a pass-through call scheduled (it inherits the call's store, no longer active: a job of a family
+  // entry that engine code no family maps called) is that call's family code, not the test's: it flags the families
+  // on the stack, not the case, as a port call there would (package C19). A timer such a call set runs outside any
+  // chain and still flags the case.
+  const inherited = als.getStore();
+  if (inherited !== undefined && inherited.kind === 'passthrough' && inherited.timer !== true) { for (const name of found) flagFamily(name, 'outside-chain'); return; }
   current.flags.add('outside-chain');
   for (const name of found) familyRecord(name);
 }
@@ -1058,7 +1064,8 @@ function setTimerWrapper(kind, underlying) {
         // A test timer is context of the case whose test set it; one that fires after that test ended is that case's, late.
         if (counted && !engine) guard('timer.fire', () => owner.context.push(owner.endNow !== null ? { kind: 'timer.fire', id, origin: 'test', late: true } : { kind: 'timer.fire', id, origin: 'test' }));
         // A test timer's callback is test code of its own case: a timer it sets, or a job it starts, is that case's too.
-        return runIn(origin === 'test' ? testStore(owner) : store, () => apply(callback, this, args));
+        // A pass-through call's timer runs outside any chain, its continuation store marked so (package C19).
+        return runIn(origin === 'test' ? testStore(owner) : origin === 'passthrough' ? { kind: 'passthrough', case: store.case, active: false, timer: true } : store, () => apply(callback, this, args));
       }
       // The chain that set the timer moves to its firing (an await on it resumes there), except for a re-entrant firing.
       const nested = reentrant(opener);

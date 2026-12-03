@@ -65,6 +65,9 @@ export const REPLAY_UNRECORDABLE = Object.freeze([
   { file: 'toy-store.toy.mjs', name: 'a module no family maps writes the module state, with no notification, between the test\'s own calls (unrecordable: state-moved)', flags: ['state-moved'] },
   // A box the family handed out, written through the family's own reference (the recorder's listener on the handed-out store sees it).
   { file: 'toy-store.toy.mjs', name: 'a module no family maps writes a box the family handed out, through the family\'s own reference (unrecordable: handed-out-touched)', flags: ['handed-out-touched'] },
+  // Package C19: a promise job a passed-through call started writes the store and reads the clock with no step open:
+  // the toy store's own line is flagged, the case is not (the toy relay's case of the same test stays recorded).
+  { file: 'toy-store.toy.mjs', name: 'a job a module no family maps started writes the store (unrecordable: outside-chain, state-moved), the relay case stays recorded (package C19)', flags: ['outside-chain', 'state-moved'] },
   // Package C16c: a function in a Map a port object holds, and a member of a port the family lists with `members` that the list does not name.
   { file: 'toy-loaded.toy.mjs', name: 'a function in a Map a port object holds is flagged, never called unrecorded (package C16c)', flags: ['port-collection-code'] },
   { file: 'toy-loaded.toy.mjs', name: 'the family using a client member its port does not list is flagged (package C16c)', flags: ['port-member-unlisted'] },

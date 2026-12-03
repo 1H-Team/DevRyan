@@ -12,7 +12,8 @@
 // Package C16c adds an owner the caller registers and later clears by identity,
 // as session-materializer holds the provider's SessionHistory. Package C18
 // adds a debounce timer whose handle a `let` binding holds across cases, as
-// the session folders store holds its write timers.
+// the session folders store holds its write timers. Package C19 adds an export
+// whose promise job writes the store after the call that started it returned.
 // Product code never imports it.
 import { log } from '../toy-log.mjs';
 
@@ -193,4 +194,17 @@ export function nudge(name) {
 /** Hands the caller's source back in a plain holder (package C16c): the holder holds the port object the module got. */
 export function holderOf(source) {
   return { source };
+}
+
+/**
+ * Adds an item in a promise job (package C19), as the objective verification store's refresh writes the store from
+ * the job it started: called through the host (a call no family maps, passed through), the job runs after that call
+ * returned, with no step open. It reads the clock there first, as the store's job makes a platform timer
+ * (`AbortSignal.timeout`): an effect with no step open while the family's code is on the stack.
+ */
+export function addSoon(item) {
+  return Promise.resolve().then(() => {
+    if (Date.now() < 0) return;
+    counterStore.setState((state) => ({ items: [...state.items, item], count: state.count + 1 }));
+  });
 }
