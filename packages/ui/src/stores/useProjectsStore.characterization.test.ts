@@ -193,11 +193,12 @@ describe('projects store characterization (C25)', () => {
     expect(storage.getItem('activeProjectId')).toBe('a')
   })
 
-  test('removeProject keeps another active project, and removing the last one goes home', () => {
+  test('removeProject keeps another active project, and removing the last one goes home', async () => {
     reset([project('a', '/work/a'), project('b', '/work/b')], 'a')
     useProjectsStore.getState().removeProject('b')
     expect(useProjectsStore.getState().activeProjectId).toBe('a')
     useProjectsStore.getState().removeProject('a')
+    await settle()
     useProjectsStore.getState().removeProject('missing')
     expect(useProjectsStore.getState().projects).toEqual([])
     expect(useProjectsStore.getState().activeProjectId).toBeNull()
