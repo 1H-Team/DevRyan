@@ -3868,6 +3868,118 @@ pub const PLANTS: &[Plant] = &[
         "clearing with nothing to drop sets a new state",
     ),
     plant(
+        "stc-key-backslash-kept",
+        "session-tree-changes-store",
+        "backslashes in a directory stay in the key",
+    ),
+    plant(
+        "stc-key-root-empty",
+        "session-tree-changes-store",
+        "a directory that normalizes to nothing keys as \"\" instead of \"/\"",
+    ),
+    plant(
+        "stc-written-key-kept-in-place",
+        "session-tree-changes-store",
+        "a written key keeps its place instead of moving to the end",
+    ),
+    plant("stc-bound-off-by-one", "session-tree-changes-store", "the store keeps 129 entries"),
+    plant(
+        "stc-bound-drops-written-key",
+        "session-tree-changes-store",
+        "the bound may drop the key just written",
+    ),
+    plant(
+        "stc-reads-never-joined",
+        "session-tree-changes-store",
+        "a refresh while a read is in flight starts another read",
+    ),
+    plant(
+        "stc-recovery-bypassed",
+        "session-tree-changes-store",
+        "a queued retry or a stored error does not stop the read loop",
+    ),
+    plant(
+        "stc-dirty-read-dropped",
+        "session-tree-changes-store",
+        "a read marked dirty during a fetch is not read again",
+    ),
+    plant(
+        "stc-directory-unchecked",
+        "session-tree-changes-store",
+        "an answer for another directory is accepted",
+    ),
+    plant(
+        "stc-identity-unchecked",
+        "session-tree-changes-store",
+        "an answer for another root session is accepted",
+    ),
+    plant(
+        "stc-error-stored-as-string",
+        "session-tree-changes-store",
+        "an Error is stored as String(error), not its message",
+    ),
+    plant(
+        "stc-stale-answer-written",
+        "session-tree-changes-store",
+        "an answer of a superseded request is written",
+    ),
+    plant(
+        "stc-transient-not-retried",
+        "session-tree-changes-store",
+        "a 503 restart error is never retried",
+    ),
+    plant(
+        "stc-backoff-flat",
+        "session-tree-changes-store",
+        "retries wait the plain debounce at every level",
+    ),
+    plant(
+        "stc-files-always-replaced",
+        "session-tree-changes-store",
+        "unchanged files replace the previous array",
+    ),
+    plant(
+        "stc-pending-not-retried",
+        "session-tree-changes-store",
+        "a pending projection is not retried while subscribed",
+    ),
+    plant(
+        "stc-immediate-debounced",
+        "session-tree-changes-store",
+        "an immediate request waits for the debounce",
+    ),
+    plant(
+        "stc-activity-any-idle",
+        "session-tree-changes-store",
+        "every idle observation schedules a refresh, not only a working to idle edge",
+    ),
+    plant(
+        "stc-release-runs-twice",
+        "session-tree-changes-store",
+        "a subscription's release runs again when called twice",
+    ),
+    plant(
+        "stc-clear-directory-timers-skipped",
+        "session-tree-changes-store",
+        "clearing a directory skips keys that only have a timer",
+    ),
+    plant("stc-reset-timers-kept", "session-tree-changes-store", "a reset keeps the debounce timers"),
+    plant(
+        "stc-auth-change-ignored",
+        "session-tree-changes-store",
+        "a principal change does not reset the store",
+    ),
+    plant(
+        "stc-hint-members-ignored",
+        "session-tree-changes-store",
+        "a git hint for a session outside the tree refreshes it",
+    ),
+    plant(
+        "stc-git-hints-unsubscribed",
+        "session-tree-changes-store",
+        "the module does not subscribe to git refresh hints",
+    ),
+    plant(
         "runner-load-port-object-refused",
         "runner",
         "a port object the module calls a member of while it loads is refused",
@@ -3965,6 +4077,7 @@ mod tests {
         ("model-context-capacity", include_str!("families/model_context_capacity.rs")),
         ("context-usage", include_str!("families/context_usage.rs")),
         ("provider-context-usage-store", include_str!("families/provider_context_usage_store.rs")),
+        ("session-tree-changes-store", include_str!("families/session_tree_changes_store.rs")),
         ("runner", include_str!("promise.rs")),
         ("runner", include_str!("signal.rs")),
         ("toy-relay", include_str!("toys.rs")),

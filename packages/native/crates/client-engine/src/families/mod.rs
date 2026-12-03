@@ -51,6 +51,9 @@
 //! Package C20 adds `model-context-capacity` (its unavailable constant kept by identity), `context-usage` (token
 //! breakdowns and capacities inlined, the clock, the caller's messages reader as an injected port) and
 //! `provider-context-usage-store` (the runtime APIs a port; its request chain's promise jobs share the unit).
+//! Package C21 adds `session-tree-changes-store` (two listeners handed to ports while the module loads, which later
+//! callback inputs name; `AbortController`s, debounce timers in a Map, `instanceof` of a port class, a read loop
+//! awaiting another async function).
 
 pub mod abort_guard;
 pub mod actionable_plan;
@@ -123,6 +126,7 @@ pub mod session_recency;
 pub mod session_record;
 pub mod session_selectors;
 pub mod session_titles;
+pub mod session_tree_changes_store;
 pub mod session_working;
 pub mod session_worktree_contract;
 pub mod session_worktree_store;
@@ -790,6 +794,36 @@ pub const FAMILIES: &[Family] = &[
         &["inFlight"],
         provider_context_usage_store::instance,
     ),
+    Family {
+        name: "session-tree-changes-store",
+        exports: &[
+            "useSessionTreeChangesStore",
+            "getSessionTreeChangesKey",
+            "setSessionTreeChangesFetcher",
+            "setSessionTreeChangesDebounceForTests",
+            "refreshSessionTreeChanges",
+            "requestSessionTreeChangesRefresh",
+            "observeSessionTreeActivity",
+            "observeSessionTreeMembers",
+            "subscribeSessionTreeChanges",
+            "clearSessionTreeChanges",
+            "clearDirectorySessionTreeChanges",
+            "resetSessionTreeChanges",
+            "resetSessionTreeChangesForTests",
+        ],
+        make: Make::Stateful(session_tree_changes_store::instance),
+        ports: session_tree_changes_store::PORTS,
+        module_state: session_tree_changes_store::BINDINGS,
+        injected: &[Injected {
+            entry: "setSessionTreeChangesFetcher",
+            member: None,
+            arg: 0,
+            key: None,
+            name: "fetcher",
+            only_function: true,
+        }],
+        store: Some("useSessionTreeChangesStore"),
+    },
     Family {
         name: "transient-recovery",
         exports: transient_recovery::EXPORTS,

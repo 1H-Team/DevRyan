@@ -47,7 +47,8 @@ fn hello_names_protocol_5_and_the_families_it_implements() {
     assert!(families.contains(&Json::str("objective-verification-store")));
     assert!(families.contains(&Json::str("model-context-capacity")) && families.contains(&Json::str("context-usage")));
     assert!(families.contains(&Json::str("provider-context-usage-store")));
-    assert_eq!(families.len(), 82, "the 81 families of the port map and the toy");
+    assert!(families.contains(&Json::str("session-tree-changes-store")));
+    assert_eq!(families.len(), 83, "the 82 families of the port map and the toy");
     assert_eq!(lines[1], r#"{"id":2,"ok":true}"#);
 }
 
@@ -2562,4 +2563,127 @@ fn a_spread_of_a_port_object_s_state_lists_its_keys_and_reads_each_data_key_but_
     );
     let written = effects.last().and_then(|effect| effect.get("args")).map(text);
     assert_eq!(written.as_deref(), Some(r#"[{"message":{"s":[]},"part":{}}]"#));
+}
+
+// ------------------------------------------------------------------ package C21b: inputs nested in a store unit's port call
+
+const TREE_AUTH: &str = "module:packages/ui/src/lib/authSession.ts";
+const TREE_CLIENT: &str = "module:packages/ui/src/lib/opencode/client.ts";
+const TREE_EVENTS: &str = "module:packages/ui/src/lib/sessionEvents.ts";
+
+/// The session tree changes store's unit, loaded through its ports (it reads the principal and subscribes two
+/// listeners while it loads).
+fn open_tree() -> String {
+    let port = |module: &str, export: &str| format!(r#"{{"module":"/x/m.ts","export":"{export}","name":"{module}#{export}"}}"#);
+    let ports = [
+        port(TREE_CLIENT, "opencodeClient"),
+        port(TREE_CLIENT, "ScopedRevertError"),
+        port(TREE_EVENTS, "sessionEvents"),
+        port(TREE_AUTH, "getAuthPrincipal"),
+        port(TREE_AUTH, "subscribeAuthPrincipal"),
+        port("module:packages/ui/src/sync/retry.ts", "isTransientError"),
+    ]
+    .join(",");
+    let listener = |label: &str| format!(r#"{{"$dr":"function","name":"","port":"{label}"}}"#);
+    let load = format!(
+        r#"[{{"port":"{TREE_AUTH}#getAuthPrincipal","args":[],"answer":{{"id":"p"}}}},{{"port":"{TREE_AUTH}#subscribeAuthPrincipal","args":[{}],"answer":{}}},{{"port":"{TREE_EVENTS}#sessionEvents.onGitRefreshHint","args":[{}],"answer":{}}}]"#,
+        listener(&format!("{TREE_AUTH}#subscribeAuthPrincipal:0#load1")),
+        listener(&format!("{TREE_AUTH}#subscribeAuthPrincipal#load1")),
+        listener(&format!("{TREE_EVENTS}#sessionEvents.onGitRefreshHint:0#load1")),
+        listener(&format!("{TREE_EVENTS}#sessionEvents.onGitRefreshHint#load1")),
+    );
+    format!(
+        r#"{{"id":1,"op":"open","unit":1,"family":{{"name":"session-tree-changes-store","module":"/x/t.ts","state":null,"store":"useSessionTreeChangesStore","moduleState":{{"bindings":["debounceMs","debounceTimers","requestSequence","inFlightControllers","inFlightReads","dirtyReads","subscriberCounts","workingByKey","sessionIdsByKey","pendingRetries","transientRetries","authIdentity"]}},"entries":[],"injected":[{{"entry":"setSessionTreeChangesFetcher","arg":0,"name":"fetcher","onlyFunction":true}},{{"entry":"useSessionTreeChangesStore.setState","arg":0,"name":"updater","onlyFunction":true}},{{"entry":"useSessionTreeChangesStore.subscribe","arg":0,"name":"subscriber","perStep":true,"onlyFunction":true}},{{"entry":"useSessionTreeChangesStore.subscribe","arg":1,"name":"subscriber.listener","perStep":true,"onlyFunction":true}}],"injectedNames":["fetcher","updater","subscriber@","subscriber.listener@"],"wrapAnswers":["{TREE_CLIENT}#opencodeClient","{TREE_CLIENT}#ScopedRevertError","fetch"],"ports":[{ports}],"unordered":[]}},"plants":[],"engine":"javascriptcore","load":{{"calls":{load}}}}}"#
+    )
+}
+
+/// A key computation's two port calls (`getBaseUrl`, then the principal), numbered from `call`.
+fn tree_key(call: u32) -> String {
+    format!(
+        r#"{},{}"#,
+        port_item(&format!("{TREE_CLIENT}#opencodeClient.getBaseUrl"), call, r#""/api""#),
+        port_item(&format!("{TREE_AUTH}#getAuthPrincipal"), call + 1, r#"{"id":"p"}"#)
+    )
+}
+
+#[test]
+fn an_export_nested_in_a_re_entrant_store_unit_s_port_call_runs_on_the_same_unit_and_reports_its_state() {
+    // The test's fetcher requests two refreshes of the tree it is fetching, from inside its own call: the first joins
+    // the read in flight (a dirty mark), the second sets a delayed retry timer. The outer subscription is still running.
+    let during = r#","during":[{"call":7,"step":{"input":{"kind":"call","entry":"requestSessionTreeChangesRefresh","args":["/repo","root",{"immediate":false}],"now":1000},"env":[],"bind":[]}},{"call":7,"step":{"input":{"kind":"call","entry":"requestSessionTreeChangesRefresh","args":["/repo","root",{"delayMs":10}],"now":1000},"env":[],"bind":[{"timer":1,"index":0}]}}]"#;
+    let env = format!(
+        "[{},{},{},{},{},{}]",
+        tree_key(1),
+        tree_key(3),
+        tree_key(5),
+        port_item("fetcher", 7, r#"{"$dr":"promise"}"#),
+        tree_key(8),
+        tree_key(10)
+    );
+    let lines = run(&[
+        &open_tree(),
+        r#"{"id":2,"op":"case","unit":1}"#,
+        &store_step(3, "setSessionTreeChangesFetcher", r#"[{"$dr":"function","name":"fetch"}]"#, "[]", "[]", ""),
+        &store_step(4, "subscribeSessionTreeChanges", r#"["/repo","root"]"#, &env, "[]", during),
+        r#"{"id":5,"op":"end","unit":1}"#,
+    ]);
+    assert_eq!(answer(&lines[0]).get("ok"), Some(&Json::Bool(true)), "{}", lines[0]);
+    for line in &lines[2..4] {
+        assert_eq!(answer(line).get("halted"), Some(&Json::Null), "{line}");
+    }
+    let replayed = replayed_of(&lines[4]);
+    let kinds: Vec<String> = effects_in(&replayed, 1)
+        .iter()
+        .map(|effect| match effect.text("kind").as_deref() {
+            Some("port") => format!("port#{}", effect.get("call").and_then(Json::as_f64).unwrap()),
+            other => other.unwrap_or_default().to_owned(),
+        })
+        .collect();
+    // The nested inputs' key reads and the retry timer come inside the fetcher's call, after its effect.
+    assert_eq!(
+        kinds,
+        [
+            "port#1",
+            "port#2",
+            "port#3",
+            "port#4",
+            "port#5",
+            "port#6",
+            "notify",
+            "port#7",
+            "port#8",
+            "port#9",
+            "port#10",
+            "port#11",
+            "timer.set"
+        ]
+    );
+    let steps = replayed.get("steps").and_then(Json::as_array).unwrap();
+    let shape: Vec<String> = steps
+        .iter()
+        .map(|step| {
+            format!(
+                "{}:{}:{}",
+                step.get("n").and_then(Json::as_f64).unwrap(),
+                step.get("openedAt").and_then(Json::as_f64).unwrap_or(-1.0),
+                step.get("returnedAt").and_then(Json::as_f64).unwrap_or(-1.0)
+            )
+        })
+        .collect();
+    // The outer subscription returns after its fetcher answered, so after both nested inputs.
+    assert_eq!(shape, ["1:0:0", "2:0:13", "3:8:10", "4:10:13"]);
+    for nested in &steps[2..4] {
+        assert_eq!(text(nested.get("returns").expect("returns")), r#"{"$dr":"undefined"}"#);
+        assert!(nested.get("after").is_some(), "{}", text(nested));
+        assert!(nested.get("stateChanges").is_some(), "{}", text(nested));
+    }
+    // What each nested call left in the module: the dirty mark, then the retry timer.
+    let dirty = text(steps[2].get("state").expect("the first nested input's state"));
+    assert!(
+        dirty.contains(r#""dirtyReads":{"$dr":"id""#) && dirty.contains(r#"{"$dr":"set","values":["[\"/api\",\"p\",\"/repo\",\"root\"]"]}"#),
+        "{dirty}"
+    );
+    let timed = text(steps[3].get("state").expect("the second nested input's state"));
+    assert!(!dirty.contains(r#""name":"Timeout""#), "{dirty}");
+    assert!(timed.contains(r#""debounceTimers":{"$dr":"id","n":3,"value":{"$dr":"map","entries":[["[\"/api\",\"p\",\"/repo\",\"root\"]",{"$dr":"id","n":18,"value":{"$dr":"class","name":"Timeout""#), "{timed}");
 }

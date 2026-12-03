@@ -229,6 +229,7 @@ const WITHOUT_VECTORS: &[&str] = &[
     "objective-verification-store",
     "provider-context-usage-store",
     "context-usage",
+    "session-tree-changes-store",
 ];
 
 /// Pure families with no vectors yet (packages C11, C12, C14): judged on the product recordings only, until the harness has

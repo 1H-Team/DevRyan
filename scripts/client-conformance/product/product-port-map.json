@@ -384,7 +384,17 @@
       "moduleState": { "bindings": ["inFlight"], "reason": "the requests in flight per key, request key and session refresh live in a module Map beside the store" },
       "ports": [
         { "module": "../../../packages/ui/src/contexts/runtimeAPIRegistry.ts", "exports": ["getRegisteredRuntimeAPIs"], "wrapAnswers": true, "reason": "the runtime APIs the host registered: the store reads their contextUsage member and calls its getSessionUsage, so the registry's answer and what that call resolves to are port objects" }
-      ] }
+      ] },
+    { "name": "session-tree-changes-store", "module": "../../../packages/ui/src/stores/useSessionTreeChangesStore.ts", "allExports": true, "store": "useSessionTreeChangesStore",
+      "note": "The files a session tree changed, per runtime, principal, directory and root session (design §1.6; C21): a zustand store of one Map (bounded to 128 entries and 8 MiB of JSON, a written key moved to the end) whose reads are debounced, coalesced into one read in flight with one trailing read, checked against the latest request for their key and retried while a subscriber waits on a pending projection or a 503 restart.",
+      "moduleState": {"bindings": ["debounceMs", "debounceTimers", "requestSequence", "inFlightControllers", "inFlightReads", "dirtyReads", "subscriberCounts", "workingByKey", "sessionIdsByKey", "pendingRetries", "transientRetries", "authIdentity"], "reason": "the per-key bookkeeping (debounce timers, request numbers, AbortControllers, reads in flight, dirty reads, subscribers, activity, members, two retry levels), the debounce test seam and the principal id the module last saw live in module bindings beside the store; the fetcher seam is left out: a test's fetcher is an injected port and the default one the module's own"},
+      "ports": [
+        {"module": "../../../packages/ui/src/lib/opencode/client.ts", "exports": ["opencodeClient", "ScopedRevertError"], "wrapAnswers": true, "members": ["getBaseUrl", "getSessionTreeChanges"], "reason": "the runtime's base URL (part of every key), the network read of the tree's changes (its answer is a promise a settle input settles) and the restart error class the retry checks with instanceof"},
+        {"module": "../../../packages/ui/src/lib/authSession.ts", "exports": ["getAuthPrincipal", "subscribeAuthPrincipal"], "reason": "the signed-in principal (part of every key) and its change subscription, which the module makes while it loads and whose listener resets the store on an account change"},
+        {"module": "../../../packages/ui/src/lib/sessionEvents.ts", "exports": ["sessionEvents"], "members": ["onGitRefreshHint"], "reason": "the git refresh hints the module subscribes to while it loads; a hint refreshes every subscribed tree of its directory"},
+        {"module": "../../../packages/ui/src/sync/retry.ts", "exports": ["isTransientError"], "reason": "the transient-error rule of the sync layer, a module of its own"}
+      ],
+      "injected": [{"entry": "setSessionTreeChangesFetcher", "arg": 0, "name": "fetcher", "onlyFunction": true, "reason": "a test's fetcher replaces the network read (setSessionTreeChangesFetcher); the store hands it the root session, the directory and the request's AbortSignal"}] }
   ],
   "globals": { "fetch": { "wrapAnswers": true } }
 }
