@@ -159,10 +159,10 @@ describe('projects store characterization (C25)', () => {
     expect(entry?.label).toBe('my_API-v2')
     expect(entry?.color).toBe('success')
     expect(entry?.id).toBe('path_L3dvcmsvbXlfQVBJLXYy')
-    expect(entry?.addedAt).toBeGreaterThanOrEqual(before)
+    expect(entry?.addedAt ?? Number.NaN).toBeGreaterThan(before - 1)
     const state = useProjectsStore.getState()
     expect(state.activeProjectId).toBe(entry?.id ?? null)
-    expect(state.projects.at(-1)?.lastOpenedAt).toBeGreaterThanOrEqual(entry?.addedAt ?? Number.NaN)
+    expect(state.projects.at(-1)?.lastOpenedAt ?? Number.NaN).toBeGreaterThan((entry?.addedAt ?? Number.NaN) - 1)
     expect(directoriesSet).toEqual(['/work/my_API-v2'])
     expect(directoryMoves).toEqual([['setDirectory', '/work/my_API-v2', { showOverlay: false }]])
     expect(settingsUpdates).toHaveLength(1)
@@ -220,7 +220,7 @@ describe('projects store characterization (C25)', () => {
     useProjectsStore.getState().setActiveProject('b')
     const state = useProjectsStore.getState()
     expect(state.activeProjectId).toBe('b')
-    expect(state.projects[1]?.lastOpenedAt).toBeGreaterThanOrEqual(before)
+    expect(state.projects[1]?.lastOpenedAt ?? Number.NaN).toBeGreaterThan(before - 1)
     expect(state.projects[0]).toEqual(project('a', '/work/a'))
     expect(directoriesSet).toEqual(['/work/b'])
     expect(stored()?.map((entry) => entry.id)).toEqual(['a', 'b'])
@@ -388,7 +388,7 @@ describe('projects store characterization (C25)', () => {
 
   test('discoverProjectIcon sends force, answers skipped and its reason, and takes the answered icon', async () => {
     reset([project('a', '/a'), project('b', '/b')], 'a')
-    const iconImage = { mime: 'image/svg+xml', updatedAt: 7, source: 'auto' }
+    const iconImage = { mime: 'image/svg+xml', updatedAt: 7, source: 'auto' as const }
     answer(true, { skipped: true, reason: 'custom icon kept', project: { id: 'a', path: '/a', iconImage } })
     expect(await useProjectsStore.getState().discoverProjectIcon('a', { force: true })).toEqual({ ok: true, skipped: true, reason: 'custom icon kept' })
     expect(fetches).toEqual([{ url: '/api/projects/a/icon/discover', method: 'POST', body: { force: true } }])
