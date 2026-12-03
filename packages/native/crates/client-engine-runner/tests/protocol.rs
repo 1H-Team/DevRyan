@@ -50,7 +50,8 @@ fn hello_names_protocol_5_and_the_families_it_implements() {
     assert!(families.contains(&Json::str("session-tree-changes-store")));
     assert!(families.contains(&Json::str("directory-store")) && families.contains(&Json::str("permission-store")));
     assert!(families.contains(&Json::str("global-sessions-store")));
-    assert_eq!(families.len(), 86, "the 85 families of the port map and the toy");
+    assert!(families.contains(&Json::str("projects-store")));
+    assert_eq!(families.len(), 87, "the 86 families of the port map and the toy");
     assert_eq!(lines[1], r#"{"id":2,"ok":true}"#);
 }
 

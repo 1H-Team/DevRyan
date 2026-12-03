@@ -61,6 +61,8 @@
 //! port answered, each a port).
 //! Package C24 adds `global-sessions-store` (seven module bindings, two of them Maps of overlays; paging with a retry
 //! whose sleep is a timer; a refresh queue whose `.finally` is an engine-dependent site).
+//! Package C25 adds `projects-store` (the numeric, case-blind collator of `js::collation`; an updater the module hands
+//! another store's `setState`, which that store calls back inside the call; a `queueMicrotask` job).
 
 pub mod abort_guard;
 pub mod actionable_plan;
@@ -106,6 +108,7 @@ pub mod plan_proposed_detection;
 pub mod plan_revisions;
 pub mod primary_recovery_store;
 pub mod projection;
+pub mod projects_store;
 pub mod provider_catalog_recovery;
 pub mod provider_context_usage_store;
 pub mod provider_recovery_store;
@@ -866,6 +869,19 @@ pub const FAMILIES: &[Family] = &[
         global_sessions_store::PORTS,
         global_sessions_store::BINDINGS,
         global_sessions_store::instance,
+    ),
+    store_family(
+        "projects-store",
+        &[
+            "useProjectsStore",
+            "isIntegrateTempProjectPath",
+            "normalizeGeneratedProjectLabels",
+            "sortProjectsAlphabetically",
+            "projectManagedAssignments",
+        ],
+        projects_store::PORTS,
+        projects_store::BINDINGS,
+        projects_store::instance,
     ),
     Family {
         name: "transient-recovery",
