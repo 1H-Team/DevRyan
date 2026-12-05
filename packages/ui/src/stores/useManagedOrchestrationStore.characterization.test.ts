@@ -119,7 +119,7 @@ describe('managed orchestration module store characterization (C26)', () => {
     expect(state().recoveryWarning).toBe('Bridge degraded');
     state().ingestEvent({ type: 'devryan:managed-orchestration-warning', properties: { message: 'é'.repeat(9_000) } });
     const bounded = state().recoveryWarning ?? '';
-    expect(new TextEncoder().encode(bounded).length).toBeLessThanOrEqual(16 * 1024);
+    expect(new TextEncoder().encode(bounded).length <= 16 * 1024).toBe(true);
     expect(bounded.length).toBeGreaterThan(7_000);
     state().ingestEvent({ type: 'devryan:managed-orchestration-warning', properties: 'no' });
     expect(state().recoveryWarning).toBe(bounded);
