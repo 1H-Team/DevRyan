@@ -27,6 +27,7 @@
       "name": "toy-store",
       "module": "toy-store.mjs",
       "allExports": true,
+      "entries": [{ "export": "tallySelectors", "namespace": true, "reason": "a namespace of selectors (package C26): its function members are entries" }],
       "store": "counterStore",
       "moduleState": {
         "bindings": [

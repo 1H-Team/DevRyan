@@ -481,6 +481,8 @@ export function runCensus({ portMap, census, containers, moduleExports, readSour
     const target = portMap.modules.get(family.module);
     const inline = target?.all?.inline ?? new Set();
     for (const [name, kind] of Object.entries(kinds)) {
+      // A namespace of entries (package C26) is judged by its members (`<export>.<member>`), which the kinds list too.
+      if (kind === 'namespace') continue;
       summary.exports.total += 1;
       const use = record.exports.get(name);
       summary.grades[name] = use ? { ...use } : { called: 0, recorded: 0, returned: 0 };
@@ -730,7 +732,7 @@ export function censusItems({ portMap, census, moduleExports, readSource, famili
     if (scope !== null && !scope.includes(family.name)) continue;
     const kinds = moduleExports[family.relModule] ?? {};
     const inline = portMap.modules.get(family.module)?.all?.inline ?? new Set();
-    const exports = Object.entries(kinds).filter(([name, kind]) => kind !== 'data' && !inline.has(name) && name !== family.state).map(([name]) => name).sort();
+    const exports = Object.entries(kinds).filter(([name, kind]) => kind !== 'data' && kind !== 'namespace' && !inline.has(name) && name !== family.state).map(([name]) => name).sort();
     const ports = [];
     for (const [, target] of portMap.modules) for (const [, port] of target.ports) if (port.families.includes(family.name)) ports.push(port.name);
     const events = new Set();

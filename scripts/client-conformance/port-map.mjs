@@ -9,8 +9,11 @@
 //     "name": "reducer",
 //     "module": "<path of the module>",
 //     "entries": [{ "export": "applyEvent", "draft": 0 },              // arg 0 is a draft: change set recorded
-//                 { "export": "createDebouncer", "returns": "entry-object" }],  // the result is wrapped even as plain data,
+//                 { "export": "createDebouncer", "returns": "entry-object" },  // the result is wrapped even as plain data,
 //                                                                    // and an async entry's resolved value too
+//                 { "export": "selectors", "namespace": true }],     // package C26: an object export whose function
+//     // members are entries of their own, `<export>.<member>` (a selectors object: `selectors.task(id)` a call, the
+//     // selector it hands out engine code); its other members stay data. The census counts the members, not the object
 //     // Every entry's result that holds engine code (a function, an object with methods or getters, an
 //     // iterator, a thenable) is handed to the test wrapped: running it is an input of the family.
 //     "state": "snapshotState",                                         // export called at case entry and end
@@ -68,7 +71,7 @@ import path from 'node:path';
 const FAMILY_KEYS = new Set(['name', 'module', 'entries', 'state', 'store', 'moduleState', 'ports', 'injected', 'unorderedPorts', 'note', 'allExports', 'inline', 'globalsAtLoad', 'loadState']);
 /** The globals a family may read while its module loads as load calls (package C22): `window` (a DOM global) and `process`. */
 export const LOAD_GLOBALS = new Set(['window', 'process']);
-const ENTRY_KEYS = new Set(['export', 'draft', 'returns', 'reason']);
+const ENTRY_KEYS = new Set(['export', 'draft', 'returns', 'namespace', 'reason']);
 const PORT_KEYS = new Set(['module', 'exports', 'wrapAnswers', 'atLoad', 'members', 'collections', 'reason']);
 const INLINE_KEYS = new Set(['export', 'reason']);
 const INJECTED_KEYS = new Set(['entry', 'member', 'arg', 'key', 'name', 'wrapAnswers', 'onlyFunction', 'plainAnswers', 'reason']);
@@ -137,6 +140,8 @@ export function loadPortMap(file, { root } = {}) {
       if (typeof entry.export !== 'string') fail(file, `${where} entry ${entryIndex}: export must be a name`);
       if (entry.draft !== undefined && !Number.isInteger(entry.draft)) fail(file, `${where} ${entry.export}: draft must be an argument index`);
       if (entry.returns !== undefined && entry.returns !== 'entry-object') fail(file, `${where} ${entry.export}: returns must be "entry-object"`);
+      if (entry.namespace !== undefined && entry.namespace !== true) fail(file, `${where} ${entry.export}: namespace must be true when given`);
+      if (entry.namespace === true && (entry.draft !== undefined || entry.returns !== undefined)) fail(file, `${where} ${entry.export}: a namespace takes no draft and no returns (its members are the entries)`);
       if (target.entries.has(entry.export)) fail(file, `${where} ${entry.export} is an entry of two families`);
       target.entries.set(entry.export, { family: family.name, spec: entry });
       return entry;

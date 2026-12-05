@@ -8,7 +8,7 @@
 import { describe, expect, jest, test } from 'bun:test';
 import { addFromHost, addSoonFromHost, fillBox, recallFromHost, rememberFromHost } from './toy-store-host.mjs';
 import { label } from './toy-relay.mjs';
-import { cancel, chain, counterStore, debounce, flush, holderOf, later, laterThen, loadInto, loadVia, makeBox, memoOf, nudge, register, rememberLater, shelfForTest, shelve, stamp, tickTwice, unregister } from './toy-store.mjs';
+import { cancel, chain, counterStore, debounce, flush, holderOf, later, laterThen, loadInto, loadVia, makeBox, memoOf, nudge, register, rememberLater, shelfForTest, shelve, stamp, tallySelectors, tickTwice, unregister } from './toy-store.mjs';
 
 const resetStore = () => counterStore.setState({ count: 0, items: [], tags: new Set() });
 
@@ -231,5 +231,18 @@ describe('toy timers', () => {
     } finally {
       jest.useRealTimers();
     }
+  });
+
+  // Package C26: the selectors of a namespace export are entries (one calls the family's port), each handing out the
+  // selector it makes, which the test runs on the store's state.
+  test('a namespace of selectors over the store\'s state (package C26)', () => {
+    resetStore();
+    const size = tallySelectors.size();
+    expect(size(counterStore.getState())).toBe(0);
+    expect(tallySelectors.itemsOr('none')(counterStore.getState())).toBe('none');
+    counterStore.getState().add('a');
+    expect(size(counterStore.getState())).toBe(1);
+    expect(tallySelectors.itemsOr(tallySelectors.none)(counterStore.getState())).toEqual(['a']);
+    expect(tallySelectors.logged('counter')(counterStore.getState())).toBe('selected:counter:1');
   });
 });

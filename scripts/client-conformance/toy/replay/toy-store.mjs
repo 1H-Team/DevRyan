@@ -14,6 +14,8 @@
 // adds a debounce timer whose handle a `let` binding holds across cases, as
 // the session folders store holds its write timers. Package C19 adds an export
 // whose promise job writes the store after the call that started it returned.
+// Package C26 adds a namespace of selectors (an object export whose function
+// members are entries).
 // Product code never imports it.
 import { log } from '../toy-log.mjs';
 
@@ -208,3 +210,12 @@ export function addSoon(item) {
     counterStore.setState((state) => ({ items: [...state.items, item], count: state.count + 1 }));
   });
 }
+
+/** Selectors over a store state (package C26): a namespace whose function members are entries; `none` is data. */
+export const tallySelectors = {
+  none: Object.freeze([]),
+  size: () => (state) => state.items.length,
+  itemsOr: (fallback) => (state) => (state.items.length ? state.items : fallback),
+  // A selector that calls the family's port: a namespace left unwrapped runs it as test code, outside any chain.
+  logged: (label) => (state) => log('selected', `${label}:${state.items.length}`),
+};

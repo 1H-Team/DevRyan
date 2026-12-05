@@ -2192,6 +2192,36 @@ function storeWrapper(family, spec, label, target, crossing) {
   apply(WeakMapSet, rawOf, [proxy, target]);
   return proxy;
 }
+/**
+ * A namespace of entries (package C26: a selectors object): each function member read from it is the entry
+ * `<export>.<member>` (one wrapper per member and value), so a test's `selectors.task(id)` is a call of the family and
+ * the selector it hands out is engine code handed out. Other members are read as they are (data). The function members
+ * the object has when the module loads are written with the store actions (`actions`), so the census counts each.
+ */
+function namespaceWrapper(family, label, target, file, injectedOf) {
+  guard('exports', () => {
+    const members = { ...(apply(MapGet, storeActions, [file]) ?? {}) };
+    for (const key of ownKeys(target).filter((item) => typeof item === 'string').sort()) {
+      if (typeof getOwnPropertyDescriptor(target, key)?.value === 'function') members[`${label}.${key}`] = 'function';
+    }
+    apply(MapSet, storeActions, [file, members]);
+  });
+  const wrappers = new RealMap();
+  const proxy = new RealProxy(target, {
+    get(object, key) {
+      const value = reflectGet(object, key);
+      if (typeof value !== 'function' || typeof key !== 'string' || !substitutable(object, key)) return value;
+      const known = apply(MapGet, wrappers, [key]);
+      if (known && known.value === value) return known.wrapper;
+      const name = `${label}.${key}`;
+      const wrapper = wrapEntry(family, { export: name, injected: injectedOf(name) }, name, value, null);
+      apply(MapSet, wrappers, [key, { value, wrapper }]);
+      return wrapper;
+    },
+  });
+  apply(WeakMapSet, rawOf, [proxy, target]);
+  return proxy;
+}
 /** The stateful family whose store export `name` of a mapped module is, or null. */
 const storeOf = (target, name) => (target?.families ?? []).find((family) => apply(MapGet, FAMILY_BY_NAME, [family])?.store === name) ?? null;
 /** The actions of every store a mapped module made (`<store>.<action>`, read from its state when it loaded), for the census. */
@@ -2453,6 +2483,9 @@ if (portMap) {
         const port = target?.ports.get(exportName);
         return storeWrapper(storeFamily, spec, exportName, value, port ? { name: port.name, families: new RealSet(port.families), wrapAnswers: port.wrapAnswers === true } : null);
       }
+      // A namespace of entries (package C26): an object export whose function members are entries of their own.
+      const namespaceEntry = target?.entries.get(exportName);
+      if (namespaceEntry?.spec.namespace === true && value !== null && typeof value === 'object') return namespaceWrapper(namespaceEntry.family, exportName, value, file, (name) => apply(MapGet, injectedByEntry, [`${namespaceEntry.family}:${name}`]));
       const entry = typeof value === 'function' ? entryOf(target, exportName) : null;
       const port = target?.ports.get(exportName);
       const crossing = port ? { name: port.name, families: new RealSet(port.families), wrapAnswers: port.wrapAnswers === true } : null;
@@ -3058,6 +3091,7 @@ function moduleExports() {
     for (const name of ownKeys(namespace).filter((key) => typeof key === 'string').sort()) {
       kinds[name] = guard('exports', () => {
         const value = namespace[name];
+        if (portMap?.modules.get(file)?.entries.get(name)?.spec.namespace === true) return 'namespace';
         if (typeof value !== 'function') return 'data';
         return /^class\b/.test(apply(FunctionToString, value, [])) ? 'class' : 'function';
       }, 'unknown');
