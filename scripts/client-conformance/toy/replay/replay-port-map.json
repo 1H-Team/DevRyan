@@ -224,6 +224,12 @@
           "reason": "the storage the persisting setState writes to, taken while the module loads (package C17)"
         }
       ]
+    },
+    {
+      "name": "toy-partial",
+      "module": "toy-partial.mjs",
+      "partial": { "reason": "the family is the module's one entry (package C27), as sync-context is its selectors: the module's other exports, which call a module port of other families (toy-log's log) directly and from a timer, are code no family maps" },
+      "entries": [{ "export": "initials", "reason": "a pure function of its argument" }]
     }
   ]
 }
