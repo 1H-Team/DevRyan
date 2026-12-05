@@ -10,7 +10,7 @@
 // events and the membership mutations. Each test resets the store and the
 // overlays in its own body (no hooks); the SDK client is a plain object whose
 // session list answers what each test queues.
-import { describe, expect, spyOn, test } from 'bun:test';
+import { describe, expect, setSystemTime, spyOn, test } from 'bun:test';
 import type { Session } from '@opencode-ai/sdk/v2';
 import { opencodeClient } from '@/lib/opencode/client';
 import {
@@ -336,13 +336,19 @@ describe('global sessions store characterization (C24)', () => {
   });
 
   test('archiving snapshots stamps the current time when none is given', () => {
-    reset([session('a', '/repo'), session('b', '/repo')], []);
-    useGlobalSessionsStore.getState().archiveSessionSnapshots([]);
-    useGlobalSessionsStore.getState().archiveSessionSnapshots([session('a', '/repo', 3)]);
-    const state = useGlobalSessionsStore.getState();
-    expect(ids(state.activeSessions)).toEqual(['b']);
-    expect(state.archivedSessions[0].time.archived).toBe(Date.now());
-    expect(state.archivedSessions[0].time.updated).toBe(3);
+    // The clock is held still, so the stamp and the read below see one millisecond (a moving clock raced them).
+    setSystemTime(new Date(1_800_000_000_000));
+    try {
+      reset([session('a', '/repo'), session('b', '/repo')], []);
+      useGlobalSessionsStore.getState().archiveSessionSnapshots([]);
+      useGlobalSessionsStore.getState().archiveSessionSnapshots([session('a', '/repo', 3)]);
+      const state = useGlobalSessionsStore.getState();
+      expect(ids(state.activeSessions)).toEqual(['b']);
+      expect(state.archivedSessions[0].time.archived).toBe(1_800_000_000_000);
+      expect(state.archivedSessions[0].time.updated).toBe(3);
+    } finally {
+      setSystemTime();
+    }
   });
 
   test('a snapshot keeps the store object when nothing changed and rebuilds the directory map when the active list did', () => {
