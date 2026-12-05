@@ -125,8 +125,8 @@ test('a port the test calls flags only the families it is a port of', () => {
   const draft = createState();
   expect(applyEvent(draft, { type: 'session.created', id: 'p1', title: 'kept' })).toBe(true);
   expect(signal('only', 1)).toBe(true);
-  // A port of toy-transport and toy-gate: the toy-gate line is flagged, the toy-reducer line stays recorded,
-  // and toy-transport, with no line here, gets one flagged port-no-line: a closure of its own could look so.
+  // A port of toy-transport and toy-gate: the toy-gate line is flagged, the toy-reducer line stays recorded, and
+  // toy-transport, with no line here, takes it as the test's own: its call site names the port (package C28).
   expect(log('direct', 'again')).toBe('direct:again');
 });
 

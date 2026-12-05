@@ -76,6 +76,9 @@ export const REPLAY_UNRECORDABLE = Object.freeze([
   { file: 'toy-loaded.toy.mjs', name: 'reads whose answers settle in one turn, each awaiting another async function, are flagged interleaved (package C21)', flags: ['interleaved'] },
   // Package C22: a read of `process` in a step of a family that lists it in globalsAtLoad.
   { file: 'toy-loaded.toy.mjs', name: 'a read of process in a step is no input the recorder takes, and is flagged (package C22)', flags: ['process-read'] },
+  // Package C28: a port of the family the test calls through another name before the family's first step: the call
+  // site does not show the port, so it may be a closure of the family whose frame a tail call removed.
+  { file: 'toy-relay.toy.mjs', name: 'the test calls a port of the family through another name before its first step (unrecordable: port-no-line)', flags: ['port-no-line'] },
 ]);
 /**
  * The replayer's own toy families: a pure one (C0d), a store and timer one (C0e), one that calls its ports while it

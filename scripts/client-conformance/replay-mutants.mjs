@@ -45,7 +45,8 @@ export const TOY_CLOSURE_COUNTS = Object.freeze({
   // The C0f fix round adds the immediates toy (answers at and past the cap, the exact generation), a zero-delay poll
   // and an api injected at a key of the transport's options, and an answer a released timer gives. Package C16b: an
   // immediate answer that waits behind an earlier answer waiting behind the test's call.
-  corpus: { cases: 149, reproduced: 77, different: 0, inconclusive: 0, unrecordable: 37, 'no-reference': 0, 'not-replayable': 35 },
+  // Package C28: two toy-transport lines only the test's own direct calls of the toy logger made are test context now.
+  corpus: { cases: 147, reproduced: 77, different: 0, inconclusive: 0, unrecordable: 35, 'no-reference': 0, 'not-replayable': 35 },
   // Package CH1: two store cases whose arguments hold weak collections (one at an injected port position), and the
   // two cases of the load-call toy (toy-loaded), which open the family with the port calls its module made as it loaded,
   // and a box the toy store handed out answered by a port of toy-loaded (one case of each family).
@@ -81,7 +82,10 @@ export const TOY_CLOSURE_COUNTS = Object.freeze({
   // Package C27: a toy store case whose test replaces Array.prototype.filter and counts the calls (the family's own only).
   // The case of the partial toy (toy-partial, one entry of its module), whose test calls the module's other code: a port
   // call and a timer whose callback calls the port, code no family maps.
-  own: { cases: 70, reproduced: 61, different: 1, inconclusive: 0, unrecordable: 8, 'no-reference': 0, 'not-replayable': 0 },
+  // Package C28: a toy relay case whose test calls the family's port itself before the family's first step (test
+  // context, recorded and reproduced), and one that calls it through another name (unrecordable: port-no-line, on the
+  // toy relay's line and on the toy store's, whose port it is too).
+  own: { cases: 73, reproduced: 62, different: 1, inconclusive: 0, unrecordable: 10, 'no-reference': 0, 'not-replayable': 0 },
 });
 /** Families the toy closure must report as not replayable yet, by name. */
 export const TOY_NOT_REPLAYABLE = Object.freeze(['toy-gate', 'toy-guard', 'toy-sched', 'toy-timers']);
@@ -331,6 +335,11 @@ export const REPLAYER_PLANTS = Object.freeze([
   // Package C27: a module only partial families map is no family's module; the recorder that counts it one flags the
   // partial toy's port call and timer, code no family maps, as the family's code outside a chain.
   { name: 'c27-partial-module-a-family-file', origin: 'C27', file: 'recorder.mjs', anchor: 'new RealMap(portMap.families.filter((family) => !family.partial).map(', replacement: 'new RealMap(portMap.families.map(', fails: 'closure', check: 'toy-partial' },
+  // Package C28: a test's own call of a port before the family's first step, its call site naming the port, is test
+  // context. The recorder that flags it anyway leaves the seeded toy relay case unrecordable (port-no-line); the one that
+  // skips the call site takes the call through another name for the test's own too, and records that fixture.
+  { name: 'c28-seeded-port-flagged', origin: 'C28', file: 'recorder.mjs', anchor: '    if (record === undefined && seeded) return;\n', replacement: '', fails: 'closure', check: 'toy-relay' },
+  { name: 'c28-seeded-call-site-unchecked', origin: 'C28', file: 'recorder.mjs', anchor: "guard('caller', () => seededAt(first, port, use), false);", replacement: 'true;', fails: 'closure', check: 'toy-relay' },
   { name: 'ch1-load-port-object-unlisted', origin: 'CH1', file: 'recorder.mjs', anchor: 'answered = portObject(`${name}#load${count}`, result, { families, wrapAnswers }); }', replacement: 'answered = portObject(`${name}#load${count}`, result, { wrapAnswers }); }', fails: 'closure', check: 'toy-loaded' },
 ]);
 /** The replayer plants the per-push self-test runs: those its cheap parts (compare, judge) catch, and one each of the closure and the engines. */

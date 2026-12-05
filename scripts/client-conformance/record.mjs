@@ -65,9 +65,9 @@ export const TOY_UNRECORDABLE = Object.freeze({
     ['an iterator the engine is handed is flagged, since what it yields is not part of the value', 'iterator'],
     ['a port the test calls flags only the families it is a port of', 'outside-chain'],
     // A port of a family with no line, used by test code: that family gets a line, flagged (a closure of it could look so).
+    // The test's own direct calls of toy-log's log in the two tests above are no longer here (package C28): their call
+    // site names the port, before toy-transport's first step, so they are test context for it.
     ['engine code deep inside returned data runs outside any chain', 'port-no-line'],
-    ['a family\'s port that the test calls itself is flagged, since the stack cannot tell it from engine code', 'port-no-line'],
-    ['a port the test calls flags only the families it is a port of', 'port-no-line'],
     ['a closure kept from an earlier test calls its port in its own frame where its family has no line', 'outside-chain'],
     ['a closure kept from an earlier test whose frame a tail call removed calls a port where its families have no line', 'port-no-line'],
     ['a closure kept from an earlier test reads the clock where no family has a line', 'outside-chain'],

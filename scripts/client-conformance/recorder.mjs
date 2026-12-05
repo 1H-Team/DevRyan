@@ -683,14 +683,14 @@ function drawBytes(length) {
   return bytes;
 }
 
-const FRAME = /\(?((?:\/|[A-Za-z]:\\)[^():]+(?:\?[^():]*)?):(\d+)(?::\d+)?\)?\s*$/;
+const FRAME = /\(?((?:\/|[A-Za-z]:\\)[^():]+(?:\?[^():]*)?):(\d+)(?::(\d+))?\)?\s*$/;
 const DEFAULT_STACK = RealError.stackTraceLimit;
 /** The running code's stack as an Error gives it, `limit` frames deep (the first line is the Error's own). */
 function stackText(limit) {
   const saved = RealError.stackTraceLimit;
   try { RealError.stackTraceLimit = limit; return String(new RealError().stack ?? ''); } finally { RealError.stackTraceLimit = saved; }
 }
-/** The frames of the running code with a file, newest first, as `[file, line]`; the recorder's own are left out. `text`: a stack already taken. */
+/** The frames of the running code with a file, newest first, as `[file, line, column]` (the column a string, or undefined when the frame has none); the recorder's own are left out. `text`: a stack already taken. */
 function frames(limit, text = stackText(limit)) {
   const out = [];
   for (const line of text.split('\n').slice(1)) {
@@ -698,7 +698,7 @@ function frames(limit, text = stackText(limit)) {
     if (!match) continue;
     const file = match[1].replace(/\?.*$/, '');
     if (file.startsWith(RECORDER_DIR + path.sep) && !file.startsWith(TOY_DIR)) continue;
-    out.push([file, match[2]]);
+    out.push([file, match[2], match[3]]);
   }
   return out;
 }
@@ -718,7 +718,8 @@ function drawSite() {
 //   frame of a family's own module is that family's engine code, which flags that family; test code flags
 //   the port's families that have a line, and gives each that has none a line flagged `port-no-line`,
 //   since JavaScriptCore's proper tail calls drop the frame of `() => port(...)`, so a closure of the
-//   family can look like the test's own call; engine code no family maps (or anything inside a
+//   family can look like the test's own call (unless the call site shows the test's own call of the port
+//   before the family's first step: a test-seeded port, package C28, below); engine code no family maps (or anything inside a
 //   pass-through call) is that code's own dependency: passed through and counted (`passed.ports`);
 // - any other effect with no engine chain running (a timer, a clock read, a draw, a global port's call or
 //   read) flags the case when a frame of a family's module is on the stack (checkOutside), and gives each
@@ -764,17 +765,139 @@ function withoutAtLoad(families, atLoad) {
   apply(SetForEach, families, [(name) => { if (!apply(SetHas, atLoad, [name])) apply(SetAdd, out, [name]); }]);
   return out;
 }
-/** A family's port used with no engine chain running (see above). `port` is its name. */
-function flagOutside(families, port) {
-  const passing = originOf(storeNow()) === 'passthrough';
+// Test-seeded ports (package C28). A test that seeds the stores a family reads (`useX.setState(...)`,
+// `useX.getState()`) before the family's first step in the case calls the family's ports from test code. By the stack
+// alone that is the case flagged `port-no-line` above, since a closure of the family whose frame a proper tail call
+// removed looks the same. The call site tells them apart: the test frame's position is the expression that frame is
+// evaluating. A closure the test runs (`kept.run()`, `seed()`) leaves the frame at that closure's call, so the source
+// there names the closure; the port itself shows its own name. The test's use is then test context (its calls are
+// recorded as the test's own, `t<n>`, as after any step) when all of these hold, so the rule can only fail by flagging:
+// - the code is the test's own (origin `test`, not a pass-through call) and runs for the current case;
+// - the family has no line in the case yet (no step, no flag): before its first step, so nothing it handed out in the
+//   case exists, and nothing of an earlier case can run here unseen, as only the source named below runs;
+// - the port is a module export or one member of it (`module:<path>#<export>` or `#<export>.<member>`), not
+//   something a port answered (`#<call>`);
+// - the frame has a column, and the test file imports that export by a value import from the port's module, under a
+//   local name it declares nowhere else;
+// - the source at the frame's position is that local name used directly: a call `name(`, a member call
+//   `name.member(` (the position at `member`), or for a member read or write `name.key` (the position at `name`),
+//   optional chaining allowed, the name not itself a member of something else.
+const sourceLines = new RealMap(); // test file -> its lines, or null when it cannot be read
+const importsOf = new RealMap(); // test file -> Map(port module path, relative -> Map(export -> local name))
+const IDENTIFIER = /^[A-Za-z_$][\w$]*/;
+const IDENTIFIER_CHAR = /[\w$]/;
+// Lines as the engine numbers them: every line terminator of the language ends one (U+2028 and U+2029 included, which
+// a string literal may hold), and columns count UTF-16 code units, as string indices do.
+const LINE_TERMINATOR = /\r\n|[\n\r\u2028\u2029]/;
+function linesOf(file) {
+  if (!apply(MapHas, sourceLines, [file])) { let lines = null; try { lines = readFileSync(file, 'utf8').split(LINE_TERMINATOR); } catch { lines = null; } apply(MapSet, sourceLines, [file, lines]); }
+  return apply(MapGet, sourceLines, [file]);
+}
+/**
+ * The value imports of a test file by the module they come from: its path (repository-relative) -> export -> local
+ * name. Static imports (`import { a, b as c } from '...'`, not `import type`) and a dynamic import destructured where it
+ * is declared (`const { a, b: c } = await import('...')`, the form tests use after `mock.module`).
+ */
+function valueImports(file) {
+  if (apply(MapHas, importsOf, [file])) return apply(MapGet, importsOf, [file]);
+  const out = new RealMap();
+  const lines = linesOf(file);
+  const text = lines === null ? '' : lines.join('\n');
+  const found = []; // [specifier, export, local]
+  const STATIC = /\bimport\s+(?!type\b)(?:[A-Za-z_$][\w$]*\s*,\s*)?\{([^}]*)\}\s*from\s*(['"])([^'"]+)\2/g;
+  const DYNAMIC = /\b(?:const|let|var)\s*\{([^}]*)\}\s*=\s*await\s+import\(\s*(['"])([^'"]+)\2\s*\)/g;
+  for (const match of text.matchAll(STATIC)) {
+    for (const part of match[1].split(',')) {
+      const pair = /^\s*([A-Za-z_$][\w$]*)(?:\s+as\s+([A-Za-z_$][\w$]*))?\s*$/.exec(part);
+      if (pair && pair[1] !== 'type') found.push([match[3], pair[1], pair[2] ?? pair[1]]);
+    }
+  }
+  for (const match of text.matchAll(DYNAMIC)) {
+    for (const part of match[1].split(',')) {
+      const pair = /^\s*([A-Za-z_$][\w$]*)(?:\s*:\s*([A-Za-z_$][\w$]*))?\s*$/.exec(part);
+      if (pair) found.push([match[3], pair[1], pair[2] ?? pair[1]]);
+    }
+  }
+  // A local name the file declares other than by those imports (a variable, a function, a class, a destructured
+  // binding; parameter lists are not looked for) is not taken to be the import anywhere.
+  const declarations = text.replace(DYNAMIC, '');
+  for (const [specifier, exportName, local] of found) {
+    let resolved = null;
+    try { resolved = relative(realpathSync(Bun.resolveSync(specifier, path.dirname(file)))); } catch { continue; }
+    const name = local.replace(/\$/g, '\\$');
+    const shadow = new RegExp(`\\b(?:const|let|var|function|class)\\s+${name}\\b|\\b(?:const|let|var)\\s*[{\\[][^=;]*\\b${name}\\b`);
+    const names = apply(MapGet, out, [resolved]) ?? new RealMap();
+    // Imported twice under one name from two places, or declared again: not taken.
+    const clash = found.some((other) => other[2] === local && (other[0] !== specifier || other[1] !== exportName));
+    if (!clash && !shadow.test(declarations)) apply(MapSet, names, [exportName, local]);
+    apply(MapSet, out, [resolved, names]);
+  }
+  apply(MapSet, importsOf, [file, out]);
+  return out;
+}
+/** The source from `[line, column]` (1-based) of `lines` on, and the text before it (both joined across lines). */
+function around(lines, line, column) {
+  const index = Number(line) - 1;
+  if (!(index >= 0 && index < lines.length)) return null;
+  const at = Number(column) - 1;
+  const row = lines[index];
+  if (!(at >= 0 && at <= row.length)) return null;
+  return { after: [row.slice(at), ...lines.slice(index + 1, index + 4)].join('\n'), before: [...lines.slice(Math.max(0, index - 3), index), row.slice(0, at)].join('\n') };
+}
+/** Whether `text` begins with the identifier `name`, whole. */
+const startsWithName = (text, name) => text.startsWith(name) && !IDENTIFIER_CHAR.test(text.charAt(name.length));
+/** Whether `before` ends with a standalone identifier `name` (not itself a member read) then `.` or `?.`. */
+function endsWithMemberOf(before, name) {
+  const trimmed = before.replace(/\s+$/, '');
+  const dot = trimmed.endsWith('?.') ? trimmed.slice(0, -2) : trimmed.endsWith('.') ? trimmed.slice(0, -1) : null;
+  if (dot === null) return false;
+  const receiver = dot.replace(/\s+$/, '');
+  if (!receiver.endsWith(name)) return false;
+  const rest = receiver.slice(0, receiver.length - name.length);
+  return !IDENTIFIER_CHAR.test(rest.charAt(rest.length - 1)) && !rest.replace(/\s+$/, '').endsWith('.');
+}
+/** Whether `before` does not end with a member access (`x.` or `x?.`): the name after it is a standalone reference. */
+const standalone = (before) => { const trimmed = before.replace(/\s+$/, ''); return !trimmed.endsWith('.') && !IDENTIFIER_CHAR.test(trimmed.charAt(trimmed.length - 1)); };
+/** Whether `after` (from a member name on) reads `key` then a call: `key(`, `key?.(` or `key<`. */
+const callsAfter = (after, name) => startsWithName(after, name) && /^\s*(?:\?\.)?\s*[(<]/.test(after.slice(name.length));
+const PORT_NAME = /^module:([^#]+)#([A-Za-z_$][\w$]*)(?:\.([A-Za-z_$][\w$]*))?$/;
+/**
+ * Whether test code at `frame` (`[file, line, column]`) uses the port `port` itself, by the rule above: `use` is
+ * `{ kind: 'call' }` for a call of the port, `{ kind: 'read' | 'write', key }` for a member of a port object.
+ */
+function seededAt(frame, port, use) {
+  if (!frame || frame[2] === undefined) return false;
+  const parsed = PORT_NAME.exec(port);
+  if (!parsed) return false;
+  const [, module, exportName, member] = parsed;
+  const names = apply(MapGet, valueImports(frame[0]), [module]);
+  const local = names === undefined ? undefined : apply(MapGet, names, [exportName]);
+  if (local === undefined) return false;
+  const lines = linesOf(frame[0]);
+  const at = lines === null ? null : around(lines, frame[1], frame[2]);
+  if (at === null) return false;
+  if (use.kind === 'call') {
+    if (member === undefined) return standalone(at.before) && callsAfter(at.after, local);
+    return endsWithMemberOf(at.before, local) && callsAfter(at.after, member);
+  }
+  if (member !== undefined || typeof use.key !== 'string' || !IDENTIFIER.test(use.key) || !standalone(at.before) || !startsWithName(at.after, local)) return false;
+  const dot = /^\s*\??\.\s*/.exec(at.after.slice(local.length));
+  return dot !== null && startsWithName(at.after.slice(local.length + dot[0].length), use.key);
+}
+/** A family's port used with no engine chain running (see above). `port` is its name; `use` what the test did (seededAt). */
+function flagOutside(families, port, use = { kind: 'call' }) {
+  const origin = originOf(storeNow());
+  const passing = origin === 'passthrough';
   const [first] = guard('caller', () => frames(CALLER_FRAMES), []);
   const file = first ? first[0] : null;
   const test = file !== null && isTestCode(file);
   const own = file !== null ? apply(MapGet, FAMILY_FILES, [file]) : undefined;
   if (!test && (passing || own === undefined)) { notePassedPort(port, file, passing); return; }
   if (own !== undefined) for (const name of own) flagFamily(name, 'outside-chain');
+  const seeded = test && origin === 'test' && caseOf(storeNow()) === current && guard('caller', () => seededAt(first, port, use), false);
   apply(SetForEach, families, [(name) => {
     const record = apply(MapGet, current.families, [name]);
+    if (record === undefined && seeded) return;
     // A line that only an earlier port-no-line made has no engine code of its own: another such use is the same.
     const lineOnly = record !== undefined && record.steps.length === 0 && record.flags.has('port-no-line');
     if (record && !(test && lineOnly)) record.flags.add('outside-chain');
@@ -1516,7 +1639,7 @@ function portObject(name, target, { families = null, wrapAnswers = false, mocked
           guard('port.read', () => record({ kind: 'read', port: name, key: ref(key), value: ref(answer) }, store));
           if (answer === value && guard('port.read', () => collectionCode(value), false)) guard('port.read', () => familyRecord(store.family, store.case).flags.add('port-collection-code'));
         }
-        else if (origin === 'test' || origin === 'passthrough') { if (keyFamilies) flagOutside(keyFamilies, name); else checkOutside(); }
+        else if (origin === 'test' || origin === 'passthrough') { if (keyFamilies) flagOutside(keyFamilies, name, { kind: 'read', key }); else checkOutside(); }
       }
       return answer;
     },
@@ -1524,7 +1647,7 @@ function portObject(name, target, { families = null, wrapAnswers = false, mocked
       const store = storeNow();
       let stored = value;
       checkListed(key);
-      if (originOf(store) === 'test' || originOf(store) === 'passthrough') { const keyFamilies = familiesOf(key); if (keyFamilies) flagOutside(keyFamilies, name); else checkOutside(); }
+      if (originOf(store) === 'test' || originOf(store) === 'passthrough') { const keyFamilies = familiesOf(key); if (keyFamilies) flagOutside(keyFamilies, name, { kind: 'write', key }); else checkOutside(); }
       if (originOf(store) === 'engine' && (!families || apply(SetHas, families, [store.family]))) {
         guard('port.set', () => record({ kind: 'set', port: name, key: ref(key), value: ref(value) }, store));
         if (typeof value === 'function') stored = callbackFor(store.family, `${name}.${String(key)}`, value, store);

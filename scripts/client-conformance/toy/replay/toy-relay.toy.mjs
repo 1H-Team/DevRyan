@@ -2,6 +2,7 @@
 // self-test records them and replays the recording against the module. Run
 // only by the harness (their name keeps them out of every suite's discovery).
 import { describe, expect, test } from 'bun:test';
+import { log } from '../toy-log.mjs';
 import { ids, label, note, pair, relay, settle, share, stamp, tally } from './toy-relay.mjs';
 
 describe('toy relay', () => {
@@ -63,5 +64,20 @@ describe('toy relay', () => {
     const next = { ...draft, items: { ...draft.items } };
     expect(stamp(next, 'c')).toBe(3);
     expect(next.keep).toBe(kept);
+  });
+
+  // Package C28: the test calls a port of the family itself before the family's first step in the case (seeding what
+  // the family reads): the call site names the port, so it is test context and the case is recorded. Through another
+  // name the call site does not show the port, as a closure of the family whose frame a tail call removed would not,
+  // so that case stays flagged port-no-line (for both families the port belongs to).
+  test('the test calls a port of the family itself before the family\'s first step (package C28)', () => {
+    expect(log('seed', 'first')).toBe('seed:first');
+    expect(note('abc')).toBe(3);
+  });
+
+  test('the test calls a port of the family through another name before its first step (unrecordable: port-no-line)', () => {
+    const say = log;
+    expect(say('seed', 'other')).toBe('seed:other');
+    expect(note('de')).toBe(2);
   });
 });
