@@ -36,6 +36,9 @@
 //! reaction job that decides it (measured on Bun and Node: an `all` of a settled promise and a value settles
 //! one job after a `then` on that promise on both).
 //!
+//! `queueMicrotask` (the context store's deferred usage update, package C27) is one job in FIFO order with promise
+//! reactions on both engines, so the context store has no engine-dependent site (`tests/job_order.rs` pins it).
+//!
 //! The order this model gives is checked against the native ledger's job
 //! layer (`devryan_js_layer::jobs`, proven against Node) on the same programs
 //! by `tests/job_order.rs`.

@@ -1,13 +1,16 @@
 //! zustand 5.0.15's persist middleware (`esm/middleware.mjs` `persist`, with `createJSONStorage`), as the stores of
-//! packages C17 and C23 use it: `persist(config, { name, version?, storage: createJSONStorage(() => getSafeStorage()),
-//! partialize, merge?, onRehydrateStorage? })`, a synchronous storage, no `migrate`.
+//! packages C17, C23 and C27 use it: `persist(config, { name, version?, storage: createJSONStorage(() =>
+//! getSafeStorage()), partialize, merge?, onRehydrateStorage?, migrate? })`, a synchronous storage and a synchronous
+//! `migrate`.
 //!
 //! - While the module loads, `createJSONStorage` calls `getSafeStorage()` (a port taken at load) and the hydration runs
 //!   synchronously (`toThenable`): `onRehydrateStorage(state)` first (the stores' outer function only hands back the
 //!   callback, `Rehydrate`), then the storage's `getItem(name)` (load calls) and `JSON.parse` of what it answered.
 //!   Nothing stored (`null`, or parsed text that is falsy) merges `undefined`; a parsed copy whose `version` is a
-//!   number other than the store's is not migrated (no `migrate`: zustand logs an error) and merges `undefined` too;
-//!   any other merges its `state`. `merge(persisted, made)` (the store's own, `Hydration::merge`, or zustand's
+//!   number other than the store's is migrated by the store's `migrate(state, version)` when it has one (package C27:
+//!   what it answers is merged, and after the merged state is set the middleware writes it back, `setItem()`, a load
+//!   call on the storage), else not migrated (zustand logs an error) and merges `undefined`; any other merges its
+//!   `state`. A `migrate` that throws, like a merge that throws, leaves the state as the module made it. `merge(persisted, made)` (the store's own, `Hydration::merge`, or zustand's
 //!   `{ ...made, ...persisted }`) is set as the whole state, silently while the store is made (package C23: a stored
 //!   copy through the permission store's merge), and the callback is called with it (`callback(state, undefined)`).
 //!   `getInitialState()` stays the state the module made. A `getItem` that throws, text that is no JSON and a merge
@@ -37,35 +40,54 @@ pub type Merge = fn(&mut Ctx<'_>, &Value, &Value) -> Js;
 /// undefined)` when it set the merged state, `(undefined, error)` when it failed.
 pub type Rehydrate = fn(&mut Ctx<'_>, &Value, &Value) -> Js<()>;
 
-/// What a store gives the middleware beyond its name: its `version`, and its `merge` and `onRehydrateStorage` if any.
+/// The store's own `migrate(persistedState, version)` (synchronous): the state to merge.
+pub type Migrate = fn(&mut Ctx<'_>, &Value, &Value) -> Js;
+/// The store's `partialize(state)`: what a write stores of the state.
+pub type Partialize = fn(&Value) -> Js;
+
+/// What a store gives the middleware beyond its name: its `version`, and its `merge`, `onRehydrateStorage` and
+/// `migrate` if any (a store with a `migrate` gives its `partialize` too, for the write after a migration).
 pub struct Hydration {
     pub version: f64,
     pub merge: Option<Merge>,
     pub rehydrate: Option<Rehydrate>,
+    pub migrate: Option<(Migrate, Partialize)>,
 }
 
 impl Hydration {
-    /// zustand's defaults: `{ ...current, ...persisted }`, no callback.
+    /// zustand's defaults: `{ ...current, ...persisted }`, no callback, no migration.
     pub const fn plain(version: f64) -> Hydration {
         Hydration {
             version,
             merge: None,
             rehydrate: None,
+            migrate: None,
         }
     }
 }
 
 /// `createJSONStorage(() => getSafeStorage())` and the hydration, while the module loads: the storage port object.
 pub fn hydrate(core: &mut Core, ctx: &mut Ctx<'_>, name: &'static str, hydration: &Hydration) -> Js {
-    let storage = match ctx.port("getSafeStorage", &[]) {
-        Ok(storage) => storage,
-        Err(thrown) if ctx.halted() => return Err(thrown),
-        Err(_) => {
-            return Err(ctx.refuse(format!(
-                "getSafeStorage() threw while the {name} store loaded: a store with no storage, which no recording holds"
-            )));
-        }
-    };
+    let storage = storage(ctx, name)?;
+    hydrate_from(core, ctx, &storage, name, hydration)?;
+    Ok(storage)
+}
+
+/// `createJSONStorage(() => getSafeStorage())`, which the middleware's options make before the store is (package
+/// C27: what the module reads in between, its own load reads, comes before the hydration): the storage port object.
+pub fn storage(ctx: &mut Ctx<'_>, name: &'static str) -> Js {
+    match ctx.port("getSafeStorage", &[]) {
+        Ok(storage) => Ok(storage),
+        Err(thrown) if ctx.halted() => Err(thrown),
+        Err(_) => Err(ctx.refuse(format!(
+            "getSafeStorage() threw while the {name} store loaded: a store with no storage, which no recording holds"
+        ))),
+    }
+}
+
+/// The hydration from `storage` (`storage()`), while the module loads, of the state the module made.
+pub fn hydrate_from(core: &mut Core, ctx: &mut Ctx<'_>, storage: &Value, name: &'static str, hydration: &Hydration) -> Js<()> {
+    let storage = storage.clone();
     let made = core.state();
     let read = |ctx: &mut Ctx<'_>| -> Js {
         let get_item = ctx.member(&storage, "getItem", "storage.getItem")?;
@@ -89,17 +111,27 @@ pub fn hydrate(core: &mut Core, ctx: &mut Ctx<'_>, name: &'static str, hydration
             )));
         }
     };
+    let mut migrated = false;
     let merged = parsed.and_then(|copy| {
-        // `[migrated, migratedState]`: a copy of another version is not migrated (no `migrate`), so nothing is merged.
+        // `[migrated, migratedState]`: a copy of another version is migrated by the store's `migrate`, or, with none,
+        // not migrated, so nothing is merged.
         let persisted = if !truthy(&copy) {
             Value::Undefined
         } else {
             let version = member(&copy, &s("version")).unwrap_or(Value::Undefined);
             let other_version = matches!(version, Value::Number(stored) if stored != hydration.version);
+            let state = member(&copy, &s("state")).unwrap_or(Value::Undefined);
             if other_version && !plant::on("persist-stored-version-unchecked") {
-                Value::Undefined
+                match hydration.migrate {
+                    Some((migrate, _)) if !plant::on("persist-migrate-skipped") => {
+                        let answer = migrate(ctx, &state, &version)?;
+                        migrated = true;
+                        answer
+                    }
+                    _ => Value::Undefined,
+                }
             } else {
-                member(&copy, &s("state")).unwrap_or(Value::Undefined)
+                state
             }
         };
         match hydration.merge {
@@ -107,25 +139,38 @@ pub fn hydrate(core: &mut Core, ctx: &mut Ctx<'_>, name: &'static str, hydration
             None => Ok(default_merge(&persisted, &made)),
         }
     });
-    match merged {
-        Err(thrown) if ctx.halted() => Err(thrown),
+    let state = match merged {
+        Err(thrown) if ctx.halted() => return Err(thrown),
         Err(error) => {
             if let Some(rehydrate) = hydration.rehydrate {
                 rehydrate(ctx, &Value::Undefined, &error)?;
             }
-            Ok(storage)
+            return Ok(());
         }
-        Ok(state) => {
-            if !plant::on("persist-hydrate-keeps-made-state") {
-                core.seed(state);
+        Ok(state) => state,
+    };
+    if !plant::on("persist-hydrate-keeps-made-state") {
+        core.seed(state);
+    }
+    // `if (migrated) return setItem()`: the migrated state written back; what the write throws goes to the callback.
+    if migrated && let Some((_, partialize)) = hydration.migrate {
+        let written = partialize(&core.state()).and_then(|partial| write(ctx, &storage, name, hydration.version, partial));
+        match written {
+            Err(thrown) if ctx.halted() => return Err(thrown),
+            Err(error) => {
+                if let Some(rehydrate) = hydration.rehydrate {
+                    rehydrate(ctx, &Value::Undefined, &error)?;
+                }
+                return Ok(());
             }
-            if let Some(rehydrate) = hydration.rehydrate {
-                let state = core.state();
-                rehydrate(ctx, &state, &Value::Undefined)?;
-            }
-            Ok(storage)
+            Ok(_) => {}
         }
     }
+    if let Some(rehydrate) = hydration.rehydrate {
+        let state = core.state();
+        rehydrate(ctx, &state, &Value::Undefined)?;
+    }
+    Ok(())
 }
 
 /// zustand's default `merge`: `{ ...currentState, ...persistedState }`.

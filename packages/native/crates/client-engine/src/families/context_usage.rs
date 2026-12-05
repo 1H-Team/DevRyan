@@ -201,6 +201,16 @@ fn breakdown_of_message(message: &Value) -> Js<Breakdown> {
     Ok(from_message)
 }
 
+/// `extractTokenBreakdownFromMessage(message).total` (package C27: the context store's token poll).
+pub(crate) fn message_total_tokens(message: &Value) -> Js<f64> {
+    Ok(breakdown_of_message(message)?.total)
+}
+
+/// `isSameSessionContextUsage(a, b)` (package C27: the context store's usage comparison, inside its updaters).
+pub(crate) fn same_session_usage(a: &Value, b: &Value) -> Js<bool> {
+    same_usage(a, b)
+}
+
 // --- contextUsageUtils ---
 
 /// `getMessageInfo(message)`: `"info" in message ? message.info : message` (no truthiness check, unlike tokenUtils').

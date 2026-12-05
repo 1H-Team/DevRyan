@@ -4759,6 +4759,96 @@ pub const PLANTS: &[Plant] = &[
         "runner",
         "a member read of what a load read answered is refused while the module loads",
     ),
+    // Package C27: the context store (and the persist middleware's migration, a runner plant).
+    plant(
+        "persist-migrate-skipped",
+        "runner",
+        "a stored copy of another version is not migrated though the store has a migrate",
+    ),
+    plant("cs-agent-context-unset", "context-store", "an agent selection does not set the current agent"),
+    plant(
+        "cs-agent-map-shared",
+        "context-store",
+        "saving an agent model writes into the stored agent Map instead of a copy",
+    ),
+    plant("cs-cancel-timers-kept", "context-store", "clearing a session leaves its poll timers running"),
+    plant(
+        "cs-cancelled-update-runs",
+        "context-store",
+        "a queued usage update stores the usage of a session cleared since",
+    ),
+    plant(
+        "cs-clear-keeps-deferred-work",
+        "context-store",
+        "clearing a session does not cancel its deferred work",
+    ),
+    plant("cs-clear-keeps-edit-modes", "context-store", "clearing a session keeps its edit modes"),
+    plant("cs-default-mode-stored", "context-store", "an edit mode equal to the default is stored"),
+    plant("cs-global-mode-ignored", "context-store", "an edit mode never falls back to the global one"),
+    plant("cs-global-session-clearable", "context-store", "clearing the global session id clears it"),
+    plant("cs-hydrated-unset", "context-store", "the merge leaves hasHydrated false"),
+    plant(
+        "cs-initialize-only-missing",
+        "context-store",
+        "initialising a usage skips a stored usage with no active input",
+    ),
+    plant(
+        "cs-merge-persisted-unspread",
+        "context-store",
+        "the merge drops the stored copy's other members",
+    ),
+    plant(
+        "cs-migrate-cache-write-dropped",
+        "context-store",
+        "a migrated usage's active input leaves out cache writes",
+    ),
+    plant(
+        "cs-migrate-percentage-ratio",
+        "context-store",
+        "a migrated usage's percentage is a ratio, not a percentage",
+    ),
+    plant(
+        "cs-migrate-session-total-kept",
+        "context-store",
+        "a migrated related session keeps its legacy totalTokens",
+    ),
+    plant(
+        "cs-migrate-total-first",
+        "context-store",
+        "a migrated usage's active input is the legacy total over the breakdown",
+    ),
+    plant(
+        "cs-missing-read-undefined",
+        "context-store",
+        "a missing selection or usage reads as undefined, not null",
+    ),
+    plant("cs-null-usage-kept", "context-store", "a stored usage row that migrates to null is kept"),
+    plant("cs-partialize-usage-dropped", "context-store", "the persisted copy has no usage rows"),
+    plant(
+        "cs-poll-first-delay-short",
+        "context-store",
+        "the token poll's first attempt comes after one second",
+    ),
+    plant("cs-poll-one-attempt-more", "context-store", "the token poll makes one attempt more than asked"),
+    plant("cs-toggle-steps-back", "context-store", "toggling an edit mode steps backwards"),
+    plant("cs-unknown-mode-kept", "context-store", "an unknown edit mode is stored"),
+    plant("cs-usage-never-same", "context-store", "an equal usage counts as changed"),
+    plant(
+        "cs-usage-update-synchronous",
+        "context-store",
+        "a usage read stores the usage at once instead of a microtask later",
+    ),
+    plant(
+        "cs-variant-empty-session-kept",
+        "context-store",
+        "removing a session's last variant keeps its empty agent Map",
+    ),
+    plant(
+        "cs-variant-undefined-stored",
+        "context-store",
+        "an undefined variant is stored instead of removed",
+    ),
+    plant("cs-work-never-released", "context-store", "finished deferred work stays in the module Map"),
 ];
 
 #[cfg(test)]
@@ -4858,6 +4948,7 @@ mod tests {
         ("global-sessions-store", include_str!("families/global_sessions_store.rs")),
         ("projects-store", include_str!("families/projects_store.rs")),
         ("managed-orchestration-store", include_str!("families/managed_orchestration_store.rs")),
+        ("context-store", include_str!("families/context_store.rs")),
         ("runner", include_str!("promise.rs")),
         ("runner", include_str!("signal.rs")),
         ("toy-relay", include_str!("toys.rs")),

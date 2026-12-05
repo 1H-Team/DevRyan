@@ -590,6 +590,7 @@ impl StoreFamily for PermissionStore {
             version: 0.0,
             merge: Some(merge),
             rehydrate: Some(rehydrated),
+            migrate: None,
         };
         unit.family.storage = persist::hydrate(&mut unit.core, ctx, NAME, &hydration)?;
         let events = ctx.port_object("sessionEvents")?;

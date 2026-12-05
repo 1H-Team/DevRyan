@@ -66,6 +66,9 @@
 //! Package C26 adds `managed-orchestration-store` (a factory of zustand stores beside the module's own, each with its
 //! own closure state and injected API; a namespace export of selector factories; calls back into the store from inside
 //! its port calls; the root collation of `js::collation` for task ids).
+//! Package C27 adds `context-store` (a store of Maps behind the persist middleware with the store's own `migrate`, whose
+//! stored copy of an older version is migrated, merged and written back while the module loads; a `queueMicrotask`
+//! job and poll timers held in a module Map of per-session work that clearing a session cancels).
 
 pub mod abort_guard;
 pub mod actionable_plan;
@@ -73,6 +76,7 @@ pub mod bootstrap;
 pub mod child_store;
 pub mod claude_catalog_recovery;
 pub mod client_message_id;
+pub mod context_store;
 pub mod context_usage;
 pub mod directory_bootstrap_request;
 pub mod directory_disposal;
@@ -896,6 +900,13 @@ pub const FAMILIES: &[Family] = &[
         injected: managed_orchestration_store::INJECTED,
         store: Some("useManagedOrchestrationStore"),
     },
+    store_family(
+        "context-store",
+        &["useContextStore", "migratePersistedContextUsage"],
+        context_store::PORTS,
+        context_store::BINDINGS,
+        context_store::instance,
+    ),
     Family {
         name: "transient-recovery",
         exports: transient_recovery::EXPORTS,

@@ -1855,3 +1855,82 @@ fn a_queued_refresh_s_shared_promise_is_the_finally_of_its_loop_and_follows_two_
         assert!(on_model_trace.iter().any(|line| line.starts_with(expected)), "{on_model_trace:?}");
     }
 }
+
+/// context-store (package C27): `queueMicrotask(runUpdate)` is one job in FIFO order with promise reactions, the same
+/// on V8 and JavaScriptCore, so the store has no engine-dependent site. A reaction to a settled promise registered
+/// before the queued update runs before it, one registered after runs after it, an async function's `await` of a
+/// value resumes in between by the order it was entered, and an update queued from inside a reaction runs after the
+/// jobs already queued. Both engine settings must give the layer's trace.
+#[test]
+fn a_queued_microtask_takes_its_fifo_place_among_promise_reactions_on_both_engines() {
+    let on_layer_trace = on_layer(|trace, tick| {
+        let settled: P = layer::value(1);
+        let (t, k) = (trace.clone(), tick.clone());
+        let _ = settled.then_ok(move |v| {
+            note(&t, &k, &format!("before{v}"));
+            let (t, k) = (t.clone(), k.clone());
+            layer::queue_microtask(move || note(&t, &k, "nested-update"));
+            ok(0)
+        });
+        let (t, k) = (trace.clone(), tick.clone());
+        layer::queue_microtask(move || note(&t, &k, "update"));
+        let (t, k) = (trace.clone(), tick.clone());
+        let _ = layer::async_fn(async move {
+            let _ = layer::value::<i64, i64>(2).await;
+            note(&t, &k, "resumed");
+            ok(0)
+        });
+        let (t, k) = (trace.clone(), tick.clone());
+        let _ = settled.then_ok(move |v| {
+            note(&t, &k, &format!("after{v}"));
+            ok(0)
+        });
+    });
+    for engine in [Engine::V8, Engine::JavaScriptCore] {
+        let on_model_trace = on_model_as(engine, |ctx, trace, tick| {
+            let note = record(trace, tick);
+            let settled = promise::new_promise();
+            promise::resolve(ctx.jobs(), &settled, Value::Number(1.0)).expect("a number");
+            let n = note.clone();
+            let _ = promise::then(
+                ctx.jobs(),
+                &settled,
+                Some(Box::new(move |ctx, v| {
+                    n(&format!("before{}", num(&v)));
+                    let n = n.clone();
+                    ctx.queue(Box::new(move |_: &mut Ctx<'_>| {
+                        n("nested-update");
+                        Ok(())
+                    }));
+                    Ok(Value::Undefined)
+                })),
+                None,
+            );
+            let n = note.clone();
+            ctx.queue(Box::new(move |_: &mut Ctx<'_>| {
+                n("update");
+                Ok(())
+            }));
+            let n = note.clone();
+            let _ = promise::async_call(ctx, move |ctx, task| {
+                promise::await_value(ctx, task, Value::Number(2.0), move |_, _| {
+                    n("resumed");
+                    Ok(Flow::Return(Value::Undefined))
+                })
+            })
+            .expect("the async function");
+            let n = note.clone();
+            let _ = promise::then(
+                ctx.jobs(),
+                &settled,
+                Some(Box::new(move |_, v| {
+                    n(&format!("after{}", num(&v)));
+                    Ok(Value::Undefined)
+                })),
+                None,
+            );
+        });
+        assert_eq!(on_model_trace, on_layer_trace, "engine: {engine:?}");
+    }
+    assert_eq!(on_layer_trace, ["before1@1", "update@1", "resumed@1", "after1@1", "nested-update@2"]);
+}
