@@ -441,6 +441,21 @@
         { "module": "../../../packages/ui/src/components/ui/index.ts", "exports": ["toast"], "members": ["error"], "reason": "the toast surface: a refused or failed metadata edit shows an error" },
         { "module": "../../../packages/ui/src/lib/managedProjectsApi.ts", "exports": ["updateManagedProject"], "reason": "the managed projects API (a network call; its promise a settle input settles): a managed admin's metadata edit, rolled back when it rejects" },
         { "module": "../../../packages/ui/src/lib/i18n/store.ts", "exports": ["formatMessage", "useI18nStore"], "reason": "the i18n store and its formatter: the toast and error texts in the current dictionary" }
+      ] },
+    { "name": "managed-orchestration-store", "module": "../../../packages/ui/src/stores/useManagedOrchestrationStore.ts", "allExports": true, "store": "useManagedOrchestrationStore",
+      "note": "The managed tasks of every root session and their result envelopes, with the indexes the chat reads (design §1.6; C26): a factory of zustand stores (createManagedOrchestrationStore: the API and the idempotency key maker injected; the module's own store made at load with the orchestration API) whose events, snapshots and task actions merge decoded host records under the ordering rules, and the selectors object (a namespace of entries). Inlined: the orchestration runtime's status table (isTerminalManagedTaskStatus, canTransitionManagedTaskStatus), truncateManagedText (UTF-8 bytes), selectRequiredCheckTasks (the required-check retry rule: a filter by objective and the JSON of the checks; a port would be a call the verification selector makes outside any chain when sync-context, code no family maps, runs the selector it got), canonicalEventType and isRecord (pure).",
+      "entries": [{ "export": "managedOrchestrationSelectors", "namespace": true, "reason": "the selectors object: each member makes the selector a component runs on the state (package C26 namespace entries)" }],
+      "moduleState": { "bindings": ["dispatchWaveIndexCache"], "reason": "the dispatch wave index the selector last built, kept by the state's identity in a module binding so an unchanged index keeps its reference" },
+      "ports": [
+        { "module": "../../../packages/ui/src/lib/orchestrationApi.ts", "exports": ["managedOrchestrationApi"], "members": ["getSnapshot", "cancelTask", "acknowledgeTask", "setAutoResume"], "reason": "the orchestration API (network calls; their promises settle inputs), the module store's own API: snapshots, cancellation, result acknowledgement and auto-resume" },
+        { "module": "../../../packages/orchestration-runtime/codec.js", "exports": ["decodeTaskEventRecord", "decodeResultEnvelopePayload", "decodeSnapshotPayload"], "reason": "the orchestration runtime's lenient codec (another package, about 400 lines of validation): what it decodes a host payload to is an input the store merges" },
+        { "module": "../../../packages/orchestration-runtime/codec-primitives.js", "exports": ["findManagedResultPayloadMismatch"], "reason": "the codec's task and envelope comparison (its JSON of canonical refs), an answer the store checks against null" }
+      ],
+      "injected": [
+        { "entry": "createManagedOrchestrationStore", "arg": 0, "key": "api", "name": "api", "reason": "the caller's orchestration API: its calls are effects, their promises settle inputs, and the callbacks the store hands acknowledgeTask (onWaiting, beforeSend) are engine code the API calls back" },
+        { "entry": "createManagedOrchestrationStore", "arg": 0, "key": "createIdempotencyKey", "name": "createIdempotencyKey", "reason": "the caller's idempotency key maker" },
+        { "entry": "createManagedOrchestrationStore", "member": "subscribe", "arg": 0, "name": "subscriber", "onlyFunction": true, "reason": "a listener the test subscribes to a store the factory made" },
+        { "entry": "createManagedOrchestrationStore", "member": "setState", "arg": 0, "name": "updater", "onlyFunction": true, "plainAnswers": true, "reason": "an updater the test hands a store the factory made (its next state is data)" }
       ] }
   ],
   "globals": { "fetch": { "wrapAnswers": true } }

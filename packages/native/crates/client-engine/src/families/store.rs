@@ -176,6 +176,12 @@ impl Core {
         Value::Object(api)
     }
 
+    /// An object export of the module (package C26: a namespace of entries, `managedOrchestrationSelectors`, whose
+    /// function members the module made with `hand_out`): `export(name)` gives this object.
+    pub fn export_object(&mut self, name: &'static str, object: Obj) {
+        self.exports.push((name, object));
+    }
+
     /// `getInitialState()`.
     pub fn initial(&self) -> Value {
         self.initial.clone()

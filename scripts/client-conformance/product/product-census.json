@@ -2275,8 +2275,6 @@
       "file": "packages/ui/src/components/chat/ManagedTaskReadiness.test.tsx",
       "tests": [
         "bounds title recovery, shows exhaustion, and clears the warning when a late title arrives",
-        "keeps the implementation statement visible while task-first title delivery hides the entire card",
-        "reconciles title-first delivery, pending calls and renames without duplicate rows",
         "reveals parallel children independently and recovers persisted fallbacks on remount",
         "title subscribers ignore unrelated session activity and unchanged title metadata"
       ],
@@ -2288,8 +2286,6 @@
       "file": "packages/ui/src/components/chat/ManagedTaskReadiness.test.tsx",
       "tests": [
         "bounds title recovery, shows exhaustion, and clears the warning when a late title arrives",
-        "keeps the implementation statement visible while task-first title delivery hides the entire card",
-        "reconciles title-first delivery, pending calls and renames without duplicate rows",
         "reveals parallel children independently and recovers persisted fallbacks on remount",
         "title subscribers ignore unrelated session activity and unchanged title metadata"
       ],
@@ -2301,8 +2297,6 @@
       "file": "packages/ui/src/components/chat/ManagedTaskReadiness.test.tsx",
       "tests": [
         "bounds title recovery, shows exhaustion, and clears the warning when a late title arrives",
-        "keeps the implementation statement visible while task-first title delivery hides the entire card",
-        "reconciles title-first delivery, pending calls and renames without duplicate rows",
         "reveals parallel children independently and recovers persisted fallbacks on remount",
         "title subscribers ignore unrelated session activity and unchanged title metadata"
       ],
@@ -3279,16 +3273,6 @@
     },
     {
       "file": "packages/ui/src/sync/session-message-loader.test.ts",
-      "tests": [
-        "selected cold history retrieves human Plan authority beyond a maintenance-only first page",
-        "selected prefetched history retrieves human Plan authority beyond a maintenance-only first page"
-      ],
-      "flag": "test-function",
-      "family": "session-plan-selection",
-      "reason": "the test hands the plan selection selector a function of its own, which no port declares; before C16c this case ran inside the history's loader port calls (C16c report)"
-    },
-    {
-      "file": "packages/ui/src/sync/session-message-loader.test.ts",
       "test": "deduplicates callers and adaptively expands until a user boundary",
       "flag": "interleaved",
       "family": "session-message-loader",
@@ -4182,7 +4166,328 @@
     {"file": "packages/ui/src/sync/session-ui-store.stopping.test.ts", "tests": ["clearSessionStopping removes only the target session with a new Map identity", "clearing a session that is not stopping is a no-op", "markSessionStopping records the session with a timestamp", "marking an already-stopping session keeps the original timestamp and Map identity"], "flag": "port-no-line", "family": "projects-store", "reason": "since package C25 maps the projects store, this file records it too: the test calls a port of the store itself (the directory store, the session UI store, the API client or settings persistence: the module under test or a fixture it drives directly) while the projects store has no step in the case; the stack cannot tell that from a closure of the family whose frame a tail call removed (package C25)"},
     {"file": "packages/ui/src/sync/session-ui-store.test.js", "tests": ["getDirectoryForSession falls back to authoritative worktreeRoot when attachment is degraded", "getDirectoryForSession prefers authoritative attachment cwd over sync fallback", "getDirectoryForSession uses fresh session directory hint before sync row arrives", "isolated session initializes created-for-session attachment", "legacy session upgrades when runtime canonicalization recovers a worktree", "missing worktree session has missing status", "not-a-repo session has correct status", "setCurrentSession falls back to worktreeRoot when cwd is degraded", "setCurrentSession uses canonical cwd when valid"], "flag": "port-no-line", "family": "projects-store", "reason": "since package C25 maps the projects store, this file records it too: the test calls a port of the store itself (the directory store, the session UI store, the API client or settings persistence: the module under test or a fixture it drives directly) while the projects store has no step in the case; the stack cannot tell that from a closure of the family whose frame a tail call removed (package C25)"},
     {"file": "packages/ui/src/sync/sync-context.plan-lifecycle.test.ts", "tests": ["a canonical Plan retry supersedes its prior auth failure while preserving a current failure", "a confirmed incomplete check waits for verification events instead of retry polling", "a failed managed verification snapshot recovers on the same bounded retry path", "a forged or old continuation cannot complete another objective", "a plan whose run never settles fails with Retry once its schedule is spent", "a terminal settlement refusal fails at once, with no retries", "a waiting plan is saved again on its own schedule, with no new events", "acknowledging the parent scope retires a child's failed completion proof", "acknowledgment during a queued retry's initial yield cannot recreate its wait", "an outstanding root proof never blocks or completes a newer human turn", "applies an older meaningful title projection without rolling newer session fields back", "authoritatively refreshes a pending background plan on idle without opening the session", "automatic proof retries exhaust, then foreground retries the retained failure once", "cancels late plan lifecycle restoration for a deleted session", "cancels pending normal completion when a new busy turn starts before settlement", "canonical session idle retires stale streaming ownership without opening the chat", "clears completed plan attention when authoritative busy starts", "clears normal completion attention when authoritative busy starts", "clears only the currently selected session when authoritative deletion arrives", "clears only the deleted session from persisted context state", "clears only the deleted session's persisted queued prompts", "clears per-session selections when an authoritative delete event lands", "deduplicates background completion materialization across idle event variants", "deduplicates repeated part update completion notifications for the same message", "defers completion while a managed child runs and re-detects after the idle snapshot settles it", "deletes a session from every initialized child store despite a wrong event directory", "does not create a green indicator from an unread completion notification alone", "does not mark proposed when the busy Cursor plan turn is not complete", "does not materialize or create unread completion for the viewed session on idle", "does not record normal completion from a finalized tool row before the final assistant summary", "does not record normal completion while a completed assistant still has running patch work", "does not record stale completion when part update finalizes a different message", "does not restore deleted messages from late snapshot materialization", "does not restore deleted messages from late unexpected-abort reconciliation", "does not resurrect a deleted session from late blocking-request materialization", "does not settle or mark implemented plan completed while implementation tool work is running", "does not settle or record completion for an intermediate tool-calls assistant turn", "does not show a completion indicator for the viewed active session", "does not show externally viewed normal turn completion indicator", "does not supersede errors after child-permission", "does not supersede errors after child-question", "does not supersede errors after deleted", "does not supersede errors after failure", "does not supersede errors after host-recovery", "does not supersede errors after manual-stop", "does not supersede errors after new-user", "does not supersede errors after provider-recovery", "does not supersede errors after working-child", "drops a stale session update before allocating replacement store branches", "explicit Standard Preview absence permits ordinary completion; unknown capability does not", "failed background proof retries without opening the chat (plan=false)", "failed background proof retries without opening the chat (plan=true)", "force-refreshes and retires a stale persisted proposal during directory bootstrap", "forwards canonical saved-plan revisions without allocating a directory store", "ingests focused-window Plan Ready events before native notification gating", "keeps a delayed finalization tail active until authoritative idle", "keeps an unguarded provider retry authoritative at the sync event boundary", "keeps busy status when a terminal assistant message lands", "keeps plan implementation active through final parts until authoritative idle", "late proof cannot restore unread completion after busy", "late proof cannot restore unread completion after deleted", "late proof cannot restore unread completion after disposed", "late proof cannot restore unread completion after external-view", "late proof cannot restore unread completion after new-user", "late proof cannot restore unread completion after opened", "late proof cannot restore unread completion after question", "lets an event older by updated advance lifecycle facts in the store and snapshot replay", "manual abort suppresses matching ordinary turn completion and notifications only for that message", "manual abort suppresses matching plan completion and notifications", "marks implemented plan completed and records unread completion from part update", "marks implemented plan completed from part update without session id", "marks sessionPlanIndicator proposed when structured plan text arrives via delta on an idle session", "marks structured fallback implemented plan completed without a generic green completion blink", "marks viewed implemented plan completed without recording unread notification", "materializes a stale ordinary background session on idle and clears green when opened", "materializes an implementing background plan on idle and shows plan completed", "mirrors inactive-directory session lifecycle without allocating a child store", "normal success supersedes root and child errors without opening the task", "older part cannot supersede background completion proof (plan=false)", "older part cannot supersede background completion proof (plan=true)", "overlapping final proof responses cannot overwrite completion (newerFirst=false)", "overlapping final proof responses cannot overwrite completion (newerFirst=true)", "owned managed continuation uses the canonical objective for completion", "owned native continuation uses the canonical objective for completion", "owned shell continuation uses the canonical objective for completion", "owned todo continuation uses the canonical objective for completion", "owned verification continuation uses the canonical objective for completion", "plan completion requires its implementation objective and owned cancelled turn", "plan completion requires its implementation objective and owned direct turn", "plan completion requires its implementation objective and owned synthetic turn", "plan completion requires its implementation objective and owned wrong-parent turn", "plan success supersedes root and child errors without opening the task", "preserves a persisted proposal when authoritative bootstrap validation fails", "preserves a projected title when a concurrent canonical snapshot still has a placeholder", "preserves completion notification and settlement when a session is archived", "preserves implementing plan indicator when implementation turn retries", "preserves proposed plan indicator when a stale busy status arrives", "preserves proposed plan indicator when a stale retry status arrives", "preserves session UI ownership when a session is archived", "preserves the status map when terminal assistant metadata lands", "projects a remote implementation marker into the exact plan card state", "projects completed file tools into the session attribution store", "reconciles the implementation when its marker part arrives before the user message", "records unread completion when a background normal turn completes via part update", "records unread completion when an orchestrator turn ends with blocked todos left open", "removes only the deleted session's persisted composer text and mentions", "renders plan-ready yellow only after part, message, and authoritative idle updates settle the plan", "requires current verification evidence despite completed child execution and confident final prose", "restores a persisted proposed plan indicator from authoritative materialized messages", "restores the saved plan pointer without mounting the chat after a reload", "restores unread background completion only after authoritative message materialization", "retires an exact abort-retry guard only on permanent deletion", "retires exact session UI ownership when authoritative deletion arrives", "retires notifications and pending completion settlement only after authoritative deletion", "retires permission auto-accept only after authoritative deletion", "root objective proof gates plan completion and is refreshed for the same implementation", "root-only changed proof gates ordinary completion", "root-only failed proof gates ordinary completion", "root-only none proof gates ordinary completion", "root-only passed proof gates ordinary completion", "root-only pending proof gates ordinary completion", "root-only pending verification is freshly rechecked for the same objective before completion", "root-only skipped proof gates ordinary completion", "root-only stale proof gates ordinary completion", "root-only unknown proof gates ordinary completion", "routes Cursor execution-worktree events through the session's logical directory mapping", "saves a completed background plan before its PlanCard mounts", "settles stale terminal attention for a resumed root and its loaded descendants", "successful child completion waits for descendants and resolves only that child's error", "treats empty session snapshots as authoritative while replaying concurrent lifecycle events", "waits for authoritative idle before marking a completed Cursor plan proposed", "waits out a transient settlement refusal and saves on the next authoritative idle transition"], "flag": "outside-chain", "family": "projects-store", "reason": "since package C25 maps the projects store, this file records it too: the store's code runs from a value the recorder did not wrap (a store subscription, a mounted component, or a state function the test reads from the store and calls), with no engine chain, so what it does is no step of any input (package C25)"},
-    {"file": "packages/ui/src/sync/sync-context.plan-lifecycle.test.ts", "tests": ["a canonical Plan retry supersedes its prior auth failure while preserving a current failure", "a confirmed incomplete check waits for verification events instead of retry polling", "a failed managed verification snapshot recovers on the same bounded retry path", "a forged or old continuation cannot complete another objective", "a plan whose run never settles fails with Retry once its schedule is spent", "a terminal settlement refusal fails at once, with no retries", "a waiting plan is saved again on its own schedule, with no new events", "acknowledging the parent scope retires a child's failed completion proof", "acknowledgment during a queued retry's initial yield cannot recreate its wait", "an outstanding root proof never blocks or completes a newer human turn", "applies an older meaningful title projection without rolling newer session fields back", "authoritatively refreshes a pending background plan on idle without opening the session", "automatic proof retries exhaust, then foreground retries the retained failure once", "cancels late plan lifecycle restoration for a deleted session", "cancels pending normal completion when a new busy turn starts before settlement", "canonical session idle retires stale streaming ownership without opening the chat", "clears completed plan attention when authoritative busy starts", "clears normal completion attention when authoritative busy starts", "clears only the currently selected session when authoritative deletion arrives", "clears only the deleted session from persisted context state", "clears only the deleted session's persisted queued prompts", "clears per-session selections when an authoritative delete event lands", "deduplicates background completion materialization across idle event variants", "deduplicates repeated part update completion notifications for the same message", "defers completion while a managed child runs and re-detects after the idle snapshot settles it", "deletes a session from every initialized child store despite a wrong event directory", "does not create a green indicator from an unread completion notification alone", "does not mark proposed when the busy Cursor plan turn is not complete", "does not materialize or create unread completion for the viewed session on idle", "does not record normal completion from a finalized tool row before the final assistant summary", "does not record normal completion while a completed assistant still has running patch work", "does not record stale completion when part update finalizes a different message", "does not restore deleted messages from late snapshot materialization", "does not restore deleted messages from late unexpected-abort reconciliation", "does not resurrect a deleted session from late blocking-request materialization", "does not settle or mark implemented plan completed while implementation tool work is running", "does not settle or record completion for an intermediate tool-calls assistant turn", "does not show a completion indicator for the viewed active session", "does not show externally viewed normal turn completion indicator", "does not supersede errors after child-permission", "does not supersede errors after child-question", "does not supersede errors after deleted", "does not supersede errors after failure", "does not supersede errors after host-recovery", "does not supersede errors after manual-stop", "does not supersede errors after new-user", "does not supersede errors after provider-recovery", "does not supersede errors after working-child", "drops a stale session update before allocating replacement store branches", "explicit Standard Preview absence permits ordinary completion; unknown capability does not", "failed background proof retries without opening the chat (plan=false)", "failed background proof retries without opening the chat (plan=true)", "force-refreshes and retires a stale persisted proposal during directory bootstrap", "forwards canonical saved-plan revisions without allocating a directory store", "ingests focused-window Plan Ready events before native notification gating", "keeps a delayed finalization tail active until authoritative idle", "keeps an unguarded provider retry authoritative at the sync event boundary", "keeps busy status when a terminal assistant message lands", "keeps plan implementation active through final parts until authoritative idle", "late proof cannot restore unread completion after busy", "late proof cannot restore unread completion after deleted", "late proof cannot restore unread completion after disposed", "late proof cannot restore unread completion after external-view", "late proof cannot restore unread completion after new-user", "late proof cannot restore unread completion after opened", "late proof cannot restore unread completion after question", "lets an event older by updated advance lifecycle facts in the store and snapshot replay", "manual abort suppresses matching ordinary turn completion and notifications only for that message", "manual abort suppresses matching plan completion and notifications", "marks implemented plan completed and records unread completion from part update", "marks implemented plan completed from part update without session id", "marks sessionPlanIndicator proposed when structured plan text arrives via delta on an idle session", "marks structured fallback implemented plan completed without a generic green completion blink", "marks viewed implemented plan completed without recording unread notification", "materializes a stale ordinary background session on idle and clears green when opened", "materializes an implementing background plan on idle and shows plan completed", "mirrors inactive-directory session lifecycle without allocating a child store", "normal success supersedes root and child errors without opening the task", "older part cannot supersede background completion proof (plan=false)", "older part cannot supersede background completion proof (plan=true)", "overlapping final proof responses cannot overwrite completion (newerFirst=false)", "overlapping final proof responses cannot overwrite completion (newerFirst=true)", "owned managed continuation uses the canonical objective for completion", "owned native continuation uses the canonical objective for completion", "owned shell continuation uses the canonical objective for completion", "owned todo continuation uses the canonical objective for completion", "owned verification continuation uses the canonical objective for completion", "plan completion requires its implementation objective and owned cancelled turn", "plan completion requires its implementation objective and owned direct turn", "plan completion requires its implementation objective and owned synthetic turn", "plan completion requires its implementation objective and owned wrong-parent turn", "plan success supersedes root and child errors without opening the task", "preserves a persisted proposal when authoritative bootstrap validation fails", "preserves a projected title when a concurrent canonical snapshot still has a placeholder", "preserves completion notification and settlement when a session is archived", "preserves implementing plan indicator when implementation turn retries", "preserves proposed plan indicator when a stale busy status arrives", "preserves proposed plan indicator when a stale retry status arrives", "preserves session UI ownership when a session is archived", "preserves the status map when terminal assistant metadata lands", "projects a remote implementation marker into the exact plan card state", "projects completed file tools into the session attribution store", "reconciles the implementation when its marker part arrives before the user message", "records unread completion when a background normal turn completes via part update", "records unread completion when an orchestrator turn ends with blocked todos left open", "removes only the deleted session's persisted composer text and mentions", "renders plan-ready yellow only after part, message, and authoritative idle updates settle the plan", "requires current verification evidence despite completed child execution and confident final prose", "restores a persisted proposed plan indicator from authoritative materialized messages", "restores the saved plan pointer without mounting the chat after a reload", "restores unread background completion only after authoritative message materialization", "retires an exact abort-retry guard only on permanent deletion", "retires exact session UI ownership when authoritative deletion arrives", "retires notifications and pending completion settlement only after authoritative deletion", "retires permission auto-accept only after authoritative deletion", "root objective proof gates plan completion and is refreshed for the same implementation", "root-only changed proof gates ordinary completion", "root-only failed proof gates ordinary completion", "root-only none proof gates ordinary completion", "root-only passed proof gates ordinary completion", "root-only pending proof gates ordinary completion", "root-only pending verification is freshly rechecked for the same objective before completion", "root-only skipped proof gates ordinary completion", "root-only stale proof gates ordinary completion", "root-only unknown proof gates ordinary completion", "routes Cursor execution-worktree events through the session's logical directory mapping", "saves a completed background plan before its PlanCard mounts", "settles stale terminal attention for a resumed root and its loaded descendants", "successful child completion waits for descendants and resolves only that child's error", "treats empty session snapshots as authoritative while replaying concurrent lifecycle events", "waits for authoritative idle before marking a completed Cursor plan proposed", "waits out a transient settlement refusal and saves on the next authoritative idle transition"], "flag": "port-no-line", "family": "projects-store", "reason": "since package C25 maps the projects store, this file records it too: the test calls a port of the store itself (the directory store, the session UI store, the API client or settings persistence: the module under test or a fixture it drives directly) while the projects store has no step in the case; the stack cannot tell that from a closure of the family whose frame a tail call removed (package C25)"}
+    {"file": "packages/ui/src/sync/sync-context.plan-lifecycle.test.ts", "tests": ["a canonical Plan retry supersedes its prior auth failure while preserving a current failure", "a confirmed incomplete check waits for verification events instead of retry polling", "a failed managed verification snapshot recovers on the same bounded retry path", "a forged or old continuation cannot complete another objective", "a plan whose run never settles fails with Retry once its schedule is spent", "a terminal settlement refusal fails at once, with no retries", "a waiting plan is saved again on its own schedule, with no new events", "acknowledging the parent scope retires a child's failed completion proof", "acknowledgment during a queued retry's initial yield cannot recreate its wait", "an outstanding root proof never blocks or completes a newer human turn", "applies an older meaningful title projection without rolling newer session fields back", "authoritatively refreshes a pending background plan on idle without opening the session", "automatic proof retries exhaust, then foreground retries the retained failure once", "cancels late plan lifecycle restoration for a deleted session", "cancels pending normal completion when a new busy turn starts before settlement", "canonical session idle retires stale streaming ownership without opening the chat", "clears completed plan attention when authoritative busy starts", "clears normal completion attention when authoritative busy starts", "clears only the currently selected session when authoritative deletion arrives", "clears only the deleted session from persisted context state", "clears only the deleted session's persisted queued prompts", "clears per-session selections when an authoritative delete event lands", "deduplicates background completion materialization across idle event variants", "deduplicates repeated part update completion notifications for the same message", "defers completion while a managed child runs and re-detects after the idle snapshot settles it", "deletes a session from every initialized child store despite a wrong event directory", "does not create a green indicator from an unread completion notification alone", "does not mark proposed when the busy Cursor plan turn is not complete", "does not materialize or create unread completion for the viewed session on idle", "does not record normal completion from a finalized tool row before the final assistant summary", "does not record normal completion while a completed assistant still has running patch work", "does not record stale completion when part update finalizes a different message", "does not restore deleted messages from late snapshot materialization", "does not restore deleted messages from late unexpected-abort reconciliation", "does not resurrect a deleted session from late blocking-request materialization", "does not settle or mark implemented plan completed while implementation tool work is running", "does not settle or record completion for an intermediate tool-calls assistant turn", "does not show a completion indicator for the viewed active session", "does not show externally viewed normal turn completion indicator", "does not supersede errors after child-permission", "does not supersede errors after child-question", "does not supersede errors after deleted", "does not supersede errors after failure", "does not supersede errors after host-recovery", "does not supersede errors after manual-stop", "does not supersede errors after new-user", "does not supersede errors after provider-recovery", "does not supersede errors after working-child", "drops a stale session update before allocating replacement store branches", "explicit Standard Preview absence permits ordinary completion; unknown capability does not", "failed background proof retries without opening the chat (plan=false)", "failed background proof retries without opening the chat (plan=true)", "force-refreshes and retires a stale persisted proposal during directory bootstrap", "forwards canonical saved-plan revisions without allocating a directory store", "ingests focused-window Plan Ready events before native notification gating", "keeps a delayed finalization tail active until authoritative idle", "keeps an unguarded provider retry authoritative at the sync event boundary", "keeps busy status when a terminal assistant message lands", "keeps plan implementation active through final parts until authoritative idle", "late proof cannot restore unread completion after busy", "late proof cannot restore unread completion after deleted", "late proof cannot restore unread completion after disposed", "late proof cannot restore unread completion after external-view", "late proof cannot restore unread completion after new-user", "late proof cannot restore unread completion after opened", "late proof cannot restore unread completion after question", "lets an event older by updated advance lifecycle facts in the store and snapshot replay", "manual abort suppresses matching ordinary turn completion and notifications only for that message", "manual abort suppresses matching plan completion and notifications", "marks implemented plan completed and records unread completion from part update", "marks implemented plan completed from part update without session id", "marks sessionPlanIndicator proposed when structured plan text arrives via delta on an idle session", "marks structured fallback implemented plan completed without a generic green completion blink", "marks viewed implemented plan completed without recording unread notification", "materializes a stale ordinary background session on idle and clears green when opened", "materializes an implementing background plan on idle and shows plan completed", "mirrors inactive-directory session lifecycle without allocating a child store", "normal success supersedes root and child errors without opening the task", "older part cannot supersede background completion proof (plan=false)", "older part cannot supersede background completion proof (plan=true)", "overlapping final proof responses cannot overwrite completion (newerFirst=false)", "overlapping final proof responses cannot overwrite completion (newerFirst=true)", "owned managed continuation uses the canonical objective for completion", "owned native continuation uses the canonical objective for completion", "owned shell continuation uses the canonical objective for completion", "owned todo continuation uses the canonical objective for completion", "owned verification continuation uses the canonical objective for completion", "plan completion requires its implementation objective and owned cancelled turn", "plan completion requires its implementation objective and owned direct turn", "plan completion requires its implementation objective and owned synthetic turn", "plan completion requires its implementation objective and owned wrong-parent turn", "plan success supersedes root and child errors without opening the task", "preserves a persisted proposal when authoritative bootstrap validation fails", "preserves a projected title when a concurrent canonical snapshot still has a placeholder", "preserves completion notification and settlement when a session is archived", "preserves implementing plan indicator when implementation turn retries", "preserves proposed plan indicator when a stale busy status arrives", "preserves proposed plan indicator when a stale retry status arrives", "preserves session UI ownership when a session is archived", "preserves the status map when terminal assistant metadata lands", "projects a remote implementation marker into the exact plan card state", "projects completed file tools into the session attribution store", "reconciles the implementation when its marker part arrives before the user message", "records unread completion when a background normal turn completes via part update", "records unread completion when an orchestrator turn ends with blocked todos left open", "removes only the deleted session's persisted composer text and mentions", "renders plan-ready yellow only after part, message, and authoritative idle updates settle the plan", "requires current verification evidence despite completed child execution and confident final prose", "restores a persisted proposed plan indicator from authoritative materialized messages", "restores the saved plan pointer without mounting the chat after a reload", "restores unread background completion only after authoritative message materialization", "retires an exact abort-retry guard only on permanent deletion", "retires exact session UI ownership when authoritative deletion arrives", "retires notifications and pending completion settlement only after authoritative deletion", "retires permission auto-accept only after authoritative deletion", "root objective proof gates plan completion and is refreshed for the same implementation", "root-only changed proof gates ordinary completion", "root-only failed proof gates ordinary completion", "root-only none proof gates ordinary completion", "root-only passed proof gates ordinary completion", "root-only pending proof gates ordinary completion", "root-only pending verification is freshly rechecked for the same objective before completion", "root-only skipped proof gates ordinary completion", "root-only stale proof gates ordinary completion", "root-only unknown proof gates ordinary completion", "routes Cursor execution-worktree events through the session's logical directory mapping", "saves a completed background plan before its PlanCard mounts", "settles stale terminal attention for a resumed root and its loaded descendants", "successful child completion waits for descendants and resolves only that child's error", "treats empty session snapshots as authoritative while replaying concurrent lifecycle events", "waits for authoritative idle before marking a completed Cursor plan proposed", "waits out a transient settlement refusal and saves on the next authoritative idle transition"], "flag": "port-no-line", "family": "projects-store", "reason": "since package C25 maps the projects store, this file records it too: the test calls a port of the store itself (the directory store, the session UI store, the API client or settings persistence: the module under test or a fixture it drives directly) while the projects store has no step in the case; the stack cannot tell that from a closure of the family whose frame a tail call removed (package C25)"},
+    {
+      "file": "packages/ui/src/components/chat/ManagedTaskActivity.mounted.test.tsx",
+      "test": "authentication failure before the first assistant part replaces startup with actionable Model Recovery",
+      "flag": "accessor",
+      "family": "managed-orchestration-store",
+      "reason": "a value the case carries has an accessor property (a DOM object of the mounted component), and the recorder never calls a getter, so the case cannot carry the value (design §2.7); the file records this family since package C26 mapped the managed orchestration store, which the components and modules this file loads import"
+    },
+    {
+      "file": "packages/ui/src/components/chat/ManagedTaskActivity.mounted.test.tsx",
+      "tests": [
+        "a renewed Designer completes without remounting while its sibling keeps running",
+        "authentication failure before the first assistant part replaces startup with actionable Model Recovery",
+        "first Claude activity reaches the subscribed card and child copy before a blocked transcript completes",
+        "real scheduler abandonment clears Model Recovery without remounting and stale events cannot restore it"
+      ],
+      "flag": "global-defined:document",
+      "family": "managed-orchestration-store",
+      "reason": "the test's DOM setup defines document and window as data properties the recorder did not wrap, so what engine code does through them is not recorded; package C0f records reads of these globals and their members when a test assigns them, not when it defines them, so recording them needs the test to assign them (a tests-only change); the file records this family since package C26 mapped the managed orchestration store, which the components and modules this file loads import"
+    },
+    {
+      "file": "packages/ui/src/components/chat/ManagedTaskActivity.mounted.test.tsx",
+      "tests": [
+        "a renewed Designer completes without remounting while its sibling keeps running",
+        "authentication failure before the first assistant part replaces startup with actionable Model Recovery",
+        "first Claude activity reaches the subscribed card and child copy before a blocked transcript completes",
+        "real scheduler abandonment clears Model Recovery without remounting and stale events cannot restore it"
+      ],
+      "flag": "global-defined:window",
+      "family": "managed-orchestration-store",
+      "reason": "the test's DOM setup defines document and window as data properties the recorder did not wrap, so what engine code does through them is not recorded; package C0f records reads of these globals and their members when a test assigns them, not when it defines them, so recording them needs the test to assign them (a tests-only change); the file records this family since package C26 mapped the managed orchestration store, which the components and modules this file loads import"
+    },
+    {
+      "file": "packages/ui/src/components/chat/ManagedTaskActivity.mounted.test.tsx",
+      "tests": [
+        "a renewed Designer completes without remounting while its sibling keeps running",
+        "authentication failure before the first assistant part replaces startup with actionable Model Recovery",
+        "first Claude activity reaches the subscribed card and child copy before a blocked transcript completes",
+        "real scheduler abandonment clears Model Recovery without remounting and stale events cannot restore it"
+      ],
+      "flag": "handed-out-touched",
+      "family": "managed-orchestration-store",
+      "reason": "the mounted component (code no family maps: the managed task row, activity and readiness components and their hooks) calls the actions of the module store the test seeded, or subscribes to it, so whether those calls changed the store is not recorded; mapping the components records them as their steps (package C26)"
+    },
+    {
+      "file": "packages/ui/src/components/chat/ManagedTaskActivity.mounted.test.tsx",
+      "test": "hooks after 0 tests",
+      "flag": "outside-chain",
+      "family": "managed-orchestration-store",
+      "reason": "while the test file loads (the hooks before its first test), engine code runs with no case open: the managed orchestration store's module loads (its own store is made with the orchestration API) together with the modules that import it, so what runs is no step of any input (package C26)"
+    },
+    {
+      "file": "packages/ui/src/components/chat/ManagedTaskActivity.mounted.test.tsx",
+      "test": "hooks after 0 tests",
+      "flag": "outside-chain",
+      "family": "primary-recovery-store",
+      "reason": "while the test file loads (the hooks before its first test), engine code runs with no case open: usePrimaryRecoveryStore's module loads (its zod schemas and the store are built) together with the modules that import it, so what runs is no step of any input (package C14); the file records this family since package C26 mapped the managed orchestration store, which the components and modules this file loads import"
+    },
+    {
+      "file": "packages/ui/src/components/chat/ManagedTaskCompactionContinuity.test.tsx",
+      "tests": [
+        "aligns the wrapper with the mobile message column only on mobile",
+        "renders nothing when no task needs carrying over",
+        "renders the pre-compaction running task inside the compaction continuity wrapper"
+      ],
+      "flag": "global-defined:document",
+      "family": "managed-orchestration-store",
+      "reason": "the test's DOM setup defines document and window as data properties the recorder did not wrap, so what engine code does through them is not recorded; package C0f records reads of these globals and their members when a test assigns them, not when it defines them, so recording them needs the test to assign them (a tests-only change); the file records this family since package C26 mapped the managed orchestration store, which the components and modules this file loads import"
+    },
+    {
+      "file": "packages/ui/src/components/chat/ManagedTaskCompactionContinuity.test.tsx",
+      "tests": [
+        "aligns the wrapper with the mobile message column only on mobile",
+        "renders nothing when no task needs carrying over",
+        "renders the pre-compaction running task inside the compaction continuity wrapper"
+      ],
+      "flag": "global-defined:window",
+      "family": "managed-orchestration-store",
+      "reason": "the test's DOM setup defines document and window as data properties the recorder did not wrap, so what engine code does through them is not recorded; package C0f records reads of these globals and their members when a test assigns them, not when it defines them, so recording them needs the test to assign them (a tests-only change); the file records this family since package C26 mapped the managed orchestration store, which the components and modules this file loads import"
+    },
+    {
+      "file": "packages/ui/src/components/chat/ManagedTaskCompactionContinuity.test.tsx",
+      "test": "hooks after 0 tests",
+      "flag": "outside-chain",
+      "family": "primary-recovery-store",
+      "reason": "while the test file loads (the hooks before its first test), engine code runs with no case open: usePrimaryRecoveryStore's module loads (its zod schemas and the store are built) together with the modules that import it, so what runs is no step of any input (package C14); the file records this family since package C26 mapped the managed orchestration store, which the components and modules this file loads import"
+    },
+    {
+      "file": "packages/ui/src/components/chat/ManagedTaskReadiness.test.tsx",
+      "tests": [
+        "bounds title recovery, shows exhaustion, and clears the warning when a late title arrives",
+        "deduplicates a failed child start when pending and authoritative identities overlap",
+        "keeps the implementation statement visible while task-first title delivery hides the entire card",
+        "reconciles title-first delivery, pending calls and renames without duplicate rows",
+        "reveals parallel children independently and recovers persisted fallbacks on remount",
+        "shows a rejected start outside a hidden card"
+      ],
+      "flag": "global-defined:document",
+      "family": "managed-orchestration-store",
+      "reason": "the test's DOM setup defines document and window as data properties the recorder did not wrap, so what engine code does through them is not recorded; package C0f records reads of these globals and their members when a test assigns them, not when it defines them, so recording them needs the test to assign them (a tests-only change); the file records this family since package C26 mapped the managed orchestration store, which the components and modules this file loads import"
+    },
+    {
+      "file": "packages/ui/src/components/chat/ManagedTaskReadiness.test.tsx",
+      "tests": [
+        "bounds title recovery, shows exhaustion, and clears the warning when a late title arrives",
+        "deduplicates a failed child start when pending and authoritative identities overlap",
+        "keeps the implementation statement visible while task-first title delivery hides the entire card",
+        "reconciles title-first delivery, pending calls and renames without duplicate rows",
+        "reveals parallel children independently and recovers persisted fallbacks on remount",
+        "shows a rejected start outside a hidden card"
+      ],
+      "flag": "global-defined:window",
+      "family": "managed-orchestration-store",
+      "reason": "the test's DOM setup defines document and window as data properties the recorder did not wrap, so what engine code does through them is not recorded; package C0f records reads of these globals and their members when a test assigns them, not when it defines them, so recording them needs the test to assign them (a tests-only change); the file records this family since package C26 mapped the managed orchestration store, which the components and modules this file loads import"
+    },
+    {
+      "file": "packages/ui/src/components/chat/ManagedTaskReadiness.test.tsx",
+      "tests": [
+        "bounds title recovery, shows exhaustion, and clears the warning when a late title arrives",
+        "deduplicates a failed child start when pending and authoritative identities overlap",
+        "keeps the implementation statement visible while task-first title delivery hides the entire card",
+        "reconciles title-first delivery, pending calls and renames without duplicate rows",
+        "reveals parallel children independently and recovers persisted fallbacks on remount",
+        "shows a rejected start outside a hidden card"
+      ],
+      "flag": "handed-out-touched",
+      "family": "managed-orchestration-store",
+      "reason": "the mounted component (code no family maps: the managed task row, activity and readiness components and their hooks) calls the actions of the module store the test seeded, or subscribes to it, so whether those calls changed the store is not recorded; mapping the components records them as their steps (package C26)"
+    },
+    {
+      "file": "packages/ui/src/components/chat/ManagedTaskReadiness.test.tsx",
+      "tests": [
+        "bounds title recovery, shows exhaustion, and clears the warning when a late title arrives",
+        "reveals parallel children independently and recovers persisted fallbacks on remount"
+      ],
+      "flag": "outside-chain",
+      "family": "managed-orchestration-store",
+      "reason": "this family's code runs with no step open: a selector or action of the module store reached by the mounted component (code no family maps), or the continuation of a call it made (after an await or on a timer, once the passed-through call had returned); mapping the caller records it as that caller's step (package C26)"
+    },
+    {
+      "file": "packages/ui/src/components/chat/ManagedTaskRow.test.tsx",
+      "test": "a historical failed dispatch renders its retained sixth attempt after original and intermediate tasks are pruned",
+      "flag": "global-defined:document",
+      "family": "managed-orchestration-store",
+      "reason": "the test's DOM setup defines document and window as data properties the recorder did not wrap, so what engine code does through them is not recorded; package C0f records reads of these globals and their members when a test assigns them, not when it defines them, so recording them needs the test to assign them (a tests-only change); the file records this family since package C26 mapped the managed orchestration store, which the components and modules this file loads import"
+    },
+    {
+      "file": "packages/ui/src/components/chat/ManagedTaskRow.test.tsx",
+      "test": "a historical failed dispatch renders its retained sixth attempt after original and intermediate tasks are pruned",
+      "flag": "global-defined:window",
+      "family": "managed-orchestration-store",
+      "reason": "the test's DOM setup defines document and window as data properties the recorder did not wrap, so what engine code does through them is not recorded; package C0f records reads of these globals and their members when a test assigns them, not when it defines them, so recording them needs the test to assign them (a tests-only change); the file records this family since package C26 mapped the managed orchestration store, which the components and modules this file loads import"
+    },
+    {
+      "file": "packages/ui/src/components/chat/ManagedTaskRow.test.tsx",
+      "tests": [
+        "a historical failed dispatch renders its retained sixth attempt after original and intermediate tasks are pruned",
+        "renders the auto-resume box from the envelope and toggles it through the store",
+        "routes recovery controls to the latest failed attempt from an older dispatch row"
+      ],
+      "flag": "handed-out-touched",
+      "family": "managed-orchestration-store",
+      "reason": "the mounted component (code no family maps: the managed task row, activity and readiness components and their hooks) calls the actions of the module store the test seeded, or subscribes to it, so whether those calls changed the store is not recorded; mapping the components records them as their steps (package C26)"
+    },
+    {
+      "file": "packages/ui/src/components/chat/ManagedTaskRow.test.tsx",
+      "test": "hooks after 0 tests",
+      "flag": "outside-chain",
+      "family": "primary-recovery-store",
+      "reason": "while the test file loads (the hooks before its first test), engine code runs with no case open: usePrimaryRecoveryStore's module loads (its zod schemas and the store are built) together with the modules that import it, so what runs is no step of any input (package C14); the file records this family since package C26 mapped the managed orchestration store, which the components and modules this file loads import"
+    },
+    {
+      "file": "packages/ui/src/components/chat/StatusRowContainer.runtime-health.test.tsx",
+      "test": "native failure replaces stale managed activity even while SSE is connected, and recovery restores authoritative status",
+      "flag": "accessor",
+      "family": "managed-orchestration-store",
+      "reason": "a value the case carries has an accessor property (a DOM object of the mounted component), and the recorder never calls a getter, so the case cannot carry the value (design §2.7); the file records this family since package C26 mapped the managed orchestration store, which the components and modules this file loads import"
+    },
+    {
+      "file": "packages/ui/src/components/chat/StatusRowContainer.runtime-health.test.tsx",
+      "test": "native failure replaces stale managed activity even while SSE is connected, and recovery restores authoritative status",
+      "flag": "accessor",
+      "family": "permission-store",
+      "reason": "a value the case carries has an accessor property (a DOM object of the mounted component), and the recorder never calls a getter, so the case cannot carry the value (design §2.7); the file records this family since package C26 mapped the managed orchestration store, which the components and modules this file loads import"
+    },
+    {
+      "file": "packages/ui/src/components/chat/StatusRowContainer.runtime-health.test.tsx",
+      "test": "native failure replaces stale managed activity even while SSE is connected, and recovery restores authoritative status",
+      "flag": "accessor",
+      "family": "projects-store",
+      "reason": "a value the case carries has an accessor property (a DOM object of the mounted component), and the recorder never calls a getter, so the case cannot carry the value (design §2.7); the file records this family since package C26 mapped the managed orchestration store, which the components and modules this file loads import"
+    },
+    {
+      "file": "packages/ui/src/components/chat/StatusRowContainer.runtime-health.test.tsx",
+      "test": "native failure replaces stale managed activity even while SSE is connected, and recovery restores authoritative status",
+      "flag": "accessor",
+      "family": "session-tree-changes-store",
+      "reason": "a value the case carries has an accessor property (a DOM object of the mounted component), and the recorder never calls a getter, so the case cannot carry the value (design §2.7); the file records this family since package C26 mapped the managed orchestration store, which the components and modules this file loads import"
+    },
+    {
+      "file": "packages/ui/src/components/chat/StatusRowContainer.runtime-health.test.tsx",
+      "test": "native failure replaces stale managed activity even while SSE is connected, and recovery restores authoritative status",
+      "flag": "global-defined:document",
+      "family": "managed-orchestration-store",
+      "reason": "the test's DOM setup defines document and window as data properties the recorder did not wrap, so what engine code does through them is not recorded; package C0f records reads of these globals and their members when a test assigns them, not when it defines them, so recording them needs the test to assign them (a tests-only change); the file records this family since package C26 mapped the managed orchestration store, which the components and modules this file loads import"
+    },
+    {
+      "file": "packages/ui/src/components/chat/StatusRowContainer.runtime-health.test.tsx",
+      "test": "native failure replaces stale managed activity even while SSE is connected, and recovery restores authoritative status",
+      "flag": "global-defined:document",
+      "family": "permission-store",
+      "reason": "the test's DOM setup defines document and window as data properties the recorder did not wrap, so what engine code does through them is not recorded; package C0f records reads of these globals and their members when a test assigns them, not when it defines them, so recording them needs the test to assign them (a tests-only change); the file records this family since package C26 mapped the managed orchestration store, which the components and modules this file loads import"
+    },
+    {
+      "file": "packages/ui/src/components/chat/StatusRowContainer.runtime-health.test.tsx",
+      "test": "native failure replaces stale managed activity even while SSE is connected, and recovery restores authoritative status",
+      "flag": "global-defined:document",
+      "family": "projects-store",
+      "reason": "the test's DOM setup defines document and window as data properties the recorder did not wrap, so what engine code does through them is not recorded; package C0f records reads of these globals and their members when a test assigns them, not when it defines them, so recording them needs the test to assign them (a tests-only change); the file records this family since package C26 mapped the managed orchestration store, which the components and modules this file loads import"
+    },
+    {
+      "file": "packages/ui/src/components/chat/StatusRowContainer.runtime-health.test.tsx",
+      "test": "native failure replaces stale managed activity even while SSE is connected, and recovery restores authoritative status",
+      "flag": "global-defined:document",
+      "family": "session-tree-changes-store",
+      "reason": "the test's DOM setup defines document and window as data properties the recorder did not wrap, so what engine code does through them is not recorded; package C0f records reads of these globals and their members when a test assigns them, not when it defines them, so recording them needs the test to assign them (a tests-only change); the file records this family since package C26 mapped the managed orchestration store, which the components and modules this file loads import"
+    },
+    {
+      "file": "packages/ui/src/components/chat/StatusRowContainer.runtime-health.test.tsx",
+      "test": "native failure replaces stale managed activity even while SSE is connected, and recovery restores authoritative status",
+      "flag": "global-defined:window",
+      "family": "managed-orchestration-store",
+      "reason": "the test's DOM setup defines document and window as data properties the recorder did not wrap, so what engine code does through them is not recorded; package C0f records reads of these globals and their members when a test assigns them, not when it defines them, so recording them needs the test to assign them (a tests-only change); the file records this family since package C26 mapped the managed orchestration store, which the components and modules this file loads import"
+    },
+    {
+      "file": "packages/ui/src/components/chat/StatusRowContainer.runtime-health.test.tsx",
+      "test": "native failure replaces stale managed activity even while SSE is connected, and recovery restores authoritative status",
+      "flag": "global-defined:window",
+      "family": "permission-store",
+      "reason": "the test's DOM setup defines document and window as data properties the recorder did not wrap, so what engine code does through them is not recorded; package C0f records reads of these globals and their members when a test assigns them, not when it defines them, so recording them needs the test to assign them (a tests-only change); the file records this family since package C26 mapped the managed orchestration store, which the components and modules this file loads import"
+    },
+    {
+      "file": "packages/ui/src/components/chat/StatusRowContainer.runtime-health.test.tsx",
+      "test": "native failure replaces stale managed activity even while SSE is connected, and recovery restores authoritative status",
+      "flag": "global-defined:window",
+      "family": "projects-store",
+      "reason": "the test's DOM setup defines document and window as data properties the recorder did not wrap, so what engine code does through them is not recorded; package C0f records reads of these globals and their members when a test assigns them, not when it defines them, so recording them needs the test to assign them (a tests-only change); the file records this family since package C26 mapped the managed orchestration store, which the components and modules this file loads import"
+    },
+    {
+      "file": "packages/ui/src/components/chat/StatusRowContainer.runtime-health.test.tsx",
+      "test": "native failure replaces stale managed activity even while SSE is connected, and recovery restores authoritative status",
+      "flag": "global-defined:window",
+      "family": "session-tree-changes-store",
+      "reason": "the test's DOM setup defines document and window as data properties the recorder did not wrap, so what engine code does through them is not recorded; package C0f records reads of these globals and their members when a test assigns them, not when it defines them, so recording them needs the test to assign them (a tests-only change); the file records this family since package C26 mapped the managed orchestration store, which the components and modules this file loads import"
+    },
+    {
+      "file": "packages/ui/src/components/chat/StatusRowContainer.runtime-health.test.tsx",
+      "test": "hooks after 0 tests",
+      "flag": "outside-chain",
+      "family": "primary-recovery-store",
+      "reason": "while the test file loads (the hooks before its first test), engine code runs with no case open: usePrimaryRecoveryStore's module loads (its zod schemas and the store are built) together with the modules that import it, so what runs is no step of any input (package C14); the file records this family since package C26 mapped the managed orchestration store, which the components and modules this file loads import"
+    },
+    {
+      "file": "packages/ui/src/components/chat/StatusRowContainer.runtime-health.test.tsx",
+      "test": "native failure replaces stale managed activity even while SSE is connected, and recovery restores authoritative status",
+      "flag": "port-no-line",
+      "family": "permission-store",
+      "reason": "since package C23 maps the permission store, this file records it too: the test calls one of the store's ports itself (the session UI store, the sync refs getAllSyncSessions or getSyncChildStores, the API client opencodeClient, session-actions' respondToPermission, the safe storage or the session event bus: the module under test or a fixture these session tests drive directly) while the permission store has no step in the case; the stack cannot tell that from a closure of the family whose frame a tail call removed (package C23); the file records this family since package C26 mapped the managed orchestration store, which the components and modules this file loads import"
+    },
+    {
+      "file": "packages/ui/src/components/chat/StatusRowContainer.runtime-health.test.tsx",
+      "test": "native failure replaces stale managed activity even while SSE is connected, and recovery restores authoritative status",
+      "flag": "port-no-line",
+      "family": "projects-store",
+      "reason": "since package C25 maps the projects store, this file records it too: the test calls a port of the store itself (the directory store, the session UI store, the API client or settings persistence: the module under test or a fixture it drives directly) while the projects store has no step in the case; the stack cannot tell that from a closure of the family whose frame a tail call removed (package C25); the file records this family since package C26 mapped the managed orchestration store, which the components and modules this file loads import"
+    },
+    {
+      "file": "packages/ui/src/stores/useManagedOrchestrationStore.test.ts",
+      "tests": [
+        "keeps task state authoritative during duplicate cancellation",
+        "one queued recovery keeps its selection/key until ready and can be cancelled without a POST",
+        "setAutoResume posts the toggle, holds a pending action, and upserts the returned envelope"
+      ],
+      "flag": "interleaved",
+      "family": "managed-orchestration-store",
+      "reason": "the test holds the API answer open with a promise it resolves itself and calls the action again (or cancels the queued recovery) while the first call still runs: the continuations of two inputs interleave in one microtask drain, so which input an effect belongs to is decided by microtask order; the characterization file covers the same actions one at a time (package C26, decision CD5)"
+    },
+    {
+      "file": "packages/ui/src/stores/useManagedOrchestrationStore.test.ts",
+      "test": "one queued recovery keeps its selection/key until ready and can be cancelled without a POST",
+      "flag": "released",
+      "family": "managed-orchestration-store",
+      "reason": "the test resolves the promise that releases the queued recovery's wait for live events itself (test code), which is no input of the family (package C26)"
+    },
+    {
+      "file": "packages/ui/src/sync/session-actions.test.ts",
+      "tests": [
+        "issues parent abort immediately but confirms only after managed subtask cancellation",
+        "reports a partial stop when the task store retains a cancellation error"
+      ],
+      "flag": "state-moved",
+      "family": "managed-orchestration-store",
+      "reason": "code that is no step of this family changes its state while the test runs: engine code no family maps yet (the session UI store, sync context, session actions, the config and agents stores, the message loader, components) calls one of its entries and leaves the state changed (a call that only reads does not flag the case, C0e fix round), another family's chain inlines one and changes it, its store notifies while none of its steps runs, or a timer an earlier case left changes it when it fires; a replay cannot reproduce the steps after that; mapping that code (C1 and after) makes those calls steps (package C0e)"
+    },
+    {
+      "file": "packages/ui/src/sync/session-actions.test.ts",
+      "test": "retries a transient OpenCode restart response before failing chat creation",
+      "flag": "timer-owner-unknown",
+      "family": "managed-orchestration-store",
+      "reason": "a timer set by code with no known case (a job of a call engine code no family maps made) moved this case's clock when it fired, so the time the case saw may depend on load (C0c2)"
+    },
+    {
+      "file": "packages/ui/src/sync/sync-context.plan-lifecycle.test.ts",
+      "tests": [
+        "a failed managed verification snapshot recovers on the same bounded retry path",
+        "defers completion while a managed child runs and re-detects after the idle snapshot settles it",
+        "requires current verification evidence despite completed child execution and confident final prose"
+      ],
+      "flag": "state-moved",
+      "family": "managed-orchestration-store",
+      "reason": "code that is no step of this family changes its state while the test runs: engine code no family maps yet (the session UI store, sync context, session actions, the config and agents stores, the message loader, components) calls one of its entries and leaves the state changed (a call that only reads does not flag the case, C0e fix round), another family's chain inlines one and changes it, its store notifies while none of its steps runs, or a timer an earlier case left changes it when it fires; a replay cannot reproduce the steps after that; mapping that code (C1 and after) makes those calls steps (package C0e)"
+    }
   ],
   "excludedFiles": [
     {

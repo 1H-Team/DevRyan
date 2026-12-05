@@ -63,6 +63,9 @@
 //! whose sleep is a timer; a refresh queue whose `.finally` is an engine-dependent site).
 //! Package C25 adds `projects-store` (the numeric, case-blind collator of `js::collation`; an updater the module hands
 //! another store's `setState`, which that store calls back inside the call; a `queueMicrotask` job).
+//! Package C26 adds `managed-orchestration-store` (a factory of zustand stores beside the module's own, each with its
+//! own closure state and injected API; a namespace export of selector factories; calls back into the store from inside
+//! its port calls; the root collation of `js::collation` for task ids).
 
 pub mod abort_guard;
 pub mod actionable_plan;
@@ -86,6 +89,7 @@ pub mod input_store;
 pub mod integration_ui_events;
 pub mod live_aggregate;
 pub mod long_running_tool_recovery;
+pub mod managed_orchestration_store;
 pub mod materialization;
 pub mod message_fetch;
 pub mod message_order;
@@ -883,6 +887,15 @@ pub const FAMILIES: &[Family] = &[
         projects_store::BINDINGS,
         projects_store::instance,
     ),
+    Family {
+        name: "managed-orchestration-store",
+        exports: &["useManagedOrchestrationStore", "createManagedOrchestrationStore"],
+        make: Make::Stateful(managed_orchestration_store::instance),
+        ports: managed_orchestration_store::PORTS,
+        module_state: managed_orchestration_store::BINDINGS,
+        injected: managed_orchestration_store::INJECTED,
+        store: Some("useManagedOrchestrationStore"),
+    },
     Family {
         name: "transient-recovery",
         exports: transient_recovery::EXPORTS,

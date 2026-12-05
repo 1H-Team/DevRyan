@@ -340,8 +340,9 @@ impl Engine {
 }
 
 /// The engine-dependent sites (decision CD6): every place the engines take a different number of jobs, by an id the
-/// call names (`finally_by_engine`) and the TypeScript it ports. Only these read the engine setting; any further
-/// difference found goes on this list the same way. packages/native/DOCUMENTATION.md lists the same sites.
+/// call names (`finally_by_engine`) and the TypeScript it ports. Only these and one message read the engine setting
+/// (the default abort reason's text, `signal::abort`, package C26); any further difference in job order found goes on
+/// this list the same way. packages/native/DOCUMENTATION.md lists the same sites.
 pub const ENGINE_DEPENDENT_SITES: &[(&str, &str)] = &[
     (
         "session-history.startMetadata",

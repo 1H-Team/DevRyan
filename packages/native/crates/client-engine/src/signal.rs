@@ -124,10 +124,16 @@ fn fire(ctx: &mut Ctx<'_>, signal: &Obj) -> Js<()> {
 }
 
 /// `controller.abort(reason)` on the controller's signal (DOM "signal abort"): `undefined` becomes a DOMException
-/// `AbortError`; nothing happens to a signal aborted already.
+/// `AbortError`, whose message is the engine's (decision CD6, package C26: V8's "This operation was aborted",
+/// JavaScriptCore's "The operation was aborted.", which a reset or cancelled recovery intent of the managed
+/// orchestration store shows); nothing happens to a signal aborted already.
 pub fn abort(ctx: &mut Ctx<'_>, signal: &Obj, reason: Value) -> Js<()> {
     let reason = if matches!(reason, Value::Undefined) {
-        dom_exception("This operation was aborted", "AbortError")
+        let message = match ctx.jobs().engine {
+            crate::promise::Engine::V8 => "This operation was aborted",
+            crate::promise::Engine::JavaScriptCore => "The operation was aborted.",
+        };
+        dom_exception(message, "AbortError")
     } else {
         reason
     };
