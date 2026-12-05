@@ -471,7 +471,26 @@
         { "export": "buildSessionMessageRecordsSnapshot", "reason": "the message records snapshot a session's subscribers select (the messages before an effective revert, each with its parts or its context-usage parts), the previous snapshot and its records kept while nothing they hold changed" }
       ],
       "partial": { "reason": "the rest of sync-context.tsx (the event application, resync, completion and recovery engine, its 24 module bindings and its React hooks) is unmapped (C27 probe: mapped whole, 166 of its 171 cases are unrecordable, 124 of them port-no-line); its code calling these selectors (the records hooks) is code no family maps" },
-      "note": "The two pure selectors of the sync-context engine (research file 34 §1.7; C27); the rest of the module is unmapped (the C27 report lists what each part needs). Inlined: revert-transactions' getEffectiveSessionRevertMessageID and message-order's messagesBefore (pure). The module-level WeakMap of filtered part arrays is an optimisation keyed by identity: a part array filtered once hands back the same filtered array, so identity in results within a unit depends on it, as for the reducer's memo." }
+      "note": "The two pure selectors of the sync-context engine (research file 34 §1.7; C27); the rest of the module is unmapped (the C27 report lists what each part needs). Inlined: revert-transactions' getEffectiveSessionRevertMessageID and message-order's messagesBefore (pure). The module-level WeakMap of filtered part arrays is an optimisation keyed by identity: a part array filtered once hands back the same filtered array, so identity in results within a unit depends on it, as for the reducer's memo." },
+    { "name": "sync-context-handlers", "module": "../../../packages/ui/src/sync/sync-context.tsx",
+      "entries": [
+        {"export": "getManagedTaskRecoveryRootForIdleEvent", "reason": "the root whose managed tasks an idle event (session.idle, or a session.status of type idle) should refresh: its session id when the caller's predicate says the root has active tasks"},
+        {"export": "handleUserNotificationEvent", "reason": "a devryan:notification event: a plan-ready kind marks the plan proposed in the session UI store, then native delivery is gated (desktop stdout active, hidden-only while focused) and goes to the caller's notify or the registered runtime APIs"},
+        {"export": "createForegroundRecoveryHandlers", "reason": "the visibility-change and window-focus handlers SyncProvider registers: each runs the caller's recovery, the first only while the page is visible"}
+      ],
+      "ports": [
+        {"module": "../../../packages/ui/src/sync/sync-refs.ts", "exports": ["getSessionUIStoreIfInitialized"], "reason": "the session UI store ref (module state of sync-refs, set by the session UI store when it loads): the handler marks a plan proposed through its getState"},
+        {"module": "../../../packages/ui/src/contexts/runtimeAPIRegistry.ts", "exports": ["getRegisteredRuntimeAPIs"], "wrapAnswers": true, "reason": "the runtime APIs the host registered: the default notification delivery calls their notifications.notifyAgentCompletion (wrapped answers, as the provider context usage store lists it)"}
+      ],
+      "injected": [
+        {"entry": "getManagedTaskRecoveryRootForIdleEvent", "arg": 1, "name": "hasActiveTasksForRoot", "reason": "the caller's predicate over the managed orchestration store"},
+        {"entry": "handleUserNotificationEvent", "arg": 1, "key": "isFocused", "name": "isFocused", "reason": "the caller's focus reader (the window's focus by default)"},
+        {"entry": "handleUserNotificationEvent", "arg": 1, "key": "notify", "name": "notify", "reason": "the caller's native delivery (the registered runtime APIs by default)"},
+        {"entry": "createForegroundRecoveryHandlers", "arg": 0, "name": "triggerRecovery", "reason": "the recovery the handlers run"},
+        {"entry": "createForegroundRecoveryHandlers", "arg": 1, "name": "getVisibilityState", "reason": "the caller's visibility reader (the document's by default)"}
+      ],
+      "partial": {"reason": "three stateless handlers of sync-context.tsx (C28); the rest of the module (the event application, resync, completion and recovery engine, its module bindings and its React hooks) is unmapped, as for session-message-records: its code calling these handlers (SyncProvider's effects) is code no family maps"},
+      "note": "The sync-context engine's stateless handlers (research file 34 §1.7; C28). Inlined: the module's own isIdleSessionStatusEvent and getSessionIdFromPayload (pure). The default focus and visibility readers read the global document, a global port." }
   ],
   "globals": { "fetch": { "wrapAnswers": true } }
 }

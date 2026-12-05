@@ -71,6 +71,8 @@
 //! job and poll timers held in a module Map of per-session work that clearing a session cancels).
 //! It also adds `session-message-records`, the two pure selectors of `sync-context.tsx`, a partial family (the rest of
 //! that module is unmapped): a WeakMap of filtered part arrays kept by the array's identity.
+//! Package C28 adds `sync-context-handlers`, three handlers of `sync-context.tsx`, a partial family: two injected
+//! foreground closures it hands out, the notification handler's plan-ready ingestion and delivery gates.
 
 pub mod abort_guard;
 pub mod actionable_plan;
@@ -158,6 +160,7 @@ pub mod store;
 pub mod streaming;
 pub mod subtask_agent;
 pub mod subtask_parent_materialization;
+pub mod sync_context_handlers;
 pub mod synthetic;
 pub mod todos_persist_store;
 pub mod tool_output;
@@ -911,6 +914,15 @@ pub const FAMILIES: &[Family] = &[
         context_store::instance,
     ),
     stateful("session-message-records", session_message_records::EXPORTS, session_message_records::instance),
+    Family {
+        name: "sync-context-handlers",
+        exports: sync_context_handlers::EXPORTS,
+        make: Make::Stateful(sync_context_handlers::instance),
+        ports: sync_context_handlers::PORTS,
+        module_state: &[],
+        injected: sync_context_handlers::INJECTED,
+        store: None,
+    },
     Family {
         name: "transient-recovery",
         exports: transient_recovery::EXPORTS,

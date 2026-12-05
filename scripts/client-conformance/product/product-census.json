@@ -2722,6 +2722,13 @@
       "reason": "while the test file loads (the hooks before its first test), engine code runs with no case open: usePrimaryRecoveryStore's module loads (its zod schemas and the store are built) together with the modules that import it, so what runs is no step of any input (package C14)"
     },
     {
+      "file": "packages/ui/src/sync/sync-context.handlers.characterization.test.ts",
+      "test": "hooks after 0 tests",
+      "flag": "outside-chain",
+      "family": "primary-recovery-store",
+      "reason": "while the test file loads (the hooks before its first test), engine code runs with no case open: usePrimaryRecoveryStore's module loads (its zod schemas and the store are built) together with the modules that import it, so what runs is no step of any input (package C14; this file since package C28)"
+    },
+    {
       "file": "packages/ui/src/sync/sync-context.plan-lifecycle.test.ts",
       "tests": [
         "applies an older meaningful title projection without rolling newer session fields back",

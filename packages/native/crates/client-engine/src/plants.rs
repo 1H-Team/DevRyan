@@ -4913,6 +4913,55 @@ pub const PLANTS: &[Plant] = &[
         "session-message-records",
         "the visible messages are recomputed though the source and the revert are the previous ones",
     ),
+    plant("sch-any-status-idle", "sync-context-handlers", "any session.status event counts as idle"),
+    plant(
+        "sch-active-tasks-unchecked",
+        "sync-context-handlers",
+        "an idle root is returned without active tasks",
+    ),
+    plant("sch-visibility-unchecked", "sync-context-handlers", "a visibility change recovers while hidden"),
+    plant(
+        "sch-focus-checks-visibility",
+        "sync-context-handlers",
+        "a window focus recovers only when visible",
+    ),
+    plant("sch-plan-ids-untrimmed", "sync-context-handlers", "plan-ready ids are not trimmed"),
+    plant(
+        "sch-plan-ready-ignored",
+        "sync-context-handlers",
+        "a plan-ready notification does not mark the plan proposed",
+    ),
+    plant(
+        "sch-plan-source-unchecked",
+        "sync-context-handlers",
+        "a plan is marked proposed without a source message id",
+    ),
+    plant("sch-stdout-gate-off", "sync-context-handlers", "a stdout-active notification is delivered"),
+    plant(
+        "sch-focus-read-only-when-hidden",
+        "sync-context-handlers",
+        "isFocused is called only when the notification requires a hidden window",
+    ),
+    plant(
+        "sch-hidden-gate-off",
+        "sync-context-handlers",
+        "a hidden-only notification is delivered while focused",
+    ),
+    plant(
+        "sch-empty-delivered",
+        "sync-context-handlers",
+        "a notification with neither title nor body is delivered",
+    ),
+    plant(
+        "sch-notify-option-ignored",
+        "sync-context-handlers",
+        "the notify option is ignored for the registered runtime APIs",
+    ),
+    plant(
+        "sch-default-delivery-off",
+        "sync-context-handlers",
+        "without a notify option nothing is delivered",
+    ),
 ];
 
 #[cfg(test)]
@@ -5014,6 +5063,7 @@ mod tests {
         ("managed-orchestration-store", include_str!("families/managed_orchestration_store.rs")),
         ("context-store", include_str!("families/context_store.rs")),
         ("session-message-records", include_str!("families/session_message_records.rs")),
+        ("sync-context-handlers", include_str!("families/sync_context_handlers.rs")),
         ("runner", include_str!("promise.rs")),
         ("runner", include_str!("signal.rs")),
         ("toy-relay", include_str!("toys.rs")),
