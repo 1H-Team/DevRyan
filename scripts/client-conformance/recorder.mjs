@@ -146,6 +146,10 @@ const SetForEach = Set.prototype.forEach;
 const SetDelete = Set.prototype.delete;
 const MapForEach = Map.prototype.forEach;
 const ArrayIsArray = Array.isArray;
+// Package C27: a test that counts the engine's Array.prototype.filter calls (session-message-records) patches it, so
+// the recorder's own filtering while a case runs goes through the method as it was at load.
+const ArrayFilter = Array.prototype.filter;
+const arrayFilter = (list, test) => apply(ArrayFilter, list, [test]);
 const DateGetTime = Date.prototype.getTime;
 const RealDateNow = Date.now;
 const realPerformance = globalThis.performance;
@@ -491,7 +495,7 @@ function watchSignals(family, kase, args) {
 function checkSignals(record) {
   if (!record.signals.length) return;
   if (record.signals.some((signal) => abortedOf(signal) === true)) record.flags.add('signal-aborted');
-  record.signals = record.signals.filter((signal) => abortedOf(signal) !== true);
+  record.signals = arrayFilter(record.signals, (signal) => abortedOf(signal) !== true);
 }
 
 /** Opens a step of `family` in case `owner`; `opener` is the store the input arrives in (re-entrance is `during`). */
@@ -632,7 +636,7 @@ function changedPaths(before, root) {
   const keys = new RealMap();
   const known = new RealMap();
   for (const [where, value] of before) apply(MapSet, known, [pathKey(where, keys), value]);
-  return identityPaths(root).filter(([where, value]) => apply(MapGet, known, [pathKey(where, keys)]) !== value).map(([where]) => where);
+  return arrayFilter(identityPaths(root), ([where, value]) => apply(MapGet, known, [pathKey(where, keys)]) !== value).map(([where]) => where);
 }
 
 // --------------------------------------------------------------- seeded random
@@ -984,7 +988,7 @@ function scheduleRelease(kase) {
   gate.releasing = true;
   apply(realSetImmediate, globalThis, [() => {
     gate.releasing = false;
-    gate.held = gate.held.filter((item) => item.entry.done !== true);
+    gate.held = arrayFilter(gate.held, (item) => item.entry.done !== true);
     gate.held.sort((left, right) => (dueBefore(left.entry, right.entry) ? -1 : dueBefore(right.entry, left.entry) ? 1 : left.order - right.order));
     const held = gate.held.findIndex((item) => kase.endNow !== null || !gateBlocked(gate, item.entry));
     if (held < 0) return;
@@ -999,7 +1003,7 @@ function gateCleared(handle) {
   if (!entry || entry.done) return;
   entry.done = true;
   apply(SetDelete, entry.gate.pending, [entry]);
-  entry.gate.held = entry.gate.held.filter((item) => item.entry !== entry);
+  entry.gate.held = arrayFilter(entry.gate.held, (item) => item.entry !== entry);
   scheduleRelease(entry.case);
 }
 
@@ -2050,8 +2054,8 @@ function familyState(name) {
 /** The identity paths of a family's state below its root (the root is a fresh object at every read). */
 // The root and its `module` member are fresh objects at every read: no identity of the family's.
 const freshPath = (where) => where.length === 0 || (where.length === 1 && where[0] === 'module');
-const statePaths = (name) => identityPaths(familyState(name)).filter(([where]) => !freshPath(where));
-const stateChangesOf = (before, name, state) => changedPaths(before, state).filter((where) => !freshPath(where));
+const statePaths = (name) => arrayFilter(identityPaths(familyState(name)), ([where]) => !freshPath(where));
+const stateChangesOf = (before, name, state) => arrayFilter(changedPaths(before, state), (where) => !freshPath(where));
 /** Before a step's synchronous part: what the family's state is, by identity (null for a family without state). */
 const stateBefore = (family) => (isStateful(family) ? guard('state', () => statePaths(family), null) : null);
 /** After it: the state and the change set, written into the step. */
@@ -3028,7 +3032,7 @@ function closeCase() {
 function finalizeCase(record) {
   const families = {};
   apply(MapForEach, record.families, [(entry, name) => { families[name] = guard('case.write', () => finalizeFamily(record.entryState[name], entry.steps, record.endState[name], record.context, entry.flags, entry.pending), null); }]);
-  const flags = [...record.codec.flags, ...record.flags].filter((flag, index, list) => list.indexOf(flag) === index).sort();
+  const flags = arrayFilter([...record.codec.flags, ...record.flags], (flag, index, list) => list.indexOf(flag) === index).sort();
   // A stateful family whose state code outside its steps changed inside the case cannot be replayed past that point.
   apply(MapForEach, record.families, [(entry, name) => { if (entry.steps.length && apply(SetHas, record.moved, [name])) entry.flags.add('state-moved'); }]);
   // Handed-out engine code of the family called, or a store it handed out written, by code no family maps (noteTouched).
@@ -3136,7 +3140,7 @@ const MODULES = guard('modules', () => moduleDigests(), null);
 
 afterAll(() => {
   guard('case.close', () => { checkGlobals(current); closeCase(); });
-  const kept = closed.filter((entry) => guard('case.write', () => finalizeCase(entry), true));
+  const kept = arrayFilter(closed, (entry) => guard('case.write', () => finalizeCase(entry), true));
   written = true;
   if (!OUT || DISCOVER) return;
   const raw = {
