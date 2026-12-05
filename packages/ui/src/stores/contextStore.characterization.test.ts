@@ -35,7 +35,7 @@ storage.setItem(KEY, JSON.stringify({
   },
   version: 1,
 }))
-const { useContextStore } = await import('./contextStore')
+const { migratePersistedContextUsage, useContextStore } = await import('./contextStore')
 const hydrated = useContextStore.getState()
 const writtenAtLoad = storage.getItem(KEY)
 
@@ -372,5 +372,30 @@ describe('context store characterization (C27)', () => {
     expect(next.currentAgentContext.size).toBe(0)
     expect(next.sessionContextUsage.size).toBe(0)
     expect([...next.sessionAgentEditModes.keys()]).toEqual(['__global__'])
+  })
+  test('migrating a usage drops the legacy totals and gives each related session its active input', () => {
+    const migrated = migratePersistedContextUsage({
+      totalTokens: 50,
+      relatedSubagentTotalTokens: 70,
+      capacityLimit: 0,
+      percentage: 12,
+      relatedSubagentSessions: [
+        { sessionId: 'ses_child_a', totalTokens: 30 },
+        { sessionId: 'ses_child_b', activeInputTokens: 20, totalTokens: 99 },
+        { sessionId: 'ses_child_c' },
+      ],
+    })
+    expect(migrated?.activeInputTokens).toBe(50)
+    expect(migrated?.percentage).toBe(12)
+    expect(migrated?.relatedSubagentSessions).toEqual([
+      { sessionId: 'ses_child_a', activeInputTokens: 30 },
+      { sessionId: 'ses_child_b', activeInputTokens: 20 },
+      { sessionId: 'ses_child_c', activeInputTokens: 0 },
+    ])
+    const record = migrated as unknown as Record<string, unknown>
+    expect('totalTokens' in record).toBe(false)
+    expect('relatedSubagentTotalTokens' in record).toBe(false)
+    expect(migratePersistedContextUsage(null)).toBeNull()
+    expect(migratePersistedContextUsage('usage')).toBeNull()
   })
 })
