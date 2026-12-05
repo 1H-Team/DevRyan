@@ -1316,9 +1316,11 @@ describe('managed orchestration store', () => {
       getSnapshot: async () => emptySnapshot({ tasks: [...tasks].reverse(), resultEnvelopes: envelopes }),
     }) });
     await store.getState().loadSnapshot();
+    // One read of the loaded state for the 2,000 checks (C26: each getState() is a recorded step of 2,000 tasks).
+    const loaded = store.getState();
     for (let child = 0; child < 1_000; child++) {
-      expect(store.getState().latestTaskIdByChildSessionId[`ses_child_${child}`]).toBe(`dvr_task_${child * 2 + 2}`);
-      expect(store.getState().manualRecoveryTaskIdByChildSessionId[`ses_child_${child}`]).toBe(`dvr_task_${child * 2 + 2}`);
+      expect(loaded.latestTaskIdByChildSessionId[`ses_child_${child}`]).toBe(`dvr_task_${child * 2 + 2}`);
+      expect(loaded.manualRecoveryTaskIdByChildSessionId[`ses_child_${child}`]).toBe(`dvr_task_${child * 2 + 2}`);
     }
     const unrelatedRoot = store.getState().taskIdsByRootId.ses_root_1;
     const latestIndex = store.getState().latestTaskIdByChildSessionId;
