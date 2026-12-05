@@ -572,7 +572,7 @@ export const PLANTED = Object.freeze([
   { name: 'c0g-fix-manifest-verdict-always-0', origin: 'C0g fix: S3, the manifest verdict is the exit code', file: 'family-run.mjs', tool: 'family', expect: { check: 'family-out' },
     anchor: 'verdict: { code, failures: failures.length,', replacement: 'verdict: { code: 0, failures: failures.length,' },
   { name: 'c0g-fix-census-items-lose-an-export', origin: 'C0g fix: S3, the census items hold every judged export', file: 'census.mjs', tool: 'family', expect: { check: 'family-out' },
-    anchor: "    const exports = Object.entries(kinds).filter(([name, kind]) => kind !== 'data' && !inline.has(name) && name !== family.state).map(([name]) => name).sort();", replacement: "    const exports = Object.entries(kinds).filter(([name, kind]) => kind !== 'data' && !inline.has(name) && name !== family.state).map(([name]) => name).sort().slice(1);" },
+    anchor: "    const exports = Object.entries(kinds).filter(([name, kind]) => kind !== 'data' && kind !== 'namespace' && !inline.has(name) && name !== family.state).map(([name]) => name).sort();", replacement: "    const exports = Object.entries(kinds).filter(([name, kind]) => kind !== 'data' && kind !== 'namespace' && !inline.has(name) && name !== family.state).map(([name]) => name).sort().slice(1);" },
 ]);
 
 /**
