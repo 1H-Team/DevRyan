@@ -258,4 +258,25 @@ describe('toy timers', () => {
     expect(tallySelectors.itemsOr(tallySelectors.none)(tally.getState())).toEqual(['a', 'b']);
     expect(tallySelectors.logged('tally')(tally.getState())).toBe('selected:tally:2');
   });
+
+  // Package C27: a test that replaces Array.prototype.filter to count the calls (as the message records' test does)
+  // counts the family's own only: the recorder filters through the method it took at load, never the one put in.
+  test('a test that counts Array.prototype.filter calls counts the family\'s own only (package C27)', () => {
+    resetStore();
+    const original = Array.prototype.filter;
+    let calls = 0;
+    let found;
+    let afterSteps;
+    Array.prototype.filter = function filter(...args) { calls += 1; return original.apply(this, args); };
+    try {
+      counterStore.getState().add('ab');
+      counterStore.getState().add('c');
+      afterSteps = calls;
+      found = tallySelectors.matching('a')(counterStore.getState());
+    } finally {
+      Array.prototype.filter = original;
+    }
+    expect(found).toEqual(['ab']);
+    expect([afterSteps, calls]).toEqual([0, 1]);
+  });
 });

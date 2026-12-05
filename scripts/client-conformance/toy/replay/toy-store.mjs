@@ -17,6 +17,7 @@
 // Package C26 adds a namespace of selectors (an object export whose function
 // members are entries) and a tally store it hands out whose state holds an
 // action, given back to a selector between the action's calls.
+// Package C27 adds a selector that filters, for a test that counts the Array.prototype.filter calls.
 // Product code never imports it.
 import { log } from '../toy-log.mjs';
 
@@ -224,4 +225,6 @@ export const tallySelectors = {
   itemsOr: (fallback) => (state) => (state.items.length ? state.items : fallback),
   // A selector that calls the family's port: a namespace left unwrapped runs it as test code, outside any chain.
   logged: (label) => (state) => log('selected', `${label}:${state.items.length}`),
+  // A selector that filters (package C27): the only Array.prototype.filter call of its case, which the test counts.
+  matching: (prefix) => (state) => state.items.filter((item) => item.startsWith(prefix)),
 };

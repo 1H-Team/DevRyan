@@ -78,7 +78,8 @@ export const TOY_CLOSURE_COUNTS = Object.freeze({
   // toy hydrates while it loads from a stored copy (load calls answering it), which its first case's entry state shows.
   // Package C26: a toy store case of a namespace of selectors (each function member an entry) over the store's state, and
   // one over a store the family made, whose state is handed back to a selector between its action's calls.
-  own: { cases: 68, reproduced: 59, different: 1, inconclusive: 0, unrecordable: 8, 'no-reference': 0, 'not-replayable': 0 },
+  // Package C27: a toy store case whose test replaces Array.prototype.filter and counts the calls (the family's own only).
+  own: { cases: 69, reproduced: 60, different: 1, inconclusive: 0, unrecordable: 8, 'no-reference': 0, 'not-replayable': 0 },
 });
 /** Families the toy closure must report as not replayable yet, by name. */
 export const TOY_NOT_REPLAYABLE = Object.freeze(['toy-gate', 'toy-guard', 'toy-sched', 'toy-timers']);
@@ -322,6 +323,9 @@ export const REPLAYER_PLANTS = Object.freeze([
   { name: 'c23-load-answer-stored-copy-dropped', origin: 'C23', file: ET, anchor: "    try { value = rebuild(hasOwn(item, 'throws') ? item.throws : item.answer); } finally { kase = saved; }", replacement: "    try { value = typeof item.answer === 'string' ? null : rebuild(hasOwn(item, 'throws') ? item.throws : item.answer); } finally { kase = saved; }", fails: 'closure', check: 'toy-persisted' },
   { name: 'c26-namespace-entries-unwrapped', origin: 'C26', file: 'recorder.mjs', anchor: "      if (namespaceEntry?.spec.namespace === true && value !== null && typeof value === 'object') return", replacement: '      if (false) return', fails: 'closure', check: 'toy-store' },
   { name: 'c26-handed-back-marked-foreign', origin: 'C26', file: 'recorder.mjs', anchor: '  if (apply(WeakMapHas, rawOf, [value])) return;\n', replacement: '', fails: 'closure', check: 'toy-store' },
+  // Package C27: the recorder's filtering while a case runs goes through Array.prototype.filter as it was at load; a
+  // state path list filtered through the method a test put in is counted by that test (toy-store's filter count).
+  { name: 'c27-state-paths-filter-the-test-method', origin: 'C27', file: 'recorder.mjs', anchor: 'const statePaths = (name) => arrayFilter(identityPaths(familyState(name)), ([where]) => !freshPath(where));', replacement: 'const statePaths = (name) => identityPaths(familyState(name)).filter(([where]) => !freshPath(where));', fails: 'closure', check: 'toy-store' },
   { name: 'ch1-load-port-object-unlisted', origin: 'CH1', file: 'recorder.mjs', anchor: 'answered = portObject(`${name}#load${count}`, result, { families, wrapAnswers }); }', replacement: 'answered = portObject(`${name}#load${count}`, result, { wrapAnswers }); }', fails: 'closure', check: 'toy-loaded' },
 ]);
 /** The replayer plants the per-push self-test runs: those its cheap parts (compare, judge) catch, and one each of the closure and the engines. */
