@@ -4849,6 +4849,70 @@ pub const PLANTS: &[Plant] = &[
         "an undefined variant is stored instead of removed",
     ),
     plant("cs-work-never-released", "context-store", "finished deferred work stays in the module Map"),
+    // Package C27: the sync-context engine's two pure selectors (a partial family).
+    plant(
+        "smr-cache-off",
+        "session-message-records",
+        "a part array is filtered again at every selection, handing back a fresh filtered array",
+    ),
+    plant(
+        "smr-compact-untrimmed",
+        "session-message-records",
+        "a /compact text part with surrounding whitespace is no context-usage part",
+    ),
+    plant(
+        "smr-compaction-dropped",
+        "session-message-records",
+        "a compaction part is no context-usage part",
+    ),
+    plant(
+        "smr-content-ignored",
+        "session-message-records",
+        "a text part's content is never read when its text is no string",
+    ),
+    plant("smr-context-only-ignored", "session-message-records", "contextUsagePartsOnly keeps every part"),
+    plant(
+        "smr-empty-fresh",
+        "session-message-records",
+        "a part array with no context-usage part filters to a fresh empty array, not the module's",
+    ),
+    plant(
+        "smr-previous-parts-ignored",
+        "session-message-records",
+        "a previous selection holding the same parts is not kept",
+    ),
+    plant(
+        "smr-quick-check-off",
+        "session-message-records",
+        "the previous snapshot is never confirmed before building anew",
+    ),
+    plant(
+        "smr-quick-parts-unchecked",
+        "session-message-records",
+        "the quick check keeps the previous snapshot though a record's parts changed",
+    ),
+    plant("smr-records-always-fresh", "session-message-records", "an unchanged record is made anew"),
+    plant(
+        "smr-revert-ignored",
+        "session-message-records",
+        "the messages after an effective revert stay visible",
+    ),
+    plant("smr-session-id-dropped", "session-message-records", "a new snapshot carries no sessionID"),
+    plant(
+        "smr-snapshot-always-fresh",
+        "session-message-records",
+        "a rebuilt snapshot whose records are all the previous ones is not the previous snapshot",
+    ),
+    plant(
+        "smr-suspend-ignored",
+        "session-message-records",
+        "suspendPartUpdates does not keep a record's previous parts",
+    ),
+    plant(
+        "smr-visible-always-fresh",
+        "session-message-records",
+        "the visible messages are recomputed though the source and the revert are the previous ones",
+    ),
 ];
 
 #[cfg(test)]
@@ -4949,6 +5013,7 @@ mod tests {
         ("projects-store", include_str!("families/projects_store.rs")),
         ("managed-orchestration-store", include_str!("families/managed_orchestration_store.rs")),
         ("context-store", include_str!("families/context_store.rs")),
+        ("session-message-records", include_str!("families/session_message_records.rs")),
         ("runner", include_str!("promise.rs")),
         ("runner", include_str!("signal.rs")),
         ("toy-relay", include_str!("toys.rs")),

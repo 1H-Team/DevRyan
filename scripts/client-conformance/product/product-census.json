@@ -443,6 +443,11 @@
       "family": "session-tree-changes-store",
       "export": "SESSION_TREE_CHANGES_DEBOUNCE_MS",
       "reason": "a constant: no entry can exercise it (the module's own uses of it, the default debounce and its restore by setSessionTreeChangesDebounceForTests(null), are judged through the timers they set) (package C21)"
+    },
+    {
+      "family": "session-message-records",
+      "export": "selectContextUsageParts",
+      "reason": "no test calls it: sync-context.tsx calls it itself (buildSessionMessageRecordsSnapshot with contextUsagePartsOnly reaches the module's own binding, not the wrapped export), so its code is judged through that entry's recorded cases (C27)"
     }
   ],
   "eventTypes": [],
@@ -2955,6 +2960,13 @@
     },
     {
       "file": "packages/ui/src/sync/session-message-loader.test.ts",
+      "test": "hooks after 0 tests",
+      "flag": "outside-chain",
+      "family": "primary-recovery-store",
+      "reason": "while the test file loads (the hooks before its first test), engine code runs with no case open: usePrimaryRecoveryStore's module loads (its zod schemas and the store are built) together with the modules that import it, so what runs is no step of any input (package C14)"
+    },
+    {
+      "file": "packages/ui/src/sync/session-message-records.characterization.test.ts",
       "test": "hooks after 0 tests",
       "flag": "outside-chain",
       "family": "primary-recovery-store",

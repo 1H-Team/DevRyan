@@ -464,7 +464,14 @@
       "moduleState": { "bindings": ["deferredContextWorkBySession"], "reason": "the deferred work per session (each a cancelled flag and its timers: the queued usage update and the token poll) lives in a module Map beside the store; clearing a session cancels it" },
       "ports": [
         { "module": "../../../packages/ui/src/stores/utils/safeStorage.ts", "exports": ["getSafeStorage"], "atLoad": true, "reason": "storage (as todos-persist-store): the persist middleware takes the safe storage while the module loads and reads the stored copy from it then (load calls); every set writes the partialized state back (a port call on that storage, an effect of the step). The test's own getSafeStorage() is no use of this family's port" }
-      ] }
+      ] },
+    { "name": "session-message-records", "module": "../../../packages/ui/src/sync/sync-context.tsx",
+      "entries": [
+        { "export": "selectContextUsageParts", "reason": "the context-usage parts of a published part array (step-finish, compaction and a /compact text part), the previous selection kept while it holds the same parts" },
+        { "export": "buildSessionMessageRecordsSnapshot", "reason": "the message records snapshot a session's subscribers select (the messages before an effective revert, each with its parts or its context-usage parts), the previous snapshot and its records kept while nothing they hold changed" }
+      ],
+      "partial": { "reason": "the rest of sync-context.tsx (the event application, resync, completion and recovery engine, its 24 module bindings and its React hooks) is unmapped (C27 probe: mapped whole, 166 of its 171 cases are unrecordable, 124 of them port-no-line); its code calling these selectors (the records hooks) is code no family maps" },
+      "note": "The two pure selectors of the sync-context engine (research file 34 §1.7; C27); the rest of the module is unmapped (the C27 report lists what each part needs). Inlined: revert-transactions' getEffectiveSessionRevertMessageID and message-order's messagesBefore (pure). The module-level WeakMap of filtered part arrays is an optimisation keyed by identity: a part array filtered once hands back the same filtered array, so identity in results within a unit depends on it, as for the reducer's memo." }
   ],
   "globals": { "fetch": { "wrapAnswers": true } }
 }

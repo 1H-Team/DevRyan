@@ -53,7 +53,8 @@ fn hello_names_protocol_5_and_the_families_it_implements() {
     assert!(families.contains(&Json::str("projects-store")));
     assert!(families.contains(&Json::str("managed-orchestration-store")));
     assert!(families.contains(&Json::str("context-store")));
-    assert_eq!(families.len(), 89, "the 88 families of the port map and the toy");
+    assert!(families.contains(&Json::str("session-message-records")));
+    assert_eq!(families.len(), 90, "the 89 families of the port map and the toy");
     assert_eq!(lines[1], r#"{"id":2,"ok":true}"#);
 }
 

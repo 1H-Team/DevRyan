@@ -69,6 +69,8 @@
 //! Package C27 adds `context-store` (a store of Maps behind the persist middleware with the store's own `migrate`, whose
 //! stored copy of an older version is migrated, merged and written back while the module loads; a `queueMicrotask`
 //! job and poll timers held in a module Map of per-session work that clearing a session cancels).
+//! It also adds `session-message-records`, the two pure selectors of `sync-context.tsx`, a partial family (the rest of
+//! that module is unmapped): a WeakMap of filtered part arrays kept by the array's identity.
 
 pub mod abort_guard;
 pub mod actionable_plan;
@@ -140,6 +142,7 @@ pub mod session_folders_store;
 pub mod session_history;
 pub mod session_materializer;
 pub mod session_message_loader;
+pub mod session_message_records;
 pub mod session_plan_file_store;
 pub mod session_plan_selection;
 pub mod session_prefetch_cache;
@@ -907,6 +910,7 @@ pub const FAMILIES: &[Family] = &[
         context_store::BINDINGS,
         context_store::instance,
     ),
+    stateful("session-message-records", session_message_records::EXPORTS, session_message_records::instance),
     Family {
         name: "transient-recovery",
         exports: transient_recovery::EXPORTS,

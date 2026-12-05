@@ -262,6 +262,7 @@ const RECORDINGS_ONLY: &[&str] = &[
     "session-children",
     "synthetic",
     "model-context-capacity",
+    "session-message-records",
 ];
 
 #[test]
