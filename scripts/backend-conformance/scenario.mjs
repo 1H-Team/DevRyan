@@ -35,8 +35,9 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { pathToFileURL } from 'node:url';
 import { SERVER_ROOT } from './edge.mjs';
+import { pauseProblems } from './pause.mjs';
 
-export const STEP_KINDS = Object.freeze(['exchange', 'concurrent', 'staged', 'external', 'restart', 'kill-after', 'stream-open', 'stream-barrier', 'stream-close', 'quiesce', 'snapshot']);
+export const STEP_KINDS = Object.freeze(['exchange', 'concurrent', 'staged', 'external', 'restart', 'kill-after', 'stream-open', 'stream-barrier', 'stream-close', 'quiesce', 'snapshot', 'pause']);
 /** What a staged step's schedule can do: write a part of a member's request, or read a member's answer to its end. */
 export const STAGED_PARTS = Object.freeze(['head', 'body', 'all']);
 /** Where a kill-after step kills: after the request is written, when the response head arrives, or once the response was read to its end. */
@@ -88,6 +89,8 @@ export const step = Object.freeze({
   streamClose: (id, stream, by = 'client') => ({ kind: 'stream-close', id, stream, by }),
   quiesce: (id) => ({ kind: 'quiesce', id }),
   snapshot: (id) => ({ kind: 'snapshot', id }),
+  /** Waits `ms` on every arm (BH16, pause.mjs): a group's time-bounded state lapses. */
+  pause: (id, ms) => ({ kind: 'pause', id, ms }),
 });
 
 // ------------------------------------------------------------------ supplied values
@@ -175,32 +178,44 @@ const plain = (value) => JSON.parse(JSON.stringify(value));
  * exchanges are edge exchanges, never sent to a candidate. `confirmedBy`
  * says which arm checks every field of the envelope against what its group
  * saw (the driver's `envelope` check on the reference), or null: the managed
- * envelopes are harness input no arm has confirmed yet.
+ * envelopes are harness input no arm has confirmed yet. `routes` (BH16) says
+ * which routes the class crosses in the census: 'api' (under /api, where the
+ * edge attaches a principal) or 'public' (off /api, where it attaches none).
  */
 export const PRINCIPALS = Object.freeze({
   'local-admin': Object.freeze({
-    class: 'local-admin', reference: 'edge', confirmedBy: 'reference', edgeAnswered: false, headers: [],
+    class: 'local-admin', reference: 'edge', confirmedBy: 'reference', edgeAnswered: false, routes: 'api', headers: [],
     envelope: Object.freeze({
       principal: plain({ id: 'local-admin', email: null, displayName: 'Local Administrator', role: 'admin', scope: 'local-admin', policy: ROLE_POLICY_DEFAULTS.admin, assignments: [] }),
       assignment: null, peer: { directLocal: true, tunnel: false }, authorizationActive: true,
     }),
   }),
   'managed-admin': Object.freeze({
-    class: 'managed-admin', reference: null, confirmedBy: null, edgeAnswered: false, headers: [],
+    class: 'managed-admin', reference: null, confirmedBy: null, edgeAnswered: false, routes: 'api', headers: [],
     envelope: Object.freeze({
       principal: plain({ id: 'harness-managed-admin', email: 'admin@harness.invalid', displayName: 'Harness Admin', role: 'admin', scope: 'managed', status: 'active', policy: ROLE_POLICY_DEFAULTS.admin, assignments: [] }),
       assignment: null, peer: { directLocal: false, tunnel: false }, authorizationActive: true,
     }),
   }),
   'managed-developer': Object.freeze({
-    class: 'managed-developer', reference: null, confirmedBy: null, edgeAnswered: false, headers: [],
+    class: 'managed-developer', reference: null, confirmedBy: null, edgeAnswered: false, routes: 'api', headers: [],
     envelope: Object.freeze({
       principal: plain({ id: 'harness-managed-developer', email: 'developer@harness.invalid', displayName: 'Harness Developer', role: 'developer', scope: 'managed', status: 'active', policy: ROLE_POLICY_DEFAULTS.developer, assignments: [] }),
       assignment: null, peer: { directLocal: false, tunnel: false }, authorizationActive: true,
     }),
   }),
   // A request forwarded from outside loopback with no credentials: the tunnel boundary refuses it.
-  'remote-unauthenticated': Object.freeze({ class: 'unauthenticated', reference: 'edge', confirmedBy: null, edgeAnswered: true, headers: [['X-Forwarded-For', '203.0.113.9']], envelope: null }),
+  'remote-unauthenticated': Object.freeze({ class: 'unauthenticated', reference: 'edge', confirmedBy: null, edgeAnswered: true, routes: 'api', headers: [['X-Forwarded-For', '203.0.113.9']], envelope: null }),
+  // BH16: off /api the edge attaches no principal (the authentication and tunnel boundaries guard /api only): the
+  // same requests reach the group with no principal, no authorisation to check, from loopback or forwarded.
+  'public-local': Object.freeze({
+    class: 'public-local', reference: 'edge', confirmedBy: 'reference', edgeAnswered: false, routes: 'public', headers: [],
+    envelope: Object.freeze({ principal: null, assignment: null, peer: { directLocal: true, tunnel: false }, authorizationActive: null }),
+  }),
+  'public-remote': Object.freeze({
+    class: 'public-remote', reference: 'edge', confirmedBy: 'reference', edgeAnswered: false, routes: 'public', headers: [['X-Forwarded-For', '203.0.113.9']],
+    envelope: Object.freeze({ principal: null, assignment: null, peer: { directLocal: false, tunnel: false }, authorizationActive: null }),
+  }),
 });
 
 /** The envelope a candidate gets for one request (design §6, version 1). */
@@ -306,6 +321,7 @@ export function validateSteps(scenario, steps) {
       if (change.op === 'symlink' && typeof change.target !== 'string') problems.push(`${where}: a symlink needs a target`);
       if (['chmod', 'write', 'mkdir'].includes(change.op) && change.mode !== undefined && !(Number.isInteger(change.mode) && change.mode >= 0 && change.mode <= 0o7777)) problems.push(`${where}: mode must be permission bits`);
     }
+    if (entry.kind === 'pause') problems.push(...pauseProblems(where, entry.ms));
     if (entry.kind === 'stream-open') {
       if (!PLAIN_ID.test(entry.stream ?? '')) problems.push(`${where}: stream name must be plain`);
       else if (streams.has(entry.stream)) problems.push(`${where}: stream ${entry.stream} is opened twice`);

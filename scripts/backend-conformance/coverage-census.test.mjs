@@ -272,6 +272,59 @@ const PATH_FORM_CASES = {
   'unregistered-method': { yes: [{ method: 'PATCH' }, { method: 'POST' }], no: [{ method: 'GET' }, { method: 'HEAD' }, { method: 'OPTIONS' }], registered: new Set(['GET', 'HEAD']), registeredNo: [{ method: 'POST', methods: new Set(['POST']) }] },
 };
 
+// BH16: a group that mounts express.static and registers its index route by a regular expression, once with its dist
+// folder and once without (two scenarios register different routes); a manifest route that hands its request on.
+const STATIC_TOY = `export const registerStaticToy = (app, { express, resolveDir }) => {
+  app.use(express.static('/dist'));
+  if (process.env.DIST) {
+    app.get(/^(?!\\/api).*$/, (_req, res) => { res.send('index'); });
+    return;
+  }
+  app.get(/^(?!\\/api).*$/, (_req, res) => { res.status(404).send('none'); });
+  app.get('/manifest', async (req, res) => { res.json(await resolveDir(req)); });
+};
+`;
+const READER_TOY = `export const makeReader = () => {
+  const resolveDir = async (req) => {
+    const fromHeader = typeof req.get === 'function' ? req.get('x-dir') : null;
+    if (req.principal?.scope === 'managed') return null;
+    return fromHeader ?? req.query?.dir ?? null;
+  };
+  const opaqueDir = async (req) => ({ ...req });
+  return { resolveDir, opaqueDir };
+};
+`;
+const RE = String(/^(?!\/api).*$/);
+const STATIC_PRINCIPALS = [{ name: 'local-admin', class: 'local-admin', routes: 'api' }, { name: 'public-local', class: 'public-local', routes: 'public' }, { name: 'public-remote', class: 'public-remote', routes: 'public' }];
+const staticRead = (m) => m.source.fileItems({ file: '/toy/static.js', relative: 'static.js', text: STATIC_TOY, dependencies: ['express', 'resolveDir'], readers: { resolveDir: ['headers', 'principal', 'query'] } });
+/**
+ * One exchange of the static toy as the tap records it: taken last by `registration`, entered first through `via` (the
+ * mount that passed it on to the route: the tap's entry and first layer), passed on to the tail or not.
+ */
+const staticExchange = (id, { method = 'GET', url, registration, via = null, principal = 'public-local', tail = false, status = 200 }) => ({ id, kind: 'exchange', problems: [], exchanges: [{ process: 0, armSeq: 1, principal, tap: {
+  kind: 'group', tail, entry: { registration: via ?? registration }, layers: via ? [via, registration] : [registration], answeredBy: null,
+  request: { method, startUrl: url, rawHeaders: [], body: '', bodyComplete: true }, response: { status, body: '', ops: [] },
+} }] });
+const MOUNT = { kind: 'use', method: null, path: '/', line: 2 };
+const DIST_ROUTE = { kind: 'route', method: 'GET', path: RE, line: 4 };
+const NO_DIST_ROUTE = { kind: 'route', method: 'GET', path: RE, line: 7 };
+const MANIFEST_ROUTE = { kind: 'route', method: 'GET', path: '/manifest', line: 8 };
+const staticInput = (m) => {
+  const { items, routes, mounts } = staticRead(m);
+  const take = [{ process: 0, seq: 0, phase: 'start', files: [] }];
+  const withDist = { registrations: [MOUNT, DIST_ROUTE, MANIFEST_ROUTE], coverage: take, steps: [
+    staticExchange('file', { url: '/sw.js', registration: MOUNT }),
+    staticExchange('route', { url: '/deep/link', registration: DIST_ROUTE, via: MOUNT, principal: 'public-remote' }),
+    // A spelling of the manifest Express does not route to it: the fallback route takes it.
+    staticExchange('encoded', { url: '/m%61nifest', registration: DIST_ROUTE, via: MOUNT, principal: 'public-remote' }),
+    staticExchange('passed-on', { method: 'OPTIONS', url: '/deep/link', registration: MOUNT, tail: true, status: 599 }),
+  ] };
+  const noDist = { registrations: [NO_DIST_ROUTE], coverage: take, steps: [staticExchange('none', { url: '/x', registration: NO_DIST_ROUTE, status: 404 })] };
+  const passed = (id) => ({ id, outcome: 'passed', checks: [], whole: false });
+  const rows = [passed('s.dist/file'), passed('s.dist/route'), passed('s.dist/encoded'), { id: 's.dist/passed-on', outcome: 'inconclusive', checks: ['tail-exchange'], waived: 'the tail answers it', whole: false }, passed('s.none/none')];
+  return { group: 'static', items, routes, mounts, recordings: [{ scenario: 's.dist', recording: withDist, touched: [] }, { scenario: 's.none', recording: noDist, touched: [] }], rows, principals: STATIC_PRINCIPALS };
+};
+
 /** The run's census path with the closure check replaced by the toy's recording and rows (scenario-rows.mjs produceScenarioRows). */
 async function runRows(m, { scenarios, options = {}, censusWaivers = {}, rows = rowsFor(world.steps) }) {
   scratchCount += 1;
@@ -548,16 +601,59 @@ export const CHECKS = {
     const missing = judge(m, { routes: [...readToy(m).routes, { method: 'DELETE', path: '/api/toy/:id', line: 30, file: toyFile, reads: [] }] });
     assert.ok(missing.problems.some((line) => /never saw registered/.test(line)));
   },
-  'two references that registered other routes, a file digest that changed or is missing, or an item twice are problems': (m) => {
+  'a route no reference registered, a file digest that changed or is missing, or an item twice are problems; references may register different routes (BH16)': (m) => {
     const recording = recordingOf(m);
     const other = { ...recording, registrations: recording.registrations.slice(1) };
     const two = judge(m, { recordings: [{ scenario: SCENARIO, recording, touched: TOUCHED }, { scenario: 'toy.other', recording: other, touched: [] }] });
-    assert.ok(two.problems.some((line) => /registered other routes than the reference of toy\.census/.test(line)), two.problems.join('\n'));
+    assert.equal(two.problems.some((line) => /never saw registered/.test(line)), false, two.problems.join('\n'));
+    assert.ok(itemOf(two, 'route GET /api/toy'));
+    const without = judge(m, { recordings: [{ scenario: SCENARIO, recording: other, touched: TOUCHED }] });
+    assert.ok(without.problems.some((line) => /registers GET \/api\/toy \(line \d+\), which the tap never saw registered/.test(line)), without.problems.join('\n'));
     assert.deepEqual(judge(m, { sources: { [toyFile]: world.digest } }).problems, []);
     assert.ok(judge(m, { sources: { [toyFile]: '0'.repeat(16) } }).problems.some((line) => /is not the one read now/.test(line)));
     assert.ok(judge(m, { sources: { [toyFile]: world.digest }, recordings: [{ scenario: SCENARIO, recording: { ...recording, groupSources: null }, touched: TOUCHED }] }).problems.some((line) => /does not say which group files its host ran/.test(line)));
     const items = readToy(m).items;
     assert.ok(judge(m, { items: [...items, items[3]] }).problems.some((line) => /appears twice/.test(line)));
+  },
+  'BH16: a regular-expression route and a mount are read from the source, and a request handed to a declared reader reads what it reads': (m) => {
+    const { routes, mounts } = staticRead(m);
+    assert.deepEqual(routes.map((route) => [route.method, route.path, route.regex === true, route.line]), [['GET', RE, true, 4], ['GET', RE, true, 7], ['GET', '/manifest', false, 8]]);
+    assert.deepEqual(mounts.map((mount) => [mount.path, mount.line]), [['/', 2]]);
+    assert.deepEqual(routes[2].reads, ['headers', 'principal', 'query']);
+    assert.deepEqual(routes[2].opaque, []);
+    const unread = m.source.fileItems({ file: '/toy/static.js', relative: 'static.js', text: STATIC_TOY, dependencies: ['express', 'resolveDir'] });
+    assert.equal(unread.routes[2].opaque.length, 1, 'without a reader the hand-off is opaque');
+    assert.deepEqual([...m.source.functionParameterReads({ file: '/toy/reader.js', name: 'resolveDir', text: READER_TOY })].sort(), ['headers', 'principal', 'query']);
+    assert.equal(m.source.functionParameterReads({ file: '/toy/reader.js', name: 'opaqueDir', text: READER_TOY }), null);
+    assert.equal(m.source.functionParameterReads({ file: '/toy/reader.js', name: 'missing', text: READER_TOY }), null);
+    assert.equal(m.source.regexSpelling('/^a\\/b$/i'), String(/^a\/b$/i));
+  },
+  'BH16: regular-expression routes registered in some scenarios, mounts, public principal classes and passed-on requests': (m) => {
+    const result = m.census.judgeCensus(staticInput(m));
+    assert.deepEqual(result.problems.filter((line) => /never saw|has no items|does not mount|does not register|cannot match/.test(line)), []);
+    const dist = `route GET ${RE} (line 4)`;
+    const none = `route GET ${RE} (line 7)`;
+    assert.deepEqual(itemOf(result, dist).exercisedBy, ['s.dist/route', 's.dist/encoded']);
+    assert.deepEqual(itemOf(result, none).exercisedBy, ['s.none/none']);
+    assert.deepEqual(itemOf(result, 'mount use /').exercisedBy, ['s.dist/file']);
+    assert.equal(itemOf(result, 'mount use /').status, 'exercised');
+    assert.equal(statusOf(result, `principal public-remote GET ${RE} (line 4)`), 'exercised');
+    assert.equal(statusOf(result, `principal public-local GET ${RE} (line 4)`), 'gap');
+    assert.equal(result.items.some((item) => item.id.startsWith('principal local-admin ')), false, 'a class of /api crosses no route off /api');
+    assert.equal(result.items.some((item) => item.id === `form trailing-slash GET ${RE} (line 4)`), false, 'no spelling form applies to an expression');
+    assert.ok(itemOf(result, `form query-string GET ${RE} (line 4)`));
+    assert.equal(result.items.some((item) => item.id === 'form query-string GET /manifest'), false, 'the manifest reads the query through its reader');
+    assert.equal(statusOf(result, `form options ${RE}`), 'reference-only', 'the request the mount passed on is the tail\'s');
+    assert.deepEqual(itemOf(result, 'form literal-percent-encoded GET /manifest').exercisedBy, ['s.dist/encoded'], 'a spelling another route of the group took exercises the form');
+    assert.equal(statusOf(result, 'form literal-percent-encoded GET /manifest'), 'exercised', 'the group answered it: exercised, not reference only');
+    assert.equal(m.census.offApi({ path: '/manifest' }), true);
+    assert.equal(m.census.offApi({ path: '/API/x' }), false);
+    assert.equal(m.census.offApi({ path: RE, regex: true }), true);
+    assert.equal(m.census.offApi({ path: String(/^\/b.*$/), regex: true }), true);
+    assert.equal(m.census.offApi({ path: String(/^\/.*$/), regex: true }), false);
+    assert.deepEqual(m.census.classesFor(STATIC_PRINCIPALS, { path: '/api/x' }), ['local-admin']);
+    assert.equal(m.census.routeMatcher(RE, true).test('/deep/link'), true);
+    assert.equal(m.census.routeMatcher(RE, true).test('/api/x'), false);
   },
   'without a scenario, the items it alone exercised become gaps, and the census names them': (m) => {
     const recording = recordingOf(m);
@@ -581,6 +677,24 @@ export const CHECKS = {
     // BH12: rule P has no evidence reader yet: declared, it stays a problem.
     const paired = judge(m, { declarations: { identifierKeys: ['id'], timeKeys: [], effects: [] } });
     assert.ok(paired.problems.some((line) => /^rule P .* is declared for id/.test(line)));
+  },
+  'rule W is shown applied by a time a passed row left in a file (BH16), inside the exchange\'s window only': (m) => {
+    const recording = recordingOf(m);
+    const withFile = (at, where) => {
+      const steps = recording.steps.map((step) => (step.id !== 'put-small' ? step : { ...step, exchanges: step.exchanges.map((record) => {
+        const entry = { path: 'toy.json', type: 'file', sha256: 'time-file' };
+        const tree = where === 'root' ? { entries: [entry] } : { entries: [], roots: { home: { entries: [entry] } } };
+        return { ...record, response: { ...record.response, body: Buffer.from('{}').toString('base64'), t0: 1000, t1: 2000 }, s1: tree };
+      }) }));
+      return [{ scenario: SCENARIO, recording: { ...recording, steps, blobs: { ...(recording.blobs ?? {}), 'time-file': Buffer.from(`{"updatedAt": ${at}}`).toString('base64') } }, touched: TOUCHED }];
+    };
+    const declarations = { identifierKeys: [], timeKeys: ['updatedAt'], effects: [] };
+    for (const where of ['root', 'home']) {
+      const shown = judge(m, { declarations, recordings: withFile(1500, where) });
+      assert.deepEqual(shown.problems.filter((line) => /^rule W/.test(line)), [], `tree-times: a file of the data root or HOME (${where}) shows rule W`);
+      assert.ok(shown.notes.some((note) => /^rule W .* compared by window at the passed row .*\/put-small$/.test(note)), `tree-times: the note names the row (${where})`);
+    }
+    assert.ok(judge(m, { declarations, recordings: withFile(5000, 'root') }).problems.some((line) => /^rule W .* answer or files held one/.test(line)), 'tree-times: a time outside every window shows nothing');
   },
   'every request form: the routes it applies to, and observations that have it and that do not': (m) => {
     assert.deepEqual(m.census.FORMS.map((form) => form.id).sort(), Object.keys(FORM_CASES).sort(), 'every form of the catalog has cases');
@@ -638,14 +752,14 @@ const BUILDER = [
   ['path-forms-dropped', 'coverage-census.mjs', '  for (const routePath of paths) for (const form of PATH_FORMS) add(', '  for (const routePath of []) for (const form of PATH_FORMS) add('],
   ['catch-not-read', 'census-source.mjs', '    } else if (ts.isCatchClause(node)) {', '    } else if (false) {'],
   ['gap-counted-as-exercised', 'coverage-census.mjs', "  if (row.outcome === 'passed' && !row.whole) return 'passed';", "  if (row.outcome !== 'failed' && !row.whole) return 'passed';"],
-  ['edge-row-exercises-route', 'coverage-census.mjs', "        if (owner === 'group' && obs.method === item.route.method && obs.registration?.path === item.route.path && obs.registration.method === (item.route.implicitOf ?? item.route.method)) exercise(item, obs, 'group');", '        if (targets(item.route, obs) && obs.method === item.route.method) exercise(item, obs, owner);'],
+  ['edge-row-exercises-route', 'coverage-census.mjs', "        if (owner === 'group' && obs.method === item.route.method && sameRegistration(obs, item.route) && obs.registration.method === (item.route.implicitOf ?? item.route.method)) exercise(item, obs, 'group');", '        if (targets(item.route, obs) && obs.method === item.route.method) exercise(item, obs, owner);'],
   ['row-claim-trusted', 'coverage-census.mjs', '      const ran = codeItemsHere.filter((item) => probeExecuted(take, item));', '      const ran = codeItemsHere.filter((item) => probeExecuted(take, item) || take.seq > 0);'],
   ['outer-range-counted', 'coverage-census.mjs', '(best === null || end - start <= best[1] - best[0])', '(best === null || end - start >= best[1] - best[0])'],
   ['unowned-take-silent', 'coverage-census.mjs', '      if (!rowId) { problems.push(', '      if (!rowId) { continue; problems.push('],
   ['unwaived-edge-form-counted', 'coverage-census.mjs', "  if (row.outcome === 'inconclusive' && row.waived && row.checks?.length === 1 && row.checks[0] === 'edge-exchange') return 'edge';", "  if (row.checks?.includes('edge-exchange') || row.outcome === 'unstable') return 'edge';"],
   ['waiver-matching-nothing-accepted', 'coverage-census.mjs', "    if (!byId.has(id)) { problems.push(`census waiver ${id} names no item`); continue; }", '    if (!byId.has(id)) continue;'],
   ['waiver-of-exercised-accepted', 'coverage-census.mjs', '    else if (byId.get(id).exercisedBy.length) problems.push(', '    else if (false) problems.push('],
-  ['unregistered-route-silent', 'coverage-census.mjs', '  for (const entry of routeRegistrations) if (!routes.some((route) => route.method === entry.method && route.path === entry.path)) problems.push(', '  for (const entry of []) if (!routes.some((route) => route.method === entry.method && route.path === entry.path)) problems.push('],
+  ['unregistered-route-silent', 'coverage-census.mjs', "      if (!found) problems.push(`the tap saw route ${entry.method}", "      if (false) problems.push(`the tap saw route ${entry.method}"],
   ['sole-from-any-scenario', 'coverage-census.mjs', '.filter((item) => item.exercisedBy.length && item.exercisedBy.every((row) => row.startsWith(`${scenario}/`)))', '.filter((item) => item.exercisedBy.length && item.exercisedBy.some((row) => row.startsWith(`${scenario}/`)))'],
 ];
 // The reviewer's 33 (reports/BH5-review-probes/review-plants.mjs). Where this round moved the code a plant weakens, its anchor is
@@ -674,7 +788,7 @@ const REVIEWER = [
   ['trailing-slash-any', 'coverage-census.mjs', "has: (obs, route) => !route.path.endsWith('/') && pathOf(obs.url).endsWith('/') },", 'has: () => true },'],
   ['unplaced-function-silent', 'coverage-census.mjs', '        if (!knownFunctions.has(key) && !unplaced.has(key)) { unplaced.add(key); problems.push(', '        if (false) { unplaced.add(key); problems.push('],
   ['block-false-silent', 'coverage-census.mjs', '        if (fn.block === false && fn.ranges.some(', '        if (false && fn.ranges.some('],
-  ['registrations-differ-silent', 'coverage-census.mjs', '    if (mine !== JSON.stringify(registrations.map(', '    if (false && mine !== JSON.stringify(registrations.map('],
+  ['registrations-differ-silent', 'coverage-census.mjs', "  for (const route of routes) if (!routeRegistrations.some((entry) => entry.source === route)) problems.push(", '  for (const route of []) if (!routeRegistrations.some((entry) => entry.source === route)) problems.push('],
   ['duplicate-ids-silent', 'coverage-census.mjs', '  for (const item of items) { if (ids.has(item.id)) problems.push(`item ${item.id} appears twice`); ids.add(item.id); }', ''],
   ['declared-rules-silent', 'coverage-census.mjs', '    else problems.push(`rule ${rule} is declared for', '    else notes.push(`rule ${rule} is declared for'],
   ['time-rule-silent', 'coverage-census.mjs', "      else problems.push(`rule ${rule}: declared for", "      else notes.push(`rule ${rule}: declared for"],
@@ -696,7 +810,7 @@ const ROUND = [
   ['no-digests-silent', 'coverage-census.mjs', '    if (sources && !recording.groupSources) problems.push(', '    if (false) problems.push('],
   ['error-any-answer', 'coverage-census.mjs', ' && obs.answer.includes(`${item.code}:`)) {', ') {'],
   ['source-problems-dropped', 'coverage-census.mjs', '  const problems = [...sourceProblems.map((text) => `source: ${text}`)];', '  const problems = [];'],
-  ['normalised-forms-raw', 'coverage-census.mjs', '    if (normalised) return obs.kind !== \'group\' && method && route.matcher?.test(normalisedPath(obs.url));', ''],
+  ['normalised-forms-raw', 'coverage-census.mjs', "    if (normalised) return (obs.kind !== 'group' || !sameRegistration(obs, route)) && method && route.matcher?.test(normalisedPath(obs.url));", ''],
   ['opaque-request-ignored', 'census-source.mjs', '    if (handler && handler.request && ts.isIdentifier(node) && node.text === handler.request && !isReadOfPart(node) && !isDeclarationName(node) && !isNeutralRead(node)) {', '    if (false) {'],
   ['opaque-reads-shrink', 'census-source.mjs', 'reads: entry.opaque.length ? [...ALL_REQUEST_PARTS] : [...entry.reads].sort()', 'reads: [...entry.reads].sort()'],
   ['outside-import-silent', 'census-source.mjs', "      if (!own.has(target) && !declared.has(target)) problems.push(", '      if (false) problems.push('],
@@ -704,7 +818,26 @@ const ROUND = [
   ['stale-head-unread', 'driver.mjs', "      if (record.type === 'exchange') dateLag.heads = Math.max(dateLag.heads, staleDateMs(record.response));", ''],
   ['clock-unread', 'driver.mjs', "      if (record.type === 'clock' && Number.isFinite(record.dateLagMs)) dateLag.timer = Math.max(dateLag.timer, record.dateLagMs);", ''],
 ];
-export const CENSUS_PLANTS = Object.freeze([...BUILDER.map((entry) => [...entry, 'builder']), ...REVIEWER.map((entry) => [...entry, 'reviewer']), ...ROUND.map((entry) => [...entry, 'fix round 1'])].map(([id, module, find, replace, by]) => Object.freeze({ id, module, find, replace, by })));
+// BH16's: regular-expression routes, mounts, registrations per scenario, public principals, passed-on requests, readers.
+const BH16 = [
+  ['regex-route-unread', 'census-source.mjs', "  if (ts.isRegularExpressionLiteral(first)) return { method: method.toUpperCase(), path: regexSpelling(first.text), regex: true, receiver };", ''],
+  ['regex-matched-as-text', 'coverage-census.mjs', '  if (regex) {\n    const spelled', '  if (false) {\n    const spelled'],
+  ['spelling-forms-on-regex', 'coverage-census.mjs', ' && !(route.regex && SPELLING_FORMS.has(form.id))', ''],
+  ['mounts-unread', 'census-source.mjs', '      if (mount) mounts.push(mount);', ''],
+  ['mount-items-dropped', 'coverage-census.mjs', '  for (const mount of mountList) add(', '  for (const mount of []) add('],
+  ['mount-any-entry', 'coverage-census.mjs', "        if (owner === 'group' && obs.registration?.kind === 'use' && obs.registration.path === item.mount.path && obs.registration.line === item.mount.line) exercise(item, obs, 'group');", "        if (owner === 'group') exercise(item, obs, 'group');"],
+  ['public-classes-everywhere', 'coverage-census.mjs', ".filter((entry) => (entry.routes ?? 'api') === (offApi(route) ? 'public' : 'api'))", ''],
+  ['registration-line-ignored', 'coverage-census.mjs', ' && (obs.registration.line === undefined || obs.registration.line === null || obs.registration.line === route.line)', ''],
+  ['registrations-of-first-scenario', 'coverage-census.mjs', '    for (const entry of recording.registrations ?? []) if (!allRegistrations', '    for (const entry of recordings[0]?.recording.registrations ?? []) if (!allRegistrations'],
+  ['passed-on-counted-as-group', 'coverage-census.mjs', '        kind: exchangeKind(tap), registration:', '        kind: tap.kind, registration:'],
+  ['reader-ignored', 'census-source.mjs', "    if (index === 0 && Object.hasOwn(readers, call.expression.text) && Array.isArray(readers[call.expression.text])) return new Set(readers[call.expression.text]);", ''],
+  ['tree-times-unread', 'coverage-census.mjs', ', ...treeTexts(recording, record.s1), ...treeTexts(recording, record.s2)]', ']'],
+  ['tree-roots-unread', 'coverage-census.mjs', ", ...Object.values(tree?.roots ?? {}).flatMap((part) => part.entries ?? [])]", "]"],
+  ['registration-is-entry', 'coverage-census.mjs', '  const found = exchangeRegistration(tap);', '  const found = tap?.entry?.registration ?? null;'],
+  ['spelling-of-own-route', 'coverage-census.mjs', "    if (normalised) return (obs.kind !== 'group' || !sameRegistration(obs, route)) && method", "    if (normalised) return obs.kind !== 'group' && method"],
+  ['reader-reads-nothing', 'census-source.mjs', '  return requestReading(source).parameterReads(name, index);', '  return requestReading(source).parameterReads(name, index) && new Set();'],
+];
+export const CENSUS_PLANTS = Object.freeze([...BUILDER.map((entry) => [...entry, 'builder']), ...REVIEWER.map((entry) => [...entry, 'reviewer']), ...ROUND.map((entry) => [...entry, 'fix round 1']), ...BH16.map((entry) => [...entry, 'BH16'])].map(([id, module, find, replace, by]) => Object.freeze({ id, module, find, replace, by })));
 const KEY = { 'coverage-census.mjs': 'census', 'census-source.mjs': 'source', 'driver.mjs': 'driver', 'scenario-rows.mjs': 'rows' };
 const REAL = { census, source, driver, rows: rowsModule };
 

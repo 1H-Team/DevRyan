@@ -37,6 +37,14 @@ export const COMPARER_PLANTS = Object.freeze([
   { id: 'last-writer-ignored', find: '    for (const name of new Set([...a, ...b])) if (a.has(name) !== b.has(name)) ctx.differ(`tree.${name}.lastWriter`', replace: '    for (const name of new Set([...a, ...b])) if (false) ctx.differ(`tree.${name}.lastWriter`' },
   { id: 'extra-header-allowed', find: "    if (!left) { ctx.differ(component, ctx.mode === 'candidate'", replace: "    if (!left) { continue; ctx.differ(component, ctx.mode === 'candidate'" },
   { id: 'request-body-unchecked', find: "  if (Buffer.compare(ctx.substitution.apply(groupBody), body) !== 0) ctx.differ('request.body'", replace: "  if (false) ctx.differ('request.body'" },
+  // BH16: rule stack.
+  { id: 'stack-frames-compared', find: '  return stackPage(bytes) ?? bytes;', replace: '  return bytes;' },
+  // BH16: a moved file keeps its mtime.
+  { id: 'moved-any-mtime', find: "    const moved = movedFiles(previous, current);", replace: "    const moved = new Set([...current.keys()].filter((name) => !previous.has(name)));" },
+  { id: 'moved-ignores-inode', find: "const moveKey = (entry) => JSON.stringify([entry.ino, entry.size, entry.sha256 ?? null, entry.mtimeMs]);", replace: "const moveKey = (entry) => JSON.stringify([entry.size, entry.sha256 ?? null, entry.mtimeMs]);" },
+  // BH16: a final-handler page's headers are the group's answer.
+  { id: 'final-page-unread', find: '  const page = finalPage(tap);', replace: '  const page = false;' },
+  { id: 'final-page-group-writes', find: '      const value = pageHeader(summary);', replace: "      const value = summary.owner?.owner === 'group' ? summary.group?.value ?? null : null;" },
   // The fix round's own rules (S1, S5, S6, M1, M2 of the BH3/BH4 review).
   { id: 'effects-unobserved-silent', find: "    ctx.unsure('effects', 'the candidate arm was not run under observation", replace: "    if (false) ctx.unsure('effects', 'the candidate arm was not run under observation" },
   { id: 'outside-view-ignored', find: '      const found = deepDifference(a, outside ? outsideView(kind, right[index]) : view(right[index]));', replace: '      const found = outside ? null : deepDifference(a, view(right[index]));' },
@@ -76,7 +84,7 @@ export const COMPARER_PLANTS = Object.freeze([
   { id: 'no-serialisations-passes', review: true, pair: ["  if (!Array.isArray(serials) || serials.length === 0) { ctx.unsure('concurrency',", "  if (!Array.isArray(serials) || serials.length === 0) { return; ctx.unsure('concurrency',"] },
   { id: 'scenario-values-ignored', review: true, pair: ["  if (valuesDiffer) ctx.differ('values'", "  if (false) ctx.differ('values'"] },
   { id: 'step-ids-ignored', review: true, pair: ["    if (!partner) { ctx.step = step.id; ctx.differ('step', 'presence'", "    if (!partner) { continue; ctx.differ('step', 'presence'"] },
-  { id: 'mtime-window-ignored', review: true, pair: ['      if (entry && entry.type === \'file\' && Number.isFinite(span.start)', '      if (false && entry && entry.type === \'file\' && Number.isFinite(span.start)'] },
+  { id: 'mtime-window-ignored', review: true, pair: ['      if (entry && entry.type === \'file\' && !moved.has(name) && Number.isFinite(span.start)', '      if (false && entry && entry.type === \'file\' && !moved.has(name) && Number.isFinite(span.start)'] },
   { id: 'startup-file-change-ignored', review: true, pair: ["    for (const item of found.startupChanged) {", '    for (const item of []) {'] },
   { id: 'stability-tap-kind-ignored', review: true, pair: ["  if (tapA.kind !== tapB.kind) { ctx.differ('tap.kind'", "  if (false) { ctx.differ('tap.kind'"] },
   { id: 'stability-entry-ignored', review: true, pair: ["    compareValue(ctx, 'entry', 'request',", "    if (false) compareValue(ctx, 'entry', 'request',"] },
@@ -117,6 +125,8 @@ test('every planted fault in the comparer fails its self-test (exit 1); the unch
     fs.copyFileSync(path.join(HERE, SELF_TEST), path.join(dir, SELF_TEST));
     // The comparer's one harness import (BH10): the scripted stubs' order and view, Node built-ins only.
     fs.copyFileSync(path.join(HERE, 'scripted-stub.mjs'), path.join(dir, 'scripted-stub.mjs'));
+    // BH16: who answered an exchange (exchange-reading.mjs, no imports).
+    fs.copyFileSync(path.join(HERE, 'exchange-reading.mjs'), path.join(dir, 'exchange-reading.mjs'));
     return dir;
   };
   const jobs = [{ id: 'unchanged', text: source, expect: 0 }, ...COMPARER_PLANTS.map((plant) => {

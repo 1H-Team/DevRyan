@@ -42,6 +42,8 @@ import { forgetRecord, keepRecord, killRecorded, processFacts, recordFor } from 
 import { openExchange, sseItems } from './http-exchange.mjs';
 import { readRecords } from './arms.mjs';
 import { createObservation } from './observe.mjs';
+import { pauseFor } from './pause.mjs';
+import { ENVELOPE_FIELDS, envelopeProblems, exchangeKind, stackPage } from './exchange-reading.mjs';
 import { HARNESS_HEADERS, PRINCIPALS, bodyBytes, ScenarioError, createSuppliedValues, envelopeFor, validateSteps } from './scenario.mjs';
 import { scriptProblems } from './scripted-stub.mjs';
 import {
@@ -435,9 +437,11 @@ function tapChecks(ctx, result, armSeq, spec, recordsNow) {
   const record = recordsNow.find((entry) => entry.type === 'exchange' && entry.seq === armSeq);
   if (!record) { problem(result, 'correlation', `the tap wrote no exchange record for exchange ${armSeq}`); return null; }
   const isGroup = record.kind === 'group';
+  // BH16: who answered (exchange-reading.mjs): a request the group entered and passed on to the tail is the tail's.
+  const kind = exchangeKind(record);
   // A step marked tail expects the tail stand-in (a method the group does not register); anywhere else the tail is a mark.
-  if (record.kind === 'tail' && !spec.tail) problem(result, 'tap-marks', `exchange ${armSeq} was answered by the tail stand-in`);
-  if (spec.tail ? record.kind !== 'tail' : spec.edge === isGroup && record.kind !== 'tail') problem(result, 'edge-expectation', `the step says ${spec.tail ? 'tail' : spec.edge ? 'edge' : 'group'}; the tap says ${record.kind}`);
+  if (kind === 'tail' && !spec.tail) problem(result, 'tap-marks', `exchange ${armSeq} was answered by the tail stand-in${isGroup ? ' (the group passed it on)' : ''}`);
+  if (spec.tail ? kind !== 'tail' : spec.edge === (kind === 'group') && kind !== 'tail') problem(result, 'edge-expectation', `the step says ${spec.tail ? 'tail' : spec.edge ? 'edge' : 'group'}; the tap says ${kind}`);
   if (isGroup) {
     if (record.blind?.length) problem(result, 'tap-marks', `exchange ${armSeq} has blind marks ${JSON.stringify(record.blind)}`);
     if (record.crossed?.length) problem(result, 'tap-marks', `exchange ${armSeq} is crossed ${JSON.stringify(record.crossed)}`);
@@ -449,36 +453,21 @@ function tapChecks(ctx, result, armSeq, spec, recordsNow) {
       if (unread) result.requestBodyUnread = { seq: armSeq, sentBytes: bodyBytes(spec.body, { home: ctx.home, dataRoot: ctx.dataRoot })?.length ?? 0, seenByTap: Buffer.from(record.request.body ?? '', 'base64').length };
       else problem(result, 'tap-marks', `exchange ${armSeq}: the request body was not complete`);
     }
-    if (record.response?.bodyHasStack) problem(result, 'body-has-stack', `exchange ${armSeq}: the group's body prints a stack`);
+    // BH16: the final handler's stack page is compared by rule stack (compare.mjs); any other stack is unrecordable.
+    if (record.response?.bodyHasStack && stackPage(Buffer.from(record.response.body ?? '', 'base64')) === null) problem(result, 'body-has-stack', `exchange ${armSeq}: the group's body prints a stack`);
     envelopeChecks(result, armSeq, PRINCIPALS[spec.principal]?.envelope, spec, record.entry);
   }
   return record;
 }
 /**
  * Every field of the envelope against what the reference's group saw at its
- * entry (the tap's entry and the host's reading of the request's context): a
- * field that differs, or that the record does not carry, is an `envelope`
- * problem. The envelope is harness input; this is what makes it the
- * reference's (design §6).
+ * entry (exchange-reading.mjs envelopeProblems): a field that differs, or that
+ * the record does not carry, is an `envelope` problem. The envelope is harness
+ * input; this is what makes it the reference's (design §6).
  */
-export const ENVELOPE_FIELDS = Object.freeze(['principal', 'assignment', 'peer', 'authorizationActive', 'originalUrl']);
+export { ENVELOPE_FIELDS };
 function envelopeChecks(result, armSeq, expected, spec, entry) {
-  if (!expected) return;
-  const same = (left, right) => JSON.stringify(left) === JSON.stringify(right);
-  const context = entry?.context ?? null;
-  const seen = {
-    principal: entry ? entry.principal ?? null : undefined,
-    assignment: context && Object.hasOwn(context, 'assignment') ? context.assignment : undefined,
-    peer: context && Object.hasOwn(context, 'peer') ? context.peer : undefined,
-    authorizationActive: context && typeof context.authorizationActive === 'boolean' ? context.authorizationActive : undefined,
-    originalUrl: entry ? entry.originalUrl : undefined,
-  };
-  const wanted = { ...expected, originalUrl: spec.target };
-  for (const field of ENVELOPE_FIELDS) {
-    if (seen[field] === undefined) problem(result, 'envelope', `exchange ${armSeq}: the reference does not confirm the envelope's ${field} (its record carries no ${field})`);
-    else if (!same(seen[field], wanted[field])) problem(result, 'envelope', `exchange ${armSeq}: the group saw ${field} ${JSON.stringify(seen[field]).slice(0, 300)}, the envelope says ${JSON.stringify(wanted[field]).slice(0, 300)}`);
-  }
-  if (context && context.storePrincipalIsRequestPrincipal !== true) problem(result, 'envelope', `exchange ${armSeq}: the request-context store does not hold the request's principal`);
+  for (const text of envelopeProblems(armSeq, expected, spec.target, entry)) problem(result, 'envelope', text);
 }
 
 /** Tap records that must never pass silently (late, unattributed, problem, a blind mark after the exchange), new since the last look. */
@@ -991,6 +980,7 @@ async function runStep(ctx, result, entry) {
   } else if (entry.kind === 'external') await externalStep(ctx, result, entry);
   else if (entry.kind === 'snapshot') { result.tree = await frozenSnapshot(ctx, result, 'snapshot'); if (result.tree) ctx.last = { result, snapshot: result.tree, armSeq: null }; }
   else if (entry.kind === 'quiesce') await quiesceStep(ctx, result);
+  else if (entry.kind === 'pause') { const waited = await pauseFor(entry.ms); if (waited < entry.ms) problem(result, 'step-error', `the pause waited ${waited} ms of ${entry.ms}`); }
   else if (entry.kind === 'stream-open') await streamOpenStep(ctx, result, entry);
   else if (entry.kind === 'stream-barrier') await streamBarrierStep(ctx, result, entry);
   else if (entry.kind === 'stream-close') await streamCloseStep(ctx, result, entry);

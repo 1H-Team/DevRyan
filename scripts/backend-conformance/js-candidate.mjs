@@ -48,6 +48,10 @@ import { pathToFileURL } from 'node:url';
 import { REPOSITORY_ROOT, SERVER_ROOT, createAbsentDependencies, importFromServer } from './edge.mjs';
 import { GROUPS, registerGroup } from './groups.mjs';
 import { createEventLog } from './hub-events.mjs';
+import { consoleToStderr } from './arm-environment.mjs';
+
+// BH16: the group's console output goes to stderr (stdout's first line is the ready record).
+consoleToStderr();
 
 const args = process.argv.slice(2);
 const option = (name) => { const index = args.indexOf(`--${name}`); return index >= 0 ? args[index + 1] : null; };

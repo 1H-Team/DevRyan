@@ -119,12 +119,44 @@ const pair = (steps, candidateSteps = steps, options = {}) => [recording('refere
 // ------------------------------------------------------------------ tests
 describe('the comparer', () => {
   test('every rule of design §7 has a description, and equal recordings under other roots, ports and times compare equal', () => {
-    for (const rule of ['supplied', 'paired', 'time-window', 'etag', 'inode', 'last-writer', 'listing-order', 'bytes', 'null-undefined-absent', 'headers', 'edge-files', 'concurrency', 'stream', 'effects', 'request', 'steps', 'log-lines']) assert.ok(RULES[rule], rule);
+    for (const rule of ['supplied', 'paired', 'time-window', 'etag', 'inode', 'last-writer', 'listing-order', 'bytes', 'stack', 'null-undefined-absent', 'headers', 'edge-files', 'concurrency', 'stream', 'effects', 'request', 'steps', 'log-lines']) assert.ok(RULES[rule], rule);
     const store = (arm, t) => [file('magic-prompts.json', '{"a":1}', { ino: arm.port, mtimeMs: t + 3 })];
     const steps = [['get', {}], ['put', { method: 'PUT', target: '/api/x/a', requestBody: '{"text":"hello"}', body: '{"a":1}', s1: store, s2: store }]];
     assertEqual(compare(...pair(steps)));
     // A second reference: every component, inside and outside.
     assertEqual(compare(recording('reference', 'R', steps), recording('reference', 'C', steps), { mode: 'stability' }));
+  });
+
+  // ---------------------------------------------------------------- rule stack (BH16)
+  test('rule stack: the final handler\'s error page is compared without its frames; its error line, its page and that it has frames are compared', () => {
+    const page = (message, frames) => `<!DOCTYPE html>\n<html lang="en">\n<head>\n<meta charset="utf-8">\n<title>Error</title>\n</head>\n<body>\n<pre>${message}${frames.map((frame) => `<br> &nbsp; &nbsp;at ${frame}`).join('')}</pre>\n</body>\n</html>\n`;
+    const html = [['Content-Type', 'text/html; charset=utf-8']];
+    const of = (message, frames) => [['range', { status: 416, group: html, target: '/assets/app.js', body: page(message, frames) }]];
+    const line = 'RangeNotSatisfiableError: Range Not Satisfiable';
+    assertEqual(compare(...pair(of(line, ['SendStream.error (/r/send/index.js:168:31)', 'next (/r/router.js:1:1)']), of(line, ['native (route-pwa-static)']))));
+    assertOnly(compare(...pair(of(line, ['a (x.js:1:1)']), of('NotFoundError: Not Found', ['a (x.js:1:1)']))), 'body', 'bytes');
+    assertOnly(compare(...pair(of(line, ['a (x.js:1:1)']), of(line, []))), 'body', 'bytes');
+  });
+  test('a final-handler page: the headers the final handler left are the group\'s answer, not the group\'s own last writes (final-page)', () => {
+    const html = 'text/html; charset=utf-8';
+    const csp = "default-src 'none'";
+    // The reference: send set Content-Type and Accept-Ranges, then passed the error on; the final handler replaced Content-Type and added CSP.
+    const referenceOf = (answeredBy) => {
+      const [reference] = pair([['range', { status: 416, group: [['Content-Type', 'application/javascript; charset=utf-8'], ['Accept-Ranges', 'bytes']], edge: [['Content-Security-Policy', csp, 'finalhandler']], body: 'page' }]]);
+      const tap = reference.steps[0].exchanges[0].tap;
+      tap.answeredBy = answeredBy;
+      const type = tap.response.headers.find((summary) => summary.name === 'Content-Type');
+      Object.assign(type, { value: html, owner: { owner: 'edge', module: 'finalhandler' } });
+      reference.steps[0].exchanges[0].response.headers = reference.steps[0].exchanges[0].response.headers.map(([name, value]) => [name, name === 'Content-Type' ? html : value]);
+      return reference;
+    };
+    const candidateOf = (headers) => pair([], [['range', { status: 416, group: headers, body: 'page' }]])[1];
+    const page = [['Content-Type', html], ['Accept-Ranges', 'bytes'], ['Content-Security-Policy', csp]];
+    assertEqual(compare(referenceOf({ owner: 'edge', module: 'finalhandler' }), candidateOf(page)));
+    assert.ok(differences(compare(referenceOf({ owner: 'edge', module: 'finalhandler' }), candidateOf(page.slice(0, 2)))).some((item) => item.component === 'headers.content-security-policy'), 'final-page: the final handler\'s header is part of the answer');
+    assert.ok(differences(compare(referenceOf({ owner: 'edge', module: 'finalhandler' }), candidateOf([['Content-Type', 'application/javascript; charset=utf-8'], ...page.slice(1)]))).some((item) => item.component === 'headers.content-type'), 'final-page: the value is the one the final handler left');
+    // Answered by the group itself: the group's own writes only, as before.
+    assert.ok(differences(compare(referenceOf({ owner: 'group', module: null }), candidateOf(page))).some((item) => item.component === 'headers.content-security-policy'), 'final-page: only the final handler\'s page reads its headers');
   });
 
   // ---------------------------------------------------------------- rule S
@@ -653,6 +685,17 @@ describe('the comparer', () => {
     assert.equal(writersOf(build(0, -22)).mtimeProblems.length, 1);
     assert.equal(writersOf(build(4, -22)).mtimeProblems.length, 0);
     assert.equal(writersOf(build(4, -30)).mtimeProblems.length, 1);
+  });
+
+  test('a moved file keeps its mtime: a rename in the span is not a write outside it, a copy or a changed file is (moved-file)', () => {
+    const old = (ino, text = '# n') => file('old/n.md', text, { ino, mtimeMs: ARMS.R.t - 500 });
+    const moved = (ino, text = '# n', name = 'new/n.md') => file(name, text, { ino, mtimeMs: ARMS.R.t - 500 });
+    const problems = (start, s1) => writersOf(recording('reference', 'R', [['migrate', { s1: () => s1, s2: () => s1 }]], { start })).mtimeProblems.map((item) => item.path);
+    assert.deepEqual(problems([old(5)], [moved(5)]), [], 'moved-file: a rename keeps the mtime');
+    assert.deepEqual(problems([old(5)], [moved(6)]), ['new/n.md'], 'moved-file: a copy (another inode) with the old mtime is outside the span');
+    assert.deepEqual(problems([old(5)], [old(5), moved(5)]), ['new/n.md'], 'moved-file: the old path still holds the file, so nothing left it');
+    assert.deepEqual(problems([old(5)], [moved(5, '# changed')]), ['new/n.md'], 'moved-file: changed bytes are a write');
+    assert.deepEqual(problems([], [moved(5)]), ['new/n.md'], 'moved-file: a new file from nowhere is a write');
   });
 
   test('streams: the bytes after the last item and the stream\'s head status', () => {

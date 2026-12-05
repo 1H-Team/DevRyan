@@ -1,6 +1,6 @@
 # packages/native
 
-The product's Cargo workspace. It pins Rust in `rust-toolchain.toml`, tracks `Cargo.lock`, and has fifteen crates: `crates/front` ([devryan-front](#devryan-front)), `crates/config-text` ([devryan-config-text](#devryan-config-text)), `crates/route-common` ([devryan-route-common](#devryan-route-common)), `crates/route-magic-prompts` ([devryan-route-magic-prompts](#devryan-route-magic-prompts)), `crates/route-session-folders` ([devryan-route-session-folders](#devryan-route-session-folders)), `crates/route-plans` ([devryan-route-plans](#devryan-route-plans)), `crates/route-global-agents-md` ([devryan-route-global-agents-md](#devryan-route-global-agents-md)), `crates/route-themes` ([devryan-route-themes](#devryan-route-themes)), `crates/route-image-assets` ([devryan-route-image-assets](#devryan-route-image-assets)), `crates/client-engine` with `crates/client-engine-runner` ([devryan-client-engine](#devryan-client-engine-and-its-runner)), and `crates/js-layer` ([devryan-js-layer](#devryan-js-layer)) with `crates/scheduler-policy` ([devryan-scheduler-policy](#devryan-scheduler-policy)) and `crates/scheduler-core` ([devryan-scheduler-core](#devryan-scheduler-core)), and `crates/plans-store` ([devryan-plans-store](#devryan-plans-store)). Nothing here ships in the app, and nothing in the product starts or calls it.
+The product's Cargo workspace. It pins Rust in `rust-toolchain.toml`, tracks `Cargo.lock`, and has sixteen crates: `crates/front` ([devryan-front](#devryan-front)), `crates/config-text` ([devryan-config-text](#devryan-config-text)), `crates/route-common` ([devryan-route-common](#devryan-route-common)), `crates/route-magic-prompts` ([devryan-route-magic-prompts](#devryan-route-magic-prompts)), `crates/route-session-folders` ([devryan-route-session-folders](#devryan-route-session-folders)), `crates/route-plans` ([devryan-route-plans](#devryan-route-plans)), `crates/route-global-agents-md` ([devryan-route-global-agents-md](#devryan-route-global-agents-md)), `crates/route-themes` ([devryan-route-themes](#devryan-route-themes)), `crates/route-image-assets` ([devryan-route-image-assets](#devryan-route-image-assets)), `crates/route-pwa-static` ([devryan-route-pwa-static](#devryan-route-pwa-static)), `crates/client-engine` with `crates/client-engine-runner` ([devryan-client-engine](#devryan-client-engine-and-its-runner)), and `crates/js-layer` ([devryan-js-layer](#devryan-js-layer)) with `crates/scheduler-policy` ([devryan-scheduler-policy](#devryan-scheduler-policy)) and `crates/scheduler-core` ([devryan-scheduler-core](#devryan-scheduler-core)), and `crates/plans-store` ([devryan-plans-store](#devryan-plans-store)). Nothing here ships in the app, and nothing in the product starts or calls it.
 
 ## devryan-front
 
@@ -335,6 +335,36 @@ node scripts/test-isolation-guard.mjs node scripts/backend-conformance/rust-plan
 - **The grant store** (expiry, pruning, `authorizeAssetGrant`) is not reproduced: nothing on this route reads it back.
 - **A non-ASCII domain** in a source's URL is not mapped by UTS 46 (the WHATWG host parser's punycode is approximated); no authorized source has one.
 - `fs.promises.realpath` is the system's `realpath` (`std::fs::canonicalize`), which agrees with libuv's on macOS and Linux.
+
+## devryan-route-pwa-static
+
+`crates/route-pwa-static` (`devryan-route-pwa-static`) is the web server's pwa-static group (`packages/web/server/lib/opencode/static-routes-runtime.js` and `pwa-manifest-routes.js`: express.static over the dist folder, `GET /manifest.webmanifest`, the index.html fallback for client routes, the 404 text without a dist folder) as a standalone candidate for the backend conformance harness (BH16), with the server subsystems it reads through as `scripts/backend-conformance/pwa-static-composition.mjs` composes them, on `devryan-route-common`, the path and URL pieces of [devryan-route-image-assets](#devryan-route-image-assets) and the client pieces and v1 projection of [devryan-route-plans](#devryan-route-plans). **Nothing in the product starts, calls or ships it.**
+
+### What it reproduces
+
+- **The layers** (`src/group.rs`): the dist folder decided at start (`DEVRYAN_DIST_DIR` trimmed and resolved, or `packages/web/dist` of the checkout it was built from; `fs.existsSync`); with it, express.static, then the manifest route (any letter case, one optional trailing slash, on the raw pathname), then the client-route expression (`/^(?!\/api|.*\.(js|css|…|map)).*$/`) answered with index.html through `res.sendFile` (`Cache-Control: no-cache` first); without it, that expression's GETs answer 404 with a text. HEAD wherever GET.
+- **The static files** (`src/statics.rs`, `src/mime.rs`, `src/date.rs`): serve-static 2.2.1 over send 1.2.1: decoding (400), traversal (403), dot files (404), folder redirects with the query kept, `index.html` in a folder, stat errors, the group's Cache-Control per file, Accept-Ranges, Last-Modified (`toUTCString`), the weak ETag of size and mtime, mime-types 3.0.2 content types, If-Match and If-Unmodified-Since (412), fresh 2.0.0 (304), range-parser 1.2.1 with If-Range (206, 416, several ranges as the whole file); an error before send's `file` event under 500 goes to the next layer, any other to finalhandler 2.1.1's page (the headers already set kept, the error's stack printed: `Date.parse` is V8's).
+- **The manifest**: the query (Node's `querystring`, Express 5's simple parser) or the stored name and orientation (`normalizePwaAppName`, `normalizePwaOrientation`), the fixed members, and up to three recent sessions of the request's directory (`src/directory.rs`, `resolveProjectDirectory`: the header, the query, or the settings' last directory, active project or HOME, validated through `stat` and `realpath`), read with `sessions.list` (`src/client.rs`: `withNativeWebOperation`, `GET /api/session` pages, the 50-page budget and its `opencode_client_list_truncated` diagnostic on hub channel `diagnostic`), filtered by directory with the global fallback, cached 5 s per directory key; `res.send`'s ETag and 304.
+- **The settings read** (`src/settings.rs`, `src/icons.rs`, `src/fsx.rs`, `src/jsx.rs`): `readSettingsFromDiskMigrated` on `<data root>/settings.json` with every migration (lastDirectory, themes, the theme catalog, collapsed projects, notification defaults and templates, named tunnel keys, wide chat, persisted paths, deterministic project ids with the project configs merged, storage moved, icons moved and reconciled, orphan configs recovered once per process), the stale temporary sweep once per process, and the write through a temporary file; JavaScript value shapes (key order, `undefined` members, `JSON.stringify(…, null, 2)`) throughout.
+
+### How equality is proven
+
+The conformance command with `--candidate=rust` on the group's fifteen scenarios; `rust-plants.mjs --group=pwa-static` runs its planted changes (`src/plant.rs` and the shared path's 14), each caught by its named row or escaping by design with the reason. `cargo test -p devryan-route-pwa-static` runs the unit tests (path functions, `Date.parse`, ranges and token lists, content types, the settings helpers, the routes and the query parser).
+
+```sh
+node scripts/test-isolation-guard.mjs node scripts/backend-conformance/conformance.mjs --group=pwa-static --candidate=rust
+node scripts/test-isolation-guard.mjs node scripts/backend-conformance/rust-plants.mjs --group=pwa-static [--plant=<id>,...]
+```
+
+### Named limits
+
+- The first group's limits of the shared path apply, and devryan-route-plans's of the client and the projection.
+- **The final handler's frames** are the candidate's own text (rule stack compares the page without them); a file system error's page (a bare uv message, no frames) is reproduced, its path included.
+- **`Date.parse` of a date without a zone** reads it as UTC (V8 reads local time); the arms run in UTC.
+- **`new URL(text)` without a base** (the tunnel hostname migration) is approximated: the text must start with a scheme, and the hostname is read from the parsed href.
+- **Timeouts** (the list's 2.5 s) are not reproduced: the stubs answer at once.
+- **The managed principal's branch** of `resolveProjectDirectory` (assignments) is not reproduced: the group's paths are off /api, where no managed principal is attached.
+- **The dist folder without `DEVRYAN_DIST_DIR`** is `packages/web/dist` beside the crate's sources (`CARGO_MANIFEST_DIR`), the checkout the binary was built from.
 
 ## devryan-route-plans
 

@@ -19,9 +19,11 @@
 // exactly by a rule (and the substitution is itself checked), or compared as
 // it is. This module imports only Node built-ins, so the comparer's own
 // planted-fault test can run a copy of it alone (BH10: and the scripted stub's order and view,
-// scripted-stub.mjs, which imports only Node built-ins too).
+// scripted-stub.mjs, which imports only Node built-ins too; BH16: and who answered an exchange,
+// exchange-reading.mjs, which imports nothing).
 import crypto from 'node:crypto';
 import { isDeepStrictEqual } from 'node:util';
+import { exchangeKind, finalPage, pageHeader, stackPage } from './exchange-reading.mjs';
 import { canonicalOrder, scriptedView } from './scripted-stub.mjs';
 
 /** Each rule of design §7, as the comparer applies it. A difference names the rule that found it. */
@@ -34,6 +36,7 @@ export const RULES = Object.freeze({
   inode: 'a file is compared as replaced or rewritten in place (descriptors the driver held across the exchange), with its type, mode, bytes and link target; inode numbers and timestamps are never compared as values',
   'last-writer': 'the step that last changed each path (a change of any fact, mtime and inode included) is compared',
   'listing-order': 'each directory\'s listing order is compared exactly (both arms read one file system in one run)',
+  stack: 'the final handler\'s error page (Express answers an error a layer passed on with the error\'s stack, NODE_ENV not production) is compared with its frames replaced by one mark on both sides: the error\'s line, the page and that it has frames are compared, the frames (how the process composed its layers) are not; any other body printing a stack is unrecordable (body-has-stack)',
   bytes: 'bodies and file bytes are compared exactly after the rules above (JSON key order, whitespace, number spelling, error text, duplicate keys, lone surrogates and large integers included)',
   'null-undefined-absent': 'in structured values null, undefined and an absent key are three different things; so are 3 and "3"',
   headers: 'headers by name (case-insensitive), each line\'s value exactly, list headers per element with the element\'s owner; the reference\'s group headers are those the group wrote; Content-Length must equal the body length; Date, Connection, Keep-Alive and Transfer-Encoding are the transport\'s (Date by window); any other header a candidate sends that the group did not set is a difference',
@@ -403,7 +406,8 @@ function rewrite(ctx, buffer, side) {
   let bytes = ctx.temporary[side === 'reference' ? 'reference' : 'other'].apply(buffer);
   bytes = side === 'reference' ? ctx.pairing.apply(ctx.substitution.apply(bytes)) : bytes;
   bytes = labelTimes(bytes, { keys: ctx.declarations.timeKeys ?? [], windows: ctx.windows[side] }).buffer;
-  return bytes;
+  // BH16, rule stack: the final handler's error page is compared with its frames replaced (exchange-reading.mjs).
+  return stackPage(bytes) ?? bytes;
 }
 const parseJson = (buffer) => { try { return { ok: true, value: JSON.parse(buffer.toString('utf8')) }; } catch { return { ok: false }; } };
 /** Bytes, exactly; a difference names the first differing offset and, when both parse as JSON, the first differing JSON path. */
@@ -438,8 +442,16 @@ export function groupView(record) {
   const tap = record?.tap;
   if (!tap || tap.kind !== 'group' || !tap.response) return null;
   const headers = new Map();
+  // BH16: a page Express's final handler answered for the group (it passed an error on) is the group's answer as the
+  // final handler left it (exchange-reading.mjs finalPage, pageHeader); its stack is rule stack.
+  const page = finalPage(tap);
   for (const summary of tap.response.headers ?? []) {
     const key = summary.name.toLowerCase();
+    if (page) {
+      const value = pageHeader(summary);
+      if (value !== null) headers.set(key, { name: summary.name, list: LIST_HEADERS.has(key), values: LIST_HEADERS.has(key) ? splitList(key, value) : (Array.isArray(value) ? value.map(String) : [String(value)]) });
+      continue;
+    }
     if (LIST_HEADERS.has(key) && Array.isArray(summary.elements) && (summary.elements.length || summary.value !== null)) {
       const own = summary.elements.filter((element) => element.owner?.owner === 'group').map((element) => element.value);
       if (own.length) headers.set(key, { name: summary.name, list: true, values: own });
@@ -884,6 +896,20 @@ function timelineOf(recording) {
   return timeline;
 }
 const factKey = (entry) => (entry ? JSON.stringify([entry.type, entry.mode, entry.size, entry.sha256 ?? null, entry.target ?? null, entry.ino, entry.mtimeMs]) : 'absent');
+const moveKey = (entry) => JSON.stringify([entry.ino, entry.size, entry.sha256 ?? null, entry.mtimeMs]);
+/**
+ * The paths of `current` that hold a file moved there in the span (BH16): a regular file at a path that did not hold it
+ * before, whose inode, size, bytes and mtime are those of a file at another path that is gone from that path (a rename
+ * keeps all four; its mtime is the file's last write, which may be before the span).
+ */
+export function movedFiles(previous, current) {
+  const left = new Set();
+  for (const [name, entry] of previous) if (entry?.type === 'file' && Number.isFinite(entry.ino) && (current.get(name)?.ino !== entry.ino)) left.add(moveKey(entry));
+  const moved = new Set();
+  if (left.size === 0) return moved;
+  for (const [name, entry] of current) if (entry?.type === 'file' && previous.get(name)?.ino !== entry.ino && left.has(moveKey(entry))) moved.add(name);
+  return moved;
+}
 /**
  * Rules last-writer and W (mtime) for one recording: for each step, the
  * paths whose facts (bytes, mode, inode, mtime: anything) changed during it,
@@ -905,6 +931,8 @@ export function writersOf(recording, isEdge = () => false) {
     const { step, moment, tree } = timeline[index];
     // The harness's own restore after the admissible serialisations (new inodes, kept mtimes): a new baseline, not a write.
     if (moment === 'restored') continue;
+    // BH16: a file moved (renamed) keeps its inode, bytes and mtime: the file that left another path in this span.
+    const moved = movedFiles(previous, current);
     for (const name of new Set([...previous.keys(), ...current.keys()])) {
       if (factKey(previous.get(name)) === factKey(current.get(name))) continue;
       if (isEdge(name, current.get(name) ?? previous.get(name), 'startup')) { if (step !== '(start)') startupChanged.push({ step, moment, path: name }); continue; }
@@ -913,7 +941,7 @@ export function writersOf(recording, isEdge = () => false) {
       touched.get(step).add(name);
       const entry = current.get(name);
       const span = { start: timeline[index - 1].tree.takenAt?.end, end: tree.takenAt?.start };
-      if (entry && entry.type === 'file' && Number.isFinite(span.start) && Number.isFinite(span.end) && !(entry.mtimeMs >= span.start - granularity && entry.mtimeMs <= span.end + 1)) {
+      if (entry && entry.type === 'file' && !moved.has(name) && Number.isFinite(span.start) && Number.isFinite(span.end) && !(entry.mtimeMs >= span.start - granularity && entry.mtimeMs <= span.end + 1)) {
         mtimeProblems.push({ step, moment, path: name, mtimeMs: entry.mtimeMs, span });
       }
     }
@@ -947,8 +975,9 @@ function compareOneExchange(ctx, referenceStep, key, a, b) {
   {
     if (ctx.mode === 'candidate') {
       // An exchange the edge, or what the server composes after the group (the tail), answers: never the group's.
-      if (a.tap?.kind === 'edge' || a.tap?.kind === 'tail') {
-        Object.assign(ctx.entry(), { edge: true, answeredBy: a.tap.kind });
+      // BH16: a request the group passed on to the tail is the tail's (exchange-reading.mjs).
+      if (exchangeKind(a.tap) === 'edge' || exchangeKind(a.tap) === 'tail') {
+        Object.assign(ctx.entry(), { edge: true, answeredBy: exchangeKind(a.tap) });
         if (b.notSent === undefined) ctx.differ(`exchange ${key}`, 'an edge exchange was sent to the candidate', 'steps', 'not sent (the edge answers it)', 'sent');
         return;
       }
@@ -956,7 +985,7 @@ function compareOneExchange(ctx, referenceStep, key, a, b) {
       compareGroupExchange(ctx, a, b, referenceStep);
     } else {
       if (b.notSent !== undefined) { ctx.differ(`exchange ${key}`, 'presence', 'steps', 'made', `not sent: ${b.notSent}`); return; }
-      if (a.tap?.kind === 'edge' || a.tap?.kind === 'tail') Object.assign(ctx.entry(), { edge: true, answeredBy: a.tap.kind });
+      if (exchangeKind(a.tap) === 'edge' || exchangeKind(a.tap) === 'tail') Object.assign(ctx.entry(), { edge: true, answeredBy: exchangeKind(a.tap) });
       compareReferenceExchange(ctx, a, b);
     }
     // Rule inode: which files the exchange replaced (a new inode at the path) and which it removed.

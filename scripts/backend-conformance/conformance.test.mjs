@@ -32,6 +32,7 @@ import { onceFinished } from './child-finish.mjs';
 import { GROUPS } from './groups.mjs';
 import { GROUPS as TOY_GROUPS } from './toy/toy-groups.mjs';
 import { harmlessnessVerdict, learnVaryingSpans, maskVaryingSpans, parseVitestJunit } from './harmlessness-judge.mjs';
+import { exchangeRegistration } from './exchange-reading.mjs';
 
 const HERE = path.dirname(fileURLToPath(import.meta.url));
 const REPOSITORY_ROOT = path.resolve(HERE, '../..');
@@ -762,6 +763,10 @@ test('the tap records the toy group exactly, and the edge probes find the re-sta
   assert.ok(direct.response.ops.filter((op) => op.op === 'status').every((op) => op.origin.owner === 'group'), 'the status write is the group\'s, not compression\'s');
   assert.equal(of('router').entry.originalUrl, '/api/toy/router/inner');
   assert.equal(of('mount').entry.originalUrl, '/api/toy/mount/inner');
+  // BH16: every group layer a request is dispatched to, in order; the entry is the first, the answer's the last.
+  assert.deepEqual(of('router').layers.map((layer) => [layer.kind, layer.path]), [['use', '/api/toy/router'], ['route', '/inner']], 'layers: the mount, then the route it passes the request to');
+  assert.deepEqual([of('router').entry.registration.kind, exchangeRegistration(of('router')).path], ['use', '/inner'], 'layers: the entry is the mount, the registration that took the exchange is the route');
+  assert.deepEqual(of('direct').layers.map((layer) => [layer.kind, layer.method, layer.path]), [['route', 'GET', '/api/toy/direct']], 'layers: a route alone');
   const chainPost = of('chainPost');
   assert.equal(decode(chainPost.request.body), duplicate, 'the raw request bytes, duplicate key and large integer included');
   assert.deepEqual([chainPost.entry.bodyParsedByEdge, chainPost.entry.bodyConsumedBeforeEntry], [false, false], 'the group parses its own body');
@@ -788,6 +793,7 @@ test('the tap records the toy group exactly, and the edge probes find the re-sta
   assert.deepEqual([threw.kind, threw.entered, threw.response.status, threw.answeredBy.owner, threw.answeredBy.module], ['group', true, 500, 'edge', 'finalhandler']);
   assert.match(decode(threw.response.body), /toy handler failure/);
   assert.deepEqual(threw.response.bodyOrigins, ['edge'], 'the error page is the edge\'s (finalhandler)');
+  for (const name of ['content-security-policy', 'x-content-type-options', 'content-type', 'content-length']) assert.equal(owner(threw, name), 'edge:finalhandler', `${name}: the final handler's page header is the final handler's`);
   assert.match(decode(threw.response.body), /<br> &nbsp; &nbsp;at /, 'the edge\'s error page prints the stack as HTML');
   // Marked: the edge's HTML error page (a throw, an invalid header), a raw text stack, a stack escaped in JSON. Not marked: ordinary bodies.
   for (const [name, marked] of [['throws', true], ['invalidHeader', true], ['textStack', true], ['jsonStack', true], ['noStack', false], ['direct', false], ['large', false], ['chunks', false]]) {

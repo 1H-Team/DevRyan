@@ -538,11 +538,11 @@ The Rust core is `packages/native/crates/scheduler-core` (`devryan-scheduler-cor
 `scripts/backend-conformance/` shows that a port of one route group of the web server behaves like today's JavaScript, judged at the group's own boundary (where the edge hands a request to the group's handlers). Eight packages exist: the run skeleton (BH0), the group host with its tap (BH1), the scenario format and driver (BH2), the comparer (BH3), the closure check (BH4), the census (BH5), the first Rust candidate, `magic-prompts` (BH6, below), and the second group, `session-folders`, under the harness and in Rust (BH7, below). A run records every scenario of the group on the reference, on a second reference and on the JavaScript candidate adapter, compares them, judges each row, and then takes the census: what a port of the group must reproduce, each item exercised by a named row that passed or a gap. `--candidate=rust` judges the Rust candidate instead of the adapter (which still runs, for the closure check).
 
 ```sh
-node scripts/test-isolation-guard.mjs node scripts/backend-conformance/conformance.mjs --group=<magic-prompts|session-folders|plans|global-agents-md|themes|image-assets> [--candidate=rust] [--scenario=<id>,...] [--allow-inconclusive=<row>,...] [--keep-artifacts]
+node scripts/test-isolation-guard.mjs node scripts/backend-conformance/conformance.mjs --group=<magic-prompts|session-folders|plans|global-agents-md|themes|image-assets|pwa-static> [--candidate=rust] [--scenario=<id>,...] [--allow-inconclusive=<row>,...] [--keep-artifacts]
 node scripts/backend-conformance/rust-candidate.mjs [--plants]   # outside the guard: builds every group's Rust candidate (with its planted changes)
 node scripts/test-isolation-guard.mjs node scripts/backend-conformance/rust-plants.mjs [--group=<name>] [--plant=<id>,...] [--keep-artifacts]   # every planted change of a group's Rust candidate (a command, too heavy for a test file)
 node --import=./scripts/test-isolation-preload.mjs --test scripts/backend-conformance/rust-candidate.test.mjs   # the Rust candidate's wiring, without Rust
-node scripts/test-isolation-guard.mjs node scripts/backend-conformance/composition-drift.mjs --group=<magic-prompts|session-folders|plans|global-agents-md|themes|image-assets> [--text-only] [--server-root=<dir>] [--draft]
+node scripts/test-isolation-guard.mjs node scripts/backend-conformance/composition-drift.mjs --group=<magic-prompts|session-folders|plans|global-agents-md|themes|image-assets|pwa-static> [--text-only] [--server-root=<dir>] [--draft]
 node --import=./scripts/test-isolation-preload.mjs --test scripts/backend-conformance/conformance.test.mjs   # the self-test
 node --import=./scripts/test-isolation-preload.mjs --test scripts/backend-conformance/driver.test.mjs   # the driver's self-test (fake candidate)
 node --import=./scripts/test-isolation-preload.mjs --test scripts/backend-conformance/compare.test.mjs   # the comparer's self-test (in memory)
@@ -652,4 +652,24 @@ node scripts/test-isolation-guard.mjs node scripts/backend-conformance/rust-plan
 node scripts/test-isolation-guard.mjs node scripts/backend-conformance/conformance.mjs --group=image-assets [--candidate=rust]
 node scripts/test-isolation-guard.mjs node scripts/backend-conformance/composition-drift.mjs --group=image-assets
 node scripts/test-isolation-guard.mjs node scripts/backend-conformance/rust-plants.mjs --group=image-assets
+```
+
+**The pwa-static group (BH16).** `pwa-static` (express.static over the dist folder, `GET /manifest.webmanifest`, the index.html fallback for client routes, the 404 text without a dist folder; `static-routes-runtime.js`, `pwa-manifest-routes.js`) is composed by `pwa-static-composition.mjs` after the feature routes (`slot: 'startupPipelineRuntime.run'`, with `STARTUP_PIPELINE_TABLE` pinning `run` up to the group's call): the settings runtime and its migrations, the project icon store, the project directory runtime and the gen-2 OpenCode client (the scripted stubs `opencode` and `native`, diagnostics on hub channel `diagnostic`), its statements pinned in `pwa-static-seams.mjs`. The harness gained, each with a self-test in `scripted.test.mjs`, `coverage-census.test.mjs`, `compare.test.mjs` or `conformance.test.mjs` and planted bugs in `scripted-plants.full.test.mjs`, `compare-plants.full.test.mjs` or the census test:
+
+- the arm environment (`arm-environment.mjs`): a selector variable such as `DEVRYAN_DIST_DIR` is set aside for the isolation guard's check only when it is an absolute path inside the run's own HOME or data root;
+- the `pause` step (`pause.mjs`), which waits a stated time on every arm (the manifest's 5 s cache lapse);
+- the group window (`group-window.mjs`): a group's own mounts open its window, regular-expression routes and mounts get reach probes;
+- the public principals `public-local` and `public-remote` (`scenario.mjs`): off `/api` the edge attaches no principal, so the group gets an envelope with principal `null`;
+- the layers an exchange dispatched through (`tap.mjs` `layers`, `exchange-reading.mjs` `exchangeRegistration`): the registration is the last group layer entered, so a request `express.static` passes on is a tail exchange, and a client route reached through the `use /` mount counts for its own route;
+- the census for regular-expression routes, `use` mounts and registrations that exist only with a dist folder, and for a request's normalised spelling only when another registration took it;
+- `serve-static` and `send` counted as the group's own packages for header ownership, and a finalhandler page (the range-unsatisfiable 416 among them) judged by the headers the group or finalhandler wrote last, with rule stack on its body;
+- rule W skipping a file that moved (same inode, size, digest and time as one that left another path);
+- a sequential staged schedule in scripted scenarios (`CACHE_HIT`: each member sent once the one before was answered), so the 5 s cache is hit by construction.
+
+`/robots.txt` and malformed JSON bodies are edge rows (`lib/indexing-policy.js` and the shared JSON parser answer them). Its fifteen scenarios (`scenarios/pwa-static.mjs`) give 199 rows: 173 passed and 26 inconclusive, each waived (21 tail exchanges, 5 edge exchanges); the census counts 191 items, 160 exercised, 9 reference only and 22 waived with their reasons, no gap. The checkout-dist scenario reads the checkout's own `packages/web/dist`; inside a `.claude` worktree send's dot-file rule refuses that path, so its client route is a finalhandler 404 there. The Rust candidate is `packages/native/crates/route-pwa-static` (its plants in `rust-plants.mjs`, `PWA_STATIC_PLANTS`).
+
+```sh
+node scripts/test-isolation-guard.mjs node scripts/backend-conformance/conformance.mjs --group=pwa-static [--candidate=rust]
+node scripts/test-isolation-guard.mjs node scripts/backend-conformance/composition-drift.mjs --group=pwa-static
+node scripts/test-isolation-guard.mjs node scripts/backend-conformance/rust-plants.mjs --group=pwa-static
 ```

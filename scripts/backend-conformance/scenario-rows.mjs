@@ -27,16 +27,17 @@ import { CENSUS_ERRORS as PLANS_ERRORS, CENSUS_WAIVERS as PLANS_CENSUS, SCENARIO
 import { CENSUS_ERRORS as AGENTS_MD_ERRORS, CENSUS_WAIVERS as AGENTS_MD_CENSUS, SCENARIOS as AGENTS_MD } from './scenarios/global-agents-md.mjs';
 import { CENSUS_ERRORS as THEMES_ERRORS, CENSUS_WAIVERS as THEMES_CENSUS, SCENARIOS as THEMES } from './scenarios/themes.mjs';
 import { CENSUS_ERRORS as IMAGE_ASSETS_ERRORS, CENSUS_WAIVERS as IMAGE_ASSETS_CENSUS, SCENARIOS as IMAGE_ASSETS } from './scenarios/image-assets.mjs';
+import { CENSUS_ERRORS as PWA_STATIC_ERRORS, CENSUS_WAIVERS as PWA_STATIC_CENSUS, SCENARIOS as PWA_STATIC } from './scenarios/pwa-static.mjs';
 
 /** How each `--candidate` name of a group becomes a command (RunRefused when it cannot be run, with how to make it runnable). */
 export const CANDIDATE_COMMANDS = Object.freeze(Object.fromEntries(RUST_GROUPS.map((group) => [group, Object.freeze({ rust: () => rustCandidateCommand({ group }) })])));
 
 /** The scenarios of each group the harness has scenarios for. */
-export const SCENARIOS_BY_GROUP = Object.freeze({ 'magic-prompts': MAGIC_PROMPTS, 'session-folders': SESSION_FOLDERS, plans: PLANS, 'global-agents-md': AGENTS_MD, themes: THEMES, 'image-assets': IMAGE_ASSETS });
+export const SCENARIOS_BY_GROUP = Object.freeze({ 'magic-prompts': MAGIC_PROMPTS, 'session-folders': SESSION_FOLDERS, plans: PLANS, 'global-agents-md': AGENTS_MD, themes: THEMES, 'image-assets': IMAGE_ASSETS, 'pwa-static': PWA_STATIC });
 /** Each group's census waivers: items no scenario can exercise, each with why. */
-export const CENSUS_WAIVERS_BY_GROUP = Object.freeze({ 'magic-prompts': MAGIC_PROMPTS_CENSUS, 'session-folders': SESSION_FOLDERS_CENSUS, plans: PLANS_CENSUS, 'global-agents-md': AGENTS_MD_CENSUS, themes: THEMES_CENSUS, 'image-assets': IMAGE_ASSETS_CENSUS });
+export const CENSUS_WAIVERS_BY_GROUP = Object.freeze({ 'magic-prompts': MAGIC_PROMPTS_CENSUS, 'session-folders': SESSION_FOLDERS_CENSUS, plans: PLANS_CENSUS, 'global-agents-md': AGENTS_MD_CENSUS, themes: THEMES_CENSUS, 'image-assets': IMAGE_ASSETS_CENSUS, 'pwa-static': PWA_STATIC_CENSUS });
 /** Each group's declared write errors: the errors a write call can meet in a data-root state (census `error` items). */
-export const CENSUS_ERRORS_BY_GROUP = Object.freeze({ 'magic-prompts': MAGIC_PROMPTS_ERRORS, 'session-folders': SESSION_FOLDERS_ERRORS, plans: PLANS_ERRORS, 'global-agents-md': AGENTS_MD_ERRORS, themes: THEMES_ERRORS, 'image-assets': IMAGE_ASSETS_ERRORS });
+export const CENSUS_ERRORS_BY_GROUP = Object.freeze({ 'magic-prompts': MAGIC_PROMPTS_ERRORS, 'session-folders': SESSION_FOLDERS_ERRORS, plans: PLANS_ERRORS, 'global-agents-md': AGENTS_MD_ERRORS, themes: THEMES_ERRORS, 'image-assets': IMAGE_ASSETS_ERRORS, 'pwa-static': PWA_STATIC_ERRORS });
 
 /** The limit printed when --scenario chose some of the group's scenarios: the census needs all of them. */
 export const CENSUS_PARTIAL_LIMIT = Object.freeze({
@@ -73,12 +74,13 @@ export function censusInput({ name, group, recordings, rows, waivers = CENSUS_WA
   const files = group.files.map(groupFile);
   // Item ids name files from the group's own directory (the common parent of its files), so they read as the registrar's neighbours.
   const root = files.map(path.dirname).reduce((common, dir) => { while (!`${dir}${path.sep}`.startsWith(`${common}${path.sep}`)) common = path.dirname(common); return common; });
-  const { items, routes, problems } = groupItems({ files, dependencies: dependencyNames(group), root, outside: (group.outsideModules ?? []).map(groupFile), spans: groupSpans(group) });
+  const requestReaders = (group.requestReaders ?? []).map((reader) => ({ name: reader.name, function: reader.function, file: groupFile(reader.module) }));
+  const { items, routes, mounts, problems } = groupItems({ files, dependencies: dependencyNames(group), root, outside: (group.outsideModules ?? []).map(groupFile), spans: groupSpans(group), requestReaders });
   for (const item of items) item.realFile = realOf(item.file);
-  const principals = Object.entries(PRINCIPALS).map(([principal, entry]) => ({ name: principal, class: entry.class }));
+  const principals = Object.entries(PRINCIPALS).map(([principal, entry]) => ({ name: principal, class: entry.class, routes: entry.routes }));
   const declarations = DECLARATIONS[name] ?? null;
   const withTouched = recordings.map((entry) => ({ ...entry, touched: entry.touched ?? touchedSteps(entry.recording, declarations ?? {}) }));
-  return { group: name, items, routes, recordings: withTouched, rows, waivers, errors, principals, declarations, sourceProblems: problems, sources: Object.fromEntries(group.files.map((file) => [file, digest(groupFile(file))])) };
+  return { group: name, items, routes, mounts, recordings: withTouched, rows, waivers, errors, principals, declarations, sourceProblems: problems, sources: Object.fromEntries(group.files.map((file) => [file, digest(groupFile(file))])) };
 }
 
 /**

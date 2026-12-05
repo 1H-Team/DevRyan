@@ -1,14 +1,21 @@
 // The self-test of BH10's harness parts (fast, in this process, loopback only): the scripted stub
 // (scripted-stub.mjs), the candidate's hub event stream (hub-events.mjs), the native stand-ins
-// (stand-ins.mjs) and the comparer's rules `scripted` and D (compare.mjs). It imports nothing but
-// those four modules, so the planted-fault test (scripted-plants.full.test.mjs) can run a copy of the
-// five files alone. Each assertion message starts with the named check it proves.
+// (stand-ins.mjs) and the comparer's rules `scripted` and D (compare.mjs), and BH16's group window
+// (group-window.mjs: a group's own mounts, its reach probes, the slot of a group composed after the feature
+// routes), pause step (pause.mjs), arm environment (arm-environment.mjs) and exchange reading (exchange-reading.mjs:
+// who answered, the envelope of a public principal, the final handler's stack page). It imports nothing but those
+// eight modules, so the planted-fault test (scripted-plants.full.test.mjs) can run a copy of the nine files alone.
+// Each assertion message starts with the named check it proves.
 import assert from 'node:assert/strict';
 import { describe, test } from 'node:test';
 import { compareRecordings } from './compare.mjs';
+import { firstOrder, probesOf, requestMethods, slottedEntries } from './group-window.mjs';
 import { createEventLog, createEventReader } from './hub-events.mjs';
-import { SCRIPTED_TRANSPORT_HEADERS, UNSCRIPTED_STATUS, canonicalOrder, scriptProblems, startScriptedStub } from './scripted-stub.mjs';
+import { SCRIPTED_TRANSPORT_HEADERS, UNSCRIPTED_STATUS, canonicalOrder, scriptProblems, sequentialSchedule, startScriptedStub } from './scripted-stub.mjs';
 import { offPath, standIn } from './stand-ins.mjs';
+import { PAUSE_MAX_MS, pauseFor, pauseProblems } from './pause.mjs';
+import { consoleToStderr, exemptRunSelectors } from './arm-environment.mjs';
+import { ENVELOPE_FIELDS, STACK_MARK, envelopeProblems, envelopeSeen, exchangeKind, exchangeRegistration, inGroupPackage, packageOfFile, stackPage } from './exchange-reading.mjs';
 
 const json = (value) => ({ status: 200, headers: [['Content-Type', 'application/json']], body: value });
 const send = async (url, path, init = {}) => { const response = await fetch(`${url}${path}`, init); return { status: response.status, text: await response.text() }; };
@@ -53,6 +60,20 @@ describe('the scripted stub', () => {
     const steps = [{ id: 'a', kind: 'exchange', request: { edge: false } }, { id: 'c', kind: 'concurrent' }];
     const problems = scriptProblems({ opencode: [{ step: 'zz', method: 'GET', path: 'x', query: 'q', answer: { status: 599 } }] }, steps);
     for (const pattern of [/names no step/, /path starts/, /query is null/, /answer.status/, /concurrent step/]) assert.ok(problems.some((line) => pattern.test(line)), `script-problems: ${pattern}`);
+  });
+
+  test('a query value may be a function of the arm\'s roots: each arm matches its own (BH16)', async () => {
+    const stub = await startScriptedStub({ name: 'opencode', roots: { home: '/h/arm' }, entries: [
+      { step: 'a', method: 'GET', path: '/api/session', query: [['limit', '200'], ['directory', (roots) => `${roots.home}/ws`]], answer: json({ n: 1 }) },
+    ] });
+    try {
+      stub.setStep('a');
+      assert.equal((await send(stub.url, '/api/session?limit=200&directory=%2Fother%2Fws')).status, UNSCRIPTED_STATUS, 'stub-query-by-arm: another arm\'s directory is unscripted');
+      assert.equal((await send(stub.url, '/api/session?directory=%2Fh%2Farm%2Fws&limit=200')).text, '{"n":1}', 'stub-query-by-arm: the arm\'s own directory matches');
+    } finally { await stub.close(); }
+    const steps = [{ id: 'a', kind: 'exchange', request: { edge: false } }];
+    assert.deepEqual(scriptProblems({ opencode: [{ step: 'a', method: 'GET', path: '/x', query: [['d', () => '/x']], answer: json({}) }] }, steps), [], 'stub-query-by-arm: a function value is a well-formed query');
+    assert.ok(scriptProblems({ opencode: [{ step: 'a', method: 'GET', path: '/x', query: [['d', 7]], answer: json({}) }] }, steps).some((line) => /query is null/.test(line)), 'stub-query-by-arm: a value neither a text nor a function is refused');
   });
 
   test('rule scripted orders a declared phase by entry and content, and keeps arrival order elsewhere', () => {
@@ -173,5 +194,154 @@ describe('hub events and rule D', () => {
     const found = compare({ events }, { events, candidateEvents: null });
     assert.ok(found.inconclusive.some((item) => item.component === 'events'), 'candidate-events-unobserved: inconclusive');
     assert.ok(!found.differences.some((item) => item.component.startsWith('events')), 'candidate-events-unobserved: not a difference either');
+  });
+});
+
+// ------------------------------------------------------------------ BH16: the group window and the pause step
+describe('the group window (group-window.mjs)', () => {
+  test('the window opens at the group\'s first route or its own mount, whichever comes first', () => {
+    assert.equal(firstOrder({ routes: [{ order: 9 }, { order: 7 }], mounts: [{ order: 5 }] }), 5, 'window-mounts: a group\'s own mount opens its window');
+    assert.equal(firstOrder({ routes: [{ order: 9 }, { order: 7 }] }), 7, 'window-routes: without mounts, the first route');
+    assert.equal(firstOrder({ routes: [{ order: 3 }], mounts: [{ order: 8 }] }), 3, 'window-routes: a route before the mount');
+  });
+  test('the probes are every path route by method (HEAD for GET) and every reach probe of the group; a regular expression route is probed only through them', () => {
+    const concrete = (pattern, values) => pattern.replace(':id', values.id);
+    const routes = [{ method: 'GET', path: '/m/:id' }, { method: 'POST', path: '/p' }, { method: 'GET', path: 'regex:^(?!\\/api).*$' }];
+    const probes = probesOf({ reachProbes: ['/', '/deep/link'] }, routes, { id: 'x' }, concrete);
+    assert.deepEqual(probes.map((item) => `${item.method} ${item.url}`), ['GET /m/x', 'HEAD /m/x', 'POST /p', 'GET /', 'HEAD /', 'GET /deep/link', 'HEAD /deep/link'], 'reach-probes: routes by method, then the group\'s probes, no regular expression route');
+    assert.deepEqual(requestMethods('ALL'), ['GET', 'POST', 'PUT', 'DELETE', 'PATCH', 'OPTIONS'], 'reach-probes: ALL is every method');
+    assert.deepEqual(probesOf({}, routes.slice(2), {}, concrete), [], 'reach-probes: a group of regular expression routes only, without probes, is probed nowhere');
+  });
+  test('a slotted group: its slot is the group step, the feature routes and the layers after them before it are not applicable, the rest keeps its class', () => {
+    const item = (text, cls, step, reason) => ({ text, class: cls, step, reason });
+    const entries = [
+      item('edge.use(a)', 'composed', 'edge', 'the edge'),
+      item('featureRoutes.register(app)', 'composed', 'group', 'the group'),
+      item('preview.register(app)', 'not-applicable', null, 'registered after the group: its routes'),
+      item('const x = 1', 'no-request', null, 'runs after the group is composed'),
+      item('startupPipelineRuntime.run(app)', 'not-applicable', null, 'registered after the group: the pipeline'),
+      item('server.listen()', 'no-request', null, 'runs after the group is composed'),
+    ];
+    const make = (cls, step, from, reason) => ({ ...from, class: cls, step, reason });
+    const out = slottedEntries(entries, 'startupPipelineRuntime.run', { make, before: (what) => `before the group: ${what}` });
+    assert.equal(out[1].reason, 'before the group: the feature routes', 'slot-feature-routes: the other groups\' slot is before this one');
+    assert.equal(out[2].reason, 'before the group: its preview routes', 'slot-before: a layer registered after the feature routes is before the slotted group');
+    assert.equal(out[3].reason, 'runs before the group is composed', 'slot-before: a statement between them runs before the group');
+    assert.equal(out[5].reason, 'runs after the group is composed', 'slot-after: a statement after the slot keeps its reason');
+    assert.deepEqual(out.map((entry) => [entry.class, entry.step]), [['composed', 'edge'], ['not-applicable', null], ['not-applicable', null], ['no-request', null], ['composed', 'group'], ['no-request', null]], 'slot-classes: the slot composed as the group, the feature routes not applicable');
+    assert.throws(() => slottedEntries(entries, 'nowhere.run', { make, before: String }), /calls the slot nowhere\.run/, 'slot-missing: a slot no statement calls is an error');
+  });
+});
+
+describe('the pause step (pause.mjs)', () => {
+  test('a pause waits at least its time by the clock, and its duration is checked', async () => {
+    let clock = 0;
+    const real = Date.now();
+    const waited = await pauseFor(40);
+    assert.ok(waited >= 40 && Date.now() - real >= 40, `pause-waits: waited ${waited} ms of 40`);
+    // A clock that lags the timer: the pause waits again until the clock says the time has passed.
+    const lagging = () => { clock += 10; return clock; };
+    assert.ok(await pauseFor(30, lagging) >= 30, 'pause-clock: the clock decides, not one timer');
+    assert.deepEqual(pauseProblems('step 1 (p)', 5000), [], 'pause-problems: 5000 ms is a pause');
+    for (const ms of [0, -1, 2.5, PAUSE_MAX_MS + 1, '5000', undefined]) assert.equal(pauseProblems('step 1 (p)', ms).length, 1, `pause-problems: ${String(ms)} is refused`);
+    assert.deepEqual(pauseProblems('step 1 (p)', PAUSE_MAX_MS), [], 'pause-problems: the longest pause is a pause');
+  });
+});
+
+describe('the arm environment (arm-environment.mjs)', () => {
+  test('a location variable inside a run root of the scratch family is set aside; any other stays for the guard', () => {
+    const isSelector = (name) => name.endsWith('_DIR');
+    const scratch = '/t/family';
+    const roots = ['/t/family/run-1/home', '/t/family/run-1/data'];
+    const env = { DEVRYAN_DIST_DIR: '/t/family/run-1/home/dist', DEVRYAN_DATA_DIR: '/t/family/run-1/data', OTHER_DIR: '/t/family/run-1/home/../../run-2/x', REAL_DIR: '/Users/me/dist', BLANK_DIR: '  ', REL_DIR: 'dist', UP_DIR: `${'../'.repeat(40)}t/family/run-1/home/rel`, PLAIN: '/t/family/run-1/home/x', PADDED_DIR: '/t/family/run-1/home/no-dist  ' };
+    const { env: kept, exempt } = exemptRunSelectors(env, { roots, scratch, isSelector });
+    assert.equal(kept.REAL_DIR, env.REAL_DIR, 'arm-env-outside: a place outside the run roots is kept for the guard');
+    assert.equal(kept.OTHER_DIR, env.OTHER_DIR, 'arm-env-escape: a path that leaves its root through .. is kept for the guard');
+    assert.equal(kept.REL_DIR, 'dist', 'arm-env-relative: a relative value is kept for the guard');
+    assert.equal(kept.UP_DIR, env.UP_DIR, 'arm-env-relative: a relative value that resolves into a root is kept for the guard');
+    assert.equal(kept.BLANK_DIR, '  ', 'arm-env-relative: a blank value is kept for the guard');
+    assert.equal(kept.PLAIN, env.PLAIN, 'arm-env-selector: a variable that selects nothing is never touched');
+    assert.deepEqual(exempt, ['DEVRYAN_DIST_DIR', 'DEVRYAN_DATA_DIR', 'PADDED_DIR'], 'arm-env-exempt: only absolute places inside a run root are set aside');
+    assert.deepEqual(exemptRunSelectors(env, { roots: ['/elsewhere/home'], scratch, isSelector }).exempt, [], 'arm-env-family: a root outside the scratch family exempts nothing');
+    assert.deepEqual(exemptRunSelectors({ A_DIR: '/t/family/x' }, { roots: ['/t/family'], scratch, isSelector }).exempt, [], 'arm-env-family: the scratch family itself is not a run root');
+    assert.deepEqual(exemptRunSelectors(env, { roots, scratch: null, isSelector }).exempt, [], 'arm-env-family: without a scratch family nothing is exempt');
+  });
+  test('the console\'s output goes to the writer, formatted, never to stdout', () => {
+    const lines = [];
+    const stdout = (...args) => { lines.push(`stdout ${args.join(' ')}`); };
+    const target = { log: stdout, info: stdout, debug: stdout };
+    consoleToStderr(target, (text) => lines.push(text));
+    target.log('Serving static files from %s', '/d');
+    target.info({ a: 1 });
+    target.debug('x', 2);
+    assert.deepEqual(lines, ['Serving static files from /d\n', '{ a: 1 }\n', 'x 2\n'], 'arm-console: log, info and debug go to the writer, one line each');
+  });
+});
+
+describe('the exchange reading (exchange-reading.mjs)', () => {
+  test('who answered: the tap\'s kind, a request the group passed on to the tail the tail\'s', () => {
+    assert.equal(exchangeKind({ kind: 'group', tail: true }), 'tail', 'exchange-kind: entered, then passed on to the tail, is the tail\'s');
+    assert.equal(exchangeKind({ kind: 'group', tail: false }), 'group', 'exchange-kind: entered and answered is the group\'s');
+    assert.equal(exchangeKind({ kind: 'edge', tail: false }), 'edge', 'exchange-kind: the edge\'s stays the edge\'s');
+    assert.equal(exchangeKind({ kind: 'tail', tail: true }), 'tail', 'exchange-kind: the tail\'s stays the tail\'s');
+    assert.equal(exchangeKind(null), null, 'exchange-kind: no record, no kind');
+  });
+  test('a public principal\'s envelope: no principal, no authorisation to check, the peer as seen', () => {
+    const expected = { principal: null, assignment: null, peer: { directLocal: false, tunnel: false }, authorizationActive: null };
+    const entry = (context, principal = null) => ({ principal, originalUrl: '/sw.js', context: { assignment: null, peer: { directLocal: false, tunnel: false }, storePrincipalIsRequestPrincipal: true, ...context } });
+    assert.deepEqual(envelopeProblems(1, expected, '/sw.js', entry({ authorizationActive: null })), [], 'envelope-public: a null authorisation is confirmed as null');
+    assert.ok(envelopeProblems(1, expected, '/sw.js', entry({})).some((line) => /does not confirm the envelope's authorizationActive/.test(line)), 'envelope-public: a record without it confirms nothing');
+    assert.ok(envelopeProblems(1, expected, '/sw.js', entry({ authorizationActive: 'no' })).some((line) => /does not confirm the envelope's authorizationActive/.test(line)), 'envelope-public: a value neither boolean nor null confirms nothing');
+    assert.ok(envelopeProblems(1, expected, '/sw.js', entry({ authorizationActive: true })).some((line) => /saw authorizationActive true/.test(line)), 'envelope-public: a live authorisation is not the public envelope');
+    assert.ok(envelopeProblems(1, { ...expected, authorizationActive: true }, '/sw.js', entry({ authorizationActive: null })).some((line) => /saw authorizationActive null/.test(line)), 'envelope-public: no authorisation is not a live one');
+    assert.ok(envelopeProblems(1, expected, '/sw.js', entry({ authorizationActive: null }, { id: 'local-admin' })).some((line) => /saw principal/.test(line)), 'envelope-public: a principal is not the public envelope');
+    assert.deepEqual(envelopeProblems(1, null, '/sw.js', entry({})), [], 'envelope-public: no envelope, nothing to confirm');
+    assert.deepEqual(Object.keys(envelopeSeen(entry({ authorizationActive: null }))), ENVELOPE_FIELDS, 'envelope-public: every field is read');
+  });
+  test('the final handler\'s stack page: its frames replaced, anything else not a page', () => {
+    const page = (message, frames) => `<!DOCTYPE html>\n<html lang="en">\n<head>\n<meta charset="utf-8">\n<title>Error</title>\n</head>\n<body>\n<pre>${message}${frames.map((frame) => `<br> &nbsp; &nbsp;at ${frame}`).join('')}</pre>\n</body>\n</html>\n`;
+    const one = stackPage(Buffer.from(page('E: x', ['a (/r/a.js:1:2)', 'b (/r/b.js:3:4)'])));
+    const two = stackPage(Buffer.from(page('E: x', ['native'])));
+    assert.ok(one && two && one.equals(two), 'stack-page: two pages of one error line are the same page');
+    assert.ok(one.toString('latin1').includes(`<pre>E: x${STACK_MARK}</pre>`), 'stack-page: the error line is kept and the frames are one mark');
+    assert.equal(stackPage(Buffer.from(page('E: x', []))), null, 'stack-page: a page without frames is not a stack page');
+    assert.equal(stackPage(Buffer.from('{"stack":"Error: x\\n    at a (/r/a.js:1:2)"}')), null, 'stack-page: a body that is not the page is not a stack page');
+    assert.equal(stackPage(Buffer.from(`${page('E: x', ['a (/r/a.js:1:2)'])}tail`)), null, 'stack-page: the page must be the whole body');
+    assert.equal(stackPage(null), null, 'stack-page: no body, no page');
+  });
+  test('a staged step in a scripted scenario: allowed only with a sequential schedule', () => {
+    const member = (name) => ({ member: name, request: { method: 'GET', target: '/m', headers: [], body: null, edge: false } });
+    const staged = (schedule, members = ['a', 'b']) => ({ kind: 'staged', id: 's', members: members.map(member), schedule });
+    const sequential = [['send', 'a', 'all'], ['await', 'a'], ['send', 'b', 'all'], ['await', 'b']];
+    assert.equal(sequentialSchedule(staged(sequential)), true, 'staged-sequential: each member sent after the one before was awaited');
+    assert.equal(sequentialSchedule(staged([['send', 'a', 'all'], ['send', 'b', 'all'], ['await', 'a'], ['await', 'b']])), false, 'staged-sequential: two members in flight');
+    assert.equal(sequentialSchedule(staged([['send', 'a', 'head'], ['await', 'a'], ['send', 'b', 'all'], ['await', 'b']])), false, 'staged-sequential: a member sent in parts');
+    assert.equal(sequentialSchedule(staged([['send', 'a', 'all'], ['await', 'a'], ['send', 'b', 'all']])), false, 'staged-sequential: the last member never awaited');
+    assert.equal(sequentialSchedule(staged([['send', 'a', 'all'], ['await', 'a']])), false, 'staged-sequential: a member never sent');
+    assert.equal(sequentialSchedule({ kind: 'concurrent', id: 'c', members: [] }), false, 'staged-sequential: only a staged step');
+    const script = (stepId) => ({ native: [{ step: stepId, method: 'POST', path: '/x', query: null, answer: { status: 200 } }] });
+    assert.deepEqual(scriptProblems(script('s'), [staged(sequential)]), [], 'staged-sequential: a sequential staged step may be scripted');
+    const overlapping = staged([['send', 'a', 'all'], ['send', 'b', 'all'], ['await', 'a'], ['await', 'b']]);
+    assert.ok(scriptProblems(script('s'), [overlapping]).some((line) => /cannot use a staged step/.test(line)), 'staged-sequential: an overlapping staged step is refused');
+    assert.ok(scriptProblems(script('s'), [overlapping]).some((line) => /is not an exchange the group answers/.test(line)), 'staged-sequential: its entries are refused');
+  });
+  test('the registration that took an exchange: the last group layer it was dispatched to', () => {
+    const mount = { kind: 'use', path: '/' };
+    const route = { kind: 'route', method: 'GET', path: '/manifest.webmanifest' };
+    assert.equal(exchangeRegistration({ entry: { registration: mount }, layers: [mount, route] }), route, 'exchange-registration: the route the mount passed it to');
+    assert.equal(exchangeRegistration({ entry: { registration: mount }, layers: [mount] }), mount, 'exchange-registration: the mount that answered');
+    assert.equal(exchangeRegistration({ entry: { registration: route } }), route, 'exchange-registration: a record without layers reads its entry');
+    assert.equal(exchangeRegistration({ kind: 'edge', entry: null, layers: [] }), null, 'exchange-registration: an exchange no group layer took');
+  });
+  test('group packages: a frame in a package the group mounts is the group\'s, any other package is not', () => {
+    const send = '/r/node_modules/.bun/send@1.2.1/node_modules/send/index.js';
+    assert.equal(packageOfFile(send), 'send', 'group-package: the last node_modules segment names the package');
+    assert.equal(packageOfFile('/r/node_modules/@scope/pkg/lib/a.js'), '@scope/pkg', 'group-package: a scoped package keeps its scope');
+    assert.equal(packageOfFile('C:\\r\\node_modules\\send\\index.js', '\\'), 'send', 'group-package: the separator is the platform\'s');
+    assert.equal(packageOfFile('/r/packages/web/server/send/index.js'), null, 'group-package: a file outside node_modules is in no package');
+    assert.equal(inGroupPackage(send, ['serve-static', 'send']), true, 'group-package: send is a group package');
+    assert.equal(inGroupPackage('/r/node_modules/express/lib/response.js', ['serve-static', 'send']), false, 'group-package: express is not');
+    assert.equal(inGroupPackage('/r/node_modules/sender/index.js', ['send']), false, 'group-package: a package is matched by its whole name');
+    assert.equal(inGroupPackage(send, []), false, 'group-package: no group packages, nothing is the group\'s');
   });
 });

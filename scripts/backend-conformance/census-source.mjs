@@ -102,9 +102,29 @@ function routeCall(call, source) {
   const method = call.expression.name.text;
   if (!ROUTE_METHODS.has(method) || call.arguments.length < 2) return null;
   const first = call.arguments[0];
-  if (!ts.isStringLiteralLike(first)) return null;
   const receiver = call.expression.expression.getText(source);
+  // BH16: a regular-expression literal registers the route by its regular expression; the tap spells it String(regexp).
+  if (ts.isRegularExpressionLiteral(first)) return { method: method.toUpperCase(), path: regexSpelling(first.text), regex: true, receiver };
+  if (!ts.isStringLiteralLike(first)) return null;
   return { method: method.toUpperCase(), path: first.text, receiver };
+}
+/** A regular-expression literal's text as String(new RegExp(...)) spells it (what the tap records as the route's path). */
+export function regexSpelling(literal) {
+  const end = literal.lastIndexOf('/');
+  return String(new RegExp(literal.slice(1, end), literal.slice(end + 1)));
+}
+/**
+ * `app.use(...)` (BH16): the mount a call registers, `{ path, line }` (a literal path, else `/`), or null. Only a call
+ * whose arguments are a literal path and handlers, or handlers alone, is a mount the census reads; any other first
+ * argument is an unreadable mount (`path: null`).
+ */
+function mountCall(call, source) {
+  if (!ts.isPropertyAccessExpression(call.expression) || call.expression.name.text !== 'use' || call.arguments.length < 1) return null;
+  const first = call.arguments[0];
+  const line = source.getLineAndCharacterOfPosition(call.getStart(source)).line + 1;
+  if (ts.isStringLiteralLike(first)) return call.arguments.length > 1 ? { path: first.text, line } : null;
+  if (ts.isCallExpression(first) || ts.isFunctionLike(first) || ts.isIdentifier(first)) return { path: '/', line, text: squash(call.getText(source), 60) };
+  return { path: null, line, text: squash(call.getText(source), 60) };
 }
 
 /** Flattens a chain of the same logical operator into its operands, left to right. */
@@ -140,10 +160,11 @@ const isDeclarationName = (node) => {
  * dependencies are bound to in the group's files (calls on them are `call`
  * items, a `writes` flag on file-system writes).
  */
-export function fileItems({ file, relative = path.basename(file), text = fs.readFileSync(file, 'utf8'), dependencies = [], spans = null }) {
+export function fileItems({ file, relative = path.basename(file), text = fs.readFileSync(file, 'utf8'), dependencies = [], spans = null, readers = {} }) {
   const source = ts.createSourceFile(file, text, ts.ScriptTarget.Latest, true, ts.ScriptKind.JS);
   const items = [];
   const routes = [];
+  const mounts = [];
   const seen = new Map();
   const dependencyNames = new Set(dependencies);
   const lineOf = (pos) => source.getLineAndCharacterOfPosition(pos).line + 1;
@@ -203,6 +224,8 @@ export function fileItems({ file, relative = path.basename(file), text = fs.read
       add('throw', node, squash(node.expression.getText(source)), fnStack, { at: node.getStart(source) });
     } else if (ts.isCallExpression(node)) {
       callItem(node, fnStack, handler);
+      const mount = mountCall(node, source);
+      if (mount) mounts.push(mount);
     }
     if (handler && handler.request && ts.isIdentifier(node) && node.text === handler.request && !isReadOfPart(node) && !isDeclarationName(node) && !isNeutralRead(node)) {
       // Handed to a function of this file (BH10): what that function reads of it. Any other use of the request
@@ -251,6 +274,36 @@ export function fileItems({ file, relative = path.basename(file), text = fs.read
       add('call', outer, text, fnStack, { at: outer.getStart(source) }, { dependency: base.text, method, writes: WRITE_CALLS.has(method) });
     }
   };
+  const { delegatedReads } = requestReading(source, readers);
+  const top = [{ path: '(module)', span: [0, text.length] }];
+  // The module's own evaluation (at import, so at the host's start).
+  items.push({ id: `${relative}:(module):module`, kind: 'module', file, relative, line: 1, label: 'the module is evaluated', fn: top[0].span, function: '(module)', probe: { at: 0 } });
+  visit(source, top, null);
+  const allRoutes = routes.flatMap((entry) => entry.routes.map((route) => ({ method: route.method, path: route.path, ...(route.regex ? { regex: true } : {}), line: entry.line, file, reads: entry.opaque.length ? [...ALL_REQUEST_PARTS] : [...entry.reads].sort(), opaque: entry.opaque })));
+  const allMounts = mounts.map((mount) => ({ ...mount, file }));
+  if (!spans) return { items, imports, routes: allRoutes, mounts: allMounts };
+  // BH14: a file that is the group's only inside some functions (group-spans.mjs). Its items are those whose
+  // innermost function lies inside a span (the module's own evaluation is not the group's), its routes those
+  // registered inside one, its imports those whose bindings a span reads (or, for import() and require, made
+  // inside one).
+  const inSpan = (at) => spans.some((span) => at >= span.start && at < span.end);
+  const read = new Set();
+  const collectRead = (node) => { if (ts.isIdentifier(node) && inSpan(node.getStart(source))) read.add(node.text); ts.forEachChild(node, collectRead); };
+  collectRead(source);
+  return {
+    items: items.filter((item) => item.kind !== 'module' && spans.some((span) => item.fn[0] >= span.start && item.fn[1] <= span.end)),
+    imports: imports.filter((entry) => (entry.names ? entry.names.some((name) => read.has(name)) : inSpan(entry.at))),
+    routes: allRoutes.filter((route) => spans.some((span) => route.line >= span.from[0] && route.line <= span.to[0])),
+    mounts: allMounts.filter((mount) => spans.some((span) => mount.line >= span.from[0] && mount.line <= span.to[0])),
+  };
+}
+
+/**
+ * How a source reads a request it hands on (BH10): `delegatedReads(node)` for the request identifier `node` passed to a
+ * call, `parameterReads(name, index)` for a function of the source bound to `name`. `readers` (BH16): functions outside
+ * the source (a dependency) whose request parameter is known to read `readers[name]`.
+ */
+function requestReading(source, readers = {}) {
   // Functions of this file bound to a name (BH10): a request handed to one is read as that function reads its parameter.
   const helpers = new Map();
   const collect = (node) => {
@@ -281,32 +334,31 @@ export function fileItems({ file, relative = path.basename(file), text = fs.read
     walk(fn.body);
     return opaque ? null : reads;
   };
-  /** The request as an argument of a call of a function of this file: what that function reads of it, or null. */
+  /**
+   * The request as an argument of a call of a function of this file: what that function reads of it, or null. BH16: a
+   * call of a function the group declares a reader of (`readers[name]`: the parts its request parameter reads, read
+   * from that function's own source by functionParameterReads) reads those parts, when the request is its first argument.
+   */
   const delegatedReads = (node, seen = new Set()) => {
     const call = node.parent;
-    if (!ts.isCallExpression(call) || !ts.isIdentifier(call.expression) || !helpers.has(call.expression.text)) return null;
+    if (!ts.isCallExpression(call) || !ts.isIdentifier(call.expression)) return null;
     const index = call.arguments.indexOf(node);
-    return index < 0 ? null : parameterReads(call.expression.text, index, seen);
+    if (index < 0) return null;
+    if (helpers.has(call.expression.text)) return parameterReads(call.expression.text, index, seen);
+    if (index === 0 && Object.hasOwn(readers, call.expression.text) && Array.isArray(readers[call.expression.text])) return new Set(readers[call.expression.text]);
+    return null;
   };
-  const top = [{ path: '(module)', span: [0, text.length] }];
-  // The module's own evaluation (at import, so at the host's start).
-  items.push({ id: `${relative}:(module):module`, kind: 'module', file, relative, line: 1, label: 'the module is evaluated', fn: top[0].span, function: '(module)', probe: { at: 0 } });
-  visit(source, top, null);
-  const allRoutes = routes.flatMap((entry) => entry.routes.map((route) => ({ method: route.method, path: route.path, line: entry.line, file, reads: entry.opaque.length ? [...ALL_REQUEST_PARTS] : [...entry.reads].sort(), opaque: entry.opaque })));
-  if (!spans) return { items, imports, routes: allRoutes };
-  // BH14: a file that is the group's only inside some functions (group-spans.mjs). Its items are those whose
-  // innermost function lies inside a span (the module's own evaluation is not the group's), its routes those
-  // registered inside one, its imports those whose bindings a span reads (or, for import() and require, made
-  // inside one).
-  const inSpan = (at) => spans.some((span) => at >= span.start && at < span.end);
-  const read = new Set();
-  const collectRead = (node) => { if (ts.isIdentifier(node) && inSpan(node.getStart(source))) read.add(node.text); ts.forEachChild(node, collectRead); };
-  collectRead(source);
-  return {
-    items: items.filter((item) => item.kind !== 'module' && spans.some((span) => item.fn[0] >= span.start && item.fn[1] <= span.end)),
-    imports: imports.filter((entry) => (entry.names ? entry.names.some((name) => read.has(name)) : inSpan(entry.at))),
-    routes: allRoutes.filter((route) => spans.some((span) => route.line >= span.from[0] && route.line <= span.to[0])),
-  };
+  return { parameterReads, delegatedReads };
+}
+
+/**
+ * What the function `name` of `file` (a variable bound to a function literal, or a function declaration, anywhere in
+ * the file) reads of its parameter `index` (BH16: a request reader a group hands its request to): a set of request
+ * parts, or null when the file has no such function or it uses the parameter in a way the census cannot read.
+ */
+export function functionParameterReads({ file, name, index = 0, text = fs.readFileSync(file, 'utf8') }) {
+  const source = ts.createSourceFile(file, text, ts.ScriptTarget.Latest, true, ts.ScriptKind.JS);
+  return requestReading(source).parameterReads(name, index);
 }
 
 /** The local names an import binds; null for a re-export or a bare `import 'x'` (module evaluation, never inside a function span). */
@@ -331,17 +383,27 @@ function importNames(node) {
  * reader cannot resolve (not a literal), and a handler whose use of the
  * request it cannot read.
  */
-export function groupItems({ files, dependencies = [], root = path.dirname(files[0] ?? ''), outside = [], spans = {} }) {
+export function groupItems({ files, dependencies = [], root = path.dirname(files[0] ?? ''), outside = [], spans = {}, requestReaders = [] }) {
   const items = [];
   const routes = [];
+  const mounts = [];
   const problems = [];
+  // BH16: functions outside the group's files a handler hands its request to (a dependency), each read from its own source.
+  const readers = {};
+  for (const reader of requestReaders) {
+    const parts = functionParameterReads({ file: reader.file, name: reader.function });
+    if (parts === null) problems.push(`the request reader ${reader.name} (${reader.function} of ${path.relative(root, reader.file)}) uses its request in a way the census cannot read, or is not a function of that file`);
+    else readers[reader.name] = [...parts].sort();
+  }
   const own = new Set(files.map((file) => path.resolve(file)));
   const declared = new Set(outside.map((file) => path.resolve(file)));
   for (const file of files) {
     const relative = path.relative(root, file) || path.basename(file);
-    const found = fileItems({ file, relative, dependencies, spans: Object.hasOwn(spans, file) ? spans[file] : null });
+    const found = fileItems({ file, relative, dependencies, spans: Object.hasOwn(spans, file) ? spans[file] : null, readers });
     items.push(...found.items);
     routes.push(...found.routes);
+    mounts.push(...found.mounts.map((mount) => ({ ...mount, relative })));
+    for (const mount of found.mounts) if (mount.path === null) problems.push(`${relative}:${mount.line} mounts middleware on a path named by an expression (${mount.text}): the census cannot tell which requests reach it`);
     for (const entry of found.imports) {
       if (entry.specifier === null) { problems.push(`${relative}:${entry.line} imports a module named by an expression: the census cannot tell whether its code is the group's`); continue; }
       if (!entry.specifier.startsWith('.') && !entry.specifier.startsWith('/')) continue;
@@ -352,5 +414,5 @@ export function groupItems({ files, dependencies = [], root = path.dirname(files
   }
   const ids = new Set();
   for (const item of items) { if (ids.has(item.id)) throw new Error(`census: item id ${item.id} appears twice`); ids.add(item.id); }
-  return { items, routes, problems };
+  return { items, routes, mounts, problems };
 }

@@ -38,7 +38,10 @@ import http from 'node:http';
 import path from 'node:path';
 import { pathToFileURL, fileURLToPath } from 'node:url';
 import { tap } from './tap.mjs';
-import { isolationRefusal } from './run-scratch.mjs';
+import { SCRATCH_FAMILY, isolationRefusal } from './run-scratch.mjs';
+import { exemptRunSelectors } from './arm-environment.mjs';
+import { isStrippedVariable } from '../test-isolation-check.mjs';
+import { scratchParent } from '../qa/run-root.mjs';
 import { REPOSITORY_ROOT, SERVER_ROOT, composeEdge, createAbsentDependencies, importFromServer, stepsFor } from './edge.mjs';
 import { GROUPS, registerGroup as callRegistrar } from './groups.mjs';
 import { startBlockCoverage } from './block-coverage.mjs';
@@ -180,9 +183,14 @@ function watchDateLag() {
 }
 
 export async function main(argv = process.argv.slice(2)) {
-  const refusal = isolationRefusal();
-  if (refusal) return refuse(refusal);
   const parsed = parse(argv);
+  // BH16 (arm-environment.mjs): a scenario's location variable inside this run's own HOME or data root is the
+  // scenario's fixture, set aside for the guard's check; every other selector is still refused.
+  let scratch = null;
+  try { scratch = fs.realpathSync(scratchParent(SCRATCH_FAMILY)); } catch { /* no scratch family: nothing is exempt */ }
+  const options0 = parsed.error ? {} : parsed.options;
+  const refusal = isolationRefusal({ env: exemptRunSelectors(process.env, { roots: [options0.home, options0['data-root']], scratch, isSelector: isStrippedVariable }).env });
+  if (refusal) return refuse(refusal);
   if (parsed.error) return refuse(parsed.error);
   const { options } = parsed;
   const listen = address(options.listen, '127.0.0.1:0');
@@ -208,6 +216,7 @@ export async function main(argv = process.argv.slice(2)) {
   try { spans = groupSpans(group); } catch (error) { return refuse(error.message); }
   const placesOf = (table) => JSON.stringify(Object.entries(table).map(([file, list]) => [file, list.map(({ from, to }) => [from, to])]).sort());
   if (placesOf(spans) !== placesOf(tap.setup.groupSpans ?? {})) return refuse('the tap setup names other group spans than the group table');
+  if (JSON.stringify(group.groupPackages ?? []) !== JSON.stringify(tap.setup.groupPackages ?? [])) return refuse('the tap setup names other group packages than the group table');
   const declared = (entries) => JSON.stringify(entries.map((entry) => [entry.file, entry.line ?? null, entry.reason]).sort());
   if (declared(group.declaredBackground.map((entry) => ({ ...entry, file: path.join(REPOSITORY_ROOT, entry.file) }))) !== declared(tap.setup.declaredBackground)) return refuse('the tap setup declares other background work than the group table');
   const stubs = {};

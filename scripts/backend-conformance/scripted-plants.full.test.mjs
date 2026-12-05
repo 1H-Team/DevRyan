@@ -1,6 +1,7 @@
 // Planted bugs in BH10's harness parts (full suite and CI only, by its name): each is an anchored,
-// exactly-once replacement in a copy of one of the five files scripted.test.mjs imports (the scripted
-// stub, the hub event stream, the native stand-ins, the comparer), run with a copy of that self-test in a
+// exactly-once replacement in a copy of one of the seven files scripted.test.mjs imports (the scripted
+// stub, the hub event stream, the native stand-ins, the comparer, BH16's group window, pause step and arm
+// environment), run with a copy of that self-test in a
 // scratch directory of its own. The self-test must exit 1 for every plant with the plant's named check in
 // its failure output, and 0 for the unchanged copies. Workers at once: 2 (DEVRYAN_HARNESS_PLANT_WORKERS, 1 to 4).
 import assert from 'node:assert/strict';
@@ -13,7 +14,7 @@ import { onceFinished } from './child-finish.mjs';
 import { createBackendRun } from './run-scratch.mjs';
 
 const HERE = path.dirname(fileURLToPath(import.meta.url));
-const FILES = Object.freeze(['scripted-stub.mjs', 'hub-events.mjs', 'stand-ins.mjs', 'compare.mjs']);
+const FILES = Object.freeze(['scripted-stub.mjs', 'hub-events.mjs', 'stand-ins.mjs', 'compare.mjs', 'group-window.mjs', 'pause.mjs', 'arm-environment.mjs', 'exchange-reading.mjs']);
 const SELF_TEST = 'scripted.test.mjs';
 const CHILD_MS = 120_000;
 
@@ -23,7 +24,7 @@ export const SCRIPTED_PLANTS = Object.freeze([
   { id: 'unscripted-answered-204', file: 'scripted-stub.mjs', find: "        res.writeHead(UNSCRIPTED_STATUS, { 'Content-Type'", replace: "        record.unscripted = false; res.writeHead(204, { 'Content-Type'", check: 'stub-unscripted' },
   { id: 'answer-of-the-next-entry', file: 'scripted-stub.mjs', find: '      const answer = entries[index].answer;', replace: '      const answer = entries[(index + 1) % entries.length].answer;', check: 'scripted-answer' },
   { id: 'step-ignored', file: 'scripted-stub.mjs', find: 'entries.findIndex((item, i) => item.step === step && ', replace: 'entries.findIndex((item, i) => ', check: 'stub-step' },
-  { id: 'query-ignored', file: 'scripted-stub.mjs', find: ' && sameQuery(item.query, query) && ', replace: ' && ', check: 'stub-query' },
+  { id: 'query-ignored', file: 'scripted-stub.mjs', find: ' && sameQuery(queryFor(item.query, roots), query) && ', replace: ' && ', check: 'stub-query' },
   { id: 'times-ignored', file: 'scripted-stub.mjs', find: ' && uses[i] < (item.times ?? 1));', replace: ');', check: 'stub-times' },
   { id: 'unused-never-reported', file: 'scripted-stub.mjs', find: 'item.step === id && uses[index] < (item.times ?? 1) ?', replace: 'false ?', check: 'stub-unused' },
   { id: 'phase-sorts-everything', file: 'scripted-stub.mjs', find: '      if (phase) while (end < list.length && list[end].phase === phase) end += 1;', replace: '      end = list.length;', check: 'scripted-order' },
@@ -44,6 +45,41 @@ export const SCRIPTED_PLANTS = Object.freeze([
   { id: 'scripted-body-ignored', file: 'compare.mjs', find: "return { ...item, body: Buffer.from(item.body, 'base64').toString('utf8') }; };", replace: "return { ...item, body: '' }; };", check: 'scripted[1]' },
   { id: 'scripted-left-in-outbound', file: 'compare.mjs', find: '  const unscripted = (side, list) => (list ?? []).filter((effect) => !ctx.scriptedTargets[side].has(hostPortOf(effect)));', replace: '  const unscripted = (side, list) => list ?? [];', check: 'scripted-equal' },
   { id: 'unobserved-events-taken-as-none', file: 'compare.mjs', find: "    const right = kind === 'outbound' && otherEffects?.outbound", replace: "    if (kind === 'events' && otherEffects && otherEffects.events === null) otherEffects = { ...otherEffects, events: [] };\n    const right = kind === 'outbound' && otherEffects?.outbound", check: 'candidate-events-unobserved' },
+  // BH16: the group window and the pause step.
+  { id: 'group-mounts-ignored', file: 'group-window.mjs', find: '...routes.map((entry) => entry.order), ...mounts.map((entry) => entry.order));', replace: '...routes.map((entry) => entry.order));', check: 'window-mounts' },
+  { id: 'regex-route-probed', file: 'group-window.mjs', find: "...groupRoutes.filter((route) => !String(route.path).startsWith('regex:'))", replace: '...groupRoutes', check: 'reach-probes' },
+  { id: 'reach-probes-dropped', file: 'group-window.mjs', find: "  ...(group.reachProbes ?? []).flatMap(", replace: "  ...[].flatMap(", check: 'reach-probes' },
+  { id: 'head-not-probed', file: 'group-window.mjs', find: "(method === 'GET' ? ['GET', 'HEAD'] :", replace: "(method === 'GET' ? ['GET'] :", check: 'reach-probes' },
+  { id: 'slot-not-the-group', file: 'group-window.mjs', find: "    if (index === at) return make('composed', 'group', item,", replace: "    if (index === -1) return make('composed', 'group', item,", check: 'slot-classes' },
+  { id: 'feature-routes-kept', file: 'group-window.mjs', find: "    if (item.class === 'composed' && item.step === 'group') return", replace: "    if (false) return", check: 'slot-feature-routes' },
+  { id: 'after-layers-kept-after', file: 'group-window.mjs', find: "    if (index < at && item.class === 'not-applicable' && item.reason.startsWith('registered after the group')) return", replace: "    if (false) return", check: 'slot-before' },
+  { id: 'every-layer-before', file: 'group-window.mjs', find: "    if (index < at && item.class === 'no-request'", replace: "    if (item.class === 'no-request'", check: 'slot-after' },
+  { id: 'missing-slot-silent', file: 'group-window.mjs', find: "  if (at < 0) throw new Error(", replace: "  if (at < -1) throw new Error(", check: 'slot-missing' },
+  { id: 'pause-never-waits', file: 'pause.mjs', find: '  for (let left = ms; left > 0;', replace: '  for (let left = 0; left > 0;', check: 'pause-waits' },
+  { id: 'pause-trusts-one-timer', file: 'pause.mjs', find: 'left = ms - (now() - start)) await', replace: 'left = 0) await', check: 'pause-clock' },
+  { id: 'pause-length-unchecked', file: 'pause.mjs', find: ' || ms > PAUSE_MAX_MS)', replace: ')', check: 'pause-problems' },
+  { id: 'pause-fraction-allowed', file: 'pause.mjs', find: '!Number.isInteger(ms) || ', replace: "typeof ms !== 'number' || ", check: 'pause-problems' },
+  { id: 'exempt-anywhere', file: 'arm-environment.mjs', find: ' && runRoots.some((root) => within(path.resolve(value), root))) { exempt', replace: ') { exempt', check: 'arm-env-outside' },
+  { id: 'exempt-lexically', file: 'arm-environment.mjs', find: 'runRoots.some((root) => within(path.resolve(value), root))', replace: 'runRoots.some((root) => value.startsWith(root))', check: 'arm-env-escape' },
+  { id: 'exempt-relative', file: 'arm-environment.mjs', find: "typeof value === 'string' && path.isAbsolute(value) && runRoots", replace: "typeof value === 'string' && runRoots", check: 'arm-env-relative' },
+  { id: 'exempt-any-root', file: 'arm-environment.mjs', find: '.map((root) => path.resolve(root)).filter((root) => root !== family && within(root, family));', replace: '.map((root) => path.resolve(root));', check: 'arm-env-family' },
+  { id: 'exempt-family-itself', file: 'arm-environment.mjs', find: 'filter((root) => root !== family && within(root, family))', replace: 'filter((root) => within(root, family))', check: 'arm-env-family' },
+  { id: 'exempt-non-selector', file: 'arm-environment.mjs', find: '    if (isSelector(name) && typeof value', replace: '    if (typeof value', check: 'arm-env-selector' },
+  // BH16: per-arm query values, who answered, the public envelope, the stack page.
+  { id: 'staged-any-schedule', file: 'scripted-stub.mjs', find: "      if (part !== 'all' || done.has(member) || (inFlight !== null && inFlight !== member)) return false;", replace: "      if (done.has(member)) return false;", check: 'staged-sequential' },
+  { id: 'staged-last-unawaited', file: 'scripted-stub.mjs', find: '  return inFlight === null && (entry.members ?? []).every((member) => done.has(member.member));', replace: '  return true;', check: 'staged-sequential' },
+  { id: 'staged-entries-refused', file: 'scripted-stub.mjs', find: "const callsOut = (entry) => (entry.kind === 'exchange' && !entry.request.edge) || sequentialSchedule(entry);", replace: "const callsOut = (entry) => entry.kind === 'exchange' && !entry.request.edge;", check: 'staged-sequential' },
+  { id: 'query-function-unresolved', file: 'scripted-stub.mjs', find: 'sameQuery(queryFor(item.query, roots), query)', replace: 'sameQuery(item.query, query)', check: 'stub-query-by-arm' },
+  { id: 'query-function-refused', file: 'scripted-stub.mjs', find: " && (typeof pair[1] === 'string' || typeof pair[1] === 'function')", replace: " && typeof pair[1] === 'string'", check: 'stub-query-by-arm' },
+  { id: 'passed-on-is-group', file: 'exchange-reading.mjs', find: "tap?.kind === 'group' && tap.tail === true ? 'tail'", replace: "false ? 'tail'", check: 'exchange-kind' },
+  { id: 'null-authorisation-unconfirmed', file: 'exchange-reading.mjs', find: "authorizationActive: typeof active === 'boolean' || active === null ? active : undefined,", replace: "authorizationActive: typeof active === 'boolean' ? active : undefined,", check: 'envelope-public' },
+  { id: 'missing-authorisation-as-null', file: 'exchange-reading.mjs', find: "authorizationActive: typeof active === 'boolean' || active === null ? active : undefined,", replace: "authorizationActive: typeof active === 'boolean' ? active : active ?? null,", check: 'envelope-public' },
+  { id: 'stack-frames-kept', file: 'exchange-reading.mjs', find: '`${found[1]}${STACK_MARK}${found[3]}`', replace: '`${found[1]}${found[2]}${found[3]}`', check: 'stack-page' },
+  { id: 'stack-page-without-frames', file: 'exchange-reading.mjs', find: '((?:<br> &nbsp; &nbsp;at [^<]*)+)', replace: '((?:<br> &nbsp; &nbsp;at [^<]*)*)', check: 'stack-page' },
+  { id: 'registration-first-layer', file: 'exchange-reading.mjs', find: 'layers.length > 0 ? layers[layers.length - 1]', replace: 'layers.length > 0 ? layers[0]', check: 'exchange-registration' },
+  { id: 'package-first-segment', file: 'exchange-reading.mjs', find: 'String(file).lastIndexOf(marker)', replace: 'String(file).indexOf(marker)', check: 'group-package' },
+  { id: 'package-by-prefix', file: 'exchange-reading.mjs', find: 'packages.includes(packageOfFile(file, sep))', replace: "packages.some((name) => String(packageOfFile(file, sep)).startsWith(name))", check: 'group-package' },
+  { id: 'console-left-on-stdout', file: 'arm-environment.mjs', find: "  for (const name of ['log', 'info', 'debug'])", replace: "  for (const name of ['info', 'debug'])", check: 'arm-console' },
 ]);
 
 function runSelfTest(dir) {

@@ -44,6 +44,7 @@ export function tapSetupFor(name, group, { outDir }) {
     v: 1, outDir, group: name, servers: 'tagged', expressFrom: SERVER_REQUIRE_BASE,
     groupFiles: group.files.map((file) => path.join(REPOSITORY_ROOT, file)),
     ...(group.spans ? { groupSpans: Object.fromEntries(Object.entries(groupSpans(group)).map(([file, list]) => [file, list.map(({ from, to }) => ({ from, to }))])) } : {}),
+    ...(group.groupPackages ? { groupPackages: [...group.groupPackages] } : {}),
     declaredBackground: group.declaredBackground.map((entry) => ({ file: path.join(REPOSITORY_ROOT, entry.file), line: entry.line ?? null, reason: entry.reason })),
   };
 }

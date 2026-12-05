@@ -20,7 +20,7 @@
 //
 // How an item is established as exercised, never from a scenario's own claim:
 //   - a route or principal item: a reference exchange whose tap record says the group was
-//     entered (`kind: group`) through that registration (`entry.registration`), by that method,
+//     entered (`kind: group`) through that registration (BH16: the last group layer it was dispatched to, `layers`; else `entry.registration`), by that method,
 //     with that principal;
 //   - a form item: a reference exchange whose recorded request (the tap's raw request: method,
 //     URL as the client sent it, headers, body bytes) has the form, and whose answer the tap
@@ -49,6 +49,8 @@
 // and problem makes the run incomplete (exit 2).
 //
 // What the census cannot see is in docs/TESTING.md ("The census").
+
+import { exchangeKind, exchangeRegistration } from './exchange-reading.mjs';
 
 export const CENSUS_VERSION = 2;
 export const STATUSES = Object.freeze(['exercised', 'reference-only', 'waived', 'gap']);
@@ -100,13 +102,33 @@ export function hasDuplicateKey(text) {
 const outsideStrings = (text) => text.replace(/"(?:[^"\\]|\\.)*"/g, '""');
 const LONE_SURROGATE = /\\u[dD][89abAB][0-9a-fA-F]{2}(?!\\u[dD][c-fC-F][0-9a-fA-F]{2})|(?<!\\u[dD][89abAB][0-9a-fA-F]{2})\\u[dD][c-fC-F][0-9a-fA-F]{2}/;
 
-/** A route's path as a matcher of request paths the way Express 5 routes them by default: case-insensitive, an optional trailing slash, a parameter one non-empty segment. */
-export function routeMatcher(routePath) {
+/**
+ * A route's path as a matcher of request paths the way Express 5 routes them by default: case-insensitive, an optional
+ * trailing slash, a parameter one non-empty segment. BH16: a route registered by a regular expression (`regex`, its
+ * path the expression as String(regexp) spells it) matches what the expression matches, as written.
+ */
+export function routeMatcher(routePath, regex = false) {
+  if (regex) {
+    const spelled = /^\/(.*)\/([dgimsuvy]*)$/s.exec(routePath);
+    if (!spelled) return null;
+    try { return new RegExp(spelled[1], spelled[2].replace(/[gy]/g, '')); } catch { return null; }
+  }
   if (/[*(){}?+]/.test(routePath.replace(/:[A-Za-z_]\w*/g, ''))) return null;
   const pattern = routePath.split('/').map((segment) => (segment.startsWith(':') ? '[^/]+' : segment.replace(/[.\\^$|[\]]/g, '\\$&'))).join('/');
   return new RegExp(`^${pattern}/?$`, 'i');
 }
 const pathOf = (url) => url.split('?')[0];
+/**
+ * Whether a route answers paths off /api (BH16): the edge attaches no principal there, so only the principal classes
+ * that say `routes: 'public'` cross it, and only those cross no route under /api. A string path is off /api when it is
+ * not /api or under it; a regular expression when it matches neither /api nor a path under it.
+ */
+export function offApi(route) {
+  if (route.regex) { const matcher = routeMatcher(route.path, true); return matcher !== null && !matcher.test('/api') && !matcher.test('/api/x'); }
+  return !/^\/api(?:\/|$)/i.test(route.path);
+}
+/** The principal classes that cross a route: those whose `routes` ('api' by default, or 'public') is the route's side of /api. */
+export const classesFor = (principals, route) => [...new Set(principals.filter((entry) => (entry.routes ?? 'api') === (offApi(route) ? 'public' : 'api')).map((entry) => entry.class))];
 const literalSegments = (routePath) => routePath.split('/').map((segment) => (segment.startsWith(':') ? null : segment));
 const safeDecode = (segment) => { try { return decodeURIComponent(segment); } catch { return segment; } };
 /** The path with its segments decoded and its empty segments dropped: how a router that normalises before matching would read it. */
@@ -172,6 +194,11 @@ export const FORMS = Object.freeze([
   { id: 'encoding-unsupported', what: 'a request body in an encoding the parser does not know (it refuses it)', applies: (route) => route.reads.includes('body'), has: (obs) => !['identity', 'gzip', 'deflate', 'br'].includes(encodingOf(obs)) },
   { id: 'body-over-limit', what: 'a body over the shared parser\'s limit for the path (it refuses it with 413)', applies: (route) => route.reads.includes('body'), has: (obs) => obs.status === 413 },
 ]);
+/**
+ * The forms of a path's spelling against a route's literal segments (BH16): a route registered by a regular expression
+ * has no literal segments, its expression decides every spelling, so none of them applies to it.
+ */
+export const SPELLING_FORMS = Object.freeze(new Set(['trailing-slash', 'letter-case', 'letter-case-body-parsed', 'letter-case-body-unparsed', 'param-percent-encoded', 'param-percent-slash', 'param-percent-malformed', 'literal-percent-encoded', 'empty-segment']));
 /** Forms of a path rather than a route: a method no route of the group registers on it, answered by whatever comes after the group. */
 export const PATH_FORMS = Object.freeze([
   { id: 'options', what: 'OPTIONS (no route of the group registers it)', has: (obs, methods) => obs.method === 'OPTIONS' && !methods.has('OPTIONS') },
@@ -216,6 +243,11 @@ const answerSites = (tap) => [tap?.answeredBy, ...(tap?.response?.ops ?? []).map
  * observations of the same row marked `serial` (reference-only reruns: they
  * own their coverage takes, and credit nothing).
  */
+/** The registration an exchange was taken by last (BH16: a mount that passed it on to a route is not the route's). */
+const registrationOf = (tap) => {
+  const found = exchangeRegistration(tap);
+  return found ? { kind: found.kind ?? 'route', method: found.method, path: found.path, line: found.line ?? null } : null;
+};
 export function observationsOf(scenarioId, recording, principalClass = (name) => name, touched = null) {
   const out = [];
   for (const step of recording.steps ?? []) {
@@ -225,7 +257,7 @@ export function observationsOf(scenarioId, recording, principalClass = (name) =>
       const tap = record.tap;
       out.push({
         row: `${scenarioId}/${step.id}`, scenario: scenarioId, step: step.id, serial, process: record.process ?? null, seq: record.armSeq ?? null,
-        kind: tap.kind, registration: tap.entry?.registration ? { method: tap.entry.registration.method, path: tap.entry.registration.path } : null,
+        kind: exchangeKind(tap), registration: registrationOf(tap),
         method: tap.request?.method ?? null, url: tap.request?.startUrl ?? '', headers: headerMap(tap.request?.rawHeaders), body: Buffer.from(tap.request?.body ?? '', 'base64'),
         bodyComplete: tap.request?.bodyComplete ?? null, bodyParsed: tap.entry ? tap.entry.bodyParsedByEdge === true : null,
         status: tap.response?.status ?? null, answer: Buffer.from(tap.response?.body ?? '', 'base64').toString('utf8'), sites: answerSites(tap),
@@ -252,11 +284,13 @@ export function answeredAt(obs, item) {
  *   group          the group's name
  *   items          the code items (census-source.mjs)
  *   routes         the routes the registrar's source registers, with what each handler reads
+ *   mounts         the mounts (`app.use`) the registrar's source registers: `{ path, line }` (BH16)
  *   recordings     [{ scenario, recording, touched }]: the reference recording of every scenario of
  *                  the group, and the ids of its steps whose data-root tree changed (null: unknown)
  *   rows           the judged rows (outcomes.mjs judgeRun: outcome, checks, waived, whole)
  *   waivers        { <item id>: { reason } }: items no scenario can exercise, each with why
- *   principals     [{ name, class }]: the principal classes every route is crossed with
+ *   principals     [{ name, class, routes }]: the principal classes; each crosses the routes on its side of /api
+ *                  (`routes`: 'api', the default, or 'public': classesFor)
  *   sources        { <file>: digest } of the files read now, checked against what the host ran
  *   sourceProblems what the source reading could not read (census-source.mjs groupItems)
  *   errors         [{ call, codes, why }]: the errors a write call of the group can meet in a data-root
@@ -266,7 +300,7 @@ export function answeredAt(obs, item) {
  * Returns `{ items, gaps, problems, sole, counts }`: every item with its status
  * (exercised, reference-only, waived, gap), the rows that exercised it and the owners seen.
  */
-export function judgeCensus({ group, items: codeItems, routes, recordings, rows, waivers = {}, principals = [], sources = null, sourceProblems = [], errors = [], declarations = null }) {
+export function judgeCensus({ group, items: codeItems, routes, mounts = [], recordings, rows, waivers = {}, principals = [], sources = null, sourceProblems = [], errors = [], declarations = null }) {
   const problems = [...sourceProblems.map((text) => `source: ${text}`)];
   const notes = [];
   // The comparer's declared rules: unused when nothing is declared; a declared key the census cannot yet show fired is a problem.
@@ -288,6 +322,10 @@ export function judgeCensus({ group, items: codeItems, routes, recordings, rows,
     const iso = /^\s*"([^"]*)"/.exec(rest);
     return iso && ISO_TIME.test(iso[1]) ? Date.parse(iso[1]) : NaN;
   }));
+  /** The bytes of a snapshot's files the recording carries (its blobs, base64 by digest), as text. */
+  const treeTexts = (recording, tree) => [...(tree?.entries ?? []), ...Object.values(tree?.roots ?? {}).flatMap((part) => part.entries ?? [])]
+    .filter((entry) => entry?.type === 'file' && typeof recording.blobs?.[entry.sha256] === 'string')
+    .map((entry) => Buffer.from(recording.blobs[entry.sha256], 'base64').toString('latin1'));
   const timeRow = (keys) => {
     for (const { scenario, recording } of recordings) {
       const windows = (recording.steps ?? []).flatMap((step) => (step.exchanges ?? []).map((record) => record.response)).filter((response) => Number.isFinite(response?.t0) && Number.isFinite(response?.t1));
@@ -295,8 +333,9 @@ export function judgeCensus({ group, items: codeItems, routes, recordings, rows,
         const row = rows.find((entry) => entry.id === `${scenario}/${step.id}`);
         if (row?.outcome !== 'passed' || row.waived) continue;
         for (const record of step.exchanges ?? []) {
-          const text = typeof record.response?.body === 'string' ? Buffer.from(record.response.body, 'base64').toString('latin1') : '';
-          if (timesIn(text, keys).some((at) => windows.some((window) => at >= window.t0 && at <= window.t1))) return row.id;
+          // BH16: the answer, and the files the exchange left (rule W compares a tree's file bytes as it does a body).
+          const texts = [typeof record.response?.body === 'string' ? Buffer.from(record.response.body, 'base64').toString('latin1') : '', ...treeTexts(recording, record.s1), ...treeTexts(recording, record.s2)];
+          if (texts.some((text) => timesIn(text, keys).some((at) => windows.some((window) => at >= window.t0 && at <= window.t1)))) return row.id;
         }
       }
     }
@@ -313,42 +352,62 @@ export function judgeCensus({ group, items: codeItems, routes, recordings, rows,
       }
     }
     else if (key === 'timeKeys') {
-      // BH12: rule W applied where a passed row's reference answer holds a declared time inside an exchange window of its recording.
+      // BH12: rule W applied where a passed row's reference answer (BH16: or a file its exchange left) holds a declared time inside an exchange window of its recording.
       const at = timeRow(declarations.timeKeys);
       if (at) notes.push(`rule ${rule}: ${declarations.timeKeys.join(', ')} compared by window at the passed row ${at}`);
-      else problems.push(`rule ${rule}: declared for ${declarations[key].join(', ')}, and no passed row's answer held one in a window`);
+      else problems.push(`rule ${rule}: declared for ${declarations[key].join(', ')}, and no passed row's answer or files held one in a window`);
     }
     else problems.push(`rule ${rule} is declared for ${declarations[key].join(', ')}, and the census cannot yet show that it applied at a passed row`);
   }
   const rowById = new Map(rows.map((row) => [row.id, row]));
   const classOf = new Map(principals.map((entry) => [entry.name, entry.class]));
-  // The registrations the tap saw against the routes the source registers.
-  const registrations = recordings[0]?.recording.registrations ?? [];
+  // The registrations the tap saw against the routes and mounts the source registers. BH16: a group may register some of
+  // them only in some states (a folder that exists or not), so each scenario's are its own: every one must be one the
+  // source registers, and every one the source registers must be seen in some scenario. Two registrations of one method
+  // and path (or one mount path) are told apart by their line: the source's, the nearest at or after the tap's call line.
+  const allRegistrations = [];
   for (const { scenario, recording, touched } of recordings) {
-    const mine = JSON.stringify((recording.registrations ?? []).map((entry) => [entry.kind, entry.method, entry.path]));
-    if (mine !== JSON.stringify(registrations.map((entry) => [entry.kind, entry.method, entry.path]))) problems.push(`the reference of ${scenario} registered other routes than the reference of ${recordings[0].scenario}`);
+    for (const entry of recording.registrations ?? []) if (!allRegistrations.some((seen) => seen.kind === entry.kind && seen.method === entry.method && seen.path === entry.path && seen.line === entry.line)) allRegistrations.push(entry);
     if (!(recording.coverage ?? []).length) problems.push(`the reference of ${scenario} has no block coverage (its host ran without --coverage): no code item can be established`);
     if (sources && !recording.groupSources) problems.push(`the reference of ${scenario} does not say which group files its host ran (no digests): the census cannot tell they are the files read now`);
     if (sources) for (const [file, digest] of Object.entries(recording.groupSources ?? {})) if (sources[file] !== digest) problems.push(`the group file ${file} the reference of ${scenario} ran (${digest}) is not the one read now (${sources[file] ?? 'absent'})`);
     if (touched === null || touched === undefined) problems.push(`the reference of ${scenario} comes without the steps that changed its data root: no write call can be established`);
   }
-  const routeRegistrations = registrations.filter((entry) => entry.kind === 'route');
-  for (const entry of registrations) if (entry.kind !== 'route') problems.push(`the group registered a ${entry.kind} (${entry.path}) the census has no items for`);
-  for (const entry of routeRegistrations) if (!routes.some((route) => route.method === entry.method && route.path === entry.path)) problems.push(`the tap saw route ${entry.method} ${entry.path} (${entry.file}:${entry.line}) that the registrar's source does not register as a literal app.<method>(path, handler)`);
-  for (const route of routes) if (!routeRegistrations.some((entry) => entry.method === route.method && entry.path === route.path)) problems.push(`the registrar's source registers ${route.method} ${route.path} (line ${route.line}), which the tap never saw registered`);
-  const routeList = routeRegistrations.map((entry) => ({ method: entry.method, path: entry.path, reads: routes.find((route) => route.method === entry.method && route.path === entry.path)?.reads ?? [], matcher: routeMatcher(entry.path) }));
+  const sourceOf = (list, entry, same) => list.filter((candidate) => same(candidate) && (!Number.isInteger(entry.line) || !Number.isInteger(candidate.line) || candidate.line >= entry.line)).sort((a, b) => (a.line ?? 0) - (b.line ?? 0))[0] ?? null;
+  const routeRegistrations = [];
+  const mountRegistrations = [];
+  for (const entry of allRegistrations) {
+    if (entry.kind === 'route') {
+      const found = sourceOf(routes, entry, (route) => route.method === entry.method && route.path === entry.path);
+      if (!found) problems.push(`the tap saw route ${entry.method} ${entry.path} (${entry.file}:${entry.line}) that the registrar's source does not register as a literal app.<method>(path, handler)`);
+      else routeRegistrations.push({ ...entry, source: found });
+    } else if (entry.kind === 'use') {
+      const found = sourceOf(mounts ?? [], entry, (mount) => mount.path === entry.path);
+      if (!found) problems.push(`the tap saw a use (${entry.path}) at ${entry.file}:${entry.line} that the registrar's source does not mount`);
+      else mountRegistrations.push({ ...entry, source: found });
+    } else problems.push(`the group registered a ${entry.kind} (${entry.path}) the census has no items for`);
+  }
+  for (const route of routes) if (!routeRegistrations.some((entry) => entry.source === route)) problems.push(`the registrar's source registers ${route.method} ${route.path} (line ${route.line}), which the tap never saw registered`);
+  for (const mount of mounts ?? []) if (!mountRegistrations.some((entry) => entry.source === mount)) problems.push(`the registrar's source mounts ${mount.path} (line ${mount.line}), which the tap never saw registered`);
+  const twice = (entry, list, same) => list.filter(same).length > 1 ? ` (line ${entry.source.line})` : '';
+  const routeList = routeRegistrations.map((entry) => {
+    const regex = entry.source.regex === true;
+    return { method: entry.method, path: entry.path, regex, line: entry.line, key: `${entry.method} ${entry.path}${twice(entry, routes, (route) => route.method === entry.method && route.path === entry.path)}`, reads: entry.source.reads ?? [], matcher: routeMatcher(entry.path, regex) };
+  });
   for (const route of routeList) if (!route.matcher) problems.push(`route ${route.method} ${route.path} uses path syntax the census cannot match requests against`);
+  const mountList = mountRegistrations.map((entry) => ({ path: entry.path, line: entry.line, key: `use ${entry.path}${twice(entry, mounts ?? [], (mount) => mount.path === entry.path)}`, text: entry.source.text ?? null }));
 
   // The universe.
   const items = [];
   const add = (item) => items.push({ ...item, exercisedBy: [], owners: new Set(), evidence: null });
   for (const route of routeList) {
-    add({ id: `route ${route.method} ${route.path}`, kind: 'route', label: `${route.method} ${route.path}`, route });
-    if (route.method === 'GET') add({ id: `route HEAD ${route.path}`, kind: 'route', label: `HEAD ${route.path} (Express answers it with the GET handler)`, route: { ...route, method: 'HEAD', implicitOf: 'GET' } });
+    add({ id: `route ${route.key}`, kind: 'route', label: route.key, route });
+    if (route.method === 'GET') add({ id: `route HEAD ${route.key.slice(4)}`, kind: 'route', label: `HEAD ${route.key.slice(4)} (Express answers it with the GET handler)`, route: { ...route, method: 'HEAD', implicitOf: 'GET' } });
   }
-  const classes = [...new Set(principals.map((entry) => entry.class))];
-  for (const route of routeList) for (const principalClass of classes) add({ id: `principal ${principalClass} ${route.method} ${route.path}`, kind: 'principal', label: `${route.method} ${route.path} as ${principalClass}`, route, principalClass });
-  for (const route of routeList) for (const form of FORMS) if (form.applies(route)) add({ id: `form ${form.id} ${route.method} ${route.path}`, kind: 'form', label: `${route.method} ${route.path}: ${form.what}`, route, form });
+  // BH16: a mount (`app.use`) is an item: some exchange of a passed row entered the group through it.
+  for (const mount of mountList) add({ id: `mount ${mount.key}`, kind: 'mount', label: `${mount.key}${mount.text ? ` (${mount.text})` : ''}`, mount });
+  for (const route of routeList) for (const principalClass of classesFor(principals, route)) add({ id: `principal ${principalClass} ${route.key}`, kind: 'principal', label: `${route.key} as ${principalClass}`, route, principalClass });
+  for (const route of routeList) for (const form of FORMS) if (form.applies(route) && !(route.regex && SPELLING_FORMS.has(form.id))) add({ id: `form ${form.id} ${route.key}`, kind: 'form', label: `${route.key}: ${form.what}`, route, form });
   const paths = [...new Set(routeList.map((route) => route.path))];
   for (const routePath of paths) for (const form of PATH_FORMS) add({ id: `form ${form.id} ${routePath}`, kind: 'path-form', label: `${routePath}: ${form.what}`, routePath, form, methods: new Set(routeList.filter((route) => route.path === routePath).flatMap((route) => (route.method === 'GET' ? ['GET', 'HEAD'] : [route.method]))) });
   for (const item of codeItems) add({ ...item, kind: 'code', codeKind: item.kind });
@@ -364,11 +423,14 @@ export function judgeCensus({ group, items: codeItems, routes, recordings, rows,
   // The observations and what each row's exchanges ran.
   const touchedOf = new Map(recordings.map(({ scenario, touched }) => [scenario, touched === null || touched === undefined ? null : new Set(touched)]));
   const observations = recordings.flatMap(({ scenario, recording }) => observationsOf(scenario, recording, (name) => classOf.get(name) ?? name, touchedOf.get(scenario)));
+  // The registration a group exchange entered by is the route's: its kind, method and path, and its line (two routes of one method and path differ by it).
+  const sameRegistration = (obs, route) => obs.registration?.kind !== 'use' && obs.registration?.path === route.path && (obs.registration.line === undefined || obs.registration.line === null || obs.registration.line === route.line);
   const exercise = (item, obs, how) => { item.exercisedBy.push(obs.row); item.owners.add(how); item.evidence ??= answerOf(obs); };
   const targets = (route, obs, normalised = false) => {
     const method = obs.method === route.method || (route.method === 'GET' && obs.method === 'HEAD');
-    if (normalised) return obs.kind !== 'group' && method && route.matcher?.test(normalisedPath(obs.url));
-    if (obs.kind === 'group') return obs.registration?.path === route.path && (obs.registration.method === route.method || (route.method === 'GET' && obs.method === 'HEAD'));
+    // A spelling Express does not route to this route: answered by the edge, the tail, or (BH16) another registration of the group (the client-route fallback).
+    if (normalised) return (obs.kind !== 'group' || !sameRegistration(obs, route)) && method && route.matcher?.test(normalisedPath(obs.url));
+    if (obs.kind === 'group') return sameRegistration(obs, route) && (obs.registration.method === route.method || (route.method === 'GET' && obs.method === 'HEAD'));
     return route.matcher?.test(pathOf(obs.url)) && method;
   };
   for (const obs of observations) {
@@ -378,7 +440,9 @@ export function judgeCensus({ group, items: codeItems, routes, recordings, rows,
     if (!owner) continue;
     for (const item of items) {
       if (item.kind === 'route') {
-        if (owner === 'group' && obs.method === item.route.method && obs.registration?.path === item.route.path && obs.registration.method === (item.route.implicitOf ?? item.route.method)) exercise(item, obs, 'group');
+        if (owner === 'group' && obs.method === item.route.method && sameRegistration(obs, item.route) && obs.registration.method === (item.route.implicitOf ?? item.route.method)) exercise(item, obs, 'group');
+      } else if (item.kind === 'mount') {
+        if (owner === 'group' && obs.registration?.kind === 'use' && obs.registration.path === item.mount.path && obs.registration.line === item.mount.line) exercise(item, obs, 'group');
       } else if (item.kind === 'principal') {
         if (obs.principalClass === item.principalClass && targets(item.route, obs)) exercise(item, obs, owner);
       } else if (item.kind === 'form') {

@@ -10,6 +10,8 @@
 //                   such a file is the group's only inside these places; group-spans.mjs)
 //     "expressFrom": <absolute file or directory the product resolves express from>,
 //     "declaredBackground": [{ "file": <absolute>, "line": <n|null>, "reason": <text> }],
+//     "groupPackages": [<package names>]  (optional, BH16: packages the group mounts as its own middleware, such as
+//                   express.static's serve-static and send: a write they make is the group's; exchange-reading.mjs)
 //     "servers": "tagged" | "all" }
 // It writes <outDir>/tap-<pid>.ndjson, created exclusively, one JSON object
 // per line (docs/TESTING.md, "Record format", is the reference for readers):
@@ -70,6 +72,7 @@ import http from 'node:http';
 import { createRequire, syncBuiltinESMExports } from 'node:module';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
+import { inGroupPackage } from './exchange-reading.mjs';
 
 export const TAP_SETUP_VARIABLE = 'DEVRYAN_BACKEND_TAP';
 export const TAP_FORMAT = 2;
@@ -109,6 +112,7 @@ function readSetup() {
   const spans = setup.groupSpans ?? {};
   const place = (value) => Array.isArray(value) && value.length === 2 && value.every((number) => Number.isInteger(number) && number > 0);
   if (!spans || typeof spans !== 'object' || Array.isArray(spans) || Object.entries(spans).some(([file, list]) => !setup.groupFiles.includes(file) || !Array.isArray(list) || list.length === 0 || list.some((span) => !place(span?.from) || !place(span?.to)))) throw new Error('tap setup groupSpans must map group files to lists of { from, to } places');
+  if (setup.groupPackages !== undefined && !(Array.isArray(setup.groupPackages) && setup.groupPackages.every((name) => typeof name === 'string' && /^(?:@[\w.-]+\/)?[\w.-]+$/.test(name)))) throw new Error('tap setup groupPackages must be package names');
   const declared = setup.declaredBackground ?? [];
   if (!Array.isArray(declared) || declared.some((entry) => typeof entry?.file !== 'string' || !path.isAbsolute(entry.file) || typeof entry.reason !== 'string' || !entry.reason.trim())) throw new Error('tap setup declaredBackground entries need an absolute file and a reason');
   const out = fs.lstatSync(setup.outDir);
@@ -152,6 +156,7 @@ function arm(setup) {
   const emit = (record) => { fs.writeSync(fd, `${JSON.stringify(record)}\n`); };
   const groupFiles = new Set(setup.groupFiles.map((entry) => fs.realpathSync(entry)));
   const groupSpans = new Map(Object.entries(setup.groupSpans ?? {}).map(([file, list]) => [fs.realpathSync(file), list]));
+  const groupPackages = [...(setup.groupPackages ?? [])];
   const declared = setup.declaredBackground.map((entry) => ({ ...entry, file: fs.realpathSync(entry.file) }));
   const problems = [];
   const problem = (text) => { problems.push(text); emit({ type: 'problem', text }); };
@@ -225,6 +230,8 @@ function arm(setup) {
     for (const frame of stackFrames) {
       if (frame.node) continue;
       if (isGroupFrame(frame)) return { owner: 'group', file: frame.file, line: frame.line, column: frame.column };
+      // BH16: a package the group mounts as its own middleware (express.static) writes for the group.
+      if (inGroupPackage(frame.file, groupPackages, path.sep)) return { owner: 'group', module: packageOf(frame.file), file: frame.file, line: frame.line, column: frame.column };
       if (ACTS_FOR_CALLER.test(frame.file)) continue;
       const pkg = packageOf(frame.file);
       if (pkg) {
@@ -269,7 +276,7 @@ function arm(setup) {
     const exchange = {
       seq: ++sequence, startedAt: Date.now(), request, response,
       peer: { address: socket.remoteAddress ?? null, port: socket.remotePort ?? null, requestOnSocket: index },
-      startUrl: request.url, rawBody: [], entry: null, ops: [], groupWrites: [], afterEnd: [], wire: [], head: null, answeredBy: null, tail: false,
+      startUrl: request.url, rawBody: [], entry: null, layers: [], ops: [], groupWrites: [], afterEnd: [], wire: [], head: null, answeredBy: null, tail: false,
       promiseSites: 0, groupEnded: false, edgeEffects: [], effects: [], pending: new Map(), declaredWork: [], transmissionWork: 0, poolWork: 0, unsampledPromises: 0,
       blind: [], crossed: [], ended: false, quiescent: false, waiters: [], aborted: false, owned: [],
     };
@@ -488,6 +495,7 @@ function arm(setup) {
         body: b64(exchange.rawBody), bodyComplete: exchange.request.complete === true,
       },
       entry: exchange.entry,
+      layers: exchange.layers,
       response: {
         status: res.statusCode, head: exchange.head, headAt: exchange.headAt ?? null,
         headers: headerSummary(exchange, finalHeaders),
@@ -553,7 +561,7 @@ function arm(setup) {
   const LAYER_FILE = /[\\/]node_modules[\\/]router[\\/]lib[\\/]layer\.js:/;
   const noteDispatch = (entry, req) => {
     const exchange = als.getStore()?.exchange;
-    if (!exchange || exchange.entry || exchange.ended) return;
+    if (!exchange || exchange.ended) return;
     const limit = Error.stackTraceLimit;
     Error.stackTraceLimit = 4;
     const holder = {};
@@ -563,7 +571,11 @@ function arm(setup) {
     if (!caller || !LAYER_FILE.test(caller)) return;
     const errorPath = /\bhandleError\b/.test(caller);
     if (errorPath ? entry.arity !== 4 : entry.arity > 3) return;
-    enterExchange(exchange, { kind: entry.kind, method: entry.method ?? null, path: entry.path ?? null, file: entry.file, line: entry.line, errorHandler: errorPath, claimed: entry.claimed }, req ?? exchange.request);
+    const registration = { kind: entry.kind, method: entry.method ?? null, path: entry.path ?? null, file: entry.file, line: entry.line, errorHandler: errorPath, claimed: entry.claimed };
+    // BH16: every group layer the request is dispatched to, in order (a mount that passes the request on, then the
+    // route that answers it): the census reads the last as the registration that answered (exchangeRegistration).
+    exchange.layers.push(registration);
+    enterExchange(exchange, registration, req ?? exchange.request);
   };
   const wrapHandler = (fn, registration) => {
     if (typeof fn !== 'function') return fn;

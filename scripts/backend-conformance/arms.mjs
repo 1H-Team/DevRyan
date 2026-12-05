@@ -92,7 +92,7 @@ export function referenceArm({ run, name, group, table = null, label, env = proc
   return {
     role: 'reference', label,
     // A group's own edge files (groups.mjs `edgeFiles`: what its opt-in edge steps write at every start) are the edge's too.
-    capabilities: { principals: new Set(['local-admin', 'remote-unauthenticated']), tap: true, admissible: true, envelope: false, edgeFiles: [...REFERENCE_EDGE_FILES, ...(group?.edgeFiles ?? [])] },
+    capabilities: { principals: new Set(['local-admin', 'remote-unauthenticated', 'public-local', 'public-remote']), tap: true, admissible: true, envelope: false, edgeFiles: [...REFERENCE_EDGE_FILES, ...(group?.edgeFiles ?? [])] },
     async start({ dataRoot, home, stubs = {}, environment = {}, umask = ARM_UMASK }) {
       starts += 1;
       // The host checks the guard's isolation with the guard's HOME, then takes the run's (--home): group-host.mjs.

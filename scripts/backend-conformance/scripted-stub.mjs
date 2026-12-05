@@ -7,6 +7,8 @@
 //   { step: <step id>, method, path, query: [[name, value], ...] | null, times: n (default 1),
 //     phase: <plain id> | undefined, reason (with a phase),
 //     answer: { status, headers: [[name, value], ...], body: <Buffer | string | JSON value | function> } }
+// A query value that is a function (BH16) is called with the arm's roots and matches what it returns: a request that
+// names a path of the arm (a directory under its HOME); what each arm asked is still compared (rule S maps the roots).
 // A body that is a function (BH15) is called with the arm's roots ({ home, dataRoot }) and answers what it returns:
 // an answer that names a path of the arm (a workspace under its HOME), which rule S maps back on everything the arm
 // says. Only the answer differs by arm; what each arm asked is compared as for any other entry.
@@ -34,12 +36,38 @@ export const UNSCRIPTED_STATUS = 599;
 export const SCRIPTED_TRANSPORT_HEADERS = Object.freeze(new Set(['host', 'connection', 'keep-alive', 'content-length', 'transfer-encoding', 'user-agent', 'accept-encoding', 'accept-language', 'sec-fetch-mode']));
 /** Step kinds a scripted scenario may not use: their requests cannot be told apart per member, or run again. */
 export const SCRIPTED_REFUSED_KINDS = Object.freeze(['concurrent', 'staged', 'kill-after']);
+/**
+ * BH16: a staged step whose schedule is sequential sends each member whole only after the member before it was read to
+ * its end, so at most one member is in flight: its stub requests arrive member by member, nothing runs again, and a
+ * scripted scenario may use it (the PWA manifest's cache, hit the moment the read that filled it was answered).
+ */
+export function sequentialSchedule(entry) {
+  if (entry?.kind !== 'staged' || !Array.isArray(entry.schedule)) return false;
+  let inFlight = null;
+  const done = new Set();
+  for (const [verb, member, part] of entry.schedule) {
+    if (verb === 'send') {
+      if (part !== 'all' || done.has(member) || (inFlight !== null && inFlight !== member)) return false;
+      inFlight = member;
+    } else if (verb === 'await') {
+      if (member !== inFlight) return false;
+      done.add(member);
+      inFlight = null;
+    } else return false;
+  }
+  return inFlight === null && (entry.members ?? []).every((member) => done.has(member.member));
+}
+const refused = (entry) => SCRIPTED_REFUSED_KINDS.includes(entry.kind) && !sequentialSchedule(entry);
+/** Whether a step is one that can make the group call out: an exchange the group answers, or a sequential staged step. */
+const callsOut = (entry) => (entry.kind === 'exchange' && !entry.request.edge) || sequentialSchedule(entry);
 
 /** The bytes an entry answers. */
 export const answerBytes = (body) => (Buffer.isBuffer(body) ? body : typeof body === 'string' ? Buffer.from(body, 'utf8') : body === undefined ? Buffer.alloc(0) : Buffer.from(JSON.stringify(body), 'utf8'));
 const sortedPairs = (pairs) => [...pairs].map(([name, value]) => [String(name), String(value)]).sort(([a, x], [b, y]) => (a < b ? -1 : a > b ? 1 : x < y ? -1 : x > y ? 1 : 0));
 /** A request URL's query as pairs (null when it has no `?` at all). */
 export const queryOf = (url) => { const at = url.indexOf('?'); return at < 0 ? null : [...new URLSearchParams(url.slice(at + 1))]; };
+/** A script entry's query for one arm: each value that is a function of the arm's roots called with them (BH16). */
+export const queryFor = (query, roots = {}) => (query === null ? null : query.map(([name, value]) => [name, typeof value === 'function' ? value(roots) : value]));
 const sameQuery = (want, got) => (want === null || got === null ? want === got : JSON.stringify(sortedPairs(want)) === JSON.stringify(sortedPairs(got)));
 
 /** Problems of a script against the scenario's steps (empty when it is well formed). */
@@ -47,17 +75,17 @@ export function scriptProblems(script, steps) {
   const problems = [];
   if (!script || typeof script !== 'object' || Array.isArray(script)) return ['scripted() must return { <stub name>: [entry, ...] }'];
   const byId = new Map(steps.map((entry) => [entry.id, entry]));
-  for (const entry of steps) if (SCRIPTED_REFUSED_KINDS.includes(entry.kind)) problems.push(`step ${entry.id}: a scripted scenario cannot use a ${entry.kind} step (its stub requests cannot be told apart per member or would run again)`);
+  for (const entry of steps) if (refused(entry)) problems.push(`step ${entry.id}: a scripted scenario cannot use a ${entry.kind} step (its stub requests cannot be told apart per member or would run again)${entry.kind === 'staged' ? '; a staged step is allowed when its schedule is sequential (each member sent whole after the one before it was awaited)' : ''}`);
   for (const [name, entries] of Object.entries(script)) {
     if (!/^[a-z0-9][a-z0-9-]*$/.test(name) || name === 'outbound') problems.push(`stub ${JSON.stringify(name)}: a scripted stub has a plain name other than outbound`);
     if (!Array.isArray(entries)) { problems.push(`stub ${name}: its script is a list`); continue; }
     entries.forEach((item, index) => {
       const where = `stub ${name} entry ${index}`;
       if (!byId.has(item?.step)) problems.push(`${where}: step ${JSON.stringify(item?.step)} names no step`);
-      else if (byId.get(item.step).kind !== 'exchange' || byId.get(item.step).request.edge) problems.push(`${where}: step ${item.step} is not an exchange the group answers (only such a step can make the group call out)`);
+      else if (!callsOut(byId.get(item.step))) problems.push(`${where}: step ${item.step} is not an exchange the group answers (only such a step, or a sequential staged step, can make the group call out)`);
       if (!TOKEN.test(item?.method ?? '')) problems.push(`${where}: method is not a token`);
       if (typeof item?.path !== 'string' || !item.path.startsWith('/') || /[\s?#]/.test(item.path)) problems.push(`${where}: path starts with / and holds no whitespace, ? or #`);
-      if (item?.query !== null && !(Array.isArray(item?.query) && item.query.every((pair) => Array.isArray(pair) && pair.length === 2))) problems.push(`${where}: query is null or [[name, value], ...]`);
+      if (item?.query !== null && !(Array.isArray(item?.query) && item.query.every((pair) => Array.isArray(pair) && pair.length === 2 && typeof pair[0] === 'string' && (typeof pair[1] === 'string' || typeof pair[1] === 'function')))) problems.push(`${where}: query is null or [[name, value], ...] (a value a text, or a function of the arm's roots)`);
       if (item?.times !== undefined && !(Number.isInteger(item.times) && item.times >= 1)) problems.push(`${where}: times is a positive integer`);
       if (item?.phase !== undefined && (!PLAIN_ID.test(item.phase) || typeof item.reason !== 'string' || item.reason.length < 8)) problems.push(`${where}: a phase is a plain id with a reason (why its requests may arrive in any order)`);
       const answer = item?.answer;
@@ -86,7 +114,7 @@ export async function startScriptedStub({ name, entries, roots = {} }) {
       const at = url.indexOf('?');
       const pathOnly = at < 0 ? url : url.slice(0, at);
       const query = queryOf(url);
-      const index = entries.findIndex((item, i) => item.step === step && item.method === req.method && item.path === pathOnly && sameQuery(item.query, query) && uses[i] < (item.times ?? 1));
+      const index = entries.findIndex((item, i) => item.step === step && item.method === req.method && item.path === pathOnly && sameQuery(queryFor(item.query, roots), query) && uses[i] < (item.times ?? 1));
       const record = { kind: 'scripted', stub: name, step, entry: index < 0 ? null : index, use: index < 0 ? null : uses[index], phase: index < 0 ? null : entries[index].phase ?? null,
         method: req.method, path: pathOnly, query, headers: req.rawHeaders, body: Buffer.concat(chunks).toString('base64'), unscripted: index < 0 };
       received.push(record);

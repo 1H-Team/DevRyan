@@ -32,6 +32,7 @@ import { fileURLToPath, pathToFileURL } from 'node:url';
 import { checkSpan, draftTable } from './composition.mjs';
 import { SERVER_ROOT, stepsFor } from './edge.mjs';
 import { GROUPS } from './groups.mjs';
+import { slottedEntries } from './group-window.mjs';
 
 const entry = (cls, step, digest, text, reads, reason) => Object.freeze({ class: cls, ...(step ? { step } : {}), digest, text, reads: Object.freeze(reads), reason });
 /** A statement not applicable to most groups that a group opting in to edge step `step` composes (BH10; applicationTableFor). */
@@ -238,7 +239,9 @@ const OPT_IN_DEFINITIONS = Object.freeze({
 /** application.js's table for one group: the opt-in statements its `edgeSteps` name are composed, with what they read pinned. */
 export function applicationTableFor(group) {
   const chosen = new Set(group?.edgeSteps ?? []);
-  const entries = APPLICATION_TABLE.entries.map((item) => (item.composedFor && chosen.has(item.composedFor.step) ? entry('composed', item.composedFor.step, item.digest, item.text, item.composedFor.reads, item.composedFor.reason) : item));
+  // BH16: a group composed after the feature routes (`slot`, group-window.mjs).
+  const base = group?.slot ? slottedEntries(APPLICATION_TABLE.entries, group.slot, { make: (cls, step, item, reason) => entry(cls, step, item.digest, item.text, item.reads, reason), before: BEFORE_GROUP }) : APPLICATION_TABLE.entries;
+  const entries = base.map((item) => (item.composedFor && chosen.has(item.composedFor.step) ? entry('composed', item.composedFor.step, item.digest, item.text, item.composedFor.reads, item.composedFor.reason) : item));
   const reads = new Set(APPLICATION_TABLE.entries.filter((item) => item.composedFor && chosen.has(item.composedFor.step)).flatMap((item) => item.composedFor.reads));
   for (const name of [...reads]) for (const next of OPT_IN_DEFINITIONS[name]?.reads ?? []) reads.add(next);
   const extra = Object.fromEntries(Object.entries(OPT_IN_DEFINITIONS).filter(([name]) => reads.has(name)));
@@ -333,6 +336,37 @@ const OPENCODE_ROUTES_TABLE = Object.freeze({
   }),
 });
 
+/**
+ * lib/opencode/startup-pipeline-runtime.js, `run` up to the static routes' call (BH16): every layer before it is not
+ * applicable (the reach check), every statement that touches no request is classified so; what follows the call
+ * opens the listener.
+ */
+const STARTUP_PIPELINE_TABLE = Object.freeze({
+  file: 'lib/opencode/startup-pipeline-runtime.js',
+  spec: Object.freeze({ functionNamed: 'run', endCall: 'staticRoutesRuntime.registerStaticRoutes' }),
+  roots: 'first-parameter',
+  entries: Object.freeze([
+    entry('no-request', null, '236a8a05147e9872', 'const { app, server, express, fs, path, uiAuthController, buildAugmentedPath, searchPathFor…', [], 'names the options the pipeline was given; every later use of them in the span is a classified statement'),
+    entry('not-applicable', null, 'd5bf975eaca23d2a', 'const terminalRuntime = createTerminalRuntime({ app, server, express, fs, path, uiAuthContr…', ['createTerminalRuntime'], BEFORE_GROUP('the terminal routes')),
+    entry('no-request', null, '87e4e0d6809d025f', 'const messageStreamRuntime = createMessageStreamWsRuntime({ server, uiAuthController, isRe…', ['createMessageStreamWsRuntime'], 'attaches the message stream to the server\'s upgrade event only; an HTTP request to the group never reaches it'),
+    entry('not-applicable', null, 'a7fc16dc77df5639', 'if (globalEventHub) { const v2SseHandler = createOpenCodeV2SseHandler({ globalMessageStream…', [], BEFORE_GROUP('GET /api/global/event')),
+    entry('not-applicable', null, 'e36004e39bbdc452', 'setupProxy(app);', [], BEFORE_GROUP('the OpenCode proxy on /api')),
+    entry('no-request', null, '2e4be48b3cf54a59', 'scheduleOpenCodeApiDetection();', [], 'schedules the OpenCode API detection; touches no request'),
+    entry('composed', 'group-call', '30dc31e05392874b', 'staticRoutesRuntime.registerStaticRoutes(app);', [], 'the group\'s own call, with the runtime pwa-static-composition.mjs makes as application.js makes it'),
+    entry('no-request', null, '38a1d238f29c5ffb', 'const serverStartupRuntime = createServerStartupRuntime({ process, crypto, server, normali…', ['createServerStartupRuntime'], 'creates the listener and tunnel startup runtime; touches no request'),
+    entry('no-request', null, '3cc316fa4c2babee', 'const bindHost = serverStartupRuntime.resolveBindHost(host);', [], 'the address to listen on'),
+    entry('no-request', null, 'e52069a8c00b3c1c', 'const startupResult = await serverStartupRuntime.startListeningAndMaybeTunnel({ port, bin…', [], 'opens the listener (the group host listens on its own loopback port); installs no layer'),
+    entry('no-request', null, 'b8e19b4494a4c6d5', 'tunnelRuntimeContext.setActivePort(startupResult.activePort);', [], 'records the port; touches no request'),
+    entry('no-request', null, 'a91bd60de3096632', 'serverStartupRuntime.attachProcessHandlers({ attachSignals });', [], 'process signal handlers; touch no request'),
+    entry('no-request', null, 'ec28ad5bfc9e50d4', 'return { terminalRuntime, messageStreamRuntime, };', [], 'the runtimes returned to application.js'),
+  ]),
+  definitions: Object.freeze({
+    createTerminalRuntime: def(['b9400fa338f338b3'], [], 'the runtime factories application.js gives the pipeline, pinned: the reach check reads the census, which composes its own', "const { createTerminalRuntime, createMessageStreamWsRuntime, createSer"),
+    createMessageStreamWsRuntime: def(['b9400fa338f338b3'], [], 'the runtime factories application.js gives the pipeline, pinned: the reach check reads the census, which composes its own', "const { createTerminalRuntime, createMessageStreamWsRuntime, createSer"),
+    createServerStartupRuntime: def(['b9400fa338f338b3'], [], 'the runtime factories application.js gives the pipeline, pinned: the reach check reads the census, which composes its own', "const { createTerminalRuntime, createMessageStreamWsRuntime, createSer"),
+  }),
+});
+
 /** feature-routes-runtime.js up to each group's own call, per group (groups.mjs names each group's registrar). */
 export const GROUP_TABLES = Object.freeze({
   'magic-prompts': featureRoutesTable('registerMagicPromptRoutes'),
@@ -346,6 +380,9 @@ export const GROUP_TABLES = Object.freeze({
   // BH15: the runtime the feature routes make, then its registerRoutes; the runtime's dependencies come from
   // application.js (image-assets-seams.mjs).
   'image-assets': featureRoutesTable('imageAssetsRuntime.registerRoutes'),
+  // BH16: after the feature routes: the startup pipeline's run up to the group's call (the application table's slot);
+  // the runtime and its dependencies come from application.js (pwa-static-seams.mjs).
+  'pwa-static': Object.freeze([STARTUP_PIPELINE_TABLE]),
 });
 /** The tables of a group, in order after application.js's (one, or several when the group's call is nested). */
 export const groupTablesOf = (group) => (Object.hasOwn(GROUP_TABLES, group) ? [GROUP_TABLES[group]].flat() : []);
@@ -355,6 +392,7 @@ export const GROUP_SEAMS = Object.freeze({
   'global-agents-md': async ({ serverRoot, readFile }) => (await import('./agents-md-seams.mjs')).seamDrift({ serverRoot, readFile }),
   themes: async ({ serverRoot, readFile }) => (await import('./themes-seams.mjs')).seamDrift({ serverRoot, readFile }),
   'image-assets': async ({ serverRoot, readFile }) => (await import('./image-assets-seams.mjs')).seamDrift({ serverRoot, readFile }),
+  'pwa-static': async ({ serverRoot, readFile }) => (await import('./pwa-static-seams.mjs')).seamDrift({ serverRoot, readFile }),
 });
 
 /** The composed steps of a table, in order, each once. */

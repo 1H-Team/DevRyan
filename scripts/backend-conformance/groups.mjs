@@ -14,6 +14,7 @@ let plansComposition = null;
 let agentsMdComposition = null;
 let themesComposition = null;
 let imageAssetsComposition = null;
+let pwaStaticComposition = null;
 
 export const GROUPS = Object.freeze({
   'magic-prompts': Object.freeze({
@@ -154,6 +155,59 @@ export const GROUPS = Object.freeze({
       dir: 'route-image-assets',
       // devryan-route-plans (the client's requester pieces and the v1 projection) and everything it compiles in.
       inputs: Object.freeze([
+        'packages/native/crates/route-plans',
+        'packages/native/crates/plans-store',
+        'packages/native/crates/js-layer',
+        'packages/harness-runtime/native/ledger-core/src/js',
+        'packages/harness-runtime/native/ledger/ledger-native/src/js.rs',
+        'packages/harness-runtime/native/ledger/ledger-io/src/fs.rs',
+        'packages/harness-runtime/native/ledger/ledger-io/src/path.rs',
+        'packages/harness-runtime/native/ledger/ledger-io/src/atomic.rs',
+      ]),
+    }),
+  }),
+  // BH16: the PWA manifest and the static files (startup-pipeline-runtime.js `run`: the last thing the server composes,
+  // after the feature routes, the preview runtimes, the terminal and message-stream runtimes and the OpenCode proxy on
+  // /api). express.static over the dist folder (DEVRYAN_DIST_DIR, each arm's under its HOME), GET /manifest.webmanifest
+  // (the settings file read through the server's settings runtime, migrations and all, on the harness data root, and
+  // the recent sessions through the gen-2 client, scripted as for plans), and the index fallback. The runtime is made
+  // by application.js and registered by the startup pipeline (`register`; the application table's group slot is the
+  // pipeline's run, `slot`).
+  'pwa-static': Object.freeze({
+    edge: 'web-api',
+    registrar: Object.freeze({ module: 'packages/web/server/lib/opencode/static-routes-runtime.js', export: 'createStaticRoutesRuntime' }),
+    register: (createStaticRoutesRuntime, app, dependencies) => createStaticRoutesRuntime(dependencies).registerStaticRoutes(app),
+    files: Object.freeze(['packages/web/server/lib/opencode/static-routes-runtime.js', 'packages/web/server/lib/opencode/pwa-manifest-routes.js']),
+    // The client seam's two helpers; the settings runtime, its normalization and helpers, the project icon store and
+    // the project directory runtime are the server's subsystems the group reads through: judged by the rows (the
+    // settings file's bytes, the folders it moves), not by census items.
+    outsideModules: Object.freeze(['packages/web/server/lib/opencode/opencode-client-seam.js']),
+    // The manifest handler hands its request to the dependency resolveProjectDirectory (the project directory runtime):
+    // what that function reads of it (headers, query, principal) is read from its own source (census-source.mjs).
+    requestReaders: Object.freeze([Object.freeze({ name: 'resolveProjectDirectory', module: 'packages/web/server/lib/opencode/project-directory-runtime.js', function: 'resolveProjectDirectory' })]),
+    slot: 'startupPipelineRuntime.run',
+    // express.static is serve-static over send, mounted by the group: a header or body they write is the group's (tap).
+    groupPackages: Object.freeze(['serve-static', 'send']),
+    prepare: async () => { pwaStaticComposition ??= await import('./pwa-static-composition.mjs'); },
+    dependencies: ({ dataRoot, hub = () => () => {}, stubs = {} }) => {
+      if (!pwaStaticComposition) throw new Error('groups: the pwa-static group\'s dependencies need its prepare() first');
+      return pwaStaticComposition.pwaStaticDependencies({ dataRoot, hub, stubs });
+    },
+    parameterValues: Object.freeze({}),
+    // Paths the reach check probes besides the manifest route: what express.static and the index route's regular
+    // expression answer (the root, the index, a deep link, an asset, the service worker, a dot file).
+    reachProbes: Object.freeze(['/', '/index.html', '/settings/deep/link', '/assets/app.js', '/sw.js', '/favicon.ico', '/.hidden']),
+    handlerFactories: Object.freeze([]),
+    declaredBackground: Object.freeze([]),
+    scriptedStubs: Object.freeze(['opencode', 'native']),
+    // Its Rust candidate (BH16): the layers, the manifest, the settings runtime and the client's sessions.list, on
+    // devryan-route-image-assets (path and URL pieces) and devryan-route-plans (the requester pieces, the v1
+    // projection) and everything they compile in.
+    rust: Object.freeze({
+      crate: 'devryan-route-pwa-static',
+      dir: 'route-pwa-static',
+      inputs: Object.freeze([
+        'packages/native/crates/route-image-assets',
         'packages/native/crates/route-plans',
         'packages/native/crates/plans-store',
         'packages/native/crates/js-layer',

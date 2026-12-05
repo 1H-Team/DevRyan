@@ -29,6 +29,7 @@ import * as PL from './scenarios/plans.mjs';
 import * as AM from './scenarios/global-agents-md.mjs';
 import * as TH from './scenarios/themes.mjs';
 import * as IA from './scenarios/image-assets.mjs';
+import * as PS from './scenarios/pwa-static.mjs';
 import { SCENARIOS_BY_GROUP } from './scenario-rows.mjs';
 
 const RW = READS_AND_WRITES.id;
@@ -423,8 +424,80 @@ export const IMAGE_ASSETS_PLANTS = Object.freeze([
   { id: 'gzip-first-member-only', scenario: IA_RF, expect: 'by-design', why: 'no form of this group sends a gzip body of two members (the first two groups\' rows judge the shared inflater)' },
 ].map((plant) => ({ expect: 'caught', ...plant })));
 
+// The pwa-static group (BH16): the manifest, the settings read, the static files.
+const PS_MS = PS.MANIFEST_READS.id;
+const PS_SS = PS.STORED_SETTINGS.id;
+const PS_PR = PS.PROJECTS.id;
+const PS_ST = PS.STATIC_FILES.id;
+const PS_ND = PS.NO_DIST.id;
+const PS_RQ = PS.REQUEST_FORMS.id;
+const PS_STALE = PS.BROKEN.find((scenario) => scenario.id === 'pwa-static.stale-temporary').id;
+const PS_ICON = PS.BROKEN.find((scenario) => scenario.id === 'pwa-static.icon-manifest-invalid').id;
+const PS_ONE_AT_A_TIME = 'every scenario of this group sends one request at a time, so a request\'s place in the order of writes is never contended (the first groups\' rows judge the shared ordering)';
+const PS_SETTINGS = 'tree.settings.json.bytes';
+export const PWA_STATIC_PLANTS = Object.freeze([
+  { id: 'name-white-space-kept', scenario: PS_MS, step: 'pwa-name', component: 'body', rule: 'bytes' },
+  { id: 'path-arrays-kept', scenario: PS_SS, step: 'migrate', component: PS_SETTINGS, rule: 'bytes' },
+  { id: 'project-configs-not-merged', scenario: PS_PR, step: 'migrate', component: `tree.projects/${PS.projectId('/usr/bin')}.json.bytes`, rule: 'bytes' },
+  { id: 'legacy-ids-kept', scenario: PS_PR, step: 'migrate', component: PS_SETTINGS, rule: 'bytes' },
+  { id: 'orphans-every-read', scenario: PS_PR, expect: 'by-design', why: 'the orphan configs the first read leaves are the ones no project matches, and no scenario changes the projects between two reads of one process, so a second recovery finds nothing to move: running it again changes no file and no answer' },
+  { id: 'sweep-skipped', scenario: PS_STALE, step: 'read', component: 'tree.settings.json.tmp-1-1-old', rule: 'inode' },
+  { id: 'migrations-skipped', scenario: PS_SS, step: 'migrate', component: PS_SETTINGS, rule: 'bytes' },
+  { id: 'settings-not-written', scenario: PS_SS, step: 'migrate', component: PS_SETTINGS, rule: 'bytes' },
+  { id: 'icon-version-ignored', scenario: PS_ICON, step: 'read', component: 'body', rule: 'bytes' },
+  { id: 'icon-image-kept', scenario: PS_PR, step: 'migrate', component: PS_SETTINGS, rule: 'bytes' },
+  { id: 'type-case-sensitive', scenario: PS_ST, step: 'upper-extension', component: 'headers.content-type', rule: 'headers' },
+  { id: 'text-without-charset', scenario: PS_ST, step: 'root', component: 'headers.content-type', rule: 'headers' },
+  { id: 'dotfiles-served', scenario: PS_ST, step: 'dotfile', component: 'body', rule: 'bytes' },
+  { id: 'static-path-undecoded', scenario: PS_ST, step: 'space', component: 'body', rule: 'bytes' },
+  { id: 'assets-not-immutable', scenario: PS_ST, step: 'asset-js', component: 'headers.cache-control', rule: 'headers' },
+  { id: 'service-worker-cached', scenario: PS_ST, step: 'sw', component: 'headers.cache-control', rule: 'headers' },
+  { id: 'fallback-cache-dropped', scenario: PS_ST, step: 'deep-link', component: 'headers.cache-control', rule: 'headers' },
+  { id: 'redirect-query-dropped', scenario: PS_ST, step: 'docs-redirect-query', component: 'headers.location', rule: 'headers' },
+  { id: 'ranges-ignored', scenario: PS_ST, step: 'range-start', component: 'status', rule: 'bytes' },
+  { id: 'multiple-ranges-first', scenario: PS_ST, step: 'range-multiple', component: 'status', rule: 'bytes' },
+  { id: 'if-range-ignored', scenario: PS_ST, step: 'if-range-stale', component: 'status', rule: 'bytes' },
+  { id: 'if-match-ignored', scenario: PS_ST, step: 'if-match-fails', component: 'status', rule: 'bytes' },
+  { id: 'not-modified-keeps-type', scenario: PS_ST, step: 'if-none-match-fresh', component: 'headers.content-type', rule: 'headers' },
+  { id: 'etag-strong', scenario: PS_ST, step: 'root', component: 'headers.etag', rule: 'etag' },
+  { id: 'unsatisfiable-full', scenario: PS_ST, step: 'range-unsatisfiable', component: 'status', rule: 'bytes' },
+  { id: 'final-page-without-stack', scenario: PS_ST, step: 'if-match-fails', component: 'body', rule: 'bytes' },
+  { id: 'manifest-case-sensitive', scenario: PS_RQ, step: 'manifest-letter-case', component: 'body', rule: 'bytes' },
+  { id: 'manifest-strict-slash', scenario: PS_RQ, step: 'manifest-trailing-slash', component: 'body', rule: 'bytes' },
+  { id: 'query-array-last', scenario: PS_MS, step: 'name-array', component: 'body', rule: 'bytes' },
+  { id: 'orientation-unmapped', scenario: PS_MS, step: 'app-name-portrait', component: 'body', rule: 'bytes' },
+  { id: 'short-name-uncut', scenario: PS_MS, step: 'name-long', component: 'body', rule: 'bytes' },
+  { id: 'title-uncut', scenario: PS_MS, step: 'fresh', component: 'body', rule: 'bytes' },
+  { id: 'session-url-unencoded', scenario: PS_MS, step: 'pwa-name', component: 'body', rule: 'bytes' },
+  { id: 'four-shortcuts', scenario: PS_MS, step: 'fresh', component: 'body', rule: 'bytes' },
+  { id: 'manifest-cacheable', scenario: PS_MS, step: 'fresh', component: 'headers.cache-control', rule: 'headers' },
+  { id: 'shortcut-cache-off', scenario: PS_MS, step: 'dir-global', component: 'scripted', rule: 'scripted' },
+  { id: 'global-fallback-skipped', scenario: PS_MS, step: 'header-dir', component: 'scripted', rule: 'scripted' },
+  { id: 'list-status-throws', scenario: PS_MS, step: 'query-dir-array', component: 'scripted', rule: 'scripted' },
+  { id: 'directory-header-ignored', scenario: PS_MS, step: 'pwa-name', component: 'scripted', rule: 'scripted' },
+  { id: 'home-tilde-unexpanded', scenario: PS_MS, step: 'pwa-name', component: 'scripted', rule: 'scripted' },
+  { id: 'list-directory-dropped', scenario: PS_MS, step: 'fresh', component: 'scripted', rule: 'scripted' },
+  { id: 'truncation-diagnostic-dropped', scenario: PS_MS, step: 'list-truncated', component: 'events', rule: 'effects' },
+  { id: 'no-dist-200', scenario: PS_ND, step: 'root', component: 'status', rule: 'bytes' },
+  // The shared path's 14.
+  { id: 'etag-dropped', scenario: PS_MS, step: 'fresh', component: 'headers.etag', rule: 'headers' },
+  { id: 'head-with-body', scenario: PS_MS, step: 'head', fault: 'response-trailing' },
+  { id: 'headers-reordered', scenario: PS_MS, expect: 'by-design', why: ORDER },
+  { id: 'extra-header', scenario: PS_MS, step: 'fresh', component: 'headers.x-powered-by', rule: 'headers' },
+  { id: 'content-type-no-charset', scenario: PS_MS, step: 'fresh', component: 'headers.content-type', rule: 'headers' },
+  { id: 'content-length-off-by-one', scenario: PS_MS, step: 'fresh', fault: 'response-incomplete' },
+  { id: 'brotli-unsupported', scenario: PS_RQ, expect: 'by-design', why: 'the group\'s routes take GET and HEAD only and read no body: no exchange a candidate is sent carries a compressed body (the first groups\' rows judge the shared inflater)' },
+  { id: 'envelope-echoed', scenario: PS_MS, step: 'fresh', component: 'headers.x-devryan-harness-seq', rule: 'headers' },
+  { id: 'duplicate-key-first-wins', scenario: PS_RQ, expect: 'by-design', why: 'the group reads no JSON body (its routes take GET and HEAD only), so the shared JSON readers never run for it' },
+  { id: 'never-not-modified', scenario: PS_RQ, step: 'manifest-fresh', component: 'status', rule: 'bytes' },
+  { id: 'tickets-at-body-end', scenario: PS_MS, expect: 'by-design', why: PS_ONE_AT_A_TIME },
+  { id: 'compressed-ticket-at-body-end', scenario: PS_MS, expect: 'by-design', why: PS_ONE_AT_A_TIME },
+  { id: 'accept-order', scenario: PS_MS, expect: 'by-design', why: PS_ONE_AT_A_TIME },
+  { id: 'gzip-first-member-only', scenario: PS_RQ, expect: 'by-design', why: 'no exchange of this group a candidate is sent carries a body (the first groups\' rows judge the shared inflater)' },
+].map((plant) => ({ expect: 'caught', ...plant })));
+
 /** Each group's plant table. */
-export const RUST_PLANTS_BY_GROUP = Object.freeze({ 'magic-prompts': RUST_PLANTS, 'session-folders': SESSION_FOLDERS_PLANTS, plans: PLANS_PLANTS, 'global-agents-md': AGENTS_MD_PLANTS, themes: THEMES_PLANTS, 'image-assets': IMAGE_ASSETS_PLANTS });
+export const RUST_PLANTS_BY_GROUP = Object.freeze({ 'magic-prompts': RUST_PLANTS, 'session-folders': SESSION_FOLDERS_PLANTS, plans: PLANS_PLANTS, 'global-agents-md': AGENTS_MD_PLANTS, themes: THEMES_PLANTS, 'image-assets': IMAGE_ASSETS_PLANTS, 'pwa-static': PWA_STATIC_PLANTS });
 for (const [group, table] of Object.entries(RUST_PLANTS_BY_GROUP)) if (new Set(table.map((plant) => plant.id)).size !== table.length) throw new Error(`rust plants: an id of ${group} is given twice`);
 
 /** The rows a group's scenarios leave open, each with its one check (their waivers). */

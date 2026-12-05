@@ -76,11 +76,20 @@ export const DECLARATIONS = Object.freeze({
     timeKeys: Object.freeze([]),
     effects: Object.freeze(['events']),
   }),
+  // BH16: the session list goes to the scripted stubs (rule scripted), the client's refusals are diagnostics on the hub.
+  // The settings migrations write a project made from lastDirectory with the time it was made (addedAt and
+  // lastOpenedAt, Date.now() in ms: rule W). Its temporary files (`.tmp-<pid>-<ms>-<random>`) are renamed at once and
+  // no scenario kills an arm between the write and the rename, so no rule T names them.
+  'pwa-static': Object.freeze({
+    identifierKeys: Object.freeze([]),
+    timeKeys: Object.freeze(['addedAt', 'lastOpenedAt']),
+    effects: Object.freeze(['events']),
+  }),
 });
 export const declarationsFor = (name, group = GROUPS[name]) => ({ ...(DECLARATIONS[name] ?? {}), edgeFiles: [...REFERENCE_EDGE_FILES, ...(group?.edgeFiles ?? [])], startupFiles: [...REFERENCE_EDGE_STARTUP_FILES] });
 
 /** The principals J and a candidate are given: those the reference can produce (a step the reference cannot make has nothing to be compared with, and would change the candidate's state). */
-export const JUDGED_PRINCIPALS = Object.freeze(['local-admin']);
+export const JUDGED_PRINCIPALS = Object.freeze(['local-admin', 'public-local', 'public-remote']);
 
 /** J as a candidate arm: `handlers` is a directory holding a copy of the group's files (planted differences), or null. */
 export function jsArm({ name, label, handlers = null, env = process.env }) {
