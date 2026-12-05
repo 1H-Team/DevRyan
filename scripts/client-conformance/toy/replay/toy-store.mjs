@@ -15,7 +15,8 @@
 // the session folders store holds its write timers. Package C19 adds an export
 // whose promise job writes the store after the call that started it returned.
 // Package C26 adds a namespace of selectors (an object export whose function
-// members are entries).
+// members are entries) and a tally store it hands out whose state holds an
+// action, given back to a selector between the action's calls.
 // Product code never imports it.
 import { log } from '../toy-log.mjs';
 
@@ -211,7 +212,12 @@ export function addSoon(item) {
   });
 }
 
-/** Selectors over a store state (package C26): a namespace whose function members are entries; `none` is data. */
+/** A store of its own with an action in its state (package C26), handed out as `createManagedOrchestrationStore` does. */
+export function makeTally() {
+  return createStore((set) => ({ items: [], add: (item) => set((state) => ({ items: [...state.items, item] })) }));
+}
+
+/** Selectors over a tally's state (package C26): a namespace whose function members are entries; `none` is data. */
 export const tallySelectors = {
   none: Object.freeze([]),
   size: () => (state) => state.items.length,

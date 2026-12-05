@@ -1855,6 +1855,10 @@ const GENERIC_HOLDERS = new RealSet([ObjectPrototype, Array.prototype, Function.
 /** Marks a value (and its own data members) as the test's or a port's. */
 function markForeign(value) {
   if (value === null || (typeof value !== 'object' && typeof value !== 'function')) return;
+  // Engine code handed back (a recorder wrapper: a state a store the family made handed out, given to a selector) is
+  // the engine's, not the test's: marking it, or the members its target holds, would hand the family's own actions
+  // back to the test unwrapped (package C26).
+  if (apply(WeakMapHas, rawOf, [value])) return;
   apply(WeakMapSet, foreign, [value, true]);
   // A port object's members are the port's (its target was marked when it was answered): listing its keys here would be
   // the harness's own `keys` read in the engine's chain (package C16c).

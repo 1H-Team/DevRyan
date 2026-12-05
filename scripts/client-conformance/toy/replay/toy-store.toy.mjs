@@ -8,7 +8,7 @@
 import { describe, expect, jest, test } from 'bun:test';
 import { addFromHost, addSoonFromHost, fillBox, recallFromHost, rememberFromHost } from './toy-store-host.mjs';
 import { label } from './toy-relay.mjs';
-import { cancel, chain, counterStore, debounce, flush, holderOf, later, laterThen, loadInto, loadVia, makeBox, memoOf, nudge, register, rememberLater, shelfForTest, shelve, stamp, tallySelectors, tickTwice, unregister } from './toy-store.mjs';
+import { cancel, chain, counterStore, debounce, flush, holderOf, later, laterThen, loadInto, loadVia, makeBox, memoOf, nudge, register, rememberLater, shelfForTest, shelve, stamp, tallySelectors, tickTwice, makeTally, unregister } from './toy-store.mjs';
 
 const resetStore = () => counterStore.setState({ count: 0, items: [], tags: new Set() });
 
@@ -244,5 +244,18 @@ describe('toy timers', () => {
     expect(size(counterStore.getState())).toBe(1);
     expect(tallySelectors.itemsOr(tallySelectors.none)(counterStore.getState())).toEqual(['a']);
     expect(tallySelectors.logged('counter')(counterStore.getState())).toBe('selected:counter:1');
+  });
+
+  // Package C26: the state a store the family made hands out, given back to one of its entries (a selector), stays the
+  // engine's: the action read from it afterwards is still the family's input, never the test's own function.
+  test('a store the family made, its state handed back to a selector between its action\'s calls (package C26)', () => {
+    const tally = makeTally();
+    const size = tallySelectors.size();
+    expect(size(tally.getState())).toBe(0);
+    tally.getState().add('a');
+    expect(size(tally.getState())).toBe(1);
+    tally.getState().add('b');
+    expect(tallySelectors.itemsOr(tallySelectors.none)(tally.getState())).toEqual(['a', 'b']);
+    expect(tallySelectors.logged('tally')(tally.getState())).toBe('selected:tally:2');
   });
 });

@@ -76,8 +76,9 @@ export const TOY_CLOSURE_COUNTS = Object.freeze({
   // the family's own body; answered by the real client), and two of the stores a port listed with `collections` answers
   // in a Map (the real port, and the port mocked), each entry a port object whose getState is a port call. The persisted
   // toy hydrates while it loads from a stored copy (load calls answering it), which its first case's entry state shows.
-  // Package C26: a toy store case of a namespace of selectors (each function member an entry) over the store's state.
-  own: { cases: 67, reproduced: 58, different: 1, inconclusive: 0, unrecordable: 8, 'no-reference': 0, 'not-replayable': 0 },
+  // Package C26: a toy store case of a namespace of selectors (each function member an entry) over the store's state, and
+  // one over a store the family made, whose state is handed back to a selector between its action's calls.
+  own: { cases: 68, reproduced: 59, different: 1, inconclusive: 0, unrecordable: 8, 'no-reference': 0, 'not-replayable': 0 },
 });
 /** Families the toy closure must report as not replayable yet, by name. */
 export const TOY_NOT_REPLAYABLE = Object.freeze(['toy-gate', 'toy-guard', 'toy-sched', 'toy-timers']);
@@ -320,6 +321,7 @@ export const REPLAYER_PLANTS = Object.freeze([
   { name: 'c23-collection-entries-unported', origin: 'C23', file: 'recorder.mjs', anchor: "    if (portLike(entry) || collectionCode(entry)) return portObject(at, entry, { ...options, collections: true });\n", replacement: '', fails: 'closure', check: 'toy-loaded' },
   { name: 'c23-load-answer-stored-copy-dropped', origin: 'C23', file: ET, anchor: "    try { value = rebuild(hasOwn(item, 'throws') ? item.throws : item.answer); } finally { kase = saved; }", replacement: "    try { value = typeof item.answer === 'string' ? null : rebuild(hasOwn(item, 'throws') ? item.throws : item.answer); } finally { kase = saved; }", fails: 'closure', check: 'toy-persisted' },
   { name: 'c26-namespace-entries-unwrapped', origin: 'C26', file: 'recorder.mjs', anchor: "      if (namespaceEntry?.spec.namespace === true && value !== null && typeof value === 'object') return", replacement: '      if (false) return', fails: 'closure', check: 'toy-store' },
+  { name: 'c26-handed-back-marked-foreign', origin: 'C26', file: 'recorder.mjs', anchor: '  if (apply(WeakMapHas, rawOf, [value])) return;\n', replacement: '', fails: 'closure', check: 'toy-store' },
   { name: 'ch1-load-port-object-unlisted', origin: 'CH1', file: 'recorder.mjs', anchor: 'answered = portObject(`${name}#load${count}`, result, { families, wrapAnswers }); }', replacement: 'answered = portObject(`${name}#load${count}`, result, { wrapAnswers }); }', fails: 'closure', check: 'toy-loaded' },
 ]);
 /** The replayer plants the per-push self-test runs: those its cheap parts (compare, judge) catch, and one each of the closure and the engines. */
