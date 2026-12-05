@@ -724,7 +724,8 @@ function drawSite() {
 //   read) flags the case when a frame of a family's module is on the stack (checkOutside), and gives each
 //   such family a line. That one is best effort: a tail call or code in a module the family imports
 //   leaves no frame of the family's own module.
-const FAMILY_FILES = portMap ? new RealMap(portMap.families.map((family) => [family.module, portMap.modules.get(family.module)?.families ?? [family.name]])) : null;
+// A module only partial families map (package C27) is no family's module here: its frames are code no family maps.
+const FAMILY_FILES = portMap ? new RealMap(portMap.families.filter((family) => !family.partial).map((family) => [family.module, portMap.modules.get(family.module)?.families ?? [family.name]])) : null;
 const STACK_DEPTH = 200;
 /** The families whose module has code on the stack. */
 function familiesOnStack() {

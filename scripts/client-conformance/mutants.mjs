@@ -382,6 +382,8 @@ export const PLANTED = Object.freeze([
     anchor: '    if (before) step.changes = ref(changedPaths(before, args[draft]), kase);', replacement: "    if (before) step.changes = ref(changedPaths(before, args[draft]).map((where) => [...where.slice(0, -1), 'planted']), kase);" },
   { name: 'r16-data-exports-pass', origin: 'C0c fix, review r16: a data export no waiver names fails the census', file: 'census.mjs', tool: 'tools', expect: { check: 'census-data-export' },
     anchor: '      if (name === family.state) { summary.exports.state += 1; continue; }', replacement: "      if (name === family.state || kind === 'data') { summary.exports.state += 1; continue; }" },
+  { name: 'c27-partial-judges-every-export', origin: 'C27: a partial family is judged by its entries only', file: 'census.mjs', tool: 'tools', expect: { check: 'census-partial-family' },
+    anchor: '  return !family.partial || ', replacement: '  return true || ' },
   { name: 'fix-c0c-census-unscoped', origin: 'C0c fix S7: a census of chosen test files judges only what they show', file: 'census.mjs', tool: 'tools', expect: { check: 'census-scope' },
     anchor: '      if (!complete) { summary.exports.unjudged = ', replacement: '      if (false) { summary.exports.unjudged = ' },
   { name: 'fix-c0c-event-if-unseen', origin: 'C0c fix M3: an `if (event.type === ...)` before the switch is an event type', file: 'toy/toy-reducer.mjs', tool: 'census', expect: { check: 'census-event', name: /session\.archived/ },

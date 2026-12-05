@@ -483,6 +483,7 @@ export function runCensus({ portMap, census, containers, moduleExports, readSour
     for (const [name, kind] of Object.entries(kinds)) {
       // A namespace of entries (package C26) is judged by its members (`<export>.<member>`), which the kinds list too.
       if (kind === 'namespace') continue;
+      if (!partialHolds(family, name)) continue;
       summary.exports.total += 1;
       const use = record.exports.get(name);
       summary.grades[name] = use ? { ...use } : { called: 0, recorded: 0, returned: 0 };
@@ -726,13 +727,18 @@ export function staleNoFrame(passed, census, { complete = true } = {}) {
  * command writes them into the recording's manifest, so a reader of the
  * directory (the candidate census) knows the items no case exercises too.
  */
+/** Whether `name` is an export of `family`'s: any of its module's, but a partial family's (package C27) are its entries (and their members); the module's other exports are code no family maps. */
+export function partialHolds(family, name) {
+  return !family.partial || (family.entries ?? []).some((entry) => entry.export === name || name.startsWith(`${entry.export}.`));
+}
+
 export function censusItems({ portMap, census, moduleExports, readSource, families: scope = null }) {
   const items = {};
   for (const family of portMap.families) {
     if (scope !== null && !scope.includes(family.name)) continue;
     const kinds = moduleExports[family.relModule] ?? {};
     const inline = portMap.modules.get(family.module)?.all?.inline ?? new Set();
-    const exports = Object.entries(kinds).filter(([name, kind]) => kind !== 'data' && kind !== 'namespace' && !inline.has(name) && name !== family.state).map(([name]) => name).sort();
+    const exports = Object.entries(kinds).filter(([name, kind]) => kind !== 'data' && kind !== 'namespace' && !inline.has(name) && name !== family.state && partialHolds(family, name)).map(([name]) => name).sort();
     const ports = [];
     for (const [, target] of portMap.modules) for (const [, port] of target.ports) if (port.families.includes(family.name)) ports.push(port.name);
     const events = new Set();

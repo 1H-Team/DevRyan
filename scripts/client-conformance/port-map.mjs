@@ -60,6 +60,11 @@
 //     // load makes from its inputs (a persisted store hydrating a stored copy through its merge): the recorder writes the
 //     // state the module's load left (`load.state`), and in file order a replay does not seed the first case when its
 //     // recorded entry state is that state, so the engine's own load is judged by the first case's entry state
+//     "partial": { "reason": "..." }                                    // package C27: a family of some entries of a module
+//     // whose other code no family maps yet (the sync-context engine's pure selectors): the module's frames are not the
+//     // family's engine code (the outside-chain detectors and the caller rule take them for code no family maps, so that
+//     // code calling an entry is passed through), and the census judges the listed entries only. Entries only: no state
+//     // (the module's state is its unmapped code's), no allExports.
 //   }],
 // A port may carry a "reason" (why it is a seam), and so may an entry.
 //   "globals": { "fetch": { "wrapAnswers": true } }                     // answers wrapped as port objects
@@ -68,7 +73,7 @@ import { createHash } from 'node:crypto';
 import { existsSync, readFileSync, realpathSync } from 'node:fs';
 import path from 'node:path';
 
-const FAMILY_KEYS = new Set(['name', 'module', 'entries', 'state', 'store', 'moduleState', 'ports', 'injected', 'unorderedPorts', 'note', 'allExports', 'inline', 'globalsAtLoad', 'loadState']);
+const FAMILY_KEYS = new Set(['name', 'module', 'entries', 'state', 'store', 'moduleState', 'ports', 'injected', 'unorderedPorts', 'note', 'allExports', 'inline', 'globalsAtLoad', 'loadState', 'partial']);
 /** The globals a family may read while its module loads as load calls (package C22): `window` (a DOM global) and `process`. */
 export const LOAD_GLOBALS = new Set(['window', 'process']);
 const ENTRY_KEYS = new Set(['export', 'draft', 'returns', 'namespace', 'reason']);
@@ -122,7 +127,7 @@ export function loadPortMap(file, { root } = {}) {
   const rel = (absolute) => path.relative(root ?? base, absolute).split(path.sep).join('/');
   const modules = new Map();
   const moduleEntry = (absolute) => {
-    if (!modules.has(absolute)) modules.set(absolute, { entries: new Map(), ports: new Map(), families: [], all: null });
+    if (!modules.has(absolute)) modules.set(absolute, { entries: new Map(), ports: new Map(), families: [], all: null, partial: [] });
     return modules.get(absolute);
   };
   const names = new Set();
@@ -212,6 +217,13 @@ export function loadPortMap(file, { root } = {}) {
       if (typeof family.loadState.reason !== 'string' || !family.loadState.reason.trim()) fail(file, `${where}: loadState needs a reason`);
       if (family.store === undefined && family.moduleState === undefined) fail(file, `${where}: loadState needs a store or moduleState (the state a load leaves)`);
     }
+    if (family.partial !== undefined) {
+      onlyKeys(file, `${where} partial`, family.partial, new Set(['reason']));
+      if (typeof family.partial.reason !== 'string' || !family.partial.reason.trim()) fail(file, `${where}: partial needs a reason`);
+      if (family.allExports === true) fail(file, `${where}: partial takes some entries of a module; allExports takes all of them`);
+      if (family.store !== undefined || family.moduleState !== undefined || family.state !== undefined || family.loadState !== undefined || family.globalsAtLoad !== undefined) fail(file, `${where}: a partial family is stateless: the module's state belongs to its code no family maps`);
+      target.partial.push(family.name);
+    }
     if (family.globalsAtLoad !== undefined) {
       onlyKeys(file, `${where} globalsAtLoad`, family.globalsAtLoad, new Set(['names', 'reason']));
       const { names: globalNames, reason } = family.globalsAtLoad;
@@ -230,6 +242,8 @@ export function loadPortMap(file, { root } = {}) {
     }
     // Two families on one module: an allExports family would take the other's exports too.
     if (target.all && target.families.length > 1) fail(file, `family ${target.all.family} takes every export of a module another family also names`);
+    // A partial family's module is mapped by its entries alone (package C27): no other family may claim the module's code.
+    if (target.partial.length && target.families.length > target.partial.length) fail(file, `family ${target.partial[0]} is partial, so every family on its module must be`);
   }
   const globals = map.globals ?? {};
   onlyKeys(file, 'globals', globals, GLOBAL_PORTS);

@@ -13,7 +13,7 @@ import { judgeParity } from './parity.mjs';
 import { buildContainers, judgeToyProblems, parseOptions, plainDifferences } from './record.mjs';
 import { checkStability, compareRecordings, stabilityExit } from './stability.mjs';
 import { checkVectors } from './vectors.mjs';
-import { applyExclusions, checkChangeSets, eventTypesOf, judgeUnrecordable, judgeUnstable, mergeExports, runCensus, staleNoFrame, unclassifiedCallers } from './census.mjs';
+import { applyExclusions, censusItems, checkChangeSets, eventTypesOf, judgeUnrecordable, judgeUnstable, mergeExports, runCensus, staleNoFrame, unclassifiedCallers } from './census.mjs';
 
 const slot = (writer, value) => writer.refTree(encode(value));
 /** A container text with the cases `make(writer)` returns. */
@@ -329,6 +329,16 @@ export const TOOL_CHECKS = Object.freeze([
     const { failures } = censusOf();
     const named = (name) => failures.some((entry) => entry.check === 'census-export' && entry.name === name);
     return named('VALUE') && named('g') && !named('f') && failures.length === 2;
+  }],
+  ['census-partial-family', () => {
+    // A partial family (package C27) is judged by its entries: its module's other exports are code no family maps, so
+    // neither the census nor the items it hands the candidate census name them.
+    const portMap = { families: [{ name: 'toy', module: '/m', relModule: 'm', partial: { reason: 'r' }, entries: [{ export: 'f' }] }], modules: new Map([['/m', { entries: new Map([['f', { family: 'toy', spec: { export: 'f' } }]]), ports: new Map(), families: ['toy'], all: null, partial: ['toy'] }]]) };
+    const census = { events: [], exports: [], eventTypes: [], ports: [], families: [], unrecordable: [], excludedFiles: [], unstable: [], noFrame: [] };
+    const moduleExports = { m: { VALUE: 'data', f: 'function', g: 'function' } };
+    const { failures, families } = runCensus({ portMap, census, containers: [{ name: 'c', text: container(twoCases()) }], moduleExports, readSource: () => '', families: null, complete: true });
+    const items = censusItems({ portMap, census, moduleExports, readSource: () => '' });
+    return failures.length === 0 && families.toy.exports.total === 1 && families.toy.exports.exercised === 1 && JSON.stringify(items.toy.exports) === '["f"]';
   }],
   ['census-scope', () => {
     // Chosen test files: a waived export that is exercised still fails, nothing fails for being unexercised;
