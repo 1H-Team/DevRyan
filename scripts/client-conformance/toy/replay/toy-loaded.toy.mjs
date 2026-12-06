@@ -23,7 +23,7 @@ describe('toy loaded', () => {
   });
 
   test('the test opening a storage of its own is no use of a port the family calls only while it loads (atLoad, package C16a)', () => {
-    const mine = openStore('mine');
+    const open = openStore, mine = open('mine'); // through another name, which the test-seeded rule (C28) does not take: only the atLoad rule keeps it no use
     mine.setItem('x', 1);
     expect(remember('c', 3)).toBe('fast:c');
   });
@@ -47,8 +47,8 @@ describe('toy loaded', () => {
   });
 
   test('the test using a client member the family\'s port does not list is no use of that port (members, package C16c)', () => {
-    expect(client.other()).toBe('other');
     expect(openVia('a')).toBe('open:a');
+    expect(client.other()).toBe('other'); // after the family's first step: the test-seeded rule (C28) does not take it
   });
 
   test('the family using a client member its port does not list is flagged (package C16c)', () => {
