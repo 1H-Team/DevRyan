@@ -99,6 +99,7 @@ pub mod live_aggregate;
 pub mod long_running_tool_recovery;
 pub mod managed_branches;
 pub mod managed_orchestration_store;
+pub mod managed_task_dispatch;
 pub mod materialization;
 pub mod message_fetch;
 pub mod message_order;
@@ -954,6 +955,15 @@ pub const FAMILIES: &[Family] = &[
     },
     pure("managed-branches", managed_branches::EXPORTS, managed_branches::call),
     pure("message-text", message_text::EXPORTS, message_text::call),
+    Family {
+        name: "managed-task-dispatch",
+        exports: managed_task_dispatch::EXPORTS,
+        make: Make::Stateless(managed_task_dispatch::call),
+        ports: &[],
+        module_state: &[],
+        injected: managed_task_dispatch::INJECTED,
+        store: None,
+    },
 ];
 
 /// A store family (package C4): `exports` are the module's function exports, the store first (its API and actions are

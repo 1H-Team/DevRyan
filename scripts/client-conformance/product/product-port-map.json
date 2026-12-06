@@ -502,6 +502,49 @@
       "module": "../../../packages/ui/src/lib/messages/messageText.ts",
       "allExports": true,
       "note": "The flattened text of an assistant message's text parts (research file 34 §1.8; C29): pure, one regular expression."
+    },
+    {
+      "name": "managed-task-dispatch",
+      "module": "../../../packages/ui/src/components/chat/managedTaskDispatch.ts",
+      "allExports": true,
+      "injected": [
+        {
+          "entry": "resolveManagedTaskTurnProjection",
+          "arg": 1,
+          "key": "getTaskWaveId",
+          "name": "getTaskWaveId",
+          "reason": "the caller's reader of a task's persisted wave (the managed orchestration store)"
+        },
+        {
+          "entry": "resolveManagedTaskTurnProjection",
+          "arg": 1,
+          "key": "isWaveOpen",
+          "name": "isWaveOpen",
+          "reason": "the caller's legacy open-wave predicate"
+        },
+        {
+          "entry": "resolveManagedTaskTurnProjection",
+          "arg": 1,
+          "key": "isWaveActive",
+          "name": "isWaveActive",
+          "reason": "the caller's active-wave predicate"
+        },
+        {
+          "entry": "resolveManagedTaskTurnProjection",
+          "arg": 1,
+          "key": "getWaveAwaitingTaskIds",
+          "name": "getWaveAwaitingTaskIds",
+          "reason": "the caller's reader of a wave's unacknowledged terminal tasks"
+        },
+        {
+          "entry": "resolveManagedTaskTurnProjection",
+          "arg": 1,
+          "key": "getDispatchCallWaveId",
+          "name": "getDispatchCallWaveId",
+          "reason": "the caller's reader of the wave of the task a provisional start created"
+        }
+      ],
+      "note": "Agent Dispatch projections of managed-task tool parts (research file 34 §1.8; C29): pure over the caller's wave readers. Inlined: executionFailure, the managed-task tool part decoder and its guards, the tool-name classification. The decoder's module WeakMap caches a part's view by part identity and state object; a view is never handed out (the projections copy its strings), so it is an optimisation no answer shows."
     }
   ],
   "globals": { "fetch": { "wrapAnswers": true } }

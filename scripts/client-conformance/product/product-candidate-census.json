@@ -93,7 +93,8 @@
     "session-tree-changes-store": {"cases": 267, "exports": ["clearDirectorySessionTreeChanges", "clearSessionTreeChanges", "getSessionTreeChangesKey", "observeSessionTreeActivity", "observeSessionTreeMembers", "refreshSessionTreeChanges", "requestSessionTreeChangesRefresh", "resetSessionTreeChanges", "resetSessionTreeChangesForTests", "setSessionTreeChangesDebounceForTests", "setSessionTreeChangesFetcher", "subscribeSessionTreeChanges", "useSessionTreeChangesStore", "useSessionTreeChangesStore.setState"], "ports": ["module:packages/ui/src/lib/authSession.ts#getAuthPrincipal", "module:packages/ui/src/lib/authSession.ts#subscribeAuthPrincipal", "module:packages/ui/src/lib/opencode/client.ts#ScopedRevertError", "module:packages/ui/src/lib/opencode/client.ts#opencodeClient", "module:packages/ui/src/lib/sessionEvents.ts#sessionEvents", "module:packages/ui/src/sync/retry.ts#isTransientError"], "events": []},
     "sync-context-handlers": {"cases": 14, "exports": ["createForegroundRecoveryHandlers", "getManagedTaskRecoveryRootForIdleEvent", "handleUserNotificationEvent"], "ports": ["module:packages/ui/src/contexts/runtimeAPIRegistry.ts#getRegisteredRuntimeAPIs", "module:packages/ui/src/sync/sync-refs.ts#getSessionUIStoreIfInitialized"], "events": []},
     "managed-branches": {"cases": 15, "exports": ["filterBranchBackedWorktrees", "filterBranchNamesByGrantedBranches", "filterWorktreesByGrantedBranches", "isManagedBranchGranted", "normalizeManagedBranchName"], "ports": [], "events": []},
-    "message-text": {"cases": 3, "exports": ["flattenAssistantTextParts"], "ports": [], "events": []}
+    "message-text": {"cases": 3, "exports": ["flattenAssistantTextParts"], "ports": [], "events": []},
+    "managed-task-dispatch": {"cases": 27, "exports": ["resolveManagedTaskDispatch", "resolveManagedTaskFallbacks", "resolveManagedTaskTurnProjection"], "ports": [], "events": []}
   },
   "items": [],
   "unjudged": []
