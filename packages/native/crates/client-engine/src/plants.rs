@@ -4962,6 +4962,25 @@ pub const PLANTS: &[Plant] = &[
         "sync-context-handlers",
         "without a notify option nothing is delivered",
     ),
+    plant("mb-branch-name-ignored", "managed-branches", "every branch row's name counts as empty"),
+    plant("mb-detached-kept", "managed-branches", "detached worktrees count as branch-backed"),
+    plant(
+        "mb-empty-branch-backed",
+        "managed-branches",
+        "a worktree whose branch normalizes to nothing counts as branch-backed",
+    ),
+    plant("mb-empty-branch-granted", "managed-branches", "a branch that normalizes to nothing is granted"),
+    plant("mb-grants-ignored", "managed-branches", "a granted branch keeps no worktree"),
+    plant("mb-heads-rule-first", "managed-branches", "the heads/ rule runs before the refs/heads/ rule"),
+    plant(
+        "mb-names-unnormalized",
+        "managed-branches",
+        "branch names are filtered without normalizing them",
+    ),
+    plant("mb-path-separators-kept", "managed-branches", "paths keep their trailing separators"),
+    plant("mb-remotes-kept", "managed-branches", "remote prefixes are not stripped"),
+    plant("mb-root-visible", "managed-branches", "the project root counts as a visible worktree"),
+    plant("mb-untrimmed", "managed-branches", "branch names are not trimmed"),
 ];
 
 #[cfg(test)]
@@ -5064,6 +5083,7 @@ mod tests {
         ("context-store", include_str!("families/context_store.rs")),
         ("session-message-records", include_str!("families/session_message_records.rs")),
         ("sync-context-handlers", include_str!("families/sync_context_handlers.rs")),
+        ("managed-branches", include_str!("families/managed_branches.rs")),
         ("runner", include_str!("promise.rs")),
         ("runner", include_str!("signal.rs")),
         ("toy-relay", include_str!("toys.rs")),

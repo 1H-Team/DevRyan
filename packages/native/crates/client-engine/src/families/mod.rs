@@ -97,6 +97,7 @@ pub mod input_store;
 pub mod integration_ui_events;
 pub mod live_aggregate;
 pub mod long_running_tool_recovery;
+pub mod managed_branches;
 pub mod managed_orchestration_store;
 pub mod materialization;
 pub mod message_fetch;
@@ -950,6 +951,7 @@ pub const FAMILIES: &[Family] = &[
         injected: long_running_tool_recovery::INJECTED,
         store: None,
     },
+    pure("managed-branches", managed_branches::EXPORTS, managed_branches::call),
 ];
 
 /// A store family (package C4): `exports` are the module's function exports, the store first (its API and actions are

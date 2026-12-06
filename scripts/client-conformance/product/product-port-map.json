@@ -490,7 +490,13 @@
         {"entry": "createForegroundRecoveryHandlers", "arg": 1, "name": "getVisibilityState", "reason": "the caller's visibility reader (the document's by default)"}
       ],
       "partial": {"reason": "three stateless handlers of sync-context.tsx (C28); the rest of the module (the event application, resync, completion and recovery engine, its module bindings and its React hooks) is unmapped, as for session-message-records: its code calling these handlers (SyncProvider's effects) is code no family maps"},
-      "note": "The sync-context engine's stateless handlers (research file 34 §1.7; C28). Inlined: the module's own isIdleSessionStatusEvent and getSessionIdFromPayload (pure). The default focus and visibility readers read the global document, a global port." }
+      "note": "The sync-context engine's stateless handlers (research file 34 §1.7; C28). Inlined: the module's own isIdleSessionStatusEvent and getSessionIdFromPayload (pure). The default focus and visibility readers read the global document, a global port." },
+    {
+      "name": "managed-branches",
+      "module": "../../../packages/ui/src/lib/worktrees/managedBranches.ts",
+      "allExports": true,
+      "note": "Managed branch names and the granted-branch filters over projects and worktrees (research file 34 §1.8; C29): pure, five regular expressions on the engine's regex engine."
+    }
   ],
   "globals": { "fetch": { "wrapAnswers": true } }
 }
