@@ -20,7 +20,7 @@
 // before the toy's own body starts, and a Map of stores a port answers (listed
 // with `collections`), whose entries' getState it calls.
 // Product code never imports it.
-import { childStores, client, HostError, onSignal, openStore, readFlag } from './toy-loaded-host.mjs';
+import { childStores, client, HostError, onSignal, openStore, readFlag, scopedClient } from './toy-loaded-host.mjs';
 import { peerAtLoad } from './toy-loaded-peer.mjs';
 import { counterStore, memoOf } from './toy-store.mjs';
 
@@ -162,4 +162,9 @@ export function storesVia(refs) {
   let total = 0;
   for (const [directory, store] of refs.children) total += directory.length * store.getState().count;
   return total;
+}
+
+/** Replies through the scoped client a port answers (package C30): the answer is wrapped, so its reply is a port call. */
+export function replyVia(directory, id) {
+  return scopedClient(directory).question.reply(id);
 }

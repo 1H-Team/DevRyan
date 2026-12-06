@@ -2682,6 +2682,8 @@ if (layers.has('mock-module')) {
   const portFamiliesOf = (name, key) => { const port = mockedPortOf(name, key); return port ? new RealSet(port.families) : null; };
   // A mocked export of a port listed with `collections` (package C23) answers its collections of functions as ports too.
   const collectionsOf = (name, key) => mockedPortOf(name, key)?.collections === true;
+  // A mocked export of a port listed with `wrapAnswers` (package C30) answers port objects as the real export does.
+  const wrapsOf = (name, key) => mockedPortOf(name, key)?.wrapAnswers === true;
   const wrapExports = (name, exports) => {
     if (exports === null || typeof exports !== 'object') return exports;
     return guard('mock.module', () => {
@@ -2691,8 +2693,8 @@ if (layers.has('mock-module')) {
         if (!descriptor) continue;
         if (hasOwn(descriptor, 'value') && typeof key === 'string') {
           const value = descriptor.value;
-          if (typeof value === 'function') descriptor.value = portFunction(`${name}#${key}`, value, { mocked: true, loadFamilies: portFamiliesOf(name, key), collections: collectionsOf(name, key) });
-          else if (portLike(value)) descriptor.value = portObject(`${name}#${key}`, value, { mocked: true, loadFamilies: portFamiliesOf(name, key), collections: collectionsOf(name, key) });
+          if (typeof value === 'function') descriptor.value = portFunction(`${name}#${key}`, value, { mocked: true, loadFamilies: portFamiliesOf(name, key), collections: collectionsOf(name, key), wrapAnswers: wrapsOf(name, key) });
+          else if (portLike(value)) descriptor.value = portObject(`${name}#${key}`, value, { mocked: true, loadFamilies: portFamiliesOf(name, key), collections: collectionsOf(name, key), wrapAnswers: wrapsOf(name, key) });
           // A data export of a mocked port module is the mock's (package C0f): the module that imports it after the mock
           // gets that value, so it is the recording's `portData` for the port (the last mock wins, as for mock.module).
           else guard('port.data', () => {

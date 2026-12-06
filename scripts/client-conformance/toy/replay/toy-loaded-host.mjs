@@ -66,3 +66,12 @@ export function hostFailure(status) {
 export function childStores() {
   return { children: new Map([['/a', { getState: () => ({ count: 1 }) }], ['/b', { getState: () => ({ count: 2 }) }]]) };
 }
+
+/**
+ * A scoped client (package C30), as the API client answers a directory's SDK: its answer holds the reply methods one
+ * level down. The toy family's port lists it with `wrapAnswers`, so the answer is a port object and each reply a port
+ * call, on the real port and on a mocked one alike.
+ */
+export function scopedClient(directory) {
+  return { question: { reply: (id) => `${directory}:${id}` } };
+}

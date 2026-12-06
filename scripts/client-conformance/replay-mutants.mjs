@@ -86,8 +86,9 @@ export const TOY_CLOSURE_COUNTS = Object.freeze({
   // context, recorded and reproduced), and one that calls it through another name (unrecordable: port-no-line, on the
   // toy relay's line and on the toy store's, whose port it is too).
   // Package C30: a load-call toy case of the stores an injected object holds in a Map (an injected item listed with
-  // `collections`), each entry a port object whose getState is a port call.
-  own: { cases: 74, reproduced: 63, different: 1, inconclusive: 0, unrecordable: 10, 'no-reference': 0, 'not-replayable': 0 },
+  // `collections`), each entry a port object whose getState is a port call; and a case of a port listed with
+  // `wrapAnswers`, real and mocked, whose answer is a port object and its reply a port call.
+  own: { cases: 76, reproduced: 65, different: 1, inconclusive: 0, unrecordable: 10, 'no-reference': 0, 'not-replayable': 0 },
 });
 /** Families the toy closure must report as not replayable yet, by name. */
 export const TOY_NOT_REPLAYABLE = Object.freeze(['toy-gate', 'toy-guard', 'toy-sched', 'toy-timers']);
@@ -330,6 +331,7 @@ export const REPLAYER_PLANTS = Object.freeze([
   { name: 'c23-collection-entries-unported', origin: 'C23', file: 'recorder.mjs', anchor: "    if (portLike(entry) || collectionCode(entry)) return portObject(at, entry, { ...options, collections: true });\n", replacement: '', fails: 'closure', check: 'toy-loaded' },
   // Package C30: an injected item listed with `collections` answers its Maps and Sets of functions as ports (toy-loaded's
   // storesVia, whose refs hold stores by directory); without the option its case is flagged port-collection-code.
+  { name: 'c30-mocked-wrap-answers-ignored', origin: 'C30', file: 'recorder.mjs', anchor: 'const wrapsOf = (name, key) => mockedPortOf(name, key)?.wrapAnswers === true;', replacement: 'const wrapsOf = () => false;', fails: 'closure', check: 'toy-loaded' },
   { name: 'c30-injected-collections-ignored', origin: 'C30', file: 'recorder.mjs', anchor: ', collections: item.collections === true };', replacement: ' };', fails: 'closure', check: 'toy-loaded' },
   { name: 'c23-load-answer-stored-copy-dropped', origin: 'C23', file: ET, anchor: "    try { value = rebuild(hasOwn(item, 'throws') ? item.throws : item.answer); } finally { kase = saved; }", replacement: "    try { value = typeof item.answer === 'string' ? null : rebuild(hasOwn(item, 'throws') ? item.throws : item.answer); } finally { kase = saved; }", fails: 'closure', check: 'toy-persisted' },
   { name: 'c26-namespace-entries-unwrapped', origin: 'C26', file: 'recorder.mjs', anchor: "      if (namespaceEntry?.spec.namespace === true && value !== null && typeof value === 'object') return", replacement: '      if (false) return', fails: 'closure', check: 'toy-store' },

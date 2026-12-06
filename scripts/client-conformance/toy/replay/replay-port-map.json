@@ -158,6 +158,14 @@
           ],
           "collections": true,
           "reason": "stores by directory in a Map, each with a getState the family calls (package C23): with collections, each entry is a port object and its getState a port call"
+        },
+        {
+          "module": "toy-loaded-host.mjs",
+          "exports": [
+            "scopedClient"
+          ],
+          "wrapAnswers": true,
+          "reason": "a scoped client whose answer holds its reply methods one level down (package C30): wrapped, the answer is a port object and each reply a port call, on the real port and on a mocked one"
         }
       ],
       "injected": [
