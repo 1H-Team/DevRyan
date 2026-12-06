@@ -542,7 +542,10 @@ function openStep(family, input, opener = storeNow(), owner = current) {
   }
   // A settle of a call an earlier delivery made (no immediate answer: a test or a stub released it in this drain), opened
   // before answers still pending from calls made in this drain (package C32): those answers are no immediate answers.
-  if (step.input.kind === 'settle' && step.input.immediate === undefined && step.input.during === undefined && step.input.together !== true) {
+  // So is any other input a replay delivers once the step before has run out (package C34: the test's own call, which
+  // aborts a send whose stubbed answer then settles, or after which the test resolves the answer itself): an answer
+  // given at its generation would come before that input.
+  if (step.input.immediate === undefined && step.input.during === undefined && step.input.together !== true) {
     for (const probe of pendingProbes) if (probe.drain === drain && !probe.opened && probe.family === family && probe.case === owner) probe.overtaken = true;
   }
   const marker = { ran: false };
@@ -1501,6 +1504,14 @@ function settleStep(chain, name, call, outcome, value, probe = null) {
   // In that drain but past the count (C0f fix round): at which generation is not known, and delivered once the step
   // before has run out it could come after work it preceded. Refused, never written as an answer at the cap.
   if (probe && probe.expired) guard('port', () => familyRecord(chain.family, chain.case).flags.add('immediate-expired'));
+  // An answer a call of the test overtook (above), settling in that drain while the calling chain runs for that call's
+  // step, which is still at work after its entry returned (package C34: the test aborts a send, which rejects the chain's
+  // wait, then resolves the create the chain had asked for): the chain's work from here lands in this settle step only
+  // by microtask order, which a replay that gives the settle once that call's step ran out does not follow. Flagged as
+  // the interleaving it is. A chain a settle step holds (the answer it then awaits) is left as it was: no such case
+  // differs.
+  const later = chain.step;
+  if (probe && probe.overtaken && later !== probe.callStep && later !== null && (later.input.kind === 'call' || later.input.kind === 'new') && apply(WeakMapGet, drainOf, [later]) === drain && later.effects.length > later.returnedAt) guard('port', () => familyRecord(chain.family, chain.case).flags.add('interleaved'));
   const step = openStep(chain.family, { kind: 'settle', port: name, call, outcome, value: ref(value, chain.case), ...(immediate !== null ? { immediate } : {}) }, null, chain.case);
   if (step) chain.step = step;
 }
@@ -1583,7 +1594,7 @@ function portFunction(name, target, { thisArg, wrapAnswers = false, families = n
       // is then given by a replay at that generation, through the same promises (the port's own, then the wrapped one).
       // The marker chain runs one generation past the cap, so a port promise its first reaction sees settled at the cap
       // is told from one that settled later in the same drain (`expired`, C0f fix round); one settled in a later drain is neither.
-      const probe = { generations: 0, raw: null, expired: false, drain, family: store.family, case: store.case, opened: false, overtaken: false };
+      const probe = { generations: 0, raw: null, expired: false, drain, family: store.family, case: store.case, opened: false, overtaken: false, callStep: store.step };
       pendingProbes = arrayFilter(pendingProbes, (item) => item.drain === drain && !item.opened);
       pendingProbes.push(probe);
       const sawRaw = () => {
