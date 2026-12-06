@@ -767,10 +767,10 @@ function checkOutside() {
   if (found.length === 0) return;
   // A promise job a pass-through call scheduled (it inherits the call's store, no longer active: a job of a family
   // entry that engine code no family maps called) is that call's family code, not the test's: it flags the families
-  // on the stack, not the case, as a port call there would (package C19). A timer such a call set runs outside any
-  // chain and still flags the case.
+  // on the stack, not the case, as a port call there would (package C19). A timer such a call set fires as a
+  // pass-through call of its own (package C34), so its jobs are the same.
   const inherited = als.getStore();
-  if (inherited !== undefined && inherited.kind === 'passthrough' && inherited.timer !== true) { for (const name of found) flagFamily(name, 'outside-chain'); return; }
+  if (inherited !== undefined && inherited.kind === 'passthrough') { for (const name of found) flagFamily(name, 'outside-chain'); return; }
   current.flags.add('outside-chain');
   for (const name of found) familyRecord(name);
 }
@@ -1243,6 +1243,7 @@ function setTimerWrapper(kind, underlying) {
     if (isLate(store)) return apply(underlying, native ? globalThis : this, [typeof callback === 'function' ? function (...args) { return als.run(store, () => apply(callback, this, args)); } : callback, delay, ...rest]);
     const counted = origin !== 'port';
     const engine = origin === 'engine';
+    const passFamily = origin === 'passthrough' ? store.family : undefined; // the family whose pass-through call sets it (package C34)
     // Engine timers are numbered 1, 2, ... per family; the test's own are t1, t2, ... so they never shift the engine's.
     // A test timer belongs to the case whose test code set it in motion (its test store). Code with no store
     // (a test API the recorder could not wrap, a job a module started at load, a job of a pass-through call)
@@ -1297,8 +1298,9 @@ function setTimerWrapper(kind, underlying) {
         // A test timer is context of the case whose test set it; one that fires after that test ended is that case's, late.
         if (counted && !engine) guard('timer.fire', () => owner.context.push(owner.endNow !== null ? { kind: 'timer.fire', id, origin: 'test', late: true } : { kind: 'timer.fire', id, origin: 'test' }));
         // A test timer's callback is test code of its own case: a timer it sets, or a job it starts, is that case's too.
-        // A pass-through call's timer runs outside any chain, its continuation store marked so (package C19).
-        return runIn(origin === 'test' ? testStore(owner) : origin === 'passthrough' ? { kind: 'passthrough', case: store.case, active: false, timer: true } : store, () => apply(callback, this, args));
+        // A pass-through call's timer fires as part of that call's chain, a pass-through call of its family (package C34).
+        if (origin === 'passthrough') return passThroughTimer(passFamily, store.case, () => apply(callback, this, args));
+        return runIn(origin === 'test' ? testStore(owner) : store, () => apply(callback, this, args));
       }
       // The chain that set the timer moves to its firing (an await on it resumes there), except for a re-entrant firing.
       const nested = reentrant(opener);
@@ -2054,7 +2056,12 @@ function passThrough(family, label, caller, nested, run) {
     if (isPromise(result)) guard('state', () => observeSettle(result, moved));
     return result;
   };
-  const store = nested ? null : { kind: 'passthrough', case: current, active: true };
+  // The store names the family whose pass-through call runs now (a nested call names its own while it runs), so a timer
+  // the call sets fires as a pass-through call of that family (package C34).
+  const outer = nested ? als.getStore() : null;
+  const store = nested ? null : { kind: 'passthrough', case: current, active: true, family };
+  const before = outer ? outer.family : undefined;
+  if (outer) outer.family = family;
   let result;
   try {
     result = store ? als.run(store, run) : run();
@@ -2062,9 +2069,32 @@ function passThrough(family, label, caller, nested, run) {
     if (store) store.active = false;
     if (watched !== null) moved();
     throw error;
+  } finally {
+    if (outer) outer.family = before;
   }
   if (store) store.active = false;
   return watch(result);
+}
+/**
+ * Runs the callback of a timer a pass-through call of `family` set, in case `kase` (package C34): it fires as part of
+ * that call's chain, a pass-through call again (what it calls of other families and of ports is passed through and
+ * counted, its promise jobs run as a pass-through call's do), and a change it makes to its family's state is moved
+ * outside that family's steps, as the call's own would be. Before C34 such a timer ran outside any chain and flagged
+ * its case `outside-chain` (C19).
+ */
+function passThroughTimer(family, kase, fn) {
+  const watched = family !== undefined && isStateful(family) ? stateText(family) : null;
+  const moved = () => { if (stateText(family) !== watched) noteMoved(family, { kind: 'passthrough', case: kase }); };
+  const store = { kind: 'passthrough', case: kase, active: true, family };
+  let result;
+  try {
+    result = als.run(store, fn);
+  } finally {
+    store.active = false;
+    if (watched !== null) moved();
+  }
+  if (watched !== null && isPromise(result)) guard('state', () => observeSettle(result, moved));
+  return result;
 }
 /** A family's port passed through (flagOutside): counted by its caller. */
 function notePassedPort(port, file, nested) {

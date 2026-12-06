@@ -21,6 +21,7 @@
 // Package C31 adds an executor another family hands in while it loads, which a step of this family calls, as session
 // actions hand the abort guard their abort call.
 // Package C33 adds settle timers kept in a module Map, whose handles a test's own setTimeout answers.
+// Package C34 adds a timer whose callback calls the module port, set by a call a module no family maps makes.
 // Product code never imports it.
 import { log } from '../toy-log.mjs';
 
@@ -141,6 +142,14 @@ export function cancelSettle(key) {
   const pending = settleTimers.get(key);
   if (pending) clearTimeout(pending);
   settleTimers.delete(key);
+}
+
+/**
+ * Logs `item` from a 1 ms timer (package C34), as the session UI store's completion timer calls a sync refs port: set
+ * inside a call a module no family maps makes (the host), the timer fires as part of that pass-through call.
+ */
+export function addLater(item) {
+  setTimeout(() => { log('added-later', item); }, 1);
 }
 
 export function stamp(label) {

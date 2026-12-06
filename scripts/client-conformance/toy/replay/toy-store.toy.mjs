@@ -6,7 +6,7 @@
 // as pending at its end), so what the recording holds does not depend on how
 // fast the machine is.
 import { describe, expect, jest, test } from 'bun:test';
-import { addFromHost, addSoonFromHost, fillBox, recallFromHost, rememberFromHost } from './toy-store-host.mjs';
+import { addFromHost, addLaterFromHost, addSoonFromHost, fillBox, recallFromHost, rememberFromHost } from './toy-store-host.mjs';
 import { label } from './toy-relay.mjs';
 import { cancel, cancelSettle, chain, counterStore, debounce, flush, holderOf, settleLater, later, laterThen, loadInto, loadVia, makeBox, memoOf, nudge, register, rememberLater, shelfForTest, shelve, stamp, tallySelectors, tickTwice, makeTally, unregister } from './toy-store.mjs';
 
@@ -71,6 +71,14 @@ describe('toy store', () => {
     expect(label(' soon ')).toEqual({ text: 'soon', units: 6 });
     await addSoonFromHost('soon');
     expect(counterStore.getState().items).toEqual(['soon']);
+  });
+
+  // Package C34: the timer a call no family maps set fires as part of that call (a pass-through call of the toy store),
+  // so the port call its callback makes flags no case, and the relay case stays recorded.
+  test('a timer a module no family maps set calls the family\'s port as part of that call, the relay case stays recorded (package C34)', async () => {
+    expect(label(' later ')).toEqual({ text: 'later', units: 7 });
+    expect(addLaterFromHost('later')).toBe('later');
+    await new Promise((resolve) => { setTimeout(resolve, 40); });
   });
 
   // C0e fix round: a passed-through call moves the state only when the state differs after it.

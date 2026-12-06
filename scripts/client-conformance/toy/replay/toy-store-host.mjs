@@ -6,8 +6,9 @@
 // family handed out is flagged `handed-out-touched`. One whose call starts a
 // promise job of the family's that writes the store after the call returned
 // flags the toy store (`outside-chain`, `state-moved`), not the whole case
-// (package C19).
-import { addSoon, boxOf, counterStore } from './toy-store.mjs';
+// (package C19). A timer its call sets fires as part of that call, a pass-through call of the toy store, whose port
+// call flags no case (package C34).
+import { addLater, addSoon, boxOf, counterStore } from './toy-store.mjs';
 
 export function addFromHost(item) {
   counterStore.getState().add(item);
@@ -37,4 +38,10 @@ export function addSoonFromHost(item) {
   const started = addSoon(item);
   soonCalls += 1;
   return started.then(() => soonCalls);
+}
+
+/** Sets the toy store's 1 ms timer that calls its port (package C34): the timer fires after this call returned. */
+export function addLaterFromHost(item) {
+  addLater(item);
+  return item;
 }
