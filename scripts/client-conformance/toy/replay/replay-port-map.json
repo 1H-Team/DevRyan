@@ -283,6 +283,21 @@
           ],
           "atLoad": true,
           "reason": "the storage the persisting setState writes to, taken while the module loads (package C17)"
+        },
+        {
+          "module": "toy-loaded-host.mjs",
+          "exports": [
+            "keepNotes"
+          ],
+          "atLoad": true,
+          "reason": "the ref the module hands its own store while it loads (package C34), as the session UI store hands the sync refs its store: handed as the family's store wrapper, so a module no family maps calling an action through it makes a pass-through call of the family"
+        },
+        {
+          "module": "toy-loaded-host.mjs",
+          "exports": [
+            "readFlag"
+          ],
+          "reason": "the flag addChecked reads (package C34): a module port, which family code calls outside any chain when an action runs through a raw store ref"
         }
       ]
     },

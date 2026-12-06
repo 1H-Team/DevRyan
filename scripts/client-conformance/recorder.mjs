@@ -2565,6 +2565,7 @@ function noteNotify(family, state, previous) {
 const stateViews = new RealWeakMap(); // a store state -> the view handed to the test
 const viewedStates = new RealWeakSet(); // the views themselves
 const actionWrappers = new RealWeakMap(); // an action -> its entry wrapper
+const viewFamilies = new RealWeakMap(); // a view -> the family whose state it views
 /** Whether a plain object holds functions of its own (a store state's `actions` group). */
 const holdsActions = (value) => value !== null && typeof value === 'object' && !ArrayIsArray(value) && getPrototypeOf(value) === ObjectPrototype
   && ownKeys(value).some((key) => typeof key === 'string' && typeof getOwnPropertyDescriptor(value, key)?.value === 'function');
@@ -2585,6 +2586,7 @@ function stateView(family, label, state) {
     },
   });
   apply(WeakMapSet, stateViews, [state, view]);
+  apply(WeakMapSet, viewFamilies, [view, family]);
   apply(WeakMapSet, rawOf, [view, state]);
   apply(WeakSetAdd, viewedStates, [view]);
   return view;
@@ -2626,7 +2628,9 @@ function storeWrapper(family, spec, label, target, crossing) {
           return getter;
         });
       }
-      if (key === 'setState') return member(key, value, () => wrapEntry(family, { export: `${label}.setState`, injected: [{ arg: 0, name: 'updater', onlyFunction: true, plainAnswers: true, seeds: true }] }, `${label}.setState`, value, null));
+      // Another family that lists this store as a port, setting it in a step (package C34: the projects store sets the
+      // session UI store's state): a crossing, `<port>.setState`, as its getState is a port call of that family.
+      if (key === 'setState') return member(key, value, () => wrapEntry(family, { export: `${label}.setState`, injected: [{ arg: 0, name: 'updater', onlyFunction: true, plainAnswers: true, seeds: true }] }, `${label}.setState`, value, crossing ? { ...crossing, name: `${crossing.name}.setState` } : null));
       // Each subscriber is a port of its own, named by the step that subscribed it (`subscriber@<n>`): the order the store
       // calls its subscribers in is then in the effects.
       if (key === 'subscribe') return member(key, value, () => wrapEntry(family, { export: `${label}.subscribe`, injected: [{ arg: 0, name: 'subscriber', onlyFunction: true, perStep: true }, { arg: 1, name: 'subscriber.listener', onlyFunction: true, perStep: true }] }, `${label}.subscribe`, value, null));
@@ -2667,6 +2671,36 @@ function namespaceWrapper(family, label, target, file, injectedOf) {
   });
   apply(WeakMapSet, rawOf, [proxy, target]);
   return proxy;
+}
+/** The wrapper of `value`, the store export `exportName` of stateful family `storeFamily` in module `target`. */
+function familyStoreWrapper(target, storeFamily, exportName, value) {
+  const listed = entryOf(target, exportName);
+  const spec = { ...(listed?.spec ?? { export: exportName }), injected: apply(MapGet, injectedByEntry, [`${storeFamily}:${exportName}`]) };
+  const port = target?.ports.get(exportName);
+  return storeWrapper(storeFamily, spec, exportName, value, port ? { name: port.name, families: new RealSet(port.families), wrapAnswers: port.wrapAnswers === true } : null);
+}
+// A stateful family's own store, handed to a port while its module loads (package C34: the session UI store hands
+// setSessionUIStoreRef its store) -> { raw, wrapper }: the port gets the store wrapper its export will be.
+const loadHandedStores = new RealMap();
+/** Whether `value` is a zustand store (a hook or a vanilla store: getState, setState and subscribe functions). */
+const storeShaped = (value) => value !== null && (typeof value === 'function' || typeof value === 'object') && typeof reflectGet(value, 'getState') === 'function' && typeof reflectGet(value, 'setState') === 'function' && typeof reflectGet(value, 'subscribe') === 'function';
+/**
+ * The store wrapper of loading family `family` for `arg`, when `arg` is a store and the family has one (`store`), or
+ * null. Its module has not finished loading, so the export is not known yet: the facade checks it is this value.
+ */
+function loadHandedStore(family, arg) {
+  const spec = apply(MapGet, FAMILY_BY_NAME, [family]);
+  if (!spec?.store || !storeShaped(arg)) return null;
+  const known = apply(MapGet, loadHandedStores, [family]);
+  if (known !== undefined) return known.raw === arg ? known.wrapper : null;
+  const file = loadingFiles.findLast((item) => (portMap.modules.get(item)?.families ?? []).includes(family));
+  if (file === undefined) return null;
+  const wrapper = familyStoreWrapper(portMap.modules.get(file), family, spec.store, arg);
+  apply(MapSet, loadHandedStores, [family, { raw: arg, wrapper }]);
+  // Another family's port that answers it (the sync refs' getSessionUIStoreIfInitialized) answers engine code this
+  // family handed out: a port of that family, whose calls are its effects (CH1), as the store was before it was mapped.
+  apply(WeakMapSet, handedOutBy, [wrapper, family]);
+  return wrapper;
 }
 /** The stateful family whose store export `name` of a mapped module is, or null. */
 const storeOf = (target, name) => (target?.families ?? []).find((family) => apply(MapGet, FAMILY_BY_NAME, [family])?.store === name) ?? null;
@@ -2824,6 +2858,10 @@ function loadCall(loading, name, args, run, { families = null, wrapAnswers = fal
   const loadIndex = (apply(MapGet, loadCallbacksOfPort, [counted]) ?? 0) + 1;
   apply(MapSet, loadCallbacksOfPort, [counted, loadIndex]);
   const finalArgs = args.map((arg, index) => {
+    // The loading family's own store (package C34) is handed as its store wrapper: what the port's module does with it
+    // later (an action, getState, setState) is a call of the family, passed through as any unmapped code's call is.
+    const store = apply(WeakMapHas, rawOf, [arg]) || apply(WeakMapHas, portNames, [arg]) ? null : guard('load', () => loadHandedStore(family, arg), null);
+    if (store) return store;
     if (typeof arg !== 'function' || apply(WeakMapHas, rawOf, [arg]) || apply(WeakMapHas, portNames, [arg])) return arg;
     apply(WeakMapSet, portNames, [arg, `${name}:${index}#load${loadIndex}`]);
     return callbackFor(family, `${name}:${index}`, arg, null);
@@ -2891,8 +2929,8 @@ function loadRead(family, port, key, value, root = key) {
 const portData = new RealMap(); // a data port export's name -> { families that list it, its codec tree as the module exported it }
 const loadedModules = new RealMap(); // mapped module file -> real module namespace (its exports are reported for the census)
 const scannedModules = new RealMap(); // mapped module file -> the export names its source declares (Bun's scan, at load)
+const injectedByEntry = new RealMap(); // `<family>:<entry>` -> the family's injected items of that entry
 if (portMap) {
-  const injectedByEntry = new RealMap();
   for (const family of portMap.families) for (const item of family.injected ?? []) {
     if (item.member !== undefined) {
       const byMember = `${family.name}:${item.entry}:${item.member}`;
@@ -2937,10 +2975,13 @@ if (portMap) {
       // A stateful family's store export (a zustand hook, a function, or a vanilla store object).
       const storeFamily = storeOf(target, exportName);
       if (storeFamily) {
-        const listed = entryOf(target, exportName);
-        const spec = { ...(listed?.spec ?? { export: exportName }), injected: apply(MapGet, injectedByEntry, [`${storeFamily}:${exportName}`]) };
-        const port = target?.ports.get(exportName);
-        return storeWrapper(storeFamily, spec, exportName, value, port ? { name: port.name, families: new RealSet(port.families), wrapAnswers: port.wrapAnswers === true } : null);
+        // The store its module handed a port while it loaded (package C34) is this export: the same wrapper, or a harness error.
+        const handed = apply(MapGet, loadHandedStores, [storeFamily]);
+        if (handed !== undefined) {
+          if (handed.raw === value) return handed.wrapper;
+          errors.push(`load: ${storeFamily} handed a port a store while it loaded that is not its store export ${exportName}`);
+        }
+        return familyStoreWrapper(target, storeFamily, exportName, value);
       }
       // A namespace of entries (package C26): an object export whose function members are entries of their own.
       const namespaceEntry = target?.entries.get(exportName);
@@ -3214,6 +3255,11 @@ function spyOnWrapper(realSpyOn) {
   const wrapper = { spyOn(target, key, ...rest) {
     const unwrapped = target !== null && (typeof target === 'object' || typeof target === 'function') ? apply(WeakMapGet, rawOf, [target]) : undefined;
     const object = unwrapped !== undefined && (typeof unwrapped === 'object' || typeof unwrapped === 'function') ? unwrapped : target;
+    // The test spying on a member of a store's state (package C34: `spyOn(useSessionUIStore.getState(), ...)`): the
+    // spy goes on the state itself, so the store's code then calls the test's function as its action and the step it
+    // records is the test's. The family's line is flagged `test-function` (unrecordable, listed by test).
+    const viewed = unwrapped !== undefined ? apply(WeakMapGet, viewFamilies, [target]) : undefined;
+    if (viewed !== undefined) guard('spyOn', () => familyRecord(viewed, caseOf(storeNow())).flags.add('test-function'));
     const control = (typeof object === 'object' || typeof object === 'function') && object !== null ? apply(MapGet, controls, [object])?.get(key) : undefined;
     if (!control || !control.armed()) return apply(realSpyOn, this, [object, key, ...rest]);
     control.disarm();

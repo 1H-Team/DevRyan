@@ -8,6 +8,7 @@
 // flags the toy store (`outside-chain`, `state-moved`), not the whole case
 // (package C19). A timer its call sets fires as part of that call, a pass-through call of the toy store, whose port
 // call flags no case (package C34).
+import { keptNotesStore } from './toy-loaded-host.mjs';
 import { addLater, addSoon, boxOf, counterStore } from './toy-store.mjs';
 
 export function addFromHost(item) {
@@ -44,4 +45,12 @@ export function addSoonFromHost(item) {
 export function addLaterFromHost(item) {
   addLater(item);
   return item;
+}
+
+/**
+ * Adds a note through the store the toy persisted family handed a port while it loaded (package C34), as sync-context
+ * retires a session through the session UI store's ref: a pass-through call of that family, moving its state.
+ */
+export function addNoteViaRef(note) {
+  keptNotesStore().getState().addChecked(note);
 }

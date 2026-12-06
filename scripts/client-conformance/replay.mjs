@@ -82,6 +82,10 @@ export const REPLAY_UNRECORDABLE = Object.freeze([
   // Package C32: a stub the test writes onto a port object through a name the file does not bind to it: the write's
   // source does not show the port object, so it stays flagged.
   { file: 'toy-loaded.toy.mjs', name: 'a stub written through a name the file does not bind to the client is flagged (unrecordable: port-no-line)', flags: ['port-no-line'] },
+  // Package C34: a test spying on an action of another family's store state (the toy store's line, whose step is the
+  // test's mock), and a pass-through call through the store toy persisted handed a port while it loaded.
+  { file: 'toy-loaded.toy.mjs', name: 'a test spying on an action of another family\'s store state flags that store, whose step would be the test\'s (unrecordable: test-function)', flags: ['test-function'] },
+  { file: 'toy-stored.toy.mjs', name: 'an action called through the store the module handed a port while it loaded is a pass-through call (unrecordable: state-moved), the relay case stays recorded', flags: ['state-moved'] },
 ]);
 /**
  * The replayer's own toy families: a pure one (C0d), a store and timer one (C0e), one that calls its ports while it

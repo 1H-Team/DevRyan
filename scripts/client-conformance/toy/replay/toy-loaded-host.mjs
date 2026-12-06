@@ -75,3 +75,15 @@ export function childStores() {
 export function scopedClient(directory) {
   return { question: { reply: (id) => `${directory}:${id}` } };
 }
+
+/**
+ * Keeps the store the toy persisted family hands it while its module loads (package C34), as the session UI store hands
+ * the sync refs its store; a module no family maps reads it back (toy-store-host's addNoteViaRef).
+ */
+let keptNotes = null;
+export function keepNotes(store) {
+  keptNotes = store;
+}
+export function keptNotesStore() {
+  return keptNotes;
+}

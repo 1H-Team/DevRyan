@@ -10,8 +10,11 @@
 // does, from the stored copy its storage holds (the test stores one before the
 // module loads): a callback before the read, the read, a merge of the copy into
 // the state it made, and the callback's own callback after, which writes to
-// the storage: each read and write a load call. Product code never imports it.
-import { openStore } from './toy-loaded-host.mjs';
+// the storage: each read and write a load call. Package C34: it hands its store
+// to a port while it loads (keepNotes), as the session UI store hands the sync
+// refs its store; a module no family maps calls its action through that ref.
+// Product code never imports it.
+import { keepNotes, openStore, readFlag } from './toy-loaded-host.mjs';
 import './toy-shell.mjs';
 
 const storage = openStore('toy-persisted');
@@ -47,8 +50,12 @@ export const notesStore = createPersisted((set) => ({
   notes: [],
   add: (note) => set((state) => ({ notes: [...state.notes, note] })),
   clear: () => set((state) => (state.notes.length ? { notes: [] } : state)),
+  // Adds a note unless the flag says not to (package C34): a module port call, as the session UI store's retire reads storage.
+  addChecked: (note) => (readFlag('frozen') ? undefined : set((state) => ({ notes: [...state.notes, note] }))),
 }), {
   // The stored notes, trimmed, the empty ones dropped.
   merge: (persisted, current) => ({ ...current, notes: (persisted.notes ?? []).map((note) => note.trim()).filter(Boolean) }),
   onRehydrate: () => (state) => { storage.setItem('hydrated', String(state.notes.length)); },
 });
+
+keepNotes(notesStore);

@@ -102,8 +102,11 @@ export const TOY_CLOSURE_COUNTS = Object.freeze({
   // Package C33: a toy store case whose test answers setTimeout with its own numbers, which the family keeps in a module
   // Map (settleLater, cancelSettle): the recorded handles are handed back by the replay's timer sets.
   // Package C34: a relay case beside a host call whose toy store timer calls the port after the call returned (the timer
-  // fires as part of that pass-through call, so the case stays recorded).
-  own: { cases: 89, reproduced: 77, different: 1, inconclusive: 0, unrecordable: 11, 'no-reference': 0, 'not-replayable': 0 },
+  // fires as part of that pass-through call, so the case stays recorded). A relay case beside a pass-through call through
+  // the store toy persisted handed a port while it loaded (its line state-moved); a toy loaded step setting the toy
+  // store's state (a crossing: two lines, both reproduced); a test spying on the toy store's action called from a toy
+  // loaded step (the toy store's line flagged test-function, toy loaded's reproduced).
+  own: { cases: 95, reproduced: 81, different: 1, inconclusive: 0, unrecordable: 13, 'no-reference': 0, 'not-replayable': 0 },
 });
 /** Families the toy closure must report as not replayable yet, by name. */
 export const TOY_NOT_REPLAYABLE = Object.freeze(['toy-gate', 'toy-guard', 'toy-sched', 'toy-timers']);
@@ -380,6 +383,14 @@ export const REPLAYER_PLANTS = Object.freeze([
   // Package C34: a timer a pass-through call set fires as part of that call (toy store's addLater, set by the host): fired
   // with no store, its port call is family code outside any chain, and the relay case beside it is unrecordable.
   { name: 'c34-pass-through-timer-outside-chain', origin: 'C34', file: 'recorder.mjs', anchor: "  const store = { kind: 'passthrough', case: kase, active: true, family };\n", replacement: '  const store = undefined;\n', fails: 'closure', check: 'toy-store' },
+  // Package C34: the store a family hands a port while it loads is its store wrapper (toy persisted's keepNotes); handed
+  // raw, a module no family maps calling its action through it runs family code outside any chain, and the relay case
+  // beside it is unrecordable. Another family's setState in a step is a port call of that family (toy loaded's
+  // resetCountVia); inlined, the replay has no answer for it. A test spying on a store state's action flags the store;
+  // unflagged, the store's step is the test's mock and differs.
+  { name: 'c34-load-handed-store-raw', origin: 'C34', file: 'recorder.mjs', anchor: "const store = apply(WeakMapHas, rawOf, [arg]) || apply(WeakMapHas, portNames, [arg]) ? null : guard('load', () => loadHandedStore(family, arg), null);", replacement: 'const store = null;', fails: 'closure', check: 'toy-stored' },
+  { name: 'c34-store-set-state-inlined', origin: 'C34', file: 'recorder.mjs', anchor: 'crossing ? { ...crossing, name: `${crossing.name}.setState` } : null));', replacement: 'null));', fails: 'closure', check: 'toy-loaded' },
+  { name: 'c34-spied-state-unflagged', origin: 'C34', file: 'recorder.mjs', anchor: "    if (viewed !== undefined) guard('spyOn', () => familyRecord(viewed, caseOf(storeNow())).flags.add('test-function'));\n", replacement: '', fails: 'closure', check: 'toy-loaded' },
   { name: 'c23-load-answer-stored-copy-dropped', origin: 'C23', file: ET, anchor: "    try { value = rebuild(hasOwn(item, 'throws') ? item.throws : item.answer); } finally { kase = saved; }", replacement: "    try { value = typeof item.answer === 'string' ? null : rebuild(hasOwn(item, 'throws') ? item.throws : item.answer); } finally { kase = saved; }", fails: 'closure', check: 'toy-persisted' },
   { name: 'c26-namespace-entries-unwrapped', origin: 'C26', file: 'recorder.mjs', anchor: "      if (namespaceEntry?.spec.namespace === true && value !== null && typeof value === 'object') return", replacement: '      if (false) return', fails: 'closure', check: 'toy-store' },
   { name: 'c26-handed-back-marked-foreign', origin: 'C26', file: 'recorder.mjs', anchor: '  if (apply(WeakMapHas, rawOf, [value])) return;\n', replacement: '', fails: 'closure', check: 'toy-store' },

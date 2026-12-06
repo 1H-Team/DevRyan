@@ -2,9 +2,9 @@
 // the replayer's self-test records them and replays the recording. The
 // module took a flag, the toy store's count and a storage while it loaded;
 // each case uses what it took.
-import { describe, expect, test } from 'bun:test';
+import { describe, expect, spyOn, test } from 'bun:test';
 import { client, hostFailure, openStore, signal } from './toy-loaded-host.mjs';
-import { classify, copyState, countNow, clockInline, finishVia, firstOf, gateVia, holdVia, homeNow, loadedGlobals, notifyVia, peerNow, persistVia, replyVia, startRead, storesVia, totalOf, waitVia, headerVia, labelVia, openVia, otherVia, recall, remember, saveVia, sizeVia } from './toy-loaded.mjs';
+import { classify, copyState, countNow, resetCountVia, clockInline, finishVia, firstOf, gateVia, holdVia, homeNow, loadedGlobals, notifyVia, peerNow, persistVia, replyVia, startRead, storesVia, totalOf, waitVia, headerVia, labelVia, openVia, otherVia, recall, remember, saveVia, sizeVia } from './toy-loaded.mjs';
 import { boxHook, counterStore, makeBox, runExecutor } from './toy-store.mjs';
 
 // The client under another name the file binds once (package C32): a stub written through it is still the test's own.
@@ -176,6 +176,17 @@ describe('toy loaded', () => {
     expect(openVia('b')).toBe('stub:b');
     Object.assign(client, { open: original });
     expect(openVia('c')).toBe('open:c');
+  });
+
+  test('another family\'s store set in a step is a port call of this family and a step of that store (package C34)', () => {
+    expect(resetCountVia(7)).toBe(7);
+    expect(counterStore.getState().count).toBe(7);
+  });
+
+  test('a test spying on an action of another family\'s store state flags that store, whose step would be the test\'s (unrecordable: test-function)', () => {
+    const spy = spyOn(counterStore.getState(), 'persist').mockImplementation((value) => `spied:${value}`);
+    expect(persistVia('s')).toBe('spied:s');
+    spy.mockRestore();
   });
 
   test('a stub written through a name the file does not bind to the client is flagged (unrecordable: port-no-line)', () => {

@@ -24,7 +24,8 @@
 // and a later call hands out again (its settlement placed by the job that
 // settles it), an import whose answer a test-released settle overtakes, and
 // a port call an earlier input's chain makes in a later input's step, which
-// calls back a listener while it runs.
+// calls back a listener while it runs. Package C34 adds a step that sets the
+// toy store's state (a crossing: its setState a port call of this family).
 // Product code never imports it.
 import { childStores, client, HostError, onSignal, openStore, readFlag, scopedClient } from './toy-loaded-host.mjs';
 import { peerAtLoad } from './toy-loaded-peer.mjs';
@@ -233,4 +234,10 @@ export async function holdVia(api) {
 export async function waitVia(api, id) {
   await null;
   return api.wait(id, { onWaiting: () => { storage.setItem(`waiting:${id}`, id); } });
+}
+
+/** Sets the toy store's count from a step (package C34), as the projects store sets the session UI store's state: a crossing. */
+export function resetCountVia(count) {
+  counterStore.setState({ count });
+  return counterStore.getState().count;
 }
