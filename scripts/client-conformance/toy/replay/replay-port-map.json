@@ -239,6 +239,30 @@
           "arg": 0,
           "name": "saver",
           "reason": "the caller's saver, the same save, called by an async function with no await (package C22)"
+        },
+        {
+          "entry": "gateVia",
+          "arg": 0,
+          "name": "source",
+          "reason": "the caller's source, whose read the first call awaits through a gate a later call hands out again (package C32)"
+        },
+        {
+          "entry": "holdVia",
+          "arg": 0,
+          "name": "api",
+          "reason": "the caller's api, whose stop answer the test releases in a later drain, while an import's answer is pending (package C32)"
+        },
+        {
+          "entry": "waitVia",
+          "arg": 0,
+          "name": "api",
+          "reason": "the caller's api, whose wait calls back the listener it is handed while the call runs (package C32)"
+        }
+      ],
+      "imports": [
+        {
+          "specifier": "./toy-loaded-host.mjs",
+          "reason": "notifyVia imports the host module when it is called (package C32): the import's promise settles as an input of its own, the namespace is a port object whose reads answer the module's ports"
         }
       ]
     },

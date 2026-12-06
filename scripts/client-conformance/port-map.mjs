@@ -69,6 +69,13 @@
 //     // family's engine code (the outside-chain detectors and the caller rule take them for code no family maps, so that
 //     // code calling an entry is passed through), and the census judges the listed entries only. Entries only: no state
 //     // (the module's state is its unmapped code's), no allExports.
+//     "imports": [{ "specifier": "@/components/ui", "reason": "..." }] // package C32: the dynamic imports
+//     // (`import("<specifier>")`, a string literal) the module's engine code makes: each is the port
+//     // `import:<specifier>`, called with no arguments; its promise settles as an input of its own (`settle`), and
+//     // the module namespace it answers is a port object one microtask later (as `wrapAnswers`), whose reads are
+//     // `read` effects answered with what the namespace holds (a port of the module, or data). A dynamic import a
+//     // family's engine code makes that it does not list flags its case `import-unlisted`; a read of an export that
+//     // is no port and holds behaviour flags it `import-unmapped`.
 //   }],
 // A port may carry a "reason" (why it is a seam), and so may an entry.
 //   "globals": { "fetch": { "wrapAnswers": true } }                     // answers wrapped as port objects
@@ -77,13 +84,26 @@ import { createHash } from 'node:crypto';
 import { existsSync, readFileSync, realpathSync } from 'node:fs';
 import path from 'node:path';
 
-const FAMILY_KEYS = new Set(['name', 'module', 'entries', 'state', 'store', 'moduleState', 'ports', 'injected', 'unorderedPorts', 'note', 'allExports', 'inline', 'globalsAtLoad', 'loadState', 'partial']);
+const FAMILY_KEYS = new Set(['name', 'module', 'entries', 'state', 'store', 'moduleState', 'ports', 'injected', 'unorderedPorts', 'note', 'allExports', 'inline', 'globalsAtLoad', 'loadState', 'partial', 'imports']);
 /** The globals a family may read while its module loads as load calls (package C22): `window` (a DOM global) and `process`. */
 export const LOAD_GLOBALS = new Set(['window', 'process']);
 const ENTRY_KEYS = new Set(['export', 'draft', 'returns', 'namespace', 'reason']);
 const PORT_KEYS = new Set(['module', 'exports', 'wrapAnswers', 'atLoad', 'members', 'collections', 'reason']);
 const INLINE_KEYS = new Set(['export', 'reason']);
 const INJECTED_KEYS = new Set(['entry', 'member', 'arg', 'key', 'name', 'wrapAnswers', 'onlyFunction', 'plainAnswers', 'collections', 'reason']);
+const IMPORT_KEYS = new Set(['specifier', 'reason']);
+/** A dynamic import with a string literal specifier (package C32); the specifier is group 2. */
+export const DYNAMIC_IMPORT = /\bimport\(\s*(["'])([^"'\\\n]+)\1\s*\)/g;
+/** The port a family's dynamic import of `specifier` is (package C32). */
+export const importPortName = (specifier) => `import:${specifier}`;
+/**
+ * A family module's source with each dynamic import of a string literal (`import("<specifier>")`) rewritten in place to
+ * `<hook>("<specifier>", () => import("<specifier>"))` (package C32), on the line it was on, so line numbers hold. The
+ * hook decides what the import is: a recorded port of the family that lists it, or the import itself.
+ */
+export function rewriteDynamicImports(source, hook) {
+  return source.replace(DYNAMIC_IMPORT, (whole, _quote, specifier) => `${hook}(${JSON.stringify(specifier)}, () => ${whole})`);
+}
 const GLOBAL_PORTS = new Set(['fetch', 'WebSocket', 'EventSource', 'localStorage', 'sessionStorage', 'document', 'window', 'crypto', 'performance']);
 
 /**
@@ -230,6 +250,18 @@ export function loadPortMap(file, { root } = {}) {
       if (family.allExports === true) fail(file, `${where}: partial takes some entries of a module; allExports takes all of them`);
       if (family.store !== undefined || family.moduleState !== undefined || family.state !== undefined || family.loadState !== undefined || family.globalsAtLoad !== undefined) fail(file, `${where}: a partial family is stateless: the module's state belongs to its code no family maps`);
       target.partial.push(family.name);
+    }
+    if (family.imports !== undefined) {
+      if (!Array.isArray(family.imports) || family.imports.length === 0) fail(file, `${where}: imports must be a list`);
+      const specifiers = new Set();
+      for (const [importIndex, item] of family.imports.entries()) {
+        onlyKeys(file, `${where} import ${importIndex}`, item, IMPORT_KEYS);
+        if (typeof item.specifier !== 'string' || !item.specifier || /["'\\\n]/.test(item.specifier)) fail(file, `${where} import ${importIndex}: specifier must be the string the module imports`);
+        if (typeof item.reason !== 'string' || !item.reason.trim()) fail(file, `${where} import ${item.specifier}: a reason is required`);
+        if (specifiers.has(item.specifier)) fail(file, `${where}: import ${item.specifier} is listed twice`);
+        if (family.partial !== undefined) fail(file, `${where}: a partial family lists no imports (its module's other code is no family's)`);
+        specifiers.add(item.specifier);
+      }
     }
     if (family.globalsAtLoad !== undefined) {
       onlyKeys(file, `${where} globalsAtLoad`, family.globalsAtLoad, new Set(['names', 'reason']));

@@ -135,6 +135,25 @@ fn a_descriptor_that_disagrees_with_the_port_is_refused() {
 }
 
 #[test]
+fn a_dynamic_import_the_port_map_lists_is_the_port_import_specifier_the_rust_port_must_list() {
+    // Package C32: the descriptor's `imports` make the ports `import:<specifier>`; a family whose Rust port calls no such
+    // port is refused (tool-status lists none), and an import that is no specifier is refused too.
+    let listed = r#"{"id":1,"op":"open","unit":1,"family":{"name":"tool-status","entries":[],"injected":[],"ports":[],"imports":["@/components/ui"],"wrapAnswers":["import:@/components/ui"]}}"#;
+    let not_text = r#"{"id":2,"op":"open","unit":2,"family":{"name":"tool-status","entries":[],"injected":[],"ports":[],"imports":[7]}}"#;
+    let none = r#"{"id":3,"op":"open","unit":3,"family":{"name":"tool-status","entries":[],"injected":[],"ports":[],"imports":[]}}"#;
+    let lines = run(&[listed, not_text, none]);
+    let refused = answer(&lines[0]);
+    assert_eq!(refused.get("ok"), Some(&Json::Bool(false)), "{}", lines[0]);
+    let error = refused.text("error").unwrap();
+    assert!(
+        error.contains("\"import:@/components/ui\"") && error.contains("port map and the port disagree"),
+        "{error}"
+    );
+    assert!(answer(&lines[1]).text("error").unwrap().contains("no specifier"), "{}", lines[1]);
+    assert_eq!(answer(&lines[2]).get("ok"), Some(&Json::Bool(true)), "{}", lines[2]);
+}
+
+#[test]
 fn held_calls_together_make_one_group_and_the_end_writes_one_identity_scope() {
     // The object the test hands in twice is the case's object 1 both times, brought in place to its new content; the
     // time record it gains is seen in two slots of the third step, so it is numbered too.

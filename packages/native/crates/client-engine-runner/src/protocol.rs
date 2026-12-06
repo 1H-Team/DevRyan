@@ -531,6 +531,22 @@ impl Runner {
                 _ => return fail(format!("a port of {name} without its export or name")),
             }
         }
+        // Package C32: a dynamic import the port map lists (`imports`) is the port `import:<specifier>`, which the
+        // Rust port lists among its ports and calls by that name; its answer, the module namespace, is a port object
+        // (the descriptor's `wrapAnswers` names it), whose reads answer the module's ports.
+        for specifier in descriptor.get("imports").and_then(Json::as_array).unwrap_or_default() {
+            let Some(specifier) = specifier.as_string() else {
+                return fail(format!("an import of {name} that is no specifier"));
+            };
+            let port = format!("import:{specifier}");
+            // The planted difference: the import's port is named by its bare specifier.
+            let named = if plant::on("runner-import-port-misnamed") {
+                specifier.clone()
+            } else {
+                port.clone()
+            };
+            port_names.insert(port, devryan_client_engine::js::s(&named));
+        }
         let mut wanted: Vec<&str> = family.ports.to_vec();
         wanted.sort_unstable();
         let mut given: Vec<&str> = port_names.keys().map(String::as_str).collect();
@@ -1207,6 +1223,12 @@ impl Names<'_> {
     /// the first `.` or `#` after the module) is listed as wrapping its answers.
     fn wraps(&self, name: &Str) -> bool {
         let text = String::from_utf16_lossy(name);
+        // A dynamic import's port (package C32) is named by its specifier, which may hold dots: its root ends at its
+        // call.
+        if text.starts_with("import:") {
+            let root = text.split('#').next().unwrap_or_default();
+            return self.wraps.iter().any(|port| port == root);
+        }
         let from = if text.starts_with("module:") {
             text.find('#').map_or(0, |at| at + 1)
         } else {

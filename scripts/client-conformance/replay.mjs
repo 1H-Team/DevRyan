@@ -36,7 +36,7 @@ import { pathToFileURL } from 'node:url';
 import { ENGINES, readContainer, VALUE_REF } from './container.mjs';
 import { expandStrings, openEngine, PROTOCOL, shareStrings, typescriptEngine } from './engine.mjs';
 import { checkManifest, readManifestText, recordedFamilies } from './manifest.mjs';
-import { loadPortMap } from './port-map.mjs';
+import { importPortName, loadPortMap } from './port-map.mjs';
 import { createScratch, EXIT, HARNESS_DIR, parseOptions, recordOnce, REPOSITORY_ROOT, stopOnInterrupt, TOY_EXPECTED } from './record.mjs';
 import { compareCandidate } from './candidate-compare.mjs';
 import { bindPlan, caseLayout, envOf, groupHolds, notReplayable, stepSequence } from './replay-compare.mjs';
@@ -131,7 +131,11 @@ export function familyDescriptor(portMap, name) {
     // ports and globals so listed; every port named after one of them (its members, its answers) wraps its answers too.
     wrapAnswers: [...(family.injected ?? []).filter((item) => item.wrapAnswers === true).map((item) => item.name),
       ...[...portMap.modules.values()].flatMap((target) => [...target.ports.values()].filter((port) => port.wrapAnswers && port.families.includes(name)).map((port) => port.name)),
-      ...Object.entries(portMap.globals ?? {}).filter(([, options]) => options.wrapAnswers === true).map(([global]) => global)],
+      ...Object.entries(portMap.globals ?? {}).filter(([, options]) => options.wrapAnswers === true).map(([global]) => global),
+      // A dynamic import's namespace is a port object a microtask after the import settles (package C32).
+      ...(family.imports ?? []).map((item) => importPortName(item.specifier))],
+    // The dynamic imports the module's engine code makes (package C32): each the port `import:<specifier>`.
+    ...(family.imports ? { imports: family.imports.map((item) => item.specifier) } : {}),
     ports, unordered: (family.unorderedPorts ?? []).map((waiver) => waiver.port),
   };
 }

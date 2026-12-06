@@ -86,7 +86,7 @@ import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { createCodecContext, emitSlots, encode, encodeText, hashText, snapshot } from './codec.mjs';
 import { pathStem, sliceTree } from './container.mjs';
-import { entryOf, isTestPath, loadPortMap } from './port-map.mjs';
+import { entryOf, importPortName, isTestPath, loadPortMap, rewriteDynamicImports } from './port-map.mjs';
 
 export const EPOCH = 1700000000000;
 export const PERFORMANCE_ORIGIN = 1000;
@@ -257,6 +257,10 @@ function newCase({ ordinal = null, hooks = null }, previous = null) {
 // Microtask drains (never written): `drain` counts the macrotasks the recorder sees begin (package C0f).
 let drain = 0;
 let drainPending = false;
+// The probes of promise answers asked for in the current drain whose settle step has not opened (package C32): a
+// settle of an earlier delivery's call that opens before one of them (a test or a stub released it in this drain)
+// overtakes it, and that answer is then no immediate answer (settleStep).
+let pendingProbes = [];
 // step -> the later step it forwards to (never a member of the step: steps are written as they are).
 const forwardOf = new RealWeakMap();
 const drainOf = new RealWeakMap(); // step -> the drain it opened in
@@ -514,8 +518,13 @@ function openStep(family, input, opener = storeNow(), owner = current) {
   apply(WeakMapSet, seqOf, [step, (stepSeq += 1)]);
   const caller = reentrant(opener) ? opener.caller : null;
   if (caller && caller.kind === 'engine' && caller.case === owner && caller.family === family) {
-    step.input.during = caller.step.n;
-    apply(WeakMapSet, outerOf, [step, caller.step]);
+    // The step that holds the port call it arrives in: the caller's step, or the later step that step forwards to (a
+    // chain of an input whose group a later input joined makes the call, which lands in that later input's step;
+    // package C32).
+    let outer = caller.step;
+    for (let next = apply(WeakMapGet, forwardOf, [outer]); next; next = apply(WeakMapGet, forwardOf, [outer])) outer = next;
+    step.input.during = outer.n;
+    apply(WeakMapSet, outerOf, [step, outer]);
     // Which port call of that step it arrived in (its number), so a replay delivers it inside that very call.
     if (opener.effect && opener.effect.call !== undefined) step.input.duringCall = opener.effect.call;
   }
@@ -530,6 +539,11 @@ function openStep(family, input, opener = storeNow(), owner = current) {
   if (previous && previous.marker.ran !== true && step.input.during === undefined && previous.step.input.during === undefined && previous.step.late !== true && step.late !== true) {
     step.input.together = true;
     apply(WeakMapSet, forwardOf, [previous.step, step]);
+  }
+  // A settle of a call an earlier delivery made (no immediate answer: a test or a stub released it in this drain), opened
+  // before answers still pending from calls made in this drain (package C32): those answers are no immediate answers.
+  if (step.input.kind === 'settle' && step.input.immediate === undefined && step.input.during === undefined && step.input.together !== true) {
+    for (const probe of pendingProbes) if (probe.drain === drain && !probe.opened && probe.family === family && probe.case === owner) probe.overtaken = true;
   }
   const marker = { ran: false };
   enqueue(() => { marker.ran = true; });
@@ -1340,7 +1354,7 @@ function callbackFor(family, name, fn, owner) {
         throw error;
       }
       stateAfter(family, step, beforeState, kase);
-      guard('callback', () => { step.returnedAt = step.effects.length; step.returns = ref(result); if (isPromise(result)) observeSettle(result, (outcome, value) => settledOutput(chain, step, outcome, value)); });
+      guard('callback', () => { step.returnedAt = step.effects.length; step.returns = ref(result); if (isPromise(result)) observeSettle(result, (outcome, value) => settledOutput(chain, step, outcome, value, result)); });
       nestEnded(step);
       return result;
     },
@@ -1371,9 +1385,25 @@ function callbacksIn(store, name, arg) {
   return view;
 }
 
-/** An output: a promise the engine returned settled. It belongs to the step the returning chain is in when it settles. */
-function settledOutput(chain, step, outcome, value) {
-  const at = stepOf(chain);
+// A promise engine code derived (`then`, and `catch` and `finally`, which call it; `Promise.all`, `allSettled`, `race`
+// and `any`) -> the engine store it was derived in (package C32): its settlement is made by a job of that store, the
+// reaction it registered there, whichever step later hands the promise out.
+const settlerOf = new RealWeakMap();
+function noteSettler(promise) {
+  const store = storeNow();
+  if (originOf(store) === 'engine' && isPromise(promise)) apply(WeakMapSet, settlerOf, [promise, store]);
+  return promise;
+}
+/**
+ * An output: a promise the engine returned settled. It belongs to the step of the job that settled it (package C32):
+ * for a promise engine code derived, the step its deriving chain is in when it settles (a gate one call derived and a
+ * later call hands out settles where the first call's chain is then); for any other (an async function's, one a
+ * windowed resolve settled), the step the returning chain is in, which a release window moves to the resolving step.
+ */
+function settledOutput(chain, step, outcome, value, promise = null) {
+  const settler = promise !== null ? apply(WeakMapGet, settlerOf, [promise]) : undefined;
+  const by = settler !== undefined && settler.case === chain.case && settler.family === chain.family && !isLate(settler) ? settler : chain;
+  const at = stepOf(by);
   if (isLate(chain)) return;
   place(at, chain.case, { kind: 'settled', step: step.n, outcome, value: ref(value, chain.case) });
 }
@@ -1389,8 +1419,12 @@ function settleStep(chain, name, call, outcome, value, probe = null) {
   markForeign(value);
   // An answer a late timer settled (its release window is running) is no step: the chain that waits on it is late.
   if (isLate(chain)) return;
-  // In the drain of its call, within the count: an immediate answer, with the generation its port's promise settled at.
-  const immediate = probe && probe.drain === drain && probe.raw !== null ? probe.raw : null;
+  // In the drain of its call, within the count: an immediate answer, with the generation its port's promise settled at;
+  // unless a settle of an earlier delivery's call opened before it (package C32: a replay gives such a settle once the
+  // engine ran out, so the generation of this answer, counted from its call, would put it before that settle): then it
+  // is given once the engine ran out too, after that settle's work, as it came.
+  if (probe) probe.opened = true;
+  const immediate = probe && probe.drain === drain && probe.raw !== null && !probe.overtaken ? probe.raw : null;
   // In that drain but past the count (C0f fix round): at which generation is not known, and delivered once the step
   // before has run out it could come after work it preceded. Refused, never written as an answer at the cap.
   if (probe && probe.expired) guard('port', () => familyRecord(chain.family, chain.case).flags.add('immediate-expired'));
@@ -1407,7 +1441,7 @@ const portFunctions = new RealWeakMap(); // target -> Map(name -> wrapper)
  * an export of a module the test mocked (the mock-module layer), whose calls
  * with no engine chain record nothing (see there).
  */
-function portFunction(name, target, { thisArg, wrapAnswers = false, families = null, mocked = false, loadFamilies = null, plainAnswers = false, realTransport = false, atLoad = null, collections = false, fresh = false, seeded = false } = {}) {
+function portFunction(name, target, { thisArg, wrapAnswers = false, families = null, mocked = false, loadFamilies = null, plainAnswers = false, realTransport = false, atLoad = null, collections = false, fresh = false, seeded = false, namespace = false } = {}) {
   let byName = apply(WeakMapGet, portFunctions, [target]);
   if (!byName) { byName = new RealMap(); apply(WeakMapSet, portFunctions, [target, byName]); }
   // `fresh` (package C31, a function a test seeds into a store's state): a wrapper of its own at every hand-over, as a
@@ -1476,13 +1510,19 @@ function portFunction(name, target, { thisArg, wrapAnswers = false, families = n
       // is then given by a replay at that generation, through the same promises (the port's own, then the wrapped one).
       // The marker chain runs one generation past the cap, so a port promise its first reaction sees settled at the cap
       // is told from one that settled later in the same drain (`expired`, C0f fix round); one settled in a later drain is neither.
-      const probe = { generations: 0, raw: null, expired: false, drain };
+      const probe = { generations: 0, raw: null, expired: false, drain, family: store.family, case: store.case, opened: false, overtaken: false };
+      pendingProbes = arrayFilter(pendingProbes, (item) => item.drain === drain && !item.opened);
+      pendingProbes.push(probe);
       const sawRaw = () => {
         if (probe.raw !== null || probe.expired || probe.drain !== drain) return;
         if (probe.generations <= IMMEDIATE_GENERATIONS) probe.raw = probe.generations; else probe.expired = true;
       };
       apply(PromiseThen, result, [sawRaw, sawRaw]);
-      const held = wrapAnswers ? apply(PromiseThen, result, [(value) => (answerLike(value) ? portObject(`${name}#${effect.call}`, value, { wrapAnswers }) : value)]) : result;
+      // A dynamic import (package C32): the module namespace it resolves to is the port object `<port>#<call>`, one
+      // microtask later as a wrapped answer is.
+      const held = namespace
+        ? apply(PromiseThen, result, [(value) => namespacePort(`${name}#${effect.call}`, value, families)])
+        : wrapAnswers ? apply(PromiseThen, result, [(value) => (answerLike(value) ? portObject(`${name}#${effect.call}`, value, { wrapAnswers }) : value)]) : result;
       const tick = () => { if (probe.raw !== null || probe.expired) return; probe.generations += 1; if (probe.generations <= IMMEDIATE_GENERATIONS) enqueue(tick); };
       enqueue(tick);
       guard('port', () => observeSettle(held, (outcome, value) => settleStep(store, name, effect.call, outcome, value, probe)));
@@ -1595,6 +1635,46 @@ function collectionAnswer(name, value, options) {
 
 // Reads the runtime makes on its own (an await's thenable check, iteration and conversion protocols) are not inputs.
 const IMPLICIT_READS = new RealSet(['then']);
+/**
+ * The module namespace a family's dynamic import answers (package C32), as the port object `<import port>#<call>`: a read
+ * of an export by the family's engine code is a `read` effect answered with what the namespace holds (a port of the
+ * module, named as the module's static import names it, or data), so the replay hands the engine the same. An export
+ * with behaviour that is no port is code of a module no family maps, run as if it were the family's: the case is
+ * flagged `import-unmapped`.
+ */
+function namespacePort(name, namespace, families) {
+  if (namespace === null || typeof namespace !== 'object') return namespace;
+  const proxy = new RealProxy(namespace, {
+    get(target, key) {
+      const value = reflectGet(target, key);
+      if (typeof key !== 'string' || apply(SetHas, IMPLICIT_READS, [key])) return value;
+      const store = storeNow();
+      if (originOf(store) !== 'engine' || (families && !apply(SetHas, families, [store.family])) || isLate(store)) return value;
+      const behaviour = typeof value === 'function' || (value !== null && typeof value === 'object' && (portLike(value) || answerLike(value)));
+      if (behaviour && !apply(WeakMapHas, portNames, [value])) guard('import', () => familyRecord(store.family, store.case).flags.add('import-unmapped'));
+      guard('import', () => record({ kind: 'read', port: name, key: ref(key), value: ref(value) }, store));
+      return value;
+    },
+  });
+  apply(WeakMapSet, portNames, [proxy, name]);
+  apply(WeakMapSet, rawOf, [proxy, namespace]);
+  return proxy;
+}
+// A family's dynamic import of a specifier (package C32) -> its port: one port function per family and specifier,
+// whose target runs the import the module's code made this time.
+const importPorts = new RealMap();
+function importPort(family, specifier, load) {
+  const key = `${family}\0${specifier}`;
+  let entry = apply(MapGet, importPorts, [key]);
+  if (!entry) {
+    const holder = { load: null };
+    const target = function () { return holder.load(); };
+    entry = { holder, port: portFunction(importPortName(specifier), target, { families: new RealSet([family]), namespace: true }) };
+    apply(MapSet, importPorts, [key, entry]);
+  }
+  entry.holder.load = load;
+  return entry.port;
+}
 const portObjects = new RealWeakMap(); // target -> proxy
 /**
  * An answer worth wrapping when a port wraps its answers (`wrapAnswers`): one with behaviour, or a plain
@@ -1808,7 +1888,7 @@ function callEntry(family, spec, label, target, thisArg, args, newTarget, crossi
   finish({ returns: ref(result, kase) });
   if (portEffect) guard('entry', () => { portEffect.answer = ref(result); });
   if (isPromise(result)) {
-    guard('entry', () => observeSettle(result, (outcome, value) => settledOutput(chain, step, outcome, value)));
+    guard('entry', () => observeSettle(result, (outcome, value) => settledOutput(chain, step, outcome, value, result)));
     if (portEffect) guard('entry', () => observeSettle(result, (outcome, value) => settleStep(store, crossing.name, portEffect.call, outcome, value)));
   }
   const whole = spec.returns === 'entry-object';
@@ -2738,6 +2818,19 @@ if (portMap) {
       listenToStores(file, namespace);
     },
     moduleState(file, read) { apply(MapSet, moduleStates, [file, read]); },
+    // A dynamic import in a family module (package C32, rewritten in place by rewriteDynamicImports): made by the engine
+    // chain of a family that lists the specifier (`imports`), it is that family's port `import:<specifier>`, called with
+    // no arguments, whose promise settles as an input; a family that does not list it flags its case `import-unlisted`.
+    // Made by anything else (test code, a pass-through call, a module's load), it is the import itself.
+    dynamicImport(specifier, load) {
+      const store = storeNow();
+      if (originOf(store) !== 'engine' || isLate(store)) return load();
+      if (!apply(MapGet, FAMILY_BY_NAME, [store.family])?.imports?.some((item) => item.specifier === specifier)) {
+        guard('import', () => familyRecord(store.family, store.case).flags.add('import-unlisted'));
+        return load();
+      }
+      return importPort(store.family, specifier, load)();
+    },
     wrap(file, exportName, value) {
       const target = portMap.modules.get(file);
       // A stateful family's store export (a zustand hook, a function, or a vanilla store object).
@@ -2783,7 +2876,9 @@ if (portMap) {
         // an earlier import of the test file may have loaded already). The opening call goes before the source on its
         // first line, so the module's line numbers are kept; import declarations are hoisted above it.
         const opens = portMap.modules.get(file)?.families.length > 0 ? `globalThis[Symbol.for('devryan.client-conformance')].loading(${JSON.stringify(file)});` : '';
-        if (query === 'conformance-real' || !portMap.modules.has(file)) return { contents: portMap.modules.has(file) ? opens + source + moduleStateSource(file) : source, loader: loaderFor(file) };
+        // A family module's dynamic imports go through the recorder (package C32), each on its own line.
+        const body = opens ? rewriteDynamicImports(source, `globalThis[Symbol.for('devryan.client-conformance')].dynamicImport`) : source;
+        if (query === 'conformance-real' || !portMap.modules.has(file)) return { contents: portMap.modules.has(file) ? opens + body + moduleStateSource(file) : source, loader: loaderFor(file) };
         const target = portMap.modules.get(file);
         const exports = new Bun.Transpiler({ loader: loaderFor(file) }).scan(source).exports;
         apply(MapSet, scannedModules, [file, [...exports].sort()]);
@@ -3127,6 +3222,7 @@ function windowedResolvers(resolve, reject) {
 }
 if (portMap && layers.has('globals')) {
   const statics = new RealMap();
+  const COMBINATORS = new RealSet(['all', 'allSettled', 'race', 'any']);
   const realWithResolvers = RealPromise.withResolvers;
   let PromiseProxy = null;
   const receiverOf = (thisArg) => (thisArg === PromiseProxy ? RealPromise : thisArg);
@@ -3160,7 +3256,10 @@ if (portMap && layers.has('globals')) {
       if (typeof value !== 'function' || key === 'prototype' || key === 'constructor') return value;
       let wrapper = apply(MapGet, statics, [key]);
       if (!wrapper || apply(WeakMapGet, rawOf, [wrapper]) !== value) {
-        wrapper = new RealProxy(value, { apply: (fn, thisArg, callArgs) => apply(fn, receiverOf(thisArg), callArgs) });
+        // A combinator's promise is settled by the reactions it registers on its items, in the caller's store (C32).
+        wrapper = apply(SetHas, COMBINATORS, [key])
+          ? new RealProxy(value, { apply: (fn, thisArg, callArgs) => noteSettler(apply(fn, receiverOf(thisArg), callArgs)) })
+          : new RealProxy(value, { apply: (fn, thisArg, callArgs) => apply(fn, receiverOf(thisArg), callArgs) });
         apply(WeakMapSet, rawOf, [wrapper, value]);
         apply(MapSet, statics, [key, wrapper]);
       }
@@ -3173,7 +3272,7 @@ if (portMap && layers.has('globals')) {
   const windowedThen = new RealProxy(PromiseThen, {
     apply(target, thisArg, args) {
       const tag = guard('release', () => registeredLate(thisArg), null);
-      return tag ? inWindow(tag, () => apply(target, thisArg, args)) : apply(target, thisArg, args);
+      return noteSettler(tag ? inWindow(tag, () => apply(target, thisArg, args)) : apply(target, thisArg, args));
     },
   });
   apply(WeakMapSet, rawOf, [windowedThen, PromiseThen]);

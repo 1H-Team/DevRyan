@@ -5210,6 +5210,11 @@ pub const PLANTS: &[Plant] = &[
         "session-actions",
         "an unconfirmed termination gets no fork-and-edit label",
     ),
+    plant(
+        "runner-import-port-misnamed",
+        "runner",
+        "a dynamic import's port is named by its bare specifier, not import:<specifier>",
+    ),
 ];
 
 #[cfg(test)]

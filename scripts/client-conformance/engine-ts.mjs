@@ -28,6 +28,7 @@
 import { readFileSync } from 'node:fs';
 import { createCodecContext, decode, emitSlots, snapshot } from './codec.mjs';
 import { expandStrings, PROTOCOL, protocolLine, shareStrings } from './engine.mjs';
+import { importPortName, rewriteDynamicImports } from './port-map.mjs';
 
 const RealDate = Date;
 const RealProxy = Proxy;
@@ -262,6 +263,8 @@ function workerThread() {
   // Whether a port wraps its answers (the recorder's `wrapAnswers`): the port the name derives from is listed so.
   function wrapsAnswers(name) {
     const text = String(name);
+    // A dynamic import's port (package C32) is named by its specifier, which may hold dots: its root ends at its call.
+    if (text.startsWith('import:')) return (unit.family.wrapAnswers ?? []).includes(text.split('#')[0]);
     const module = text.startsWith('module:') ? text.indexOf('#') : -1;
     const from = module >= 0 ? module + 1 : 0;
     const cut = text.slice(from).search(/[.#]/);
@@ -869,6 +872,13 @@ function workerThread() {
       // The family module's own body starts (package C17): its load calls are made from here on, not by the modules
       // its imports evaluated before it, as the recorder's load window opens (recorder.mjs).
       bodyStarts() { unit.bodyLoading = true; },
+      // A dynamic import in the family module (package C32, rewritten in place): one the family lists is its port
+      // `import:<specifier>`, answered from the recording (its promise settles by a `settle` input, and the namespace is
+      // a port object a microtask later, as a wrapped answer); any other is the import itself.
+      dynamicImport(specifier, load) {
+        if (!(family.imports ?? []).includes(specifier)) return load();
+        return callPort(importPortName(specifier), []);
+      },
     };
     globalThis[HOOK] = hook;
     Bun.plugin({
@@ -880,7 +890,8 @@ function workerThread() {
           if (file === family.module && !query.includes(REAL_QUERY)) {
             const text = source();
             const opens = `globalThis[Symbol.for(${JSONStringify(HOOK.description)})].bodyStarts();`;
-            return { contents: opens + text + (file === ownState ? moduleStateSource(family, text) : ''), loader: loaderOf(file) };
+            const body = rewriteDynamicImports(text, `globalThis[Symbol.for(${JSONStringify(HOOK.description)})].dynamicImport`);
+            return { contents: opens + body + (file === ownState ? moduleStateSource(family, text) : ''), loader: loaderOf(file) };
           }
           if (query.includes(REAL_QUERY) || !ports.has(file)) return { contents: source(), loader: loaderOf(file) };
           const real = JSONStringify(`${file}?${REAL_QUERY}`);

@@ -194,7 +194,7 @@ export const PLANTED = Object.freeze([
   { name: 'codec-domexception-code-dropped', origin: 'review 2: DOMException code dropped', file: C, tool: 'vectors', expect: { vector: 'domexceptions' },
     anchor: 'code: apply(domCode, item, []) },', replacement: 'code: 0 },' },
   { name: 'attribution-during-numbered-wrong', toys: ['toy-flow.toy.mjs'], origin: 'review 2: `during` numbered wrong', file: R, tool: 'corpus', expect: { case: toyCase('a callback a port invokes re-entrantly'), check: 'input', step: 3 },
-    anchor: 'step.input.during = caller.step.n;', replacement: 'step.input.during = caller.step.n + 1;' },
+    anchor: 'step.input.during = outer.n;', replacement: 'step.input.during = outer.n + 1;' }, // re-anchored in package C32 (`during` names the step its call is in)
 
   // ------------------------------------------------------------ the second review's fixes
   // Since package C0f the gate toy's waiter and signal arrive together (the waiter forwards to the signal); the release
@@ -297,7 +297,7 @@ export const PLANTED = Object.freeze([
     anchor: '    const options = { wrapAnswers: item.wrapAnswers === true, plainAnswers: item.plainAnswers === true, collections: item.collections === true };', replacement: '    const options = { wrapAnswers: false, plainAnswers: item.plainAnswers === true, collections: item.collections === true };' },
   // Re-pinned by package C0e, as fix3-s3-injected-answers-raw above.
   { name: 'fix3-s3-answer-members-raw', toys: ['toy-gate.toy.mjs'], origin: 'fix 3 S3: a wrapped answer whose member has behaviour is a port object', file: R, tool: 'corpus', expect: { case: toyCase('a stream a port answers'), check: 'input', step: 2 },
-    anchor: '      const held = wrapAnswers ? apply(PromiseThen, result, [(value) => (answerLike(value) ?', replacement: '      const held = wrapAnswers ? apply(PromiseThen, result, [(value) => (portLike(value) ?' },
+    anchor: '        : wrapAnswers ? apply(PromiseThen, result, [(value) => (answerLike(value) ?', replacement: '        : wrapAnswers ? apply(PromiseThen, result, [(value) => (portLike(value) ?' }, // re-anchored in package C32 (a dynamic import's namespace comes first)
   { name: 'fix3-s5-plain-unchecked', origin: 'fix 3 S5: a recording is gated on the plain pass set', file: 'record.mjs', tool: 'tools', expect: { check: 'record-plain-differs' },
     anchor: '    if (!before || before.status !== test.status) differences.push(', replacement: '    if (false) differences.push(' },
 

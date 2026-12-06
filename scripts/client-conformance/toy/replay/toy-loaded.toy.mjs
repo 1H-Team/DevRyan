@@ -4,7 +4,7 @@
 // each case uses what it took.
 import { describe, expect, test } from 'bun:test';
 import { client, hostFailure, openStore, signal } from './toy-loaded-host.mjs';
-import { classify, copyState, countNow, clockInline, finishVia, firstOf, homeNow, loadedGlobals, peerNow, persistVia, replyVia, startRead, storesVia, totalOf, headerVia, labelVia, openVia, otherVia, recall, remember, saveVia, sizeVia } from './toy-loaded.mjs';
+import { classify, copyState, countNow, clockInline, finishVia, firstOf, gateVia, holdVia, homeNow, loadedGlobals, notifyVia, peerNow, persistVia, replyVia, startRead, storesVia, totalOf, waitVia, headerVia, labelVia, openVia, otherVia, recall, remember, saveVia, sizeVia } from './toy-loaded.mjs';
 import { boxHook, counterStore, makeBox, runExecutor } from './toy-store.mjs';
 
 describe('toy loaded', () => {
@@ -124,5 +124,42 @@ describe('toy loaded', () => {
   test('an inline export the test calls runs as a pass-through call, and the family\'s own step is still recorded (package C31)', () => {
     expect(clockInline()).toBe(true);
     expect(remember('inline', 1)).toBe('fast:inline');
+  });
+
+  test('a dynamic import the family lists is a port call whose settlement is an input, its namespace a port object (package C32)', async () => {
+    expect(notifyVia('fast')).toBe('fast');
+    await new Promise((resolve) => { setTimeout(resolve, 0); });
+    expect(recall('notified').value).toBe('true');
+  });
+
+  test('a gate one call derived and a later call hands out settles in the step of the answer that settles it (package C32)', async () => {
+    let release = null;
+    const source = { read: () => new Promise((resolve) => { release = resolve; }) };
+    const first = gateVia(source);
+    const second = gateVia(source);
+    expect(second).toBe(first);
+    await new Promise((resolve) => { setTimeout(resolve, 0); });
+    release('open');
+    expect(await second).toBe('gate:open');
+  });
+
+  test('a settle the test releases while an import\'s answer is pending overtakes it: that answer is no immediate answer (package C32)', async () => {
+    let release = null;
+    const held = holdVia({ stop: () => new Promise((resolve) => { release = resolve; }) });
+    await new Promise((resolve) => { setTimeout(resolve, 0); });
+    expect(notifyVia('fast')).toBe('fast');
+    release('stopped');
+    expect(await held).toBe('stopped');
+    await new Promise((resolve) => { setTimeout(resolve, 0); });
+    expect(recall('held').value).toBe('stopped');
+    expect(recall('notified').value).toBe('true');
+  });
+
+  test('a listener called back inside a port call an earlier input\'s chain made in a later input\'s step is nested in that step (package C32)', async () => {
+    const api = { wait: (id, { onWaiting }) => { onWaiting(); return `waited:${id}`; } };
+    const first = waitVia(api, 'a');
+    const second = waitVia(api, 'b');
+    expect(await Promise.all([first, second])).toEqual(['waited:a', 'waited:b']);
+    expect(recall('waiting:a').value).toBe('a');
   });
 });

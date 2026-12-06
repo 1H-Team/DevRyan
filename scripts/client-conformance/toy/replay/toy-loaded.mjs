@@ -18,7 +18,13 @@
 // before an async entry the test calls right after it. Package C23 adds a
 // module it imports that reads a member of its client port while it loads,
 // before the toy's own body starts, and a Map of stores a port answers (listed
-// with `collections`), whose entries' getState it calls.
+// with `collections`), whose entries' getState it calls. Package C32 adds a
+// dynamic import of the host module (listed under `imports`: its promise
+// settles as an input, its namespace a port object), a gate one call derives
+// and a later call hands out again (its settlement placed by the job that
+// settles it), an import whose answer a test-released settle overtakes, and
+// a port call an earlier input's chain makes in a later input's step, which
+// calls back a listener while it runs.
 // Product code never imports it.
 import { childStores, client, HostError, onSignal, openStore, readFlag, scopedClient } from './toy-loaded-host.mjs';
 import { peerAtLoad } from './toy-loaded-peer.mjs';
@@ -188,4 +194,43 @@ export function persistVia(value) {
  */
 export function clockInline() {
   return Date.now() > 0;
+}
+
+/**
+ * Imports the host module when called and reads a flag through it once the import settled (package C32), as session
+ * actions import the toast module when a stop fails: the import is a port call of `import:./toy-loaded-host.mjs`, its
+ * settlement an input of its own, and the namespace a port object whose `readFlag` read answers the host's port.
+ */
+export function notifyVia(key) {
+  void import('./toy-loaded-host.mjs').then(({ readFlag: read }) => { storage.setItem('notified', read(key)); });
+  return key;
+}
+
+// The gate gateVia derives and hands out again (package C32); null when none is pending.
+let gate = null;
+/**
+ * Hands out the gate the first call derived from the caller's read while it is pending (package C32), as the managed
+ * orchestration store hands a second acknowledgement the first one's promise: each call's returned promise settles
+ * by the first call's reaction, in the step of the answer that settles it, whichever call handed it out.
+ */
+export function gateVia(source) {
+  if (gate === null) gate = source.read('gate').then((value) => { gate = null; return `gate:${value}`; });
+  return gate;
+}
+
+/** Waits for the caller's stop (package C32): the test releases its answer later, while an import's answer is pending. */
+export async function holdVia(api) {
+  const value = await api.stop();
+  storage.setItem('held', value);
+  return value;
+}
+
+/**
+ * Waits through the caller's api once a microtask passed (package C32), as the managed orchestration store's second
+ * acknowledgement: called twice in a row, the first call's chain makes its port call after the second arrived, so the
+ * call lands in the second call's step, and the listener the api calls back while it runs is an input nested in it.
+ */
+export async function waitVia(api, id) {
+  await null;
+  return api.wait(id, { onWaiting: () => { storage.setItem(`waiting:${id}`, id); } });
 }

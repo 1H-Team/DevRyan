@@ -93,7 +93,11 @@ export const TOY_CLOSURE_COUNTS = Object.freeze({
   // family's callback input), each a case of both families.
   // Package C31 (second feature): a toy loaded case whose test calls an export toy loaded lists under `inline` (a
   // pass-through call, its clock read flagging nothing) before the family's own step.
-  own: { cases: 81, reproduced: 70, different: 1, inconclusive: 0, unrecordable: 10, 'no-reference': 0, 'not-replayable': 0 },
+  // Package C32: four toy loaded cases: a dynamic import the family lists (a port call, its settlement an input, its
+  // namespace a port object), a gate one call derived and a later call hands out (settled where the answer settling it
+  // is), an import's answer a test-released settle of an earlier call overtakes (given after that settle), and a
+  // listener called back inside a port call an earlier input's chain made in a later input's step (nested in that step).
+  own: { cases: 85, reproduced: 74, different: 1, inconclusive: 0, unrecordable: 10, 'no-reference': 0, 'not-replayable': 0 },
 });
 /** Families the toy closure must report as not replayable yet, by name. */
 export const TOY_NOT_REPLAYABLE = Object.freeze(['toy-gate', 'toy-guard', 'toy-sched', 'toy-timers']);
@@ -348,6 +352,14 @@ export const REPLAYER_PLANTS = Object.freeze([
   // Package C31 (second feature): an export a family lists under `inline` runs, called by the test, as a pass-through
   // call of its family (toy loaded's flagInline); unwrapped, its port use runs with no chain and flags the case.
   { name: 'c31-inline-export-unwrapped', origin: 'C31', file: 'recorder.mjs', anchor: '      if (typeof value === \'function\' && target?.all?.inline.has(exportName)) return inlineWrapper(target.all.family, exportName, value);\n', replacement: '', fails: 'closure', check: 'toy-loaded' },
+  // Package C32: a dynamic import a family lists is a port call whose settlement is an input (toy loaded's notifyVia),
+  // a promise engine code derived settles in the step of the job that settles it (gateVia, handed out twice), and an
+  // answer a test-released settle of an earlier call overtakes is no immediate answer (holdVia, then notifyVia).
+  { name: 'c32-import-not-a-port', origin: 'C32', file: 'recorder.mjs', anchor: '      return importPort(store.family, specifier, load)();\n', replacement: '      return load();\n', fails: 'closure', check: 'toy-loaded' },
+  { name: 'c32-import-engine-loads', origin: 'C32', file: ET, anchor: '        return callPort(importPortName(specifier), []);', replacement: '        return load();', fails: 'closure', check: 'toy-loaded' },
+  { name: 'c32-settler-ignored', origin: 'C32', file: 'recorder.mjs', anchor: '  const by = settler !== undefined && settler.case === chain.case', replacement: '  const by = false && settler !== undefined && settler.case === chain.case', fails: 'closure', check: 'toy-loaded' },
+  { name: 'c32-overtaken-ignored', origin: 'C32', file: 'recorder.mjs', anchor: ' && probe.raw !== null && !probe.overtaken ? probe.raw : null;', replacement: ' && probe.raw !== null ? probe.raw : null;', fails: 'closure', check: 'toy-loaded' },
+  { name: 'c32-during-unforwarded', origin: 'C32', file: 'recorder.mjs', anchor: '    for (let next = apply(WeakMapGet, forwardOf, [outer]); next; next = apply(WeakMapGet, forwardOf, [outer])) outer = next;\n', replacement: '', fails: 'closure', check: 'toy-loaded' },
   { name: 'c23-load-answer-stored-copy-dropped', origin: 'C23', file: ET, anchor: "    try { value = rebuild(hasOwn(item, 'throws') ? item.throws : item.answer); } finally { kase = saved; }", replacement: "    try { value = typeof item.answer === 'string' ? null : rebuild(hasOwn(item, 'throws') ? item.throws : item.answer); } finally { kase = saved; }", fails: 'closure', check: 'toy-persisted' },
   { name: 'c26-namespace-entries-unwrapped', origin: 'C26', file: 'recorder.mjs', anchor: "      if (namespaceEntry?.spec.namespace === true && value !== null && typeof value === 'object') return", replacement: '      if (false) return', fails: 'closure', check: 'toy-store' },
   { name: 'c26-handed-back-marked-foreign', origin: 'C26', file: 'recorder.mjs', anchor: '  if (apply(WeakMapHas, rawOf, [value])) return;\n', replacement: '', fails: 'closure', check: 'toy-store' },
