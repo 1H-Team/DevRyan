@@ -46,7 +46,10 @@ export const TOY_CLOSURE_COUNTS = Object.freeze({
   // and an api injected at a key of the transport's options, and an answer a released timer gives. Package C16b: an
   // immediate answer that waits behind an earlier answer waiting behind the test's call.
   // Package C28: two toy-transport lines only the test's own direct calls of the toy logger made are test context now.
-  corpus: { cases: 147, reproduced: 77, different: 0, inconclusive: 0, unrecordable: 35, 'no-reference': 0, 'not-replayable': 35 },
+  // Package C34: the engine code a passed-through call puts on a timer fires as part of that call (toy-unrecordable's
+  // fixture records and reproduces), and the mocked-module fixture reaches the mocked export through a kept closure
+  // instead of that timer (one line, toy sched's, where the timer's case had two).
+  corpus: { cases: 146, reproduced: 78, different: 0, inconclusive: 0, unrecordable: 33, 'no-reference': 0, 'not-replayable': 35 },
   // Package CH1: two store cases whose arguments hold weak collections (one at an injected port position), and the
   // two cases of the load-call toy (toy-loaded), which open the family with the port calls its module made as it loaded,
   // and a box the toy store handed out answered by a port of toy-loaded (one case of each family).
@@ -332,7 +335,7 @@ export const REPLAYER_PLANTS = Object.freeze([
   { name: 'c17-load-window-includes-imports', origin: 'C17', file: ET, anchor: '    if (!unit.open && unit.bodyLoading && unit.loadCalls.length) return loadAnswer(name, args);\n', replacement: '    if (!unit.open && unit.loadCalls.length) return loadAnswer(name, args);\n', fails: 'closure', check: 'toy-persisted' },
   { name: 'c18-seeded-timer-handle-not-earlier', origin: 'C18', file: ET, anchor: "&& !timerHandles.has(value)) timerHandles.set(value, { owner: EARLIER_CASE, id: 0 });", replacement: "&& false) timerHandles.set(value, { owner: EARLIER_CASE, id: 0 });", fails: 'closure', check: 'toy-store' },
   { name: 'c18-crossing-argument-keys-charged-to-caller', origin: 'C18', file: 'recorder.mjs', anchor: "  if (step) guard('entry', () => als.run({ kind: 'harness' }, () => watchSignals(family, kase, args)));", replacement: "  if (step) guard('entry', () => watchSignals(family, kase, args));", fails: 'closure', check: 'toy-loaded' },
-  { name: 'c19-passthrough-job-flags-case', origin: 'C19', file: 'recorder.mjs', anchor: "if (inherited !== undefined && inherited.kind === 'passthrough' && inherited.timer !== true) { for", replacement: 'if (false) { for', fails: 'closure', check: 'toy-store' },
+  { name: 'c19-passthrough-job-flags-case', origin: 'C19', file: 'recorder.mjs', anchor: "if (inherited !== undefined && inherited.kind === 'passthrough') { for", replacement: 'if (false) { for', fails: 'closure', check: 'toy-store' }, // re-anchored in C34 (a pass-through call's timer is no longer marked)
   { name: 'c21-port-class-instanceof-unanswered', origin: 'C21', file: ET, anchor: "const member = typeof key === 'string' ? key : key === RealSymbol.hasInstance ? 'Symbol(Symbol.hasInstance)' : null;", replacement: "const member = typeof key === 'string' ? key : null;", fails: 'closure', check: 'toy-loaded' },
   { name: 'c21-load-callback-not-the-engine-function', origin: 'C21', file: ET, anchor: '    if (port !== null && port !== undefined && unit.loadCallbacks.has(port)) return unit.loadCallbacks.get(port);\n', replacement: '', fails: 'closure', check: 'toy-loaded' },
   { name: 'c21-load-callback-unwrapped', origin: 'C21', file: 'recorder.mjs', anchor: '    return callbackFor(family, `${name}:${index}`, arg, null);', replacement: '    return arg;', fails: 'closure', check: 'toy-loaded' },

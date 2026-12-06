@@ -29,8 +29,8 @@ export function withCallback(callback) {
   return { got };
 }
 
-// Engine code put on a timer by a call that is passed through runs with no store at all (the store holds for
-// the call's synchronous extent only): its port use is engine code outside any chain, flagged.
+// Engine code put on a timer by a call that is passed through fires as part of that call, a pass-through call again
+// (package C34; before, it ran with no store at all and its port use flagged the case outside-chain).
 export function later(draft) {
   setTimeout(() => { const changed = applyEvent(draft, { type: 'session.created', id: 'later', title: 'by a timer' }); const noted = log('later', String(changed)); draft.noted = noted; }, 0);
   return 'scheduled';
@@ -50,8 +50,15 @@ export function sinkTo(items) {
   return sink.write(items);
 }
 
-// Writes to the sink on a timer: inside this family's chain when the test calls it, outside any chain when an
-// unmapped module's call of it is passed through (toy-host's hostSinkLater).
+// Writes to the sink on a timer: inside this family's chain when the test calls it, and as part of the pass-through
+// call when an unmapped module's call of it is passed through (toy-host's hostSinkLater, package C34).
 export function sinkLater() {
   return new Promise((resolve) => { setTimeout(() => { resolve(sink.write(['later'])); }, 0); });
+}
+
+// Hands out a closure that writes to the sink (package C34): handed out through an unmapped module's call (passed
+// through, its answer not wrapped), the test calls it itself, so its family code runs with no chain at all.
+export function sinkWriter() {
+  // Not a tail call (the sum after it), so the closure's frame stays on the stack.
+  return () => { const written = sink.write(['kept']); return written + 0; };
 }

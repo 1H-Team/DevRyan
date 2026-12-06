@@ -149,7 +149,7 @@ test('a closure kept from an earlier test reads the clock where no family has a 
   expect(typeof kept.clock()).toBe('number');
 });
 
-test('engine code a passed-through call puts on a timer runs outside any chain', async () => {
+test('engine code a passed-through call puts on a timer runs as part of that call (package C34)', async () => {
   const draft = createState();
   hostLater(draft);
   await new Promise((resolve) => { setTimeout(resolve, 5); });

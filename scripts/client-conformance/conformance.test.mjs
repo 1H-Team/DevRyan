@@ -32,9 +32,10 @@ import { checkVectors } from './vectors.mjs';
 // The toy corpus: its cases, the fixtures TOY_UNRECORDABLE lists and the unrecordable cases they make (one per family line).
 // Package C28: two toy-transport lines that only the test's own direct calls of the toy logger made are no more (test
 // context: their call site names the port, before the family's first step), and with them two fixtures.
-const TOY_CASES = 147;
-const TOY_FIXTURES = 31;
-const TOY_UNRECORDABLE_CASES = 35;
+// Package C34: the passed-through timer fixture records now (no longer a fixture), and the mocked-module fixture has one line.
+const TOY_CASES = 146;
+const TOY_FIXTURES = 30;
+const TOY_UNRECORDABLE_CASES = 33;
 const toyFiles = () => TOY_FILES.map((name) => `scripts/client-conformance/toy/${name}`);
 // Two recordings of the toy corpus, made once and shared by the tests that judge them (corpus, census, family command).
 let shared = null;

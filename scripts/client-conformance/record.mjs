@@ -72,7 +72,6 @@ export const TOY_UNRECORDABLE = Object.freeze({
     ['a closure kept from an earlier test whose frame a tail call removed calls a port where its families have no line', 'port-no-line'],
     ['a closure kept from an earlier test reads the clock where no family has a line', 'outside-chain'],
     ['an entry the test hands to a promise has no frame, so its case is flagged', 'no-frame'],
-    ['engine code a passed-through call puts on a timer runs outside any chain', 'outside-chain'],
     ['a test callback an entry runs, which no injected port declares, is flagged with its family\'s call inside', 'test-function'],
   ]),
   'toy-mocked-outside.toy.mjs': Object.freeze([

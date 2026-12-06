@@ -21,13 +21,15 @@ const TOY_PREFIX = 'scripts/client-conformance/toy/';
 /** The toy modules a product would reach: everything but the tests and the helper the naming rule does not call test code. */
 const TOY_ENGINE = ['toy-clock.mjs', 'toy-flow.mjs', 'toy-gate.mjs', 'toy-guard.mjs', 'toy-host.mjs', 'toy-log.mjs', 'toy-reducer.mjs', 'toy-sched.mjs', 'toy-timers.mjs', 'toy-transport.mjs'].map((name) => TOY_PREFIX + name);
 // What the toy recordings pass through (toy-host, toy-sched, toy-fixtures, the two no-frame calls): any change is a change of the caller rule.
-export const TOY_PASSED = Object.freeze({ calls: 14, nested: 1, noFrame: 2, ports: 2, portsNested: 1 });
+// Package C34: the timer toy sched's later sets from a pass-through call fires as part of that call, so its applyEvent call
+// and its port use are counted inside a pass-through call.
+export const TOY_PASSED = Object.freeze({ calls: 14, nested: 2, noFrame: 2, ports: 3, portsNested: 2 });
 
 /** The exports the toy census judges per family (census.mjs censusItems, written into a recording's manifest): a change is a change of the census. */
 export const TOY_ITEM_EXPORTS = Object.freeze({
   'toy-reducer': ['applyEvent', 'createState'], 'toy-timers': ['createDebouncer'], 'toy-transport': ['connect'], 'toy-flow': ['createFlow'], 'toy-guard': ['deferred', 'guard'],
   'toy-gate': ['arm', 'ask', 'drainOpen', 'eager', 'eagerLater', 'frozenControls', 'items', 'meter', 'nested', 'poke', 'promiseLike', 'signal', 'signalResolvers', 'start', 'subscribe', 'wait', 'waitDeep', 'waitLong', 'waitOn', 'waitResolvers'],
-  'toy-clock': ['later', 'online', 'ping', 'readClock', 'roll'], 'toy-sched': ['after', 'later', 'seed', 'sinkLater', 'sinkTo', 'visit', 'whenSettled', 'withCallback'],
+  'toy-clock': ['later', 'online', 'ping', 'readClock', 'roll'], 'toy-sched': ['after', 'later', 'seed', 'sinkLater', 'sinkTo', 'sinkWriter', 'visit', 'whenSettled', 'withCallback'],
 });
 
 const clone = (recording) => ({ ...recording, incomplete: [...recording.incomplete], containers: recording.containers.map((container) => ({ ...container })) });

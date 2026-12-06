@@ -5,7 +5,7 @@
 // Product code never imports it.
 import { log } from './toy-log.mjs';
 import { applyEvent } from './toy-reducer.mjs';
-import { after, later, seed, sinkLater, visit, whenSettled } from './toy-sched.mjs';
+import { after, later, seed, sinkLater, sinkWriter, visit, whenSettled } from './toy-sched.mjs';
 
 // Not a tail call: Bun's transpiler may turn `const x = f(); return x` into
 // `return f()`, and a proper tail call removes this frame, so the call would
@@ -54,4 +54,12 @@ export function hostSeed(draft) {
 export function hostSinkLater() {
   const written = sinkLater();
   return written.then((count) => count + 0);
+}
+// A family's closure that writes to the sink, handed out through a passed-through call (package C34). Not a tail call
+// (the count after it): JavaScriptCore's proper tail calls would drop this frame, and the test would be the caller.
+let writers = 0;
+export function hostSinkWriter() {
+  const writer = sinkWriter();
+  writers += 1;
+  return writers > 0 ? writer : null;
 }

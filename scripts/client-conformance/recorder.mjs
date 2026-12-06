@@ -2104,9 +2104,9 @@ function passThrough(family, label, caller, nested, run) {
  * its case `outside-chain` (C19).
  */
 function passThroughTimer(family, kase, fn) {
-  const watched = family !== undefined && isStateful(family) ? stateText(family) : null;
-  const moved = () => { if (stateText(family) !== watched) noteMoved(family, { kind: 'passthrough', case: kase }); };
   const store = { kind: 'passthrough', case: kase, active: true, family };
+  const watched = family !== undefined && isStateful(family) ? stateText(family) : null;
+  const moved = () => { if (stateText(family) !== watched) noteMoved(family, store); };
   let result;
   try {
     result = als.run(store, fn);

@@ -56,6 +56,11 @@
     },
     {
       "family": "toy-sched",
+      "export": "sinkWriter",
+      "reason": "called only through toy-host (hostSinkWriter), which passes it through: it exists to hand the test a closure that calls a mocked export with no chain (toy-mocked-outside.toy.mjs, package C34)"
+    },
+    {
+      "family": "toy-sched",
       "export": "withCallback",
       "reason": "exercised only by an unrecordable fixture (toy-unrecordable.toy.mjs), which is its purpose"
     }
