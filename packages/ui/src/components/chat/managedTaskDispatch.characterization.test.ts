@@ -52,6 +52,7 @@ describe('resolveManagedTaskFallbacks', () => {
       { id: 'p14', type: 'text', text: 'narration' },
       tool('p15', { output: { task: task({ taskId: 'dvr_task_i' }) } }, { tool: 'DevryanTask' }),
       tool('p16', { output: { task: task({ taskId: 'dvr_task_j' }) } }, { tool: 'functions.devryan_task:3' }),
+      tool('p17', { output: { task: task({ taskId: 'dvr_task_k', dispatchCallId: undefined }) } }),
     ] as unknown as Part[]
     expect(resolveManagedTaskFallbacks(parts)).toEqual([
       { partId: 'p3', taskId: 'dvr_task_a', dispatchCallId: 'call-a', agent: 'explorer', label: 'second', status: 'completed', childSessionId: 'ses_a', directory: '/w' },
@@ -59,6 +60,7 @@ describe('resolveManagedTaskFallbacks', () => {
       { partId: 'p12', taskId: 'dvr_task_g', dispatchCallId: null, agent: 'explorer', label: 'inspect', status: 'running', childSessionId: 'ses_a', directory: '/w' },
       { partId: 'p15', taskId: 'dvr_task_i', dispatchCallId: 'call-a', agent: 'explorer', label: 'inspect', status: 'running', childSessionId: 'ses_a', directory: '/w' },
       { partId: 'p16', taskId: 'dvr_task_j', dispatchCallId: 'call-a', agent: 'explorer', label: 'inspect', status: 'running', childSessionId: 'ses_a', directory: '/w' },
+      { partId: 'p17', taskId: 'dvr_task_k', dispatchCallId: null, agent: 'explorer', label: 'inspect', status: 'running', childSessionId: 'ses_a', directory: '/w' },
     ])
   })
 })
@@ -180,6 +182,23 @@ describe('resolveManagedTaskTurnProjection', () => {
       ],
       fallbackTasks: [],
     }])
+  })
+
+  test('a resume keeps the wave open, and a part seen in two messages is placed once', () => {
+    const shared = start('p', 'call-p', undefined, 'running')
+    const messages = [
+      { messageId: 'm1', parts: [start('a', 'call-a', 'dvr_task_a')] },
+      { messageId: 'm2', parts: [tool('res', { status: 'running', input: { action: 'resume', task_id: 'dvr_task_a' } }), shared] },
+      { messageId: 'm3', parts: [shared] },
+    ] as unknown as Parameters<typeof resolveManagedTaskTurnProjection>[0]
+    const projections = resolveManagedTaskTurnProjection(messages, {
+      getTaskWaveId: () => 'dvr_wave_1',
+      isWaveActive: () => false,
+      getWaveAwaitingTaskIds: () => ['dvr_task_a'],
+    })
+    expect(projections.map((projection) => [projection.ownerMessageId, projection.waveId, projection.taskIds, projection.pendingDispatches.map((row) => row.partId)])).toEqual([
+      ['m1', 'dvr_wave_1', ['dvr_task_a'], ['p']],
+    ])
   })
 
   test('groups merged into one owner keep the first wave; empty owners are dropped', () => {

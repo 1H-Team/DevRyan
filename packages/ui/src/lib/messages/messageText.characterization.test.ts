@@ -22,4 +22,11 @@ describe('flattenAssistantTextParts', () => {
     expect(flattenAssistantTextParts([])).toBe('')
     expect(flattenAssistantTextParts([{ type: 'text' }] as unknown as Part[])).toBe('')
   })
+
+  test('text wins over content, and a blank last part adds no separator', () => {
+    expect(flattenAssistantTextParts([
+      { type: 'text', text: 'text wins', content: 'content loses' },
+      { type: 'text', text: '  ', content: '' },
+    ] as unknown as Part[])).toBe('text wins')
+  })
 })
