@@ -545,6 +545,18 @@
         }
       ],
       "note": "Agent Dispatch projections of managed-task tool parts (research file 34 §1.8; C29): pure over the caller's wave readers. Inlined: executionFailure, the managed-task tool part decoder and its guards, the tool-name classification. The decoder's module WeakMap caches a part's view by part identity and state object; a view is never handed out (the projections copy its strings), so it is an optimisation no answer shows."
+    },
+    {
+      "name": "pending-draft-worktree",
+      "module": "../../../packages/ui/src/lib/worktrees/pendingDraftWorktree.ts",
+      "allExports": true,
+      "moduleState": {
+        "bindings": [
+          "requests"
+        ],
+        "reason": "the pending requests (a module Map of deferred promises) live in a module binding no export snapshots"
+      },
+      "note": "Pending draft worktree requests (research file 34 §1.8; C29): an id from the clock and a random draw, and a deferred directory per id."
     }
   ],
   "globals": { "fetch": { "wrapAnswers": true } }

@@ -3998,6 +3998,34 @@
       "flag": "outside-chain",
       "family": "primary-recovery-store",
       "reason": "while the test file loads (the hooks before its first test), engine code runs with no case open: usePrimaryRecoveryStore's module loads (its zod schemas and the store are built) together with the modules that import it, so what runs is no step of any input (package C14); the file records this family since package C29 mapped the managed task dispatch projection (managed-task-dispatch), which the component this file renders imports"
+    },
+    {
+      "file": "packages/ui/src/lib/worktreeSessionCreator.prompt.test.ts",
+      "tests": ["locks the draft before returning, then creates DevRyan/<slug> from the prompt", "falls back to a random slug when the helper model returns nothing", "rejects the pending request outside a Git repository"],
+      "flag": "released",
+      "family": "pending-draft-worktree",
+      "reason": "the worktree session creator (lib/worktreeSessionCreator.ts, code no family maps) creates and resolves or rejects the request, passed through, so the waiter's promise the test awaits is settled by no step of the family (released) and the module's requests change outside any step (state-moved); the requests are judged by the module's characterization cases (package C29)"
+    },
+    {
+      "file": "packages/ui/src/lib/worktreeSessionCreator.prompt.test.ts",
+      "tests": ["locks the draft before returning, then creates DevRyan/<slug> from the prompt", "falls back to a random slug when the helper model returns nothing", "rejects the pending request outside a Git repository"],
+      "flag": "state-moved",
+      "family": "pending-draft-worktree",
+      "reason": "the worktree session creator (lib/worktreeSessionCreator.ts, code no family maps) creates and resolves or rejects the request, passed through, so the waiter's promise the test awaits is settled by no step of the family (released) and the module's requests change outside any step (state-moved); the requests are judged by the module's characterization cases (package C29)"
+    },
+    {
+      "file": "packages/ui/src/lib/worktreeSessionCreator.prompt.test.ts",
+      "tests": ["locks the draft before returning, then creates DevRyan/<slug> from the prompt", "falls back to a random slug when the helper model returns nothing", "rejects the pending request outside a Git repository"],
+      "flag": "state-promise",
+      "family": "pending-draft-worktree",
+      "reason": "the worktree session creator's requests (deferred promises in the module's requests Map) are left pending by the cases before, so each case starts from state holding a pending promise a replay cannot rebuild; the requests are judged by the module's characterization cases (package C29)"
+    },
+    {
+      "file": "packages/ui/src/lib/worktreeSessionCreator.prompt.test.ts",
+      "test": "hooks after 0 tests",
+      "flag": "outside-chain",
+      "family": "primary-recovery-store",
+      "reason": "while the test file loads (the hooks before its first test), engine code runs with no case open: usePrimaryRecoveryStore's module loads (its zod schemas and the store are built) together with the modules that import it, so what runs is no step of any input (package C14); the file records this family since package C29 mapped the pending draft worktree requests (pending-draft-worktree), which the worktree session creator this file loads imports"
     }
   ],
   "excludedFiles": [

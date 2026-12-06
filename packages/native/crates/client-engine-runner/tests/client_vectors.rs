@@ -238,6 +238,7 @@ const WITHOUT_VECTORS: &[&str] = &[
     "context-store",
     "sync-context-handlers",
     "managed-task-dispatch",
+    "pending-draft-worktree",
 ];
 
 /// Pure families with no vectors yet (packages C11, C12, C14): judged on the product recordings only, until the harness has

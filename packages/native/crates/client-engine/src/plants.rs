@@ -5047,6 +5047,13 @@ pub const PLANTS: &[Plant] = &[
         "an undefined dispatch call id invalidates a fallback row",
     ),
     plant("mtd-wave-open-inverted", "managed-task-dispatch", "the open-wave predicate is inverted"),
+    plant("pdw-random-digits-shifted", "pending-draft-worktree", "the id keeps seven random digits"),
+    plant("pdw-id-dash", "pending-draft-worktree", "the id's first separator is a dash"),
+    plant("pdw-rejection-unhandled", "pending-draft-worktree", "a deferred gets no catch handler"),
+    plant("pdw-settled-kept", "pending-draft-worktree", "a settled request stays in the Map"),
+    plant("pdw-reject-resolves", "pending-draft-worktree", "rejecting resolves with the error"),
+    plant("pdw-wait-always-missing", "pending-draft-worktree", "every wait answers not found"),
+    plant("pdw-empty-id-pending", "pending-draft-worktree", "an empty id is pending"),
 ];
 
 #[cfg(test)]
@@ -5152,6 +5159,7 @@ mod tests {
         ("managed-branches", include_str!("families/managed_branches.rs")),
         ("message-text", include_str!("families/message_text.rs")),
         ("managed-task-dispatch", include_str!("families/managed_task_dispatch.rs")),
+        ("pending-draft-worktree", include_str!("families/pending_draft_worktree.rs")),
         ("runner", include_str!("promise.rs")),
         ("runner", include_str!("signal.rs")),
         ("toy-relay", include_str!("toys.rs")),

@@ -94,7 +94,8 @@
     "sync-context-handlers": {"cases": 14, "exports": ["createForegroundRecoveryHandlers", "getManagedTaskRecoveryRootForIdleEvent", "handleUserNotificationEvent"], "ports": ["module:packages/ui/src/contexts/runtimeAPIRegistry.ts#getRegisteredRuntimeAPIs", "module:packages/ui/src/sync/sync-refs.ts#getSessionUIStoreIfInitialized"], "events": []},
     "managed-branches": {"cases": 15, "exports": ["filterBranchBackedWorktrees", "filterBranchNamesByGrantedBranches", "filterWorktreesByGrantedBranches", "isManagedBranchGranted", "normalizeManagedBranchName"], "ports": [], "events": []},
     "message-text": {"cases": 3, "exports": ["flattenAssistantTextParts"], "ports": [], "events": []},
-    "managed-task-dispatch": {"cases": 27, "exports": ["resolveManagedTaskDispatch", "resolveManagedTaskFallbacks", "resolveManagedTaskTurnProjection"], "ports": [], "events": []}
+    "managed-task-dispatch": {"cases": 27, "exports": ["resolveManagedTaskDispatch", "resolveManagedTaskFallbacks", "resolveManagedTaskTurnProjection"], "ports": [], "events": []},
+    "pending-draft-worktree": {"cases": 2, "exports": ["createPendingDraftWorktreeRequest", "hasPendingDraftWorktreeRequest", "rejectPendingDraftWorktreeRequest", "resolvePendingDraftWorktreeRequest", "waitForPendingDraftWorktreeRequest"], "ports": [], "events": []}
   },
   "items": [],
   "unjudged": []

@@ -112,6 +112,7 @@ pub mod notification_store;
 pub mod objective_verification_store;
 pub mod optimistic;
 pub mod part_delta;
+pub mod pending_draft_worktree;
 pub mod pending_part_deltas;
 pub mod permission_store;
 pub mod persist;
@@ -962,6 +963,15 @@ pub const FAMILIES: &[Family] = &[
         ports: &[],
         module_state: &[],
         injected: managed_task_dispatch::INJECTED,
+        store: None,
+    },
+    Family {
+        name: "pending-draft-worktree",
+        exports: pending_draft_worktree::EXPORTS,
+        make: Make::Stateful(pending_draft_worktree::instance),
+        ports: &[],
+        module_state: &["requests"],
+        injected: &[],
         store: None,
     },
 ];
