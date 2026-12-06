@@ -5284,6 +5284,170 @@ pub const PLANTS: &[Plant] = &[
         "runner",
         "a timer whose bind gives the recorded handle hands back a Timeout of its own",
     ),
+    plant("sui-path-trailing-slash-kept", "session-ui-store", "normalizePath keeps a trailing slash"),
+    plant(
+        "sui-claim-abort-twice",
+        "session-ui-store",
+        "a second claim of a held send-abort key gets a controller",
+    ),
+    plant(
+        "sui-promote-abort-keeps-draft-key",
+        "session-ui-store",
+        "promoting a send abort leaves the draft key behind",
+    ),
+    plant(
+        "sui-stopping-not-cleared",
+        "session-ui-store",
+        "clearSessionStopping leaves the session stopping",
+    ),
+    plant(
+        "sui-proposed-plans-unpersisted",
+        "session-ui-store",
+        "proposed plan indicators are not written to storage",
+    ),
+    plant(
+        "sui-rollback-keeps-session-plan-message",
+        "session-ui-store",
+        "a plan message rolled back stays the session's latest",
+    ),
+    plant(
+        "sui-handed-off-plans-not-implemented",
+        "session-ui-store",
+        "an externally handed-off plan does not count as implemented",
+    ),
+    plant(
+        "sui-plan-keeps-completion",
+        "session-ui-store",
+        "marking a plan keeps the session's completion indicator",
+    ),
+    plant(
+        "sui-plan-completion-unscheduled",
+        "session-ui-store",
+        "a completed plan schedules no settle timer",
+    ),
+    plant(
+        "sui-handoff-clears-newer-plan",
+        "session-ui-store",
+        "a handoff clears an indicator for a newer plan",
+    ),
+    plant(
+        "sui-completion-timer-not-cleared",
+        "session-ui-store",
+        "clearing completion timers leaves the session timer",
+    ),
+    plant(
+        "sui-completion-settle-zero",
+        "session-ui-store",
+        "completion indicators settle after 0 ms, not 250",
+    ),
+    plant(
+        "sui-completion-ignores-working",
+        "session-ui-store",
+        "a completion timer fires even while the session works again",
+    ),
+    plant(
+        "sui-turn-clear-keeps-completed-plan",
+        "session-ui-store",
+        "clearing a turn completion keeps a completed plan indicator",
+    ),
+    plant(
+        "sui-read-keeps-completed-plan",
+        "session-ui-store",
+        "reading a session keeps its completed plan indicator",
+    ),
+    plant(
+        "sui-retire-keeps-send-running",
+        "session-ui-store",
+        "retiring a session keeps its pending send abort",
+    ),
+    plant(
+        "sui-retire-keeps-plan-indicator",
+        "session-ui-store",
+        "retiring a session keeps its plan indicator",
+    ),
+    plant(
+        "sui-retention-listener-silent",
+        "session-ui-store",
+        "the module listener does not report navigation changes",
+    ),
+    plant(
+        "sui-directory-hint-dropped",
+        "session-ui-store",
+        "setSessionDirectory forgets the hint instead of storing it",
+    ),
+    plant("sui-plan-message-inverted", "session-ui-store", "isUserMessagePlanMode answers the opposite"),
+    plant(
+        "sui-pending-session-unwritten",
+        "session-ui-store",
+        "the retention writer does not store the pending session",
+    ),
+    plant(
+        "sui-draft-config-drops-plan-mode",
+        "session-ui-store",
+        "a draft send config loses its plan mode",
+    ),
+    plant("sui-select-keeps-draft", "session-ui-store", "selecting a session keeps the open draft state"),
+    plant(
+        "sui-switch-keeps-completion",
+        "session-ui-store",
+        "a session switch leaves its completion indicators",
+    ),
+    plant(
+        "sui-open-keeps-empty-drafts",
+        "session-ui-store",
+        "opening a draft keeps empty placeholder drafts",
+    ),
+    plant(
+        "sui-managed-preparation-skipped",
+        "session-ui-store",
+        "selecting a managed draft does not prepare its branch",
+    ),
+    plant("sui-deleted-draft-kept", "session-ui-store", "deleting a draft leaves it in draftsById"),
+    plant(
+        "sui-duplicate-drafts-kept",
+        "session-ui-store",
+        "promotion keeps other drafts with the same text",
+    ),
+    plant("sui-viewport-send-unstamped", "session-ui-store", "a send does not stamp lastUserMessageAt"),
+    plant(
+        "sui-starter-context-not-consumed",
+        "session-ui-store",
+        "the starter assistant context stays pending after a send",
+    ),
+    plant(
+        "sui-starter-context-unrestored",
+        "session-ui-store",
+        "a failed send does not restore the starter context",
+    ),
+    plant("sui-questions-not-dismissed", "session-ui-store", "a send ignores pending questions"),
+    plant(
+        "sui-message-plan-mode-inverted",
+        "session-ui-store",
+        "onMessageID records the opposite plan mode",
+    ),
+    plant("sui-provider-recovery-kept", "session-ui-store", "a send keeps the provider recovery state"),
+    plant("sui-handoff-dropped", "session-ui-store", "the cross-runtime handoff context is not sent"),
+    plant("sui-slash-command-as-prompt", "session-ui-store", "a known slash command is sent as a prompt"),
+    plant(
+        "sui-plan-preface-dropped",
+        "session-ui-store",
+        "a plan-mode prompt goes without its plan preface",
+    ),
+    plant(
+        "sui-draft-selection-not-promoted",
+        "session-ui-store",
+        "a draft send does not promote the draft's selections",
+    ),
+    plant(
+        "sui-draft-plan-mode-kept",
+        "session-ui-store",
+        "a draft send keeps the draft's plan-mode toggle",
+    ),
+    plant(
+        "sui-routed-abort-kept",
+        "session-ui-store",
+        "a draft send keeps its abort controller after the route",
+    ),
 ];
 
 #[cfg(test)]
@@ -5393,6 +5557,9 @@ mod tests {
         ("managed-branch-target", include_str!("families/managed_branch_target.rs")),
         ("session-actions", include_str!("families/session_actions.rs")),
         ("session-actions", include_str!("families/session_actions_bulk.rs")),
+        ("session-ui-store", include_str!("families/session_ui_store.rs")),
+        ("session-ui-store", include_str!("families/session_ui_store_drafts.rs")),
+        ("session-ui-store", include_str!("families/session_ui_store_send.rs")),
         ("runner", include_str!("promise.rs")),
         ("runner", include_str!("signal.rs")),
         ("toy-relay", include_str!("toys.rs")),

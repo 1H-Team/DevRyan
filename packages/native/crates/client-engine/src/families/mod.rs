@@ -79,6 +79,9 @@
 //! Package C31 adds `session-actions`, the imperative session actions of `sync/session-actions.ts` (a partial family:
 //! the exports the map inlines are refused): the SDK, child store manager and directory the provider hands in, the
 //! abort executor handed out while the module loads, and the bulk archive, delete and un-archive cascades.
+//! Package C34 adds `session-ui-store`, the session UI store of `sync/session-ui-store.ts` (session switches through the
+//! retention selection, new session drafts, plan indicators, completion timers and the sends), a re-entrant unit whose
+//! retention reader is handed to a port while the module loads and whose module listener runs before the notification.
 
 pub mod abort_guard;
 pub mod actionable_plan;
@@ -166,6 +169,9 @@ pub mod session_record;
 pub mod session_selectors;
 pub mod session_titles;
 pub mod session_tree_changes_store;
+pub mod session_ui_store;
+pub mod session_ui_store_drafts;
+pub mod session_ui_store_send;
 pub mod session_working;
 pub mod session_worktree_contract;
 pub mod session_worktree_store;
@@ -998,6 +1004,13 @@ pub const FAMILIES: &[Family] = &[
         injected: session_actions::INJECTED,
         store: None,
     },
+    store_family(
+        "session-ui-store",
+        session_ui_store::EXPORTS,
+        session_ui_store::PORTS,
+        session_ui_store::BINDINGS,
+        session_ui_store::instance,
+    ),
 ];
 
 /// A store family (package C4): `exports` are the module's function exports, the store first (its API and actions are

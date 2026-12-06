@@ -613,6 +613,67 @@
         {"entry": "setOptimisticRefs", "arg": 0, "name": "optimisticAdd", "reason": "the provider's optimistic writer, a port"},
         {"entry": "setOptimisticRefs", "arg": 1, "name": "optimisticRemove", "reason": "the provider's optimistic remover, a port"}
       ]
+    },
+    {
+      "name": "session-ui-store",
+      "module": "../../../packages/ui/src/sync/session-ui-store.ts",
+      "allExports": true,
+      "note": "The session UI store (package C34, from C29's draft): its zustand store, the drafts, the sends and the session switches. It needs three harness features (C34): its 250 ms completion timers, set inside pass-through calls of the unmapped sync context, fire as those calls; the store it hands setSessionUIStoreRef while it loads is its store wrapper, so the sync context's calls through that ref are pass-through calls; and the assertCurrent function the API client's awaitInputSubscription answers is a port function.",
+      "store": "useSessionUIStore",
+      "moduleState": {
+        "bindings": [
+          "pendingSessionCompletionTimers",
+          "pendingPlanCompletionTimers"
+        ],
+        "reason": "the completion timers by session and by plan (Maps of timer handles, package C33), which no export snapshots and a later case clears"
+      },
+      "ports": [
+        {"module": "../../../packages/ui/src/lib/i18n/store.ts", "exports": ["formatMessage", "useI18nStore"], "reason": "the message catalogue and its store: the toast and error texts the actions format"},
+        {"module": "../../../packages/ui/src/lib/sessionRetention.ts", "exports": ["selectRetentionSession", "setRetentionSelectionReader", "retentionNavigationChanged", "invalidateRetentionSession", "getRetentionNavigationRevision", "RetentionRequestError"], "reason": "the session retention service: the selection reader the store registers while it loads, its navigation notices, and the retention selection and invalidation the store's actions ask for; RetentionRequestError is read with instanceof (package C21)"},
+        {"module": "../../../packages/ui/src/components/ui/index.ts", "exports": ["toast"], "reason": "the toast the actions raise"},
+        {"module": "../../../packages/ui/src/sync/session-creation.ts", "exports": ["beginCreationAttempt", "forgetCreationAttempt", "updateFailedCreationAttempt", "markCreationTiming", "SESSION_CREATION_DEADLINE_MS", "updateCreationAttempt", "useSessionCreationStore"], "reason": "the session creation attempts and their store, another family's (package C29): waitForCreationStep is left out, so its promise chain runs inside the store's own chain (inlined) and never releases the store's cases (package C34)"},
+        {"module": "../../../packages/ui/src/lib/opencode/client.ts", "exports": ["opencodeClient"], "wrapAnswers": true, "reason": "the API client: its answers are port objects, and the function awaitInputSubscription answers (assertCurrent) a port function (package C34)"},
+        {"module": "../../../packages/ui/src/stores/useConfigStore.ts", "exports": ["useConfigStore"], "reason": "the config store, another family's: a port call answered by a port object"},
+        {"module": "../../../packages/ui/src/stores/useGlobalSessionsStore.ts", "exports": ["useGlobalSessionsStore"], "reason": "the global sessions store, another family's"},
+        {"module": "../../../packages/ui/src/stores/useProjectsStore.ts", "exports": ["useProjectsStore"], "reason": "the projects store, another family's"},
+        {"module": "../../../packages/ui/src/stores/useDirectoryStore.ts", "exports": ["useDirectoryStore"], "reason": "the directory store, another family's"},
+        {"module": "../../../packages/ui/src/stores/useSessionFoldersStore.ts", "exports": ["useSessionFoldersStore"], "reason": "the session folders store, another family's"},
+        {"module": "../../../packages/ui/src/stores/messageQueueStore.ts", "exports": ["useMessageQueueStore"], "reason": "the message queue store, another family's"},
+        {"module": "../../../packages/ui/src/stores/useProviderRecoveryStore.ts", "exports": ["useProviderRecoveryStore"], "reason": "the provider recovery store, another family's"},
+        {"module": "../../../packages/ui/src/stores/useSessionPlanFileStore.ts", "exports": ["useSessionPlanFileStore"], "reason": "the session plan file store, another family's"},
+        {"module": "../../../packages/ui/src/stores/utils/safeStorage.ts", "exports": ["getSafeStorage"], "reason": "the storage the drafts and the retention keys are read from and written to"},
+        {"module": "../../../packages/ui/src/stores/utils/contextUsageUtils.ts", "exports": ["attachRelatedSubagentContextUsage", "getProviderContextUsageFromMessages", "getSubagentContextUsageForSession"], "reason": "the context usage computations over a session's messages, another family's"},
+        {"module": "../../../packages/ui/src/lib/userSendAnimation.ts", "exports": ["markPendingUserSendAnimation"], "reason": "the send animation marker, a module port"},
+        {"module": "../../../packages/ui/src/lib/messages/messageText.ts", "exports": ["flattenAssistantTextParts"], "reason": "another family's text flattening"},
+        {"module": "../../../packages/ui/src/lib/messages/executionMeta.ts", "exports": ["EXECUTION_FORK_META_TEXT"], "reason": "another family's constant: the execution fork marker text"},
+        {"module": "../../../packages/ui/src/lib/messages/synthetic.ts", "exports": ["isSyntheticPart"], "reason": "another family's synthetic part test"},
+        {"module": "../../../packages/ui/src/lib/worktrees/worktreeBootstrap.ts", "exports": ["waitForWorktreeBootstrapForSend"], "reason": "the worktree bootstrap wait a send makes first"},
+        {"module": "../../../packages/ui/src/lib/worktrees/pendingDraftWorktree.ts", "exports": ["createPendingDraftWorktreeRequest", "hasPendingDraftWorktreeRequest", "rejectPendingDraftWorktreeRequest", "resolvePendingDraftWorktreeRequest", "waitForPendingDraftWorktreeRequest"], "reason": "the pending draft worktree requests, another family's"},
+        {"module": "../../../packages/ui/src/lib/worktrees/managedBranchTarget.ts", "exports": ["ensureManagedBranchTarget"], "reason": "the managed branch target a send ensures"},
+        {"module": "../../../packages/ui/src/lib/authSession.ts", "exports": ["getAuthPrincipal"], "reason": "the signed-in principal"},
+        {"module": "../../../packages/ui/src/lib/worktrees/managedBranches.ts", "exports": ["normalizeManagedBranchName"], "reason": "another family's branch name normalisation"},
+        {"module": "../../../packages/ui/src/lib/projectResolution.ts", "exports": ["resolveProjectForSessionDirectory"], "reason": "the project a session directory belongs to"},
+        {"module": "../../../packages/ui/src/stores/utils/streamDebug.ts", "exports": ["streamDebugMark"], "reason": "the stream debug marker"},
+        {"module": "../../../packages/ui/src/lib/sessionVisibility.ts", "exports": ["isUserVisibleSessionRecord"], "reason": "the visibility test of a session record"},
+        {"module": "../../../packages/ui/src/lib/attachments/attachmentCapabilities.ts", "exports": ["assertPdfAttachmentsSupported"], "reason": "the attachment capability check a send makes"},
+        {"module": "../../../packages/ui/src/sync/send-config.ts", "exports": ["hasExplicitDraftModelIntent", "normalizeNewChatSendConfig", "normalizeSendConfigModelProvenance", "resolveDraftSendSelection", "resolveSessionSendConfig"], "reason": "another family's send configuration resolution"},
+        {"module": "../../../packages/ui/src/sync/sync-refs.ts", "exports": ["getSyncSessions", "getSyncMessages", "getSyncParts", "getSyncQuestions", "getSyncSessionStatus", "getDirectoryState", "getSyncSessionDirectoryAnyDirectory", "setSessionUIStoreRef", "assertSessionPlanSelectionReady"], "reason": "the sync refs: the directory state the store reads, and setSessionUIStoreRef, handed this family's own store while it loads (as its store wrapper, package C34)"},
+        {"module": "../../../packages/ui/src/sync/sync-refs.ts", "exports": ["getAllSyncSessions", "getSyncChildStores"], "collections": true, "reason": "the sync refs' session and child store collections: each store a Map holds is a port object (package C23)"},
+        {"module": "../../../packages/ui/src/sync/notification-store.ts", "exports": ["markSessionsViewed"], "reason": "the notification store's viewed marks, another family's"},
+        {"module": "../../../packages/ui/src/sync/sync-context.tsx", "exports": ["acknowledgeSessionCompletions", "setActiveSession"], "reason": "the sync context's active session and completion acknowledgement (unmapped code, ports of this family)"},
+        {"module": "../../../packages/ui/src/sync/question-orphan.ts", "exports": ["isQuestionOrphaned"], "reason": "another family's question orphan test"},
+        {"module": "../../../packages/ui/src/sync/session-actions.ts", "exports": ["createSession", "createSessionRecord", "deleteSession", "deleteSessions", "archiveSession", "archiveSessions", "unarchiveSession", "unarchiveSessions", "updateSessionTitle", "shareSession", "unshareSession", "abortCurrentOperation", "assertSessionRevertMutationAllowed", "rejectQuestion", "discardOrphanedQuestion", "optimisticSend", "refetchSessionMessages", "getSessionIdsWithDescendants", "consumeLastCreateSessionError"], "reason": "the session actions, another family's: each a port call"},
+        {"module": "../../../packages/ui/src/sync/input-store.ts", "exports": ["getAttachmentMutationRevision", "useInputStore"], "reason": "the input store and its attachment revision, another family's"},
+        {"module": "../../../packages/ui/src/sync/composer-target.ts", "exports": ["getDraftComposerTargetKey"], "reason": "another family's draft composer key"},
+        {"module": "../../../packages/ui/src/sync/selection-store.ts", "exports": ["useSelectionStore"], "reason": "the selection store, another family's"},
+        {"module": "../../../packages/ui/src/sync/viewport-store.ts", "exports": ["useViewportStore"], "reason": "the viewport store, another family's"},
+        {"module": "../../../packages/ui/src/sync/message-order.ts", "exports": ["findMessageIndex", "insertMessageChronologically"], "reason": "another family's message ordering"},
+        {"module": "../../../packages/ui/src/sync/session-worktree-store.ts", "exports": ["useSessionWorktreeStore"], "reason": "the session worktree store, another family's"},
+        {"module": "../../../packages/ui/src/sync/session-worktree-contract.ts", "exports": ["getAttachedSessionDirectory"], "reason": "another family's attached directory"},
+        {"module": "../../../packages/ui/src/sync/subtask-agent.ts", "exports": ["resolveLatestUserChoiceFromMessages", "resolveSubtaskAgentFromMessages"], "reason": "another family's subtask agent resolution"},
+        {"module": "../../../packages/ui/src/sync/plan-indicator.ts", "exports": ["nextPlanIndicatorEntry"], "reason": "another family's plan indicator: nextPlanIndicatorEntry, a port call of this family (the plan indicator's own cases in these tests are judged inside this family's)"},
+        {"module": "../../../packages/ui/src/sync/session-draft-storage.ts", "exports": ["clearLegacyNewDraftInput", "createDraftId", "persistDrafts", "readPersistedDrafts", "removePersistedDraftInput"], "reason": "the persisted drafts: reads and writes of the draft storage"}
+      ]
     }
   ],
   "globals": { "fetch": { "wrapAnswers": true } }

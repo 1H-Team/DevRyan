@@ -61,7 +61,13 @@ enum Listener {
     Engine,
     /// A function the test subscribed (a port, `subscriber@<n>`).
     Test(Value),
+    /// A listener the module subscribed while it loaded, before the recorder subscribed its own (package C34: the
+    /// session UI store's retention listener), which the family runs as ported.
+    Module(ModuleListener),
 }
+
+/// A listener the module's own code subscribed (`Listener::Module`): called with the state and the previous state.
+pub type ModuleListener = Rc<dyn Fn(&mut Ctx<'_>, &Value, &Value) -> Js<()>>;
 
 /// One store: its state, its listeners, and every function the module made, by identity.
 pub struct Core {
@@ -213,6 +219,17 @@ impl Core {
         self.listeners.iter().filter(|listener| matches!(listener, Listener::Test(_))).count()
     }
 
+    /// `subscribe(listener)` by the module's own code while it loads (package C34): the listener goes before the
+    /// recorder's, which subscribes once the module's body ran.
+    pub fn subscribe_module(&mut self, listener: ModuleListener) {
+        let at = self
+            .listeners
+            .iter()
+            .position(|item| matches!(item, Listener::Engine))
+            .unwrap_or(self.listeners.len());
+        self.listeners.insert(at, Listener::Module(listener));
+    }
+
     /// `setState(partial, replace)` with `partial` already applied (`nextState`).
     pub fn set(&mut self, ctx: &mut Ctx<'_>, next: Value, replace: &Value) -> Js<()> {
         let Some(previous) = self.commit(next, replace)? else {
@@ -340,6 +357,7 @@ fn notify_each(ctx: &mut Ctx<'_>, listeners: Vec<Listener>, previous: &Value, st
             Listener::Test(function) => {
                 ctx.call(&function, &[state, previous.clone()], "listener")?;
             }
+            Listener::Module(listener) => listener(ctx, &state, previous)?,
         }
     }
     Ok(())
