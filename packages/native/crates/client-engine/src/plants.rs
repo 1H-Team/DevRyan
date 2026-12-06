@@ -1422,6 +1422,35 @@ pub const PLANTS: &[Plant] = &[
         "markSessionComposerEdited does not count the edit",
     ),
     plant("input-reset-not-hydrated", "input-store", "the test reset leaves attachments not hydrated"),
+    plant("input-cache-untouched", "input-store", "touchAttachmentCache only deletes the target's entry"),
+    plant(
+        "input-reads-not-invalidated",
+        "input-store",
+        "a target's invalidation generation is never raised",
+    ),
+    plant("input-mutation-unmarked", "input-store", "a target's mutation revision is never raised"),
+    plant(
+        "input-error-reported-again",
+        "input-store",
+        "a persistence error is reported again after the first",
+    ),
+    plant(
+        "input-queue-not-chained",
+        "input-store",
+        "a target's persistence starts from Promise.resolve() instead of the queued one",
+    ),
+    plant("input-queue-kept", "input-store", "a settled persistence stays in the target's queue"),
+    plant("input-cache-ignored", "input-store", "activating a target never takes its cached files"),
+    plant(
+        "input-restore-revision-unchecked",
+        "input-store",
+        "restored attachments land even after the target was mutated while they were read",
+    ),
+    plant(
+        "input-removed-target-cached",
+        "input-store",
+        "removeAttachedFilesTarget keeps the target's cache entry",
+    ),
     // Package C5: the time-driven families (`directory-disposal`, `child-store`) and the runner's timers, handed-out
     // code of a family without a store, callbacks, `new`, prototype methods and keyless or member injected ports.
     plant(

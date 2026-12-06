@@ -2040,3 +2040,117 @@ fn a_failed_stop_s_toast_runs_off_the_import_s_wrapped_answer_after_the_entry_re
         );
     }
 }
+
+/// input-store (package C34): two persistences of one target queued back to back, each
+/// `previous.catch(() => {}).then(operation).catch(onError).finally(cleanup)` on the queue entry the one before left
+/// (the first on `Promise.resolve()`), the operation answering a port's pending promise, and
+/// `waitForComposerAttachmentPersistenceForTests`'s `await Promise.all([...queues.values()])` on the second's derived
+/// promise. The engine-dependent site `input-store.enqueueAttachmentPersistence` (decision CD6) under the V8 setting;
+/// the first port fulfils or rejects.
+#[test]
+fn a_queued_persistence_chains_on_the_finally_of_the_one_before_and_the_wait_follows_it_under_v8() {
+    for rejects in [false, true] {
+        let on_layer_trace = on_layer(|trace, tick| {
+            let (port_a, settle_a) = P::with_resolvers();
+            let (port_b, settle_b) = P::with_resolvers();
+            let enqueue = |previous: P, port: P, label: &'static str| -> P {
+                let caught = previous.catch(|_| ok(0));
+                let (t, k) = (trace.clone(), tick.clone());
+                let ran = caught.then_ok(move |_| {
+                    note(&t, &k, &format!("{label}:op"));
+                    Ok(Resolution::Promise(port))
+                });
+                let (t, k) = (trace.clone(), tick.clone());
+                let failed = ran.catch(move |e| {
+                    note(&t, &k, &format!("{label}:error{e}"));
+                    ok(0)
+                });
+                let (t, k) = (trace.clone(), tick.clone());
+                failed.finally(move || {
+                    note(&t, &k, &format!("{label}:finally"));
+                    ok(0)
+                })
+            };
+            let first = enqueue(Promise::<i64, i64>::resolve(Resolution::Value(0)), port_a, "a");
+            let second = enqueue(first, port_b, "b");
+            let (t, k) = (trace.clone(), tick.clone());
+            let _wait = layer::async_fn(async move {
+                let values = Promise::all(vec![Resolution::Promise(second)]).await;
+                note(&t, &k, &format!("wait:{}", values.map(|v| v.len() as i64).unwrap_or(-1)));
+                Ok::<Resolution<i64, i64>, i64>(Resolution::Value(0))
+            });
+            layer::queue_microtask(move || {
+                if rejects {
+                    settle_a.reject(4);
+                } else {
+                    settle_a.fulfill(3);
+                }
+                settle_b.fulfill(5);
+            });
+        });
+        let on_model_trace = on_model(|ctx, trace, tick| {
+            let note = record(trace, tick);
+            let port_a = promise::new_promise();
+            let port_b = promise::new_promise();
+            let enqueue = |ctx: &mut Ctx<'_>, previous: Obj, port: Obj, label: &'static str| -> Obj {
+                let caught = promise::catch(ctx.jobs(), &previous, Box::new(|_: &mut Ctx<'_>, _: Value| Ok(Value::Undefined)));
+                let n = note.clone();
+                let ran = promise::then(
+                    ctx.jobs(),
+                    &caught,
+                    Some(Box::new(move |_: &mut Ctx<'_>, _: Value| {
+                        n(&format!("{label}:op"));
+                        Ok(Value::Object(port))
+                    })),
+                    None,
+                );
+                let n = note.clone();
+                let failed = promise::catch(
+                    ctx.jobs(),
+                    &ran,
+                    Box::new(move |_: &mut Ctx<'_>, e: Value| {
+                        n(&format!("{label}:error{}", num(&e)));
+                        Ok(Value::Undefined)
+                    }),
+                );
+                let n = note.clone();
+                promise::finally_by_engine(
+                    ctx.jobs(),
+                    &failed,
+                    Rc::new(move |_: &mut Ctx<'_>| {
+                        n(&format!("{label}:finally"));
+                        Ok(Value::Undefined)
+                    }),
+                    "input-store.enqueueAttachmentPersistence",
+                )
+            };
+            let start = promise::promise_resolve(ctx, Value::Undefined).expect("Promise.resolve()");
+            let first = enqueue(ctx, start, port_a.clone(), "a");
+            let second = enqueue(ctx, first, port_b.clone(), "b");
+            let n = note.clone();
+            let _wait = promise::async_call(ctx, move |ctx, task| {
+                let all = promise::all(ctx, &[Value::Object(second)])?;
+                promise::await_value(ctx, task, Value::Object(all), move |_, outcome| {
+                    let count = match outcome {
+                        Ok(Value::Object(array)) => array.array_len().map_or(-1, |len| len as i64),
+                        _ => -1,
+                    };
+                    n(&format!("wait:{count}"));
+                    Ok(Flow::Return(Value::Number(0.0)))
+                })
+            })
+            .expect("wait");
+            ctx.queue(Box::new(move |ctx: &mut Ctx<'_>| {
+                if rejects {
+                    promise::settle(ctx.jobs(), &port_a, Err(Value::Number(4.0)));
+                } else {
+                    promise::resolve(ctx.jobs(), &port_a, Value::Number(3.0)).expect("a number");
+                }
+                promise::resolve(ctx.jobs(), &port_b, Value::Number(5.0)).expect("a number");
+                Ok(())
+            }));
+        });
+        assert_eq!(on_model_trace, on_layer_trace, "rejects: {rejects}");
+        assert!(on_model_trace.iter().any(|line| line.starts_with("wait:1@")), "{on_model_trace:?}");
+    }
+}

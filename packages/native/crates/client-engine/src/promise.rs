@@ -372,6 +372,10 @@ pub const ENGINE_DEPENDENT_SITES: &[(&str, &str)] = &[
         "sync/provider-catalog-recovery.ts:25 `.catch(() => {}).finally(() => { pending.delete(scope) })`, whose derived promise only the closure's `pending` Map holds",
     ),
     (
+        "input-store.enqueueAttachmentPersistence",
+        "sync/input-store.ts:113 enqueueAttachmentPersistence's `.finally(() => { if (attachmentPersistenceQueues.get(targetKey) === next) { attachmentPersistenceQueues.delete(targetKey); trimAttachmentCache() } })`, whose derived promise is the target's queue entry, which the next persistence of that target chains on and `waitForComposerAttachmentPersistenceForTests` awaits through `Promise.all`",
+    ),
+    (
         "global-sessions-store.queueRefresh",
         "stores/useGlobalSessionsStore.ts:1088 queueGlobalSessionsRefreshAfterMutation's `runRefreshLoop().finally(() => { postMutationRefreshPromise = null; ... })`, whose derived promise every caller gets",
     ),
