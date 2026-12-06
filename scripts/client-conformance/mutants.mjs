@@ -332,7 +332,7 @@ export const PLANTED = Object.freeze([
   { name: 'c0c-passthrough-store-off', toys: ['toy-host.toy.mjs'], origin: 'C0c: what a passed-through call does is taken for engine code outside a chain', file: R, tool: 'corpus', expect: { case: toyCase('passed through, not a step'), check: 'flags' },
     anchor: "  const store = nested ? null : { kind: 'passthrough', case: current, active: true };", replacement: '  const store = null;' },
   { name: 'c0c-no-frame-recorded', toys: ['toy-host.toy.mjs'], origin: 'C0c: a call with no frame (an engine continuation\'s tail call) is taken for the test\'s', file: R, tool: 'corpus', expect: { case: toyCase('passed through, not a step'), check: 'step-count' },
-    anchor: '    if (caller === null ? spec.handedOut !== true : !caller.test) return passThrough(', replacement: '    if (caller !== null && !caller.test) return passThrough(' },
+    anchor: '    if (caller === null ? spec.handedOut !== true : !caller.test) {\n', replacement: '    if (caller !== null && !caller.test) {\n' },
   { name: 'c0c-caller-rule-off', toys: ['toy-host.toy.mjs'], origin: 'C0c: an entry an unmapped engine module calls is recorded as the test\'s', file: R, tool: 'corpus', expect: { case: toyCase('passed through, not a step'), check: 'step-count' },
     anchor: "return passThrough(family, label, caller, origin === 'passthrough', () => invoke(args));", replacement: '{}' },
   { name: 'c0c-slices-off', toys: ['toy-host.toy.mjs'], origin: 'C0c: large values stored whole, not as slices', file: 'container.mjs', tool: 'tools-corpus', expect: { container: /toy-host\.toy\.mjs\.toy-reducer/, check: 'value-table' },
