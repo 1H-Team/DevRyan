@@ -763,7 +763,7 @@ fn pick_auto_color(ctx: &mut Ctx<'_>, projects: &Value) -> Js {
 }
 
 /// `encodeURIComponent(value)`.
-fn encode_uri_component(value: &Value) -> Js<Str> {
+pub(crate) fn encode_uri_component(value: &Value) -> Js<Str> {
     let text = to_string(value)?;
     let mut out = Vec::new();
     for decoded in char::decode_utf16(text.iter().copied()) {

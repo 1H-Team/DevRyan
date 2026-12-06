@@ -73,6 +73,9 @@
 //! that module is unmapped): a WeakMap of filtered part arrays kept by the array's identity.
 //! Package C28 adds `sync-context-handlers`, three handlers of `sync-context.tsx`, a partial family: two injected
 //! foreground closures it hands out, the notification handler's plan-ready ingestion and delivery gates.
+//! Package C29 adds the helpers of research file 34 §1.8: `managed-branches` and `message-text` (pure, on the regex
+//! engine), `managed-task-dispatch` (pure over five injected wave readers), `pending-draft-worktree` (a module Map of
+//! deferred promises, ids from the clock and a draw) and `managed-branch-target` (an async POST over the global fetch).
 
 pub mod abort_guard;
 pub mod actionable_plan;
@@ -97,6 +100,7 @@ pub mod input_store;
 pub mod integration_ui_events;
 pub mod live_aggregate;
 pub mod long_running_tool_recovery;
+pub mod managed_branch_target;
 pub mod managed_branches;
 pub mod managed_orchestration_store;
 pub mod managed_task_dispatch;
@@ -974,6 +978,7 @@ pub const FAMILIES: &[Family] = &[
         injected: &[],
         store: None,
     },
+    pure("managed-branch-target", managed_branch_target::EXPORTS, managed_branch_target::call),
 ];
 
 /// A store family (package C4): `exports` are the module's function exports, the store first (its API and actions are

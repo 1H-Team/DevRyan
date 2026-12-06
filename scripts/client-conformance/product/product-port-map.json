@@ -557,6 +557,12 @@
         "reason": "the pending requests (a module Map of deferred promises) live in a module binding no export snapshots"
       },
       "note": "Pending draft worktree requests (research file 34 §1.8; C29): an id from the clock and a random draw, and a deferred directory per id."
+    },
+    {
+      "name": "managed-branch-target",
+      "module": "../../../packages/ui/src/lib/worktrees/managedBranchTarget.ts",
+      "allExports": true,
+      "note": "The managed branch target request (research file 34 §1.8; C29): one POST through the global fetch (wrapped answers), its JSON read and its checks."
     }
   ],
   "globals": { "fetch": { "wrapAnswers": true } }

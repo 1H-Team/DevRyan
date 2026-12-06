@@ -5054,6 +5054,13 @@ pub const PLANTS: &[Plant] = &[
     plant("pdw-reject-resolves", "pending-draft-worktree", "rejecting resolves with the error"),
     plant("pdw-wait-always-missing", "pending-draft-worktree", "every wait answers not found"),
     plant("pdw-empty-id-pending", "pending-draft-worktree", "an empty id is pending"),
+    plant("mbt-json-failure-null", "managed-branch-target", "a body that is no JSON answers null"),
+    plant("mbt-key-dropped", "managed-branch-target", "the idempotency key is not sent"),
+    plant("mbt-method-put", "managed-branch-target", "the request is a PUT"),
+    plant("mbt-failed-response-accepted", "managed-branch-target", "a failed response is not refused"),
+    plant("mbt-pending-refused", "managed-branch-target", "a pending target is refused"),
+    plant("mbt-directory-unchecked", "managed-branch-target", "a target without a directory is accepted"),
+    plant("mbt-error-before-message", "managed-branch-target", "the server's error wins over its message"),
 ];
 
 #[cfg(test)]
@@ -5160,6 +5167,7 @@ mod tests {
         ("message-text", include_str!("families/message_text.rs")),
         ("managed-task-dispatch", include_str!("families/managed_task_dispatch.rs")),
         ("pending-draft-worktree", include_str!("families/pending_draft_worktree.rs")),
+        ("managed-branch-target", include_str!("families/managed_branch_target.rs")),
         ("runner", include_str!("promise.rs")),
         ("runner", include_str!("signal.rs")),
         ("toy-relay", include_str!("toys.rs")),

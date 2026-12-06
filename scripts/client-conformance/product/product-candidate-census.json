@@ -95,7 +95,8 @@
     "managed-branches": {"cases": 15, "exports": ["filterBranchBackedWorktrees", "filterBranchNamesByGrantedBranches", "filterWorktreesByGrantedBranches", "isManagedBranchGranted", "normalizeManagedBranchName"], "ports": [], "events": []},
     "message-text": {"cases": 3, "exports": ["flattenAssistantTextParts"], "ports": [], "events": []},
     "managed-task-dispatch": {"cases": 27, "exports": ["resolveManagedTaskDispatch", "resolveManagedTaskFallbacks", "resolveManagedTaskTurnProjection"], "ports": [], "events": []},
-    "pending-draft-worktree": {"cases": 2, "exports": ["createPendingDraftWorktreeRequest", "hasPendingDraftWorktreeRequest", "rejectPendingDraftWorktreeRequest", "resolvePendingDraftWorktreeRequest", "waitForPendingDraftWorktreeRequest"], "ports": [], "events": []}
+    "pending-draft-worktree": {"cases": 2, "exports": ["createPendingDraftWorktreeRequest", "hasPendingDraftWorktreeRequest", "rejectPendingDraftWorktreeRequest", "resolvePendingDraftWorktreeRequest", "waitForPendingDraftWorktreeRequest"], "ports": [], "events": []},
+    "managed-branch-target": {"cases": 2, "exports": ["ensureManagedBranchTarget"], "ports": [], "events": []}
   },
   "items": [],
   "unjudged": []

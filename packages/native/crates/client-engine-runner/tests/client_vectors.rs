@@ -268,6 +268,7 @@ const RECORDINGS_ONLY: &[&str] = &[
     "session-message-records",
     "managed-branches",
     "message-text",
+    "managed-branch-target",
 ];
 
 #[test]
