@@ -7,6 +7,9 @@ import { client, hostFailure, openStore, signal } from './toy-loaded-host.mjs';
 import { classify, copyState, countNow, clockInline, finishVia, firstOf, gateVia, holdVia, homeNow, loadedGlobals, notifyVia, peerNow, persistVia, replyVia, startRead, storesVia, totalOf, waitVia, headerVia, labelVia, openVia, otherVia, recall, remember, saveVia, sizeVia } from './toy-loaded.mjs';
 import { boxHook, counterStore, makeBox, runExecutor } from './toy-store.mjs';
 
+// The client under another name the file binds once (package C32): a stub written through it is still the test's own.
+const stubbed = client;
+
 describe('toy loaded', () => {
   test('a write to the storage the module took while it loaded is an effect of the step', () => {
     expect(remember('a', 1)).toBe('fast:a');
@@ -161,5 +164,25 @@ describe('toy loaded', () => {
     const second = waitVia(api, 'b');
     expect(await Promise.all([first, second])).toEqual(['waited:a', 'waited:b']);
     expect(recall('waiting:a').value).toBe('a');
+  });
+
+  // Package C32: a test that swaps a member of a port object for its own stub, and puts the original back after the
+  // family's step, writes the port with no engine chain running. The write's source names the port object (directly, by
+  // an alias the file binds once, or as `Object.assign`'s target), so it is test context and the case is recorded.
+  // Through a name the file does not bind to the client the source does not show the port, so that case stays flagged.
+  test('the test swaps a client member for its stub and puts the original back after the family\'s step (package C32)', () => {
+    const original = client.open;
+    stubbed.open = (name) => `stub:${name}`;
+    expect(openVia('b')).toBe('stub:b');
+    Object.assign(client, { open: original });
+    expect(openVia('c')).toBe('open:c');
+  });
+
+  test('a stub written through a name the file does not bind to the client is flagged (unrecordable: port-no-line)', () => {
+    const original = client.open;
+    const holder = { target: client };
+    holder.target.open = (name) => `held:${name}`;
+    expect(openVia('d')).toBe('held:d');
+    client.open = original;
   });
 });

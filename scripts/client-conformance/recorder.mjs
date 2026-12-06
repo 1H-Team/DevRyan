@@ -900,6 +900,70 @@ function seededAt(frame, port, use) {
   const dot = /^\s*\??\.\s*/.exec(at.after.slice(local.length));
   return dot !== null && startsWithName(at.after.slice(local.length + dot[0].length), use.key);
 }
+// Stubs a test writes onto a port object (package C32). A test that swaps members of a port object for its own stubs
+// (`client.sendMessage = ...` in a hook) and puts the originals back (`Object.assign(client, originals)` after the
+// test) writes a family's port with no engine chain running: before the family's first step that is `port-no-line`,
+// after it `outside-chain`, so every case of such a file was unrecordable for every family the port object lists. A
+// write is test context, before or after the family's steps, when all of these hold:
+// - the code is the test's own (origin `test`, not a pass-through call) and runs for the current case;
+// - the port is a module export that is a port object (`module:<path>#<export>`), written member `key`;
+// - the frame has a column, and its file names the export by a value import (static, or a dynamic import destructured
+//   where it is declared, as above), or by an alias of that import the file declares once (`const name = imported`,
+//   with a type assertion `as ...` allowed after it);
+// - the source at the frame's position is the write itself: `name.key =` (optional chaining not allowed, `==` not a
+//   write), or `Object.assign(name, ...)` (the position at `assign`).
+// A write runs no code of any family: only the port object's own setter, if it has one, which is port code. And the
+// source at the frame names the port object as the written target, so it cannot be a family closure whose frame a
+// proper tail call removed (that leaves the frame at the closure's call, whose source names the closure). What the
+// write changes reaches engine code only through the port object, whose reads are recorded where engine code makes
+// them; so the rule can only fail by flagging.
+const aliasesOf = new RealMap(); // test file -> Map(imported local name -> Set(alias))
+/** The names a test file binds once to the local name `local` (`const alias = local` or `= local as T`). */
+function aliasesIn(file, local) {
+  let byLocal = apply(MapGet, aliasesOf, [file]);
+  if (byLocal === undefined) { byLocal = new RealMap(); apply(MapSet, aliasesOf, [file, byLocal]); }
+  if (apply(MapHas, byLocal, [local])) return apply(MapGet, byLocal, [local]);
+  const out = new RealSet();
+  const lines = linesOf(file);
+  const text = lines === null ? '' : lines.join('\n');
+  const name = local.replace(/\$/g, '\\$');
+  const ALIAS = new RegExp(`\\b(?:const|let|var)\\s+([A-Za-z_$][\\w$]*)\\s*=\\s*${name}(?:\\s+as\\s+[^;\\n=]+)?\\s*;?[ \\t]*$`, 'gm');
+  for (const match of text.matchAll(ALIAS)) {
+    const alias = match[1].replace(/\$/g, '\\$');
+    const declared = text.match(new RegExp(`\\b(?:const|let|var|function|class)\\s+${alias}\\b|\\b(?:const|let|var)\\s*[{\\[][^=;]*\\b${alias}\\b`, 'g'));
+    if (declared !== null && declared.length === 1) apply(SetAdd, out, [match[1]]);
+  }
+  apply(MapSet, byLocal, [local, out]);
+  return out;
+}
+/** Whether test code at `frame` writes member `use.key` of the port object `port` itself, by the rule above. */
+function writtenAt(frame, port, use) {
+  if (!frame || frame[2] === undefined || use.kind !== 'write' || typeof use.key !== 'string' || !IDENTIFIER.test(use.key)) return false;
+  const parsed = PORT_NAME.exec(port);
+  if (!parsed || parsed[3] !== undefined) return false;
+  const [, module, exportName] = parsed;
+  const names = apply(MapGet, valueImports(frame[0]), [module]);
+  const local = names === undefined ? undefined : apply(MapGet, names, [exportName]);
+  if (local === undefined) return false;
+  const lines = linesOf(frame[0]);
+  const at = lines === null ? null : around(lines, frame[1], frame[2]);
+  if (at === null) return false;
+  const targets = [local, ...aliasesIn(frame[0], local)];
+  const assign = /^assign\s*\(\s*/.exec(at.after);
+  if (assign !== null) {
+    if (!endsWithMemberOf(at.before, 'Object')) return false;
+    const rest = at.after.slice(assign[0].length);
+    return targets.some((name) => startsWithName(rest, name) && /^\s*[,)]/.test(rest.slice(name.length)));
+  }
+  if (!standalone(at.before)) return false;
+  return targets.some((name) => {
+    if (!startsWithName(at.after, name)) return false;
+    const dot = /^\s*\.\s*/.exec(at.after.slice(name.length));
+    if (dot === null) return false;
+    const rest = at.after.slice(name.length + dot[0].length);
+    return startsWithName(rest, use.key) && /^\s*=(?!=)/.test(rest.slice(use.key.length));
+  });
+}
 /** A family's port used with no engine chain running (see above). `port` is its name; `use` what the test did (seededAt). */
 function flagOutside(families, port, use = { kind: 'call' }) {
   const origin = originOf(storeNow());
@@ -910,6 +974,8 @@ function flagOutside(families, port, use = { kind: 'call' }) {
   const own = file !== null ? apply(MapGet, FAMILY_FILES, [file]) : undefined;
   if (!test && (passing || own === undefined)) { notePassedPort(port, file, passing); return; }
   if (own !== undefined) for (const name of own) flagFamily(name, 'outside-chain');
+  // A stub the test writes onto a port object (package C32): test context, before or after the family's steps.
+  if (test && origin === 'test' && caseOf(storeNow()) === current && guard('caller', () => writtenAt(first, port, use), false)) return;
   const seeded = test && origin === 'test' && caseOf(storeNow()) === current && guard('caller', () => seededAt(first, port, use), false);
   apply(SetForEach, families, [(name) => {
     const record = apply(MapGet, current.families, [name]);

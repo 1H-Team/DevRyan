@@ -97,7 +97,9 @@ export const TOY_CLOSURE_COUNTS = Object.freeze({
   // namespace a port object), a gate one call derived and a later call hands out (settled where the answer settling it
   // is), an import's answer a test-released settle of an earlier call overtakes (given after that settle), and a
   // listener called back inside a port call an earlier input's chain made in a later input's step (nested in that step).
-  own: { cases: 85, reproduced: 74, different: 1, inconclusive: 0, unrecordable: 10, 'no-reference': 0, 'not-replayable': 0 },
+  // Package C32: toy loaded's stub cases, one written through the client and an alias of it and put back after the
+  // family's step (recorded and reproduced), one through a name the file does not bind to the client (port-no-line).
+  own: { cases: 87, reproduced: 75, different: 1, inconclusive: 0, unrecordable: 11, 'no-reference': 0, 'not-replayable': 0 },
 });
 /** Families the toy closure must report as not replayable yet, by name. */
 export const TOY_NOT_REPLAYABLE = Object.freeze(['toy-gate', 'toy-guard', 'toy-sched', 'toy-timers']);
@@ -360,6 +362,12 @@ export const REPLAYER_PLANTS = Object.freeze([
   { name: 'c32-settler-ignored', origin: 'C32', file: 'recorder.mjs', anchor: '  const by = settler !== undefined && settler.case === chain.case', replacement: '  const by = false && settler !== undefined && settler.case === chain.case', fails: 'closure', check: 'toy-loaded' },
   { name: 'c32-overtaken-ignored', origin: 'C32', file: 'recorder.mjs', anchor: ' && probe.raw !== null && !probe.overtaken ? probe.raw : null;', replacement: ' && probe.raw !== null ? probe.raw : null;', fails: 'closure', check: 'toy-loaded' },
   { name: 'c32-during-unforwarded', origin: 'C32', file: 'recorder.mjs', anchor: '    for (let next = apply(WeakMapGet, forwardOf, [outer]); next; next = apply(WeakMapGet, forwardOf, [outer])) outer = next;\n', replacement: '', fails: 'closure', check: 'toy-loaded' },
+  // Package C32, the second feature: a stub the test writes onto a port object, its source naming the port object, is
+  // test context before or after the family's steps. The recorder that flags it anyway leaves the toy loaded stub case
+  // unrecordable; the one that skips the write's source takes the write through another name too, and records that fixture.
+  { name: 'c32-stub-write-flagged', origin: 'C32', file: 'recorder.mjs', anchor: "guard('caller', () => writtenAt(first, port, use), false)) return;", replacement: "guard('caller', () => writtenAt(first, port, use), false)) void 0;", fails: 'closure', check: 'toy-loaded' },
+  { name: 'c32-stub-write-site-unchecked', origin: 'C32', file: 'recorder.mjs', anchor: '  const targets = [local, ...aliasesIn(frame[0], local)];\n', replacement: '  return true;\n  const targets = [local, ...aliasesIn(frame[0], local)];\n', fails: 'closure', check: 'toy-loaded' },
+  { name: 'c32-stub-alias-unbound', origin: 'C32', file: 'recorder.mjs', anchor: '  const targets = [local, ...aliasesIn(frame[0], local)];', replacement: '  const targets = [local];', fails: 'closure', check: 'toy-loaded' },
   { name: 'c23-load-answer-stored-copy-dropped', origin: 'C23', file: ET, anchor: "    try { value = rebuild(hasOwn(item, 'throws') ? item.throws : item.answer); } finally { kase = saved; }", replacement: "    try { value = typeof item.answer === 'string' ? null : rebuild(hasOwn(item, 'throws') ? item.throws : item.answer); } finally { kase = saved; }", fails: 'closure', check: 'toy-persisted' },
   { name: 'c26-namespace-entries-unwrapped', origin: 'C26', file: 'recorder.mjs', anchor: "      if (namespaceEntry?.spec.namespace === true && value !== null && typeof value === 'object') return", replacement: '      if (false) return', fails: 'closure', check: 'toy-store' },
   { name: 'c26-handed-back-marked-foreign', origin: 'C26', file: 'recorder.mjs', anchor: '  if (apply(WeakMapHas, rawOf, [value])) return;\n', replacement: '', fails: 'closure', check: 'toy-store' },

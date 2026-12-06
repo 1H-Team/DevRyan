@@ -79,6 +79,9 @@ export const REPLAY_UNRECORDABLE = Object.freeze([
   // Package C28: a port of the family the test calls through another name before the family's first step: the call
   // site does not show the port, so it may be a closure of the family whose frame a tail call removed.
   { file: 'toy-relay.toy.mjs', name: 'the test calls a port of the family through another name before its first step (unrecordable: port-no-line)', flags: ['port-no-line'] },
+  // Package C32: a stub the test writes onto a port object through a name the file does not bind to it: the write's
+  // source does not show the port object, so it stays flagged.
+  { file: 'toy-loaded.toy.mjs', name: 'a stub written through a name the file does not bind to the client is flagged (unrecordable: port-no-line)', flags: ['port-no-line'] },
 ]);
 /**
  * The replayer's own toy families: a pure one (C0d), a store and timer one (C0e), one that calls its ports while it
