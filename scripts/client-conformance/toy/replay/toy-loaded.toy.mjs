@@ -4,7 +4,7 @@
 // each case uses what it took.
 import { describe, expect, test } from 'bun:test';
 import { client, hostFailure, openStore, signal } from './toy-loaded-host.mjs';
-import { classify, copyState, countNow, finishVia, firstOf, homeNow, loadedGlobals, peerNow, persistVia, replyVia, startRead, storesVia, totalOf, headerVia, labelVia, openVia, otherVia, recall, remember, saveVia, sizeVia } from './toy-loaded.mjs';
+import { classify, copyState, countNow, clockInline, finishVia, firstOf, homeNow, loadedGlobals, peerNow, persistVia, replyVia, startRead, storesVia, totalOf, headerVia, labelVia, openVia, otherVia, recall, remember, saveVia, sizeVia } from './toy-loaded.mjs';
 import { boxHook, counterStore, makeBox, runExecutor } from './toy-store.mjs';
 
 describe('toy loaded', () => {
@@ -119,5 +119,10 @@ describe('toy loaded', () => {
 
   test('the executor this family handed the toy store while it loaded is called by the toy store\'s step (package C31)', () => {
     expect(runExecutor('x')).toBe('ran:x');
+  });
+
+  test('an inline export the test calls runs as a pass-through call, and the family\'s own step is still recorded (package C31)', () => {
+    expect(clockInline()).toBe(true);
+    expect(remember('inline', 1)).toBe('fast:inline');
   });
 });

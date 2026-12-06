@@ -2074,11 +2074,8 @@
     {
       "file": "packages/ui/src/sync/session-children.test.ts",
       "tests": [
-        "clears one directory and prevents an older in-flight completion from repopulating it",
-        "dedupes repeated child refreshes while a request is in flight",
         "evicts oldest completed entries over the max cap while preserving in-flight promises",
         "prunes expired completed entries while preserving expired in-flight entries",
-        "starts a new child refresh when the task invocation signature changes",
         "starts a new fetch for an expired active key and reports prior hasFetched state"
       ],
       "flag": "outside-chain",

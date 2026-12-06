@@ -2044,6 +2044,31 @@ function seedPorts(family, partial) {
 }
 const seededViews = new RealWeakMap(); // a partial state seedPorts made ports in -> its keys so made, in order
 
+/**
+ * An export its family leaves out of its entries (`inline`, with `allExports`; package C31): code of the family that is
+ * never a step. Called by test code, or by code no family maps, it runs as a pass-through call of its family, as it ran
+ * before the family was mapped: what it calls of other families is passed through (their state moved outside their
+ * steps, as any pass-through call moves it), a change of its own family's state is moved outside its steps, and its
+ * promise jobs run as a pass-through call's do (package C19). Called from an engine chain it is that chain's own code.
+ */
+function inlineWrapper(family, label, target) {
+  if (typeof target !== 'function') return target;
+  const run = (fn, thisArg, args, newTarget) => {
+    const invoke = () => (newTarget !== undefined ? construct(fn, args, newTarget) : apply(fn, thisArg, args));
+    const store = storeNow();
+    const origin = originOf(store);
+    if ((origin !== 'test' && origin !== 'passthrough') || isLate(store)) return invoke();
+    const caller = guard('caller', () => callerOf(), null);
+    return passThrough(family, label, caller, origin === 'passthrough', invoke);
+  };
+  const wrapper = new RealProxy(target, {
+    apply(fn, thisArg, args) { return run(fn, thisArg, args, undefined); },
+    construct(fn, args, newTarget) { return newTarget !== wrapper ? construct(fn, args, newTarget) : run(fn, undefined, args, fn); },
+  });
+  apply(WeakMapSet, rawOf, [wrapper, target]);
+  return wrapper;
+}
+
 function wrapEntry(family, spec, label, target, crossing) {
   if (typeof target !== 'function') return target;
   const wrapper = new RealProxy(target, {
@@ -2734,6 +2759,7 @@ if (portMap) {
         return wrapEntry(entry.family, spec, exportName, value, crossing);
       }
       if (port && typeof value === 'function') return portFunction(port.name, value, { families: crossing.families, wrapAnswers: crossing.wrapAnswers, atLoad: new RealSet(port.atLoad ?? []), collections: port.collections === true });
+      if (typeof value === 'function' && target?.all?.inline.has(exportName)) return inlineWrapper(target.all.family, exportName, value);
       // A namespace of methods (syncDebug: { pipeline: { flush } }) has behaviour one level down: a port object too (C0f).
       if (port && (portLike(value) || answerLike(value))) return portObject(port.name, value, { families: crossing.families, wrapAnswers: crossing.wrapAnswers, scope: port.members ?? null, collections: port.collections === true });
       // A port export that is data (a client id the module drew when it loaded) is an input of every case: its value
@@ -2765,7 +2791,7 @@ if (portMap) {
         const key = JSON.stringify(file);
         const lines = [`import * as __real from ${real};`, `const __api = globalThis[Symbol.for('devryan.client-conformance')];`, `__api.loaded(${key}, __real);`, `export * from ${real};`];
         for (const name of exports) {
-          const wrapped = target.entries.has(name) || target.ports.has(name) || entryOf(target, name) !== null || storeOf(target, name) !== null;
+          const wrapped = target.entries.has(name) || target.ports.has(name) || entryOf(target, name) !== null || storeOf(target, name) !== null || target.all?.inline.has(name) === true;
           if (name === 'default') lines.push(wrapped ? `export default __api.wrap(${key}, "default", __real.default);` : `export { default } from ${real};`);
           else if (wrapped) lines.push(`export const ${name} = __api.wrap(${key}, ${JSON.stringify(name)}, __real.${name});`);
         }

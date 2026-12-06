@@ -91,7 +91,9 @@ export const TOY_CLOSURE_COUNTS = Object.freeze({
   // Package C31: a toy loaded case that calls a function its test seeded into the toy store's state over its action
   // (the toy store's port seeded.persist), and one where the toy store's step calls the executor toy loaded handed it while it loaded (that
   // family's callback input), each a case of both families.
-  own: { cases: 80, reproduced: 69, different: 1, inconclusive: 0, unrecordable: 10, 'no-reference': 0, 'not-replayable': 0 },
+  // Package C31 (second feature): a toy loaded case whose test calls an export toy loaded lists under `inline` (a
+  // pass-through call, its clock read flagging nothing) before the family's own step.
+  own: { cases: 81, reproduced: 70, different: 1, inconclusive: 0, unrecordable: 10, 'no-reference': 0, 'not-replayable': 0 },
 });
 /** Families the toy closure must report as not replayable yet, by name. */
 export const TOY_NOT_REPLAYABLE = Object.freeze(['toy-gate', 'toy-guard', 'toy-sched', 'toy-timers']);
@@ -343,6 +345,9 @@ export const REPLAYER_PLANTS = Object.freeze([
   { name: 'c31-seeded-engine-unwrapped', origin: 'C31', file: ET, anchor: '        if (item.seeds && item.key === undefined && input.seeded !== undefined) {', replacement: '        if (false && item.seeds && item.key === undefined && input.seeded !== undefined) {', fails: 'closure', check: 'toy-store' },
   { name: 'c31-seeded-kept-live', origin: 'C31', file: ET, anchor: "if (!(fields && seededNode(fields[key]))) made[key] = live[key];", replacement: 'made[key] = live[key];', fails: 'closure', check: 'toy-store' },
   { name: 'c31-load-crossing-direct', origin: 'C31', file: 'recorder.mjs', anchor: '      if (loading.length) return passThrough(family, label, caller, origin === \'passthrough\', () => loadCall(', replacement: '      if (false) return passThrough(family, label, caller, origin === \'passthrough\', () => loadCall(', fails: 'closure', check: 'toy-loaded' },
+  // Package C31 (second feature): an export a family lists under `inline` runs, called by the test, as a pass-through
+  // call of its family (toy loaded's flagInline); unwrapped, its port use runs with no chain and flags the case.
+  { name: 'c31-inline-export-unwrapped', origin: 'C31', file: 'recorder.mjs', anchor: '      if (typeof value === \'function\' && target?.all?.inline.has(exportName)) return inlineWrapper(target.all.family, exportName, value);\n', replacement: '', fails: 'closure', check: 'toy-loaded' },
   { name: 'c23-load-answer-stored-copy-dropped', origin: 'C23', file: ET, anchor: "    try { value = rebuild(hasOwn(item, 'throws') ? item.throws : item.answer); } finally { kase = saved; }", replacement: "    try { value = typeof item.answer === 'string' ? null : rebuild(hasOwn(item, 'throws') ? item.throws : item.answer); } finally { kase = saved; }", fails: 'closure', check: 'toy-persisted' },
   { name: 'c26-namespace-entries-unwrapped', origin: 'C26', file: 'recorder.mjs', anchor: "      if (namespaceEntry?.spec.namespace === true && value !== null && typeof value === 'object') return", replacement: '      if (false) return', fails: 'closure', check: 'toy-store' },
   { name: 'c26-handed-back-marked-foreign', origin: 'C26', file: 'recorder.mjs', anchor: '  if (apply(WeakMapHas, rawOf, [value])) return;\n', replacement: '', fails: 'closure', check: 'toy-store' },

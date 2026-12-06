@@ -96,6 +96,12 @@
       "name": "toy-loaded",
       "module": "toy-loaded.mjs",
       "allExports": true,
+      "inline": [
+        {
+          "export": "clockInline",
+          "reason": "an export left out of the entries (package C31): called by the test, it runs as a pass-through call of toy loaded, as code no family maps does, so its clock read flags nothing (family code running with no chain flags the whole case) and the case keeps its own step"
+        }
+      ],
       "globalsAtLoad": {
         "names": [
           "window",

@@ -180,3 +180,12 @@ export function replyVia(directory, id) {
 export function persistVia(value) {
   return counterStore.getState().persist(value);
 }
+
+/**
+ * An export toy loaded lists under `inline` (package C31): never a step. The test calls it, so it runs as a pass-through
+ * call of toy loaded, as code no family maps does: its clock read flags nothing, where family code running with no chain
+ * would flag the whole case, and the family's case keeps its own step.
+ */
+export function clockInline() {
+  return Date.now() > 0;
+}
