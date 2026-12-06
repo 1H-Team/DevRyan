@@ -1595,7 +1595,7 @@ function portFunction(name, target, { thisArg, wrapAnswers = false, families = n
       // microtask later as a wrapped answer is.
       const held = namespace
         ? apply(PromiseThen, result, [(value) => namespacePort(`${name}#${effect.call}`, value, families)])
-        : wrapAnswers ? apply(PromiseThen, result, [(value) => (answerLike(value) ? portObject(`${name}#${effect.call}`, value, { wrapAnswers }) : value)]) : result;
+        : wrapAnswers ? apply(PromiseThen, result, [(value) => wrappedAnswer(`${name}#${effect.call}`, value, { families, wrapAnswers, mocked })]) : result;
       const tick = () => { if (probe.raw !== null || probe.expired) return; probe.generations += 1; if (probe.generations <= IMMEDIATE_GENERATIONS) enqueue(tick); };
       enqueue(tick);
       guard('port', () => observeSettle(held, (outcome, value) => settleStep(store, name, effect.call, outcome, value, probe)));
@@ -1747,6 +1747,16 @@ function importPort(family, specifier, load) {
   }
   entry.holder.load = load;
   return entry.port;
+}
+/**
+ * What a port listed with `wrapAnswers` hands the engine for the value its promise answered, named `name`
+ * (`<port>#<call>`): an answer with behaviour is the port object, and a bare function the port function (package C34:
+ * the API client's `awaitInputSubscription` resolves to the function the shell send calls as `assertCurrent`), as a
+ * synchronous answer already is; engine code handed back stays what it is, and data stays data.
+ */
+function wrappedAnswer(name, value, { families = null, wrapAnswers = false, mocked = false } = {}) {
+  if (typeof value === 'function' && !apply(WeakMapHas, rawOf, [value]) && !apply(WeakMapHas, portNames, [value])) return portFunction(name, value, { families, wrapAnswers, mocked });
+  return answerLike(value) ? portObject(name, value, { wrapAnswers }) : value;
 }
 const portObjects = new RealWeakMap(); // target -> proxy
 /**

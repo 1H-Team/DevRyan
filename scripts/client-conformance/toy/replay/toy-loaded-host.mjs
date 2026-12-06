@@ -87,3 +87,12 @@ export function keepNotes(store) {
 export function keptNotesStore() {
   return keptNotes;
 }
+
+/**
+ * A wait that answers a bare function (package C34), as the API client's awaitInputSubscription answers the check the
+ * shell send calls as assertCurrent: whether `token` is still the current one, asked when the family calls it.
+ */
+let currentToken = 'a';
+export async function awaitCheck(token) {
+  return () => token === currentToken;
+}

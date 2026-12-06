@@ -4,7 +4,7 @@
 // each case uses what it took.
 import { describe, expect, spyOn, test } from 'bun:test';
 import { client, hostFailure, openStore, signal } from './toy-loaded-host.mjs';
-import { classify, copyState, countNow, resetCountVia, clockInline, finishVia, firstOf, gateVia, holdVia, homeNow, loadedGlobals, notifyVia, peerNow, persistVia, replyVia, startRead, storesVia, totalOf, waitVia, headerVia, labelVia, openVia, otherVia, recall, remember, saveVia, sizeVia } from './toy-loaded.mjs';
+import { checkVia, classify, copyState, countNow, resetCountVia, clockInline, finishVia, firstOf, gateVia, holdVia, homeNow, loadedGlobals, notifyVia, peerNow, persistVia, replyVia, startRead, storesVia, totalOf, waitVia, headerVia, labelVia, openVia, otherVia, recall, remember, saveVia, sizeVia } from './toy-loaded.mjs';
 import { boxHook, counterStore, makeBox, runExecutor } from './toy-store.mjs';
 
 // The client under another name the file binds once (package C32): a stub written through it is still the test's own.
@@ -187,6 +187,11 @@ describe('toy loaded', () => {
     const spy = spyOn(counterStore.getState(), 'persist').mockImplementation((value) => `spied:${value}`);
     expect(persistVia('s')).toBe('spied:s');
     spy.mockRestore();
+  });
+
+  test('a function a wrapped port\'s promise answers is a port function, its call a port call (package C34)', async () => {
+    expect(await checkVia('a')).toBe('current:a');
+    expect(await checkVia('b')).toBe('stale:b');
   });
 
   test('a stub written through a name the file does not bind to the client is flagged (unrecordable: port-no-line)', () => {

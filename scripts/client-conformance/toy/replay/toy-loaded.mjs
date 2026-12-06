@@ -25,9 +25,10 @@
 // settles it), an import whose answer a test-released settle overtakes, and
 // a port call an earlier input's chain makes in a later input's step, which
 // calls back a listener while it runs. Package C34 adds a step that sets the
-// toy store's state (a crossing: its setState a port call of this family).
+// toy store's state (a crossing: its setState a port call of this family), and
+// a call of the function a wrapped port's promise answers (a port function).
 // Product code never imports it.
-import { childStores, client, HostError, onSignal, openStore, readFlag, scopedClient } from './toy-loaded-host.mjs';
+import { awaitCheck, childStores, client, HostError, onSignal, openStore, readFlag, scopedClient } from './toy-loaded-host.mjs';
 import { peerAtLoad } from './toy-loaded-peer.mjs';
 import { counterStore, memoOf, setExecutor } from './toy-store.mjs';
 
@@ -240,4 +241,10 @@ export async function waitVia(api, id) {
 export function resetCountVia(count) {
   counterStore.setState({ count });
   return counterStore.getState().count;
+}
+
+/** Waits for the check a port answers, then calls it (package C34), as the shell send calls assertCurrent. */
+export async function checkVia(token) {
+  const check = await awaitCheck(token);
+  return check() ? `current:${token}` : `stale:${token}`;
 }

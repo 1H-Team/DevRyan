@@ -188,6 +188,14 @@
           ],
           "wrapAnswers": true,
           "reason": "a scoped client whose answer holds its reply methods one level down (package C30): wrapped, the answer is a port object and each reply a port call, on the real port and on a mocked one"
+        },
+        {
+          "module": "toy-loaded-host.mjs",
+          "exports": [
+            "awaitCheck"
+          ],
+          "wrapAnswers": true,
+          "reason": "a wait whose promise answers a bare function (package C34), as the API client's awaitInputSubscription answers the shell send's assertCurrent: wrapped, that function is a port function, its call a port call"
         }
       ],
       "injected": [

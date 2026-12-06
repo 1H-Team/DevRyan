@@ -105,8 +105,9 @@ export const TOY_CLOSURE_COUNTS = Object.freeze({
   // fires as part of that pass-through call, so the case stays recorded). A relay case beside a pass-through call through
   // the store toy persisted handed a port while it loaded (its line state-moved); a toy loaded step setting the toy
   // store's state (a crossing: two lines, both reproduced); a test spying on the toy store's action called from a toy
-  // loaded step (the toy store's line flagged test-function, toy loaded's reproduced).
-  own: { cases: 95, reproduced: 81, different: 1, inconclusive: 0, unrecordable: 13, 'no-reference': 0, 'not-replayable': 0 },
+  // loaded step (the toy store's line flagged test-function, toy loaded's reproduced). A toy loaded case calling the
+  // function a wrapped port's promise answered (a port function).
+  own: { cases: 96, reproduced: 82, different: 1, inconclusive: 0, unrecordable: 13, 'no-reference': 0, 'not-replayable': 0 },
 });
 /** Families the toy closure must report as not replayable yet, by name. */
 export const TOY_NOT_REPLAYABLE = Object.freeze(['toy-gate', 'toy-guard', 'toy-sched', 'toy-timers']);
@@ -391,6 +392,9 @@ export const REPLAYER_PLANTS = Object.freeze([
   { name: 'c34-load-handed-store-raw', origin: 'C34', file: 'recorder.mjs', anchor: "const store = apply(WeakMapHas, rawOf, [arg]) || apply(WeakMapHas, portNames, [arg]) ? null : guard('load', () => loadHandedStore(family, arg), null);", replacement: 'const store = null;', fails: 'closure', check: 'toy-stored' },
   { name: 'c34-store-set-state-inlined', origin: 'C34', file: 'recorder.mjs', anchor: 'crossing ? { ...crossing, name: `${crossing.name}.setState` } : null));', replacement: 'null));', fails: 'closure', check: 'toy-loaded' },
   { name: 'c34-spied-state-unflagged', origin: 'C34', file: 'recorder.mjs', anchor: "    if (viewed !== undefined) guard('spyOn', () => familyRecord(viewed, caseOf(storeNow())).flags.add('test-function'));\n", replacement: '', fails: 'closure', check: 'toy-loaded' },
+  // Package C34: a function a wrapped port's promise answers is a port function (toy loaded's checkVia); left bare, the
+  // family calls it as data and the replay has no answer for it.
+  { name: 'c34-answered-function-bare', origin: 'C34', file: 'recorder.mjs', anchor: "  if (typeof value === 'function' && !apply(WeakMapHas, rawOf, [value]) && !apply(WeakMapHas, portNames, [value])) return portFunction(name, value, { families, wrapAnswers, mocked });\n", replacement: '', fails: 'closure', check: 'toy-loaded' },
   { name: 'c23-load-answer-stored-copy-dropped', origin: 'C23', file: ET, anchor: "    try { value = rebuild(hasOwn(item, 'throws') ? item.throws : item.answer); } finally { kase = saved; }", replacement: "    try { value = typeof item.answer === 'string' ? null : rebuild(hasOwn(item, 'throws') ? item.throws : item.answer); } finally { kase = saved; }", fails: 'closure', check: 'toy-persisted' },
   { name: 'c26-namespace-entries-unwrapped', origin: 'C26', file: 'recorder.mjs', anchor: "      if (namespaceEntry?.spec.namespace === true && value !== null && typeof value === 'object') return", replacement: '      if (false) return', fails: 'closure', check: 'toy-store' },
   { name: 'c26-handed-back-marked-foreign', origin: 'C26', file: 'recorder.mjs', anchor: '  if (apply(WeakMapHas, rawOf, [value])) return;\n', replacement: '', fails: 'closure', check: 'toy-store' },
