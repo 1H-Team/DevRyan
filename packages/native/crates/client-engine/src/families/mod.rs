@@ -104,6 +104,7 @@ pub mod message_fetch;
 pub mod message_order;
 pub mod message_pagination_store;
 pub mod message_queue_store;
+pub mod message_text;
 pub mod model_context_capacity;
 pub mod native_cursor_text;
 pub mod notification_store;
@@ -952,6 +953,7 @@ pub const FAMILIES: &[Family] = &[
         store: None,
     },
     pure("managed-branches", managed_branches::EXPORTS, managed_branches::call),
+    pure("message-text", message_text::EXPORTS, message_text::call),
 ];
 
 /// A store family (package C4): `exports` are the module's function exports, the store first (its API and actions are

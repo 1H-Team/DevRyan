@@ -265,6 +265,7 @@ const RECORDINGS_ONLY: &[&str] = &[
     "model-context-capacity",
     "session-message-records",
     "managed-branches",
+    "message-text",
 ];
 
 #[test]

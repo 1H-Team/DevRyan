@@ -4981,6 +4981,11 @@ pub const PLANTS: &[Plant] = &[
     plant("mb-remotes-kept", "managed-branches", "remote prefixes are not stripped"),
     plant("mb-root-visible", "managed-branches", "the project root counts as a visible worktree"),
     plant("mb-untrimmed", "managed-branches", "branch names are not trimmed"),
+    plant("message-text-any-part", "message-text", "every part counts as a text part"),
+    plant("message-text-blank-kept", "message-text", "blank parts are kept"),
+    plant("message-text-blank-lines-kept", "message-text", "blank lines are not collapsed"),
+    plant("message-text-content-first", "message-text", "content is read before text"),
+    plant("message-text-untrimmed", "message-text", "part texts are not trimmed"),
 ];
 
 #[cfg(test)]
@@ -5084,6 +5089,7 @@ mod tests {
         ("session-message-records", include_str!("families/session_message_records.rs")),
         ("sync-context-handlers", include_str!("families/sync_context_handlers.rs")),
         ("managed-branches", include_str!("families/managed_branches.rs")),
+        ("message-text", include_str!("families/message_text.rs")),
         ("runner", include_str!("promise.rs")),
         ("runner", include_str!("signal.rs")),
         ("toy-relay", include_str!("toys.rs")),

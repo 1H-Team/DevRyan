@@ -56,7 +56,8 @@ fn hello_names_protocol_5_and_the_families_it_implements() {
     assert!(families.contains(&Json::str("session-message-records")));
     assert!(families.contains(&Json::str("sync-context-handlers")));
     assert!(families.contains(&Json::str("managed-branches")));
-    assert_eq!(families.len(), 92, "the 91 families of the port map and the toy");
+    assert!(families.contains(&Json::str("message-text")));
+    assert_eq!(families.len(), 93, "the 92 families of the port map and the toy");
     assert_eq!(lines[1], r#"{"id":2,"ok":true}"#);
 }
 

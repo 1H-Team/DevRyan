@@ -496,6 +496,12 @@
       "module": "../../../packages/ui/src/lib/worktrees/managedBranches.ts",
       "allExports": true,
       "note": "Managed branch names and the granted-branch filters over projects and worktrees (research file 34 §1.8; C29): pure, five regular expressions on the engine's regex engine."
+    },
+    {
+      "name": "message-text",
+      "module": "../../../packages/ui/src/lib/messages/messageText.ts",
+      "allExports": true,
+      "note": "The flattened text of an assistant message's text parts (research file 34 §1.8; C29): pure, one regular expression."
     }
   ],
   "globals": { "fetch": { "wrapAnswers": true } }
