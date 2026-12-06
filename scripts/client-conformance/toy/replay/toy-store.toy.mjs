@@ -8,7 +8,7 @@
 import { describe, expect, jest, test } from 'bun:test';
 import { addFromHost, addSoonFromHost, fillBox, recallFromHost, rememberFromHost } from './toy-store-host.mjs';
 import { label } from './toy-relay.mjs';
-import { cancel, chain, counterStore, debounce, flush, holderOf, later, laterThen, loadInto, loadVia, makeBox, memoOf, nudge, register, rememberLater, shelfForTest, shelve, stamp, tallySelectors, tickTwice, makeTally, unregister } from './toy-store.mjs';
+import { cancel, cancelSettle, chain, counterStore, debounce, flush, holderOf, settleLater, later, laterThen, loadInto, loadVia, makeBox, memoOf, nudge, register, rememberLater, shelfForTest, shelve, stamp, tallySelectors, tickTwice, makeTally, unregister } from './toy-store.mjs';
 
 const resetStore = () => counterStore.setState({ count: 0, items: [], tags: new Set() });
 
@@ -212,6 +212,30 @@ describe('toy timers', () => {
   test('a later case clears the handle the binding holds, a timer of an earlier case, alone too (package C18)', () => {
     expect(debounce('b')).toBe('b');
     flush();
+  });
+
+  // Package C33: the test answers setTimeout with its own numbers; the family keeps them in a module Map, so the state
+  // holds them, and a replay, which has no such fake, hands back the recorded number.
+  test('a timer handle the test\'s own setTimeout answers is kept in the module state and fired by the test (package C33)', () => {
+    const fired = new Map();
+    let next = 7000;
+    const realSetTimeout = globalThis.setTimeout;
+    const realClearTimeout = globalThis.clearTimeout;
+    globalThis.setTimeout = (handler, delay) => { if (delay !== 250) return realSetTimeout(handler, delay); const id = next++; fired.set(id, handler); return id; };
+    globalThis.clearTimeout = (id) => { if (!fired.delete(id)) realClearTimeout(id); };
+    try {
+      expect(settleLater('a')).toBe('a');
+      expect(settleLater('a')).toBe('a');
+      const due = [...fired.values()];
+      fired.clear();
+      for (const fire of due) fire();
+      expect(settleLater('b')).toBe('b');
+      cancelSettle('b');
+      expect(fired.size).toBe(0);
+    } finally {
+      globalThis.setTimeout = realSetTimeout;
+      globalThis.clearTimeout = realClearTimeout;
+    }
   });
 
   test('a clear of a timer the test set itself names its handle, not a timer of the family', () => {

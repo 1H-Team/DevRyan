@@ -148,6 +148,7 @@ function workerThread() {
   let activity = 0;
   let jobOrigin = null; // the case whose job (setImmediate, queueMicrotask) is running
   const timerHandles = new RealWeakMap(); // a Timeout handle -> { owner case, id }
+  const primitiveTimerHandles = new RealMap(); // a handle the recording gave back (package C33) -> { owner case, id }
   // The owner of a handle a seed brought into a `let` binding (package C18): a case before the one replayed.
   const EARLIER_CASE = Object.freeze({ earlier: true });
   const engineWrapped = new RealWeakMap(); // a wrapper the engine made around a test's object (an injected port in it) -> the object
@@ -777,13 +778,20 @@ function workerThread() {
       current.cg.timerSets = index + 1;
       const named = current.cg.bind.find((request) => request.timer !== undefined && request.index === index);
       if (named && !kase.timerNames.has(named.timer)) kase.timerNames.set(named.timer, timer);
+      // A handle the test's own setTimeout answered in the recording (package C33) is the value this timer's set hands
+      // back: the engine keeps it (a module Map), and a clear of it names this timer.
+      if (named && named.handle !== undefined) {
+        primitiveTimerHandles.set(named.handle, { owner: kase, id });
+        effect({ kind: 'timer.set', id, delay: snap(delay), repeat, handle: named.handle });
+        return named.handle;
+      }
       effect({ kind: 'timer.set', id, delay: snap(delay), repeat });
       return handle;
     };
     const clearTimer = function clearTimer(handle) {
       if (handle === undefined || handle === null) return;
       if (!current || !kase) { noteOutside('clearTimeout'); return; }
-      const known = typeof handle === 'object' ? timerHandles.get(handle) : undefined;
+      const known = typeof handle === 'object' ? timerHandles.get(handle) : primitiveTimerHandles.get(handle);
       // A handle that is no timer of this case (the test's, one rebuilt from the recording) is named by itself.
       if (!known) { effect({ kind: 'timer.clear', id: null, handle: snap(handle) }); return; }
       if (known.owner !== kase) { effect({ kind: 'timer.clear', id: null, handle: snap(handle), earlier: true }); return; }

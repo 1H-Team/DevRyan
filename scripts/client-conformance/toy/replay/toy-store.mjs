@@ -20,6 +20,7 @@
 // Package C27 adds a selector that filters, for a test that counts the Array.prototype.filter calls.
 // Package C31 adds an executor another family hands in while it loads, which a step of this family calls, as session
 // actions hand the abort guard their abort call.
+// Package C33 adds settle timers kept in a module Map, whose handles a test's own setTimeout answers.
 // Product code never imports it.
 import { log } from '../toy-log.mjs';
 
@@ -121,6 +122,25 @@ export function debounce(label) {
 export function flush() {
   clearTimeout(debounceTimer);
   debounceTimer = undefined;
+}
+
+// Settle timers kept in a module Map by key (package C33), as the session UI store keeps its completion timers: a test
+// that answers setTimeout with its own numbers sees those numbers in the module state, which a replay hands back.
+const settleTimers = new Map();
+
+/** Sets a settle timer for `key`, replacing a pending one, and keeps its handle. */
+export function settleLater(key) {
+  const pending = settleTimers.get(key);
+  if (pending) clearTimeout(pending);
+  settleTimers.set(key, setTimeout(() => { settleTimers.delete(key); log('settled', key); }, 250));
+  return key;
+}
+
+/** Clears the settle timer of `key`, if one is pending. */
+export function cancelSettle(key) {
+  const pending = settleTimers.get(key);
+  if (pending) clearTimeout(pending);
+  settleTimers.delete(key);
 }
 
 export function stamp(label) {

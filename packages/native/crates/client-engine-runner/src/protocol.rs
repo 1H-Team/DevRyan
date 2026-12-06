@@ -340,6 +340,9 @@ struct Case {
     /// Every timer handle the unit made, by object number: the case that set it and its index there (kept by the
     /// unit across cases, lent to the open case).
     handles: HashMap<u64, (u64, usize)>,
+    /// The handles the recording gave back (package C33: a primitive the test's own `setTimeout` answered, which a
+    /// timer's bind names): the case that set each and its index there (kept by the unit across cases, as `handles`).
+    primitive_handles: Vec<(Value, (u64, usize))>,
     /// The async half (package C6, engine-ts.mjs). The step that is open (`current`: effects go to its group).
     current: Option<usize>,
     /// The deliveries (the inputs held and delivered together), and the member each last opened.
@@ -392,6 +395,7 @@ struct Unit {
     /// How many cases the unit opened, and the timer handles its cases made (see `Case::handles`).
     cases: u64,
     handles: HashMap<u64, (u64, usize)>,
+    primitive_handles: Vec<(Value, (u64, usize))>,
 }
 
 #[derive(Default)]
@@ -656,6 +660,7 @@ impl Runner {
                 aliases: std::rc::Rc::default(),
                 cases: 0,
                 handles: HashMap::new(),
+                primitive_handles: Vec::new(),
             },
         );
         Answer::Ok(vec![
@@ -699,6 +704,7 @@ impl Runner {
             timer_names: Vec::new(),
             pending_at_end: None,
             handles: std::mem::take(&mut unit.handles),
+            primitive_handles: std::mem::take(&mut unit.primitive_handles),
             current: None,
             deliveries: Vec::new(),
             delivery_opened: Vec::new(),
@@ -936,6 +942,7 @@ impl Runner {
         let Some(unit) = self.units.get_mut(&id) else { return fail("no unit") };
         let Some(mut case) = unit.case.take() else { return fail("no case is open") };
         unit.handles = std::mem::take(&mut case.handles);
+        unit.primitive_handles = std::mem::take(&mut case.primitive_handles);
         if case.pending_at_end.is_none() {
             case.pending_at_end = Some(pending_timers(&case));
         }
@@ -2348,11 +2355,18 @@ impl Host for CaseHost<'_, '_> {
         self.case.handles.insert(handle.id(), (self.case.ordinal, at));
         let index = self.case.groups[group].timer_sets;
         self.case.groups[group].timer_sets += 1;
-        let named = self.case.groups[group]
+        let request = self.case.groups[group]
             .binds
             .iter()
-            .find(|request| request.get("timer").is_some() && request.integer("index") == Some(index as i64))
-            .and_then(|request| request.integer("timer"));
+            .find(|request| request.get("timer").is_some() && request.integer("index") == Some(index as i64));
+        let named = request.and_then(|request| request.integer("timer"));
+        // A handle the test's own setTimeout answered in the recording (package C33, engine-ts.mjs setTimer): this
+        // timer's set hands that value back, and a clear of it names this timer.
+        let given = request.and_then(|request| match request.get("handle") {
+            Some(Json::Number(number)) => Some(Value::Number(*number)),
+            Some(Json::String(text)) => Some(Value::String(text.clone())),
+            _ => None,
+        });
         if let Some(name) = named
             && !plant::on("runner-timer-unnamed")
             && !self.case.timer_names.iter().any(|(known, _)| *known == name)
@@ -2363,8 +2377,17 @@ impl Host for CaseHost<'_, '_> {
         effect.timer = Some(Some(at as u32 + 1));
         effect.delay = Some(snapshot(delay));
         effect.repeat = Some(repeat);
+        let handed = match given {
+            Some(value) if !plant::on("runner-timer-handle-ignored") => {
+                effect.handle = Some(snapshot(&value));
+                let ordinal = self.case.ordinal;
+                self.case.primitive_handles.push((value.clone(), (ordinal, at)));
+                value
+            }
+            _ => Value::Object(handle),
+        };
         self.case.groups[group].effects.push(effect);
-        Ok(Value::Object(handle))
+        Ok(handed)
     }
 
     fn clear_timer(&mut self, handle: &Value) -> Result<(), Halted> {
@@ -2373,6 +2396,13 @@ impl Host for CaseHost<'_, '_> {
         // recording, one of an earlier case) is named by itself.
         let known = match handle {
             Value::Object(object) => self.case.handles.get(&object.id()).copied(),
+            Value::Number(_) | Value::String(_) => self
+                .case
+                .primitive_handles
+                .iter()
+                .rev()
+                .find(|(given, _)| devryan_client_engine::js::strict_equals(given, handle))
+                .map(|(_, known)| *known),
             _ => None,
         };
         let mut effect = Effect::bare("timer.clear");

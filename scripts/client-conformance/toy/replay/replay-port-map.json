@@ -37,12 +37,13 @@
           "shelf",
           "registered",
           "debounceTimer",
-          "executor"
+          "executor",
+          "settleTimers"
         ],
         "stores": [
           "shelf"
         ],
-        "reason": "a module Map, the boxes it handed out by name, a tick counter beside the store, which no export snapshots, and a vanilla store held in a module binding (package C16a: read through its getState, seeded with setState), and the owner the caller registered (package C16c), and the handle of a debounce timer a later case clears (package C18), and the executor another family hands in while it loads (package C31)"
+        "reason": "a module Map, the boxes it handed out by name, a tick counter beside the store, which no export snapshots, and a vanilla store held in a module binding (package C16a: read through its getState, seeded with setState), and the owner the caller registered (package C16c), and the handle of a debounce timer a later case clears (package C18), and the executor another family hands in while it loads (package C31), and the settle timers by key, whose handles a test's own setTimeout answers (package C33)"
       },
       "ports": [
         {

@@ -441,7 +441,8 @@ export function bindPlan(kase) {
     // What the step handed the test as engine code is named `<entry>#<n>` by later steps (recording 7: `handedOut`).
     if (Number.isInteger(step.handedOut)) bind.push({ slot: 'returns', path: [], name: `${step.input.entry}#${step.handedOut}` });
     // The group's j-th timer set is the recording's timer `id`, which a later `timer` input names (ids are each side's own).
-    for (const item of step.effects) if (item.kind === 'timer.set') bind.push({ timer: item.id, index: timerOrdinal.get(item) });
+    // A handle the test's own setTimeout answered (package C33) is handed back by that timer's set: a value of the input.
+    for (const item of step.effects) if (item.kind === 'timer.set') bind.push(item.handle === undefined ? { timer: item.id, index: timerOrdinal.get(item) } : { timer: item.id, index: timerOrdinal.get(item), handle: item.handle });
     return bind;
   });
   plan.entry = entry;

@@ -1279,6 +1279,27 @@ fn a_timer_fires_as_an_input_once_and_the_pending_list_is_taken_at_the_end_or_at
     assert_eq!(text(replayed.get("pending").unwrap()), r#"[{"timer":1,"delay":500,"repeat":false,"group":3}]"#);
 }
 
+#[test]
+fn a_timer_whose_bind_gives_the_recorded_handle_hands_that_value_back_and_a_clear_of_it_names_the_timer() {
+    // Package C33: the test's own setTimeout answered the number 41 when the recording was made, so the bind of the
+    // group's first timer set carries it; the set hands it back (the budget keeps it), the effect shows it, and the
+    // budget's flush clears that number, which names timer 1.
+    let mut requests = child_case();
+    requests[4] = requests[4].replacen(r#"{"timer":1,"index":0}"#, r#"{"timer":1,"index":0,"handle":41}"#, 1);
+    requests.extend([
+        plain_step(7, "call", "ChildStoreManager#1.historyBudget#3.flush", "[]", "[]", "[]", ""),
+        r#"{"id":8,"op":"end","unit":1}"#.into(),
+    ]);
+    let lines = run(&requests.iter().map(String::as_str).collect::<Vec<_>>());
+    let replayed = replayed_of(&lines[7]);
+    assert_eq!(
+        text(&effects_in(&replayed, 2)[1]),
+        r#"{"kind":"timer.set","id":1,"delay":500,"repeat":false,"handle":41}"#
+    );
+    assert_eq!(text(&Json::Array(effects_in(&replayed, 4))), r#"[{"kind":"timer.clear","id":1}]"#);
+    assert_eq!(text(replayed.get("pending").unwrap()), "[]");
+}
+
 // ------------------------------------------------------------------ package C6: the async half
 
 const CREATION_INJECTED: &str = r#"[{"entry":"runSessionCreation","arg":0,"name":"dispatch"},{"entry":"runSessionCreation","arg":1,"key":"onDispatch","name":"onDispatch"},{"entry":"runSessionCreation","arg":1,"key":"onLateSuccess","name":"onLateSuccess"},{"entry":"useSessionCreationStore.setState","arg":0,"name":"updater","onlyFunction":true,"seeds":true},{"entry":"useSessionCreationStore.subscribe","arg":0,"name":"subscriber","perStep":true,"onlyFunction":true},{"entry":"useSessionCreationStore.subscribe","arg":1,"name":"subscriber.listener","perStep":true,"onlyFunction":true}]"#;

@@ -1311,10 +1311,15 @@ function setTimerWrapper(kind, underlying) {
         stateAfter(store.family, step, beforeState, store.case);
       }
     } : callback;
-    if (counted) guard('timer.set', () => record({ kind: 'timer.set', id, delay: ref(delay), repeat }, store));
+    const setEffect = counted ? { kind: 'timer.set', id, delay: ref(delay), repeat } : null;
+    if (counted) guard('timer.set', () => record(setEffect, store));
     // An engine timer is pending until it fires (a timeout) or is cleared; those still pending at the case's end are written there.
     if (counted && engine && store.case.endNow === null) guard('timer.set', () => { apply(MapSet, familyRecord(store.family, store.case).live, [id, { id, delay: ref(delay, store.case), repeat, step: store.step ? store.step.n : null }]); });
     const handle = inPort(engine ? store : null, () => apply(underlying, native ? globalThis : this, [fire, delay, ...rest]));
+    // A handle the test's own setTimeout answered (package C33: a function of the test's, not the platform's nor Bun's fake
+    // timers) is a value the engine may keep (the session UI store's timer Maps): an engine timer's primitive handle is
+    // recorded with its set, and a replay, which makes no such fake, hands that value back.
+    if (setEffect && engine && !native && !fakeTimersOn() && (typeof handle === 'number' || typeof handle === 'string')) setEffect.handle = handle;
     if (gateEntry && handle !== undefined && handle !== null) {
       apply(SetAdd, gateEntry.gate.pending, [gateEntry]);
       if (typeof handle === 'object' || typeof handle === 'function') apply(WeakMapSet, gateEntries, [handle, gateEntry]); else apply(MapSet, primitiveGateEntries, [handle, gateEntry]);

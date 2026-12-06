@@ -5250,6 +5250,11 @@ pub const PLANTS: &[Plant] = &[
         "runner",
         "a dynamic import's port is named by its bare specifier, not import:<specifier>",
     ),
+    plant(
+        "runner-timer-handle-ignored",
+        "runner",
+        "a timer whose bind gives the recorded handle hands back a Timeout of its own",
+    ),
 ];
 
 #[cfg(test)]
