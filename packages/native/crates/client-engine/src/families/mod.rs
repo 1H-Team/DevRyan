@@ -76,6 +76,9 @@
 //! Package C29 adds the helpers of research file 34 §1.8: `managed-branches` and `message-text` (pure, on the regex
 //! engine), `managed-task-dispatch` (pure over five injected wave readers), `pending-draft-worktree` (a module Map of
 //! deferred promises, ids from the clock and a draw) and `managed-branch-target` (an async POST over the global fetch).
+//! Package C31 adds `session-actions`, the imperative session actions of `sync/session-actions.ts` (a partial family:
+//! the exports the map inlines are refused): the SDK, child store manager and directory the provider hands in, the
+//! abort executor handed out while the module loads, and the bulk archive, delete and un-archive cascades.
 
 pub mod abort_guard;
 pub mod actionable_plan;
@@ -140,6 +143,8 @@ pub mod reducer;
 pub mod revert_transactions;
 pub mod sanitize;
 pub mod selection_store;
+pub mod session_actions;
+pub mod session_actions_bulk;
 pub mod session_assistant_activity;
 pub mod session_cache;
 pub mod session_change_attribution;
@@ -984,6 +989,15 @@ pub const FAMILIES: &[Family] = &[
         store: None,
     },
     pure("managed-branch-target", managed_branch_target::EXPORTS, managed_branch_target::call),
+    Family {
+        name: "session-actions",
+        exports: session_actions::EXPORTS,
+        make: Make::Stateful(session_actions::instance),
+        ports: session_actions::PORTS,
+        module_state: session_actions::BINDINGS,
+        injected: session_actions::INJECTED,
+        store: None,
+    },
 ];
 
 /// A store family (package C4): `exports` are the module's function exports, the store first (its API and actions are

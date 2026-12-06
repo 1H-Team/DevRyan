@@ -60,7 +60,8 @@ fn hello_names_protocol_5_and_the_families_it_implements() {
     assert!(families.contains(&Json::str("managed-task-dispatch")));
     assert!(families.contains(&Json::str("pending-draft-worktree")));
     assert!(families.contains(&Json::str("managed-branch-target")));
-    assert_eq!(families.len(), 96, "the 95 families of the port map and the toy");
+    assert!(families.contains(&Json::str("session-actions")));
+    assert_eq!(families.len(), 97, "the 96 families of the port map and the toy");
     assert_eq!(lines[1], r#"{"id":2,"ok":true}"#);
 }
 
