@@ -5211,6 +5211,41 @@ pub const PLANTS: &[Plant] = &[
         "an unconfirmed termination gets no fork-and-edit label",
     ),
     plant(
+        "sa-abort-pending-send-kept",
+        "session-actions",
+        "a stop leaves the session's pending local send alone",
+    ),
+    plant(
+        "sa-abort-stopping-kept",
+        "session-actions",
+        "a failed stop leaves the optimistic stopping flag set",
+    ),
+    plant(
+        "sa-abort-toast-swapped",
+        "session-actions",
+        "a failed stop toasts the other message (parent stopped against not stopped)",
+    ),
+    plant(
+        "sa-abort-turn-completion-kept",
+        "session-actions",
+        "a confirmed stop leaves the session's turn completion indicators",
+    ),
+    plant(
+        "sa-abort-retry-not-idled",
+        "session-actions",
+        "a stop that began during a provider retry does not settle a raced busy status to idle",
+    ),
+    plant(
+        "sa-queued-gate-keeps-results",
+        "session-actions",
+        "the queued send's transport gate fulfils with what Promise.all listed, not undefined",
+    ),
+    plant(
+        "runner-callback-settlement-unobserved",
+        "runner",
+        "a promise a callback returned makes no settled effect",
+    ),
+    plant(
         "runner-import-port-misnamed",
         "runner",
         "a dynamic import's port is named by its bare specifier, not import:<specifier>",

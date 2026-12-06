@@ -1934,3 +1934,109 @@ fn a_queued_microtask_takes_its_fifo_place_among_promise_reactions_on_both_engin
     }
     assert_eq!(on_layer_trace, ["before1@1", "update@1", "resumed@1", "after1@1", "nested-update@2"]);
 }
+
+/// session-actions (package C32, the site at session-actions.ts:2056): `abortCurrentOperationConfirmed`'s `catch`
+/// makes `void import("@/components/ui").then(({ toast }) => toast.error(...))` and returns `false`. The import is a
+/// port (`import:@/components/ui`) whose answer is wrapped (`raw.then(v => v, e => { throw e })`), the engine's opening
+/// reaction first; the toast is a reaction on the wrapped answer. The awaited abort answer rejects from outside, the
+/// import's answer comes in a later job (an input of its own, decision OD1: where it comes is the recording's), and
+/// the caller's `await` of the entry and the engine's observation of it run before the toast on both the layer and the
+/// model. No `.finally` here: the site is engine-independent (decision CD6), so the model's order is the V8 order.
+#[test]
+fn a_failed_stop_s_toast_runs_off_the_import_s_wrapped_answer_after_the_entry_returned() {
+    for delay in [0, 3] {
+        let on_layer_trace = on_layer(|trace, tick| {
+            let (abort, settle_abort) = opened_port_layer(trace, tick);
+            let wrapped = abort.then(ok, Err);
+            let (t, k) = (trace.clone(), tick.clone());
+            let entry = layer::async_fn(async move {
+                match wrapped.await {
+                    Ok(_) => Ok(Resolution::Value(1)),
+                    Err(_) => {
+                        let (import, settle_import) = P::with_resolvers();
+                        observe_layer(&t, &k, &import, "import:open");
+                        let namespace = import.then(ok, Err);
+                        let (t2, k2) = (t.clone(), k.clone());
+                        let _ = namespace.then_ok(move |v| {
+                            note(&t2, &k2, &format!("toast:ok{v}"));
+                            ok(0)
+                        });
+                        fn later(left: i64, settle: layer::Resolvers<i64, i64>) {
+                            if left == 0 {
+                                settle.fulfill(5);
+                            } else {
+                                layer::queue_microtask(move || later(left - 1, settle));
+                            }
+                        }
+                        layer::queue_microtask(move || later(delay, settle_import));
+                        Ok(Resolution::Value(0))
+                    }
+                }
+            });
+            observe_layer(trace, tick, &entry, "entry");
+            let (t, k) = (trace.clone(), tick.clone());
+            let caller = entry.clone();
+            let _caller = layer::async_fn(async move {
+                let got = caller.await;
+                note(&t, &k, &format!("caller:ok{}", got.unwrap_or(-1)));
+                ok(0)
+            });
+            layer::queue_microtask(move || settle_abort.reject(4));
+        });
+        let on_model_trace = on_model(|ctx, trace, tick| {
+            let note = record(trace, tick);
+            let abort = opened_port_model(ctx, note.clone());
+            let wrapped = promise::then(ctx.jobs(), &abort, None, None);
+            let n = note.clone();
+            let entry = promise::async_call(ctx, move |ctx, task| {
+                promise::await_value(ctx, task, Value::Object(wrapped), move |ctx, outcome| {
+                    if outcome.is_ok() {
+                        return Ok(Flow::Return(Value::Number(1.0)));
+                    }
+                    let import = promise::new_promise();
+                    observe(ctx, &import, n.clone(), "import:open");
+                    let namespace = promise::then(ctx.jobs(), &import, None, None);
+                    let n2 = n.clone();
+                    let _ = promise::then(
+                        ctx.jobs(),
+                        &namespace,
+                        Some(Box::new(move |_: &mut Ctx<'_>, value: Value| {
+                            n2(&format!("toast:{}", outcome_label(&Ok(value))));
+                            Ok(Value::Number(0.0))
+                        })),
+                        None,
+                    );
+                    fn later(left: i64, import: Obj) -> devryan_client_engine::ctx::Job {
+                        Box::new(move |ctx: &mut Ctx<'_>| {
+                            if left == 0 {
+                                promise::resolve(ctx.jobs(), &import, Value::Number(5.0)).expect("a number");
+                            } else {
+                                ctx.queue(later(left - 1, import));
+                            }
+                            Ok(())
+                        })
+                    }
+                    ctx.queue(later(delay, import));
+                    Ok(Flow::Return(Value::Number(0.0)))
+                })
+            })
+            .expect("entry");
+            observe(ctx, &entry, note.clone(), "entry");
+            let n = note.clone();
+            let _caller = promise::async_call(ctx, move |ctx, task| {
+                promise::await_value(ctx, task, Value::Object(entry), move |_, outcome| {
+                    n(&format!("caller:{}", outcome_label(&outcome)));
+                    Ok(Flow::Return(Value::Number(0.0)))
+                })
+            })
+            .expect("caller");
+            settle_model_port(ctx, abort, true);
+        });
+        assert_eq!(on_model_trace, on_layer_trace, "delay {delay}");
+        let at = |label: &str| on_model_trace.iter().position(|line| line.starts_with(label)).unwrap_or(usize::MAX);
+        assert!(
+            at("entry:ok0") < at("toast:ok5") && at("caller:ok0") < at("toast:ok5"),
+            "delay {delay}: {on_model_trace:?}"
+        );
+    }
+}

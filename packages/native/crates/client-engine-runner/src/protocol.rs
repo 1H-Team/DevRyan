@@ -3121,6 +3121,13 @@ fn deliver_callback(instance: &mut dyn Instance, names: &Names<'_>, case: &mut C
     }
     case.records[index].returned_at = Some(case.groups[group].effects.len());
     let bind = case.records[index].bind.clone();
+    // engine-ts.mjs deliverCallback: a callback that returned a promise (an async function the module handed a port,
+    // as the abort executor session actions hand the abort guard; package C32) settles in the step open then.
+    if let Some(result) = &result
+        && !plant::on("runner-callback-settlement-unobserved")
+    {
+        observe_settlement(jobs, result, n);
+    }
     match result {
         Some(Ok(value)) => {
             case.records[index].returns = Some(snapshot(&value));
@@ -3599,7 +3606,9 @@ fn deliver_store(family: &'static Family, store: &mut dyn StoreInstance, names: 
     }
     case.records[index].returned_at = Some(case.groups[group].effects.len());
     let bind = case.records[index].bind.clone();
-    if kind == "call" {
+    // engine-ts.mjs deliverCallback: a callback that returned a promise settles in the step open then too (package
+    // C32: the abort executor session actions hand the abort guard is an async function).
+    if kind == "call" || (kind == "callback" && !plant::on("runner-callback-settlement-unobserved")) {
         observe_settlement(jobs, &result, n);
     }
     if kind == "callback" && !plant::on("runner-callback-no-state") {

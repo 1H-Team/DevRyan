@@ -18,8 +18,12 @@
 //! arrow the module awaits (`retry`'s `fn`, a bulk mutation's worker) is a task of its own, so every job lands where
 //! JavaScript puts it. No site is engine-dependent (no `.finally`). `console.error` and `console.warn` are no observable.
 //!
-//! The exports the map inlines (the revert transaction, `optimisticSend`, the abort exports, `beginQueuedSendInterrupt`)
-//! and the ones no recorded case calls are not ported: a call of one is refused.
+//! The abort exports and `beginQueuedSendInterrupt` are ported since package C32: a failed stop toasts through
+//! `void import("@/components/ui").then(...)`, the port `import:@/components/ui` whose answer (one microtask later, a
+//! wrapped answer) is the module namespace, a port object whose `toast` read answers the toast port.
+//!
+//! The exports the map inlines (the revert transaction, `optimisticSend`, `reconcileUnexpectedAbort`) and the ones no
+//! recorded case calls are not ported: a call of one is refused.
 
 use std::cell::{Cell, RefCell};
 use std::rc::Rc;
@@ -60,8 +64,11 @@ pub const EXPORTS: &[&str] = &[
     "updateSessionTitle",
     "shareSession",
     "unshareSession",
+    "abortCurrentOperationConfirmed",
+    "abortCurrentOperation",
     "interruptCurrentOperationForQueuedSend",
     "interruptCurrentOperationForSteeredSend",
+    "beginQueuedSendInterrupt",
     "respondToPermission",
     "dismissPermission",
     "discardOrphanedQuestion",
@@ -126,6 +133,8 @@ pub const PORTS: &[&str] = &[
     "sessionEvents",
     "refreshSessionTreeChanges",
     "toast",
+    // Package C32: the dynamic import a failed stop toasts through (`void import("@/components/ui").then(...)`).
+    "import:@/components/ui",
 ];
 
 const fn injected(entry: &'static str, arg: usize, name: &'static str, collections: bool) -> Injected {
@@ -166,6 +175,8 @@ const CONNECTION_GRACE_MS: f64 = 2000.0;
 const QUEUED_SEND_INTERRUPT_IDLE_WAIT_MS: f64 = 300.0;
 const QUEUED_SEND_INTERRUPT_IDLE_POLL_MS: f64 = 25.0;
 const STEERED_ABORT_TIMEOUT_MS: f64 = 4000.0;
+/// `ABORT_CONFIRM_TIMEOUT_MS`.
+const ABORT_CONFIRM_TIMEOUT_MS: f64 = 8000.0;
 
 /// What the module holds, shared with its continuations.
 pub(crate) struct State {
@@ -1553,6 +1564,203 @@ fn interrupt_queued(ctx: &mut Ctx<'_>, state: S, session: Value) -> Js {
     })
 }
 
+/// What `abortCurrentOperationConfirmed` keeps across its awaits.
+struct Abort {
+    state: S,
+    session: Value,
+    directory: Value,
+    status: Value,
+    parent_confirmed: Cell<bool>,
+    timer: Rc<RefCell<Value>>,
+    subtasks: Value,
+}
+
+/// `abortCurrentOperationConfirmed(sessionId, statusHint, timeoutMs, source)`.
+fn abort_confirmed(ctx: &mut Ctx<'_>, state: S, session: Value, hint: Value, timeout: Value, source: Value) -> Js {
+    spawn(ctx, move |ctx, task| {
+        let timeout = if matches!(timeout, Value::Undefined) {
+            Value::Number(ABORT_CONFIRM_TIMEOUT_MS)
+        } else {
+            timeout
+        };
+        if !truthy(&session) {
+            return Ok(Flow::Return(Value::Bool(false)));
+        }
+        let directory = session_directory(ctx, &state, &session)?;
+        let status = or_else(hint, || session_status(ctx, &state, &session, &directory))?;
+        let ui = ui_state(ctx)?;
+        let pending = ctx.member(&ui, "abortPendingSend", "getSessionUIStore().getState().abortPendingSend")?;
+        if !pending.is_nullish() && !plant::on("sa-abort-pending-send-kept") {
+            ctx.call(&pending, std::slice::from_ref(&session), "getSessionUIStore().getState().abortPendingSend")?;
+        }
+        let subtasks = cancel_active_subtasks(ctx, session.clone())?;
+        let run = Rc::new(Abort {
+            state,
+            session,
+            directory,
+            status,
+            parent_confirmed: Cell::new(false),
+            timer: Rc::new(RefCell::new(Value::Undefined)),
+            subtasks,
+        });
+        let completion = abort_body(ctx, task, &run, timeout, source);
+        abort_guarded(ctx, &run, completion)
+    })
+}
+
+/// The `catch (error)` (a toast through the dynamic import, `false`) and `finally` of the abort applied to a completion
+/// of its `try`.
+fn abort_guarded(ctx: &mut Ctx<'_>, run: &Rc<Abort>, completion: Js<Flow>) -> Js<Flow> {
+    if ctx.halted() {
+        return completion;
+    }
+    let completion = match completion {
+        Ok(Flow::Suspended) => return Ok(Flow::Suspended),
+        Ok(flow) => Ok(flow),
+        Err(_) => (|| -> Js<Flow> {
+            let confirmed = run.parent_confirmed.get();
+            if !confirmed {
+                ctx.port("clearAbortGuard", std::slice::from_ref(&run.session))?;
+            }
+            let ui = ui_state(ctx)?;
+            let stopping = ctx.member(&ui, "clearSessionStopping", "getSessionUIStore().getState().clearSessionStopping")?;
+            if !stopping.is_nullish() && !plant::on("sa-abort-stopping-kept") {
+                ctx.call(
+                    &stopping,
+                    std::slice::from_ref(&run.session),
+                    "getSessionUIStore().getState().clearSessionStopping",
+                )?;
+            }
+            // void import("@/components/ui").then(({ toast }) => { toast.error(...) })
+            let imported = ctx.port("import:@/components/ui", &[])?;
+            let Some(imported) = promise::as_promise(&imported) else {
+                return Err(ctx.refuse("import(\"@/components/ui\") answered no promise".into()));
+            };
+            let message = if confirmed != plant::on("sa-abort-toast-swapped") {
+                "The parent session stopped, but some subtasks could not be confirmed stopped. Try Stop again."
+            } else {
+                "Couldn't stop the session \u{2014} it may still be running. Try again."
+            };
+            let _ = promise::then(
+                ctx.jobs(),
+                &imported,
+                Some(Box::new(move |ctx: &mut Ctx<'_>, namespace: Value| {
+                    let toast = ctx.member(&namespace, "toast", "({ toast })")?;
+                    call_member(ctx, &toast, "error", &[Value::str(message)], "toast.error")?;
+                    Ok(Value::Undefined)
+                })),
+                None,
+            );
+            Ok(Flow::Return(Value::Bool(false)))
+        })(),
+    };
+    let timer = run.timer.borrow().clone();
+    if !matches!(timer, Value::Undefined) {
+        ctx.clear_timer(&timer)?;
+    }
+    completion
+}
+
+/// The abort's `try` block, up to its first await.
+fn abort_body(ctx: &mut Ctx<'_>, task: &Obj, run: &Rc<Abort>, timeout: Value, source: Value) -> Js<Flow> {
+    post_abort_requested_mark(ctx, &run.state, &run.session, &run.directory)?;
+    ctx.port("registerManualAbortGuard", &[run.session.clone(), run.directory.clone(), run.status.clone()])?;
+    let holder = run.timer.clone();
+    let watchdog = promise::construct(ctx, move |ctx, _, reject_fn| {
+        let callback = promise::closure(
+            "",
+            Rc::new(move |ctx: &mut Ctx<'_>, _: &[Value]| ctx.call(&reject_fn, &[new_error(s("Session abort timed out"))], "reject")),
+        );
+        let handle = ctx.set_timer(&callback, &[], &timeout, false)?;
+        *holder.borrow_mut() = handle;
+        Ok(())
+    })?;
+    let namespace = ctx.member(&sdk(&run.state)?, "session", "sdk().session")?;
+    let abort = ctx.member(&namespace, "abort", "sdk().session.abort")?;
+    let request = record(&[("sessionID", run.session.clone()), ("directory", run.directory.clone())]);
+    let mut options = Props::default();
+    options.set(s("throwOnError"), Value::Bool(true));
+    let headers = ctx.port("abortSourceHeaders", &[source])?;
+    spread_into(ctx, &mut options, &headers, "abortSourceHeaders(source)")?;
+    let aborted = ctx.call(&abort, &[request, object(options)], "sdk().session.abort")?;
+    let watchdog = Value::Object(watchdog);
+    let raced = promise::race(ctx, &[aborted, watchdog.clone()])?;
+    let (resumed, again) = (run.clone(), task.clone());
+    promise::await_value(ctx, task, Value::Object(raced), move |ctx: &mut Ctx<'_>, outcome: Outcome| {
+        let completion = (|| -> Js<Flow> {
+            let result = outcome?;
+            if !truthy(&ctx.member(&result, "data", "result.data")?) {
+                return Err(new_error(s("OpenCode did not confirm the session abort")));
+            }
+            resumed.parent_confirmed.set(true);
+            let message = latest_assistant_message(ctx, &resumed.state, &resumed.session, &resumed.directory)?;
+            mark_session_abort(ctx, &resumed.state, &resumed.session, "manual", &message)?;
+            if !plant::on("sa-abort-turn-completion-kept") {
+                let ui = ui_state(ctx)?;
+                call_member(
+                    ctx,
+                    &ui,
+                    "clearSessionTurnCompletion",
+                    std::slice::from_ref(&resumed.session),
+                    "clearSessionTurnCompletion",
+                )?;
+            }
+            let from_retry = opt_member(ctx, &resumed.status, "type", "status?.type")?.is_str("retry") && !plant::on("sa-abort-retry-not-idled");
+            force_idle_after_abort(ctx, &resumed.state, &resumed.session, &resumed.directory, from_retry)?;
+            let raced = promise::race(ctx, &[resumed.subtasks.clone(), watchdog])?;
+            let last = resumed.clone();
+            promise::await_value(ctx, &again, Value::Object(raced), move |ctx: &mut Ctx<'_>, outcome: Outcome| {
+                let completion = (|| -> Js<Flow> {
+                    if !truthy(&outcome?) {
+                        return Err(new_error(s("Managed subtask cancellation was not confirmed")));
+                    }
+                    Ok(Flow::Return(Value::Bool(true)))
+                })();
+                abort_guarded(ctx, &last, completion)
+            })
+        })();
+        abort_guarded(ctx, &resumed, completion)
+    })
+}
+
+/// `abortCurrentOperation(sessionId, source)`.
+fn abort_current(ctx: &mut Ctx<'_>, state: S, session: Value, source: Value) -> Js {
+    spawn(ctx, move |ctx, task| {
+        let confirmed = abort_confirmed(ctx, state, session, Value::Undefined, Value::Undefined, source)?;
+        promise::await_value(ctx, task, confirmed, |_: &mut Ctx<'_>, outcome: Outcome| {
+            outcome.map(|_| Flow::Return(Value::Undefined))
+        })
+    })
+}
+
+/// `beginQueuedSendInterrupt(sessionId, timeoutMs)`: the gate (`Promise.all([...]).then(() => undefined)`, its early
+/// rejection handled) and the arrow that hands it out.
+fn begin_queued_interrupt(ctx: &mut Ctx<'_>, state: S, session: Value, timeout: Value) -> Js {
+    let timeout = if matches!(timeout, Value::Undefined) {
+        Value::Number(STEERED_ABORT_TIMEOUT_MS)
+    } else {
+        timeout
+    };
+    let connection = wait_for_connection(ctx, Value::Undefined)?;
+    let interrupt = interrupt_steered(ctx, state.clone(), session, timeout)?;
+    let all = promise::all(ctx, &[connection, interrupt])?;
+    let gate = promise::then(
+        ctx.jobs(),
+        &all,
+        Some(Box::new(|_: &mut Ctx<'_>, settled: Value| {
+            Ok(if plant::on("sa-queued-gate-keeps-results") {
+                settled
+            } else {
+                Value::Undefined
+            })
+        })),
+        None,
+    );
+    let _ = promise::catch(ctx.jobs(), &gate, Box::new(|_: &mut Ctx<'_>, _: Value| Ok(Value::Undefined)));
+    let gate = Value::Object(gate);
+    hand(ctx, &state, "", Rc::new(move |_: &mut Ctx<'_>, _: &[Value]| Ok(gate.clone())))
+}
+
 /// The executor the module hands the abort guard while it loads.
 fn abort_executor(ctx: &mut Ctx<'_>, state: S, args: Vec<Value>) -> Js {
     spawn(ctx, move |ctx, task| {
@@ -2004,8 +2212,11 @@ impl SessionActions {
             "updateSessionTitle" => update_session_title(ctx, state, args.to_vec()),
             "shareSession" => share_session(ctx, state, first, "share"),
             "unshareSession" => share_session(ctx, state, first, "unshare"),
+            "abortCurrentOperationConfirmed" => abort_confirmed(ctx, state, first, arg(args, 1), arg(args, 2), arg(args, 3)),
+            "abortCurrentOperation" => abort_current(ctx, state, first, arg(args, 1)),
             "interruptCurrentOperationForQueuedSend" => interrupt_queued(ctx, state, first),
             "interruptCurrentOperationForSteeredSend" => interrupt_steered(ctx, state, first, arg(args, 1)),
+            "beginQueuedSendInterrupt" => begin_queued_interrupt(ctx, state, first, arg(args, 1)),
             "respondToPermission" => reply_to_permission(ctx, state, first, arg(args, 1), arg(args, 2), "Permission reply failed"),
             "dismissPermission" => reply_to_permission(ctx, state, first, arg(args, 1), Value::str("reject"), "Permission dismissal failed"),
             "discardOrphanedQuestion" => discard_orphaned_question(ctx, state, first, arg(args, 1)),
