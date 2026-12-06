@@ -199,6 +199,13 @@
           "reason": "the caller's saver, whose save answers a promise settled when the call returned (package C22)"
         },
         {
+          "entry": "storesVia",
+          "arg": 0,
+          "name": "refs",
+          "collections": true,
+          "reason": "the caller's refs, whose children are stores by directory in a Map, each with a getState the family calls (package C30): with collections, each entry is a port object and its getState a port call"
+        },
+        {
           "entry": "finishVia",
           "arg": 0,
           "name": "saver",

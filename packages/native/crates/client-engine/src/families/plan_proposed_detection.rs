@@ -25,6 +25,7 @@ pub const INJECTED: &[Injected] = &[Injected {
     key: Some("isRecordedPlanModeUserMessage"),
     name: "isRecordedPlanModeUserMessage",
     only_function: false,
+    collections: false,
 }];
 
 fn eq(text: &[u16], literal: &str) -> bool {

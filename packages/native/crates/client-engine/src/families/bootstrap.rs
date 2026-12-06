@@ -49,6 +49,7 @@ const fn injected(entry: &'static str, arg: usize, key: Option<&'static str>, na
         key,
         name,
         only_function: false,
+        collections: false,
     }
 }
 

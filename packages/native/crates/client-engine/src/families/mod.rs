@@ -343,6 +343,10 @@ pub struct Injected {
     pub name: &'static str,
     /// The argument is a port only when it is a function (a partial state is data; the port map's `onlyFunction`).
     pub only_function: bool,
+    /// The object handed in answers its Maps and Sets of functions as ports too (the port map's `collections`, package
+    /// C30: the child store manager session actions take, its stores by directory). The runner checks the port map
+    /// agrees; the recording's `port` nodes inside those collections are what the family then calls.
+    pub collections: bool,
 }
 
 impl Family {
@@ -856,6 +860,7 @@ pub const FAMILIES: &[Family] = &[
             key: None,
             name: "fetcher",
             only_function: true,
+            collections: false,
         }],
         store: Some("useSessionTreeChangesStore"),
     },

@@ -294,7 +294,7 @@ export const PLANTED = Object.freeze([
   // Re-pinned by package C0e: the settle input holds the raw value either way, so the stream read without its wrapper shows first in step 2's effects.
   // Since package C0f a wrapped answer's settle input is the port object the engine got: unwrapped, the input differs.
   { name: 'fix3-s3-injected-answers-raw', toys: ['toy-gate.toy.mjs'], origin: 'fix 3 S3: an injected port may wrap its answers', file: R, tool: 'corpus', expect: { case: toyCase('a stream a port answers'), check: 'input', step: 2 },
-    anchor: '    const options = { wrapAnswers: item.wrapAnswers === true, plainAnswers: item.plainAnswers === true };', replacement: '    const options = { wrapAnswers: false, plainAnswers: item.plainAnswers === true };' },
+    anchor: '    const options = { wrapAnswers: item.wrapAnswers === true, plainAnswers: item.plainAnswers === true, collections: item.collections === true };', replacement: '    const options = { wrapAnswers: false, plainAnswers: item.plainAnswers === true, collections: item.collections === true };' },
   // Re-pinned by package C0e, as fix3-s3-injected-answers-raw above.
   { name: 'fix3-s3-answer-members-raw', toys: ['toy-gate.toy.mjs'], origin: 'fix 3 S3: a wrapped answer whose member has behaviour is a port object', file: R, tool: 'corpus', expect: { case: toyCase('a stream a port answers'), check: 'input', step: 2 },
     anchor: '      const held = wrapAnswers ? apply(PromiseThen, result, [(value) => (answerLike(value) ?', replacement: '      const held = wrapAnswers ? apply(PromiseThen, result, [(value) => (portLike(value) ?' },

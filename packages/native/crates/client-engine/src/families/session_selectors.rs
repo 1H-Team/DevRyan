@@ -28,6 +28,7 @@ pub const INJECTED: &[Injected] = &[
         key: Some("subscribe"),
         name: "subscribe",
         only_function: false,
+        collections: false,
     },
     Injected {
         entry: "subscribeToSessionBranch",
@@ -36,6 +37,7 @@ pub const INJECTED: &[Injected] = &[
         key: None,
         name: "notify",
         only_function: false,
+        collections: false,
     },
 ];
 

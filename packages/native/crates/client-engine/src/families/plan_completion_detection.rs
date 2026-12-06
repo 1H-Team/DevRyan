@@ -22,6 +22,7 @@ pub const INJECTED: &[Injected] = &[Injected {
     key: Some("isRecordedPlanModeUserMessage"),
     name: "isRecordedPlanModeUserMessage",
     only_function: false,
+    collections: false,
 }];
 
 /// `findCompletedAssistantAfter(state, messages, startIndex)`.

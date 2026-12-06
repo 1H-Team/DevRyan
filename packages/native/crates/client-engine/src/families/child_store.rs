@@ -46,6 +46,7 @@ const fn configured(key: &'static str) -> Injected {
         key: Some(key),
         name: key,
         only_function: false,
+        collections: false,
     }
 }
 
@@ -57,6 +58,7 @@ const fn whole(member: &'static str, arg: usize, name: &'static str, only_functi
         key: None,
         name,
         only_function,
+        collections: false,
     }
 }
 

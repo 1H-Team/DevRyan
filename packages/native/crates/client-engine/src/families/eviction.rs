@@ -20,6 +20,7 @@ pub const INJECTED: &[Injected] = &[Injected {
     key: Some("hasPendingBlockingRequests"),
     name: "hasPendingBlockingRequests",
     only_function: false,
+    collections: false,
 }];
 
 pub fn call(ctx: &mut Ctx<'_>, export: &str, args: &[Value]) -> Option<Js> {

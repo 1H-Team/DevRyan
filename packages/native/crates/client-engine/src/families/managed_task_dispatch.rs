@@ -29,6 +29,7 @@ const fn injected(key: &'static str) -> Injected {
         key: Some(key),
         name: key,
         only_function: false,
+        collections: false,
     }
 }
 

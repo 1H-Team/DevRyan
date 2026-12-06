@@ -4735,6 +4735,11 @@ pub const PLANTS: &[Plant] = &[
         "an equal rebuilt dispatch wave index replaces the cached one",
     ),
     plant(
+        "runner-injected-collections-unchecked",
+        "runner",
+        "the port map's collections on an injected item is not checked against the Rust port",
+    ),
+    plant(
         "runner-map-port-entry-plain",
         "runner",
         "a port a Map holds in a recorded answer is rebuilt as a plain object",

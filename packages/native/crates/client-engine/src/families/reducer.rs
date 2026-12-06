@@ -61,6 +61,7 @@ pub const INJECTED: &[Injected] = &[
         key: Some("onRefresh"),
         name: "onRefresh",
         only_function: false,
+        collections: false,
     },
     Injected {
         entry: "applyDirectoryEvent",
@@ -69,6 +70,7 @@ pub const INJECTED: &[Injected] = &[
         key: Some("onLoadLsp"),
         name: "onLoadLsp",
         only_function: false,
+        collections: false,
     },
     Injected {
         entry: "applyDirectoryEvent",
@@ -77,6 +79,7 @@ pub const INJECTED: &[Injected] = &[
         key: Some("onSetSessionTodo"),
         name: "onSetSessionTodo",
         only_function: false,
+        collections: false,
     },
     Injected {
         entry: "applyDirectoryEvent",
@@ -85,6 +88,7 @@ pub const INJECTED: &[Injected] = &[
         key: Some("resolveSessionIDForMessage"),
         name: "resolveSessionIDForMessage",
         only_function: false,
+        collections: false,
     },
 ];
 

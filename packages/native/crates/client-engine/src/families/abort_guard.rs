@@ -47,6 +47,7 @@ pub const INJECTED: &[Injected] = &[Injected {
     key: None,
     name: "abortExecutor",
     only_function: false,
+    collections: false,
 }];
 
 /// The module: `const records = new Map()`, `let abortExecutor = null`.

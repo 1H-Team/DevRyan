@@ -28,6 +28,7 @@ const fn owner(entry: &'static str) -> Injected {
         key: None,
         name: "owner",
         only_function: false,
+        collections: false,
     }
 }
 

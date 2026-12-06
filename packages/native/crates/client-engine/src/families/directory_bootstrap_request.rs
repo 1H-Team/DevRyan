@@ -33,6 +33,7 @@ pub const INJECTED: &[Injected] = &[Injected {
     key: None,
     name: "request",
     only_function: false,
+    collections: false,
 }];
 
 /// `retry.ts`'s `TRANSIENT_MESSAGES`.

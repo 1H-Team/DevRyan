@@ -28,6 +28,7 @@ pub const INJECTED: &[Injected] = &[Injected {
     key: None,
     name: "getParts",
     only_function: false,
+    collections: false,
 }];
 
 /// `resolveUserMessageVariant(message)`.

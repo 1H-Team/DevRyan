@@ -24,6 +24,7 @@ pub const INJECTED: &[Injected] = &[Injected {
     key: None,
     name: "isRecordedPlanMode",
     only_function: false,
+    collections: false,
 }];
 
 /// What one selector closes over.

@@ -73,6 +73,7 @@ pub const INJECTED: &[Injected] = &[
         key: None,
         name: "dispatch",
         only_function: false,
+        collections: false,
     },
     Injected {
         entry: "runSessionCreation",
@@ -81,6 +82,7 @@ pub const INJECTED: &[Injected] = &[
         key: Some("onDispatch"),
         name: "onDispatch",
         only_function: false,
+        collections: false,
     },
     Injected {
         entry: "runSessionCreation",
@@ -89,6 +91,7 @@ pub const INJECTED: &[Injected] = &[
         key: Some("onLateSuccess"),
         name: "onLateSuccess",
         only_function: false,
+        collections: false,
     },
 ];
 

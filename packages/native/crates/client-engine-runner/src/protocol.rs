@@ -456,10 +456,11 @@ impl Runner {
         // exactly the injected ports it takes (each a function at a key of an argument, no other flag; a store
         // family's `updater` and `subscriber` ports besides, as replay.mjs familyDescriptor declares them), exactly the
         // store it keeps, exactly the module state it keeps.
-        type Item = (String, Option<String>, i64, Option<String>, String, bool, bool);
+        // The last flag: `collections` (package C30), an injected object whose Maps and Sets of functions are ports.
+        type Item = (String, Option<String>, i64, Option<String>, String, bool, bool, bool);
         let mut injected: Vec<Item> = Vec::new();
         for item in descriptor.get("injected").and_then(Json::as_array).unwrap_or_default() {
-            let known = matches!(item, Json::Object(members) if members.iter().all(|(key, _)| ["entry", "member", "arg", "key", "name", "reason", "onlyFunction", "perStep"].contains(&String::from_utf16_lossy(key).as_str())));
+            let known = matches!(item, Json::Object(members) if members.iter().all(|(key, _)| ["entry", "member", "arg", "key", "name", "reason", "onlyFunction", "perStep", "collections"].contains(&String::from_utf16_lossy(key).as_str())));
             match (item.text("entry"), item.integer("arg"), item.text("name")) {
                 (Some(entry), Some(arg), Some(port)) if known => injected.push((
                     entry,
@@ -469,6 +470,8 @@ impl Runner {
                     port,
                     item.get("onlyFunction").is_some_and(Json::is_true),
                     item.get("perStep").is_some_and(Json::is_true),
+                    // The planted difference: the port map's `collections` on an injected item is not checked.
+                    item.get("collections").is_some_and(Json::is_true) && !plant::on("runner-injected-collections-unchecked"),
                 )),
                 _ => {
                     return fail(format!(
@@ -489,13 +492,14 @@ impl Runner {
                     item.name.to_owned(),
                     item.only_function,
                     false,
+                    item.collections && !plant::on("runner-injected-collections-unchecked"),
                 )
             })
             .collect();
         if let Some(store) = family.store {
-            wanted_injected.push((format!("{store}.setState"), None, 0, None, "updater".into(), true, false));
-            wanted_injected.push((format!("{store}.subscribe"), None, 0, None, "subscriber".into(), true, true));
-            wanted_injected.push((format!("{store}.subscribe"), None, 1, None, "subscriber.listener".into(), true, true));
+            wanted_injected.push((format!("{store}.setState"), None, 0, None, "updater".into(), true, false, false));
+            wanted_injected.push((format!("{store}.subscribe"), None, 0, None, "subscriber".into(), true, true, false));
+            wanted_injected.push((format!("{store}.subscribe"), None, 1, None, "subscriber.listener".into(), true, true, false));
         }
         wanted_injected.sort();
         injected.sort();

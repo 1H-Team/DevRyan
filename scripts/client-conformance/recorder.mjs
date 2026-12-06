@@ -1921,7 +1921,8 @@ function injectPorts(family, spec, args) {
     const arg = out[item.arg];
     if (arg === null || (typeof arg !== 'object' && typeof arg !== 'function')) continue;
     if (item.onlyFunction && item.key === undefined && typeof arg !== 'function') continue;
-    const options = { wrapAnswers: item.wrapAnswers === true, plainAnswers: item.plainAnswers === true };
+    // An injected item listed with `collections` (package C30) answers its Maps and Sets of functions as ports too.
+    const options = { wrapAnswers: item.wrapAnswers === true, plainAnswers: item.plainAnswers === true, collections: item.collections === true };
     if (item.key === undefined) { out[item.arg] = typeof arg === 'function' ? portFunction(item.name, arg, options) : portObject(item.name, arg, options); continue; }
     const inner = guard('inject', () => { const descriptor = getOwnPropertyDescriptor(arg, item.key); return descriptor && hasOwn(descriptor, 'value') ? descriptor.value : undefined; });
     if (inner === null || (typeof inner !== 'object' && typeof inner !== 'function')) continue;

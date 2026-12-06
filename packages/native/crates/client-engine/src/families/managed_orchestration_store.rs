@@ -69,6 +69,7 @@ const fn injected(key: Option<&'static str>, member: Option<&'static str>, name:
         key,
         name,
         only_function,
+        collections: false,
     }
 }
 

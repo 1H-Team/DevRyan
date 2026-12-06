@@ -65,6 +65,7 @@ pub const INJECTED: &[Injected] = &[Injected {
     key: None,
     name: "childStores",
     only_function: false,
+    collections: false,
 }];
 
 /// The prototype's methods (its private ones too: they are on the prototype at run time).

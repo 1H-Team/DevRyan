@@ -33,6 +33,7 @@ pub const INJECTED: &[Injected] = &[
         key: None,
         name: "cleanup",
         only_function: false,
+        collections: false,
     },
     Injected {
         entry: "createRestartSafeOwnershipCleanup",
@@ -41,6 +42,7 @@ pub const INJECTED: &[Injected] = &[
         key: None,
         name: "schedule",
         only_function: false,
+        collections: false,
     },
 ];
 

@@ -583,11 +583,14 @@ fn an_injected_callback_is_a_port_of_its_step_and_the_descriptor_must_name_exact
     let fewer = r#"[{"entry":"applyDirectoryEvent","arg":2,"key":"onRefresh","name":"onRefresh"}]"#;
     let flagged = REDUCER_INJECTED.replacen(r#""name":"onRefresh"}"#, r#""name":"onRefresh","wrapAnswers":true}"#, 1);
     let only_function = REDUCER_INJECTED.replacen(r#""name":"onRefresh"}"#, r#""name":"onRefresh","onlyFunction":true}"#, 1);
+    // Package C30: an injected item listed with `collections` the Rust port does not take is a disagreement too.
+    let collections = REDUCER_INJECTED.replacen(r#""name":"onRefresh"}"#, r#""name":"onRefresh","collections":true}"#, 1);
     for (injected, why) in [
         ("[]", "injected ports"),
         (fewer, "injected ports"),
         (flagged.as_str(), "other flags"),
         (only_function.as_str(), "injected ports"),
+        (collections.as_str(), "injected ports"),
     ] {
         let lines = run(&[&open_reducer(injected)]);
         let refused = answer(&lines[0]);

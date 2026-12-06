@@ -113,8 +113,9 @@ export function familyDescriptor(portMap, name) {
     { entry: `${family.store}.subscribe`, arg: 1, name: 'subscriber.listener', perStep: true, onlyFunction: true },
   ] : [];
   // `onlyFunction`: the argument is a port only when it is a function (a partial state is data); an object handed in
-  // at any other injected position is a port object (package C0f).
-  const injected = [...(family.injected ?? []).map((item) => ({ entry: item.entry, ...(item.member !== undefined ? { member: item.member } : {}), arg: item.arg, ...(item.key !== undefined ? { key: item.key } : {}), name: item.name, ...(item.onlyFunction ? { onlyFunction: true } : {}) })), ...storePorts];
+  // at any other injected position is a port object (package C0f). `collections` (package C30): its Maps and Sets of
+  // functions are ports too, which the Rust runner checks against its port.
+  const injected = [...(family.injected ?? []).map((item) => ({ entry: item.entry, ...(item.member !== undefined ? { member: item.member } : {}), arg: item.arg, ...(item.key !== undefined ? { key: item.key } : {}), name: item.name, ...(item.onlyFunction ? { onlyFunction: true } : {}), ...(item.collections ? { collections: true } : {}) })), ...storePorts];
   // A per-step port (a store's subscriber) is named by the step that hands it in: `<name>@<n>`.
   const portNamePattern = (item) => (item.perStep ? `${item.name}@` : item.name);
   return {

@@ -37,6 +37,7 @@ pub const INJECTED: &[Injected] = &[Injected {
     key: None,
     name: "getMessages",
     only_function: false,
+    collections: false,
 }];
 
 pub fn call(ctx: &mut Ctx<'_>, export: &str, args: &[Value]) -> Option<Js> {

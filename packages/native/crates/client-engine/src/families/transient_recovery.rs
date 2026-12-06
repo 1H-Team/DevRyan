@@ -24,6 +24,7 @@ const fn parts_reader(entry: &'static str) -> Injected {
         key: Some("getParts"),
         name: "getParts",
         only_function: false,
+        collections: false,
     }
 }
 

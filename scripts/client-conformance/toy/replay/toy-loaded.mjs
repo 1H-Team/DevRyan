@@ -152,3 +152,14 @@ export function totalOf() {
   for (const store of childStores().children.values()) total += store.getState().count;
   return total;
 }
+
+/**
+ * Sums the counts of the stores the caller's refs hold in a Map (package C30), as session actions read the child store
+ * manager handed to setActionRefs: the injected item lists `collections`, so each entry is a port object and its
+ * getState a port call.
+ */
+export function storesVia(refs) {
+  let total = 0;
+  for (const [directory, store] of refs.children) total += directory.length * store.getState().count;
+  return total;
+}

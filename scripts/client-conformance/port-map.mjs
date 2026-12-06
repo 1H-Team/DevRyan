@@ -46,6 +46,10 @@
 //     // `member`: a method of what the entry handed out (`Manager#1.configure(...)`), at any depth;
 //     // `onlyFunction`: the argument is a port only when it is a function (setState's updater, not its partial);
 //     // `plainAnswers`: its answers are data, never port objects (an updater's next state carries functions)
+//     // `collections`: true on an injected item (package C30), as on a module port: what the object handed in holds or
+//     // answers that keeps a function inside a Map or a Set is a port too (`<name>.<key>[<index>]`), so what the engine
+//     // calls there is an effect with an answer (the child store manager handed to session actions' setActionRefs, its
+//     // stores by directory). Without it such a read flags the case `port-collection-code`. It needs a reason.
 //     // "wrapAnswers": true on a port or an injected item: what its calls resolve to is a port object too
 //     // when it has behaviour (an SDK stream's `{ items: <async iterator> }`), one microtask later
 //     "unorderedPorts": [{ "port": "...", "reason": "..." }],           // effect order not observable (waiver)
@@ -79,7 +83,7 @@ export const LOAD_GLOBALS = new Set(['window', 'process']);
 const ENTRY_KEYS = new Set(['export', 'draft', 'returns', 'namespace', 'reason']);
 const PORT_KEYS = new Set(['module', 'exports', 'wrapAnswers', 'atLoad', 'members', 'collections', 'reason']);
 const INLINE_KEYS = new Set(['export', 'reason']);
-const INJECTED_KEYS = new Set(['entry', 'member', 'arg', 'key', 'name', 'wrapAnswers', 'onlyFunction', 'plainAnswers', 'reason']);
+const INJECTED_KEYS = new Set(['entry', 'member', 'arg', 'key', 'name', 'wrapAnswers', 'onlyFunction', 'plainAnswers', 'collections', 'reason']);
 const GLOBAL_PORTS = new Set(['fetch', 'WebSocket', 'EventSource', 'localStorage', 'sessionStorage', 'document', 'window', 'crypto', 'performance']);
 
 /**
@@ -211,6 +215,9 @@ export function loadPortMap(file, { root } = {}) {
       if (injected.onlyFunction !== undefined && injected.onlyFunction !== true) fail(file, `${where} injected ${injectedIndex}: onlyFunction must be true when given (an argument that is no function is passed as it is)`);
       if (!Number.isInteger(injected.arg) || typeof injected.name !== 'string') fail(file, `${where} injected ${injectedIndex}: arg and name are required`);
       if (injected.wrapAnswers !== undefined && typeof injected.wrapAnswers !== 'boolean') fail(file, `${where} injected ${injectedIndex}: wrapAnswers must be true or false`);
+      if (injected.collections !== undefined && injected.collections !== true) fail(file, `${where} injected ${injectedIndex}: collections must be true when given (its answers' Maps and Sets of functions are ports)`);
+      if (injected.collections === true && (typeof injected.reason !== 'string' || !injected.reason.trim())) fail(file, `${where} injected ${injectedIndex}: an injected port with collections needs a reason (what collection of functions it holds)`);
+      if (injected.collections === true && injected.plainAnswers === true) fail(file, `${where} injected ${injectedIndex}: collections and plainAnswers contradict each other (plain answers are never ports)`);
     }
     if (family.loadState !== undefined) {
       onlyKeys(file, `${where} loadState`, family.loadState, new Set(['reason']));

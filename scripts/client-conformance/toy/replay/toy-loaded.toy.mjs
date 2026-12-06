@@ -4,7 +4,7 @@
 // each case uses what it took.
 import { describe, expect, test } from 'bun:test';
 import { client, hostFailure, openStore, signal } from './toy-loaded-host.mjs';
-import { classify, copyState, countNow, finishVia, firstOf, homeNow, loadedGlobals, peerNow, startRead, totalOf, headerVia, labelVia, openVia, otherVia, recall, remember, saveVia, sizeVia } from './toy-loaded.mjs';
+import { classify, copyState, countNow, finishVia, firstOf, homeNow, loadedGlobals, peerNow, startRead, storesVia, totalOf, headerVia, labelVia, openVia, otherVia, recall, remember, saveVia, sizeVia } from './toy-loaded.mjs';
 import { boxHook, counterStore, makeBox } from './toy-store.mjs';
 
 describe('toy loaded', () => {
@@ -99,5 +99,10 @@ describe('toy loaded', () => {
 
   test('the stores a port answers in a Map are ports, and their getState calls effects with answers (package C23)', () => {
     expect(totalOf()).toBe(3);
+  });
+
+  test('the stores an injected object holds in a Map are ports, and their getState calls effects with answers (package C30)', () => {
+    const children = new Map([['/a', { getState: () => ({ count: 2 }) }], ['/bb', { getState: () => ({ count: 5 }) }]]);
+    expect(storesVia({ children })).toBe(19);
   });
 });
