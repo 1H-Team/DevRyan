@@ -91,9 +91,9 @@ test('on the reference, a principal other than the envelope\'s and an edge expec
     ] });
   const { recording, rows, pass } = await record(t, scenario, { name: 'toy', group: TOY_GROUPS.toy, table: TOY_TABLE });
   assert.deepEqual([...new Set(problemsOf(recording).map((line) => line.split(': ').slice(0, 2).join(': ')))], ['other-principal: envelope', 'said-edge: edge-expectation']);
-  // The other principal is a new object: its scope differs, its authorisation is not the edge's, and the store does not hold it.
+  // The other principal is a new object: its scope differs, its authorisation is not the edge's (the record carries null, which BH16 reads as a value), and the store does not hold it.
   const texts = problemsOf(recording).filter((line) => line.startsWith('other-principal: envelope')).join('\n');
-  for (const expected of [/saw principal .*toy-scope/, /does not confirm the envelope's authorizationActive/, /store does not hold the request's principal/]) assert.match(texts, expected);
+  for (const expected of [/saw principal .*toy-scope/, /saw authorizationActive null, the envelope says true/, /store does not hold the request's principal/]) assert.match(texts, expected);
   assert.deepEqual(rows.map((row) => [row.id, row.awaiting]), [['toy.reference-checks/other-principal', null], ['toy.reference-checks/said-edge', null], ['toy.reference-checks/plain', AWAITING]]);
   pass();
 });
