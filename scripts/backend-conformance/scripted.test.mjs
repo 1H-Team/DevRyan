@@ -239,14 +239,18 @@ describe('the group window (group-window.mjs)', () => {
 });
 
 describe('the pause step (pause.mjs)', () => {
-  test('a pause waits at least its time by the clock, and its duration is checked', async () => {
+  // Two tests, so each check runs whatever the other does: one real timer may fire a millisecond early by Date.now
+  // on Linux, so a pause that trusts one timer can fail pause-waits as well as pause-clock (CI on 574fe95a).
+  test('a pause waits again until a lagging clock says its time has passed', async () => {
     let clock = 0;
+    const lagging = () => { clock += 10; return clock; };
+    assert.ok(await pauseFor(30, lagging) >= 30, 'pause-clock: the clock decides, not one timer');
+  });
+
+  test('a pause waits at least its time by the clock, and its duration is checked', async () => {
     const real = Date.now();
     const waited = await pauseFor(40);
     assert.ok(waited >= 40 && Date.now() - real >= 40, `pause-waits: waited ${waited} ms of 40`);
-    // A clock that lags the timer: the pause waits again until the clock says the time has passed.
-    const lagging = () => { clock += 10; return clock; };
-    assert.ok(await pauseFor(30, lagging) >= 30, 'pause-clock: the clock decides, not one timer');
     assert.deepEqual(pauseProblems('step 1 (p)', 5000), [], 'pause-problems: 5000 ms is a pause');
     for (const ms of [0, -1, 2.5, PAUSE_MAX_MS + 1, '5000', undefined]) assert.equal(pauseProblems('step 1 (p)', ms).length, 1, `pause-problems: ${String(ms)} is refused`);
     assert.deepEqual(pauseProblems('step 1 (p)', PAUSE_MAX_MS), [], 'pause-problems: the longest pause is a pause');
