@@ -183,7 +183,7 @@ const FEATURE_ROUTES = Object.freeze({
     { registrar: 'registerSettingsUtilityRoutes', routes: 'the settings utility routes', digest: '2a12ac760744fb44', text: 'registerSettingsUtilityRoutes(app, { readCustomThemesFromDisk, });', groupReads: ['readCustomThemesFromDisk'] },
     { registrar: 'registerConfigApplyRoutes', routes: 'the config apply routes', digest: '63e9d91868057add', text: 'registerConfigApplyRoutes(app, { coordinator: configApplyCoordinator, markConfigChange, ca…' },
     { registrar: 'registerOpenCodeRoutes', routes: 'the OpenCode routes', digest: '3565cf7c6cca8688', text: 'registerOpenCodeRoutes(app, { openCodeClient, recordDiagnostic: routeDependencies.recordDi…', groupReads: ['markConfigChange', 'isExternalOpenCode'] },
-    { registrar: 'registerProjectIconRoutes', routes: 'the project icon routes', digest: '13944067baab9018', text: 'registerProjectIconRoutes(app, { fsPromises, path, crypto, devryanDataDir, projectIconStor…' },
+    { registrar: 'registerProjectIconRoutes', routes: 'the project icon routes', digest: '13944067baab9018', text: 'registerProjectIconRoutes(app, { fsPromises, path, crypto, devryanDataDir, projectIconStor…', groupReads: ['fsPromises', 'path', 'crypto', 'devryanDataDir', 'projectIconStore', 'sanitizeProjects', 'readSettingsFromDiskMigrated', 'persistSettings', 'createFsSearchRuntime', 'spawn', 'resolveGitBinaryForSpawn', 'resolveManagedProject'] },
     { registrar: 'registerScheduledTaskRoutes', routes: 'the scheduled task routes', digest: 'e50ddb0673378db9', text: 'registerScheduledTaskRoutes(app, { readSettingsFromDiskMigrated, sanitizeProjects, project…' },
     { registrar: 'registerReadonlyPluginRoutes', routes: 'the read-only plugin routes', digest: '423ee6dbb68f1b7f', text: 'registerReadonlyPluginRoutes(app, { resolveOptionalProjectDirectory, listPlugins: pluginRe…' },
     { registrar: 'registerConfigEntityRoutes', routes: 'the config entity routes', digest: '1aa62910ee82ecf1', text: 'registerConfigEntityRoutes(app, { readAgentModelCatalog: directory => openCodeClient.catal…' },
@@ -383,6 +383,8 @@ export const GROUP_TABLES = Object.freeze({
   // BH16: after the feature routes: the startup pipeline's run up to the group's call (the application table's slot);
   // the runtime and its dependencies come from application.js (pwa-static-seams.mjs).
   'pwa-static': Object.freeze([STARTUP_PIPELINE_TABLE]),
+  // BH17: a registrar call of the feature routes; its dependencies come from application.js (project-icons-seams.mjs).
+  'project-icons': featureRoutesTable('registerProjectIconRoutes'),
 });
 /** The tables of a group, in order after application.js's (one, or several when the group's call is nested). */
 export const groupTablesOf = (group) => (Object.hasOwn(GROUP_TABLES, group) ? [GROUP_TABLES[group]].flat() : []);
@@ -393,6 +395,7 @@ export const GROUP_SEAMS = Object.freeze({
   themes: async ({ serverRoot, readFile }) => (await import('./themes-seams.mjs')).seamDrift({ serverRoot, readFile }),
   'image-assets': async ({ serverRoot, readFile }) => (await import('./image-assets-seams.mjs')).seamDrift({ serverRoot, readFile }),
   'pwa-static': async ({ serverRoot, readFile }) => (await import('./pwa-static-seams.mjs')).seamDrift({ serverRoot, readFile }),
+  'project-icons': async ({ serverRoot, readFile }) => (await import('./project-icons-seams.mjs')).seamDrift({ serverRoot, readFile }),
 });
 
 /** The composed steps of a table, in order, each once. */

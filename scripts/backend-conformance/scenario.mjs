@@ -5,10 +5,13 @@
 // A scenario is a plain object made by defineScenario():
 //   { id, group, description,
 //     principals: { <name>: PRINCIPALS entry },  the principal envelopes it uses
-//     fixture(root, values, { home }),            builds the starting data root (no files from git), and the
+//     fixture(root, values, { home, shared }), builds the starting data root (no files from git), and the
 //                                                 arm's HOME when the group's files live there (BH12)
-//     steps(values) -> [step, ...],               the ordered steps; every value an arm will echo
+//     steps(values, { shared }) -> [step, ...],  the ordered steps; every value an arm will echo
 //                                                 or store comes from `values` (the registry)
+//     shared(dir) (optional, BH17): builds a folder the run shares between the scenario's arms at one path on each
+//                                                 (shared.mjs); fixture and steps get its path as `shared`, and
+//                                                 no arm may change it (rule shared, compare.mjs)
 //     umask (optional): the arms' umask for this scenario instead of 022 (arms.mjs)
 //     waivers: { <step id>: { outcome, reason, checks } } rows the scenario knows cannot be recorded on an
 //                                                 arm; `checks` names the problems the waiver covers, and a
@@ -234,6 +237,7 @@ export function defineScenario(scenario) {
   if (typeof scenario?.fixture !== 'function') problems.push('fixture must be a function of the data root');
   if (scenario?.umask !== undefined && !(Number.isInteger(scenario.umask) && scenario.umask >= 0 && scenario.umask <= 0o777)) problems.push('umask must be permission bits');
   if (typeof scenario?.steps !== 'function') problems.push('steps must be a function of the supplied values');
+  if (scenario?.shared !== undefined && typeof scenario.shared !== 'function') problems.push('shared must be a function of the folder it builds');
   if (!scenario?.principals || typeof scenario.principals !== 'object') problems.push('principals must name the envelopes the scenario uses');
   else for (const [name, principal] of Object.entries(scenario.principals)) if (PRINCIPALS[name] !== principal) problems.push(`principal ${name} is not a PRINCIPALS entry`);
   for (const [id, waiver] of Object.entries(scenario?.waivers ?? {})) {

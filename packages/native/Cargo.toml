@@ -2,7 +2,7 @@
 # ships in the app; packaging excludes the whole folder.
 [workspace]
 resolver = "3"
-members = ["crates/client-engine", "crates/client-engine-runner", "crates/config-text", "crates/front", "crates/js-layer", "crates/plans-store", "crates/route-common", "crates/route-global-agents-md", "crates/route-image-assets", "crates/route-magic-prompts", "crates/route-plans", "crates/route-pwa-static", "crates/route-session-folders", "crates/route-themes", "crates/scheduler-core", "crates/scheduler-policy"]
+members = ["crates/client-engine", "crates/client-engine-runner", "crates/config-text", "crates/front", "crates/js-layer", "crates/plans-store", "crates/route-common", "crates/route-global-agents-md", "crates/route-image-assets", "crates/route-magic-prompts", "crates/route-plans", "crates/route-project-icons", "crates/route-pwa-static", "crates/route-session-folders", "crates/route-themes", "crates/scheduler-core", "crates/scheduler-policy"]
 
 [workspace.package]
 edition = "2024"
@@ -26,6 +26,7 @@ devryan-js-layer = { path = "crates/js-layer" }
 devryan-plans-store = { path = "crates/plans-store" }
 devryan-route-image-assets = { path = "crates/route-image-assets" }
 devryan-route-plans = { path = "crates/route-plans" }
+devryan-route-pwa-static = { path = "crates/route-pwa-static" }
 devryan-scheduler-policy = { path = "crates/scheduler-policy" }
 
 [workspace.lints.rust]

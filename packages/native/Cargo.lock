@@ -105,6 +105,17 @@ dependencies = [
 ]
 
 [[package]]
+name = "devryan-route-project-icons"
+version = "0.1.0"
+dependencies = [
+ "devryan-config-text",
+ "devryan-js-layer",
+ "devryan-route-common",
+ "devryan-route-plans",
+ "devryan-route-pwa-static",
+]
+
+[[package]]
 name = "devryan-route-pwa-static"
 version = "0.1.0"
 dependencies = [

@@ -3,12 +3,17 @@
 // (stand-ins.mjs) and the comparer's rules `scripted` and D (compare.mjs), and BH16's group window
 // (group-window.mjs: a group's own mounts, its reach probes, the slot of a group composed after the feature
 // routes), pause step (pause.mjs), arm environment (arm-environment.mjs) and exchange reading (exchange-reading.mjs:
-// who answered, the envelope of a public principal, the final handler's stack page). It imports nothing but those
-// eight modules, so the planted-fault test (scripted-plants.full.test.mjs) can run a copy of the nine files alone.
+// who answered, the envelope of a public principal, the final handler's stack page), and BH17's shared folder
+// (shared.mjs) and rule shared (compare.mjs). It imports nothing but those nine modules and Node built-ins, so the
+// planted-fault test (scripted-plants.full.test.mjs) can run a copy of the ten files alone.
 // Each assertion message starts with the named check it proves.
 import assert from 'node:assert/strict';
+import fs from 'node:fs';
+import os from 'node:os';
+import path from 'node:path';
 import { describe, test } from 'node:test';
-import { compareRecordings } from './compare.mjs';
+import { allOf, compareRecordings } from './compare.mjs';
+import { sharedDigest, sharedFolder, sharedRecord } from './shared.mjs';
 import { firstOrder, probesOf, requestMethods, slottedEntries } from './group-window.mjs';
 import { createEventLog, createEventReader } from './hub-events.mjs';
 import { SCRIPTED_TRANSPORT_HEADERS, UNSCRIPTED_STATUS, canonicalOrder, scriptProblems, sequentialSchedule, startScriptedStub } from './scripted-stub.mjs';
@@ -343,5 +348,80 @@ describe('the exchange reading (exchange-reading.mjs)', () => {
     assert.equal(inGroupPackage('/r/node_modules/express/lib/response.js', ['serve-static', 'send']), false, 'group-package: express is not');
     assert.equal(inGroupPackage('/r/node_modules/sender/index.js', ['send']), false, 'group-package: a package is matched by its whole name');
     assert.equal(inGroupPackage(send, []), false, 'group-package: no group packages, nothing is the group\'s');
+  });
+});
+
+// ------------------------------------------------------------------ BH17: the shared folder and rule shared
+describe('the shared folder (shared.mjs) and rule shared (compare.mjs)', () => {
+  // A run of this test's own: a folder in the OS temp dir, removed by its exact path.
+  const withRun = (body) => {
+    const root = fs.mkdtempSync(path.join(os.tmpdir(), 'devryan-shared-self-test-'));
+    const run = {
+      pathOf: (relative) => path.join(root, relative),
+      makeDirectory: (relative) => { const dir = path.join(root, relative); fs.mkdirSync(dir, { recursive: true }); return dir; },
+    };
+    try { return body(run, root); } finally { fs.rmSync(root, { recursive: true, force: true }); }
+  };
+  test('built once per run and scenario, at one path for every arm; nothing for a scenario that shares nothing', () => withRun((run, root) => {
+    let builds = 0;
+    const scenario = { id: 'g.s', shared: (dir) => { builds += 1; fs.writeFileSync(path.join(dir, 'a.txt'), 'a'); } };
+    const first = sharedFolder({ run, scenario });
+    const second = sharedFolder({ run, scenario });
+    assert.equal(builds, 1, 'shared-once: the folder is built once in a run');
+    assert.equal(second.path, first.path, 'shared-once: every later arm gets the same path');
+    assert.equal(second.digest, first.digest, 'shared-once: and the digest it was built with');
+    assert.equal(first.path, path.join(root, 'shared', 'g.s'), 'shared-path: shared/<scenario id> in the run');
+    let none;
+    try { none = sharedFolder({ run, scenario: { id: 'g.t' } }); } catch (error) { none = error; }
+    assert.equal(none, null, 'shared-none: a scenario without shared() has no shared folder');
+  }));
+  test('the digest changes with any entry\'s name, bytes, mode, link target or anything deeper, and only then', () => withRun((run, root) => {
+    const dir = path.join(root, 'tree');
+    fs.mkdirSync(path.join(dir, 'sub'), { recursive: true });
+    fs.writeFileSync(path.join(dir, 'a.txt'), 'abc');
+    fs.writeFileSync(path.join(dir, 'sub', 'b.txt'), 'xyz');
+    fs.symlinkSync('a.txt', path.join(dir, 'link'));
+    const base = sharedDigest(dir);
+    assert.equal(sharedDigest(dir), base, 'shared-digest-stable: one tree, one digest');
+    const changed = (label, change, undo) => { change(); const after = sharedDigest(dir); undo(); assert.notEqual(after, base, label); assert.equal(sharedDigest(dir), base, `${label.split(':')[0]}: undone, the digest is back`); };
+    changed('shared-digest-bytes: one byte of a file, its size the same', () => fs.writeFileSync(path.join(dir, 'a.txt'), 'abd'), () => fs.writeFileSync(path.join(dir, 'a.txt'), 'abc'));
+    changed('shared-digest-mode: a file\'s mode', () => fs.chmodSync(path.join(dir, 'a.txt'), 0o600), () => fs.chmodSync(path.join(dir, 'a.txt'), fs.statSync(path.join(dir, 'sub', 'b.txt')).mode & 0o7777));
+    changed('shared-digest-names: a new empty file', () => fs.writeFileSync(path.join(dir, 'c.txt'), ''), () => fs.unlinkSync(path.join(dir, 'c.txt')));
+    changed('shared-digest-deep: a file in a folder below', () => fs.writeFileSync(path.join(dir, 'sub', 'b.txt'), 'xyw'), () => fs.writeFileSync(path.join(dir, 'sub', 'b.txt'), 'xyz'));
+    fs.writeFileSync(path.join(dir, 'locked'), 'x');
+    fs.chmodSync(path.join(dir, 'locked'), 0o000);
+    let locked;
+    try { locked = sharedDigest(dir); } catch (error) { locked = error; }
+    assert.equal(typeof locked, 'string', 'shared-digest-unreadable: a file the harness cannot read is digested by its error');
+    assert.notEqual(locked, base, 'shared-digest-unreadable: and it is part of the tree');
+    fs.unlinkSync(path.join(dir, 'locked'));
+    changed('shared-digest-link: a link\'s target', () => { fs.unlinkSync(path.join(dir, 'link')); fs.symlinkSync('sub', path.join(dir, 'link')); }, () => { fs.unlinkSync(path.join(dir, 'link')); fs.symlinkSync('a.txt', path.join(dir, 'link')); });
+  }));
+  test('a recording keeps the digest it was built with and the digest at its end', () => withRun((run) => {
+    const scenario = { id: 'g.s', shared: (dir) => { fs.writeFileSync(path.join(dir, 'a.txt'), 'a'); } };
+    const shared = sharedFolder({ run, scenario });
+    const unchanged = sharedRecord(shared);
+    assert.deepEqual(unchanged, { path: shared.path, before: shared.digest, after: shared.digest }, 'shared-record: unchanged, after is before');
+    fs.writeFileSync(path.join(shared.path, 'a.txt'), 'b');
+    const changed = sharedRecord(shared);
+    assert.notEqual(changed.after, changed.before, 'shared-record: a change shows at the end');
+    assert.equal(sharedRecord(null), null, 'shared-record: no folder, no record');
+  }));
+  test('rule shared: the same path on both sides, unchanged by either, present on both or neither', () => {
+    const compareShared = (left, right) => {
+      const reference = recording('reference', { port: 41000, root: '/r/data' });
+      const other = recording('candidate', { port: 52000, root: '/c/data', t: T + 5000 });
+      if (left) reference.shared = left;
+      if (right) other.shared = right;
+      return allOf(compareRecordings({ reference, other, mode: 'candidate', declarations: DECLARATIONS }), 'differences').filter((item) => item.rule === 'shared');
+    };
+    const record = { path: '/run/shared/g.s', before: 'd1', after: 'd1' };
+    assert.deepEqual(compareShared(null, null), [], 'shared-equal: no shared folder, nothing to compare');
+    assert.deepEqual(compareShared(record, { ...record }), [], 'shared-equal: one path, unchanged on both sides');
+    assert.ok(compareShared(record, { ...record, path: '/run/shared/g.t' }).some((item) => item.location === 'path'), 'shared-path: another path differs');
+    assert.ok(compareShared(record, { ...record, after: 'd2' }).some((item) => item.location === 'other changed it'), 'shared-changed: a candidate that changed it differs');
+    assert.ok(compareShared({ ...record, after: 'd2' }, record).some((item) => item.location === 'reference changed it'), 'shared-changed: a reference that changed it differs');
+    assert.ok(compareShared(record, null).some((item) => item.location === 'presence'), 'shared-presence: a side without it differs');
+    assert.ok(compareShared(null, record).some((item) => item.location === 'presence'), 'shared-presence: either side');
   });
 });

@@ -42,6 +42,7 @@ import { forgetRecord, keepRecord, killRecorded, processFacts, recordFor } from 
 import { openExchange, sseItems } from './http-exchange.mjs';
 import { readRecords } from './arms.mjs';
 import { createObservation } from './observe.mjs';
+import { sharedRecord } from './shared.mjs';
 import { pauseFor } from './pause.mjs';
 import { ENVELOPE_FIELDS, envelopeProblems, exchangeKind, stackPage } from './exchange-reading.mjs';
 import { HARNESS_HEADERS, PRINCIPALS, bodyBytes, ScenarioError, createSuppliedValues, envelopeFor, validateSteps } from './scenario.mjs';
@@ -877,7 +878,7 @@ async function quiesceStep(ctx, result) {
  * step's record and problems, the processes, the trace. The arm is stopped at
  * the end whatever happened.
  */
-export async function runScenario({ scenario, arm, run, label, limits = DRIVER_LIMITS, hooks = {} }) {
+export async function runScenario({ scenario, arm, run, label, limits = DRIVER_LIMITS, hooks = {}, shared = null }) {
   const ctx = newContext({ scenario, arm, run, label, limits: { ...DRIVER_LIMITS, ...limits }, hooks });
   const recording = { scenario: scenario.id, group: scenario.group, arm: { role: arm.role, label }, startedAt: Date.now(), steps: [], problems: [], trace: ctx.trace };
   ctx.values = createSuppliedValues(`scenario ${scenario.id}`);
@@ -888,10 +889,11 @@ export async function runScenario({ scenario, arm, run, label, limits = DRIVER_L
   ctx.armValues.path('home', ctx.home);
   recording.mtimeGranularityMs = mtimeGranularity(ctx);
   // The fixture registers what it writes (an arm may echo it), so it runs before the registry is closed.
-  await scenario.fixture(ctx.dataRoot, ctx.values, { home: ctx.home });
+  // A folder the scenario shares between its arms (BH17, shared.mjs): the same path on every arm, read only.
+  await scenario.fixture(ctx.dataRoot, ctx.values, { home: ctx.home, shared: shared?.path ?? null });
   // The principals' own request headers are supplied values too (an arm may echo a forwarded address).
   for (const [name, principal] of Object.entries(scenario.principals)) for (const [header, value] of principal.headers) ctx.values.text(`principal.${name}.${header.toLowerCase()}`, value);
-  const steps = validateSteps(scenario, scenario.steps(ctx.values));
+  const steps = validateSteps(scenario, scenario.steps(ctx.values, { shared: shared?.path ?? null }));
   // A scenario's script (BH10, scripted-stub.mjs): what its scripted stubs answer, step by step.
   const scripts = typeof scenario.scripted === 'function' ? scenario.scripted(ctx.values) : null;
   if (scripts) { const found = scriptProblems(scripts, steps); if (found.length) throw new ScenarioError(scenario.id, found); }
@@ -936,6 +938,7 @@ export async function runScenario({ scenario, arm, run, label, limits = DRIVER_L
     await recheck(ctx);
   } finally {
     await finishRecording(ctx, recording);
+    if (shared) recording.shared = sharedRecord(shared);
   }
   return recording;
 }

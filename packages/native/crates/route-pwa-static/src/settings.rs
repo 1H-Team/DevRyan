@@ -81,18 +81,23 @@ fn as_settings(current: &Value) -> Value {
     }
 }
 
-fn str_value(text: &JsStr) -> Value {
+pub(crate) fn str_value(text: &JsStr) -> Value {
     Value::String(text.clone())
 }
 
 /// `normalizePwaAppName(value, fallback)`: trimmed, runs of white space as one space, at most 64 code units.
 pub fn normalize_pwa_app_name(value: &Value, fallback: &str) -> JsStr {
-    let Value::String(text) = value else { return JsStr::from(fallback) };
+    pwa_app_name(value, plant::on(Plant::NameWhiteSpaceKept)).unwrap_or_else(|| JsStr::from(fallback))
+}
+
+/// `normalizePwaAppName(value, fallback)`, `None` where it gives the fallback (`white_space_kept`: the planted change).
+pub(crate) fn pwa_app_name(value: &Value, white_space_kept: bool) -> Option<JsStr> {
+    let Value::String(text) = value else { return None };
     let trimmed = devryan_config_text::js::trim(text.units());
     let mut collapsed: Vec<u16> = Vec::with_capacity(trimmed.len());
     let mut in_run = false;
     for unit in trimmed {
-        if jsx::is_js_space(*unit) && !plant::on(Plant::NameWhiteSpaceKept) {
+        if jsx::is_js_space(*unit) && !white_space_kept {
             if !in_run {
                 collapsed.push(u16::from(b' '));
             }
@@ -103,10 +108,10 @@ pub fn normalize_pwa_app_name(value: &Value, fallback: &str) -> JsStr {
         }
     }
     if collapsed.is_empty() {
-        return JsStr::from(fallback);
+        return None;
     }
     collapsed.truncate(PWA_APP_NAME_MAX_LENGTH);
-    JsStr::from_units(collapsed)
+    Some(JsStr::from_units(collapsed))
 }
 
 /// `normalizePwaOrientation(value, fallback)`.
@@ -152,12 +157,12 @@ fn dedupe(values: Vec<JsStr>) -> Vec<JsStr> {
     out
 }
 
-fn string_array(values: &[JsStr]) -> Value {
+pub(crate) fn string_array(values: &[JsStr]) -> Value {
     Value::Array(values.iter().map(str_value).collect())
 }
 
 /// `normalizeStringArray(input)`: the non-empty strings, each once.
-fn normalize_string_array(input: &Value) -> Vec<JsStr> {
+pub fn normalize_string_array(input: &Value) -> Vec<JsStr> {
     let Value::Array(items) = input else { return Vec::new() };
     dedupe(items.iter().filter_map(jsv::as_str).filter(|text| !text.is_empty()).cloned().collect())
 }
@@ -175,6 +180,8 @@ pub struct Settings {
     icons: IconStore,
     /// Whether the stale temporary sweep and the orphan recovery have run in this process.
     once: Mutex<(bool, bool)>,
+    /// `persistSettingsLock`: one `persistSettings` at a time in this process.
+    persist_lock: Mutex<()>,
 }
 
 impl Settings {
@@ -185,7 +192,14 @@ impl Settings {
             projects_root: pathjs::join(&[data_root, &units("projects")]),
             icons: IconStore::new(data_root),
             once: Mutex::new((false, false)),
+            persist_lock: Mutex::new(()),
         }
+    }
+
+    /// The project icon store the migrations use (one store, one lock: the routes of the project-icons candidate
+    /// call it too, as the server hands both the same `projectIconStore`).
+    pub fn icons(&self) -> &IconStore {
+        &self.icons
     }
 
     /// The runtime HOME (`os.homedir()`).
@@ -212,7 +226,7 @@ impl Settings {
     }
 
     /// `normalizePathForPersistence(value)` of a string (posix: no separator rewrite).
-    fn normalize_path_for_persistence(&self, value: &JsStr) -> JsStr {
+    pub fn normalize_path_for_persistence(&self, value: &JsStr) -> JsStr {
         jsx::trim(&self.normalize_directory_path(value))
     }
 
@@ -362,7 +376,7 @@ impl Settings {
     // ------------------------------------------------------------------ settings helpers
 
     /// settings-helpers.js `mergePersistedSettings(current, changes)`.
-    fn merge_persisted_settings(current: &Value, changes: &Value) -> Value {
+    pub fn merge_persisted_settings(current: &Value, changes: &Value) -> Value {
         let base_approved: &[Value] = match (get(changes, "approvedDirectories"), get(current, "approvedDirectories")) {
             (Value::Array(items), _) | (_, Value::Array(items)) => items,
             _ => &[],
@@ -710,7 +724,7 @@ impl Settings {
     fn read_json_file(path: &[u16]) -> fsx::Result<Option<Value>> {
         let raw = match fsx::read(path) {
             Ok(raw) => raw,
-            Err(Failure { enoent: true }) => return Ok(None),
+            Err(Failure { enoent: true, .. }) => return Ok(None),
             Err(failure) => return Err(failure),
         };
         let parsed = jsv::parse(&raw).ok_or(THROWN)?;
@@ -742,7 +756,7 @@ impl Settings {
             fsx::rm_recursive(from)
         })();
         match moved {
-            Err(Failure { enoent: true }) => Ok(()),
+            Err(Failure { enoent: true, .. }) => Ok(()),
             other => other,
         }
     }
@@ -773,8 +787,9 @@ impl Settings {
         fsx::rm_force(&old_config_path)
     }
 
-    /// `migrateSettingsToDeterministicProjectIds(current)` (icons migrated too).
-    fn migrate_deterministic_ids(&self, current: &Value) -> fsx::Result<Step> {
+    /// `migrateSettingsToDeterministicProjectIds(current, { migrateIcons })`: the icon store's `migrateProjectId` runs
+    /// only with `migrate_icons` (the read path; `persistSettings` passes `false`).
+    fn migrate_deterministic_ids(&self, current: &Value, migrate_icons: bool) -> fsx::Result<Step> {
         let settings = as_settings(current);
         let projects = self.sanitize_projects(get(&settings, "projects")).unwrap_or_default();
         if projects.is_empty() {
@@ -799,10 +814,16 @@ impl Settings {
             if next_id != id {
                 changed = true;
                 self.migrate_project_storage(&id, &next_id, get(project, "path"))?;
-                let path = jsv::as_str(get(project, "path")).cloned().unwrap_or_default();
-                self.icons.migrate_project_id(&id, &next_id, &path)?;
+                if migrate_icons {
+                    let path = jsv::as_str(get(project, "path")).cloned().unwrap_or_default();
+                    self.icons.migrate_project_id(&id, &next_id, &path)?;
+                }
             }
-            next_projects.push(crate::icons::with_member(project, "id", str_value(&next_id)));
+            next_projects.push(if next_id == id {
+                project.clone()
+            } else {
+                crate::icons::with_member(project, "id", str_value(&next_id))
+            });
         }
         let recover = {
             let mut once = self.once.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
@@ -842,7 +863,7 @@ impl Settings {
     fn recover_orphans(&self, canonical: &[Value]) -> fsx::Result<()> {
         let entries = match fsx::read_dir(&self.projects_root) {
             Ok(entries) => entries,
-            Err(Failure { enoent: true }) => return Ok(()),
+            Err(Failure { enoent: true, .. }) => return Ok(()),
             Err(failure) => return Err(failure),
         };
         let canonical_ids: Vec<&Value> = canonical.iter().map(|project| get(project, "id")).collect();
@@ -962,7 +983,7 @@ impl Settings {
         let m6 = Self::migrate_named_tunnel_keys(&m5.settings);
         let m7 = Self::migrate_wide_chat(&m6.settings);
         let m8 = self.normalize_settings_paths(&m7.settings);
-        let m9 = self.migrate_deterministic_ids(&m8.settings)?;
+        let m9 = self.migrate_deterministic_ids(&m8.settings, true)?;
         let projects = match get(&m9.settings, "projects") {
             value if jsv::truthy(value) => value.clone(),
             _ => Value::Array(Vec::new()),
@@ -990,7 +1011,72 @@ impl Settings {
         }
         Ok(settings)
     }
+
+    /// `persistSettings(changes)`: the changes sanitized and merged over the settings file, the paths normalized, the
+    /// project ids made deterministic (icons not migrated), the active project fixed up, the file written and the
+    /// settings answered as `formatSettingsResponse` gives them. One call at a time in this process
+    /// (`persistSettingsLock`); `Err` where the runtime's promise rejects, with the thrown error's message.
+    pub fn persist_settings(&self, changes: &Value) -> fsx::Result<Value> {
+        let _held = self.persist_lock.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+        let current = self.read_from_disk();
+        let sanitized = self.sanitize_settings_update(changes)?;
+        let mut next = Self::merge_persisted_settings(&current, &sanitized);
+        let normalized = self.normalize_settings_paths(&next);
+        if normalized.changed {
+            next = normalized.settings;
+        }
+        let migrated = self.migrate_deterministic_ids(&next, false)?;
+        if migrated.changed {
+            next = migrated.settings;
+        }
+        let first_id = match get(&next, "projects") {
+            Value::Array(projects) if !projects.is_empty() => {
+                let active_id = jsv::as_str(get(&next, "activeProjectId")).cloned().unwrap_or_default();
+                let active = projects.iter().any(|project| jsv::as_str(get(project, "id")) == Some(&active_id));
+                (!active).then(|| get(&projects[0], "id").clone())
+            }
+            _ if jsv::truthy(get(&next, "activeProjectId")) => Some(Value::Undefined),
+            _ => None,
+        };
+        if let Some(active) = first_id {
+            next = crate::icons::with_member(&next, "activeProjectId", active);
+        }
+        if jsx::has_own(&sanitized, "managedRemoteTunnelPresets") {
+            return Err(Failure::thrown(OFF_PATH_SYNC));
+        }
+        let tokens = get(&sanitized, "managedRemoteTunnelPresetTokens");
+        if jsx::has_own(&sanitized, "managedRemoteTunnelPresetTokens") && jsv::truthy(tokens) {
+            let presets = get(&next, "managedRemoteTunnelPresets");
+            let entries: &[Value] = match presets {
+                Value::Array(entries) => entries,
+                value if jsv::truthy(value) => {
+                    return Err(Failure::thrown("(next.managedRemoteTunnelPresets || []).map is not a function"));
+                }
+                _ => &[],
+            };
+            if let Some(entry) = entries.iter().find(|entry| jsv::is_nullish(entry)) {
+                let kind = if matches!(entry, Value::Null) { "null" } else { "undefined" };
+                return Err(Failure::thrown(format!("Cannot read properties of {kind} (reading 'id')")));
+            }
+            // `presetsById.get(presetId)`: an entry whose `id` is that string (only an object has one).
+            let matched = tokens.as_object().is_some_and(|tokens| {
+                tokens.iter().any(|(preset_id, token)| {
+                    jsv::as_str(token).is_some_and(|token| !jsv::is_blank(token))
+                        && entries.iter().any(|entry| jsv::as_str(get(entry, "id")) == Some(&preset_id))
+                })
+            });
+            if matched {
+                return Err(Failure::thrown(OFF_PATH_UPSERT));
+            }
+        }
+        self.write_to_disk(&next)?;
+        self.format_settings_response(&next)
+    }
 }
+
+/// The composition's stand-ins for the managed tunnel config calls (never on the project icon routes' path).
+const OFF_PATH_SYNC: &str = "harness: syncManagedRemoteTunnelConfigWithPresets is off the project icon routes' path";
+const OFF_PATH_UPSERT: &str = "harness: upsertManagedRemoteTunnelToken is off the project icon routes' path";
 
 /// `normalizeIconBackground(value)`: a trimmed `#rgb` or `#rrggbb` in lower case.
 fn normalize_icon_background(value: &Value) -> Option<JsStr> {
@@ -1029,7 +1115,7 @@ fn normalize_notification_templates(value: &Value) -> (Value, bool) {
 }
 
 /// `normalizeManagedRemoteTunnelHostname(value)`: the URL's hostname in lower case, or undefined (`None`).
-fn tunnel_hostname(value: &Value) -> Option<JsStr> {
+pub(crate) fn tunnel_hostname(value: &Value) -> Option<JsStr> {
     let trimmed = jsx::trimmed(value);
     if trimmed.is_empty() {
         return None;
@@ -1070,7 +1156,7 @@ fn hostname_of(href: &str) -> String {
 }
 
 /// `normalizeManagedRemoteTunnelPresets(value)`.
-fn tunnel_presets(value: &Value) -> Value {
+pub(crate) fn tunnel_presets(value: &Value) -> Value {
     let Value::Array(entries) = value else { return Value::Undefined };
     let mut result: Vec<Value> = Vec::new();
     let mut seen_ids: Vec<JsStr> = Vec::new();
@@ -1104,7 +1190,7 @@ fn tunnel_presets(value: &Value) -> Value {
 }
 
 /// `normalizeManagedRemoteTunnelPresetTokens(value)`.
-fn tunnel_preset_tokens(value: &Value) -> Value {
+pub(crate) fn tunnel_preset_tokens(value: &Value) -> Value {
     let Value::Object(entries) = value else { return Value::Undefined };
     let mut result = JsObject::new();
     for (key, token) in entries.iter() {

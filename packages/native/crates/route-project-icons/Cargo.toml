@@ -1,0 +1,30 @@
+[package]
+name = "devryan-route-project-icons"
+version = "0.1.0"
+description = "The project-icons route group (GET, PUT and DELETE /api/projects/:projectId/icon, POST .../icon/discover) as a standalone candidate for the backend conformance harness (tests only; nothing calls it)"
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+publish.workspace = true
+
+[[bin]]
+name = "devryan-route-project-icons"
+path = "src/main.rs"
+
+[lib]
+path = "src/lib.rs"
+
+[features]
+# Test-only: `--plant <id>` switches on one planted behaviour change (src/plant.rs and the shared crate's), so the
+# harness can be shown to catch it. A build without the feature has no such option.
+plants = ["devryan-route-common/plants"]
+
+[dependencies]
+devryan-config-text.workspace = true
+devryan-js-layer.workspace = true
+devryan-route-common.workspace = true
+devryan-route-plans.workspace = true
+devryan-route-pwa-static.workspace = true
+
+[lints]
+workspace = true

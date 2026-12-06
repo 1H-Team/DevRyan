@@ -12,9 +12,21 @@ pub fn undefined() -> &'static Value {
     &UNDEFINED
 }
 
+/// Objects up to this many properties are looked up by a scan that compares the key in place; larger ones through
+/// the object's own map (which needs the key as a JavaScript string, one allocation).
+const SCANNED: usize = 32;
+
 /// `value?.[key]`: `undefined` unless `value` is an object (or an array, for an index) with that property.
 pub fn get<'a>(value: &'a Value, key: &str) -> &'a Value {
     match value {
+        // A key that does not start with a digit is never an array index, so it is among the named properties.
+        Value::Object(object) if object.len() <= SCANNED && !key.starts_with(|c: char| c.is_ascii_digit()) => object
+            .entries()
+            .find_map(|(name, value)| match name {
+                devryan_js_layer::js::Key::Named(name) if name.units().iter().copied().eq(key.encode_utf16()) => Some(value),
+                _ => None,
+            })
+            .unwrap_or(&UNDEFINED),
         Value::Object(object) => object.get_str(key).unwrap_or(&UNDEFINED),
         Value::Array(items) => match key {
             "length" => &UNDEFINED,
@@ -178,6 +190,26 @@ pub fn encode_uri_component(value: &JsStr) -> Option<String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn reads_as_the_map_does_at_every_size() {
+        for size in [0, 1, SCANNED - 1, SCANNED, SCANNED + 1, 80] {
+            let mut object = JsObject::new();
+            for at in 0..size {
+                object.set(&format!("k{at}"), Value::Number(at as f64));
+            }
+            object.set("7", s("index"));
+            object.set("é😀", s("wide"));
+            let value = Value::Object(object.clone());
+            for key in ["k0", "k1", "k31", "k32", "k79", "k80", "7", "07", "é😀", "é", "", "missing"] {
+                let expected = object.get_str(key).unwrap_or(&UNDEFINED);
+                assert!(
+                    strict_eq(get(&value, key), expected) && std::mem::discriminant(get(&value, key)) == std::mem::discriminant(expected),
+                    "{size} {key}"
+                );
+            }
+        }
+    }
 
     #[test]
     fn reads_and_coercions() {

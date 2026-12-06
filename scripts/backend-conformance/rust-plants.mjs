@@ -30,6 +30,7 @@ import * as AM from './scenarios/global-agents-md.mjs';
 import * as TH from './scenarios/themes.mjs';
 import * as IA from './scenarios/image-assets.mjs';
 import * as PS from './scenarios/pwa-static.mjs';
+import * as PI from './scenarios/project-icons.mjs';
 import { SCENARIOS_BY_GROUP } from './scenario-rows.mjs';
 
 const RW = READS_AND_WRITES.id;
@@ -496,8 +497,82 @@ export const PWA_STATIC_PLANTS = Object.freeze([
   { id: 'gzip-first-member-only', scenario: PS_RQ, expect: 'by-design', why: 'no exchange of this group a candidate is sent carries a body (the first groups\' rows judge the shared inflater)' },
 ].map((plant) => ({ expect: 'caught', ...plant })));
 
+// BH17: the project-icons group's crate (devryan-route-project-icons) and the shared path's 14.
+const PI_R = PI.READS.id;
+const PI_W = PI.WRITES.id;
+const PI_D = PI.DISCOVER.id;
+const PI_RB = PI.ROLLBACK.id;
+const PI_RF = PI.REQUEST_FORMS.id;
+const PI_SYN = PI.BROKEN.find((scenario) => scenario.id === 'project-icons.manifest-syntax').id;
+/** A file of the icons folder as the comparer names its components. */
+const PI_FILE = (projectPath, extension) => `tree.project-icons/${PI.iconBase(PI.projectId(projectPath))}.${extension}`;
+const PI_MANIFEST = 'tree.project-icons/manifest.json.bytes';
+const PI_TWO_AT_ONCE = 'one step only sends two requests at once (writes/read-beside-delete: a read of one project beside a delete of another, whose answers and files are the same in either order), and no other request of the group is ever contended';
+export const PROJECT_ICONS_PLANTS = Object.freeze([
+  { id: 'routes-case-sensitive', scenario: PI_RF, step: 'get-letter-case', component: 'status', rule: 'bytes' },
+  { id: 'strict-trailing-slash', scenario: PI_RF, step: 'get-trailing-slash', component: 'status', rule: 'bytes' },
+  { id: 'param-undecoded', scenario: PI_RF, step: 'get-param-encoded', component: 'status', rule: 'bytes' },
+  { id: 'id-untrimmed', scenario: PI_R, step: 'spaced-id', component: 'status', rule: 'bytes' },
+  { id: 'error-message-generic', scenario: PI_SYN, step: 'put-truncated', component: 'body', rule: 'bytes' },
+  { id: 'metadata-mime-ignored', scenario: PI_R, step: 'jpg-meta', component: 'body', rule: 'bytes' },
+  { id: 'extension-mime-ignored', scenario: PI_R, step: 'by-extension', component: 'headers.content-type', rule: 'headers' },
+  { id: 'svg-without-charset', scenario: PI_R, step: 'svg', component: 'headers.content-type', rule: 'headers' },
+  { id: 'icon-cache-mutable', scenario: PI_R, step: 'png', component: 'headers.cache-control', rule: 'headers' },
+  { id: 'read-error-skipped', scenario: PI_R, step: 'eisdir', component: 'status', rule: 'bytes' },
+  { id: 'theme-array-last', scenario: PI_R, step: 'svg-theme-array', component: 'body', rule: 'bytes' },
+  { id: 'theme-unnormalized', scenario: PI_R, step: 'svg-dark-spelt', component: 'body', rule: 'bytes' },
+  { id: 'color-without-theme-ignored', scenario: PI_R, step: 'svg-color-3', component: 'body', rule: 'bytes' },
+  { id: 'color-untrimmed', scenario: PI_R, step: 'svg-color-4', component: 'body', rule: 'bytes' },
+  { id: 'color-five-digits', scenario: PI_R, step: 'svg-color-5', component: 'body', rule: 'bytes' },
+  { id: 'svg-tag-case-sensitive', scenario: PI_R, step: 'markup-svg-case', component: 'body', rule: 'bytes' },
+  { id: 'svg-word-boundary-dropped', scenario: PI_R, step: 'markup-svg-case', component: 'body', rule: 'bytes' },
+  { id: 'style-before-tag', scenario: PI_R, step: 'svg-light', component: 'body', rule: 'bytes' },
+  { id: 'svg-lossy-dropped', scenario: PI_R, step: 'markup-svg-bytes', component: 'body', rule: 'bytes' },
+  { id: 'data-url-case-sensitive', scenario: PI_W, step: 'jpg-spelt', component: 'status', rule: 'bytes' },
+  { id: 'data-url-untrimmed', scenario: PI_W, step: 'svg-replaces-png', component: 'status', rule: 'bytes' },
+  { id: 'unicode-blanks-refused', scenario: PI_W, step: 'base64-unicode-blanks', component: 'status', rule: 'bytes' },
+  { id: 'jpg-alias-dropped', scenario: PI_W, step: 'jpg-spelt', component: 'status', rule: 'bytes' },
+  { id: 'webp-accepted', scenario: PI_W, step: 'webp', component: 'status', rule: 'bytes' },
+  { id: 'base64-past-padding', scenario: PI_W, step: 'base64-padding-inside', component: `${PI_FILE('/usr/lib', 'png')}.bytes`, rule: 'bytes' },
+  { id: 'empty-accepted', scenario: PI_W, step: 'empty', component: 'status', rule: 'bytes' },
+  { id: 'size-limit-off-by-one', scenario: PI_W, step: 'at-limit', component: 'status', rule: 'bytes' },
+  { id: 'backup-skipped', scenario: PI_RB, step: 'get-existing-after', component: 'status', rule: 'bytes' },
+  { id: 'manifest-not-restored', scenario: PI_RB, step: 'put-first', component: PI_MANIFEST, rule: 'bytes' },
+  { id: 'superseded-kept', scenario: PI_W, step: 'svg-replaces-png', component: PI_FILE('/usr/bin', 'png'), rule: 'inode' },
+  { id: 'delete-manifest-kept', scenario: PI_W, step: 'delete', component: PI_MANIFEST, rule: 'bytes' },
+  { id: 'delete-files-kept', scenario: PI_W, step: 'delete', component: PI_FILE('/usr/bin', 'jpg'), rule: 'inode' },
+  { id: 'force-truthy', scenario: PI_D, step: 'custom-force-string', component: 'body', rule: 'bytes' },
+  { id: 'custom-skip-ignored', scenario: PI_D, step: 'custom-skipped', component: 'body', rule: 'bytes' },
+  { id: 'longest-path-first', scenario: PI_D, step: 'plain', component: 'body', rule: 'bytes' },
+  { id: 'jpeg-accepted', scenario: PI_D, step: 'jpeg', component: 'status', rule: 'bytes' },
+  { id: 'auto-source-as-custom', scenario: PI_D, step: 'plain', component: 'body', rule: 'bytes' },
+  { id: 'discovered-path-dropped', scenario: PI_D, step: 'plain', component: 'body', rule: 'bytes' },
+  { id: 'excluded-case-sensitive', scenario: PI_D, step: 'excluded', component: 'body', rule: 'bytes' },
+  { id: 'hidden-skipped', scenario: PI_D, step: 'hidden', component: 'status', rule: 'bytes' },
+  { id: 'links-followed', scenario: PI_D, step: 'link', component: 'body', rule: 'bytes' },
+  { id: 'rank-slice-skipped', scenario: PI_D, step: 'ranked', component: 'status', rule: 'bytes' },
+  { id: 'tie-by-code-units', scenario: PI_D, step: 'tie', component: 'body', rule: 'bytes' },
+  { id: 'json-error-without-line', scenario: PI_SYN, step: 'put-unterminated-string', component: 'body', rule: 'bytes' },
+  { id: 'json-error-whole-context', scenario: PI_SYN, step: 'put-bare-word-long', component: 'body', rule: 'bytes' },
+  // The shared path's 14.
+  { id: 'etag-dropped', scenario: PI_R, step: 'png', component: 'headers.etag', rule: 'headers' },
+  { id: 'head-with-body', scenario: PI_R, step: 'png-head', fault: 'response-trailing' },
+  { id: 'headers-reordered', scenario: PI_R, expect: 'by-design', why: ORDER },
+  { id: 'extra-header', scenario: PI_R, step: 'png', component: 'headers.x-powered-by', rule: 'headers' },
+  { id: 'content-type-no-charset', scenario: PI_R, step: 'svg', component: 'headers.content-type', rule: 'headers' },
+  { id: 'content-length-off-by-one', scenario: PI_R, step: 'png', fault: 'response-incomplete' },
+  { id: 'brotli-unsupported', scenario: PI_RF, step: 'put-br', component: 'status', rule: 'bytes' },
+  { id: 'envelope-echoed', scenario: PI_R, step: 'png', component: 'headers.x-devryan-harness-seq', rule: 'headers' },
+  { id: 'duplicate-key-first-wins', scenario: PI_RF, expect: 'by-design', why: 'the switch lives in the shared path\'s JSON readers; this group reads a JSON body with the ledger\'s JSON.parse (devryan-js-layer, through devryan-route-plans\'s reader), which the switch does not reach; the rows put-duplicate-key and discover-duplicate-key judge that parser\'s last-wins' },
+  { id: 'never-not-modified', scenario: PI_RF, step: 'get-fresh', component: 'status', rule: 'bytes' },
+  { id: 'tickets-at-body-end', scenario: PI_W, expect: 'by-design', why: PI_TWO_AT_ONCE },
+  { id: 'compressed-ticket-at-body-end', scenario: PI_W, expect: 'by-design', why: PI_TWO_AT_ONCE },
+  { id: 'accept-order', scenario: PI_W, expect: 'by-design', why: PI_TWO_AT_ONCE },
+  { id: 'gzip-first-member-only', scenario: PI_RF, expect: 'by-design', why: 'the group\'s gzip bodies (request-forms put-gzip and discover-gzip) are single gzip members, as every client sends them (the first groups\' rows judge the shared inflater on several members)' },
+].map((plant) => ({ expect: 'caught', ...plant })));
+
 /** Each group's plant table. */
-export const RUST_PLANTS_BY_GROUP = Object.freeze({ 'magic-prompts': RUST_PLANTS, 'session-folders': SESSION_FOLDERS_PLANTS, plans: PLANS_PLANTS, 'global-agents-md': AGENTS_MD_PLANTS, themes: THEMES_PLANTS, 'image-assets': IMAGE_ASSETS_PLANTS, 'pwa-static': PWA_STATIC_PLANTS });
+export const RUST_PLANTS_BY_GROUP = Object.freeze({ 'magic-prompts': RUST_PLANTS, 'session-folders': SESSION_FOLDERS_PLANTS, plans: PLANS_PLANTS, 'global-agents-md': AGENTS_MD_PLANTS, themes: THEMES_PLANTS, 'image-assets': IMAGE_ASSETS_PLANTS, 'pwa-static': PWA_STATIC_PLANTS, 'project-icons': PROJECT_ICONS_PLANTS });
 for (const [group, table] of Object.entries(RUST_PLANTS_BY_GROUP)) if (new Set(table.map((plant) => plant.id)).size !== table.length) throw new Error(`rust plants: an id of ${group} is given twice`);
 
 /** The rows a group's scenarios leave open, each with its one check (their waivers). */

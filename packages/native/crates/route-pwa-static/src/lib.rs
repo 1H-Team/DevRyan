@@ -7,8 +7,10 @@
 //!
 //! - `statics`: serve-static, send, `res.sendFile` and finalhandler; `mime`: send's content types; `date`:
 //!   `Date.parse` and `toUTCString`;
-//! - `settings`: `readSettingsFromDiskMigrated` with its migrations; `icons`: the project icon store; `fsx`: the
-//!   `fs.promises` calls they make; `jsx`: the JavaScript value operations they apply;
+//! - `settings`: `readSettingsFromDiskMigrated` with its migrations, and `persistSettings`; `settings_update`:
+//!   `sanitizeSettingsUpdate` and `formatSettingsResponse` (the write path, for the project-icons candidate);
+//!   `icons`: the project icon store; `fsx`: the `fs.promises` calls they make; `jsx`: the JavaScript value
+//!   operations they apply;
 //! - `directory`: `resolveProjectDirectory`; `client`: `sessions.list`;
 //! - `pathjs`: Node's posix `path` on JavaScript strings;
 //! - `group`: the layers and the manifest; `candidate`: the harness protocol; `plant`: the planted changes.
@@ -23,9 +25,11 @@ pub mod directory;
 pub mod fsx;
 pub mod group;
 pub mod icons;
+pub mod json_error;
 pub mod jsx;
 pub mod mime;
 pub mod pathjs;
 pub mod plant;
 pub mod settings;
+pub mod settings_update;
 pub mod statics;

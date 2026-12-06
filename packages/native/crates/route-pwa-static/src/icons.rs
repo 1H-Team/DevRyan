@@ -1,6 +1,10 @@
-//! The project icon store (packages/web/server/lib/opencode/project-icon-store.js) on the data folder, the two calls
-//! the settings migrations make: `migrateProjectId` and `reconcileProjects`. Its lock (`runExclusive`) orders calls
-//! that run one at a time here anyway.
+//! The project icon store (packages/web/server/lib/opencode/project-icon-store.js) on the data folder: the two calls
+//! the settings migrations make (`migrateProjectId`, `reconcileProjects`), and the pieces the project-icons candidate
+//! builds the routes' three on (`resolveIcon`, `replaceIcon`, `deleteIcon`: devryan-route-project-icons src/store.rs).
+//! Its lock (`runExclusive`, one promise chain) is a mutex each operation holds for its whole run
+//! ([`IconStore::exclusive`]).
+
+use std::sync::{Mutex, MutexGuard, PoisonError};
 
 use devryan_js_layer::js::{JsObject, JsStr, Value};
 use devryan_route_plans::jsv::{self, get, object};
@@ -19,7 +23,7 @@ const MIME_TO_EXTENSION: &[(&str, &str)] = &[
     ("image/x-icon", "ico"),
 ];
 
-fn extension_of(mime: &JsStr) -> Option<&'static str> {
+pub fn extension_of(mime: &JsStr) -> Option<&'static str> {
     MIME_TO_EXTENSION
         .iter()
         .find(|(name, _)| jsv::same(mime, name))
@@ -41,13 +45,13 @@ pub fn base_name(project_id: &[u16]) -> String {
 
 /// One normalized manifest entry.
 #[derive(Clone, Debug, PartialEq)]
-struct Entry {
-    project_id: JsStr,
-    project_path: JsStr,
-    mime: JsStr,
-    source: JsStr,
-    updated_at: f64,
-    file_name: JsStr,
+pub struct Entry {
+    pub project_id: JsStr,
+    pub project_path: JsStr,
+    pub mime: JsStr,
+    pub source: JsStr,
+    pub updated_at: f64,
+    pub file_name: JsStr,
 }
 
 impl Entry {
@@ -63,7 +67,7 @@ impl Entry {
     }
 
     /// `iconImageFromEntry(entry)`.
-    fn icon_image(&self) -> Value {
+    pub fn icon_image(&self) -> Value {
         object(vec![
             ("mime", Value::String(self.mime.clone())),
             ("updatedAt", Value::Number(self.updated_at)),
@@ -111,37 +115,72 @@ fn normalize_entry(entry: &Value) -> Option<Entry> {
 pub struct IconStore {
     directory: Vec<u16>,
     manifest_path: Vec<u16>,
+    /// `operationLock`: one store operation at a time.
+    lock: Mutex<()>,
 }
 
 impl IconStore {
     pub fn new(data_directory: &[u16]) -> Self {
         let directory = pathjs::join(&[data_directory, &units("project-icons")]);
         let manifest_path = pathjs::join(&[&directory, &units("manifest.json")]);
-        IconStore { directory, manifest_path }
+        IconStore {
+            directory,
+            manifest_path,
+            lock: Mutex::new(()),
+        }
     }
 
-    fn file(&self, name: &[u16]) -> Vec<u16> {
+    /// `runExclusive`: the store's lock, held for one operation.
+    pub fn exclusive(&self) -> MutexGuard<'_, ()> {
+        self.lock.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+
+    /// `candidatePaths(projectId)`: the icon file of every type, in the type table's order.
+    pub fn candidate_paths(&self, project_id: &[u16]) -> Vec<Vec<u16>> {
+        let base = base_name(project_id);
+        MIME_TO_EXTENSION
+            .iter()
+            .map(|(_, extension)| self.file(&units(&format!("{base}.{extension}"))))
+            .collect()
+    }
+
+    /// `path.join(iconsDirectory, name)`.
+    pub fn file(&self, name: &[u16]) -> Vec<u16> {
         pathjs::join(&[&self.directory, name])
     }
 
-    /// `readManifestUnlocked()`.
-    fn read_manifest(&self) -> fsx::Result<Vec<Entry>> {
-        let raw = match fsx::read(&self.manifest_path) {
-            Ok(raw) => raw,
-            Err(Failure { enoent: true }) => return Ok(Vec::new()),
-            Err(failure) => return Err(failure),
-        };
-        let parsed = jsv::parse(&raw).ok_or(THROWN)?;
-        let version_ok = jsv::number(get(&parsed, "version")) == Some(MANIFEST_VERSION) || plant::on(Plant::IconVersionIgnored);
-        let Value::Array(icons) = get(&parsed, "icons") else { return Err(THROWN) };
-        if !jsv::truthy(&parsed) || !version_ok {
-            return Err(THROWN);
-        }
-        icons.iter().map(|icon| normalize_entry(icon).ok_or(THROWN)).collect()
+    /// The icons folder (`<data folder>/project-icons`).
+    pub fn directory(&self) -> &[u16] {
+        &self.directory
     }
 
-    /// `writeManifestUnlocked(manifest)`: through a temporary file and a rename.
-    fn write_manifest(&self, icons: &[Entry]) -> fsx::Result<()> {
+    /// `readManifestUnlocked()` (the caller holds the lock).
+    pub fn read_manifest(&self) -> fsx::Result<Vec<Entry>> {
+        let raw = match fsx::read_worded(&self.manifest_path) {
+            Ok(raw) => raw,
+            Err(Failure { enoent: true, .. }) => return Ok(Vec::new()),
+            Err(failure) => return Err(failure),
+        };
+        // `readFile(path, 'utf8')` then `JSON.parse`: V8's SyntaxError message for a refused text.
+        let text: Vec<u16> = String::from_utf8_lossy(&raw).encode_utf16().collect();
+        if let Some(message) = crate::json_error::parse_error(&text) {
+            return Err(Failure::thrown(message));
+        }
+        let parsed = jsv::parse(&raw).ok_or(THROWN)?;
+        let invalid = || Failure::thrown("Project icon manifest is invalid");
+        let version_ok = jsv::number(get(&parsed, "version")) == Some(MANIFEST_VERSION) || plant::on(Plant::IconVersionIgnored);
+        let Value::Array(icons) = get(&parsed, "icons") else { return Err(invalid()) };
+        if !jsv::truthy(&parsed) || !version_ok {
+            return Err(invalid());
+        }
+        icons
+            .iter()
+            .map(|icon| normalize_entry(icon).ok_or_else(|| Failure::thrown("Project icon manifest contains an invalid entry")))
+            .collect()
+    }
+
+    /// `writeManifestUnlocked(manifest)`: through a temporary file and a rename (the caller holds the lock).
+    pub fn write_manifest(&self, icons: &[Entry]) -> fsx::Result<()> {
         fsx::mkdir_recursive(&self.directory)?;
         let manifest = object(vec![
             ("version", Value::Number(MANIFEST_VERSION)),
@@ -157,16 +196,17 @@ impl IconStore {
     }
 
     /// `pathExists(path)`: ENOENT is false, any other failure throws.
-    fn exists(path: &[u16]) -> fsx::Result<bool> {
+    pub fn exists(path: &[u16]) -> fsx::Result<bool> {
         match fsx::access(path) {
             Ok(()) => Ok(true),
-            Err(Failure { enoent: true }) => Ok(false),
+            Err(Failure { enoent: true, .. }) => Ok(false),
             Err(failure) => Err(failure),
         }
     }
 
     /// `migrateProjectId({ oldId, newId, projectPath })`.
     pub fn migrate_project_id(&self, old_id: &JsStr, new_id: &JsStr, project_path: &JsStr) -> fsx::Result<()> {
+        let _held = self.exclusive();
         if old_id.is_empty() || new_id.is_empty() || old_id == new_id {
             return Ok(());
         }
@@ -242,6 +282,7 @@ impl IconStore {
 
     /// `reconcileProjects(projects)`: the projects (changed or not) and whether they changed.
     pub fn reconcile_projects(&self, projects: &Value) -> fsx::Result<(Value, bool)> {
+        let _held = self.exclusive();
         let icons = self.read_manifest()?;
         let list = match projects {
             Value::Array(list) if !list.is_empty() && !icons.is_empty() => list,

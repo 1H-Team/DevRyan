@@ -28,16 +28,17 @@ import { CENSUS_ERRORS as AGENTS_MD_ERRORS, CENSUS_WAIVERS as AGENTS_MD_CENSUS, 
 import { CENSUS_ERRORS as THEMES_ERRORS, CENSUS_WAIVERS as THEMES_CENSUS, SCENARIOS as THEMES } from './scenarios/themes.mjs';
 import { CENSUS_ERRORS as IMAGE_ASSETS_ERRORS, CENSUS_WAIVERS as IMAGE_ASSETS_CENSUS, SCENARIOS as IMAGE_ASSETS } from './scenarios/image-assets.mjs';
 import { CENSUS_ERRORS as PWA_STATIC_ERRORS, CENSUS_WAIVERS as PWA_STATIC_CENSUS, SCENARIOS as PWA_STATIC } from './scenarios/pwa-static.mjs';
+import { CENSUS_ERRORS as PROJECT_ICONS_ERRORS, CENSUS_WAIVERS as PROJECT_ICONS_CENSUS, SCENARIOS as PROJECT_ICONS } from './scenarios/project-icons.mjs';
 
 /** How each `--candidate` name of a group becomes a command (RunRefused when it cannot be run, with how to make it runnable). */
 export const CANDIDATE_COMMANDS = Object.freeze(Object.fromEntries(RUST_GROUPS.map((group) => [group, Object.freeze({ rust: () => rustCandidateCommand({ group }) })])));
 
 /** The scenarios of each group the harness has scenarios for. */
-export const SCENARIOS_BY_GROUP = Object.freeze({ 'magic-prompts': MAGIC_PROMPTS, 'session-folders': SESSION_FOLDERS, plans: PLANS, 'global-agents-md': AGENTS_MD, themes: THEMES, 'image-assets': IMAGE_ASSETS, 'pwa-static': PWA_STATIC });
+export const SCENARIOS_BY_GROUP = Object.freeze({ 'magic-prompts': MAGIC_PROMPTS, 'session-folders': SESSION_FOLDERS, plans: PLANS, 'global-agents-md': AGENTS_MD, themes: THEMES, 'image-assets': IMAGE_ASSETS, 'pwa-static': PWA_STATIC, 'project-icons': PROJECT_ICONS });
 /** Each group's census waivers: items no scenario can exercise, each with why. */
-export const CENSUS_WAIVERS_BY_GROUP = Object.freeze({ 'magic-prompts': MAGIC_PROMPTS_CENSUS, 'session-folders': SESSION_FOLDERS_CENSUS, plans: PLANS_CENSUS, 'global-agents-md': AGENTS_MD_CENSUS, themes: THEMES_CENSUS, 'image-assets': IMAGE_ASSETS_CENSUS, 'pwa-static': PWA_STATIC_CENSUS });
+export const CENSUS_WAIVERS_BY_GROUP = Object.freeze({ 'magic-prompts': MAGIC_PROMPTS_CENSUS, 'session-folders': SESSION_FOLDERS_CENSUS, plans: PLANS_CENSUS, 'global-agents-md': AGENTS_MD_CENSUS, themes: THEMES_CENSUS, 'image-assets': IMAGE_ASSETS_CENSUS, 'pwa-static': PWA_STATIC_CENSUS, 'project-icons': PROJECT_ICONS_CENSUS });
 /** Each group's declared write errors: the errors a write call can meet in a data-root state (census `error` items). */
-export const CENSUS_ERRORS_BY_GROUP = Object.freeze({ 'magic-prompts': MAGIC_PROMPTS_ERRORS, 'session-folders': SESSION_FOLDERS_ERRORS, plans: PLANS_ERRORS, 'global-agents-md': AGENTS_MD_ERRORS, themes: THEMES_ERRORS, 'image-assets': IMAGE_ASSETS_ERRORS, 'pwa-static': PWA_STATIC_ERRORS });
+export const CENSUS_ERRORS_BY_GROUP = Object.freeze({ 'magic-prompts': MAGIC_PROMPTS_ERRORS, 'session-folders': SESSION_FOLDERS_ERRORS, plans: PLANS_ERRORS, 'global-agents-md': AGENTS_MD_ERRORS, themes: THEMES_ERRORS, 'image-assets': IMAGE_ASSETS_ERRORS, 'pwa-static': PWA_STATIC_ERRORS, 'project-icons': PROJECT_ICONS_ERRORS });
 
 /** The limit printed when --scenario chose some of the group's scenarios: the census needs all of them. */
 export const CENSUS_PARTIAL_LIMIT = Object.freeze({

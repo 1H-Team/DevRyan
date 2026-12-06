@@ -27,6 +27,7 @@ import { REFERENCE_EDGE_FILES, REFERENCE_EDGE_STARTUP_FILES, candidateArm, refer
 import { allOf, compareRecordings, dateLagOf, differenceLine } from './compare.mjs';
 import { CANDIDATE_FAULTS, UNRECORDABLE, recordingJson, runScenario } from './driver.mjs';
 import { GROUPS } from './groups.mjs';
+import { sharedFolder } from './shared.mjs';
 
 const HERE = path.dirname(fileURLToPath(import.meta.url));
 export const JS_CANDIDATE = path.join(HERE, 'js-candidate.mjs');
@@ -84,6 +85,16 @@ export const DECLARATIONS = Object.freeze({
     identifierKeys: Object.freeze([]),
     timeKeys: Object.freeze(['addedAt', 'lastOpenedAt']),
     effects: Object.freeze(['events']),
+  }),
+  // BH17: an icon's updatedAt is Date.now() in ms (the answer, the icon manifest and the settings file: rule W), as are
+  // the addedAt and lastOpenedAt the settings migrations give a project made from lastDirectory. Its temporary and
+  // backup files (`.tmp-<pid>-<ms>-<random>`, `.bak-…`) are renamed or removed within the exchange, failures included,
+  // and no scenario kills an arm between, so no rule T names them. It publishes nothing, calls nothing outside and
+  // starts no child (the favicon search's gitignore check is off).
+  'project-icons': Object.freeze({
+    identifierKeys: Object.freeze([]),
+    timeKeys: Object.freeze(['updatedAt', 'addedAt', 'lastOpenedAt']),
+    effects: Object.freeze([]),
   }),
 });
 export const declarationsFor = (name, group = GROUPS[name]) => ({ ...(DECLARATIONS[name] ?? {}), edgeFiles: [...REFERENCE_EDGE_FILES, ...(group?.edgeFiles ?? [])], startupFiles: [...REFERENCE_EDGE_STARTUP_FILES] });
@@ -195,9 +206,11 @@ export async function runClosure({ run, scenario, name, group, candidateCommand 
     ...(candidateCommand ? { candidate: () => candidateArm({ command: candidateCommand, label: label(candidateLabel), env, principals: JUDGED_PRINCIPALS }) } : {}),
   };
   const recordings = { ...given };
+  // A folder the scenario shares between its arms (BH17): built once per run, the same path for every arm.
+  const shared = sharedFolder({ run, scenario });
   await Promise.all(Object.entries(arms).filter(([key]) => !recordings[key]).map(async ([key, make]) => {
     const arm = make();
-    recordings[key] = await runScenario({ scenario, arm, run, label: arm.label, limits });
+    recordings[key] = await runScenario({ scenario, arm, run, label: arm.label, limits, shared });
     run.writeFile(`recordings/${scenario.id}/${path.basename(arm.label)}.json`, recordingJson(recordings[key]));
   }));
   const { rows, comparisons } = closureRows({ scenario, reference: recordings.reference, second: recordings.second, js: recordings.js, candidate: recordings.candidate ?? null, declarations: declarationsFor(name, group) });

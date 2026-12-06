@@ -1,7 +1,7 @@
 // Planted bugs in BH10's harness parts (full suite and CI only, by its name): each is an anchored,
-// exactly-once replacement in a copy of one of the seven files scripted.test.mjs imports (the scripted
-// stub, the hub event stream, the native stand-ins, the comparer, BH16's group window, pause step and arm
-// environment), run with a copy of that self-test in a
+// exactly-once replacement in a copy of one of the nine files scripted.test.mjs imports (the scripted
+// stub, the hub event stream, the native stand-ins, the comparer, BH16's group window, pause step, arm
+// environment and exchange reading, BH17's shared folder), run with a copy of that self-test in a
 // scratch directory of its own. The self-test must exit 1 for every plant with the plant's named check in
 // its failure output, and 0 for the unchanged copies. Workers at once: 2 (DEVRYAN_HARNESS_PLANT_WORKERS, 1 to 4).
 import assert from 'node:assert/strict';
@@ -14,7 +14,7 @@ import { onceFinished } from './child-finish.mjs';
 import { createBackendRun } from './run-scratch.mjs';
 
 const HERE = path.dirname(fileURLToPath(import.meta.url));
-const FILES = Object.freeze(['scripted-stub.mjs', 'hub-events.mjs', 'stand-ins.mjs', 'compare.mjs', 'group-window.mjs', 'pause.mjs', 'arm-environment.mjs', 'exchange-reading.mjs']);
+const FILES = Object.freeze(['scripted-stub.mjs', 'hub-events.mjs', 'stand-ins.mjs', 'compare.mjs', 'group-window.mjs', 'pause.mjs', 'arm-environment.mjs', 'exchange-reading.mjs', 'shared.mjs']);
 const SELF_TEST = 'scripted.test.mjs';
 const CHILD_MS = 120_000;
 
@@ -79,6 +79,20 @@ export const SCRIPTED_PLANTS = Object.freeze([
   { id: 'registration-first-layer', file: 'exchange-reading.mjs', find: 'layers.length > 0 ? layers[layers.length - 1]', replace: 'layers.length > 0 ? layers[0]', check: 'exchange-registration' },
   { id: 'package-first-segment', file: 'exchange-reading.mjs', find: 'String(file).lastIndexOf(marker)', replace: 'String(file).indexOf(marker)', check: 'group-package' },
   { id: 'package-by-prefix', file: 'exchange-reading.mjs', find: 'packages.includes(packageOfFile(file, sep))', replace: "packages.some((name) => String(packageOfFile(file, sep)).startsWith(name))", check: 'group-package' },
+  // BH17: the shared folder and rule shared.
+  { id: 'shared-rebuilt-per-arm', file: 'shared.mjs', find: '  if (fs.existsSync(existing)) return', replace: '  if (false) return', check: 'shared-once' },
+  { id: 'shared-folder-elsewhere', file: 'shared.mjs', find: "const relative = `shared/${scenario.id}`;", replace: "const relative = `shared/${scenario.id}-${process.hrtime.bigint()}`;", check: 'shared-once' },
+  { id: 'shared-for-every-scenario', file: 'shared.mjs', find: "  if (typeof scenario.shared !== 'function') return null;", replace: '', check: 'shared-none' },
+  { id: 'shared-digest-without-bytes', file: 'shared.mjs', find: "type === 'file' ? fileHash(full) :", replace: "type === 'file' ? '' :", check: 'shared-digest-bytes' },
+  { id: 'shared-digest-unreadable-throws', file: 'shared.mjs', find: "digest('hex'); } catch (error) { return `unreadable: ${error.code ?? error.message}`; }", replace: "digest('hex'); } catch (error) { throw error; }", check: 'shared-digest-unreadable' },
+  { id: 'shared-digest-without-mode', file: 'shared.mjs', find: 'stat.mode & 0o7777', replace: '0', check: 'shared-digest-mode' },
+  { id: 'shared-digest-shallow', file: 'shared.mjs', find: "      if (type === 'dir') walk(full, rel);", replace: '', check: 'shared-digest-deep' },
+  { id: 'shared-digest-without-link', file: 'shared.mjs', find: "type === 'link' ? fs.readlinkSync(full) : ''", replace: "''", check: 'shared-digest-link' },
+  { id: 'shared-record-trusts-build', file: 'shared.mjs', find: '  try { after = sharedDigest(shared.path); }', replace: '  try { after = shared.digest; }', check: 'shared-record' },
+  { id: 'shared-change-unchecked', file: 'compare.mjs', find: "    if (record.after !== record.before) ctx.differ('shared'", replace: "    if (false) ctx.differ('shared'", check: 'shared-changed' },
+  { id: 'shared-path-unchecked', file: 'compare.mjs', find: "  if (reference.path !== other.path) ctx.differ('shared'", replace: "  if (false) ctx.differ('shared'", check: 'shared-path' },
+  { id: 'shared-absence-unchecked', file: 'compare.mjs', find: "  if (!reference || !other) { ctx.differ('shared', 'presence'", replace: "  if (!reference || !other) { return; ctx.differ('shared', 'presence'", check: 'shared-presence' },
+  { id: 'shared-rule-not-called', file: 'compare.mjs', find: '  compareShared(ctx, reference.shared ?? null, other.shared ?? null);', replace: '', check: 'shared-path' },
   { id: 'console-left-on-stdout', file: 'arm-environment.mjs', find: "  for (const name of ['log', 'info', 'debug'])", replace: "  for (const name of ['info', 'debug'])", check: 'arm-console' },
 ]);
 

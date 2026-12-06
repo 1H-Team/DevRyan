@@ -49,6 +49,7 @@ export const RULES = Object.freeze({
   request: 'the request a candidate was given must be the request the reference\'s group received (method, URL, headers, body bytes)',
   steps: 'both recordings must have the same steps, of the same kinds, with the same exchanges',
   'log-lines': 'I: server log lines are not compared (no consumer contract; design §2.2, Q4)',
+  shared: 'a folder the scenario shares between its arms (BH17, shared.mjs) must have the same path on both sides and the digest it was built with at the end of each recording (no arm may change it)',
 });
 
 /** Response headers that belong to the transport, not to a group (design §2.2 "Edge headers"). */
@@ -1106,6 +1107,7 @@ export function compareRecordings({ reference, other, mode, declarations = {}, d
   }
   ctx.step = '(recording)';
   compareTrees(ctx, 'exit', reference.exitTree ?? null, other.exitTree ?? null);
+  compareShared(ctx, reference.shared ?? null, other.shared ?? null);
   // Rules last-writer and W (mtime), per step, on both recordings.
   const edge = (name, entry, which) => (which === 'startup' ? ctx.startupFiles.has(name) : entry?.edge === true || ctx.edgeFiles.has(name));
   const writers = { reference: writersOf(reference, edge), other: writersOf(other, edge) };
@@ -1128,6 +1130,16 @@ export function compareRecordings({ reference, other, mode, declarations = {}, d
   for (const conflict of ctx.pairing.conflicts) ctx.differ('identifier', conflict.where, 'paired', `${conflict.reference} (paired with ${conflict.had ?? conflict.hadBack})`, conflict.candidate);
   for (const [a] of ctx.pairing.pairs()) if ((ctx.pairing.uses.get(a) ?? 0) <= 1) ctx.note(`the identifier ${a} was seen once and never again`);
   return ctx.out;
+}
+
+/** Rule shared (BH17): the folder a scenario shares between its arms, the same path on both sides and unchanged by either. */
+function compareShared(ctx, reference, other) {
+  if (!reference && !other) return;
+  if (!reference || !other) { ctx.differ('shared', 'presence', 'shared', reference ? 'shared' : 'none', other ? 'shared' : 'none'); return; }
+  if (reference.path !== other.path) ctx.differ('shared', 'path', 'shared', reference.path, other.path);
+  for (const [side, record] of [['reference', reference], ['other', other]]) {
+    if (record.after !== record.before) ctx.differ('shared', `${side} changed it`, 'shared', record.before, record.after);
+  }
 }
 
 /** Every difference and inconclusive part of a comparison, flat (for tests and reports). */

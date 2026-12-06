@@ -15,6 +15,7 @@ let agentsMdComposition = null;
 let themesComposition = null;
 let imageAssetsComposition = null;
 let pwaStaticComposition = null;
+let projectIconsComposition = null;
 
 export const GROUPS = Object.freeze({
   'magic-prompts': Object.freeze({
@@ -207,6 +208,51 @@ export const GROUPS = Object.freeze({
       crate: 'devryan-route-pwa-static',
       dir: 'route-pwa-static',
       inputs: Object.freeze([
+        'packages/native/crates/route-image-assets',
+        'packages/native/crates/route-plans',
+        'packages/native/crates/plans-store',
+        'packages/native/crates/js-layer',
+        'packages/harness-runtime/native/ledger-core/src/js',
+        'packages/harness-runtime/native/ledger/ledger-native/src/js.rs',
+        'packages/harness-runtime/native/ledger/ledger-io/src/fs.rs',
+        'packages/harness-runtime/native/ledger/ledger-io/src/path.rs',
+        'packages/harness-runtime/native/ledger/ledger-io/src/atomic.rs',
+      ]),
+    }),
+  }),
+  // BH17: the project icons (GET, PUT and DELETE /api/projects/:projectId/icon, POST .../icon/discover): the icon files
+  // and their manifest in <data root>/project-icons (the group's own store, project-icon-store.js), the projects read
+  // through the server's settings runtime (migrations and all) and their iconImage persisted through it, and a
+  // project's favicon found by the fs search runtime (lib/fs/search.js; no git: the route turns the gitignore check
+  // off). The discover scenarios' projects live in a folder the run shares between the arms (scenario `shared`), so
+  // their deterministic ids, and so the icon file names, are the same on every arm.
+  'project-icons': Object.freeze({
+    edge: 'web-api',
+    registrar: Object.freeze({ module: 'packages/web/server/lib/opencode/project-icon-routes.js', export: 'registerProjectIconRoutes' }),
+    files: Object.freeze(['packages/web/server/lib/opencode/project-icon-routes.js', 'packages/web/server/lib/opencode/project-icon-store.js']),
+    // The settings runtime, its normalization and helpers, the project directory runtime and the fs search runtime are
+    // the server's subsystems the group reads through: judged by the rows (the settings file's bytes, the answers), not
+    // by census items.
+    // Every handler hands its request (through resolveProjectById) to the dependency resolveManagedProject (the
+    // multi-user runtime's; absent in this composition, where it is not a function): what that function reads of it
+    // (the principal) is read from its own source (census-source.mjs).
+    requestReaders: Object.freeze([Object.freeze({ name: 'resolveManagedProject', module: 'packages/web/server/lib/multi-user/runtime.js', function: 'resolveManagedProject' })]),
+    prepare: async () => { projectIconsComposition ??= await import('./project-icons-composition.mjs'); },
+    dependencies: ({ dataRoot }) => {
+      if (!projectIconsComposition) throw new Error('groups: the project-icons group\'s dependencies need its prepare() first');
+      return projectIconsComposition.projectIconsDependencies({ dataRoot });
+    },
+    parameterValues: Object.freeze({ projectId: 'path_L3Vzcg' }),
+    handlerFactories: Object.freeze([]),
+    declaredBackground: Object.freeze([]),
+    // Its Rust candidate (BH17): the routes, the icon store, the settings writer and the favicon search, on
+    // devryan-route-pwa-static (the settings runtime and its migrations, the icon store's migrations) and what it
+    // compiles in.
+    rust: Object.freeze({
+      crate: 'devryan-route-project-icons',
+      dir: 'route-project-icons',
+      inputs: Object.freeze([
+        'packages/native/crates/route-pwa-static',
         'packages/native/crates/route-image-assets',
         'packages/native/crates/route-plans',
         'packages/native/crates/plans-store',

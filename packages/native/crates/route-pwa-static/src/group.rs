@@ -72,7 +72,7 @@ fn manifest_route(path: &str) -> bool {
 
 /// A query value of Node's `querystring.parse` (Express 5's `simple` parser).
 #[derive(Clone, Debug, PartialEq)]
-enum Query {
+pub enum Query {
     One(JsStr),
     Many(Vec<JsStr>),
 }
@@ -100,7 +100,7 @@ fn unescape(text: &[u16]) -> Vec<u16> {
 }
 
 /// Node's `querystring.parse(search)` (`&`, `=`, `+` as a space, at most 1000 keys).
-fn parse_query(search: &[u16]) -> Vec<(Vec<u16>, Query)> {
+pub fn parse_query(search: &[u16]) -> Vec<(Vec<u16>, Query)> {
     let mut out: Vec<(Vec<u16>, Query)> = Vec::new();
     if search.is_empty() {
         return out;
@@ -131,7 +131,7 @@ fn parse_query(search: &[u16]) -> Vec<(Vec<u16>, Query)> {
 }
 
 /// `req.query[name]` as a JavaScript value.
-fn query_value(query: &[(Vec<u16>, Query)], name: &str) -> Value {
+pub fn query_value(query: &[(Vec<u16>, Query)], name: &str) -> Value {
     let name = units(name);
     match query.iter().find(|(key, _)| *key == name).map(|(_, value)| value) {
         None => Value::Undefined,
