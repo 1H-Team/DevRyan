@@ -4,8 +4,8 @@
 // each case uses what it took.
 import { describe, expect, test } from 'bun:test';
 import { client, hostFailure, openStore, signal } from './toy-loaded-host.mjs';
-import { classify, copyState, countNow, finishVia, firstOf, homeNow, loadedGlobals, peerNow, replyVia, startRead, storesVia, totalOf, headerVia, labelVia, openVia, otherVia, recall, remember, saveVia, sizeVia } from './toy-loaded.mjs';
-import { boxHook, counterStore, makeBox } from './toy-store.mjs';
+import { classify, copyState, countNow, finishVia, firstOf, homeNow, loadedGlobals, peerNow, persistVia, replyVia, startRead, storesVia, totalOf, headerVia, labelVia, openVia, otherVia, recall, remember, saveVia, sizeVia } from './toy-loaded.mjs';
+import { boxHook, counterStore, makeBox, runExecutor } from './toy-store.mjs';
 
 describe('toy loaded', () => {
   test('a write to the storage the module took while it loaded is an effect of the step', () => {
@@ -108,5 +108,16 @@ describe('toy loaded', () => {
 
   test('what a port listed with wrapAnswers answers is a port object, and its reply a port call (package C30)', () => {
     expect(replyVia('/a', 'q1')).toBe('/a:q1');
+  });
+
+  test('a function the test seeds into another family\'s store is that store\'s port, called from this family (package C31)', () => {
+    const persist = counterStore.getState().persist;
+    counterStore.setState({ persist: (value) => `kept:${value}` });
+    expect(persistVia('a')).toBe('kept:a');
+    expect(counterStore.getState().persist).not.toBe(persist);
+  });
+
+  test('the executor this family handed the toy store while it loaded is called by the toy store\'s step (package C31)', () => {
+    expect(runExecutor('x')).toBe('ran:x');
   });
 });

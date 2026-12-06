@@ -326,9 +326,10 @@ const engineStore = (family, step, owner = current) => ({ kind: 'engine', family
  * the port starts asynchronously inherits the store, but is no re-entrance.
  */
 const portStore = (caller = null, effect = null) => ({ kind: 'port', case: caller?.case ?? current, caller, active: true, effect });
-/** Runs `fn` as port code called by `caller`. */
-function inPort(caller, fn, effect = null) {
+/** Runs `fn` as port code called by `caller`; `seeded`: the port is a function the test seeded into a store (package C31). */
+function inPort(caller, fn, effect = null, seeded = false) {
   const store = portStore(caller, effect);
+  if (seeded) store.seeded = true;
   try { return als.run(store, fn); } finally { store.active = false; }
 }
 const reentrant = (opener) => opener?.kind === 'port' && opener.active === true;
@@ -569,6 +570,7 @@ function place(step, owner, effect) {
 /** Records an effect where it belongs: the step of the engine chain running it (in its own case), else the case context. */
 function record(effect, store = storeNow()) {
   const origin = originOf(store);
+  if (origin === 'port') seededEngine(store);
   if (origin === 'port' || origin === 'harness' || origin === 'late') return false;
   if (origin === 'engine') {
     const step = stepOf(store);
@@ -905,8 +907,25 @@ function flagOutside(families, port, use = { kind: 'call' }) {
   }]);
 }
 
+/**
+ * Engine code running inside a function the test seeded into a store's state (package C31): the seeded function is a
+ * port, whose code records nothing of its own, so the first frame outside the recorder decides here as it does with no
+ * chain running. A frame of a family's own module there is that family's engine code inside test code: its line in
+ * the port's case is flagged `outside-chain`, never recorded as the port's. Test code and code no family maps are the
+ * port's own. Called wherever port code uses something the recorder sees: a port, an entry, a timer, the clock.
+ */
+function seededEngine(store) {
+  if (!store || store.kind !== 'port' || store.seeded !== true || !FAMILY_FILES) return;
+  guard('caller', () => {
+    const [first] = frames(CALLER_FRAMES);
+    const own = first ? apply(MapGet, FAMILY_FILES, [first[0]]) : undefined;
+    if (own !== undefined) for (const name of own) familyRecord(name, store.case).flags.add('outside-chain');
+  });
+}
+
 function noteDraw(source, value, store = storeNow()) {
   const origin = originOf(store);
+  if (origin === 'port') seededEngine(store);
   if (origin === 'port' || origin === 'harness') return;
   record(origin === 'engine' ? { kind: 'draw', source, value: ref(value), site: drawSite() } : { kind: 'draw', source, value: ref(value) }, store);
 }
@@ -1388,16 +1407,19 @@ const portFunctions = new RealWeakMap(); // target -> Map(name -> wrapper)
  * an export of a module the test mocked (the mock-module layer), whose calls
  * with no engine chain record nothing (see there).
  */
-function portFunction(name, target, { thisArg, wrapAnswers = false, families = null, mocked = false, loadFamilies = null, plainAnswers = false, realTransport = false, atLoad = null, collections = false } = {}) {
+function portFunction(name, target, { thisArg, wrapAnswers = false, families = null, mocked = false, loadFamilies = null, plainAnswers = false, realTransport = false, atLoad = null, collections = false, fresh = false, seeded = false } = {}) {
   let byName = apply(WeakMapGet, portFunctions, [target]);
   if (!byName) { byName = new RealMap(); apply(WeakMapSet, portFunctions, [target, byName]); }
-  const cacheKey = thisArg === undefined ? name : null;
+  // `fresh` (package C31, a function a test seeds into a store's state): a wrapper of its own at every hand-over, as a
+  // replay makes one, so identity across two seeds of one function is never the recorder's cache.
+  const cacheKey = thisArg === undefined && !fresh ? name : null;
   if (cacheKey && apply(MapHas, byName, [cacheKey])) return apply(MapGet, byName, [cacheKey]);
   const call = (fnTarget, receiver, args, newTarget) => {
     const store = storeNow();
     const origin = originOf(store);
     const isNew = newTarget !== undefined;
     const invoke = (finalArgs) => (isNew ? construct(fnTarget, finalArgs) : apply(fnTarget, thisArg === undefined ? receiver : thisArg, finalArgs));
+    if (origin === 'port') seededEngine(store);
     if (origin === 'port' || origin === 'harness' || isLate(store)) return invoke(args);
     if (origin === 'engine' && families && !apply(SetHas, families, [store.family])) return invoke(args); // inlined for this family
     const engine = origin === 'engine';
@@ -1428,7 +1450,7 @@ function portFunction(name, target, { thisArg, wrapAnswers = false, families = n
     const finalArgs = engine ? args.map((arg, index) => (typeof arg === 'function' ? callbackFor(store.family, `${name}:${index}`, arg, store) : callbacksIn(store, `${name}:${index}`, arg))) : args;
     let result;
     try {
-      result = inPort(engine ? store : null, () => invoke(finalArgs), effect);
+      result = inPort(engine ? store : null, () => invoke(finalArgs), effect, seeded);
     } catch (error) {
       if (effect) guard('port', () => { effect.throws = ref(error); });
       throw error;
@@ -1635,6 +1657,7 @@ function portObject(name, target, { families = null, wrapAnswers = false, mocked
       if (typeof key === 'string' && !apply(SetHas, IMPLICIT_READS, [key])) {
         const store = storeNow();
         const origin = originOf(store);
+        if (origin === 'port') seededEngine(store);
         if (origin === 'engine' && (!families || apply(SetHas, families, [store.family]))) {
           guard('port.read', () => record({ kind: 'read', port: name, key: ref(key), value: ref(answer) }, store));
           if (answer === value && guard('port.read', () => collectionCode(value), false)) guard('port.read', () => familyRecord(store.family, store.case).flags.add('port-collection-code'));
@@ -1647,6 +1670,7 @@ function portObject(name, target, { families = null, wrapAnswers = false, mocked
       const store = storeNow();
       let stored = value;
       checkListed(key);
+      if (originOf(store) === 'port') seededEngine(store);
       if (originOf(store) === 'test' || originOf(store) === 'passthrough') { const keyFamilies = familiesOf(key); if (keyFamilies) flagOutside(keyFamilies, name, { kind: 'write', key }); else checkOutside(); }
       if (originOf(store) === 'engine' && (!families || apply(SetHas, families, [store.family]))) {
         guard('port.set', () => record({ kind: 'set', port: name, key: ref(key), value: ref(value) }, store));
@@ -1701,6 +1725,7 @@ function callEntry(family, spec, label, target, thisArg, args, newTarget, crossi
   const origin = originOf(store);
   const invoke = (finalArgs) => (newTarget !== undefined ? construct(target, finalArgs, newTarget) : apply(target, thisArg, finalArgs));
   if (origin === 'harness') return invoke(args);
+  if (origin === 'port') seededEngine(store);
   // Late code (a timer that fired after its case's test ended, and what it released) calls an entry: no step.
   if (isLate(store)) return runLate(family, store.case, () => invoke(args));
   // With no engine chain running, the caller frame decides, inside a pass-through call too: test code's call
@@ -1709,7 +1734,16 @@ function callEntry(family, spec, label, target, thisArg, args, newTarget, crossi
   // runtime itself runs it (an `await` calling a thenable's then), and only the test was handed it.
   if (origin === 'test' || origin === 'passthrough') {
     const caller = guard('caller', () => callerOf(), null);
-    if (caller === null ? spec.handedOut !== true : !caller.test) return passThrough(family, label, caller, origin === 'passthrough', () => invoke(args));
+    if (caller === null ? spec.handedOut !== true : !caller.test) {
+      // A family that lists this entry as a port, calling it while its own module loads (package C31: session actions
+      // handing the abort guard its executor): that family's load call, so a function it hands over is its load
+      // callback (`<port>:<arg>#load<n>`, called back as its input), and this family's injected ports wrap what it is
+      // handed, as in a step, so what its state holds is its port. It is still passed through: no step of this family,
+      // and a state it changes is moved outside its steps.
+      const loading = crossing ? loadingAmong(crossing.families) : [];
+      if (loading.length) return passThrough(family, label, caller, origin === 'passthrough', () => loadCall(loading, crossing.name, args, (handed) => invoke(guard('entry', () => injectPorts(family, spec, handed), handed)), { families: crossing.families }));
+      return passThrough(family, label, caller, origin === 'passthrough', () => invoke(args));
+    }
   }
   let portEffect = null;
   if (origin === 'engine') {
@@ -1750,6 +1784,9 @@ function callEntry(family, spec, label, target, thisArg, args, newTarget, crossi
   // own `Object.is(next, state)` must see the very object (setState(getState()) notifies nothing).
   for (let index = 0; index < args.length; index += 1) if (args[index] !== null && typeof args[index] === 'object' && apply(WeakSetHas, viewedStates, [args[index]])) args[index] = apply(WeakMapGet, rawOf, [args[index]]);
   const finalArgs = guard('entry', () => injectPorts(family, spec.injected?.some((item) => item.perStep) ? { ...spec, injected: spec.injected.map((item) => (item.perStep ? { ...item, name: `${item.name}@${step.n}` } : item)) } : spec, args), args);
+  // The keys whose test functions setState's partial made ports (package C31) are written in the step's input, so a
+  // replay makes exactly those ports.
+  guard('entry', () => { const keys = finalArgs[0] !== args[0] ? apply(WeakMapGet, seededViews, [finalArgs[0]]) : undefined; if (keys) step.input.seeded = keys; });
   const chain = engineStore(family, step, kase);
   const finish = (fields) => guard('entry', () => {
     // Which of the step's effects came before the entry returned or threw (the rest follow in the jobs it started).
@@ -1920,6 +1957,10 @@ function injectPorts(family, spec, args) {
   for (const item of injected) {
     const arg = out[item.arg];
     if (arg === null || (typeof arg !== 'object' && typeof arg !== 'function')) continue;
+    // A store's setState (package C31): a function the test hands it as an own data member of its partial state is a
+    // port of the store's family, `seeded.<key>`, so engine code calling it from the state (an action, or another
+    // family's crossing into the store) makes an effect with an answer.
+    if (item.seeds && typeof arg === 'object') { out[item.arg] = seedPorts(family, arg); continue; }
     if (item.onlyFunction && item.key === undefined && typeof arg !== 'function') continue;
     // An injected item listed with `collections` (package C30) answers its Maps and Sets of functions as ports too.
     const options = { wrapAnswers: item.wrapAnswers === true, plainAnswers: item.plainAnswers === true, collections: item.collections === true };
@@ -1936,6 +1977,72 @@ function injectPorts(family, spec, args) {
   }
   return out;
 }
+
+/**
+ * Whether a function the test hands a store's setState is the test's own (package C31): no engine code handed back (a
+ * recorder wrapper), no port, no function the family's state already holds (its own actions, at the top or in an action
+ * group), and no platform function, except a `bun:test` mock (which prints as native code) whose implementation, if it
+ * has one, is the test's by the same rule.
+ */
+function seedable(family, fn) {
+  const own = (value) => typeof value === 'function' && !apply(WeakMapHas, rawOf, [value]) && !apply(WeakMapHas, portNames, [value]);
+  if (!own(fn)) return false;
+  if (isNative(fn)) {
+    const implementation = guard('seed', () => (fn.mock !== null && typeof fn.mock === 'object' && typeof fn.getMockImplementation === 'function' ? { value: fn.getMockImplementation() } : null), null);
+    if (implementation === null) return false;
+    if (implementation.value !== undefined && (!own(implementation.value) || isNative(implementation.value) || heldBy(family, implementation.value))) return false;
+  }
+  return !heldBy(family, fn);
+}
+/**
+ * Whether stateful `family`'s store holds `fn` as its own: a member (or an action group's member) of its state now or of
+ * the state it was created with (zustand's getInitialState), so a store's action is never taken for a test function.
+ */
+function heldBy(family, fn) {
+  const holds = (state) => {
+    if (state === null || typeof state !== 'object') return false;
+    for (const key of ownKeys(state)) {
+      const descriptor = getOwnPropertyDescriptor(state, key);
+      const value = descriptor && hasOwn(descriptor, 'value') ? descriptor.value : undefined;
+      if (value === fn) return true;
+      if (holdsActions(value) && ownKeys(value).some((inner) => getOwnPropertyDescriptor(value, inner)?.value === fn)) return true;
+    }
+    return false;
+  };
+  return guard('seed', () => als.run({ kind: 'harness' }, () => {
+    if (holds(familyState(family).store)) return true;
+    const spec = apply(MapGet, FAMILY_BY_NAME, [family]);
+    const store = spec?.store ? apply(MapGet, loadedFamilies, [family])?.[spec.store] : undefined;
+    const initial = store !== null && store !== undefined && typeof store.getInitialState === 'function' ? store.getInitialState() : undefined;
+    return holds(initial);
+  }), true);
+}
+/**
+ * The partial state a test hands a store's setState, its test functions made ports (package C31): an own data member
+ * that is a function the test made (no engine code handed back, no port, no platform function) is answered by a port
+ * function `seeded.<key>` of the family, a wrapper of its own at every setState. The partial is read through a view
+ * with the partial's identity, so the store copies the ports; the arguments the step records stay the test's.
+ */
+function seedPorts(family, partial) {
+  // A state the test read back (a view it hands in again is the state itself) holds the store's own actions: never seeded.
+  if (ArrayIsArray(partial) || apply(WeakMapHas, rawOf, [partial]) || apply(WeakMapHas, portNames, [partial]) || apply(WeakMapHas, stateViews, [partial])) return partial;
+  const prototype = getPrototypeOf(partial);
+  if (prototype !== ObjectPrototype && prototype !== null) return partial;
+  const ports = new RealMap();
+  for (const key of ownKeys(partial)) {
+    if (typeof key !== 'string') continue;
+    const descriptor = getOwnPropertyDescriptor(partial, key);
+    if (descriptor && hasOwn(descriptor, 'value') && seedable(family, descriptor.value)) apply(MapSet, ports, [key, portFunction(`seeded.${key}`, descriptor.value, { families: new RealSet([family]), fresh: true, seeded: true })]);
+  }
+  if (ports.size === 0) return partial;
+  const keys = [];
+  apply(MapForEach, ports, [(port, key) => { keys.push(key); }]);
+  const view = new RealProxy(partial, { get: (object, key, receiver) => (typeof key === 'string' && apply(MapHas, ports, [key]) ? apply(MapGet, ports, [key]) : reflectGet(object, key, receiver)) });
+  apply(WeakMapSet, rawOf, [view, partial]);
+  apply(WeakMapSet, seededViews, [view, keys]);
+  return view;
+}
+const seededViews = new RealWeakMap(); // a partial state seedPorts made ports in -> its keys so made, in order
 
 function wrapEntry(family, spec, label, target, crossing) {
   if (typeof target !== 'function') return target;
@@ -2313,7 +2420,7 @@ function storeWrapper(family, spec, label, target, crossing) {
           return getter;
         });
       }
-      if (key === 'setState') return member(key, value, () => wrapEntry(family, { export: `${label}.setState`, injected: [{ arg: 0, name: 'updater', onlyFunction: true, plainAnswers: true }] }, `${label}.setState`, value, null));
+      if (key === 'setState') return member(key, value, () => wrapEntry(family, { export: `${label}.setState`, injected: [{ arg: 0, name: 'updater', onlyFunction: true, plainAnswers: true, seeds: true }] }, `${label}.setState`, value, null));
       // Each subscriber is a port of its own, named by the step that subscribed it (`subscriber@<n>`): the order the store
       // calls its subscribers in is then in the effects.
       if (key === 'subscribe') return member(key, value, () => wrapEntry(family, { export: `${label}.subscribe`, injected: [{ arg: 0, name: 'subscriber', onlyFunction: true, perStep: true }, { arg: 1, name: 'subscriber.listener', onlyFunction: true, perStep: true }] }, `${label}.subscribe`, value, null));

@@ -4740,6 +4740,16 @@ pub const PLANTS: &[Plant] = &[
         "the port map's collections on an injected item is not checked against the Rust port",
     ),
     plant(
+        "runner-seeded-port-unmade",
+        "runner",
+        "a function the test seeds into a store's state through setState stays the test's own, not the port seeded.<key>",
+    ),
+    plant(
+        "store-seeded-port-kept-live",
+        "runner",
+        "a seed puts the store's own action where the entry state holds a function the test seeded",
+    ),
+    plant(
         "runner-map-port-entry-plain",
         "runner",
         "a port a Map holds in a recorded answer is rebuilt as a plain object",

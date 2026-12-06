@@ -22,7 +22,7 @@
 // Product code never imports it.
 import { childStores, client, HostError, onSignal, openStore, readFlag, scopedClient } from './toy-loaded-host.mjs';
 import { peerAtLoad } from './toy-loaded-peer.mjs';
-import { counterStore, memoOf } from './toy-store.mjs';
+import { counterStore, memoOf, setExecutor } from './toy-store.mjs';
 
 const fastAtLoad = readFlag('fast');
 const countAtLoad = counterStore.getState().count;
@@ -30,6 +30,9 @@ const storage = openStore('toy-loaded');
 const seenAtLoad = storage.getItem('seen');
 // A listener handed to a port while the module loads (package C21): a call of it from outside is this family's input.
 onSignal((value) => { storage.setItem('heard', value); });
+// An executor handed to the toy store while the module loads (package C31): the toy store's step that calls it is a
+// crossing into this family's load-time closure, its callback input.
+setExecutor((value) => { storage.setItem('ran', value); return `ran:${value}`; });
 // Globals the body reads while it loads (package C22, `globalsAtLoad`): whether a window is there, and the process's
 // HOME (the isolated HOME of the run, written as <isolation-root>): load reads, answered from the recording.
 const windowAtLoad = typeof window;
@@ -167,4 +170,13 @@ export function storesVia(refs) {
 /** Replies through the scoped client a port answers (package C30): the answer is wrapped, so its reply is a port call. */
 export function replyVia(directory, id) {
   return scopedClient(directory).question.reply(id);
+}
+
+/**
+ * Calls a function the test seeded into the toy store's state over its own action (package C31), as session actions
+ * call the cancelTask a test seeds into the managed orchestration store: the toy store answers it as its port
+ * `seeded.persist`, and a later case that starts from that state keeps the port, not the store's action.
+ */
+export function persistVia(value) {
+  return counterStore.getState().persist(value);
 }

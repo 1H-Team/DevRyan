@@ -108,7 +108,7 @@ export function familyDescriptor(portMap, name) {
   }
   // A store's setState and subscribe take the test's functions as ports, as the recorder's store wrapper declares them.
   const storePorts = family.store ? [
-    { entry: `${family.store}.setState`, arg: 0, name: 'updater', onlyFunction: true },
+    { entry: `${family.store}.setState`, arg: 0, name: 'updater', onlyFunction: true, seeds: true },
     { entry: `${family.store}.subscribe`, arg: 0, name: 'subscriber', perStep: true, onlyFunction: true },
     { entry: `${family.store}.subscribe`, arg: 1, name: 'subscriber.listener', perStep: true, onlyFunction: true },
   ] : [];
@@ -367,7 +367,7 @@ async function runUnit(engine, unit, plants, results, notes, compare = compareCl
         const step = kase.steps[index];
         const given = { kind: step.input.kind, entry: step.input.entry, args: step.input.args, now: step.input.now };
         // `together` and `immediate` (recording 8) say how the input arrived; the engine delivers by them and echoes neither.
-        for (const key of ['id', 'port', 'call', 'outcome', 'together', 'immediate']) if (step.input[key] !== undefined) given[key] = step.input[key];
+        for (const key of ['id', 'port', 'call', 'outcome', 'together', 'immediate', 'seeded']) if (step.input[key] !== undefined) given[key] = step.input[key];
         if (Object.prototype.hasOwnProperty.call(step.input, 'value')) given.value = step.input.value;
         if (Object.prototype.hasOwnProperty.call(step.input, 'target')) given.target = step.input.target;
         const during = [];

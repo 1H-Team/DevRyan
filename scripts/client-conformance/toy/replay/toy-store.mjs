@@ -18,6 +18,8 @@
 // members are entries) and a tally store it hands out whose state holds an
 // action, given back to a selector between the action's calls.
 // Package C27 adds a selector that filters, for a test that counts the Array.prototype.filter calls.
+// Package C31 adds an executor another family hands in while it loads, which a step of this family calls, as session
+// actions hand the abort guard their abort call.
 // Product code never imports it.
 import { log } from '../toy-log.mjs';
 
@@ -228,3 +230,16 @@ export const tallySelectors = {
   // A selector that filters (package C27): the only Array.prototype.filter call of its case, which the test counts.
   matching: (prefix) => (state) => state.items.filter((item) => item.startsWith(prefix)),
 };
+
+// The executor another family handed in while it loaded (package C31): null until then.
+let executor = null;
+
+/** Keeps the executor the caller hands in (package C31), as the abort guard keeps the one session actions hand it. */
+export function setExecutor(run) {
+  executor = run;
+}
+
+/** Runs the executor handed in (package C31): a call of another family's load-time closure, that family's callback input. */
+export function runExecutor(value) {
+  return executor === null ? null : executor(value);
+}

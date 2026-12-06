@@ -710,12 +710,14 @@ pub fn update_detached<F: StoreFamily>(ctx: &mut Ctx<'_>, handle: &Handle<F>, up
 }
 
 /// engine-ts.mjs `keepLive`: a member that is a function where the live state has a function is the live one (the
-/// store's actions, and its action groups' one level down).
+/// store's actions, and its action groups' one level down), unless it is a function the test seeded there (the port
+/// `seeded.<key>`, package C31), which stays the port.
 fn keep_live(made: &Obj, live: &Value, depth: u32) {
     let Value::Object(live) = live else { return };
     for (key, value) in crate::js::own_entries(made) {
         let current = member(&Value::Object(live.clone()), &key).unwrap_or(Value::Undefined);
         match (&value, &current) {
+            (Value::Object(given), _) if seeded_port(given) && !crate::plant::on("store-seeded-port-kept-live") => {}
             (Value::Object(given), Value::Object(own)) if given.is_function() && own.is_function() => {
                 made.borrow_mut().props.set(key, current.clone());
             }
@@ -723,6 +725,11 @@ fn keep_live(made: &Obj, live: &Value, depth: u32) {
             _ => {}
         }
     }
+}
+
+/// A function the test seeded into a store's state, which the recording names the port `seeded.<key>` (package C31).
+pub fn seeded_port(function: &Obj) -> bool {
+    matches!(&function.borrow().kind, Kind::Function { port: Some(port), .. } if port.starts_with(&s("seeded.")[..]))
 }
 
 // ---------------------------------------------------------------- Map and Set, as the stores use them

@@ -643,7 +643,7 @@ fn a_clock_read_is_an_effect_answered_by_the_recording_s_read_or_else_the_step_s
 
 // ---------------------------------------------------------------- stores (package C4)
 
-const WORKTREE_PORTS: &str = r#"[{"entry":"useSessionWorktreeStore.setState","arg":0,"name":"updater","onlyFunction":true},{"entry":"useSessionWorktreeStore.subscribe","arg":0,"name":"subscriber","perStep":true,"onlyFunction":true},{"entry":"useSessionWorktreeStore.subscribe","arg":1,"name":"subscriber.listener","perStep":true,"onlyFunction":true}]"#;
+const WORKTREE_PORTS: &str = r#"[{"entry":"useSessionWorktreeStore.setState","arg":0,"name":"updater","onlyFunction":true,"seeds":true},{"entry":"useSessionWorktreeStore.subscribe","arg":0,"name":"subscriber","perStep":true,"onlyFunction":true},{"entry":"useSessionWorktreeStore.subscribe","arg":1,"name":"subscriber.listener","perStep":true,"onlyFunction":true}]"#;
 
 fn open_worktree(injected: &str, store: &str) -> String {
     format!(
@@ -759,6 +759,46 @@ fn a_store_action_notifies_and_the_case_reports_entry_state_step_states_change_s
 }
 
 #[test]
+fn a_function_the_test_seeds_into_the_state_is_the_port_seeded_key_and_the_descriptor_must_say_seeds() {
+    // Package C31: the test hands setState a plain object with a function of its own at a key the step names in
+    // `seeded`; the state holds the port `seeded.<key>`, the arguments as the test passed them keep the test's function.
+    let seeded = |id: u32, value: &str| {
+        format!(
+            r#"{{"id":{id},"op":"step","unit":1,"step":{{"input":{{"kind":"call","entry":"useSessionWorktreeStore.setState","args":[{{"ping":{value}}}],"now":1,"seeded":["ping"]}},"env":[],"bind":[]}}}}"#
+        )
+    };
+    let lines = run(&[
+        &open_worktree(WORKTREE_PORTS, "useSessionWorktreeStore"),
+        r#"{"id":2,"op":"case","unit":1}"#,
+        &seeded(3, r#"{"$dr":"function","name":"ping"}"#),
+        r#"{"id":4,"op":"end","unit":1}"#,
+        r#"{"id":5,"op":"case","unit":1}"#,
+        &seeded(6, "1"),
+        r#"{"id":7,"op":"end","unit":1}"#,
+        &open_worktree(&WORKTREE_PORTS.replace(r#","seeds":true"#, ""), "useSessionWorktreeStore").replace(r#""unit":1"#, r#""unit":2"#),
+    ]);
+    let replayed = replayed_of(&lines[3]);
+    assert_eq!(replayed.get("halt"), Some(&Json::Null), "{}", lines[3]);
+    let steps = replayed.get("steps").and_then(Json::as_array).unwrap();
+    let state = text(steps[0].get("state").unwrap());
+    assert!(state.contains(r#"{"$dr":"function","name":"ping","port":"seeded.ping"}"#), "{state}");
+    let after = text(steps[0].get("after").unwrap());
+    assert!(
+        after.contains(r#"{"$dr":"function","name":"ping"}"#) && !after.contains("seeded.ping"),
+        "{after}"
+    );
+    // A seeded key that holds no function of the test halts the case where the TypeScript engine does.
+    let halted = replayed_of(&lines[6]);
+    let halt = halted.get("halt").expect("halt");
+    assert_eq!(halt.text("check").as_deref(), Some("rebuild"), "{}", lines[6]);
+    assert!(halt.text("detail").unwrap().contains("seeded key ping"), "{}", lines[6]);
+    // A store descriptor whose setState item does not say `seeds` disagrees with the Rust port.
+    let refused = answer(&lines[7]);
+    assert_eq!(refused.get("ok"), Some(&Json::Bool(false)), "{}", lines[7]);
+    assert!(refused.text("error").unwrap().contains("disagree"), "{}", lines[7]);
+}
+
+#[test]
 fn set_state_s_updater_and_subscribe_s_listener_are_ports_and_the_handed_out_unsubscribe_is_called_by_name() {
     let lines = run(&[
         &open_worktree(WORKTREE_PORTS, "useSessionWorktreeStore"),
@@ -811,7 +851,7 @@ fn set_state_s_updater_and_subscribe_s_listener_are_ports_and_the_handed_out_uns
     assert_eq!(kinds, ["notify"], "an unsubscribed listener is not called");
 }
 
-const SELECTION_PORTS: &str = r#"[{"entry":"useSelectionStore.setState","arg":0,"name":"updater","onlyFunction":true},{"entry":"useSelectionStore.subscribe","arg":0,"name":"subscriber","perStep":true,"onlyFunction":true},{"entry":"useSelectionStore.subscribe","arg":1,"name":"subscriber.listener","perStep":true,"onlyFunction":true}]"#;
+const SELECTION_PORTS: &str = r#"[{"entry":"useSelectionStore.setState","arg":0,"name":"updater","onlyFunction":true,"seeds":true},{"entry":"useSelectionStore.subscribe","arg":0,"name":"subscriber","perStep":true,"onlyFunction":true},{"entry":"useSelectionStore.subscribe","arg":1,"name":"subscriber.listener","perStep":true,"onlyFunction":true}]"#;
 
 fn open_selection() -> String {
     format!(
@@ -864,7 +904,7 @@ fn a_seed_brings_module_containers_in_place_keeps_the_module_s_actions_and_a_cal
 
 #[test]
 fn a_seed_assigns_let_bindings_and_a_listener_left_subscribed_by_an_earlier_case_stops_the_next_seed() {
-    let open = r#"{"id":1,"op":"open","unit":1,"family":{"name":"input-store","module":"/x/i.ts","state":null,"store":"useInputStore","moduleState":{"bindings":["attachmentReadGeneration","sessionComposerRevisions","activeComposerSessionId","attachmentCache","attachmentInvalidationGenerations","attachmentMutationRevisions","attachmentPersistenceQueues","activeAttachmentTargetKey","attachmentTargetActivation","attachmentPersistenceWarningReported","attachmentRuntimePrincipal"]},"entries":[],"injected":[{"entry":"useInputStore.setState","arg":0,"name":"updater","onlyFunction":true},{"entry":"useInputStore.subscribe","arg":0,"name":"subscriber","perStep":true,"onlyFunction":true},{"entry":"useInputStore.subscribe","arg":1,"name":"subscriber.listener","perStep":true,"onlyFunction":true}],"injectedNames":[],"wrapAnswers":[],"ports":[{"module":"/x/safe.ts","export":"getStoragePrincipal","name":"module:safe.ts#getStoragePrincipal"},{"module":"/x/a.ts","export":"readComposerAttachmentsAtKey","name":"module:a.ts#readComposerAttachmentsAtKey"},{"module":"/x/a.ts","export":"writeComposerAttachmentsAtKey","name":"module:a.ts#writeComposerAttachmentsAtKey"},{"module":"/x/a.ts","export":"removeComposerAttachmentsAtKey","name":"module:a.ts#removeComposerAttachmentsAtKey"}],"unordered":[]},"plants":[]}"#;
+    let open = r#"{"id":1,"op":"open","unit":1,"family":{"name":"input-store","module":"/x/i.ts","state":null,"store":"useInputStore","moduleState":{"bindings":["attachmentReadGeneration","sessionComposerRevisions","activeComposerSessionId","attachmentCache","attachmentInvalidationGenerations","attachmentMutationRevisions","attachmentPersistenceQueues","activeAttachmentTargetKey","attachmentTargetActivation","attachmentPersistenceWarningReported","attachmentRuntimePrincipal"]},"entries":[],"injected":[{"entry":"useInputStore.setState","arg":0,"name":"updater","onlyFunction":true,"seeds":true},{"entry":"useInputStore.subscribe","arg":0,"name":"subscriber","perStep":true,"onlyFunction":true},{"entry":"useInputStore.subscribe","arg":1,"name":"subscriber.listener","perStep":true,"onlyFunction":true}],"injectedNames":[],"wrapAnswers":[],"ports":[{"module":"/x/safe.ts","export":"getStoragePrincipal","name":"module:safe.ts#getStoragePrincipal"},{"module":"/x/a.ts","export":"readComposerAttachmentsAtKey","name":"module:a.ts#readComposerAttachmentsAtKey"},{"module":"/x/a.ts","export":"writeComposerAttachmentsAtKey","name":"module:a.ts#writeComposerAttachmentsAtKey"},{"module":"/x/a.ts","export":"removeComposerAttachmentsAtKey","name":"module:a.ts#removeComposerAttachmentsAtKey"}],"unordered":[]},"plants":[]}"#;
     let state = r#"{"store":{"attachedFiles":[],"clearAttachedFiles":{"$dr":"id","n":3,"value":{"$dr":"function","name":"clearAttachedFiles"}}},"module":{"activeComposerSessionId":"s1","attachmentRuntimePrincipal":"anonymous","sessionComposerRevisions":{"$dr":"map","entries":[]}}}"#;
     let principal = r#"[{"kind":"port","port":"module:safe.ts#getStoragePrincipal","call":1,"answer":"anonymous"}]"#;
     let lines = run(&[
@@ -1221,7 +1261,7 @@ fn a_timer_fires_as_an_input_once_and_the_pending_list_is_taken_at_the_end_or_at
 
 // ------------------------------------------------------------------ package C6: the async half
 
-const CREATION_INJECTED: &str = r#"[{"entry":"runSessionCreation","arg":0,"name":"dispatch"},{"entry":"runSessionCreation","arg":1,"key":"onDispatch","name":"onDispatch"},{"entry":"runSessionCreation","arg":1,"key":"onLateSuccess","name":"onLateSuccess"},{"entry":"useSessionCreationStore.setState","arg":0,"name":"updater","onlyFunction":true},{"entry":"useSessionCreationStore.subscribe","arg":0,"name":"subscriber","perStep":true,"onlyFunction":true},{"entry":"useSessionCreationStore.subscribe","arg":1,"name":"subscriber.listener","perStep":true,"onlyFunction":true}]"#;
+const CREATION_INJECTED: &str = r#"[{"entry":"runSessionCreation","arg":0,"name":"dispatch"},{"entry":"runSessionCreation","arg":1,"key":"onDispatch","name":"onDispatch"},{"entry":"runSessionCreation","arg":1,"key":"onLateSuccess","name":"onLateSuccess"},{"entry":"useSessionCreationStore.setState","arg":0,"name":"updater","onlyFunction":true,"seeds":true},{"entry":"useSessionCreationStore.subscribe","arg":0,"name":"subscriber","perStep":true,"onlyFunction":true},{"entry":"useSessionCreationStore.subscribe","arg":1,"name":"subscriber.listener","perStep":true,"onlyFunction":true}]"#;
 
 fn open_creation() -> String {
     format!(
@@ -2377,7 +2417,7 @@ fn an_input_that_came_together_with_one_that_opened_in_a_job_runs_inside_that_jo
 /// notification-store's descriptor (package C16a), with the recording's load calls given as `load`.
 fn open_notifications(load: &str) -> String {
     format!(
-        r#"{{"id":1,"op":"open","unit":1,"family":{{"name":"notification-store","module":"/x/n.ts","state":null,"store":"useNotificationStore","moduleState":{{"bindings":["failureIndexList","unresolvedFailureSessions"]}},"entries":[],"injected":[{{"entry":"useNotificationStore.setState","arg":0,"name":"updater","onlyFunction":true}},{{"entry":"useNotificationStore.subscribe","arg":0,"name":"subscriber","perStep":true,"onlyFunction":true}},{{"entry":"useNotificationStore.subscribe","arg":1,"name":"subscriber.listener","perStep":true,"onlyFunction":true}}],"injectedNames":[],"wrapAnswers":[],"ports":[{{"export":"isGitGenerationSession","name":"module:g#isGitGenerationSession"}},{{"export":"getSafeStorage","name":"module:s#getSafeStorage"}}],"unordered":[]}},"load":{{"calls":{load}}},"plants":[]}}"#
+        r#"{{"id":1,"op":"open","unit":1,"family":{{"name":"notification-store","module":"/x/n.ts","state":null,"store":"useNotificationStore","moduleState":{{"bindings":["failureIndexList","unresolvedFailureSessions"]}},"entries":[],"injected":[{{"entry":"useNotificationStore.setState","arg":0,"name":"updater","onlyFunction":true,"seeds":true}},{{"entry":"useNotificationStore.subscribe","arg":0,"name":"subscriber","perStep":true,"onlyFunction":true}},{{"entry":"useNotificationStore.subscribe","arg":1,"name":"subscriber.listener","perStep":true,"onlyFunction":true}}],"injectedNames":[],"wrapAnswers":[],"ports":[{{"export":"isGitGenerationSession","name":"module:g#isGitGenerationSession"}},{{"export":"getSafeStorage","name":"module:s#getSafeStorage"}}],"unordered":[]}},"load":{{"calls":{load}}},"plants":[]}}"#
     )
 }
 
@@ -2459,7 +2499,7 @@ fn a_load_read_is_no_load_call_and_a_global_the_load_reads_must_be_the_recording
 /// todos-persist-store's descriptor (package C17), with the recording's load calls given as `load`.
 fn open_todos(load: &str) -> String {
     format!(
-        r#"{{"id":1,"op":"open","unit":1,"family":{{"name":"todos-persist-store","module":"/x/t.ts","state":null,"store":"useTodosPersistStore","entries":[],"injected":[{{"entry":"useTodosPersistStore.setState","arg":0,"name":"updater","onlyFunction":true}},{{"entry":"useTodosPersistStore.subscribe","arg":0,"name":"subscriber","perStep":true,"onlyFunction":true}},{{"entry":"useTodosPersistStore.subscribe","arg":1,"name":"subscriber.listener","perStep":true,"onlyFunction":true}}],"injectedNames":[],"wrapAnswers":[],"ports":[{{"export":"getSafeStorage","name":"module:s#getSafeStorage"}}],"unordered":[]}},"load":{{"calls":{load}}},"plants":[]}}"#
+        r#"{{"id":1,"op":"open","unit":1,"family":{{"name":"todos-persist-store","module":"/x/t.ts","state":null,"store":"useTodosPersistStore","entries":[],"injected":[{{"entry":"useTodosPersistStore.setState","arg":0,"name":"updater","onlyFunction":true,"seeds":true}},{{"entry":"useTodosPersistStore.subscribe","arg":0,"name":"subscriber","perStep":true,"onlyFunction":true}},{{"entry":"useTodosPersistStore.subscribe","arg":1,"name":"subscriber.listener","perStep":true,"onlyFunction":true}}],"injectedNames":[],"wrapAnswers":[],"ports":[{{"export":"getSafeStorage","name":"module:s#getSafeStorage"}}],"unordered":[]}},"load":{{"calls":{load}}},"plants":[]}}"#
     )
 }
 
@@ -2671,7 +2711,7 @@ fn open_tree() -> String {
         listener(&format!("{TREE_EVENTS}#sessionEvents.onGitRefreshHint#load1")),
     );
     format!(
-        r#"{{"id":1,"op":"open","unit":1,"family":{{"name":"session-tree-changes-store","module":"/x/t.ts","state":null,"store":"useSessionTreeChangesStore","moduleState":{{"bindings":["debounceMs","debounceTimers","requestSequence","inFlightControllers","inFlightReads","dirtyReads","subscriberCounts","workingByKey","sessionIdsByKey","pendingRetries","transientRetries","authIdentity"]}},"entries":[],"injected":[{{"entry":"setSessionTreeChangesFetcher","arg":0,"name":"fetcher","onlyFunction":true}},{{"entry":"useSessionTreeChangesStore.setState","arg":0,"name":"updater","onlyFunction":true}},{{"entry":"useSessionTreeChangesStore.subscribe","arg":0,"name":"subscriber","perStep":true,"onlyFunction":true}},{{"entry":"useSessionTreeChangesStore.subscribe","arg":1,"name":"subscriber.listener","perStep":true,"onlyFunction":true}}],"injectedNames":["fetcher","updater","subscriber@","subscriber.listener@"],"wrapAnswers":["{TREE_CLIENT}#opencodeClient","{TREE_CLIENT}#ScopedRevertError","fetch"],"ports":[{ports}],"unordered":[]}},"plants":[],"engine":"javascriptcore","load":{{"calls":{load}}}}}"#
+        r#"{{"id":1,"op":"open","unit":1,"family":{{"name":"session-tree-changes-store","module":"/x/t.ts","state":null,"store":"useSessionTreeChangesStore","moduleState":{{"bindings":["debounceMs","debounceTimers","requestSequence","inFlightControllers","inFlightReads","dirtyReads","subscriberCounts","workingByKey","sessionIdsByKey","pendingRetries","transientRetries","authIdentity"]}},"entries":[],"injected":[{{"entry":"setSessionTreeChangesFetcher","arg":0,"name":"fetcher","onlyFunction":true}},{{"entry":"useSessionTreeChangesStore.setState","arg":0,"name":"updater","onlyFunction":true,"seeds":true}},{{"entry":"useSessionTreeChangesStore.subscribe","arg":0,"name":"subscriber","perStep":true,"onlyFunction":true}},{{"entry":"useSessionTreeChangesStore.subscribe","arg":1,"name":"subscriber.listener","perStep":true,"onlyFunction":true}}],"injectedNames":["fetcher","updater","subscriber@","subscriber.listener@"],"wrapAnswers":["{TREE_CLIENT}#opencodeClient","{TREE_CLIENT}#ScopedRevertError","fetch"],"ports":[{ports}],"unordered":[]}},"plants":[],"engine":"javascriptcore","load":{{"calls":{load}}}}}"#
     )
 }
 
@@ -2795,7 +2835,7 @@ const PERMISSION_PORTS: &str = r#"[{"export":"getSafeStorage","name":"module:s#g
 fn open_permissions() -> String {
     let load = r#"[{"port":"module:s#getSafeStorage","args":[],"answer":{"$dr":"port","name":"module:s#getSafeStorage#load1"}},{"port":"module:s#getSafeStorage#load1.getItem","args":["permission-store"],"answer":null},{"port":"module:e#sessionEvents.onRootSessionCreated","args":[{"$dr":"function","name":"","port":"module:packages/ui/src/lib/sessionEvents.ts#sessionEvents.onRootSessionCreated:0#load1"}],"answer":{"$dr":"function","name":""}}]"#;
     format!(
-        r#"{{"id":1,"op":"open","unit":1,"family":{{"name":"permission-store","module":"/x/p.ts","state":null,"store":"usePermissionStore","moduleState":{{"bindings":["autoAcceptMirrorTailBySession"]}},"entries":[],"injected":[{{"entry":"usePermissionStore.setState","arg":0,"name":"updater","onlyFunction":true}},{{"entry":"usePermissionStore.subscribe","arg":0,"name":"subscriber","perStep":true,"onlyFunction":true}},{{"entry":"usePermissionStore.subscribe","arg":1,"name":"subscriber.listener","perStep":true,"onlyFunction":true}}],"injectedNames":[],"wrapAnswers":["fetch"],"ports":{PERMISSION_PORTS},"unordered":[]}},"load":{{"calls":{load}}},"plants":[]}}"#
+        r#"{{"id":1,"op":"open","unit":1,"family":{{"name":"permission-store","module":"/x/p.ts","state":null,"store":"usePermissionStore","moduleState":{{"bindings":["autoAcceptMirrorTailBySession"]}},"entries":[],"injected":[{{"entry":"usePermissionStore.setState","arg":0,"name":"updater","onlyFunction":true,"seeds":true}},{{"entry":"usePermissionStore.subscribe","arg":0,"name":"subscriber","perStep":true,"onlyFunction":true}},{{"entry":"usePermissionStore.subscribe","arg":1,"name":"subscriber.listener","perStep":true,"onlyFunction":true}}],"injectedNames":[],"wrapAnswers":["fetch"],"ports":{PERMISSION_PORTS},"unordered":[]}},"load":{{"calls":{load}}},"plants":[]}}"#
     )
 }
 

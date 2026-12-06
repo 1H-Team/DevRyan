@@ -456,11 +456,13 @@ impl Runner {
         // exactly the injected ports it takes (each a function at a key of an argument, no other flag; a store
         // family's `updater` and `subscriber` ports besides, as replay.mjs familyDescriptor declares them), exactly the
         // store it keeps, exactly the module state it keeps.
-        // The last flag: `collections` (package C30), an injected object whose Maps and Sets of functions are ports.
-        type Item = (String, Option<String>, i64, Option<String>, String, bool, bool, bool);
+        // The flags after the port: `onlyFunction`, `perStep`, `collections` (package C30, an injected object whose
+        // Maps and Sets of functions are ports) and `seeds` (package C31, only a store's `setState` updater: functions
+        // the test seeds into the state are ports).
+        type Item = (String, Option<String>, i64, Option<String>, String, bool, bool, bool, bool);
         let mut injected: Vec<Item> = Vec::new();
         for item in descriptor.get("injected").and_then(Json::as_array).unwrap_or_default() {
-            let known = matches!(item, Json::Object(members) if members.iter().all(|(key, _)| ["entry", "member", "arg", "key", "name", "reason", "onlyFunction", "perStep", "collections"].contains(&String::from_utf16_lossy(key).as_str())));
+            let known = matches!(item, Json::Object(members) if members.iter().all(|(key, _)| ["entry", "member", "arg", "key", "name", "reason", "onlyFunction", "perStep", "collections", "seeds"].contains(&String::from_utf16_lossy(key).as_str())));
             match (item.text("entry"), item.integer("arg"), item.text("name")) {
                 (Some(entry), Some(arg), Some(port)) if known => injected.push((
                     entry,
@@ -472,6 +474,7 @@ impl Runner {
                     item.get("perStep").is_some_and(Json::is_true),
                     // The planted difference: the port map's `collections` on an injected item is not checked.
                     item.get("collections").is_some_and(Json::is_true) && !plant::on("runner-injected-collections-unchecked"),
+                    item.get("seeds").is_some_and(Json::is_true),
                 )),
                 _ => {
                     return fail(format!(
@@ -493,13 +496,24 @@ impl Runner {
                     item.only_function,
                     false,
                     item.collections && !plant::on("runner-injected-collections-unchecked"),
+                    false,
                 )
             })
             .collect();
         if let Some(store) = family.store {
-            wanted_injected.push((format!("{store}.setState"), None, 0, None, "updater".into(), true, false, false));
-            wanted_injected.push((format!("{store}.subscribe"), None, 0, None, "subscriber".into(), true, true, false));
-            wanted_injected.push((format!("{store}.subscribe"), None, 1, None, "subscriber.listener".into(), true, true, false));
+            wanted_injected.push((format!("{store}.setState"), None, 0, None, "updater".into(), true, false, false, true));
+            wanted_injected.push((format!("{store}.subscribe"), None, 0, None, "subscriber".into(), true, true, false, false));
+            wanted_injected.push((
+                format!("{store}.subscribe"),
+                None,
+                1,
+                None,
+                "subscriber.listener".into(),
+                true,
+                true,
+                false,
+                false,
+            ));
         }
         wanted_injected.sort();
         injected.sort();
@@ -2937,6 +2951,67 @@ fn hand_in_ports(
     true
 }
 
+/// engine-ts.mjs deliverCall's `seeds` item (package C31): the object a test hands `setState` with a function of its own
+/// at each key `seeded` names. The module gets a copy of the object with the port `seeded.<key>` (a function of its own
+/// named by the port) at each such key, standing for the test's object wherever the module keeps it (`codec::alias`);
+/// a key the recording names that holds no function of the test halts `rebuild`, as the TypeScript engine does.
+fn seed_ports(store: &dyn StoreInstance, case: &mut Case, keys: &Json, list: &[Value], final_args: &mut [Value], n: u32) -> bool {
+    let halt = |case: &mut Case, detail: String| {
+        case.halt.get_or_insert(Halt {
+            step: Some(n),
+            check: "rebuild",
+            detail,
+        });
+    };
+    let Some(keys) = keys.as_array() else {
+        halt(case, "the seeded keys of a setState step are no list".into());
+        return false;
+    };
+    let holder = match list.first() {
+        Some(Value::Object(holder)) if matches!(holder.borrow().kind, Kind::Object(_)) => holder.clone(),
+        _ => {
+            halt(case, "a setState step names seeded keys of no plain object".into());
+            return false;
+        }
+    };
+    let copy = Obj::object();
+    for (member, value) in holder.borrow().props.entries() {
+        copy.borrow_mut().props.set(member, value);
+    }
+    for key in keys {
+        let Some(key) = key.as_string() else {
+            halt(case, "a seeded key that is no string".into());
+            return false;
+        };
+        let member: Str = key.encode_utf16().collect::<Vec<u16>>().into();
+        let found = holder.borrow().props.get(&member).cloned();
+        let name = match found {
+            Some(Value::Object(function)) if function.is_function() && !store.owns(&function) => match &function.borrow().kind {
+                Kind::Function { name, port: None } => name.clone(),
+                _ => {
+                    halt(case, format!("the seeded key {key} holds a port, not the test's function"));
+                    return false;
+                }
+            },
+            _ => {
+                halt(case, format!("the seeded key {key} holds no function of the test"));
+                return false;
+            }
+        };
+        // The planted difference: a seeded function stays the test's own (a call of it is unanswered).
+        if plant::on("runner-seeded-port-unmade") {
+            continue;
+        }
+        let port: Str = format!("seeded.{key}").encode_utf16().collect::<Vec<u16>>().into();
+        copy.borrow_mut()
+            .props
+            .set(member, Value::Object(Obj::new(Kind::Function { name, port: Some(port) }, Props::default())));
+    }
+    crate::codec::alias(&copy, &holder);
+    final_args[0] = Value::Object(copy);
+    true
+}
+
 /// engine-ts.mjs `stubs.has` aside, the objects the TypeScript engine takes for a port object when handed in at an
 /// injected position: any object that is no function (the recording rebuilt it from the test's object). A platform
 /// value the codec carries (a date, bytes) is refused rather than guessed.
@@ -3190,6 +3265,13 @@ fn seed_state(case: &mut Case, store: &mut dyn StoreInstance, tree: &Json) -> Re
             .filter(|(_, value)| matches!(value, Value::Object(function) if function.is_function()))
             .collect();
         for (key, child) in fields {
+            // A function the test seeded there (package C31) stays the recording's port `seeded.<key>`.
+            let function = if child.is_tag("id") { child.get("value") } else { Some(child) };
+            if function.is_some_and(|node| node.is_tag("function") && node.text("port").is_some_and(|port| port.starts_with("seeded.")))
+                && !plant::on("store-seeded-port-kept-live")
+            {
+                continue;
+            }
             let mut current = devryan_client_engine::js::get_key_opt(live, key);
             if plant::on("runner-seed-actions-misbound")
                 && let Some(at) = functions.iter().position(|(name, _)| name == key)
@@ -3458,6 +3540,15 @@ fn deliver_store(family: &'static Family, store: &mut dyn StoreInstance, names: 
                 },
                 devryan_client_engine::js::Props::default(),
             ));
+        }
+        // Functions the test seeds into the state (package C31, engine-ts.mjs deliverCall's `seeds` item): the step
+        // names the keys of `setState`'s plain object the recorder made ports, and each is the port `seeded.<key>`
+        // for the module; the arguments as the test passed them keep the test's object.
+        if entry == format!("{}.setState", store.store())
+            && let Some(keys) = given.get("seeded")
+            && !seed_ports(&*store, case, keys, &list, &mut final_args, n)
+        {
+            return;
         }
     }
     case.records[index].args = Some(snapshot(&Value::Object(args)));

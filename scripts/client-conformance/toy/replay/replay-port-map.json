@@ -36,12 +36,13 @@
           "ticks",
           "shelf",
           "registered",
-          "debounceTimer"
+          "debounceTimer",
+          "executor"
         ],
         "stores": [
           "shelf"
         ],
-        "reason": "a module Map, the boxes it handed out by name, a tick counter beside the store, which no export snapshots, and a vanilla store held in a module binding (package C16a: read through its getState, seeded with setState), and the owner the caller registered (package C16c), and the handle of a debounce timer a later case clears (package C18)"
+        "reason": "a module Map, the boxes it handed out by name, a tick counter beside the store, which no export snapshots, and a vanilla store held in a module binding (package C16a: read through its getState, seeded with setState), and the owner the caller registered (package C16c), and the handle of a debounce timer a later case clears (package C18), and the executor another family hands in while it loads (package C31)"
       },
       "ports": [
         {
@@ -82,6 +83,12 @@
           "arg": 0,
           "name": "source",
           "reason": "the caller's source, a port object the module hands back in a plain holder (package C16c)"
+        },
+        {
+          "entry": "setExecutor",
+          "arg": 0,
+          "name": "executor",
+          "reason": "the executor another family hands in while it loads (package C31): toy-loaded's closure, a callback input of that family when runExecutor calls it"
         }
       ]
     },
@@ -125,6 +132,14 @@
             "memoOf"
           ],
           "reason": "the toy store's memoOf, handed this family's own port object (labelVia's source): a crossing, a port call of this family and a step of the toy store, whose reads of that port object are its own (package C18)"
+        },
+        {
+          "module": "toy-store.mjs",
+          "exports": [
+            "setExecutor"
+          ],
+          "atLoad": true,
+          "reason": "the toy store's setExecutor, handed this family's closure while the module loads and called nowhere else (package C31): the toy store calling it back is this family's callback input"
         },
         {
           "module": "toy-loaded-host.mjs",

@@ -1118,20 +1118,26 @@ function workerThread() {
     }
     const storeTree = tree.store;
     const liveStore = live.store;
-    // The store's actions (and its action groups' actions, one level down) are the live ones the module made.
+    // The store's actions (and its action groups' actions, one level down) are the live ones the module made, except
+    // a function the test seeded there (package C31): its node names the port `seeded.<key>`, which it stays.
+    const seededNode = (node) => {
+      const inner = isId(node) ? node.value : node;
+      return inner !== null && typeof inner === 'object' && !isArray(inner) && inner.$dr === 'function' && typeof inner.port === 'string' && inner.port.startsWith('seeded.');
+    };
     const prebind = (node, live, depth) => {
       const fields = isId(node) ? members(node.value) : members(node);
       if (!fields || live === null || typeof live !== 'object') return;
       for (const key of objectKeys(fields)) {
-        if (typeof live[key] === 'function') { if (isId(fields[key])) kase.bound.set(fields[key].n, live[key]); continue; }
+        if (typeof live[key] === 'function') { if (isId(fields[key]) && !seededNode(fields[key])) kase.bound.set(fields[key].n, live[key]); continue; }
         if (depth > 0) prebind(fields[key], live[key], depth - 1);
       }
     };
-    const keepLive = (made, live, depth) => {
+    const keepLive = (made, live, depth, node) => {
       if (made === null || typeof made !== 'object' || live === null || typeof live !== 'object') return;
+      const fields = node === undefined ? null : isId(node) ? members(node.value) : members(node);
       for (const key of objectKeys(made)) {
-        if (typeof made[key] === 'function' && typeof live[key] === 'function') made[key] = live[key];
-        else if (depth > 0) keepLive(made[key], live[key], depth - 1);
+        if (typeof made[key] === 'function' && typeof live[key] === 'function') { if (!(fields && seededNode(fields[key]))) made[key] = live[key]; }
+        else if (depth > 0) keepLive(made[key], live[key], depth - 1, fields ? fields[key] : undefined);
       }
     };
     if (liveStore) prebind(storeTree, liveStore, 1);
@@ -1158,7 +1164,7 @@ function workerThread() {
         }
       }
       if (unit.family.store && rebuilt.store !== null && typeof rebuilt.store === 'object') {
-        keepLive(rebuilt.store, liveStore, 1);
+        keepLive(rebuilt.store, liveStore, 1, storeTree);
         unit.namespace[unit.family.store].setState(rebuilt.store, true);
       }
     } finally { unit.seeding = false; }
@@ -1372,6 +1378,7 @@ function workerThread() {
     record.returnedAt = record.cg.effects.length;
     if (beforeState) takeState(record, beforeState);
     if (threw) { record.slots.throws = snap(result); bindSlot('throws', result); } else { record.slots.returns = snap(result); bindSlot('returns', result); }
+    if (!threw && isPromise(result)) observeSettled(record, result);
   }
   /**
    * The port object a whole object handed in at an injected position stands for (package C16c): one per object the
@@ -1407,6 +1414,26 @@ function workerThread() {
       for (const item of injectedFor(input.entry)) {
         const holder = item.key === undefined ? null : args[item.arg];
         const value = item.key === undefined ? args[item.arg] : holder !== null && typeof holder === 'object' ? getOwnPropertyDescriptor(holder, item.key)?.value : undefined;
+        // A store's setState (package C31): the test's functions at the keys the step names (`seeded`) are the ports
+        // `seeded.<key>`, a function of its own at every setState, as the recorder wraps them; the store copies the ports.
+        if (item.seeds && item.key === undefined && input.seeded !== undefined) {
+          if (!isArray(input.seeded) || value === null || typeof value !== 'object' || isArray(value)) throw new RebuildError('a seeded setState whose partial state is no object');
+          const seeded = new RealMap();
+          for (const key of input.seeded) {
+            const member = typeof key === 'string' && hasOwn(value, key) ? getOwnPropertyDescriptor(value, key)?.value : undefined;
+            const info = typeof member === 'function' ? stubs.get(member) : undefined;
+            if (!info || info.port !== null) throw new RebuildError(`the seeded key ${String(key)} holds no function of the test's`);
+            const portName = `seeded.${key}`;
+            const port = { [member.name]: function (...portArgs) { return callPort(portName, portArgs, { isNew: new.target !== undefined }); } }[member.name];
+            kase.codec.names.set(port, portName);
+            seeded.set(key, port);
+          }
+          const inner = finalArgs[item.arg];
+          const wrapped = new RealProxy(inner, { get: (object, key, receiver) => (typeof key === 'string' && seeded.has(key) ? seeded.get(key) : reflectGet(object, key, receiver)) });
+          engineWrapped.set(wrapped, engineWrapped.get(inner) ?? inner);
+          finalArgs[item.arg] = wrapped;
+          continue;
+        }
         // An object handed in (an SDK) is a port object, as the recorder wraps it: the module gets the port, the
         // arguments as the test passed them keep the test's object (package C0f).
         if (!item.onlyFunction && value !== null && typeof value === 'object' && !stubs.has(value)) {
@@ -1456,17 +1483,22 @@ function workerThread() {
       bindSlot('changes', changes);
     }
     if (beforeState) takeState(record, beforeState);
-    if (!threw && isPromise(result)) {
-      // The promise settles in the step whose input made it settle (a timer firing, an answer settling), as the
-      // recorder places it; one an input made inside a port call settles in that input's own step while its outer
-      // step is still the open one (the recorder's chain of that input).
-      // A nested input's own promise settles in the outer step once the nested call returned (recording 8, C0f).
-      const target = () => (current && current === record ? record : current);
-      apply(RealPromise.prototype.then, result, [
-        (value) => { activity += 1; const into = target(); if (into) { into.effects.push({ kind: 'settled', step: n, outcome: 'fulfilled', value: snap(value) }); into.cg.effects.push(into.effects[into.effects.length - 1]); bindSlot(`effects.${into.cg.effects.length - 1}.value`, value, into.cg.bind, into.n); } else noteOutside('settled'); },
-        (reason) => { activity += 1; const into = target(); if (into) { into.effects.push({ kind: 'settled', step: n, outcome: 'rejected', value: snap(reason) }); into.cg.effects.push(into.effects[into.effects.length - 1]); bindSlot(`effects.${into.cg.effects.length - 1}.value`, reason, into.cg.bind, into.n); } else noteOutside('settled'); },
-      ]);
-    }
+    if (!threw && isPromise(result)) observeSettled(record, result);
+  }
+  /**
+   * A promise a step returned: it settles in the step whose input made it settle (a timer firing, an answer
+   * settling), as the recorder places it; one an input made inside a port call settles in that input's own step while
+   * its outer step is still the open one (the recorder's chain of that input). A nested input's own promise settles in
+   * the outer step once the nested call returned (recording 8, C0f). A callback's promise too (package C31: the
+   * executor session actions hand the abort guard while they load is async), as the recorder's callback wrapper takes it.
+   */
+  function observeSettled(record, result) {
+    const n = record.n;
+    const target = () => (current && current === record ? record : current);
+    apply(RealPromise.prototype.then, result, [
+      (value) => { activity += 1; const into = target(); if (into) { into.effects.push({ kind: 'settled', step: n, outcome: 'fulfilled', value: snap(value) }); into.cg.effects.push(into.effects[into.effects.length - 1]); bindSlot(`effects.${into.cg.effects.length - 1}.value`, value, into.cg.bind, into.n); } else noteOutside('settled'); },
+      (reason) => { activity += 1; const into = target(); if (into) { into.effects.push({ kind: 'settled', step: n, outcome: 'rejected', value: snap(reason) }); into.cg.effects.push(into.effects[into.effects.length - 1]); bindSlot(`effects.${into.cg.effects.length - 1}.value`, reason, into.cg.bind, into.n); } else noteOutside('settled'); },
+    ]);
   }
   async function finishStep(record) {
     let quiet = await quiesce();
