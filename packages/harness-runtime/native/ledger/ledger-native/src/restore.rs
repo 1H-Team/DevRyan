@@ -9,9 +9,8 @@
 //! members are read by `settleRevert` and `prepareFileRestore`
 //! (`transactions.rs`, plan package L3h).
 //!
-//! `localeCompare` (the staged keys, the proof's rows) is ledger-core's
-//! root collation, which covers ASCII: a path outside it is refused with
-//! `ledger_native_collation_unmodelled` rather than ordered differently.
+//! The staged keys and the proof's rows are ordered by UTF-16 code units,
+//! as the JavaScript orders them (decision D25), for any path.
 //!
 //! One JavaScript async function is one `async_fn`, one `await` one
 //! `.await`; the 64-file yield is the JavaScript's. The audit table is in
@@ -40,7 +39,7 @@ use crate::git::change_error;
 use crate::host;
 use crate::js::{Promise, Resolution, async_fn};
 use crate::node::odb;
-use crate::value::{JsError, Obj, W, is_safe_integer, to_js_string, to_number, truthy};
+use crate::value::{Obj, W, is_safe_integer, to_js_string, to_number, truthy};
 
 /// `digest(bytes)` and `putBytes`' bytes: a `Buffer`, or a string as UTF-8;
 /// anything else is the `TypeError` `createHash().update` throws.
@@ -318,33 +317,6 @@ fn later_than(value: &W, winner: &W) -> bool {
         < number_or_zero(value.get("published").get("sequence"))
 }
 
-/// `a.localeCompare(b)` under the root collation, for the text it covers;
-/// a string outside it is refused (`ledger_native_collation_unmodelled`).
-fn locale_order(a: &JsStr, b: &JsStr) -> Result<std::cmp::Ordering, W> {
-    ledger_core::collate::locale_compare(a.units(), b.units()).map_err(|_| {
-        let mut error = JsError::new("Error", "ledger_native_collation_unmodelled");
-        error.set_field("code", text("ledger_native_collation_unmodelled"));
-        W::Error(Rc::new(error))
-    })
-}
-
-/// A sort by `compare` that may refuse (V8's sort with a comparator that
-/// throws: the first refusal is thrown).
-fn sort_checked<T>(
-    items: &mut [T],
-    compare: impl Fn(&T, &T) -> Result<std::cmp::Ordering, W>,
-) -> Result<(), W> {
-    let mut refused = None;
-    items.sort_by(|a, b| match compare(a, b) {
-        Ok(ordering) => ordering,
-        Err(reason) => {
-            refused.get_or_insert(reason);
-            std::cmp::Ordering::Equal
-        }
-    });
-    refused.map_or(Ok(()), Err)
-}
-
 /// A `Map` keyed by strings, in insertion order (`map.set` keeps a known key's place).
 fn map_set(map: &mut Vec<(JsStr, W)>, key: JsStr, value: W) {
     match map.iter_mut().find(|(known, _)| *known == key) {
@@ -526,7 +498,8 @@ impl Ledger {
                 map_set(&mut staged_map, document.clone(), value.clone());
             }
             let mut ordered = staged_map.clone();
-            sort_checked(&mut ordered, |(a, _), (b, _)| locale_order(a, b))?;
+            // `a < b ? -1 : a > b ? 1 : 0` (code units); V8's sort is stable, as `sort_by` is.
+            ordered.sort_by(|(a, _), (b, _)| a.cmp(b));
             let mut result = Paths::default();
             // port: for-of over an awaited value
             for file in paths.iter() {
@@ -1049,9 +1022,8 @@ impl Ledger {
                 .active_paths_for(&ctx, &repo, targets.paths.clone(), Rc::new(Vec::new()))
                 .await?;
             let mut sorted = targets.rows.clone();
-            sort_checked(&mut sorted, |(a, _, _), (b, _, _)| {
-                locale_order(&js(a), &js(b))
-            })?;
+            // UTF-16 code units, not UTF-8 bytes: the two differ above U+FFFF.
+            sorted.sort_by_key(|(a, _, _)| js(a));
             let side = |entry: &W| {
                 if !truthy(entry) {
                     return entry.clone();

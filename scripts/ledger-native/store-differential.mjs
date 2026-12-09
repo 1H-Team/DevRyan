@@ -688,12 +688,13 @@ describe('the store', () => {
     await scenario('two-listings', 'sha1', steps, { build, label: 'two listings cached' });
   });
 
-  test('the D25 deviation: staged keys in code-unit order, where localeCompare orders them otherwise', async () => {
+  // D25 (X2a): both order staged keys by code unit, where root collation would put `_`, `a`, `b` before `B`.
+  test('D25: staged keys in code-unit order in both, where localeCompare would order them otherwise', async () => {
     const steps = [{ s: 'set', st: 'a', key: 'k/b.json', value: 1 }, { s: 'set', st: 'a', key: 'k/B.json', value: 2 }, { s: 'set', st: 'a', key: 'k/_.json', value: 3 }, { s: 'set', st: 'a', key: 'k/a.json', value: 4 }, { s: 'staged', st: 'a', prefix: 'k' }];
     prepare('d25', (dir) => ledger(dir, 'sha1'));
     const { js, rust } = await both({ op: 'store', id: 'd25', steps: [{ s: 'open', as: 'a', cwd: '<root>/d25', gitDir: '<root>/d25/git' }, ...steps] });
     const order = (answer) => answer.ok.at(-1).ok.$map.map(([name]) => name);
-    assert.deepEqual(order(js.answer), ['k/_.json', 'k/a.json', 'k/b.json', 'k/B.json'], 'the JavaScript: localeCompare (en-US)');
+    assert.deepEqual(order(js.answer), ['k/B.json', 'k/_.json', 'k/a.json', 'k/b.json'], 'the JavaScript: code-unit order');
     assert.deepEqual(order(rust.answer), ['k/B.json', 'k/_.json', 'k/a.json', 'k/b.json'], 'the Rust: code-unit order');
   });
 

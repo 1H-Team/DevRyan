@@ -1,6 +1,6 @@
 // Helpers shared by the generators of the JavaScript-semantics vectors
 // (generate-json.mjs, generate-numbers.mjs, generate-strings.mjs,
-// generate-sort.mjs, generate-base64.mjs, generate-collate.mjs).
+// generate-sort.mjs, generate-base64.mjs).
 //
 // Every generator renders its file from a seed, so the tracked file is
 // reproducible, and has the same command line:

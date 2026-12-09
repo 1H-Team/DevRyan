@@ -88,10 +88,10 @@ export function random(seed) {
   };
 }
 
-// The prefixes share leading bytes; the names are of the alphabet whose
-// collation and code-unit orders agree (D25's `-./0-9a-z`).
+// The prefixes share leading bytes; the names mix case and `_`, which order
+// by code unit in both implementations (D25), not as collation would.
 const PREFIXES = ['runs', 'runs-x', 'runs/a', 'bases/t', 'bases/t-x', 'bases/t2', 'ops', 'a'];
-const NAME_UNITS = 'abz09-';
+const NAME_UNITS = 'abz09-B_';
 
 function name(rng) {
   let text = '';

@@ -1166,7 +1166,7 @@ to (below).
   hand, and never regenerate `vectors.tsv` or the reference from `mutationDiff`,
   which is the Rust itself.
 
-### JavaScript semantics in the crate (`js`, `base64`, `collate`)
+### JavaScript semantics in the crate (`js`, `base64`)
 
 Foundations for the native ledger (research file 28, package L1a). No export
 of the WebAssembly module calls them, and nothing in the product uses them
@@ -1193,8 +1193,7 @@ yet.
   `number_to_string` (ECMAScript `Number::toString`) and `default_sort`
   (`.sort()` with no comparator). `base64` is `Buffer`'s base64 both ways,
   including Node's lenient decoding (rules in
-  `native/ledger-core/src/base64.rs`). `collate` is described under "The locale
-  check". `Value`'s `PartialEq` compares numbers as `f64` (`NaN != NaN`,
+  `native/ledger-core/src/base64.rs`). `Value`'s `PartialEq` compares numbers as `f64` (`NaN != NaN`,
   `-0 == 0`): compare `stringify` output where the JavaScript compares text.
   `ParseError.position` is not V8's error position.
 - **Depth, a deliberate difference from V8.** `parse` and `stringify` refuse
@@ -1212,26 +1211,22 @@ yet.
   an exact tie between two shortest candidates (`1000000000000042.25`), where
   Rust rounds up and V8 takes the even digit (`...42.2`); `number_to_string`
   detects the tie exactly and takes the even candidate.
-- **Vectors.** Each of `native/ledger-core/tests/generate-{json,numbers,strings,sort,base64,collate}.mjs`
+- **Vectors.** Each of `native/ledger-core/tests/generate-{json,numbers,strings,sort,base64}.mjs`
   writes a seeded file beside it (`json.tsv`, `numbers.tsv`, `strings.tsv`,
-  `sort.tsv`, `base64.tsv`, `collate.tsv`) from what Node actually does, closed
+  `sort.tsv`, `base64.tsv`) from what Node actually does, closed
   by an `end <rows>` row so that a truncated file fails, and the matching
   `native/ledger-core/tests/*.rs` checks the Rust against it in `cargo test`.
-  `generate-collate.mjs` also writes `native/ledger-core/src/collate_table.rs`,
-  `native/ledger-core/src/key_sample.rs` and
-  `native/ledger-core/tests/ledger-key-sample.txt`. Regenerate with
+  Regenerate with
   `node packages/harness-runtime/native/ledger-core/tests/generate-<name>.mjs`;
   `--check` fails unless the file is what this Node writes (the header line
   naming the runtime and its default locale is ignored).
-  `scripts/build-ledger-core.test.mjs` runs that check for all six files, the
-  table and the sample, so a Node or ICU whose behaviour differs fails the
-  contract test. A new table or sample is a source change: rebuild the module
-  afterwards. The tracked JSON set is 3,000 seeded texts plus fixed cases (the
+  `scripts/build-ledger-core.test.mjs` runs that check for all five files, so
+  a Node whose behaviour differs fails the contract test. The tracked JSON set is 3,000 seeded texts plus fixed cases (the
   design asked for 50,000; the extended run below runs 500,000).
 - **Extended run and corpus.**
   `node packages/harness-runtime/native/ledger-core/tests/run-extended.mjs`
-  generates much larger sets (500,000 JSON texts, 1,000,000 numbers, 200,000
-  collation strings, 200,000 base64 cases, `--scale` multiplies) and the record
+  generates much larger sets (500,000 JSON texts, 1,000,000 numbers,
+  200,000 base64 cases, `--scale` multiplies) and the record
   corpus into a scratch directory under the OS temp dir and runs
   `cargo test --release` with `LEDGER_CORE_EXTENDED_DIR` pointing at it (a
   missing file there fails); the scratch is removed unless `--keep-artifacts`.
@@ -1268,66 +1263,37 @@ yet.
   launcher manifest; and a hand-written `no-execution-socket.json`, the one
   place a duplicate key can occur, whose keys are validated.
 
-### The locale check
+### Ordering: code units, never the locale (decision D25)
 
-- **What `collate` covers.** The collation of the root locale, which English
-  uses, for ASCII strings, and nothing else: `locale_compare` returns
-  `NotCovered` for any other code unit. Its tables are generated under the
-  pinned locale `en` (not `und`: `Intl.Collator('und')` falls back to the
-  process's default locale), checked against other locales that inherit root
-  unchanged, with the locale and the ICU version recorded in the headers;
-  the generator ignores `LANG`. Under root, keys made of
-  `collate::CODE_UNIT_ORDER_SAFE` (`-./0-9a-z`, which every key shape the
-  ledger builds uses) sort the same by collation and by code unit; `A`-`Z` and
-  `_` do not (`native/ledger-core/tests/collate.rs` proves the first from
-  Node's weights and lists the counterexamples).
-- **Why a check is needed.** The ledger sorts keys with `localeCompare` and no
-  locale (`session-changes-store.js`, the pending keys of both commit paths;
-  `session-mutations.js`, staged `files` documents and restore paths), so
-  today's JavaScript orders them by the process's default locale. Some locales
-  order the ledger's keys differently from code units (Danish and Norwegian
-  put `aa` after `z`, so any hex digest or UUID holding `aa` moves; Czech and
-  Slovak put `ch` after `h`; Thai orders `-`, `.` and `/` differently). The
-  native ledger sorts by code unit, and the JavaScript is not changed, so the
-  native ledger must not be used where the two differ.
-- **The sample.** `collate::ledger_key_sample()` returns, in code-unit order,
-  1,867 strings: keys of every shape the ledger builds, from seeded IDs, and
-  every one- and two-character string over `CODE_UNIT_ORDER_SAFE`, which
-  catches a locale that reorders two of those characters, gives two of them
-  one primary weight, or contracts two of them. The same list is tracked in
-  `native/ledger-core/tests/ledger-key-sample.txt`.
-- **What the host check must do** (L3i, in the JavaScript host, before it
-  selects the native ledger, once per host object, on the thread that would
-  otherwise run the ledger worker, since that thread's default locale is the
-  one the JavaScript ledger would use):
-  1. Obtain the native ledger's sample (in its start-up handshake) and verify
-     it is byte-for-byte the copy shipped with the host (the tracked file),
-     refusing on any difference, so a binary cannot pass with an empty or
-     altered sample.
-  2. Sort a copy with exactly the ledger's call,
-     `[...sample].sort((a, b) => a.localeCompare(b))`, with no locale argument.
-  3. Use the native ledger only if that order equals the sample's order element
-     for element. Otherwise use the JavaScript worker for the host's lifetime
-     and journal the fallback with the resolved default locale
-     (`new Intl.Collator().resolvedOptions().locale`) and the first pair out of
-     order. The check is read once, like the switch: a locale change takes
-     effect at the next host start, as it does for the JavaScript ledger.
-  The check covers key order only. Restore rows sorted by user paths
-  (`session-mutations.js` `targets.rows`) need the D-collate decision in
-  addition.
-- **The survey.** `native/ledger-core/tests/survey-locales.mjs` sorts the
-  sample, 2,902 real-shape keys and the safe alphabet under every locale the
-  runtime's ICU supports and writes `native/ledger-core/tests/locale-survey.tsv`
-  (it fails if a locale passes the sample but not the keys). The tracked file
-  is Electron's, since the app ships it:
-  `ELECTRON_RUN_AS_NODE=1 node_modules/electron/dist/Electron.app/Contents/MacOS/Electron packages/harness-runtime/native/ledger-core/tests/survey-locales.mjs [--check]`.
-  Electron's ICU data has 56 locales; a full-ICU Node 26 (ICU 79.1) has 121
-  and refuses 35 of them, because a locale with no data in Electron collates
-  as root there. Under these default locales the native ledger is not used
-  (ICU 78.2, Electron's Node 24.22): `cs`, `da`, `et`, `fil`, `hr`, `hu`, `lt`, `lv`, `nb`, `no`, `sk`, `sr-Latn`, `th`.
-  `scripts/build-ledger-core.test.mjs` fails when that sentence and the survey
-  disagree. Of these, the real keys sampled differ only under `da`, `nb` and
-  `no`; the others fail the stricter sample.
+- **What the ledger orders.** The staged keys merged after a tree's rows
+  (`session-changes-store.js` `byKey`, both commit paths), the staged `files`
+  documents `activePathsFor` weighs (`session-mutations.js` `orderedStaged`)
+  and the file-restore proof's rows, by user path (`fileRestoreProof`). All
+  three compare UTF-16 code units (`a < b ? -1 : a > b ? 1 : 0`), the same on
+  every machine; the native ledger does the same (`JsStr`'s order, never
+  UTF-8 bytes, which differ above U+FFFF). Until X2a (2026-12-10) they called
+  `localeCompare` with no locale, so the order followed the process's default
+  locale (Danish and Norwegian put `aa` after `z`), and the native ledger
+  modelled root collation for ASCII only and refused any other path.
+- **What stored data moved.** Nothing keyed: every key shape the ledger and
+  the session change runtime build uses only `-./0-9a-z` (hex digests,
+  UUIDs, zero-padded numbers, lowercase kinds), where `en` collation and code
+  units agree. Under a Danish or Norwegian default locale the old order of
+  real keys was not code-unit order, so on those machines staged writes are
+  merged in a different order once, which changes no stored value. The one
+  stored effect is the file-restore proof digest, whose rows are user paths.
+- **One-time note for the owner.** A file restore prepared before this change
+  and settled after it, whose restored paths include an upper-case letter,
+  `_`, a non-ASCII character or anything else whose code-unit order differs
+  from the old locale's, fails closed once with `restore_proof_stale`:
+  `settleRevert` recomputes the digest in the new order and refuses. The
+  revert coordinator then cancels the transaction (`session-revert-coordinator.js`,
+  a proof refusal releases the fence) and the user restores again with a new
+  preview. No file is written and no record changes by the refused settle
+  (`lib/session-mutations.restore-order.test.js`). The bundle upgrade cannot
+  carry such a transaction into a new bundle: a prepared transaction refuses
+  migration (`migration_revert_pending`), so it is met where the code changes
+  in place (a development or source checkout).
 
 ### The codecs in the crate (`tree`, `keys`, `text`, `paths`)
 
@@ -2671,9 +2637,9 @@ them, and the product is unchanged.
   `committed`, `rollbackFailed` when that fails); `syncObjects(cwd)` before
   every commit that stages anything. The process-wide blob cache (8 MiB,
   4,096 values), listing cache and oversized stores are thread-locals of the
-  loop thread. Differs on purpose: staged keys are sorted by code unit where
-  the JavaScript calls `localeCompare` (D25; the host refuses the native
-  ledger where they disagree, "The locale check"); a `JSON.parse` failure is
+  loop thread. Staged keys are sorted by code unit, as the JavaScript sorts
+  them ("Ordering: code units, never the locale"). Differs on purpose: a
+  `JSON.parse` failure is
   a `SyntaxError` with a message of its own; a record nested deeper than
   512 levels (the line codec's fail-closed bound, L1a) is refused with
   `ledger_record_too_deep` (503) where the JavaScript reads it (no ledger
@@ -3045,14 +3011,13 @@ yields the JavaScript's):
   visible runs; a preview digests the bytes, otherwise `putBytes`),
   `activePathsFor` (the winner per path among the committed documents this
   transaction has not staged, from the index's `byPath`, and the staged
-  ones with the overrides, in `localeCompare` order;
+  ones with the overrides, in code-unit order;
   `DEVRYAN_LEDGER_PATH_WINNERS=0` reads every document),
   `materializationTargets` (its preview form here; the full form, `fence`
   and each row's `documentID`, since L3g), `fileRestoreSelection`,
   `fileRestoreProof` and the seam method `previewFileRestore` (under the
-  lock with `requireExisting`). `localeCompare` is ledger-core's root
-  collation, which covers ASCII; a path outside it is refused with
-  `ledger_native_collation_unmodelled`, never ordered differently.
+  lock with `requireExisting`). Keys and rows are ordered by code unit, for
+  any path (decision D25).
 - **Tests** (in the verify and the sweep). The segment scenarios
   `segment-prewarm` (every input refusal, no ledger, a directory outside
   Git, a standby after a warm with an executable, a deleted file and links,

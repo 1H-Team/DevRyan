@@ -19,9 +19,8 @@
 //! The process-wide blob cache (8 MiB, 4,096 values), listing cache (2)
 //! and the set of oversized stores are thread-locals of the loop thread.
 //!
-//! Where it differs, on purpose: staged keys are sorted by code unit, where
-//! the JavaScript calls `localeCompare` (decision D25: the host refuses the
-//! native ledger when its own `localeCompare` disagrees on the key sample);
+//! Staged keys are sorted by code unit, as the JavaScript sorts them
+//! (decision D25). Where it differs, on purpose:
 //! a `JSON.parse` failure is a `SyntaxError` with its own message; a custom
 //! `gitRunner` is not taken (only an inline JavaScript ledger has one).
 #![forbid(unsafe_code)]

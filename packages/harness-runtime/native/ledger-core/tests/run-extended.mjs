@@ -9,7 +9,7 @@
 //   node packages/harness-runtime/native/ledger-core/tests/run-extended.mjs [--scale S] [--corpus <dir>]... [--keep-artifacts]
 //
 // --scale multiplies the default counts (json 500,000; numbers 1,000,000;
-// collate 200,000 strings; base64 200,000; strings 50,000; sort 20,000; and
+// base64 200,000; strings 50,000; sort 20,000; and
 // for the codecs trees 20,000 per id width, checked against git mktree, with
 // the Rust's own bytes hashed by `git hash-object` (LEDGER_CORE_GIT); commits
 // 5,000; keys 20,000; text 3,000 histories).
@@ -25,7 +25,6 @@ import process from 'node:process';
 import { CRATE_DIR, locateToolchain, readToolchainFile, repositoryRoot } from '../../../../../scripts/build-ledger-core.mjs';
 import { keepArtifactsRequested, scratchParent } from '../../../../../scripts/qa/run-root.mjs';
 import { renderBase64 } from './generate-base64.mjs';
-import { renderCollate } from './generate-collate.mjs';
 import { knownDiscrepanciesSeen, renderJson } from './generate-json.mjs';
 import { renderNumbers } from './generate-numbers.mjs';
 import { renderSort } from './generate-sort.mjs';
@@ -34,7 +33,7 @@ import { renderCommits, renderTrees } from './generate-trees.mjs';
 import { renderKeys } from './generate-keys.mjs';
 import { renderText } from './generate-text.mjs';
 
-export const EXTENDED_COUNTS = Object.freeze({ 'json.tsv': [renderJson, 500_000], 'numbers.tsv': [renderNumbers, 1_000_000], 'collate.tsv': [renderCollate, 200_000],
+export const EXTENDED_COUNTS = Object.freeze({ 'json.tsv': [renderJson, 500_000], 'numbers.tsv': [renderNumbers, 1_000_000],
   'base64.tsv': [renderBase64, 200_000], 'strings.tsv': [renderStrings, 50_000], 'sort.tsv': [renderSort, 20_000],
   'trees.tsv': [renderTrees, 20_000], 'commits.tsv': [renderCommits, 5_000], 'keys.tsv': [renderKeys, 20_000], 'text.tsv': [renderText, 3_000] });
 
@@ -73,7 +72,7 @@ async function main(argv) {
     const env = { ...process.env, LEDGER_CORE_EXTENDED_DIR: vectors, LEDGER_CORE_CORPUS: path.join(vectors, 'json-corpus.tsv'), LEDGER_CORE_GIT: 'git', RUSTUP_TOOLCHAIN: toolchain.channel, RUSTUP_AUTO_INSTALL: '0',
       PATH: `${located.bin}${path.delimiter}${process.env.PATH ?? ''}`, CARGO_TARGET_DIR: path.join(scratch, 'target') };
     const started = Date.now();
-    const result = spawnSync(path.join(located.bin, 'cargo'), ['test', '--locked', '--offline', '--release', '--no-fail-fast', '--test', 'json', '--test', 'numbers', '--test', 'collate',
+    const result = spawnSync(path.join(located.bin, 'cargo'), ['test', '--locked', '--offline', '--release', '--no-fail-fast', '--test', 'json', '--test', 'numbers',
       '--test', 'base64', '--test', 'strings', '--test', 'sort', '--test', 'corpus', '--test', 'trees', '--test', 'keys', '--test', 'text', '--', '--nocapture'], { cwd: path.join(repositoryRoot, CRATE_DIR), env, stdio: 'inherit' });
     console.log(`cargo test: ${((Date.now() - started) / 1000).toFixed(1)} s`);
     if (result.error || result.status !== 0) throw new Error(`cargo test failed${result.error ? `: ${result.error.message}` : ` (exit ${result.status})`}`);
