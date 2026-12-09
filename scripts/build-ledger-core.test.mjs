@@ -11,7 +11,9 @@ import path from 'node:path';
 import { after, describe, test } from 'node:test';
 
 import { LEDGER_CORE_ABI_VERSION } from '../packages/harness-runtime/lib/ledger-core.js';
-import { VECTORS_FILE, renderVectors } from '../packages/harness-runtime/native/ledger-core/tests/generate-vectors.mjs';
+import { VECTORS_FILE, parseVectors, renderVectors, vectorCases, vectorHeader } from '../packages/harness-runtime/native/ledger-core/tests/generate-vectors.mjs';
+import { javascriptMutationDiff } from '../packages/harness-runtime/lib/session-mutation-text.js';
+import { LEDGER_DIFF_REFERENCE_COMMIT } from './perf/ledger-diff-reference.mjs';
 import { BASE64_TRACKED, renderBase64 } from '../packages/harness-runtime/native/ledger-core/tests/generate-base64.mjs';
 import { COLLATE_TRACKED, KEY_SAMPLE_FILE, KEY_SAMPLE_RS, TABLE_FILE as COLLATE_TABLE_FILE, renderCollate, renderKeySampleRust, renderKeySampleText, renderTable } from '../packages/harness-runtime/native/ledger-core/tests/generate-collate.mjs';
 import { SURVEY_FILE, refusedLocales, surveyIcu } from '../packages/harness-runtime/native/ledger-core/tests/survey-locales.mjs';
@@ -91,9 +93,14 @@ describe('ledger core contract', () => {
     assert.deepEqual([...lock.matchAll(/^name = "([^"]+)"$/gm)].map((match) => match[1]), ['ledger-core'], 'Cargo.lock holds only the crate itself');
   });
 
-  test('the committed vectors are what the generator writes', () => {
-    assert.equal(readFileSync(VECTORS_FILE, 'utf8'), renderVectors(),
-      `${path.relative(repositoryRoot, VECTORS_FILE)} is stale: node ${CRATE_DIR}/tests/generate-vectors.mjs`);
+  test('the committed vectors are the reference commit\'s answers for the generator\'s cases', () => {
+    const text = readFileSync(VECTORS_FILE, 'utf8');
+    assert.deepEqual(text.split('\n').slice(0, 2), vectorHeader(LEDGER_DIFF_REFERENCE_COMMIT));
+    assert.deepEqual(parseVectors(text).map(({ name, budget, before, after }) => ({ name, budget, before, after })), vectorCases(),
+      `${path.relative(repositoryRoot, VECTORS_FILE)} does not hold the generator's cases`);
+    // True at the reference commit only: the cutover deletes the JavaScript diff.
+    assert.equal(text, renderVectors(javascriptMutationDiff, LEDGER_DIFF_REFERENCE_COMMIT),
+      `${path.relative(repositoryRoot, VECTORS_FILE)} is not what javascriptMutationDiff answers: node ${CRATE_DIR}/tests/generate-vectors.mjs`);
   });
 
   // The JavaScript-semantics vectors record what this Node does: a stale file,

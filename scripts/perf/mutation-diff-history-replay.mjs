@@ -1,33 +1,36 @@
 #!/usr/bin/env node
-// Replays a repository's own history through both paths of the ledger's text
-// diff: for every commit in a range, every file it changed (against its first
-// parent; a root commit against the empty tree) whose two versions are each at
-// most 8 MiB (the ledger's granular limit), before against after, through
-// `javascriptMutationDiff` and through `mutationDiff` with DEVRYAN_LEDGER_RUST=1.
-// Any difference in the whole result, and any call the Rust core did not
-// answer, is reported. Binary and invalid UTF-8 versions are replayed too (they
-// take the early exits). A blob pair seen in an earlier commit is counted but
-// not diffed again: the diff is deterministic. Nothing is written except --out.
+// Replays a repository's own history through the ledger's text diff: for
+// every commit in a range, every file it changed (against its first parent; a
+// root commit against the empty tree) whose two versions are each at most
+// 8 MiB (the ledger's granular limit), before against after, through
+// `javascriptMutationDiff` of the reference commit (scripts/perf/ledger-diff-reference.mjs,
+// a git worktree under the OS temp dir, removed afterwards) and through this
+// tree's `mutationDiff` (the Rust core). Any difference in the whole result,
+// and any call the Rust core did not answer, is reported. Binary and invalid
+// UTF-8 versions are replayed too (they take the early exits). A blob pair seen
+// in an earlier commit is counted but not diffed again: the diff is
+// deterministic. Nothing is written except --out.
 //
 //   <runtime> scripts/perf/mutation-diff-history-replay.mjs [--repo <git checkout>] [--range <rev-list args>]
-//     [--runtime <harness-runtime/lib>] [--out <report.json>]
+//     [--runtime <harness-runtime/lib>] [--reference <checkout of the reference commit>] [--out <report.json>]
 //   --range defaults to `--all` (every commit reachable from any ref); for example
 //   `--range "-n 2000 HEAD"`. <runtime> is preferably Electron's Node
 //   (ELECTRON_RUN_AS_NODE=1 node_modules/electron/dist/Electron.app/Contents/MacOS/Electron),
-//   else node or bun. Exits 1 on any difference or fallback. Not part of CI.
+//   else node or bun. Exits 1 on any difference or unanswered call. Not part of CI.
 import { execFileSync } from 'node:child_process';
 import { isUtf8 } from 'node:buffer';
 import fs from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
+import { openLedgerDiffReference } from './ledger-diff-reference.mjs';
 
 const repositoryRoot = fileURLToPath(new URL('../../', import.meta.url));
 export const HISTORY_FILE_LIMIT = 8 * 1024 * 1024;
 const EMPTY = /^0+$/;
 
 export function parseHistoryReplayArgs(argv) {
-  const options = { repo: repositoryRoot, range: ['--all'], runtime: path.join(repositoryRoot, 'packages/harness-runtime/lib'), out: null };
+  const options = { repo: repositoryRoot, range: ['--all'], runtime: path.join(repositoryRoot, 'packages/harness-runtime/lib'), reference: null, out: null };
   for (let index = 0; index < argv.length; index += 1) {
     const flag = argv[index];
     const value = () => {
@@ -38,6 +41,7 @@ export function parseHistoryReplayArgs(argv) {
     if (flag === '--repo') options.repo = path.resolve(value());
     else if (flag === '--range') options.range = value().split(/\s+/).filter(Boolean);
     else if (flag === '--runtime') options.runtime = path.resolve(value());
+    else if (flag === '--reference') options.reference = path.resolve(value());
     else if (flag === '--out') options.out = path.resolve(value());
     else throw new Error(`Unknown option ${flag}`);
   }
@@ -49,7 +53,7 @@ const sameResult = (x, y) => x.length === y.length && x.every((change, index) =>
 
 export async function runHistoryReplay(options) {
   const text = await import(pathToFileURL(path.join(options.runtime, 'session-mutation-text.js')).href);
-  if (typeof text.javascriptMutationDiff !== 'function' || typeof text.mutationDiffPaths !== 'function') throw new Error(`${options.runtime} has no Rust diff path`);
+  if (typeof text.mutationDiffPaths !== 'function') throw new Error(`${options.runtime} has no Rust diff path`);
   const git = (args, input) => execFileSync('git', ['-C', options.repo, ...args], { maxBuffer: 1 << 30, input });
   const commits = git(['rev-list', '--parents', ...options.range]).toString().trim().split('\n').filter(Boolean).map((line) => line.split(' '));
   const stats = { commits: commits.length, fileChanges: 0, uniquePairs: 0, skippedLarge: 0, skippedSubmodule: 0, earlyExitBinary: 0, nonAscii: 0,
@@ -69,6 +73,7 @@ export async function runHistoryReplay(options) {
     return map;
   };
   const previous = process.env.DEVRYAN_LEDGER_RUST;
+  const reference = await openLedgerDiffReference({ reference: options.reference, owner: 'scripts/perf/mutation-diff-history-replay.mjs' });
   const started = performance.now();
   try {
     for (const [commit, parent] of commits) {
@@ -97,9 +102,8 @@ export async function runHistoryReplay(options) {
         if (/[\x80-\xff]/.test(b) || /[\x80-\xff]/.test(a)) stats.nonAscii += 1;
         stats.maxBytes = Math.max(stats.maxBytes, before.length, after.length);
         stats.totalBytes += before.length + after.length;
-        delete process.env.DEVRYAN_LEDGER_RUST;
         let clock = performance.now();
-        const expected = text.javascriptMutationDiff(b, a);
+        const expected = reference.javascriptMutationDiff(b, a);
         stats.javascriptMs += performance.now() - clock;
         process.env.DEVRYAN_LEDGER_RUST = '1';
         const paths = text.mutationDiffPaths();
@@ -109,7 +113,7 @@ export async function runHistoryReplay(options) {
         const used = text.mutationDiffPaths();
         if (used.rust > paths.rust) stats.rust += 1;
         if (used.early > paths.early) stats.early += 1;
-        if (used.javascript > paths.javascript) stats.fallbacks += 1;
+        if (used.rust === paths.rust && used.early === paths.early) stats.fallbacks += 1;
         if (!sameResult(expected, actual) && stats.mismatches.length < 50) {
           stats.mismatches.push({ commit, file: change.file, oldId: change.oldId, newId: change.newId,
             expected: expected.map((part) => `${part.kind}:${part.text.length}`).join(' '), actual: actual.map((part) => `${part.kind}:${part.text.length}`).join(' ') });
@@ -118,9 +122,10 @@ export async function runHistoryReplay(options) {
     }
   } finally {
     if (previous === undefined) delete process.env.DEVRYAN_LEDGER_RUST; else process.env.DEVRYAN_LEDGER_RUST = previous;
+    reference.close();
   }
   const runtime = process.versions.bun ? `bun ${process.versions.bun}` : process.versions.electron ? `electron-node ${process.version}` : `node ${process.version}`;
-  return { runtime, repo: options.repo, range: options.range, load: os.loadavg().map((value) => Math.round(value * 100) / 100),
+  return { runtime, repo: options.repo, range: options.range, reference: reference.commit, load: os.loadavg().map((value) => Math.round(value * 100) / 100),
     elapsedMs: Math.round(performance.now() - started), ...stats, javascriptMs: Math.round(stats.javascriptMs), rustMs: Math.round(stats.rustMs),
     mismatchCount: stats.mismatches.length };
 }

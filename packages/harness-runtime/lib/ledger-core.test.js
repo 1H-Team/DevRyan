@@ -8,8 +8,10 @@ import { fileURLToPath, pathToFileURL } from 'node:url';
 
 import { LEDGER_CORE_ABI_VERSION, LEDGER_CORE_FALLBACK_CAUSES, LEDGER_CORE_RETAINED_MEMORY_BYTES, LEDGER_CORE_SWITCH, createLedgerCore, ledgerCoreDiff } from './ledger-core.js';
 import { HARNESS_BEHAVIOUR_SWITCHES } from './sanitizer.js';
-import { MUTATION_DIFF_WORK_BUDGET } from './session-mutation-text.js';
-import { VECTORS_FILE, parseVectors, referencePairs } from '../native/ledger-core/tests/generate-vectors.mjs';
+import { MUTATION_DIFF_WORK_BUDGET, javascriptMutationDiff } from './session-mutation-text.js';
+import { VECTORS_FILE, parseVectors, referencePairs as diffPairs } from '../native/ledger-core/tests/generate-vectors.mjs';
+
+const referencePairs = (entry) => diffPairs(entry, javascriptMutationDiff);
 
 const MODULE = new URL('./native/ledger-core.wasm', import.meta.url);
 const PROVENANCE = new URL('./native/ledger-core.json', import.meta.url);
