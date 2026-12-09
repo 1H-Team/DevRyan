@@ -237,8 +237,8 @@ test('setList hands collect the exact staged page JSON, which lists back as the 
 });
 
 // entries() and staged() sort only the staged writes under the prefix. The
-// reference is the earlier form: every staged key sorted with the same
-// comparison, then filtered. Seeded keys share string prefixes across
+// reference is the earlier form: every staged key sorted by UTF-16 code units
+// (D25), then filtered. Seeded keys share string prefixes across
 // prefixes (`bases/t`, `bases/t-x`, `bases/t2`), mix case, digits, '-' and '_',
 // and include removals and staged object ids.
 test('entries and staged list staged writes in the order a sort of every staged key gave', async () => {
@@ -262,7 +262,7 @@ test('entries and staged list staged writes in the order a sort of every staged 
         mirror.set(`${prefix}/0000000000.json`, { oid: objects[0] });
       } else { db.set(key, { round, index }); mirror.set(key, JSON.stringify({ round, index })); }
     }
-    const reference = [...mirror].sort(([a], [b]) => a.localeCompare(b));
+    const reference = [...mirror].sort(([a], [b]) => a < b ? -1 : a > b ? 1 : 0);
     const valueOf = (data) => data === null ? null : typeof data === 'object' ? [{ staged: round }] : JSON.parse(data);
     for (const prefix of [...prefixes, 'bases', 'none']) {
       const under = reference.filter(([key]) => key.startsWith(`${prefix}/`));

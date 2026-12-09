@@ -1037,7 +1037,7 @@ export function createSessionMutationRuntime({ directory: storage, onChange = ()
     }
     const staged = await repo.db.staged('files'), { byPath } = await committedFileIndex(repo);
     for (const [documentKey, value] of overrides) staged.set(documentKey, value);
-    const orderedStaged = [...staged].sort(([a], [b]) => a.localeCompare(b));
+    const orderedStaged = [...staged].sort(([a], [b]) => a < b ? -1 : a > b ? 1 : 0); // code units (D25)
     const result = new Map();
     for (const file of paths) {
       let winner = null;
@@ -2986,7 +2986,9 @@ export function createSessionMutationRuntime({ directory: storage, onChange = ()
     }
     const current = await activePathsFor(repo, targets.paths);
     const rows = [];
-    for (const { path: file, before: actual, after } of targets.rows.sort((a, b) => a.path.localeCompare(b.path))) {
+    // Rows by UTF-16 code units, the same on every machine (decision D25): the
+    // digest is stored with a prepared restore and recomputed at its settle.
+    for (const { path: file, before: actual, after } of targets.rows.sort((a, b) => a.path < b.path ? -1 : a.path > b.path ? 1 : 0)) {
       if (underInput(file, inputs)) throw changeError('restore_proof_stale');
       const published = current.get(file)?.published, before = published?.deleted ? null : published ?? null;
       if (!equal(before, actual)) throw changeError('working_tree_changed');

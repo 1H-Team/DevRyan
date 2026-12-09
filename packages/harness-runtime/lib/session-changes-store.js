@@ -25,8 +25,9 @@ const remember = (key, data) => {
     blobBytes -= Buffer.byteLength(blobs.get(oldest)); blobs.delete(oldest);
   }
 };
-// The order staged writes are merged in after the tree's rows.
-const byKey = ([a], [b]) => a.localeCompare(b);
+// The order staged writes are merged in after the tree's rows: UTF-16 code
+// units, the same on every machine (decision D25; never the locale's order).
+const byKey = ([a], [b]) => a < b ? -1 : a > b ? 1 : 0;
 const validKey = (key) => typeof key === 'string' && /^[a-zA-Z0-9/_-]+\.json$/.test(key)
   && !key.split('/').some((part) => !part || part === '..');
 
