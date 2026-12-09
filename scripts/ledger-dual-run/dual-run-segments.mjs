@@ -164,6 +164,12 @@ const leaseEdit = async (s, label, { session = 's1', user, call, change, extra =
   return lease;
 };
 
+// File names whose code-unit order (D25) differs from root collation (case,
+// `_`, letters beyond ASCII) and from UTF-8 byte order (U+FF5A against a
+// character beyond U+FFFF). Precomposed and free of case-only twins, so they
+// stand unchanged on a case- and normalization-insensitive file system.
+const UNICODE_NAMES = Object.freeze(['Zeta.js', 'alpha.js', '_under.js', '\u00c4rger.js', '\u0436.js', '\u{1d49c}.js', '\uff5a.js']);
+
 export const SEGMENT_SCENARIOS = Object.freeze([
   {
     name: 'segment-edges',
@@ -331,7 +337,7 @@ export const SEGMENT_SCENARIOS = Object.freeze([
   },
   {
     name: 'segment-preview',
-    description: 'File-restore proofs over confined edits the JavaScript published: a project with no ledger, every refusal of a selection (no calls, an unknown call, a message that is not the lease\'s), one call\'s proof (an append; a created and a deleted file; a binary write), a call a later edit built on, two calls together, a redo, and an outside edit not yet recorded (working_tree_changed).',
+    description: 'File-restore proofs over confined edits the JavaScript published: a project with no ledger, every refusal of a selection (no calls, an unknown call, a message that is not the lease\'s), one call\'s proof (an append; a created and a deleted file; a binary write; files whose names mix case, `_` and characters beyond ASCII, inside and beyond the Basic Multilingual Plane, whose code-unit order is neither the locale\'s nor UTF-8\'s), a call a later edit built on, two calls together, a redo, and an outside edit not yet recorded (working_tree_changed).',
     fixture: async (stage) => { await writeProject(path.join(stage, 'project'), { size: 'small' }); },
     async script(s) {
       const directory = s.project;
@@ -354,6 +360,7 @@ export const SEGMENT_SCENARIOS = Object.freeze([
         await s.fs.write(path.join(view, 'src/created.js'), '// created by the third\n');
         await s.fs.rm(path.join(view, 'src/m8/f8.js'));
         await s.fs.write(path.join(view, 'assets/blob-0.bin'), Buffer.from([0, 1, 2, 0, 255, 254]));
+        for (const name of UNICODE_NAMES) await s.fs.write(path.join(view, 'src', name), `// ${name}, created by the third\n`);
       });
       await s.attempt('preview-no-calls', 'previewFileRestore', selection('r1', []));
       await s.attempt('preview-bad-call', 'previewFileRestore', selection('r1', [{ sessionID: 's1', callID: 'c1' }]));
@@ -694,7 +701,7 @@ export const SEGMENT_SCENARIOS = Object.freeze([
   },
   {
     name: 'segment-file-restore',
-    description: 'File restores (plan package L3h): every refusal of a selection and a proof; one call\'s restore by a valid proof (again, with other calls, with another proof, another restore and a Revert refused while it is pending), read, settled, settled again, and its redo.',
+    description: 'File restores (plan package L3h): every refusal of a selection and a proof; one call\'s restore by a valid proof (its paths mix case, `_` and characters beyond ASCII, so its rows are ordered by code unit) (again, with other calls, with another proof, another restore and a Revert refused while it is pending), read, settled, settled again, and its redo.',
     fixture: async (stage) => { await writeProject(path.join(stage, 'project'), { size: 'tiny' }); },
     async script(s) {
       const directory = s.project;
@@ -706,6 +713,7 @@ export const SEGMENT_SCENARIOS = Object.freeze([
       await leaseEdit(s, 'second', { user: 'u2', call: 'c2', change: async (view) => {
         await s.fs.write(inView(view, 'src/created.js'), '// created by the second\n');
         await s.fs.rm(inView(view, 'src/m1/f1.js'));
+        for (const name of UNICODE_NAMES) await s.fs.write(inView(view, `src/${name}`), `// ${name}, created by the second\n`);
       } });
       await s.attempt('restore-no-calls', 'prepareFileRestore', selection('r1', []));
       await s.attempt('restore-bad-call', 'prepareFileRestore', selection('r1', [{ sessionID: 's1', callID: 'c2' }]));
