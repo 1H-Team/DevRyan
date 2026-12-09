@@ -543,14 +543,16 @@ function openStep(family, input, opener = storeNow(), owner = current) {
   }
   // A settle of a call an earlier delivery made (no immediate answer: a test or a stub released it in this drain), opened
   // before answers still pending from calls made in this drain (package C32): those answers are no immediate answers.
-  // So is an answer whose port promise has not settled when any other input a replay delivers once the step before has
-  // run out opens (package C34: the test's own call, which aborts a send whose stubbed answer then settles, or after
-  // which the test resolves the answer itself): given at its generation, it would come before the input that released
-  // it. One that had settled (a fake's async answer whose reaction is still queued) is given where it was.
+  // So, possibly, is an answer whose port promise has not settled when any other input a replay delivers once the step
+  // before has run out opens (package C34: the test's own call, which aborts a send whose stubbed answer then settles):
+  // it is held by that input (settleStep decides). One that had settled (a fake's async answer whose first reaction is
+  // still queued) is given where it was.
   if (step.input.immediate === undefined && step.input.during === undefined && step.input.together !== true) {
     const settle = step.input.kind === 'settle';
     for (const probe of pendingProbes) {
-      if (probe.drain === drain && !probe.opened && probe.family === family && probe.case === owner && (settle || peekStatus(probe.promise) === 'pending')) probe.overtaken = true;
+      if (probe.drain !== drain || probe.opened || probe.family !== family || probe.case !== owner) continue;
+      if (settle) probe.overtaken = true;
+      else if (probe.heldBy === null && peekStatus(probe.promise) === 'pending') probe.heldBy = step;
     }
   }
   const marker = { ran: false };
@@ -1505,18 +1507,28 @@ function settleStep(chain, name, call, outcome, value, probe = null) {
   // engine ran out, so the generation of this answer, counted from its call, would put it before that settle): then it
   // is given once the engine ran out too, after that settle's work, as it came.
   if (probe) probe.opened = true;
+  // An answer an input of the test held (openStep) whose settle step does not come right after that input: a replay
+  // gives an immediate answer right after the input it waits behind only when it is the next step there (C16b), so one
+  // with other steps between (answers that had settled before the input, as at session-ui-store.send.test.ts:2658) would
+  // be given at its generation, before that input. Then it is no immediate answer (package C34).
+  if (probe && probe.heldBy !== null && !probe.overtaken) {
+    const steps = familyRecord(chain.family, chain.case).steps;
+    let last = null;
+    for (let index = steps.length - 1; index >= 0; index -= 1) if (steps[index].input.during === undefined) { last = steps[index]; break; }
+    if (last !== probe.heldBy) probe.overtaken = true;
+  }
   const immediate = probe && probe.drain === drain && probe.raw !== null && !probe.overtaken ? probe.raw : null;
   // In that drain but past the count (C0f fix round): at which generation is not known, and delivered once the step
   // before has run out it could come after work it preceded. Refused, never written as an answer at the cap.
   if (probe && probe.expired) guard('port', () => familyRecord(chain.family, chain.case).flags.add('immediate-expired'));
-  // An answer a call of the test overtook (above), settling in that drain while the calling chain runs for that call's
+  // An answer a call of the test overtook or held (above), settling in that drain while the calling chain runs for that call's
   // step, which is still at work after its entry returned (package C34: the test aborts a send, which rejects the chain's
   // wait, then resolves the create the chain had asked for): the chain's work from here lands in this settle step only
   // by microtask order, which a replay that gives the settle once that call's step ran out does not follow. Flagged as
   // the interleaving it is. A chain a settle step holds (the answer it then awaits) is left as it was: no such case
   // differs.
   const later = chain.step;
-  if (probe && probe.overtaken && later !== probe.callStep && later !== null && (later.input.kind === 'call' || later.input.kind === 'new') && apply(WeakMapGet, drainOf, [later]) === drain && later.effects.length > later.returnedAt) guard('port', () => familyRecord(chain.family, chain.case).flags.add('interleaved'));
+  if (probe && (probe.overtaken || probe.heldBy !== null) && later !== probe.callStep && later !== null && (later.input.kind === 'call' || later.input.kind === 'new') && apply(WeakMapGet, drainOf, [later]) === drain && later.effects.length > later.returnedAt) guard('port', () => familyRecord(chain.family, chain.case).flags.add('interleaved'));
   const step = openStep(chain.family, { kind: 'settle', port: name, call, outcome, value: ref(value, chain.case), ...(immediate !== null ? { immediate } : {}) }, null, chain.case);
   if (step) chain.step = step;
 }
@@ -1599,7 +1611,7 @@ function portFunction(name, target, { thisArg, wrapAnswers = false, families = n
       // is then given by a replay at that generation, through the same promises (the port's own, then the wrapped one).
       // The marker chain runs one generation past the cap, so a port promise its first reaction sees settled at the cap
       // is told from one that settled later in the same drain (`expired`, C0f fix round); one settled in a later drain is neither.
-      const probe = { generations: 0, raw: null, expired: false, drain, family: store.family, case: store.case, opened: false, overtaken: false, callStep: store.step, promise: result };
+      const probe = { generations: 0, raw: null, expired: false, drain, family: store.family, case: store.case, opened: false, overtaken: false, callStep: store.step, promise: result, heldBy: null };
       pendingProbes = arrayFilter(pendingProbes, (item) => item.drain === drain && !item.opened);
       pendingProbes.push(probe);
       const sawRaw = () => {
