@@ -1,17 +1,20 @@
 #!/usr/bin/env node
 // Reruns the measurement that justified the Rust ledger core (R0, research
-// file 24), against the product code: the JavaScript diff
-// (`javascriptMutationDiff`) against `mutationDiff` with DEVRYAN_LEDGER_RUST=1
-// (the WebAssembly core, its copies in and the rebuild of the result
-// included), arms interleaved and rotated, then, with --publication, one
-// confined edit's `finish` with the switch off against on (and a second off
-// arm, so the report shows the noise of an A/A comparison). The machine's load
-// average is recorded with every shape. Nothing is written except --out and
-// the publication fixtures, which live in a private run root under the OS temp
-// dir and are removed afterwards.
+// file 24), against the product code: `mutationDiff` (the WebAssembly core,
+// its copies in and the rebuild of the result included) against the
+// JavaScript diff it replaced (`javascriptMutationDiff` of the reference
+// commit, scripts/perf/ledger-diff-reference.mjs, a git worktree under the OS
+// temp dir removed afterwards), arms interleaved and rotated; then, with
+// --publication, one confined edit's `finish` on the one path, with a second
+// arm on the same path so the report shows the noise of an A/A comparison
+// (the gain over the deleted JavaScript path was measured before the cutover,
+// reports/X1.md). The machine's load average is recorded with every shape.
+// Nothing is written except --out and the publication fixtures, which live in
+// a private run root under the OS temp dir and are removed afterwards.
 //
 //   <runtime> scripts/perf/mutation-diff-benchmark.mjs [--runs 11] [--shapes <regexp>] [--sizes 32k,256k,1m[,8m]]
-//     [--publication] [--publication-only] [--publication-calls 11] [--publication-shapes <regexp>] [--out <report.json>]
+//     [--publication] [--publication-only] [--publication-calls 11] [--publication-shapes <regexp>]
+//     [--reference <checkout of the reference commit>] [--out <report.json>]
 //   <runtime> is Electron's Node (the ledger worker's runtime; the bar is judged there):
 //     ELECTRON_RUN_AS_NODE=1 node_modules/electron/dist/Electron.app/Contents/MacOS/Electron --expose-gc
 //   or `node --expose-gc`, or `bun`. Run the publication part under the isolation guard so the
@@ -22,13 +25,13 @@ import os from 'node:os';
 import path from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 import { createRunRoot, scratchParent } from '../qa/run-root.mjs';
+import { openLedgerDiffReference } from './ledger-diff-reference.mjs';
 
 const repositoryRoot = fileURLToPath(new URL('../../', import.meta.url));
-const SWITCH = 'DEVRYAN_LEDGER_RUST';
 
 export function parseMutationDiffBenchmarkArgs(argv) {
   const options = { runs: 11, shapes: /./, sizes: ['32k', '256k', '1m'], publication: false, diff: true, publicationCalls: 11,
-    publicationShapes: /./, out: null, runtime: path.join(repositoryRoot, 'packages/harness-runtime/lib') };
+    publicationShapes: /./, out: null, reference: null, runtime: path.join(repositoryRoot, 'packages/harness-runtime/lib') };
   for (let index = 0; index < argv.length; index += 1) {
     const flag = argv[index];
     const value = () => {
@@ -46,6 +49,7 @@ export function parseMutationDiffBenchmarkArgs(argv) {
     else if (flag === '--publication-shapes') options.publicationShapes = new RegExp(value());
     else if (flag === '--out') options.out = path.resolve(value());
     else if (flag === '--runtime') options.runtime = path.resolve(value());
+    else if (flag === '--reference') options.reference = path.resolve(value());
     else throw new Error(`Unknown option ${flag}`);
   }
   for (const size of options.sizes) if (!SIZES.has(size)) throw new Error(`Unknown size ${size} (one of ${[...SIZES.keys()].join(', ')})`);
@@ -101,22 +105,11 @@ const collect = globalThis.gc ?? (globalThis.Bun ? () => globalThis.Bun.gc(true)
 const gc = () => collect?.();
 const round = (value, digits = 3) => Math.round(value * 10 ** digits) / 10 ** digits;
 const sameResult = (x, y) => x.length === y.length && x.every((change, index) => change.kind === y[index].kind && change.text === y[index].text);
-// Sets the switch for `action` (sync or async) and restores the caller's value afterwards.
-const withSwitch = (on, action) => {
-  const previous = process.env[SWITCH];
-  const restore = () => { if (previous === undefined) delete process.env[SWITCH]; else process.env[SWITCH] = previous; };
-  if (on) process.env[SWITCH] = '1'; else delete process.env[SWITCH];
-  let result;
-  try { result = action(); } catch (cause) { restore(); throw cause; }
-  if (typeof result?.then === 'function') return result.finally(restore);
-  restore();
-  return result;
-};
 
-async function benchmarkDiff(options, text, core) {
+async function benchmarkDiff(options, text, core, reference) {
   const arms = {
-    js: (before, after) => text.javascriptMutationDiff(before, after),
-    rust: (before, after) => withSwitch(true, () => text.mutationDiff(before, after)),
+    js: (before, after) => reference.javascriptMutationDiff(before, after),
+    rust: (before, after) => text.mutationDiff(before, after),
   };
   const rows = [];
   for (const { name, before, after } of diffShapes(options.sizes, (shape) => options.shapes.test(shape))) {
@@ -125,7 +118,7 @@ async function benchmarkDiff(options, text, core) {
     const expected = arms.js(before, after); arms.js(before, after);
     const start = text.mutationDiffPaths();
     if (!sameResult(expected, arms.rust(before, after))) throw new Error(`The two paths differ on ${name}`);
-    if (text.mutationDiffPaths().rust !== start.rust + 1) throw new Error(`The Rust arm fell back on ${name}`);
+    if (text.mutationDiffPaths().rust !== start.rust + 1) throw new Error(`The core did not answer ${name}`);
     arms.rust(before, after);
     const times = { js: [], rust: [] };
     let retained = 0;
@@ -140,7 +133,7 @@ async function benchmarkDiff(options, text, core) {
       }
     }
     const used = text.mutationDiffPaths();
-    if (used.rust - paths.rust !== options.runs || used.javascript !== paths.javascript) throw new Error(`The Rust arm fell back on ${name}`);
+    if (used.rust - paths.rust !== options.runs) throw new Error(`The core did not answer every run of ${name}`);
     const row = { name, bytes: before.length + after.length, changes: expected.length, loadStart, loadEnd: load(), retainedBytes: retained,
       js: { p50: round(median(times.js)), iqr: quartiles(times.js).map((v) => round(v)) },
       rust: { p50: round(median(times.rust)), iqr: quartiles(times.rust).map((v) => round(v)) } };
@@ -153,10 +146,10 @@ async function benchmarkDiff(options, text, core) {
 
 // R0's publication driver (research file 24, part D) on the product runtime:
 // one tracked file of the given size plus 40 small files, a warm, two untimed
-// calls, then calls that rotate the arms off, on and off again (A/A noise).
+// calls, then calls that alternate two arms on the one path (A/A noise).
 const PUBLICATION_SHAPES = [['32k two', 32 * 1024, 'two'], ['32k ten', 32 * 1024, 'ten'], ['256k two', 256 * 1024, 'two'],
   ['256k ten', 256 * 1024, 'ten'], ['1m two', 1024 * 1024, 'two'], ['1m ten', 1024 * 1024, 'ten']];
-const PUBLICATION_ARMS = ['off', 'on', 'off-again'];
+const PUBLICATION_ARMS = ['finish', 'finish-again'];
 
 async function benchmarkPublication(options, text) {
   if (!process.env.DEVRYAN_TEST_ISOLATION_ROOT) throw new Error('Run the publication benchmark under node scripts/test-isolation-guard.mjs, so the runtime\'s HOME and Git configuration are private');
@@ -194,14 +187,11 @@ async function benchmarkPublication(options, text) {
         gc();
         const before = text.mutationDiffPaths();
         const started = performance.now();
-        await withSwitch(arm === 'on', () => runtime.finish({ directory: project, token: lease.token }));
+        await runtime.finish({ directory: project, token: lease.token });
         const finishMs = performance.now() - started;
         const after = text.mutationDiffPaths();
-        const diffs = { rust: after.rust - before.rust, javascript: after.javascript - before.javascript };
-        // Each finish diffs the edited file once, on the arm's path.
-        if (call >= 2 && (arm === 'on' ? diffs.rust !== 1 || diffs.javascript !== 0 : diffs.rust !== 0 || diffs.javascript !== 1)) {
-          throw new Error(`${name} call ${call} (${arm}) took the wrong path: ${JSON.stringify(diffs)}`);
-        }
+        // Each finish diffs the edited file once, answered by the core.
+        if (call >= 2 && after.rust - before.rust !== 1) throw new Error(`${name} call ${call} (${arm}) diffed ${after.rust - before.rust} times through the core, not once`);
         await runtime.cleanupLease({ directory: project, token: lease.token });
         if (call >= 2) samples[arm].push(finishMs);
       }
@@ -209,10 +199,9 @@ async function benchmarkPublication(options, text) {
       await runtime.drain?.();
       const row = { name, bytes: size, shape, calls: options.publicationCalls, loadStart, loadEnd: load(),
         ...Object.fromEntries(PUBLICATION_ARMS.map((arm) => [arm, { p50: round(median(samples[arm]), 1), iqr: quartiles(samples[arm]).map((v) => round(v, 1)) }])) };
-      row.gain = round(1 - row.on.p50 / row.off.p50, 3);
-      row.noise = round(Math.abs(1 - row['off-again'].p50 / row.off.p50), 3);
+      row.noise = round(Math.abs(1 - row['finish-again'].p50 / row.finish.p50), 3);
       rows.push(row);
-      console.error(`publication ${name.padEnd(9)} off ${row.off.p50.toFixed(1).padStart(7)} ms  on ${row.on.p50.toFixed(1).padStart(7)} ms  gain ${(row.gain * 100).toFixed(1).padStart(5)}%  A/A ${(row.noise * 100).toFixed(1)}%  load ${loadStart[0]}`);
+      console.error(`publication ${name.padEnd(9)} finish ${row.finish.p50.toFixed(1).padStart(7)} ms  A/A ${(row.noise * 100).toFixed(1)}%  load ${loadStart[0]}`);
       completed = true;
     } finally {
       await runtime?.drain?.().catch(() => {});
@@ -225,12 +214,16 @@ async function benchmarkPublication(options, text) {
 export async function runMutationDiffBenchmark(options) {
   const text = await import(pathToFileURL(path.join(options.runtime, 'session-mutation-text.js')).href);
   const { ledgerCore } = await import(pathToFileURL(path.join(options.runtime, 'ledger-core.js')).href);
-  if (typeof text.javascriptMutationDiff !== 'function' || typeof text.mutationDiffPaths !== 'function') throw new Error(`${options.runtime} has no Rust diff path`);
+  if (typeof text.mutationDiffPaths !== 'function') throw new Error(`${options.runtime} has no Rust diff path`);
   const report = { runtime: runtimeName(), gc: Boolean(collect), cpus: os.cpus().length, cpuModel: os.cpus()[0]?.model ?? null,
     runs: options.runs, loadStart: load(), uptimeStart: execFileSync('uptime').toString().trim(), diff: [], publication: [] };
   if (!collect) console.error('No gc(): run with --expose-gc (Node, Electron) for steadier numbers.');
   console.error(`${report.runtime}; ${report.uptimeStart}`);
-  if (options.diff) report.diff = await benchmarkDiff(options, text, ledgerCore);
+  if (options.diff) {
+    const reference = await openLedgerDiffReference({ reference: options.reference, owner: 'scripts/perf/mutation-diff-benchmark.mjs' });
+    report.reference = reference.commit;
+    try { report.diff = await benchmarkDiff(options, text, ledgerCore, reference); } finally { reference.close(); }
+  }
   if (options.publication) report.publication = await benchmarkPublication(options, text);
   report.loadEnd = load();
   report.uptimeEnd = execFileSync('uptime').toString().trim();

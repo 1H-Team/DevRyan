@@ -7,20 +7,15 @@
 // checks (time-sized random pairs, R0's exhaustive search, the history replay)
 // run by hand against a checkout of the reference commit:
 // scripts/perf/mutation-diff-differential.mjs and mutation-diff-history-replay.mjs.
-import { afterAll, beforeAll, describe, expect, test } from 'bun:test';
+import { describe, expect, test } from 'bun:test';
 
 import { LEDGER_CORE_RETAINED_MEMORY_BYTES, ledgerCore } from './ledger-core.js';
 import { GRANULAR_TEXT_BYTES } from './session-mutation-files.js';
-import { MUTATION_DIFF_WORK_BUDGET, javascriptMutationDiff, mutationDiff, mutationDiffPaths } from './session-mutation-text.js';
+import { MUTATION_DIFF_WORK_BUDGET, mutationDiff, mutationDiffPaths } from './session-mutation-text.js';
 import { LEDGER_DIFF_REFERENCE_COMMIT } from '../../../scripts/perf/ledger-diff-reference.mjs';
 import { REFERENCE_COUNTS, readReference } from '../native/ledger-core/tests/generate-mutation-diff-reference.mjs';
 import { EXHAUSTIVE_BUDGETS, EXHAUSTIVE_SETS, GRANULAR_TEXT_BYTES as SHAPE_LIMIT, describeChanges, exhaustiveStrings, namedShapes, pairKinds, sameResult }
   from '../native/ledger-core/tests/mutation-diff-shapes.mjs';
-
-const SWITCH = 'DEVRYAN_LEDGER_RUST';
-let previous;
-beforeAll(() => { previous = process.env[SWITCH]; process.env[SWITCH] = '1'; });
-afterAll(() => { if (previous === undefined) delete process.env[SWITCH]; else process.env[SWITCH] = previous; });
 
 const KINDS = ['equal', 'delete', 'insert'];
 const { header, lines } = readReference();
@@ -39,7 +34,7 @@ function expectedChanges(before, after, pairs) {
 
 /** Runs every result of `entries` through mutationDiff; returns the counts and the first mismatches. */
 function check(entries, texts = (entry) => [entry.before, entry.after]) {
-  const state = { compared: 0, rust: 0, early: 0, javascript: 0, mismatches: [] };
+  const state = { compared: 0, rust: 0, early: 0, mismatches: [] };
   for (const entry of entries) {
     const [before, after] = texts(entry);
     for (const [budget, pairs] of entry.results) {
@@ -50,7 +45,6 @@ function check(entries, texts = (entry) => [entry.before, entry.after]) {
       state.compared += 1;
       state.rust += end.rust - start.rust;
       state.early += end.early - start.early;
-      state.javascript += end.javascript - start.javascript;
       if (!sameResult(expected, actual) && state.mismatches.length < 20) {
         state.mismatches.push({ group: entry.group, name: entry.name, budget, expected: describeChanges(expected), actual: describeChanges(actual) });
       }
@@ -99,26 +93,12 @@ describe('mutationDiff equals the frozen JavaScript reference', () => {
     expect(EXHAUSTIVE_BUDGETS[0]).toBeUndefined();
   });
 
-  test('the reference is what the JavaScript diff of this tree answers', () => {
-    // True at the reference commit only: the cutover deletes the JavaScript diff.
-    const mismatches = [];
-    const shapes = namedShapes(MUTATION_DIFF_WORK_BUDGET);
-    for (const line of lines) {
-      const { before, after } = typeof line.before === 'string' ? line : shapes.get(line.name);
-      for (const [budget, pairs] of line.results) {
-        const actual = budget === null ? javascriptMutationDiff(before, after) : javascriptMutationDiff(before, after, { budget });
-        if (!sameResult(expectedChanges(before, after, pairs), actual) && mismatches.length < 20) mismatches.push(`${line.group} ${line.name} ${budget}`);
-      }
-    }
-    expect(mismatches).toEqual([]);
-  }, 300_000);
-
   for (const name of ['random', 'large', 'window', 'exhaustive', 'history']) {
     test(`${name} pairs`, () => {
       const state = check(group(name));
       if (state.mismatches.length) console.log(JSON.stringify({ reference: name, ...state }));
       expect(state.mismatches).toEqual([]);
-      expect(state.javascript).toBe(0);
+      // Every call was answered: by the core, or by an early exit ahead of it.
       expect(state.rust + state.early).toBe(state.compared);
       expect(state.rust).toBeGreaterThan(name === 'window' ? state.compared - 1 : state.compared * 0.5);
     }, 120_000);
@@ -128,7 +108,6 @@ describe('mutationDiff equals the frozen JavaScript reference', () => {
     const shapes = namedShapes(MUTATION_DIFF_WORK_BUDGET);
     const state = check([...group('limit'), ...group('loader')], (line) => { const entry = shapes.get(line.name); return [entry.before, entry.after]; });
     expect(state.mismatches).toEqual([]);
-    expect(state.javascript).toBe(0);
     expect(state.rust).toBe(state.compared);
     expect(state.compared).toBe(7);
     // The instance an 8 MiB call grew is dropped, never kept.

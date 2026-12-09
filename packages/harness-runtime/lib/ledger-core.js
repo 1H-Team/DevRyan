@@ -1,10 +1,10 @@
-// The Rust ledger core, run as WebAssembly: the edit script of
-// `mutationDiff` (session-mutation-text.js) for two byte strings, as flat
-// (kind, byte length) pairs. Off unless DEVRYAN_LEDGER_RUST=1, read on every
-// call. Any failure answers `null` ("use JavaScript") for that call and is
-// journaled once per cause through the caller's `onDiagnostic`; nothing here
-// can throw into the ledger or take down its thread. The JavaScript
-// implementation stays the reference (DOCUMENTATION.md, "Rust ledger core").
+// The Rust ledger core, run as WebAssembly: the edit script of `mutationDiff`
+// (session-mutation-text.js) for two byte strings, as flat (kind, byte
+// length) pairs. It is the ledger's only text diff: a missing or altered
+// module, a failed instantiation, a refused input, a trap or an error status
+// throws an Error whose `code` is `ledger_core_<cause>`; nothing falls back.
+// The JavaScript diff it replaced is the frozen reference
+// (DOCUMENTATION.md, "Rust ledger core").
 //
 // Never load a native Rust module into this process instead: a fault there
 // would end the process that hosts the server and every session.
@@ -13,22 +13,27 @@ import { readFileSync } from 'node:fs';
 
 /** The ABI this loader speaks; the module's `ledger_core_abi_version` must match. */
 export const LEDGER_CORE_ABI_VERSION = 1;
-export const LEDGER_CORE_SWITCH = 'DEVRYAN_LEDGER_RUST';
 /** Pair kinds, as in the module: equal, delete, insert. */
 export const LEDGER_CORE_KINDS = Object.freeze(['equal', 'delete', 'insert']);
 /**
- * Why a call used JavaScript, besides the switch being off. `missing`,
- * `provenance`, `hash`, `compile` and `abi` are found once, when the module is
- * first loaded, and hold for the loader's life; the others are per call. Each is journaled
- * once per loader (one per thread for the default loader) as
- * `{ phase: 'ledger_core', state: 'fallback', code: 'ledger_core_<cause>' }`.
+ * Why a call failed; the thrown error's `code` is `ledger_core_<cause>`.
+ * `missing`, `provenance`, `hash`, `compile` and `abi` are found when the
+ * module is first loaded and hold for the loader's life; the others are per
+ * call (`budget` and `input` refuse what the core does not model: a budget
+ * that is not a safe integer, a text that is not a latin1 byte string).
  */
-export const LEDGER_CORE_FALLBACK_CAUSES = Object.freeze([
+export const LEDGER_CORE_ERROR_CAUSES = Object.freeze([
   'missing', 'provenance', 'hash', 'compile', 'abi', 'instantiate', 'budget', 'input', 'memory', 'trap', 'status', 'result',
 ]);
 const EXPORTS = Object.freeze(['ledger_core_abi_version', 'ledger_core_alloc', 'ledger_core_free', 'ledger_core_diff', 'ledger_core_free_result']);
 // A latin1 byte string holds only code units 0x00-0xff.
 const NOT_A_BYTE_STRING = /[^\x00-\xff]/;
+
+/** The error a failure of the core throws: message and `code` `ledger_core_<cause>`, status 500. */
+export function ledgerCoreError(cause, origin) {
+  const code = `ledger_core_${cause}`;
+  return Object.assign(new Error(code, origin === undefined ? undefined : { cause: origin }), { code, status: 500 });
+}
 
 /**
  * WebAssembly memory never shrinks, so an instance whose memory is larger than
@@ -44,26 +49,14 @@ const DEFAULT_MODULE = new URL('./native/ledger-core.wasm', import.meta.url);
 const DEFAULT_PROVENANCE = new URL('./native/ledger-core.json', import.meta.url);
 
 /**
- * A loader with its own module, instance and journaled causes. Paths resolve
- * relative to this file, which in the packaged app sits in the unpacked
- * harness-runtime folder. `environment` is read on every call.
+ * A loader with its own module and instance. Paths resolve relative to this
+ * file, which in the packaged app sits in the unpacked harness-runtime folder.
  */
-export function createLedgerCore({ moduleUrl = DEFAULT_MODULE, provenanceUrl = DEFAULT_PROVENANCE, environment = process.env } = {}) {
+export function createLedgerCore({ moduleUrl = DEFAULT_MODULE, provenanceUrl = DEFAULT_PROVENANCE } = {}) {
   let compiled = null; // WebAssembly.Module once loaded
   let failed = null; // a permanent cause once loading failed
   let instance = null; // { exports, memory }
   let instances = 0;
-  const reported = new Set();
-  // Read on every call; only the value 1 turns it on.
-  const enabled = () => environment.DEVRYAN_LEDGER_RUST === '1';
-
-  const fallback = (cause, onDiagnostic) => {
-    if (typeof onDiagnostic === 'function' && !reported.has(cause)) {
-      reported.add(cause);
-      try { onDiagnostic({ phase: 'ledger_core', state: 'fallback', code: `ledger_core_${cause}` }); } catch { /* Observer only. */ }
-    }
-    return null;
-  };
 
   /** The compiled module, or a permanent cause. Loaded once, synchronously, after its hash check. */
   const load = () => {
@@ -95,22 +88,19 @@ export function createLedgerCore({ moduleUrl = DEFAULT_MODULE, provenanceUrl = D
 
   /**
    * The edit script `mutationDiff(before, after, { budget })` produces, as a
-   * Uint32Array of [kind, bytes, kind, bytes, ...], or null to use JavaScript.
-   * `before` and `after` are latin1 byte strings.
+   * Uint32Array of [kind, bytes, kind, bytes, ...]. `before` and `after` are
+   * latin1 byte strings and `budget` a safe integer; anything else, and any
+   * failure of the module, throws `ledger_core_<cause>`.
    */
-  function diff(before, after, budget, options) {
-    // Any options value, null and non-objects included, is accepted; only a function observer is called.
-    let onDiagnostic;
-    try { onDiagnostic = options !== null && typeof options === 'object' ? options.onDiagnostic : undefined; } catch { /* A throwing getter: no observer. */ }
-    if (!enabled()) return null;
-    if (!Number.isSafeInteger(budget)) return fallback('budget', onDiagnostic);
+  function diff(before, after, budget) {
+    if (!Number.isSafeInteger(budget)) throw ledgerCoreError('budget');
     if (typeof before !== 'string' || typeof after !== 'string' || NOT_A_BYTE_STRING.test(before) || NOT_A_BYTE_STRING.test(after)) {
-      return fallback('input', onDiagnostic);
+      throw ledgerCoreError('input');
     }
     const permanent = load();
-    if (permanent) return fallback(permanent, onDiagnostic);
+    if (permanent) throw ledgerCoreError(permanent);
     const live = current();
-    if (typeof live === 'string') return fallback(live, onDiagnostic);
+    if (typeof live === 'string') throw ledgerCoreError(live);
     const { exports, memory } = live;
     const n = before.length, m = after.length;
     let a = 0, b = 0, result = 0, trapped = false;
@@ -118,28 +108,28 @@ export function createLedgerCore({ moduleUrl = DEFAULT_MODULE, provenanceUrl = D
       try {
         a = exports.ledger_core_alloc(n);
         b = a ? exports.ledger_core_alloc(m) : 0;
-      } catch { trapped = true; return fallback('trap', onDiagnostic); }
-      if (!a || !b) return fallback('memory', onDiagnostic);
+      } catch (error) { trapped = true; throw ledgerCoreError('trap', error); }
+      if (!a || !b) throw ledgerCoreError('memory');
       // Allocation may have grown the memory: take the view afterwards.
       const view = Buffer.from(memory.buffer);
-      if (view.write(before, a, n, 'latin1') !== n || view.write(after, b, m, 'latin1') !== m) return fallback('memory', onDiagnostic);
-      try { result = exports.ledger_core_diff(a, n, b, m, budget); } catch { trapped = true; return fallback('trap', onDiagnostic); }
+      if (view.write(before, a, n, 'latin1') !== n || view.write(after, b, m, 'latin1') !== m) throw ledgerCoreError('memory');
+      try { result = exports.ledger_core_diff(a, n, b, m, budget); } catch (error) { trapped = true; throw ledgerCoreError('trap', error); }
       const words = new Uint32Array(memory.buffer);
       const base = result >>> 2;
-      if (!result || result % 4 !== 0 || base + 2 > words.length) return fallback('result', onDiagnostic);
-      if (words[base] !== 0) return fallback('status', onDiagnostic);
+      if (!result || result % 4 !== 0 || base + 2 > words.length) throw ledgerCoreError('result');
+      if (words[base] !== 0) throw ledgerCoreError('status');
       const count = words[base + 1];
-      if (base + 2 + 2 * count > words.length) return fallback('result', onDiagnostic);
+      if (base + 2 + 2 * count > words.length) throw ledgerCoreError('result');
       const pairs = words.slice(base + 2, base + 2 + 2 * count);
       // A script that does not cover both texts exactly is not trusted.
       let x = 0, y = 0;
       for (let index = 0; index < pairs.length; index += 2) {
         const kind = pairs[index], bytes = pairs[index + 1];
-        if (kind > 2 || bytes === 0) return fallback('result', onDiagnostic);
+        if (kind > 2 || bytes === 0) throw ledgerCoreError('result');
         if (kind !== 2) x += bytes;
         if (kind !== 1) y += bytes;
       }
-      if (x !== n || y !== m) return fallback('result', onDiagnostic);
+      if (x !== n || y !== m) throw ledgerCoreError('result');
       return pairs;
     } finally {
       if (trapped) instance = null;
@@ -157,12 +147,10 @@ export function createLedgerCore({ moduleUrl = DEFAULT_MODULE, provenanceUrl = D
 
   /** What the loader holds, for tests and diagnostics. */
   const inspect = () => ({ loaded: Boolean(compiled), failed, instances, memoryBytes: instance ? instance.memory.buffer.byteLength : 0 });
-  return { diff, enabled, inspect };
+  return { diff, inspect };
 }
 
 /** The process's loader for this thread, over the package's own module. */
 export const ledgerCore = createLedgerCore();
-/** Whether the switch is on for `ledgerCore` now (callers skip work the Rust path needs when it is off). */
-export const ledgerCoreEnabled = () => ledgerCore.enabled();
-/** `ledgerCore.diff`: the edit script as pairs, or null to use JavaScript. */
-export const ledgerCoreDiff = (before, after, budget, options) => ledgerCore.diff(before, after, budget, options);
+/** `ledgerCore.diff`: the edit script as pairs; throws `ledger_core_<cause>` on any failure. */
+export const ledgerCoreDiff = (before, after, budget) => ledgerCore.diff(before, after, budget);

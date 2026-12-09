@@ -3,22 +3,7 @@
 // Strings here are byte strings (latin1); storage and filesystem boundaries use
 // Buffers, so invalid UTF-8 and newline conventions round-trip without loss.
 import { isUtf8 } from 'node:buffer';
-import { executionDiagnostic, executionReporting } from './execution-admission.js';
-import { LEDGER_CORE_KINDS, ledgerCoreDiff, ledgerCoreEnabled } from './ledger-core.js';
-
-// Keep UTF-8 code points indivisible when assigning replacement ownership.
-// Byte-level matching could otherwise combine a restored leading byte with a
-// surviving contributor's continuation byte, producing a different character.
-const units = (text) => {
-  if (!/[\x80-\xff]/.test(text) || !isUtf8(Buffer.from(text, 'latin1'))) return text;
-  const result = [];
-  for (let offset = 0; offset < text.length;) {
-    const first = text.charCodeAt(offset);
-    const size = first < 0x80 ? 1 : first < 0xe0 ? 2 : first < 0xf0 ? 3 : 4;
-    result.push(text.slice(offset, offset + size)); offset += size;
-  }
-  return result;
-};
+import { LEDGER_CORE_KINDS, ledgerCoreDiff, ledgerCoreError } from './ledger-core.js';
 
 // A diff runs synchronously on the ledger's thread: the ledger worker, or the
 // host's event loop where the ledger runs inline (session-mutation-host.js).
@@ -27,35 +12,37 @@ const units = (text) => {
 // replacement each. The text stays exact; only ownership gets coarser.
 export const MUTATION_DIFF_WORK_BUDGET = 4_000_000;
 
-// How many mutationDiff calls each path answered: `rust` (the WebAssembly
-// core), `javascript` (javascriptMutationDiff: the switch is off, or the
-// core fell back) and `early` (an early exit while the switch is on). Kept on
-// the realm, not the module, so a test sees every copy of this module loaded
-// in its thread; nothing in the product reads it.
+// How many mutationDiff calls the Rust core answered (`rust`) and how many an
+// early exit answered (`early`). Kept on the realm, not the module, so a test
+// sees every copy of this module loaded in its thread; nothing in the product
+// reads it.
 const PATHS = Symbol.for('devryan.mutationDiff.paths');
-const paths = (globalThis[PATHS] ??= { rust: 0, javascript: 0, early: 0 });
+const paths = (globalThis[PATHS] ??= { rust: 0, early: 0 });
 /** A snapshot of the per-path call counts in this thread (tests and diagnostics). */
-export const mutationDiffPaths = () => ({ rust: paths.rust, javascript: paths.javascript, early: paths.early });
+export const mutationDiffPaths = () => ({ rust: paths.rust, early: paths.early });
 
 /**
- * The ledger's text diff. With DEVRYAN_LEDGER_RUST=1 the edit script comes
- * from the Rust core (lib/ledger-core.js) and is rebuilt here by slicing the
- * two texts; the early exits stay in JavaScript, ahead of the call, so equal,
- * NUL-holding or invalid UTF-8 texts are never copied. Off, or when the core
- * answers "use JavaScript" (journaled once per cause as `ledger_core`
- * `fallback` through the execution's diagnostics), javascriptMutationDiff
- * runs unchanged. Both produce the same result.
+ * The ledger's text diff: Myers' bisect diff in linear auxiliary space, with
+ * the work budget above, over each text's units (its bytes when it is ASCII,
+ * else its UTF-8 code points, kept indivisible so a restored leading byte never
+ * joins another contributor's continuation byte). The edit script comes from the Rust core (lib/ledger-core.js, run as
+ * WebAssembly) and is rebuilt here by slicing the two texts. The early exits
+ * stay here, ahead of the call, so equal, NUL-holding or invalid UTF-8 texts
+ * are never copied: equal texts are one equal change, and a text holding a NUL
+ * byte or invalid UTF-8 makes the result one deletion and one insertion. A
+ * budget that is not a safe integer throws `ledger_core_budget`, and any
+ * failure of the core throws its `ledger_core_<cause>`; nothing falls back.
+ * The JavaScript diff this replaced is the frozen reference
+ * (native/ledger-core/tests/mutation-diff-reference.jsonl.gz).
  */
 export function mutationDiff(before, after, { budget = MUTATION_DIFF_WORK_BUDGET } = {}) {
-  if (!ledgerCoreEnabled()) { paths.javascript += 1; return javascriptMutationDiff(before, after, { budget }); }
-  // The same early exits as javascriptMutationDiff's.
+  if (!Number.isSafeInteger(budget)) throw ledgerCoreError('budget');
   if (before === after) { paths.early += 1; return before ? [{ kind: 'equal', text: before }] : []; }
   if ([before, after].some((text) => text.includes('\0') || !isUtf8(Buffer.from(text, 'latin1')))) {
     paths.early += 1;
     return [...(before ? [{ kind: 'delete', text: before }] : []), ...(after ? [{ kind: 'insert', text: after }] : [])];
   }
-  const pairs = ledgerCoreDiff(before, after, budget, { onDiagnostic: executionReporting() ? executionDiagnostic : undefined });
-  if (!pairs) { paths.javascript += 1; return javascriptMutationDiff(before, after, { budget }); }
+  const pairs = ledgerCoreDiff(before, after, budget);
   paths.rust += 1;
   const result = [];
   for (let index = 0, x = 0, y = 0; index < pairs.length; index += 2) {
@@ -67,96 +54,6 @@ export function mutationDiff(before, after, { budget = MUTATION_DIFF_WORK_BUDGET
     }
   }
   return result;
-}
-
-/**
- * The JavaScript diff: the reference the Rust core is checked against and its
- * fallback. Myers' bisect diff uses linear auxiliary space, including for
- * large rewrites. mutationDiff repeats its two early exits ahead of the core;
- * change both copies together.
- */
-export function javascriptMutationDiff(before, after, { budget = MUTATION_DIFF_WORK_BUDGET } = {}) {
-  if (before === after) return before ? [{ kind: 'equal', text: before }] : [];
-  if ([before, after].some((text) => text.includes('\0') || !isUtf8(Buffer.from(text, 'latin1')))) {
-    return [...(before ? [{ kind: 'delete', text: before }] : []), ...(after ? [{ kind: 'insert', text: after }] : [])];
-  }
-  const result = [], work = { remaining: budget };
-  const push = (kind, value) => {
-    const text = typeof value === 'string' ? value : value.join('');
-    if (!text) return;
-    if (result.at(-1)?.kind === kind) result.at(-1).text += text;
-    else result.push({ kind, text });
-  };
-  const walk = (a, b) => {
-    if (a === b) { push('equal', a); return; }
-    let prefix = 0;
-    while (prefix < a.length && prefix < b.length && a[prefix] === b[prefix]) prefix++;
-    push('equal', a.slice(0, prefix)); a = a.slice(prefix); b = b.slice(prefix);
-    let suffix = 0;
-    while (suffix < a.length && suffix < b.length && a[a.length - suffix - 1] === b[b.length - suffix - 1]) suffix++;
-    const tail = a.slice(a.length - suffix);
-    a = a.slice(0, a.length - suffix); b = b.slice(0, b.length - suffix);
-    if (!a.length) push('insert', b);
-    else if (!b.length) push('delete', a);
-    else {
-      const split = work.remaining > 0 ? bisect(a, b, work) : null;
-      if (!split || (split[0] === 0 && split[1] === 0) || (split[0] === a.length && split[1] === b.length)) {
-        push('delete', a); push('insert', b);
-      } else {
-        walk(a.slice(0, split[0]), b.slice(0, split[1]));
-        walk(a.slice(split[0]), b.slice(split[1]));
-      }
-    }
-    push('equal', tail);
-  };
-  walk(units(before), units(after));
-  return result;
-}
-
-function bisect(a, b, work) {
-  // Disjoint alphabets are common for generated/binary replacements. Avoid a
-  // quadratic search when there cannot be an equal run.
-  const alphabet = new Set(a);
-  if (![...new Set(b)].some((char) => alphabet.has(char))) return null;
-  const max = Math.ceil((a.length + b.length) / 2), offset = max + 1;
-  const forward = new Int32Array(2 * max + 3).fill(-1);
-  const reverse = new Int32Array(2 * max + 3).fill(-1);
-  forward[offset + 1] = reverse[offset + 1] = 0;
-  const delta = a.length - b.length, odd = delta % 2 !== 0;
-  let fStart = 0, fEnd = 0, rStart = 0, rEnd = 0;
-  for (let d = 0; d <= max; d++) {
-    for (let k = -d + fStart; k <= d - fEnd; k += 2) {
-      const p = offset + k;
-      let x = k === -d || (k !== d && forward[p - 1] < forward[p + 1]) ? forward[p + 1] : forward[p - 1] + 1;
-      let y = x - k;
-      const start = x;
-      while (x < a.length && y < b.length && a[x] === b[y]) { x++; y++; }
-      if ((work.remaining -= 1 + x - start) <= 0) return null;
-      forward[p] = x;
-      if (x > a.length) fEnd += 2;
-      else if (y > b.length) fStart += 2;
-      else if (odd) {
-        const q = offset + delta - k;
-        if (q >= 0 && q < reverse.length && reverse[q] !== -1 && x >= a.length - reverse[q]) return [x, y];
-      }
-    }
-    for (let k = -d + rStart; k <= d - rEnd; k += 2) {
-      const p = offset + k;
-      let x = k === -d || (k !== d && reverse[p - 1] < reverse[p + 1]) ? reverse[p + 1] : reverse[p - 1] + 1;
-      let y = x - k;
-      const start = x;
-      while (x < a.length && y < b.length && a[a.length - x - 1] === b[b.length - y - 1]) { x++; y++; }
-      if ((work.remaining -= 1 + x - start) <= 0) return null;
-      reverse[p] = x;
-      if (x > a.length) rEnd += 2;
-      else if (y > b.length) rStart += 2;
-      else if (!odd) {
-        const q = offset + delta - k;
-        if (q >= 0 && q < forward.length && forward[q] !== -1 && forward[q] >= a.length - x) return [forward[q], forward[q] - (delta - k)];
-      }
-    }
-  }
-  return null;
 }
 
 const enabled = (id, inactive) => id === null || !inactive.has(id);

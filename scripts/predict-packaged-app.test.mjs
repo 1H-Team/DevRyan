@@ -59,8 +59,11 @@ const createApp = async ({ dependencies = {}, files = ['main.mjs'], exclusions =
 };
 
 const predict = ({ appDir, root, metadata }) => predictPackagedApp({ electronDir: appDir, workspaceRoot: root, metadata, builder });
+// Fixture apps carry no harness-runtime, so they are judged without the required
+// files; the installed tree's prediction below and the dedicated case hold that rule.
 const config = (overrides = {}) => ({
   ...packagedAppConfig,
+  required: [],
   baseline: { resourcesBytes: 1_000_000_000, asarBytes: 1_000_000_000, unpackedBytes: 1_000_000_000 },
   ceiling: { resourcesBytes: 1_000_000_000, asarBytes: 1_000_000_000, unpackedBytes: 1_000_000_000 },
   ...overrides,
@@ -256,5 +259,25 @@ describe('predicted packaged app for the installed tree', () => {
     assert.ok(prediction.counts.packed > 1000 && prediction.counts.unpacked > 100, 'the dependency tree was collected');
     assert.ok(prediction.checkedPaths.includes('app.asar/package.json'));
     assert.ok(prediction.checkedPaths.some((checkedPath) => checkedPath.startsWith('app.asar.unpacked/node_modules/@devryan/web/server/')));
+    // The ledger core's module and provenance are selected, unpacked beside the loader.
+    assert.deepEqual(verdict.missing, []);
+    for (const rule of packagedAppConfig.required) assert.ok(prediction.checkedPaths.includes(rule.path), rule.path);
+  });
+});
+
+describe('predicted packaged app required files', () => {
+  it('fails a selection without a required file, and names it', () => {
+    const [module, provenance] = packagedAppConfig.required;
+    const prediction = (checkedPaths) => ({ checkedPaths, target: { platform: 'darwin', arch: 'arm64' }, sizes: { resourcesBytes: 1, asarBytes: 1, unpackedBytes: 1 } });
+    const real = config({ required: packagedAppConfig.required });
+    const missing = checkPrediction(prediction(['app.asar/package.json', provenance.path]), real);
+    assert.equal(missing.ok, false);
+    assert.deepEqual(missing.missing, [{ id: module.id, path: module.path }]);
+    assert.match(formatPredictionReport({ ...prediction([]), builderVersion: 'x', elapsedMs: 0, lowerBound: { resourcesBytes: [], asarBytes: [], unpackedBytes: [] },
+      counts: { packed: 0, unpacked: 0, fileSets: 0, resources: 0 }, untracked: { files: 0, bytes: 0 }, droppedForeignPlatform: [] }, missing),
+    /\[ledger-core-module\] required file would not be packaged: app\.asar\.unpacked\/node_modules\/@devryan\/harness-runtime\/lib\/native\/ledger-core\.wasm/);
+    // Packed inside app.asar instead of unpacked: still missing.
+    assert.equal(checkPrediction(prediction([`app.asar/${module.path.slice('app.asar.unpacked/'.length)}`, provenance.path]), real).ok, false);
+    assert.equal(checkPrediction(prediction([module.path, provenance.path]), real).ok, true);
   });
 });

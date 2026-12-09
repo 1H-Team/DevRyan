@@ -6,16 +6,16 @@ import os from 'node:os';
 import path from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 
-import { LEDGER_CORE_ABI_VERSION, LEDGER_CORE_FALLBACK_CAUSES, LEDGER_CORE_RETAINED_MEMORY_BYTES, LEDGER_CORE_SWITCH, createLedgerCore, ledgerCoreDiff } from './ledger-core.js';
-import { HARNESS_BEHAVIOUR_SWITCHES } from './sanitizer.js';
-import { MUTATION_DIFF_WORK_BUDGET, javascriptMutationDiff } from './session-mutation-text.js';
-import { VECTORS_FILE, parseVectors, referencePairs as diffPairs } from '../native/ledger-core/tests/generate-vectors.mjs';
-
-const referencePairs = (entry) => diffPairs(entry, javascriptMutationDiff);
+import { LEDGER_CORE_ABI_VERSION, LEDGER_CORE_ERROR_CAUSES, LEDGER_CORE_RETAINED_MEMORY_BYTES, createLedgerCore, ledgerCoreDiff } from './ledger-core.js';
+import { MUTATION_DIFF_WORK_BUDGET } from './session-mutation-text.js';
+import { VECTORS_FILE, parseVectors } from '../native/ledger-core/tests/generate-vectors.mjs';
+import { readReference } from '../native/ledger-core/tests/generate-mutation-diff-reference.mjs';
+import { namedShapes } from '../native/ledger-core/tests/mutation-diff-shapes.mjs';
 
 const MODULE = new URL('./native/ledger-core.wasm', import.meta.url);
 const PROVENANCE = new URL('./native/ledger-core.json', import.meta.url);
-const ON = Object.freeze({ DEVRYAN_LEDGER_RUST: '1' });
+// 'abc\nxyz\n' to 'abc\nXyz\n' as the frozen JavaScript diff answers it: equal 4, delete 1, insert 1, equal 3.
+const PROBE_PAIRS = [0, 4, 1, 1, 2, 1, 0, 3];
 const scratch = mkdtempSync(path.join(os.tmpdir(), 'ledger-core-test-'));
 afterAll(() => rmSync(scratch, { recursive: true, force: true }));
 
@@ -60,55 +60,31 @@ function fakeModule({ abi = LEDGER_CORE_ABI_VERSION, alloc = 1024, diff = 'trap'
   return Buffer.from(bytes);
 }
 
-/** A loader that is on, with its journal. */
+/** A loader over `files` (default: the package's own module). */
 function loader(files) {
-  const diagnostics = [];
-  const core = createLedgerCore({ ...files, environment: ON });
-  return { core, diagnostics, diff: (before, after, budget = MUTATION_DIFF_WORK_BUDGET) => core.diff(before, after, budget, { onDiagnostic: (record) => diagnostics.push(record) }) };
+  const core = createLedgerCore(files);
+  return { core, diff: (before, after, budget = MUTATION_DIFF_WORK_BUDGET) => core.diff(before, after, budget) };
 }
-const journaled = (cause) => [{ phase: 'ledger_core', state: 'fallback', code: `ledger_core_${cause}` }];
+const failure = (cause) => expect.objectContaining({ code: `ledger_core_${cause}`, message: `ledger_core_${cause}`, status: 500 });
 
 describe('ledger core loader', () => {
-  test('reproduces every JavaScript vector, and the vectors are still what JavaScript produces', () => {
+  test('reproduces every frozen JavaScript vector', () => {
     const vectors = parseVectors(readFileSync(VECTORS_FILE, 'utf8'));
     expect(vectors.length).toBeGreaterThan(1000);
-    const { diff, diagnostics } = loader();
+    const { diff } = loader();
     const mismatches = [];
     for (const vector of vectors) {
-      const reference = referencePairs(vector);
-      if (reference.join() !== vector.pairs.join()) mismatches.push(`${vector.name}: stale vector (regenerate)`);
       const pairs = diff(vector.before, vector.after, vector.budget);
-      if (!pairs || [...pairs].join() !== vector.pairs.join()) mismatches.push(`${vector.name}: ${pairs ? [...pairs].join() : 'null'} != ${vector.pairs.join()}`);
+      if ([...pairs].join() !== vector.pairs.join()) mismatches.push(`${vector.name}: ${[...pairs].join()} != ${vector.pairs.join()}`);
     }
     expect(mismatches).toEqual([]);
-    expect(diagnostics).toEqual([]);
   });
 
-  test('is off unless DEVRYAN_LEDGER_RUST is exactly 1, read on every call, and journals nothing when off', () => {
-    const environment = {};
-    const diagnostics = [];
-    const core = createLedgerCore({ environment });
-    const call = () => core.diff('abc', 'abd', 10, { onDiagnostic: (record) => diagnostics.push(record) });
-    expect(call()).toBeNull();
-    for (const value of ['0', 'true', 'yes', 'on', ' 1', '1 ', '']) {
-      environment.DEVRYAN_LEDGER_RUST = value;
-      expect(call()).toBeNull();
-    }
-    expect(core.inspect().loaded).toBe(false);
-    environment.DEVRYAN_LEDGER_RUST = '1';
-    expect([...call()]).toEqual([0, 2, 1, 1, 2, 1]);
-    environment.DEVRYAN_LEDGER_RUST = '0';
-    expect(call()).toBeNull();
-    environment.DEVRYAN_LEDGER_RUST = '1';
-    expect([...call()]).toEqual([0, 2, 1, 1, 2, 1]);
-    expect(diagnostics).toEqual([]);
-    // Run fingerprints record the switch.
-    expect(HARNESS_BEHAVIOUR_SWITCHES).toContain(LEDGER_CORE_SWITCH);
-    // The process loader reads process.env; the guard leaves the switch unset.
-    if (process.env.DEVRYAN_LEDGER_RUST !== '1') expect(ledgerCoreDiff('abc', 'abd', 10)).toBeNull();
+  test('the process loader answers with nothing to turn on', () => {
+    expect([...ledgerCoreDiff('abc', 'abd', 10)]).toEqual([0, 2, 1, 1, 2, 1]);
   });
 
-  test('every fallback cause answers "use JavaScript" and is journaled once', () => {
+  test('every failure throws its stable code; nothing falls back', () => {
     const real = readFileSync(MODULE);
     const corrupt = Buffer.from(real);
     corrupt[corrupt.length >> 1] ^= 0xff;
@@ -127,71 +103,56 @@ describe('ledger core loader', () => {
     };
     const covered = new Set();
     for (const [cause, files] of Object.entries(cases)) {
-      const { diff, diagnostics } = loader(files);
-      expect(diff('abc', 'abd')).toBeNull();
-      expect(diff('abcdef', 'abcxyz')).toBeNull();
-      expect(diagnostics).toEqual(journaled(cause));
+      const { diff } = loader(files);
+      // Every call fails the same way: a load-time cause holds for the loader's life.
+      expect(() => diff('abc', 'abd')).toThrow(failure(cause));
+      expect(() => diff('abcdef', 'abcxyz')).toThrow(failure(cause));
       covered.add(cause);
     }
     // The real module, with input it must not be given.
-    const { core, diff, diagnostics } = loader();
+    const { core, diff } = loader();
     for (const budget of [1.5, Number.NaN, Infinity, 2 ** 53, '10', undefined]) {
-      expect(core.diff('abc', 'abd', budget, { onDiagnostic: (record) => diagnostics.push(record) })).toBeNull();
+      expect(() => core.diff('abc', 'abd', budget)).toThrow(failure('budget'));
     }
-    expect(diff('abĀ', 'ab')).toBeNull();
-    expect(diff('ab', '\u{1f600}')).toBeNull();
-    expect(diff(Buffer.from('ab'), 'ab')).toBeNull();
-    expect(diagnostics).toEqual([...journaled('budget'), ...journaled('input')]);
+    expect(() => diff('abĀ', 'ab')).toThrow(failure('input'));
+    expect(() => diff('ab', '\u{1f600}')).toThrow(failure('input'));
+    expect(() => diff(Buffer.from('ab'), 'ab')).toThrow(failure('input'));
+    // A refusal leaves the loader working.
     expect([...diff('abc', 'abd', 10)]).toEqual([0, 2, 1, 1, 2, 1]);
     covered.add('budget').add('input');
-    expect([...covered].sort()).toEqual([...LEDGER_CORE_FALLBACK_CAUSES].sort());
+    expect([...covered].sort()).toEqual([...LEDGER_CORE_ERROR_CAUSES].sort());
   });
 
   test('a trap drops the instance; the next call gets a new one from the same compiled module', () => {
     const { core, diff } = loader(moduleFiles(fakeModule({ diff: 'trap' })));
-    expect(diff('a', 'b')).toBeNull();
+    expect(() => diff('a', 'b')).toThrow(failure('trap'));
     expect(core.inspect()).toMatchObject({ loaded: true, failed: null, instances: 1, memoryBytes: 0 });
-    expect(diff('a', 'b')).toBeNull();
+    expect(() => diff('a', 'b')).toThrow(failure('trap'));
     expect(core.inspect()).toMatchObject({ loaded: true, instances: 2, memoryBytes: 0 });
-  });
-
-  test('an observer that throws does not reach the caller', () => {
-    const core = createLedgerCore({ moduleUrl: pathToFileURL(path.join(scratch, 'absent.wasm')), environment: ON });
-    expect(core.diff('a', 'b', 10, { onDiagnostic: () => { throw new Error('observer'); } })).toBeNull();
   });
 
   test('keeps one instance for small calls and drops one whose memory passed the cap, reusing the compiled module', () => {
     const { core, diff } = loader();
-    const line = 'const value = ledger.run(text);\n';
-    const edited = (text) => `${text.slice(0, 1000)}X${text.slice(1001, text.length - 1000)}Y${text.slice(text.length - 999)}`;
+    // The frozen JavaScript diff's answers for these sizes (mutation-diff-shapes.mjs loaderCases).
+    const shapes = namedShapes(MUTATION_DIFF_WORK_BUDGET);
+    const frozen = new Map(readReference().lines.filter((line) => line.group === 'loader').map((line) => [line.name, line.results[0][1]]));
+    const shape = (kib) => ({ ...shapes.get(`loader ${kib} KiB`), pairs: frozen.get(`loader ${kib} KiB`) });
     // Below the cap: 32 KiB and 256 KiB edits and tiny diffs all run on the first instance.
-    for (const size of [0, 32 * 1024, 256 * 1024]) {
-      const before = size ? line.repeat(size / line.length) : 'abc';
-      const after = size ? edited(before) : 'abd';
-      expect([...diff(before, after)]).toEqual(referencePairs({ before, after, budget: MUTATION_DIFF_WORK_BUDGET }));
+    for (const { before, after, pairs } of [{ before: 'abc', after: 'abd', pairs: [0, 2, 1, 1, 2, 1] }, shape(32), shape(256)]) {
+      expect([...diff(before, after)]).toEqual(pairs);
       const state = core.inspect();
       expect(state).toMatchObject({ loaded: true, failed: null, instances: 1 });
       expect(state.memoryBytes).toBeGreaterThan(0);
       expect(state.memoryBytes).toBeLessThanOrEqual(LEDGER_CORE_RETAINED_MEMORY_BYTES);
     }
     // Above it: a 2 MiB edit grows the memory past 8 MiB, so no instance holds it afterwards.
-    const before = line.repeat((2 * 1024 * 1024) / line.length);
-    const after = edited(before);
-    expect([...diff(before, after)]).toEqual(referencePairs({ before, after, budget: MUTATION_DIFF_WORK_BUDGET }));
+    const { before, after, pairs } = shape(2048);
+    expect([...diff(before, after)]).toEqual(pairs);
     expect(core.inspect()).toMatchObject({ loaded: true, failed: null, memoryBytes: 0, instances: 1 });
     // The next call instantiates the same compiled module again.
     expect([...diff('abc', 'abd', 10)]).toEqual([0, 2, 1, 1, 2, 1]);
     expect(core.inspect()).toMatchObject({ loaded: true, instances: 2 });
     expect(core.inspect().memoryBytes).toBeGreaterThan(0);
-  });
-
-  test('accepts any options value and never throws for it', () => {
-    const { core } = loader();
-    const hostile = Object.defineProperty({}, 'onDiagnostic', { get() { throw new Error('getter'); } });
-    for (const options of [null, undefined, 0, 'x', true, [], () => {}, { onDiagnostic: 'not a function' }, { onDiagnostic: null }, hostile]) {
-      expect([...core.diff('abc', 'abd', 10, options)]).toEqual([0, 2, 1, 1, 2, 1]);
-      expect(core.diff('abc', 'abd', 1.5, options)).toBeNull();
-    }
   });
 
   test('a copy laid out like the packaged app loads its own module from a worker thread', () => {
@@ -205,35 +166,34 @@ describe('ledger core loader', () => {
     // A worker beside the loader, as the ledger worker (lib/session-mutation-worker.js) sits.
     writeFileSync(path.join(unpacked, 'lib', 'ledger-core-probe.worker.js'), `import { parentPort } from 'node:worker_threads';
 import { ledgerCoreDiff } from './ledger-core.js';
-const seen = [];
-const pairs = ledgerCoreDiff('abc\\nxyz\\n', 'abc\\nXyz\\n', 4000000, { onDiagnostic: (record) => seen.push(record.code) });
-parentPort.postMessage({ pairs: pairs ? [...pairs] : null, seen });
+let answer;
+try { answer = { pairs: [...ledgerCoreDiff('abc\\nxyz\\n', 'abc\\nXyz\\n', 4000000)] }; } catch (error) { answer = { error: error.code }; }
+parentPort.postMessage(answer);
 `);
     const host = path.join(scratch, 'Resources', 'ledger-host.mjs');
     writeFileSync(host, `import { Worker } from 'node:worker_threads';
-const worker = new Worker(new URL(process.argv[2]), { env: { ...process.env, DEVRYAN_LEDGER_RUST: '1' } });
+const worker = new Worker(new URL(process.argv[2]));
 const result = await new Promise((resolve, reject) => { worker.once('message', resolve); worker.once('error', reject); });
 await worker.terminate();
 console.log(JSON.stringify(result));
 `);
     const loaderUrl = pathToFileURL(path.join(unpacked, 'lib', 'ledger-core-probe.worker.js')).href;
-    const expected = referencePairs({ before: 'abc\nxyz\n', after: 'abc\nXyz\n', budget: MUTATION_DIFF_WORK_BUDGET });
     const run = (executable) => {
       const result = spawnSync(executable, [host, loaderUrl], { encoding: 'utf8', timeout: 20_000 });
       expect(result.stderr).toBe('');
       return JSON.parse(result.stdout);
     };
-    for (const executable of ['node', process.execPath]) expect(run(executable)).toEqual({ pairs: expected, seen: [] });
-    // It read the copy's module, not the source tree's: without it, the call falls back.
+    for (const executable of ['node', process.execPath]) expect(run(executable)).toEqual({ pairs: PROBE_PAIRS });
+    // It read the copy's module, not the source tree's: without it, the call fails with a stable code.
     rmSync(path.join(unpacked, 'lib', 'native', 'ledger-core.wasm'));
-    for (const executable of ['node', process.execPath]) expect(run(executable)).toEqual({ pairs: null, seen: ['ledger_core_missing'] });
+    for (const executable of ['node', process.execPath]) expect(run(executable)).toEqual({ error: 'ledger_core_missing' });
   }, 40_000);
 
   test('runs on the main thread and in a worker thread, under Node and under Bun', () => {
     const probe = path.join(scratch, 'probe.mjs');
     writeFileSync(probe, `import { Worker, isMainThread, parentPort } from 'node:worker_threads';
 const { createLedgerCore } = await import(${JSON.stringify(pathToFileURL(fileURLToPath(new URL('./ledger-core.js', import.meta.url))).href)});
-const run = () => { const pairs = createLedgerCore({ environment: { DEVRYAN_LEDGER_RUST: '1' } }).diff('abc\\nxyz\\n', 'abc\\nXyz\\n', 4000000); return pairs ? [...pairs] : null; };
+const run = () => [...createLedgerCore().diff('abc\\nxyz\\n', 'abc\\nXyz\\n', 4000000)];
 if (isMainThread) {
   const worker = new Worker(new URL(import.meta.url));
   const inWorker = await new Promise((resolve, reject) => { worker.once('message', resolve); worker.once('error', reject); });
@@ -241,7 +201,7 @@ if (isMainThread) {
   console.log(JSON.stringify({ runtime: process.versions.bun ? 'bun' : 'node', main: run(), worker: inWorker }));
 } else parentPort.postMessage(run());
 `);
-    const expected = referencePairs({ before: 'abc\nxyz\n', after: 'abc\nXyz\n', budget: MUTATION_DIFF_WORK_BUDGET });
+    const expected = PROBE_PAIRS;
     for (const [runtime, executable] of [['node', 'node'], [process.versions.bun ? 'bun' : 'node', process.execPath]]) {
       const result = spawnSync(executable, [probe], { encoding: 'utf8', timeout: 20_000 });
       expect(result.stderr).toBe('');

@@ -47,8 +47,6 @@ export function parseDifferentialArgs(argv) {
 
 export async function runDifferential(options) {
   const reference = await openLedgerDiffReference({ reference: options.reference, owner: 'scripts/perf/mutation-diff-differential.mjs' });
-  const previous = process.env.DEVRYAN_LEDGER_RUST;
-  process.env.DEVRYAN_LEDGER_RUST = '1';
   const started = performance.now();
   const report = { runtime: process.versions.electron ? `electron-node ${process.version}` : process.versions.bun ? `bun ${process.versions.bun}` : `node ${process.version}`,
     reference: reference.commit, seed: options.seed, extended: options.extended, loadStart: os.loadavg(), parts: {} };
@@ -106,7 +104,6 @@ export async function runDifferential(options) {
     for (const entry of limitCases(MUTATION_DIFF_WORK_BUDGET)) compare(limit, entry.name, entry.before, entry.after, entry.budget);
     limit.retainedBytes = ledgerCore.inspect().memoryBytes;
   } finally {
-    if (previous === undefined) delete process.env.DEVRYAN_LEDGER_RUST; else process.env.DEVRYAN_LEDGER_RUST = previous;
     reference.close();
   }
   report.elapsedMs = Math.round(performance.now() - started);

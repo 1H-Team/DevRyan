@@ -1,9 +1,9 @@
 #!/usr/bin/env node
 // Predicts the packaged macOS app without packaging it: which files electron-builder
 // would put into Resources (app.asar, app.asar.unpacked, extraResources) and how
-// large they would be, checked against the forbidden rules and ceilings of
-// scripts/packaged-app.config.mjs that check-packaged-app.mjs enforces after
-// packaging. The file selection runs electron-builder's own selection code
+// large they would be, checked against the forbidden and required files and the
+// ceilings of scripts/packaged-app.config.mjs that check-packaged-app.mjs enforces
+// after packaging. The file selection runs electron-builder's own selection code
 // (app-builder-lib, the version packages/electron installs): the file matchers,
 // the Bun node_modules collector and hoister, the node_modules copy filter, the
 // package.json transformer and the smart-unpack detector. Nothing is copied,
@@ -18,7 +18,7 @@ import path from 'node:path';
 import process from 'node:process';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 
-import { SIZE_KEYS, findForbiddenPaths, loadPackagedAppConfig, megabytes, validatePackagedAppConfig } from './check-packaged-app.mjs';
+import { SIZE_KEYS, findForbiddenPaths, findMissingPaths, loadPackagedAppConfig, megabytes, validatePackagedAppConfig } from './check-packaged-app.mjs';
 
 const repositoryRoot = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
 const DEFAULT_ELECTRON_DIR = path.join(repositoryRoot, 'packages', 'electron');
@@ -477,17 +477,18 @@ function electronBaseResources(electronDir, icon) {
 }
 
 /**
- * The prediction judged against the config: forbidden content fails, and so does
- * every size in `failingSizeKeys` over its ceiling. A lower-bound estimate over its
+ * The prediction judged against the config: forbidden content fails, a required
+ * file the selection leaves out fails, and so does every size in `failingSizeKeys` over its ceiling. A lower-bound estimate over its
  * ceiling fails too (the real size is at least that); one under it passes with the
  * reasons printed.
  */
 export function checkPrediction(prediction, config, { failingSizeKeys = FAILING_SIZE_KEYS } = {}) {
   validatePackagedAppConfig(config);
   const violations = findForbiddenPaths(prediction.checkedPaths, config, prediction.target.arch);
+  const missing = findMissingPaths(prediction.checkedPaths, config);
   const oversized = failingSizeKeys.filter((key) => prediction.sizes[key] > config.ceiling[key]);
   const informational = SIZE_KEYS.filter((key) => !failingSizeKeys.includes(key));
-  return { ok: violations.length === 0 && oversized.length === 0, violations, oversized, informational, ceiling: { ...config.ceiling } };
+  return { ok: violations.length === 0 && missing.length === 0 && oversized.length === 0, violations, missing, oversized, informational, ceiling: { ...config.ceiling } };
 }
 
 export function formatPredictionReport(prediction, verdict, { verbose = false } = {}) {
@@ -504,6 +505,7 @@ export function formatPredictionReport(prediction, verdict, { verbose = false } 
     for (const forbiddenPath of violation.paths.slice(0, LISTED)) lines.push(`    ${forbiddenPath}`);
     if (violation.paths.length > LISTED) lines.push(`    … ${violation.paths.length - LISTED} more`);
   }
+  for (const rule of verdict.missing) lines.push(`  [${rule.id}] required file would not be packaged: ${rule.path}`);
   if (prediction.untracked.files > 0) lines.push(`  left out as untracked repository files: ${prediction.untracked.files} (${megabytes(prediction.untracked.bytes)})`);
   if (prediction.droppedForeignPlatform.length > 0) lines.push(`  left out as this host's own platform packages: ${prediction.droppedForeignPlatform.join(', ')}`);
   if (verbose) {

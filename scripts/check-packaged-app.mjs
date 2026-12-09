@@ -75,6 +75,9 @@ export function validatePackagedAppConfig(config) {
     || !(rule.pattern instanceof RegExp || typeof rule.pattern === 'function'))) {
     throw new Error('Packaged app config forbidden rules need an id and a RegExp pattern or a function of { arch }');
   }
+  if (!Array.isArray(config.required) || config.required.some((rule) => typeof rule?.id !== 'string' || typeof rule.path !== 'string' || !rule.path)) {
+    throw new Error('Packaged app config required rules need an id and a Resources-relative path');
+  }
   for (const key of SIZE_KEYS) {
     for (const group of ['baseline', 'ceiling']) {
       if (!Number.isSafeInteger(config[group]?.[key]) || config[group][key] <= 0) {
@@ -107,6 +110,12 @@ export function findForbiddenPaths(checkedPaths, config, arch) {
   }).filter((violation) => violation.paths.length > 0);
 }
 
+/** The config's required files absent from `checkedPaths`, as `{ id, path }`. */
+export function findMissingPaths(checkedPaths, config) {
+  const present = new Set(checkedPaths);
+  return config.required.filter((rule) => !present.has(rule.path)).map(({ id, path: requiredPath }) => ({ id, path: requiredPath }));
+}
+
 export function checkPackagedApp({ appPath = DEFAULT_APP_PATH, config, arch = 'arm64' }) {
   validatePackagedAppConfig(config);
   if (!ARCHES.includes(arch)) throw new Error(`Unsupported packaged app arch: ${String(arch)}`);
@@ -125,10 +134,11 @@ export function checkPackagedApp({ appPath = DEFAULT_APP_PATH, config, arch = 'a
 
   const checkedPaths = [...resourceFiles.map((file) => file.path), ...asarEntries.map((entry) => `app.asar/${entry.path}`)];
   const violations = findForbiddenPaths(checkedPaths, config, arch);
+  const missing = findMissingPaths(checkedPaths, config);
   const oversized = SIZE_KEYS.filter((key) => sizes[key] > config.ceiling[key]);
   const lowerable = SIZE_KEYS.filter((key) => sizes[key] < config.ceiling[key] * (1 - RATCHET_SLACK));
 
-  return { ok: violations.length === 0 && oversized.length === 0, appPath, arch, sizes, ceiling: { ...config.ceiling }, violations, oversized, lowerable };
+  return { ok: violations.length === 0 && missing.length === 0 && oversized.length === 0, appPath, arch, sizes, ceiling: { ...config.ceiling }, violations, missing, oversized, lowerable };
 }
 
 export const megabytes = (bytes) => `${(bytes / 1_000_000).toFixed(1)} MB`;
@@ -144,6 +154,7 @@ export function formatPackagedAppReport(report) {
     for (const forbiddenPath of violation.paths.slice(0, LISTED_VIOLATIONS)) lines.push(`    ${forbiddenPath}`);
     if (violation.paths.length > LISTED_VIOLATIONS) lines.push(`    … ${violation.paths.length - LISTED_VIOLATIONS} more`);
   }
+  for (const rule of report.missing) lines.push(`  [${rule.id}] required file missing: ${rule.path}`);
   if (report.lowerable.length > 0) {
     lines.push(`  Lower ${report.lowerable.join(', ')} in scripts/packaged-app.config.mjs to lock in the smaller app.`);
   }

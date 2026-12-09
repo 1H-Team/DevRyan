@@ -1,57 +1,48 @@
 import { expect, test as bunTest } from 'bun:test';
-import { withExecutionTiming } from './execution-admission.js';
-import { applyMutationText, decodeMutationRunRows, encodeMutationRunRows, initialMutationRuns, javascriptMutationDiff, minimizeMutationAncestry, mutationDiff,
+import { applyMutationText, decodeMutationRunRows, encodeMutationRunRows, initialMutationRuns, minimizeMutationAncestry, mutationDiff,
   mutationDiffPaths, mutationText, visibleMutationRuns } from './session-mutation-text.js';
 
-// Every case runs twice: on the JavaScript path (the switch unset) and on the
-// Rust path (DEVRYAN_LEDGER_RUST=1). The path counters make a silent fallback
-// fail: a Rust run must not reach the JavaScript diff at all, and a case that
-// diffs must be answered by the Rust core at least once. A JavaScript run must
-// never reach the core. Cases that never diff a pair past the early exits
-// (codecs, compaction) are named here and still run on both paths.
+// mutationDiff has one path: the Rust core, behind the early exits. The path
+// counters prove the core answered: a case that diffs must reach it at least
+// once. Cases that never diff a pair past the early exits (codecs,
+// compaction) are named here and must not reach it.
 const NO_RUST_DIFF = new Set([
   'format 2 rows store run metadata once and decode to the same runs as format 1 rows',
   'compaction keeps partially overlapping ranges and drops a range covered by several',
   'compaction refuses cyclic or malformed ancestry',
 ]);
-const SWITCH = 'DEVRYAN_LEDGER_RUST';
-async function onPath(rust, action) {
-  const previous = process.env[SWITCH];
-  if (rust) process.env[SWITCH] = '1'; else delete process.env[SWITCH];
+async function counted(action) {
   const start = mutationDiffPaths();
-  try { await action(); } finally { if (previous === undefined) delete process.env[SWITCH]; else process.env[SWITCH] = previous; }
+  await action();
   const end = mutationDiffPaths();
   return Object.fromEntries(Object.keys(end).map((key) => [key, end[key] - start[key]]));
 }
-bunTest('a fallback on the Rust path runs the JavaScript diff and reaches the execution journal once', async () => {
-  // A budget that is not a safe integer stays on the JavaScript path (the
-  // core takes integers only): the result is the reference's, and the cause
-  // is journaled through the execution's diagnostics, once.
-  const records = [];
-  const input = { sessionID: 'ses_fallback', messageID: 'msg_fallback', callID: 'call_fallback' };
-  const used = await onPath(true, () => withExecutionTiming(input, async () => {
-    for (const budget of [10.5, 3.25]) expect(mutationDiff('abcdef', 'abXdef', { budget })).toEqual(javascriptMutationDiff('abcdef', 'abXdef', { budget }));
-  }, { phase: 'fallback_probe', onDiagnostic: (record) => records.push(record) }));
-  expect(used).toEqual({ rust: 0, javascript: 2, early: 0 });
-  expect(records.filter((record) => record.phase === 'ledger_core')).toEqual([
-    { event: 'session_execution', ...input, phase: 'ledger_core', state: 'fallback', code: 'ledger_core_budget' }]);
-  // Off, the core is never asked, so nothing is journaled.
-  const quiet = [];
-  const off = await onPath(false, () => withExecutionTiming(input, async () => { mutationDiff('abcdef', 'abXdef', { budget: 10.5 }); },
-    { phase: 'fallback_probe', onDiagnostic: (record) => quiet.push(record) }));
-  expect(off).toEqual({ rust: 0, javascript: 1, early: 0 });
-  expect(quiet.filter((record) => record.phase === 'ledger_core')).toEqual([]);
+bunTest('a budget the core does not take, or a text that is not a byte string, is refused with a stable code', async () => {
+  // No product caller passes a budget other than the default; the JavaScript
+  // diff accepted any number, the core takes safe integers only. A refusal
+  // throws before any early exit, so equal texts are refused too.
+  const used = await counted(() => {
+    for (const budget of [10.5, 3.25, Number.NaN, Infinity, -Infinity, 2 ** 53, -(2 ** 53), '10', null, 10n]) {
+      for (const [before, after] of [['abcdef', 'abXdef'], ['same', 'same'], ['a\0', 'b']]) {
+        expect(() => mutationDiff(before, after, { budget })).toThrow(expect.objectContaining({ code: 'ledger_core_budget', status: 500 }));
+      }
+    }
+    // A code unit above 0xff: not a latin1 byte string.
+    for (const [before, after] of [['abĀ', 'ab'], ['ab', '\u{1f600}']]) {
+      expect(() => mutationDiff(before, after)).toThrow(expect.objectContaining({ code: 'ledger_core_input' }));
+    }
+  });
+  expect(used).toEqual({ rust: 0, early: 0 });
+  // The edges a product caller can pass still answer.
+  for (const budget of [undefined, 0, -1, Number.MAX_SAFE_INTEGER, Number.MIN_SAFE_INTEGER]) {
+    expect(mutationDiff('abcdef', 'abXdef', budget === undefined ? undefined : { budget }))
+      .toEqual([{ kind: 'equal', text: 'ab' }, { kind: 'delete', text: 'c' }, { kind: 'insert', text: 'X' }, { kind: 'equal', text: 'def' }]);
+  }
 });
 
 const test = (name, action, timeout) => {
-  bunTest(`${name} [javascript]`, async () => {
-    const used = await onPath(false, action);
-    expect(used.rust).toBe(0);
-    expect(used.early).toBe(0);
-  }, timeout);
-  bunTest(`${name} [rust]`, async () => {
-    const used = await onPath(true, action);
-    expect(used.javascript).toBe(0);
+  bunTest(name, async () => {
+    const used = await counted(action);
     if (NO_RUST_DIFF.has(name)) expect(used.rust).toBe(0);
     else expect(used.rust).toBeGreaterThan(0);
   }, timeout);

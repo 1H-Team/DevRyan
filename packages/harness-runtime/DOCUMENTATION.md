@@ -974,10 +974,11 @@ a publication in a ledger under the bound is unchanged.
 ## Rust ledger core
 
 A first-party Rust port of the ledger's text diff (`mutationDiff` in
-`lib/session-mutation-text.js`), run as WebAssembly. `mutationDiff` uses it
-only when `DEVRYAN_LEDGER_RUST=1`, which is off by default. The JavaScript
-implementation (`javascriptMutationDiff`, unchanged) is the reference and
-stays the fallback.
+`lib/session-mutation-text.js`), run as WebAssembly. It is the only text diff:
+there is no switch and no fallback, and a failure of the core is an error. The
+JavaScript implementation it replaced (`javascriptMutationDiff`) was deleted at
+the cutover (X1); its answers are the frozen reference the Rust is still held
+to (below).
 
 - **Where.** The crate is `native/ledger-core/` (no dependencies of any kind;
   `rust-toolchain.toml` pins Rust 1.99.1 with `rustfmt`, `clippy` and the
@@ -986,9 +987,9 @@ stays the fallback.
   layer and the only unsafe code. The
   built module is tracked as `lib/native/ledger-core.wasm`, with
   `lib/native/ledger-core.json` beside it. `native/ledger-core/tests/vectors.tsv`
-  holds edit scripts the JavaScript produced
-  (`native/ledger-core/tests/generate-vectors.mjs` writes it), so
-  `cargo test` checks the port without JavaScript.
+  holds edit scripts the JavaScript produced, frozen at the reference commit
+  (`native/ledger-core/tests/generate-vectors.mjs` writes it from a checkout
+  of that commit), so `cargo test` checks the port without JavaScript.
 - **Rebuild** after any crate edit with `node scripts/build-ledger-core.mjs`.
   It needs the pinned toolchain and never downloads one; a missing toolchain,
   component or target fails with the `rustup toolchain install` command. Every
@@ -1024,131 +1025,146 @@ stays the fallback.
   the loader refuses any module whose bytes differ, so the code that can run is
   bound to the digest through the provenance file. Every crate edit changes the
   digest, so existing native evidence goes stale as for any runtime change.
-- **The switch.** `DEVRYAN_LEDGER_RUST=1` turns the Rust path on; it is off by
-  default and any other value is off. `lib/ledger-core.js` reads it on every
-  call; it is recorded in run fingerprints (`HARNESS_BEHAVIOUR_SWITCHES`). In
-  the ledger worker the value is the one the worker started with. Off,
-  `mutationDiff` calls `javascriptMutationDiff` directly, as before (it adds
-  one environment read, a counter increment and a `{ budget }` object per
-  call). On, `mutationDiff` keeps the JavaScript early exits
-  ahead of the core (equal texts, a NUL byte, invalid UTF-8: nothing is
+- **The one path.** `mutationDiff(before, after, { budget })` keeps the early
+  exits ahead of the core (equal texts are one equal change; a text holding a
+  NUL byte or invalid UTF-8 is one deletion and one insertion; nothing is
   copied), asks the core for the edit script as (kind, byte length) pairs and
-  rebuilds the same `[{ kind, text }]` list by slicing its own two strings, so
-  the result, and every run and byte the ledger persists from it, is the one
-  `javascriptMutationDiff` returns. `applyMutationText` and the rest of the
-  ledger are unchanged and reach the core only through `mutationDiff`. The core
-  repeats the early exits itself so that it is a total function over bytes
-  (`native/ledger-core/tests/vectors.tsv` pins both); from `mutationDiff` they
-  are never reached, and JavaScript owns them. `mutationDiffPaths()` counts the
-  calls each path answered in this thread (`rust`, `javascript`, `early`); the
-  tests use it to fail a silent fallback, nothing in the product reads it.
-- **The loader.** `ledgerCoreDiff(before, after, budget, { onDiagnostic })`
-  takes the two latin1 byte strings `mutationDiff` receives and a budget, and
-  returns the edit script as a `Uint32Array` of `[kind, bytes, ...]` pairs
-  (kind 0 equal, 1 delete, 2 insert), or `null` to use JavaScript.
-  `createLedgerCore({ moduleUrl, provenanceUrl, environment })` builds a
+  rebuilds the `[{ kind, text }]` list by slicing its own two strings. The
+  result, and every run and byte the ledger persists from it, is the one the
+  JavaScript diff returned: the persisted bytes did not change at the cutover.
+  `applyMutationText` and the rest of the ledger reach the core only through
+  `mutationDiff`. The core repeats the early exits itself so that it is a total
+  function over bytes (`vectors.tsv` pins both); from `mutationDiff` they are
+  never reached. `mutationDiffPaths()` counts the calls the core (`rust`) and
+  the early exits (`early`) answered in this thread; tests use it to prove the
+  core answered, nothing in the product reads it.
+- **Budgets.** The only product caller, `applyMutationText`, passes the default
+  `MUTATION_DIFF_WORK_BUDGET` (4,000,000). The core takes a budget JavaScript
+  holds exactly as an integer (negative ones included, which act as 0); a
+  budget that is not a safe integer (`10.5`, `NaN`, `Infinity`, `2 ** 53`, a
+  string, `null`) is refused with `ledger_core_budget` before any early exit.
+  The JavaScript diff accepted such budgets; no caller passes one, so the
+  refusal is pinned by `lib/session-mutation-text.test.js` rather than
+  reproduced.
+- **The loader.** `ledgerCoreDiff(before, after, budget)` takes the two latin1
+  byte strings `mutationDiff` receives and a budget, and returns the edit
+  script as a `Uint32Array` of `[kind, bytes, ...]` pairs (kind 0 equal, 1
+  delete, 2 insert). `createLedgerCore({ moduleUrl, provenanceUrl })` builds a
   separate loader (tests). The module is read once, lazily and synchronously,
   and compiled only when its size and SHA-256 equal the provenance file's.
   Paths resolve relative to the loader, which the packaged app keeps in the
   unpacked `harness-runtime` folder. It works on the main thread and in worker
   threads, under Node and under Bun; `lib/ledger-core.test.js` also loads a copy
   laid out as `Resources/app.asar.unpacked/node_modules/@devryan/harness-runtime`
-  from a worker thread. The packaged proof itself is the release dry run.
-  WebAssembly memory never shrinks, so an instance whose memory exceeds
-  `LEDGER_CORE_RETAINED_MEMORY_BYTES` (8 MiB) after a call is dropped and the
-  next call instantiates the compiled module again. Measured: a two-edit diff
-  of a 32 KiB file leaves 1.4 MiB, 256 KiB 3.7 MiB, 1 MiB 11.2 MiB, 8 MiB
-  81 MiB. So edits up to a few hundred KiB reuse one instance (about 1 µs per
-  call for a tiny diff), and nothing a large call grew is kept. A fresh
-  instance costs about 50 µs under Node and 160 µs under Bun (measured on a
-  loaded machine, load average 20 to 30).
-- **Fallback.** A call answers `null` when the switch is off, and also when the
-  module or provenance file is missing or unreadable, the hash does not match,
-  compiling or instantiating fails, the ABI version or exports differ, the
-  budget is not a safe integer, a text is not a byte string, an allocation
-  fails, the call traps (the instance is then dropped), the status is an error,
-  or the script does not cover both texts exactly. Each cause except the
-  switch is reported once per loader (once per thread for `ledgerCoreDiff`) to
-  the caller's `onDiagnostic` as `{ phase: 'ledger_core', state: 'fallback',
-  code: 'ledger_core_<cause>' }`, the shape the runtime's other diagnostics
-  take. The loader never throws: any options value (`null`, a non-object, a
-  throwing getter) is accepted, and only a function `onDiagnostic` is called.
-  `mutationDiff` passes the execution's own diagnostics
-  (`executionDiagnostic`, and only while an admission, summary or observation
-  journals the work), so a fallback reaches the diagnostic journal as a
-  `session_execution` record with `phase: 'ledger_core'`, `state: 'fallback'`,
-  `code: 'ledger_core_<cause>'` and the call's session, message and call IDs;
-  from the ledger worker it crosses to the host like the worker's other
-  reports. Diffs outside such work (background maintenance) fall back silently
-  and leave the cause unreported, so the next journaled call reports it. A
-  call that falls back runs `javascriptMutationDiff` (after a load-time cause,
-  every later call does), so a fallback never changes a result.
-- **Equivalence evidence.** `lib/session-mutation-text.test.js` runs every case
-  on both paths and asserts the path counters; with the module missing every
-  Rust run fails. `lib/session-mutation-text.differential.test.js` compares the
-  whole result of both paths on seeded inputs for a time budget (2 s by
-  default, each case with its own timeout): one-ASCII-side pairs, four-byte
-  code points sharing leading bytes, unrelated pairs, empty sides, early exits,
-  budgets 0, 1, small, random and the default (at least 1,000 pairs whatever
-  the clock, `DEVRYAN_LEDGER_DIFFERENTIAL_PAIRS`), budgets that run out inside
-  the second recursive call (found by bisection on constructed pairs, and
-  asserted to occur), every pair of small strings over `ab` and `abc` across 16
-  budgets, and texts at and near the 8 MiB granular limit, after which no
-  instance larger than the retention cap is kept. The trap fallback is tested
-  on the loader (`lib/ledger-core.test.js`), the journal wiring through
-  `mutationDiff` with a budget fallback. The extended run (by hand,
-  before default-on):
-  `cd packages/harness-runtime && DEVRYAN_LEDGER_DIFFERENTIAL=extended DEVRYAN_LEDGER_DIFFERENTIAL_MS=1800000 bun run test ./lib/session-mutation-text.differential.test.js --timeout 7200000`
-  adds pairs up to 64 KiB and prints its counts (`DEVRYAN_LEDGER_DIFFERENTIAL_SEED`
-  picks another seed). The history replay diffs every file each commit in a
-  range changed (to 8 MiB) on both paths and exits 1 on any difference or
-  fallback:
-  `ELECTRON_RUN_AS_NODE=1 node_modules/electron/dist/Electron.app/Contents/MacOS/Electron scripts/perf/mutation-diff-history-replay.mjs [--range "-n 2000 HEAD"]`
-  (default `--all`). Results on 2026-11-12 (Bun for the tests, Electron's
-  Node for the replay, a heavily loaded machine): the extended run compared
-  7,846,576 results over 1,553,773 pairs in 40 minutes, plus 1,666 budgets that
-  run out inside the second recursive call and the 8 MiB pairs; the replay of
-  all 318 commits reachable in the checkout compared 34,130 distinct
-  before-and-after pairs of file versions (43,848 file changes, 1.44 GB,
-  largest 7.8 MB, 8,463 with non-ASCII text, 1,086 binary or invalid UTF-8) in
-  95 minutes. No difference and no fallback in either.
-  `scripts/perf/mutation-ancestry-replay.mjs` (70 overlapping rewrites through
-  `applyMutationText`) writes the same report with the switch off and on, apart
-  from its timing fields, with every diff answered by the core. A split point
-  past the end of a text, which the core clamps as JavaScript's `slice` does,
-  was never produced: the extended run's exhaustive search (all 393,617 pairs
-  over `ab` to length 8 and `abc` to length 5, 16 budgets each, 6,297,872
-  comparisons) stored 653,992 past-the-edge entries but returned none as a
-  split, and
-  the crate's `a_split_point_past_the_end_clamps_like_javascript` test covers
-  the clamp directly.
+  from a worker thread. WebAssembly memory never shrinks, so an instance whose
+  memory exceeds `LEDGER_CORE_RETAINED_MEMORY_BYTES` (8 MiB) after a call is
+  dropped and the next call instantiates the compiled module again. Measured:
+  a two-edit diff of a 32 KiB file leaves 1.4 MiB, 256 KiB 3.7 MiB, 1 MiB
+  11.2 MiB, 8 MiB 81 MiB. So edits up to a few hundred KiB reuse one instance
+  (about 1 µs per call for a tiny diff), and nothing a large call grew is kept.
+  A fresh instance costs about 50 µs under Node and 160 µs under Bun (measured
+  on a loaded machine, load average 20 to 30).
+- **Failures.** Nothing falls back. A call throws an `Error` whose `message`
+  and `code` are `ledger_core_<cause>` (`status` 500) when the module or
+  provenance file is missing or unreadable (`missing`, `provenance`), the hash
+  does not match (`hash`), compiling or instantiating fails (`compile`,
+  `instantiate`), the ABI version or exports differ (`abi`), the budget is not a
+  safe integer (`budget`), a text is not a byte string (`input`), an
+  allocation fails (`memory`), the call traps (`trap`; the instance is then
+  dropped and the next call gets a fresh one), the status is an error
+  (`status`), or the script does not cover both texts exactly (`result`).
+  `LEDGER_CORE_ERROR_CAUSES` lists them. A load-time cause holds for the
+  loader's life, so with the module missing every diff, and so every
+  publication that edits a text file, fails. The error reaches the ledger's
+  caller like any other ledger error. The packaged app must ship the module:
+  `scripts/packaged-app.config.mjs` requires `lib/native/ledger-core.wasm` and
+  `ledger-core.json` unpacked under `@devryan/harness-runtime`, and
+  `scripts/check-packaged-app.mjs` (after packaging) and
+  `scripts/predict-packaged-app.mjs` (before) fail without them. Rollback is a
+  `git revert` of the cutover before a release, and the previous DMG after.
+- **The frozen reference.** The JavaScript diff's answers were frozen at the
+  reference commit `bfc6a6b1` (`LEDGER_DIFF_REFERENCE_COMMIT` in
+  `scripts/perf/ledger-diff-reference.mjs`), the last commit that had it.
+  `native/ledger-core/tests/mutation-diff-reference.jsonl.gz` (1.33 MB
+  gzipped, 9.7 MB of JSON lines; its header names the commit and the
+  generator) holds them for R2's differential shapes: 3,000 seeded random
+  pairs (unrelated pairs, edits, one ASCII side against a non-ASCII side,
+  four-byte code points sharing leading bytes, empty sides, NUL and invalid
+  UTF-8 tails) each under the default budget, 0, 1, a small and a random one
+  and sometimes a negative one; 12 edits of 4 to 64 KiB; 334 constructed pairs
+  whose budgets run out inside the second recursive call; every pair over `ab`
+  to length 4 and `abc` to length 3 under 16 budgets; the four 8 MiB limit
+  texts and the loader's three reuse sizes (named, built on demand by
+  `native/ledger-core/tests/mutation-diff-shapes.mjs`); and 199 real file pairs
+  sampled in a fixed hash order from the history reachable from the reference
+  commit (150 ASCII, 40 non-ASCII, one binary, 8 with an empty side).
+  `lib/session-mutation-text.reference.test.js` holds `mutationDiff` to every
+  answer, checks the file covers every shape, and asserts with the path
+  counters that the core answered and that no instance over the memory cap is
+  kept; it needs neither cargo nor the JavaScript diff. With the module
+  missing, every case but the coverage check fails.
+  `native/ledger-core/tests/generate-mutation-diff-reference.mjs --check` and
+  `generate-vectors.mjs --check` (by hand) regenerate both files from a
+  checkout of the reference commit and fail unless they are byte-identical.
+- **Checks against the reference commit, by hand.** Everything that still
+  runs the JavaScript diff takes it from a detached `git worktree` of the
+  reference commit under the OS temp dir, removed afterwards
+  (`openLedgerDiffReference`; `--reference <checkout>` uses an existing
+  checkout of that commit); a clone without the commit fails loudly. No copy of
+  the JavaScript diff is kept in the tree.
+  - The random-pair differential compares this tree's `mutationDiff` with the
+    reference on R2's shapes for a time budget, plus the second-call windows,
+    the exhaustive search and the 8 MiB texts, and exits 1 on any difference
+    or unanswered call:
+    `node scripts/perf/mutation-diff-differential.mjs [--ms 60000] [--pairs 1000] [--seed 20261111] [--extended] [--out <report.json>]`
+    (`--extended` adds pairs of 4 to 64 KiB and R0's exhaustive lengths, `ab`
+    to 8 and `abc` to 5, about 6.3 million comparisons).
+  - The history replay diffs every file each commit in a range changed (to
+    8 MiB) through both and exits 1 on any difference or unanswered call:
+    `ELECTRON_RUN_AS_NODE=1 node_modules/electron/dist/Electron.app/Contents/MacOS/Electron scripts/perf/mutation-diff-history-replay.mjs [--range "-n 2000 HEAD"]`
+    (default `--all`).
+  - `scripts/perf/mutation-ancestry-replay.mjs` (70 overlapping rewrites
+    through `applyMutationText`) with `--runtime <reference checkout>/packages/harness-runtime/lib`
+    writes the reference commit's report; this tree's must equal it apart from
+    the timing fields.
+  - Results before the cutover (R2, 2026-11-12, with the switch on): the
+    extended differential compared 7,846,576 results over 1,553,773 pairs in
+    40 minutes, plus 1,666 second-call budgets and the 8 MiB pairs; the replay
+    of all 318 commits then reachable compared 34,130 distinct before-and-after
+    pairs of file versions (43,848 file changes, 1.44 GB, largest 7.8 MB,
+    8,463 with non-ASCII text, 1,086 binary or invalid UTF-8) in 95 minutes.
+    No difference and no fallback. A split point past the end of a text, which
+    the core clamps as JavaScript's `slice` does, was never produced: R2's
+    exhaustive search (393,617 pairs, 16 budgets each) stored 653,992
+    past-the-edge entries but returned none as a split; the crate's
+    `a_split_point_past_the_end_clamps_like_javascript` test covers the clamp
+    directly. The runs at the cutover are in the program's X1 report.
 - **Benchmark.** `scripts/perf/mutation-diff-benchmark.mjs` reruns R0's
-  measurement on the product code: R0's diff shapes on both arms, interleaved,
-  then, with `--publication`, one confined edit's `finish` with the switch off,
-  on and off again (the A/A arm shows the noise), with the load average on
-  every row:
+  measurement on the product code: R0's diff shapes through `mutationDiff`
+  against the reference commit's JavaScript diff, interleaved, then, with
+  `--publication`, one confined edit's `finish` on the one path, with a second
+  arm on the same path for the A/A noise, and the load average on every row:
   `ELECTRON_RUN_AS_NODE=1 node scripts/test-isolation-guard.mjs node_modules/electron/dist/Electron.app/Contents/MacOS/Electron --expose-gc scripts/perf/mutation-diff-benchmark.mjs --publication`
   (also under `node --expose-gc` or `bun`; `--sizes 32k,256k,1m,8m`,
-  `--shapes`, `--publication-shapes`, `--runs`, `--out`). On 2026-11-12, in
-  Electron's Node at load average 12 to 18 on 8 cores (read as ratios): the
-  diff is 10 to 19 times faster on the 256 KiB edit shapes and 6.7 to 12.5 times on
-  the 1 MiB ones (copies and rebuild included), about 4.5 times on unrelated
-  texts, where the work budget caps both; no instance over 8 MiB is kept after
-  a call. Publication (`finish`) measured, on that loaded machine: a ten-hunk
-  edit to a 256 KiB file +20%, +34%, -7% (with 17% A/A noise) and +22% in four
-  runs; two edits to a 1 MiB file +18% to +35% in four runs; a 32 KiB file
-  -0.5% and +2.0% over 31 calls per arm (A/A 0.4 to 2.9%). A later rerun with 21
-  calls per arm (load 36 to 59, so times are inflated) gave +50.7% for the
-  ten-hunk 256 KiB edit against 11% A/A noise and +39.9% for two edits to a
-  1 MiB file, and the measurement before the port, on a quieter machine, gave
-  +23% and +19 to +22%: the restated bar is met.
+  `--shapes`, `--publication-shapes`, `--runs`, `--reference`, `--out`). On
+  2026-11-12, in Electron's Node at load average 12 to 18 on 8 cores (read as
+  ratios): the diff is 10 to 19 times faster on the 256 KiB edit shapes and
+  6.7 to 12.5 times on the 1 MiB ones (copies and rebuild included), about 4.5
+  times on unrelated texts, where the work budget caps both; no instance over
+  8 MiB is kept after a call. Publication (`finish`), measured at the
+  reference commit with the core on against off (2026-12-09, Electron's Node,
+  31 calls per arm, interleaved, load 4 to 6): two edits to 32 KiB +4.8%, ten
+  hunks to 32 KiB +3.0%, two edits to 256 KiB +8.9%, ten hunks to 256 KiB
+  +23.3%, two edits to 1 MiB +24.6% (A/A noise 0.4 to 5.3%), ten hunks to
+  1 MiB +14.0% (that row at load 58).
 - **Never** load a native Rust module (`.node`, `dlopen`) into the process that
   hosts the server: a fault there ends every session. Rust runs in this process
   only as WebAssembly. Never ship the crate: the packaged app excludes `.rs`,
   `Cargo.*`, `rust-toolchain.toml` and the crate folder, and
   `scripts/packaged-app.config.mjs` fails a package that holds them. Never edit
-  the tracked module or provenance file by hand, and never change the switch's
-  default without the owner's yes.
+  the tracked module, its provenance file or the frozen reference files by
+  hand, and never regenerate `vectors.tsv` or the reference from `mutationDiff`,
+  which is the Rust itself.
 
 ### JavaScript semantics in the crate (`js`, `base64`, `collate`)
 
@@ -1161,8 +1177,8 @@ yet.
   function, so the module grew from 42,719 to 42,729 bytes (same exports,
   imports and data; one function 10 bytes longer and the code reordered).
   Evidence: the loader's tests (`lib/ledger-core.test.js`) and the text
-  module's tests (`lib/session-mutation-text.test.js`,
-  `lib/session-mutation-text.differential.test.js`) pass on the new module, and
+  module's tests (`lib/session-mutation-text.test.js` and the differential
+  test that preceded the frozen reference) pass on the new module, and
   R1's 1,580 diff vectors give the same scripts. Every module added to the
   crate can move the bytes again.
 - **What they are.** `js` holds `JsStr` (a string as UTF-16 code units, so lone

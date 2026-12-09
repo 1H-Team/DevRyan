@@ -11,8 +11,7 @@ import path from 'node:path';
 import { after, describe, test } from 'node:test';
 
 import { LEDGER_CORE_ABI_VERSION } from '../packages/harness-runtime/lib/ledger-core.js';
-import { VECTORS_FILE, parseVectors, renderVectors, vectorCases, vectorHeader } from '../packages/harness-runtime/native/ledger-core/tests/generate-vectors.mjs';
-import { javascriptMutationDiff } from '../packages/harness-runtime/lib/session-mutation-text.js';
+import { VECTORS_FILE, parseVectors, vectorCases, vectorHeader } from '../packages/harness-runtime/native/ledger-core/tests/generate-vectors.mjs';
 import { LEDGER_DIFF_REFERENCE_COMMIT } from './perf/ledger-diff-reference.mjs';
 import { BASE64_TRACKED, renderBase64 } from '../packages/harness-runtime/native/ledger-core/tests/generate-base64.mjs';
 import { COLLATE_TRACKED, KEY_SAMPLE_FILE, KEY_SAMPLE_RS, TABLE_FILE as COLLATE_TABLE_FILE, renderCollate, renderKeySampleRust, renderKeySampleText, renderTable } from '../packages/harness-runtime/native/ledger-core/tests/generate-collate.mjs';
@@ -98,9 +97,8 @@ describe('ledger core contract', () => {
     assert.deepEqual(text.split('\n').slice(0, 2), vectorHeader(LEDGER_DIFF_REFERENCE_COMMIT));
     assert.deepEqual(parseVectors(text).map(({ name, budget, before, after }) => ({ name, budget, before, after })), vectorCases(),
       `${path.relative(repositoryRoot, VECTORS_FILE)} does not hold the generator's cases`);
-    // True at the reference commit only: the cutover deletes the JavaScript diff.
-    assert.equal(text, renderVectors(javascriptMutationDiff, LEDGER_DIFF_REFERENCE_COMMIT),
-      `${path.relative(repositoryRoot, VECTORS_FILE)} is not what javascriptMutationDiff answers: node ${CRATE_DIR}/tests/generate-vectors.mjs`);
+    // The answers are frozen at the reference commit: lib/ledger-core.test.js and cargo test hold the Rust to them, and
+    // `node ${CRATE_DIR}/tests/generate-vectors.mjs --check` (by hand) regenerates them from a checkout of that commit.
   });
 
   // The JavaScript-semantics vectors record what this Node does: a stale file,

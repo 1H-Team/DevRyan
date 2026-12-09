@@ -37,6 +37,13 @@ export default {
     // the platform builds and their reviewed build inputs.
     { id: 'duplicate-native-runtime', pattern: /^app\.asar(?:\.unpacked)?\/node_modules\/@devryan\/web\/runtime\// },
   ],
+  // Resources-relative files the app cannot run without. The ledger's text diff
+  // is the Rust core only (harness-runtime/lib/ledger-core.js): without its
+  // module and provenance, unpacked beside the loader, every publication fails.
+  required: [
+    { id: 'ledger-core-module', path: 'app.asar.unpacked/node_modules/@devryan/harness-runtime/lib/native/ledger-core.wasm' },
+    { id: 'ledger-core-provenance', path: 'app.asar.unpacked/node_modules/@devryan/harness-runtime/lib/native/ledger-core.json' },
+  ],
   // Apparent bytes of the local 2.1.10 arm64 build, before the content cleanup.
   // Frozen: a ceiling may never exceed it.
   baseline: {

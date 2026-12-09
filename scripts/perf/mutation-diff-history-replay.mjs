@@ -57,7 +57,7 @@ export async function runHistoryReplay(options) {
   const git = (args, input) => execFileSync('git', ['-C', options.repo, ...args], { maxBuffer: 1 << 30, input });
   const commits = git(['rev-list', '--parents', ...options.range]).toString().trim().split('\n').filter(Boolean).map((line) => line.split(' '));
   const stats = { commits: commits.length, fileChanges: 0, uniquePairs: 0, skippedLarge: 0, skippedSubmodule: 0, earlyExitBinary: 0, nonAscii: 0,
-    maxBytes: 0, totalBytes: 0, rust: 0, early: 0, fallbacks: 0, mismatches: [], javascriptMs: 0, rustMs: 0 };
+    maxBytes: 0, totalBytes: 0, rust: 0, early: 0, unanswered: 0, mismatches: [], javascriptMs: 0, rustMs: 0 };
   const seen = new Set();
   const blobs = (ids) => {
     // One cat-file --batch per commit: "<id> blob <size>\n<bytes>\n" per object.
@@ -72,7 +72,6 @@ export async function runHistoryReplay(options) {
     }
     return map;
   };
-  const previous = process.env.DEVRYAN_LEDGER_RUST;
   const reference = await openLedgerDiffReference({ reference: options.reference, owner: 'scripts/perf/mutation-diff-history-replay.mjs' });
   const started = performance.now();
   try {
@@ -105,7 +104,6 @@ export async function runHistoryReplay(options) {
         let clock = performance.now();
         const expected = reference.javascriptMutationDiff(b, a);
         stats.javascriptMs += performance.now() - clock;
-        process.env.DEVRYAN_LEDGER_RUST = '1';
         const paths = text.mutationDiffPaths();
         clock = performance.now();
         const actual = text.mutationDiff(b, a);
@@ -113,7 +111,7 @@ export async function runHistoryReplay(options) {
         const used = text.mutationDiffPaths();
         if (used.rust > paths.rust) stats.rust += 1;
         if (used.early > paths.early) stats.early += 1;
-        if (used.rust === paths.rust && used.early === paths.early) stats.fallbacks += 1;
+        if (used.rust === paths.rust && used.early === paths.early) stats.unanswered += 1;
         if (!sameResult(expected, actual) && stats.mismatches.length < 50) {
           stats.mismatches.push({ commit, file: change.file, oldId: change.oldId, newId: change.newId,
             expected: expected.map((part) => `${part.kind}:${part.text.length}`).join(' '), actual: actual.map((part) => `${part.kind}:${part.text.length}`).join(' ') });
@@ -121,7 +119,6 @@ export async function runHistoryReplay(options) {
       }
     }
   } finally {
-    if (previous === undefined) delete process.env.DEVRYAN_LEDGER_RUST; else process.env.DEVRYAN_LEDGER_RUST = previous;
     reference.close();
   }
   const runtime = process.versions.bun ? `bun ${process.versions.bun}` : process.versions.electron ? `electron-node ${process.version}` : `node ${process.version}`;
@@ -136,5 +133,5 @@ if (process.argv[1] && path.resolve(process.argv[1]) === fileURLToPath(import.me
   const json = JSON.stringify(report, null, 2);
   if (options.out) await fs.writeFile(options.out, `${json}\n`);
   console.log(json);
-  if (report.mismatchCount || report.fallbacks) process.exitCode = 1;
+  if (report.mismatchCount || report.unanswered) process.exitCode = 1;
 }

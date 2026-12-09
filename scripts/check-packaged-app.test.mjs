@@ -48,6 +48,8 @@ const createApp = async ({ asar, resources = {} }) => {
 };
 
 const file = (size, extra = {}) => ({ size, offset: '0', ...extra });
+// The files the config requires (the ledger core's module and provenance), empty.
+const requiredFiles = Object.fromEntries(packagedAppConfig.required.map((rule) => [rule.path, '']));
 const config = (overrides = {}) => ({
   ...packagedAppConfig,
   baseline: { resourcesBytes: 10_000, asarBytes: 10_000, unpackedBytes: 10_000 },
@@ -87,7 +89,7 @@ describe('packaged app check', () => {
   it('passes a clean app and reports sizes', async () => {
     const appPath = await createApp({
       asar: { files: { 'main.mjs': file(10), node_modules: { files: { w: { files: { 'run.js': file(3, { unpacked: true }) } } } } } },
-      resources: { 'app.asar.unpacked/node_modules/w/run.js': 'abc', 'web-dist/index.html': '<html>' },
+      resources: { 'app.asar.unpacked/node_modules/w/run.js': 'abc', 'web-dist/index.html': '<html>', ...requiredFiles },
     });
     const report = checkPackagedApp({ appPath, config: config() });
     assert.equal(report.ok, true, formatPackagedAppReport(report));
@@ -95,6 +97,25 @@ describe('packaged app check', () => {
     assert.ok(report.sizes.asarBytes > 16);
     assert.equal(report.sizes.resourcesBytes, report.sizes.asarBytes + 3 + 6);
     assert.deepEqual(report.violations, []);
+    assert.deepEqual(report.missing, []);
+  });
+
+  it('fails when a required file is missing or packed inside app.asar, and names it', async () => {
+    const wasm = 'app.asar.unpacked/node_modules/@devryan/harness-runtime/lib/native/ledger-core.wasm';
+    const provenance = 'app.asar.unpacked/node_modules/@devryan/harness-runtime/lib/native/ledger-core.json';
+    assert.deepEqual(packagedAppConfig.required.map((rule) => rule.path), [wasm, provenance]);
+    const none = checkPackagedApp({ appPath: await createApp({ asar: { files: { 'main.mjs': file(1) } } }), config: config() });
+    assert.equal(none.ok, false);
+    assert.deepEqual(none.missing, [{ id: 'ledger-core-module', path: wasm }, { id: 'ledger-core-provenance', path: provenance }]);
+    assert.match(formatPackagedAppReport(none), /\[ledger-core-module\] required file missing: app\.asar\.unpacked\/node_modules\/@devryan\/harness-runtime\/lib\/native\/ledger-core\.wasm/);
+    // Inside app.asar the loader's path is not the unpacked one: still missing.
+    const packed = checkPackagedApp({ config: config(), appPath: await createApp({
+      asar: { files: { node_modules: { files: { '@devryan': { files: { 'harness-runtime': { files: { lib: { files: { native: { files: {
+        'ledger-core.wasm': file(1), 'ledger-core.json': file(1) } } } } } } } } } } } },
+      resources: { [provenance]: '{}' } }) });
+    assert.equal(packed.ok, false);
+    assert.deepEqual(packed.missing, [{ id: 'ledger-core-module', path: wasm }]);
+    assert.equal(checkPackagedApp({ appPath: await createApp({ asar: { files: {} }, resources: requiredFiles }), config: config() }).ok, true);
   });
 
   it('fails on every forbidden pattern, inside the asar and in the unpacked tree', async () => {
@@ -242,6 +263,12 @@ describe('packaged app config', () => {
     })), /ceilings can only be lowered/);
   });
 
+  it('rejects required rules without an id and a path', () => {
+    for (const required of [undefined, {}, [{ id: 'x' }], [{ path: 'a' }], [{ id: 'x', path: '' }]]) {
+      assert.throws(() => validatePackagedAppConfig(config({ required })), /required rules need an id and a Resources-relative path/);
+    }
+  });
+
   it('ships a valid config whose ceilings meet the 850 MB Resources target', async () => {
     const shipped = await loadPackagedAppConfig();
     assert.ok(shipped.ceiling.resourcesBytes <= 850_000_000);
@@ -250,5 +277,6 @@ describe('packaged app config', () => {
     }
     assert.deepEqual(shipped.forbidden.map((rule) => rule.id).sort(),
       ['build-tool', 'duplicate-native-runtime', 'duplicate-web-dist', 'foreign-native', 'linux-prebuild', 'native-build-leftover', 'rust-build-leftover', 'rust-source', 'shell-source-tree', 'source-map', 'test-file', 'typescript-source']);
+    assert.deepEqual(shipped.required.map((rule) => rule.id), ['ledger-core-module', 'ledger-core-provenance']);
   });
 });
