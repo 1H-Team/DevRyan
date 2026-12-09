@@ -73,15 +73,19 @@ test('an immediate answer waits behind an earlier answer that waits behind the t
   expect(events.sort()).toEqual(['aside', 'first']);
 });
 
-// The same with the test's send made together with the loads (package C34): since C34 an answer a later input of the
-// test overtakes is no immediate answer, unless that input came together with the call before it, so this is the shape
-// in which an immediate answer still waits behind an earlier answer that waits behind the test's call.
-test('an immediate answer waits behind an earlier answer that waits behind the test\'s call made together', async () => {
+// The same with answers that had settled when the test's call came (package C34): since C34 a test call overtakes an
+// answer whose port promise is still pending, so here both answers settle when asked (generation 0) and the test's
+// call comes after their port promises settled, before the engine's promises they are wrapped in: both settle steps
+// open after the test's call, the first waits behind it, and the second waits behind the first.
+test('an immediate answer waits behind an earlier answer that waits behind the test\'s call, both settled when asked', async () => {
   globalThis.WebSocket = FakeSocket;
-  globalThis.fetch = (url) => hops(url.endsWith('/x') ? 3 : 6, { ok: true });
+  let requested = null;
+  const request = new Promise((resolve) => { requested = resolve; });
+  globalThis.fetch = (url) => { if (url.endsWith('/y')) requested(); return Promise.resolve({ ok: true }); };
   const events = [];
   const connection = connect(stream, { url: 'http://toy.invalid', onEvent: (event) => { events.push(event.type); } });
   const loading = connection.loadAside(['x', 'y']);
+  await request;
   connection.send({ type: 'hello' });
   expect(await loading).toBe(true);
   await settleOne();
