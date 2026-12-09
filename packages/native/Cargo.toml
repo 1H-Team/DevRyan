@@ -19,7 +19,7 @@ devryan-config-text = { path = "crates/config-text", version = "=0.1.0" }
 devryan-client-engine = { path = "crates/client-engine" }
 httparse = { version = "=1.10.1", default-features = false, features = ["std"] }
 libc = { version = "=0.2.191", default-features = false, features = ["std"] }
-serde_json = { version = "=1.0.154", default-features = false, features = ["std"] }
+serde_json = { version = "=1.0.157", default-features = false, features = ["std"] }
 devryan-route-common = { path = "crates/route-common", version = "=0.1.0" }
 # This workspace's own crates (path dependencies, no version).
 devryan-js-layer = { path = "crates/js-layer" }
