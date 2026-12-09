@@ -1,7 +1,7 @@
 // Planted bugs in BH10's harness parts (full suite and CI only, by its name): each is an anchored,
-// exactly-once replacement in a copy of one of the nine files scripted.test.mjs imports (the scripted
+// exactly-once replacement in a copy of one of the eleven files scripted.test.mjs imports (the scripted
 // stub, the hub event stream, the native stand-ins, the comparer, BH16's group window, pause step, arm
-// environment and exchange reading, BH17's shared folder), run with a copy of that self-test in a
+// environment and exchange reading, BH17's shared folder, BH18's child view and PATH shim), run with a copy of that self-test in a
 // scratch directory of its own. The self-test must exit 1 for every plant with the plant's named check in
 // its failure output, and 0 for the unchanged copies. Workers at once: 2 (DEVRYAN_HARNESS_PLANT_WORKERS, 1 to 4).
 import assert from 'node:assert/strict';
@@ -14,7 +14,7 @@ import { onceFinished } from './child-finish.mjs';
 import { createBackendRun } from './run-scratch.mjs';
 
 const HERE = path.dirname(fileURLToPath(import.meta.url));
-const FILES = Object.freeze(['scripted-stub.mjs', 'hub-events.mjs', 'stand-ins.mjs', 'compare.mjs', 'group-window.mjs', 'pause.mjs', 'arm-environment.mjs', 'exchange-reading.mjs', 'shared.mjs']);
+const FILES = Object.freeze(['scripted-stub.mjs', 'hub-events.mjs', 'stand-ins.mjs', 'compare.mjs', 'group-window.mjs', 'pause.mjs', 'arm-environment.mjs', 'exchange-reading.mjs', 'shared.mjs', 'child-view.mjs', 'observe.mjs']);
 const SELF_TEST = 'scripted.test.mjs';
 const CHILD_MS = 120_000;
 
@@ -89,6 +89,29 @@ export const SCRIPTED_PLANTS = Object.freeze([
   { id: 'shared-digest-shallow', file: 'shared.mjs', find: "      if (type === 'dir') walk(full, rel);", replace: '', check: 'shared-digest-deep' },
   { id: 'shared-digest-without-link', file: 'shared.mjs', find: "type === 'link' ? fs.readlinkSync(full) : ''", replace: "''", check: 'shared-digest-link' },
   { id: 'shared-record-trusts-build', file: 'shared.mjs', find: '  try { after = sharedDigest(shared.path); }', replace: '  try { after = shared.digest; }', check: 'shared-record' },
+  // BH18: a slot before the feature routes.
+  { id: 'feature-routes-after-slot-as-before', file: 'group-window.mjs', find: '    if (item.class === \'composed\' && item.step === \'group\' && index > at) {', replace: '    if (false) {', check: 'slot-after' },
+  { id: 'after-reason-defaulted', file: 'group-window.mjs', find: '      if (after === null) throw new Error(', replace: '      if (after === undefined) throw new Error(', check: 'slot-after-reason' },
+  // BH18: the child view (what the tap writes) and the PATH shim (what is seen from outside).
+  { id: 'ignore-as-pipe', file: 'child-view.mjs', find: "  if (type === 'ignore') return 'char';", replace: "  if (type === 'ignore') return 'pipe';", check: 'child-stdin' },
+  { id: 'inherit-as-pipe', file: 'child-view.mjs', find: "  return 'inherited';\n}", replace: "  return 'pipe';\n}", check: 'child-stdin' },
+  { id: 'cwd-as-given', file: 'child-view.mjs', find: '  try { return fs.realpathSync(String(cwd)); } catch { return null; }', replace: '  return String(cwd);', check: 'child-cwd' },
+  { id: 'alongside-counts-finished', file: 'child-view.mjs', find: "item.kind === 'child' && item.finished === false).length;", replace: "item.kind === 'child').length;", check: 'child-alongside' },
+  { id: 'env-against-nothing', file: 'child-view.mjs', find: ' && launch[key] !== value) set[key] = digestOf(value);', replace: ') set[key] = digestOf(value);', check: 'env-change' },
+  { id: 'env-unset-missed', file: 'child-view.mjs', find: '  const unset = Object.keys(launch).filter(', replace: '  const unset = [].filter(', check: 'env-change' },
+  { id: 'env-value-raw', file: 'child-view.mjs', find: '.digest(\'hex\').slice(0, 16)}`;', replace: '.digest(\'hex\').slice(0, 12)}`;', check: 'env-change' },
+  { id: 'shell-variables-counted', file: 'child-view.mjs', find: "export const SHELL_VARIABLES = Object.freeze(['PWD', 'OLDPWD', 'SHLVL', '_']);", replace: 'export const SHELL_VARIABLES = Object.freeze([]);', check: 'env-shell' },
+  { id: 'shim-logical-cwd', file: 'observe.mjs', find: '"$(pwd -P)"', replace: '"$PWD"', check: 'shim-cwd' },
+  { id: 'shim-null-is-closed', file: 'observe.mjs', find: '    elif [ -c /dev/stdin ]; then stdin=char', replace: '    elif false; then stdin=char', check: 'shim-stdin' },
+  { id: 'shim-stdin-one-look', file: 'observe.mjs', find: '[ $n -lt 16 ]', replace: '[ $n -lt 1 ]', check: 'shim-stdin-looks' },
+  { id: 'shim-env-unrecorded', file: 'observe.mjs', find: '  /usr/bin/env -0 > "$log/$$.$i.env" 2>/dev/null', replace: '  :', check: 'shim-env' },
+  { id: 'shim-own-cwd-kept', file: 'observe.mjs', find: 'cwd: launch && cwd === launch.cwd ? null : cwd,', replace: 'cwd,', check: 'shim-own-cwd' },
+  // BH18: what a tapped arm did while it started (child-view.mjs startOfTap).
+  { id: 'start-update-ignored', file: 'child-view.mjs', find: "    else if (record.type === 'effect-update' && record.list === 'unattributed' && found.has(record.id))", replace: '    else if (false)', check: 'start-update' },
+  { id: 'start-update-any-list', file: 'child-view.mjs', find: " && record.list === 'unattributed' && found.has(record.id))", replace: ')', check: 'start-update' },
+  { id: 'start-marks-silent', file: 'child-view.mjs', find: "    else if (record.type === 'late' || record.type === 'problem' || record.type === 'blind')", replace: "    else if (record.type === 'problem')", check: 'start-marks' },
+  { id: 'start-unknown-kind-dropped', file: 'child-view.mjs', find: '    else marks.push(`an effect of the start no rule compares:', replace: '    else void (`an effect of the start no rule compares:', check: 'start-marks' },
+  { id: 'start-lists-merged', file: 'child-view.mjs', find: "fetch: 'outbound', 'http-request'", replace: "fetch: 'events', 'http-request'", check: 'start-lists' },
   { id: 'shared-change-unchecked', file: 'compare.mjs', find: "    if (record.after !== record.before) ctx.differ('shared'", replace: "    if (false) ctx.differ('shared'", check: 'shared-changed' },
   { id: 'shared-path-unchecked', file: 'compare.mjs', find: "  if (reference.path !== other.path) ctx.differ('shared'", replace: "  if (false) ctx.differ('shared'", check: 'shared-path' },
   { id: 'shared-absence-unchecked', file: 'compare.mjs', find: "  if (!reference || !other) { ctx.differ('shared', 'presence'", replace: "  if (!reference || !other) { return; ctx.differ('shared', 'presence'", check: 'shared-presence' },

@@ -15,6 +15,7 @@
 import assert from 'node:assert/strict';
 import { spawn } from 'node:child_process';
 import fs from 'node:fs';
+import os from 'node:os';
 import http from 'node:http';
 import net from 'node:net';
 import path from 'node:path';
@@ -614,6 +615,7 @@ test('the tap records the toy group exactly, and the edge probes find the re-sta
   assert.equal(JSON.parse((await exchange('httpRequest', 'GET', `/api/toy/http-request?to=${encodeURIComponent(stubUrl)}`)).text).text, 'stub-answer');
   assert.equal(JSON.parse((await exchange('child', 'GET', '/api/toy/child')).text).stdout, 'toy-child:stdin-bytes');
   assert.equal(JSON.parse((await exchange('childAsync', 'GET', '/api/toy/child-async')).text).stdout, 'async-stdin');
+  await exchange('childrenAtOnce', 'GET', '/api/toy/children-at-once');
   assert.equal((await exchange('malformed', 'POST', '/api/toy/chain', { body: '{"text":' })).status, 400);
   assert.equal((await exchange('useAnswers', 'GET', '/api/toy/use-answers')).text, '{"route":"use-answers"}');
   assert.equal((await exchange('usePasses', 'GET', '/api/toy/use-passes')).status, 599);
@@ -818,6 +820,12 @@ test('the tap records the toy group exactly, and the edge probes find the re-sta
   const childAsync = of('childAsync').effects.find((effect) => effect.kind === 'child');
   assert.deepEqual([childAsync.sync, childAsync.stdin.bytes.map(decode).join(''), childAsync.stdin.ended, childAsync.exit, childAsync.env.inherited], [false, 'async-stdin', true, { code: 0, signal: null }, false]);
   assert.deepEqual(Object.keys(childAsync.env.set), [], 'an inherited environment changes nothing');
+  // BH18: what a PATH shim sees of a child from outside, as the tap writes it: its stdin's kind, its physical working
+  // directory, and whether another child of the exchange still ran when it started.
+  assert.deepEqual([child.stdinKind, child.cwd, child.cwdReal, child.alongside], ['pipe', null, null, undefined], 'tap-child-view: a synchronous child: a pipe, no working directory given, never alongside another');
+  assert.deepEqual([childAsync.stdinKind, childAsync.alongside], ['pipe', 0], 'tap-child-view: an asynchronous child alone');
+  const atOnce = of('childrenAtOnce').effects.filter((effect) => effect.kind === 'child');
+  assert.deepEqual(atOnce.map((effect) => [effect.stdinKind, effect.cwd, effect.cwdReal, effect.alongside]), [0, 1].map((index) => ['char', os.tmpdir(), fs.realpathSync(os.tmpdir()), index]), 'tap-child-view: two at once: /dev/null, the working directory as given and as resolved, the second alongside the first');
   // The group's own parser refused the body; the edge's error handler wrote the answer.
   assert.deepEqual([of('malformed').kind, of('malformed').response.status, of('malformed').answeredBy.owner, of('malformed').response.bodyOrigins], ['group', 400, 'edge', ['edge']]);
   assert.deepEqual([of('useAnswers').kind, of('useAnswers').answeredBy.owner], ['group', 'group'], 'a use() middleware of the group is entered and answers');

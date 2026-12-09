@@ -6,6 +6,7 @@
 // long timer, that a later request opens or clears.
 import { AsyncResource } from 'node:async_hooks';
 import { ChildProcess, spawn, spawnSync } from 'node:child_process';
+import os from 'node:os';
 import { EventEmitter } from 'node:events';
 import http from 'node:http';
 import { Readable } from 'node:stream';
@@ -214,6 +215,16 @@ export function registerToyRoutes(app, { express, publish, absentDependency }) {
     child.on('close', (code) => res.json({ route: 'child-async', stdout: Buffer.concat(chunks).toString(), code }));
     child.stdin.write('async-');
     child.stdin.end('stdin');
+  });
+
+  // BH18: two children at once, their stdin /dev/null, in a working directory given by another spelling (macOS's
+  // /var for /private/var, where the OS temp dir is).
+  app.get('/api/toy/children-at-once', (_req, res) => {
+    let left = 2;
+    for (let index = 0; index < 2; index += 1) {
+      const child = spawn(process.execPath, ['-e', ''], { stdio: 'ignore', cwd: os.tmpdir() });
+      child.on('close', () => { left -= 1; if (left === 0) res.json({ route: 'children-at-once' }); });
+    }
   });
 }
 

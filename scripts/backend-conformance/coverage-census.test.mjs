@@ -674,9 +674,31 @@ export const CHECKS = {
     assert.deepEqual(none.problems, []);
     const declared = judge(m, { declarations: { identifierKeys: [], timeKeys: ['updatedAt'], effects: [] } });
     assert.ok(declared.problems.some((line) => /^rule W .* declared for updatedAt/.test(line)));
-    // BH12: rule P has no evidence reader yet: declared, it stays a problem.
+    // Rule P declared, and no passed row holds an identifier the group chose: a problem (BH18's reader below).
     const paired = judge(m, { declarations: { identifierKeys: ['id'], timeKeys: [], effects: [] } });
     assert.ok(paired.problems.some((line) => /^rule P .* is declared for id/.test(line)));
+  },
+  'rule P is shown applied by an identifier the group chose (BH18): a UUID at a declared key a passed row answered or left in a file, not in the start tree': (m) => {
+    const recording = recordingOf(m);
+    const chosen = '0f8fad5b-d9cb-469f-a165-70867728950e';
+    const withId = ({ body = '{}', file = null, start = null, key = 'id', id = chosen } = {}) => {
+      const entry = { path: 'toy.json', type: 'file', sha256: 'id-file' };
+      const steps = recording.steps.map((step) => (step.id !== 'put-small' ? step : { ...step, exchanges: step.exchanges.map((record) => ({
+        ...record, response: { ...record.response, body: Buffer.from(body.replace('ID', `"${key}": "${id}"`)).toString('base64') }, s1: file ? { entries: [], roots: { home: { entries: [entry] } } } : record.s1,
+      })) }));
+      const blobs = { ...(recording.blobs ?? {}), 'id-file': Buffer.from(file ?? '').toString('base64'), 'id-start': Buffer.from(start ?? '').toString('base64') };
+      const startTree = start ? { entries: [{ path: 'seed.json', type: 'file', sha256: 'id-start' }] } : recording.start;
+      return [{ scenario: SCENARIO, recording: { ...recording, steps, blobs, start: startTree }, touched: TOUCHED }];
+    };
+    const declarations = { identifierKeys: ['id'], timeKeys: [], effects: [] };
+    const ruleP = (result) => result.problems.filter((line) => /^rule P/.test(line));
+    const body = judge(m, { declarations, recordings: withId({ body: '{ID}' }) });
+    assert.deepEqual(ruleP(body), [], 'chosen-body: an answer holding a chosen identifier shows rule P');
+    assert.ok(body.notes.some((note) => /^rule P .* paired at the passed row .*\/put-small$/.test(note)), 'chosen-body: the note names the row');
+    assert.deepEqual(ruleP(judge(m, { declarations, recordings: withId({ file: `{"tasks":[{"id":"${chosen}"}]}` }) })), [], 'chosen-file: a file the exchange left shows it');
+    assert.ok(ruleP(judge(m, { declarations, recordings: withId({ body: '{ID}', start: `{"id":"${chosen}"}` }) })).length === 1, 'chosen-by-fixture: an identifier the start tree held is the fixture\'s, not the group\'s');
+    assert.ok(ruleP(judge(m, { declarations, recordings: withId({ body: '{ID}', key: 'name' }) })).length === 1, 'chosen-other-key: a UUID at an undeclared key shows nothing');
+    assert.ok(ruleP(judge(m, { declarations, recordings: withId({ body: '{ID}', id: 'task-1' }) })).length === 1, 'chosen-not-uuid: a value that is no UUID v4 shows nothing');
   },
   'rule W is shown applied by a time a passed row left in a file (BH16), inside the exchange\'s window only': (m) => {
     const recording = recordingOf(m);
@@ -837,7 +859,14 @@ const BH16 = [
   ['spelling-of-own-route', 'coverage-census.mjs', "    if (normalised) return (obs.kind !== 'group' || !sameRegistration(obs, route)) && method", "    if (normalised) return obs.kind !== 'group' && method"],
   ['reader-reads-nothing', 'census-source.mjs', '  return requestReading(source).parameterReads(name, index);', '  return requestReading(source).parameterReads(name, index) && new Set();'],
 ];
-export const CENSUS_PLANTS = Object.freeze([...BUILDER.map((entry) => [...entry, 'builder']), ...REVIEWER.map((entry) => [...entry, 'reviewer']), ...ROUND.map((entry) => [...entry, 'fix round 1']), ...BH16.map((entry) => [...entry, 'BH16'])].map(([id, module, find, replace, by]) => Object.freeze({ id, module, find, replace, by })));
+// BH18: rule P's evidence reader (an identifier the group chose, at a declared key, in a passed row's answer or files).
+const BH18 = [
+  ['identifier-row-unread', 'coverage-census.mjs', '      const at = identifierRow(declarations.identifierKeys);', '      const at = null;'],
+  ['identifier-files-unread', 'coverage-census.mjs', ', ...[record.s1, record.s2].flatMap((tree) => treeTexts(recording, tree))]', ']'],
+  ['identifier-fixture-counted', 'coverage-census.mjs', '.some((match) => !fixture.includes(match[1]))', '.some(() => true)'],
+  ['identifier-any-value', 'coverage-census.mjs', '\\\\s*:\\\\s*"([0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12})"', '\\\\s*:\\\\s*"([^"]*)"'],
+];
+export const CENSUS_PLANTS = Object.freeze([...BUILDER.map((entry) => [...entry, 'builder']), ...REVIEWER.map((entry) => [...entry, 'reviewer']), ...ROUND.map((entry) => [...entry, 'fix round 1']), ...BH16.map((entry) => [...entry, 'BH16']), ...BH18.map((entry) => [...entry, 'BH18'])].map(([id, module, find, replace, by]) => Object.freeze({ id, module, find, replace, by })));
 const KEY = { 'coverage-census.mjs': 'census', 'census-source.mjs': 'source', 'driver.mjs': 'driver', 'scenario-rows.mjs': 'rows' };
 const REAL = { census, source, driver, rows: rowsModule };
 

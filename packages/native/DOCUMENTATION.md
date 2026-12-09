@@ -1,6 +1,6 @@
 # packages/native
 
-The product's Cargo workspace. It pins Rust in `rust-toolchain.toml`, tracks `Cargo.lock`, and has seventeen crates: `crates/front` ([devryan-front](#devryan-front)), `crates/config-text` ([devryan-config-text](#devryan-config-text)), `crates/route-common` ([devryan-route-common](#devryan-route-common)), `crates/route-magic-prompts` ([devryan-route-magic-prompts](#devryan-route-magic-prompts)), `crates/route-session-folders` ([devryan-route-session-folders](#devryan-route-session-folders)), `crates/route-plans` ([devryan-route-plans](#devryan-route-plans)), `crates/route-global-agents-md` ([devryan-route-global-agents-md](#devryan-route-global-agents-md)), `crates/route-themes` ([devryan-route-themes](#devryan-route-themes)), `crates/route-image-assets` ([devryan-route-image-assets](#devryan-route-image-assets)), `crates/route-pwa-static` ([devryan-route-pwa-static](#devryan-route-pwa-static)), `crates/route-project-icons` ([devryan-route-project-icons](#devryan-route-project-icons)), `crates/client-engine` with `crates/client-engine-runner` ([devryan-client-engine](#devryan-client-engine-and-its-runner)), and `crates/js-layer` ([devryan-js-layer](#devryan-js-layer)) with `crates/scheduler-policy` ([devryan-scheduler-policy](#devryan-scheduler-policy)) and `crates/scheduler-core` ([devryan-scheduler-core](#devryan-scheduler-core)), and `crates/plans-store` ([devryan-plans-store](#devryan-plans-store)). Nothing here ships in the app, and nothing in the product starts or calls it.
+The product's Cargo workspace. It pins Rust in `rust-toolchain.toml`, tracks `Cargo.lock`, and has eighteen crates: `crates/front` ([devryan-front](#devryan-front)), `crates/config-text` ([devryan-config-text](#devryan-config-text)), `crates/route-common` ([devryan-route-common](#devryan-route-common)), `crates/route-magic-prompts` ([devryan-route-magic-prompts](#devryan-route-magic-prompts)), `crates/route-session-folders` ([devryan-route-session-folders](#devryan-route-session-folders)), `crates/route-plans` ([devryan-route-plans](#devryan-route-plans)), `crates/route-global-agents-md` ([devryan-route-global-agents-md](#devryan-route-global-agents-md)), `crates/route-themes` ([devryan-route-themes](#devryan-route-themes)), `crates/route-image-assets` ([devryan-route-image-assets](#devryan-route-image-assets)), `crates/route-pwa-static` ([devryan-route-pwa-static](#devryan-route-pwa-static)), `crates/route-project-icons` ([devryan-route-project-icons](#devryan-route-project-icons)), `crates/route-evidence` ([devryan-route-evidence](#devryan-route-evidence)), `crates/client-engine` with `crates/client-engine-runner` ([devryan-client-engine](#devryan-client-engine-and-its-runner)), and `crates/js-layer` ([devryan-js-layer](#devryan-js-layer)) with `crates/scheduler-policy` ([devryan-scheduler-policy](#devryan-scheduler-policy)) and `crates/scheduler-core` ([devryan-scheduler-core](#devryan-scheduler-core)), and `crates/plans-store` ([devryan-plans-store](#devryan-plans-store)). Nothing here ships in the app, and nothing in the product starts or calls it.
 
 ## devryan-front
 
@@ -393,6 +393,34 @@ node scripts/test-isolation-guard.mjs node scripts/backend-conformance/rust-plan
 - **Managed projects** (`resolveManagedProject`) are not reproduced: the multi-user runtime is disabled in the composition, and managed principals need the Supabase-backed runtime.
 - **The routes without an icon store** are not reproduced: the server always hands them one.
 - **`localeCompare`** is the ASCII port: a path with non-ASCII letters may sort otherwise than ICU's collation would.
+
+## devryan-route-evidence
+
+`crates/route-evidence` (`devryan-route-evidence`) is the web server's turn-evidence group (`packages/web/server/lib/evidence/routes.js` and `runtime.js`: `GET`, `PUT` and `DELETE /api/evidence/project`, `GET /api/evidence/turns/:sessionID`, `GET /api/evidence/checkpoints/:checkpointID/diff`) as a standalone candidate for the backend conformance harness (BH18), with what the routes read through: harness-runtime's `evidence-runtime.js`, `evidence-ledger.js`, `record-store.js`, `evidence-git.js` and `atomic-file.js`, and the server's `project-config.js` and `project-id.js`. It is built on `devryan-route-common`, [devryan-route-plans](#devryan-route-plans) (JavaScript values), [devryan-plans-store](#devryan-plans-store) (the project id and SHA-256), [devryan-route-pwa-static](#devryan-route-pwa-static) (V8's `JSON.parse` messages, object spread, pretty JSON) and [devryan-route-project-icons](#devryan-route-project-icons) (`localeCompare`). **Nothing in the product starts, calls or ships it.**
+
+### What it reproduces
+
+- **The routes** (`src/group.rs`): Express 5 matching (any letter case, one optional trailing slash, the parameter decoded or the 400 page), `requireDirectory` (the query's string `directory`, else the body's, trimmed), `sendError` (`statusCode || 500`, a code of 0 or NaN dropped), and `getDiff` (the summary, the 1 MiB patch and the binary metadata). Requests are answered one at a time in ticket order.
+- **The ledger** (`src/ledger.rs`): `listRecords` (the folder made with mode 0700, names in `localeCompare` order, the envelope checks), the start's load and prune (records grouped by `projectDirectory || directory`, the retention window), `listBySession` sorted by V8's `Array.prototype.sort` (`src/sort.rs`: V8's TimSort, one minrun and `MergeCollapse`), whose answer is written straight from the records when every public member is a scalar, and `clearProject` with its ref deletions.
+- **Git** (`src/git.rs`, `src/node.rs`, `src/numstat.rs`): `execFile` and `spawn` as Node reports them (the `Command failed` text, codes, signals, the timeout; a working directory that is a file, or under one, as libuv's `spawn ENOTDIR`), the primary repository, the numstat summary, the patch and the file metadata (both sides at once, then the blob's SHA-256).
+- **The project config** (`src/project.rs`, `src/files.rs`, `src/tasks.rs`, `src/zones.rs`, `src/cron.rs`): the config root (the legacy `openchamber` folder while it holds the data), the project cache, the cross-process lock, the atomic write (mode 0600, synced, the folder synced), and the scheduled tasks' normalization with luxon's `isValidZone`, the date round trip and cron-parser 4.9.0's `parseExpression(...).next()`.
+
+### How equality is proven
+
+The conformance command with `--candidate=rust` on the group's scenarios; `rust-plants.mjs --group=evidence` runs its planted changes (`src/plant.rs`, pwa-static's `json_error` plants read by name, and the shared path's), each caught by its named row or escaping by design with the reason. `cargo test -p devryan-route-evidence` runs the unit tests, the sort against `crates/route-evidence/tests/sort-vectors.tsv` (made by `crates/route-evidence/tests/generate-sort-vectors.mjs` under Node) and the zones, dates and crons against `crates/route-evidence/tests/schedule-vectors.json` (made by `crates/route-evidence/tests/generate-schedule-vectors.mjs`).
+
+```sh
+node scripts/test-isolation-guard.mjs node scripts/backend-conformance/conformance.mjs --group=evidence --candidate=rust
+node scripts/test-isolation-guard.mjs node scripts/backend-conformance/rust-plants.mjs --group=evidence [--plant=<id>,...]
+```
+
+### Named limits
+
+- The first group's limits of the shared path apply.
+- **cron-parser's search** runs in civil time (UTC for a named zone, the fixed offset for an offset zone): a daylight-saving change or a named zone's own offset can move the found time. Only success or failure is used, so this matters only for an expression whose first match is right at such an edge.
+- **`maxBuffer`** of `execFile` is not enforced.
+- **The GET** skips the scheduled tasks' normalization, which has no effect on its answer.
+- **The default zone** is `TZ` when it is a valid zone, else UTC.
 
 ## devryan-route-plans
 

@@ -371,6 +371,15 @@ describe('the comparer', () => {
     assert.ok(differences(compare(withPids(recording('reference', 'R', tree(PIDS.R, 1)), PIDS.R), withPids(recording('candidate', 'C', tree(3, 9)), PIDS.C), { declarations })).some((item) => item.component.startsWith('tree.doc.json.tmp-')));
     const labels = createTemporaryNames({ names: declarations.temporaryNames, recording: { processes: [{ pid: 9 }], steps: [] } });
     assert.equal(labels.applyText(`x ${tmp(9, 3)} y ${tmp(8, 4)}`), 'x doc.json.tmp-{pid}-{tmp ?} y doc.json.tmp-8-{tmp ?}');
+    // BH18: a quarantined file, its time and random part labelled, in the tree as in a body; anything else of the name kept.
+    const hex = (n) => String(n).repeat(32);
+    const moved = (ms, n, name = 'ev_a') => (arm, t) => [file(`quarantine/${name}.${ms}.${hex(n)}.corrupt`, 'bad', { mtimeMs: t + 3 })];
+    const quarantine = { temporaryNames: [{ quarantine: '.corrupt' }] };
+    const movedRun = (a, b) => compare(recording('reference', 'R', [['s', { s1: a, s2: a }]]), recording('candidate', 'C', [['s', { s1: b, s2: b }]]), { declarations: quarantine });
+    assertEqual(movedRun(moved(1700000000001, 1), moved(1700000000999, 2)));
+    assert.ok(differences(movedRun(moved(1, 1), moved(1, 2, 'ev_b'))).some((item) => item.component.includes('quarantine/')), 'quarantine-name');
+    assert.ok(differences(compare(recording('reference', 'R', [['s', { s1: moved(1, 1), s2: moved(1, 1) }]]), recording('candidate', 'C', [['s', { s1: moved(2, 2), s2: moved(2, 2) }]]))).length > 0, 'quarantine-undeclared');
+    assert.equal(createTemporaryNames({ names: quarantine.temporaryNames }).applyText(`q/ev_a.12.${hex(3)}.corrupt q/ev_a.12.${hex(3)}.txt q/ev_a.12.${hex(3).slice(1)}.corrupt`), `q/ev_a.{ms}.{tmp ?}.corrupt q/ev_a.12.${hex(3)}.txt q/ev_a.12.${hex(3).slice(1)}.corrupt`, 'quarantine-form');
     assert.match(RULES.temporary, /^T: /);
   });
 
@@ -652,6 +661,88 @@ describe('the comparer', () => {
     const stub = (body) => ({ kind: 'http-request', seenBy: 'stub', stub: 'outbound', method: 'POST', target: `127.0.0.1:${ARMS.C.port}/hook`, headers: ['Host', 'x'], body: b64(body) });
     assertEqual(compare(recording('reference', 'R', [['a', { effects: [call] }]]), recording('candidate', 'C', [['a', { candidateEffects: { seenBy: ['stubs'], events: null, outbound: [stub('x')], children: [] } }]]), { declarations: { effects: ['outbound'] } }));
     assertOnly(compare(recording('reference', 'R', [['a', { effects: [call] }]]), recording('candidate', 'C', [['a', { candidateEffects: { seenBy: ['stubs'], events: null, outbound: [stub('y')], children: [] } }]]), { declarations: { effects: ['outbound'] } }), 'outbound[0]', 'effects');
+  });
+
+  test('effects (BH18): a child seen from outside by its working directory, environment change and kind of stdin', () => {
+    const declarations = { effects: ['children'] };
+    const noChange = { inherited: false, set: {}, unset: [] };
+    const tapChild = (arm, over = {}) => ({ kind: 'child', file: 'git', args: ['git', 'rev-parse'], cwd: `${arm.home.replace(/^\/private/, '')}/r`, cwdReal: `${arm.home}/r`, stdinKind: 'pipe', env: noChange, stdin: { bytes: [], length: 0, ended: true }, alongside: 0, ...over });
+    const shimChild = (arm, over = {}) => ({ kind: 'child', seenBy: 'path-shim', file: 'git', args: ['rev-parse'], cwd: `${arm.home}/r`, stdinKind: 'pipe', env: noChange, sees: ['cwd', 'env', 'stdin'], argvHasName: false, ...over });
+    const run = (reference, candidate) => compare(recording('reference', 'R', [['a', { effects: [reference] }]]), recording('candidate', 'C', [['a', { candidateEffects: { seenBy: ['path-shim'], events: null, outbound: [], children: [candidate] } }]]), { declarations });
+    // The same child: the reference's working directory by its physical path, written in the candidate's spelling (rule S).
+    assertEqual(run(tapChild(ARMS.R), shimChild(ARMS.C)));
+    // No working directory given: the arm's own on both sides (the collector writes the candidate's own as null).
+    assertEqual(run(tapChild(ARMS.R, { cwd: null, cwdReal: null }), shimChild(ARMS.C, { cwd: null })));
+    // The shell's own variables are left out on both sides.
+    assertEqual(run(tapChild(ARMS.R, { env: { inherited: false, set: { PWD: 'sha256:1' }, unset: ['OLDPWD'] } }), shimChild(ARMS.C, { env: { inherited: false, set: { SHLVL: 'sha256:2', _: 'sha256:3' }, unset: [] } })));
+    // Each part, changed alone, is a difference of the child.
+    assertOnly(run(tapChild(ARMS.R), shimChild(ARMS.C, { cwd: `${ARMS.C.home}/other` })), 'children[0]', 'effects');
+    assertOnly(run(tapChild(ARMS.R, { cwd: null, cwdReal: null }), shimChild(ARMS.C)), 'children[0]', 'effects');
+    assertOnly(run(tapChild(ARMS.R), shimChild(ARMS.C, { env: { inherited: false, set: { GIT_DIR: 'sha256:abc' }, unset: [] } })), 'children[0]', 'effects');
+    assertOnly(run(tapChild(ARMS.R, { env: { inherited: false, set: {}, unset: ['LANG'] } }), shimChild(ARMS.C)), 'children[0]', 'effects');
+    assertOnly(run(tapChild(ARMS.R), shimChild(ARMS.C, { stdinKind: 'char' })), 'children[0]', 'effects');
+    // What the outside view does not see is said to be not compared: stdin's bytes, the reference host's own stdin, and
+    // the working directory and environment of a child the shim saw without them.
+    const unseen = (result) => inconclusive(result).map((item) => item.why).join('; ');
+    assert.match(unseen(run(tapChild(ARMS.R, { stdin: { bytes: [b64('x')], length: 1, ended: true } }), shimChild(ARMS.C))), /bytes written to stdin/);
+    assert.match(unseen(run(tapChild(ARMS.R, { stdinKind: 'inherited' }), shimChild(ARMS.C, { stdinKind: 'pipe' }))), /stdin, which is the reference's own/);
+    assert.match(unseen(run(tapChild(ARMS.R, { env: { inherited: false, set: { GIT_DIR: 'sha256:abc' }, unset: [] } }), shimChild(ARMS.C, { sees: ['stdin'], env: null }))), /the working directory, the environment/);
+    // A reference child that never ran (its spawn failed) was no process: nothing of it is seen from outside.
+    const runChildren = (reference, candidate, mode = 'candidate') => compare(recording('reference', 'R', [['a', { effects: reference }]]), mode === 'candidate' ? recording('candidate', 'C', [['a', { candidateEffects: { seenBy: ['path-shim'], events: null, outbound: [], children: candidate } }]]) : recording('reference', 'C', [['a', { effects: candidate }]]), { declarations, mode });
+    const failed = [tapChild(ARMS.R, { error: 'ENOTDIR', finished: true }), tapChild(ARMS.R, { exit: { code: -2, signal: null }, finished: true })];
+    assertEqual(runChildren(failed, []));
+    assertEqual(runChildren([failed[0], tapChild(ARMS.R), failed[1]], [shimChild(ARMS.C)]));
+    // One that ran and failed (an exit status) is a process: still compared; and on R against R' (the tap on both sides) nothing is left out.
+    assertOnly(runChildren([tapChild(ARMS.R, { exit: { code: 128, signal: null }, finished: true })], []), 'children', 'effects');
+    assertOnly(runChildren(failed, [], 'stability'), 'children', 'effects');
+  });
+
+  test('effects (BH18): children an exchange ran at once match in any order; children that ran alone keep theirs', () => {
+    const declarations = { effects: ['children'] };
+    const child = (args, alongside) => ({ kind: 'child', file: 'git', args: ['git', ...args], cwd: null, cwdReal: null, stdinKind: 'pipe', env: { inherited: false, set: {}, unset: [] }, stdin: { bytes: [], length: 0, ended: true }, alongside });
+    const seen = (args) => ({ kind: 'child', seenBy: 'path-shim', file: 'git', args, cwd: null, stdinKind: 'pipe', env: { inherited: false, set: {}, unset: [] }, sees: ['cwd', 'env', 'stdin'], argvHasName: false });
+    const run = (reference, candidate) => compare(recording('reference', 'R', [['a', { effects: reference }]]), recording('candidate', 'C', [['a', { candidateEffects: { seenBy: ['path-shim'], events: null, outbound: [], children: candidate } }]]), { declarations });
+    // B started while A ran: the candidate's B, A is the same pair.
+    assertEqual(run([child(['diff'], 0), child(['cat-file', 'a'], 0), child(['cat-file', 'b'], 1)], [seen(['cat-file', 'b']), seen(['diff']), seen(['cat-file', 'a'])]));
+    // Still compared: a child of the pair changed, or one missing.
+    assertOnly(run([child(['cat-file', 'a'], 0), child(['cat-file', 'b'], 1)], [seen(['cat-file', 'b']), seen(['cat-file', 'c'])]), 'children[', 'effects');
+    assertOnly(run([child(['cat-file', 'a'], 0), child(['cat-file', 'b'], 1)], [seen(['cat-file', 'b'])]), 'children', 'effects');
+    // Each ran alone: the order is the group's, and swapped is a difference.
+    assertOnly(run([child(['update-ref', '-d', 'before'], 0), child(['update-ref', '-d', 'after'], 0)], [seen(['update-ref', '-d', 'after']), seen(['update-ref', '-d', 'before'])]), 'children[', 'effects');
+    // On the reference against a second reference (the tap on both sides) alike.
+    const second = compare(recording('reference', 'R', [['a', { effects: [child(['x'], 0), child(['y'], 1)] }]]), recording('reference', 'C', [['a', { effects: [child(['y'], 0), child(['x'], 1)] }]]), { mode: 'stability', declarations });
+    assert.deepEqual(differences(second).filter((item) => item.component.startsWith('children')), []);
+  });
+
+  test('effects (BH18): what an arm did while it started, on the recording\'s row and a restart step\'s', () => {
+    const declarations = { effects: ['children'] };
+    const noChange = { inherited: false, set: {}, unset: [] };
+    const tapChild = (ref) => ({ kind: 'child', file: 'git', args: ['git', 'update-ref', '-d', ref], cwd: null, cwdReal: null, stdinKind: 'pipe', env: noChange, stdin: { bytes: [], length: 0, ended: true }, alongside: 0, finished: true });
+    const shimChild = (ref) => ({ kind: 'child', seenBy: 'path-shim', file: 'git', args: ['update-ref', '-d', ref], cwd: null, stdinKind: 'pipe', env: noChange, sees: ['cwd', 'env', 'stdin'], argvHasName: false });
+    const tapStart = (children) => ({ events: [], outbound: [], children });
+    const shimStart = (children) => ({ seenBy: ['path-shim'], events: null, outbound: [], children });
+    const withStart = (out, effects) => Object.assign(out, { setup: { id: '(start)', kind: 'start', problems: [], exchanges: [], ...(effects === undefined ? {} : { startEffects: effects }) } });
+    const run = (reference, candidate, mode = 'candidate') => compare(withStart(recording('reference', 'R', [['a', {}]]), reference), withStart(recording(mode === 'candidate' ? 'candidate' : 'reference', 'C', [['a', {}]]), candidate), { declarations, mode });
+    // The same children at the start: equal, nothing unsure.
+    assertEqual(run(tapStart([tapChild('before'), tapChild('after')]), shimStart([shimChild('before'), shimChild('after')])));
+    assertEqual(run(tapStart([]), shimStart([])));
+    // A child missing, one more, one changed, or two swapped (each ran alone): a difference named start.children.
+    const startOnly = (result) => { assertOnly(result, 'start.children', 'effects'); assert.ok(differences(result).every((item) => item.step === '(recording)'), 'start-row'); };
+    startOnly(run(tapStart([tapChild('before'), tapChild('after')]), shimStart([shimChild('before')])));
+    startOnly(run(tapStart([]), shimStart([shimChild('before')])));
+    startOnly(run(tapStart([tapChild('before')]), shimStart([shimChild('after')])));
+    startOnly(run(tapStart([tapChild('before'), tapChild('after')]), shimStart([shimChild('after'), shimChild('before')])));
+    // A candidate whose start was not observed is never taken as having done nothing.
+    assert.ok(inconclusive(run(tapStart([]), undefined)).some((item) => item.check === 'candidate-effects-unobserved' && item.component === 'start.effects'), 'start-unobserved');
+    // Neither side recorded a start (an older recording): nothing compared.
+    assertEqual(run(undefined, undefined));
+    // R against R' alike (both from the tap).
+    assertOnly(run(tapStart([tapChild('before')]), tapStart([]), 'stability'), 'start.children', 'effects');
+    // A restart step's start, on that step's row.
+    const restart = (effects) => ({ kind: 'restart', startEffects: effects });
+    const restarted = compare(recording('reference', 'R', [['again', restart(tapStart([tapChild('before')]))]]), recording('candidate', 'C', [['again', restart(shimStart([]))]]), { declarations });
+    assertOnly(restarted, 'start.children', 'effects');
+    assert.ok(differences(restarted).every((item) => item.step === 'again'), 'start-restart-row');
   });
 
   test('trees: an unstable snapshot and bytes not kept are never compared as equal; the root\'s own mode', () => {

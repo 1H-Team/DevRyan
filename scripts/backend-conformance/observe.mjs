@@ -9,8 +9,15 @@
 //                  path, headers, body bytes) and answered 204.
 //   PATH shim      a candidate's PATH starts with a folder of this run holding, for every name in a
 //                  folder of its PATH, a link to one shell script: it records the name, the working directory
-//                  and the arguments, puts the original PATH back and runs the real program (so the
-//                  program's own children are not recorded, as the tap records only the group's).
+//                  (physical), what its stdin is (a terminal, a pipe or socket, a character device such as
+//                  /dev/null, a file, or closed), its environment (/usr/bin/env -0, BH18) and the arguments, puts
+//                  the original PATH back and runs the real program (so the program's own children are not
+//                  recorded, as the tap records only the group's). The collector writes the working directory
+//                  as null when it is the candidate's own (the reference's tap records no cwd then) and the
+//                  environment as what changed from the one the candidate was started with (`set`, each value
+//                  as its digest, and `unset`), as the tap does against the group host's; the variables the
+//                  shim's own shell sets (child-view.mjs SHELL_VARIABLES) are left out on both sides. The bytes written to
+//                  stdin are not seen (reading them would block on a pipe the candidate never closes).
 //   process group  at each step's quiescence the driver looks at the candidate's process group, frozen:
 //                  a member other than the candidate itself is a child it started (process-group look).
 //
@@ -26,6 +33,7 @@
 import fs from 'node:fs';
 import http from 'node:http';
 import path from 'node:path';
+import { environmentChange } from './child-view.mjs';
 import { startScriptedStub } from './scripted-stub.mjs';
 
 export const CANDIDATE_EFFECT_LIMIT = Object.freeze({
@@ -38,7 +46,6 @@ export const stubVariable = (name) => `DEVRYAN_HARNESS_STUB_${name.toUpperCase()
 const SHIM_LOG = 'DEVRYAN_HARNESS_SHIM_LOG';
 const SHIM_PATH = 'DEVRYAN_HARNESS_SHIM_PATH';
 const END = 'DEVRYAN-SHIM-END';
-
 // Builtins only: any program it named would itself resolve through the shim.
 const SHIM = `#!/bin/sh
 # DevRyan backend harness PATH shim (scripts/backend-conformance/observe.mjs):
@@ -48,7 +55,20 @@ log=\${${SHIM_LOG}:-}
 if [ -n "$log" ] && [ -d "$log" ]; then
   i=0
   while [ -e "$log/$$.$i" ]; do i=$((i+1)); done
-  printf '%s\\0' "$name" "$PWD" "$@" "${END}" > "$log/$$.$i"
+  # macOS answers a test of an open stdin (a socket whose peer has ended) now and then as if it were closed (about
+  # one test in a hundred, never many in a row), so a closed stdin is one every look of sixteen found closed (BH18).
+  stdin=closed
+  n=0
+  while [ "$stdin" = closed ] && [ $n -lt 16 ]; do
+    if [ -t 0 ]; then stdin=tty
+    elif [ -p /dev/stdin ] || [ -S /dev/stdin ]; then stdin=pipe
+    elif [ -c /dev/stdin ]; then stdin=char
+    elif [ -f /dev/stdin ]; then stdin=file
+    fi
+    n=$((n+1))
+  done
+  /usr/bin/env -0 > "$log/$$.$i.env" 2>/dev/null
+  printf '%s\\0' "$name" "$(pwd -P)" "$stdin" "$@" "$n" "${END}" > "$log/$$.$i"
 fi
 real_path=\${${SHIM_PATH}:-}
 PATH=$real_path
@@ -107,6 +127,8 @@ export async function createObservation({ run, label, children, env = process.en
   }
   const groupSeen = new Set();
   let stubIndex = 0;
+  // The candidate's own working directory and environment (setLaunch), what a child's are told apart from.
+  let launch = null;
   const scriptedUrls = Object.fromEntries([...scripted].map(([name, stub]) => [name, stub.url]));
   return {
     stubUrls: { ...Object.fromEntries([...stubs].map(([name, server]) => [name, `http://127.0.0.1:${server.address().port}`])), ...scriptedUrls },
@@ -121,6 +143,8 @@ export async function createObservation({ run, label, children, env = process.en
     /** Script entries of step `id` with uses left. */
     unusedScripted(id) { return [...scripted.values()].flatMap((stub) => stub.unused(id).map((item) => ({ stub: stub.name, ...item }))); },
     seenBy: [...(shim ? ['path-shim'] : []), 'stubs', ...(children ? ['process-group'] : [])],
+    /** The working directory and environment the candidate was started with (arms.mjs candidateArm: `launch`). */
+    setLaunch(given) { launch = given ? { cwd: fs.realpathSync(given.cwd), env: { ...given.env } } : null; },
     shimmedNames: shim?.names ?? 0,
     /** The environment an arm is given on top of its own (the shim's PATH, each stub's address). */
     environment() {
@@ -144,7 +168,7 @@ export async function createObservation({ run, label, children, env = process.en
         let files = [];
         try { files = fs.readdirSync(shim.log).sort(); } catch { files = []; }
         for (const file of files) {
-          if (shim.seen.has(file)) continue;
+          if (shim.seen.has(file) || file.endsWith('.env')) continue;
           let fields;
           try { fields = fs.readFileSync(path.join(shim.log, file), 'utf8').split('\0'); } catch { continue; }
           if (fields.at(-2) !== END) continue; // still being written: the next look takes it
@@ -152,7 +176,13 @@ export async function createObservation({ run, label, children, env = process.en
           const pid = Number(file.split('.')[0]);
           shimPids.add(pid);
           groupSeen.add(pid);
-          childrenSeen.push({ kind: 'child', seenBy: 'path-shim', pid, file: fields[0], cwd: fields[1], args: fields.slice(2, -2), argvHasName: false });
+          // Written before the record, so present once the record is complete (unreadable: the variables are unknown).
+          let pairs = null;
+          try { pairs = fs.readFileSync(path.join(shim.log, `${file}.env`), 'utf8').split('\0').filter(Boolean); } catch { pairs = null; }
+          // The record: name, physical working directory, stdin kind, the arguments, how many looks the stdin kind took
+          // (the shim's own count, kept out of the child: it differs by run), the end mark.
+          const cwd = fields[1];
+          childrenSeen.push({ kind: 'child', seenBy: 'path-shim', pid, file: fields[0], cwd: launch && cwd === launch.cwd ? null : cwd, stdinKind: fields[2], env: launch && pairs ? environmentChange(launch.env, pairs) : null, sees: launch && pairs ? ['cwd', 'env', 'stdin'] : ['stdin'], args: fields.slice(3, -3), argvHasName: false });
         }
       }
       for (const { pid, command } of groupOthers) {

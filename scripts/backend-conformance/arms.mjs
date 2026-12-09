@@ -188,8 +188,9 @@ export function candidateArm({ command, label, env = process.env, principals = [
     capabilities: { principals: new Set(principals), tap: false, admissible: false, envelope: true, edgeFiles: [], observedFromOutside: true },
     async start({ dataRoot, home, stubs = {}, environment = {}, umask = ARM_UMASK }) {
       const [file, ...args] = command;
+      const launch = { cwd: REPOSITORY_ROOT, env: { ...env, ...ARM_ENVIRONMENT, ...homeVariables(home), ...environment } };
       child = withArmUmask(() => spawn(file, [...args, '--listen', '127.0.0.1:0', '--control', '127.0.0.1:0', '--data-root', dataRoot, '--home', home, ...Object.entries(stubs).flatMap(([name, url]) => ['--stub', `${name}=${url}`])],
-        { cwd: REPOSITORY_ROOT, env: { ...env, ...ARM_ENVIRONMENT, ...homeVariables(home), ...environment }, stdio: ['pipe', 'pipe', 'pipe'], detached: true }), umask);
+        { cwd: launch.cwd, env: launch.env, stdio: ['pipe', 'pipe', 'pipe'], detached: true }), umask);
       child.stdin.on('error', () => {});
       let stderr = '';
       child.stderr.setEncoding('utf8');
@@ -219,7 +220,8 @@ export function candidateArm({ command, label, env = process.env, principals = [
       closeEvents();
       eventsServed = await openEvents();
       exited.then(closeEvents);
-      return { pid: child.pid, pgid: child.pid, listen: ready.listen, control: ready.control };
+      // What its children's working directory and environment are told apart from (observe.mjs setLaunch).
+      return { pid: child.pid, pgid: child.pid, listen: ready.listen, control: ready.control, launch };
     },
     prepare(request, { seq, envelope }) {
       lastSeq = Math.max(lastSeq, seq);

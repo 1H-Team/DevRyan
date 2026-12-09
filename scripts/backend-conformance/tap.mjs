@@ -72,6 +72,7 @@ import http from 'node:http';
 import { createRequire, syncBuiltinESMExports } from 'node:module';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
+import { alongsideOf, realCwd, stdinKindOf } from './child-view.mjs';
 import { inGroupPackage } from './exchange-reading.mjs';
 
 export const TAP_SETUP_VARIABLE = 'DEVRYAN_BACKEND_TAP';
@@ -752,8 +753,12 @@ function arm(setup) {
   const originalSpawn = ChildProcess.prototype.spawn;
   ChildProcess.prototype.spawn = named('spawn', (self, args) => {
     const options = args[0];
-    const effect = { kind: 'child', file: options?.file ?? null, args: Array.isArray(options?.args) ? options.args.map(String) : null, cwd: options?.cwd ? String(options.cwd) : null, sync: false,
+    const effect = { kind: 'child', file: options?.file ?? null, args: Array.isArray(options?.args) ? options.args.map(String) : null, cwd: options?.cwd ? String(options.cwd) : null, cwdReal: realCwd(options?.cwd), stdinKind: stdinKindOf(options?.stdio), sync: false,
       env: envChange(Array.isArray(options?.envPairs) ? options.envPairs : null), stdin: stdinRecord(), exit: null, finished: false };
+    // BH18 (child-view.mjs): how many of this exchange's children still ran when it started (0: it began alone).
+    // Children that ran at once are compared in any order (compare.mjs childrenInOrder). Its stdin's kind and its
+    // physical working directory are what a PATH shim sees of a candidate's child.
+    effect.alongside = alongsideOf(currentExchange()?.effects ?? []);
     // Its exit is seen through the process handle's onexit, so it is pending work until then.
     addEffect(effect, { waits: true });
     let result;
@@ -787,7 +792,7 @@ function arm(setup) {
       const [fileArg, second, third] = args;
       const argv = name !== 'execSync' && Array.isArray(second) ? second.map(String) : null;
       const options = (name === 'execSync' ? second : argv ? third : second) ?? {};
-      const effect = { kind: 'child', file: String(fileArg), args: argv, cwd: options?.cwd ? String(options.cwd) : null, sync: true, via: name,
+      const effect = { kind: 'child', file: String(fileArg), args: argv, cwd: options?.cwd ? String(options.cwd) : null, cwdReal: realCwd(options?.cwd), stdinKind: stdinKindOf(options?.stdio), sync: true, via: name,
         env: envChange(envPairsOf(options?.env)), stdin: stdinRecord(), exit: null, finished: false };
       addStdin(effect.stdin, toBuffer(options?.input, options?.encoding));
       effect.stdin.ended = true;

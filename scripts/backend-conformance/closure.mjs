@@ -96,6 +96,19 @@ export const DECLARATIONS = Object.freeze({
     timeKeys: Object.freeze(['updatedAt', 'addedAt', 'lastOpenedAt']),
     effects: Object.freeze([]),
   }),
+  // BH18: the routes start git (children: the primary repository, the diffs, ref deletion), at startup too (the
+  // ledger's prune). A PUT's project config gets the normalized scheduled tasks back, with Date.now() for a task's
+  // missing state times (createdAt, updatedAt: rule W; the ledger's records carry the fixtures' own, outside every
+  // window) and a random id for a task without one (rule P). A record the start quarantines is renamed
+  // `quarantine/<key>.<ms>.<32 hex>.corrupt` (rule T's quarantine form, suffix `.corrupt`); the config's lock is published through
+  // `<id>.json.lock.tmp-<pid>-<UUID>` and its atomic writes through `<id>.json.tmp-<pid>-<ms>-<random>`, each gone
+  // within its exchange, so no rule names them.
+  evidence: Object.freeze({
+    identifierKeys: Object.freeze(['id']),
+    temporaryNames: Object.freeze([Object.freeze({ quarantine: '.corrupt' })]),
+    timeKeys: Object.freeze(['createdAt', 'updatedAt']),
+    effects: Object.freeze(['children']),
+  }),
 });
 export const declarationsFor = (name, group = GROUPS[name]) => ({ ...(DECLARATIONS[name] ?? {}), edgeFiles: [...REFERENCE_EDGE_FILES, ...(group?.edgeFiles ?? [])], startupFiles: [...REFERENCE_EDGE_STARTUP_FILES] });
 

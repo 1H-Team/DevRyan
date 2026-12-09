@@ -62,6 +62,27 @@ export const COMPARER_PLANTS = Object.freeze([
   { id: 'date-lag-uncapped', find: '  return at + 1000 + Math.min(lagMs, DATE_LAG_CAP_MS) > t0 && at <= t1;', replace: '  return at + 1000 + lagMs > t0 && at <= t1;' },
   { id: 'date-lag-candidate-unbounded', find: 'candidate: Number.isFinite(dateLagMs) ? dateLagMs : dateLagOf(reference) },', replace: 'candidate: 1e9 },' },
   { id: 'date-lag-negative-accepted', find: ' || !(Number.isFinite(lagMs) && lagMs >= 0)) return false;', replace: ') return false;' },
+  // BH18: a child seen from outside by its working directory, environment change and kind of stdin; children run at once.
+  { id: 'outside-cwd-ignored', find: "      ...(sees.has('cwd') ? { cwd:", replace: "      ...(false ? { cwd:" },
+  { id: 'outside-env-ignored', find: "      ...(sees.has('env') ? { env:", replace: "      ...(false ? { env:" },
+  { id: 'outside-stdin-ignored', find: "      ...(sees.has('stdin') ? { stdin:", replace: "      ...(false ? { stdin:" },
+  { id: 'outside-cwd-as-given', find: "(effect.cwd ? effect.cwdReal ?? effect.cwd : null)", replace: "(effect.cwd ?? null)" },
+  { id: 'shell-variables-kept', find: "const SHELL_VARIABLES = new Set(['PWD', 'OLDPWD', 'SHLVL', '_']);", replace: 'const SHELL_VARIABLES = new Set([]);' },
+  { id: 'stdin-bytes-trusted', find: "  if (reference.stdin?.length) missing.push(", replace: '  if (false) missing.push(' },
+  { id: 'children-any-order', find: '  if (!left.some((effect) => (effect.alongside ?? 0) > 0) || !Array.isArray(right)) return right;', replace: '  if (!Array.isArray(right)) return right;' },
+  { id: 'children-never-matched', find: '  if (!left.some((effect) => (effect.alongside ?? 0) > 0) || !Array.isArray(right)) return right;', replace: '  return right;' },
+  // BH18: what an arm did while it started (compareStartEffects), on the recording's row and a restart step's.
+  { id: 'start-effects-uncompared', find: '  compareStartEffects(ctx, reference.setup, other.setup);\n', replace: '' },
+  { id: 'restart-start-uncompared', find: "  if (referenceStep.kind === 'restart') compareStartEffects(ctx, referenceStep, otherStep);\n", replace: '' },
+  { id: 'start-missing-taken-as-none', find: '  compareEffects(named, a ?? null, b ?? null);', replace: '  compareEffects(named, a ?? null, b ?? { events: [], outbound: [], children: [] });' },
+  // BH18: a reference child that never ran, and the record store's quarantined files (rule T).
+  { id: 'never-ran-kept', find: '    const left = kind === \'children\' && Array.isArray(otherEffects?.seenBy) ? all.filter((effect) => !neverRan(effect)) : all;', replace: '    const left = all;' },
+  { id: 'never-ran-on-both-taps', find: "    const left = kind === 'children' && Array.isArray(otherEffects?.seenBy) ? all", replace: "    const left = kind === 'children' ? all" },
+  { id: 'exit-failure-never-ran', find: '(Number.isInteger(effect?.exit?.code) && effect.exit.code < 0)', replace: '(Number.isInteger(effect?.exit?.code) && effect.exit.code !== 0)' },
+  { id: 'quarantine-unlabelled', find: '    return quarantine ? named.replace(quarantine,', replace: '    return false ? named.replace(quarantine,' },
+  { id: 'quarantine-any-suffix', find: "(${quarantined.map((entry) => escapeRegExp(entry.quarantine)).join('|')})`", replace: '([.a-z]+)`' },
+  { id: 'quarantine-time-kept', find: '(_whole, file, _ms, random, suffix) => `${file}.{ms}.', replace: '(_whole, file, _ms, random, suffix) => `${file}.${_ms}.' },
+  { id: 'start-unnamed', find: "differ: (component, ...rest) => ctx.differ(`start.${component}`, ...rest)", replace: 'differ: (component, ...rest) => ctx.differ(component, ...rest)' },
   // The 34 weakened copies of the BH3/BH4 review (reports/BH34-review-probes/review-comparer-plants.mjs), each as the reviewer wrote it.
   { id: 'key-order-ignored', review: true, pair: ["    if (!isDeepStrictEqual(Object.keys(a), Object.keys(b))) return { where: `${where}(key order)`", "    if (false) return { where: `${where}(key order)`"] },
   { id: 'number-loose-equal', review: true, pair: ['  return Object.is(a, b) ? null :', '  return a == b ? null :'] },

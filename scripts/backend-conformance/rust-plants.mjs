@@ -31,6 +31,7 @@ import * as TH from './scenarios/themes.mjs';
 import * as IA from './scenarios/image-assets.mjs';
 import * as PS from './scenarios/pwa-static.mjs';
 import * as PI from './scenarios/project-icons.mjs';
+import * as EV from './scenarios/evidence.mjs';
 import { SCENARIOS_BY_GROUP } from './scenario-rows.mjs';
 
 const RW = READS_AND_WRITES.id;
@@ -571,8 +572,98 @@ export const PROJECT_ICONS_PLANTS = Object.freeze([
   { id: 'gzip-first-member-only', scenario: PI_RF, expect: 'by-design', why: 'the group\'s gzip bodies (request-forms put-gzip and discover-gzip) are single gzip members, as every client sends them (the first groups\' rows judge the shared inflater on several members)' },
 ].map((plant) => ({ expect: 'caught', ...plant })));
 
+// ------------------------------------------------------------------ evidence (BH18)
+const EV_P = EV.PROBE.id;
+const EV_PR = EV.PROJECTS.id;
+const EV_CF = EV.CONFIG.id;
+const EV_CL = EV.CONFIG_LEGACY.id;
+const EV_LI = EV.LISTING.id;
+const EV_ST = EV.STARTUP.id;
+const EV_DF = EV.DIFF.id;
+const EV_CL2 = EV.CLEAR.id;
+const EV_RF = EV.REQUEST_FORMS.id;
+/** A plant no step of the group's scenarios reaches yet: escaping until the scenario named is added (BH18 report). */
+const EV_ONE_AT_ONCE = 'no step of the group sends two requests at once (the candidate answers its requests one at a time, in ticket order)';
+export const EVIDENCE_PLANTS = Object.freeze([
+  { id: 'ev-blob-stdin-pipe', scenario: EV_P, step: 'get-diff-file', component: 'children', rule: 'effects' },
+  { id: 'ev-clear-by-directory', scenario: EV_P, step: 'delete-project', component: 'body', rule: 'bytes' },
+  { id: 'ev-config-mode-loose', scenario: EV_P, step: 'put-project', component: 'tree.home:.config', rule: 'inode' },
+  { id: 'ev-error-code-dropped', scenario: EV_P, step: 'get-plain', component: 'body', rule: 'bytes' },
+  { id: 'ev-lock-left-behind', scenario: EV_P, step: 'put-project', component: 'tree.home:.config', rule: 'inode' },
+  { id: 'ev-metadata-before-first', scenario: EV_P, step: 'get-diff-file', component: 'children', rule: 'effects' },
+  { id: 'ev-numeric-code-as-string', scenario: EV_P, step: 'get-plain', component: 'body', rule: 'bytes' },
+  { id: 'ev-project-cache-skipped', scenario: EV_P, step: 'put-project', component: 'children', rule: 'effects' },
+  { id: 'ev-public-project-directory', scenario: EV_P, step: 'get-turns', component: 'body', rule: 'bytes' },
+  { id: 'ev-refs-kept', scenario: EV_P, step: 'delete-project', component: 'children', rule: 'effects' },
+  { id: 'ev-renames-not-found', scenario: EV_P, step: 'get-diff', component: 'children', rule: 'effects' },
+  { id: 'ev-binary-counts-zero', scenario: EV_DF, step: 'summary', component: 'body', rule: 'bytes' },
+  { id: 'ev-binary-patched', scenario: EV_DF, step: 'file-binary', component: 'body', rule: 'bytes' },
+  { id: 'ev-body-directory-ignored', scenario: EV_PR, step: 'get-body', component: 'body', rule: 'bytes' },
+  { id: 'ev-case-sensitive-route', scenario: EV_RF, step: 'get-letter-case-api', component: 'status', rule: 'bytes' },
+  { id: 'ev-strict-trailing-slash', scenario: EV_RF, step: 'get-trailing-slash', component: 'status', rule: 'bytes' },
+  { id: 'ev-param-undecoded', scenario: EV_RF, step: 'turns-param-encoded', component: 'body', rule: 'bytes' },
+  { id: 'ev-common-dir-untrimmed', scenario: EV_PR, step: 'get-bare', component: 'body', rule: 'bytes' },
+  { id: 'ev-created-at-strings-nan', scenario: EV_LI, step: 'turns', component: 'body', rule: 'bytes' },
+  { id: 'ev-cron-loop-unlimited', scenario: EV_CF, step: 'put-tasks', component: 'tree.home:.config/devryan/projects/', rule: 'bytes' },
+  { id: 'ev-cron-month-length-unchecked', scenario: EV_P, expect: 'by-design', why: "a day its single month lacks (0 0 31 4 *) fails cron-parser's next-date search anyway (loop limit exceeded), so the task is left out either way; only the error's text differs, and the PUT never shows it (the row evidence.config/put-tasks holds the expression)" },
+  { id: 'ev-cron-names-case-sensitive', scenario: EV_CF, step: 'put-tasks', component: 'tree.home:.config/devryan/projects/', rule: 'bytes' },
+  { id: 'ev-cron-seconds-refused', scenario: EV_CF, step: 'put-tasks', component: 'tree.home:.config/devryan/projects/', rule: 'bytes' },
+  { id: 'ev-cron-split-on-space-only', scenario: EV_CF, step: 'put-tasks', component: 'tree.home:.config/devryan/projects/', rule: 'bytes' },
+  { id: 'ev-cron-unchecked', scenario: EV_CF, step: 'put-tasks', component: 'tree.home:.config/devryan/projects/', rule: 'bytes' },
+  { id: 'ev-cron-weekday-seven-kept', scenario: EV_CF, step: 'put-tasks', component: 'tree.home:.config/devryan/projects/', rule: 'bytes' },
+  { id: 'ev-duplicate-id-moves-last', scenario: EV_LI, step: 'turns', component: 'body', rule: 'bytes' },
+  { id: 'ev-enabled-truthy', scenario: EV_PR, step: 'put-enabled-truthy', component: 'body', rule: 'bytes' },
+  { id: 'ev-gap-reason-dropped', scenario: EV_DF, step: 'gap', component: 'body', rule: 'bytes' },
+  { id: 'ev-git-stderr-untrimmed', scenario: EV_DF, step: 'bad-commit', component: 'body', rule: 'bytes' },
+  { id: 'ev-grouped-by-directory', scenario: EV_ST, step: 'turns', component: 'body', rule: 'bytes' },
+  { id: 'ev-hour-twenty-four', scenario: EV_CF, step: 'put-tasks', component: 'tree.home:.config/devryan/projects/', rule: 'bytes' },
+  { id: 'ev-leap-centuries-refused', scenario: EV_CF, step: 'put-tasks', component: 'tree.home:.config/devryan/projects/', rule: 'bytes' },
+  { id: 'ev-legacy-config-ignored', scenario: EV_CL, step: 'get-legacy', component: 'body', rule: 'bytes' },
+  { id: 'ev-linked-records-read', scenario: EV_LI, step: 'turns', component: 'body', rule: 'bytes' },
+  { id: 'ev-lock-owner-always-alive', scenario: EV_CF, step: 'put-lock-dead', component: 'status', rule: 'bytes' },
+  { id: 'ev-old-path-dropped', scenario: EV_DF, step: 'file-renamed', component: 'body', rule: 'bytes' },
+  { id: 'ev-rename-old-path-dropped', scenario: EV_DF, step: 'summary', component: 'body', rule: 'bytes' },
+  { id: 'ev-patch-limit-inclusive', scenario: EV_DF, step: 'file-size-at-limit', component: 'body', rule: 'bytes' },
+  { id: 'ev-primary-not-cached', scenario: EV_PR, step: 'get-repository', component: 'children', rule: 'effects' },
+  { id: 'ev-prune-skipped', scenario: EV_ST, step: 'turns', component: 'body', rule: 'bytes' },
+  { id: 'ev-quarantine-skipped', scenario: EV_LI, step: 'turns', component: 'tree.harness/evidence/records/quarantine', rule: 'inode' },
+  { id: 'ev-records-by-code-units', scenario: EV_LI, step: 'turns', component: 'body', rule: 'bytes' },
+  { id: 'ev-ref-prefix-unchecked', scenario: EV_CL2, step: 'clear', component: 'children', rule: 'effects' },
+  { id: 'ev-ref-trimmed-arg', scenario: EV_CL2, step: 'clear', component: 'children', rule: 'effects' },
+  { id: 'ev-retention-inclusive', scenario: EV_P, expect: 'by-design', why: "a record exactly seven days old at the start needs the start's Date.now() to the millisecond, which no fixture can know; the records a day either side of the cutoff are the rows of evidence.startup" },
+  { id: 'ev-sha256-uppercase', scenario: EV_DF, step: 'file-binary', component: 'body', rule: 'bytes' },
+  { id: 'ev-sort-unstable-ties', scenario: EV_LI, step: 'turns', component: 'body', rule: 'bytes' },
+  { id: 'ev-spawn-error-without-file', scenario: EV_PR, step: 'get-missing', component: 'body', rule: 'bytes' },
+  { id: 'ev-status-always-500', scenario: EV_PR, step: 'get-none', component: 'status', rule: 'bytes' },
+  { id: 'ev-status-unchecked', scenario: EV_LI, step: 'turns', component: 'body', rule: 'bytes' },
+  { id: 'ev-tasks-dropped', scenario: EV_CF, step: 'put-tasks', component: 'tree.home:.config/devryan/projects/', rule: 'bytes' },
+  { id: 'ev-turn-limit-off-by-one', scenario: EV_ST, step: 'turns', component: 'body', rule: 'bytes' },
+  { id: 'ev-unsafe-key-ignored', scenario: EV_CL2, step: 'clear', component: 'status', rule: 'bytes' },
+  { id: 'ev-user-message-ignored', scenario: EV_LI, step: 'turns-message', component: 'body', rule: 'bytes' },
+  { id: 'ev-zone-case-sensitive', scenario: EV_CF, step: 'put-tasks', component: 'tree.home:.config/devryan/projects/', rule: 'bytes' },
+  { id: 'ev-zone-offset-colon-required', scenario: EV_CF, step: 'put-tasks', component: 'tree.home:.config/devryan/projects/', rule: 'bytes' },
+  { id: 'json-error-without-line', scenario: EV_CF, step: 'get-unterminated', component: 'body', rule: 'bytes' },
+  { id: 'json-error-whole-context', scenario: EV_CF, step: 'get-bare-word', component: 'body', rule: 'bytes' },
+  { id: 'head-with-body', scenario: EV_RF, step: 'head-project', fault: 'response-trailing' },
+  { id: 'brotli-unsupported', scenario: EV_RF, step: 'get-br', component: 'status', rule: 'bytes' },
+  { id: 'never-not-modified', scenario: EV_RF, step: 'get-project-fresh', component: 'status', rule: 'bytes' },
+  { id: 'ev-rev-parse-stdin-ended', scenario: EV_P, expect: 'by-design', why: 'the PATH shim sees a pipe either way: an ended pipe and one held open are both a pipe to `[ -p /dev/stdin ]`, and git rev-parse reads no stdin' },
+  // The shared path's 14.
+  { id: 'etag-dropped', scenario: EV_P, step: 'get-project', component: 'headers.etag', rule: 'headers' },
+  { id: 'headers-reordered', scenario: EV_P, expect: 'by-design', why: ORDER },
+  { id: 'extra-header', scenario: EV_P, step: 'get-project', component: 'headers.x-powered-by', rule: 'headers' },
+  { id: 'content-type-no-charset', scenario: EV_P, step: 'get-project', component: 'headers.content-type', rule: 'headers' },
+  { id: 'content-length-off-by-one', scenario: EV_P, step: 'get-project', fault: 'response-incomplete' },
+  { id: 'envelope-echoed', scenario: EV_P, step: 'get-project', component: 'headers.x-devryan-harness-seq', rule: 'headers' },
+  { id: 'duplicate-key-first-wins', scenario: EV_P, expect: 'by-design', why: 'the switch lives in the shared path\'s JSON readers; this group reads a JSON body with the ledger\'s JSON.parse (devryan-js-layer, through devryan-route-plans\'s reader), which the switch does not reach' },
+  { id: 'tickets-at-body-end', scenario: EV_P, expect: 'by-design', why: EV_ONE_AT_ONCE },
+  { id: 'compressed-ticket-at-body-end', scenario: EV_P, expect: 'by-design', why: EV_ONE_AT_ONCE },
+  { id: 'accept-order', scenario: EV_P, expect: 'by-design', why: EV_ONE_AT_ONCE },
+  { id: 'gzip-first-member-only', scenario: EV_P, expect: 'by-design', why: 'the group\'s scenarios send no gzip body of several members, as no client does (the first groups\' rows judge the shared inflater on several members)' },
+].map((plant) => ({ expect: 'caught', ...plant })));
+
 /** Each group's plant table. */
-export const RUST_PLANTS_BY_GROUP = Object.freeze({ 'magic-prompts': RUST_PLANTS, 'session-folders': SESSION_FOLDERS_PLANTS, plans: PLANS_PLANTS, 'global-agents-md': AGENTS_MD_PLANTS, themes: THEMES_PLANTS, 'image-assets': IMAGE_ASSETS_PLANTS, 'pwa-static': PWA_STATIC_PLANTS, 'project-icons': PROJECT_ICONS_PLANTS });
+export const RUST_PLANTS_BY_GROUP = Object.freeze({ 'magic-prompts': RUST_PLANTS, 'session-folders': SESSION_FOLDERS_PLANTS, plans: PLANS_PLANTS, 'global-agents-md': AGENTS_MD_PLANTS, themes: THEMES_PLANTS, 'image-assets': IMAGE_ASSETS_PLANTS, 'pwa-static': PWA_STATIC_PLANTS, 'project-icons': PROJECT_ICONS_PLANTS, evidence: EVIDENCE_PLANTS });
 for (const [group, table] of Object.entries(RUST_PLANTS_BY_GROUP)) if (new Set(table.map((plant) => plant.id)).size !== table.length) throw new Error(`rust plants: an id of ${group} is given twice`);
 
 /** The rows a group's scenarios leave open, each with its one check (their waivers). */

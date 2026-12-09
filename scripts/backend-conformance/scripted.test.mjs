@@ -3,16 +3,21 @@
 // (stand-ins.mjs) and the comparer's rules `scripted` and D (compare.mjs), and BH16's group window
 // (group-window.mjs: a group's own mounts, its reach probes, the slot of a group composed after the feature
 // routes), pause step (pause.mjs), arm environment (arm-environment.mjs) and exchange reading (exchange-reading.mjs:
-// who answered, the envelope of a public principal, the final handler's stack page), and BH17's shared folder
-// (shared.mjs) and rule shared (compare.mjs). It imports nothing but those nine modules and Node built-ins, so the
-// planted-fault test (scripted-plants.full.test.mjs) can run a copy of the ten files alone.
+// who answered, the envelope of a public principal, the final handler's stack page), BH17's shared folder
+// (shared.mjs) and rule shared (compare.mjs), and BH18's child view (child-view.mjs) and PATH shim (observe.mjs). It
+// imports nothing but those eleven modules and Node built-ins, so the planted-fault test
+// (scripted-plants.full.test.mjs) can run a copy of the twelve files alone.
 // Each assertion message starts with the named check it proves.
 import assert from 'node:assert/strict';
+import { spawn } from 'node:child_process';
+import { createHash } from 'node:crypto';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { describe, test } from 'node:test';
 import { allOf, compareRecordings } from './compare.mjs';
+import { SHELL_VARIABLES, alongsideOf, digestOf, environmentChange, realCwd, startOfTap, stdinKindOf } from './child-view.mjs';
+import { createObservation } from './observe.mjs';
 import { sharedDigest, sharedFolder, sharedRecord } from './shared.mjs';
 import { firstOrder, probesOf, requestMethods, slottedEntries } from './group-window.mjs';
 import { createEventLog, createEventReader } from './hub-events.mjs';
@@ -235,6 +240,140 @@ describe('the group window (group-window.mjs)', () => {
     assert.equal(out[5].reason, 'runs after the group is composed', 'slot-after: a statement after the slot keeps its reason');
     assert.deepEqual(out.map((entry) => [entry.class, entry.step]), [['composed', 'edge'], ['not-applicable', null], ['not-applicable', null], ['no-request', null], ['composed', 'group'], ['no-request', null]], 'slot-classes: the slot composed as the group, the feature routes not applicable');
     assert.throws(() => slottedEntries(entries, 'nowhere.run', { make, before: String }), /calls the slot nowhere\.run/, 'slot-missing: a slot no statement calls is an error');
+  });
+  test('a slot before the feature routes (BH18): the feature routes are not applicable after the group, and need a reason', () => {
+    const item = (text, cls, step, reason) => ({ text, class: cls, step, reason });
+    const make = (cls, step, from, reason) => ({ ...from, class: cls, step, reason });
+    const entries = [
+      item('edge.use(a)', 'composed', 'edge', 'the edge'),
+      item('registerEvidenceRoutes(app, deps)', 'not-applicable', null, 'its own'),
+      item('const y = 2', 'no-request', null, 'runs after the group is composed'),
+      item('featureRoutes.register(app)', 'composed', 'group', 'the group'),
+    ];
+    const out = slottedEntries(entries, 'registerEvidenceRoutes', { make, before: String, after: 'after the group: the feature routes', slotReason: 'the group slot: its own registrar' });
+    assert.deepEqual(out.map((entry) => [entry.class, entry.step, entry.reason]), [['composed', 'edge', 'the edge'], ['composed', 'group', 'the group slot: its own registrar'], ['no-request', null, 'runs after the group is composed'], ['not-applicable', null, 'after the group: the feature routes']], 'slot-after: the slot is the group, the feature routes after it not applicable with the reason given');
+    assert.throws(() => slottedEntries(entries, 'registerEvidenceRoutes', { make, before: String }), /comes before the feature routes/, 'slot-after-reason: without a reason for what comes after, an error');
+  });
+});
+
+// ------------------------------------------------------------------ BH18: a child seen from outside and from inside
+describe('the child view (child-view.mjs) and the PATH shim (observe.mjs)', () => {
+  test('what the tap writes of a child: its stdin\'s kind, its physical working directory, the children still running', () => {
+    assert.deepEqual([undefined, 'pipe', ['pipe', 'ignore'], [{ type: 'pipe' }], 'overlapped'].map(stdinKindOf), ['pipe', 'pipe', 'pipe', 'pipe', 'pipe'], 'child-stdin: Node\'s pipes are pipes');
+    assert.deepEqual(['ignore', ['ignore', 'pipe'], [{ type: 'ignore' }]].map(stdinKindOf), ['char', 'char', 'char'], 'child-stdin: ignore is /dev/null, a character device');
+    assert.deepEqual(['inherit', [0], [{ type: 'fd', fd: 0 }]].map(stdinKindOf), ['inherited', 'inherited', 'inherited'], 'child-stdin: anything else is the spawning process\'s own');
+    const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'devryan-child-view-self-test-'));
+    try {
+      fs.mkdirSync(path.join(dir, 'real'));
+      fs.symlinkSync('real', path.join(dir, 'link'));
+      assert.equal(realCwd(path.join(dir, 'link')), fs.realpathSync(path.join(dir, 'real')), 'child-cwd: the physical path of a link');
+      assert.deepEqual([realCwd(null), realCwd(''), realCwd(path.join(dir, 'gone'))], [null, null, null], 'child-cwd: none given, or none there');
+    } finally { fs.rmSync(dir, { recursive: true, force: true }); }
+    const child = (finished) => ({ kind: 'child', finished });
+    assert.equal(alongsideOf([child(true), { kind: 'fetch', finished: false }]), 0, 'child-alongside: finished children and other effects do not count');
+    assert.equal(alongsideOf([child(false), child(true), child(false)]), 2, 'child-alongside: each child still running counts');
+  });
+
+  test('an environment change: what was set (as digests), what was unset, the shell\'s own variables apart', () => {
+    const launch = { A: '1', B: '2', GONE: undefined };
+    assert.deepEqual(environmentChange(launch, ['A=1', 'B=2']), { inherited: false, set: {}, unset: [] }, 'env-change: the same environment is no change');
+    assert.deepEqual(environmentChange(launch, ['A=1', 'B=3', 'C=4']), { inherited: false, set: { B: digestOf('3'), C: digestOf('4') }, unset: [] }, 'env-change: a changed and a new variable are set, as digests');
+    assert.deepEqual(environmentChange(launch, ['B=2']), { inherited: false, set: {}, unset: ['A'] }, 'env-change: a variable gone is unset');
+    assert.deepEqual(environmentChange({ ...launch, PWD: '/x', OLDPWD: '/w' }, ['A=1', 'B=2', 'PWD=/y', 'SHLVL=2', '_=/usr/bin/env']), { inherited: false, set: {}, unset: [] }, `env-shell: PWD, OLDPWD, SHLVL and _ are the shell's (${SHELL_VARIABLES.join(', ')})`);
+    assert.deepEqual(environmentChange(launch, ['A=x=y', 'B=2']).set, { A: digestOf('x=y') }, 'env-change: a value holding = is the rest of the pair');
+    assert.equal(digestOf('3'), `sha256:${createHash('sha256').update('3').digest('hex').slice(0, 16)}`, 'env-change: a value\'s digest is the tap\'s (sha256:, 16 hex)');
+  });
+
+  test('what a tapped arm did while it started: its unattributed effects in their final state, every other mark kept', () => {
+    const child = (args, finished) => ({ kind: 'child', file: 'git', args, finished });
+    const records = [
+      { type: 'tap', v: 1 },
+      { type: 'registration', method: 'get' },
+      { type: 'unattributed', id: 1, effect: child(['git', 'update-ref', '-d', 'a'], false) },
+      { type: 'unattributed', id: 2, effect: child(['git', 'update-ref', '-d', 'b'], false) },
+      { type: 'effect-update', list: 'unattributed', id: 1, effect: { ...child(['git', 'update-ref', '-d', 'a'], true), status: 0 } },
+      { type: 'effect-update', list: 'late', seq: 4, id: 2, effect: child(['git', 'other'], true) },
+      { type: 'unattributed', id: 3, effect: { kind: 'fetch', method: 'GET', url: 'http://127.0.0.1:1/x' } },
+      { type: 'unattributed', id: 4, effect: { kind: 'hub', channel: 'c', payload: {} } },
+    ];
+    const { effects, marks } = startOfTap(records);
+    assert.deepEqual(effects.children.map((item) => item.args.at(-1)), ['a', 'b'], 'start-children: each unattributed child, in the order they started');
+    assert.deepEqual(effects.children.map((item) => item.finished), [true, false], 'start-update: an effect-update naming an unattributed effect is its final state, one naming another list is not');
+    assert.equal(effects.children[0].status, 0, 'start-update: the final state\'s own fields');
+    assert.deepEqual([effects.outbound.length, effects.events.length], [1, 1], 'start-lists: outbound calls and hub events in their own lists');
+    assert.deepEqual(marks, [], 'start-marks: nothing else to say of these records');
+    const marked = startOfTap([{ type: 'late', seq: 1, id: 9, effect: child(['x'], true) }, { type: 'problem', text: 'p' }, { type: 'blind', seq: 1, kind: 'k', site: 's' }, { type: 'unattributed', id: 5, effect: { kind: 'timer' } }]).marks;
+    assert.equal(marked.length, 4, `start-marks: a late, problem or blind record, and an effect no rule compares, are never silent (${marked.join(' / ')})`);
+  });
+
+  test('the PATH shim records a child\'s name, arguments, physical working directory, stdin and environment change', async () => {
+    const root = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), 'devryan-shim-self-test-')));
+    try {
+      const run = { makeDirectory: (relative) => { const dir = path.join(root, relative); fs.mkdirSync(dir, { recursive: true }); return dir; } };
+      // The original PATH: one folder holding one program, so the shim links one name.
+      const programs = run.makeDirectory('programs');
+      fs.writeFileSync(path.join(programs, 'probe'), '#!/bin/sh\nexit 0\n', { mode: 0o755 });
+      const observation = await createObservation({ run, label: 'arm', children: true, env: { PATH: programs } });
+      try {
+        const own = run.makeDirectory('own');
+        const work = run.makeDirectory('work');
+        fs.symlinkSync(work, path.join(root, 'alias'));
+        const launchEnv = { PATH: programs, KEEP: 'k', DROP: 'd', ...observation.environment() };
+        observation.setLaunch({ cwd: own, env: launchEnv });
+        const start = (options) => new Promise((resolve, reject) => {
+          const child = spawn('probe', ['one', 'two words'], { env: launchEnv, ...options });
+          child.on('error', reject);
+          child.on('close', resolve);
+          if (child.stdin) child.stdin.end();
+        });
+        // A logical working directory (PWD names the link, as a shell would) and /dev/null as stdin.
+        const changed = { ...launchEnv, PWD: path.join(root, 'alias'), EXTRA: 'e' };
+        delete changed.DROP;
+        await start({ cwd: path.join(root, 'alias'), stdio: 'ignore', env: changed });
+        // The candidate's own working directory, a pipe as stdin, its environment as it was.
+        await start({ cwd: own, stdio: ['pipe', 'ignore', 'ignore'] });
+        const seen = observation.collect().children;
+        assert.equal(seen.length, 2, `shim-records: two children seen (${JSON.stringify(seen)})`);
+        const [first, second] = seen.sort((a, b) => a.pid - b.pid);
+        assert.deepEqual([first.file, first.args, first.seenBy], ['probe', ['one', 'two words'], 'path-shim'], 'shim-records: the name and the arguments');
+        assert.equal(first.cwd, work, 'shim-cwd: the physical working directory, not the link PWD names');
+        assert.equal(second.cwd, null, 'shim-own-cwd: the candidate\'s own working directory is written as null');
+        assert.deepEqual([first.stdinKind, second.stdinKind], ['char', 'pipe'], 'shim-stdin: /dev/null is a character device, Node\'s pipe a pipe');
+        assert.deepEqual(first.env, { inherited: false, set: { EXTRA: digestOf('e') }, unset: ['DROP'] }, 'shim-env: the change from the launch environment, the shell\'s own variables apart');
+        assert.deepEqual(second.env, { inherited: false, set: {}, unset: [] }, 'shim-env: an unchanged environment is no change');
+        assert.deepEqual(first.sees, ['cwd', 'env', 'stdin'], 'shim-sees: what the comparer may hold the reference\'s child to');
+      } finally { await observation.close(); }
+    } finally { fs.rmSync(root, { recursive: true, force: true }); }
+  });
+
+  test('the PATH shim looks at stdin again before it calls it closed (BH18: macOS misreads an ended pipe now and then)', async () => {
+    const root = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), 'devryan-shim-looks-self-test-')));
+    try {
+      const run = { makeDirectory: (relative) => { const dir = path.join(root, relative); fs.mkdirSync(dir, { recursive: true }); return dir; } };
+      const programs = run.makeDirectory('programs');
+      fs.writeFileSync(path.join(programs, 'probe'), '#!/bin/sh\nexit 0\n', { mode: 0o755 });
+      const observation = await createObservation({ run, label: 'arm', children: true, env: { PATH: programs } });
+      try {
+        const launchEnv = { PATH: programs, ...observation.environment() };
+        observation.setLaunch({ cwd: root, env: launchEnv });
+        const start = (command, args, stdio) => new Promise((resolve, reject) => {
+          const child = spawn(command, args, { env: launchEnv, cwd: root, stdio });
+          child.on('error', reject);
+          child.on('close', resolve);
+          child.stdin?.end();
+        });
+        // A stdin that is truly closed (the shell closes descriptor 0 before it runs the program), and an ended pipe.
+        await start('/bin/sh', ['-c', 'exec probe closed <&-'], ['ignore', 'ignore', 'ignore']);
+        await start('probe', ['pipe'], ['pipe', 'ignore', 'ignore']);
+        const log = launchEnv.DEVRYAN_HARNESS_SHIM_LOG;
+        const records = fs.readdirSync(log).filter((name) => !name.endsWith('.env')).map((name) => fs.readFileSync(path.join(log, name), 'utf8').split('\0'));
+        const looks = Object.fromEntries(records.map((fields) => [fields[3], { kind: fields[2], looks: Number(fields.at(-3)) }]));
+        assert.deepEqual(looks.closed, { kind: 'closed', looks: 16 }, 'shim-stdin-looks: a closed stdin is closed only after sixteen looks found it so');
+        assert.equal(looks.pipe?.kind, 'pipe', 'shim-stdin-looks: an ended pipe is a pipe');
+        const seen = observation.collect().children;
+        assert.deepEqual(seen.map((item) => [item.args, item.stdinKind]).sort(), [[['closed'], 'closed'], [['pipe'], 'pipe']], 'shim-stdin-looks: the count stays out of the child (its arguments end before it)');
+      } finally { await observation.close(); }
+    } finally { fs.rmSync(root, { recursive: true, force: true }); }
   });
 });
 

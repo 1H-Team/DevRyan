@@ -318,10 +318,17 @@ export function declarationsOf(sourceFile, name) {
  * declaration), `properties` by property-assignment name (keyed `.<name>`); each a list of
  * `{ text, digest, line }`, one per place found.
  */
-export function namedTexts(file, text, { declarations = [], properties = [] } = {}) {
+export function namedTexts(file, text, { declarations = [], properties = [], statements = [] } = {}) {
   const sourceFile = parse(file, text);
   const out = {};
   for (const name of declarations) out[name] = declarationsOf(sourceFile, name);
+  // BH18: an expression statement (an assignment, an awaited call), named by the start of its printed text.
+  for (const prefix of statements) {
+    out[`=${prefix}`] = findAll(sourceFile, (node) => ts.isExpressionStatement(node) && statementText(node, sourceFile).startsWith(prefix)).map((node) => {
+      const printed = statementText(node, sourceFile);
+      return { text: printed, digest: textDigest(printed), line: lineOf(sourceFile, node) };
+    });
+  }
   for (const name of properties) {
     out[`.${name}`] = findAll(sourceFile, (node) => ts.isPropertyAssignment(node) && node.name.getText(sourceFile) === name).map((node) => {
       const printed = statementText(node, sourceFile);

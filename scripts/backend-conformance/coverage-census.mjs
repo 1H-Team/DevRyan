@@ -341,6 +341,24 @@ export function judgeCensus({ group, items: codeItems, routes, mounts = [], reco
     }
     return null;
   };
+  // BH18: rule P applied where a passed row's reference answer, or a file its exchange left, holds a UUID v4 at a declared
+  // key that the recording's start tree does not hold (an identifier the group chose, not one the fixture wrote).
+  const UUID_AT = (key) => new RegExp(`${JSON.stringify(key).replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}\\s*:\\s*"([0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12})"`, 'g');
+  const identifierRow = (keys) => {
+    for (const { scenario, recording } of recordings) {
+      const fixture = treeTexts(recording, recording.start).join('\n');
+      for (const step of recording.steps ?? []) {
+        const row = rows.find((entry) => entry.id === `${scenario}/${step.id}`);
+        if (row?.outcome !== 'passed' || row.waived) continue;
+        for (const record of step.exchanges ?? []) {
+          const answer = typeof record.response?.body === 'string' ? Buffer.from(record.response.body, 'base64').toString('latin1') : '';
+          const texts = [answer, ...[record.s1, record.s2].flatMap((tree) => treeTexts(recording, tree))];
+          if (texts.some((text) => keys.some((key) => [...text.matchAll(UUID_AT(key))].some((match) => !fixture.includes(match[1]))))) return row.id;
+        }
+      }
+    }
+    return null;
+  };
   for (const [key, rule] of [['identifierKeys', 'P (identifiers paired by position)'], ['timeKeys', 'W (times against windows)'], ['effects', 'effects (hub events, outbound calls, children)']]) {
     if (!declarations) continue;
     if ((declarations[key] ?? []).length === 0) notes.push(`rule ${rule}: unused, the group declares nothing for it`);
@@ -357,7 +375,11 @@ export function judgeCensus({ group, items: codeItems, routes, mounts = [], reco
       if (at) notes.push(`rule ${rule}: ${declarations.timeKeys.join(', ')} compared by window at the passed row ${at}`);
       else problems.push(`rule ${rule}: declared for ${declarations[key].join(', ')}, and no passed row's answer or files held one in a window`);
     }
-    else problems.push(`rule ${rule} is declared for ${declarations[key].join(', ')}, and the census cannot yet show that it applied at a passed row`);
+    else {
+      const at = identifierRow(declarations.identifierKeys);
+      if (at) notes.push(`rule ${rule}: ${declarations.identifierKeys.join(', ')} paired at the passed row ${at}`);
+      else problems.push(`rule ${rule} is declared for ${declarations[key].join(', ')}, and no passed row's answer or files held an identifier the group chose there`);
+    }
   }
   const rowById = new Map(rows.map((row) => [row.id, row]));
   const classOf = new Map(principals.map((entry) => [entry.name, entry.class]));

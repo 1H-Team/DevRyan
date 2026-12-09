@@ -240,7 +240,7 @@ const OPT_IN_DEFINITIONS = Object.freeze({
 export function applicationTableFor(group) {
   const chosen = new Set(group?.edgeSteps ?? []);
   // BH16: a group composed after the feature routes (`slot`, group-window.mjs).
-  const base = group?.slot ? slottedEntries(APPLICATION_TABLE.entries, group.slot, { make: (cls, step, item, reason) => entry(cls, step, item.digest, item.text, item.reads, reason), before: BEFORE_GROUP }) : APPLICATION_TABLE.entries;
+  const base = group?.slot ? slottedEntries(APPLICATION_TABLE.entries, group.slot, { make: (cls, step, item, reason) => entry(cls, step, item.digest, item.text, item.reads, reason), before: BEFORE_GROUP, after: AFTER_GROUP, ...(group.slotReason ? { slotReason: group.slotReason } : {}) }) : APPLICATION_TABLE.entries;
   const entries = base.map((item) => (item.composedFor && chosen.has(item.composedFor.step) ? entry('composed', item.composedFor.step, item.digest, item.text, item.composedFor.reads, item.composedFor.reason) : item));
   const reads = new Set(APPLICATION_TABLE.entries.filter((item) => item.composedFor && chosen.has(item.composedFor.step)).flatMap((item) => item.composedFor.reads));
   for (const name of [...reads]) for (const next of OPT_IN_DEFINITIONS[name]?.reads ?? []) reads.add(next);
@@ -385,6 +385,9 @@ export const GROUP_TABLES = Object.freeze({
   'pwa-static': Object.freeze([STARTUP_PIPELINE_TABLE]),
   // BH17: a registrar call of the feature routes; its dependencies come from application.js (project-icons-seams.mjs).
   'project-icons': featureRoutesTable('registerProjectIconRoutes'),
+  // BH18: application.js calls the registrar itself (the application table's slot is the group's own call): no
+  // second span; the runtime and its dependencies come from application.js (evidence-seams.mjs).
+  evidence: Object.freeze([]),
 });
 /** The tables of a group, in order after application.js's (one, or several when the group's call is nested). */
 export const groupTablesOf = (group) => (Object.hasOwn(GROUP_TABLES, group) ? [GROUP_TABLES[group]].flat() : []);
@@ -396,6 +399,7 @@ export const GROUP_SEAMS = Object.freeze({
   'image-assets': async ({ serverRoot, readFile }) => (await import('./image-assets-seams.mjs')).seamDrift({ serverRoot, readFile }),
   'pwa-static': async ({ serverRoot, readFile }) => (await import('./pwa-static-seams.mjs')).seamDrift({ serverRoot, readFile }),
   'project-icons': async ({ serverRoot, readFile }) => (await import('./project-icons-seams.mjs')).seamDrift({ serverRoot, readFile }),
+  evidence: async ({ serverRoot, readFile }) => (await import('./evidence-seams.mjs')).seamDrift({ serverRoot, readFile }),
 });
 
 /** The composed steps of a table, in order, each once. */
@@ -413,7 +417,7 @@ export async function compositionSeamDrift({ group, serverRoot = SERVER_ROOT, re
 export function compositionTextDrift({ group, serverRoot = SERVER_ROOT, readFile = (file) => fs.readFileSync(file, 'utf8'), groupEntry = GROUPS[group] }) {
   const problems = [];
   const groupTables = groupTablesOf(group);
-  if (!groupTables.length) return [`no composition table for group ${group}`];
+  if (!Object.hasOwn(GROUP_TABLES, group)) return [`no composition table for group ${group}`];
   const applicationTable = applicationTableFor(groupEntry);
   for (const table of [applicationTable, ...groupTables]) {
     let text;

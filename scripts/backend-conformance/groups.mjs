@@ -16,6 +16,7 @@ let themesComposition = null;
 let imageAssetsComposition = null;
 let pwaStaticComposition = null;
 let projectIconsComposition = null;
+let evidenceComposition = null;
 
 export const GROUPS = Object.freeze({
   'magic-prompts': Object.freeze({
@@ -252,6 +253,55 @@ export const GROUPS = Object.freeze({
       crate: 'devryan-route-project-icons',
       dir: 'route-project-icons',
       inputs: Object.freeze([
+        'packages/native/crates/route-pwa-static',
+        'packages/native/crates/route-image-assets',
+        'packages/native/crates/route-plans',
+        'packages/native/crates/plans-store',
+        'packages/native/crates/js-layer',
+        'packages/harness-runtime/native/ledger-core/src/js',
+        'packages/harness-runtime/native/ledger/ledger-native/src/js.rs',
+        'packages/harness-runtime/native/ledger/ledger-io/src/fs.rs',
+        'packages/harness-runtime/native/ledger/ledger-io/src/path.rs',
+        'packages/harness-runtime/native/ledger/ledger-io/src/atomic.rs',
+      ]),
+    }),
+  }),
+  // BH18: the turn evidence routes (GET, PUT and DELETE /api/evidence/project, GET /api/evidence/turns/:sessionID, GET
+  // /api/evidence/checkpoints/:checkpointID/diff), registered by application.js itself once the harness initialization
+  // has settled (evidence-composition.mjs). The routes start git (the primary repository, the checkpoints' diffs, ref
+  // deletion), read and write the per-project config under <HOME>/.config/devryan/projects and the evidence ledger's
+  // records under <data root>/harness/evidence/records. A repository a request names is made in the scenario's shared
+  // folder (the same path on every arm, so its project id and config file are too); the repositories the records name
+  // are made in each arm's HOME.
+  evidence: Object.freeze({
+    edge: 'web-api',
+    registrar: Object.freeze({ module: 'packages/web/server/lib/evidence/routes.js', export: 'registerEvidenceRoutes' }),
+    // application.js: `await harnessInitialization;` then `registerEvidenceRoutes(app, { runtime: evidenceRuntime });`.
+    register: async (registerEvidenceRoutes, app, dependencies) => {
+      await evidenceComposition.initializeEvidence(dependencies);
+      return registerEvidenceRoutes(app, dependencies);
+    },
+    // The handlers (routes.js) and the web runtime they call (runtime.js). The ledger, its record store, the git runtime
+    // (harness-runtime) and the project config runtime (lib/projects) are subsystems the group reads through: judged by
+    // the rows (answers, children, the records' and config files' bytes), not by census items.
+    files: Object.freeze(['packages/web/server/lib/evidence/routes.js', 'packages/web/server/lib/evidence/runtime.js']),
+    outsideModules: Object.freeze(['packages/web/server/lib/projects/project-id.js']),
+    prepare: async () => { evidenceComposition ??= await import('./evidence-composition.mjs'); },
+    dependencies: ({ dataRoot }) => {
+      if (!evidenceComposition) throw new Error('groups: the evidence group\'s dependencies need its prepare() first');
+      return evidenceComposition.evidenceDependencies({ dataRoot });
+    },
+    // The group slot of application.js (group-window.mjs slottedEntries): the registrar's own call.
+    slot: 'registerEvidenceRoutes',
+    slotReason: 'the group slot: application.js calls the registrar itself once the harness initialization has settled (evidence-composition.mjs)',
+    parameterValues: Object.freeze({ sessionID: 'ses_evidence1', checkpointID: 'ev_harness1' }),
+    handlerFactories: Object.freeze([]),
+    declaredBackground: Object.freeze([]),
+    rust: Object.freeze({
+      crate: 'devryan-route-evidence',
+      dir: 'route-evidence',
+      inputs: Object.freeze([
+        'packages/native/crates/route-project-icons',
         'packages/native/crates/route-pwa-static',
         'packages/native/crates/route-image-assets',
         'packages/native/crates/route-plans',

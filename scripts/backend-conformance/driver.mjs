@@ -42,6 +42,7 @@ import { forgetRecord, keepRecord, killRecorded, processFacts, recordFor } from 
 import { openExchange, sseItems } from './http-exchange.mjs';
 import { readRecords } from './arms.mjs';
 import { createObservation } from './observe.mjs';
+import { startOfTap } from './child-view.mjs';
 import { sharedRecord } from './shared.mjs';
 import { pauseFor } from './pause.mjs';
 import { ENVELOPE_FIELDS, envelopeProblems, exchangeKind, stackPage } from './exchange-reading.mjs';
@@ -197,6 +198,8 @@ async function startArm(ctx, result) {
   }
   live.groups.set(proc.pgid, ctx.label);
   ctx.proc = proc;
+  // BH18: a candidate's children are told apart from its own working directory and environment (observe.mjs).
+  if (proc.launch) ctx.observation?.setLaunch?.(proc.launch);
   ctx.processes.push({ pid: proc.pid, pgid: proc.pgid, listen: proc.listen });
   // Before the arm can be frozen: its group recorded in the run and held by the keeper (arm-groups.mjs).
   trace(ctx, 'keep');
@@ -469,6 +472,32 @@ function tapChecks(ctx, result, armSeq, spec, recordsNow) {
 export { ENVELOPE_FIELDS };
 function envelopeChecks(result, armSeq, expected, spec, entry) {
   for (const text of envelopeProblems(armSeq, expected, spec.target, entry)) problem(result, 'envelope', text);
+}
+
+/**
+ * BH18: what the arm did while it started, before its first request (a server that initializes the group's state at
+ * start, such as the evidence ledger's prune): on a tapped arm the tap's unattributed effects of the start
+ * (child-view.mjs startOfTap; any other mark a tap-marks problem of the start), on a candidate its effects seen from
+ * outside since it was launched. Kept as `result.startEffects` and compared by rule effects (compare.mjs, the row
+ * `<scenario>/recording` for the first start, the restart step's row for a restart).
+ */
+function startEffects(ctx, result, snapshot) {
+  if (ctx.arm.capabilities.tap) {
+    const records = ctx.arm.records();
+    const { effects, marks } = startOfTap(records.slice(ctx.tapSeen ?? 0));
+    ctx.tapSeen = records.length;
+    for (const text of marks) problem(result, 'tap-marks', text);
+    result.startEffects = effects;
+    return;
+  }
+  const effects = observedEffects(ctx, snapshot ? [snapshot] : []);
+  if (!effects) return;
+  if (effects.lateEvents.length) problem(result, 'late-effect', `hub events at the start, before any exchange: ${effects.lateEvents.map((item) => JSON.stringify(item).slice(0, 200)).join('; ')}`);
+  // A child the start ran is a start effect once it has ended; one of the arm's group still running when the start was
+  // frozen is work the start left going, as a step's would be after its quiescence claim.
+  const running = snapshot?.groupOthers ?? [];
+  if (running.length) problem(result, 'late-effect', `processes of the arm's group still running when its start was frozen: ${running.map((item) => `${item.pid} ${item.command}`.slice(0, 200)).join('; ')}`);
+  result.startEffects = { seenBy: effects.seenBy, events: effects.events, outbound: effects.outbound, children: effects.children };
 }
 
 /** Tap records that must never pass silently (late, unattributed, problem, a blind mark after the exchange), new since the last look. */
@@ -909,6 +938,7 @@ export async function runScenario({ scenario, arm, run, label, limits = DRIVER_L
     const started = await startArm(ctx, setup);
     if (started) {
       recording.start = await frozenSnapshot(ctx, setup, 'start');
+      startEffects(ctx, setup, recording.start);
       ctx.last = { result: setup, snapshot: recording.start, armSeq: null };
     }
     // Every step gets a record (and so a row), also when the arm never started or died before it.
@@ -979,7 +1009,7 @@ async function runStep(ctx, result, entry) {
   else if (entry.kind === 'kill-after') await killAfterStep(ctx, result, entry);
   else if (entry.kind === 'restart') {
     await stopArm(ctx, result, { kill: ctx.dead });
-    if (await startArm(ctx, result)) { result.tree = await frozenSnapshot(ctx, result, 'started'); ctx.last = { result, snapshot: result.tree, armSeq: null }; }
+    if (await startArm(ctx, result)) { result.tree = await frozenSnapshot(ctx, result, 'started'); startEffects(ctx, result, result.tree); ctx.last = { result, snapshot: result.tree, armSeq: null }; }
   } else if (entry.kind === 'external') await externalStep(ctx, result, entry);
   else if (entry.kind === 'snapshot') { result.tree = await frozenSnapshot(ctx, result, 'snapshot'); if (result.tree) ctx.last = { result, snapshot: result.tree, armSeq: null }; }
   else if (entry.kind === 'quiesce') await quiesceStep(ctx, result);

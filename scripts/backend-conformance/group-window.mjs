@@ -28,13 +28,20 @@ export const probesOf = (group, groupRoutes, values, concrete) => [
  * class, step and reason; `before(routes)` is the reason of a not-applicable statement before the group. The slot's
  * statement becomes the group step; the feature routes call (the other groups' slot) and every layer after it but
  * before the slot become not applicable before the group (the reach check proves it); statements that touch no
- * request keep their class. Throws when no statement calls the slot.
+ * request keep their class. Throws when no statement calls the slot. A slot before the feature routes (BH18: a registrar
+ * application.js calls itself) makes the feature routes call not applicable after the group (`after`, its reason);
+ * `slotReason` is the slot statement's reason.
  */
-export function slottedEntries(entries, slot, { make, before }) {
+export function slottedEntries(entries, slot, { make, before, after = null, slotReason = 'the group slot: the startup pipeline, whose span up to the group\'s own call is the second table' }) {
   const at = entries.findIndex((item) => item.text.includes(`${slot}(`));
   if (at < 0) throw new Error(`composition: no statement of application.js calls the slot ${slot}`);
   return entries.map((item, index) => {
-    if (index === at) return make('composed', 'group', item, 'the group slot: the startup pipeline, whose span up to the group\'s own call is the second table');
+    if (index === at) return make('composed', 'group', item, slotReason);
+    // BH18: a slot before the feature routes (a registrar application.js calls itself): the feature routes come after it.
+    if (item.class === 'composed' && item.step === 'group' && index > at) {
+      if (after === null) throw new Error(`composition: the slot ${slot} comes before the feature routes, and no reason for a statement after the group was given`);
+      return make('not-applicable', null, item, after);
+    }
     if (item.class === 'composed' && item.step === 'group') return make('not-applicable', null, item, before('the feature routes'));
     if (index < at && item.class === 'not-applicable' && item.reason.startsWith('registered after the group')) return make('not-applicable', null, item, before('its preview routes'));
     if (index < at && item.class === 'no-request' && item.reason.includes('after the group')) return make('no-request', null, item, item.reason.replace('after the group', 'before the group'));

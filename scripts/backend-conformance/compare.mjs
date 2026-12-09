@@ -30,7 +30,7 @@ import { canonicalOrder, scriptedView } from './scripted-stub.mjs';
 export const RULES = Object.freeze({
   supplied: 'S: a supplied value (a root: the data root, HOME; a listen or stub port) is replaced by the other arm\'s value of the same name, in each spelling (as given, canonical, the firmlink alias /var for /private/var, URL-encoded), only where it stands as a whole path (or a whole port after a colon); a value that merely contains a root as text, or a path outside every supplied root, is compared as it is',
   paired: 'P: an identifier at a place the group declares is paired with the value the other arm put at the same place (same JSON path), one to one; a conflict is a difference; a value only one side has is never paired; a pair seen only once is reported',
-  temporary: 'T: a temporary file name the group declares (<file>.tmp-<pid>-<UUID v4>, the form of a per-save temporary file) is written, in each arm, as its file, {pid} when the number is the pid of one of that arm\'s processes (otherwise the number stays), and its random part\'s rank among that arm\'s own, in the order they first appear (steps in order: each step\'s answers, then its trees\' paths); wherever it stands (bodies, file bytes, paths); a name not of that form is compared as it is',
+  temporary: 'T: a temporary file name the group declares (<file>.tmp-<pid>-<UUID v4>, the form of a per-save temporary file) is written, in each arm, as its file, {pid} when the number is the pid of one of that arm\'s processes (otherwise the number stays), and its random part\'s rank among that arm\'s own, in the order they first appear (steps in order: each step\'s answers, then its trees\' paths); wherever it stands (bodies, file bytes, paths); a quarantined file the group declares (<name>.<ms>.<32 hex><suffix>) likewise, as <name>.{ms}.{tmp <rank>}<suffix> (its time not held to a window); a name not of that form is compared as it is',
   'time-window': 'W: a time at a key the group declares (a number of milliseconds, or a Date#toISOString text), a file\'s mtime and the Date header must fall in the window the harness observed (the exchange\'s, or between two snapshots); times are compared as their window and rank (order and equality within one record); a time outside every window is compared as it is',
   etag: 'ETag is compared exactly (a contract: clients send it back); over a body holding a supplied value or a rule W time (its bytes differ by arm) it must be, on each side, Express\'s weak ETag of that side\'s own body, which the reference\'s value is checked to be (otherwise inconclusive)',
   inode: 'a file is compared as replaced or rewritten in place (descriptors the driver held across the exchange), with its type, mode, bytes and link target; inode numbers and timestamps are never compared as values',
@@ -43,7 +43,7 @@ export const RULES = Object.freeze({
   'edge-files': 'files the reference\'s edge writes are left out of tree comparisons: the ones it rewrites at every start (marked edge in the snapshot) and the ones it writes once at the first start (checked unchanged in every later snapshot); a candidate that has one fails',
   concurrency: 'a concurrent step\'s result must equal one of the outcomes the reference gives when the same requests run one after another (every order): its members\' answers and the tree',
   stream: 'stream items are compared item by item, their count, and how the stream ended',
-  effects: 'hub events, outbound calls and child processes are compared in order, field by field; requests to a scripted stub are compared by rule scripted instead of as outbound calls',
+  effects: 'hub events, outbound calls and child processes are compared in order, field by field (the children of an exchange that ran children at once, matched to the reference\'s in any order); a child seen from outside by its program name, arguments, physical working directory, environment change and kind of stdin; what an arm did while it started, before its first request, compared the same way as start.<kind> (on the recording\'s row, or a restart step\'s); requests to a scripted stub are compared by rule scripted instead of as outbound calls',
   scripted: 'requests to a scripted stub (scripted-stub.mjs) are compared per step and per stub in arrival order, each maximal run of requests whose script entries share a declared phase (requests the reference makes concurrently) ordered by entry and use; each request by its script entry, method, path, query (as a multiset), the caller\'s headers (the HTTP client\'s transport headers apart) and body bytes',
   diagnostic: 'D: in a hub event on the declared diagnostic channel, a duration at a declared key must be a number from 0 to the length of the exchange\'s window on that arm plus 2 ms (Date.now and performance.now each round to the millisecond) and is compared as <ms in window>; the declared elapsed key must not decrease within an exchange; a random identifier at a declared key must be a UUID v4 and is compared as its rank of first appearance in the arm\'s recording (paired one to one by that order); anything else is compared as it is',
   request: 'the request a candidate was given must be the request the reference\'s group received (method, URL, headers, body bytes)',
@@ -248,15 +248,27 @@ const latin1Of = (base64) => (typeof base64 === 'string' ? Buffer.from(base64, '
  * `<file>.tmp-<pid>-<UUID v4>` and renames it over `<file>`). Each random part gets its rank in the order it
  * first appears in the recording (the start tree, then each step: its answers' bodies, then its trees' paths;
  * then the exit tree); `apply(buffer)` and `applyText(text)` write every such name as
- * `<file>.tmp-{pid}-{tmp <rank>}`, the pid kept as a number when it is no process of this recording's.
+ * `<file>.tmp-{pid}-{tmp <rank>}`, the pid kept as a number when it is no process of this recording's. BH18:
+ * `{ quarantine: <suffix> }` declares a file moved aside as `<name>.<ms>.<32 hex><suffix>` (the record
+ * store's quarantine moves `<name>.json` to `quarantine/<name>.<ms>.<32 hex>.corrupt`), written
+ * `<name>.{ms}.{tmp <rank>}<suffix>`: the time when it was moved is not held to a window (it is moved at the start,
+ * before any exchange).
  */
 export function createTemporaryNames({ names = [], recording = null } = {}) {
   const none = { apply: (buffer) => buffer, applyText: (text) => text, changes: () => false, size: 0 };
   if (!names.length) return none;
   const pids = new Set((recording?.processes ?? []).map((entry) => String(entry.pid)));
-  const pattern = new RegExp(`(${names.map((entry) => escapeRegExp(entry.file)).join('|')})\\.tmp-([0-9]+)-(${UUID_V4})`, 'g');
+  const files = names.filter((entry) => typeof entry.file === 'string');
+  // BH18: a quarantined file (`{ quarantine: <suffix> }`): `<name>.<ms>.<32 hex><suffix>`, its time and random part labelled.
+  const quarantined = names.filter((entry) => typeof entry.quarantine === 'string');
+  const pattern = files.length ? new RegExp(`(${files.map((entry) => escapeRegExp(entry.file)).join('|')})\\.tmp-([0-9]+)-(${UUID_V4})`, 'g') : null;
+  const quarantine = quarantined.length ? new RegExp(`([A-Za-z0-9._:-]+)\\.([0-9]+)\\.([0-9a-f]{32})(${quarantined.map((entry) => escapeRegExp(entry.quarantine)).join('|')})`, 'g') : null;
   const ranks = new Map();
-  const see = (text) => { if (!text) return; for (const match of text.matchAll(pattern)) if (!ranks.has(match[3])) ranks.set(match[3], ranks.size + 1); };
+  const see = (text) => {
+    if (!text) return;
+    if (pattern) for (const match of text.matchAll(pattern)) if (!ranks.has(match[3])) ranks.set(match[3], ranks.size + 1);
+    if (quarantine) for (const match of text.matchAll(quarantine)) if (!ranks.has(match[3])) ranks.set(match[3], ranks.size + 1);
+  };
   const seeTree = (tree) => { for (const name of flatTree(tree).entries.keys()) see(name); };
   if (recording) {
     seeTree(recording.start);
@@ -266,7 +278,10 @@ export function createTemporaryNames({ names = [], recording = null } = {}) {
     }
     seeTree(recording.exitTree);
   }
-  const label = (text) => text.replace(pattern, (_whole, file, pid, random) => `${file}.tmp-${pids.has(pid) ? '{pid}' : pid}-{tmp ${ranks.get(random) ?? '?'}}`);
+  const label = (text) => {
+    const named = pattern ? text.replace(pattern, (_whole, file, pid, random) => `${file}.tmp-${pids.has(pid) ? '{pid}' : pid}-{tmp ${ranks.get(random) ?? '?'}}`) : text;
+    return quarantine ? named.replace(quarantine, (_whole, file, _ms, random, suffix) => `${file}.{ms}.{tmp ${ranks.get(random) ?? '?'}}${suffix}`) : named;
+  };
   const applyText = (text) => (typeof text === 'string' && text.length ? label(text) : text);
   const apply = (buffer) => {
     if (!buffer?.length) return buffer;
@@ -617,15 +632,45 @@ const bodyBytes = (body) => (Array.isArray(body) ? Buffer.concat(body.map((chunk
 const baseName = (file) => String(file ?? '').split('/').pop();
 /** A child's arguments without its own name (Node's spawn options carry argv[0], a shim's "$@" does not). */
 const argsOf = (effect) => { const args = effect.args ?? []; return args.length && baseName(args[0]) === baseName(effect.file) && effect.argvHasName !== false ? args.slice(1) : args; };
+/** Variables the PATH shim's own shell sets (observe.mjs SHELL_VARIABLES): left out of a child's environment on both sides. */
+const SHELL_VARIABLES = new Set(['PWD', 'OLDPWD', 'SHLVL', '_']);
+/** A child's environment change without the shell's own variables: `{ set, unset }` (inherited: no change). */
+const environmentView = (env) => (env && !env.inherited
+  ? { set: Object.fromEntries(Object.entries(env.set ?? {}).filter(([key]) => !SHELL_VARIABLES.has(key)).sort(([a], [b]) => (a < b ? -1 : a > b ? 1 : 0))), unset: (env.unset ?? []).filter((key) => !SHELL_VARIABLES.has(key)) }
+  : { set: {}, unset: [] });
+/** What a child's PATH shim saw beyond its name and arguments (`sees`, BH18): the working directory, the environment, what stdin is. */
+const seesOf = (effect) => new Set(effect?.sees ?? []);
 /**
  * What an observation from outside can see of an effect (the candidate's PATH shim, its stubs, the
  * process-group look; `seenBy` on the candidate's effect): a child's program name and arguments, an
- * outbound call's method, host:port/path and body bytes. Headers, the environment and stdin are not seen
- * there; when the reference's effect has them they are said to be not compared (inconclusive).
+ * outbound call's method, host:port/path and body bytes. A PATH shim also sees (`sees`, BH18) a child's
+ * physical working directory (null: the arm's own), what changed in its environment (each value as its
+ * digest) and what its stdin is; `seen` is the candidate's effect, whose `sees` says which of those the
+ * reference's is held to. Headers, stdin's bytes, and what the observing side does not see are said to be
+ * not compared (inconclusive) when the reference's effect has them.
  */
-function outsideView(kind, effect) {
-  if (kind === 'children') return { name: baseName(effect.file), args: argsOf(effect) };
+function outsideView(kind, effect, seen = effect) {
+  if (kind === 'children') {
+    const sees = seesOf(seen);
+    const own = effect === seen;
+    return {
+      name: baseName(effect.file), args: argsOf(effect),
+      ...(sees.has('cwd') ? { cwd: own ? effect.cwd ?? null : (effect.cwd ? effect.cwdReal ?? effect.cwd : null) } : {}),
+      ...(sees.has('stdin') ? { stdin: own ? effect.stdinKind ?? null : effect.stdinKind ?? 'pipe' } : {}),
+      ...(sees.has('env') ? { env: environmentView(effect.env) } : {}),
+    };
+  }
   return { method: effect.method, target: targetOf(effect), body: bodyBytes(effect.body) };
+}
+/** What of the reference's child the outside view `seen` cannot compare, or null. */
+function unseenOfChild(reference, seen) {
+  const sees = seesOf(seen);
+  const missing = [];
+  if (reference.cwd && !sees.has('cwd')) missing.push('the working directory');
+  if (reference.env && !reference.env.inherited && (Object.keys(reference.env.set ?? {}).length || reference.env.unset?.length) && !sees.has('env')) missing.push('the environment');
+  if (reference.stdin?.length) missing.push('the bytes written to stdin');
+  if (reference.stdinKind === 'inherited' && sees.has('stdin')) missing.push('stdin, which is the reference\'s own');
+  return missing.length ? missing.join(', ') : null;
 }
 
 /**
@@ -641,9 +686,13 @@ function compareEffects(ctx, referenceEffects, otherEffects, windows = {}) {
   // Requests to a scripted stub are compared by rule scripted (compareScripted), on both arms from the stub's own record.
   const unscripted = (side, list) => (list ?? []).filter((effect) => !ctx.scriptedTargets[side].has(hostPortOf(effect)));
   for (const kind of ['events', 'outbound', 'children']) {
-    const left = kind === 'outbound' ? unscripted('reference', referenceEffects?.outbound) : kind === 'events' ? diagnosticView(ctx, 'reference', referenceEffects?.events ?? [], windows.reference) : referenceEffects?.[kind] ?? [];
+    const all = kind === 'outbound' ? unscripted('reference', referenceEffects?.outbound) : kind === 'events' ? diagnosticView(ctx, 'reference', referenceEffects?.events ?? [], windows.reference) : referenceEffects?.[kind] ?? [];
+    // BH18: a reference child that never ran (its spawn failed: a working directory that is missing or not a folder)
+    // was no process, so there is nothing of it to see from outside; its failure is in the answer, compared as such.
+    const left = kind === 'children' && Array.isArray(otherEffects?.seenBy) ? all.filter((effect) => !neverRan(effect)) : all;
+    if (left.length < all.length) ctx.note(`${all.length - left.length} reference ${kind} never ran (the spawn failed), which a view from outside cannot see: not compared`);
     const canCause = (ctx.declarations.effects ?? []).includes(kind);
-    const right = kind === 'outbound' && otherEffects?.outbound ? unscripted('other', otherEffects.outbound) : kind === 'events' && otherEffects?.events ? diagnosticView(ctx, 'other', otherEffects.events, windows.other) : otherEffects?.[kind];
+    const right = kind === 'outbound' && otherEffects?.outbound ? unscripted('other', otherEffects.outbound) : kind === 'events' && otherEffects?.events ? diagnosticView(ctx, 'other', otherEffects.events, windows.other) : kind === 'children' ? childrenInOrder(ctx, left, otherEffects?.[kind]) : otherEffects?.[kind];
     if (right === undefined || right === null) {
       if (left.length) ctx.unsure(kind, `the reference made ${left.length} ${kind}; the ${ctx.mode === 'candidate' ? 'candidate' : 'other'} arm's ${kind} are not observed`);
       else if (canCause) ctx.unsure(kind, `the group can cause ${kind} and the other arm's are not observed`);
@@ -656,12 +705,62 @@ function compareEffects(ctx, referenceEffects, otherEffects, windows = {}) {
         : { file: effect.file, args: effect.args, cwd: effect.cwd, env: effect.env ?? effect.environment ?? null, stdin: effect.stdin ?? null });
     for (let index = 0; index < Math.min(left.length, right.length); index += 1) {
       const outside = Boolean(right[index].seenBy) && kind !== 'events';
-      const a = JSON.parse(ctx.substitution.applyText(JSON.stringify(outside ? outsideView(kind, left[index]) : view(left[index]))));
+      const referenceView = outside ? outsideView(kind, left[index], right[index]) : view(left[index]);
+      // A reference child's stdin of its own host is not the candidate's: not held to it (unsure below).
+      if (outside && kind === 'children' && left[index].stdinKind === 'inherited' && 'stdin' in referenceView) referenceView.stdin = right[index].stdinKind ?? null;
+      const a = JSON.parse(ctx.substitution.applyText(JSON.stringify(referenceView)));
       const found = deepDifference(a, outside ? outsideView(kind, right[index]) : view(right[index]));
       if (found) ctx.differ(`${kind}[${index}]`, found.where, 'effects', found.reference, found.candidate);
-      if (outside && ((kind === 'outbound' && left[index].headers?.length) || (kind === 'children' && (left[index].cwd || (left[index].env && Object.keys(left[index].env).length) || left[index].stdin?.length)))) ctx.unsure(`${kind}[${index}]`, `seen by the candidate's ${right[index].seenBy}, which does not see ${kind === 'outbound' ? 'request headers' : 'the working directory, the environment or stdin'}; the reference's are not compared`);
+      if (outside && kind === 'outbound' && left[index].headers?.length) ctx.unsure(`${kind}[${index}]`, `seen by the candidate's ${right[index].seenBy}, which does not see request headers; the reference's are not compared`);
+      const unseen = outside && kind === 'children' ? unseenOfChild(left[index], right[index]) : null;
+      if (unseen) ctx.unsure(`${kind}[${index}]`, `seen by the candidate's ${right[index].seenBy}, which does not see ${unseen}; the reference's are not compared`);
     }
   }
+}
+
+/** A tap child whose spawn failed: Node threw (`error`), or libuv reported it through the exit (a negative code). */
+const neverRan = (effect) => (typeof effect?.error === 'string' && effect.error !== '') || (Number.isInteger(effect?.exit?.code) && effect.exit.code < 0);
+
+/**
+ * BH18: the other arm's children in the reference's order where that order is not theirs. When a reference child of
+ * the exchange started while another of its children still ran (`alongside` > 0, tap.mjs), the exchange ran children
+ * at once, and which of them starts first, and so which runs after which once each finishes, is the timing's, not the
+ * group's: the other arm's children are then matched to the reference's by what is compared of them, each to the first
+ * equal one not yet taken, and the rest keep their order (their count and every unmatched one still differ). An
+ * exchange whose children each ran alone is compared in order.
+ */
+function childrenInOrder(ctx, left, right) {
+  if (!left.some((effect) => (effect.alongside ?? 0) > 0) || !Array.isArray(right)) return right;
+  const tapView = (effect) => ({ file: effect.file, args: effect.args, cwd: effect.cwd, env: effect.env ?? null, stdin: effect.stdin ?? null });
+  const theirs = (effect) => JSON.stringify(effect.seenBy ? outsideView('children', effect) : tapView(effect));
+  const ours = (effect, seen) => ctx.substitution.applyText(JSON.stringify(seen?.seenBy ? outsideView('children', effect, seen) : tapView(effect)));
+  const taken = new Set();
+  const placed = [];
+  for (const [index, effect] of left.entries()) {
+    const at = right.findIndex((candidate, position) => !taken.has(position) && theirs(candidate) === ours(effect, candidate));
+    if (at >= 0) { taken.add(at); placed[index] = right[at]; }
+  }
+  const rest = right.filter((_, position) => !taken.has(position));
+  const out = [];
+  for (let index = 0; index < Math.max(left.length, right.length); index += 1) {
+    const next = placed[index] ?? rest.shift();
+    if (next) out.push(next);
+  }
+  return [...out, ...rest];
+}
+
+/**
+ * BH18: what each arm did while it started (driver.mjs startEffects: the tap's unattributed effects of the start, a
+ * candidate's seen from outside), by rule effects, each component named `start.<kind>`. A side recorded without them
+ * (an arm that did not start) is compared only when the other has them: a candidate's that are missing are never
+ * taken as none (compareEffects).
+ */
+function compareStartEffects(ctx, referenceStep, otherStep) {
+  const a = referenceStep?.startEffects;
+  const b = otherStep?.startEffects;
+  if (a === undefined && b === undefined) return;
+  const named = { ...ctx, differ: (component, ...rest) => ctx.differ(`start.${component}`, ...rest), unsure: (component, ...rest) => ctx.unsure(`start.${component}`, ...rest) };
+  compareEffects(named, a ?? null, b ?? null);
 }
 
 /** host:port of an outbound effect (a tap's fetch or http.request, a stub's record). */
@@ -1074,6 +1173,7 @@ function compareStep(ctx, referenceStep, otherStep) {
     const unsent = (step) => (step.exchanges ?? []).length > 0 && step.exchanges.every((record) => record.notSent !== undefined);
     if (!unsent(referenceStep) && !unsent(otherStep)) for (const moment of new Set([...left.keys(), ...right.keys()])) compareTrees(ctx, moment, left.get(moment) ?? null, right.get(moment) ?? null);
   }
+  if (referenceStep.kind === 'restart') compareStartEffects(ctx, referenceStep, otherStep);
   if (referenceStep.kind.startsWith('stream-')) compareStreams(ctx, referenceStep, otherStep);
   const unsentStep = (step) => (step.exchanges ?? []).length > 0 && step.exchanges.every((record) => record.notSent !== undefined);
   if (!unsentStep(referenceStep) && !unsentStep(otherStep)) compareScripted(ctx, referenceStep, otherStep);
@@ -1097,6 +1197,7 @@ export function compareRecordings({ reference, other, mode, declarations = {}, d
   const valuesDiffer = deepDifference(scenarioValues(reference), scenarioValues(other));
   if (valuesDiffer) ctx.differ('values', valuesDiffer.where, 'supplied', valuesDiffer.reference, valuesDiffer.candidate);
   compareTrees(ctx, 'start', reference.start ?? null, other.start ?? null);
+  compareStartEffects(ctx, reference.setup, other.setup);
   const otherSteps = new Map((other.steps ?? []).map((step) => [step.id, step]));
   const referenceIds = (reference.steps ?? []).map((step) => step.id);
   if (!isDeepStrictEqual(referenceIds, (other.steps ?? []).map((step) => step.id))) ctx.differ('steps', 'ids', 'steps', referenceIds.join(','), (other.steps ?? []).map((step) => step.id).join(','));

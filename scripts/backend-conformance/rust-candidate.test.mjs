@@ -28,7 +28,7 @@ describe('the Rust candidate on the command line', () => {
     assert.match(parseArguments(['--group=magic-prompts', '--candidate=go']).error, /unknown candidate go/);
     assert.match(parseArguments(['--group=magic-prompts', '--candidate=rust', '--candidate=rust']).error, /given twice/);
     assert.deepEqual(Object.keys(CANDIDATE_COMMANDS['magic-prompts']), [...CANDIDATES['magic-prompts']]);
-    assert.deepEqual(RUST_GROUPS, ['magic-prompts', 'session-folders', 'plans', 'global-agents-md', 'themes', 'image-assets', 'pwa-static', 'project-icons']);
+    assert.deepEqual(RUST_GROUPS, ['magic-prompts', 'session-folders', 'plans', 'global-agents-md', 'themes', 'image-assets', 'pwa-static', 'project-icons', 'evidence']);
     for (const group of RUST_GROUPS) assert.deepEqual(Object.keys(CANDIDATE_COMMANDS[group]), [...CANDIDATES[group]]);
     assert.equal(parseArguments(['--group=session-folders', '--candidate=rust']).options.candidate, 'rust');
   });
@@ -73,7 +73,8 @@ describe('the Rust plants', () => {
         if (plant.expect === 'caught') assert.ok(plant.fault || (plant.component && plant.rule), `${plant.id} names what catches it`);
         else assert.ok(plant.why, `${plant.id} says why it escapes`);
         if (plant.step) {
-          const ids = scenario.steps(createSuppliedValues(scenario.id)).map((step) => step.id);
+          // As the driver calls it: the values and the shared folder (a stand-in path; step ids do not depend on it).
+          const ids = scenario.steps(createSuppliedValues(scenario.id), { shared: '/shared' }).map((step) => step.id);
           assert.ok(ids.includes(plant.step), `${plant.id}: step ${plant.step} of ${plant.scenario}`);
         }
       }
