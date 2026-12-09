@@ -23,13 +23,13 @@ const TOY_ENGINE = ['toy-clock.mjs', 'toy-flow.mjs', 'toy-gate.mjs', 'toy-guard.
 // What the toy recordings pass through (toy-host, toy-sched, toy-fixtures, the two no-frame calls): any change is a change of the caller rule.
 // Package C34: the timer toy sched's later sets from a pass-through call fires as part of that call, so its applyEvent call
 // and its port use are counted inside a pass-through call.
-export const TOY_PASSED = Object.freeze({ calls: 14, nested: 2, noFrame: 2, ports: 3, portsNested: 2 });
+export const TOY_PASSED = Object.freeze({ calls: 15, nested: 2, noFrame: 2, ports: 3, portsNested: 2 });
 
 /** The exports the toy census judges per family (census.mjs censusItems, written into a recording's manifest): a change is a change of the census. */
 export const TOY_ITEM_EXPORTS = Object.freeze({
   'toy-reducer': ['applyEvent', 'createState'], 'toy-timers': ['createDebouncer'], 'toy-transport': ['connect'], 'toy-flow': ['createFlow'], 'toy-guard': ['deferred', 'guard'],
   'toy-gate': ['arm', 'ask', 'drainOpen', 'eager', 'eagerLater', 'frozenControls', 'items', 'meter', 'nested', 'poke', 'promiseLike', 'signal', 'signalResolvers', 'start', 'subscribe', 'wait', 'waitDeep', 'waitLong', 'waitOn', 'waitResolvers'],
-  'toy-clock': ['later', 'online', 'ping', 'readClock', 'roll'], 'toy-sched': ['after', 'later', 'seed', 'sinkLater', 'sinkTo', 'sinkWriter', 'visit', 'whenSettled', 'withCallback'],
+  'toy-clock': ['later', 'online', 'ping', 'readClock', 'roll'], 'toy-sched': ['after', 'later', 'seed', 'sinkLater', 'sinkTo', 'sinkWriter', 'soon', 'visit', 'whenSettled', 'withCallback'],
 });
 
 const clone = (recording) => ({ ...recording, incomplete: [...recording.incomplete], containers: recording.containers.map((container) => ({ ...container })) });
@@ -110,7 +110,7 @@ export const FAMILY_CHECKS = Object.freeze([
     void dir;
     const last = lines.at(-1) ?? '';
     const totals = `passed through ${TOY_PASSED.calls} calls (${TOY_PASSED.nested} inside pass-through calls, ${TOY_PASSED.noFrame} with no frame) and ${TOY_PASSED.ports} port uses (${TOY_PASSED.portsNested} inside pass-through calls)`;
-    return code === EXIT.pass && last.includes(totals) && lines.some((line) => line.startsWith(`passed-through caller ${TOY_PREFIX}toy-host.mjs: 8 calls, 1 port uses`))
+    return code === EXIT.pass && last.includes(totals) && lines.some((line) => line.startsWith(`passed-through caller ${TOY_PREFIX}toy-host.mjs: 9 calls, 1 port uses`))
       && lines.some((line) => line === 'passed through, toy-reducer: applyEvent 7, createState 1') && lines.some((line) => line.startsWith('passed-through caller <no frame>: 2 calls'));
   }],
   ['family-exit-precedence', async ({ recordings, dir }) => {

@@ -36,6 +36,13 @@ export function later(draft) {
   return 'scheduled';
 }
 
+// A promise job a call that is passed through queues (package C19, kept by C34): it inherits the call's store, no
+// longer active, so the port it uses there flags this family `outside-chain` (toy-unrecordable.toy.mjs).
+export function soon(draft) {
+  Promise.resolve().then(() => { const noted = log('soon', 'queued'); draft.noted = noted; });
+  return 'queued';
+}
+
 // Another family's entry and a port, used inside this family's own code: when the call is passed through,
 // both are counted as made inside a pass-through call.
 export function seed(draft) {

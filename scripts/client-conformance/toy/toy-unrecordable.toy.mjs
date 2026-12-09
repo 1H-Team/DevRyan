@@ -10,7 +10,7 @@ import { expect, test } from 'bun:test';
 import { online, ping } from './toy-clock.mjs';
 import { frozenControls, gateState, nested, signal, start, wait, waitLong, waitOn } from './toy-gate.mjs';
 import { deferred } from './toy-guard.mjs';
-import { hostLater } from './toy-host.mjs';
+import { hostLater, hostSoon } from './toy-host.mjs';
 import { log } from './toy-log.mjs';
 import { applyEvent, createState } from './toy-reducer.mjs';
 
@@ -154,6 +154,14 @@ test('engine code a passed-through call puts on a timer runs as part of that cal
   hostLater(draft);
   await new Promise((resolve) => { setTimeout(resolve, 5); });
   expect(draft.order).toEqual(['later']);
+});
+
+test('a port a passed-through call\'s promise job uses flags its family outside-chain', async () => {
+  const draft = createState();
+  hostSoon(draft);
+  await Promise.resolve();
+  await Promise.resolve();
+  expect(typeof draft.noted).toBe('string');
 });
 
 test('an entry the test hands to a promise has no frame, so its case is flagged', async () => {

@@ -169,6 +169,7 @@ const realSetSystemTime = bunTest.setSystemTime;
 // The platform's own transports, as the process started (a test's fake replaces them).
 const NATIVE_TRANSPORT = { fetch: globalThis.fetch, WebSocket: globalThis.WebSocket, EventSource: globalThis.EventSource };
 const realIsFakeTimers = bunTest.jest?.isFakeTimers;
+const peekStatus = Bun.peek.status;
 const isFakeTimers = typeof realIsFakeTimers === 'function' ? () => apply(realIsFakeTimers, bunTest.jest, []) : () => false;
 
 /** The globals whose reads by engine code are inputs (package C0f): the transports and the DOM objects a test may install. */
@@ -542,11 +543,15 @@ function openStep(family, input, opener = storeNow(), owner = current) {
   }
   // A settle of a call an earlier delivery made (no immediate answer: a test or a stub released it in this drain), opened
   // before answers still pending from calls made in this drain (package C32): those answers are no immediate answers.
-  // So is any other input a replay delivers once the step before has run out (package C34: the test's own call, which
-  // aborts a send whose stubbed answer then settles, or after which the test resolves the answer itself): an answer
-  // given at its generation would come before that input.
+  // So is an answer whose port promise has not settled when any other input a replay delivers once the step before has
+  // run out opens (package C34: the test's own call, which aborts a send whose stubbed answer then settles, or after
+  // which the test resolves the answer itself): given at its generation, it would come before the input that released
+  // it. One that had settled (a fake's async answer whose reaction is still queued) is given where it was.
   if (step.input.immediate === undefined && step.input.during === undefined && step.input.together !== true) {
-    for (const probe of pendingProbes) if (probe.drain === drain && !probe.opened && probe.family === family && probe.case === owner) probe.overtaken = true;
+    const settle = step.input.kind === 'settle';
+    for (const probe of pendingProbes) {
+      if (probe.drain === drain && !probe.opened && probe.family === family && probe.case === owner && (settle || peekStatus(probe.promise) === 'pending')) probe.overtaken = true;
+    }
   }
   const marker = { ran: false };
   enqueue(() => { marker.ran = true; });
@@ -1594,7 +1599,7 @@ function portFunction(name, target, { thisArg, wrapAnswers = false, families = n
       // is then given by a replay at that generation, through the same promises (the port's own, then the wrapped one).
       // The marker chain runs one generation past the cap, so a port promise its first reaction sees settled at the cap
       // is told from one that settled later in the same drain (`expired`, C0f fix round); one settled in a later drain is neither.
-      const probe = { generations: 0, raw: null, expired: false, drain, family: store.family, case: store.case, opened: false, overtaken: false, callStep: store.step };
+      const probe = { generations: 0, raw: null, expired: false, drain, family: store.family, case: store.case, opened: false, overtaken: false, callStep: store.step, promise: result };
       pendingProbes = arrayFilter(pendingProbes, (item) => item.drain === drain && !item.opened);
       pendingProbes.push(probe);
       const sawRaw = () => {

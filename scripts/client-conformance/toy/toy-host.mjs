@@ -5,7 +5,7 @@
 // Product code never imports it.
 import { log } from './toy-log.mjs';
 import { applyEvent } from './toy-reducer.mjs';
-import { after, later, seed, sinkLater, sinkWriter, visit, whenSettled } from './toy-sched.mjs';
+import { after, later, seed, soon, sinkLater, sinkWriter, visit, whenSettled } from './toy-sched.mjs';
 
 // Not a tail call: Bun's transpiler may turn `const x = f(); return x` into
 // `return f()`, and a proper tail call removes this frame, so the call would
@@ -45,6 +45,10 @@ export function hostVisit(list, callback) {
 export function hostLater(draft) {
   const scheduled = later(draft);
   return scheduled.length;
+}
+export function hostSoon(draft) {
+  const queued = soon(draft);
+  return queued.length;
 }
 export function hostSeed(draft) {
   const noted = seed(draft);

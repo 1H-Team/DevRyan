@@ -73,6 +73,21 @@ test('an immediate answer waits behind an earlier answer that waits behind the t
   expect(events.sort()).toEqual(['aside', 'first']);
 });
 
+// The same with the test's send made together with the loads (package C34): since C34 an answer a later input of the
+// test overtakes is no immediate answer, unless that input came together with the call before it, so this is the shape
+// in which an immediate answer still waits behind an earlier answer that waits behind the test's call.
+test('an immediate answer waits behind an earlier answer that waits behind the test\'s call made together', async () => {
+  globalThis.WebSocket = FakeSocket;
+  globalThis.fetch = (url) => hops(url.endsWith('/x') ? 3 : 6, { ok: true });
+  const events = [];
+  const connection = connect(stream, { url: 'http://toy.invalid', onEvent: (event) => { events.push(event.type); } });
+  const loading = connection.loadAside(['x', 'y']);
+  connection.send({ type: 'hello' });
+  expect(await loading).toBe(true);
+  await settleOne();
+  expect(events.sort()).toEqual(['aside', 'first']);
+});
+
 // A timer's callback begins a drain of its own (the review's S7): the test's first timer is due 20 ms after it is set,
 // its second 5 ms after it is set, 40 ms of real time later, so the first fires first in real time and, under the
 // recorder, is held until the second (due earlier on the timer clock) fired. The second's callback lets the module ask

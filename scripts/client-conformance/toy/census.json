@@ -51,6 +51,11 @@
     },
     {
       "family": "toy-sched",
+      "export": "soon",
+      "reason": "called only through toy-host (hostSoon), which passes it through: it exists to queue a promise job that uses a port from a pass-through call (toy-unrecordable.toy.mjs)"
+    },
+    {
+      "family": "toy-sched",
       "export": "later",
       "reason": "called only through toy-host (hostLater), which passes it through: it exists to put engine code on a timer from a pass-through call (toy-unrecordable.toy.mjs)"
     },

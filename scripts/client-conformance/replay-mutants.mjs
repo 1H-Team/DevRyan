@@ -49,7 +49,7 @@ export const TOY_CLOSURE_COUNTS = Object.freeze({
   // Package C34: the engine code a passed-through call puts on a timer fires as part of that call (toy-unrecordable's
   // fixture records and reproduces), and the mocked-module fixture reaches the mocked export through a kept closure
   // instead of that timer (one line, toy sched's, where the timer's case had two).
-  corpus: { cases: 146, reproduced: 78, different: 0, inconclusive: 0, unrecordable: 33, 'no-reference': 0, 'not-replayable': 35 },
+  corpus: { cases: 149, reproduced: 80, different: 0, inconclusive: 0, unrecordable: 34, 'no-reference': 0, 'not-replayable': 35 },
   // Package CH1: two store cases whose arguments hold weak collections (one at an injected port position), and the
   // two cases of the load-call toy (toy-loaded), which open the family with the port calls its module made as it loaded,
   // and a box the toy store handed out answered by a port of toy-loaded (one case of each family).

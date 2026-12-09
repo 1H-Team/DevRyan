@@ -71,6 +71,8 @@ export const TOY_UNRECORDABLE = Object.freeze({
     ['a closure kept from an earlier test calls its port in its own frame where its family has no line', 'outside-chain'],
     ['a closure kept from an earlier test whose frame a tail call removed calls a port where its families have no line', 'port-no-line'],
     ['a closure kept from an earlier test reads the clock where no family has a line', 'outside-chain'],
+    // A promise job a passed-through call queued (package C19, kept by C34): its port use flags that call's family.
+    ['a port a passed-through call\'s promise job uses flags its family outside-chain', 'outside-chain'],
     ['an entry the test hands to a promise has no frame, so its case is flagged', 'no-frame'],
     ['a test callback an entry runs, which no injected port declares, is flagged with its family\'s call inside', 'test-function'],
   ]),

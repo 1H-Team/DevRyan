@@ -924,6 +924,10 @@ export async function commandChecks({ harnessDir = HARNESS_DIR, workDir, recordi
     { file: 'scripts/client-conformance/toy/replay/toy-relay.toy.mjs', test: 'the test calls a port of the family through another name before its first step (unrecordable: port-no-line)', flag: 'port-no-line', reason: 'fixture' },
     // Package C32's fixture: a stub the test writes onto a port object through a name the file does not bind to it.
     { file: 'scripts/client-conformance/toy/replay/toy-loaded.toy.mjs', test: 'a stub written through a name the file does not bind to the client is flagged (unrecordable: port-no-line)', flag: 'port-no-line', reason: 'fixture' },
+    // Package C34's fixtures: a test spying on another family's store action, and a pass-through call through the store
+    // a family handed a port while it loaded.
+    { file: 'scripts/client-conformance/toy/replay/toy-loaded.toy.mjs', test: 'a test spying on an action of another family\'s store state flags that store, whose step would be the test\'s (unrecordable: test-function)', flag: 'test-function', reason: 'fixture' },
+    { file: 'scripts/client-conformance/toy/replay/toy-stored.toy.mjs', test: 'an action called through the store the module handed a port while it loaded is a pass-through call (unrecordable: state-moved), the relay case stays recorded', flag: 'state-moved', reason: 'fixture' },
   ] })}\n`);
   const toyContract = censusModule.loadContract(path.join(harnessDir, 'toy', 'candidate-census.json'));
   const contractFile = path.join(workDir, 'contract.json');

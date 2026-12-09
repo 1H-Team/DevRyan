@@ -32,10 +32,11 @@ import { checkVectors } from './vectors.mjs';
 // The toy corpus: its cases, the fixtures TOY_UNRECORDABLE lists and the unrecordable cases they make (one per family line).
 // Package C28: two toy-transport lines that only the test's own direct calls of the toy logger made are no more (test
 // context: their call site names the port, before the family's first step), and with them two fixtures.
-// Package C34: the passed-through timer fixture records now (no longer a fixture), and the mocked-module fixture has one line.
-const TOY_CASES = 146;
-const TOY_FIXTURES = 30;
-const TOY_UNRECORDABLE_CASES = 33;
+// Package C34: the passed-through timer fixture records now (no longer a fixture), the mocked-module fixture has one line,
+// and a passed-through call's promise job is a fixture of its own (the C0c fix B1 plant's target).
+const TOY_CASES = 149;
+const TOY_FIXTURES = 31;
+const TOY_UNRECORDABLE_CASES = 34;
 const toyFiles = () => TOY_FILES.map((name) => `scripts/client-conformance/toy/${name}`);
 // Two recordings of the toy corpus, made once and shared by the tests that judge them (corpus, census, family command).
 let shared = null;
@@ -173,8 +174,8 @@ describe('client conformance self-test', { concurrency: true }, () => {
     const toys = await passSetParity({ targets: toyFiles(), cwd: REPOSITORY_ROOT, portMap: path.join(HARNESS_DIR, 'toy/port-map.json'), workDir: path.join(scratch.dir, 'toys'), parallel: 1 });
     // One worker: what the runner prints is then in one order on every machine, so this test cannot turn on scheduling.
     assert.deepEqual([...toys.differences, ...toys.incomplete], []);
-    assert.equal(toys.runs[0].recordedPassed, 136);
-    assert.equal(toys.runs[0].baselinePassed, 136);
+    assert.equal(toys.runs[0].recordedPassed, 138);
+    assert.equal(toys.runs[0].baselinePassed, 138);
     scratch.pass();
   });
 
