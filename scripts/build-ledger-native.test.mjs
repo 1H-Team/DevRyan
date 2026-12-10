@@ -238,7 +238,9 @@ describe('native ledger workspace contract', () => {
     for (const file of closure) assert.ok(existsSync(path.join(repositoryRoot, file)), `${file} is loaded but missing`);
     // The JavaScript arms load the ledger from the frozen reference's checkout (ledger-reference.mjs), never from the
     // working tree: its pin is an input, and no module of the JavaScript ledger X2c deletes is loaded from the tree.
-    for (const required of ['scripts/ledger-native/ledger-reference.mjs', 'scripts/qa/run-root.mjs', 'scripts/test-isolation-preload.mjs', 'scripts/build-ledger-core.mjs',
+    // The modules that stay in the product (the lock, the store, trees, Git runner, durability, the stall clock) are
+    // judged as the working tree has them.
+    for (const required of ['scripts/ledger-native/ledger-reference.mjs', 'packages/harness-runtime/lib/atomic-file.js', 'scripts/qa/run-root.mjs', 'scripts/test-isolation-preload.mjs', 'scripts/build-ledger-core.mjs',
       'packages/harness-runtime/lib/execution-admission.js', 'scripts/ledger-dual-run/ledger-process.mjs']) assert.ok(closure.includes(required), `the closure misses ${required}`);
     for (const reference of ['session-mutations.js', 'session-mutation-files.js', 'session-mutation-text.js', 'session-mutation-worker.js', 'ledger-core.js']) {
       assert.ok(!closure.includes(`packages/harness-runtime/lib/${reference}`), `the verify loads ${reference} from the working tree, not from the ledger reference`);
@@ -247,9 +249,10 @@ describe('native ledger workspace contract', () => {
     // the product host the dual-run arm records through, and the identifier protocol the crash preload requires;
     // the native transport, which the host transport differential loads from a lib it may be handed,
     // and the host tests it runs on that transport (under scripts/ledger-native/, started by path).
-    // (The worker the stub process runs and the stall clock come from the reference's checkout.)
+    // the stall clock, which the context scenarios run through execution-admission.js and the Rust mirrors;
+    // (the worker the stub process runs comes from the reference's checkout).
     const notImported = ['scripts/ledger-dual-run/worker-threads-shim.mjs',
-      'scripts/ledger-dual-run/ledger-process-hooks.mjs',
+      'scripts/ledger-dual-run/ledger-process-hooks.mjs', 'packages/harness-runtime/lib/host-stall-clock.js',
       'packages/harness-runtime/lib/session-mutation-host.js', 'scripts/ledger-dual-run/dual-run-ids.cjs',
       'packages/harness-runtime/lib/session-mutation-native.js', 'scripts/ledger-native/host-tests.mjs'];
     for (const loaded of notImported) assert.ok(isLedgerNativeInput(loaded), `${loaded} is not in LEDGER_NATIVE_INPUTS`);

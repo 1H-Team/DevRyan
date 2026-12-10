@@ -19,14 +19,11 @@
 import fsp from 'node:fs/promises';
 import path from 'node:path';
 import process from 'node:process';
-import { referenceModule } from './ledger-reference.mjs';
 
-// The JavaScript this arm runs: the frozen ledger reference's (ledger-reference.mjs), never the working tree's.
-const { git, gitRecords, gitTokens, readGitObject } = await referenceModule('session-changes-git.js');
-const { openChangeStore } = await referenceModule('session-changes-store.js');
-const { runInRemoteExecutionContext } = await referenceModule('execution-admission.js');
-const { markObjectDirectoryPending } = await referenceModule('object-durability.js');
-
+import { git, gitRecords, gitTokens, readGitObject } from '../../packages/harness-runtime/lib/session-changes-git.js';
+import { openChangeStore } from '../../packages/harness-runtime/lib/session-changes-store.js';
+import { runInRemoteExecutionContext } from '../../packages/harness-runtime/lib/execution-admission.js';
+import { markObjectDirectoryPending } from '../../packages/harness-runtime/lib/object-durability.js';
 
 const errorWith = (code, message) => Object.assign(new Error(message), { code });
 

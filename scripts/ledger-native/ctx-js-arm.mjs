@@ -1,8 +1,7 @@
 #!/usr/bin/env node
 // The JavaScript arm of the execution-context differential tests: runs
-// scenarios (ctx-scenarios.mjs) on execution-admission.js,
-// execution-io-pool.js and host-stall-clock.js of the frozen ledger reference
-// (ledger-reference.mjs) under a virtual clock that
+// scenarios (ctx-scenarios.mjs) on the product's execution-admission.js,
+// execution-io-pool.js and host-stall-clock.js under a virtual clock that
 // drives Node's own timers (node-virtual-clock.mjs), against the Rust
 // probe's virtual clock, which drives the event loop the binary ships.
 //
@@ -11,10 +10,9 @@
 import process from 'node:process';
 import { decodeLine, encodeLine } from '../ledger-dual-run/dual-run-codec.mjs';
 import { advanceTo, resetClock } from './node-virtual-clock.mjs';
-import { referenceModule } from './ledger-reference.mjs';
 
-const { runInRemoteExecutionContext } = await referenceModule('execution-admission.js');
-const { createHostStallClock, resetHostStallClock } = await referenceModule('host-stall-clock.js');
+const { runInRemoteExecutionContext } = await import('../../packages/harness-runtime/lib/execution-admission.js');
+const { createHostStallClock, resetHostStallClock } = await import('../../packages/harness-runtime/lib/host-stall-clock.js');
 const { createStubGlobal, run, summarize, value } = await import('./stub-interpreter.mjs');
 
 const setEnv = (entries) => { for (const [name, text] of Object.entries(entries ?? {})) { if (typeof text === 'string') process.env[name] = text; else delete process.env[name]; } };

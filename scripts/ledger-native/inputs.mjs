@@ -5,7 +5,9 @@
 // ledger core it builds on, the pin of the frozen JavaScript reference it must
 // stay equal to (ledger-reference.mjs: the JavaScript arms load the ledger
 // from a checkout of that commit, never from the working tree), the product
-// host's transport modules, and every local module the build script and the
+// modules the Rust mirrors and X2c keeps (the lock, the store, its trees and
+// Git runner, object durability, the stall clock), the product host's
+// transport modules, and every local module the build script and the
 // differential tests load, the
 // isolation preload the verify starts them with included. The build script's
 // contract test follows those imports and fails when one is missing here.
@@ -30,7 +32,13 @@ import { fileURLToPath } from 'node:url';
 export const LEDGER_NATIVE_INPUTS = Object.freeze([
   'packages/harness-runtime/native/ledger/',
   'packages/harness-runtime/native/ledger-core/',
+  'packages/harness-runtime/lib/atomic-file.js',
   'packages/harness-runtime/lib/execution-admission.js',
+  'packages/harness-runtime/lib/host-stall-clock.js',
+  'packages/harness-runtime/lib/object-durability.js',
+  'packages/harness-runtime/lib/session-changes-git.js',
+  'packages/harness-runtime/lib/session-changes-store.js',
+  'packages/harness-runtime/lib/session-changes-trees.js',
   'packages/harness-runtime/lib/session-mutation-host.js',
   'packages/harness-runtime/lib/session-mutation-line.js',
   'packages/harness-runtime/lib/session-mutation-native.js',

@@ -18,7 +18,9 @@ The following read the reference:
 - `scripts/perf/mutation-diff-differential.mjs`;
 - the old comparator of `session-mutations.restore-order.test.js`.
 
-The codec and host-transport differentials test the product's own transport, so they keep reading the working tree. The cost is one partial checkout per run, about 0.15 s.
+These keep reading the working tree, because X2c keeps their modules:
+- the codec and host-transport differentials, which test the product's own transport;
+- the lock, store, object-database, child and context arms (`atomic-js-arm`, `atomic-js-worker`, `store-js-arm`, `odb-js-arm`, `child-js-arm`, `ctx-js-arm`), which judge the Rust against `atomic-file.js`, the store and its trees, the Git runner, `object-durability.js` and the stall clock. The cost is one partial checkout per run, about 0.15 s.
 
 ## Files X2c deletes
 
