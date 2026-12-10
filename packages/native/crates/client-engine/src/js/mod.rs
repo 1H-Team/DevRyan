@@ -16,6 +16,6 @@ pub use json_parse::json_parse;
 pub use ops::*;
 pub use sort::{sort_by, sort_elements};
 pub use value::{
-    BytesLeaf, Elements, EventLeaf, ITERATION_LIMIT, Journal, Kind, MAX_ARRAY_LENGTH, Native, Obj, ObjectData, Props, Proto, Str, Touched, Value, WeakLeaf,
-    array_index, id_epoch, s,
+    BytesLeaf, Elements, EventLeaf, ITERATION_LIMIT, Journal, Kind, MAX_ARRAY_LENGTH, NARROW_FROM, Native, Obj, ObjectData, Props, Proto, Str, Touched, Units,
+    Value, WeakLeaf, array_index, id_epoch, s,
 };

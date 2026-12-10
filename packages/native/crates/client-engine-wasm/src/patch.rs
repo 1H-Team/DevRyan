@@ -19,9 +19,8 @@
 //! and its UTF-8 bytes (most text, and what the JavaScript `TextDecoder` reads fastest). A key is a text.
 
 use std::collections::{BTreeMap, HashMap};
-use std::rc::Rc;
 
-use devryan_client_engine::js::{Elements, Journal, Kind, Obj, Props, Proto, Str, Touched, Value, s};
+use devryan_client_engine::js::{Elements, Journal, Kind, Obj, Props, Proto, Str, Touched, Units, Value, s};
 
 pub const KEEP: u8 = 0;
 pub const UNDEFINED: u8 = 1;
@@ -64,7 +63,7 @@ pub struct Writer<'a> {
 fn same_value(left: &Value, right: &Value) -> bool {
     match (left, right) {
         (Value::Object(left), Value::Object(right)) => left.same(right),
-        (Value::String(left), Value::String(right)) => Rc::ptr_eq(left, right) || left == right,
+        (Value::String(left), Value::String(right)) => left == right,
         (Value::Number(left), Value::Number(right)) => left.to_bits() == right.to_bits(),
         (Value::Bool(left), Value::Bool(right)) => left == right,
         (Value::Undefined, Value::Undefined) | (Value::Null, Value::Null) => true,
@@ -91,6 +90,29 @@ impl Writer<'_> {
 
     fn len(value: usize) -> Result<u32, Unsupported> {
         u32::try_from(value).map_err(|_| Unsupported("a length past 2^32".to_owned()))
+    }
+
+    /// A string, read as it is kept (a narrow string is written from its bytes, not widened).
+    fn string(&mut self, text: &Str) -> Result<(), Unsupported> {
+        text.units(|units| match units {
+            Units::Wide(units) => self.text(units),
+            Units::Narrow(bytes) => {
+                // Every unit below U+0100: well formed, so UTF-8, one or two bytes per unit.
+                let at = self.out.len();
+                self.u32(0);
+                let start = self.out.len();
+                for byte in bytes {
+                    let mut buffer = [0u8; 4];
+                    self.out.extend_from_slice(char::from(*byte).encode_utf8(&mut buffer).as_bytes());
+                }
+                let written = Writer::len(self.out.len() - start)?;
+                if written > u32::MAX >> 1 {
+                    return Err(Unsupported("a text past 2^31 bytes".to_owned()));
+                }
+                self.out[at..at + 4].copy_from_slice(&(written << 1).to_le_bytes());
+                Ok(())
+            }
+        })
     }
 
     /// A text: UTF-8 when it is well formed, else its UTF-16 units.
@@ -140,13 +162,14 @@ impl Writer<'_> {
                 self.out.extend_from_slice(&number.to_le_bytes());
             }
             Value::String(text) => match old {
-                Some(Value::String(previous)) if previous.len() >= APPEND_FROM && text.len() > previous.len() && text.starts_with(previous) => {
+                Some(Value::String(previous)) if previous.len() >= APPEND_FROM && text.len() > previous.len() && text.starts_with_str(previous) => {
                     self.u8(APPEND);
-                    self.text(&text[previous.len()..])?;
+                    let tail: Str = text.units(|units| (previous.len()..units.len()).filter_map(|at| units.get(at)).collect());
+                    self.string(&tail)?;
                 }
                 _ => {
                     self.u8(STR);
-                    self.text(text)?;
+                    self.string(text)?;
                 }
             },
             Value::Object(object) => self.object(object, old.and_then(Value::as_object))?,
@@ -229,7 +252,7 @@ impl Writer<'_> {
         let (mut at_new, mut at_old) = (0, 0);
         while at_new < new.len() && at_old < old.len() {
             let ((key, value), (old_key, old_value)) = (&new[at_new], &old[at_old]);
-            if !(Rc::ptr_eq(key, old_key) || key == old_key) {
+            if key != old_key {
                 break;
             }
             if !same_value(value, old_value) {

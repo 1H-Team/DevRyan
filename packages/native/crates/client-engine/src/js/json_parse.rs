@@ -176,7 +176,7 @@ impl Parser<'_> {
     }
 
     fn string(&mut self) -> Js<Str> {
-        self.units().map(Str::from)
+        self.units().map(Str::compact)
     }
 
     /// A string's code units, the quotes and escapes read.
@@ -261,7 +261,6 @@ fn names_kept() -> usize {
 
 #[cfg(test)]
 mod tests {
-    use std::rc::Rc;
 
     use super::{NAME_UNITS, NAMES_KEPT, json_parse, names_kept};
     use crate::js::{Obj, Str, Value, json_stringify, s};
@@ -289,8 +288,7 @@ mod tests {
         let Ok(Value::Object(object)) = json_parse(&s(text)) else {
             panic!("{text} parses to an object")
         };
-        let names = object.borrow().props.named_members().iter().map(|(name, _)| name.clone()).collect();
-        names
+        object.borrow().props.named_members().iter().map(|(name, _)| name.clone()).collect()
     }
 
     fn member(object: &Obj, name: &str) -> Value {
@@ -304,7 +302,7 @@ mod tests {
         for (name, units) in first.iter().zip(["id", "sessionID", "ab", "ba", "cd"]) {
             assert_eq!(&**name, &*s(units), "a member's name is its own units");
             let again = second.iter().find(|other| ***other == **name).expect("the second parse has the name");
-            assert!(Rc::ptr_eq(name, again), "{units}: the second parse holds the first parse's string");
+            assert!(Str::ptr_eq(name, again), "{units}: the second parse holds the first parse's string");
         }
         // Same length, other units: never taken for one another.
         let Ok(Value::Object(object)) = json_parse(&s(r#"{"ab":"x","ba":"y","cd":"z"}"#)) else {
@@ -314,9 +312,9 @@ mod tests {
         // A name longer than the shared ones is made each time, with its units.
         let long = "n".repeat(NAME_UNITS + 1);
         let (one, two) = (names(&format!(r#"{{"{long}":1}}"#)), names(&format!(r#"{{"{long}":1}}"#)));
-        assert!(!Rc::ptr_eq(&one[0], &two[0]) && *one[0] == *s(&long) && *two[0] == *s(&long));
+        assert!(!Str::ptr_eq(&one[0], &two[0]) && *one[0] == *s(&long) && *two[0] == *s(&long));
         // An escaped name is the name its units spell.
-        assert!(Rc::ptr_eq(&names(r#"{"\u0069d":0}"#)[0], &first[0]));
+        assert!(Str::ptr_eq(&names(r#"{"\u0069d":0}"#)[0], &first[0]));
     }
 
     #[test]
@@ -331,7 +329,7 @@ mod tests {
             // A name past the bound is still right, and made each time.
             let late = format!("name{}", NAMES_KEPT + 50);
             let (one, two) = (names(&format!(r#"{{"{late}":1}}"#)), names(&format!(r#"{{"{late}":1}}"#)));
-            assert!(!Rc::ptr_eq(&one[0], &two[0]) && *one[0] == *s(&late));
+            assert!(!Str::ptr_eq(&one[0], &two[0]) && *one[0] == *s(&late));
         })
         .join()
         .expect("the thread's checks pass");

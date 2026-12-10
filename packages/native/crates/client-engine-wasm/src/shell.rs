@@ -18,7 +18,6 @@
 //! says what was asked, nothing is guessed.
 
 use std::collections::HashMap;
-use std::rc::Rc;
 
 use devryan_client_engine::ctx::{Ctx, Halted, Host, Jobs};
 use devryan_client_engine::families::{Instance, part_delta, reducer};
@@ -534,7 +533,7 @@ impl Queue {
                     let previous = member(&member(&self.events[at], "properties"), "delta");
                     let field = match member(&properties, "field") {
                         field @ Value::String(_) => field,
-                        _ => Value::String(Rc::from(Vec::new())),
+                        _ => Value::String(Str::default()),
                     };
                     let delta = coalesce(&field, &previous, &member(&properties, "delta"))?;
                     let merged_properties = shallow_copy(&properties);

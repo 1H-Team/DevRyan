@@ -449,3 +449,48 @@ fn a_key_deleted_and_set_again_in_a_journaled_slice_moves_last_in_the_mirror() {
     let mirror = read(&out, Some(&mirror));
     assert_eq!(json(&mirror), r#"{"message":{},"part":{"b":[2],"c":[3],"a":[9]}}"#);
 }
+
+#[test]
+fn a_long_one_byte_text_is_written_from_its_bytes_and_stays_narrow_in_the_engine() {
+    let mut pair = Pair::new();
+    pair.apply(&message("msg_1", 10));
+    // One byte per unit, ASCII and not (two UTF-8 bytes each), past the length kept narrow.
+    let output = "caf\u{e9} na\u{ef}ve \u{ff}\u{a0}".repeat(12);
+    let tool = |output: &str| {
+        format!(
+            r#"{{"type":"message.part.updated","properties":{{"part":{{"id":"prt_1","sessionID":"{SESSION}","messageID":"msg_1","type":"tool","callID":"call_1","tool":"bash","state":{{"status":"completed","output":"{output}"}}}}}}}}"#
+        )
+    };
+    let engine_output = |pair: &Pair| member(&member(&index(&member(&member(&pair.shell.committed, "part"), "msg_1"), 0), "state"), "output");
+    pair.shell.apply(&event(&tool(&output)), 1_770_000_000_000.0).unwrap();
+    pair.shell.commit_batch();
+    let mut written = Vec::new();
+    pair.visible = Some(patch::write_state_patch(&mut written, &pair.shell.committed, pair.visible.take()).unwrap());
+    assert!(engine_output(&pair).as_str().unwrap().is_narrow(), "writing the patch read the string in place");
+    let tagged: Vec<u8> = [&[STR][..], &((output.len() as u32) << 1).to_le_bytes(), output.as_bytes()].concat();
+    assert!(
+        written.windows(tagged.len()).any(|window| window == tagged),
+        "the text is STR and its UTF-8 bytes"
+    );
+    pair.mirror = read(&written, Some(&pair.mirror));
+    let mirrored = member(&member(&index(&member(&member(&pair.mirror, "part"), "msg_1"), 0), "state"), "output");
+    assert_eq!(String::from_utf16_lossy(mirrored.as_str().unwrap()), output);
+    // A longer output that extends it travels as its tail, the engine's strings still narrow.
+    let longer = format!("{output}\u{e8}tape suivante");
+    pair.shell.apply(&event(&tool(&longer)), 1_770_000_000_000.0).unwrap();
+    pair.shell.commit_batch();
+    let mut written = Vec::new();
+    pair.visible = Some(patch::write_state_patch(&mut written, &pair.shell.committed, pair.visible.take()).unwrap());
+    assert!(
+        engine_output(&pair).as_str().unwrap().is_narrow(),
+        "the APPEND check read both strings in place"
+    );
+    let tail = "\u{e8}tape suivante";
+    let tagged: Vec<u8> = [&[APPEND][..], &((tail.len() as u32) << 1).to_le_bytes(), tail.as_bytes()].concat();
+    assert!(
+        written.windows(tagged.len()).any(|window| window == tagged),
+        "the tail is an APPEND of its UTF-8 bytes"
+    );
+    pair.mirror = read(&written, Some(&pair.mirror));
+    assert_eq!(json(&pair.mirror), json(&pair.shell.committed));
+}

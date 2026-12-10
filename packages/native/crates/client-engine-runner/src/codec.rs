@@ -668,7 +668,7 @@ impl LongStrings {
     /// The number of `text`, the one an equal string already has or a new one, written as the extension of the
     /// longest of the newest strings it starts with.
     pub fn intern(&mut self, text: &Str) -> usize {
-        if let Some((at, _)) = self.recent.iter().find(|(_, whole)| Rc::ptr_eq(whole, text) || **whole == **text) {
+        if let Some((at, _)) = self.recent.iter().find(|(_, whole)| Str::ptr_eq(whole, text) || **whole == **text) {
             return *at;
         }
         let key = (text_hash(text), text.len());
