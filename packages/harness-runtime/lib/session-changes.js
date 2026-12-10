@@ -12,6 +12,15 @@ import { classifySessionChangeTool } from './session-changes-tools.js';
 
 const sessionKey = (id) => `sessions/${hash(id)}.json`;
 const operationKey = (id) => `operations/${id}.json`;
+
+/** The events the runtime's `observe` acts on: a tool part that reached
+ * `completed` or `error`, and `session.deleted` (whatever else the event
+ * carries). Every other event returns without effect, so the host does not
+ * forward it (X2d-0, OD-7). Kept equal to `observe` below. */
+export const sessionChangeObserves = (event) => {
+  const part = event?.properties?.part;
+  return part?.type === 'tool' && ['completed', 'error'].includes(part.state?.status) || event?.type === 'session.deleted';
+};
 const timelineKey = (op) => `timeline/${String(op.createdAt).padStart(16, '0')}-${op.id}.json`;
 const publicationKey = (op) => `publication-timeline/${String(op.publicationSequence).padStart(16, '0')}-${op.id}.json`;
 const summaryKey = (id) => `summaries/${hash(id)}.json`;
@@ -949,6 +958,7 @@ export function createSessionChangeRuntime(options) {
   };
   return { begin, finish, recordReceipt, recordReceipts: inputs => recordReceipts(inputs, false), recordExecution, importHistorical, registerSession, summarize, previewRestore, summaryPage, diff, restore, deleteSession, historyState, findCall, unresolvedHistory, settleHistoricalCall,
     async drain() { await Promise.all([...tails.values()]); },
+    // `sessionChangeObserves` mirrors these two branches.
     async observe(event, directory) {
       const part = event?.properties?.part;
       if (part?.type === 'tool' && ['completed', 'error'].includes(part.state?.status)) {

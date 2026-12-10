@@ -1050,6 +1050,8 @@ export interface SessionChangeSummary extends SessionChangePage {
     additions: number | null; deletions: number | null; sessions: string[]; reviewMode: 'net' | 'segments'; segmentCount: number }>;
 }
 export function isSessionChangeProofEligible(summary: SessionChangeSummary): boolean;
+/** Whether the session change runtime's `observe` acts on this event (a tool part that reached `completed` or `error`, or `session.deleted`); the host forwards only these. */
+export function sessionChangeObserves(event: unknown): boolean;
 export interface SessionChangeRuntime {
   begin(input: SessionChangeIdentity & { messageID: string; callID: string }): Promise<void>;
   finish(input: SessionChangeIdentity & { callID: string }): Promise<void>;

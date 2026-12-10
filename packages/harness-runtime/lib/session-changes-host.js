@@ -2,7 +2,7 @@ import { AsyncLocalStorage } from 'node:async_hooks';
 import { createBoundedReadPool } from './bounded-read-pool.js';
 import path from 'node:path';
 import fs from 'node:fs/promises';
-import { createSessionChangeRuntime, isSessionChangeProofEligible } from './session-changes.js';
+import { createSessionChangeRuntime, isSessionChangeProofEligible, sessionChangeObserves } from './session-changes.js';
 
 import { SESSION_CHANGE_READ_ONLY_TOOLS, classifySessionChangeTool, isSyntheticSessionChange,
   normalizeSessionChangeTool, sessionChangeCapturePaths, sessionChangeReceipt } from './session-changes-tools.js';
@@ -346,7 +346,8 @@ export function createSessionChangeHost(options) {
   const observe = async (event, directory) => {
       const part = event?.properties?.part;
       if (part?.sessionID && part.messageID && part.callID) rememberCall(directory, part.sessionID, part.callID, part.messageID);
-      await runtime.observe(event, directory);
+      // Events the runtime ignores are not forwarded (X2d-0, OD-7).
+      if (sessionChangeObserves(event)) await runtime.observe(event, directory);
       const receipt = sessionChangeReceipt(part);
       if (!receipt || typeof directory !== 'string' || !part.sessionID || !part.messageID) return;
       const current = await session(part.sessionID, directory);

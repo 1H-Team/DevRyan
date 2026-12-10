@@ -285,7 +285,10 @@ and Undo/Redo through the owned path (a test owner, `fixtureRestoreOwner` in
 mutation ledger and writes the summary's recorded trees). The web-host integration tests under
 `packages/web/server/lib/harness/native-integration/` include
 `session-changes-host.test.js`, which checks the shared
-HTTP/plugin contract and history pagination. Plugin tests check tool coverage;
+HTTP/plugin contract and history pagination, and `session-changes-observe.test.js`,
+which feeds every OpenCode event type (both SDK generations) and DevRyan's own
+events to the host and to a bare runtime and shows that the host forwards to
+`observe` exactly the events the runtime acts on. Plugin tests check tool coverage;
 card/store tests check presentation and asynchronous isolation.
 `session-changes-scale.test.js` crosses the old snapshot, path, storage, operation
 and registration limits; verifies scoped capture, UTF-8 pagination, receipt repair,
