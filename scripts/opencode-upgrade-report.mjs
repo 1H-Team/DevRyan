@@ -16,7 +16,7 @@ import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { scratchParent } from './qa/run-root.mjs';
 import { findNativeCoreSources, NATIVE_PHOTON_WORKER_SOURCE } from './native-core-sources.mjs';
-import { NATIVE_ASSET_SOURCE_SHA, NATIVE_AGENT_DEFAULTS_SOURCE_SHA256, NATIVE_PHOTON_WORKER_SOURCE_SHA256, NATIVE_WINDOWS_PTY_SOURCE_SHA256 } from './native-runtime-assets.mjs';
+import { NATIVE_ASSET_SOURCE_SHA, NATIVE_AGENT_DEFAULTS_SOURCE_SHA256, NATIVE_PHOTON_WORKER_SOURCE_SHA256 } from './native-runtime-assets.mjs';
 import { NATIVE_COMPACTION_SOURCE_SHA256 } from './native-compaction-observation-transform.mjs';
 import { NATIVE_FINALIZATION_SOURCE_SHA256 } from './native-finalization-observation-transform.mjs';
 
@@ -53,7 +53,6 @@ const section = (title, items, note) => { report.sections.push({ title, note, it
     ['compaction observation', sources?.compaction, NATIVE_COMPACTION_SOURCE_SHA256, 'scripts/native-compaction-observation-transform.mjs (sha + anchor)'],
     ['finalization observation', sources?.finalization, NATIVE_FINALIZATION_SOURCE_SHA256, 'scripts/native-finalization-observation-transform.mjs (sha + anchors)'],
     ['photon worker', path.join(coreRoot, NATIVE_PHOTON_WORKER_SOURCE), NATIVE_PHOTON_WORKER_SOURCE_SHA256, 'scripts/native-runtime-assets.mjs NATIVE_PHOTON_WORKER_SOURCE_SHA256'],
-    ['windows pty resolver', path.join(coreRoot, 'dist/persistent-pty/binary.bun.js'), NATIVE_WINDOWS_PTY_SOURCE_SHA256, 'scripts/native-runtime-assets.mjs NATIVE_WINDOWS_PTY_SOURCE_SHA256'],
     ['schema agent defaults', path.join(path.dirname(coreRoot), 'schema/dist/agent.js'), NATIVE_AGENT_DEFAULTS_SOURCE_SHA256, 'scripts/native-runtime-assets.mjs NATIVE_AGENT_DEFAULTS_SOURCE_SHA256'],
   ];
   for (const [what, file, expected, owner] of pins) {
