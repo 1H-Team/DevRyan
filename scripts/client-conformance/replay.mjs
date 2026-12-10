@@ -29,7 +29,7 @@
 // harness: 0 only when every case that should be judged was judged in both
 // modes and none differs, and at least one was; 1 a difference; 3
 // inconclusive (precedence over 1); 64 usage.
-import { existsSync, readdirSync, readFileSync, realpathSync, statSync, writeFileSync } from 'node:fs';
+import { closeSync, existsSync, openSync, readdirSync, readFileSync, readSync, realpathSync, statSync, writeFileSync } from 'node:fs';
 import { availableParallelism } from 'node:os';
 import path from 'node:path';
 import { pathToFileURL } from 'node:url';
@@ -149,8 +149,11 @@ export function familyDescriptor(portMap, name) {
 
 /** A case with every value slot replaced by its tree (context left out: it is never replayed). */
 function resolveCase(record, resolve) {
+  // Each recorded value made once for the case and shared where it recurs (package X6b-h: a long case refers to the
+  // same large values at every step); the replayer and its comparisons only read a resolved case.
+  const made = new Map();
   const deep = (value) => {
-    if (typeof value === 'string' && VALUE_REF.test(value)) return resolve(value);
+    if (typeof value === 'string' && VALUE_REF.test(value)) return resolve(value, made);
     if (Array.isArray(value)) return value.map(deep);
     if (value !== null && typeof value === 'object') { const out = {}; for (const key of Object.keys(value)) out[key] = deep(value[key]); return out; }
     return value;
@@ -217,6 +220,22 @@ export function sameContent(left, right) {
   return canonical(left) === canonical(right);
 }
 
+/** A container's first line: read from the start of its file when it has one, else cut from its text. */
+function headerLine(item) {
+  if (!item.file) { const { text } = item; const end = text.indexOf('\n'); return end < 0 ? text : text.slice(0, end); }
+  const fd = openSync(item.file, 'r');
+  try {
+    const parts = [];
+    const chunk = Buffer.alloc(1 << 16);
+    for (let read; (read = readSync(fd, chunk, 0, chunk.length, null)) > 0;) {
+      const end = chunk.subarray(0, read).indexOf(10);
+      if (end >= 0) { parts.push(Buffer.from(chunk.subarray(0, end))); break; }
+      parts.push(Buffer.from(chunk.subarray(0, read)));
+    }
+    return Buffer.concat(parts).toString('utf8');
+  } finally { closeSync(fd); }
+}
+
 /**
  * Reads containers (`{ name, text }`) and decides each case: judged, or why
  * not. Returns `{ containers, problems }`; each container keeps its reader so
@@ -225,13 +244,16 @@ export function sameContent(left, right) {
 export function planContainers(list, portMap, { families = null } = {}) {
   const problems = [];
   const containers = [];
-  for (const { name, text } of list) {
-    // A container of a family not asked for is not read past its header line.
+  for (const item of list) {
+    const { name } = item;
+    // A container of a family not asked for is not read past its header line (package X6b-h: nor read whole, when it
+    // is read from its file).
     if (families) {
       let head = null;
-      try { head = JSON.parse(text.slice(0, text.indexOf('\n') < 0 ? text.length : text.indexOf('\n'))); } catch { head = null; }
+      try { head = JSON.parse(headerLine(item)); } catch { head = null; }
       if (head && typeof head.family === 'string' && !families.includes(head.family)) continue;
     }
+    const { text } = item;
     let reader;
     try { reader = readContainer(text); } catch (error) { problems.push({ check: 'container', container: name, detail: error.message }); continue; }
     const { header } = reader;

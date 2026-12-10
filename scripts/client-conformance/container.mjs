@@ -106,11 +106,15 @@ function slicesOf(tree) {
  * object of the result is new: two places that hold one slice get two copies,
  * so a reader that changes one never changes the other.
  */
-function expand(tree, lookup) {
+function expand(tree, lookup, made = null) {
   const walk = (node, escapedValue) => {
     if (Array.isArray(node)) return node.map((item) => walk(item, false));
     if (node === null || typeof node !== 'object') return node;
-    if (!escapedValue && isSlice(node)) return walk(lookup(node.hash), false);
+    if (!escapedValue && isSlice(node)) {
+      if (!made) return walk(lookup(node.hash), false);
+      if (!made.has(node.hash)) made.set(node.hash, walk(lookup(node.hash), false));
+      return made.get(node.hash);
+    }
     const out = {};
     for (const key of Object.keys(node)) setMember(out, key, walk(node[key], !escapedValue && node.$dr === 'escape' && key === 'value'));
     return out;
@@ -212,13 +216,41 @@ export class ContainerError extends Error {
   constructor(check, message) { super(`client-conformance container: ${message}`); this.check = check; }
 }
 
+/**
+ * Where `value` written as JSON.stringify writes it ends when it is written in `line` at `at`, or -1 when it is not
+ * (package X6b-h): the members of an object or array `depth` levels deep are compared one at a time, so a line of
+ * many megabytes (the value table) is never written again whole.
+ */
+function writtenAt(value, line, at, depth) {
+  if (depth > 0 && value !== null && typeof value === 'object') {
+    const list = Array.isArray(value);
+    if (line[at] !== (list ? '[' : '{')) return -1;
+    let next = at + 1;
+    const keys = list ? null : Object.keys(value);
+    const count = list ? value.length : keys.length;
+    for (let index = 0; index < count; index += 1) {
+      if (index > 0) { if (line[next] !== ',') return -1; next += 1; }
+      if (!list) {
+        const key = JSON.stringify(keys[index]);
+        if (!line.startsWith(key, next) || line[next + key.length] !== ':') return -1;
+        next += key.length + 1;
+      }
+      next = writtenAt(list ? value[index] : value[keys[index]], line, next, depth - 1);
+      if (next < 0) return -1;
+    }
+    return line[next] === (list ? ']' : '}') ? next + 1 : -1;
+  }
+  const written = JSON.stringify(value);
+  return line.startsWith(written, at) ? at + written.length : -1;
+}
+
 export function readContainer(text) {
   if (typeof text !== 'string' || !text.endsWith('\n') || text.includes('\r')) throw new ContainerError('format', 'not LF-terminated NDJSON');
   const lines = text.slice(0, -1).split('\n');
   if (lines.length < 2) throw new ContainerError('header', 'header and value table are required');
   const parse = (line, index) => {
     const parsed = JSON.parse(line);
-    if (JSON.stringify(parsed) !== line) throw new ContainerError('format', `line ${index + 1} is not canonical JSON`);
+    if (writtenAt(parsed, line, 0, 2) !== line.length) throw new ContainerError('format', `line ${index + 1} is not canonical JSON`);
     return parsed;
   };
   const header = parse(lines[0], 0);
@@ -253,9 +285,15 @@ export function readContainer(text) {
   if (tableOrder.length !== order.length || tableOrder.some((hash, index) => hash !== order[index])) {
     throw new ContainerError('value-table', 'the value table is not exactly the referenced values in order of first reference');
   }
-  const resolve = (slot) => {
+  // `made` (a Map a reader keeps for one case, package X6b-h): each value made once and shared wherever the case refers
+  // to it, for a reader that only reads what it resolves; without it every resolution is a tree of its own.
+  const resolve = (slot, made = null) => {
     if (typeof slot !== 'string' || !VALUE_REF.test(slot)) throw new TypeError(`client-conformance container: ${String(slot)} is not a value slot`);
-    return expand(values.get(slot.slice(1)), (hash) => values.get(hash));
+    const hash = slot.slice(1);
+    if (made?.has(`=${hash}`)) return made.get(`=${hash}`);
+    const tree = expand(values.get(hash), (inner) => values.get(inner), made);
+    made?.set(`=${hash}`, tree);
+    return tree;
   };
   return { header, values, cases, resolve, lines };
 }
