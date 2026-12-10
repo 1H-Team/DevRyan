@@ -302,14 +302,34 @@ fn object_member(object: &Obj, key: &[u16]) -> Value {
 /// `base.key`, throwing the engine's TypeError on `null` and `undefined`;
 /// `expression` is the member expression's source text.
 pub fn get(base: &Value, key: &str, expression: &str) -> Js {
-    let key: Vec<u16> = key.encode_utf16().collect();
-    member(base, &key).ok_or_else(|| not_an_object(base, expression))
+    with_units(key, |key| member(base, key)).ok_or_else(|| not_an_object(base, expression))
 }
 
 /// `base?.key`.
 pub fn get_opt(base: &Value, key: &str) -> Value {
-    let key: Vec<u16> = key.encode_utf16().collect();
-    member(base, &key).unwrap_or(Value::Undefined)
+    with_units(key, |key| member(base, key)).unwrap_or(Value::Undefined)
+}
+
+/// The longest Rust text `with_units` encodes on the stack (a member name of the families' source).
+const KEY_BUFFER: usize = 48;
+
+/// `text` as UTF-16 code units handed to `read`: on the stack when it is short, so a member read by a name of the
+/// source builds no string (a text has at most as many UTF-16 units as UTF-8 bytes); a longer text is collected.
+pub fn with_units<T>(text: &str, read: impl FnOnce(&[u16]) -> T) -> T {
+    if text.len() > KEY_BUFFER {
+        let units: Vec<u16> = text.encode_utf16().collect();
+        return read(&units);
+    }
+    let mut buffer = [0u16; KEY_BUFFER];
+    let mut count = 0;
+    for unit in text.encode_utf16() {
+        buffer[count] = unit;
+        count += 1;
+    }
+    if crate::plant::on("rv-key-buffer-short") && count == 31 {
+        count -= 1;
+    }
+    read(&buffer[..count])
 }
 
 /// `base[key]` for a computed key, throwing the engine's TypeError on `null` and `undefined`.

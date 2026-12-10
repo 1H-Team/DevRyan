@@ -1,6 +1,6 @@
 //! `packages/ui/src/sync/message-order.ts` (family `message-order`; inlined by `optimistic`, `revert-transactions`).
 
-use crate::js::{Elements, Js, Kind, Obj, Value, error, get, get_opt, is_finite_number, less_than, sort_by, strict_equals};
+use crate::js::{Elements, Js, Kind, Obj, Value, error, get, get_key, get_opt, is_finite_number, less_than, sort_by, strict_equals, with_units};
 use crate::plant;
 
 pub const EXPORTS: &[&str] = &[
@@ -149,17 +149,35 @@ pub fn insert_message_chronologically(messages: &Value, message: &Value) -> Js<O
 }
 
 pub fn find_message_index(messages: &Value, message_id: &Value) -> Js<i64> {
-    let items = array_items(messages, "findIndex")?;
-    let mut found = -1;
-    for (index, message) in items.iter().enumerate() {
-        if strict_equals(&get(message, "id", "message.id")?, message_id) {
-            found = index as i64;
-            if !plant::on("message-order-find-last") {
-                break;
+    // `findIndex` visits every index, a hole as `undefined` (whose `id` read throws), as `array_items` gives them; the
+    // members are read where the array holds them, not copied out first (a session's list has thousands).
+    let Some(object) = messages.as_object().filter(|object| object.is_array()) else {
+        return array_items(messages, "findIndex").map(|_| -1);
+    };
+    let data = object.borrow();
+    let Kind::Array { elements, .. } = &data.kind else {
+        return Ok(-1);
+    };
+    if elements.len() > crate::js::ITERATION_LIMIT {
+        return elements.values().map(|_| -1);
+    }
+    with_units("id", |id| {
+        let mut found = -1;
+        let mut present = elements.present().peekable();
+        for index in 0..elements.len() {
+            let message = match present.peek() {
+                Some((at, _)) if *at == index => present.next().map_or(&Value::Undefined, |(_, message)| message),
+                _ => &Value::Undefined,
+            };
+            if strict_equals(&get_key(message, id, "message.id")?, message_id) {
+                found = i64::from(index) + i64::from(plant::on("message-order-find-index-one-based"));
+                if !plant::on("message-order-find-last") {
+                    break;
+                }
             }
         }
-    }
-    Ok(found)
+        Ok(found)
+    })
 }
 
 /// `messages.slice(start, end)`: holes kept.
@@ -206,4 +224,37 @@ pub fn messages_from(messages: &Value, marker_id: &Value) -> Js {
         index as u32
     };
     Ok(slice(messages, start, None))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::js::s;
+
+    fn message(id: &str) -> Value {
+        Value::Object(Obj::object_from(vec![(s("id"), Value::str(id))]))
+    }
+
+    fn class(thrown: &Value) -> String {
+        match &thrown.as_object().expect("an error").borrow().kind {
+            Kind::Error { class, .. } => String::from_utf16_lossy(class),
+            _ => "no error".to_owned(),
+        }
+    }
+
+    #[test]
+    fn find_message_index_visits_every_index_and_reads_a_hole_as_undefined() {
+        let mut elements = Elements::from_values(vec![message("a"), Value::Undefined, message("b")]);
+        elements.delete(1);
+        let messages = Value::Object(Obj::array_of(elements));
+        assert_eq!(find_message_index(&messages, &Value::str("a")).ok(), Some(0));
+        // The hole comes before "b": its `id` is read off `undefined`, which throws there.
+        let thrown = find_message_index(&messages, &Value::str("b")).expect_err("the hole's id read throws");
+        assert_eq!(class(&thrown), "TypeError");
+        let dense = Value::Object(Obj::array(vec![message("a"), message("b")]));
+        assert_eq!(find_message_index(&dense, &Value::str("b")).ok(), Some(1));
+        assert_eq!(find_message_index(&dense, &Value::str("c")).ok(), Some(-1));
+        let thrown = find_message_index(&Value::Object(Obj::object()), &Value::str("a")).expect_err("no array");
+        assert_eq!(class(&thrown), "TypeError");
+    }
 }

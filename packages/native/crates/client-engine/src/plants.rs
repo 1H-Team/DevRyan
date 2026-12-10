@@ -112,6 +112,11 @@ pub const PLANTS: &[Plant] = &[
     ),
     plant("message-order-find-last", "message-order", "findMessageIndex returns the last match"),
     plant(
+        "message-order-find-index-one-based",
+        "message-order",
+        "findMessageIndex's scan of the borrowed members counts indices from 1",
+    ),
+    plant(
         "message-order-before-copies",
         "message-order",
         "messagesBefore copies the list when the marker is missing",
@@ -360,6 +365,12 @@ pub const PLANTS: &[Plant] = &[
     plant("rv-num-lenient-suffix", "js", "Number('12px') is 12"),
     plant("rv-index-max", "js", "4294967295 taken as an array index"),
     plant("rv-props-insertion-order", "js", "integer-like keys kept in insertion order"),
+    // Package X6s: the speed work's structures, each with its planted fault.
+    plant(
+        "rv-key-buffer-short",
+        "js",
+        "a member name of 31 units encoded on the stack loses its last unit",
+    ),
     plant("rv-truthy-negative-zero", "js", "-0 is truthy"),
     plant("rv-eq-nan", "js", "NaN === NaN"),
     plant("rv-join-null-text", "js", "join writes null and undefined as text"),
