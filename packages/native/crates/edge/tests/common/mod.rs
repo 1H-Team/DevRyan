@@ -1,47 +1,142 @@
-//! Shared test support: a scripted upstream server, an in-process front, and
-//! the HTTP request and WebSocket framing the scripted peers speak (`ws`).
-//! The front itself parses none of this; only the tests' peers do.
+//! Shared test support: a scripted upstream server (on TCP for the direct run
+//! and on a Unix socket for the run through the edge), an in-process edge,
+//! the facts header check, and the HTTP request and WebSocket framing the
+//! scripted peers speak (`http`, `ws`).
+#![allow(dead_code)]
+pub mod http;
 pub mod ws;
 
 use std::io::{ErrorKind, Read, Write};
 use std::net::{Shutdown, SocketAddr, TcpListener, TcpStream};
+use std::os::unix::net::{UnixListener, UnixStream};
+use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 use std::thread;
 use std::time::Duration;
 
-use devryan_front::http;
-use devryan_front::proxy::Proxy;
+use devryan_edge::proxy::Proxy;
+use devryan_edge::request::Limits;
 
-pub type Handler = Arc<dyn Fn(TcpStream) + Send + Sync>;
+/// The key every in-process edge of these tests signs with.
+pub const KEY: &[u8] = &[0x5a; 32];
 
-/// A loopback server that runs `handler` on each connection.
+/// One accepted upstream connection, from either listener.
+pub enum Conn {
+    Tcp(TcpStream),
+    Unix(UnixStream),
+}
+
+impl Conn {
+    pub fn shutdown(&self, how: Shutdown) -> std::io::Result<()> {
+        match self {
+            Conn::Tcp(stream) => stream.shutdown(how),
+            Conn::Unix(stream) => stream.shutdown(how),
+        }
+    }
+}
+
+impl Read for Conn {
+    fn read(&mut self, buffer: &mut [u8]) -> std::io::Result<usize> {
+        match self {
+            Conn::Tcp(stream) => stream.read(buffer),
+            Conn::Unix(stream) => stream.read(buffer),
+        }
+    }
+}
+
+impl Write for Conn {
+    fn write(&mut self, bytes: &[u8]) -> std::io::Result<usize> {
+        match self {
+            Conn::Tcp(stream) => stream.write(bytes),
+            Conn::Unix(stream) => stream.write(bytes),
+        }
+    }
+    fn flush(&mut self) -> std::io::Result<()> {
+        Ok(())
+    }
+}
+
+pub type Handler = Arc<dyn Fn(Conn) + Send + Sync>;
+
+/// A scratch directory under the OS temp dir, removed by exact names on drop.
+pub struct Scratch(pub PathBuf);
+
+impl Scratch {
+    pub fn new() -> Self {
+        static NEXT: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+        let name = format!("dre-t{}-{}", std::process::id(), NEXT.fetch_add(1, Ordering::SeqCst));
+        let dir = std::env::temp_dir().join(name);
+        std::fs::create_dir(&dir).unwrap();
+        Self(dir)
+    }
+}
+
+impl Drop for Scratch {
+    fn drop(&mut self) {
+        let _ = std::fs::remove_file(self.0.join("c.sock"));
+        let _ = std::fs::remove_dir(&self.0);
+    }
+}
+
+/// A server that runs `handler` on each connection, on loopback TCP and on `<dir>/c.sock`.
 pub struct Upstream {
     pub address: SocketAddr,
+    pub socket: PathBuf,
     stop: Arc<AtomicBool>,
+    _scratch: Scratch,
+}
+
+fn accept_loop<S: Send + 'static>(accept: impl Fn() -> std::io::Result<S> + Send + 'static, wrap: fn(S) -> Conn, handler: Handler, stop: Arc<AtomicBool>) {
+    thread::spawn(move || {
+        while !stop.load(Ordering::SeqCst) {
+            match accept() {
+                Ok(stream) => {
+                    let handler = Arc::clone(&handler);
+                    let conn = wrap(stream);
+                    thread::spawn(move || handler(conn));
+                }
+                Err(e) if e.kind() == ErrorKind::WouldBlock => thread::sleep(Duration::from_millis(2)),
+                Err(_) => break,
+            }
+        }
+    });
 }
 
 impl Upstream {
     pub fn start(handler: Handler) -> Self {
+        let scratch = Scratch::new();
         let listener = TcpListener::bind("127.0.0.1:0").unwrap();
         let address = listener.local_addr().unwrap();
         listener.set_nonblocking(true).unwrap();
+        let socket = scratch.0.join("c.sock");
+        let unix = UnixListener::bind(&socket).unwrap();
+        unix.set_nonblocking(true).unwrap();
         let stop = Arc::new(AtomicBool::new(false));
-        let flag = Arc::clone(&stop);
-        thread::spawn(move || {
-            while !flag.load(Ordering::SeqCst) {
-                match listener.accept() {
-                    Ok((stream, _)) => {
-                        stream.set_nonblocking(false).unwrap();
-                        let handler = Arc::clone(&handler);
-                        thread::spawn(move || handler(stream));
-                    }
-                    Err(e) if e.kind() == ErrorKind::WouldBlock => thread::sleep(Duration::from_millis(2)),
-                    Err(_) => break,
-                }
-            }
-        });
-        Self { address, stop }
+        accept_loop(
+            move || listener.accept().map(|(stream, _)| stream),
+            |stream: TcpStream| {
+                stream.set_nonblocking(false).unwrap();
+                Conn::Tcp(stream)
+            },
+            Arc::clone(&handler),
+            Arc::clone(&stop),
+        );
+        accept_loop(
+            move || unix.accept().map(|(stream, _)| stream),
+            |stream: UnixStream| {
+                stream.set_nonblocking(false).unwrap();
+                Conn::Unix(stream)
+            },
+            handler,
+            Arc::clone(&stop),
+        );
+        Self {
+            address,
+            socket,
+            stop,
+            _scratch: scratch,
+        }
     }
 }
 
@@ -51,27 +146,91 @@ impl Drop for Upstream {
     }
 }
 
-/// The front, in process, in front of `upstream`.
-pub struct Front {
+/// The edge, in process, open, in front of the Unix socket `upstream`.
+pub struct Edge {
     pub address: SocketAddr,
     pub proxy: Arc<Proxy>,
 }
 
-impl Front {
-    pub fn start(upstream: SocketAddr) -> Self {
-        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+impl Edge {
+    pub fn start(upstream: &Path) -> Self {
+        Self::start_on("127.0.0.1:0", upstream)
+    }
+    pub fn start_on(listen: &str, upstream: &Path) -> Self {
+        let listener = TcpListener::bind(listen).unwrap();
         let address = listener.local_addr().unwrap();
-        let proxy = Proxy::new(upstream);
+        let proxy = Proxy::new(upstream.to_path_buf(), KEY.to_vec(), address, Limits::default());
+        proxy.open();
         let serving = Arc::clone(&proxy);
         thread::spawn(move || serving.serve(listener));
         Self { address, proxy }
     }
 }
 
-impl Drop for Front {
+impl Drop for Edge {
     fn drop(&mut self) {
         self.proxy.stop();
     }
+}
+
+/// Removes every facts header line from `bytes`, checking each one's MAC
+/// against the request line before it; returns the rest and the facts JSON.
+pub fn strip_facts(bytes: &[u8]) -> (Vec<u8>, Vec<serde_json::Value>) {
+    const NAME: &[u8] = b"X-DevRyan-Edge-Facts: ";
+    let mut out = Vec::with_capacity(bytes.len());
+    let mut facts = Vec::new();
+    let mut at = 0;
+    let mut request_line: Option<(Vec<u8>, Vec<u8>)> = None;
+    while at < bytes.len() {
+        let end = bytes[at..].iter().position(|&b| b == b'\n').map_or(bytes.len(), |p| at + p + 1);
+        let line = &bytes[at..end];
+        if let Some(value) = line.strip_prefix(NAME) {
+            let value = std::str::from_utf8(value).unwrap().trim_end();
+            let parts: Vec<&str> = value.split('.').collect();
+            assert_eq!(parts.len(), 3, "facts header shape");
+            assert_eq!(parts[0], "1");
+            let json = decode_base64url(parts[1]);
+            let (method, target) = request_line.clone().expect("facts after a request line");
+            let mut message = b"devryan-edge-facts\n".to_vec();
+            message.extend(&json);
+            message.push(b'\n');
+            message.extend(&method);
+            message.push(b' ');
+            message.extend(&target);
+            assert_eq!(
+                devryan_edge::crypto::base64url(&devryan_edge::crypto::hmac_sha256(KEY, &message)),
+                parts[2],
+                "facts MAC"
+            );
+            facts.push(serde_json::from_slice(&json).unwrap());
+        } else {
+            // A request line may follow a body on the same line (pipelining):
+            // the method is the uppercase tail of the first word.
+            let words: Vec<&[u8]> = line.split(|&b| b == b' ').collect();
+            if words.len() == 3 && words[2].starts_with(b"HTTP/1.") {
+                let first = words[0];
+                let start = first.iter().rposition(|b| !b.is_ascii_uppercase()).map_or(0, |at| at + 1);
+                if start < first.len() {
+                    request_line = Some((first[start..].to_vec(), words[1].to_vec()));
+                }
+            }
+            out.extend_from_slice(line);
+        }
+        at = end;
+    }
+    (out, facts)
+}
+
+fn decode_base64url(text: &str) -> Vec<u8> {
+    let standard: String = text
+        .chars()
+        .map(|c| match c {
+            '-' => '+',
+            '_' => '/',
+            other => other,
+        })
+        .collect();
+    devryan_edge::crypto::base64_decode(&standard).unwrap()
 }
 
 /// A parsed request head: what the scripted upstreams look at.
@@ -218,7 +377,7 @@ pub fn read_exact_into(stream: &mut impl Read, out: &mut Vec<u8>, count: usize) 
     }
 }
 
-pub fn write_slowly(stream: &mut TcpStream, bytes: &[u8], piece: usize, pause: Duration) {
+pub fn write_slowly(stream: &mut impl Write, bytes: &[u8], piece: usize, pause: Duration) {
     for part in bytes.chunks(piece) {
         stream.write_all(part).unwrap();
         thread::sleep(pause);
@@ -244,12 +403,12 @@ impl Received {
 
 /// A stream that keeps a copy of every byte read from it.
 pub struct Logged {
-    pub stream: TcpStream,
+    pub stream: Conn,
     pub log: Vec<u8>,
 }
 
 impl Logged {
-    pub fn new(stream: TcpStream) -> Self {
+    pub fn new(stream: Conn) -> Self {
         Self { stream, log: Vec::new() }
     }
 }

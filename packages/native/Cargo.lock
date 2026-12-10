@@ -51,7 +51,7 @@ name = "devryan-config-text"
 version = "0.1.0"
 
 [[package]]
-name = "devryan-front"
+name = "devryan-edge"
 version = "0.1.0"
 dependencies = [
  "httparse",

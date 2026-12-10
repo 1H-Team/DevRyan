@@ -390,8 +390,8 @@ describe('maintenance validation selection', () => {
     const labels = files => plan(files).commands.map(c => c.label);
     const native = { label: 'native', executable: 'node', args: ['scripts/check-native.mjs'] };
     // A new workspace file that no source names yet still reaches the contract test.
-    for (const file of ['packages/native/crates/front/src/proxy.rs', 'packages/native/crates/front/src/unnamed-module.rs', 'packages/native/Cargo.lock',
-      'packages/native/Cargo.toml', 'packages/native/deny.toml', 'packages/native/rust-toolchain.toml', 'packages/native/crates/front/tests/transparency.rs',
+    for (const file of ['packages/native/crates/edge/src/proxy.rs', 'packages/native/crates/edge/src/unnamed-module.rs', 'packages/native/Cargo.lock',
+      'packages/native/Cargo.toml', 'packages/native/deny.toml', 'packages/native/rust-toolchain.toml', 'packages/native/crates/edge/tests/transparency.rs',
       'scripts/check-native.mjs', 'scripts/check-native-licenses.mjs', 'packages/harness-runtime/native/ledger/ledger-io/src/atomic.rs',
       'packages/harness-runtime/native/ledger/ledger-io/src/fs.rs', 'packages/harness-runtime/native/ledger/ledger-io/src/path.rs']) {
       const selected = plan([file]);
@@ -406,8 +406,8 @@ describe('maintenance validation selection', () => {
     assert.ok(plan(['packages/native/rust-toolchain.toml']).commands.find(c => c.label === 'test:scripts').tests.includes('scripts/toolchain-pins.test.mjs'));
     for (const file of ['packages/harness-runtime/native/ledger-core/src/diff.rs', 'packages/harness-runtime/native/ledger/ledger-io/src/process.rs', 'scripts/validate.mjs', 'packages/web/server/index.js', '.github/workflows/ci.yml',
       'docs/TESTING.md', 'scripts/qa/front-lane.mjs']) assert.ok(!labels([file]).includes('native'), file);
-    assert.ok(!labels(['packages/native/crates/front/src/proxy.rs']).includes('ledger-core'));
-    assert.ok(!labels(['packages/native/crates/front/src/proxy.rs']).includes('test:web'));
+    assert.ok(!labels(['packages/native/crates/edge/src/proxy.rs']).includes('ledger-core'));
+    assert.ok(!labels(['packages/native/crates/edge/src/proxy.rs']).includes('test:web'));
     // Nothing in the workspace reads the server's sources: a server source change runs no native check and no contract test for it.
     for (const file of ['packages/web/server/index.js', 'packages/web/server/application.js', 'packages/web/server/lib/opencode/lifecycle.js']) {
       assert.ok(!plan([file]).commands.find(c => c.label === 'test:scripts')?.tests.includes('scripts/check-native.test.mjs'), file);

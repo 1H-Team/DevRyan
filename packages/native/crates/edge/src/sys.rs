@@ -1,10 +1,12 @@
 //! The few operating-system calls std does not offer: signals to a process
-//! group, a reset (SO_LINGER 0) close, a SIGTERM/SIGINT flag, and raising the
-//! open-file limit.
+//! group, a reset (SO_LINGER 0) close, a SIGTERM/SIGINT flag, raising the
+//! open-file limit, pipes and descriptor moves for the child's descriptors 3
+//! and 4, and reading a secrets descriptor once.
 
-use std::io;
+use std::fs::File;
+use std::io::{self, Read};
 use std::net::TcpStream;
-use std::os::fd::AsRawFd;
+use std::os::fd::{AsRawFd, FromRawFd, OwnedFd, RawFd};
 use std::sync::atomic::{AtomicBool, Ordering};
 
 pub const SIGTERM: i32 = libc::SIGTERM;
@@ -128,4 +130,61 @@ pub fn install_stop_handler() {
 
 pub fn stop_requested() -> bool {
     STOP_REQUESTED.load(Ordering::SeqCst)
+}
+
+/// A pipe; both ends close-on-exec.
+pub fn pipe() -> io::Result<(OwnedFd, OwnedFd)> {
+    let mut fds = [0 as libc::c_int; 2];
+    // SAFETY: pipe writes two descriptors into a live two-element array.
+    if unsafe { libc::pipe(fds.as_mut_ptr()) } != 0 {
+        return Err(io::Error::last_os_error());
+    }
+    // SAFETY: pipe succeeded, so both descriptors are open and owned by nothing else.
+    let (read, write) = unsafe { (OwnedFd::from_raw_fd(fds[0]), OwnedFd::from_raw_fd(fds[1])) };
+    for fd in [&read, &write] {
+        // SAFETY: fcntl on a descriptor this function owns.
+        if unsafe { libc::fcntl(fd.as_raw_fd(), libc::F_SETFD, libc::FD_CLOEXEC) } != 0 {
+            return Err(io::Error::last_os_error());
+        }
+    }
+    Ok((read, write))
+}
+
+/// A close-on-exec duplicate of `fd` numbered 10 or higher.
+pub fn dup_high(fd: &OwnedFd) -> io::Result<OwnedFd> {
+    // SAFETY: fcntl F_DUPFD_CLOEXEC on an open descriptor returns a new one or -1.
+    let duplicate = unsafe { libc::fcntl(fd.as_raw_fd(), libc::F_DUPFD_CLOEXEC, 10) };
+    if duplicate < 0 {
+        return Err(io::Error::last_os_error());
+    }
+    // SAFETY: the duplicate is open and owned by nothing else.
+    Ok(unsafe { OwnedFd::from_raw_fd(duplicate) })
+}
+
+/// Reads descriptor `fd` (3 or higher, inherited from the parent for this
+/// purpose) to end of file, at most `limit` bytes, and closes it.
+pub fn read_secrets_fd(fd: RawFd, limit: usize) -> io::Result<Vec<u8>> {
+    if fd < 3 {
+        return Err(io::Error::new(io::ErrorKind::InvalidInput, "the secrets descriptor must be 3 or higher"));
+    }
+    // SAFETY: fcntl F_GETFD only reads descriptor flags.
+    if unsafe { libc::fcntl(fd, libc::F_GETFD) } < 0 {
+        return Err(io::Error::new(io::ErrorKind::NotFound, format!("descriptor {fd} is not open")));
+    }
+    // SAFETY: the parent opened `fd` for this process to read once; nothing
+    // else in the edge uses it, and the File closes it when dropped.
+    let file = unsafe { File::from_raw_fd(fd) };
+    let mut bytes = Vec::new();
+    file.take(limit as u64 + 1).read_to_end(&mut bytes)?;
+    if bytes.len() > limit {
+        return Err(io::Error::new(io::ErrorKind::InvalidData, "the secrets descriptor holds too much"));
+    }
+    Ok(bytes)
+}
+
+/// `count` bytes from the kernel's random source.
+pub fn random_bytes(count: usize) -> io::Result<Vec<u8>> {
+    let mut bytes = vec![0u8; count];
+    File::open("/dev/urandom")?.read_exact(&mut bytes)?;
+    Ok(bytes)
 }

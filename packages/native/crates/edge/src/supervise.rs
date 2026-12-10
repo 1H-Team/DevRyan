@@ -1,44 +1,46 @@
-//! Supervision of the JavaScript server as a child: its own process group, a
-//! private environment, a health wait, a clean stop, and a watchdog process
-//! that ends the child's group if the front dies for any reason, `kill -9`
-//! included. The watchdog holds the read end of a pipe whose write end only
-//! the front holds; the kernel closes it when the front dies. No change to
-//! the server is needed (S2's approach).
+//! Supervision of the JavaScript server as the edge's child (`devryan serve`,
+//! design 35 §1.3): its own process group, the edge's own environment plus the
+//! edge's private-socket settings, the MAC key and UI password on a pipe
+//! (descriptor 3), a ready line on another (descriptor 4), a clean stop, and a
+//! watchdog process that ends the child's group if the edge dies for any
+//! reason, `kill -9` included. The watchdog holds the read end of a pipe whose
+//! write end only the edge holds; the kernel closes it when the edge dies.
 
-use std::collections::BTreeMap;
-use std::io::{self, Read, Write};
-use std::net::{SocketAddr, TcpListener, TcpStream};
+use std::fs::File;
+use std::io::{self, BufRead, BufReader, Read, Write};
+use std::os::fd::{AsRawFd, OwnedFd, RawFd};
 use std::os::unix::process::{CommandExt, ExitStatusExt};
 use std::path::PathBuf;
 use std::process::{Child, ChildStdin, Command, ExitStatus, Stdio};
+use std::sync::mpsc;
 use std::thread;
 use std::time::{Duration, Instant};
 
 use crate::sys;
 
-/// A free loopback port, the way QA's `reservePort` finds one.
-pub fn free_port() -> io::Result<u16> {
-    let listener = TcpListener::bind("127.0.0.1:0")?;
-    Ok(listener.local_addr()?.port())
-}
+/// The descriptor the child reads its secrets from (one JSON line, then end of file).
+pub const CHILD_SECRETS_FD: RawFd = 3;
+/// The descriptor the child writes its ready line to.
+pub const CHILD_READY_FD: RawFd = 4;
 
 pub struct ChildSpec {
     pub program: String,
-    /// `{port}` in any argument is replaced with the child's port.
     pub args: Vec<String>,
-    /// The child's whole environment; nothing is inherited.
-    pub env: BTreeMap<String, String>,
+    /// Added to the edge's own environment, which the child inherits whole.
+    /// No credential is ever placed here: those go on `secrets`.
+    pub env: Vec<(String, String)>,
+    /// Written on the child's descriptor 3, then closed; never stored.
+    pub secrets: Vec<u8>,
     pub cwd: Option<PathBuf>,
-    /// Where the child's stdout and stderr go; the front's stderr when `None`.
+    /// Where the child's stdout and stderr go; through the edge to its stderr when `None`.
     pub log: Option<PathBuf>,
-    pub port: u16,
 }
 
 pub struct Supervised {
     child: Child,
     pub pid: i32,
     watchdog: Option<(Child, ChildStdin)>,
-    pub port: u16,
+    ready: mpsc::Receiver<String>,
 }
 
 pub fn describe(status: ExitStatus) -> String {
@@ -49,12 +51,34 @@ pub fn describe(status: ExitStatus) -> String {
     }
 }
 
+/// A pipe whose two ends are close-on-exec and numbered 10 or higher, so
+/// that moving them onto descriptors 3 and 4 in the child never collides.
+fn pipe() -> io::Result<(OwnedFd, OwnedFd)> {
+    let (read, write) = sys::pipe()?;
+    Ok((sys::dup_high(&read)?, sys::dup_high(&write)?))
+}
+
+/// Copies a child's output to the edge's stderr until it ends.
+fn relay(mut from: impl Read + Send + 'static) {
+    thread::spawn(move || {
+        let mut buffer = [0u8; 8192];
+        let mut stderr = io::stderr();
+        while let Ok(count) = from.read(&mut buffer) {
+            if count == 0 || stderr.write_all(&buffer[..count]).is_err() {
+                break;
+            }
+        }
+    });
+}
+
 impl Supervised {
     pub fn spawn(spec: &ChildSpec, watchdog_grace: Duration) -> io::Result<Self> {
-        let port = spec.port.to_string();
-        let args: Vec<String> = spec.args.iter().map(|arg| arg.replace("{port}", &port)).collect();
         let mut command = Command::new(&spec.program);
-        command.args(&args).env_clear().envs(&spec.env).stdin(Stdio::null()).process_group(0);
+        command
+            .args(&spec.args)
+            .envs(spec.env.iter().map(|(key, value)| (key, value)))
+            .stdin(Stdio::null())
+            .process_group(0);
         if let Some(cwd) = &spec.cwd {
             command.current_dir(cwd);
         }
@@ -64,29 +88,96 @@ impl Supervised {
                 command.stdout(file.try_clone()?).stderr(file);
             }
             None => {
-                command.stdout(Stdio::from(io::stderr())).stderr(Stdio::from(io::stderr()));
+                // Never the terminal itself: a child in its own process group
+                // writing to a terminal with `tostop` set would be stopped.
+                command.stdout(Stdio::piped()).stderr(Stdio::piped());
             }
         }
-        let child = command.spawn()?;
+        let (secrets_read, secrets_write) = pipe()?;
+        let (ready_read, ready_write) = pipe()?;
+        let (secrets_fd, ready_fd) = (secrets_read.as_raw_fd(), ready_write.as_raw_fd());
+        // SAFETY: the closure runs in the forked child before exec and calls
+        // only dup2, which is async-signal-safe. Both source descriptors are
+        // open (owned above and alive until spawn returns) and numbered 10 or
+        // higher, so neither target overwrites the other source, and dup2 onto
+        // a different number clears close-on-exec on the target.
+        unsafe {
+            command.pre_exec(move || {
+                if libc::dup2(secrets_fd, CHILD_SECRETS_FD) < 0 || libc::dup2(ready_fd, CHILD_READY_FD) < 0 {
+                    return Err(io::Error::last_os_error());
+                }
+                Ok(())
+            });
+        }
+        let mut child = command.spawn()?;
+        drop(secrets_read);
+        drop(ready_write);
+        if let Some(stdout) = child.stdout.take() {
+            relay(stdout);
+        }
+        if let Some(stderr) = child.stderr.take() {
+            relay(stderr);
+        }
         let pid = child.id() as i32;
+        {
+            let mut pipe = File::from(secrets_write);
+            // A child that exits before reading closes the pipe: that is the
+            // child's failure, which `wait_ready` reports.
+            let _ = pipe.write_all(&spec.secrets);
+        }
+        let (sender, ready) = mpsc::channel();
+        let reader = File::from(ready_read);
+        thread::spawn(move || {
+            if let Some(Ok(line)) = BufReader::new(reader).lines().next() {
+                let _ = sender.send(line);
+            }
+        });
         // The watchdog checks the group leader's command line before signalling,
         // so a reused process group id is never touched.
-        let expect = format!("{} {}", spec.program.rsplit('/').next().unwrap_or(&spec.program), args.join(" "));
-        let watchdog = match spawn_watchdog(pid, &expect, watchdog_grace) {
+        let expect = format!("{} {}", spec.program.rsplit('/').next().unwrap_or(&spec.program), spec.args.join(" "));
+        let watchdog = match spawn_watchdog(pid, expect.trim_end(), watchdog_grace) {
             Ok(watchdog) => Some(watchdog),
             Err(error) => {
-                let mut child = child;
                 let _ = sys::kill_group(pid, sys::SIGKILL);
                 let _ = child.wait();
                 return Err(error);
             }
         };
-        Ok(Self {
-            child,
-            pid,
-            watchdog,
-            port: spec.port,
-        })
+        Ok(Self { child, pid, watchdog, ready })
+    }
+
+    /// Waits for the child's ready line on its descriptor 4, until the child
+    /// exits, a stop signal arrives or `timeout` (if any) passes.
+    pub fn wait_ready(&mut self, timeout: Option<Duration>) -> Result<Duration, String> {
+        let started = Instant::now();
+        loop {
+            match self.ready.recv_timeout(Duration::from_millis(50)) {
+                Ok(_) => return Ok(started.elapsed()),
+                Err(mpsc::RecvTimeoutError::Disconnected) => {
+                    // The channel closed with no line: report how the child ended.
+                    let deadline = Instant::now() + Duration::from_secs(2);
+                    while Instant::now() < deadline {
+                        if let Some(status) = self.try_exit() {
+                            return Err(format!("the child exited before it was ready ({})", describe(status)));
+                        }
+                        thread::sleep(Duration::from_millis(20));
+                    }
+                    return Err("the child closed its ready channel without a ready line".into());
+                }
+                Err(mpsc::RecvTimeoutError::Timeout) => {}
+            }
+            if let Some(status) = self.try_exit() {
+                return Err(format!("the child exited before it was ready ({})", describe(status)));
+            }
+            if let Some(limit) = timeout
+                && started.elapsed() > limit
+            {
+                return Err(format!("the child was not ready within {} ms", limit.as_millis()));
+            }
+            if sys::stop_requested() {
+                return Err("stopped by a signal before the child was ready".into());
+            }
+        }
     }
 
     pub fn watchdog_pid(&self) -> Option<i32> {
@@ -101,36 +192,6 @@ impl Supervised {
     /// `Some(status)` once the child has exited.
     pub fn try_exit(&mut self) -> Option<ExitStatus> {
         self.child.try_wait().ok().flatten()
-    }
-
-    /// Waits until `GET path` answers 200 (and, with `ready_field`, the JSON
-    /// body has that field `true`), the child exits, or `timeout` passes.
-    pub fn wait_healthy(&mut self, path: &str, ready_field: Option<&str>, timeout: Duration) -> Result<Duration, String> {
-        let started = Instant::now();
-        let address = SocketAddr::from(([127, 0, 0, 1], self.port));
-        loop {
-            if let Some(status) = self.try_exit() {
-                return Err(format!("the child exited before it was healthy ({})", describe(status)));
-            }
-            if let Some((status, body)) = probe(address, path)
-                && status == 200
-                && ready_field.is_none_or(|field| {
-                    serde_json::from_slice::<serde_json::Value>(&body)
-                        .ok()
-                        .and_then(|value| value.get(field).cloned())
-                        == Some(serde_json::Value::Bool(true))
-                })
-            {
-                return Ok(started.elapsed());
-            }
-            if started.elapsed() > timeout {
-                return Err(format!("the child was not healthy within {} ms", timeout.as_millis()));
-            }
-            if sys::stop_requested() {
-                return Err("stopped by a signal before the child was healthy".into());
-            }
-            thread::sleep(Duration::from_millis(100));
-        }
     }
 
     /// SIGTERM to the child's group, SIGKILL after `grace`, then releases the
@@ -204,7 +265,7 @@ fn command_line(pid: i32) -> Option<String> {
 }
 
 /// The watchdog's body: block on stdin; on a release byte exit quietly; on end
-/// of file (the front is gone) end the group whose leader is still the child.
+/// of file (the edge is gone) end the group whose leader is still the child.
 pub fn watchdog_main(pgid: i32, expect: &str, grace: Duration) -> i32 {
     let mut stdin = io::stdin();
     let mut byte = [0u8; 1];
@@ -239,22 +300,4 @@ pub fn watchdog_main(pgid: i32, expect: &str, grace: Duration) -> i32 {
         let _ = sys::kill_group(pgid, sys::SIGKILL);
     }
     0
-}
-
-/// One `GET path` with `Connection: close`: the status and body.
-pub fn probe(address: SocketAddr, path: &str) -> Option<(u16, Vec<u8>)> {
-    let mut stream = TcpStream::connect_timeout(&address, Duration::from_secs(2)).ok()?;
-    stream.set_read_timeout(Some(Duration::from_secs(5))).ok()?;
-    let request = format!("GET {path} HTTP/1.1\r\nHost: {address}\r\nAccept: application/json\r\nConnection: close\r\n\r\n");
-    stream.write_all(request.as_bytes()).ok()?;
-    let mut response = Vec::new();
-    stream.read_to_end(&mut response).ok()?;
-    let (length, head) = crate::http::parse_response_head(&response).ok()??;
-    let mut body = response[length..].to_vec();
-    if crate::http::response_body("GET", &head) == crate::http::BodyKind::Chunked {
-        let mut decoded = Vec::new();
-        crate::http::ChunkDecoder::default().feed(&body, &mut decoded).ok()?;
-        body = decoded;
-    }
-    Some((head.status, body))
 }

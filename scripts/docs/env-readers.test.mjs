@@ -98,7 +98,7 @@ test('production sources exclude tests, fixtures, QA, build tooling, declaration
   for (const file of ['packages/web/server/a.test.js', 'packages/x/a.spec.ts', 'packages/x/a.bench.js', 'packages/x/tests/run.mjs',
     'packages/x/test/a.js', 'packages/x/src/__tests__/a.js', 'packages/x/fixtures/a.js', 'packages/x/a.d.ts', 'packages/desktop/a.js',
     'packages/docs/a.ts', 'packages/web/scripts/dev.mjs', 'packages/electron/tests/qa/smoke.mjs', 'packages/web/vite.config.ts',
-    'packages/web/vitest.config.ts', 'packages/native/crates/front/build.rs', 'packages/web/runtime/reviewed-inputs/x/a.ts',
+    'packages/web/vitest.config.ts', 'packages/native/crates/edge/build.rs', 'packages/web/runtime/reviewed-inputs/x/a.ts',
     'scripts/dev.mjs', 'scripts/qa/run.mjs', 'packages/x/a.graph.test.ts', 'packages/x/README.md']) {
     assert.equal(isProductionSource(file), false, file);
   }

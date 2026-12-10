@@ -1,0 +1,30 @@
+[package]
+name = "devryan-edge"
+version = "0.1.0"
+description = "The Rust edge: owns the public socket, forwards to the JavaScript server on a private Unix socket with signed socket facts, and supervises it under devryan serve"
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+publish.workspace = true
+
+[[bin]]
+name = "devryan-edge"
+path = "src/main.rs"
+
+[lib]
+path = "src/lib.rs"
+
+[[test]]
+name = "supervision"
+harness = false
+
+[dependencies]
+libc.workspace = true
+serde_json.workspace = true
+
+[dev-dependencies]
+# The tests' scripted peers parse request heads; the edge itself does not use it.
+httparse.workspace = true
+
+[lints]
+workspace = true

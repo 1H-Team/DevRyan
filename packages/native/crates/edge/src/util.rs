@@ -1,0 +1,63 @@
+//! Addresses and the private socket directory.
+
+use std::net::{IpAddr, SocketAddr};
+use std::path::{Path, PathBuf};
+
+/// True for 127.0.0.0/8 and ::1 (and ::ffff:127.0.0.0/104).
+pub fn is_loopback(ip: IpAddr) -> bool {
+    match ip {
+        IpAddr::V4(ip) => ip.is_loopback(),
+        IpAddr::V6(ip) => ip.is_loopback() || ip.to_ipv4_mapped().is_some_and(|v4| v4.is_loopback()),
+    }
+}
+
+/// `host:port` or `[v6]:port`. Any interface may be named: the server reads
+/// every socket fact from the edge's header, so a non-loopback peer is never
+/// taken for a local one (design 35 §2).
+pub fn parse_listen(text: &str) -> Result<SocketAddr, String> {
+    text.parse()
+        .map_err(|_| format!("--listen {text:?} is not an address such as 127.0.0.1:3000 or [::]:0"))
+}
+
+/// macOS refuses Unix socket paths of 104 bytes or more (`sun_path`).
+pub const MAX_SOCKET_PATH: usize = 103;
+
+/// The server's request socket in `dir`, refused with a named error when its path is too long.
+pub fn request_socket(dir: &Path) -> Result<PathBuf, String> {
+    let path = dir.join("c.sock");
+    if path.as_os_str().len() > MAX_SOCKET_PATH {
+        return Err(format!(
+            "edge_socket_path_too_long: {} is {} bytes; Unix sockets allow {MAX_SOCKET_PATH}",
+            path.display(),
+            path.as_os_str().len()
+        ));
+    }
+    Ok(path)
+}
+
+/// Lowercase hexadecimal.
+pub fn hex(bytes: &[u8]) -> String {
+    bytes.iter().map(|byte| format!("{byte:02x}")).collect()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn listen_addresses_of_any_interface_parse() {
+        assert!(parse_listen("127.0.0.1:0").is_ok());
+        assert!(parse_listen("0.0.0.0:3000").is_ok());
+        assert!(parse_listen("[::]:0").is_ok());
+        assert!(parse_listen("localhost:3000").is_err());
+        assert!(is_loopback("::ffff:127.0.0.1".parse().unwrap()));
+        assert!(!is_loopback("192.168.1.2".parse().unwrap()));
+    }
+
+    #[test]
+    fn long_socket_paths_are_refused_by_name() {
+        assert!(request_socket(Path::new("/tmp/dre-01234567")).is_ok());
+        let long = format!("/tmp/{}", "d".repeat(100));
+        assert!(request_socket(Path::new(&long)).unwrap_err().starts_with("edge_socket_path_too_long"));
+    }
+}

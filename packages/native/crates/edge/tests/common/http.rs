@@ -1,5 +1,5 @@
-//! HTTP/1.1 response framing for the supervisor's health probe
-//! (`supervise::probe`). The proxy never uses this: it forwards bytes unparsed.
+//! HTTP/1.1 framing the tests' scripted peers use (the edge reads only request
+//! framing, in `devryan_edge::request`).
 
 pub type Headers = Vec<(String, String)>;
 
@@ -216,48 +216,5 @@ impl ChunkDecoder {
         }
         self.size = 0;
         self.digits = 0;
-    }
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn chunked_decoding_stops_at_the_end_of_the_message() {
-        let mut decoder = ChunkDecoder::default();
-        let mut output = Vec::new();
-        let input = b"5;ext=1\r\nhello\r\n6\r\n world\r\n0\r\nX-Trailer: yes\r\n\r\nNEXT";
-        let consumed = decoder.feed(input, &mut output).unwrap();
-        assert_eq!(output, b"hello world");
-        assert!(decoder.done());
-        assert_eq!(&input[consumed..], b"NEXT");
-        assert_eq!(decoder.trailers, vec![("X-Trailer".to_string(), "yes".to_string())]);
-    }
-
-    #[test]
-    fn chunked_decoding_accepts_one_byte_at_a_time() {
-        let input = b"3\r\nabc\r\n10\r\n0123456789abcdef\r\n0\r\n\r\n";
-        let mut decoder = ChunkDecoder::default();
-        let mut output = Vec::new();
-        for byte in input {
-            decoder.feed(std::slice::from_ref(byte), &mut output).unwrap();
-        }
-        assert!(decoder.done());
-        assert_eq!(output, b"abc0123456789abcdef");
-    }
-
-    #[test]
-    fn response_framing_follows_the_method_and_status() {
-        let head = |status: u16, headers: &[(&str, &str)]| Head {
-            status,
-            headers: headers.iter().map(|(k, v)| (k.to_string(), v.to_string())).collect(),
-        };
-        assert_eq!(response_body("HEAD", &head(200, &[("Content-Length", "10")])), BodyKind::None);
-        assert_eq!(response_body("GET", &head(204, &[])), BodyKind::None);
-        assert_eq!(response_body("GET", &head(304, &[("Content-Length", "10")])), BodyKind::None);
-        assert_eq!(response_body("GET", &head(200, &[("Transfer-Encoding", "gzip, chunked")])), BodyKind::Chunked);
-        assert_eq!(response_body("GET", &head(200, &[])), BodyKind::UntilClose);
-        assert_eq!(response_body("GET", &head(200, &[("content-length", "7")])), BodyKind::Fixed(7));
     }
 }
