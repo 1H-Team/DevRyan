@@ -113,4 +113,21 @@ mod tests {
             r#"{"peer":{"address":"::ffff:127.0.0.1","port":5000,"family":"IPv6"},"local":{"address":"127.0.0.1","port":3000},"listen":{"address":"0.0.0.0","port":3000},"tls":false,"conn":4,"seq":2}"#
         );
     }
+
+    /// The same vector is pinned in the server's `edge-facts.test.js` (computed
+    /// independently with Python's `hmac`), so both sides sign the same bytes.
+    #[test]
+    fn the_header_matches_the_shared_vector() {
+        let connection = Connection {
+            peer: "[::ffff:127.0.0.1]:5000".parse().unwrap(),
+            local: "127.0.0.1:3000".parse().unwrap(),
+            listen: "0.0.0.0:3000".parse().unwrap(),
+            id: 4,
+        };
+        let line = header_line(&[0x5a; 32], &connection, 2, b"GET", b"/a?b=%C3%A9");
+        assert_eq!(
+            String::from_utf8(line).unwrap(),
+            "X-DevRyan-Edge-Facts: 1.eyJwZWVyIjp7ImFkZHJlc3MiOiI6OmZmZmY6MTI3LjAuMC4xIiwicG9ydCI6NTAwMCwiZmFtaWx5IjoiSVB2NiJ9LCJsb2NhbCI6eyJhZGRyZXNzIjoiMTI3LjAuMC4xIiwicG9ydCI6MzAwMH0sImxpc3RlbiI6eyJhZGRyZXNzIjoiMC4wLjAuMCIsInBvcnQiOjMwMDB9LCJ0bHMiOmZhbHNlLCJjb25uIjo0LCJzZXEiOjJ9.LjcoZBNr-ohvHGEvy1VC5IB4vU8jLu-udvuL_QMaWUw\r\n"
+        );
+    }
 }

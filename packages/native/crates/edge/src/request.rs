@@ -31,7 +31,10 @@ pub struct Limits {
     /// `maxHeaderSize`: the target plus every header name and value (trimmed)
     /// must stay under this many bytes (Node 26's count, measured).
     pub header_bytes: usize,
-    /// `maxHeadersCount`: headers past this many are dropped, as Node drops them.
+    /// Node 26's header count: with `maxHeadersCount` unset (the server's
+    /// default) a head with more than 1,000 headers fails as
+    /// `HPE_HEADER_OVERFLOW` and gets the same 431 as an oversized one
+    /// (measured; earlier Node versions dropped the extra headers instead).
     pub headers: usize,
     /// `headersTimeout`: a head must be complete this long after its first byte.
     pub head_timeout: Duration,
@@ -41,7 +44,7 @@ impl Default for Limits {
     fn default() -> Self {
         Self {
             header_bytes: 16 * 1024,
-            headers: 2000,
+            headers: 1000,
             head_timeout: Duration::from_secs(60),
         }
     }
@@ -351,6 +354,9 @@ impl<'a, S: Source, W: Write> Requests<'a, S, W> {
                 return Ok(Head::Refuse(HEADERS_TOO_LARGE));
             }
             count += 1;
+            if count > self.limits.headers {
+                return Ok(Head::Refuse(HEADERS_TOO_LARGE));
+            }
             if name.eq_ignore_ascii_case(b"content-length") {
                 lengths += 1;
                 length_value = value.to_vec();
@@ -368,8 +374,7 @@ impl<'a, S: Source, W: Write> Requests<'a, S, W> {
             } else if name.eq_ignore_ascii_case(b"upgrade") {
                 upgrade = true;
             }
-            let forwarded =
-                count <= self.limits.headers && !(name.len() >= facts::PREFIX.len() && name[..facts::PREFIX.len()].eq_ignore_ascii_case(facts::PREFIX));
+            let forwarded = !(name.len() >= facts::PREFIX.len() && name[..facts::PREFIX.len()].eq_ignore_ascii_case(facts::PREFIX));
             if forwarded {
                 let line = &self.buffer[self.at..self.at + length];
                 self.out.extend_from_slice(line);
@@ -695,17 +700,20 @@ mod tests {
     }
 
     #[test]
-    fn headers_past_the_count_are_dropped_as_node_drops_them() {
-        let mut input = b"GET / HTTP/1.1\r\n".to_vec();
-        for at in 0..2005 {
-            input.extend(format!("h{at}: v\r\n").as_bytes());
-        }
-        input.extend(b"\r\n");
-        let (upstream, _) = run(&[&input]);
-        let text = String::from_utf8(upstream).unwrap();
-        assert!(text.contains("h1999: v\r\n"));
-        assert!(!text.contains("h2000: v\r\n"));
-        assert!(text.contains("X-DevRyan-Edge-Facts"));
+    fn more_headers_than_node_takes_are_answered_431() {
+        let head = |count: usize| {
+            let mut input = b"GET / HTTP/1.1\r\n".to_vec();
+            for at in 0..count {
+                input.extend(format!("h{at}: v\r\n").as_bytes());
+            }
+            input.extend(b"\r\n");
+            input
+        };
+        let (upstream, end) = run(&[&head(1000)]);
+        assert!(String::from_utf8(upstream).unwrap().contains("h999: v\r\nX-DevRyan-Edge-Facts"));
+        assert_eq!(end, End::Closed);
+        let (_, end) = run(&[&head(1001)]);
+        assert_eq!(end, End::Refuse(HEADERS_TOO_LARGE));
     }
 
     #[test]
