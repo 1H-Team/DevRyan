@@ -3,8 +3,43 @@
 //! arrays without holes, strings as UTF-16 (a `\u` escape may be a lone surrogate), numbers correctly rounded. Text
 //! that is no JSON is the engine's SyntaxError (its class compared, its message this engine's own).
 
+use std::cell::RefCell;
+use std::collections::HashSet;
+
 use super::ops::{Js, error};
 use super::value::{Obj, Props, Str, Value};
+
+/// Member names up to this many code units are shared between parses (`name`); a longer one is made each time.
+const NAME_UNITS: usize = 64;
+/// How many member names the shared table keeps at most; past it a new name is made each time (the table never drops
+/// one, so it stays bounded whatever text is parsed).
+const NAMES_KEPT: usize = 4_096;
+
+thread_local! {
+    /// The member names parses on this thread made, each kept once: every object JSON.parse makes with a known name
+    /// holds that one string rather than a copy of its own, as V8 internalizes property names. A string's identity is
+    /// nothing a family can see (strings compare by their units), so sharing changes no answer.
+    static NAMES: RefCell<HashSet<Str>> = RefCell::new(HashSet::new());
+}
+
+/// The member name `units`: the shared string when the table holds it, else a new one (kept when it is short and the
+/// table has room).
+fn name(units: Vec<u16>) -> Str {
+    if units.len() > NAME_UNITS {
+        return units.into();
+    }
+    NAMES.with(|names| {
+        let mut names = names.borrow_mut();
+        if let Some(known) = names.get(units.as_slice()) {
+            return known.clone();
+        }
+        let made: Str = units.into();
+        if names.len() < NAMES_KEPT {
+            names.insert(made.clone());
+        }
+        made
+    })
+}
 
 /// `JSON.parse(text)`.
 pub fn json_parse(text: &[u16]) -> Js {
@@ -80,7 +115,7 @@ impl Parser<'_> {
             if self.peek() != Some(0x22) {
                 return Err(self.fail("a member name that is no string"));
             }
-            let key = self.string()?;
+            let key = name(self.units()?);
             self.space();
             if self.peek() != Some(0x3a) {
                 return Err(self.fail("a missing ':'"));
@@ -140,6 +175,11 @@ impl Parser<'_> {
     }
 
     fn string(&mut self) -> Js<Str> {
+        self.units().map(Str::from)
+    }
+
+    /// A string's code units, the quotes and escapes read.
+    fn units(&mut self) -> Js<Vec<u16>> {
         self.at += 1;
         let mut out: Vec<u16> = Vec::new();
         loop {
@@ -148,7 +188,7 @@ impl Parser<'_> {
             };
             self.at += 1;
             match unit {
-                0x22 => return Ok(out.into()),
+                0x22 => return Ok(out),
                 0x5c => {
                     let Some(escape) = self.peek() else {
                         return Err(self.fail("an unterminated string"));
@@ -212,10 +252,18 @@ impl Parser<'_> {
     }
 }
 
+/// How many member names the shared table holds (tests).
+#[cfg(test)]
+fn names_kept() -> usize {
+    NAMES.with(|names| names.borrow().len())
+}
+
 #[cfg(test)]
 mod tests {
-    use super::json_parse;
-    use crate::js::{Value, json_stringify, s};
+    use std::rc::Rc;
+
+    use super::{NAME_UNITS, NAMES_KEPT, json_parse, names_kept};
+    use crate::js::{Obj, Str, Value, json_stringify, s};
 
     fn round(text: &str) -> String {
         let value = json_parse(&s(text)).unwrap_or_else(|_| panic!("{text} parses"));
@@ -234,5 +282,57 @@ mod tests {
         for bad in ["", "[1,]", "{\"a\" 1}", "01", "1.", "\"\u{1}\"", "tru", "[1] x", "{'a':1}"] {
             assert!(json_parse(&s(bad)).is_err(), "{bad:?}");
         }
+    }
+
+    fn names(text: &str) -> Vec<Str> {
+        let Ok(Value::Object(object)) = json_parse(&s(text)) else {
+            panic!("{text} parses to an object")
+        };
+        let names = object.borrow().props.named_members().iter().map(|(name, _)| name.clone()).collect();
+        names
+    }
+
+    fn member(object: &Obj, name: &str) -> Value {
+        object.borrow().props.get(&s(name)).cloned().unwrap_or(Value::Undefined)
+    }
+
+    #[test]
+    fn member_names_are_shared_between_parses_and_each_keeps_its_own_units() {
+        let first = names(r#"{"id":1,"sessionID":2,"ab":3,"ba":4,"cd":5}"#);
+        let second = names(r#"{"cd":1,"ba":2,"ab":3,"sessionID":4,"id":5}"#);
+        for (name, units) in first.iter().zip(["id", "sessionID", "ab", "ba", "cd"]) {
+            assert_eq!(&**name, &*s(units), "a member's name is its own units");
+            let again = second.iter().find(|other| ***other == **name).expect("the second parse has the name");
+            assert!(Rc::ptr_eq(name, again), "{units}: the second parse holds the first parse's string");
+        }
+        // Same length, other units: never taken for one another.
+        let Ok(Value::Object(object)) = json_parse(&s(r#"{"ab":"x","ba":"y","cd":"z"}"#)) else {
+            panic!()
+        };
+        assert!(member(&object, "ab").is_str("x") && member(&object, "ba").is_str("y") && member(&object, "cd").is_str("z"));
+        // A name longer than the shared ones is made each time, with its units.
+        let long = "n".repeat(NAME_UNITS + 1);
+        let (one, two) = (names(&format!(r#"{{"{long}":1}}"#)), names(&format!(r#"{{"{long}":1}}"#)));
+        assert!(!Rc::ptr_eq(&one[0], &two[0]) && *one[0] == *s(&long) && *two[0] == *s(&long));
+        // An escaped name is the name its units spell.
+        assert!(Rc::ptr_eq(&names(r#"{"\u0069d":0}"#)[0], &first[0]));
+    }
+
+    #[test]
+    fn the_shared_member_names_stay_bounded_whatever_is_parsed() {
+        // A thread of its own: its table starts empty.
+        std::thread::spawn(|| {
+            for at in 0..NAMES_KEPT + 100 {
+                let parsed = names(&format!(r#"{{"name{at}":{at}}}"#));
+                assert_eq!(*parsed[0], *s(&format!("name{at}")));
+            }
+            assert_eq!(names_kept(), NAMES_KEPT, "the table keeps at most NAMES_KEPT names");
+            // A name past the bound is still right, and made each time.
+            let late = format!("name{}", NAMES_KEPT + 50);
+            let (one, two) = (names(&format!(r#"{{"{late}":1}}"#)), names(&format!(r#"{{"{late}":1}}"#)));
+            assert!(!Rc::ptr_eq(&one[0], &two[0]) && *one[0] == *s(&late));
+        })
+        .join()
+        .expect("the thread's checks pass");
     }
 }
