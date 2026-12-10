@@ -1075,6 +1075,7 @@ export interface SessionChangeRuntime {
     reviewMode: 'net' | 'segments'; segmentIndex: number | null; segmentCount: number;
     segment: { sessionID: string; messageID: string; callID: string; source: string } | null;
   }>;
+  /** Undo or Redo through `restoreOwned` (the mutation ledger); a runtime built without it refuses with `mutation_runtime_unsupported`. */
   restore(input: { directory: string; rootSessionID: string; revision: string; redo?: boolean; restoreProof?: { version: 1; digest: string } }): Promise<{ undone: boolean }>;
   previewRestore(input: { directory: string; rootSessionID: string; summary: SessionChangeSummary }): Promise<SessionChangeSummary>;
   deleteSession(sessionID: string): Promise<void>;
@@ -1106,8 +1107,6 @@ export interface SessionChangeHost {
 export function createSessionChangeHost(options: Pick<PrimaryRecoveryHostOptions, 'dataDirectory' | 'publishEvent' | 'openCodeClient' | 'executionOutcomes'> & {
   previewOwned?: (input: SessionOwnedRestoreRequest) => Promise<{ version: 1; digest: string }>;
   restoreOwned?: (input: SessionOwnedRestoreRequest & { proof: { version: 1; digest: string } }) => Promise<unknown>;
-  /** Without the ownership ledger, rejects restoring a conversation the ledger owns. */
-  assertLegacyRestore?: (input: { directory: string; sessionID: string }) => Promise<void>;
   onDiagnostic?: (event: SessionChangeDiagnostic) => void | Promise<void>;
   reconcileExecutionReceipts?: (scope: { directory: string; sessionID: string }) => Promise<{ pending: boolean; reasons: string[] }>;
   /** Call IDs of the session whose confined command is still running (reported as `background_running`). */

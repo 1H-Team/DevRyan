@@ -1,3 +1,4 @@
+import { spawn } from 'node:child_process';
 import fs from 'node:fs/promises';
 import { assertTestIsolation } from '../../../scripts/test-isolation-check.mjs';
 import path from 'node:path';
@@ -30,4 +31,53 @@ export async function finishFixtureMutation(runtime, input, storage) {
     for await (const change of changedEntries(repo, op.before, op.after)) yield { path: change.file, before: change.before, after: change.after };
   };
   await runtime.recordReceipt({ ...input, source: 'fixture-executor', files: files() });
+}
+
+// Undo and Redo of the change runtime go through its owner (`previewOwned`,
+// `restoreOwned`), the mutation ledger in the product. This test owner stands
+// in for it: its proof names the summary's revision and direction, and its
+// restore writes the summary's recorded trees (read by Git plumbing) into the
+// project, so a test still sees the bytes, modes and links the runtime kept.
+// Blobs stream from Git to the file, never through a JavaScript buffer.
+const treeEntries = async (storage, gitDir, tree) => {
+  const rows = (await git(storage, ['--git-dir', gitDir, 'ls-tree', '-r', '-z', tree])).toString().split('\0').filter(Boolean);
+  return new Map(rows.map((row) => { const tab = row.indexOf('\t'); const [mode, , oid] = row.slice(0, tab).split(' '); return [row.slice(tab + 1), { mode, oid }]; }));
+};
+const blobToFile = async (storage, gitDir, oid, file, mode) => {
+  const handle = await fs.open(file, 'w', mode);
+  try {
+    await new Promise((resolve, reject) => {
+      const child = spawn('git', ['--git-dir', gitDir, 'cat-file', 'blob', oid], { cwd: storage, stdio: ['ignore', handle.fd, 'ignore'] });
+      child.on('error', reject);
+      child.on('close', (code) => code === 0 ? resolve() : reject(new Error(`git cat-file blob ${oid} exited ${code}`)));
+    });
+  } finally { await handle.close(); }
+  await fs.chmod(file, mode);
+};
+export function fixtureRestoreOwner(storage) {
+  return {
+    previewOwned: async ({ sessionID, revision, redo }) => ({ version: 1, digest: changeKey(`${sessionID}\0${revision}\0${redo}`) }),
+    restoreOwned: async ({ directory: requested, sessionID, revision, redo }) => {
+      const directory = await fs.realpath((await git(requested, ['rev-parse', '--show-toplevel'])).toString().trim());
+      const gitDir = path.join(storage, changeKey(directory), 'git');
+      const stored = await (await readLedgerStore(storage, gitDir)).get(`summaries/${changeKey(sessionID)}.json`);
+      if (stored?.summary.revision !== revision) throw new Error('fixture owner: not the stored revision');
+      const from = await treeEntries(storage, gitDir, redo ? stored.before : stored.after);
+      const to = await treeEntries(storage, gitDir, redo ? stored.after : stored.before);
+      for (const file of new Set([...from.keys(), ...to.keys()])) {
+        const target = path.join(directory, file), entry = to.get(file);
+        await fs.rm(target, { force: true });
+        if (!entry) continue;
+        await fs.mkdir(path.dirname(target), { recursive: true });
+        if (entry.mode === '120000') await fs.symlink((await git(storage, ['--git-dir', gitDir, 'cat-file', 'blob', entry.oid])).toString(), target);
+        else await blobToFile(storage, gitDir, entry.oid, target, entry.mode === '100755' ? 0o755 : 0o644);
+      }
+    },
+  };
+}
+
+/** Undo (or Redo) `summary` the way the host does: preview for a proof, then restore with it. */
+export async function restoreFixtureChanges(runtime, { directory, rootSessionID, summary, redo = false }) {
+  const preview = await runtime.previewRestore({ directory, rootSessionID, summary });
+  return runtime.restore({ directory, rootSessionID, revision: summary.revision, redo, restoreProof: preview.restoreProof });
 }

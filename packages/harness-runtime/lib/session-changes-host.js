@@ -17,7 +17,6 @@ export function createSessionChangeHost(options) {
     onDiagnostic: options.onDiagnostic,
     restoreOwned: options.restoreOwned,
     previewOwned: options.previewOwned,
-    assertLegacyRestore: options.assertLegacyRestore,
     onChange: ({ directory, sessionID }) => {
       if (!projectionContext.getStore()) invalidateProjections(directory);
       return options.publishEvent?.({ type: 'session.changes.updated', properties: { sessionID } }, { directory });

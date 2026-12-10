@@ -5,8 +5,8 @@ import { withCrossProcessFileLock } from './atomic-file.js';
 import { executionStep, timedExecutionStep } from './execution-admission.js';
 import { git, gitToFile, gitTokens, changeError as failure, gitFailure } from './session-changes-git.js';
 import { openChangeStore, changeKey as hash } from './session-changes-store.js';
-import { captureSnapshot, changedEntries, changeTreeEntries, equalEntry as equal,
-  makeChangeTree as makeTree, safeChangePath as safePath, verifyAncestors, observeChangeEntry } from './session-changes-snapshot.js';
+import { captureSnapshot, changedEntries, equalEntry as equal,
+  makeChangeTree as makeTree, safeChangePath as safePath, observeChangeEntry } from './session-changes-snapshot.js';
 import { exactSessionChanges, foldSessionChange, receiptInputFingerprint, receiptPatchesKey, revisionSegmentKey, revisionSegmentsKey, storeSessionChangeReceipt } from './session-changes-receipts.js';
 import { classifySessionChangeTool } from './session-changes-tools.js';
 
@@ -779,119 +779,45 @@ export function createSessionChangeRuntime(options) {
       return { ...summary, restoreAvailable: true, restoreReasons: [], restoreProof: proof };
     });
   };
+  // Files are restored only by the mutation ledger (`restoreOwned`); a runtime
+  // built without it has no Undo (the host refuses first, the same code).
   const restore = async ({ directory: requested, rootSessionID, revision, redo = false, restoreProof }) => {
     const directory = await resolveDirectory(requested);
-    if (options.restoreOwned) {
-      const selection = await serialize(directory, async () => {
-        const repo = await load(directory), stored = await repo.db.get(summaryKey(rootSessionID));
-        if (!stored || stored.summary.revision !== revision) throw failure('summary_revision_changed');
-        const proof = stored.restoreProof?.redo === redo ? stored.restoreProof : null;
-        if (!validProof(restoreProof) || !proof || proof.version !== restoreProof.version || proof.digest !== restoreProof.digest) throw failure('restore_proof_stale', 409);
-        if (!proofEligible(stored.summary) || stored.summary.attributionVersion !== ATTRIBUTION_VERSION) throw failure('summary_incomplete');
-        const calls = [];
-        for await (const id of repo.db.list(membersKey(rootSessionID, revision))) {
-          const op = await repo.db.get(operationKey(id));
-          if (!op || op.evidence !== 'exact') throw failure('mutation_history_unavailable');
-          calls.push({ sessionID: op.sessionID, messageID: op.messageID, callID: op.callID });
-        }
-        return { stored, calls, proof };
-      });
-      // Never hold the observation-store lock while terminating a provider:
-      // its final receipts may need that lock before termination can settle.
-      await options.restoreOwned({ directory: requested, sessionID: rootSessionID, revision, redo, calls: selection.calls,
-        proof: restoreProof });
-      return serialize(directory, async () => {
-        const repo = await load(directory), current = await repo.db.get(summaryKey(rootSessionID));
-        const generation = (await repo.db.get(`generations/${hash(rootSessionID)}.json`) ?? 0) + 1;
-        repo.db.set(`generations/${hash(rootSessionID)}.json`, generation);
-        for await (const id of repo.db.list(membersKey(rootSessionID, revision))) {
-          const op = await repo.db.get(operationKey(id));
-          if (!op) throw failure('invalid_change_record');
-          op.undone = !redo; putOperation(repo, op);
-        }
-        if (current?.summary.revision === revision) {
-          const next = { ...selection.stored, undone: !redo, createdAt: Date.now(),
-            summary: { ...selection.stored.summary, revision: hash(`${revision}\0${redo}\0${generation}`) } };
-          await repo.db.setList(evidenceKey(rootSessionID, next.summary.revision), repo.db.list(evidenceKey(rootSessionID, revision)));
-          await saveSummary(repo, rootSessionID, next, repo.db.list(rowsKey(rootSessionID, revision)), repo.db.list(membersKey(rootSessionID, revision)));
-        }
-        await repo.db.commit();
-        return { undone: !redo };
-      });
-    }
-    // Without the ownership ledger, a conversation it owns must not be restored
-    // behind its back (the host supplies this guard when the companion is absent).
-    await options.assertLegacyRestore?.({ directory: requested, sessionID: rootSessionID });
-    return serialize(directory, async () => {
+    if (!options.restoreOwned) throw failure('mutation_runtime_unsupported');
+    const selection = await serialize(directory, async () => {
       const repo = await load(directory), stored = await repo.db.get(summaryKey(rootSessionID));
       if (!stored || stored.summary.revision !== revision) throw failure('summary_revision_changed');
-      if (stored.summary.coverage !== 'complete' || stored.summary.restoreAvailable !== true
-        || stored.summary.attributionVersion !== ATTRIBUTION_VERSION) throw failure('summary_incomplete');
-      for await (const entry of repo.db.entries('pending')) { void entry; throw failure('directory_busy'); }
-      const from = new Map(), to = new Map();
-      for await (const entry of changeTreeEntries(repo, redo ? stored.before : stored.after)) from.set(...entry);
-      for await (const entry of changeTreeEntries(repo, redo ? stored.after : stored.before)) to.set(...entry);
-      const paths = new Set([...from.keys(), ...to.keys()]);
-      const inspect = async (file) => {
-        await verifyAncestors(directory, file);
-        const target = path.join(directory, file);
-        const stat = await fs.lstat(target).catch((error) => { if (error.code === 'ENOENT') return null; throw error; });
-        if (!stat) return null;
-        if (!stat.isFile() && !stat.isSymbolicLink()) throw failure('working_tree_changed');
-        const oid = (await repo.run(stat.isSymbolicLink() ? ['hash-object', '--stdin', '--no-filters']
-          : ['hash-object', '--no-filters', '--', target], stat.isSymbolicLink() ? { input: await fs.readlink(target) } : {})).toString().trim();
-        return { oid, mode: stat.isSymbolicLink() ? '120000' : stat.mode & 0o111 ? '100755' : '100644' };
-      };
-      for (const file of paths) if (!equal(await inspect(file), from.get(file))) throw failure('working_tree_changed');
-      const write = async (file, entry) => {
-        const target = path.join(directory, file);
-        await verifyAncestors(directory, file);
-        if (!entry) { await fs.rm(target, { force: true }); return; }
-        await fs.mkdir(path.dirname(target), { recursive: true });
-        const temp = `${target}.devryan-${crypto.randomUUID()}`;
-        try {
-          if (entry.mode === '120000') await fs.symlink((await repo.run(['cat-file', 'blob', entry.oid])).toString(), temp);
-          else {
-            await gitToFile(storage, ['--git-dir', repo.gitDir, 'cat-file', 'blob', entry.oid], temp,
-              { mode: entry.mode === '100755' ? 0o755 : 0o644 });
-            const handle = await fs.open(temp, 'r'); try { await handle.sync(); } finally { await handle.close(); }
-          }
-          await fs.rename(temp, target);
-        } finally { await fs.rm(temp, { force: true }); }
-      };
-      const written = [];
-      try {
-        for (const file of paths) {
-          if (!equal(await inspect(file), from.get(file))) throw failure('working_tree_changed');
-          written.push(file); await write(file, to.get(file));
-        }
-        for (const file of paths) if (!equal(await inspect(file), to.get(file))) throw failure('restore_verification_failed');
-        const generation = (await repo.db.get(`generations/${hash(rootSessionID)}.json`) ?? 0) + 1;
-        repo.db.set(`generations/${hash(rootSessionID)}.json`, generation);
-        for await (const id of repo.db.list(membersKey(rootSessionID, revision))) {
-          const op = await repo.db.get(operationKey(id));
-          if (!op) throw failure('invalid_change_record');
-          op.undone = !redo; putOperation(repo, op);
-        }
-        const next = { ...stored, undone: !redo, createdAt: Date.now(),
-          summary: { ...stored.summary, revision: hash(`${revision}\0${redo}\0${generation}`) } };
+      const proof = stored.restoreProof?.redo === redo ? stored.restoreProof : null;
+      if (!validProof(restoreProof) || !proof || proof.version !== restoreProof.version || proof.digest !== restoreProof.digest) throw failure('restore_proof_stale', 409);
+      if (!proofEligible(stored.summary) || stored.summary.attributionVersion !== ATTRIBUTION_VERSION) throw failure('summary_incomplete');
+      const calls = [];
+      for await (const id of repo.db.list(membersKey(rootSessionID, revision))) {
+        const op = await repo.db.get(operationKey(id));
+        if (!op || op.evidence !== 'exact') throw failure('mutation_history_unavailable');
+        calls.push({ sessionID: op.sessionID, messageID: op.messageID, callID: op.callID });
+      }
+      return { stored, calls, proof };
+    });
+    // Never hold the observation-store lock while terminating a provider:
+    // its final receipts may need that lock before termination can settle.
+    await options.restoreOwned({ directory: requested, sessionID: rootSessionID, revision, redo, calls: selection.calls,
+      proof: restoreProof });
+    return serialize(directory, async () => {
+      const repo = await load(directory), current = await repo.db.get(summaryKey(rootSessionID));
+      const generation = (await repo.db.get(`generations/${hash(rootSessionID)}.json`) ?? 0) + 1;
+      repo.db.set(`generations/${hash(rootSessionID)}.json`, generation);
+      for await (const id of repo.db.list(membersKey(rootSessionID, revision))) {
+        const op = await repo.db.get(operationKey(id));
+        if (!op) throw failure('invalid_change_record');
+        op.undone = !redo; putOperation(repo, op);
+      }
+      if (current?.summary.revision === revision) {
+        const next = { ...selection.stored, undone: !redo, createdAt: Date.now(),
+          summary: { ...selection.stored.summary, revision: hash(`${revision}\0${redo}\0${generation}`) } };
         await repo.db.setList(evidenceKey(rootSessionID, next.summary.revision), repo.db.list(evidenceKey(rootSessionID, revision)));
         await saveSummary(repo, rootSessionID, next, repo.db.list(rowsKey(rootSessionID, revision)), repo.db.list(membersKey(rootSessionID, revision)));
-        await repo.db.commit();
-      } catch (error) {
-        let failed = false;
-        for (const file of written.reverse()) {
-          try {
-            const current = await inspect(file);
-            if (equal(current, from.get(file))) continue;
-            if (!equal(current, to.get(file))) throw failure('working_tree_changed');
-            await write(file, from.get(file));
-            if (!equal(await inspect(file), from.get(file))) throw failure('rollback_failed');
-          } catch { failed = true; }
-        }
-        if (failed) throw failure('rollback_failed', 500);
-        throw error;
       }
+      await repo.db.commit();
       return { undone: !redo };
     });
   };

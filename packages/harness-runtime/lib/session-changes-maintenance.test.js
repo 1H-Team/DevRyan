@@ -4,7 +4,7 @@ import os from 'node:os';
 import path from 'node:path';
 import { execFileSync } from 'node:child_process';
 import { createSessionChangeRuntime } from './session-changes.js';
-import { finishFixtureMutation } from '../test/session-change-fixture.js';
+import { finishFixtureMutation, fixtureRestoreOwner, restoreFixtureChanges } from '../test/session-change-fixture.js';
 import { changeKey } from './session-changes-store.js';
 
 const test = (name, run) => bunTest(name, run, 60_000);
@@ -37,7 +37,7 @@ test('loose objects trigger collection between the every-N runs', async () => {
   await runtime.drain(); await fs.rm(storage, { recursive: true, force: true });
   for (let index = 0; index < 4; index++) await fs.writeFile(path.join(directory, `f${index}.txt`), 'base\n');
 
-  runtime = createSessionChangeRuntime({ directory: storage, maintenanceEvery: 1_000_000, maintenanceLooseObjects: 20 });
+  runtime = createSessionChangeRuntime({ ...fixtureRestoreOwner(storage), directory: storage, maintenanceEvery: 1_000_000, maintenanceLooseObjects: 20 });
   const counts = [];
   for (let index = 0; index < 6; index++) { await capture(index); counts.push(stats().count); }
   expect(stats().packs).toBeGreaterThanOrEqual(1);
@@ -45,6 +45,6 @@ test('loose objects trigger collection between the every-N runs', async () => {
   expect(Math.max(...counts)).toBeLessThan(20);
   const summary = await runtime.summarize({ directory, rootSessionID: 'root' });
   expect(summary).toMatchObject({ coverage: 'complete', fileCount: 4 });
-  await runtime.restore({ directory, rootSessionID: 'root', revision: summary.revision });
+  await restoreFixtureChanges(runtime, { directory, rootSessionID: 'root', summary });
   for (let index = 0; index < 4; index++) expect(await fs.readFile(path.join(directory, `f${index}.txt`), 'utf8')).toBe('base\n');
 });

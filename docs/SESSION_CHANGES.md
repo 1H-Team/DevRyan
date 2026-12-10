@@ -180,12 +180,16 @@ revision. It requires current exact revision, settled complete coverage, verifie
 runtime sessions or pending capture. It restores only the same verified
 operation set used by the summary. Segmented changes remain reviewable with
 restore disabled. Full receipts require original raw snapshot evidence or trusted
-internal blob/mode attestations for restoration. Every expected current file is checked before
-any write and again immediately before its write. Restore rejects changed bytes,
-modes, unsupported ancestors and ambiguous state. Writes are atomic per file;
-a post-write verification precedes persistence. On failure it rolls back only
-bytes still matching this transaction, reporting rollback failure explicitly
-instead of overwriting a concurrent writer. Independent files are preserved.
+internal blob/mode attestations for restoration. The files are restored only by
+the mutation ledger: the change runtime asks it for a proof (`previewOwned`),
+then hands it the summary's exact calls and that proof (`restoreOwned`, the
+coordinator's `restoreFiles`), and records the new generation afterwards; the
+ledger checks every file and refuses changed bytes (`working_tree_changed`).
+A runtime built without `restoreOwned` has no Undo (`mutation_runtime_unsupported`;
+its own file-writing restore path, unreached by the product since v2.0.0, was
+deleted in X2d-0). If the generation commit fails after the ledger restored the
+files, the error reaches the caller and nothing records the partial state
+(research file 36, D9). Independent files are preserved.
 Successful Undo/Redo advances the summary generation and invalidates UI data.
 
 Card Undo is file-only. With verified concurrent execution, card Undo/Redo
@@ -263,9 +267,7 @@ Deleting a child retains its verified contribution under the parent. Permanent
 root deletion clears owned descendants and collects private objects; deleting
 the last owned session removes the private repository and migrated legacy record.
 Interrupted captures remain explicit until matching retained execution evidence
-repairs them after restart. Large-file
-Undo/Redo hashes working files and streams stored bytes into per-file atomic
-replacements, retaining conflict verification and conditional rollback.
+repairs them after restart.
 
 ## Verification
 
@@ -276,14 +278,17 @@ interleaving segments and revision isolation.
 shell-only and partial writes, staged/dirty baselines, untracked and ignored
 files, raw CRLF/filters, symlinks, binaries, renames, net-zero changes, descendant
 retention, independent and overlapping writers, revision expiration, restart
-and conflict-safe Undo/Redo. The web-host integration tests under
+and Undo/Redo through the owned path (a test owner, `fixtureRestoreOwner` in
+`packages/harness-runtime/test/session-change-fixture.js`, stands in for the
+mutation ledger and writes the summary's recorded trees). The web-host integration tests under
 `packages/web/server/lib/harness/native-integration/` include
 `session-changes-host.test.js`, which checks the shared
 HTTP/plugin contract and history pagination. Plugin tests check tool coverage;
 card/store tests check presentation and asynchronous isolation.
 `session-changes-scale.test.js` crosses the old snapshot, path, storage, operation
 and registration limits; verifies scoped capture, UTF-8 pagination, receipt repair,
-metadata transaction failure, collection, and streaming large-file restore.
+metadata transaction failure after an owned restore, collection, and large-file
+Undo/Redo with bounded buffers.
 `session-changes-recovery.test.js` covers call-scoped and legacy repair, monotonic
 completion and mode evidence, deleted intermediate descendants, canonical hook
 lookup, delayed ingestion, native stream gaps, replayed settlement and stale
