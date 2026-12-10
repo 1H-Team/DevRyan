@@ -64,13 +64,16 @@ export async function readLedgerStore(root, gitDir = path.join(root, 'git'), { r
   const run = (args, input) => gitBytes(root, ['--git-dir', gitDir, ...args], input);
   const named = (await run(['for-each-ref', '--format=%(objectname)', ref])).toString().trim();
   const tree = named || null;
+  // The commit is fixed once opened, so its whole listing is read once and filtered per prefix (Git's tree order kept).
+  let listing = null;
   const rows = async (prefix) => {
     if (!tree) return [];
-    const args = ['--literal-pathspecs', 'ls-tree', '-r', '-z', tree, ...(prefix ? ['--', `${prefix}/`] : [])];
-    return (await run(args)).toString().split('\0').filter(Boolean).map((row) => {
+    listing ??= run(['ls-tree', '-r', '-z', tree]).then((bytes) => bytes.toString().split('\0').filter(Boolean).map((row) => {
       const tab = row.indexOf('\t');
       return { key: row.slice(tab + 1), oid: row.slice(0, tab).split(' ')[2] };
-    });
+    }));
+    const all = await listing;
+    return prefix ? all.filter((row) => row.key.startsWith(`${prefix}/`)) : all;
   };
   const keys = async (prefix) => (await rows(prefix)).map((row) => row.key);
   const get = async (key) => {
@@ -78,10 +81,16 @@ export async function readLedgerStore(root, gitDir = path.join(root, 'git'), { r
     const [value] = await readBlobs(root, gitDir, [`${tree}:${key}`]);
     return value === null ? null : JSON.parse(value);
   };
+  // Every value of the commit, read in one `cat-file --batch` the first time any is listed.
+  let blobs = null;
   const entries = async function* (prefix) {
     const listed = await rows(prefix);
-    const values = await readBlobs(root, gitDir, listed.map((row) => row.oid));
-    for (const [index, row] of listed.entries()) yield { key: row.key, value: JSON.parse(values[index]) };
+    blobs ??= rows('').then(async (all) => {
+      const texts = await readBlobs(root, gitDir, all.map((row) => row.oid));
+      return new Map(all.map((row, index) => [row.oid, texts[index]]));
+    });
+    const values = await blobs;
+    for (const row of listed) yield { key: row.key, value: JSON.parse(values.get(row.oid)) };
   };
   const list = async function* (prefix) {
     for await (const { key, value } of entries(prefix)) {
