@@ -1,6 +1,7 @@
 #!/usr/bin/env node
 // Planted bugs in the native change service's read path (plan package
-// X2d-3a, ledger-native/src/change_runtime.rs): each is one small change to
+// X2d-3a, ledger-native/src/change_runtime.rs) and its session change
+// capture (X2d-3b, ledger-native/src/change_snapshot.rs): each is one small change to
 // the Rust in a copy of the workspace, built as the test-hooks build
 // (devryan-ledger), then run against the change mode's segment replay
 // (dual-run-harness.mjs --service=changes --suite=segments) at the scenario,
@@ -25,6 +26,7 @@ import { LEDGER_HOOKS_BUILD_ARGS } from './workspace.mjs';
 const here = path.dirname(fileURLToPath(import.meta.url));
 const root = path.resolve(here, '../..');
 const C = 'ledger-native/src/change_runtime.rs';
+const S = 'ledger-native/src/change_snapshot.rs';
 const HARNESS = 'scripts/ledger-dual-run/dual-run-harness.mjs';
 
 /** A segment case: the scenario, its cut, the crash point if any, and the row that must fail. */
@@ -43,6 +45,22 @@ export const BUGS = Object.freeze([
   { name: 'P5 the diff cache written in place, not through a temporary', check: 'call-result', case: segment('S6', 4, 'C11'),
     edits: [{ file: C, find: '                                    &temporary,\n                                    &GitOptions::default(),\n                                )\n                                .await?;\n                                nfs::rename(&temporary, &patch_path).await?;',
       replace: '                                    &patch_path,\n                                    &GitOptions::default(),\n                                )\n                                .await?;' }] },
+  // Capture (X2d-3b). The stat cache's 256-page eviction is unreachable (one page per first byte of a SHA-256): the
+  // eviction a capture reaches is a page emptied when an entry would take it past 64 KiB (S1's crowded page).
+  { name: 'P6 the stat-cache pages flushed out of order', check: 'storage-files', case: segment('S1', 0),
+    edits: [{ file: S, find: 'let pages: Vec<(String, PageRef)> = cache.0.pages.borrow().clone();',
+      replace: 'let pages: Vec<(String, PageRef)> = cache.0.pages.borrow().iter().rev().cloned().collect();' }] },
+  { name: 'P7 an emptied page\'s evicted entries kept', check: 'storage-files', case: segment('S1', 0),
+    edits: [{ file: S, find: '                page.files = Obj::new();\n', replace: '' }] },
+  { name: 'P8 an ls-files name decoded as Latin-1', check: 'store-records', case: segment('S1', 0),
+    edits: [{ file: S, find: '                while let Some(file) = source.next().await? {\n',
+      replace: '                while let Some(file) = source.next().await? {\n                    let file = W::String(JsStr::from_units(to_js_string(&file).to_string_lossy().bytes().map(u16::from).collect()));\n' }] },
+  { name: 'P9 a changed entry missed', check: 'store-records', case: segment('S1', 0),
+    edits: [{ file: S, find: '                if let Some(allowed) = &allowed\n',
+      replace: '                if to_js_string(&name.value).units().first() == Some(&u16::from(b\'a\')) {\n                    continue;\n                }\n                if let Some(allowed) = &allowed\n' }] },
+  { name: 'P10 an extra hash-object per file', check: 'git-census', case: segment('S1', 0),
+    edits: [{ file: S, find: '            let current = nfs::lstat(&target, true).await?;\n',
+      replace: '            run(&ctx, &repo, vec![String::from("hash-object"), String::from("-w"), String::from("--no-filters"), String::from("--stdin")],\n                &GitOptions { input: Input::Text(JsStr::new()), ..GitOptions::default() }).await?;\n            let current = nfs::lstat(&target, true).await?;\n' }] },
 ]);
 
 function run(command, args, options) {
