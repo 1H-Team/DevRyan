@@ -3,8 +3,10 @@
 // product writes them. The startup, clone and upgrade gates
 // (runtime-bundle.test.js, bundle-harness-integrity.test.js) run over it.
 //
-// Ledger records come from the product's own writers: the session-mutation
-// runtime (leases, reverts, shell jobs, native removals, module overlays), the
+// Ledger records come from the writers that made them: the JavaScript
+// session-mutation runtime of the frozen ledger reference
+// (scripts/ledger-native/ledger-reference.mjs; leases, reverts, shell jobs,
+// native removals, module overlays), the
 // orchestration codec (task ledger) and the native Cursor recovery (intents).
 // The few things no writer can produce in a test are written by hand and named
 // as such: OpenCode's own rows (sessions, messages, archived flags, inbox
@@ -19,9 +21,9 @@
 // session IDs, so any selection composes into one profile.
 import fs from 'node:fs/promises';
 import path from 'node:path';
-import { createSessionMutationRuntime } from '../../packages/harness-runtime/lib/session-mutations.js';
 import { git } from '../../packages/harness-runtime/lib/session-changes-git.js';
-import { changeKey, openChangeStore } from '../../packages/harness-runtime/lib/session-changes-store.js';
+import { createSessionMutationHost } from '../../packages/harness-runtime/lib/session-mutation-host.js';
+import { referenceModule } from '../ledger-native/ledger-reference.mjs';
 import { createManagedTaskRecord } from '../../packages/orchestration-runtime/contract.js';
 import { assertManagedTaskTransition } from '../../packages/orchestration-runtime/transitions.js';
 import { createManagedTaskResultEnvelope } from '../../packages/orchestration-runtime/result-envelope.js';
@@ -30,6 +32,9 @@ import { createNativeCursorRecovery } from '../../packages/web/server/lib/openco
 
 const receipt = ({ cancelled = false } = {}) => JSON.stringify({ terminated: true, confined: true, exitCode: cancelled ? 143 : 0, cancelled });
 const writeReceipt = (lease, options) => fs.writeFile(path.join(path.dirname(lease.viewDirectory), 'termination.json'), receipt(options), { flag: 'wx', mode: 0o600 });
+// The aged ledger's writer and its store: the frozen JavaScript reference, as the releases that left these shapes wrote them.
+const { createSessionMutationRuntime } = await referenceModule('session-mutations.js');
+const { changeKey, openChangeStore } = await referenceModule('session-changes-store.js');
 const leaseKey = token => `leases/${changeKey(token)}.json`;
 const transactionKey = id => `transactions/${changeKey(id)}.json`;
 /** The bundle ID an intent stamped by the bundle before an upgrade carries (the default first bundle). */
@@ -450,13 +455,14 @@ export function seedAgedNativeDatabase(db, profile, { time = 1 } = {}) {
  */
 export async function recoverAgedCursorIntents({ webDataDirectory, directory, ownerID, sourceOwnerID }) {
   const intents = path.join(webDataDirectory, 'harness', 'native-cursor');
-  const runtime = createSessionMutationRuntime({ directory: path.join(webDataDirectory, 'harness', 'session-mutations') });
+  // The product's ledger, as the owner composes it at launch.
+  const runtime = createSessionMutationHost({ directory: path.join(webDataDirectory, 'harness', 'session-mutations') });
   const recovery = createNativeCursorRecovery({ directory: intents, ownerID, sourceOwnerID, runtime });
   const settled = [], isolated = [];
   try {
     await recovery.recover({ directory: await fs.realpath(directory), onIsolated: finding => isolated.push(finding),
       settle: async scope => { settled.push({ sessionID: scope.sessionID, assistantMessageID: scope.assistantMessageID }); } });
-  } finally { await runtime.drain(); }
+  } finally { await runtime.drain(); await runtime.close(); }
   const remaining = (await fs.readdir(intents).catch(error => { if (error.code === 'ENOENT') return []; throw error; })).filter(name => /^[a-f0-9]{64}\.json$/.test(name));
   return { settled, isolated, remaining };
 }

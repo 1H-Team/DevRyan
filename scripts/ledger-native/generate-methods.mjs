@@ -11,7 +11,10 @@ import os from 'node:os';
 import path from 'node:path';
 import process from 'node:process';
 import { fileURLToPath } from 'node:url';
-import { createSessionMutationRuntime } from '../../packages/harness-runtime/lib/session-mutations.js';
+import { referenceModule } from './ledger-reference.mjs';
+
+// The JavaScript this arm runs: the frozen ledger reference's (ledger-reference.mjs), never the working tree's.
+const { createSessionMutationRuntime } = await referenceModule('session-mutations.js');
 
 const repositoryRoot = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '../..');
 export const METHODS_FILE = 'packages/harness-runtime/native/ledger/ledger-native/src/methods.rs';

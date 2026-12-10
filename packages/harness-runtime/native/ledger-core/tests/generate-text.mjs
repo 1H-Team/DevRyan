@@ -43,14 +43,17 @@
 //           `invalid` where the rows written cannot be decoded again)
 import { createHash } from 'node:crypto';
 import { isUtf8 } from 'node:buffer';
-import { fileURLToPath } from 'node:url';
 import { readFileSync } from 'node:fs';
 import { openChangeStore } from '../../../lib/session-changes-store.js';
 import { changeError } from '../../../lib/session-changes-git.js';
-import { MUTATION_HUNK_WORK_BUDGET, applyMutationText, decodeMutationRunRows, encodeMutationRunRows, initialMutationRuns, minimizeMutationAncestry,
-  mutationText, visibleMutationRuns } from '../../../lib/session-mutation-text.js';
+import path from 'node:path';
 import { evaluateDeclarations, fnv64, runsJson, seededBytes } from './codec-tools.mjs';
 import { drawer, isMain, random, runGenerator, vectorDocument } from './vector-tools.mjs';
+import { referenceLib, referenceModule } from '../../../../../scripts/ledger-native/ledger-reference.mjs';
+
+// The JavaScript text code is the frozen ledger reference's (X2c deletes it from lib).
+const { MUTATION_HUNK_WORK_BUDGET, applyMutationText, decodeMutationRunRows, encodeMutationRunRows, initialMutationRuns, minimizeMutationAncestry,
+  mutationText, visibleMutationRuns } = await referenceModule('session-mutation-text.js');
 
 export const TEXT_FILE = 'text.tsv';
 export const TEXT_SEED = 20261204;
@@ -122,7 +125,7 @@ function edit(d, text) {
 }
 
 // ---- The pause trace of minimizeMutationAncestry.
-const TEXT_SOURCE = readFileSync(fileURLToPath(new URL('../../../lib/session-mutation-text.js', import.meta.url)), 'utf8').split('\n');
+const TEXT_SOURCE = readFileSync(path.join(referenceLib(), 'session-mutation-text.js'), 'utf8').split('\n');
 const minimizeStart = TEXT_SOURCE.findIndex((line) => line.includes('export async function minimizeMutationAncestry('));
 const PAUSE_LINES = TEXT_SOURCE.map((line, index) => (index > minimizeStart && line.includes('await pause()') ? index + 1 : null)).filter((line) => line !== null);
 const CHECK_LINE = TEXT_SOURCE.findIndex((line, index) => index > minimizeStart && line.includes('performance.now() - sliceStarted < sliceMs')) + 1;

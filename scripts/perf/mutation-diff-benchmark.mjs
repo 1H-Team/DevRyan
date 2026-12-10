@@ -26,12 +26,12 @@ import path from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 import { createRunRoot, scratchParent } from '../qa/run-root.mjs';
 import { openLedgerDiffReference } from './ledger-diff-reference.mjs';
+import { referenceLib } from '../ledger-native/ledger-reference.mjs';
 
-const repositoryRoot = fileURLToPath(new URL('../../', import.meta.url));
 
 export function parseMutationDiffBenchmarkArgs(argv) {
   const options = { runs: 11, shapes: /./, sizes: ['32k', '256k', '1m'], publication: false, diff: true, publicationCalls: 11,
-    publicationShapes: /./, out: null, reference: null, runtime: path.join(repositoryRoot, 'packages/harness-runtime/lib') };
+    publicationShapes: /./, out: null, reference: null, runtime: null };
   for (let index = 0; index < argv.length; index += 1) {
     const flag = argv[index];
     const value = () => {
@@ -53,6 +53,8 @@ export function parseMutationDiffBenchmarkArgs(argv) {
     else throw new Error(`Unknown option ${flag}`);
   }
   for (const size of options.sizes) if (!SIZES.has(size)) throw new Error(`Unknown size ${size} (one of ${[...SIZES.keys()].join(', ')})`);
+  // The JavaScript ledger is the frozen reference's (scripts/ledger-native/ledger-reference.mjs) unless --runtime names another lib.
+  options.runtime ??= referenceLib();
   return options;
 }
 

@@ -24,10 +24,19 @@ import { fileURLToPath } from 'node:url';
 import { decodeValue, encodeValue } from './dual-run-codec.mjs';
 import { createIdentityMap } from './dual-run-identity.mjs';
 import { observeStage } from './dual-run-snapshot.mjs';
+import { referenceLib } from '../ledger-native/ledger-reference.mjs';
 
 const here = path.dirname(fileURLToPath(import.meta.url));
 export const REPOSITORY_ROOT = path.resolve(here, '../..');
+/** The product's harness-runtime lib: its host (session-mutation-host.js) and the seam's method list. */
 export const PRODUCT_LIB = path.join(REPOSITORY_ROOT, 'packages/harness-runtime/lib');
+/**
+ * The JavaScript ledger every reference arm runs (worker, process, the
+ * reference host, the mutants' copies): the lib of the frozen reference
+ * commit's checkout (scripts/ledger-native/ledger-reference.mjs), opened once
+ * per run, never the working tree's.
+ */
+export { referenceLib };
 export const CRASH_PRELOAD = path.join(here, 'ledger-preload.cjs');
 
 /** Seed of the identifier protocol (dual-run-ids.cjs); null for the ledger's own random identifiers. */
@@ -83,7 +92,9 @@ export async function tick() { const now = Date.now(); while (Date.now() <= now)
 
 /** One arm process. `crash` arms a crash point (ledger-preload.cjs) in the ledger it runs. */
 export class Arm {
-  static async start({ stage, mode, libDir = PRODUCT_LIB, implementation = { kind: 'worker' }, options, workerData, crash, audit, ids, env, idLog }) {
+  static async start({ stage, mode, libDir, implementation = { kind: 'worker' }, options, workerData, crash, audit, ids, env, idLog }) {
+    // A recording through the product host loads the product's host; every other arm the reference's ledger.
+    libDir ??= mode === 'record' && env?.LEDGER_DUAL_RUN_RECORD === 'product-host' ? PRODUCT_LIB : referenceLib();
     const crashEnv = { ...(crash ? { LEDGER_DUAL_RUN_CRASH: JSON.stringify(crash) } : {}), ...(audit ? { LEDGER_DUAL_RUN_AUDIT: audit } : {}),
       ...(ids ? { LEDGER_DUAL_RUN_IDS: ids } : {}), ...(idLog ? { LEDGER_DUAL_RUN_ID_LOG: idLog } : {}) };
     // A worker-thread ledger inherits the arm's flags, so the arm itself preloads the crash points.
@@ -410,7 +421,7 @@ export async function applyFileStep(step, { hold } = {}) {
  * `crash` stops the ledger at a named point (the JavaScript preload) and
  * `shim.crash` at a git shim point; the replay then ends there.
  */
-export async function replayRecording({ stage, recording, libDir = PRODUCT_LIB, implementation = { kind: 'worker' }, crash, audit, ids = DEFAULT_ID_SEED, env, stopAfterCrash = true, shim, idLog, segment }) {
+export async function replayRecording({ stage, recording, libDir = referenceLib(), implementation = { kind: 'worker' }, crash, audit, ids = DEFAULT_ID_SEED, env, stopAfterCrash = true, shim, idLog, segment }) {
   const identities = createIdentityMap();
   // Values a later input passes back as an earlier result returned them, that
   // are no identifiers: times and digests. Used for inputs only, never to

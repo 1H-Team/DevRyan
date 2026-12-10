@@ -19,7 +19,7 @@ import { compareTraces, createDifferences, createMasker, lockProblems } from './
 import { createWorkspace, dualRun } from './dual-run.mjs';
 import { createIdentityMap } from './dual-run-identity.mjs';
 import { MUTANTS, buildMutant, catching } from './dual-run-mutants.mjs';
-import { PRODUCT_LIB, applyFileStep, removedHold } from './dual-run-runner.mjs';
+import { applyFileStep, referenceLib, removedHold } from './dual-run-runner.mjs';
 import { scenarioNamed } from './dual-run-scenarios.mjs';
 import { PORTED_METHODS, gitCommands, segmentPlan, segmentReplay } from './dual-run-segments.mjs';
 import { SESSION_MUTATION_METHODS } from '../../packages/harness-runtime/lib/session-mutation-host.js';
@@ -28,7 +28,7 @@ const { siteOf } = createRequire(import.meta.url)('./dual-run-ids.cjs');
 
 test('every random identifier the ledger draws has a protocol site name', () => {
   for (const file of ['session-mutations.js', 'session-mutation-files.js', 'session-changes-store.js', 'session-changes-trees.js', 'session-changes-snapshot.js', 'atomic-file.js']) {
-    const lines = readFileSync(path.join(PRODUCT_LIB, file), 'utf8').split('\n');
+    const lines = readFileSync(path.join(referenceLib(), file), 'utf8').split('\n');
     lines.forEach((text, index) => {
       if (!/randomUUID\(/.test(text) || /^import /.test(text)) return;
       assert.ok(siteOf(file, `${text}\n${lines[index + 1] ?? ''}`), `${file}:${index + 1} draws an identifier no protocol site names: ${text.trim()}`);
@@ -154,7 +154,7 @@ test('a JavaScript replay matches its recording, and planted differences are rep
   const planted = ['json-key-order', 'stamp-microseconds'].map((name) => MUTANTS.find((entry) => entry.name === name));
   const plantLog = (mutant) => path.join(workspace.dir, `plant-${mutant.name}.log`);
   const outcome = await dualRun({ workspace, scenario: scenarioNamed('smoke'), implementations: [
-    { name: 'js-worker', libDir: PRODUCT_LIB, endpoint: { kind: 'worker' } },
+    { name: 'js-worker', libDir: referenceLib(), endpoint: { kind: 'worker' } },
     ...await Promise.all(planted.map(async (mutant) => ({ name: mutant.name, libDir: await buildMutant(mutant, workspace.dir), endpoint: { kind: 'worker' }, env: { LEDGER_DUAL_RUN_PLANT_LOG: plantLog(mutant) } }))),
   ] });
   const [same, ...rows] = outcome.outcomes;

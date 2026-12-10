@@ -24,13 +24,14 @@ import os from 'node:os';
 import path from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 import { openLedgerDiffReference } from './ledger-diff-reference.mjs';
+import { referenceLib } from '../ledger-native/ledger-reference.mjs';
 
 const repositoryRoot = fileURLToPath(new URL('../../', import.meta.url));
 export const HISTORY_FILE_LIMIT = 8 * 1024 * 1024;
 const EMPTY = /^0+$/;
 
 export function parseHistoryReplayArgs(argv) {
-  const options = { repo: repositoryRoot, range: ['--all'], runtime: path.join(repositoryRoot, 'packages/harness-runtime/lib'), reference: null, out: null };
+  const options = { repo: repositoryRoot, range: ['--all'], runtime: null, reference: null, out: null };
   for (let index = 0; index < argv.length; index += 1) {
     const flag = argv[index];
     const value = () => {
@@ -45,6 +46,8 @@ export function parseHistoryReplayArgs(argv) {
     else if (flag === '--out') options.out = path.resolve(value());
     else throw new Error(`Unknown option ${flag}`);
   }
+  // The JavaScript ledger is the frozen reference's (scripts/ledger-native/ledger-reference.mjs) unless --runtime names another lib.
+  options.runtime ??= referenceLib();
   return options;
 }
 

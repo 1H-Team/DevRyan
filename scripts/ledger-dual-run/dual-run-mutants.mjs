@@ -1,5 +1,6 @@
 // Deliberately broken copies of the ledger, to prove the harness catches what
-// it claims to. Each copies packages/harness-runtime/lib and
+// it claims to. Each copies packages/harness-runtime/lib of the frozen reference
+// (scripts/ledger-native/ledger-reference.mjs) and
 // packages/shared-runtime into a temporary directory (never the repository),
 // applies its planted difference by exact text replacement (refusing to build
 // if an anchor text is not found exactly once), and adds a line that records
@@ -13,6 +14,7 @@
 import fs from 'node:fs/promises';
 import path from 'node:path';
 import { REPOSITORY_ROOT } from './dual-run-runner.mjs';
+import { ledgerReference } from '../ledger-native/ledger-reference.mjs';
 
 // An expression; statement uses add their own semicolon.
 const reached = (name) => `process.getBuiltinModule('node:fs').appendFileSync(process.env.LEDGER_DUAL_RUN_PLANT_LOG || '/dev/null', ${JSON.stringify(`${name}\n`)})`;
@@ -166,7 +168,9 @@ export const MUTANTS = Object.freeze([
 export async function buildMutant(mutant, parent) {
   const root = path.join(parent, `mutant-${mutant.name}`);
   await fs.rm(root, { recursive: true, force: true });
-  const copy = async (relative) => fs.cp(path.join(REPOSITORY_ROOT, relative), path.join(root, relative), { recursive: true,
+  // The ledger is the frozen reference's (scripts/ledger-native/ledger-reference.mjs), patched; the rest the working tree's.
+  const from = (relative) => (relative.startsWith('packages/harness-runtime/') ? ledgerReference().root : REPOSITORY_ROOT);
+  const copy = async (relative) => fs.cp(path.join(from(relative), relative), path.join(root, relative), { recursive: true,
     filter: (source) => !source.includes(`${path.sep}node_modules${path.sep}`) && !/\.test\.[cm]?js$/.test(source) });
   await copy('packages/harness-runtime/lib');
   await copy('packages/harness-runtime/package.json');

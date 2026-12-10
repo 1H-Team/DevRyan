@@ -33,13 +33,14 @@ import fs from 'node:fs/promises';
 import path from 'node:path';
 import process from 'node:process';
 import { after, before, describe, test } from 'node:test';
-import { fileURLToPath, pathToFileURL } from 'node:url';
+import { fileURLToPath } from 'node:url';
 
 import { LEDGER_HOOKS_VARIABLE, LEDGER_VARIABLE, buildLedgerBinaries } from '../build-ledger-native.mjs';
 import { compareRuns, createWorkspace, dualRun, freshStage, parkStage } from '../ledger-dual-run/dual-run.mjs';
 import { decodeValue } from '../ledger-dual-run/dual-run-codec.mjs';
 import { cloneDirectory } from '../ledger-dual-run/dual-run-fixture.mjs';
-import { PRODUCT_LIB, replayRecording } from '../ledger-dual-run/dual-run-runner.mjs';
+import { replayRecording } from '../ledger-dual-run/dual-run-runner.mjs';
+import { referenceModule } from './ledger-reference.mjs';
 import { createIdentityMap } from '../ledger-dual-run/dual-run-identity.mjs';
 import { copyOf, probeScenario, scenarioNamed } from '../ledger-dual-run/dual-run-scenarios.mjs';
 import { PORTED_METHODS, SEGMENT_SCENARIOS, crashedLedger, cutPoints, segmentReplay } from '../ledger-dual-run/dual-run-segments.mjs';
@@ -213,7 +214,7 @@ describe('native ledger: segment replay', () => {
     const stage = path.join(workspace.dir, 'stage');
     await fs.rm(stage, { recursive: true, force: true });
     cloneDirectory(preview.dirs.candidate, stage);
-    const { createSessionMutationRuntime } = await import(pathToFileURL(path.join(PRODUCT_LIB, 'session-mutations.js')).href);
+    const { createSessionMutationRuntime } = await referenceModule('session-mutations.js');
     const runtime = createSessionMutationRuntime({ directory: decodeValue(recorded.recording.options).directory, synchronousWalks: true });
     const call = (user, id) => ({ sessionID: 's1', messageID: `${user}-assistant`, callID: id });
     const selection = (revision, calls, extra = {}) => ({ directory: path.join(stage, 'project'), sessionID: 's1', revision, calls, ...extra });
@@ -252,8 +253,8 @@ describe('native ledger: segment replay', () => {
     const row = await replay(open, 1, 'segment-lease-open@1', nativeHooks());
     const token = row.results['open:begin']?.token;
     assert.ok(token, 'the open lease was not begun by the native run');
-    const { createSessionMutationRuntime } = await import(pathToFileURL(path.join(PRODUCT_LIB, 'session-mutations.js')).href);
-    const { openChangeStore } = await import(pathToFileURL(path.join(PRODUCT_LIB, 'session-changes-store.js')).href);
+    const { createSessionMutationRuntime } = await referenceModule('session-mutations.js');
+    const { openChangeStore } = await referenceModule('session-changes-store.js');
     const storage = decodeValue(open.recording.options).directory;
     const stamp = (stat) => [stat.dev, stat.ino, stat.size, stat.mtimeNs, stat.ctimeNs, stat.mode].join(':');
     const publish = async (dir) => {
@@ -322,7 +323,7 @@ describe('native ledger: segment replay', () => {
     const row = await replay(restarted, 1, 'segment-revert-restart@1', nativeHooks());
     const open = row.results['open:prepare'];
     assert.ok(open?.id, 'the open Revert was not prepared by the native run');
-    const { createSessionMutationRuntime } = await import(pathToFileURL(path.join(PRODUCT_LIB, 'session-mutations.js')).href);
+    const { createSessionMutationRuntime } = await referenceModule('session-mutations.js');
     const storage = decodeValue(restarted.recording.options).directory;
     const settle = async (dir) => {
       const stage = path.join(workspace.dir, 'stage');

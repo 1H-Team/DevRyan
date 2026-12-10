@@ -4,12 +4,15 @@
 // ancestry), next to documents the passes leave alone. Run in a child
 // process whose HOME, XDG folders and Git configuration are the stage's
 // (the runner's arm environment); the ledger is made by the product's
-// runtime, its records written through the product's store.
+// runtime, its records written through the product's store: both of the
+// frozen JavaScript reference (scripts/ledger-native/ledger-reference.mjs).
 //
 //   node <this file> <fixture folder>
 import path from 'node:path';
-import { createSessionMutationRuntime } from '../../packages/harness-runtime/lib/session-mutations.js';
-import { changeKey, openChangeStore } from '../../packages/harness-runtime/lib/session-changes-store.js';
+import { referenceModule } from '../ledger-native/ledger-reference.mjs';
+
+const { createSessionMutationRuntime } = await referenceModule('session-mutations.js');
+const { changeKey, openChangeStore } = await referenceModule('session-changes-store.js');
 import { writeProject } from './dual-run-fixture.mjs';
 
 const root = path.resolve(process.argv[2]);

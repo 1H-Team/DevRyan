@@ -18,10 +18,13 @@ import fs from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
 import process from 'node:process';
+import { referenceModule } from './ledger-reference.mjs';
 
-import { readGitObject } from '../../packages/harness-runtime/lib/session-changes-git.js';
-import { openChangeStore } from '../../packages/harness-runtime/lib/session-changes-store.js';
-import { listTreeRows, listedRowText, writeLooseObject } from '../../packages/harness-runtime/lib/session-changes-trees.js';
+// The JavaScript this arm runs: the frozen ledger reference's (ledger-reference.mjs), never the working tree's.
+const { readGitObject } = await referenceModule('session-changes-git.js');
+const { openChangeStore } = await referenceModule('session-changes-store.js');
+const { listTreeRows, listedRowText, writeLooseObject } = await referenceModule('session-changes-trees.js');
+
 
 const readStdin = async () => {
   const chunks = [];

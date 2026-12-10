@@ -1,9 +1,15 @@
 // Helpers shared by the codec generators (trees, keys, text).
 // tests/support/mod.rs reproduces fnv64, testObjectId and seededBytes.
 import { readFileSync } from 'node:fs';
+import path from 'node:path';
 import { fileURLToPath } from 'node:url';
+import { referenceLib } from '../../../../../scripts/ledger-native/ledger-reference.mjs';
 
 export const LIB_DIR = fileURLToPath(new URL('../../../lib/', import.meta.url));
+// The JavaScript ledger's own files come from the frozen ledger reference
+// (scripts/ledger-native/ledger-reference.mjs): X2c deletes them from lib.
+const REFERENCE_FILES = new Set(['session-mutations.js', 'session-mutation-files.js', 'session-mutation-text.js']);
+const libraryFile = (file) => REFERENCE_FILES.has(file) ? path.join(referenceLib(), file) : path.join(LIB_DIR, file);
 
 const FNV_OFFSET = 0xcbf29ce484222325n, FNV_PRIME = 0x100000001b3n, MASK = (1n << 64n) - 1n;
 
@@ -42,7 +48,7 @@ export function seededBytes(next, length) {
  * saveRuns, the markers), so the vectors are what today's code does.
  */
 export function declarationSource(file, name) {
-  const text = readFileSync(new URL(file, `file://${LIB_DIR}`), 'utf8');
+  const text = readFileSync(libraryFile(file), 'utf8');
   const start = text.indexOf(`const ${name} = `);
   if (start < 0 || text.indexOf(`const ${name} = `, start + 1) >= 0) throw new Error(`${file} must declare ${name} exactly once`);
   let depth = 0;

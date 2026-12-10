@@ -17,24 +17,24 @@ import { chmodSync, constants, lstatSync, readFileSync } from 'node:fs';
 import fsp from 'node:fs/promises';
 import path from 'node:path';
 import process from 'node:process';
-import { fileURLToPath } from 'node:url';
+import { referenceLib, referenceModule } from './ledger-reference.mjs';
 
-import { copyMutationObject, createViewMaterializer, inspectMutationFile, mutationFileStamp, mutationStatStamp, requireMutationSpace, resetVerifiedMutationObjects }
-  from '../../packages/harness-runtime/lib/session-mutation-files.js';
-import { markObjectDirectoryPending, syncPendingObjectDirectory } from '../../packages/harness-runtime/lib/object-durability.js';
-import { runInRemoteExecutionContext } from '../../packages/harness-runtime/lib/execution-admission.js';
-import { changeError } from '../../packages/harness-runtime/lib/session-changes-git.js';
+// The JavaScript this arm runs: the frozen ledger reference's (ledger-reference.mjs), never the working tree's.
+const { copyMutationObject, createViewMaterializer, inspectMutationFile, mutationFileStamp, mutationStatStamp, requireMutationSpace, resetVerifiedMutationObjects } = await referenceModule('session-mutation-files.js');
+const { markObjectDirectoryPending, syncPendingObjectDirectory } = await referenceModule('object-durability.js');
+const { runInRemoteExecutionContext } = await referenceModule('execution-admission.js');
+const { changeError } = await referenceModule('session-changes-git.js');
 
-const here = path.dirname(fileURLToPath(import.meta.url));
+
 const errorWith = (code, message) => Object.assign(new Error(message), { code });
 
-/** The product's `bytesFor`, from its own source text. */
+/** The reference's `bytesFor`, from its own source text (session-mutations.js of ledger-reference.mjs's checkout). */
 function productBytesFor() {
-  const source = readFileSync(path.join(here, '..', '..', 'packages', 'harness-runtime', 'lib', 'session-mutations.js'), 'utf8');
+  const source = readFileSync(path.join(referenceLib(), 'session-mutations.js'), 'utf8');
   const digest = /\nconst digest = (\(bytes\) => createHash\('sha256'\)\.update\(bytes\)\.digest\('hex'\));\n/.exec(source)?.[1];
   const bytesFor = /\n {2}const bytesFor = (async \(repo, hash\) => \{\n[\s\S]*?\n {2}\});\n/.exec(source)?.[1];
   if (!digest || !bytesFor) throw new Error('bytesFor or digest not found in session-mutations.js');
-  // eslint-disable-next-line no-new-func -- the product's own text, run as written
+  // eslint-disable-next-line no-new-func -- the reference's own text, run as written
   return new Function('fs', 'path', 'changeError', 'createHash', `const digest = ${digest};\nreturn ${bytesFor};`)(fsp, path, changeError, createHash);
 }
 const bytesFor = productBytesFor();

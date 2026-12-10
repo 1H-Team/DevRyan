@@ -30,7 +30,7 @@ import { commitSignature, refMoves } from './dual-run-compare.mjs';
 import { decodeValue } from './dual-run-codec.mjs';
 import { readGitCensus, readGitLog } from './dual-run-git-shim.mjs';
 import { createIdentityMap } from './dual-run-identity.mjs';
-import { PRODUCT_LIB, armEnvironment, replayRecording, resultMessage } from './dual-run-runner.mjs';
+import { armEnvironment, referenceLib, replayRecording, resultMessage } from './dual-run-runner.mjs';
 import { gitIn, writeProject } from './dual-run-fixture.mjs';
 import { copyOf, probeScenario } from './dual-run-scenarios.mjs';
 import { runGit } from './dual-run-snapshot.mjs';
@@ -99,6 +99,7 @@ const here = path.dirname(fileURLToPath(import.meta.url));
 
 /** A ledger as older hosts left it (inline baselines, stored closures), written by the product at the stage path. */
 const compactionFixture = async (stage) => {
+  referenceLib(); // the writer reuses this run's reference checkout (named in the environment it inherits)
   await new Promise((resolve, reject) => {
     const child = fork(path.join(here, 'compaction-writer.mjs'), [stage], { env: armEnvironment(stage), stdio: ['ignore', 'inherit', 'inherit', 'ipc'] });
     child.on('exit', (code) => (code === 0 ? resolve() : reject(new Error(`compaction writer exited ${code}`))));
@@ -1360,9 +1361,9 @@ export async function segmentReplay({ workspace, recording, fixture, cut, implem
     for (const file of [log, census, `${census}.after`, idCensus]) await fs.rm(file, { force: true });
     const stage = await freshStage(workspace);
     await fixture.place(stage);
-    const replayed = await replayRecording({ stage, recording: derived, libDir: PRODUCT_LIB, implementation: { kind: 'worker' }, shim: { bin: workspace.bin, log, census },
+    const replayed = await replayRecording({ stage, recording: derived, libDir: referenceLib(), implementation: { kind: 'worker' }, shim: { bin: workspace.bin, log, census },
       ...(draws ? { env: { LEDGER_DUAL_RUN_ID_CENSUS: idCensus } } : {}),
-      segment: { from: plan.from, workerData: plan.workerData, implementation: after.endpoint, libDir: after.libDir ?? PRODUCT_LIB } });
+      segment: { from: plan.from, workerData: plan.workerData, implementation: after.endpoint, libDir: after.libDir ?? referenceLib() } });
     const dir = await parkStage(workspace, `${label}-${name}`);
     // Only the generations from the cut on: before it both runs are the product's worker (see gitCommands).
     return { run: replayed, dir, log, census: readGitCensus(`${census}.after`), draws: draws ? seededDraws(idCensus, plan.from) : null };

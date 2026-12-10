@@ -18,7 +18,7 @@ import path from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 import { parseImplementations } from './dual-run-harness.mjs';
 import { createWorkspace, dualRun } from './dual-run.mjs';
-import { armEnvironment } from './dual-run-runner.mjs';
+import { armEnvironment, referenceLib } from './dual-run-runner.mjs';
 import { copyOf, probeScenario, scenarioNamed } from './dual-run-scenarios.mjs';
 import { AGED_MUTATIONS, COVERAGE_SCENARIOS } from './dual-run-scenarios-coverage.mjs';
 import { SEGMENT_SCENARIOS, crashedLedger, cutPoints, segmentReplay, segmentSweep } from './dual-run-segments.mjs';
@@ -31,6 +31,7 @@ const ends = (cuts) => [...new Set([cuts[0], cuts[Math.floor(cuts.length / 2)], 
 
 /** The aged-profile corpus, written by the product's own writers at the stage path. */
 const agedFixture = async (stage) => {
+  referenceLib(); // the writer reuses this run's reference checkout (named in the environment it inherits)
   await new Promise((resolve, reject) => {
     const child = fork(path.join(here, 'aged-writer.mjs'), [stage], { env: armEnvironment(stage), stdio: ['ignore', 'inherit', 'inherit', 'ipc'] });
     child.on('exit', (code) => (code === 0 ? resolve() : reject(new Error(`aged writer exited ${code}`))));

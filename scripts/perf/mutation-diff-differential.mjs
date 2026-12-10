@@ -19,10 +19,14 @@ import os from 'node:os';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { openLedgerDiffReference } from './ledger-diff-reference.mjs';
-import { MUTATION_DIFF_WORK_BUDGET, mutationDiff, mutationDiffPaths } from '../../packages/harness-runtime/lib/session-mutation-text.js';
-import { LEDGER_CORE_RETAINED_MEMORY_BYTES, ledgerCore } from '../../packages/harness-runtime/lib/ledger-core.js';
+import { referenceModule } from '../ledger-native/ledger-reference.mjs';
 import { DIFFERENTIAL_SEED, EXHAUSTIVE_BUDGETS, EXHAUSTIVE_SETS, describeChanges, exhaustiveStrings, limitCases, pairKinds, randomPairs, sameResult, secondCallCases }
   from '../../packages/harness-runtime/native/ledger-core/tests/mutation-diff-shapes.mjs';
+
+// The JavaScript diff and the wasm core come from the frozen ledger reference
+// (scripts/ledger-native/ledger-reference.mjs); X2c deletes both from the product.
+const { MUTATION_DIFF_WORK_BUDGET, mutationDiff, mutationDiffPaths } = await referenceModule('session-mutation-text.js');
+const { LEDGER_CORE_RETAINED_MEMORY_BYTES, ledgerCore } = await referenceModule('ledger-core.js');
 
 export function parseDifferentialArgs(argv) {
   const options = { ms: 60_000, pairs: 1_000, seed: DIFFERENTIAL_SEED, extended: false, reference: null, out: null };

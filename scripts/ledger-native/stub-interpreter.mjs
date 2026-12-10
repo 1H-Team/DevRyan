@@ -10,13 +10,12 @@
 // (`error`), a local function (`fn`), a stream (`stream`), nested arrays
 // (`deep`), a register (`reg`), every register (`regs`) or an input
 // function (`fnarg`).
-import {
-  checkExecutionAdmission, executionCleanup, executionDiagnostic, executionPhase, executionProgress, executionProgressMeter,
-  executionRemainingMs, executionReporting, executionSignal, executionStep, quietExecutionPhase, timedExecutionStep,
-  waitForExecutionQueue, withExecutionMeter, withExecutionSlotWait, withoutExecutionDeadline,
-} from '../../packages/harness-runtime/lib/execution-admission.js';
-import { withExecutionIO } from '../../packages/harness-runtime/lib/execution-io-pool.js';
-import { encodeWireError } from '../../packages/harness-runtime/lib/session-mutation-wire.js';
+import { referenceModule } from './ledger-reference.mjs';
+
+// The JavaScript this arm runs: the frozen ledger reference's (ledger-reference.mjs), never the working tree's.
+const { checkExecutionAdmission, executionCleanup, executionDiagnostic, executionPhase, executionProgress, executionProgressMeter, executionRemainingMs, executionReporting, executionSignal, executionStep, quietExecutionPhase, timedExecutionStep, waitForExecutionQueue, withExecutionMeter, withExecutionSlotWait, withoutExecutionDeadline } = await referenceModule('execution-admission.js');
+const { withExecutionIO } = await referenceModule('execution-io-pool.js');
+const { encodeWireError } = await referenceModule('session-mutation-wire.js');
 
 const ERROR_FIELDS = ['code', 'status', 'committed', 'rollbackFailed', 'retryable', 'reason'];
 
@@ -169,3 +168,4 @@ export function stubMethods(global) {
     stubEcho: (...args) => args,
   };
 }
+

@@ -7,8 +7,11 @@
 //   write-atomic <file> <text> | lock-once <lock> | sync-file <path> | copyfile <src> <dst> <mode>
 import fs from 'node:fs/promises';
 import process from 'node:process';
-import { withCrossProcessFileLock, writeFileAtomic } from '../../packages/harness-runtime/lib/atomic-file.js';
 import { failureOf } from './atomic-js-arm.mjs';
+import { referenceModule } from './ledger-reference.mjs';
+
+// The JavaScript this arm runs: the frozen ledger reference's (ledger-reference.mjs), never the working tree's.
+const { withCrossProcessFileLock, writeFileAtomic } = await referenceModule('atomic-file.js');
 
 const emit = (value) => process.stdout.write(`${JSON.stringify(value)}\n`);
 const fail = (error) => { emit({ ok: false, error: error?.code ?? 'UNCODED', failure: failureOf(error) }); process.exit(1); };

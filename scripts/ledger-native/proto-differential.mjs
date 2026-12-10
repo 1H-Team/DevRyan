@@ -32,11 +32,13 @@ import { scratchParent } from '../qa/run-root.mjs';
 import { productMethods } from './generate-methods.mjs';
 import { normalizeMessage, progressPrecedesResults, runTranscript, shapeOf } from './proto-driver.mjs';
 import { PRODUCT_TRANSCRIPTS, STUB_TRANSCRIPTS, VIRTUAL_TRANSCRIPTS } from './proto-transcripts.mjs';
+import { referenceLib } from './ledger-reference.mjs';
 import { referenceRuntime } from './reference-runtime.mjs';
 
 const here = path.dirname(fileURLToPath(import.meta.url));
 const repositoryRoot = path.resolve(here, '../..');
-const libDirectory = path.join(repositoryRoot, 'packages/harness-runtime/lib');
+// The JavaScript worker every JavaScript arm runs: the frozen ledger reference's (ledger-reference.mjs).
+const libDirectory = referenceLib();
 const reference = referenceRuntime();
 console.log(`JavaScript reference runtime: ${reference.description}`);
 

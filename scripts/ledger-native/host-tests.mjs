@@ -1,6 +1,7 @@
 // The product host and its ledger process (plan packages X2b, X2w): under Node
 // and Bun the host of session-mutation-host.js runs the ledger in devryan-ledger, and it
-// must answer exactly like the inline runtime: the same publications,
+// must answer exactly like the JavaScript runtime of the frozen ledger
+// reference (ledger-reference.mjs), inline: the same publications,
 // receipts, bytes and error codes, with the caller's summary steps,
 // cancellation, observers and input guards carried across the process
 // boundary. Not a lane test: it needs the binary, so the native verify runs
@@ -21,8 +22,12 @@ import path from 'node:path';
 import { afterEach, test } from 'node:test';
 import { promisify } from 'node:util';
 import { createSessionMutationHost } from '../../packages/harness-runtime/lib/session-mutation-host.js';
-import { createSessionMutationRuntime } from '../../packages/harness-runtime/lib/session-mutations.js';
 import { withExecutionAdmission, withExecutionPreparation } from '../../packages/harness-runtime/lib/execution-admission.js';
+import { referenceModule } from './ledger-reference.mjs';
+
+// The inline runtime the host is judged against, with its own execution context.
+const { createSessionMutationRuntime } = await referenceModule('session-mutations.js');
+const reference = { withExecutionPreparation: (await referenceModule('execution-admission.js')).withExecutionPreparation };
 
 const execute = promisify(execFile);
 const digest = 'a'.repeat(64);
@@ -49,10 +54,10 @@ const project = async (files = 3) => {
 };
 
 // One confined edit and one direct read, as the host performs them.
-const exercise = async (runtime, directory, { observed } = {}) => {
+const exercise = async (runtime, directory, { observed, admission = { withExecutionPreparation } } = {}) => {
   const scope = (callID, user = 'u1') => ({ directory, sessionID: 's', userMessageID: user, messageID: `${user}-assistant`, callID });
   const records = [];
-  const lease = await withExecutionPreparation(scope('edit'), () => runtime.begin(scope('edit')),
+  const lease = await admission.withExecutionPreparation(scope('edit'), () => runtime.begin(scope('edit')),
     { onDiagnostic: (record) => records.push(record), summary: { minMs: 0 } });
   const steps = records.find((record) => record.phase === 'preparation' && record.state === 'completed')?.steps ?? '';
   await runtime.claimLease({ directory, token: lease.token, kind: 'process' });
@@ -87,7 +92,7 @@ test('runs in its ledger process under Node and answers exactly like the inline 
   const host = createHost({ directory: remote.storage, onChange: (change) => { changes.remote.push(change.files); } });
   t.after(() => host.close());
   assert.equal(typeof host.close, 'function');
-  const expected = await exercise(local, inline.directory, { observed: changes.inline });
+  const expected = await exercise(local, inline.directory, { observed: changes.inline, admission: reference });
   const actual = await exercise(host, remote.directory, { observed: changes.remote });
   assert.deepEqual(actual.files, [{ path: 'd0/f0.txt', status: 'modified' }]);
   assert.deepEqual(actual.bytes, ['line 0\nedited\n']);

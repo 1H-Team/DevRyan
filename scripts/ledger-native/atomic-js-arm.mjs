@@ -8,7 +8,10 @@ import fsSync from 'node:fs';
 import fs from 'node:fs/promises';
 import path from 'node:path';
 import process from 'node:process';
-import { cleanupStaleAtomicFiles, withCrossProcessFileLock, writeFileAtomic } from '../../packages/harness-runtime/lib/atomic-file.js';
+import { referenceModule } from './ledger-reference.mjs';
+
+// The JavaScript this arm runs: the frozen ledger reference's (ledger-reference.mjs), never the working tree's.
+const { cleanupStaleAtomicFiles, withCrossProcessFileLock, writeFileAtomic } = await referenceModule('atomic-file.js');
 
 const errorCode = (error) => (error && typeof error === 'object' && 'code' in error ? String(error.code) : 'UNCODED');
 

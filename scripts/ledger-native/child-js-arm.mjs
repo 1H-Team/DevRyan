@@ -23,11 +23,14 @@ import { Readable } from 'node:stream';
 import { pipeline } from 'node:stream/promises';
 import { AsyncLocalStorage } from 'node:async_hooks';
 
-import { git as productGit, gitTokens as productGitTokens } from '../../packages/harness-runtime/lib/session-changes-git.js';
-import { runInRemoteExecutionContext } from '../../packages/harness-runtime/lib/execution-admission.js';
-import { changeError } from '../../packages/harness-runtime/lib/session-changes-git.js';
-import { commitTreeChanges, objectID } from '../../packages/harness-runtime/lib/session-changes-trees.js';
 import { fnv } from './fs-programs.mjs';
+import { referenceModule } from './ledger-reference.mjs';
+
+// The JavaScript this arm runs: the frozen ledger reference's (ledger-reference.mjs), never the working tree's.
+const { git: productGit, gitTokens: productGitTokens } = await referenceModule('session-changes-git.js');
+const { runInRemoteExecutionContext } = await referenceModule('execution-admission.js');
+const { changeError } = await referenceModule('session-changes-git.js');
+const { commitTreeChanges, objectID } = await referenceModule('session-changes-trees.js');
 
 const descriptors = () => fs.readdirSync('/dev/fd').length - 1;
 

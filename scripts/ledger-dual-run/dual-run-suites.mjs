@@ -12,7 +12,7 @@ import { compareRefMoves, compareSnapshots, compareUnaccounted, createDifference
 import { dualRun, freshStage, parkStage, prepareFixture } from './dual-run.mjs';
 import { readGitLog } from './dual-run-git-shim.mjs';
 import { MUTANTS, buildMutant, catching } from './dual-run-mutants.mjs';
-import { Arm, PRODUCT_LIB, QUIET_MAINTENANCE, armEnvironment, recordTransport, replayRecording, shimEnvironment, tick } from './dual-run-runner.mjs';
+import { Arm, PRODUCT_LIB, QUIET_MAINTENANCE, armEnvironment, recordTransport, referenceLib, replayRecording, shimEnvironment, tick } from './dual-run-runner.mjs';
 import { SCENARIOS, copyOf, probeScenario, scenarioNamed } from './dual-run-scenarios.mjs';
 import { AGED_MUTATIONS, COVERAGE_NOTES, COVERAGE_SCENARIOS } from './dual-run-scenarios-coverage.mjs';
 import { captureSnapshot, observeStage, readRepository } from './dual-run-snapshot.mjs';
@@ -101,7 +101,7 @@ export async function runSuites({ workspace, suites = SUITES, scenarios, impleme
   };
   const full = !scenarios && SUITES.every((suite) => suites.includes(suite));
   const selected = (scenarios ?? ALL_SCENARIOS.map((scenario) => scenario.name)).map((name) => scenarioNamed(name, COVERAGE_SCENARIOS));
-  const withLib = implementations.map((implementation) => ({ libDir: PRODUCT_LIB, ...implementation }));
+  const withLib = implementations.map((implementation) => ({ libDir: referenceLib(), ...implementation }));
   const keep = (name, outcome) => recordings.push({ name, recording: outcome.recording, runs: outcome.outcomes.map((row) => row.run) });
 
   if (suites.includes('scenarios')) {
@@ -144,6 +144,7 @@ export async function runSuites({ workspace, suites = SUITES, scenarios, impleme
   if (suites.includes('aged')) {
     // The aged-profile corpus, written once by the product's own writers at the stage path, then read back and mutated by each implementation.
     const agedFixture = async (stage) => {
+      referenceLib(); // the writer reuses this run's reference checkout (named in the environment it inherits)
       await new Promise((resolve, reject) => {
         const child = fork(path.join(here, 'aged-writer.mjs'), [stage], { env: armEnvironment(stage), stdio: ['ignore', 'inherit', 'inherit', 'ipc'] });
         child.on('exit', (code) => (code === 0 ? resolve() : reject(new Error(`aged writer exited ${code}`))));

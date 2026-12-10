@@ -1,6 +1,7 @@
 // The JavaScript arm of the read-only methods' job-order test
-// (ledger-jobs-differential.mjs): the product's own runtime
-// (`createSessionMutationRuntime` of lib/session-mutations.js, inline, with
+// (ledger-jobs-differential.mjs): the JavaScript runtime of the frozen
+// ledger reference (`createSessionMutationRuntime` of lib/session-mutations.js
+// in ledger-reference.mjs's checkout, inline, with
 // no observers), one per storage directory, kept across requests. One JSON
 // request per line on stdin, one answer line on stdout, the twin of
 // `ledger-native-probe ledger` (ledger-native/src/ledger_program.rs):
@@ -8,13 +9,10 @@
 // execution context with a signal (aborted before the call when `abort` is
 // 'before'). Steps: `{ s: 'call', method, input }`, `{ s: 'ticks', n }` and
 // `{ s: 'settleOrder', steps }`.
-import path from 'node:path';
-import { fileURLToPath, pathToFileURL } from 'node:url';
+import { referenceModule } from './ledger-reference.mjs';
 
-const here = path.dirname(fileURLToPath(import.meta.url));
-const lib = path.resolve(here, '../../packages/harness-runtime/lib');
-const { createSessionMutationRuntime } = await import(pathToFileURL(path.join(lib, 'session-mutations.js')).href);
-const { runInRemoteExecutionContext } = await import(pathToFileURL(path.join(lib, 'execution-admission.js')).href);
+const { createSessionMutationRuntime } = await referenceModule('session-mutations.js');
+const { runInRemoteExecutionContext } = await referenceModule('execution-admission.js');
 
 /** A value as both arms print it (store_program.rs `show`). */
 function show(value) {
