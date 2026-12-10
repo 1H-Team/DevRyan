@@ -7,7 +7,7 @@
 // needs the pinned toolchain.
 import assert from 'node:assert/strict';
 import { createHash } from 'node:crypto';
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, writeFileSync } from 'node:fs';
+import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, writeFileSync } from 'node:fs';
 import path from 'node:path';
 import { after, describe, test } from 'node:test';
 import { fileURLToPath } from 'node:url';
@@ -21,7 +21,10 @@ import { NOT_RESTATED, RESTATED, SCENARIOS, runJavaScript, scenarioRoot } from '
 import { LEDGER_NATIVE_INPUTS, isLedgerNativeInput } from './ledger-native/inputs.mjs';
 import { electronBinary } from './ledger-native/reference-runtime.mjs';
 import { buildPlan } from './validate.mjs';
-import { DIFFERENTIAL_TESTS, EXTENDED_TESTS, indexEntryPath, lockedRegistryPackages, seedCargoHome } from './build-ledger-native.mjs';
+import { DIFFERENTIAL_TESTS, EXTENDED_TESTS, indexEntryPath, ledgerToolchain, lockedRegistryPackages, seedCargoHome } from './build-ledger-native.mjs';
+import { locateToolchain, readToolchainFile } from './build-ledger-core.mjs';
+import { createTestIsolation } from './test-isolation-guard.mjs';
+import { ISOLATION_ROOT_VARIABLE } from './test-isolation-check.mjs';
 
 const repositoryRoot = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
 const workspace = path.join(repositoryRoot, WORKSPACE_DIR);
@@ -187,6 +190,48 @@ describe('native ledger workspace contract', () => {
     assert.equal(bounded.CARGO_BUILD_TARGET, undefined);
     assert.equal(bounded.CARGO_BUILD_RUSTFLAGS, undefined);
     assert.equal(bounded.CARGO_HOME, '/tmp/x/cargo-home');
+  });
+
+  // X2c-prep and X2d-1 found the dual run's test-hooks build (and the segment
+  // differential's) failing inside the test isolation they run in: its private
+  // HOME hid rustup's toolchains, so RUSTUP_HOME and CARGO_HOME had to be set by
+  // hand. Every build of the build script now resolves them as
+  // ensure-ledger-native's did (ledgerBuildEnvironment). A stand-in home holds
+  // the pinned toolchain and a stand-in rustup resolves it as rustup does
+  // ($RUSTUP_HOME, else $HOME/.rustup); no Rust is compiled.
+  test('a ledger build inside a fresh test isolation locates the real home\'s toolchain (the dual run\'s test-hooks build)', (t) => {
+    const toolchain = readToolchainFile(repositoryRoot);
+    const outside = mkdtempSync(path.join(scratch, 'toolchain-home-'));
+    t.after(() => rmSync(outside, { recursive: true, force: true }));
+    const realHome = path.join(outside, 'home'), bin = path.join(outside, 'bin');
+    const toolchainHome = path.join(realHome, '.rustup', 'toolchains', toolchain.channel);
+    mkdirSync(path.join(toolchainHome, 'bin'), { recursive: true });
+    for (const name of ['cargo', 'rustc', 'rustdoc', 'rustfmt', 'cargo-fmt', 'cargo-clippy', 'clippy-driver']) writeFileSync(path.join(toolchainHome, 'bin', name), '');
+    for (const target of toolchain.targets) mkdirSync(path.join(toolchainHome, 'lib', 'rustlib', target, 'lib'), { recursive: true });
+    mkdirSync(path.join(realHome, '.cargo'), { recursive: true });
+    mkdirSync(bin);
+    writeFileSync(path.join(bin, 'rustup'), [
+      '#!/bin/sh',
+      '# rustup which --toolchain <channel> rustc',
+      'home="${RUSTUP_HOME:-$HOME/.rustup}"',
+      'if [ -f "$home/toolchains/$3/bin/$4" ]; then echo "$home/toolchains/$3/bin/$4"; exit 0; fi',
+      'echo "error: toolchain \'$3\' is not installed" >&2; exit 1', ''].join('\n'));
+    chmodSync(path.join(bin, 'rustup'), 0o755);
+    const environment = { ...process.env, HOME: realHome, PATH: `${bin}${path.delimiter}${process.env.PATH}` };
+    for (const key of [ISOLATION_ROOT_VARIABLE, 'RUSTUP_HOME', 'CARGO_HOME']) delete environment[key];
+    const isolation = createTestIsolation({ environment, parent: scratch });
+    t.after(() => isolation.cleanup());
+    assert.notEqual(isolation.env.HOME, realHome);
+    // The bare isolated environment is the failure being guarded against.
+    assert.throws(() => locateToolchain(toolchain, { env: isolation.env }), new RegExp(`Rust ${toolchain.channel.replaceAll('.', '\\.')} is not installed`));
+    const found = ledgerToolchain({ root: repositoryRoot, environment: isolation.env });
+    assert.equal(found.located.home, toolchainHome);
+    assert.deepEqual([found.environment.RUSTUP_HOME, found.environment.CARGO_HOME, found.environment.HOME],
+      [path.join(realHome, '.rustup'), path.join(realHome, '.cargo'), isolation.env.HOME]);
+    // Only the build's environment names the real homes; the test environment keeps the private one.
+    assert.equal(isolation.env.RUSTUP_HOME, undefined);
+    // Outside an isolation the environment is the caller's.
+    assert.equal(ledgerToolchain({ root: repositoryRoot, environment: { ...environment, HOME: realHome } }).located.home, toolchainHome);
   });
 
   test('the locked crates are taken from the developer\'s cargo cache only when every one is there with its checksum and index entry', () => {

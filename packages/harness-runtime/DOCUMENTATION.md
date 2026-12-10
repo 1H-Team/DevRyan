@@ -1501,7 +1501,11 @@ host").
   then they are copied into the private `CARGO_HOME` (each `.crate` checked
   against `Cargo.lock`'s checksum) and the fetch runs `--offline` too, and
   goes to the network only if that fails. A cold runner finds nothing there
-  and fetches as before. Everything after the fetch runs `--offline` (the
+  and fetches as before. Inside a test isolation (whose HOME is private) the
+  build reads the pinned toolchain and that cache from the real home the
+  isolation records (`RUSTUP_HOME` and `CARGO_HOME` when unset;
+  `ledgerBuildEnvironment`), for every build the script makes, the test-hooks
+  builds a test makes for itself included. Everything after the fetch runs `--offline` (the
   RustSec check, when `cargo-deny` is installed, still fetches its advisory
   database). `--verify` runs
   `cargo fmt --check`, `cargo clippy -D warnings` (every target and feature),

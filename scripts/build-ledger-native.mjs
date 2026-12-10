@@ -44,6 +44,7 @@ import process from 'node:process';
 import { fileURLToPath } from 'node:url';
 import { CRATE_DIR as CORE_DIR, ancestorCargoConfigs, locateToolchain, readToolchainFile } from './build-ledger-core.mjs';
 import { keepArtifactsRequested, scratchParent } from './qa/run-root.mjs';
+import { readIsolationMarker } from './test-isolation-check.mjs';
 import { checkLicences } from './ledger-native/licences.mjs';
 import { ledgerReference } from './ledger-native/ledger-reference.mjs';
 import { referenceRuntime } from './ledger-native/reference-runtime.mjs';
@@ -214,8 +215,9 @@ export function seedCargoHome({ lockText, cargoHome, sourceHome = process.env.CA
  * developer's cache holds every crate, else (or when that fails) from the
  * network, as on a cold runner.
  */
-function fetchDependencies(cargo, workspace, env) {
-  const seeded = seedCargoHome({ lockText: readFileSync(path.join(workspace, 'Cargo.lock'), 'utf8'), cargoHome: env.CARGO_HOME });
+function fetchDependencies(cargo, workspace, env, environment = process.env) {
+  const seeded = seedCargoHome({ lockText: readFileSync(path.join(workspace, 'Cargo.lock'), 'utf8'), cargoHome: env.CARGO_HOME,
+    sourceHome: environment.CARGO_HOME || path.join(os.homedir(), '.cargo') });
   if (seeded) {
     console.log('\n$ cargo fetch --locked --offline (the locked crates copied from the local cargo cache)');
     const offline = spawnSync(cargo, ['fetch', '--locked', '--offline'], { cwd: workspace, env, stdio: 'inherit' });
@@ -225,14 +227,43 @@ function fetchDependencies(cargo, workspace, env) {
   runChecked(cargo, ['fetch', '--locked'], { cwd: workspace, env });
 }
 
+/**
+ * The environment of a ledger build: `environment` itself, except inside a
+ * test isolation (scripts/test-isolation-guard.mjs), whose private HOME
+ * hides rustup's toolchains and the cargo cache: there RUSTUP_HOME and
+ * CARGO_HOME (when unset) name the real home's, which the isolation marker
+ * records. Both are only read: `rustup which` with auto-install off finds the
+ * pinned toolchain (cargo and rustc then run from its own bin), and the
+ * locked crates are copied from the cargo cache into the build's private
+ * CARGO_HOME. HOME stays private. Every build of this script resolves it
+ * (`--package` from ensure-ledger-native.mjs, and the test binaries a test
+ * builds for itself: the dual run's test-hooks build, the segment
+ * differential's, the host and protocol differentials').
+ */
+export function ledgerBuildEnvironment(environment = process.env) {
+  const realHome = readIsolationMarker(environment)?.realHomes[0];
+  if (!realHome) return environment;
+  return {
+    ...environment,
+    RUSTUP_HOME: environment.RUSTUP_HOME || path.join(realHome, '.rustup'),
+    CARGO_HOME: environment.CARGO_HOME || path.join(realHome, '.cargo'),
+  };
+}
+
+/** The pinned toolchain of `root`, located with the build's environment (ledgerBuildEnvironment). */
+export function ledgerToolchain({ root = repositoryRoot, environment = process.env } = {}) {
+  const resolved = ledgerBuildEnvironment(environment);
+  const toolchain = readToolchainFile(root);
+  return { toolchain, located: locateToolchain(toolchain, { env: resolved }), environment: resolved };
+}
+
 /** Copies the sources, fetches the locked dependencies and builds the probe; returns the cargo context. */
 function prepare({ root, scratch }) {
-  const toolchain = readToolchainFile(root);
-  const located = locateToolchain(toolchain);
+  const { toolchain, located, environment } = ledgerToolchain({ root });
   const workspace = copySources(root, scratch);
-  const env = { ...cargoEnvironment({ located, toolchain, scratch }), DEVRYAN_LEDGER_SOURCE_DIGEST: sourceDigest(root) };
+  const env = { ...cargoEnvironment({ located, toolchain, scratch, environment }), DEVRYAN_LEDGER_SOURCE_DIGEST: sourceDigest(root) };
   const cargo = path.join(located.bin, 'cargo');
-  fetchDependencies(cargo, workspace, env);
+  fetchDependencies(cargo, workspace, env, environment);
   const debug = path.join(scratch, 'target', 'debug');
   return { cargo, workspace, env, located, toolchain, scratch, probe: path.join(debug, 'atomic-probe'), odbProbe: path.join(debug, 'odb-probe') };
 }

@@ -24,7 +24,8 @@
 // folder, so rustup, which finds its toolchains under $RUSTUP_HOME or
 // $HOME/.rustup, would report the pinned toolchain as not installed. The
 // build alone therefore gets RUSTUP_HOME and CARGO_HOME resolved from the real
-// home the isolation marker records (ledgerBuildEnvironment); a value the
+// home the isolation marker records (ledgerBuildEnvironment, in
+// build-ledger-native.mjs since plan package X2d-2); a value the
 // developer set is kept, as the guard passes both through. The test
 // environment itself is unchanged, and the build keeps the private HOME.
 // RUSTUP_HOME is only read (`rustup which` with auto-install off; cargo and
@@ -42,8 +43,7 @@ import { readFileSync, statSync } from 'node:fs';
 import path from 'node:path';
 import process from 'node:process';
 import { fileURLToPath } from 'node:url';
-import { sourceDigest } from './build-ledger-native.mjs';
-import { readIsolationMarker } from './test-isolation-check.mjs';
+import { ledgerBuildEnvironment, sourceDigest } from './build-ledger-native.mjs';
 import { PACKAGED_LEDGER } from './ledger-native/workspace.mjs';
 
 const repositoryRoot = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
@@ -65,20 +65,10 @@ export function packagedLedgerState(root = repositoryRoot, { platform = process.
   return { fresh: true, build: provenance.build };
 }
 
-/**
- * The environment of the ledger build: `environment` itself, except inside a
- * test isolation, where RUSTUP_HOME and CARGO_HOME (when unset) name the real
- * home's toolchain and cargo cache instead of the private HOME's.
- */
-export function ledgerBuildEnvironment(environment = process.env) {
-  const realHome = readIsolationMarker(environment)?.realHomes[0];
-  if (!realHome) return environment;
-  return {
-    ...environment,
-    RUSTUP_HOME: environment.RUSTUP_HOME || path.join(realHome, '.rustup'),
-    CARGO_HOME: environment.CARGO_HOME || path.join(realHome, '.cargo'),
-  };
-}
+// The environment of the ledger build (RUSTUP_HOME and CARGO_HOME from the
+// real home inside a test isolation): build-ledger-native.mjs resolves it for
+// every build it runs; the spawned build gets it too.
+export { ledgerBuildEnvironment };
 
 const packageLedger = (root, environment) => {
   const result = spawnSync(process.execPath, [path.join(root, 'scripts', 'build-ledger-native.mjs'), '--package'], { cwd: root, env: ledgerBuildEnvironment(environment), stdio: ['ignore', 'inherit', 'inherit'] });
