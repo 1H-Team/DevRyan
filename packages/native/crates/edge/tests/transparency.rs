@@ -54,9 +54,51 @@ fn transparent_with_facts(
 
 fn connect(address: SocketAddr) -> TcpStream {
     let stream = TcpStream::connect(address).unwrap();
-    // A held edge may have reset the connection already, which makes the option call fail.
-    let _ = stream.set_read_timeout(Some(Duration::from_secs(20)));
+    stream.set_read_timeout(Some(Duration::from_secs(20))).unwrap();
     stream
+}
+
+/// Connects to an edge that may still be holding. A held edge resets every
+/// connection, and under load that reset can arrive before `connect` (or the
+/// option call after it) returns: that is the held answer, `None`. Any other
+/// failure fails the test. Only for an edge that may be held.
+fn connect_held(address: SocketAddr) -> Option<TcpStream> {
+    let reset = |error: &std::io::Error| {
+        matches!(error.kind(), std::io::ErrorKind::ConnectionReset | std::io::ErrorKind::ConnectionAborted)
+            // macOS reports an option call on a socket already reset as EINVAL.
+            || error.kind() == std::io::ErrorKind::InvalidInput
+    };
+    let stream = match TcpStream::connect(address) {
+        Ok(stream) => stream,
+        Err(error) if reset(&error) => return None,
+        Err(error) => panic!("connect to a held edge: {error}"),
+    };
+    match stream.set_read_timeout(Some(Duration::from_secs(20))) {
+        Ok(()) => Some(stream),
+        Err(error) if reset(&error) => None,
+        Err(error) => panic!("read timeout on a held edge's connection: {error}"),
+    }
+}
+
+/// Sends one request to an edge that may be held: no bytes when it is held
+/// (a reset, before or after `connect` returns), else the whole answer.
+fn ask_held(address: SocketAddr, request: &[u8]) -> Vec<u8> {
+    let Some(mut stream) = connect_held(address) else { return Vec::new() };
+    let _ = stream.write_all(request);
+    let _ = stream.shutdown(std::net::Shutdown::Write);
+    read_all(&mut stream, 4096, Duration::ZERO)
+}
+
+/// Waits until a held edge, sent `go`, forwards: the first answer with bytes.
+fn ask_after_go(address: SocketAddr, request: &[u8]) -> Vec<u8> {
+    let deadline = std::time::Instant::now() + Duration::from_secs(10);
+    loop {
+        let answer = ask_held(address, request);
+        if !answer.is_empty() || std::time::Instant::now() >= deadline {
+            return answer;
+        }
+        thread::sleep(Duration::from_millis(20));
+    }
 }
 
 fn drain(mut stream: Logged) -> Vec<u8> {
@@ -610,21 +652,18 @@ fn hold_resets_until_go_and_stops_with_its_parent() {
     std::io::BufRead::read_line(&mut stdout, &mut line).unwrap();
     let ready: serde_json::Value = serde_json::from_str(&line).unwrap();
     let address: SocketAddr = ready["listen"].as_str().unwrap().parse().unwrap();
-    let ask = || {
-        let mut stream = connect(address);
-        let _ = stream.write_all(b"GET / HTTP/1.1\r\nHost: x\r\n\r\n");
-        read_all(&mut stream, 4096, Duration::ZERO)
-    };
-    assert_eq!(ask(), b"", "held: reset with no bytes");
+    let request = b"GET / HTTP/1.1\r\nHost: x\r\n\r\n";
+    for _ in 0..3 {
+        assert_eq!(ask_held(address, request), b"", "held: reset with no bytes");
+    }
     let mut control = edge.0.stdin.take().unwrap();
     control.write_all(b"go\n").unwrap();
-    let deadline = std::time::Instant::now() + Duration::from_secs(10);
-    let mut answer = ask();
-    while answer.is_empty() && std::time::Instant::now() < deadline {
-        thread::sleep(Duration::from_millis(20));
-        answer = ask();
-    }
-    assert!(answer.ends_with(b"ok"), "{}", String::from_utf8_lossy(&answer));
+    let answer = ask_after_go(address, request);
+    assert!(
+        answer.starts_with(b"HTTP/1.1 200 OK\r\n") && answer.ends_with(b"ok"),
+        "{}",
+        String::from_utf8_lossy(&answer)
+    );
     drop(control);
     let status = edge.0.wait().unwrap();
     assert!(status.success(), "{status}");
@@ -693,7 +732,11 @@ fn hundreds_of_concurrent_connections_under_a_low_open_file_limit() {
     let address: SocketAddr = ready["listen"].as_str().unwrap().parse().unwrap();
     let mut control = edge.0.stdin.take().unwrap();
     control.write_all(b"go\n").unwrap();
-    thread::sleep(Duration::from_millis(200));
+    assert_eq!(
+        ask_after_go(address, b"GET /hgo HTTP/1.1\r\nHost: x\r\n\r\n"),
+        b"/hgo",
+        "the edge forwards after go"
+    );
     let mut clients: Vec<TcpStream> = (0..CONNECTIONS).map(|_| connect(address)).collect();
     for (index, client) in clients.iter_mut().enumerate() {
         client.write_all(format!("GET /h{index:03} HTTP/1.1\r\nHost: x\r\n\r\n").as_bytes()).unwrap();
