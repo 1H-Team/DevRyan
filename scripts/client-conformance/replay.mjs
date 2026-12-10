@@ -34,7 +34,7 @@ import { availableParallelism } from 'node:os';
 import path from 'node:path';
 import { pathToFileURL } from 'node:url';
 import { ENGINES, readContainer, VALUE_REF } from './container.mjs';
-import { expandAnswer, openEngine, prefixBase, PROTOCOL, shareStrings, stringTable, tableEntries, typescriptEngine } from './engine.mjs';
+import { expandAnswer, LONG_STRING, openEngine, prefixBase, PROTOCOL, shareStrings, stringTable, tableEntries, typescriptEngine } from './engine.mjs';
 import { checkManifest, readManifestText, recordedFamilies } from './manifest.mjs';
 import { importPortName, loadPortMap } from './port-map.mjs';
 import { createScratch, EXIT, HARNESS_DIR, parseOptions, recordOnce, REPOSITORY_ROOT, stopOnInterrupt, TOY_EXPECTED } from './record.mjs';
@@ -409,14 +409,7 @@ async function runUnit(engine, unit, plants, results, notes, compare = compareCl
   if (!lost) charge(closed?.between, 'after the case ended');
 }
 
-/** The string-table indices and object numbers a request names: `{"$dr":"slice"}` and `{"$dr":"id"}` nodes, the `n` of its binds. */
-function namesOf(node, strings, ids) {
-  if (node === null || typeof node !== 'object') return;
-  if (Array.isArray(node)) { for (const item of node) namesOf(item, strings, ids); return; }
-  if (node.$dr === 'slice' && Number.isInteger(node.s)) strings.add(node.s);
-  else if (node.$dr === 'id' && Number.isInteger(node.n)) ids.add(node.n);
-  for (const key of Object.keys(node)) namesOf(node[key], strings, ids);
-}
+/** The object numbers a request's binds name (the `n` of each). */
 const bindNames = (binds, ids) => { for (const request of binds ?? []) if (Number.isInteger(request?.n)) ids.add(request.n); };
 
 /**
@@ -440,7 +433,7 @@ export function caseRequests(kase, plan, { seed = null } = {}) {
   // its port calls (`during`), which travel with it and are delivered inside those calls. Protocol 5: a top-level
   // step's env answers its effects and those of the inputs nested in it, in the order they were made (its part of
   // its group's answers); a nested input's own env is empty.
-  const stepMessage = (index) => {
+  const stepMessage = (index, share = (node) => shareStrings(node, table, known)) => {
     const step = kase.steps[index];
     const given = { kind: step.input.kind, entry: step.input.entry, args: step.input.args, now: step.input.now };
     // `together` and `immediate` (recording 8) say how the input arrived; the engine delivers by them and echoes neither.
@@ -448,20 +441,20 @@ export function caseRequests(kase, plan, { seed = null } = {}) {
     if (Object.prototype.hasOwnProperty.call(step.input, 'value')) given.value = step.input.value;
     if (Object.prototype.hasOwnProperty.call(step.input, 'target')) given.target = step.input.target;
     const during = [];
-    kase.steps.forEach((inner, at) => { if (at > index && inner.input.during === step.n && inner.input.duringCall !== undefined) during.push({ call: inner.input.duringCall, step: stepMessage(at) }); });
+    kase.steps.forEach((inner, at) => { if (at > index && inner.input.during === step.n && inner.input.duringCall !== undefined) during.push({ call: inner.input.duringCall, step: stepMessage(at, share) }); });
     const env = step.input.during === undefined ? envOf({ effects: stepSequence(layout, index) }) : [];
-    return { input: shareStrings(given, table, known), env: shareStrings(env, table, known), bind: plan[index], ...(during.length ? { during } : {}) };
+    return { input: share(given), env: share(env), bind: plan[index], ...(during.length ? { during } : {}) };
   };
   const top = kase.steps.map((step, index) => index).filter((index) => kase.steps[index].input.during === undefined);
   const list = [];
-  if (seed !== null) list.push({ seed: true, build: () => ({ state: shareStrings(seed, table, known), bind: plan.entry }) });
+  if (seed !== null) list.push({ seed: true, build: (share = (node) => shareStrings(node, table, known)) => ({ state: share(seed), bind: plan.entry }) });
   for (const index of top) {
     const step = kase.steps[index];
     const hold = holds.has(index);
-    list.push({ index, hold, build: () => ({ ...stepMessage(index), ...(index === 0 ? { entryBind: plan.entry } : {}), ...(step.late ? { late: true } : {}), ...(hold ? { hold: true } : {}) }) });
+    list.push({ index, hold, build: (share) => ({ ...stepMessage(index, share), ...(index === 0 ? { entryBind: plan.entry } : {}), ...(step.late ? { late: true } : {}), ...(hold ? { hold: true } : {}) }) });
   }
-  // The first pass builds every message once to number its strings and learn its names, then drops it: messages are
-  // built again, one at a time, when they are sent.
+  // The first pass walks every message once, in the order it is built, to number its strings and learn its names
+  // without making it (package X6b-h: a long case's messages are large): messages are made one at a time, when sent.
   const lastUse = { strings: new Map(), ids: new Map() };
   const added = [];
   let deliveredAt = list.length - 1;
@@ -469,18 +462,29 @@ export function caseRequests(kase, plan, { seed = null } = {}) {
   for (let at = list.length - 1; at >= 0; at -= 1) { if (!list[at].hold) deliveredAt = at; deliverer[at] = deliveredAt; }
   list.forEach((request, at) => {
     const before = table.length;
-    const message = request.build();
+    const strings = new Set();
+    const ids = new Set();
+    // shareStrings's walk (members in key order, items in order), numbering the long strings and noting the names.
+    const scan = (value) => {
+      if (typeof value === 'string') {
+        if (value.length < LONG_STRING) return;
+        let index = known.get(value);
+        if (index === undefined) { index = table.length; table.push(value); known.set(value, index); }
+        strings.add(index);
+        return;
+      }
+      if (value === null || typeof value !== 'object') return;
+      if (Array.isArray(value)) { for (const item of value) scan(item); return; }
+      if (value.$dr === 'id' && Number.isInteger(value.n)) ids.add(value.n);
+      for (const key of Object.keys(value)) scan(value[key]);
+    };
+    const message = request.build((node) => { scan(node); return null; });
     for (let index = before; index < table.length; index += 1) {
       // The longest of the newest entries that the string starts with (a streamed text's version before it).
       const base = prefixBase(table, index);
       if (base !== undefined) bases.set(index, base);
     }
     added.push([before, table.length]);
-    const strings = new Set();
-    const ids = new Set();
-    namesOf(message.input ?? message.state, strings, ids);
-    namesOf(message.env, strings, ids);
-    namesOf(message.during, strings, ids);
     bindNames(message.bind, ids);
     bindNames(message.entryBind, ids);
     for (const step of (function* nested(items) { for (const item of items ?? []) { yield item.step; yield* nested(item.step.during); } })(message.during)) bindNames(step.bind, ids);
