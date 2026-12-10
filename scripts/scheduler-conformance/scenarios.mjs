@@ -60,6 +60,12 @@ const queuedRecord = (taskId, key, ago) => ({
 });
 /** Two queued tasks of one sequence: the later task ID (`b…`) created first, so createdAt and the task ID disagree. */
 const TIED_LEDGER = Object.freeze({ version: 1, tasks: [queuedRecord(`dvr_task_${'a'.repeat(32)}`, 'tie-created-second', 1_000), queuedRecord(`dvr_task_${'b'.repeat(32)}`, 'tie-created-first', 2_000)], resultEnvelopes: [] });
+/** runtime-restart-terminal-preflight: one running task with kept output, as the scheduler saves one (scheduler.recovery.test.js's fixture). */
+const RUNNING_TASK = Object.freeze({
+  ...queuedRecord(`dvr_task_${'9'.repeat(32)}`, 'replaced', 1_000), status: 'running', childSessionId: 'ses_child', leaseToken: `dvr_lease_${'9'.repeat(32)}`, startedAt: EPOCH - 900,
+  partial: true, recoverablePreview: 'kept output', canonicalRefs: [{ type: 'message', id: 'msg_kept' }],
+});
+const RUNNING_LEDGER = Object.freeze({ version: 1, tasks: [RUNNING_TASK], resultEnvelopes: [] });
 /** provider-recovery-unlinked: a settled record of the recovery group as the scheduler saves one (codec.js; queuedRecord's fields). */
 const settledRecord = (taskId, key, overrides) => ({
   ...queuedRecord(taskId, key, 0), dispatchGroupId: 'msg_recovery_01', dispatchWaveId: `dvr_wave_${'c'.repeat(32)}`, childSessionId: 'ses_child_1', status: 'completed', startedAt: EPOCH, finishedAt: EPOCH, ...overrides,
@@ -1120,6 +1126,123 @@ const DEFINED = [
       await d.step(d.answer(abort, { aborted: true }));
     },
   },
+  // Package X3a: the tails of the corpus's last partial cases, reached at rest (PARTIAL_COVER below names each case
+  // and these scenarios; the census checks the list against the whole corpus).
+  {
+    name: 'dispatch-wave-awaiting-acknowledgement',
+    purpose: 'Dispatch waves while the barrier is locked (the tail of scheduler.barrier.test.js:242 at rest): two grouped starts of one dispatch group with two dispatch calls take one wave while the first is active; each completes, answered at rest; the waits resolve after their terminal saves and the barrier wait answers awaiting_acknowledgement; a third grouped start with a third dispatch call still joins that wave and launches at once',
+    async run(d) {
+      await boot(d);
+      const grouped = (index, overrides) => taskInput(`wave-${index}`, { dispatchGroupId: 'msg_parent_01', dispatchCallId: `call_dispatch_0${index}`, ...overrides });
+      await d.step(d.call('submit', grouped(1)));
+      await d.step(d.call('submit', grouped(2, { agent: 'designer' })));
+      const [first, second] = starts(d);
+      await d.step(d.answer(first, completed));
+      await d.step(d.answer(second, completed));
+      await d.step(d.call('waitForTask', first.args[0].taskId));
+      await d.step(d.call('waitForTask', second.args[0].taskId));
+      await d.step(d.call('waitForDispatchBarrier', 'ses_root'));
+      await d.step(d.call('submit', grouped(3, { agent: 'fixer' })));
+    },
+  },
+  {
+    name: 'submit-signal-behind-save',
+    purpose: 'A submission cancelled while it waits behind persistence (the tail of scheduler.cancellation.test.js:64 at rest): the first submit\'s admission save is held; a second submit with an AbortSignal waits behind it; the signal aborts; the held save is answered: the first task launches, the second submit rejects with the signal\'s reason and never draws a task ID; the first completes, listTasks shows one task, shutdown saves once more',
+    config: { ports: { 'persistence.save': { mode: (entry) => (entry.index === 2 ? 'hold' : 'auto'), answer: () => undefined } } },
+    async run(d) {
+      await boot(d, this.config);
+      await d.step(d.call('submit', taskInput('kept')));
+      const [held] = d.pending('persistence.save');
+      if (!held) throw new Error('submit-signal-behind-save: the first admission save was not held');
+      const controller = new AbortController();
+      await d.step(d.call('submit', taskInput('cancelled'), { signal: controller.signal }));
+      await d.step(d.abort(controller, new Error('harness: caller disconnected'), 'submit signal'));
+      await d.step(d.answer(held, undefined));
+      await d.step(...starts(d).map((entry) => d.answer(entry, { status: 'completed', recoverablePreview: 'Done' })));
+      await d.step(d.call('listTasks'));
+      await d.step(d.call('shutdown'));
+    },
+  },
+  {
+    name: 'start-answer-during-shutdown',
+    purpose: 'A launch that answers while shutdown\'s save is in flight (the tails of scheduler.removal.test.js:15 and :97 at rest): a running task; shutdown is called and its save held; the task\'s executor.start then answers aborted, after the scheduler stopped taking settlements; the save is answered and shutdown resolves, the task still running in what was saved',
+    async run(d) {
+      let holdSaves = false;
+      await boot(d, { ports: { 'persistence.save': { mode: () => (holdSaves ? 'hold' : 'auto'), answer: () => undefined } } });
+      await d.step(d.call('submit', taskInput('running')));
+      await acceptAll(d);
+      holdSaves = true;
+      await d.step(d.call('shutdown'));
+      const [save] = d.pending('persistence.save');
+      if (!save) throw new Error('start-answer-during-shutdown: shutdown\'s save was not held');
+      await d.step(d.answer(starts(d)[0], { status: 'aborted' }));
+      await d.step(d.answer(save, undefined));
+    },
+  },
+  {
+    name: 'native-ack-after-held-terminal-save',
+    purpose: 'A native-job acknowledgement behind a held terminal save (the tail of native-job-segments.test.js:48 at rest): a native-job task records its segment prepared, a foreign root\'s verification is refused (native_managed_job_scope_invalid), the segment is accepted and the task completes; its terminal save is held; waitForTask and the save\'s answer come in one group (the test\'s order): the wait resolves after the save, acknowledgeNativeJob is called only then and its completion saved; getTask and getResultEnvelope read it; shutdown saves once more',
+    async run(d) {
+      let holdSaves = false;
+      await boot(d, { options: { resolveExecutionBackend: () => 'native-job', acknowledgeNativeJob: () => undefined }, ports: { 'persistence.save': { mode: () => (holdSaves ? 'hold' : 'auto'), answer: () => undefined } } });
+      await d.step(d.call('submit', taskInput('native')));
+      const [start] = starts(d);
+      const task = start.args[0];
+      await d.step(d.control(start, 'setChildSessionId', 'ses_child'));
+      await d.step(d.control(start, 'reserveNativeJobSegment', SEGMENT));
+      await d.step(d.control(start, 'recordNativeJobSegment', SEGMENT.messageID, 'prepared'));
+      const scope = { ...SEGMENT, taskId: task.taskId, rootSessionId: 'ses_foreign', leaseToken: task.leaseToken, directory: task.directory, sessionID: 'ses_child', providerId: task.providerId, modelId: task.modelId, agent: task.agent, variant: task.variant, phase: 'activate' };
+      await d.step(d.call('verifyNativeJobSegment', scope));
+      await d.step(d.control(start, 'recordNativeJobSegment', SEGMENT.messageID, 'accepted'));
+      await d.step(d.control(start, 'markAccepted'));
+      holdSaves = true;
+      await d.step(d.answer(start, completed));
+      const [save] = d.pending('persistence.save');
+      if (!save) throw new Error('native-ack-after-held-terminal-save: the terminal save was not held');
+      holdSaves = false;
+      // The wait and the save's answer in one group, in the test's order (its release() and waitForTask in one job).
+      // A wait called at rest while the terminal save is held resolves at once with the task completed, before that
+      // save resolves (reported in X3ab.md; the durability oracle refuses it), so it is not delivered alone here.
+      await d.step(d.call('waitForTask', task.taskId), d.answer(save, undefined));
+      await d.step(d.call('getTask', task.taskId));
+      await d.step(d.call('getResultEnvelope', task.taskId));
+      await d.step(d.call('shutdown'));
+    },
+  },
+  {
+    name: 'runtime-restart-terminal-preflight',
+    purpose: 'A runtime replacement after a terminal preflight (the tail of scheduler.recovery.test.js:721 at rest; there the action calls the scheduler from inside, a drained port): a loaded ledger holds one running task; withRuntimeRestart, before any initialize, reconciles it terminal (failed, partial) and commits its result before it calls the replacement action, which is held; while it is held an acknowledgement resuming that result is refused managed_runtime_restarting and nothing is dispatched; the action is answered and the restart resolves; shutdown saves once more',
+    config: { load: RUNNING_LEDGER, ports: { 'executor.reconcile': { mode: 'auto', answer: () => ({ state: 'terminal', result: { status: 'failed', failureReason: 'Aborted', partial: true } }) } } },
+    async run(d) {
+      d.build(createManagedTaskScheduler, this.config);
+      const action = d.hook('restartAction');
+      await d.step(d.call('withRuntimeRestart', action));
+      const [replacement] = d.pending('restartAction');
+      if (!replacement) throw new Error('runtime-restart-terminal-preflight: the replacement action was not held');
+      await d.step(d.call('acknowledgeResult', RUNNING_TASK.taskId, { action: 'resume', idempotencyKey: 'held' }));
+      await d.step(d.answer(replacement, undefined));
+      await d.step(d.call('shutdown'));
+    },
+  },
+  {
+    name: 'run-cleanup-verify-during-stop',
+    purpose: 'A call that needs the exclusive section while a settled attempt\'s runs are being stopped (the tail of scheduler.run-cleanup.test.js:70 at rest; there the stop calls the scheduler from inside, a drained port): a task completes, its cleanup intent is committed and stopAttemptRuns is called and held; verifyTaskDispatch of the settled lease is refused (native_managed_task_lease_invalid) while it is held, so the stop runs outside the lock; the stop answers two runs stopped, the cleanup is saved done and observed; getResultEnvelope reads it; shutdown saves once more',
+    config: { options: { stopAttemptRuns: () => ({ stopped: 2 }), onRunCleanup: () => undefined }, ports: { stopAttemptRuns: { mode: 'hold' } } },
+    async run(d) {
+      await boot(d, this.config);
+      await d.step(d.call('submit', taskInput('cleanup', { agent: 'designer' })));
+      await acceptAll(d, starts(d), () => 'ses_child');
+      const [start] = starts(d);
+      const task = start.args[0];
+      await d.step(d.answer(start, completed));
+      const [stop] = d.pending('stopAttemptRuns');
+      if (!stop) throw new Error('run-cleanup-verify-during-stop: the run cleanup was not held');
+      await d.step(d.call('verifyTaskDispatch', task.taskId, task.leaseToken));
+      await d.step(d.answer(stop, { stopped: 2 }));
+      await d.step(d.call('getResultEnvelope', task.taskId));
+      await d.step(d.call('shutdown'));
+    },
+  },
 ];
 const HANDOFF = Object.freeze({ rootSessionId: 'ses_root', fromMode: 'orchestrator', toMode: 'builder' });
 // handoff-clear: the held task's prerequisites verify from this call on, and this save (its admission in the pump
@@ -2009,6 +2132,80 @@ const FACTS = {
     timers: { '300000 at +0 cleared +0': 4, '60000 at +0 cleared +0': 1, '5000 at +0 cleared +0': 1 },
     outcomes: ['initialize resolved', 'submit resolved starting', 'control.assertPrerequisites rejected task_lease_stale', 'cancelTask resolved aborted'],
     final: { aborted: 'asserted' },
+  },
+  // The two starts answer while still starting (the barrier test's executor never accepts), so both end interrupted;
+  // all three tasks carry the one wave drawn at the first grouped start (createWaveId drawn once).
+  'dispatch-wave-awaiting-acknowledgement': {
+    steps: 19,
+    clock: ['+0 1-19'],
+    groups: [],
+    ports: { 'persistence.load': '1', 'persistence.save': '2 4-5 7-8 10 12 17-18', publishEvent: '5-6 8-9 11 13 18-19', 'executor.start': '6 9 19' },
+    answers: { 'persistence.load': '2', 'persistence.save': '3 5-6 8-9 11 13 18-19', 'executor.start': '10 12' },
+    launches: ['wave-1 @6 after 3', 'wave-2 @9 after 5', 'wave-3 @19 after 9'],
+    timers: { '300000 at +0 cleared +0': 9, '60000 at +0 cleared +0': 2, '60000 at +0 live': 1 },
+    outcomes: ['initialize resolved', 'submit resolved starting x2', 'waitForTask resolved interrupted x2', 'waitForDispatchBarrier resolved <object>', 'submit resolved starting'],
+    final: { interrupted: 'wave-1..2', starting: 'wave-3' },
+  },
+  // The cancelled submit rejects with its signal's reason when the held save answers (step 7), before the kept task's
+  // launch save; createTaskId is drawn once. The kept task answers completed while starting, so it ends interrupted.
+  'submit-signal-behind-save': {
+    steps: 14,
+    clock: ['+0 1-14'],
+    groups: [],
+    ports: { 'persistence.load': '1', 'persistence.save': '2 4 7 9 12', publishEvent: '7-8 10', 'executor.start': '8', 'executor.shutdown': '13' },
+    answers: { 'persistence.load': '2', 'persistence.save': '3 7-8 10 13', 'executor.start': '9', 'executor.shutdown': '14' },
+    launches: ['kept @8 after 3'],
+    timers: { '300000 at +0 cleared +0': 5, '60000 at +0 cleared +0': 1 },
+    outcomes: ['initialize resolved', 'submit resolved starting', 'submit rejected Error', 'listTasks returned <array 1>', 'shutdown resolved'],
+    final: { interrupted: 'kept' },
+  },
+  // The late start answer (step 12) changes nothing: no save, no event; shutdown's held save (step 11) is the last.
+  'start-answer-during-shutdown': {
+    steps: 14,
+    clock: ['+0 1-14'],
+    groups: [],
+    ports: { 'persistence.load': '1', 'persistence.save': '2 4-5 7 9 11', publishEvent: '5-6 8 10', 'executor.start': '6', 'executor.shutdown': '13' },
+    answers: { 'persistence.load': '2', 'persistence.save': '3 5-6 8 10 13', 'executor.start': '12', 'executor.shutdown': '14' },
+    launches: ['running @6 after 3'],
+    timers: { '300000 at +0 cleared +0': 6, '60000 at +0 cleared +0': 1 },
+    outcomes: ['initialize resolved', 'submit resolved starting', 'control.setChildSessionId resolved true', 'control.markAccepted resolved true', 'shutdown resolved'],
+    final: { running: 'running' },
+  },
+  // acknowledgeNativeJob is called at step 19, the step that answers the held terminal save (held at step 18), never before.
+  'native-ack-after-held-terminal-save': {
+    steps: 26,
+    clock: ['+0 1-26'],
+    groups: ['19: call waitForTask, answer persistence.save#9 resolve'],
+    ports: { 'persistence.load': '1', 'persistence.save': '2 4-5 7 9 11 14 16 18 20 24', resolveExecutionBackend: '4', publishEvent: '5-6 8 17 19', 'executor.start': '6', acknowledgeNativeJob: '19', 'executor.shutdown': '25' },
+    answers: { 'persistence.load': '2', 'persistence.save': '3 5-6 8 10 12 15 17 19 21 25', 'executor.start': '18', acknowledgeNativeJob: '20', 'executor.shutdown': '26' },
+    launches: ['native @6 after 3'],
+    timers: { '300000 at +0 cleared +0': 11, '60000 at +0 cleared +0': 1 },
+    outcomes: ['initialize resolved', 'submit resolved starting', 'control.setChildSessionId resolved true', 'control.reserveNativeJobSegment resolved true', 'control.recordNativeJobSegment resolved true', 'verifyNativeJobSegment rejected native_managed_job_scope_invalid', 'control.recordNativeJobSegment resolved true', 'control.markAccepted resolved true', 'waitForTask resolved completed', 'getTask returned completed', 'getResultEnvelope returned completed', 'shutdown resolved'],
+    final: { completed: 'native' },
+  },
+  // The terminal result is saved (step 4) before the replacement action is called (step 5); nothing launches.
+  'runtime-restart-terminal-preflight': {
+    steps: 11,
+    clock: ['+0 1-11'],
+    groups: [],
+    ports: { 'persistence.load': '1', 'persistence.save': '2 4 7 9', 'executor.reconcile': '3', publishEvent: '5', restartAction: '5', 'executor.shutdown': '10' },
+    answers: { 'persistence.load': '2', 'persistence.save': '3 5 8 10', 'executor.reconcile': '4', restartAction: '7', 'executor.shutdown': '11' },
+    launches: [],
+    timers: { '300000 at +0 cleared +0': 4 },
+    outcomes: ['withRuntimeRestart resolved', 'acknowledgeResult rejected managed_runtime_restarting', 'shutdown resolved'],
+    final: { failed: 'replaced' },
+  },
+  // stopAttemptRuns is called at step 12, after the terminal commit; verifyTaskDispatch answers at once while it is held.
+  'run-cleanup-verify-during-stop': {
+    steps: 19,
+    clock: ['+0 1-19'],
+    groups: [],
+    ports: { 'persistence.load': '1', 'persistence.save': '2 4-5 7 9 11 14 17', publishEvent: '5-6 8 10 12 15', 'executor.start': '6', stopAttemptRuns: '12', onRunCleanup: '15', 'executor.shutdown': '18' },
+    answers: { 'persistence.load': '2', 'persistence.save': '3 5-6 8 10 12 15 18', 'executor.start': '11', stopAttemptRuns: '14', 'executor.shutdown': '19' },
+    launches: ['cleanup @6 after 3'],
+    timers: { '300000 at +0 cleared +0': 8, '60000 at +0 cleared +0': 1 },
+    outcomes: ['initialize resolved', 'submit resolved starting', 'control.setChildSessionId resolved true', 'control.markAccepted resolved true', 'verifyTaskDispatch rejected native_managed_task_lease_invalid', 'getResultEnvelope returned completed', 'shutdown resolved'],
+    final: { completed: 'cleanup' },
   },
 };
 
