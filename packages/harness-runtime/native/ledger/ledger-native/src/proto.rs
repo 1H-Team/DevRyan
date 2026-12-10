@@ -22,7 +22,9 @@
 //! and every remote call that follows that meter forwards it at once. It is
 //! additive within protocol 1: the host only speaks to the build its
 //! provenance names, and a host that never sends it gets the worker's
-//! behaviour. Messages are written to
+//! behaviour. The test-hooks build alone also writes `fs-fault` and reads
+//! `fs-fault-result` (the fault seams of `seams.rs`, asked only when the
+//! host's test-only `fsFaults` option names calls). Messages are written to
 //! an unbounded queue drained by the writer thread, so no call waits on a
 //! write.
 #![forbid(unsafe_code)]
@@ -235,6 +237,8 @@ impl Process {
                     });
                 }
             }
+            // Test-hooks only: the host's answer to a fault request (seams::fs_fault).
+            _ if crate::seams::fs_fault_result(&kind, &message) => {}
             _ => {
                 if self.state.borrow_mut().ignored.insert(kind.clone()) {
                     eprintln!("devryan-ledger: ignored a message of type {kind:?}");
@@ -550,6 +554,7 @@ pub fn start(init: &W, factory: Factory, out: Writer) -> Result<Rc<Process>, Ini
         .into_iter()
         .filter(|name| truthy(&observers_value.get(name)))
         .collect();
+    crate::seams::fault_writer(&out);
     let process = Rc::new(Process {
         out,
         observers,

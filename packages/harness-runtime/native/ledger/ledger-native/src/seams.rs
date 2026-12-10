@@ -167,3 +167,98 @@ pub fn crash_point(point: &str) {
         std::thread::park();
     }
 }
+
+/// The fault seams: what a test's `node:fs` spy did to the JavaScript
+/// ledger's own calls. `DEVRYAN_LEDGER_FS_FAULTS` (read once; the host sets
+/// it from its test-only `fsFaults` option) names the calls, comma
+/// separated, among `lstat`, `statfs`, `mkdir`, `readdir`, `open` and
+/// `writeFile` (a loose object's included). Each such call first posts
+/// `fs-fault {id, op, path}` and waits, as the JavaScript awaited the spy,
+/// for the host's `fs-fault-result {id, error?, value?}`: an `error` fails
+/// the call with it, a `value` (`statfs`) reports its numeric fields,
+/// anything else goes on.
+struct Faults {
+    out: Option<crate::proto::Writer>,
+    next: u64,
+    pending: HashMap<u64, crate::js::Resolvers<crate::node::fs::Fault, W>>,
+}
+
+thread_local! {
+    static FAULTS: RefCell<Faults> = RefCell::new(Faults { out: None, next: 0, pending: HashMap::new() });
+    static FAULT_OPS: Vec<String> = std::env::var("DEVRYAN_LEDGER_FS_FAULTS")
+        .map(|ops| ops.split(',').filter(|op| !op.is_empty()).map(str::to_owned).collect())
+        .unwrap_or_default();
+}
+
+/// Where the process writes its messages (`proto`): the fault requests go there too.
+pub fn fault_writer(out: &crate::proto::Writer) {
+    FAULTS.with(|faults| faults.borrow_mut().out = Some(out.clone()));
+}
+
+/// Whether the host asks to decide calls `op`.
+pub fn fault_armed(op: &str) -> bool {
+    FAULT_OPS.with(|ops| ops.iter().any(|armed| armed == op))
+}
+
+/// The host's decision on one call `op` of `path`, when it asks to decide them.
+pub fn fs_fault(op: &str, path: &str) -> Option<crate::js::Promise<crate::node::fs::Fault, W>> {
+    if !fault_armed(op) {
+        return None;
+    }
+    let out = FAULTS.with(|faults| faults.borrow().out.clone())?;
+    let (promise, resolvers) = crate::js::Promise::with_resolvers();
+    let id = FAULTS.with(|faults| {
+        let mut faults = faults.borrow_mut();
+        faults.next += 1;
+        let id = faults.next;
+        faults.pending.insert(id, resolvers);
+        id
+    });
+    let line = crate::codec::encode_line(&W::object(vec![
+        ("type", W::string("fs-fault")),
+        ("id", W::Number(id as f64)),
+        ("op", W::string(op)),
+        ("path", W::string(path)),
+    ]))
+    .expect("a fault request encodes");
+    out(line);
+    Some(promise)
+}
+
+/// Handles `fs-fault-result`; false for any other message.
+pub fn fs_fault_result(kind: &str, message: &W) -> bool {
+    use crate::node::fs::Fault;
+    if kind != "fs-fault-result" {
+        return false;
+    }
+    let W::Number(id) = message.get("id") else {
+        return true;
+    };
+    let Some(resolvers) = FAULTS.with(|faults| faults.borrow_mut().pending.remove(&(id as u64)))
+    else {
+        return true;
+    };
+    match message.get("error") {
+        W::Undefined | W::Null => {}
+        error => {
+            resolvers.reject(crate::wire::decode_wire_error(&error));
+            return true;
+        }
+    }
+    let value = message.get("value");
+    let fields: Vec<(&'static str, f64)> = [
+        "type", "bsize", "blocks", "bfree", "bavail", "files", "ffree",
+    ]
+    .into_iter()
+    .filter_map(|field| match value.get(field) {
+        W::Number(number) => Some((field, number)),
+        _ => None,
+    })
+    .collect();
+    resolvers.fulfill(if fields.is_empty() {
+        Fault::Proceed
+    } else {
+        Fault::Report(fields)
+    });
+    true
+}

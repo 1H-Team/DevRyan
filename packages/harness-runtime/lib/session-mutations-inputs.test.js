@@ -1,4 +1,4 @@
-import { afterEach, expect, spyOn, test as bunTest } from 'bun:test';
+import { afterEach, expect, test as bunTest } from 'bun:test';
 import { spawnSync } from 'node:child_process';
 import fs from 'node:fs/promises';
 import os from 'node:os';
@@ -9,7 +9,6 @@ import { changeKey, readLedgerStore } from '../test/ledger-store-reader.js';
 import { prepareSessionExecution, removeExecutionSocketDirectory, sessionExecutionProfile } from './session-execution.js';
 import { writableInputDirectories } from './execution-inputs.js';
 import { cleanupRoots as closeLedgers, createLedger } from '../test/session-mutations-fixture.js';
-import { javascriptLedger } from '../test/javascript-ledger.js';
 
 const withoutSpawnLibrary = ({ DYLD_INSERT_LIBRARIES: _spawnLibrary, ...environment }) => environment;
 
@@ -313,39 +312,6 @@ test('an ignored folder a call creates in its view is published like any output'
   const result = await f.finish(lease);
   expect(result.files).toEqual([{ path: 'coverage/report.txt', status: 'added' }]);
   expect(await f.read('coverage/report.txt')).toBe('covered');
-});
-
-test('a real call never settles for a dirty warm pass that started after its reservation', async () => {
-  // X2c blocker (in-process fault injection: fs.lstat): the JavaScript ledger, test/javascript-ledger.js.
-  const f = await fixture({}, { ledger: javascriptLedger });
-  await f.put('hot', 'original'); await f.put('stable', 'stable');
-  const target = await fs.realpath(path.join(f.directory, 'hot'));
-  const lease = await f.runtime.reserve({ directory: f.directory, sessionID: 's', userMessageID: 'p', messageID: 'p-assistant', callID: 'c' });
-  // Change the file after the warm pass inspected it, at its install re-check,
-  // so the reserved call starts preparing while that dirty advisory pass is
-  // still in flight. Foreground preparation supersedes it and observes anew.
-  const original = fs.lstat.bind(fs); let inspected = false, preparing = null;
-  const changing = spyOn(fs, 'lstat').mockImplementation(async (file, options) => {
-    if (file === target && !preparing) {
-      if (new Error().stack.includes('inspectMutationFile')) inspected = true;
-      else if (inspected) {
-        await fs.writeFile(target, 'changed during warm'); preparing = f.runtime.prepare(lease);
-        void preparing.catch(() => {}); // Drained below, including after a warm/assertion failure.
-      }
-    }
-    return original(file, options);
-  });
-  try {
-    expect(await f.runtime.warm({ directory: f.directory })).toEqual({ skipped: 'foreground' });
-    expect(preparing).not.toBeNull();
-    const ready = await preparing;
-    expect(await fs.readFile(path.join(ready.viewDirectory, 'hot'), 'utf8')).toBe('changed during warm');
-    expect(await fs.readFile(path.join(ready.viewDirectory, 'stable'), 'utf8')).toBe('stable');
-    expect(await f.runtime.warm({ directory: f.directory })).toEqual({ skipped: 'already-built' });
-  } finally {
-    changing.mockRestore();
-    await Promise.allSettled([preparing]);
-  }
 });
 
 test('warm enforces the eligible file budget, the byte budget, and skips without a listing', async () => {

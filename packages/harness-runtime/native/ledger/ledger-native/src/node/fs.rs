@@ -42,7 +42,7 @@ pub use ledger_io::fs::constants;
 pub use ledger_io::fs::{COPYFILE_EXCL, COPYFILE_FICLONE};
 
 use super::{IoError, fulfilled, io, io_with, rejected};
-use crate::js::{Promise, Resolvers};
+use crate::js::{Promise, Resolution, Resolvers};
 use crate::value::{JsError, W};
 
 /// `kReadFileBufferLength`: `readFile` reads a large file 512 KiB at a time.
@@ -466,6 +466,37 @@ macro_rules! checked {
     }};
 }
 
+/// What a fault seam of the test-hooks build (`seams::fs_fault`) decides
+/// for one call, as a test's `node:fs` spy did in the JavaScript ledger's
+/// process: go on, fail with `reason` instead, or (`statfs`) go on and
+/// report these fields instead of the system's.
+#[derive(Clone)]
+pub enum Fault {
+    Proceed,
+    Reject(W),
+    Report(Vec<(&'static str, f64)>),
+}
+
+/// The call `start` makes (its I/O, given its path back and the fields a
+/// fault reports), once the fault seam of the test-hooks build decided
+/// (`seams::fs_fault`: the host is asked first, and the call waits for the
+/// answer as the JavaScript awaited a spy). In the product build the seam
+/// is `None`, so this is `start(path, vec![])`, at once.
+fn faulted<T: Clone + 'static>(
+    op: &'static str,
+    path: String,
+    start: impl FnOnce(String, Vec<(&'static str, f64)>) -> Promise<T, W> + 'static,
+) -> Promise<T, W> {
+    match crate::seams::fs_fault(op, &path) {
+        None => start(path, Vec::new()),
+        Some(decided) => decided.then_ok(move |fault| match fault {
+            Fault::Proceed => Ok(Resolution::Promise(start(path, Vec::new()))),
+            Fault::Report(fields) => Ok(Resolution::Promise(start(path, fields))),
+            Fault::Reject(reason) => Err(reason),
+        }),
+    }
+}
+
 /// Rule 1's guard where a call returns: its promise must still be pending.
 fn not_inline<T: Clone + 'static>(promise: Promise<T, W>) -> Promise<T, W> {
     assert!(
@@ -508,7 +539,9 @@ pub fn link(existing: &str, new_path: &str) -> Promise<(), W> {
 pub fn lstat(path: &str, bigint: bool) -> Promise<Stats, W> {
     let path = path.to_owned();
     checked!([("path", &path)], || {
-        io(move || lio::lstat(&path).map(|raw| Stats { raw, bigint }))
+        faulted("lstat", path, move |path, _| {
+            io(move || lio::lstat(&path).map(|raw| Stats { raw, bigint }))
+        })
     })
 }
 
@@ -523,10 +556,12 @@ pub fn lstat_into<T: Clone + 'static>(
 ) -> Promise<T, W> {
     let path = path.to_owned();
     checked!([("path", &path)], || {
-        io_with(
-            move || lio::lstat(&path),
-            move |raw| Ok(into(Stats { raw, bigint })),
-        )
+        faulted("lstat", path, move |path, _| {
+            io_with(
+                move || lio::lstat(&path),
+                move |raw| Ok(into(Stats { raw, bigint })),
+            )
+        })
     })
 }
 
@@ -542,7 +577,27 @@ pub fn stat(path: &str, bigint: bool) -> Promise<Stats, W> {
 pub fn statfs(path: &str, bigint: bool) -> Promise<StatFs, W> {
     let path = path.to_owned();
     checked!([("path", &path)], || {
-        io(move || lio::statfs(&path).map(|raw| StatFs { raw, bigint }))
+        faulted("statfs", path, move |path, report| {
+            io(move || {
+                lio::statfs(&path).map(|mut raw| {
+                    // Test-hooks only: the fields a fault reports.
+                    for (field, value) in report {
+                        let slot = match field {
+                            "type" => &mut raw.kind,
+                            "bsize" => &mut raw.bsize,
+                            "blocks" => &mut raw.blocks,
+                            "bfree" => &mut raw.bfree,
+                            "bavail" => &mut raw.bavail,
+                            "files" => &mut raw.files,
+                            "ffree" => &mut raw.ffree,
+                            _ => continue,
+                        };
+                        *slot = value as i64;
+                    }
+                    StatFs { raw, bigint }
+                })
+            })
+        })
     })
 }
 
@@ -552,12 +607,14 @@ pub fn statfs(path: &str, bigint: bool) -> Promise<StatFs, W> {
 pub fn mkdir(path: &str, options: MkdirOptions) -> Promise<Option<String>, W> {
     let path = path.to_owned();
     checked!([("path", &path)], || {
-        io(move || {
-            if options.recursive {
-                lio::mkdir_recursive_first(&path, options.mode)
-            } else {
-                lio::mkdir(&path, options.mode).map(|()| None)
-            }
+        faulted("mkdir", path, move |path, _| {
+            io(move || {
+                if options.recursive {
+                    lio::mkdir_recursive_first(&path, options.mode)
+                } else {
+                    lio::mkdir(&path, options.mode).map(|()| None)
+                }
+            })
         })
     })
 }
@@ -566,9 +623,11 @@ pub fn mkdir(path: &str, options: MkdirOptions) -> Promise<Option<String>, W> {
 pub fn readdir(path: &str) -> Promise<Vec<String>, W> {
     let path = path.to_owned();
     checked!([("path", &path)], || {
-        io(move || {
-            lio::readdir_entries(&path)
-                .map(|entries| entries.into_iter().map(|(name, _)| name).collect())
+        faulted("readdir", path, |path, _| {
+            io(move || {
+                lio::readdir_entries(&path)
+                    .map(|entries| entries.into_iter().map(|(name, _)| name).collect())
+            })
         })
     })
 }
@@ -577,16 +636,18 @@ pub fn readdir(path: &str) -> Promise<Vec<String>, W> {
 pub fn readdir_with_file_types(path: &str) -> Promise<Vec<Dirent>, W> {
     let path = path.to_owned();
     checked!([("path", &path)], || {
-        io(move || {
-            lio::readdir_entries(&path).map(|entries| {
-                entries
-                    .into_iter()
-                    .map(|(name, kind)| Dirent {
-                        name,
-                        parent_path: path.clone(),
-                        kind,
-                    })
-                    .collect()
+        faulted("readdir", path, |path, _| {
+            io(move || {
+                lio::readdir_entries(&path).map(|entries| {
+                    entries
+                        .into_iter()
+                        .map(|(name, kind)| Dirent {
+                            name,
+                            parent_path: path.clone(),
+                            kind,
+                        })
+                        .collect()
+                })
             })
         })
     })
@@ -779,20 +840,35 @@ fn write_whole(fd: i32, bytes: &[u8]) -> Result<(), IoError> {
 
 /// `fs.promises.writeFile(path, data, { mode, flag })`: open, write, close.
 pub fn write_file(path: &str, data: &Data, options: WriteOptions) -> Promise<(), W> {
-    let path = path.to_owned();
-    let bytes = data.bytes();
-    let flags = options.flag.bits();
-    checked!([("path", &path)], || {
-        io(move || {
-            let fd = lio::open_raw(&path, flags, options.mode)?;
-            closing(fd, write_whole(fd, &bytes))
-        })
-    })
+    write_whole_file(Some("writeFile"), path, data, options)
 }
 
 /// `fs.promises.appendFile(path, data, { mode, flag })` (`flag` `'a'`).
 pub fn append_file(path: &str, data: &Data, options: WriteOptions) -> Promise<(), W> {
-    write_file(path, data, options)
+    write_whole_file(None, path, data, options)
+}
+
+/// `writeFile` and `appendFile`: open, write, close; `op` names the call
+/// for the fault seam (`appendFile` has none: no test faults it).
+fn write_whole_file(
+    op: Option<&'static str>,
+    path: &str,
+    data: &Data,
+    options: WriteOptions,
+) -> Promise<(), W> {
+    let path = path.to_owned();
+    let bytes = data.bytes();
+    let flags = options.flag.bits();
+    let write = move |path: String, _| {
+        io(move || {
+            let fd = lio::open_raw(&path, flags, options.mode)?;
+            closing(fd, write_whole(fd, &bytes))
+        })
+    };
+    checked!([("path", &path)], || match op {
+        Some(op) => faulted(op, path, write),
+        None => write(path, Vec::new()),
+    })
 }
 
 /// `fs.promises.open(path, flags, mode)` (`mode` `0o666` by default).
@@ -801,10 +877,12 @@ pub fn open(path: &str, flags: Flags, mode: Option<u32>) -> Promise<FileHandle, 
     let bits = flags.bits();
     let mode = mode.unwrap_or(0o666);
     checked!([("path", &path)], || {
-        io_with(
-            move || lio::open_raw(&path, bits, mode),
-            |fd| Ok(FileHandle::new(fd)),
-        )
+        faulted("open", path, move |path, _| {
+            io_with(
+                move || lio::open_raw(&path, bits, mode),
+                |fd| Ok(FileHandle::new(fd)),
+            )
+        })
     })
 }
 

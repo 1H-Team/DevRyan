@@ -31,6 +31,14 @@
 // and every call from then on rejects with `mutation_runtime_unavailable`
 // (503) whose cause carries that code, until the host's process restarts.
 //
+// Fault seams (test-only). `fsFaults: { ops, on }` names `node:fs` calls of
+// the ledger (`lstat`, `statfs`, `mkdir`, `readdir`, `open`, `writeFile`)
+// that `on({ op, path })` decides before they run, as a test's spy did in the
+// JavaScript ledger's process: the child gets DEVRYAN_LEDGER_FS_FAULTS,
+// writes `fs-fault {id, op, path}` and waits for `fs-fault-result`. Only a
+// test-hooks build has the seams; with any other build the host fails
+// fatally (`ledger_native_fs_faults`) instead of running unfaulted.
+//
 // Owner locks. The child takes `owner.lock` under its own pid, so a dead
 // child's lock is reclaimed by any later owner at its next retry under the
 // cross-process rules (atomic-file.js).
@@ -106,10 +114,10 @@ const killChildren = () => { for (const child of children) { try { child.kill('S
  * `onExit({ code, signal }, endpoint)` the child's end after `ready`. An
  * abort of `signal` before `ready` kills the child (`ledger_native_closed`).
  */
-export function startNativeLedgerProcess({ binary, args = [], workerData, build, methods, readyTimeoutMs = NATIVE_LEDGER_READY_TIMEOUT_MS, signal, onMessage, onExit }) {
+export function startNativeLedgerProcess({ binary, args = [], env = process.env, workerData, build, methods, readyTimeoutMs = NATIVE_LEDGER_READY_TIMEOUT_MS, signal, onMessage, onExit }) {
   return new Promise((resolve) => {
     let child;
-    try { child = spawn(binary, args, { cwd: process.cwd(), env: process.env, stdio: ['pipe', 'pipe', 'inherit'] }); }
+    try { child = spawn(binary, args, { cwd: process.cwd(), env, stdio: ['pipe', 'pipe', 'inherit'] }); }
     catch { resolve({ ok: false, code: 'ledger_native_spawn' }); return; }
     let state = 'starting', timer = null;
     const settle = (result) => {
@@ -209,6 +217,10 @@ export function createNativeSessionMutationHost(options, { methods, location }) 
     ...(options.stallClock ? { stallClock: options.stallClock } : {}),
     observers: Object.fromEntries(Object.entries(observers).map(([name, fn]) => [name, typeof fn === 'function'])),
   };
+  // Test-only: the `node:fs` calls of the ledger that `fsFaults.on({ op, path })`
+  // decides before they run (it throws: the call fails with that error; it
+  // returns an object: `statfs` reports those fields; else the call runs).
+  const faults = Array.isArray(options.fsFaults?.ops) && options.fsFaults.ops.length ? options.fsFaults.ops.join(',') : null;
   let eligibility = null, live = null, starting = null, fatal = null, closed = false, nextCall = 1, nextFunction = 1, peakMB = null;
   const closing = new AbortController();
   const calls = new Map(), pulls = new Map(), exits = [];
@@ -273,6 +285,15 @@ export function createNativeSessionMutationHost(options, { methods, location }) 
         } catch (cause) { endpoint.post({ type: 'callback-result', id, failed: true, error: encodeWireError(cause) }); }
         return;
       }
+      // Test-only: a call the host decides (`fsFaults`, the test-hooks build).
+      case 'fs-fault': {
+        const { id, op, path: file } = message;
+        try {
+          const value = await options.fsFaults?.on?.({ op, path: file });
+          endpoint.post({ type: 'fs-fault-result', id, ...(value && typeof value === 'object' ? { value } : {}) });
+        } catch (cause) { endpoint.post({ type: 'fs-fault-result', id, error: encodeWireError(cause) }); }
+        return;
+      }
       case 'chunk': {
         if (endpoint !== live) return;
         const pending = pulls.get(message.stream);
@@ -300,7 +321,10 @@ export function createNativeSessionMutationHost(options, { methods, location }) 
     if (crashLooping()) { failFatally('ledger_native_crash_loop', { exits: exits.length, windowMs: NATIVE_LEDGER_CRASH_WINDOW_MS }); return; }
     eligibility ??= nativeLedgerEligibility(location);
     if (!eligibility.ok) { failFatally(eligibility.code, eligibility.detail); return; }
-    const started = await startNativeLedgerProcess({ binary: eligibility.binary, workerData, build: eligibility.build, methods, readyTimeoutMs,
+    // Only a test-hooks build has the fault seams; another would ignore them.
+    if (faults && !eligibility.build.startsWith('ledger+hooks+')) { failFatally('ledger_native_fs_faults'); return; }
+    const started = await startNativeLedgerProcess({ binary: eligibility.binary, workerData,
+      env: faults ? { ...process.env, DEVRYAN_LEDGER_FS_FAULTS: faults } : process.env, build: eligibility.build, methods, readyTimeoutMs,
       signal: closing.signal, onMessage,
       onExit: ({ code, signal }, endpoint) => {
         if (live !== endpoint) return;

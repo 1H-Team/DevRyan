@@ -38,3 +38,22 @@ pub fn content_linked(_temporary: &str, _outcome: &str) {}
 pub fn draw_uuid(_site: &str) -> String {
     crate::node::odb::random_uuid()
 }
+
+/// The fault seams (`seams.rs`): the product asks no one.
+#[inline(always)]
+pub fn fault_writer(_out: &crate::proto::Writer) {}
+
+#[inline(always)]
+pub fn fault_armed(_op: &str) -> bool {
+    false
+}
+
+#[inline(always)]
+pub fn fs_fault(_op: &str, _path: &str) -> Option<crate::js::Promise<crate::node::fs::Fault, W>> {
+    None
+}
+
+#[inline(always)]
+pub fn fs_fault_result(_kind: &str, _message: &W) -> bool {
+    false
+}

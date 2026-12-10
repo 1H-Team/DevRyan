@@ -128,28 +128,30 @@ All of them go with the file. Nothing else in the repository passes `windowsOwne
 
 ## X2c blockers: seam tests still on the JavaScript ledger
 
-X2c-prep moved every seam-class test to the host, except for 16 tests in 7 files. X2b-fix moved to the host the three concurrency-receipts progress tests (observer progress now reaches queued calls), direct-receipts "queued finish pins…" (the host encodes a call when it is made), and the native graph fixture with its 13 graph tests (the product build writes nothing on stderr; the fixture, which most graphs run bundled, names the repository's binary, because a bundled `session-mutation-native.js` is not beside `lib/native`, and no product path bundles the host). Each of these is marked `X2c blocker (<reason>)` beside its `javascriptLedger` call. Their assertions are unchanged. A test kept on the JavaScript ledger still guards that ledger, not the product, so each needs a native hook (the test-hooks build already has crash points) or a native test before X2c can delete `javascript-ledger.js`.
+X2c-prep moved every seam-class test to the host, except for 16 tests in 7 files. X2b-fix moved to the host the three concurrency-receipts progress tests (observer progress now reaches queued calls), direct-receipts "queued finish pins…" (the host encodes a call when it is made), and the native graph fixture with its 13 graph tests (the product build writes nothing on stderr; the fixture, which most graphs run bundled, names the repository's binary, because a bundled `session-mutation-native.js` is not beside `lib/native`, and no product path bundles the host). One test is still marked `X2c blocker (<reason>)` beside its `javascriptLedger` call; its assertions are unchanged, and X2c decides its fate.
 
-**In-process fault injection.** A `spyOn` on `node:fs` cannot reach `devryan-ledger`. On the host these tests fail, or they pass without observing anything (the ones marked "would not observe"):
-- `session-mutations-lock-timing`: "native registration outside any execution context reports lock wait and hold time" (`fs.mkdir`).
-- `session-mutations-inputs`: "a real call never settles for a dirty warm pass" (`fs.lstat`).
+**In-process fault injection: moved to the test-hooks build in X2b-fix.** A `spyOn` on `node:fs` cannot reach `devryan-ledger`. The test-hooks build has fault seams instead (`seams.rs`, no-ops in the product's `seams_off.rs`): with the host's test-only `fsFaults: { ops, on }` it asks the host before each named call (`fs-fault`) and `on({ op, path })` answers as the spy did (a throw fails the call, an object is what `statfs` reports). The 15 tests left their suites for `scripts/ledger-native/host-fault-tests.mjs`, which the native verify runs under `bun test` on that build (`host-transport-differential.mjs`); with the seams disarmed 13 fail, and the two that passed without observing anything now assert that the spy reached the ledger. Their other assertions are the suites' own. Three mechanics changed, each stated beside its test: the `readdir` tests run with `DEVRYAN_LEDGER_SYNC_WALKS=0`, the asynchronous walks they were written against (the worker, like the native ledger by default, lists with `readdirSync`, which no spy saw); "a real call never settles for a dirty warm pass" finds the install re-check as the file's fourth stat, not by `inspectMutationFile` in a stack; and "slow unchanged workspace enumeration" matches the project's real path, where on macOS the suite's `/var/...` prefix matched none of the ledger's calls. The tests, by the suite they came from:
+- `session-mutations-lock-timing`: "native registration outside any execution context reports lock wait and hold time" (`mkdir`).
+- `session-mutations-inputs`: "a real call never settles for a dirty warm pass" (`lstat`).
 - `session-mutations.concurrency-receipts`:
-  - "slow reconciliation retains I/O ownership" (`fs.open`);
-  - "exhausted storage cancels preparation" (`fs.statfs`);
-  - "changing file stamps stop preparation" (`fs.lstat`);
-  - "concurrent ledger changes are bounded" (`fs.lstat`);
-  - "slow unchanged workspace enumeration keeps concurrent preparation making progress" (`fs.readdir`, would not observe).
+  - "slow reconciliation retains I/O ownership" (`open`);
+  - "exhausted storage cancels preparation" (`statfs`);
+  - "changing file stamps stop preparation" (`lstat`);
+  - "concurrent ledger changes are bounded" (`lstat`);
+  - "slow unchanged workspace enumeration keeps concurrent preparation making progress" (`readdir`).
 - `session-mutations.direct-receipts`:
-  - "maintenance compacts inline baselines in place" (`fs.lstat`);
-  - "a failed shared commit acknowledges no call" (`fs.writeFile`).
+  - "maintenance compacts inline baselines in place" (`lstat`);
+  - "a failed shared commit acknowledges no call" (`writeFile`, a loose object's included).
 - `session-mutations.git-ingest`:
-  - "a writer committing between first-build batches is re-read" (`fs.open`);
-  - "a warm first build yields its lock to a queued call" (`fs.lstat`);
-  - "warm enumeration is bounded even for empty directories" (`fs.readdir`);
-  - "foreground observation stops a slow warm walk" (`fs.readdir`).
+  - "a writer committing between first-build batches is re-read" (`open`);
+  - "a warm first build yields its lock to a queued call" (`lstat`);
+  - "warm enumeration is bounded even for empty directories" (`readdir`);
+  - "foreground observation stops a slow warm walk" (`readdir`).
 - `session-mutations.lease-ownership`:
-  - "read-only lease and outcome lookups do not stage Git metadata" (`fs.writeFile`);
-  - "control admission and finish never inspect or copy project files" (`fs.readdir`, would not observe).
+  - "read-only lease and outcome lookups do not stage Git metadata" (`writeFile`);
+  - "control admission and finish never inspect or copy project files" (`readdir`).
+
+**A view parked across processes.** View reuse parks a published lease's view only when the runtime that finishes it holds the view's record from its preparation (`viewRecords`, `session-mutations.js:2054`, checked at `:2716-2724`), in memory. The worker host before X2b ran that runtime in its worker (267ce650, `session-mutation-worker.js:39`) and started a new worker after an exit with empty records, so a view prepared before a worker restart and completed after it was not parked either. The native ledger keeps the records per process the same way; no change. `view-reuse` completes its leases inside the `withLedgerEnv` block that prepared them.
 
 **Behaviour the host does not have.** These are product findings, not fixture limits:
 - `session-mutations.revert-restore`: "guarded negative cancellation rechecks queued authority". The guard's error comes back as an equal error, not the guard's own object (`rejects.toBe(cause)`). Passing on the host would need `toBe` weakened to `toMatchObject`. X2b-fix found this is not a port defect: the product's JavaScript path before X2b, the worker host, also handed back a copy (at 267ce650, `session-mutation-host.js:148` encoded the guard's error into `callback-result`, the worker's `session-mutation-worker.js:105` rejected with `decodeWireError`, and `session-mutation-host.js:132` rejected the call with a second `decodeWireError`, a new `Error` each time, `session-mutation-wire.js:61`). The test pins the inline path only (Bun, Windows, `DEVRYAN_LEDGER_WORKER=0`), and X2c decides whether it is dropped with that path or re-expressed for the copy.

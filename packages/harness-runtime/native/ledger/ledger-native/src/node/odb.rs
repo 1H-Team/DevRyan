@@ -31,11 +31,12 @@ use std::collections::HashMap;
 use std::rc::Rc;
 
 use ledger_io::git::odb::{
-    Kind, NameLookup, ObjectFormat, Odb, OdbOptions, RealLooseFs, SystemLooseEnv,
+    Kind, LooseFs, NameLookup, ObjectFormat, Odb, OdbOptions, RealLooseFs, SystemLooseEnv,
 };
 
+use super::fs::Fault;
 use super::{error_value, submit};
-use crate::js::Promise;
+use crate::js::{Promise, Resolution, Resolvers};
 use crate::value::W;
 
 /// What one name resolves to, as the reader's `cat-file` would print it.
@@ -254,25 +255,110 @@ pub fn write_loose_object(
     } else {
         Kind::Blob
     };
+    let format = format_of(oid_length);
+    // Test-hooks only: with the host deciding `writeFile`, a first pass finds
+    // the temporary file the write would create, writes nothing, and asks
+    // the host (seams::fs_fault); the write then runs whole, or fails as the
+    // host says. In the product build this is false.
+    let probing = crate::seams::fault_armed("writeFile");
+    let again = probing.then(|| (git_dir.to_owned(), content.clone()));
     let (git_dir, content) = (git_dir.to_owned(), content.as_ref().clone());
     submit(
         move || {
+            let fs: &dyn LooseFs = if probing { &FaultProbe } else { &RealLooseFs };
             ledger_io::git::odb::write_loose_object(
-                &RealLooseFs,
+                fs,
                 &mut SystemLooseEnv,
                 &git_dir,
                 kind,
                 &content,
-                format_of(oid_length),
+                format,
             )
             .map(|oid| oid.hex())
         },
         move |written| match written {
             Ok(oid) => resolvers.fulfill(W::string(&oid)),
+            Err(error) if error.code == FAULT_PROBE => {
+                let (git_dir, content) = again.expect("a probing write keeps its input");
+                let write = move |resolvers: Resolvers<W, W>| {
+                    let content = content.as_ref().clone();
+                    submit(
+                        move || {
+                            ledger_io::git::odb::write_loose_object(
+                                &RealLooseFs,
+                                &mut SystemLooseEnv,
+                                &git_dir,
+                                kind,
+                                &content,
+                                format,
+                            )
+                            .map(|oid| oid.hex())
+                        },
+                        move |written| match written {
+                            Ok(oid) => resolvers.fulfill(W::string(&oid)),
+                            Err(error) => resolvers.reject(error_value(&error)),
+                        },
+                    );
+                };
+                match crate::seams::fs_fault("writeFile", error.path.as_deref().unwrap_or("")) {
+                    None => write(resolvers),
+                    Some(decided) => {
+                        let failed = resolvers.clone();
+                        let _ = decided.then::<()>(
+                            move |fault| {
+                                match fault {
+                                    Fault::Reject(reason) => resolvers.reject(reason),
+                                    Fault::Proceed | Fault::Report(_) => write(resolvers),
+                                }
+                                Ok(Resolution::Value(()))
+                            },
+                            move |reason| {
+                                failed.reject(reason);
+                                Ok(Resolution::Value(()))
+                            },
+                        );
+                    }
+                }
+            }
             Err(error) => resolvers.reject(error_value(&error)),
         },
     );
     promise
+}
+
+/// Test-hooks only: the code of the first pass's stop (`write_loose_object`).
+const FAULT_PROBE: &str = "DEVRYAN_FS_FAULT_PROBE";
+
+/// The real file system, except that `writeFile` stops before it writes and
+/// names its file (`write_loose_object`'s first pass in the test-hooks build).
+struct FaultProbe;
+
+impl LooseFs for FaultProbe {
+    fn utimes(&self, path: &str, atime: f64, mtime: f64) -> ledger_io::fs::Result<()> {
+        RealLooseFs.utimes(path, atime, mtime)
+    }
+    fn mkdir_recursive(&self, path: &str) -> ledger_io::fs::Result<()> {
+        RealLooseFs.mkdir_recursive(path)
+    }
+    fn stat(&self, path: &str) -> ledger_io::fs::Result<ledger_io::fs::Stat> {
+        RealLooseFs.stat(path)
+    }
+    fn write_file_exclusive(&self, path: &str, _: &[u8], _: u32) -> ledger_io::fs::Result<()> {
+        Err(ledger_io::fs::Error {
+            code: FAULT_PROBE.to_owned(),
+            errno: None,
+            syscall: None,
+            path: Some(path.to_owned()),
+            dest: None,
+            message: String::new(),
+        })
+    }
+    fn link(&self, from: &str, to: &str) -> ledger_io::fs::Result<()> {
+        RealLooseFs.link(from, to)
+    }
+    fn unlink(&self, path: &str) -> ledger_io::fs::Result<()> {
+        RealLooseFs.unlink(path)
+    }
 }
 
 /// `objectID(type, content, oidLength)`.

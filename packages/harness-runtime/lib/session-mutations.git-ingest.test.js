@@ -1,4 +1,4 @@
-import { afterEach, expect, spyOn } from 'bun:test';
+import { afterEach, expect } from 'bun:test';
 import fs from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
@@ -7,7 +7,6 @@ import './session-changes.js';
 import { changeKey } from '../test/ledger-store-reader.js';
 import { withExecutionAdmission } from './execution-admission.js';
 import { cleanupRoots, createLedger, fixture, ledgerState, manyFiles, roots, SMALL_BATCHES, test, withEnv, withLedgerEnv } from '../test/session-mutations-fixture.js';
-import { javascriptLedger } from '../test/javascript-ledger.js';
 
 afterEach(cleanupRoots);
 test('a tracked directory replaced by a file is observed as that file, not a blocked project', async () => {
@@ -91,60 +90,6 @@ test('fast first ingest records exactly the ledger the listing path records, acr
   expect(await ledgerState(fast)).toEqual(await ledgerState(legacy));
 });
 
-test('a writer committing between first-build batches is re-read, not overwritten by carried state', async () => {
-  // X2c blocker (in-process fault injection: fs.open): the JavaScript ledger, test/javascript-ledger.js.
-  const f = await fixture({ batching: SMALL_BATCHES }, { ledger: javascriptLedger }); await manyFiles(f, 150);
-  const open = fs.open.bind(fs);
-  let triggered = null;
-  const probe = spyOn(fs, 'open').mockImplementation(async (file, ...rest) => {
-    // Well after the first 64-row batch has committed (d9 sorts last), another writer lands.
-    if (!triggered && String(file).endsWith(`${path.sep}f145.txt`)) {
-      triggered = f.runtime.registerPrompt({ directory: f.directory, sessionID: 'other', userMessageID: 'up' });
-      await triggered;
-    }
-    return open(file, ...rest);
-  });
-  try { await f.finish(await f.begin('a', 'pa', 'ca')); }
-  finally { probe.mockRestore(); }
-  expect(triggered).not.toBeNull();
-  const state = await ledgerState(f);
-  expect(Object.keys(state).length).toBe(153);
-  expect(state['d0/e0/f0.txt'].text).toBe('line 0\n');
-  expect(state[`d${128 % 17}/e${128 % 5}/f128.txt`].text).toBe('line 128\n');
-  // The concurrent writer's record survived both install batches.
-  expect((await f.runtime.capturedSessionState({ directory: f.directory, sessionID: 'other' })).captured).toBe(true);
-});
-
-test('a warm first build yields its lock to a queued call and still installs every file', async () => {
-  // X2c blocker (in-process fault injection: fs.lstat): the JavaScript ledger, test/javascript-ledger.js.
-  // One 1024-row initial batch would hold the lock for the whole build.
-  const f = await fixture({}, { ledger: javascriptLedger }); await manyFiles(f, 150);
-  const lstat = fs.lstat.bind(fs);
-  const seen = new Map();
-  let queued = null, called = false, stampedAfterCall = 0;
-  const probe = spyOn(fs, 'lstat').mockImplementation(async (file, ...rest) => {
-    const name = String(file);
-    if (called && /f\d+\.txt$/.test(name)) stampedAfterCall += 1;
-    // Inspection stats each file three times; the fourth is the under-lock check.
-    // Queue on the batch's first under-lock check: the walk follows directory
-    // order (hash-seeded on ext4), so a fixed file can land after the last yield.
-    const count = (seen.get(name) ?? 0) + 1;
-    seen.set(name, count);
-    if (!queued && /f\d+\.txt$/.test(name) && count === 4) {
-      queued = f.runtime.registerPrompt({ directory: f.directory, sessionID: 'other', userMessageID: 'up' }).then(() => { called = true; });
-    }
-    return lstat(file, ...rest);
-  });
-  try { expect(await f.runtime.warm({ directory: f.directory })).toMatchObject({ built: true }); }
-  finally { probe.mockRestore(); }
-  expect(queued).not.toBeNull(); await queued;
-  // The call ran between batches: the warm still had rows to stamp after it.
-  expect(stampedAfterCall).toBeGreaterThan(0);
-  const state = await ledgerState(f);
-  expect(Object.keys(state).length).toBe(153);
-  expect(state[`d${149 % 17}/e${149 % 5}/f149.txt`].text).toBe('line 149\n'.repeat(2));
-  expect((await f.runtime.capturedSessionState({ directory: f.directory, sessionID: 'other' })).captured).toBe(true);
-});
 test('warm builds a missing ledger once, skips non-repositories, and a real call reuses it', async () => {
   const f = await fixture(); await manyFiles(f, 40);
   const plain = await fs.mkdtemp(path.join(os.tmpdir(), 'devryan-plain-')); roots.push(plain);
@@ -172,63 +117,6 @@ test('a call that starts while a warm build runs supersedes advisory work and se
   const result = await warming;
   expect(result.built === true || result.skipped === 'foreground').toBe(true);
   expect(Object.keys(await ledgerState(f)).length).toBe(153);
-});
-
-test('warm enumeration is bounded even for empty directories omitted by Git', async () => {
-  // X2c blocker (in-process fault injection: fs.readdir): the JavaScript ledger, test/javascript-ledger.js.
-  const f = await fixture({}, { ledger: javascriptLedger });
-  const project = await fs.realpath(f.directory);
-  await Promise.all(Array.from({ length: 50 }, (_, index) => fs.mkdir(path.join(f.directory, `empty-${index}`))));
-  let reads = 0;
-  const readdir = fs.readdir.bind(fs), observer = spyOn(fs, 'readdir').mockImplementation(async (...args) => {
-    if (String(args[0]).startsWith(project)) reads++;
-    return readdir(...args);
-  });
-  try {
-    expect(await f.runtime.warm({ directory: f.directory, maxFiles: 5 })).toEqual({ skipped: 'too-large' });
-    expect(reads).toBe(1);
-    await expect(f.runtime.warm({ directory: f.directory, maxFiles: Infinity })).rejects.toMatchObject({ code: 'invalid_warm_request' });
-  } finally { observer.mockRestore(); await f.runtime.drain(); }
-});
-
-test('foreground observation stops a slow warm walk before unrelated directories and proves current bytes', async () => {
-  // X2c blocker (in-process fault injection: fs.readdir): the JavaScript ledger, test/javascript-ledger.js.
-  const f = await fixture({}, { ledger: javascriptLedger });
-  const project = await fs.realpath(f.directory);
-  await f.write('keep.txt', 'before');
-  for (let index = 0; index < 12; index++) {
-    await fs.mkdir(path.join(f.directory, `d${index}`));
-    await f.write(`d${index}/file`, 'original');
-  }
-  let entered, release;
-  const paused = new Promise(resolve => { entered = resolve; });
-  const gate = new Promise(resolve => { release = resolve; });
-  let pausedOnce = false, warmReads = 0;
-  const readdir = fs.readdir.bind(fs), observer = spyOn(fs, 'readdir').mockImplementation(async (...args) => {
-    if (String(args[0]).startsWith(project) && !pausedOnce) {
-      pausedOnce = true; entered(); await gate;
-    }
-    if (String(args[0]).startsWith(project) && !released) warmReads++;
-    return readdir(...args);
-  });
-  let released = false;
-  const warming = f.runtime.warm({ directory: f.directory });
-  try {
-    await paused;
-    await f.write('keep.txt', 'after reservation');
-    let observing;
-    const observed = new Promise(resolve => { observing = resolve; });
-    const preparing = withExecutionAdmission({}, () => f.begin('foreground', 'p1', 'c1'), {
-      onDiagnostic: record => { if (record.phase === 'reconciliation' && record.state === 'started') observing(); },
-    });
-    await observed;
-    released = true; release();
-    const lease = await preparing;
-    expect(await warming).toEqual({ skipped: 'foreground' });
-    expect(warmReads).toBe(0);
-    expect(await fs.readFile(path.join(lease.viewDirectory, 'keep.txt'), 'utf8')).toBe('after reservation');
-    await f.runtime.cancelLease(lease); await f.runtime.cleanupLease(lease);
-  } finally { release(); observer.mockRestore(); await f.runtime.drain(); }
 });
 
 test('record caching is invisible: edits, reverts and outcomes match with the cache disabled', async () => {

@@ -1,4 +1,4 @@
-import { afterEach, expect, spyOn } from 'bun:test';
+import { afterEach, expect } from 'bun:test';
 import fs from 'node:fs/promises';
 import path from 'node:path';
 import { git } from './session-changes-git.js';
@@ -6,7 +6,6 @@ import { createSessionChangeRuntime } from './session-changes.js';
 import { openChangeStore } from './session-changes-store.js';
 import { changeKey } from '../test/ledger-store-reader.js';
 import { cleanupRoots, createLedger, fixture, test } from '../test/session-mutations-fixture.js';
-import { javascriptLedger } from '../test/javascript-ledger.js';
 
 afterEach(cleanupRoots);
 test('expired concurrent admissions never run after a held publication and a later prompt succeeds', async () => {
@@ -67,49 +66,6 @@ test('cancellation during reconciliation discards preparation and allows a subse
   expect(await fs.readFile(path.join(healthy.viewDirectory, 'x'), 'utf8')).toBe('preserved');
 });
 
-
-test('slow reconciliation retains I/O ownership while unrelated control admission remains available', async () => {
-  // X2c blocker (in-process fault injection: fs.open): the JavaScript ledger, test/javascript-ledger.js.
-  const { withExecutionAdmission } = await import('./execution-admission.js');
-  const f = await fixture({}, { ledger: javascriptLedger }); await f.write('slow.txt', 'preserve me');
-  let release, enter;
-  const held = new Promise((resolve) => { release = resolve; });
-  const entered = new Promise((resolve) => { enter = resolve; });
-  const readFile = fs.readFile.bind(fs);
-  const open = fs.open.bind(fs);
-  const probe = spyOn(fs, 'open').mockImplementation(async (file, ...options) => {
-    if (String(file) === path.join(await fs.realpath(f.directory), 'slow.txt')) { enter(); await held; }
-    return open(file, ...options);
-  });
-  const phases = [];
-  let ownerSettled = false;
-  const owner = withExecutionAdmission({ sessionID: 's0', callID: 'c0' }, () => f.begin('s0', 'p0', 'c0'), {
-    timeoutMs: 1000, onDiagnostic: (row) => phases.push(row),
-  }).then((result) => { ownerSettled = true; return result; }, (cause) => { ownerSettled = true; return cause; });
-  let waiting = Promise.resolve([]);
-  try {
-    await Promise.race([entered, owner.then(() => { throw new Error('fixture failed before reconciliation'); })]);
-    waiting = Promise.allSettled([
-      ...Array.from({ length: 3 }, (_, index) => withExecutionAdmission({ sessionID: `s${index + 1}` },
-        () => f.begin(`s${index + 1}`, `p${index + 1}`, `c${index + 1}`), { timeoutMs: 1000 })),
-      withExecutionAdmission({ sessionID: 'prompt' }, () => f.runtime.registerPrompt({ directory: f.directory,
-        sessionID: 'prompt', userMessageID: 'next' }), { timeoutMs: 5000 }),
-    ]);
-    const results = await waiting;
-    expect(results.slice(0, 3).every((result) => result.status === 'rejected' && result.reason.code === 'local_execution_timeout')).toBe(true);
-    expect(results[3].status).toBe('fulfilled');
-    expect(ownerSettled).toBe(false);
-  } finally {
-    release(); await owner; await waiting; probe.mockRestore();
-  }
-  expect((await owner).code).toBe('local_execution_timeout');
-  expect(phases.some((row) => row.phase === 'reconciliation' && row.state === 'failed')).toBe(true);
-  await f.runtime.drain();
-  expect(await f.runtime.activeLeases({ directory: f.directory })).toHaveLength(0);
-  const healthy = await f.begin('healthy', 'p-ok', 'c-ok');
-  expect(await readFile(path.join(healthy.viewDirectory, 'slow.txt'), 'utf8')).toBe('preserve me');
-});
-
 test('32 warm reservations meet the admission budget before any materialization', async () => {
   const f = await fixture(); await f.write('file', 'base');
   const warm = await f.begin('warm', 'warm-prompt', 'warm-call'); await f.finish(warm);
@@ -143,21 +99,6 @@ test('large execution receipts are lazy streams with bounded chunks', async () =
   } finally { await changes.drain(); }
 });
 
-test('exhausted storage cancels preparation without publication and permits recovery', async () => {
-  // X2c blocker (in-process fault injection: fs.statfs): the JavaScript ledger, test/javascript-ledger.js.
-  const f = await fixture({}, { ledger: javascriptLedger }); await f.write('preserved', 'user content');
-  const lease = await f.runtime.reserve({ directory: f.directory, sessionID: 'a', userMessageID: 'pa', messageID: 'ma', callID: 'ca' });
-  const space = spyOn(fs, 'statfs').mockResolvedValue({ bavail: 0n, bsize: 4096n });
-  try {
-    await expect(f.runtime.prepare(lease)).rejects.toMatchObject({ code: 'storage_unavailable' });
-    await expect(f.runtime.claimLease({ directory: f.directory, token: lease.token, kind: 'process' })).rejects.toBeDefined();
-    expect(await f.read('preserved')).toBe('user content');
-    expect(await f.runtime.activeLeases({ directory: f.directory })).toHaveLength(0);
-  } finally { space.mockRestore(); }
-  const recovered = await f.begin('b', 'pb', 'cb');
-  expect(await fs.readFile(path.join(recovered.viewDirectory, 'preserved'), 'utf8')).toBe('user content');
-});
-
 test('live execution bases survive pruning and cleanup only releases terminal leases', async () => {
   const f = await fixture(); await f.write('preserved', 'base');
   const lease = await f.begin('a', 'pa', 'ca');
@@ -173,51 +114,6 @@ test('live execution bases survive pruning and cleanup only releases terminal le
   expect(await f.runtime.cleanupLease({ directory: f.directory, token: lease.token })).toBe(true);
   expect(await fs.readFile(evidence, 'utf8')).toBe('retained fixture evidence');
   await expect(command(['rev-parse', '--verify', lease.snapshotRef])).rejects.toBeDefined();
-});
-
-
-test('changing file stamps stop preparation with a retryable error and no stale base', async () => {
-  // X2c blocker (in-process fault injection: fs.lstat): the JavaScript ledger, test/javascript-ledger.js.
-  const f = await fixture({}, { ledger: javascriptLedger }); await f.write('hot', 'original');
-  const target = await fs.realpath(path.join(f.directory, 'hot'));
-  const original = fs.lstat.bind(fs); let reads = 0;
-  const changing = spyOn(fs, 'lstat').mockImplementation(async (file, options) => {
-    if (file === target) { reads++; await f.write('hot', `write-${reads}`); }
-    return original(file, options);
-  });
-  try { await expect(f.begin('s', 'u', 'c')).rejects.toMatchObject({ code: 'workspace_changing', status: 503 }); }
-  finally { changing.mockRestore(); }
-  expect(reads).toBeLessThan(20);
-  const lease = await f.runtime.leaseForCall({ directory: f.directory, sessionID: 's', callID: 'c' });
-  expect(lease.state).toBe('cancelled'); expect(lease.cleaned).toBe(true);
-  const retry = await f.begin('s', 'u', 'retry');
-  expect(await fs.readFile(path.join(retry.viewDirectory, 'hot'), 'utf8')).toBe(await f.read('hot'));
-});
-
-test('concurrent ledger changes are bounded independently of stable file stamps', async () => {
-  // X2c blocker (in-process fault injection: fs.lstat): the JavaScript ledger, test/javascript-ledger.js.
-  const f = await fixture({}, { ledger: javascriptLedger }); await f.write('hot', 'original');
-  await f.begin('baseline', 'u0', 'c0');
-  const root = path.join(f.storage, changeKey(await fs.realpath(f.directory))), gitDir = path.join(root, 'git');
-  const churn = async () => {
-    const db = await openChangeStore(root, gitDir);
-    for await (const { key, value } of db.entries('files')) {
-      delete value.published.observation;
-      value.published.sequence = (value.published.sequence ?? 0) + 1;
-      db.set(key, value);
-    }
-    await db.commit();
-  };
-  await churn();
-  // Churn once per inspection, at the object-store probe every inspection makes.
-  const original = fs.lstat.bind(fs); let changes = 0;
-  const changing = spyOn(fs, 'lstat').mockImplementation(async (...args) => {
-    if (/^[a-f0-9]{64}$/.test(path.basename(String(args[0]))) && path.dirname(String(args[0])) === path.join(root, 'objects')) { changes++; await churn(); }
-    return original(...args);
-  });
-  try { await expect(f.begin('s', 'u', 'c')).rejects.toMatchObject({ code: 'workspace_changing' }); }
-  finally { changing.mockRestore(); }
-  expect(changes).toBe(4); expect(await f.read('hot')).toBe('original');
 });
 
 test('terminal cleanup survives restart and removes read-only private directories without following symlinks', async () => {
@@ -254,31 +150,6 @@ test('cleanup recovers a legacy orphan pin and retains uncertain process receipt
     JSON.stringify({ terminated: true, confined: true, cancelled: true, exitCode: 1 }), { flag: 'wx', mode: 0o600 });
   await f.runtime.cleanupLease(lease);
   expect((await git(root, ['--git-dir', gitDir, 'for-each-ref', 'refs/devryan/leases/'])).toString()).toBe('');
-});
-
-
-test('slow unchanged workspace enumeration keeps concurrent preparation making progress', async () => {
-  // X2c blocker (in-process fault injection: fs.readdir, which the host would not observe): the JavaScript ledger, test/javascript-ledger.js.
-  const { withExecutionPreparation } = await import('./execution-admission.js');
-  const f = await fixture({}, { ledger: javascriptLedger });
-  for (let i = 0; i < 24; i++) {
-    await fs.mkdir(path.join(f.directory, `d${i}`));
-    await f.write(`d${i}/file`, 'unchanged');
-  }
-  const warm = await f.begin('warm', 'p0', 'c0'); await f.finish(warm);
-  const readdir = fs.readdir.bind(fs);
-  const reads = spyOn(fs, 'readdir').mockImplementation(async (...args) => {
-    if (String(args[0]).startsWith(f.directory)) await new Promise(resolve => setTimeout(resolve, 35));
-    return readdir(...args);
-  });
-  try {
-    const leases = await Promise.all(['a', 'b'].map(id => withExecutionPreparation({ sessionID: id },
-      () => f.begin(id, `p-${id}`, `c-${id}`), { stallMs: 700 })));
-    for (const lease of leases) {
-      expect(await fs.readFile(path.join(lease.viewDirectory, 'd0/file'), 'utf8')).toBe('unchanged');
-      await f.finish(lease);
-    }
-  } finally { reads.mockRestore(); await f.runtime.drain(); }
 });
 
 test('execution outcome queries never create a ledger for an unmanaged project', async () => {

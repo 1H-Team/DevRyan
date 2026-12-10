@@ -3318,9 +3318,25 @@ switch from `HARNESS_BEHAVIOUR_SWITCHES` changed every run fingerprint's
 - **`workerStatus()`.** The worker's shape; `heapUsedMB` is the process's
   resident memory and `heapTotalMB` the largest resident size seen
   (`ps -o rss`), in MB; `null` while no process runs.
+- **Fault seams (test-only).** `fsFaults: { ops, on }` names `node:fs`
+  calls of the ledger (`lstat`, `statfs`, `mkdir`, `readdir`, `open`,
+  `writeFile`, a loose object's included) that `on({ op, path })` decides
+  before they run, as a test's `spyOn(fs, …)` did in the JavaScript
+  ledger's process: a throw fails the call with that error, an object is
+  what `statfs` reports, anything else lets it run. The host passes
+  `DEVRYAN_LEDGER_FS_FAULTS` to the process, which writes `fs-fault {id,
+  op, path}` before each such call and waits for `fs-fault-result {id,
+  error?, value?}` (X2b-fix; protocol 1 unchanged for every other build).
+  Only the test-hooks build has the seams (`seams.rs`; the product's
+  `seams_off.rs` asks no one): with any other build the host fails
+  fatally with `ledger_native_fs_faults` instead of running unfaulted.
+  Synchronous calls (`lstatSync`, `readdirSync` of the synchronous walks)
+  are not asked, as no spy saw them.
 - **Tests.** `scripts/ledger-native/host-transport-differential.mjs` (in
   the native verify) runs `scripts/ledger-native/host-tests.mjs` whole
-  (a `ledger_native` record fails it) and the process-only cases: the
+  (a `ledger_native` record fails it), the ledger's 15 fault-injection
+  tests (`scripts/ledger-native/host-fault-tests.mjs`, under `bun test` on
+  the test-hooks build), and the process-only cases: the
   location read once, inline hosts starting nothing, every eligibility and
   handshake refusal and an exit before `ready` as a fatal error, a kill
   mid-call, a kill inside a callback holding `owner.lock` (reclaimed, the

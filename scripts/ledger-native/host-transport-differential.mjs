@@ -528,4 +528,18 @@ describe('the native transport', () => {
     assert.equal(count('fail'), 0);
     assert.equal(count('skipped'), 0);
   });
+
+  test('the ledger\'s fault-injection tests pass on the test-hooks build (X2b-fix 6)', async () => {
+    // Bun's runner, with the repository's bunfig preload, as the suites the tests came from.
+    const env = { ...process.env, DEVRYAN_LEDGER_NATIVE_PATH: hooks };
+    delete env.NODE_TEST_CONTEXT;
+    const { stdout, stderr } = await execute('bun', ['test', './scripts/ledger-native/host-fault-tests.mjs'],
+      { cwd: repository, env, timeout: 900_000, maxBuffer: 64 * 1024 * 1024 })
+      .catch((error) => { throw new Error(`the fault tests failed on the test-hooks ledger:\n${error.stdout}\n${error.stderr}`); });
+    const output = `${stdout}\n${stderr}`;
+    const count = (name) => Number(output.match(new RegExp(`^\\s*(\\d+) ${name}$`, 'm'))?.[1] ?? 0);
+    assert.equal(count('pass'), 15, output.slice(-2000));
+    assert.equal(count('fail'), 0, output.slice(-2000));
+    assert.equal(count('skip'), 0, output.slice(-2000));
+  });
 });

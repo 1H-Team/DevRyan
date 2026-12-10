@@ -1,4 +1,4 @@
-import { afterEach, describe, expect, spyOn } from 'bun:test';
+import { afterEach, describe, expect } from 'bun:test';
 import { createHash, randomUUID } from 'node:crypto';
 import fs from 'node:fs/promises';
 import path from 'node:path';
@@ -9,7 +9,6 @@ import { openChangeStore } from './session-changes-store.js';
 import { withExecutionAdmission } from './execution-admission.js';
 import { withCrossProcessFileLock } from './atomic-file.js';
 import { cleanupRoots, createLedger, fixture, ledgerState, manyFiles, test, withEnv } from '../test/session-mutations-fixture.js';
-import { javascriptLedger } from '../test/javascript-ledger.js';
 
 afterEach(cleanupRoots);
 describe('baseline content references', () => {
@@ -73,66 +72,6 @@ describe('baseline content references', () => {
     expect(editedPages[0]).toEqual({ key: '0000000000.json', page: FENCE });
   }, 600_000);
 
-  test('maintenance compacts inline baselines in place; pinned leases and concurrent edits stay exact', async () => {
-    // X2c blocker (in-process fault injection: fs.lstat): the JavaScript ledger, test/javascript-ledger.js.
-    const f = await fixture({ maintenance: { looseObjects: 1_000_000, packs: 1_000, commits: 1_000_000 } }, { ledger: javascriptLedger });
-    await manyFiles(f, 40); await f.write('large.txt', large);
-    const { pinned, before } = await withEnv({ DEVRYAN_LEDGER_BASELINE_REFS: '0' }, async () => {
-      const first = await f.begin('s', 'p1', 'c1');
-      await fs.writeFile(path.join(first.viewDirectory, 'd1/e1/f1.txt'), 'edited\n');
-      await f.finish(first);
-      // Prepared before compaction: its pinned snapshot holds inline pages.
-      return { pinned: await f.begin('s', 'p2', 'c2'), before: await ledgerState(f) };
-    });
-    const inline = await documents(f);
-    expect(inline.byPath['large.txt'].pages.map(({ page }) => page.length)).toEqual([3]);
-    // With references off, no document stores a baseline marker.
-    expect(Object.values(inline.byPath).some(({ pages }) => pages.some(({ page }) => !Array.isArray(page) && page.baseline !== undefined))).toBe(false);
-
-    // A writer lands while candidates are read outside the lock: its document
-    // must keep the writer's runs, and the pass must not claim completion.
-    const lstat = fs.lstat.bind(fs);
-    let concurrent = null;
-    const probe = spyOn(fs, 'lstat').mockImplementation(async (file, ...rest) => {
-      if (!concurrent && String(file).includes(`${path.sep}objects${path.sep}`)) {
-        concurrent = (async () => {
-          const lease = await f.begin('t', 'q1', 'd1');
-          await fs.writeFile(path.join(lease.viewDirectory, 'large.txt'), large.replace('middle', 'concurrent'));
-          return f.finish(lease);
-        })();
-        await concurrent;
-      }
-      return lstat(file, ...rest);
-    });
-    try { await f.runtime.maintainLedger({ directory: f.directory }); }
-    finally { probe.mockRestore(); }
-    expect((await concurrent).files).toEqual([{ path: 'large.txt', status: 'modified' }]);
-    const stamp = path.join(inline.root, 'baseline-refs');
-    await expect(fs.access(stamp)).rejects.toMatchObject({ code: 'ENOENT' });
-    const compacted = await documents(f);
-    expect(granular(compacted.byPath['large.txt'].pages)).toBe(true);
-    expect(granular(compacted.byPath['d1/e1/f1.txt'].pages)).toBe(true);
-    expect(compacted.byPath['d0/e0/f0.txt'].pages).toEqual([{ key: '0000000000.json',
-      page: { baseline: sha('line 0\n'), size: 7 } }]);
-    expect(await f.read('large.txt')).toBe(large.replace('middle', 'concurrent'));
-    const after = await ledgerState(f);
-    expect(after['large.txt'].revisions).toBe(before['large.txt'].revisions + 1);
-    expect({ ...after, 'large.txt': before['large.txt'] }).toEqual(before);
-    // Nothing left to convert: the next pass completes.
-    await f.runtime.maintainLedger({ directory: f.directory });
-    await fs.access(stamp);
-
-    // The lease prepared from inline pages publishes onto compacted state.
-    await fs.writeFile(path.join(pinned.viewDirectory, 'd0/e0/f0.txt'), 'line 0\nadded\n');
-    expect((await f.finish(pinned)).files).toEqual([{ path: 'd0/e0/f0.txt', status: 'modified' }]);
-    expect(await f.read('large.txt')).toBe(large.replace('middle', 'concurrent'));
-    await f.revert('t', 'q1');
-    expect(await f.read('large.txt')).toBe(large);
-    await f.revert('s', 'p2');
-    expect(await f.read('d0/e0/f0.txt')).toBe('line 0\n');
-    await f.revert('s', 'p1');
-    expect(await f.read('d1/e1/f1.txt')).toBe('line 1\nline 1\n');
-  }, 600_000);
 });
 
 describe('direct receipts for native read-only tools', () => {
@@ -253,25 +192,6 @@ describe('direct receipts for native read-only tools', () => {
     const empty = await fixture();
     expect((await empty.runtime.executionOutcomes({ directory: empty.directory, sessionID: 's',
       calls: [{ messageID: 'm', callID: 'c', tool: 'glob' }, { messageID: 'm', callID: 'd' }] })).map(row => row.outcome)).toEqual(['uncertain', 'uncertain']);
-  });
-
-  test('a failed shared commit acknowledges no call and all original tokens remain retryable', async () => {
-    // X2c blocker (in-process fault injection: fs.writeFile): the JavaScript ledger, test/javascript-ledger.js.
-    const f = await fixture({}, { ledger: javascriptLedger }); await f.runtime.registerPrompt(scope(f, 'seed'));
-    const inputs = ['c1', 'c2'].map(call => ({ ...scope(f, call), token: randomUUID(), generation: 0, executionFingerprint: digest }));
-    const write = fs.writeFile.bind(fs), blocked = spyOn(fs, 'writeFile').mockImplementation(async (file, ...args) => {
-      // Ledger metadata writes: index staging, or a direct tree commit's loose objects.
-    if (/\.metadata-index\.blobs|[/\\]tmp_obj_/.test(String(file))) throw new Error('fixture commit unavailable');
-      return write(file, ...args);
-    });
-    try {
-      const failed = await Promise.allSettled(inputs.map(input => f.runtime.finishDirect(input)));
-      expect(failed.every(row => row.status === 'rejected' && row.reason.message === 'fixture commit unavailable')).toBe(true);
-    } finally { blocked.mockRestore(); }
-    for (const input of inputs) expect(await outcome(f, input.callID)).toBe('uncertain');
-    const results = await Promise.all(inputs.map(input => f.runtime.finishDirect(input)));
-    expect(results).toHaveLength(2);
-    for (const input of inputs) expect(await outcome(f, input.callID)).toBe('finished');
   });
 
   test('one caller cancellation cannot cancel another finish or acknowledge its own receipt', async () => {

@@ -1,11 +1,10 @@
-import { afterEach, expect, spyOn } from 'bun:test';
+import { afterEach, expect } from 'bun:test';
 import fs from 'node:fs/promises';
 import path from 'node:path';
 import './session-changes-git.js';
 import { createSessionChangeRuntime } from './session-changes.js';
 import './session-changes-store.js';
 import { cleanupRoots, createLedger, fixture, test } from '../test/session-mutations-fixture.js';
-import { javascriptLedger } from '../test/javascript-ledger.js';
 
 afterEach(cleanupRoots);
 test('execution outcomes survive restart and never infer non-execution from missing or dirty leases', async () => {
@@ -39,55 +38,6 @@ test('constructor negative admission persists exact non-execution only while no 
   await expect(f.runtime.cancelUnstartedCall({ ...active, requireAbsent: true })).rejects.toMatchObject({ code: 'execution_already_started' });
   expect((await f.runtime.executionOutcomes({ ...query, calls: [{ messageID: active.messageID, callID: active.callID }] }))[0].outcome).toBe('uncertain');
   await f.runtime.cancelLease(lease); await f.runtime.cleanupLease(lease);
-});
-
-test('read-only lease and outcome lookups do not stage Git metadata, while mutations remain durable', async () => {
-  // X2c blocker (in-process fault injection: fs.writeFile): the JavaScript ledger, test/javascript-ledger.js.
-  const f = await fixture({}, { ledger: javascriptLedger });
-  const lease = await f.begin('a', 'pa', 'ca', { kind: 'control' });
-  const writeFile = fs.writeFile.bind(fs);
-  const writes = spyOn(fs, 'writeFile').mockImplementation(async (file, ...args) => {
-    // Ledger metadata writes: index staging, or a direct tree commit's loose objects.
-    if (String(file).startsWith(`${f.storage}${path.sep}`) && /\.metadata-index\.blobs|[/\\]tmp_obj_/.test(String(file))) throw new Error('unexpected metadata write');
-    return writeFile(file, ...args);
-  });
-  try {
-    const reopened = javascriptLedger({ directory: f.storage });
-    expect((await reopened.leaseForCall({ directory: f.directory, sessionID: 'a', callID: 'ca' })).token).toBe(lease.token);
-    expect((await reopened.executionOutcomes({ directory: f.directory, sessionID: 'a',
-      calls: [{ messageID: 'pa-assistant', callID: 'ca' }] }))[0].outcome).toBe('uncertain');
-    await expect(reopened.claimLease({ directory: f.directory, token: lease.token, kind: 'control' }))
-      .rejects.toThrow('unexpected metadata write');
-  } finally { writes.mockRestore(); }
-  await f.runtime.claimLease({ directory: f.directory, token: lease.token, kind: 'control' });
-  const reopened = javascriptLedger({ directory: f.storage });
-  await expect(reopened.claimLease({ directory: f.directory, token: lease.token, kind: 'control' }))
-    .rejects.toMatchObject({ code: 'execution_already_started' });
-});
-
-test('control admission and finish never inspect or copy project files, and preserve one-time claim and receipts', async () => {
-  // X2c blocker (in-process fault injection: fs.readdir, which the host would not observe): the JavaScript ledger, test/javascript-ledger.js.
-  const f = await fixture({}, { ledger: javascriptLedger });
-  await f.write('input', 'keep');
-  const reads = spyOn(fs, 'readdir').mockImplementation(async () => { throw new Error('must not inspect project'); });
-  let lease;
-  try {
-    lease = await f.begin('a', 'pa', 'ca', { kind: 'control' });
-    expect(lease.preparation).toBe('none');
-    await expect(f.runtime.claimLease({ directory: f.directory, token: lease.token, kind: 'process' }))
-      .rejects.toMatchObject({ code: 'capture_identity_mismatch' });
-    await f.runtime.claimLease({ directory: f.directory, token: lease.token, kind: 'control' });
-    await expect(f.runtime.claimLease({ directory: f.directory, token: lease.token, kind: 'control' }))
-      .rejects.toMatchObject({ code: 'execution_already_started' });
-    const result = await f.finish(lease);
-    expect(result.operationID).toBeString();
-    expect(result.files).toEqual([]);
-    expect(await f.finish(lease)).toEqual(result);
-    expect((await f.runtime.executionReceipt({ directory: f.directory, token: lease.token })).files).toEqual([]);
-    await expect(f.begin('a', 'pa', 'ca')).rejects.toMatchObject({ code: 'capture_identity_mismatch' });
-  } finally { reads.mockRestore(); }
-  expect(await fs.readdir(lease.viewDirectory)).toEqual([]);
-  expect(await f.read('input')).toBe('keep');
 });
 
 test('reattachment requires a published control lease and respects revert fencing', async () => {
