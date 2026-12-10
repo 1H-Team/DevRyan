@@ -1,6 +1,9 @@
 //! `packages/ui/src/sync/message-order.ts` (family `message-order`; inlined by `optimistic`, `revert-transactions`).
 
-use crate::js::{Elements, Js, Kind, Obj, Value, error, get, get_key, get_opt, is_finite_number, less_than, sort_by, strict_equals, with_units};
+use std::collections::HashMap;
+use std::rc::Rc;
+
+use crate::js::{Elements, Js, Kind, Obj, Str, Value, error, get, get_key, get_opt, id_epoch, is_finite_number, less_than, sort_by, strict_equals, with_units};
 use crate::plant;
 
 pub const EXPORTS: &[&str] = &[
@@ -161,6 +164,9 @@ pub fn find_message_index(messages: &Value, message_id: &Value) -> Js<i64> {
     if elements.len() > crate::js::ITERATION_LIMIT {
         return elements.values().map(|_| -1);
     }
+    if let Some(index) = indexed_position(elements, message_id) {
+        return Ok(index);
+    }
     with_units("id", |id| {
         let mut found = -1;
         let mut present = elements.present().peekable();
@@ -195,6 +201,64 @@ pub fn find_message_index(messages: &Value, message_id: &Value) -> Js<i64> {
         }
         Ok(found)
     })
+}
+
+/// Where `findIndex` finds the message `id` in a list it scanned before, from the positions kept with the list
+/// (`Elements::memo`): `None` when the scan must answer (the id is no string, a planted difference is on, or the list
+/// is not one the positions describe), the scan's own answer otherwise. A session's list is read once per streamed
+/// delta and holds thousands of messages.
+///
+/// The positions are what the scan would answer, and stay so: they are made only for a list whose every index holds
+/// a record (an object of no other kind) with an own string `id`, the first index of each id; the list drops them at
+/// its next write (`Elements::written`), and they are used only while no listed record's `id` has been written,
+/// deleted or dropped since (`Props::watch_id`, `id_epoch`). A record's kind is not rewritten once it is listed.
+fn indexed_position(elements: &Elements, message_id: &Value) -> Option<i64> {
+    let Value::String(wanted) = message_id else { return None };
+    if plant::on("message-order-find-index-one-based") || plant::on("message-order-find-last") {
+        return None;
+    }
+    let epoch = id_epoch();
+    let kept = elements.memo().and_then(|memo| memo.downcast::<IdPositions>().ok());
+    let positions = match kept {
+        Some(kept) if kept.epoch == epoch => kept,
+        _ => {
+            let made = Rc::new(IdPositions::of(elements, epoch));
+            elements.set_memo(made.clone());
+            made
+        }
+    };
+    let first = positions.first.as_ref()?;
+    Some(first.get(wanted).map_or(-1, |at| i64::from(*at)))
+}
+
+/// The first index of each message id in a list (`indexed_position`), and the `id` epoch they were taken at; no
+/// positions when the list is not every index a record with an own string `id`.
+struct IdPositions {
+    epoch: u64,
+    first: Option<HashMap<Str, u32>>,
+}
+
+impl IdPositions {
+    fn of(elements: &Elements, epoch: u64) -> IdPositions {
+        let first = with_units("id", |id| {
+            let mut first: HashMap<Str, u32> = HashMap::with_capacity(elements.len() as usize);
+            let mut members = 0usize;
+            for (index, message) in elements.present() {
+                members += 1;
+                let Value::Object(object) = message else { return None };
+                let data = object.borrow();
+                if !matches!(data.kind, Kind::Object(_)) {
+                    return None;
+                }
+                let Some(Value::String(key)) = data.props.get_named(id) else { return None };
+                data.props.watch_id();
+                first.entry(key.clone()).or_insert(index);
+            }
+            // As many members as indices: no hole anywhere, a trailing one included.
+            (members == elements.len() as usize).then_some(first)
+        });
+        IdPositions { epoch, first }
+    }
 }
 
 /// `messages.slice(start, end)`: holes kept.
@@ -256,6 +320,126 @@ mod tests {
         match &thrown.as_object().expect("an error").borrow().kind {
             Kind::Error { class, .. } => String::from_utf16_lossy(class),
             _ => "no error".to_owned(),
+        }
+    }
+
+    /// `findIndex((message) => message.id === id)` read the long way, as the reference for the kept positions.
+    fn scanned(messages: &Value, id: &Value) -> Option<i64> {
+        let items = messages.as_object()?.elements()?.ok()?;
+        for (index, item) in items.iter().enumerate() {
+            if strict_equals(&get_key(item, &s("id"), "message.id").ok()?, id) {
+                return Some(index as i64);
+            }
+        }
+        Some(-1)
+    }
+
+    fn found(messages: &Value, id: &str) -> Option<i64> {
+        find_message_index(messages, &Value::str(id)).ok()
+    }
+
+    fn list(ids: &[&str]) -> (Obj, Value) {
+        let array = Obj::array(ids.iter().map(|id| message(id)).collect());
+        let value = Value::Object(array.clone());
+        (array, value)
+    }
+
+    fn element(array: &Obj, index: u32) -> Obj {
+        match &array.borrow().kind {
+            Kind::Array { elements, .. } => elements.get(index).and_then(Value::as_object).cloned().expect("a record"),
+            _ => panic!("an array"),
+        }
+    }
+
+    fn write(array: &Obj, edit: impl FnOnce(&mut Elements)) {
+        if let Kind::Array { elements, .. } = &mut array.borrow_mut().kind {
+            edit(elements);
+        }
+    }
+
+    #[test]
+    fn kept_positions_follow_every_write_that_moves_or_removes_a_message() {
+        let (array, messages) = list(&["a", "b", "c"]);
+        assert_eq!(found(&messages, "c"), Some(2), "the first read keeps the positions");
+        write(&array, |elements| {
+            elements.insert_at(0, message("z"));
+        });
+        assert_eq!(found(&messages, "c"), Some(3), "an insertion moves the later messages");
+        write(&array, |elements| elements.remove_at(1));
+        assert_eq!((found(&messages, "a"), found(&messages, "c")), (Some(-1), Some(2)), "a removal");
+        write(&array, |elements| elements.set(0, message("b")));
+        assert_eq!(found(&messages, "b"), Some(0), "a replaced member");
+        write(&array, |elements| {
+            elements.push(message("d"));
+        });
+        assert_eq!(found(&messages, "d"), Some(3), "a push");
+        write(&array, |elements| elements.delete(0));
+        assert!(
+            find_message_index(&messages, &Value::str("b")).is_err(),
+            "a hole now comes first, and its id read throws"
+        );
+        array.set_elements(vec![message("e")]);
+        assert_eq!((found(&messages, "e"), found(&messages, "b")), (Some(0), Some(-1)), "the members replaced");
+    }
+
+    #[test]
+    fn kept_positions_follow_a_listed_record_whose_id_changes_or_whose_members_are_replaced() {
+        let (array, messages) = list(&["a", "b", "a"]);
+        assert_eq!(found(&messages, "a"), Some(0), "the first of two equal ids");
+        let first = element(&array, 0);
+        first.borrow_mut().props.set(s("id"), Value::str("x"));
+        assert_eq!((found(&messages, "a"), found(&messages, "x")), (Some(2), Some(0)), "an id written in place");
+        first.borrow_mut().props.remove(&s("id"));
+        assert_eq!(found(&messages, "x"), Some(-1), "an id deleted in place");
+        assert_eq!(find_message_index(&messages, &Value::Undefined).ok(), Some(0), "the record without an id");
+        let (array, messages) = list(&["a", "b"]);
+        assert_eq!(found(&messages, "b"), Some(1));
+        element(&array, 1).borrow_mut().props = crate::js::Props::default();
+        assert_eq!(found(&messages, "b"), Some(-1), "the members replaced wholesale");
+    }
+
+    #[test]
+    fn a_list_with_a_hole_or_a_member_that_is_no_record_is_scanned() {
+        let (array, messages) = list(&["a", "b"]);
+        write(&array, |elements| {
+            elements.push_holes(1);
+        });
+        assert_eq!(found(&messages, "b"), Some(1));
+        assert!(find_message_index(&messages, &Value::str("c")).is_err(), "the trailing hole's id read throws");
+        let messages = Value::Object(Obj::array(vec![message("a"), Value::Null, message("b")]));
+        assert_eq!(found(&messages, "a"), Some(0));
+        assert!(find_message_index(&messages, &Value::str("b")).is_err(), "null's id read throws before b");
+    }
+
+    #[test]
+    fn kept_positions_answer_as_the_scan_through_random_writes() {
+        let ids = ["a", "b", "c", "d", "e"];
+        let (array, messages) = list(&ids);
+        let mut seed: u64 = 0x5EED_0002;
+        let mut next = |bound: u32| {
+            seed = seed.wrapping_mul(6_364_136_223_846_793_005).wrapping_add(1_442_695_040_888_963_407);
+            ((seed >> 33) as u32) % bound.max(1)
+        };
+        for step in 0..4_000 {
+            let len = array.array_len().unwrap_or(0);
+            let id = ids[next(ids.len() as u32) as usize];
+            match next(8) {
+                0 => write(&array, |elements| {
+                    elements.insert_at(next(len + 1), message(id));
+                }),
+                1 if len > 0 => write(&array, |elements| elements.remove_at(next(len))),
+                2 => write(&array, |elements| elements.set(next(len + 1), message(id))),
+                3 if len > 0 => {
+                    let record = element(&array, next(len));
+                    record.borrow_mut().props.set(s("id"), Value::str(id));
+                }
+                4 if len > 8 => array.set_elements(Vec::new()),
+                _ => {}
+            }
+            for wanted in ids {
+                let wanted = Value::str(wanted);
+                assert_eq!(find_message_index(&messages, &wanted).ok(), scanned(&messages, &wanted), "step {step}");
+            }
         }
     }
 

@@ -5,7 +5,8 @@
 //! Map and Set insertion order, errors, functions and platform values the
 //! engine only carries (a codec tree kept as it came).
 
-use std::cell::{Ref, RefCell, RefMut};
+use std::any::Any;
+use std::cell::{Cell as Flag, Ref, RefCell, RefMut};
 use std::collections::{BTreeMap, HashMap};
 use std::rc::Rc;
 use std::sync::atomic::{AtomicU64, Ordering};
@@ -281,10 +282,23 @@ pub const ITERATION_LIMIT: u32 = 1 << 24;
 
 /// An array's index members: its length (up to 2^32 - 1) and the members present, so a hole costs nothing and a
 /// codec tree's hole count never becomes an allocation.
-#[derive(Clone, Default)]
+#[derive(Default)]
 pub struct Elements {
     present: BTreeMap<u32, Value>,
     len: u32,
+    /// What a family derived from exactly these members (`findMessageIndex`'s positions by id), kept until the next
+    /// write: every method that takes `&mut self` drops it first (`written`), and a copy starts without it.
+    memo: RefCell<Option<Rc<dyn Any>>>,
+}
+
+impl Clone for Elements {
+    fn clone(&self) -> Elements {
+        Elements {
+            present: self.present.clone(),
+            len: self.len,
+            memo: RefCell::default(),
+        }
+    }
 }
 
 impl Elements {
@@ -293,7 +307,23 @@ impl Elements {
         Elements {
             present: items.into_iter().enumerate().map(|(at, item)| (at as u32, item)).collect(),
             len,
+            memo: RefCell::default(),
         }
+    }
+
+    /// Every write comes here first: what was derived from the members before it no longer holds.
+    fn written(&mut self) {
+        *self.memo.get_mut() = None;
+    }
+
+    /// What a family derived from these members since the last write, if it kept something.
+    pub fn memo(&self) -> Option<Rc<dyn Any>> {
+        self.memo.borrow().clone()
+    }
+
+    /// Keeps what a family derived from these members, until the next write.
+    pub fn set_memo(&self, memo: Rc<dyn Any>) {
+        *self.memo.borrow_mut() = Some(memo);
     }
 
     pub fn len(&self) -> u32 {
@@ -316,17 +346,20 @@ impl Elements {
 
     /// `array[index] = value` (the length grows to `index + 1`, holes between).
     pub fn set(&mut self, index: u32, value: Value) {
+        self.written();
         self.present.insert(index, value);
         self.len = self.len.max(index + 1);
     }
 
     /// `delete array[index]`: a hole, the length kept.
     pub fn delete(&mut self, index: u32) {
+        self.written();
         self.present.remove(&index);
     }
 
     /// `array.push(value)`; false when the length would pass 2^32 - 1.
     pub fn push(&mut self, value: Value) -> bool {
+        self.written();
         if u64::from(self.len) >= MAX_ARRAY_LENGTH {
             return false;
         }
@@ -337,6 +370,7 @@ impl Elements {
 
     /// Appends `count` holes; false when the length would pass 2^32 - 1.
     pub fn push_holes(&mut self, count: u64) -> bool {
+        self.written();
         match u64::from(self.len).checked_add(count) {
             Some(len) if len <= MAX_ARRAY_LENGTH => {
                 self.len = len as u32;
@@ -386,12 +420,14 @@ impl Elements {
         Elements {
             present: self.present.range(start..end).map(|(index, value)| (index - start, value.clone())).collect(),
             len: end.saturating_sub(start),
+            memo: RefCell::default(),
         }
     }
 
     /// `array.splice(index, 0, value)` for `index <= length`: later members move up one place, holes with them;
     /// false when the length would pass 2^32 - 1.
     pub fn insert_at(&mut self, index: u32, value: Value) -> bool {
+        self.written();
         if u64::from(self.len) >= MAX_ARRAY_LENGTH {
             return false;
         }
@@ -406,6 +442,7 @@ impl Elements {
 
     /// `array.splice(index, 1)` for `index < length`: later members move down one place, holes with them.
     pub fn remove_at(&mut self, index: u32) {
+        self.written();
         let later = self.present.split_off(&index);
         for (at, value) in later {
             if at > index {
@@ -433,7 +470,7 @@ pub fn array_index(key: &[u16]) -> Option<u32> {
 /// Own enumerable string-keyed data members in V8's order: integer-like keys
 /// ascending, then every other key in insertion order. Setting an existing
 /// key keeps its place; deleting it and setting it again moves it last.
-#[derive(Clone, Default)]
+#[derive(Default)]
 pub struct Props {
     indexed: BTreeMap<u32, Value>,
     named: Vec<(Str, Value)>,
@@ -441,6 +478,48 @@ pub struct Props {
     positions: Option<HashMap<Str, usize>>,
     /// Where writes are noted, when a binding attached one (`attach_journal`); a copy shares it.
     journal: Option<Journal>,
+    /// Whether something was derived from this object's `id` (`watch_id`): a write or deletion of `id`, or the
+    /// members dropped (replaced wholesale), then moves `id_epoch` on. A copy is not watched.
+    id_watched: Flag<bool>,
+}
+
+impl Clone for Props {
+    fn clone(&self) -> Props {
+        Props {
+            indexed: self.indexed.clone(),
+            named: self.named.clone(),
+            positions: self.positions.clone(),
+            journal: self.journal.clone(),
+            id_watched: Flag::new(false),
+        }
+    }
+}
+
+impl Drop for Props {
+    fn drop(&mut self) {
+        if self.id_watched.get() {
+            moved_id();
+        }
+    }
+}
+
+thread_local! {
+    /// How many times the `id` of a watched object changed (or its members were dropped) on this thread, which is
+    /// the only one that holds its objects: what was derived from those ids holds while this stays where it was.
+    static ID_EPOCH: Flag<u64> = const { Flag::new(0) };
+}
+
+/// The current `id` epoch (`Props::watch_id`).
+pub fn id_epoch() -> u64 {
+    ID_EPOCH.with(Flag::get)
+}
+
+fn moved_id() {
+    ID_EPOCH.with(|epoch| epoch.set(epoch.get().wrapping_add(1)));
+}
+
+fn is_id(key: &[u16]) -> bool {
+    key == [u16::from(b'i'), u16::from(b'd')]
 }
 
 /// A key `Props::set` or `Props::remove` was called with.
@@ -522,6 +601,9 @@ impl Props {
         if let Some(journal) = &self.journal {
             journal.note(Touched::Named(key.clone()));
         }
+        if self.id_watched.get() && is_id(&key) {
+            moved_id();
+        }
         match self.position(&key) {
             Some(at) => self.named[at].1 = value,
             None => {
@@ -546,6 +628,9 @@ impl Props {
         if let Some(journal) = &self.journal {
             journal.note(Touched::Named(key.into()));
         }
+        if self.id_watched.get() && is_id(key) {
+            moved_id();
+        }
         let position = self.position(key)?;
         let (_, value) = self.named.remove(position);
         if let Some(positions) = &mut self.positions {
@@ -561,6 +646,12 @@ impl Props {
     /// `journal` (a binding's record of what changed; nothing the families see changes).
     pub fn attach_journal(&mut self, journal: Journal) {
         self.journal = Some(journal);
+    }
+
+    /// Marks these members as ones something was derived from by their `id`: from now on a write or deletion of
+    /// `id`, or dropping the members, moves `id_epoch` on (a copy is not marked).
+    pub fn watch_id(&self) {
+        self.id_watched.set(true);
     }
 
     /// The journal these members note their writes in, if any.
