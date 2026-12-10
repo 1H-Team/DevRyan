@@ -809,7 +809,7 @@ Keep this in sync with `createEventDraft` in `event-batch.ts`:
 | `session.diff` | `session_diff`, `session` |
 | `session.status/idle/error` | `session_status` |
 | `todo.updated` | `todo` |
-| `message.updated` | `message` |
+| `message.updated` | `message`, `part` (completing an assistant message normalizes its stored parts) |
 | `message.removed`, `message.part.updated` | `message`, `part` |
 | `message.part.removed/delta` | `part` |
 | `vcs.branch.updated` | (none — the reducer assigns a new `draft.vcs`) |
