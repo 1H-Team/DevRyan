@@ -1,7 +1,7 @@
 [package]
 name = "devryan-client-engine-runner"
 version = "0.1.0"
-description = "The Rust engine process of the client conformance harness: engine protocol 5 over stdin and stdout, running devryan-client-engine (tests only; nothing calls it yet)"
+description = "The Rust engine process of the client conformance harness: engine protocol 6 over stdin and stdout, running devryan-client-engine (tests only; nothing calls it yet)"
 edition.workspace = true
 rust-version.workspace = true
 license.workspace = true

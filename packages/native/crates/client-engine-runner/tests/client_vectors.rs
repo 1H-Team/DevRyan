@@ -166,6 +166,24 @@ fn record_of(args: &Json, step: &Json) -> Json {
     Json::object(out)
 }
 
+/// An answer's string table with its prefix strings (`{"$dr":"ext","base":k,"add":"..."}`, protocol 6) made whole.
+fn whole_strings(entries: &[Json]) -> Vec<Json> {
+    let mut table: Vec<Json> = Vec::new();
+    for entry in entries {
+        let whole = if entry.is_tag("ext") {
+            let base = entry.integer("base").expect("a prefix string's base") as usize;
+            let (Json::String(base), Some(Json::String(add))) = (&table[base], entry.get("add")) else {
+                panic!("a prefix string of no string")
+            };
+            Json::String([&base[..], &add[..]].concat().into())
+        } else {
+            entry.clone()
+        };
+        table.push(whole);
+    }
+    table
+}
+
 /// A tree with the answer's string-table references put back.
 fn expand(node: &Json, table: &[Json]) -> Json {
     match node {
@@ -386,7 +404,7 @@ fn check_vectors() {
             let replayed = end
                 .get("replayed")
                 .unwrap_or_else(|| panic!("{} call {}: {}", family.name, at + 1, text_of(end)));
-            let table = replayed.get("strings").and_then(Json::as_array).unwrap_or_default().to_vec();
+            let table = whole_strings(replayed.get("strings").and_then(Json::as_array).unwrap_or_default());
             let args = vector.get("args").expect("args");
             let mut actual = match replayed.get("halt") {
                 Some(halt) if !matches!(halt, Json::Null) => Json::object(vec![("halt", halt.clone())]),

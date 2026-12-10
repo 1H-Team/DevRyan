@@ -245,9 +245,9 @@ export async function runArm(name, runtime, { bundle, family, input, output }) {
   return readFileSync(output, 'utf8').split('\n').filter(Boolean).map((line) => JSON.parse(line));
 }
 
-/** The Rust runner over protocol 5: one case per call; resolves each call's record. */
+/** The Rust runner over the engine protocol: one case per call; resolves each call's record. */
 export async function rustRecords(engine, unit, calls) {
-  const { expandStrings } = await import(pathToFileURL(path.join(HERE, 'engine.mjs')).href);
+  const { expandStrings, stringTable } = await import(pathToFileURL(path.join(HERE, 'engine.mjs')).href);
   const out = [];
   for (const call of calls) {
     const opened = await engine.request({ op: 'case', unit }, { what: 'case' });
@@ -256,7 +256,7 @@ export async function rustRecords(engine, unit, calls) {
     if (!stepped.ok) throw new Error(`step: ${stepped.error}`);
     const ended = await engine.request({ op: 'end', unit }, { what: 'end' });
     if (!ended.ok) throw new Error(`end: ${ended.error}`);
-    const steps = expandStrings(ended.replayed.steps, ended.replayed.strings ?? []);
+    const steps = expandStrings(ended.replayed.steps, stringTable(ended.replayed.strings ?? []));
     out.push(ended.replayed.halt ? { halt: ended.replayed.halt } : recordOf(steps[0]));
   }
   return out;
@@ -327,7 +327,7 @@ async function main(argv) {
   const { openEngine } = await import(pathToFileURL(path.join(HERE, 'engine.mjs')).href);
   const { isEngineError } = await import(pathToFileURL(path.join(HERE, 'candidate-compare.mjs')).href);
   const { familyDescriptor } = await import(pathToFileURL(path.join(HERE, 'replay.mjs')).href);
-  const { typescriptEngine } = await import(pathToFileURL(path.join(HERE, 'engine.mjs')).href);
+  const { PROTOCOL, typescriptEngine } = await import(pathToFileURL(path.join(HERE, 'engine.mjs')).href);
   let tsEngine = null;
   const { loadPortMap } = await import(pathToFileURL(path.join(HERE, 'port-map.mjs')).href);
   const scratch = createScratch('client-differential', { keepArtifacts: options['keep-artifacts'] === true });
@@ -339,10 +339,10 @@ async function main(argv) {
     const bundles = await bundleFamilies(families, scratch.dir);
     const portMap = loadPortMap(PORT_MAP, { root: ROOT });
     if (arms.includes('rust')) engine = openEngine({ name: 'client-engine-runner', command: options.runner ?? DEFAULT_RUNNER, args: options.plant ? [`--plant=${options.plant}`] : [], cwd: ROOT, deadlineMs: CHILD_DEADLINE_MS });
-    if (engine) { const hello = await engine.request({ op: 'hello', protocol: 5 }, { what: 'hello' }); if (!hello.ok) throw new Error(hello.error); }
+    if (engine) { const hello = await engine.request({ op: 'hello', protocol: PROTOCOL }, { what: 'hello' }); if (!hello.ok) throw new Error(hello.error); }
     if (arms.includes('engine-ts')) {
       tsEngine = openEngine({ ...typescriptEngine({ cwd: UI_DIR }), deadlineMs: CHILD_DEADLINE_MS });
-      const hello = await tsEngine.request({ op: 'hello', protocol: 5 }, { what: 'hello' });
+      const hello = await tsEngine.request({ op: 'hello', protocol: PROTOCOL }, { what: 'hello' });
       if (!hello.ok) throw new Error(hello.error);
     }
     const report = { seed, calls, profiles: profiles.map((typed) => (typed ? 'typed' : 'full')), runtimes: { v8: runtimes.v8.description, jsc: runtimes.jsc.description }, families: {} };

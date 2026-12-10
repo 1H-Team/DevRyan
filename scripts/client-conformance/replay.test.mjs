@@ -19,11 +19,11 @@ import assert from 'node:assert/strict';
 import { mkdirSync, writeFileSync } from 'node:fs';
 import path from 'node:path';
 import { after, describe, test } from 'node:test';
-import { ENGINE_ACCIDENTS, openEngine, PROTOCOL, typescriptEngine } from './engine.mjs';
+import { ENGINE_ACCIDENTS, openEngine, PROTOCOL, stringTable, typescriptEngine } from './engine.mjs';
 import { createScratch, HARNESS_DIR, REPOSITORY_ROOT } from './record.mjs';
 import { writeManifest } from './manifest.mjs';
 import { loadPortMap } from './port-map.mjs';
-import { recordReplayToys } from './replay.mjs';
+import { caseRequests, recordReplayToys } from './replay.mjs';
 import { interruptTool as interrupt, REPLAYER_PLANT_SAMPLE, REPLAYER_PLANTS, replaySelfTest, runReplayerPlants, TOY_MUTANT_SAMPLE, TOY_MUTANTS } from './replay-mutants.mjs';
 
 // One recording of the replayer's toy family, shared by the tests that replay it.
@@ -126,12 +126,54 @@ describe('client conformance replayer self-test', { concurrency: true }, () => {
       assert.equal(shared.halted, null);
       const labelled = await engine.request({ op: 'end', unit: 1 });
       const returned = labelled.replayed.steps[0].returns;
-      assert.equal(labelled.replayed.strings[returned.text.s], long.trim());
+      assert.equal(stringTable(labelled.replayed.strings)[returned.text.s], long.trim());
       assert.equal(returned.units, long.length);
+      assert.deepEqual(labelled.replayed.held, { strings: 1, ids: 0 });
+      // Protocol 6: a prefix string is its base followed by its suffix; a forgotten string named again is refused, and a
+      // forgotten object number named again halts the step `rebuild` (both inconclusive, never a pass); `held` counts
+      // what no forget list named.
+      assert.equal((await engine.request({ op: 'case', unit: 1 })).ok, true);
+      const grown = await engine.request({ op: 'step', unit: 1, step: { input: { kind: 'call', entry: 'label', args: [{ $dr: 'slice', s: 1 }], now: 0 }, env: [], bind: [], strings: [long, { $dr: 'ext', base: 0, add: 'yz ' }], forget: { strings: [0, 1] } } });
+      assert.equal(grown.halted, null);
+      const refused = await engine.request({ op: 'step', unit: 1, step: { input: { kind: 'call', entry: 'label', args: [{ $dr: 'slice', s: 1 }], now: 0 }, env: [], bind: [] } });
+      assert.equal(refused.ok, false);
+      assert.match(refused.error, /string 1, which the case forgot/);
+      const extended = await engine.request({ op: 'end', unit: 1 });
+      assert.equal(stringTable(extended.replayed.strings)[extended.replayed.steps[0].returns.text.s], `${long}yz`.trim());
+      assert.deepEqual(extended.replayed.held, { strings: 0, ids: 0 });
+      assert.equal((await engine.request({ op: 'case', unit: 1 })).ok, true);
+      const event = { $dr: 'id', n: 5, value: { kind: 'a' } };
+      assert.equal((await engine.request({ op: 'step', unit: 1, step: { input: { kind: 'call', entry: 'share', args: [event], now: 0 }, env: [], bind: [] } })).halted, null);
+      assert.equal((await engine.request({ op: 'step', unit: 1, step: { input: { kind: 'call', entry: 'share', args: [event], now: 0 }, env: [], bind: [], forget: { ids: [5] } } })).halted, null);
+      const forgotten = await engine.request({ op: 'step', unit: 1, step: { input: { kind: 'call', entry: 'share', args: [event], now: 0 }, env: [], bind: [] } });
+      assert.equal(forgotten.halted?.check, 'rebuild');
+      assert.match(forgotten.halted?.detail, /object 5 was forgotten/);
+      const afterForget = await engine.request({ op: 'end', unit: 1 });
+      assert.deepEqual(afterForget.replayed.held, { strings: 0, ids: 0 });
+      assert.equal(afterForget.replayed.steps[0].input.args[0].n, afterForget.replayed.steps[1].input.args[0].n, 'the object a number names is the same object until it is forgotten');
       assert.equal((await engine.request({ op: 'close', unit: 1 })).ok, true);
     } finally {
       await engine.stop();
     }
+  });
+
+  test('protocol 6: a case\'s requests forget each name once, at the request that delivers its last use, and send a streamed text as its suffix', () => {
+    const text = (k) => `${'a'.repeat(1100)}${'b'.repeat(k)}`;
+    const event = { $dr: 'id', n: 7, value: { kind: 'x' } };
+    const call = (n, entry, args, extra = {}) => ({ n, input: { kind: 'call', entry, args, now: 0, ...extra }, effects: [] });
+    // Step 3 is held (step 4 came together with it), so its use of object 7 is delivered with step 4.
+    const kase = { steps: [call(1, 'label', [text(0)]), call(2, 'label', [text(5)]), call(3, 'share', [event]), call(4, 'share', [event], { together: true }), call(5, 'label', [text(0)])] };
+    const plan = kase.steps.map(() => []);
+    plan.entry = [];
+    const requests = caseRequests(kase, plan);
+    const sent = requests.list.map((request) => request.message());
+    assert.deepEqual(sent.map((message) => message.strings?.map((entry) => (typeof entry === 'string' ? entry.length : entry))), [[1100], [{ $dr: 'ext', base: 0, add: 'bbbbb' }], undefined, undefined, undefined]);
+    assert.deepEqual(sent.map((message) => message.forget ?? null), [null, { strings: [1] }, null, { ids: [7] }, { strings: [0] }]);
+    assert.equal(sent[2].hold, true);
+    assert.deepEqual(sent.map((message) => message.input.args[0]), [{ $dr: 'slice', s: 0 }, { $dr: 'slice', s: 1 }, event, event, { $dr: 'slice', s: 0 }]);
+    // What a halt leaves unsent goes with the end.
+    assert.deepEqual(requests.forgetAfter(1), { strings: [0], ids: [7] });
+    assert.equal(requests.forgetAfter(4), null);
   });
 
   test('an interrupted tool stops the processes it started and removes its run root (SIGINT, SIGTERM, SIGHUP)', async (t) => {

@@ -1,6 +1,6 @@
 #!/usr/bin/env node
 // The client conformance harness's Rust engine as WebAssembly (docs/TESTING.md, "The client engine as WebAssembly"):
-// the same engine protocol 5 as packages/native/target/release/client-engine-runner, answered by
+// the same engine protocol 6 as packages/native/target/release/client-engine-runner, answered by
 // devryan-client-engine-runner compiled for wasm32-unknown-unknown (`build.mjs --conformance`) and run by this
 // JavaScript engine. With it the harness judges the engine as the browser would run it:
 //

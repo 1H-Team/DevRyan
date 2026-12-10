@@ -203,7 +203,7 @@ export const REPLAYER_PLANTS = Object.freeze([
   { name: 'review-effect-args-not-compared', origin: 'C0d review', file: RC, anchor: '        const keys = Object.keys(l.effects[at]);\n        const otherKeys = Object.keys(r.effects[at]);\n', replacement: "        const keys = Object.keys(l.effects[at]).filter((key) => key !== 'args');\n        const otherKeys = Object.keys(r.effects[at]).filter((key) => key !== 'args');\n", fails: 'compare' },
   { name: 'review-after-not-compared', origin: 'C0d review', file: RC, anchor: "['returns', 'result'], ['throws', 'result'], ['after', 'after'], ['changes', 'change-set'],", replacement: "['returns', 'result'], ['throws', 'result'], ['changes', 'change-set'],", fails: 'compare' },
   { name: 'review-outside-not-compared', origin: 'C0d review', file: RC, anchor: '  if ((replayed.outside ?? []).length) {', replacement: '  if (false) {', fails: 'compare' },
-  { name: 'review-engine-made-objects-not-bound', origin: 'C0d review', file: ET, anchor: '      if (!kase.bound.has(request.n)) kase.bound.set(request.n, found);\n', replacement: '', fails: 'closure' },
+  { name: 'review-engine-made-objects-not-bound', origin: 'C0d review', file: ET, anchor: '      if (!kase.bound.has(request.n) && !kase.forgotten.has(request.n)) kase.bound.set(request.n, found);\n', replacement: '', fails: 'closure' },
   { name: 'review-quiescence-one-microtask', origin: 'C0d review', file: ET, anchor: '      await new RealPromise((resolve) => { realSetImmediate(resolve); });\n      rounds += 1;\n      quiet = activity === before ? quiet + 1 : 0;', replacement: '      await null;\n      rounds += 1;\n      quiet = activity === before ? quiet + 1 : 0;', fails: 'closure' },
   { name: 'review-unrecordable-counted-reproduced', origin: 'C0d review', file: RP, anchor: "(verdict.judge ? null : verdict.outcome === 'unrecordable' ? 'unrecordable' :", replacement: "(verdict.judge ? null : verdict.outcome === 'unrecordable' ? 'reproduced' :", fails: 'closure' },
   { name: 'review-port-answer-from-last-call', origin: 'C0d review', file: ET, anchor: '    if (next && matches(next)) { step.envNext += 1; return next; }\n', replacement: '    if (next && matches(next)) { step.envNext += 1; return items.findLast(matches) ?? next; }\n', fails: 'closure' },
@@ -236,7 +236,7 @@ export const REPLAYER_PLANTS = Object.freeze([
   { name: 'c0e-state-changes-not-compared', origin: 'C0e', file: RC, anchor: "['state', 'state'], ['stateChanges', 'state-changes']]", replacement: "['state', 'state']]", fails: 'toy-mutants:toy-store-mutates-in-place' },
   { name: 'c0e-entry-state-not-compared', origin: 'C0e', file: RC, anchor: '  if (recordedEntry !== null && recordedEntry !== undefined) {', replacement: '  if (false) {', fails: 'compare' },
   { name: 'c0e-end-state-not-compared', origin: 'C0e', file: RC, anchor: '  if (recordedEnd !== null && recordedEnd !== undefined) {', replacement: '  if (false) {', fails: 'compare' },
-  { name: 'c0e-never-seeded', origin: 'C0e', file: RP, anchor: "        const seedIt = mode === 'isolated' || endedWith === null || !(loadState !== undefined && endedWith === loadState ? sameLoadState(loadState, start) : sameContent(endedWith, start));", replacement: '        const seedIt = false;', fails: 'closure' },
+  { name: 'c0e-never-seeded', origin: 'C0e', file: RP, anchor: "        && (mode === 'isolated' || endedWith === null || !(loadState !== undefined && endedWith === loadState ? sameLoadState(loadState, kase.entry.state) : sameContent(endedWith, kase.entry.state)));", replacement: '        && false;', fails: 'closure' },
   { name: 'c0e-unknown-timer-not-refused', origin: 'C0e', file: ET, anchor: '    if (!timer || timer.cleared || (!timer.repeat && timer.fired > 0)) {', replacement: '    if (false) {', fails: 'protocol' },
   { name: 'c0e-unknown-settle-not-refused', origin: 'C0e', file: ET, anchor: '    if (!settle || input.port === undefined) {', replacement: '    if (false) {', fails: 'protocol' },
   { name: 'c0e-timer-ids-not-paired', origin: 'C0e', file: RC, anchor: '          if (paired) { if (!names[paired](e[key], a[key]))', replacement: '          if (paired) { if (false)', fails: 'compare' },
@@ -250,7 +250,7 @@ export const REPLAYER_PLANTS = Object.freeze([
   // changed; each fails a part of the self-test and, named by `check`, the check that reports it.
   { name: 'c0e-review-compare-timer-delay-ignored', origin: 'C0e review', file: RC, anchor: "          if (JSON.stringify(e[key]) !== JSON.stringify(a[key])) add('effects',", replacement: "          if (key === 'delay') continue;\n          if (JSON.stringify(e[key]) !== JSON.stringify(a[key])) add('effects',", fails: 'compare', check: 'compare-timer-delay' },
   { name: 'c0e-review-compare-extra-trailing-notify-ignored', origin: 'C0e review', file: RC, anchor: '    const actualNames = actualEffects.map(describeEffect);', replacement: "    const actualNames = (() => { const n = actualEffects.map(describeEffect); const c = (list) => list.filter((x) => x.startsWith('notify')).length; return n.length > expectedNames.length && c(n) > c(expectedNames) && n.slice(0, expectedNames.length).join() === expectedNames.join() ? expectedNames : n; })();", fails: 'compare', check: 'compare-extra-notify' },
-  { name: 'c0e-review-replay-firing-one-step-early', origin: 'C0e review', file: RP, anchor: '      for (const [index, step] of kase.steps.entries()) {\n        if (step.input.during !== undefined) continue;', replacement: "      for (const [index, step] of (() => { const e = [...kase.steps.entries()]; const t = e.findIndex(([, s], i) => i > 0 && s.input.kind === 'timer'); if (t > 0) [e[t - 1], e[t]] = [e[t], e[t - 1]]; return e; })()) {\n        if (step.input.during !== undefined) continue;", fails: 'closure', check: 'input/value' },
+  { name: 'c0e-review-replay-firing-one-step-early', origin: 'C0e review', file: RP, anchor: '  const top = kase.steps.map((step, index) => index).filter((index) => kase.steps[index].input.during === undefined);', replacement: "  const top = (() => { const e = kase.steps.map((step, index) => index).filter((index) => kase.steps[index].input.during === undefined); const t = e.findIndex((i, at) => at > 0 && kase.steps[i].input.kind === 'timer'); if (t > 0) [e[t - 1], e[t]] = [e[t], e[t - 1]]; return e; })();", fails: 'closure', check: 'input/value' },
   { name: 'c0e-review-replay-late-flag-not-sent', origin: 'C0e review', file: RP, anchor: '...(step.late ? { late: true } : {})', replacement: '...({})', fails: 'closure', check: 'end-state' },
   { name: 'c0e-review-replay-unrecordable-counted-reproduced', origin: 'C0e review', file: RP, anchor: "(verdict.judge ? null : verdict.outcome === 'unrecordable' ? 'unrecordable' :", replacement: "(verdict.judge ? null : verdict.outcome === 'unrecordable' ? 'reproduced' :", fails: 'closure', check: 'pinned' },
   { name: 'c0e-review-engine-omits-return-position', origin: 'C0e review', file: ET, anchor: '      if (record.returnedAt !== undefined) shape.returnedAt = record.returnedAt;', replacement: '', fails: 'closure', check: 'return-position' },
@@ -267,7 +267,7 @@ export const REPLAYER_PLANTS = Object.freeze([
   { name: 'c0e-review-recorder-handed-store-move-ignored', origin: 'C0e review', file: 'recorder.mjs', anchor: '    noteTouched(family, store);\n  })));', replacement: '  })));', fails: 'closure', check: 'handed-out-touched' },
   { name: 'c0e-review-recorder-passthrough-move-ignored', origin: 'C0e review', file: 'recorder.mjs', anchor: "  const moved = () => { if (stateText(family) !== watched) noteMoved(family, { kind: 'passthrough', case: kase }); };", replacement: '  const moved = () => {};', fails: 'closure', check: 'state-moved' },
   { name: 'c0e-review-codec-set-order-reversed', origin: 'C0e review', file: 'codec.mjs', anchor: "      return { kind: 'set', values, className: constructorName(item) };", replacement: "      return { kind: 'set', values: values.reverse(), className: constructorName(item) };", fails: 'closure', check: 'after/value' },
-  { name: 'c0e-review-replay-file-order-seeds-only-after-unjudged', origin: 'C0e review', file: RP, anchor: "        const seedIt = mode === 'isolated' || endedWith === null || !(loadState !== undefined && endedWith === loadState ? sameLoadState(loadState, start) : sameContent(endedWith, start));", replacement: "        const seedIt = mode === 'isolated' || endedWith === null;", fails: 'closure', check: 'entry-state/value' },
+  { name: 'c0e-review-replay-file-order-seeds-only-after-unjudged', origin: 'C0e review', file: RP, anchor: "        && (mode === 'isolated' || endedWith === null || !(loadState !== undefined && endedWith === loadState ? sameLoadState(loadState, kase.entry.state) : sameContent(endedWith, kase.entry.state)));", replacement: "        && (mode === 'isolated' || endedWith === null);", fails: 'closure', check: 'entry-state/value' },
   { name: 'c0e-review-compare-state-changes-order-ignored', origin: 'C0e review', file: RC, anchor: "['state', 'state'], ['stateChanges', 'state-changes']]", replacement: "['state', 'state']]", fails: 'compare', check: 'compare-state-changes' },
   // Package C0f: the transport paths of the engine and the replayer, on the transport toys of the corpus.
   { name: 'c0f-engine-globals-from-nowhere', origin: 'C0f', file: ET, anchor: "    const item = take('read', 'globalThis', name);\n", replacement: "    if (name !== 'never') return undefined;\n    const item = take('read', 'globalThis', name);\n", fails: 'closure', check: 'effects/missing' },
@@ -314,6 +314,10 @@ export const REPLAYER_PLANTS = Object.freeze([
   { name: 'c16b-engine-not-sent', origin: 'C16b', file: RP, anchor: "{ op: 'open', unit: id, family: container.family, plants, engine: container.header.engine, ", replacement: "{ op: 'open', unit: id, family: container.family, plants, ", fails: 'closure', check: 'the engine opened the unit as null' },
   { name: 'c16b-engineless-container-planned', origin: 'C16b', file: RP, anchor: "    if (!ENGINES.includes(header.engine)) { problems.push(", replacement: "    if (false) { problems.push(", fails: 'judge', check: 'engine-missing-refused' },
   { name: 'c16b-ts-engine-takes-any-engine', origin: 'C16b', file: ET, anchor: "    if (engine !== null && engine !== 'javascriptcore') throw ", replacement: "    if (false) throw ", fails: 'protocol', check: 'protocol-open-v8-refused' },
+  // Package X6b-h (protocol 6): a forget list dropped, a forget one request early, a prefix string of the wrong base.
+  { name: 'x6bh-forget-dropped', origin: 'X6b-h', file: RP, anchor: '  for (const [n, at] of lastUse.ids) forget[at].ids.push(n);\n', replacement: '', fails: 'protocol', check: 'protocol-forget-complete' },
+  { name: 'x6bh-forget-one-request-early', origin: 'X6b-h', file: RP, anchor: '  for (const [index, at] of lastUse.strings) forget[at].strings.push(index);', replacement: '  for (const [index, at] of lastUse.strings) forget[Math.max(0, at - 1)].strings.push(index);', fails: 'protocol', check: 'protocol-forget-at-last-use' },
+  { name: 'x6bh-prefix-base-wrong', origin: 'X6b-h', file: EN, anchor: "{ $dr: 'ext', base, add: table[index].slice(table[base].length) }", replacement: "{ $dr: 'ext', base: Math.max(0, base - 1), add: table[index].slice(table[base].length) }", fails: 'protocol', check: 'protocol-prefix-whole' },
   { name: 'c16b-immediate-passes-waiting-answer', origin: 'C16b', file: ET, anchor: "          if (before && !before.opened && before.waiting) { before.trailing = { member: immediate, generations: Math.max(0, immediate.given.immediate - before.given.immediate) }; return; }\n", replacement: '', fails: 'closure', check: 'an immediate answer waits behind an earlier answer' },
   { name: 'c16a-handout-named-once', origin: 'C16a', file: 'recorder.mjs', anchor: '  if (known && apply(WeakMapGet, handedIn, [known]) === owner) return known;', replacement: '  if (known) return known;', fails: 'closure', check: 'shelfForTest#1.getState names nothing' },
   // Package C16c: one port object per object the recording names at an injected position, and a port object as a leaf
@@ -867,6 +871,29 @@ export async function protocolChecks({ harnessDir, root }) {
     checks.push(['protocol-timeout-fires-once', firstFiring.halted === null && secondFiring.halted?.check === 'fired-unknown-timer' ? null : `first ${JSON.stringify(firstFiring.halted)}, second ${JSON.stringify(secondFiring.halted)}`]);
     checks.push(['protocol-fired-timer-not-pending', Array.isArray(firedEnd.replayed?.pending) && firedEnd.replayed.pending.length === 0 ? null : `pending ${JSON.stringify(firedEnd.replayed?.pending)}`]);
     await engine.request({ op: 'close', unit: 2 });
+    // Protocol 6 (package X6b-h): the replayer's requests for a case forget each string and object number at the request
+    // that delivers its last use (not one sooner, none left over) and send a streamed text as a prefix of an earlier one.
+    const { caseRequests } = await load('replay.mjs');
+    const { stringTable } = await load('engine.mjs');
+    const relay = { name: 'toy-relay', module: path.join(harnessDir, 'toy/replay/toy-relay.mjs'), entries: [], injected: [], ports: [] };
+    await engine.request({ op: 'open', unit: 3, family: relay, engine: 'javascriptcore' });
+    const text = (k) => `${'a'.repeat(1100)}${'b'.repeat(k)}`;
+    const event = { $dr: 'id', n: 7, value: { kind: 'x' } };
+    const call = (n, entry, args, extra = {}) => ({ n, input: { kind: 'call', entry, args, now: 0, ...extra }, effects: [] });
+    const streamed = [0, 5, 9];
+    const kase = { steps: [call(1, 'label', [text(0)]), call(2, 'label', [text(5)]), call(3, 'share', [event]), call(4, 'share', [event], { together: true }), call(5, 'label', [text(9)]), call(6, 'share', [event])] };
+    const plan = kase.steps.map(() => []);
+    plan.entry = [];
+    await engine.request({ op: 'case', unit: 3 });
+    const answers = [];
+    for (const request of caseRequests(kase, plan).list) answers.push(await engine.request({ op: 'step', unit: 3, step: request.message() }));
+    const planned = await engine.request({ op: 'end', unit: 3 });
+    await engine.request({ op: 'close', unit: 3 });
+    checks.push(['protocol-forget-at-last-use', answers.every((answer) => answer.ok && answer.halted === null) && !planned.replayed?.halt ? null : `answers ${JSON.stringify(answers.map((answer) => answer.error ?? answer.halted)).slice(0, 300)}`]);
+    const table = stringTable(planned.replayed?.strings ?? []);
+    const labels = (planned.replayed?.steps ?? []).filter((step, index) => kase.steps[index].input.entry === 'label').map((step) => table[step.returns?.text?.s]);
+    checks.push(['protocol-prefix-whole', JSON.stringify(labels) === JSON.stringify(streamed.map(text)) ? null : `the labels came back ${JSON.stringify(labels.map((label) => label?.length))}`]);
+    checks.push(['protocol-forget-complete', planned.replayed?.held?.strings === 0 && planned.replayed?.held?.ids === 0 ? null : `the case ended holding ${JSON.stringify(planned.replayed?.held)}`]);
   } catch (error) {
     checks.push(['protocol-engine', String(error?.message ?? error)]);
   } finally {

@@ -5,7 +5,9 @@
 // that the replayer, its comparison and its outcomes stay as they are and only
 // the engine process changes (replay.mjs `--engine=` points it at another one).
 //
-// PROTOCOL 5 (package C0g fix round: one ordered sequence of effects per
+// PROTOCOL 6 (package X6b-h: `forget` lists and prefix strings, so a case
+// costs what it holds live, not every value it ever named; 5, package C0g
+// fix round, was one ordered sequence of effects per
 // group, positions instead of per-step effect lists, binds by group position;
 // 4 was transports and inputs placed in their microtask drain, 3 calls,
 // timers, promise answers and state, 2 synchronous calls only). One engine
@@ -54,7 +56,7 @@
 //       numbering and halt state. `between` lists what the unit noted while no
 //       case was open since its previous case ended (an effect, an uncaught
 //       error): the replayer charges it to that previous case (check `outside`).
-//   {id, op:"seed", unit, state, bind?, strings?} -> {id, ok, seeded}
+//   {id, op:"seed", unit, state, bind?, strings?, forget?} -> {id, ok, seeded}
 //       Before a stateful case's first step: brings the family's state to the
 //       recorded `state` tree (its `const` containers in place, its `let`
 //       bindings assigned, the store's state replaced with its actions kept),
@@ -63,7 +65,7 @@
 //       before was not judged, or code no step holds moved it). The entry state
 //       the engine then holds is reported (`entry`) and compared.
 //   {id, op:"step", unit, step}                 -> {id, ok, halted}
-//       `step` is {input, env, bind, during?, late?, hold?, entryBind?, strings?}.
+//       `step` is {input, env, bind, during?, late?, hold?, entryBind?, strings?, forget?}.
 //       `input` is one of: {kind:"call"|"new"|"get", entry, args, now} (an
 //       export of the module; `<store>.<action>`, `<store>.setState`,
 //       `<store>.subscribe`; or engine code a step handed the test,
@@ -149,10 +151,13 @@
 //       module's). Steps are numbered in the recording's order, a step's
 //       nested inputs right after it. `entryBind` binds the entry
 //       state. `strings` (optional) are long strings added to the case's
-//       string table (below), in order.
+//       string table (below), in order. `forget` (protocol 6, optional, on a
+//       `seed` and on a step sent without `hold`) is {strings?, ids?}: the
+//       string-table indices and the recording's object numbers no later
+//       request of the case names (below).
 //   {id, op:"end", unit}                        -> {id, ok, replayed}
 //       Closes the case: `replayed` is {steps, groups, entry?, end?, pending,
-//       halt, outside, bindFailures, strings?} with every value slot of the
+//       halt, outside, bindFailures, strings?, held} with every value slot of the
 //       case written in one identity scope (codec emitSlots). GROUPS (protocol
 //       5): a group starts at every input delivered once the engine ran out
 //       (a top-level step that came neither `together` with the held one
@@ -182,21 +187,41 @@
 //       no step of the case was open, charged to the case (an effect, an
 //       uncaught error from a job the case scheduled); before answering, the
 //       engine waits (bounded) for the jobs the case scheduled with
-//       setImmediate or queueMicrotask.
+//       setImmediate or queueMicrotask. `held` (protocol 6) is {strings, ids}:
+//       how many string-table entries and bound object numbers (n >= 1) the
+//       case still held when it ended, after every forget; the replayer
+//       requires both 0 (check `forget-complete`).
 //   {id, op:"close", unit, force?}              -> {id, ok, between}
 //       `force` stops the unit at once (its engine did not answer in time).
 //   {id, op:"stop"}                             -> {id, ok}, then the process exits.
 //
 // String tables. A string of 1,024 or more UTF-16 units may be sent once per
 // case and stand in a tree as {"$dr":"slice","s":k}: in requests, strings[k] is
-// the k-th string the case's requests added (`step.strings`, `seed.strings`);
-// in an `end` answer, `replayed.strings[k]`. No codec tree has an own "$dr"
+// the k-th string the case's requests added (`step.strings`, `seed.strings`;
+// protocol 6: an entry may be a prefix string, and an entry may be forgotten);
+// in an `end` answer, `replayed.strings[k]` (protocol 6: a prefix string, as
+// in requests, made whole in order). No codec tree has an own "$dr"
 // member unescaped, so the node is never a value. Strings are JSON strings: a
 // lone surrogate is a `\uD800`-style escape, which a reader that is not
 // JavaScript must accept and keep as one UTF-16 unit (see ENGINE_ACCIDENTS). A
 // line never holds a raw U+2028 or U+2029 (both are written as escapes,
 // `protocolLine`), so a reader that ends lines there too reads one message per
 // line; an engine must write its answers the same way.
+//
+// Forget lists and prefix strings (protocol 6). The replayer computes both from
+// the recording alone (decision OD1: never from what an engine did). A request's
+// `strings` entry is a string, or {"$dr":"ext","base":k,"add":"..."}: the
+// string table's entry k followed by `add` (a streamed text that extends one
+// the table holds costs its suffix); the engine makes the full string when the
+// entry arrives. A request's `forget` names what no later request of the case
+// names, the base of a later `ext` included: each name is forgotten once, on
+// the request whose delivery is its last use (a held step's names on the step
+// that delivers it). The engine drops a forgotten entry or number once it has
+// answered the request; an index stays an index (the table never shifts). A
+// later request that names a forgotten string is refused (`ok: false`), and a
+// tree that names a forgotten object number halts the step `rebuild`: either
+// is an inconclusive case, never a pass. A bind of a forgotten number binds
+// nothing.
 //
 // A failure is {id, ok:false, error}; a unit whose engine died answers every
 // later request so, with `lost: true`.
@@ -270,7 +295,7 @@ import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { spawnTracked } from './children.mjs';
 
-export const PROTOCOL = 5;
+export const PROTOCOL = 6;
 const HERE = path.dirname(fileURLToPath(import.meta.url));
 const SCRIPTS = path.resolve(HERE, '..');
 /** From this length (UTF-16 units) a string may travel once per case in a string table (see above). */
@@ -330,12 +355,13 @@ export function shareStrings(node, table, known = new Map(table.map((text, index
   return visit(node);
 }
 
-/** A tree with its string-table references put back (the inverse of shareStrings); an index out of the table throws. */
+/** A tree with its string-table references put back (the inverse of shareStrings); an index out of the table, or forgotten, throws. */
 export function expandStrings(node, table) {
   if (node === null || typeof node !== 'object') return node;
   if (Array.isArray(node)) return node.map((item) => expandStrings(item, table));
   if (node.$dr === 'slice' && Object.keys(node).length === 2 && Number.isInteger(node.s)) {
     if (node.s < 0 || node.s >= table.length) throw new Error(`a tree referred to string ${node.s} of a table of ${table.length}`);
+    if (typeof table[node.s] !== 'string') throw new Error(`a tree referred to string ${node.s}, which the case forgot`);
     return table[node.s];
   }
   const out = {};
@@ -344,6 +370,86 @@ export function expandStrings(node, table) {
     else out[key] = expandStrings(node[key], table);
   }
   return out;
+}
+
+/** Whether a `strings` entry is a prefix string, {"$dr":"ext","base":k,"add":"..."} (protocol 6). */
+const isExt = (entry) => entry !== null && typeof entry === 'object' && !Array.isArray(entry) && entry.$dr === 'ext' && Object.keys(entry).length === 3 && Number.isInteger(entry.base) && typeof entry.add === 'string';
+
+/**
+ * Appends a request's `strings` to a case's table: each a string, or a prefix
+ * string made whole from the entry it names (which must be held). Throws on
+ * anything else, so the request is refused.
+ */
+export function addStrings(table, entries = []) {
+  if (!Array.isArray(entries)) throw new Error('a string table that is no list');
+  for (const entry of entries) {
+    if (typeof entry === 'string') { table.push(entry); continue; }
+    if (!isExt(entry)) throw new Error('a string table entry that is neither a string nor a prefix string');
+    if (entry.base < 0 || entry.base >= table.length) throw new Error(`a prefix string named string ${entry.base} of a table of ${table.length}`);
+    if (typeof table[entry.base] !== 'string') throw new Error(`a prefix string named string ${entry.base}, which the case forgot`);
+    table.push(table[entry.base] + entry.add);
+  }
+}
+
+/** A string table made from its entries (an `end` answer's `strings`, or a case's requests'): prefix strings made whole. */
+export function stringTable(entries = []) {
+  const table = [];
+  addStrings(table, entries);
+  return table;
+}
+
+// How many of the newest entries a string is tried against as the prefix it extends (requests and answers alike).
+export const PREFIX_CANDIDATES = 8;
+
+/** The base a table's entry `index` is sent as a prefix string of: the longest of the PREFIX_CANDIDATES entries before it that it starts with, or undefined. */
+export function prefixBase(table, index) {
+  const text = table[index];
+  let base;
+  for (let back = index - 1; back >= Math.max(0, index - PREFIX_CANDIDATES); back -= 1) {
+    if (typeof table[back] === 'string' && (base === undefined || table[back].length > table[base].length) && text.startsWith(table[back])) base = back;
+  }
+  return base;
+}
+
+/** A whole string table as entries, each string that extends one of the newest before it as a prefix string (an engine's `end` answer). */
+export function prefixEntries(table) {
+  const bases = new Map();
+  for (let index = 0; index < table.length; index += 1) { const base = prefixBase(table, index); if (base !== undefined) bases.set(index, base); }
+  return tableEntries(table, 0, table.length, bases);
+}
+
+/** The `strings` member of a request: the table's entries from `from` on, each as a prefix string when `bases` names its base. */
+export function tableEntries(table, from, to, bases) {
+  const out = [];
+  for (let index = from; index < to; index += 1) {
+    const base = bases.get(index);
+    out.push(base === undefined ? table[index] : { $dr: 'ext', base, add: table[index].slice(table[base].length) });
+  }
+  return out;
+}
+
+/** A request's `forget` applied to a case's string table (its entries dropped, the indices kept) and its bound objects (`bound`: a Map, `forgotten`: a Set). */
+export function applyForget(forget, table, bound, forgotten) {
+  if (forget === undefined) return;
+  if (forget === null || typeof forget !== 'object') throw new Error('a forget list that is no object');
+  for (const index of forget.strings ?? []) {
+    if (!Number.isInteger(index) || index < 0 || index >= table.length) throw new Error(`a forget list named string ${index} of a table of ${table.length}`);
+    table[index] = undefined;
+  }
+  for (const n of forget.ids ?? []) {
+    if (!Number.isInteger(n)) throw new Error('a forget list named an object number that is no integer');
+    bound.delete(n);
+    forgotten.add(n);
+  }
+}
+
+/** What a case still holds when it ends (`held`): table entries not forgotten, bound recorded numbers (n >= 1). */
+export function heldOf(table, bound) {
+  let strings = 0;
+  for (const text of table) if (typeof text === 'string') strings += 1;
+  let ids = 0;
+  for (const n of bound.keys()) if (n >= 1) ids += 1;
+  return { strings, ids };
 }
 
 /** The command that runs the TypeScript engine under the test isolation guard (`cwd` decides how Bun resolves the product's path aliases). */

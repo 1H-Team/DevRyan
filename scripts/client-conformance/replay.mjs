@@ -34,7 +34,7 @@ import { availableParallelism } from 'node:os';
 import path from 'node:path';
 import { pathToFileURL } from 'node:url';
 import { ENGINES, readContainer, VALUE_REF } from './container.mjs';
-import { expandStrings, openEngine, PROTOCOL, shareStrings, typescriptEngine } from './engine.mjs';
+import { expandStrings, openEngine, prefixBase, PROTOCOL, shareStrings, stringTable, tableEntries, typescriptEngine } from './engine.mjs';
 import { checkManifest, readManifestText, recordedFamilies } from './manifest.mjs';
 import { importPortName, loadPortMap } from './port-map.mjs';
 import { createScratch, EXIT, HARNESS_DIR, parseOptions, recordOnce, REPOSITORY_ROOT, stopOnInterrupt, TOY_EXPECTED } from './record.mjs';
@@ -352,56 +352,40 @@ async function runUnit(engine, unit, plants, results, notes, compare = compareCl
       if (!begun.ok) throw new Error(begun.error);
       charge(begun.between, 'after the case ended');
       previous = item;
-      const table = [];
       // A stateful family's case starts from its recorded entry state: seeded alone, and in file order where the
       // recording says the state moved since the case before ended (a case not delivered, code no step holds).
-      if (isStatefulFamily(container.family) && kase.entry?.state) {
-        const start = kase.entry.state;
-        // In file order the first case is seeded too: what the module's load and the code before the first case (an
-        // engine module no family maps, setting the guard's executor while it loads) left is recorded, not rebuilt.
-        const seedIt = mode === 'isolated' || endedWith === null || !(loadState !== undefined && endedWith === loadState ? sameLoadState(loadState, start) : sameContent(endedWith, start));
-        if (seedIt) {
-          const before = table.length;
-          const state = shareStrings(start, table);
-          const seeded = await engine.request({ op: 'seed', unit: id, state, bind: plan.entry, ...(table.length > before ? { strings: table.slice(before) } : {}) }, { what: label('the seed') });
-          if (!seeded.ok) throw new Error(seeded.error);
-        }
-      }
+      // In file order the first case is seeded too: what the module's load and the code before the first case (an
+      // engine module no family maps, setting the guard's executor while it loads) left is recorded, not rebuilt.
+      const seedIt = isStatefulFamily(container.family) && kase.entry?.state
+        && (mode === 'isolated' || endedWith === null || !(loadState !== undefined && endedWith === loadState ? sameLoadState(loadState, kase.entry.state) : sameContent(endedWith, kase.entry.state)));
       // Only a judged case's end is where the engine's own history stands; after any other the next case is seeded.
       endedWith = item.verdict.judge ? (kase.end?.state ?? null) : null;
-      // One step's message: its input, the answers of its effects, the bind plan, and the inputs the test made inside
-      // its port calls (`during`), which travel with it and are delivered inside those calls. Protocol 5: a top-level
-      // step's env answers its effects and those of the inputs nested in it, in the order they were made (its part of
-      // its group's answers); a nested input's own env is empty.
-      const layout = caseLayout(kase.steps);
-      const stepMessage = (index) => {
-        const step = kase.steps[index];
-        const given = { kind: step.input.kind, entry: step.input.entry, args: step.input.args, now: step.input.now };
-        // `together` and `immediate` (recording 8) say how the input arrived; the engine delivers by them and echoes neither.
-        for (const key of ['id', 'port', 'call', 'outcome', 'together', 'immediate', 'seeded']) if (step.input[key] !== undefined) given[key] = step.input[key];
-        if (Object.prototype.hasOwnProperty.call(step.input, 'value')) given.value = step.input.value;
-        if (Object.prototype.hasOwnProperty.call(step.input, 'target')) given.target = step.input.target;
-        const during = [];
-        kase.steps.forEach((inner, at) => { if (at > index && inner.input.during === step.n && inner.input.duringCall !== undefined) during.push({ call: inner.input.duringCall, step: stepMessage(at) }); });
-        const env = step.input.during === undefined ? envOf({ effects: stepSequence(layout, index) }) : [];
-        return { input: shareStrings(given, table), env: shareStrings(env, table), bind: plan[index], ...(during.length ? { during } : {}) };
-      };
-      const holds = groupHolds(kase.steps);
-      for (const [index, step] of kase.steps.entries()) {
-        if (step.input.during !== undefined) continue;
-        const before = table.length;
-        const body = stepMessage(index);
-        // The next input arrived together with this one, or an immediate answer to a call this step or one held before
-        // it makes comes later (recording 8): the engine holds this one and delivers the group at once.
-        const hold = holds.has(index);
-        const message = { op: 'step', unit: id, step: { ...body, ...(index === 0 ? { entryBind: plan.entry } : {}), ...(step.late ? { late: true } : {}), ...(hold ? { hold: true } : {}), ...(table.length > before ? { strings: table.slice(before) } : {}) } };
-        const answer = await engine.request(message, { what: label(`step ${index + 1} (recorded ${step.n})`) });
+      // Protocol 6: the case's requests, their string tables, prefix strings and forget lists, planned from the
+      // recording alone before the first request goes.
+      const requests = caseRequests(kase, plan, { seed: seedIt ? kase.entry.state : null });
+      let sent = -1;
+      for (const request of requests.list) {
+        if (request.seed) {
+          const seeded = await engine.request({ op: 'seed', unit: id, ...request.message() }, { what: label('the seed') });
+          if (!seeded.ok) throw new Error(seeded.error);
+          sent = request.at;
+          continue;
+        }
+        const message = { op: 'step', unit: id, step: request.message() };
+        const answer = await engine.request(message, { what: label(`step ${request.index + 1} (recorded ${kase.steps[request.index].n})`) });
         if (!answer.ok) throw new Error(answer.error);
-        if (answer.halted) break;
+        if (answer.halted) { sent = request.at; break; }
+        sent = request.at;
       }
-      const ended = await engine.request({ op: 'end', unit: id }, { what: label('the end') });
+      // What the requests a halt left unsent would have forgotten goes with the end, so the case still ends holding nothing.
+      const rest = requests.forgetAfter(sent);
+      const ended = await engine.request({ op: 'end', unit: id, ...(rest ? { forget: rest } : {}) }, { what: label('the end') });
       if (!ended.ok) throw new Error(ended.error);
       const replayed = readReplayed(ended.replayed, kase);
+      // Protocol 6: every name the case's requests gave was forgotten by the last request that names it, so the engine
+      // holds nothing when the case ends; anything held is a forget list that missed a name (check `forget-complete`).
+      const held = ended.replayed?.held;
+      if (!(held && held.strings === 0 && held.ids === 0)) throw new Error(`forget-complete: the case ended holding ${JSON.stringify(held ?? null)} (strings, object numbers) that no forget list named`);
       if (!item.verdict.judge) { if (replayed.outside.length) notes.push(`${where}: ${kase.id}, not judged, made ${JSON.stringify(replayed.outside.map((entry) => entry.what)).slice(0, 300)} while no step was open`); continue; }
       const { differences, stepsCompared, freedoms } = compare(kase, replayed, { unordered: container.family.unordered, family: container.family.name });
       const halt = replayed.halt;
@@ -425,6 +409,110 @@ async function runUnit(engine, unit, plants, results, notes, compare = compareCl
   if (!lost) charge(closed?.between, 'after the case ended');
 }
 
+/** The string-table indices and object numbers a request names: `{"$dr":"slice"}` and `{"$dr":"id"}` nodes, the `n` of its binds. */
+function namesOf(node, strings, ids) {
+  if (node === null || typeof node !== 'object') return;
+  if (Array.isArray(node)) { for (const item of node) namesOf(item, strings, ids); return; }
+  if (node.$dr === 'slice' && Number.isInteger(node.s)) strings.add(node.s);
+  else if (node.$dr === 'id' && Number.isInteger(node.n)) ids.add(node.n);
+  for (const key of Object.keys(node)) namesOf(node[key], strings, ids);
+}
+const bindNames = (binds, ids) => { for (const request of binds ?? []) if (Number.isInteger(request?.n)) ids.add(request.n); };
+
+/**
+ * The requests of one case (protocol 6), planned from the recording alone:
+ * the seed (when `seed` is a state tree) and every top-level step, each with
+ * the long strings it adds to the case's table (a string that extends one of
+ * the newest entries as a prefix string), and the names no later request
+ * names as its `forget`. A held step's names are used when the step that
+ * delivers it comes, so they are forgotten there. Returns `{ list, forgetAfter }`:
+ * `list` in order, each `{ at, seed?, index?, message() }`; `forgetAfter(at)`
+ * the union of the forget lists of the requests after `at` (sent with the end
+ * when a halt left them unsent), or null.
+ */
+export function caseRequests(kase, plan, { seed = null } = {}) {
+  const layout = caseLayout(kase.steps);
+  const holds = groupHolds(kase.steps);
+  const table = [];
+  const known = new Map();
+  const bases = new Map();
+  // One step's message: its input, the answers of its effects, the bind plan, and the inputs the test made inside
+  // its port calls (`during`), which travel with it and are delivered inside those calls. Protocol 5: a top-level
+  // step's env answers its effects and those of the inputs nested in it, in the order they were made (its part of
+  // its group's answers); a nested input's own env is empty.
+  const stepMessage = (index) => {
+    const step = kase.steps[index];
+    const given = { kind: step.input.kind, entry: step.input.entry, args: step.input.args, now: step.input.now };
+    // `together` and `immediate` (recording 8) say how the input arrived; the engine delivers by them and echoes neither.
+    for (const key of ['id', 'port', 'call', 'outcome', 'together', 'immediate', 'seeded']) if (step.input[key] !== undefined) given[key] = step.input[key];
+    if (Object.prototype.hasOwnProperty.call(step.input, 'value')) given.value = step.input.value;
+    if (Object.prototype.hasOwnProperty.call(step.input, 'target')) given.target = step.input.target;
+    const during = [];
+    kase.steps.forEach((inner, at) => { if (at > index && inner.input.during === step.n && inner.input.duringCall !== undefined) during.push({ call: inner.input.duringCall, step: stepMessage(at) }); });
+    const env = step.input.during === undefined ? envOf({ effects: stepSequence(layout, index) }) : [];
+    return { input: shareStrings(given, table, known), env: shareStrings(env, table, known), bind: plan[index], ...(during.length ? { during } : {}) };
+  };
+  const top = kase.steps.map((step, index) => index).filter((index) => kase.steps[index].input.during === undefined);
+  const list = [];
+  if (seed !== null) list.push({ seed: true, build: () => ({ state: shareStrings(seed, table, known), bind: plan.entry }) });
+  for (const index of top) {
+    const step = kase.steps[index];
+    const hold = holds.has(index);
+    list.push({ index, hold, build: () => ({ ...stepMessage(index), ...(index === 0 ? { entryBind: plan.entry } : {}), ...(step.late ? { late: true } : {}), ...(hold ? { hold: true } : {}) }) });
+  }
+  // The first pass builds every message once to number its strings and learn its names, then drops it: messages are
+  // built again, one at a time, when they are sent.
+  const lastUse = { strings: new Map(), ids: new Map() };
+  const added = [];
+  let deliveredAt = list.length - 1;
+  const deliverer = new Array(list.length);
+  for (let at = list.length - 1; at >= 0; at -= 1) { if (!list[at].hold) deliveredAt = at; deliverer[at] = deliveredAt; }
+  list.forEach((request, at) => {
+    const before = table.length;
+    const message = request.build();
+    for (let index = before; index < table.length; index += 1) {
+      // The longest of the newest entries that the string starts with (a streamed text's version before it).
+      const base = prefixBase(table, index);
+      if (base !== undefined) bases.set(index, base);
+    }
+    added.push([before, table.length]);
+    const strings = new Set();
+    const ids = new Set();
+    namesOf(message.input ?? message.state, strings, ids);
+    namesOf(message.env, strings, ids);
+    namesOf(message.during, strings, ids);
+    bindNames(message.bind, ids);
+    bindNames(message.entryBind, ids);
+    for (const step of (function* nested(items) { for (const item of items ?? []) { yield item.step; yield* nested(item.step.during); } })(message.during)) bindNames(step.bind, ids);
+    for (let index = before; index < table.length; index += 1) { strings.add(index); if (bases.has(index)) lastUse.strings.set(bases.get(index), Math.max(lastUse.strings.get(bases.get(index)) ?? -1, deliverer[at])); }
+    for (const index of strings) lastUse.strings.set(index, Math.max(lastUse.strings.get(index) ?? -1, deliverer[at]));
+    for (const n of ids) lastUse.ids.set(n, Math.max(lastUse.ids.get(n) ?? -1, deliverer[at]));
+  });
+  const forget = list.map(() => ({ strings: [], ids: [] }));
+  for (const [index, at] of lastUse.strings) forget[at].strings.push(index);
+  for (const [n, at] of lastUse.ids) forget[at].ids.push(n);
+  const forgetOf = (at) => {
+    const { strings, ids } = forget[at];
+    return strings.length || ids.length ? { ...(strings.length ? { strings: strings.sort((a, b) => a - b) } : {}), ...(ids.length ? { ids: ids.sort((a, b) => a - b) } : {}) } : null;
+  };
+  return {
+    list: list.map((request, at) => ({
+      at, ...(request.seed ? { seed: true } : { index: request.index }),
+      message: () => {
+        const [from, to] = added[at];
+        const out = forgetOf(at);
+        return { ...request.build(), ...(to > from ? { strings: tableEntries(table, from, to, bases) } : {}), ...(out ? { forget: out } : {}) };
+      },
+    })),
+    forgetAfter: (sent) => {
+      const strings = [];
+      const ids = [];
+      for (let at = sent + 1; at < list.length; at += 1) { strings.push(...forget[at].strings); ids.push(...forget[at].ids); }
+      return strings.length || ids.length ? { ...(strings.length ? { strings: strings.sort((a, b) => a - b) } : {}), ...(ids.length ? { ids: ids.sort((a, b) => a - b) } : {}) } : null;
+    },
+  };
+}
+
 /**
  * What an engine's `end` answered, in the shape the comparison reads: its
  * strings put back, and every member a careless engine might leave out
@@ -435,7 +523,8 @@ async function runUnit(engine, unit, plants, results, notes, compare = compareCl
  */
 function readReplayed(replayed, kase) {
   const given = replayed !== null && typeof replayed === 'object' ? replayed : {};
-  const strings = Array.isArray(given.strings) ? given.strings : [];
+  // Protocol 6: prefix strings made whole (JavaScript keeps a concatenation as a reference to its parts).
+  const strings = Array.isArray(given.strings) ? stringTable(given.strings) : [];
   const steps = Array.isArray(given.steps) ? expandStrings(given.steps, strings).filter((step) => step !== null && typeof step === 'object').map((step) => ({ ...step, input: step.input ?? {} })) : [];
   const groups = Array.isArray(given.groups) ? expandStrings(given.groups, strings).map((group) => ({ effects: Array.isArray(group?.effects) ? group.effects : [] })) : [];
   const halt = given.halt && typeof given.halt === 'object' ? { ...given.halt, step: Number.isInteger(given.halt.step) ? (kase.steps[given.halt.step - 1]?.n ?? given.halt.step) : given.halt.step } : null;

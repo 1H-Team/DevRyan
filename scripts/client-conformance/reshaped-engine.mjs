@@ -22,7 +22,7 @@
 // the group) stops the TypeScript engine with it.
 import { spawn } from 'node:child_process';
 import { createInterface } from 'node:readline';
-import { expandStrings, protocolLine, typescriptEngine } from './engine.mjs';
+import { addStrings, expandStrings, protocolLine, stringTable, typescriptEngine } from './engine.mjs';
 import { plantedAnswer, stepsOfMessage } from './reshape.mjs';
 
 const given = process.argv[2] ?? 'reshaped';
@@ -62,7 +62,7 @@ createInterface({ input: child.stdout }).on('line', (line) => {
   if (request?.op === 'end' && message.ok && message.replayed) {
     const kase = cases.get(request.unit) ?? { steps: [], nows: [], strings: [] };
     cases.delete(request.unit);
-    const strings = Array.isArray(message.replayed.strings) ? message.replayed.strings : [];
+    const strings = Array.isArray(message.replayed.strings) ? stringTable(message.replayed.strings) : [];
     const { strings: _strings, ...rest } = message.replayed;
     const replayed = expandStrings(rest, strings);
     const context = { steps: kase.steps.map((step) => ({ ...step, env: expandStrings(step.env, kase.strings) })), nows: kase.nows };
@@ -82,11 +82,11 @@ for await (const line of createInterface({ input: process.stdin })) {
   if (halfRefusing !== null && message.op === 'open' && refuseHalf(message.family?.name)) { write({ id: message.id, ok: false, notPorted: true, error: `planted (${halfRefusing}): this unit of ${message.family?.name} refused` }); continue; }
   asked.set(message.id, { op: message.op, unit: message.unit });
   if (message.op === 'case') cases.set(message.unit, { steps: [], nows: [], strings: [] });
-  if (message.op === 'seed') cases.get(message.unit)?.strings.push(...(message.strings ?? []));
+  if (message.op === 'seed' && cases.has(message.unit)) addStrings(cases.get(message.unit).strings, message.strings);
   if (message.op === 'step') {
     const kase = cases.get(message.unit);
     if (kase) {
-      kase.strings.push(...(message.step.strings ?? []));
+      addStrings(kase.strings, message.step.strings);
       kase.steps.push(...stepsOfMessage(message.step));
       const nowsOf = (step) => [step?.input?.now, ...(Array.isArray(step?.during) ? step.during.flatMap((item) => nowsOf(item.step)) : [])];
       kase.nows.push(...nowsOf(message.step));

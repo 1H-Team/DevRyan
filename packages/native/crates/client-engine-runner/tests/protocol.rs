@@ -23,15 +23,15 @@ fn answer(line: &str) -> Json {
 const OPEN_STATUS: &str = r#"{"id":2,"op":"open","unit":1,"family":{"name":"tool-status","module":"/x/toolStatus.ts","state":null,"entries":[],"injected":[],"injectedNames":[],"wrapAnswers":["fetch"],"ports":[],"unordered":[]},"plants":[]}"#;
 
 #[test]
-fn hello_names_protocol_5_and_the_families_it_implements() {
+fn hello_names_protocol_6_and_the_families_it_implements() {
     let lines = run(&[
-        r#"{"id":1,"op":"hello","protocol":5}"#,
+        r#"{"id":1,"op":"hello","protocol":6}"#,
         r#"{"id":2,"op":"stop"}"#,
-        r#"{"id":3,"op":"hello","protocol":5}"#,
+        r#"{"id":3,"op":"hello","protocol":6}"#,
     ]);
     assert_eq!(lines.len(), 2, "nothing is answered after stop");
     let hello = answer(&lines[0]);
-    assert_eq!(hello.get("protocol"), Some(&Json::Number(5.0)));
+    assert_eq!(hello.get("protocol"), Some(&Json::Number(6.0)));
     let families = hello.get("families").and_then(Json::as_array).expect("families");
     assert!(families.contains(&Json::str("tool-status")) && families.contains(&Json::str("optimistic")));
     assert!(families.contains(&Json::str("reducer")));
@@ -77,7 +77,7 @@ fn open_takes_the_recording_s_engine_names_it_back_and_refuses_an_unknown_one() 
             .replace(r#","plants":[]}"#, &format!(r#","plants":[]{engine}}}"#))
     };
     let lines = run(&[
-        r#"{"id":1,"op":"hello","protocol":5}"#,
+        r#"{"id":1,"op":"hello","protocol":6}"#,
         &with(1, r#","engine":"javascriptcore""#),
         &with(2, r#","engine":"v8""#),
         &with(3, ""),
@@ -171,8 +171,9 @@ fn held_calls_together_make_one_group_and_the_end_writes_one_identity_scope() {
     assert_eq!(lines[3], r#"{"id":5,"ok":true,"halted":null}"#);
     let steps = r#"[{"n":1,"input":{"kind":"call","entry":"normalizeToolStatus","now":1700000001000,"args":[{"$dr":"id","n":1,"value":{"status":"running"}}]},"group":1,"openedAt":0,"returnedAt":0,"returns":{"$dr":"undefined"},"after":[{"$dr":"id","n":1,"value":{"status":"running"}}]},{"n":2,"input":{"kind":"call","entry":"normalizeToolStatus","now":1700000001000,"args":[" In_Pro-gress\u2028"]},"group":1,"openedAt":0,"returnedAt":0,"returns":"inprogress","after":[" In_Pro-gress\u2028"]},{"n":3,"input":{"kind":"call","entry":"getToolLifecycleState","now":1700000002000,"args":[{"$dr":"id","n":1,"value":{"status":"running","time":{"$dr":"id","n":2,"value":{"start":5,"end":{"$dr":"number","value":"-0"}}}}}]},"group":2,"openedAt":0,"returnedAt":0,"returns":{"status":"running","start":5,"end":{"$dr":"undefined"},"hasStarted":true,"hasEnded":false,"isStatusActive":true,"isStatusFinal":false,"isInFlight":true,"isFinalized":false},"after":[{"$dr":"id","n":1,"value":{"status":"running","time":{"$dr":"id","n":2,"value":{"start":5,"end":{"$dr":"number","value":"-0"}}}}}]}]"#;
     let expected = format!(
-        r#"{{"id":7,"ok":true,"replayed":{{"steps":{steps},"groups":[{{"effects":[]}},{{"effects":[]}}],"pending":[],"strings":[],"halt":null,"outside":[],"bindFailures":[],"flags":[]}}}}"#
+        r#"{{"id":7,"ok":true,"replayed":{{"steps":{steps},"groups":[{{"effects":[]}},{{"effects":[]}}],"pending":[],"strings":[],"halt":null,"outside":[],"bindFailures":[],"flags":[],"held":{{"strings":0,"ids":1}}}}}}"#
     );
+    // No forget list named object 1, so the end counts it held (protocol 6).
     assert_eq!(lines[5], expected);
     assert_eq!(lines[6], r#"{"id":8,"ok":true,"between":[]}"#);
 }
@@ -273,6 +274,69 @@ fn long_strings_come_and_go_through_the_string_tables() {
 }
 
 #[test]
+fn prefix_strings_and_forget_lists_cost_what_the_case_still_names() {
+    let long: String = "AB".repeat(600);
+    let slice = |s: usize| format!(r#"{{"$dr":"slice","s":{s}}}"#);
+    let step = |id: u32, s: usize, extra: &str| {
+        format!(
+            r#"{{"id":{id},"op":"step","unit":1,"step":{{"input":{{"kind":"call","entry":"normalizeToolStatus","args":[{}],"now":1}},"env":[],"bind":[]{extra}}}}}"#,
+            slice(s)
+        )
+    };
+    // A prefix string is its base followed by its suffix; both entries are forgotten after the step that last names them.
+    let first = step(3, 0, &format!(r#","strings":["{long}"]"#));
+    let second = step(4, 1, r#","strings":[{"$dr":"ext","base":0,"add":"CD"}],"forget":{"strings":[0,1]}"#);
+    let lines = run(&[
+        OPEN_STATUS,
+        r#"{"id":2,"op":"case","unit":1}"#,
+        &first,
+        &second,
+        r#"{"id":5,"op":"end","unit":1}"#,
+    ]);
+    let replayed = answer(&lines[4]);
+    let replayed = replayed.get("replayed").unwrap();
+    assert_eq!(
+        replayed.get("held"),
+        Some(&Json::object(vec![("strings", Json::Number(0.0)), ("ids", Json::Number(0.0))]))
+    );
+    // The answer's own table sends the second step's argument as a prefix string of the first's.
+    let strings = replayed.get("strings").and_then(Json::as_array).unwrap();
+    assert_eq!(strings[0], Json::str(&long));
+    assert_eq!(
+        strings[2],
+        Json::object(vec![("$dr", Json::str("ext")), ("base", Json::Number(0.0)), ("add", Json::str("CD"))])
+    );
+    // A forgotten entry named again, or a prefix string of one, is refused; a forget list naming no entry is refused.
+    let again = step(6, 1, "");
+    let lines = run(&[OPEN_STATUS, r#"{"id":2,"op":"case","unit":1}"#, &first, &second, &again]);
+    assert!(answer(&lines[4]).text("error").unwrap().contains("string 1, which the case forgot"));
+    let grown = step(6, 2, r#","strings":[{"$dr":"ext","base":0,"add":"EF"}]"#);
+    let lines = run(&[OPEN_STATUS, r#"{"id":2,"op":"case","unit":1}"#, &first, &second, &grown]);
+    assert!(answer(&lines[4]).text("error").unwrap().contains("string 0, which the case forgot"));
+    let stray = step(4, 0, r#","forget":{"strings":[9]}"#);
+    let lines = run(&[OPEN_STATUS, r#"{"id":2,"op":"case","unit":1}"#, &first, &stray]);
+    assert!(answer(&lines[3]).text("error").unwrap().contains("named string"));
+    // What a case still holds when it ends is counted: an entry no forget list named.
+    let lines = run(&[OPEN_STATUS, r#"{"id":2,"op":"case","unit":1}"#, &first, r#"{"id":5,"op":"end","unit":1}"#]);
+    let held = answer(&lines[3]);
+    assert_eq!(
+        held.get("replayed").unwrap().get("held"),
+        Some(&Json::object(vec![("strings", Json::Number(1.0)), ("ids", Json::Number(0.0))]))
+    );
+    let lines = run(&[
+        OPEN_STATUS,
+        r#"{"id":2,"op":"case","unit":1}"#,
+        &first,
+        r#"{"id":5,"op":"end","unit":1,"forget":{"strings":[0]}}"#,
+    ]);
+    let held = answer(&lines[3]);
+    assert_eq!(
+        held.get("replayed").unwrap().get("held"),
+        Some(&Json::object(vec![("strings", Json::Number(0.0)), ("ids", Json::Number(0.0))]))
+    );
+}
+
+#[test]
 fn an_engine_written_error_keeps_its_class_and_writes_this_engine_s_own_text() {
     let open = r#"{"id":1,"op":"open","unit":1,"family":{"name":"session-diff-stats","entries":[],"injected":[],"ports":[]}}"#;
     let step = r#"{"id":3,"op":"step","unit":1,"step":{"input":{"kind":"call","entry":"getScopedMessageDiffTotals","args":[{"diffs":[null]}],"now":1},"env":[],"bind":[]}}"#;
@@ -289,7 +353,7 @@ fn an_engine_written_error_keeps_its_class_and_writes_this_engine_s_own_text() {
 
 #[test]
 fn a_line_that_is_no_json_is_answered_with_an_error_and_the_runner_goes_on() {
-    let lines = run(&["{not json", r#"{"id":2,"op":"hello","protocol":5}"#, r#"{"id":3,"op":"frobnicate"}"#]);
+    let lines = run(&["{not json", r#"{"id":2,"op":"hello","protocol":6}"#, r#"{"id":3,"op":"frobnicate"}"#]);
     assert!(answer(&lines[0]).text("error").unwrap().starts_with("not JSON"));
     assert_eq!(answer(&lines[1]).get("ok"), Some(&Json::Bool(true)));
     assert!(answer(&lines[2]).text("error").unwrap().contains("unknown request frobnicate"));
@@ -1655,7 +1719,7 @@ fn recovery_case(nested: &str, nested_bind: &str, after: &str) -> Vec<String> {
 
 #[test]
 fn an_input_nested_in_a_port_call_is_delivered_inside_it_as_a_step_numbered_after_its_own_in_the_same_group() {
-    let lines = recovery_case("createClaudeCatalogRecovery#1.check", "[]", r#"{"id":7,"op":"hello","protocol":5}"#);
+    let lines = recovery_case("createClaudeCatalogRecovery#1.check", "[]", r#"{"id":7,"op":"hello","protocol":6}"#);
     let lines: Vec<&str> = lines.iter().map(String::as_str).collect();
     let lines = run(&lines);
     for line in &lines[2..7] {
@@ -1740,7 +1804,7 @@ fn a_nested_input_s_binds_of_effect_slots_name_the_group_s_effects() {
 
 #[test]
 fn a_nested_input_that_needs_the_unit_halts_the_case_unplaced() {
-    let lines = recovery_case("createClaudeCatalogRecovery", "[]", r#"{"id":7,"op":"hello","protocol":5}"#);
+    let lines = recovery_case("createClaudeCatalogRecovery", "[]", r#"{"id":7,"op":"hello","protocol":6}"#);
     let lines: Vec<&str> = lines.iter().map(String::as_str).collect();
     let lines = run(&lines);
     let replayed = replayed_of(&lines[8]);

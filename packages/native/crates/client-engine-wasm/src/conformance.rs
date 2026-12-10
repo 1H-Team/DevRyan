@@ -1,4 +1,4 @@
-//! The conformance runner's protocol (engine protocol 5, `devryan-client-engine-runner`) through this module, built
+//! The conformance runner's protocol (engine protocol 6, `devryan-client-engine-runner`) through this module, built
 //! with the `conformance` feature only: `scripts/client-engine-wasm/runner.mjs` feeds it the harness's request lines,
 //! so `rust-runner.mjs --runner=` judges the engine as compiled for wasm32 and run by V8 on the same recording as the
 //! native runner.

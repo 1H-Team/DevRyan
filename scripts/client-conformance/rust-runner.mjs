@@ -66,10 +66,10 @@ export function listPlants(runner) {
 
 /** The families the runner implements, as its `hello` answer names them. */
 export function implementedFamilies(runner) {
-  const asked = spawnSync(runner, [], { input: '{"id":1,"op":"hello","protocol":5}\n{"id":2,"op":"stop"}\n', encoding: 'utf8', timeout: LIST_DEADLINE_MS, killSignal: 'SIGKILL' });
+  const asked = spawnSync(runner, [], { input: '{"id":1,"op":"hello","protocol":6}\n{"id":2,"op":"stop"}\n', encoding: 'utf8', timeout: LIST_DEADLINE_MS, killSignal: 'SIGKILL' });
   if (asked.error || asked.status !== 0) throw new Error(`the Rust runner did not answer hello (${asked.error?.message ?? `exit ${asked.status ?? asked.signal}`})`);
   const hello = JSON.parse(asked.stdout.split('\n')[0]);
-  if (!hello.ok || hello.protocol !== 5 || !Array.isArray(hello.families)) throw new Error(`the Rust runner's hello is not protocol 5 with its families: ${asked.stdout.split('\n')[0]}`);
+  if (!hello.ok || hello.protocol !== 6 || !Array.isArray(hello.families)) throw new Error(`the Rust runner's hello is not protocol 6 with its families: ${asked.stdout.split('\n')[0]}`);
   return hello.families;
 }
 

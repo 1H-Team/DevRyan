@@ -1,5 +1,5 @@
 //! The Rust engine process of the client conformance harness (package C0i):
-//! engine protocol 5 (scripts/client-conformance/engine.mjs) over stdin and
+//! engine protocol 6 (scripts/client-conformance/engine.mjs) over stdin and
 //! stdout, running the families of `devryan-client-engine`. The harness
 //! starts it with `candidate.mjs --engine=<this binary>` and judges what it
 //! answers; it never sees a recording, only the requests. **Nothing in the

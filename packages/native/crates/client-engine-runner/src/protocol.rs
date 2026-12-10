@@ -1,17 +1,21 @@
-//! Engine protocol 5 (scripts/client-conformance/engine.mjs; docs/TESTING.md,
+//! Engine protocol 6 (scripts/client-conformance/engine.mjs; docs/TESTING.md,
 //! "What package C0i's runner must implement"), for the families
 //! `devryan-client-engine` implements. One request per line in, one answer
 //! per line out, each with its request's `id`.
 //!
-//! What it implements: `hello` (protocol 5, and the families it runs),
+//! What it implements: `hello` (protocol 6, and the families it runs),
 //! `open` (a family it implements, checked against the port map's
 //! descriptor; any other is refused as not ported, `notPorted: true`),
 //! `case`, `step` (held deliveries, `together` members, groups cut as the
 //! checklist says, each step's `group`, `openedAt` and `returnedAt`, the
 //! group's one effect list, binds of the step's own slots, the arguments
 //! after the call and a draft's change set), `end` (every value slot of the
-//! case in one identity scope, long strings in a string table), `close` and
-//! `stop`. A family is called with a context (`devryan_client_engine::ctx`):
+//! case in one identity scope, long strings in a string table, and `held`), `close` and
+//! `stop`. Protocol 6 (package X6b-h): a request's `strings` may hold prefix
+//! strings (made whole as they arrive), and a seed, a step and the end may carry
+//! `forget`: the string-table entries and object numbers no later request
+//! names, dropped once the request is answered; a forgotten entry named again
+//! is refused, a forgotten number named again halts the step `rebuild`. A family is called with a context (`devryan_client_engine::ctx`):
 //! its port calls and draws are effects of the group, in the order made,
 //! answered from the group's one env list (the concatenation of its
 //! top-level steps' envs; the next item of that kind and name, a port the
@@ -114,10 +118,10 @@ use devryan_client_engine::plant;
 use devryan_client_engine::promise;
 use devryan_client_engine::toys::TOYS;
 
-use crate::codec::{Part, Snapshot, at_path, changed_paths, emit_slots, identity_paths, paths_value, rebuild, snapshot};
+use crate::codec::{Binds, Part, RebuildError, Snapshot, at_path, changed_paths, emit_slots, identity_paths, paths_value, rebuild, snapshot};
 use crate::json::Json;
 
-pub const PROTOCOL: f64 = 5.0;
+pub const PROTOCOL: f64 = 6.0;
 /// From this length (UTF-16 units) a string travels once per case in a string table (engine.mjs LONG_STRING).
 const LONG_STRING: usize = 1024;
 
@@ -301,9 +305,58 @@ struct Group {
     timer_sets: usize,
 }
 
+/// The case's objects by the recording's number, and the numbers a forget list named (protocol 6): a forgotten
+/// number is never bound again, and a tree that names it halts its step `rebuild`.
+#[derive(Default)]
+struct Bound {
+    objects: HashMap<i64, Obj>,
+    forgotten: HashSet<i64>,
+}
+
+impl Bound {
+    /// Binds `n` to `made` unless it is bound already or was forgotten.
+    fn bind(&mut self, n: i64, made: &Obj) {
+        if !self.forgotten.contains(&n) {
+            self.objects.entry(n).or_insert_with(|| made.clone());
+        }
+    }
+
+    /// Binds `n` to `made` in place of what it held (a seed bringing a container in place), unless it was forgotten.
+    fn insert(&mut self, n: i64, made: Obj) {
+        if !self.forgotten.contains(&n) {
+            self.objects.insert(n, made);
+        }
+    }
+
+    fn forget(&mut self, n: i64) {
+        self.objects.remove(&n);
+        self.forgotten.insert(n);
+    }
+
+    /// The recording's numbers (n >= 1) still bound; a seed's own numbers for module bindings are below 1.
+    fn held(&self) -> usize {
+        self.objects.keys().filter(|n| **n >= 1).count()
+    }
+}
+
+impl Binds for Bound {
+    fn known(&self, n: i64) -> Option<Obj> {
+        self.objects.get(&n).cloned()
+    }
+
+    fn make(&mut self, n: i64, made: &Obj) -> Result<(), RebuildError> {
+        if self.forgotten.contains(&n) {
+            return Err(RebuildError(format!("object {n} was forgotten before this request named it")));
+        }
+        self.objects.insert(n, made.clone());
+        Ok(())
+    }
+}
+
 struct Case {
-    bound: HashMap<i64, Obj>,
-    strings: Vec<Str>,
+    bound: Bound,
+    /// The case's string table (protocol 6: an entry a forget list named is `None`; indices never shift).
+    strings: Vec<Option<Str>>,
     records: Vec<Record>,
     held: Vec<usize>,
     groups: Vec<Group>,
@@ -435,7 +488,7 @@ impl Runner {
                     "case" => self.open_case(id),
                     "seed" => self.seed(id, request),
                     "step" => self.step(id, request.get("step").unwrap_or(&Json::Null)),
-                    "end" => self.end(id),
+                    "end" => self.end(id, request),
                     _ => {
                         self.units.remove(&id);
                         Answer::Ok(vec![("between", Json::Array(Vec::new()))])
@@ -688,7 +741,7 @@ impl Runner {
             return fail("a case is open: end it first");
         }
         unit.case = Some(Case {
-            bound: HashMap::new(),
+            bound: Bound::default(),
             strings: Vec::new(),
             records: Vec::new(),
             held: Vec::new(),
@@ -739,26 +792,32 @@ impl Runner {
         if !case.records.is_empty() || case.entry.is_some() {
             return fail("a case is seeded before its first step");
         }
-        for text in request.get("strings").and_then(Json::as_array).unwrap_or_default() {
-            match text {
-                Json::String(text) => case.strings.push(text.clone()),
-                _ => return fail("a string table entry that is no string"),
-            }
+        if let Err(error) = add_strings(&mut case.strings, request.get("strings")) {
+            return fail(error);
         }
         let tree = match expand(request.get("state").unwrap_or(&Json::Null), &case.strings) {
             Ok(tree) => tree,
             Err(error) => return fail(error),
         };
-        if let Err(detail) = seed_state(case, store, &tree) {
-            case.halt = Some(Halt {
-                step: None,
-                check: "rebuild",
-                detail: format!("the recorded entry state could not be seeded: {detail}"),
-            });
-            return Answer::Ok(vec![("seeded", Json::Bool(false))]);
+        let seeded = match seed_state(case, store, &tree) {
+            Ok(()) => {
+                take_entry(case, store, request.get("bind").and_then(Json::as_array).unwrap_or_default());
+                true
+            }
+            Err(detail) => {
+                case.halt = Some(Halt {
+                    step: None,
+                    check: "rebuild",
+                    detail: format!("the recorded entry state could not be seeded: {detail}"),
+                });
+                false
+            }
+        };
+        // Protocol 6: what no later request names is dropped once the request is answered.
+        if let Err(error) = apply_forget(case, request.get("forget")) {
+            return fail(error);
         }
-        take_entry(case, store, request.get("bind").and_then(Json::as_array).unwrap_or_default());
-        Answer::Ok(vec![("seeded", Json::Bool(true))])
+        Answer::Ok(vec![("seeded", Json::Bool(seeded))])
     }
 
     fn step(&mut self, id: i64, message: &Json) -> Answer {
@@ -784,8 +843,13 @@ impl Runner {
             wraps,
             data,
         };
+        // A step after a halt is not run, but its strings keep the table's numbering and its forget list is applied.
         if let Some(halt) = &case.halt {
-            return Answer::Ok(vec![("halted", halt.json()), ("skipped", Json::Bool(true))]);
+            let halted = halt.json();
+            if let Err(error) = add_strings(&mut case.strings, message.get("strings")).and_then(|()| apply_forget(case, message.get("forget"))) {
+                return fail(error);
+            }
+            return Answer::Ok(vec![("halted", halted), ("skipped", Json::Bool(true))]);
         }
         // A stateful family's entry state is taken when the first input comes (after a seed, if any); an input that
         // came after the test ended (`late`) finds the end state where the test left it.
@@ -801,11 +865,8 @@ impl Runner {
         if message.get("late").is_some_and(Json::is_true) && case.pending_at_end.is_none() {
             case.pending_at_end = Some(pending_timers(case));
         }
-        for text in message.get("strings").and_then(Json::as_array).unwrap_or_default() {
-            match text {
-                Json::String(text) => case.strings.push(text.clone()),
-                _ => return fail("a string table entry that is no string"),
-            }
+        if let Err(error) = add_strings(&mut case.strings, message.get("strings")) {
+            return fail(error);
         }
         let given = match expand(message.get("input").unwrap_or(&Json::Null), &case.strings) {
             Ok(given) => given,
@@ -940,12 +1001,24 @@ impl Runner {
         }
         case.after_quiet.clear();
         case.current = None;
+        // Protocol 6: what no later request names is dropped once the delivery ran to quiescence.
+        if let Err(error) = apply_forget(case, message.get("forget")) {
+            return fail(error);
+        }
         Answer::Ok(vec![("halted", case.halt.as_ref().map_or(Json::Null, Halt::json))])
     }
 
-    fn end(&mut self, id: i64) -> Answer {
+    fn end(&mut self, id: i64, request: &Json) -> Answer {
         let Some(unit) = self.units.get_mut(&id) else { return fail("no unit") };
         let Some(mut case) = unit.case.take() else { return fail("no case is open") };
+        // Protocol 6: what the requests a halt left unsent would have forgotten.
+        if let Err(error) = apply_forget(&mut case, request.get("forget")) {
+            return fail(error);
+        }
+        let held = Json::object(vec![
+            ("strings", Json::Number(case.strings.iter().filter(|text| text.is_some()).count() as f64)),
+            ("ids", Json::Number(case.bound.held() as f64)),
+        ]);
         unit.handles = std::mem::take(&mut case.handles);
         unit.primitive_handles = std::mem::take(&mut case.primitive_handles);
         if case.pending_at_end.is_none() {
@@ -1163,11 +1236,12 @@ impl Runner {
             .collect();
         members.extend([
             ("pending", Json::Array(pending)),
-            ("strings", Json::Array(table.into_iter().map(Json::String).collect())),
+            ("strings", Json::Array(prefix_entries(&table))),
             ("halt", case.halt.as_ref().map_or(Json::Null, Halt::json)),
             ("outside", Json::Array(case.outside)),
             ("bindFailures", Json::Array(case.bind_failures)),
             ("flags", Json::Array(Vec::new())),
+            ("held", held),
         ]);
         Answer::Ok(vec![("replayed", Json::object(members))])
     }
@@ -1707,7 +1781,7 @@ impl CaseHost<'_, '_> {
         let key = item.integer("call").unwrap_or(i64::from(self.case.port_calls));
         self.case.deferred.insert(key, (raw, answer));
         if let Some(n) = named {
-            self.case.bound.entry(n).or_insert_with(|| made.clone());
+            self.case.bound.bind(n, &made);
         }
         if let Some(member) = self.case.immediates.remove(&key) {
             let count = self.case.records[member].given.integer("immediate").unwrap_or(0);
@@ -1748,11 +1822,8 @@ impl CaseHost<'_, '_> {
             .collect();
         for item in items {
             let step = item.get("step").cloned().unwrap_or(Json::Null);
-            for text in step.get("strings").and_then(Json::as_array).unwrap_or_default() {
-                match text {
-                    Json::String(text) => self.case.strings.push(text.clone()),
-                    _ => return Err(self.halt("rebuild", "a string table entry that is no string".into())),
-                }
+            if let Err(error) = add_strings(&mut self.case.strings, step.get("strings")) {
+                return Err(self.halt("rebuild", error));
             }
             let given = match expand(step.get("input").unwrap_or(&Json::Null), &self.case.strings) {
                 Ok(given) => given,
@@ -3317,7 +3388,7 @@ fn seed_state(case: &mut Case, store: &mut dyn StoreInstance, tree: &Json) -> Re
         }
     }
     // The store's actions (and its action groups' actions, one level down) are the live ones the module made.
-    fn prebind(node: &Json, live: &Value, depth: u32, bound: &mut HashMap<i64, Obj>) {
+    fn prebind(node: &Json, live: &Value, depth: u32, bound: &mut Bound) {
         let fields = if node.is_tag("id") { node.get("value") } else { Some(node) };
         let Some(Json::Object(fields)) = fields.filter(|fields| matches!(fields, Json::Object(_)) && fields.get("$dr").is_none()) else {
             return;
@@ -3694,7 +3765,7 @@ fn bind_slot(case: &mut Case, n: Option<u32>, slot: &str, live: &Value, bind: &[
                     continue;
                 }
                 if let Some(number) = request.integer("n") {
-                    case.bound.entry(number).or_insert(found);
+                    case.bound.bind(number, &found);
                 }
             }
             _ => {
@@ -3715,17 +3786,73 @@ fn bind_slot(case: &mut Case, n: Option<u32>, slot: &str, live: &Value, bind: &[
     }
 }
 
-/// A tree with the case's string-table references put back (`{"$dr":"slice","s":k}`).
-fn expand(node: &Json, table: &[Str]) -> Result<Json, String> {
+/// Appends a request's `strings` to the case's table (protocol 6): each a string, or a prefix string
+/// `{"$dr":"ext","base":k,"add":"..."}` made whole from the held entry k followed by `add`.
+fn add_strings(table: &mut Vec<Option<Str>>, entries: Option<&Json>) -> Result<(), String> {
+    let Some(entries) = entries else { return Ok(()) };
+    let Some(entries) = entries.as_array() else {
+        return Err("a string table that is no list".into());
+    };
+    for entry in entries {
+        match entry {
+            Json::String(text) => table.push(Some(text.clone())),
+            Json::Object(members) if entry.is_tag("ext") && members.len() == 3 => {
+                let base = entry.integer("base").ok_or("a prefix string without its base")?;
+                let Some(Json::String(add)) = entry.get("add") else {
+                    return Err("a prefix string without its suffix".into());
+                };
+                let Some(held) = usize::try_from(base).ok().and_then(|at| table.get(at)) else {
+                    return Err(format!("a prefix string named string {base} of a table of {}", table.len()));
+                };
+                let Some(held) = held else {
+                    return Err(format!("a prefix string named string {base}, which the case forgot"));
+                };
+                let mut whole = Vec::with_capacity(held.len() + add.len());
+                whole.extend_from_slice(held);
+                whole.extend_from_slice(add);
+                table.push(Some(whole.into()));
+            }
+            _ => return Err("a string table entry that is neither a string nor a prefix string".into()),
+        }
+    }
+    Ok(())
+}
+
+/// A request's `forget` (protocol 6): the string-table entries and the recording's object numbers no later request
+/// of the case names, dropped (an index stays an index; a number is never bound again).
+fn apply_forget(case: &mut Case, forget: Option<&Json>) -> Result<(), String> {
+    let Some(forget) = forget else { return Ok(()) };
+    if !matches!(forget, Json::Object(_)) {
+        return Err("a forget list that is no object".into());
+    }
+    for index in forget.get("strings").and_then(Json::as_array).unwrap_or_default() {
+        let at = index.as_f64().filter(|at| at.fract() == 0.0 && *at >= 0.0).map(|at| at as usize);
+        let Some(slot) = at.and_then(|at| case.strings.get_mut(at)) else {
+            return Err(format!("a forget list named string {index:?} of a table of {}", case.strings.len()));
+        };
+        *slot = None;
+    }
+    for n in forget.get("ids").and_then(Json::as_array).unwrap_or_default() {
+        let Some(n) = n.as_f64().filter(|n| n.fract() == 0.0) else {
+            return Err("a forget list named an object number that is no integer".into());
+        };
+        case.bound.forget(n as i64);
+    }
+    Ok(())
+}
+
+/// A tree with the case's string-table references put back (`{"$dr":"slice","s":k}`); a forgotten entry is refused.
+fn expand(node: &Json, table: &[Option<Str>]) -> Result<Json, String> {
     Ok(match node {
         Json::Array(items) => Json::Array(items.iter().map(|item| expand(item, table)).collect::<Result<_, _>>()?),
         Json::Object(members) => {
             if node.is_tag("slice") && members.len() == 2 {
                 let index = node.integer("s").ok_or("a string-table reference without its index")?;
-                return table
-                    .get(usize::try_from(index).map_err(|_| "a negative string-table index")?)
-                    .map(|text| Json::String(text.clone()))
-                    .ok_or_else(|| format!("a tree referred to string {index} of a table of {}", table.len()));
+                return match table.get(usize::try_from(index).map_err(|_| "a negative string-table index")?) {
+                    Some(Some(text)) => Ok(Json::String(text.clone())),
+                    Some(None) => Err(format!("a tree referred to string {index}, which the case forgot")),
+                    None => Err(format!("a tree referred to string {index} of a table of {}", table.len())),
+                };
             }
             Json::Object(
                 members
@@ -3736,6 +3863,35 @@ fn expand(node: &Json, table: &[Str]) -> Result<Json, String> {
         }
         other => other.clone(),
     })
+}
+
+/// How many of the newest entries a string is tried against as the prefix it extends (engine.mjs PREFIX_CANDIDATES).
+const PREFIX_CANDIDATES: usize = 8;
+
+/// An answer's string table as entries (engine.mjs `prefixEntries`, protocol 6): a string that extends one of the
+/// newest entries before it is a prefix string `{"$dr":"ext","base":k,"add":"..."}` of the longest such entry.
+fn prefix_entries(table: &[Str]) -> Vec<Json> {
+    let base_of = |index: usize| {
+        let text = &table[index];
+        let mut base: Option<usize> = None;
+        for back in (index.saturating_sub(PREFIX_CANDIDATES)..index).rev() {
+            let candidate = &table[back];
+            if base.is_none_or(|base| candidate.len() > table[base].len()) && text.starts_with(candidate) {
+                base = Some(back);
+            }
+        }
+        base
+    };
+    (0..table.len())
+        .map(|index| match base_of(index) {
+            Some(base) => Json::object(vec![
+                ("$dr", Json::str("ext")),
+                ("base", Json::Number(base as f64)),
+                ("add", Json::String(table[index][table[base].len()..].into())),
+            ]),
+            None => Json::String(table[index].clone()),
+        })
+        .collect()
 }
 
 /// Long strings of a tree put in the answer's string table (engine.mjs shareStrings).

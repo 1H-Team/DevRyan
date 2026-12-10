@@ -62,15 +62,34 @@ const LEAVES: &[&str] = &[
     "unencodable",
 ];
 
+/// Where a case keeps the objects its trees name by the recording's number (`{"$dr":"id"}`): a plain map, or the
+/// runner's `protocol::Bound`, which refuses a number a forget list named (protocol 6).
+pub trait Binds {
+    /// The object bound to `n`, if any.
+    fn known(&self, n: i64) -> Option<Obj>;
+    /// Binds a new object to `n`; refused when `n` may not be bound again.
+    fn make(&mut self, n: i64, made: &Obj) -> Result<(), RebuildError>;
+}
+
+impl Binds for HashMap<i64, Obj> {
+    fn known(&self, n: i64) -> Option<Obj> {
+        self.get(&n).cloned()
+    }
+    fn make(&mut self, n: i64, made: &Obj) -> Result<(), RebuildError> {
+        self.insert(n, made.clone());
+        Ok(())
+    }
+}
+
 /// Rebuilds a tree into a value of the case: an `id` the case already holds
 /// is that object, brought in place to the content given; a new one is made
 /// and bound.
-pub fn rebuild(tree: &Json, bound: &mut HashMap<i64, Obj>) -> Result<Value, RebuildError> {
+pub fn rebuild(tree: &Json, bound: &mut dyn Binds) -> Result<Value, RebuildError> {
     let mut local: HashMap<i64, Obj> = HashMap::new();
     visit(tree, bound, &mut local)
 }
 
-fn visit(node: &Json, bound: &mut HashMap<i64, Obj>, local: &mut HashMap<i64, Obj>) -> Result<Value, RebuildError> {
+fn visit(node: &Json, bound: &mut dyn Binds, local: &mut HashMap<i64, Obj>) -> Result<Value, RebuildError> {
     Ok(match node {
         Json::Null => Value::Null,
         Json::Bool(value) => Value::Bool(*value),
@@ -92,13 +111,13 @@ fn visit(node: &Json, bound: &mut HashMap<i64, Obj>, local: &mut HashMap<i64, Ob
                 "id" => {
                     let n = node.integer("n").ok_or_else(|| RebuildError("an id without its number".into()))?;
                     let value = node.get("value").ok_or_else(|| RebuildError("an id without its value".into()))?;
-                    if let Some(known) = bound.get(&n).cloned() {
+                    if let Some(known) = bound.known(n) {
                         local.insert(n, known.clone());
                         reconcile(&known, value, bound, local)?;
                         return Ok(Value::Object(known));
                     }
                     let made = shell(value)?;
-                    bound.insert(n, made.clone());
+                    bound.make(n, &made)?;
                     local.insert(n, made.clone());
                     fill(&made, value, bound, local)?;
                     Value::Object(made)
@@ -291,7 +310,7 @@ fn is_hole(node: &Json) -> Option<i64> {
 }
 
 /// An object's members from a tree of members (an accessor is refused).
-fn members(node: &Json, bound: &mut HashMap<i64, Obj>, local: &mut HashMap<i64, Obj>) -> Result<Vec<(Str, Value)>, RebuildError> {
+fn members(node: &Json, bound: &mut dyn Binds, local: &mut HashMap<i64, Obj>) -> Result<Vec<(Str, Value)>, RebuildError> {
     let Json::Object(items) = node else {
         return refuse("members that are no object");
     };
@@ -308,7 +327,7 @@ fn members(node: &Json, bound: &mut HashMap<i64, Obj>, local: &mut HashMap<i64, 
 /// An array's index members from its items: a hole run is a count, never an allocation (the C0i review's M4a), so
 /// what this takes is bounded by the tree's own size; a length past 2^32 - 1, or a hole count that is no positive
 /// integer, is refused as the JavaScript codec cannot have written it.
-fn elements(items: &[Json], bound: &mut HashMap<i64, Obj>, local: &mut HashMap<i64, Obj>) -> Result<Elements, RebuildError> {
+fn elements(items: &[Json], bound: &mut dyn Binds, local: &mut HashMap<i64, Obj>) -> Result<Elements, RebuildError> {
     let mut out = Elements::default();
     for item in items {
         if let Some(count) = is_hole(item) {
@@ -330,7 +349,7 @@ fn elements(items: &[Json], bound: &mut HashMap<i64, Obj>, local: &mut HashMap<i
 }
 
 /// Fills a fresh shell with the node's content.
-fn fill(target: &Obj, node: &Json, bound: &mut HashMap<i64, Obj>, local: &mut HashMap<i64, Obj>) -> Result<(), RebuildError> {
+fn fill(target: &Obj, node: &Json, bound: &mut dyn Binds, local: &mut HashMap<i64, Obj>) -> Result<(), RebuildError> {
     if let Some(items) = node.as_array() {
         let made = elements(items, bound, local)?;
         if let Kind::Array { elements, .. } = &mut target.borrow_mut().kind {
@@ -447,7 +466,7 @@ fn fill(target: &Obj, node: &Json, bound: &mut HashMap<i64, Obj>, local: &mut Ha
 }
 
 /// Brings an object the case already holds to the content `node` gives it, in place (identity kept).
-fn reconcile(target: &Obj, node: &Json, bound: &mut HashMap<i64, Obj>, local: &mut HashMap<i64, Obj>) -> Result<(), RebuildError> {
+fn reconcile(target: &Obj, node: &Json, bound: &mut dyn Binds, local: &mut HashMap<i64, Obj>) -> Result<(), RebuildError> {
     let kind_matches = match (&target.borrow().kind, tag(node).as_deref()) {
         (Kind::Array { .. }, None) => node.as_array().is_some(),
         (Kind::Array { .. }, Some("array")) => true,

@@ -27,7 +27,7 @@
 // Only the harness's own code here uses the intrinsics it captured before.
 import { readFileSync } from 'node:fs';
 import { createCodecContext, decode, emitSlots, snapshot } from './codec.mjs';
-import { expandStrings, PROTOCOL, protocolLine, shareStrings } from './engine.mjs';
+import { addStrings, applyForget, expandStrings, heldOf, prefixEntries, PROTOCOL, protocolLine, shareStrings } from './engine.mjs';
 import { importPortName, rewriteDynamicImports } from './port-map.mjs';
 
 const RealDate = Date;
@@ -239,7 +239,7 @@ function workerThread() {
       if (found === null || (typeof found !== 'object' && typeof found !== 'function')) { kase.bindFailures.push({ step: at, slot, path: request.path, n: request.n, name: request.name }); continue; }
       // A name binds what a step handed the test as engine code (`<entry>#<n>`), which later steps call by that name.
       if (request.name !== undefined) { if (!kase.names.has(request.name)) kase.names.set(request.name, found); continue; }
-      if (!kase.bound.has(request.n)) kase.bound.set(request.n, found);
+      if (!kase.bound.has(request.n) && !kase.forgotten.has(request.n)) kase.bound.set(request.n, found);
     }
   }
 
@@ -458,6 +458,8 @@ function workerThread() {
       if (node.$dr === 'id') {
         const known = kase.bound.get(node.n);
         if (known !== undefined) { local.set(node.n, known); reconcile(known, node.value); return known; }
+        // Protocol 6: a number a forget list named is never made again (the replayer forgot it too early).
+        if (kase.forgotten.has(node.n)) throw new RebuildError(`object ${node.n} was forgotten before this request named it`);
         const shell = shellOf(node.value);
         kase.bound.set(node.n, shell.value);
         local.set(node.n, shell.value);
@@ -571,7 +573,7 @@ function workerThread() {
       apply(RealPromise.prototype.then, promise, [opening, opening]);
       // Keyed by the recording's name of the call (env), which the `settle` input names; else by the engine's own count.
       kase.deferred.set(item.call ?? record.call, settle);
-      if (namedPromise !== null && !kase.bound.has(namedPromise)) kase.bound.set(namedPromise, promise);
+      if (namedPromise !== null && !kase.bound.has(namedPromise) && !kase.forgotten.has(namedPromise)) kase.bound.set(namedPromise, promise);
       // An immediate answer (recording 8, C0f): its settle step came in this group, and it settles as many microtask
       // generations after the call as the recording counted, by a chain of no-op jobs started here, as the recorder's.
       const immediate = kase.immediates.get(item.call ?? record.call);
@@ -1040,7 +1042,7 @@ function workerThread() {
   function openCase() {
     if (kase) throw new Error('a case is open: end it first');
     unit.cases += 1;
-    kase = { ordinal: unit.cases, codec: createCodecContext({ names: unit.names, unwrap: (item) => engineWrapped.get(item), unifyWrapped: true }), bound: new RealMap(), names: new RealMap(), symbols: new RealMap(), steps: [], portCalls: 0, halt: null, outside: [], bindFailures: [], strings: [], jobs: 0, ended: false,
+    kase = { ordinal: unit.cases, codec: createCodecContext({ names: unit.names, unwrap: (item) => engineWrapped.get(item), unifyWrapped: true }), bound: new RealMap(), forgotten: new RealSet(), names: new RealMap(), symbols: new RealMap(), steps: [], portCalls: 0, halt: null, outside: [], bindFailures: [], strings: [], jobs: 0, ended: false,
       nextN: 1, timers: new RealMap(), timerNames: new RealMap(), timerCount: 0, deferred: new RealMap(), immediates: new RealMap(), portStubs: new RealMap(), portFunctions: new RealMap(), injectedPorts: new RealMap(), injectedStubs: new RealSet(), group: [], groups: [], slots: {} };
     return { between: takeBetween() };
   }
@@ -1049,12 +1051,15 @@ function workerThread() {
     if (!kase) throw new Error('no case is open');
     if (!stateful()) throw new Error(`${unit.family.name} has no state to seed`);
     if (kase.steps.length || kase.slots.entry !== undefined) throw new Error('a case is seeded before its first step');
-    for (const text of message.strings ?? []) kase.strings.push(text);
+    addStrings(kase.strings, message.strings);
     try { seedState(expandStrings(message.state, kase.strings)); } catch (error) {
       kase.halt = { step: null, check: 'rebuild', detail: `the recorded entry state could not be seeded: ${String(error?.message ?? error)}` };
+      applyForget(message.forget, kase.strings, kase.bound, kase.forgotten);
       return { seeded: false };
     }
     takeEntry(message.bind ?? []);
+    // Protocol 6: what no later request names is dropped once the request is answered.
+    applyForget(message.forget, kase.strings, kase.bound, kase.forgotten);
     return { seeded: true };
   }
   // The appended source that registers the family module's state bindings: read all, assign the `let` ones.
@@ -1248,7 +1253,7 @@ function workerThread() {
 
   /** A step's record from its message: the input as the engine echoes it, the env, the bind plan, nested inputs. */
   function makeRecord(message, reserved = undefined) {
-    for (const text of message.strings ?? []) kase.strings.push(text);
+    addStrings(kase.strings, message.strings);
     const given = message.input;
     const input = { ...given, args: given.args === undefined ? undefined : expandStrings(given.args, kase.strings), value: given.value === undefined ? undefined : expandStrings(given.value, kase.strings), target: given.target === undefined ? undefined : expandStrings(given.target, kase.strings) };
     const echo = { kind: input.kind, entry: input.entry, now: input.now };
@@ -1266,7 +1271,8 @@ function workerThread() {
   async function step(message) {
     if (!kase) throw new Error('no case is open');
     // The engine numbers the steps of a case itself: the replayer sends them in order and names none.
-    if (kase.halt) return { halted: kase.halt, skipped: true };
+    // A step after a halt is not run, but its strings keep the table's numbering and its forget list is applied.
+    if (kase.halt) { addStrings(kase.strings, message.step.strings); applyForget(message.step.forget, kase.strings, kase.bound, kase.forgotten); return { halted: kase.halt, skipped: true }; }
     takeEntry(message.step.entryBind ?? []);
     // The test ended before this input (it came late): the case's end state, and its pending timers, are those the test ended with.
     if (message.step.late && stateful() && kase.slots.end === undefined) kase.slots.end = snap(familyState());
@@ -1292,7 +1298,10 @@ function workerThread() {
     // The first member is delivered now; every later one once the member before it has opened: right after it when it
     // arrived together with it, else once the engine ran out (scheduleNext, from openMember).
     deliverMember(group[0]);
-    return finishStep(record);
+    const answer = await finishStep(record);
+    // Protocol 6: what no later request names is dropped once the delivery ran to quiescence.
+    applyForget(message.step.forget, kase.strings, kase.bound, kase.forgotten);
+    return answer;
   }
   // A group's binds of effect slots and timers name positions in the group (protocol 5): pooled from every step of it.
   const groupBind = (request) => request.timer !== undefined || (typeof request.slot === 'string' && request.slot.startsWith('effects.'));
@@ -1611,8 +1620,10 @@ function workerThread() {
     }
     return out;
   }
-  async function endCase() {
+  async function endCase(message = {}) {
     if (!kase) throw new Error('no case is open');
+    // Protocol 6: what the requests a halt left unsent would have forgotten.
+    applyForget(message.forget, kase.strings, kase.bound, kase.forgotten);
     await settleJobs(kase);
     kase.pendingAtEnd ??= pendingTimers();
     if (stateful() && !kase.halt) {
@@ -1663,13 +1674,13 @@ function workerThread() {
     const strings = [];
     const states = { entry: entrySlot === undefined ? undefined : tree(entrySlot), end: endSlot === undefined ? undefined : tree(endSlot) };
     const pending = pendingShapes.map((item) => ({ ...item, delay: tree(item.delay) }));
-    const replayed = { steps: shareStrings(steps, strings), groups: shareStrings(groups, strings), ...(states.entry !== undefined ? { entry: shareStrings(states.entry, strings) } : {}), ...(states.end !== undefined ? { end: shareStrings(states.end, strings) } : {}), pending, strings, halt: kase.halt, outside: kase.outside, bindFailures: kase.bindFailures, flags: [...kase.codec.flags] };
+    const replayed = { steps: shareStrings(steps, strings), groups: shareStrings(groups, strings), ...(states.entry !== undefined ? { entry: shareStrings(states.entry, strings) } : {}), ...(states.end !== undefined ? { end: shareStrings(states.end, strings) } : {}), pending, strings: prefixEntries(strings), halt: kase.halt, outside: kase.outside, bindFailures: kase.bindFailures, flags: [...kase.codec.flags], held: heldOf(kase.strings, kase.bound) };
     kase.ended = true;
     kase = null;
     return { replayed };
   }
 
-  const handlers = { open, case: openCase, seed, step, end: endCase, close: () => ({ between: takeBetween() }) };
+  const handlers = { open, case: openCase, seed, step, end: (message) => endCase(message), close: () => ({ between: takeBetween() }) };
   let queue = RealPromise.resolve();
   self.onmessage = (event) => {
     const message = event.data;

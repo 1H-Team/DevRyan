@@ -1,5 +1,5 @@
 //! `client-engine-runner [--plant=<id>] [--regex-probe] | --plants`: the Rust
-//! engine of the client conformance harness, speaking engine protocol 5 on
+//! engine of the client conformance harness, speaking engine protocol 6 on
 //! stdin and stdout (`candidate.mjs --engine=<this binary>`). `--regex-probe`
 //! answers regex probe lines instead (`regex_probe`, package C10). `--plant=<id>` turns on
 //! one planted difference of `devryan-client-engine` for the whole run;

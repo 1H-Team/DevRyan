@@ -32,7 +32,7 @@ import { pathToFileURL } from 'node:url';
 
 const [mode, directory] = process.argv.slice(2);
 const here = path.dirname(new URL(import.meta.url).pathname);
-const { expandStrings, PROTOCOL, protocolLine } = await import(pathToFileURL(path.join(here, '..', '..', 'engine.mjs')).href);
+const { addStrings, expandStrings, PROTOCOL, protocolLine } = await import(pathToFileURL(path.join(here, '..', '..', 'engine.mjs')).href);
 const { readContainer, VALUE_REF } = await import(pathToFileURL(path.join(here, '..', '..', 'container.mjs')).href);
 const { caseLayout, pendingByGroup } = await import(pathToFileURL(path.join(here, '..', '..', 'replay-compare.mjs')).href);
 
@@ -73,13 +73,13 @@ for await (const line of createInterface({ input: process.stdin })) {
   if (op === 'open') { write({ id, ok: true, exports: [], ...(message.engine ? { engine: message.engine } : {}) }); continue; }
   // The review's lookup: by the id the request names (`message.case`, which protocol 2 never sends).
   if (op === 'case') { open.set(unit, { asked: message.case, steps: [], strings: [], seeded: undefined }); write({ id, ok: true, between: [] }); continue; }
-  if (op === 'seed') { const kase = open.get(unit); for (const text of message.strings ?? []) kase.strings.push(text); kase.seeded = expandStrings(message.state, kase.strings); write({ id, ok: true, seeded: true }); continue; }
+  if (op === 'seed') { const kase = open.get(unit); addStrings(kase.strings, message.strings); kase.seeded = expandStrings(message.state, kase.strings); write({ id, ok: true, seeded: true }); continue; }
   if (op === 'step') {
     stepsSeen += 1;
     if (mode === 'hang') continue;
     if (mode === 'crash' && stepsSeen === 3) process.exit(7);
     const kase = open.get(unit);
-    for (const text of message.step.strings ?? []) kase.strings.push(text);
+    addStrings(kase.strings, message.step.strings);
     kase.steps.push({ input: expandStrings(message.step.input, kase.strings), env: expandStrings(message.step.env, kase.strings) });
     write({ id, ok: true, halted: null });
     continue;
@@ -98,7 +98,7 @@ for await (const line of createInterface({ input: process.stdin })) {
     const states = mode === 'echo' && kase.seeded !== undefined ? { entry: kase.seeded, end: kase.seeded } : looked ? Object.fromEntries(Object.entries(looked).filter(([, value]) => value !== undefined && value !== null)) : {};
     // `lookup` also answers the timers recorded as pending at the end (C0e fix round); the others report none.
     const pending = mode === 'lookup' ? (pendingById.get(kase.asked) ?? []) : [];
-    write({ id, ok: true, replayed: { ...asProtocol5(steps ?? []), ...states, pending, strings: [], halt: null, outside: [], bindFailures: [] } });
+    write({ id, ok: true, replayed: { ...asProtocol5(steps ?? []), ...states, pending, strings: [], halt: null, outside: [], bindFailures: [], held: { strings: 0, ids: 0 } } });
     continue;
   }
   if (op === 'close') { write({ id, ok: true, between: [] }); continue; }
