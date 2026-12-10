@@ -239,9 +239,11 @@ export const RECORDING_TEST_TIMEOUT_MS = 30000;
 /**
  * Runs `bun test` inside the test isolation guard; resolves with { status,
  * output, junit }. `timeoutMs` sets bun's per-test time limit (`--timeout`);
- * without it bun's default holds.
+ * without it bun's default holds. `dependencies`: the repository whose
+ * `node_modules` a client reference checkout at `root` links (the recorder
+ * names its files as that repository's, client-reference.mjs).
  */
-export function runBunTests({ files, cwd, preload = [], env = {}, junitFile, parallel, root = REPOSITORY_ROOT, timeoutMs }) {
+export function runBunTests({ files, cwd, preload = [], env = {}, junitFile, parallel, root = REPOSITORY_ROOT, timeoutMs, dependencies = null }) {
   mkdirSync(path.dirname(junitFile), { recursive: true });
   const args = [ISOLATION_GUARD, 'bun', 'test', `--parallel=${parallel ?? Math.max(1, Math.min(files.length, 4))}`, ...(timeoutMs ? [`--timeout=${timeoutMs}`] : []), '--preload', ISOLATION_PRELOAD];
   for (const file of preload) args.push('--preload', file);
@@ -250,7 +252,7 @@ export function runBunTests({ files, cwd, preload = [], env = {}, junitFile, par
     // A hosted runner's variable makes the test runner print group markers and annotations: not part of what a test prints.
     const { GITHUB_ACTIONS: _hosted, ...inherited } = process.env;
     // Tracked, in a process group of its own: an interrupted tool stops it before its run root goes (children.mjs).
-    const child = spawnTracked(process.execPath, args, { cwd, env: { ...inherited, TZ: 'UTC', LANG: 'C', LC_ALL: 'C', DEVRYAN_CONFORMANCE_BASE: root, ...env }, stdio: ['ignore', 'pipe', 'pipe'] });
+    const child = spawnTracked(process.execPath, args, { cwd, env: { ...inherited, TZ: 'UTC', LANG: 'C', LC_ALL: 'C', DEVRYAN_CONFORMANCE_BASE: root, ...(dependencies ? { DEVRYAN_CONFORMANCE_DEPENDENCIES: dependencies } : {}), ...env }, stdio: ['ignore', 'pipe', 'pipe'] });
     let output = '';
     child.stdout.on('data', (chunk) => { output += chunk; });
     child.stderr.on('data', (chunk) => { output += chunk; });
@@ -431,15 +433,15 @@ export function plainDifferences(plain, recorded) {
  * `plain` first runs the files without the recorder and makes every test whose
  * outcome differs a problem (plainDifferences); product recordings use it.
  */
-export async function recordOnce({ files, cwd = REPOSITORY_ROOT, portMap, families, workDir, recorder = path.join(HARNESS_DIR, 'recorder.mjs'), root = REPOSITORY_ROOT, layers, parallel, env = {}, plain = false, noFrame = [], timeoutMs }) {
+export async function recordOnce({ files, cwd = REPOSITORY_ROOT, portMap, families, workDir, recorder = path.join(HARNESS_DIR, 'recorder.mjs'), root = REPOSITORY_ROOT, layers, parallel, env = {}, plain = false, noFrame = [], timeoutMs, dependencies = null }) {
   const out = path.join(workDir, 'raw');
   mkdirSync(out, { recursive: true });
   const junitFile = path.join(workDir, 'junit.xml');
   const recorderEnv = { DEVRYAN_CONFORMANCE_OUT: out, ...(portMap ? { DEVRYAN_CONFORMANCE_PORT_MAP: portMap } : {}), ...(layers ? { DEVRYAN_CONFORMANCE_LAYERS: layers } : {}), ...(noFrame.length ? { DEVRYAN_CONFORMANCE_NO_FRAME: noFrame.join(',') } : {}), ...env };
   const expectedFiles = discoverTestFiles(files, { cwd, root });
   // The plain run and the recorded one have the same per-test time limit (`timeoutMs`, bun's default without it).
-  const baseline = plain ? await runBunTests({ files, cwd, junitFile: path.join(workDir, 'plain-junit.xml'), parallel, root, timeoutMs }) : null;
-  const run = await runBunTests({ files, cwd, preload: [recorder], env: recorderEnv, junitFile, parallel, root, timeoutMs });
+  const baseline = plain ? await runBunTests({ files, cwd, junitFile: path.join(workDir, 'plain-junit.xml'), parallel, root, timeoutMs, dependencies }) : null;
+  const run = await runBunTests({ files, cwd, preload: [recorder], env: recorderEnv, junitFile, parallel, root, timeoutMs, dependencies });
   const raws = readRaws(out);
   const built = buildContainers({ raws, junit: run.junit, root, expectedFiles, families: families ?? requiredFamilies(portMap, null, root) });
   if (baseline) {
@@ -486,11 +488,11 @@ export function judgeToyProblems(incomplete, toys) {
  * caller file -> `module#export` -> calls); a test file with no report (bun
  * never started it) is `missing`.
  */
-export async function discoverLoading({ files, cwd, root = REPOSITORY_ROOT, portMap, workDir, parallel, recorder = path.join(HARNESS_DIR, 'recorder.mjs'), timeoutMs }) {
+export async function discoverLoading({ files, cwd, root = REPOSITORY_ROOT, portMap, workDir, parallel, recorder = path.join(HARNESS_DIR, 'recorder.mjs'), timeoutMs, dependencies = null }) {
   const out = path.join(workDir, 'loaded');
   mkdirSync(out, { recursive: true });
   const expected = discoverTestFiles(files, { cwd, root });
-  const run = await runBunTests({ files, cwd, preload: [recorder], env: { DEVRYAN_CONFORMANCE_OUT: out, DEVRYAN_CONFORMANCE_PORT_MAP: portMap, DEVRYAN_CONFORMANCE_LAYERS: 'discover' }, junitFile: path.join(workDir, 'discover-junit.xml'), parallel, root, timeoutMs });
+  const run = await runBunTests({ files, cwd, preload: [recorder], env: { DEVRYAN_CONFORMANCE_OUT: out, DEVRYAN_CONFORMANCE_PORT_MAP: portMap, DEVRYAN_CONFORMANCE_LAYERS: 'discover' }, junitFile: path.join(workDir, 'discover-junit.xml'), parallel, root, timeoutMs, dependencies });
   const reports = new Map();
   for (const name of readdirSync(out).filter((entry) => entry.endsWith('.loaded.json'))) {
     const report = JSON.parse(readFileSync(path.join(out, name), 'utf8'));

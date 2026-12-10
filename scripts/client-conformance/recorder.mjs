@@ -196,9 +196,14 @@ const isStateful = (name) => { const family = apply(MapGet, FAMILY_BY_NAME, [nam
 // such a call is passed through and counted; any other call with no frame flags its case `no-frame`.
 const NO_FRAME_ALLOWED = new RealSet(String(setting('DEVRYAN_CONFORMANCE_NO_FRAME') ?? '').split(',').map((item) => item.trim()).filter(Boolean));
 
+// A recording made in a client reference checkout (client-reference.mjs, package X6b-r) runs on the working tree's
+// installed dependencies, linked: their files' real paths are under that tree's `node_modules`, which the recorder
+// names as it would in the working tree (`node_modules/...`), so the recording is the same bytes wherever it ran.
+const DEPENDENCIES = setting('DEVRYAN_CONFORMANCE_DEPENDENCIES') ? path.join(realpathSync(setting('DEVRYAN_CONFORMANCE_DEPENDENCIES')), 'node_modules') : null;
 const relative = (absolute) => {
   const clean = absolute.replace(/\?.*$/, '');
   const resolved = path.relative(ROOT, clean).split(path.sep).join('/');
+  if (DEPENDENCIES !== null && (resolved.startsWith('../') || path.isAbsolute(resolved)) && clean.startsWith(DEPENDENCIES + path.sep)) return `node_modules/${path.relative(DEPENDENCIES, clean).split(path.sep).join('/')}`;
   return resolved.startsWith('../') || path.isAbsolute(resolved) ? '<outside>' : resolved;
 };
 const TEST_FILE = relative(Bun.main);
