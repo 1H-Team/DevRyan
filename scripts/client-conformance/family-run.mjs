@@ -102,7 +102,7 @@ async function defaultTargets({ setup, portMap, workDir, parallel }) {
   const others = discoverTestFiles(setup.search, { cwd: setup.cwd, root: setup.root }).filter((file) => !always.includes(file));
   if (others.length === 0) return { files: always, searched: 0, loading: 0, missing: [], unclassified: [] };
   const toCwd = (file) => path.relative(setup.cwd, path.join(setup.root, file)).split(path.sep).join('/');
-  const found = await discoverLoading({ files: others.map(toCwd), cwd: setup.cwd, root: setup.root, portMap: setup.portMapFile, workDir: path.join(workDir, 'discover'), parallel, recorder: setup.recorder, timeoutMs: setup.timeoutMs });
+  const found = await discoverLoading({ files: others.map(toCwd), cwd: setup.cwd, root: setup.root, portMap: setup.portMapFile, workDir: path.join(workDir, 'discover'), parallel, recorder: setup.recorder, timeoutMs: setup.timeoutMs, dependencies: setup.dependencies ?? null });
   // A file whose test code calls no family export (and makes no call with no frame) would record no case: its
   // calls are all engine code's, passed through; it is left out (a mounted component test that renders them).
   // Unless one of those callers is test support code under another name (the unclassified-caller rule): the
@@ -172,7 +172,7 @@ export async function recordFamilies({ setup, targets = [], runs = 2, families =
     const started = Date.now();
     const recording = recorder
       ? await recorder({ files, workDir: dir, run, required })
-      : await recordOnce({ files, cwd: setup.cwd, portMap: setup.portMapFile, families: required, workDir: dir, plain: true, parallel: workers(expected.length), root, noFrame, timeoutMs: setup.timeoutMs, ...(setup.recorder ? { recorder: setup.recorder } : {}) });
+      : await recordOnce({ files, cwd: setup.cwd, portMap: setup.portMapFile, families: required, workDir: dir, plain: true, parallel: workers(expected.length), root, noFrame, timeoutMs: setup.timeoutMs, dependencies: setup.dependencies ?? null, ...(setup.recorder ? { recorder: setup.recorder } : {}) });
     timings.push(Date.now() - started);
     recording.rawBytes ??= sizeOf(path.join(dir, 'raw'));
     if (run === 1) { merged = mergeExports(recording.raws); passed = passedThrough(recording.raws); }
@@ -285,10 +285,17 @@ export async function familyCommand(argv, setup, { name = 'family command', log 
   let status = 'failed';
   try {
     let result;
-    try { result = await recordFamilies({ setup, targets: positionals, runs, families, workDir: scratch.dir, out: outDir, parallel: setup.parallel }); } catch (failure) { error(failure.message); return EXIT.inconclusive; }
-    const { errors, lines } = reportLines(result);
-    for (const line of errors) error(line);
-    for (const line of lines) log(line);
+    // A setup may record in runs of its own (product.mjs: a run per client reference, package X6b-r); each run's lines
+    // are then printed under its source, the working tree's first.
+    const record = setup.record ?? recordFamilies;
+    try { result = await record({ setup, targets: positionals, runs, families, workDir: scratch.dir, out: outDir, parallel: setup.parallel }); } catch (failure) { error(failure.message); return EXIT.inconclusive; }
+    for (const group of result.groups ?? [{ commit: null, result }]) {
+      const source = result.groups ? `${group.commit ? `reference ${group.commit}` : 'working tree'} (${group.families.length} families): ` : '';
+      const { errors, lines } = reportLines(group.result);
+      for (const line of errors) error(`${source}${line}`);
+      for (const line of lines) log(`${source}${line}`);
+    }
+    if (result.groups) log(`${result.groups.length} sources; ${result.report.cases} cases, ${result.report.failures.length} failed checks, ${result.report.incomplete.length} inconclusive problems, ${result.report.unstableCases.length} unstable cases; exit ${result.code}`);
     if (options.json) writeFileSync(options.json, `${JSON.stringify(result.report, null, 2)}\n`);
     status = result.code === EXIT.pass ? 'passed' : 'failed';
     return result.code;

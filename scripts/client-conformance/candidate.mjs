@@ -186,9 +186,11 @@ export function assembleFrom({ recording, families = null, requireAlso = [] }) {
 }
 
 /** The problems of the mapped modules that build a native error with an engine-shaped message (`engine-message-built`). */
-export function engineMessagesBuilt(portMap) {
+export function engineMessagesBuilt(portMap, { portMapOf = null } = {}) {
   const problems = [];
-  for (const file of new Set(portMap.families.map((family) => family.module))) {
+  // A pinned family's module is its client reference's copy (package X6b-r).
+  const moduleOf = (family) => (portMapOf ? portMapOf(family.name).families.find((item) => item.name === family.name).module : family.module);
+  for (const file of new Set(portMap.families.map(moduleOf))) {
     for (const item of builtEngineMessages(readFileSync(file, 'utf8'))) problems.push(`engine-message-built ${path.relative(REPOSITORY_ROOT, file)}: it builds a ${item.className} whose message "${item.message}" has the shape of one ${item.engines.join(' and ')} writes itself, which the engine-message freedom would free`);
   }
   return problems;
@@ -198,17 +200,19 @@ export function engineMessagesBuilt(portMap) {
  * A recording directory's run (assembleFrom), replayed with `engine`.
  * `partial` asks for a run of part of a recording (then not inconclusive for that).
  */
-export async function candidateFrom({ directory, portMapFile, censusFile, contractFile, cwd, families = null, engine, rules = 'candidate', modes = MODES, repeat = 1, concurrency, deadlineMs = DEFAULT_DEADLINE_MS, requireAlso = [], capture = null, partial = false }) {
+export async function candidateFrom({ directory, portMapFile, censusFile, contractFile, cwd, families = null, engine, rules = 'candidate', modes = MODES, repeat = 1, concurrency, deadlineMs = DEFAULT_DEADLINE_MS, requireAlso = [], capture = null, partial = false, pins = null, portMapOf = null }) {
   const portMap = loadPortMap(portMapFile, { root: REPOSITORY_ROOT });
   const recordingCensus = loadCensus(censusFile);
   const contract = loadContract(contractFile);
-  const recording = readRecording(directory, portMap, { families });
+  // `pins` and `portMapOf` (the product, package X6b-r): each family recorded from where client-reference.json says
+  // its TypeScript is, and a pinned family planned with its reference checkout's map.
+  const recording = readRecording(directory, portMap, { families, pins });
   const { problems, complete, requireFamilies, universe } = assembleFrom({ recording, families, requireAlso });
-  const planned = planContainers(recording.list, portMap, { families });
+  const planned = planContainers(recording.list, portMap, { families, portMapOf });
   problems.push(...planned.problems.map((problem) => `${problem.check}${problem.container ? ` ${problem.container}` : ''}: ${problem.detail}`));
   // The engine-message freedom reads an engine's message shapes: a mapped module that builds a native error with a
   // message of such a shape would have it freed, so such a recording is no reference for a candidate (inconclusive).
-  if (rules === 'candidate') problems.push(...engineMessagesBuilt(portMap));
+  if (rules === 'candidate') problems.push(...engineMessagesBuilt(portMap, { portMapOf }));
   const { result, repeats } = await replayRepeated(planned, { engine: engine ?? typescriptEngine({ cwd }), rules, modes, repeat, concurrency, deadlineMs, capture });
   const scope = families ?? recording.manifest?.scope ?? undefined;
   const run = { label: path.basename(directory), planned, result, repeats, portMap, ...(scope ? { scope } : {}), universe, complete, requireFamilies };
@@ -265,8 +269,9 @@ export async function main(argv = process.argv.slice(2), { log = console.log, er
         const recorded = await product.recordProduct({ workDir: path.join(scratch.dir, 'record'), out: directory, families });
         log(`recording: exit ${recorded.code}; ${recorded.report.cases} cases (${recorded.report.outcomes.recorded} recorded, ${recorded.report.outcomes.unrecordable} unrecordable, ${recorded.report.outcomes.inconclusive} inconclusive), ${recorded.report.unstableCases.length} unstable, ${recorded.report.files} files`);
       }
+      const maps = options.product ? product.productPortMaps() : null;
       const setup = options.product
-        ? { portMapFile: product.PRODUCT_PORT_MAP, censusFile: product.PRODUCT_CENSUS, contractFile: PRODUCT_CONTRACT, cwd: product.UI_DIR, requireAlso: product.requiredFamilies(loadPortMap(product.PRODUCT_PORT_MAP, { root: REPOSITORY_ROOT }), families) }
+        ? { portMapFile: product.PRODUCT_PORT_MAP, censusFile: product.PRODUCT_CENSUS, contractFile: PRODUCT_CONTRACT, cwd: product.UI_DIR, requireAlso: product.requiredFamilies(maps.portMap, families), pins: maps.pins, portMapOf: maps.portMapOf }
         : { portMapFile: path.resolve(options['port-map']), censusFile: path.resolve(options.census), contractFile: path.resolve(options.contract), cwd, requireAlso: extra };
       outcome = await candidateFrom({ directory, ...setup, families, engine, rules, modes, repeat, concurrency, deadlineMs, partial: options.partial === true });
     }

@@ -34,7 +34,6 @@ import { EXIT, loadContract } from './candidate-census.mjs';
 import { assembleFrom, judgeRuns, PRODUCT_CONTRACT, replayRepeated } from './candidate.mjs';
 import { loadCensus } from './census.mjs';
 import { typescriptEngine } from './engine.mjs';
-import { loadPortMap } from './port-map.mjs';
 import { createScratch, parseOptions, REPOSITORY_ROOT, stopOnInterrupt } from './record.mjs';
 import { commandEngine, planContainers, readRecording } from './replay.mjs';
 
@@ -79,10 +78,10 @@ export function implementedFamilies(runner) {
  * asked for as a partial run).
  */
 export async function judgeFamilies(setup, { engine, families, rules = 'candidate', concurrency }) {
-  const { recording, portMap, recordingCensus, contract } = setup;
+  const { recording, portMap, recordingCensus, contract, portMapOf = null } = setup;
   const scoped = { ...recording, requireFamilies: [...families].sort() };
   const { problems, complete, requireFamilies, universe } = assembleFrom({ recording: scoped, families });
-  const planned = planContainers(recording.list, portMap, { families });
+  const planned = planContainers(recording.list, portMap, { families, portMapOf });
   problems.push(...planned.problems.map((problem) => `${problem.check}${problem.container ? ` ${problem.container}` : ''}: ${problem.detail}`));
   const { result, repeats } = await replayRepeated(planned, { engine, rules, modes: ['file', 'isolated'], repeat: 1, concurrency, deadlineMs: 300000 });
   const run = { label: 'product', planned, result, repeats, portMap, scope: families, universe, complete, requireFamilies };
@@ -164,7 +163,8 @@ export async function main(argv = process.argv.slice(2), { log = console.log, er
     const product = { ...(await import('./product.mjs')), ...(await import('./replay-product.mjs')) };
     const runner = options.build ? await buildRunner() : path.resolve(options.runner ?? DEFAULT_RUNNER);
     if (!existsSync(runner)) { error(`inconclusive: no Rust runner at ${runner}: build it with --build, or (in packages/native, with the pinned toolchain) cargo build --release --locked -p devryan-client-engine-runner`); return EXIT.inconclusive; }
-    const portMap = loadPortMap(product.PRODUCT_PORT_MAP, { root: REPOSITORY_ROOT });
+    const maps = product.productPortMaps();
+    const { portMap } = maps;
     // The product families it implements (the runner also implements harness toys, judged with candidate.mjs --toys).
     const implemented = implementedFamilies(runner).filter((family) => portMap.families.some((item) => item.name === family));
     const named = options.families ? options.families.split(',').filter(Boolean) : implemented;
@@ -182,7 +182,8 @@ export async function main(argv = process.argv.slice(2), { log = console.log, er
         return EXIT.inconclusive;
       }
     }
-    const setup = { recording: readRecording(directory, portMap), portMap, recordingCensus: loadCensus(product.PRODUCT_CENSUS), contract: loadContract(PRODUCT_CONTRACT) };
+    // Each family recorded from where client-reference.json says its TypeScript is (`reference-pin`, package X6b-r).
+    const setup = { recording: readRecording(directory, portMap, { pins: maps.pins }), portMap, portMapOf: maps.portMapOf, recordingCensus: loadCensus(product.PRODUCT_CENSUS), contract: loadContract(PRODUCT_CONTRACT) };
     if (setup.recording.problems.length) { for (const problem of setup.recording.problems) error(`inconclusive: ${problem.check}: ${problem.detail}`); return EXIT.inconclusive; }
     const rust = commandEngine(runner, { cwd: product.UI_DIR });
     const report = { runner, implemented, families: {}, rules: {}, plants: [], measure: [] };
@@ -239,7 +240,7 @@ export async function main(argv = process.argv.slice(2), { log = console.log, er
     // 3. Time and memory, the TypeScript engine and the Rust runner on the same cases, arms alternated.
     for (let round = 0; round < rounds; round += 1) {
       for (const family of named) {
-        for (const [arm, engine] of [['typescript', typescriptEngine({ cwd: product.UI_DIR })], ['rust', rust]]) {
+        for (const [arm, engine] of [['typescript', typescriptEngine({ cwd: maps.placeOfFamily(family).uiDir })], ['rust', rust]]) {
           const load = loadavg()[0];
           const started = performance.now();
           const { run } = await judgeFamilies(setup, { engine: timed(engine), families: [family], concurrency: 1 });

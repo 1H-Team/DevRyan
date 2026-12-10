@@ -27,8 +27,8 @@ import { deliveryContext, OUTSIDE_CHECKS } from './candidate-checks.mjs';
 import { candidateFrom, PRODUCT_CONTRACT } from './candidate.mjs';
 import { compareCandidate } from './candidate-compare.mjs';
 import { EXIT } from './candidate-census.mjs';
-import { recordFamilies } from './family-run.mjs';
-import { PRODUCT_CENSUS, PRODUCT_PORT_MAP, PRODUCT_SETUP, UI_DIR } from './product.mjs';
+import { closeClientReferences } from './client-reference.mjs';
+import { PRODUCT_CENSUS, PRODUCT_PORT_MAP, productPortMaps, recordProduct, UI_DIR } from './product.mjs';
 import { readContainer } from './container.mjs';
 import { createScratch, HARNESS_DIR } from './record.mjs';
 import { readContainerDir } from './replay.mjs';
@@ -51,11 +51,14 @@ export const SAMPLE_FAMILIES = Object.freeze(['abort-guard', 'bootstrap', 'child
 test('the candidate comparer on a sample of the product: the TypeScript and the reshaped engine reproduce it, the exact rules and the planted engines do not', { timeout: 20 * 60 * 1000 }, async (t) => {
   const scratch = createScratch('client-conformance-candidate-product');
   let status = 'failed';
-  t.after(() => scratch.finish(status));
+  // A pinned family's client reference (package X6b-r) is closed here, before the run root goes.
+  t.after(() => { closeClientReferences(); scratch.finish(status); });
   const out = path.join(scratch.dir, 'containers');
-  const recorded = await recordFamilies({ setup: PRODUCT_SETUP, targets: [...SAMPLE_FILES], runs: 2, families: [...SAMPLE_FAMILIES], workDir: path.join(scratch.dir, 'record'), out, parallel: PRODUCT_SETUP.parallel });
+  // Each family from where client-reference.json says its TypeScript is (product.mjs recordProduct).
+  const recorded = await recordProduct({ targets: [...SAMPLE_FILES], runs: 2, families: [...SAMPLE_FAMILIES], workDir: path.join(scratch.dir, 'record'), out });
+  const maps = productPortMaps();
   assert.equal(recorded.code, EXIT.pass, `the sample records cleanly: ${JSON.stringify([...recorded.report.incomplete, ...recorded.report.failures].slice(0, 3))}`);
-  const setup = { directory: out, portMapFile: PRODUCT_PORT_MAP, censusFile: PRODUCT_CENSUS, contractFile: PRODUCT_CONTRACT, cwd: UI_DIR, families: [...SAMPLE_FAMILIES], modes: ['file', 'isolated'], partial: true };
+  const setup = { directory: out, portMapFile: PRODUCT_PORT_MAP, censusFile: PRODUCT_CENSUS, contractFile: PRODUCT_CONTRACT, cwd: UI_DIR, families: [...SAMPLE_FAMILIES], modes: ['file', 'isolated'], partial: true, pins: maps.pins, portMapOf: maps.portMapOf };
   // Every family the sample records a case of must have a judged case (the manifest's families with a recorded case).
   assert.deepEqual(Object.entries(recorded.report.families).filter(([, row]) => row.outcomes.recorded > 0).map(([name]) => name).sort(), [...SAMPLE_FAMILIES]);
 

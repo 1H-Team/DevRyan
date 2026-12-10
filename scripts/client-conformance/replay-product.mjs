@@ -16,13 +16,11 @@
 // nothing), and prints for each whether its named check caught it. Exit
 // codes: as replay.mjs; with --plants, 1 also when a planted difference is
 // not caught.
-import { mkdirSync, readFileSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
 import path from 'node:path';
 import { pathToFileURL } from 'node:url';
-import { recordFamilies } from './family-run.mjs';
 import { loadCensus } from './census.mjs';
-import { PRODUCT_CENSUS, PRODUCT_PORT_MAP, PRODUCT_SETUP, UI_DIR } from './product.mjs';
-import { loadPortMap } from './port-map.mjs';
+import { PRODUCT_CENSUS, PRODUCT_SETUP, productPortMaps, recordProduct as recordPinnedProduct, UI_DIR } from './product.mjs';
 import { createScratch, EXIT, parseOptions, REPOSITORY_ROOT } from './record.mjs';
 import { formatCase, judgeReplay, MODES, planContainers, readContainerDir, readRecording, replayPlanned, reportLines, summarize } from './replay.mjs';
 import { typescriptEngine } from './engine.mjs';
@@ -269,19 +267,38 @@ export function plantCaught(plant, result) {
  * time, each on an engine of its own. Resolves, in list order,
  * `[{ plant, caught, differences, inconclusive, error? }]`.
  */
-export async function runProductPlants({ directory, workDir, only = null, plants = PRODUCT_PLANTS, concurrency, parallel = 3 }) {
-  const portMap = loadPortMap(PRODUCT_PORT_MAP, { root: REPOSITORY_ROOT });
+export async function runProductPlants({ directory, workDir, only = null, plants = PRODUCT_PLANTS, concurrency, parallel = 3, maps = productPortMaps() }) {
+  const { portMap, portMapOf, placeOfFamily } = maps;
   const list = plants.filter((plant) => !only || only.includes(plant.name));
   const containers = readContainerDir(directory);
   const results = new Array(list.length);
   const run = async (plant) => {
     try {
-      const planted = plantedSource(plant);
-      const copy = path.join(workDir, 'plants', plant.name, plant.file);
-      mkdirSync(path.dirname(copy), { recursive: true });
-      writeFileSync(copy, planted.source);
-      const planned = planContainers(containers, portMap, { families: plant.families });
-      const result = await replayPlanned(planned, { engine: typescriptEngine({ cwd: UI_DIR }), modes: ['file'], plants: [planted], concurrency });
+      // A plant of a pinned family plants its client reference's copy of the module (package X6b-r): the families of
+      // one plant are replayed per source, each with the copy of the source that family's TypeScript is taken from (a
+      // source that no longer holds the file has nothing to plant for its families).
+      const sources = new Map();
+      for (const family of plant.families) {
+        const { root } = placeOfFamily(family);
+        if (!sources.has(root)) sources.set(root, []);
+        sources.get(root).push(family);
+      }
+      const result = { cases: [], problems: [] };
+      const plannedProblems = [];
+      for (const [index, [root, families]] of [...sources].entries()) {
+        if (sources.size > 1 && !existsSync(path.join(root, plant.file))) continue;
+        const planted = plantedSource(plant, root);
+        const copy = path.join(workDir, 'plants', plant.name, ...(sources.size > 1 ? [`source-${index + 1}`] : []), plant.file);
+        mkdirSync(path.dirname(copy), { recursive: true });
+        writeFileSync(copy, planted.source);
+        const planned = planContainers(containers, portMap, { families, portMapOf });
+        const one = await replayPlanned(planned, { engine: typescriptEngine({ cwd: UI_DIR }), modes: ['file'], plants: [planted], concurrency });
+        plannedProblems.push(...planned.problems);
+        result.cases.push(...one.cases);
+        result.problems.push(...one.problems);
+      }
+      if (!result.cases.length && !result.problems.length && sources.size > 1) throw new Error(`planted difference ${plant.name}: no source of its families holds ${plant.file}`);
+      const planned = { problems: plannedProblems };
       const differences = result.cases.filter((kase) => kase.outcome === 'different').map(formatCase);
       const inconclusive = [...planned.problems, ...result.problems].map((problem) => problem.detail).concat(result.cases.filter((kase) => kase.outcome === 'inconclusive').map(formatCase));
       // A contained plant must leave every case judged: one it loses would hide the cases after it.
@@ -308,9 +325,9 @@ export function requiredFamilies(portMap, families = null) {
   return (families ?? portMap.families.map((family) => family.name)).filter((name) => !waived.has(name));
 }
 
-/** Records the product families into `out` (scratch); resolves the family command's `{ code, report }`. */
+/** Records the product families into `out` (scratch), each from its client reference or the working tree (product.mjs recordProduct); resolves the family command's `{ code, report }`. */
 export async function recordProduct({ workDir, out, families = null }) {
-  return recordFamilies({ setup: PRODUCT_SETUP, runs: 2, families, workDir, out, parallel: PRODUCT_SETUP.parallel });
+  return recordPinnedProduct({ runs: 2, families, workDir, out, parallel: PRODUCT_SETUP.parallel });
 }
 
 export async function main(argv = process.argv.slice(2), { log = console.log, error = console.error } = {}) {
@@ -336,10 +353,12 @@ export async function main(argv = process.argv.slice(2), { log = console.log, er
       log(`recording: exit ${recorded.code}; ${recorded.report.cases} cases, ${recorded.report.steps} steps (${recorded.report.outcomes.recorded} recorded, ${recorded.report.outcomes.unrecordable} unrecordable, ${recorded.report.outcomes.inconclusive} inconclusive), ${recorded.report.unstableCases.length} unstable, ${recorded.report.files} files`);
       if (recorded.code !== EXIT.pass) recordingProblems.push({ check: 'recording', detail: `the product recording exited ${recorded.code}: ${[...recorded.report.incomplete.map((entry) => entry.detail), ...recorded.report.failures.map((entry) => entry.detail)].slice(0, 5).join('; ')}` });
     }
-    const portMap = loadPortMap(PRODUCT_PORT_MAP, { root: REPOSITORY_ROOT });
-    // The directory must be what its recording's manifest lists (manifest.mjs), whether recorded here or given.
-    const recording = readRecording(directory, portMap, { families });
-    const planned = planContainers(recording.list, portMap, { families });
+    const maps = productPortMaps();
+    const { portMap } = maps;
+    // The directory must be what its recording's manifest lists (manifest.mjs), whether recorded here or given, and
+    // each family recorded from where client-reference.json says its TypeScript is (`reference-pin`).
+    const recording = readRecording(directory, portMap, { families, pins: maps.pins });
+    const planned = planContainers(recording.list, portMap, { families, portMapOf: maps.portMapOf });
     const result = await replayPlanned(planned, { engine: typescriptEngine({ cwd: UI_DIR }), modes, concurrency });
     result.problems.unshift(...recordingProblems, ...recording.problems, ...planned.problems);
     const verdict = judgeReplay(result, { modes, requireFamilies: [...new Set([...requiredFamilies(portMap, families), ...recording.requireFamilies])].sort() });
@@ -349,7 +368,7 @@ export async function main(argv = process.argv.slice(2), { log = console.log, er
     let code = verdict.code;
     let plants = null;
     if (plantNames !== null) {
-      plants = await runProductPlants({ directory, workDir: scratch.dir, only: plantNames.length ? plantNames : null, concurrency });
+      plants = await runProductPlants({ directory, workDir: scratch.dir, only: plantNames.length ? plantNames : null, concurrency, maps });
       for (const entry of plants) {
         log(`planted ${entry.plant.name}: ${entry.caught ? `caught by ${entry.plant.expect.check}${entry.plant.expect.kind ? `/${entry.plant.expect.kind}` : ''}` : 'NOT caught'}; ${entry.differences.length} cases differ${entry.error ? `; error: ${entry.error}` : ''}${entry.inconclusive.length ? `; ${entry.inconclusive.length} inconclusive` : ''}`);
         if (!entry.caught) for (const line of entry.differences.slice(0, 3)) log(`  ${line.slice(0, 600)}`);

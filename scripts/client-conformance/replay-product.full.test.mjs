@@ -21,7 +21,8 @@ import { createScratch, EXIT, HARNESS_DIR, REPOSITORY_ROOT } from './record.mjs'
 import { judgeReplay, MODES, planContainers, readRecording, replayPlanned, reportLines } from './replay.mjs';
 import { interruptTool } from './replay-mutants.mjs';
 import { PRODUCT_PLANTS, recordProduct, requiredFamilies, runProductPlants } from './replay-product.mjs';
-import { PRODUCT_PORT_MAP, UI_DIR } from './product.mjs';
+import { closeClientReferences } from './client-reference.mjs';
+import { PRODUCT_PORT_MAP, productPortMaps, UI_DIR } from './product.mjs';
 import { typescriptEngine } from './engine.mjs';
 
 // What the codec does not carry (replay-compare.mjs NOT_COMPARED): a family module that used it could differ unseen.
@@ -77,13 +78,16 @@ test('the closure command interrupted while it records stops its bun test and le
 test('every recorded product case is reproduced, and every planted difference is caught by its named check', { timeout: 40 * 60 * 1000 }, async (t) => {
   const scratch = createScratch('client-conformance-replay-product');
   let status = 'failed';
-  t.after(() => scratch.finish(status));
+  // A pinned family's client reference (package X6b-r) is closed here, before the run root goes.
+  t.after(() => { closeClientReferences(); scratch.finish(status); });
   const directory = path.join(scratch.dir, 'containers');
   const recorded = await recordProduct({ workDir: path.join(scratch.dir, 'record'), out: directory });
   assert.equal(recorded.code, EXIT.pass, `the product recording exited ${recorded.code}: ${JSON.stringify([...recorded.report.incomplete, ...recorded.report.failures].slice(0, 3))}`);
-  const portMap = loadPortMap(PRODUCT_PORT_MAP, { root: REPOSITORY_ROOT });
-  // The recording's manifest lists every container written, every family of the map and the counts the recording reported.
-  const recording = readRecording(directory, portMap);
+  const maps = productPortMaps();
+  const { portMap } = maps;
+  // The recording's manifest lists every container written, every family of the map and the counts the recording
+  // reported, and each family recorded from where client-reference.json says its TypeScript is.
+  const recording = readRecording(directory, portMap, { pins: maps.pins });
   assert.deepEqual(recording.problems, []);
   assert.deepEqual(Object.keys(recording.manifest.families).sort(), portMap.families.map((family) => family.name).sort());
   const listed = Object.values(recording.manifest.containers);
@@ -93,7 +97,7 @@ test('every recorded product case is reproduced, and every planted difference is
   const unstable = listed.reduce((sum, entry) => sum + (entry.outcomes.unstable ?? 0), 0);
   assert.equal(unstable, new Set(recorded.report.unstableCases.map((entry) => `${entry.container}\0${entry.case}`)).size);
   assert.equal(listed.reduce((sum, entry) => sum + (entry.outcomes.recorded ?? 0) + (entry.outcomes.unrecordable ?? 0), 0) + unstable, recorded.report.outcomes.recorded + recorded.report.outcomes.unrecordable);
-  const planned = planContainers(recording.list, portMap);
+  const planned = planContainers(recording.list, portMap, { portMapOf: maps.portMapOf });
   assert.deepEqual(planned.problems, []);
   const result = await replayPlanned(planned, { engine: typescriptEngine({ cwd: UI_DIR }), modes: MODES });
   const required = [...new Set([...requiredFamilies(portMap), ...recording.requireFamilies])].sort();
@@ -109,7 +113,7 @@ test('every recorded product case is reproduced, and every planted difference is
   assert.ok(PRODUCT_PLANTS.filter((plant) => plant.origin === 'C0d').length >= 15);
   assert.ok(PRODUCT_PLANTS.filter((plant) => plant.origin === 'C0e').length >= 25, 'package C0e\'s, at least 25, on the store and time-driven families');
   assert.equal(PRODUCT_PLANTS.filter((plant) => plant.origin === 'C0f').length, 10, 'package C0f\'s ten on the transport families (event pipeline, bootstrap), the flush clamp and the swapped cleanup calls among them');
-  const plants = await runProductPlants({ directory, workDir: scratch.dir });
+  const plants = await runProductPlants({ directory, workDir: scratch.dir, maps });
   assert.equal(plants.length, PRODUCT_PLANTS.length);
   for (const { plant, caught, differences, inconclusive, error } of plants) {
     assert.equal(error, undefined, `${plant.name}: ${error}`);

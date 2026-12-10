@@ -241,7 +241,7 @@ function headerLine(item) {
  * not. Returns `{ containers, problems }`; each container keeps its reader so
  * its cases are resolved only when a unit needs them.
  */
-export function planContainers(list, portMap, { families = null } = {}) {
+export function planContainers(list, portMap, { families = null, portMapOf = null } = {}) {
   const problems = [];
   const containers = [];
   for (const item of list) {
@@ -258,9 +258,12 @@ export function planContainers(list, portMap, { families = null } = {}) {
     try { reader = readContainer(text); } catch (error) { problems.push({ check: 'container', container: name, detail: error.message }); continue; }
     const { header } = reader;
     if (families && !families.includes(header.family)) continue;
-    const family = familyDescriptor(portMap, header.family);
+    // A family client-reference.json pins is planned with its reference checkout's copy of the map (package X6b-r):
+    // the same digest, its module paths in the checkout.
+    const map = portMapOf ? portMapOf(header.family) : portMap;
+    const family = familyDescriptor(map, header.family);
     if (!family) { problems.push({ check: 'family', container: name, detail: `family ${header.family} is not in the port map` }); continue; }
-    if (header.portMap !== portMap.digest) { problems.push({ check: 'header', container: name, detail: `recorded with port map ${header.portMap}, replayed with ${portMap.digest}` }); continue; }
+    if (header.portMap !== map.digest) { problems.push({ check: 'header', container: name, detail: `recorded with port map ${header.portMap}, replayed with ${map.digest}` }); continue; }
     if (header.recording !== RECORDING) { problems.push({ check: 'header', container: name, detail: `made by recording ${header.recording}, and this replayer reads recording ${RECORDING} only: record it again` }); continue; }
     // Decision CD6: the engine the recording ran on decides the job order at the engine-dependent sites, so a container
     // that names none (or one no engine reproduces) is refused, never replayed with a default.
@@ -731,9 +734,32 @@ export function readContainerDir(directory) {
  * recording was of all of them. Returns `{ list, problems, requireFamilies,
  * manifest }`.
  */
-export function readRecording(directory, portMap, { families = null } = {}) {
+/**
+ * The `reference-pin` problems of a recording's manifest against the pins in
+ * force (client-reference.mjs clientPins, package X6b-r): each family it holds
+ * must have been recorded from the commit its pin names (`references`), and a
+ * family with no pin from the working tree. A pinned family recorded from the
+ * working tree is no reference for it, nor one recorded from another commit.
+ */
+export function referenceProblems(manifest, pins, { families = null } = {}) {
+  if (!manifest) return [];
+  const problems = [];
+  const recorded = manifest.references ?? {};
+  if (typeof recorded !== 'object' || recorded === null || Array.isArray(recorded)) return [{ check: 'reference-pin', detail: 'the manifest\'s references are not an object of families to commits' }];
+  for (const family of [...new Set([...Object.keys(manifest.families ?? {}), ...Object.keys(recorded)])].sort()) {
+    if (families && !families.includes(family)) continue;
+    const pinned = Object.hasOwn(pins, family) ? pins[family] : null;
+    const from = Object.hasOwn(recorded, family) ? recorded[family] : null;
+    if (pinned === from) continue;
+    problems.push({ check: 'reference-pin', detail: pinned ? `family ${family} is pinned at ${pinned} (client-reference.json) but was recorded from ${from ?? 'the working tree'}: record it again` : `family ${family} was recorded from ${from}, and no pin names it: record it again from the working tree` });
+  }
+  return problems;
+}
+
+export function readRecording(directory, portMap, { families = null, pins = null } = {}) {
   const list = readContainerDir(directory);
   const { problems, manifest } = checkManifest(readManifestText(directory), list, { portMap: portMap.digest });
+  if (pins) problems.push(...referenceProblems(manifest, pins, { families }));
   const required = new Set(families ?? recordedFamilies(manifest));
   if (manifest && manifest.scope === null && !families) {
     for (const family of portMap.families) if (!Object.hasOwn(manifest.families, family.name)) problems.push({ check: 'manifest', detail: `family ${family.name} of the port map is not in the recording` });
