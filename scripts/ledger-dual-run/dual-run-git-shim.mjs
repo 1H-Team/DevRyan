@@ -13,6 +13,13 @@
 //   LEDGER_DUAL_RUN_GIT_CRASH='<phase> <nth> <action> <marker> <armFile> <ref>'
 //     phase before|after, action kill|hold; counts only moves of <ref> once
 //     <armFile> exists; once <marker> exists the shim no longer acts.
+//   LEDGER_DUAL_RUN_GIT_LOCK_DIR=<dir>  the lock a move is made under is <dir>/<name of the
+//     folder holding the Git directory>.lock instead of that folder's owner.lock
+//     (the session change store: locks/<key>.lock beside <key>/git)
+//   LEDGER_DUAL_RUN_GIT_CRASH_COMMAND='<subcommand> <nth> <marker> <armFile>'
+//     kills the caller before the nth Git command (of any kind but update-ref)
+//     whose arguments hold <subcommand> as a word, once <armFile> exists; once
+//     <marker> exists the shim no longer acts (a crash point before `gc`).
 import { execFileSync } from 'node:child_process';
 import { chmodSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
 import path from 'node:path';
@@ -21,9 +28,20 @@ const SCRIPT = String.raw`#!/bin/sh
 # ledger dual-run git shim (scripts/ledger-dual-run/dual-run-git-shim.mjs)
 REAL='@REAL@'
 if [ -n "$LEDGER_DUAL_RUN_GIT_CENSUS" ]; then printf '%s\n' "$*" >> "$LEDGER_DUAL_RUN_GIT_CENSUS"; fi
+crash_command() {
+  [ -n "$LEDGER_DUAL_RUN_GIT_CRASH_COMMAND" ] || return 0
+  args=" $* "
+  set -- $LEDGER_DUAL_RUN_GIT_CRASH_COMMAND
+  case "$args" in *" $1 "*) ;; *) return 0 ;; esac
+  [ -f "$4" ] && [ ! -f "$3" ] || return 0
+  echo x >> "$3.count"
+  [ "$(wc -l < "$3.count" | tr -d ' ')" = "$2" ] || return 0
+  printf 'command %s %s %s\n' "$2" "$1" "$PPID" > "$3"
+  kill -9 "$PPID"; exit 137
+}
 case " $* " in
   *" update-ref "*) ;;
-  *) exec "$REAL" "$@" ;;
+  *) crash_command "$@"; exec "$REAL" "$@" ;;
 esac
 gitdir=''; prev=''; ref=''; seen=''
 for arg in "$@"; do
@@ -35,6 +53,7 @@ for arg in "$@"; do
 done
 lock=''
 if [ -n "$gitdir" ]; then lock="$(dirname "$gitdir")/owner.lock"; fi
+if [ -n "$gitdir" ] && [ -n "$LEDGER_DUAL_RUN_GIT_LOCK_DIR" ]; then lock="$LEDGER_DUAL_RUN_GIT_LOCK_DIR/$(basename "$(dirname "$gitdir")").lock"; fi
 # The lock's exact bytes, base64 (newlines and all), or - when there is none.
 state() { if [ -n "$lock" ] && [ -f "$lock" ]; then base64 < "$lock" | tr -d '\n'; else printf -- '-'; fi; }
 act() {
