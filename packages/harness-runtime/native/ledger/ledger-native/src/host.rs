@@ -720,7 +720,7 @@ pub fn current() -> Rc<EventLoop> {
 
 /// `Date.now()`.
 pub fn now() -> f64 {
-    #[cfg(feature = "test-hooks")]
+    // Set by a test-hooks build's call message only (`proto::call_clock`).
     if let Some(clock) = crate::proto::call_clock() {
         return clock;
     }

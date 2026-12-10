@@ -318,7 +318,7 @@ impl Process {
         let (input, context) = (message.get("input"), message.get("context"));
         // Test hooks only: the dual run's frozen clock (`clock`, design file 36 section 3).
         let clock = match message.get("clock") {
-            W::Number(clock) if cfg!(feature = "test-hooks") => Some(clock),
+            W::Number(clock) if crate::TEST_HOOKS => Some(clock),
             _ => None,
         };
         // The rest of the async message handler.
