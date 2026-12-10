@@ -120,7 +120,8 @@ read per call. Each is on by default; `0` restores the previous behaviour.
 `build_identity` in `packages/harness-runtime/native/ledger/ledger-native/src/proto.rs` compiles its value into
 the build identity the process's `ready` message carries, and uses `development` when it is unset.
 `scripts/build-ledger-native.mjs` sets it to the digest of the workspace's sources for the builds it makes. The
-product starts that process only with `DEVRYAN_LEDGER_NATIVE=1` (off by default; the
+product's host always runs the ledger in that process under Node on macOS and Linux, with no switch and no
+fallback (inline only with `DEVRYAN_LEDGER_WORKER=0`, under Bun or on Windows; the
 [harness runtime](../packages/harness-runtime/DOCUMENTATION.md) describes it, and
 `DEVRYAN_LEDGER_NATIVE_PATH`, the test-only path to the binary, which the test isolation guard strips).
 
@@ -240,7 +241,7 @@ Each of these is read by shipped code and described on the linked page.
 - Harness runtime ([harness runtime](../packages/harness-runtime/DOCUMENTATION.md)):
   `DEVRYAN_ARTIFACT_DIR`, `DEVRYAN_CHILD_VIEW_PREWARM`, `DEVRYAN_DEVELOPER_TOOL_PATH`,
   `DEVRYAN_IGNORED_WRITE_THROUGH`, `DEVRYAN_LEDGER_DIRECT_LISTINGS`, `DEVRYAN_LEDGER_DIRECT_TREES`,
-  `DEVRYAN_LEDGER_INCREMENTAL_FILE_INDEX`, `DEVRYAN_LEDGER_NATIVE`, `DEVRYAN_LEDGER_NATIVE_PATH`,
+  `DEVRYAN_LEDGER_INCREMENTAL_FILE_INDEX`, `DEVRYAN_LEDGER_NATIVE_PATH`,
   `DEVRYAN_LEDGER_PATH_WINNERS`, `DEVRYAN_LEDGER_PERSISTENT_INDEX`,
   `DEVRYAN_LEDGER_PERSISTENT_READER`, `DEVRYAN_LEDGER_SYNC_WALKS`,
   `DEVRYAN_LEDGER_WORKER`, `DEVRYAN_MODULE_CACHE_OVERLAY`, `DEVRYAN_PERSISTENT_OBJECT_VERIFY`,

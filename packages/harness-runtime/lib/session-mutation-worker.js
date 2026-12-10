@@ -1,8 +1,11 @@
-// Worker thread that owns the session mutation ledger for its host process
-// (session-mutation-host.js). Ledger work (reconciliation and view walks,
-// hashing, ledger transactions and their Git processes) then never runs on the
-// host's event loop, which in Electron also serves UI IPC and SSE. One worker
-// owns every lock of the process, so the in-process lock queue stays exact.
+// Worker thread that owns the JavaScript session mutation ledger for its host:
+// the seam protocol devryan-ledger reproduces. Since plan package X2b the
+// product's host (session-mutation-host.js) starts devryan-ledger instead and
+// never this worker; it stays as the reference the native ledger is judged
+// against (the dual-run harness's reference host and replay arms, the stdio
+// process of scripts/ledger-dual-run/ledger-process.mjs, the native
+// differentials) until X2c pins that reference to a commit. One worker owns
+// every lock of its host, so the in-process lock queue stays exact.
 import { AsyncLocalStorage } from 'node:async_hooks';
 import { parentPort, workerData } from 'node:worker_threads';
 import { runInRemoteExecutionContext } from './execution-admission.js';
@@ -28,14 +31,6 @@ const callHost = (target, args) => new Promise((resolve, reject) => {
 });
 const observe = (observer, payload) => port.postMessage({ type: 'observe', observer, payload, cause: activeCall.getStore() });
 const observers = workerData?.observers ?? {};
-// The host's lock port (absent under other transports): the owner token of
-// every owner lock this thread is about to take, before the lock file can
-// exist, and its settlement once the lock is released or was never taken. If
-// this thread dies, the host removes a lock it still holds (the file holds
-// exactly that token and this process's pid). Posting is synchronous, so a
-// claim posted before the thread dies is never lost.
-const lockPort = typeof workerData?.lockPort?.postMessage === 'function' ? workerData.lockPort : null;
-const tell = (message) => { try { lockPort.postMessage(message); } catch { /* The host has gone. */ } };
 const runtime = createSessionMutationRuntime({
   directory: workerData.directory,
   // This thread may block: walks use synchronous filesystem calls.
@@ -43,7 +38,6 @@ const runtime = createSessionMutationRuntime({
   ...(workerData.maintenance ? { maintenance: workerData.maintenance } : {}),
   ...(workerData.batching ? { batching: workerData.batching } : {}),
   ...(workerData.complexity ? { complexity: workerData.complexity } : {}),
-  ...(lockPort ? { ownerLockClaims: { claim: (lockPath, ownerToken) => tell({ claim: ownerToken, lockPath }), settle: (ownerToken) => tell({ settle: ownerToken }) } } : {}),
   ...(observers.onChange ? { onChange: (payload) => callHost({ observer: 'onChange' }, [payload]) } : {}),
   ...(observers.onMaterialize ? { onMaterialize: (row) => callHost({ observer: 'onMaterialize' }, [row]) } : {}),
   // Observers only: never awaited, as in the host.

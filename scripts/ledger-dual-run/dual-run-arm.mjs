@@ -1,10 +1,16 @@
 // One arm of a dual run: a child process that stands where the server's
 // ledger host stands. The parent (dual-run-harness.mjs) sends it commands over IPC.
 //
-// mode "record": the product host (createSessionMutationHost, worker thread
-// and all, exactly as the server creates it) with a tap on its Worker: every
-// message that crosses session-mutation-host.js in either direction is logged,
-// and each host method call is tied to the seam call it posted.
+// mode "record": a host with a tap on its ledger: every message that crosses
+// the seam in either direction is logged, and each host method call is tied
+// to the seam call it posted. By default the host is the JavaScript reference
+// (reference-host.mjs: the ledger worker on a worker thread behind the host
+// half the product had before plan package X2b), tapped on its Worker; with
+// LEDGER_DUAL_RUN_RECORD=product-host (the harness's
+// --record=host-native-hooks:) it is the product host itself
+// (createSessionMutationHost, exactly as the server creates it), whose
+// ledger is the devryan-ledger process named by DEVRYAN_LEDGER_NATIVE_PATH,
+// tapped on its pipes.
 //
 // mode "replay": no product host. The arm itself is the host side of the
 // protocol: it starts an implementation (the product worker file on a worker
@@ -21,6 +27,7 @@ import path from 'node:path';
 import { pathToFileURL } from 'node:url';
 import workerThreads from 'node:worker_threads';
 import { createCensus, decodeLine, decodeValue, encodeLine, encodeValue, lineReader } from './dual-run-codec.mjs';
+import { createReferenceHost } from './reference-host.mjs';
 
 const here = path.dirname(new URL(import.meta.url).pathname);
 const census = createCensus();
@@ -56,10 +63,7 @@ async function startRecord({ libDir, options }) {
   class TappedWorker extends Base {
     constructor(filename, workerOptions) {
       super(filename, workerOptions);
-      // The host's lock port is a channel of its own beside the seam, not workerData a replay passes on.
-      const workerData = workerOptions?.workerData ? { ...workerOptions.workerData } : null;
-      if (workerData) delete workerData.lockPort;
-      state.workerData = workerData;
+      state.workerData = workerOptions?.workerData ? { ...workerOptions.workerData } : null;
       state.workers.push(this);
     }
     postMessage(message, transfer) {
@@ -74,12 +78,14 @@ async function startRecord({ libDir, options }) {
     }
   }
   workerThreads.Worker = TappedWorker;
-  // On the native transport (DEVRYAN_LEDGER_NATIVE=1, the harness's
-  // --record=host-native-hooks:) the host's ledger is its child process: the
+  // The product host (LEDGER_DUAL_RUN_RECORD=product-host, the harness's
+  // --record=host-native-hooks:): its ledger is its child process, so the
   // tap reads the lines the host writes to it and the lines it answers, as
   // the Worker tap reads posted and emitted messages. `init` is the
   // transport's framing (its workerData is recorded as the worker's is).
-  const nativeBinary = process.env.DEVRYAN_LEDGER_NATIVE === '1' ? process.env.DEVRYAN_LEDGER_NATIVE_PATH : null;
+  const productHost = process.env.LEDGER_DUAL_RUN_RECORD === 'product-host';
+  const nativeBinary = productHost ? process.env.DEVRYAN_LEDGER_NATIVE_PATH : null;
+  if (productHost && !nativeBinary) throw new Error('recording through the product host needs DEVRYAN_LEDGER_NATIVE_PATH');
   if (nativeBinary) {
     const spawnReal = childProcess.spawn;
     childProcess.spawn = function tappedSpawn(command, ...rest) {
@@ -104,17 +110,18 @@ async function startRecord({ libDir, options }) {
   }
   syncBuiltinESMExports();
   const lib = (name) => pathToFileURL(path.join(libDir, name)).href;
-  const { createSessionMutationHost } = await import(lib('session-mutation-host.js'));
+  const createHost = productHost ? (await import(lib('session-mutation-host.js'))).createSessionMutationHost
+    : (options) => createReferenceHost(options, { libDir });
   const { withExecutionAdmission, withExecutionTiming } = await import(lib('execution-admission.js'));
   const observed = { diagnostics: [], changes: [], materialized: [], lockTimings: [] };
-  state = { mode: 'record', workers: [], workerData: null, observed, withExecutionAdmission, withExecutionTiming, nativeStarts: 0, nativeFallbacks: [], nativePosted: new Map(),
+  state = { mode: 'record', workers: [], workerData: null, observed, withExecutionAdmission, withExecutionTiming, nativeStarts: 0, nativeFailures: [], nativePosted: new Map(),
     take: () => { const id = posted; posted = null; return id; } };
-  state.host = createSessionMutationHost({ ...options,
+  state.host = await createHost({ ...options,
     onChange: (change) => { observed.changes.push(encodeValue(change, census)); },
     onMaterialize: (row) => { observed.materialized.push(encodeValue(row, census)); },
     onDiagnostic: (record) => {
-      // A native host that fell back would record the worker: the parent fails the run on it.
-      if (record?.phase === 'ledger_native' && record.state === 'fallback') state.nativeFallbacks.push(record.code);
+      // A product host whose ledger failed fatally records no ledger: the parent fails the run on it.
+      if (record?.phase === 'ledger_native' && record.fatal === true) state.nativeFailures.push(record.code);
       observed.diagnostics.push(encodeValue(record, census));
     },
     onLockTiming: (timing) => { observed.lockTimings.push(encodeValue(timing, census)); } });
@@ -338,7 +345,7 @@ process.on('message', async (command) => {
         return;
       case 'log': {
         const entries = log.splice(0);
-        const extra = state?.mode === 'record' ? { observed: state.observed, workerData: encodeValue(state.workerData, census), nativeStarts: state.nativeStarts, nativeFallbacks: state.nativeFallbacks } : {};
+        const extra = state?.mode === 'record' ? { observed: state.observed, workerData: encodeValue(state.workerData, census), nativeStarts: state.nativeStarts, nativeFailures: state.nativeFailures } : {};
         if (state?.mode === 'record') state.observed = { diagnostics: [], changes: [], materialized: [], lockTimings: [] };
         send({ op: 'log', entries, census: census.counts, ...extra });
         return;

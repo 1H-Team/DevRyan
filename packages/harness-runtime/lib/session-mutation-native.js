@@ -1,45 +1,38 @@
 // The session mutation runtime in the native ledger process `devryan-ledger`
-// (research file 28, section 1.2), behind the same seam as the ledger worker
-// thread (session-mutation-host.js): the same 64 methods, messages, results,
-// errors, callbacks, streams, journal records, progress and summary steps.
-// Loaded only when DEVRYAN_LEDGER_NATIVE=1 was set when the host was created;
-// otherwise nothing here runs and the product is the worker host unchanged.
+// (research file 28, section 1.2), the only ledger behind the host of
+// session-mutation-host.js wherever the ledger does not run inline: the same
+// 64 methods, messages, results, errors, callbacks, streams, journal records,
+// progress and summary steps as the JavaScript runtime.
 //
-// Process. One child per host object, started lazily by the first call, as
-// the worker is. It inherits the host's environment and working directory.
-// stdin and stdout carry the seam's messages, one JSON text per line
+// Process. One child per host object, started lazily by the first call. It
+// inherits the host's environment and working directory. stdin and stdout
+// carry the seam's messages, one JSON text per line
 // (session-mutation-line.js); stderr is the host's own. The first line is
-// `init {protocol: 1, workerData}` (the worker's workerData without its lock
-// port); the child answers `ready {methods, protocol, build}`. Calls made
-// before `ready` wait in this host for the start to settle, then go to
-// whichever implementation the start chose, so no call ever reaches a
-// process the host then refuses. When the child exits, pending calls fail
-// with `mutation_runtime_unavailable` (503, cause `worker_exit` when it exited
-// with a non-zero status or a signal), as when the worker exits, and the next
-// call starts a new child, which must pass the same handshake. The child
-// exits by itself when its stdin ends or its parent is gone; `close()` ends
-// its stdin and kills it after 2 s, and the host process kills every child
-// it still has when it exits.
+// `init {protocol: 1, workerData}`; the child answers
+// `ready {methods, protocol, build}`. Calls made before `ready` wait in this
+// host for the start to settle. When the child exits, pending calls fail
+// with `mutation_runtime_unavailable` (503, cause `worker_exit` when it
+// exited with a non-zero status or a signal) and the next call starts a new
+// child, which must pass the same handshake. The child exits by itself when
+// its stdin ends or its parent is gone; `close()` ends its stdin and kills it
+// after 2 s, and the host process kills every child it still has when it
+// exits.
 //
-// Selection (once per host, at the first start): macOS (Linux only for a
-// binary named by the test-only DEVRYAN_LEDGER_NATIVE_PATH), the binary
+// Checks (once per host, at the first start): macOS or Linux, the binary
 // present and executable, its SHA-256 and size equal to its provenance file
 // (`<binary>.json`), a `ledger+` build of protocol 1 (a test-hooks build only
-// from the test path), and this process's default collation ordering the
-// ledger key sample by code unit (decision D25: the JavaScript ledger orders
-// keys with `localeCompare`, the native ledger by code unit). Then the
-// handshake: the protocol, the provenance's build and every seam method.
-// Any refusal, a spawn failure, an exit or a 10 s wait before `ready`, and
-// three exits of a started child within 10 minutes make the host use the
-// worker for the rest of its life (journaled once, `ledger_native` /
-// `fallback`, `ledger_native_<cause>`), at a start boundary only: nothing is
-// in flight then, and calls are never split between implementations.
+// from the test-only DEVRYAN_LEDGER_NATIVE_PATH). Then the handshake: the
+// protocol, the provenance's build and every seam method, within 10 s.
+// There is no fallback. A refusal, a spawn failure, an exit, a corrupt line
+// or a 10 s wait before `ready`, and three exits of a started child within
+// 10 minutes are fatal: the host journals it once (`ledger_native` /
+// `failed`, `ledger_native_<cause>`, `fatal: true`), starts no process again,
+// and every call from then on rejects with `mutation_runtime_unavailable`
+// (503) whose cause carries that code, until the host's process restarts.
 //
 // Owner locks. The child takes `owner.lock` under its own pid, so a dead
 // child's lock is reclaimed by any later owner at its next retry under the
-// cross-process rules (atomic-file.js). The worker host's lock-claim channel
-// and its release of a dead worker's locks (which name the host's live pid)
-// are not used here: they could never match a lock the child wrote.
+// cross-process rules (atomic-file.js).
 import { AsyncLocalStorage } from 'node:async_hooks';
 import { execFile, spawn } from 'node:child_process';
 import { createHash } from 'node:crypto';
@@ -50,7 +43,6 @@ import { captureExecutionContext, remoteExecutionTarget } from './execution-admi
 import { decodeLine, encodeLine, lineReader } from './session-mutation-line.js';
 import { decodeWireError, decodeWireValue, encodeWireError, encodeWireValue } from './session-mutation-wire.js';
 
-export const NATIVE_LEDGER_SWITCH = 'DEVRYAN_LEDGER_NATIVE';
 /** Test-only: the binary to use instead of the packaged one (the isolation guard strips it). */
 export const NATIVE_LEDGER_PATH_VARIABLE = 'DEVRYAN_LEDGER_NATIVE_PATH';
 export const NATIVE_LEDGER_PROTOCOL = 1;
@@ -58,9 +50,6 @@ export const NATIVE_LEDGER_READY_TIMEOUT_MS = 10_000;
 export const NATIVE_LEDGER_CRASH_LIMIT = 3;
 export const NATIVE_LEDGER_CRASH_WINDOW_MS = 10 * 60_000;
 const CLOSE_GRACE_MS = 2_000;
-
-/** Whether the host was created with the switch on: read once, by createSessionMutationHost. */
-export const nativeLedgerRequested = (env = process.env) => env[NATIVE_LEDGER_SWITCH] === '1';
 
 // Packaged apps load this module from app.asar; the binary is one of the
 // unpacked files beside it, as the worker script is.
@@ -77,28 +66,6 @@ export function locateNativeLedger(env = process.env) {
   return { binary: besideModule('./native/devryan-ledger'), source: 'packaged' };
 }
 
-let keySample = null;
-/** The ledger key sample of decision D25, in code-unit order (a copy of native/ledger-core/tests/ledger-key-sample.txt). */
-export function ledgerKeySample() {
-  keySample ??= Object.freeze(readFileSync(new URL('./native/ledger-key-sample.txt', import.meta.url), 'utf8').split('\n').filter((key) => key !== ''));
-  return keySample;
-}
-
-/**
- * Whether `compare` (the ledger's own call, `localeCompare` with no locale)
- * orders the sample exactly as code units do. Returns `{ ok }`, or the first
- * position where the two orders differ and the default locale.
- */
-export function collationMatchesCodeUnits(sample = ledgerKeySample(), compare = (a, b) => a.localeCompare(b)) {
-  for (let index = 1; index < sample.length; index += 1) {
-    if (!(sample[index - 1] < sample[index])) return { ok: false, reason: 'sample_unordered' };
-  }
-  const sorted = [...sample].sort(compare);
-  const at = sorted.findIndex((key, index) => key !== sample[index]);
-  if (at === -1) return { ok: true };
-  return { ok: false, reason: 'collation', locale: new Intl.Collator().resolvedOptions().locale, expected: sample[at], actual: sorted[at] };
-}
-
 const refuse = (code, detail = {}) => ({ ok: false, code, detail });
 const sha256 = (bytes) => createHash('sha256').update(bytes).digest('hex');
 
@@ -106,8 +73,8 @@ const sha256 = (bytes) => createHash('sha256').update(bytes).digest('hex');
  * The checks before the first spawn of a host's life. Returns
  * `{ ok: true, binary, build, source }` or `{ ok: false, code, detail }`.
  */
-export function nativeLedgerEligibility({ binary, source }, { platform = process.platform, collation = collationMatchesCodeUnits } = {}) {
-  if (!(platform === 'darwin' || (platform === 'linux' && source === 'test'))) return refuse('ledger_native_platform');
+export function nativeLedgerEligibility({ binary, source }, { platform = process.platform } = {}) {
+  if (platform !== 'darwin' && platform !== 'linux') return refuse('ledger_native_platform', { platform });
   let stat;
   try { stat = statSync(binary); } catch { return refuse('ledger_native_missing'); }
   if (!stat.isFile() || (stat.mode & 0o111) === 0) return refuse('ledger_native_missing');
@@ -122,8 +89,6 @@ export function nativeLedgerEligibility({ binary, source }, { platform = process
   let bytes;
   try { bytes = readFileSync(binary); } catch { return refuse('ledger_native_missing'); }
   if (bytes.length !== provenance.bytes || sha256(bytes) !== provenance.sha256) return refuse('ledger_native_hash');
-  const order = collation();
-  if (!order.ok) return refuse('ledger_native_collation', order.reason === 'collation' ? { locale: order.locale } : {});
   return { ok: true, binary, build: provenance.build, source };
 }
 
@@ -218,12 +183,19 @@ const residentMB = (pid) => new Promise((resolve) => {
 });
 
 /**
- * The host on the native transport. `methods` is SESSION_MUTATION_METHODS;
- * `createWorkerHost()` builds the worker host this host falls back to.
+ * The error every call of a host whose ledger failed fatally rejects with:
+ * `mutation_runtime_unavailable` (503), its cause the failure's code
+ * (`ledger_native_<cause>`) and detail.
+ */
+export const nativeLedgerFailure = (code, detail = {}) => unavailable(Object.assign(
+  new Error(`devryan-ledger failed: ${code}`), { code, ...detail }));
+
+/**
+ * The host on the native transport. `methods` is SESSION_MUTATION_METHODS.
  * `location` is what the host read when it was created
  * (locateNativeLedger), so nothing here reads the environment per call.
  */
-export function createNativeSessionMutationHost(options, { methods, createWorkerHost, location }) {
+export function createNativeSessionMutationHost(options, { methods, location }) {
   const { onChange, onMaterialize, onDiagnostic, onLockTiming, onWorkerStall } = options;
   const observers = { onChange, onMaterialize, onDiagnostic, onLockTiming, onWorkerStall };
   const readyTimeoutMs = Number.isFinite(options.nativeReadyTimeoutMs) && options.nativeReadyTimeoutMs > 0 ? options.nativeReadyTimeoutMs : NATIVE_LEDGER_READY_TIMEOUT_MS;
@@ -236,7 +208,7 @@ export function createNativeSessionMutationHost(options, { methods, createWorker
     ...(options.stallClock ? { stallClock: options.stallClock } : {}),
     observers: Object.fromEntries(Object.entries(observers).map(([name, fn]) => [name, typeof fn === 'function'])),
   };
-  let eligibility = null, live = null, starting = null, fallback = null, closed = false, nextCall = 1, nextFunction = 1, peakMB = null;
+  let eligibility = null, live = null, starting = null, fatal = null, closed = false, nextCall = 1, nextFunction = 1, peakMB = null;
   const closing = new AbortController();
   const calls = new Map(), pulls = new Map(), exits = [];
   const hold = () => { if (!live) return; if (calls.size || pulls.size) live.ref(); else live.unref(); };
@@ -309,9 +281,11 @@ export function createNativeSessionMutationHost(options, { methods, createWorker
       default:
     }
   };
-  const fallBack = (code, detail = {}) => {
-    fallback = createWorkerHost();
-    journal({ state: 'fallback', code, ...detail });
+  // No fallback: the host stops starting processes, journals the failure once
+  // and every call from now on reports it.
+  const failFatally = (code, detail = {}) => {
+    fatal = nativeLedgerFailure(code, detail);
+    journal({ state: 'failed', code, fatal: true, ...detail });
   };
   const crashLooping = () => {
     const since = Date.now() - NATIVE_LEDGER_CRASH_WINDOW_MS;
@@ -319,9 +293,9 @@ export function createNativeSessionMutationHost(options, { methods, createWorker
     return exits.length >= NATIVE_LEDGER_CRASH_LIMIT;
   };
   const begin = async () => {
-    if (crashLooping()) { fallBack('ledger_native_crash_loop'); return; }
+    if (crashLooping()) { failFatally('ledger_native_crash_loop', { exits: exits.length, windowMs: NATIVE_LEDGER_CRASH_WINDOW_MS }); return; }
     eligibility ??= nativeLedgerEligibility(location);
-    if (!eligibility.ok) { fallBack(eligibility.code, eligibility.detail); return; }
+    if (!eligibility.ok) { failFatally(eligibility.code, eligibility.detail); return; }
     const started = await startNativeLedgerProcess({ binary: eligibility.binary, workerData, build: eligibility.build, methods, readyTimeoutMs,
       signal: closing.signal, onMessage,
       onExit: ({ code, signal }, endpoint) => {
@@ -333,7 +307,7 @@ export function createNativeSessionMutationHost(options, { methods, createWorker
         }
         fail(code || signal ? Object.assign(new Error(`worker exited with ${code ?? signal}`), { code: 'worker_exit' }) : undefined);
       } });
-    if (!started.ok) { if (!closed) fallBack(started.code); return; }
+    if (!started.ok) { if (!closed) failFatally(started.code); return; }
     if (closed) { started.endpoint.kill(); return; }
     live = started.endpoint;
     hold();
@@ -360,9 +334,9 @@ export function createNativeSessionMutationHost(options, { methods, createWorker
   });
   // The steady state calls the live process directly; a call that finds no
   // process waits for the start, in its caller's context, then goes to the
-  // implementation the start chose.
+  // process it started or reports the start's fatal failure.
   const invoke = (method, args) => {
-    if (fallback) return fallback[method](...args);
+    if (fatal) return Promise.reject(fatal);
     if (live) return call(live, method, args);
     const signal = remoteExecutionTarget().signal;
     if (signal?.aborted) return Promise.reject(signal.reason);
@@ -373,7 +347,6 @@ export function createNativeSessionMutationHost(options, { methods, createWorker
   // Diagnostics: the worker's shape; the heap fields carry the child's
   // resident memory and the largest resident size seen, in MB.
   host.workerStatus = async () => {
-    if (fallback) return fallback.workerStatus();
     const current = live;
     const rss = current ? await residentMB(current.pid) : null;
     if (rss !== null) peakMB = Math.max(peakMB ?? 0, rss);
@@ -386,7 +359,7 @@ export function createNativeSessionMutationHost(options, { methods, createWorker
     const current = live, pending = starting;
     live = null;
     fail();
-    await Promise.all([current?.stop(), pending, fallback?.close()]);
+    await Promise.all([current?.stop(), pending]);
   };
   return host;
 }

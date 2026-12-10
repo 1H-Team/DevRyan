@@ -6,11 +6,16 @@
 //       [--record=host-native-hooks:<path>]
 //
 // `--record=host-native-hooks:<path>` records every scenario (and the
-// contention suite's product party) through the product host on its native
-// transport (DEVRYAN_LEDGER_NATIVE=1, plan package L3i) instead of its worker
-// thread: <path> is devryan-ledger's test-hooks build, started with
-// `--runtime=ledger` by a launcher the harness writes with the provenance the
-// host checks. A recording made after the host fell back fails the run.
+// contention suite's product party) through the product host, whose ledger
+// is the devryan-ledger process (plan packages L3i and X2b), instead of the
+// JavaScript reference host (reference-host.mjs): <path> is devryan-ledger's
+// test-hooks build, started with `--runtime=ledger` by a launcher the harness
+// writes with the provenance the host checks. A recording made by a host
+// whose ledger failed fatally fails the run. The contention suite's §8.1 row
+// (the ledger process dies holding owner.lock while its host lives) always
+// runs on the product host: with no --record, it takes the test-hooks build
+// named by LEDGER_NATIVE_LEDGER_HOOKS (the verify's variable), else the
+// harness builds it (cargo, as the native differentials do).
 //
 // Every row ends passed, failed, inconclusive or info. Exit status: 0 when
 // nothing failed and nothing was inconclusive (an inconclusive row of a
@@ -51,18 +56,32 @@ if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) 
     isolateCurrentProcess();
   }
   const workspace = createWorkspace({ keepArtifacts: process.argv.includes('--keep-artifacts') });
-  let status = 'failed', launchers = null;
+  let status = 'failed', launchers = null, disposeBuild = () => {};
   try {
     const record = option('record');
-    if (record) {
-      if (!record.startsWith('host-native-hooks:')) throw new TypeError(`unknown --record=${record} (use host-native-hooks:<path>)`);
+    const suites = (option('suite') ?? SUITES.join(',')).split(',');
+    if (record && !record.startsWith('host-native-hooks:')) throw new TypeError(`unknown --record=${record} (use host-native-hooks:<path>)`);
+    // The product host's ledger: the named test-hooks build, or (for the contention suite's §8.1 row) one built here.
+    let hooks = record ? path.resolve(record.slice('host-native-hooks:'.length)) : null;
+    if (!hooks && suites.includes('contention')) {
+      const { LEDGER_HOOKS_VARIABLE, buildLedgerBinaries } = await import('../build-ledger-native.mjs');
+      hooks = process.env[LEDGER_HOOKS_VARIABLE] ? path.resolve(process.env[LEDGER_HOOKS_VARIABLE]) : null;
+      if (!hooks) {
+        let binaries;
+        ({ binaries, dispose: disposeBuild } = buildLedgerBinaries());
+        hooks = binaries.hooks;
+      }
+    }
+    if (hooks) {
       const { provisionLedger } = await import('../ledger-native/host-fixture.mjs');
       launchers = mkdtempSync(path.join(os.tmpdir(), 'devryan-dual-run-host-'));
-      const binary = await provisionLedger({ dir: launchers, binary: path.resolve(record.slice('host-native-hooks:'.length)), args: ['--runtime=ledger'] });
-      Object.assign(recordTransport.env, { DEVRYAN_LEDGER_NATIVE: '1', DEVRYAN_LEDGER_NATIVE_PATH: binary });
-      console.log(`recording through the product host on the native transport: ${binary}`);
+      recordTransport.binary = await provisionLedger({ dir: launchers, binary: hooks, args: ['--runtime=ledger'] });
     }
-    const report = await runSuites({ workspace, suites: (option('suite') ?? SUITES.join(',')).split(','), scenarios: option('scenario')?.split(','),
+    if (record) {
+      Object.assign(recordTransport.env, { LEDGER_DUAL_RUN_RECORD: 'product-host', DEVRYAN_LEDGER_NATIVE_PATH: recordTransport.binary });
+      console.log(`recording through the product host and its devryan-ledger process: ${recordTransport.binary}`);
+    }
+    const report = await runSuites({ workspace, suites, scenarios: option('scenario')?.split(','),
       implementations: parseImplementations(option('implementation')), allowInconclusive: (option('allow-inconclusive') ?? '').split(',').filter(Boolean),
       log: (line) => console.log(line) });
     if (option('json')) await fs.writeFile(option('json'), `${JSON.stringify(report, (key, value) => (key === 'run' ? undefined : value), 2)}\n`);
@@ -74,5 +93,6 @@ if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) 
   } finally {
     workspace.finish(status);
     if (launchers) rmSync(launchers, { recursive: true, force: true });
+    disposeBuild();
   }
 }

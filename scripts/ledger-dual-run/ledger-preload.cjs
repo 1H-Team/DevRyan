@@ -4,16 +4,15 @@
 // thread) that runs the ledger, it wraps the Node calls the ledger's durable
 // protocol is made of.
 //
-// LEDGER_DUAL_RUN_CRASH='{"point":"<name>","nth":1,"action":"kill"|"exit-thread"|"throw"|"hold","marker":"<file>","armFile":"<file>"}'
+// LEDGER_DUAL_RUN_CRASH='{"point":"<name>","nth":1,"action":"kill"|"hold","marker":"<file>","armFile":"<file>"}'
 //   stops the ledger at the Nth occurrence of a point, once (a marker file
 //   that already exists disarms it, so a restarted ledger runs normally).
 //   kill: SIGKILL of the whole process (a crash of the app or of a ledger
-//   process). exit-thread: process.exit inside the ledger's worker thread only,
-//   so the host process lives on (file 26 §8.1). throw: an uncaught error in
-//   that thread (thrown from the next microtask, so no caller catches it; an
-//   operation already started, such as the link of a `before` point, still
-//   completes). hold: the ledger's thread
-//   blocks forever where it is (a stuck holder; the harness kills it later).
+//   process). hold: the ledger's thread blocks forever where it is (a stuck
+//   holder; the harness kills it later). The actions that ended only a
+//   worker thread (`exit-thread`, `throw`) went with the product's ledger
+//   worker (plan package X2b); devryan-ledger's own crash points (seams.rs)
+//   kill its process.
 //   Before acting, the point and its count are written to `marker`. With
 //   `armFile`, the count starts once that file exists (the harness creates it
 //   just before the call the point targets).
@@ -124,8 +123,6 @@ if ((crash || audit) && ledgerThread) {
       if (armed.get(point) !== (crash.nth ?? 1)) return;
     } else if (n !== (crash.nth ?? 1)) return;
     fs.writeFileSync(crash.marker, `${JSON.stringify({ point, n, pid: process.pid, thread: threadId })}\n`);
-    if (crash.action === 'exit-thread') process.exit(1);
-    if (crash.action === 'throw') { queueMicrotask(() => { throw new Error('ledger_dual_run_crash'); }); return; }
     if (crash.action === 'hold') Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0);
     process.kill(process.pid, 'SIGKILL');
   };

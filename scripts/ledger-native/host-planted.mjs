@@ -1,14 +1,14 @@
 #!/usr/bin/env node
-// Planted bugs in the host's native transport (packages/harness-runtime/lib/
+// Planted bugs in the host's ledger process transport (packages/harness-runtime/lib/
 // session-mutation-native.js): each is one small change to a copy of the
 // product's lib (dual-run-mutants.mjs `buildMutant`), run against the test of
 // host-transport-differential.mjs named for it (LEDGER_NATIVE_HOST_LIB names
 // the copy), which must fail. The unchanged copy must pass those tests
 // first. Outside the gate.
 //
-//   LEDGER_NATIVE_LEDGER=<devryan-ledger> node scripts/ledger-native/host-planted.mjs
+//   LEDGER_NATIVE_LEDGER=<devryan-ledger> LEDGER_NATIVE_LEDGER_HOOKS=<test-hooks build> node scripts/ledger-native/host-planted.mjs
 //
-// Without LEDGER_NATIVE_LEDGER the binary is built once. Exit status 0 when
+// Without both, the binaries are built once. Exit status 0 when
 // every bug was caught by its named test, 1 otherwise; a JSON summary is the
 // last line.
 import { spawnSync } from 'node:child_process';
@@ -18,7 +18,7 @@ import path from 'node:path';
 import process from 'node:process';
 import { fileURLToPath } from 'node:url';
 
-import { LEDGER_VARIABLE, buildLedgerBinaries } from '../build-ledger-native.mjs';
+import { LEDGER_HOOKS_VARIABLE, LEDGER_VARIABLE, buildLedgerBinaries } from '../build-ledger-native.mjs';
 import { buildMutant } from '../ledger-dual-run/dual-run-mutants.mjs';
 
 const here = path.dirname(fileURLToPath(import.meta.url));
@@ -40,14 +40,17 @@ export const BUGS = Object.freeze([
     anchor: "    write(encodeLine({ type: 'init', protocol: NATIVE_LEDGER_PROTOCOL, workerData }));\n  });",
     replacement: "    write(encodeLine({ type: 'init', protocol: NATIVE_LEDGER_PROTOCOL, workerData }));\n    if (globalThis.__plantedStarted) settle({ ok: true, endpoint });\n    globalThis.__plantedStarted = true;\n  });",
     named: 'every start passes the handshake again' },
-  { name: 'the fallback lasts one call (the next call tries the native process again)', file: NATIVE,
-    anchor: '    if (fallback) return fallback[method](...args);',
-    replacement: '    if (fallback) { const once = fallback; fallback = null; return once[method](...args); }',
-    named: 'exits before ready makes the host use the worker for its whole life' },
-  { name: 'the switch is read per call', file: NATIVE,
-    anchor: '  const invoke = (method, args) => {\n',
-    replacement: "  const invoke = (method, args) => {\n    if (process.env.DEVRYAN_LEDGER_NATIVE !== '1') return (fallback ??= createWorkerHost())[method](...args);\n",
-    named: 'the switch and the binary are read once' },
+  // X2b: these two replace the plants of the worker fallback ("the fallback lasts one call", caught by the fallback test
+  // "exits before ready makes the host use the worker for its whole life") and of the switch ("the switch is read per
+  // call", caught by "the switch and the binary are read once"); both tests are now the fatal-error and location cases.
+  { name: 'a fatal failure lasts one call (the next call starts a process again)', file: NATIVE,
+    anchor: '    if (fatal) return Promise.reject(fatal);',
+    replacement: '    if (fatal) { const once = fatal; fatal = null; return Promise.reject(once); }',
+    named: 'exits before ready is a fatal error' },
+  { name: 'the binary is located at the first start, not when the host is created', file: NATIVE,
+    anchor: '    eligibility ??= nativeLedgerEligibility(location);',
+    replacement: '    eligibility ??= nativeLedgerEligibility(locateNativeLedger());',
+    named: 'the binary is located once' },
   { name: 'the crash-loop limit counts nothing (a crashing binary restarts forever)', file: NATIVE,
     anchor: '          exits.push(Date.now());',
     replacement: '          void exits;',
@@ -55,8 +58,8 @@ export const BUGS = Object.freeze([
 ]);
 
 const escape = (text) => text.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
-function runTests(libDir, pattern, binary) {
-  const env = { ...process.env, LEDGER_NATIVE_HOST_LIB: libDir, [LEDGER_VARIABLE]: binary };
+function runTests(libDir, pattern, { plain, hooks }) {
+  const env = { ...process.env, LEDGER_NATIVE_HOST_LIB: libDir, [LEDGER_VARIABLE]: plain, [LEDGER_HOOKS_VARIABLE]: hooks };
   delete env.NODE_TEST_CONTEXT;
   const result = spawnSync(process.execPath, ['--import=./scripts/test-isolation-preload.mjs', '--test', `--test-name-pattern=${pattern}`, DIFFERENTIAL],
     { cwd: root, env, encoding: 'utf8', timeout: 600_000, maxBuffer: 64 * 1024 * 1024 });
@@ -67,8 +70,8 @@ function runTests(libDir, pattern, binary) {
 }
 
 export async function main() {
-  let binary = process.env[LEDGER_VARIABLE], dispose = () => {};
-  if (!binary) ({ binaries: { plain: binary }, dispose } = buildLedgerBinaries());
+  let binary = { plain: process.env[LEDGER_VARIABLE], hooks: process.env[LEDGER_HOOKS_VARIABLE] }, dispose = () => {};
+  if (!binary.plain || !binary.hooks) ({ binaries: binary, dispose } = buildLedgerBinaries());
   const parent = mkdtempSync(path.join(os.tmpdir(), 'devryan-host-planted-'));
   const summary = { control: null, bugs: [] };
   try {

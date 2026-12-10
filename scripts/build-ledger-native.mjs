@@ -25,7 +25,7 @@
 //   node scripts/build-ledger-native.mjs --package  the release build of devryan-ledger into
 //                                                   packages/harness-runtime/lib/native/devryan-ledger with its
 //                                                   provenance (devryan-ledger.json: SHA-256, size, protocol, build
-//                                                   identity), where the host's DEVRYAN_LEDGER_NATIVE=1 looks for it
+//                                                   identity), where the product host looks for it
 //                                                   and from where electron-builder packs it (neither file is tracked)
 //   node scripts/build-ledger-native.mjs --extended the verify, then the long run outside the gate:
 //                                                   all the fuzz rounds and the ledgers the product

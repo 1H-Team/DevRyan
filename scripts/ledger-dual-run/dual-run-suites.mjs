@@ -407,21 +407,23 @@ async function contentionSuite({ workspace, note, withLib }) {
     await parkStage(workspace, `contention-2-${index}`);
   }
 
-  // 3. File 26 §8.1: the ledger's worker thread dies while holding owner.lock and its host process lives on. Its host removes the
-  // lock its dead worker left; the next call through the same host must succeed, and leave the ledger as a run where the holder's
-  // whole process was killed at the same point and a new process took over (both on the same identifier seed, compared as a dual run).
+  // 3. File 26 §8.1, on the product host (plan package X2b): the ledger's own process (devryan-ledger, the host's child) dies
+  // while holding owner.lock and its host process lives on. The lock names the dead child, so the next call through the same host
+  // (a new child) reclaims it and must succeed, and leave the ledger as a run where the host's whole process was replaced after
+  // the same death (both on the same identifier seed, compared as a dual run). Before X2b this row killed the host's ledger
+  // worker thread, whose lock named the live host and needed the host to release it (b921be05); that worker is gone.
   {
     const seed = 'ledger-dual-run-8.1';
-    // T: thread death, the next call in the same host (a new worker). K: process death, the next call in a new process, made the
-    // third seam call of its process as in T (two reads first), so both draw the same protocol identifiers.
+    // C: the child dies, the next call in the same host (a new child). K: the child dies and its host process is killed, the next
+    // call in a new host, made the third seam call of its host as in C (two reads first), so both draw the same protocol identifiers.
     const runs = {};
-    for (const kind of ['thread', 'process']) {
+    for (const kind of ['child', 'process']) {
       const stage = await freshStage(workspace);
       await fixture.place(stage);
       const marker = path.join(workspace.dir, `contention-3-${kind}.marker`), armFile = path.join(workspace.dir, `contention-3-${kind}.armed`);
       const log = path.join(workspace.dir, 'audit', `contention-3-${kind}.git`), idLog = path.join(workspace.dir, 'audit', `contention-3-${kind}.ids`);
       const timeline = [], observations = [], replies = {};
-      const env = shimEnvironment({ bin: workspace.bin, log });
+      const env = { ...shimEnvironment({ bin: workspace.bin, log }), LEDGER_DUAL_RUN_RECORD: 'product-host', DEVRYAN_LEDGER_NATIVE_PATH: recordTransport.binary };
       const start = (crash) => Arm.start({ stage, mode: 'record', options: options(stage), ids: seed, idLog, env, ...(crash ? { crash } : {}) });
       const timed = async (arm, label, method, args, { compared = true } = {}) => {
         const window = { start: Date.now(), end: null };
@@ -431,9 +433,12 @@ async function contentionSuite({ workspace, note, withLib }) {
         await tick();
         return reply;
       };
-      let arm = await start({ point: 'owner-lock:after', nth: 1, action: kind === 'thread' ? 'exit-thread' : 'kill', marker, armFile });
+      // The native crash point kills the child that reaches it (seams.rs `crash_point`), never its host.
+      let arm = await start({ point: 'owner-lock:after', nth: 1, action: 'kill', marker, armFile });
+      let ledgerBefore = null;
       try {
         await timed(arm, 'warm', 'warm', { directory: path.join(stage, 'project') });
+        ledgerBefore = await arm.ledgerProcess();
         await fs.writeFile(armFile, 'armed\n');
         await timed(arm, 'dies', 'begin', input(stage, 's1', 'u1'));
         // The process the dying ledger ran in, as the crash point recorded it.
@@ -444,17 +449,35 @@ async function contentionSuite({ workspace, note, withLib }) {
           for (const pad of ['pad-1', 'pad-2']) await timed(arm, pad, 'projectDirectories', undefined, { compared: false });
         }
         await timed(arm, 'next', 'begin', input(stage, 's1', 'u2'));
-        runs[kind] = { reached: Boolean(holder), holder, hostPid: arm.pid, left: await lockFile(stage), replies, timeline, observations, oracle: lockOracle(log, stage), unlisted: await fs.readFile(idLog, 'utf8').catch(() => '') };
+        runs[kind] = { reached: Boolean(holder), holder, hostPid: arm.pid, ledgerBefore, left: await lockFile(stage), replies, timeline, observations, oracle: lockOracle(log, stage), unlisted: await fs.readFile(idLog, 'utf8').catch(() => '') };
       } finally { await arm.close(); }
       runs[kind].dir = await parkStage(workspace, `contention-3-${kind}`);
     }
-    const { thread, process: killed } = runs;
+    const { child: thread, process: killed } = runs;
     const differences = createDifferences(), identities = createIdentityMap();
     const valueOf = (reply) => (reply?.ok ? decodeValue(reply.value) : null);
     identities.align(valueOf(thread.replies.next), valueOf(killed.replies.next), 'next.result');
     // Either death leaves the lock's publication temporary (owner.lock.tmp-<pid>-<id>, the lock's bytes) where the lock was
-    // linked; only the dead holder's pid differs, in its name and its bytes.
+    // linked. The dead holder's pid differs, in its name and its bytes; so do <id> and the lock's ownerToken, which
+    // devryan-ledger draws at random (lock.rs `publish_lock`, ledger.rs's owner token: not sites of the identifier
+    // protocol), so each run's one temporary pairs by its whole name and its token.
     if (thread.holder && killed.holder) {
+      const temporaries = async (dir, pid) => {
+        const found = [];
+        for (const ledger of await fs.readdir(path.join(dir, 'ledger')).catch(() => [])) {
+          for (const name of await fs.readdir(path.join(dir, 'ledger', ledger)).catch(() => [])) {
+            if (!name.startsWith(`owner.lock.tmp-${pid}-`)) continue;
+            const token = await fs.readFile(path.join(dir, 'ledger', ledger, name), 'utf8').then((text) => JSON.parse(text).ownerToken, () => null);
+            found.push({ name, token });
+          }
+        }
+        return found;
+      };
+      const [left, right] = [await temporaries(thread.dir, thread.holder.pid), await temporaries(killed.dir, killed.holder.pid)];
+      if (left.length === 1 && right.length === 1) {
+        identities.learn(left[0].name, right[0].name, 'dead holder lock temporary');
+        if (left[0].token && right[0].token) identities.learn(left[0].token, right[0].token, 'dead holder owner token');
+      }
       identities.learn(`owner.lock.tmp-${thread.holder.pid}-`, `owner.lock.tmp-${killed.holder.pid}-`, 'dead holder pid');
       identities.learn(`"pid":${thread.holder.pid},`, `"pid":${killed.holder.pid},`, 'dead holder pid');
     }
@@ -466,12 +489,12 @@ async function contentionSuite({ workspace, note, withLib }) {
     for (const conflict of identities.conflicts) differences.add('identity', conflict.where, `${conflict.a} cannot pair with ${conflict.b}`);
     const describe = (reply) => (reply.ok ? `ok in ${reply.ms} ms` : `${reply.error?.code} (${reply.error?.message}) after ${reply.ms} ms`);
     const died = thread.replies.dies.ok === false && thread.replies.dies.error?.code === 'mutation_runtime_unavailable';
-    // The thread died inside the host process, which lives on; the killed holder was its own process.
-    const threadInHost = thread.holder?.pid === thread.hostPid && thread.holder?.thread !== 0;
+    // The holder was the host's ledger child, not the host, which lives on.
+    const threadInHost = thread.holder?.pid === thread.ledgerBefore && thread.holder?.pid !== thread.hostPid && killed.holder?.pid === killed.ledgerBefore;
     const ok = thread.reached && killed.reached && died && threadInHost && thread.replies.next.ok && killed.replies.next.ok
       && !thread.left && !killed.left && thread.oracle.moves > 0 && killed.oracle.moves > 0 && !thread.oracle.bad.length && !killed.oracle.bad.length && !thread.unlisted && !killed.unlisted && !differences.list.length;
-    note('contention', { name: 'ledger worker thread dies holding owner.lock, host process lives (file 26 §8.1): its host releases the lock, recovery as after a killed process', outcome: ok ? 'passed' : 'failed',
-      summary: `worker died holding the lock: ${thread.reached ? 'yes' : 'NOT REACHED'} (call ${died ? 'failed with mutation_runtime_unavailable' : `ANSWERED ${JSON.stringify(thread.replies.dies.error ?? 'ok')}`}, in ${threadInHost ? `a thread of the host process ${thread.hostPid}` : `PID ${thread.holder?.pid} THREAD ${thread.holder?.thread}, NOT A THREAD OF THE HOST ${thread.hostPid}`}); next call in the same host: ${describe(thread.replies.next)}; after a killed process, a new process: ${describe(killed.replies.next)}; owner.lock left: ${thread.left || killed.left ? 'YES' : 'no'}; ${thread.oracle.moves} and ${killed.oracle.moves} state moves, ${thread.oracle.bad.length + killed.oracle.bad.length ? 'NOT ALL' : 'all'} under their mover's lock; unnamed identifier draws: ${thread.unlisted || killed.unlisted ? 'SOME' : 'none'}; ${differences.list.length} differences from the killed-process run`,
+    note('contention', { name: 'the product host\'s ledger process dies holding owner.lock, host process lives (file 26 §8.1): the next call reclaims the lock, recovery as after a replaced host', outcome: ok ? 'passed' : 'failed',
+      summary: `ledger process died holding the lock: ${thread.reached ? 'yes' : 'NOT REACHED'} (call ${died ? 'failed with mutation_runtime_unavailable' : `ANSWERED ${JSON.stringify(thread.replies.dies.error ?? 'ok')}`}, in ${threadInHost ? `the host's child ${thread.holder?.pid} (host ${thread.hostPid})` : `PID ${thread.holder?.pid}, NOT THE HOST'S LEDGER CHILD ${thread.ledgerBefore} (host ${thread.hostPid})`}); next call in the same host: ${describe(thread.replies.next)}; after a replaced host, a new host: ${describe(killed.replies.next)}; owner.lock left: ${thread.left || killed.left ? 'YES' : 'no'}; ${thread.oracle.moves} and ${killed.oracle.moves} state moves, ${thread.oracle.bad.length + killed.oracle.bad.length ? 'NOT ALL' : 'all'} under their mover's lock; unnamed identifier draws: ${thread.unlisted || killed.unlisted ? 'SOME' : 'none'}; ${differences.list.length} differences from the killed-process run`,
       differences: summarize(differences.list) });
   }
 }

@@ -35,11 +35,14 @@ export const DEFAULT_ID_SEED = 'ledger-dual-run';
 
 /**
  * The environment every record arm adds to its own (the harness's
- * `--record=host-native-hooks:<path>`): DEVRYAN_LEDGER_NATIVE=1 and the
- * binary, so the product host records on the native transport. Empty: the
- * product host on its worker thread.
+ * `--record=host-native-hooks:<path>`): LEDGER_DUAL_RUN_RECORD=product-host
+ * and the binary in DEVRYAN_LEDGER_NATIVE_PATH, so the arm records through
+ * the product host on its devryan-ledger process. Empty: the JavaScript
+ * reference host (reference-host.mjs). `binary` is the test-hooks launcher
+ * the harness wrote, for the rows that need the product host whatever the
+ * recordings use (the §8.1 contention row).
  */
-export const recordTransport = { env: {} };
+export const recordTransport = { env: {}, binary: null };
 
 /** Ledger options every scenario passes unless it says otherwise: background maintenance can never start on its own. */
 export const QUIET_MAINTENANCE = Object.freeze({ looseObjects: 1_000_000_000, packs: 1_000_000_000, commits: 1_000_000_000 });
@@ -229,11 +232,11 @@ export async function recordScenario({ stage, scenario, crash, audit, ids = DEFA
     recording.steps.push({ op: 'start', generation, options: encodeValue(startOptions) });
   };
   const flush = async () => {
-    const { entries: fresh, census, observed, workerData, nativeStarts, nativeFallbacks } = await arm.log();
+    const { entries: fresh, census, observed, workerData, nativeStarts, nativeFailures } = await arm.log();
     entries.push(...fresh);
-    // Recorded on the native transport: a fallback, or calls with no native process, would be a worker recording.
-    if (recordTransport.env.DEVRYAN_LEDGER_NATIVE === '1') {
-      if (nativeFallbacks?.length) throw new Error(`the record arm's native host fell back to the worker (${nativeFallbacks.join(', ')})`);
+    // Recorded through the product host: a fatal failure of its ledger, or calls with no native process, would record no ledger.
+    if (recordTransport.env.LEDGER_DUAL_RUN_RECORD === 'product-host') {
+      if (nativeFailures?.length) throw new Error(`the record arm's product host failed fatally (${nativeFailures.join(', ')})`);
       if (!nativeStarts && entries.some((entry) => entry.dir === 'h2w')) throw new Error('the record arm made calls without a native ledger process');
     }
     Object.assign(recording.census, census);
