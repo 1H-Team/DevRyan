@@ -164,12 +164,17 @@ export const MUTANTS = Object.freeze([
   },
 ]);
 
-/** Builds the copy for `mutant` under `parent`; returns its lib directory. */
-export async function buildMutant(mutant, parent) {
+/**
+ * Builds the copy for `mutant` under `parent`; returns its lib directory.
+ * `workingTree: true` copies the working tree's lib instead of the frozen
+ * reference's (the host transport's plants, host-planted.mjs: the transport
+ * is the product's, not the reference ledger's).
+ */
+export async function buildMutant(mutant, parent, { workingTree = false } = {}) {
   const root = path.join(parent, `mutant-${mutant.name}`);
   await fs.rm(root, { recursive: true, force: true });
   // The ledger is the frozen reference's (scripts/ledger-native/ledger-reference.mjs), patched; the rest the working tree's.
-  const from = (relative) => (relative.startsWith('packages/harness-runtime/') ? ledgerReference().root : REPOSITORY_ROOT);
+  const from = (relative) => (!workingTree && relative.startsWith('packages/harness-runtime/') ? ledgerReference().root : REPOSITORY_ROOT);
   const copy = async (relative) => fs.cp(path.join(from(relative), relative), path.join(root, relative), { recursive: true,
     filter: (source) => !source.includes(`${path.sep}node_modules${path.sep}`) && !/\.test\.[cm]?js$/.test(source) });
   await copy('packages/harness-runtime/lib');

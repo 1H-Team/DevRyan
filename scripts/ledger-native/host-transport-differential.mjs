@@ -10,6 +10,12 @@
 // between two hosts), the crash-loop limit as a fatal error, any default
 // locale, and no process left behind. The binaries are LEDGER_NATIVE_LEDGER
 // and LEDGER_NATIVE_LEDGER_HOOKS (the verify sets them) or built here.
+// Protocol 2 (X2d-2): the session change service on the same process, one
+// owner shared by both hosts (native-ledger-owner.js), answered by the
+// test-hooks build's stub change service from a script: `changes.open`
+// first and again after a restart, every host observer answered, input
+// streams pulled, returned early and aborted, the owner's fatal failure and
+// an exit shared by both services, and the child ended by the last share.
 // `LEDGER_NATIVE_HOST_LIB` runs the tests against a copy of the product's lib
 // (host-planted.mjs plants bugs in one).
 import assert from 'node:assert/strict';
@@ -34,6 +40,8 @@ const lib = process.env.LEDGER_NATIVE_HOST_LIB ? path.resolve(process.env.LEDGER
 const hostURL = pathToFileURL(path.join(lib, 'session-mutation-host.js')).href;
 const { createSessionMutationHost } = await import(hostURL);
 const transport = await import(pathToFileURL(path.join(lib, 'session-mutation-native.js')).href);
+const { createNativeSessionChangeService } = await import(pathToFileURL(path.join(lib, 'session-change-native.js')).href);
+const { withExecutionAdmission } = await import(pathToFileURL(path.join(lib, 'execution-admission.js')).href);
 const preload = path.join(repository, 'scripts/test-isolation-preload.mjs');
 const fake = path.join(here, 'host-fake-ledger.mjs');
 const execute = promisify(execFile);
@@ -372,16 +380,18 @@ describe('the native transport', () => {
     assert.equal(existsSync(fixture.storage), false, 'no ledger was written by anything');
   });
 
+  // `protocol`: a protocol 1 binary (before the change service) is refused; `changes`: a binary missing one `changes.*` name is (X2d-2).
   for (const [mode, code] of [['protocol', 'ledger_native_protocol'], ['build', 'ledger_native_build'], ['methods', 'ledger_native_methods'],
-    ['corrupt', 'ledger_native_corrupt'], ['chatty', 'ledger_native_handshake'], ['hang', 'ledger_native_ready_timeout']]) {
+    ['changes', 'ledger_native_methods'], ['corrupt', 'ledger_native_corrupt'], ['chatty', 'ledger_native_handshake'], ['hang', 'ledger_native_ready_timeout']]) {
     test(`a handshake that fails (${mode}) is refused: ${code}, a fatal error every call reports`, async (t) => {
       const fixture = await project();
       t.after(fixture.remove);
-      const binary = launcher(mode, process.execPath, [fake, mode, 'ledger+fake-methods'], { build: mode === 'methods' ? 'ledger+fake-methods' : 'ledger+launcher' });
+      const binary = launcher(mode, process.execPath, [fake, mode, 'ledger+fake-methods'], { build: ['methods', 'changes'].includes(mode) ? 'ledger+fake-methods' : 'ledger+launcher' });
       // A short wait only where nothing ever answers: a loaded machine can take seconds to start Node.
       const { host, native } = nativeHost({ directory: fixture.storage, nativeReadyTimeoutMs: mode === 'hang' ? 500 : 30_000 }, binary);
       t.after(() => host.close());
-      assert.deepEqual(await settle(host.projectDirectories()), fatalAnswer(code));
+      // Bounded: a handshake that wrongly passes leaves the call with a fake that never answers.
+      assert.deepEqual(await within(settle(host.projectDirectories()), 20_000, 'the call on the refused start'), fatalAnswer(code));
       assert.deepEqual(await settle(host.projectDirectories()), fatalAnswer(code));
       assert.deepEqual(native(), [fatalRecord(code)]);
       await until(() => ledgerPids(path.dirname(binary)).length === 0, 'the refused process to end');
@@ -420,8 +430,9 @@ describe('the native transport', () => {
     chmodSync(unexecutable, 0o644);
     const unprovenanced = launcher('unprovenanced', '/bin/false', []);
     rmSync(`${unprovenanced}.json`);
-    const badProtocol = launcher('protocol2', '/bin/false', []);
-    writeFileSync(`${badProtocol}.json`, JSON.stringify({ ...JSON.parse(readFileSync(`${badProtocol}.json`, 'utf8')), protocol: 2 }));
+    // A protocol 1 provenance: a binary from before the change service (X2d-2).
+    const badProtocol = launcher('protocol1', '/bin/false', []);
+    writeFileSync(`${badProtocol}.json`, JSON.stringify({ ...JSON.parse(readFileSync(`${badProtocol}.json`, 'utf8')), protocol: 1 }));
     const hooks = launcher('hooks', '/bin/false', [], { build: 'ledger+hooks+x' });
     const unported = launcher('unported', '/bin/false', [], { build: 'unported+x' });
     const eligibility = (binary, source = 'test', platform = 'darwin') => transport.nativeLedgerEligibility({ binary, source }, { platform }).code ?? 'ok';
@@ -541,5 +552,216 @@ describe('the native transport', () => {
     assert.equal(count('pass'), 15, output.slice(-2000));
     assert.equal(count('fail'), 0, output.slice(-2000));
     assert.equal(count('skip'), 0, output.slice(-2000));
+  });
+});
+
+// The session change service on the ledger process (plan package X2d-2).
+describe('the change service on the shared ledger process', () => {
+  const location = (binary) => ({ binary, source: 'test' });
+  /** A mutation host and a change service on one owner of `binary`; the host journals the owner's records. */
+  const shared = (fixture, binary, changeOptions = {}) => {
+    const owner = transport.privateNativeLedgerOwner(location(binary));
+    const journal = [];
+    const host = createSessionMutationHost({ directory: fixture.storage, ledgerOwner: owner, onDiagnostic: (record) => journal.push(record) });
+    const changes = createNativeSessionChangeService({ directory: path.join(fixture.root, 'changes'), ...changeOptions }, { owner });
+    return { owner, host, changes, native: () => journal.filter((record) => record.phase === 'ledger_native'), close: () => Promise.all([changes.close(), host.close()]) };
+  };
+  const changeFatal = (code) => ({ ok: false, code: 'session_changes_unavailable', status: 503, cause: code, message: 'session_changes_unavailable' });
+
+  test('a change call before changes.open is refused by the process: session_changes_unavailable (503)', async (t) => {
+    const fixture = await project();
+    t.after(fixture.remove);
+    const owner = transport.privateNativeLedgerOwner(location(hooks));
+    // A service that never opens: every change call reaches the process unopened.
+    // The mutation runtime's storage starts the process (the owner's workerData, which the mutation host gives).
+    const raw = owner.attach({ name: 'raw', workerData: { directory: fixture.storage, observers: {} },
+      unavailable: () => Object.assign(new Error('raw_unavailable'), { code: 'raw_unavailable' }) });
+    t.after(() => raw.release());
+    for (const method of ['changes.diff', 'changes.begin']) {
+      const refused = await settle(raw.invoke(method, [{ sessionID: 's' }]));
+      assert.deepEqual([refused.ok, refused.code, refused.status], [false, 'session_changes_unavailable', 503], JSON.stringify(refused));
+    }
+    // An open without a directory is refused too, and opens nothing.
+    const invalid = await settle(raw.invoke('changes.open', [{ observers: {} }]));
+    assert.deepEqual([invalid.code, invalid.status], ['invalid_change_directory', 400]);
+    assert.equal((await settle(raw.invoke('changes.diff', [{}]))).code, 'session_changes_unavailable');
+    assert.deepEqual(await raw.invoke('changes.open', [{ directory: fixture.root, observers: {} }]), undefined);
+    assert.deepEqual(await raw.invoke('changes.open', [{ directory: fixture.root, observers: {} }]), undefined, 'idempotent');
+    assert.deepEqual(await raw.invoke('changes.diff', [{ sessionID: 's' }]), [{ sessionID: 's' }], 'the stub answers a method its script does not name with its arguments');
+  });
+
+  test('the product build lists the change methods and refuses each call after the open: change_method_unimplemented', async (t) => {
+    const fixture = await project();
+    t.after(fixture.remove);
+    const { host, changes, native, close } = shared(fixture, plain);
+    t.after(close);
+    assert.deepEqual(await host.projectDirectories(), []);
+    const refused = await changes.diff({ sessionID: 's' }).catch((error) => error);
+    assert.deepEqual([refused.code, refused.status, refused.cause?.code], ['session_changes_unavailable', 503, 'change_method_unimplemented']);
+    assert.deepEqual(native(), []);
+  });
+
+  test('both services share one process: every host observer is answered, and the process ends only when the last share is released', async (t) => {
+    const fixture = await project();
+    t.after(fixture.remove);
+    const seen = [];
+    const { owner, host, changes, native } = shared(fixture, hooks, {
+      onDiagnostic: (record) => { seen.push(['onDiagnostic', record]); return 'noted'; },
+      onChange: (change) => { seen.push(['onChange', change]); return 'changed'; },
+      previewOwned: async (proof) => { seen.push(['previewOwned', proof]); return { owned: true }; },
+      restoreOwned: async (proof) => { seen.push(['restoreOwned', proof]); await new Promise((resolve) => setTimeout(resolve, 5)); return 'restored'; },
+      script: { begin: [
+        { op: 'emit', observer: 'changes.onDiagnostic', payload: { stage: 'begin' }, as: 'diagnostic' },
+        { op: 'emit', observer: 'changes.onChange', payload: { kind: 'edit' }, as: 'change' },
+        { op: 'emit', observer: 'changes.previewOwned', payload: { proof: 1 }, as: 'preview' },
+        { op: 'emit', observer: 'changes.restoreOwned', payload: { proof: 2 }, as: 'restore' },
+        { op: 'return', value: { $stub: 'regs' } },
+      ] },
+    });
+    assert.deepEqual(await host.projectDirectories(), []);
+    const { pid } = owner;
+    assert.ok(alive(pid));
+    assert.deepEqual(await changes.begin({ sessionID: 's' }), { args: [{ sessionID: 's' }], diagnostic: 'noted', change: 'changed', preview: { owned: true }, restore: 'restored' });
+    assert.deepEqual(seen, [['onDiagnostic', { stage: 'begin' }], ['onChange', { kind: 'edit' }], ['previewOwned', { proof: 1 }], ['restoreOwned', { proof: 2 }]]);
+    assert.equal(owner.pid, pid, 'one process serves both');
+    assert.equal((await changes.workerStatus()).running, true);
+    // The change service's release leaves the mutation host's process running.
+    await changes.close();
+    assert.equal(alive(pid), true);
+    assert.deepEqual(await host.projectDirectories(), []);
+    assert.equal((await settle(changes.diff({}))).code, 'session_changes_unavailable', 'a released service answers nothing');
+    // The last share's release ends it.
+    await host.close();
+    await until(() => !alive(pid), 'the process to end after the last release');
+    assert.equal((await settle(host.projectDirectories())).code, 'mutation_runtime_unavailable');
+    assert.deepEqual(native(), []);
+  });
+
+  test('one owner per host process: both hosts take the same one, another binary is refused, and a new owner follows the last release', async (t) => {
+    const fixture = await project();
+    t.after(fixture.remove);
+    const first = transport.processNativeLedgerOwner(location(hooks));
+    assert.equal(transport.processNativeLedgerOwner(location(hooks)), first);
+    assert.throws(() => transport.processNativeLedgerOwner(location(plain)), (error) => error.code === 'ledger_owner_conflict');
+    const host = createSessionMutationHost({ directory: fixture.storage, ledgerOwner: first });
+    const changes = createNativeSessionChangeService({ directory: path.join(fixture.root, 'changes') }, { owner: first });
+    assert.throws(() => createNativeSessionChangeService({ directory: fixture.root }, { owner: first }), (error) => error.code === 'ledger_owner_service_taken');
+    assert.throws(() => createNativeSessionChangeService({ directory: fixture.root }, {}), (error) => error.code === 'ledger_owner_required');
+    await host.projectDirectories();
+    assert.deepEqual(await changes.diff({ a: 1 }), [{ a: 1 }]);
+    const pid = first.pid;
+    await host.close();
+    assert.equal(first.closed, false);
+    assert.equal(transport.processNativeLedgerOwner(location(hooks)), first, 'still the process\'s owner while a share remains');
+    await changes.close();
+    assert.equal(first.closed, true);
+    await until(() => !alive(pid), 'the process to end');
+    const next = transport.processNativeLedgerOwner(location(plain));
+    assert.notEqual(next, first);
+    const again = createSessionMutationHost({ directory: fixture.storage, ledgerOwner: next });
+    assert.deepEqual(await again.projectDirectories(), []);
+    await again.close();
+  });
+
+  test('a fatal owner error fails both services with the same cause, journaled once', async (t) => {
+    const fixture = await project();
+    t.after(fixture.remove);
+    const counter = path.join(place, `starts-${randomUUID()}`);
+    const binary = launcher('exits-shared', '/bin/false', [], { before: `echo start >> '${counter}'\nexit 3\n` });
+    const { host, changes, native, close } = shared(fixture, binary);
+    t.after(close);
+    const answered = await Promise.all([settle(changes.diff({})), settle(host.projectDirectories()), settle(changes.begin({}))]);
+    assert.deepEqual(answered, [changeFatal('ledger_native_exit'), fatalAnswer('ledger_native_exit'), changeFatal('ledger_native_exit')]);
+    const [mutation, change] = await Promise.all([host.projectDirectories().catch((error) => error), changes.summarize({}).catch((error) => error)]);
+    assert.equal(mutation.cause, change.cause, 'one cause, the owner\'s');
+    assert.match(change.cause.message, /devryan-ledger failed: ledger_native_exit/);
+    assert.deepEqual(native(), [fatalRecord('ledger_native_exit')]);
+    assert.equal(readFileSync(counter, 'utf8'), 'start\n', 'one start for both services');
+    assert.deepEqual(await changes.workerStatus(), { running: false, pendingCalls: 0, heapUsedMB: null, heapTotalMB: null });
+  });
+
+  test('a crash loop is fatal for both services', async (t) => {
+    const fixture = await project();
+    t.after(fixture.remove);
+    const { owner, host, changes, native, close } = shared(fixture, hooks);
+    t.after(close);
+    for (let round = 1; round <= 3; round += 1) {
+      assert.deepEqual(await (round % 2 ? changes.diff({ round }) : host.projectDirectories()), round % 2 ? [{ round }] : []);
+      process.kill(owner.pid, 'SIGKILL');
+      await until(() => native().length === round, `exit ${round} to be journaled`);
+    }
+    assert.deepEqual(await settle(changes.diff({})), changeFatal('ledger_native_crash_loop'));
+    assert.deepEqual(await settle(host.projectDirectories()), fatalAnswer('ledger_native_crash_loop'));
+    assert.deepEqual(native().map((record) => record.code), ['ledger_native_exit', 'ledger_native_exit', 'ledger_native_exit', 'ledger_native_crash_loop']);
+  });
+
+  test('an exit with calls of both services in flight fails them all (worker_exit); the next call restarts the process and opens the change service again', async (t) => {
+    const fixture = await project();
+    t.after(fixture.remove);
+    const { owner, host, changes, native, close } = shared(fixture, hooks, { script: { diff: [{ op: 'await', gate: 'never' }] } });
+    t.after(close);
+    await host.registerPrompt({ directory: fixture.directory, sessionID: 's', userMessageID: 'u1' });
+    const { revision } = await host.nativeAdmissionState({ directory: fixture.directory, sessionID: 's' });
+    const before = await host.projectDirectories();
+    let entered, hold;
+    const inGuard = new Promise((resolve) => { entered = resolve; });
+    const held = new Promise((resolve) => { hold = resolve; });
+    t.after(() => hold());
+    const guard = { admissionRevision: revision, assertCurrent: async () => { entered(); await held; } };
+    const mutation = settle(host.cancelUnstartedCall({ ...scope(fixture, 'in-flight'), requireAbsent: true, guard }));
+    const change = settle(changes.diff({ waits: true }));
+    await inGuard;
+    await until(() => owner.pid && true, 'the process');
+    const first = owner.pid;
+    assert.equal((await changes.workerStatus()).pendingCalls, 2);
+    process.kill(first, 'SIGKILL');
+    assert.deepEqual(await mutation, { ok: false, code: 'mutation_runtime_unavailable', status: 503, cause: 'worker_exit', message: 'mutation_runtime_unavailable' });
+    assert.deepEqual(await change, { ok: false, code: 'session_changes_unavailable', status: 503, cause: 'worker_exit', message: 'session_changes_unavailable' });
+    assert.deepEqual(native(), [{ phase: 'ledger_native', state: 'failed', code: 'ledger_native_exit', signal: 'SIGKILL' }]);
+    // A change call first after the restart: refused unless the service was opened again on the new process.
+    assert.deepEqual(await changes.summarize({ after: 'restart' }), [{ after: 'restart' }]);
+    assert.ok(owner.pid && owner.pid !== first, 'a new process');
+    assert.deepEqual(await host.projectDirectories(), before, 'the mutation host answers on the new process too');
+    assert.equal(native().length, 1);
+  });
+
+  test('input streams: pulled on demand with the producer\'s chunks, returned early by the service, and abandoned on abort', async (t) => {
+    const fixture = await project();
+    t.after(fixture.remove);
+    const { changes, close } = shared(fixture, hooks, { script: {
+      recordReceipts: [{ op: 'drain', stream: { $stub: 'arg', index: 0, path: ['files'] }, deep: true, as: 'files' }, { op: 'return', value: { $stub: 'reg', name: 'files' } }],
+      recordReceipt: [{ op: 'drain', stream: { $stub: 'arg', index: 0, path: ['files'] }, limit: 1, as: 'files' }, { op: 'return', value: { $stub: 'reg', name: 'files' } }],
+      recordExecution: [{ op: 'drain', stream: { $stub: 'arg', index: 0, path: ['files'] }, signal: true, as: 'files' }],
+    } });
+    t.after(close);
+    // Pull: each item and each nested byte stream, with the producer's chunk boundaries.
+    const produced = [];
+    async function* bytes(name, chunks) { for (const chunk of chunks) { produced.push(`${name}:${chunk}`); yield Buffer.from(chunk); } }
+    async function* files() { produced.push('a'); yield { path: 'a', byteStream: bytes('a', ['he', 'llo']) }; produced.push('b'); yield { path: 'b', byteStream: bytes('b', ['']) }; }
+    const pulled = await changes.recordReceipts({ files: files() });
+    assert.deepEqual(pulled.map((file) => ({ path: file.path, chunks: file.byteStream.map((chunk) => Buffer.from(chunk).toString()) })),
+      [{ path: 'a', chunks: ['he', 'llo'] }, { path: 'b', chunks: [''] }]);
+    assert.deepEqual(produced, ['a', 'a:he', 'a:llo', 'b', 'b:']);
+    // Early return: the service stops after one item; the producer's return() runs and nothing more is produced.
+    let made = 0, returned = false;
+    async function* many() { try { for (;;) { made += 1; yield { n: made }; } } finally { returned = true; } }
+    assert.deepEqual(await changes.recordReceipt({ files: many() }), [{ n: 1 }]);
+    await until(() => returned, 'the producer to be returned');
+    assert.equal(made, 1, 'pulled on demand: one item made');
+    // Abort: a pull still waiting when the caller cancels; the call fails with the reason and the producer is returned.
+    let asked, closedEarly = false;
+    const waiting = new Promise((resolve) => { asked = resolve; });
+    const stalled = { [Symbol.asyncIterator]() { return this; }, next() { asked(); return new Promise(() => {}); }, return() { closedEarly = true; return Promise.resolve({ done: true }); } };
+    const controller = new AbortController();
+    const input = { directory: fixture.directory, sessionID: 's', userMessageID: 'u', messageID: 'u-assistant', callID: 'aborted' };
+    const aborted = withExecutionAdmission(input, () => changes.recordExecution({ files: stalled }), { signal: controller.signal, timeoutMs: 60_000 });
+    await waiting;
+    controller.abort(Object.assign(new Error('cancelled'), { code: 'execution_cancelled' }));
+    await assert.rejects(aborted, (error) => error.code === 'execution_cancelled');
+    await until(() => closedEarly, 'the stalled producer to be returned');
+    // A failing producer fails the service's read with its error.
+    const failing = (async function* () { yield { n: 1 }; throw Object.assign(new Error('producer failed'), { code: 'producer_failed' }); })();
+    await assert.rejects(changes.recordReceipts({ files: failing }), (error) => error.code === 'producer_failed');
+    assert.deepEqual(await changes.diff({ still: 'serving' }), [{ still: 'serving' }]);
   });
 });
