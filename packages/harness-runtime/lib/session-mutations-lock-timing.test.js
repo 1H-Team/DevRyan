@@ -3,18 +3,19 @@ import fs from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
 import { git } from './session-changes-git.js';
-import { createSessionMutationRuntime } from './session-mutations.js';
 import { withExecutionSummary } from './execution-admission.js';
+import { cleanupRoots as closeLedgers, createLedger } from '../test/session-mutations-fixture.js';
+import { javascriptLedger } from '../test/javascript-ledger.js';
 
 const roots = [];
 const test = (name, body) => bunTest(name, body, 60_000);
-afterEach(async () => { await Promise.all(roots.splice(0).map((root) => fs.rm(root, { recursive: true, force: true }))); });
-async function fixture() {
+afterEach(async () => { await closeLedgers(); await Promise.all(roots.splice(0).map((root) => fs.rm(root, { recursive: true, force: true }))); });
+async function fixture(ledger = createLedger) {
   const root = await fs.mkdtemp(path.join(os.tmpdir(), 'devryan-lock-timing-')); roots.push(root);
   const directory = path.join(root, 'project'), storage = path.join(root, 'private');
   await fs.mkdir(directory); await git(directory, ['init', '--quiet']);
   const timings = [], diagnostics = [];
-  const runtime = createSessionMutationRuntime({ directory: storage, onLockTiming: (timing) => timings.push(timing),
+  const runtime = ledger({ directory: storage, onLockTiming: (timing) => timings.push(timing),
     onDiagnostic: (record) => diagnostics.push(record) });
   return { runtime, directory, timings, diagnostics };
 }
@@ -32,7 +33,8 @@ const holdFirstTransaction = (ms) => {
 };
 
 test('native registration outside any execution context reports lock wait and hold time, and journals contention', async () => {
-  const f = await fixture();
+  // X2c blocker (in-process fault injection: fs.mkdir): the JavaScript ledger, test/javascript-ledger.js.
+  const f = await fixture(javascriptLedger);
   const spy = holdFirstTransaction(300);
   try {
     await Promise.all([

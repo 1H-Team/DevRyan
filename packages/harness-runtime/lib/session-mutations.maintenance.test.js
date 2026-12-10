@@ -2,9 +2,8 @@ import { afterEach, expect } from 'bun:test';
 import fs from 'node:fs/promises';
 import path from 'node:path';
 import { git } from './session-changes-git.js';
-import { createSessionMutationRuntime } from './session-mutations.js';
-import { changeKey } from './session-changes-store.js';
-import { cleanupRoots, fixture, ledgerState, manyFiles, test } from '../test/session-mutations-fixture.js';
+import { changeKey } from '../test/ledger-store-reader.js';
+import { cleanupRoots, createLedger, fixture, ledgerState, manyFiles, test } from '../test/session-mutations-fixture.js';
 
 afterEach(cleanupRoots);
 
@@ -34,7 +33,7 @@ test('short-lived runtimes keep a ledger\'s loose objects bounded with the produ
   let sequence = 0;
   const counts = [];
   for (let restart = 0; restart < 6; restart += 1) {
-    const runtime = createSessionMutationRuntime({ directory: f.storage, maintenance });
+    const runtime = createLedger({ directory: f.storage, maintenance });
     for (let call = 0; call < 3; call += 1) {
       const index = sequence++;
       const lease = await runtime.begin({ directory: f.directory, sessionID: 's', userMessageID: `p${index}`, messageID: `p${index}-assistant`, callID: `c${index}` });

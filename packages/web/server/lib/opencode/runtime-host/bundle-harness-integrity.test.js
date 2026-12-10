@@ -5,7 +5,7 @@ import path from 'node:path';
 import {createOwnedGitRunner,git} from '../../../../../harness-runtime/lib/session-changes-git.js';
 import {openChangeStore,changeKey} from '../../../../../harness-runtime/lib/session-changes-store.js';
 import {BUNDLE_REFERENCE_FIELDS,PER_FILE_RECORD,inspectBundleHarness} from './bundle-harness-integrity.js';
-import {createSessionMutationRuntime} from '../../../../../harness-runtime/lib/session-mutations.js';
+import { ledgerHosts } from '../../../../../harness-runtime/test/ledger-hosts.js';
 import {sha256} from './bundle-migration-inventory.js';
 import {createNativeProjectLocations} from './native-project-locations.js';
 import {recoverAbandonedControlLeases} from './native-bundle-lease-recovery.js';
@@ -14,8 +14,11 @@ import {initGitRepository} from '../../../../../../scripts/test-git-template.mjs
 import {MANAGED_NATIVE_JOB_PROOF_DIRECTORY,MANAGED_NATIVE_JOB_TOMBSTONE_PROMPT,compactManagedOrchestrationState,createManagedTaskRecord,
   createManagedTaskResultEnvelope,decodeLedgerSnapshot,decodeManagedNativeJobProofShard,encodeManagedNativeJobProofShard,managedNativeJobProofShard} from '@devryan/orchestration-runtime';
 
+// The product's ledger: the session mutation host and its devryan-ledger process, closed after each test.
+const ledgers = ledgerHosts();
+
 const roots=[];
-afterEach(async()=>Promise.all(roots.splice(0).map(root=>fs.rm(root,{recursive:true,force:true}))));
+afterEach(async()=>{await ledgers.close();await Promise.all(roots.splice(0).map(root=>fs.rm(root,{recursive:true,force:true})));});
 async function fixture({state='committed',acked=false,stage=true}={}) {
   const root=await fs.realpath(await fs.mkdtemp(path.join(os.tmpdir(),'bundle-removal-')));roots.push(root);
   const directory=path.join(root,'project'), web=path.join(root,'web');
@@ -258,7 +261,7 @@ test('per-file ledger records, which startup inspection does not read, never car
   const directory=path.join(root,'project'),web=path.join(root,'web');
   await fs.mkdir(path.join(directory,'src'),{recursive:true});await git(directory,['init','--quiet']);
   for(let index=0;index<8;index+=1)await fs.writeFile(path.join(directory,'src',`f${index}.txt`),`line ${index}\n`);
-  const runtime=createSessionMutationRuntime({directory:path.join(web,'harness','session-mutations')});
+  const runtime=ledgers.create({directory:path.join(web,'harness','session-mutations')});
   const edit=async(sessionID,userMessageID,callID,change)=>{
     const lease=await runtime.begin({directory,sessionID,userMessageID,messageID:`${userMessageID}-assistant`,callID});
     await runtime.claimLease({directory,token:lease.token,kind:'process'});
@@ -400,7 +403,7 @@ test('deleting every session after real edits and reverts never refuses startup 
   const directory=path.join(root,'project'),web=path.join(root,'web');
   await fs.mkdir(path.join(directory,'src'),{recursive:true});await git(directory,['init','--quiet']);
   for(let index=0;index<4;index+=1)await fs.writeFile(path.join(directory,'src',`f${index}.txt`),`line ${index}\n`);
-  const runtime=createSessionMutationRuntime({directory:path.join(web,'harness','session-mutations')});
+  const runtime=ledgers.create({directory:path.join(web,'harness','session-mutations')});
   const edit=async(sessionID,userMessageID,callID,file)=>{
     await runtime.registerPrompt({directory,sessionID,userMessageID});
     const lease=await runtime.begin({directory,sessionID,userMessageID,messageID:`${userMessageID}-assistant`,callID});

@@ -2,10 +2,11 @@ import { afterEach, expect, spyOn } from 'bun:test';
 import fs from 'node:fs/promises';
 import path from 'node:path';
 import { git } from './session-changes-git.js';
-import { createSessionMutationRuntime } from './session-mutations.js';
 import { createSessionChangeRuntime } from './session-changes.js';
-import { openChangeStore, changeKey } from './session-changes-store.js';
-import { cleanupRoots, fixture, test } from '../test/session-mutations-fixture.js';
+import { openChangeStore } from './session-changes-store.js';
+import { changeKey } from '../test/ledger-store-reader.js';
+import { cleanupRoots, createLedger, fixture, test } from '../test/session-mutations-fixture.js';
+import { javascriptLedger } from '../test/javascript-ledger.js';
 
 afterEach(cleanupRoots);
 test('expired concurrent admissions never run after a held publication and a later prompt succeeds', async () => {
@@ -68,8 +69,9 @@ test('cancellation during reconciliation discards preparation and allows a subse
 
 
 test('slow reconciliation retains I/O ownership while unrelated control admission remains available', async () => {
+  // X2c blocker (in-process fault injection: fs.open): the JavaScript ledger, test/javascript-ledger.js.
   const { withExecutionAdmission } = await import('./execution-admission.js');
-  const f = await fixture(); await f.write('slow.txt', 'preserve me');
+  const f = await fixture({}, { ledger: javascriptLedger }); await f.write('slow.txt', 'preserve me');
   let release, enter;
   const held = new Promise((resolve) => { release = resolve; });
   const entered = new Promise((resolve) => { enter = resolve; });
@@ -142,7 +144,8 @@ test('large execution receipts are lazy streams with bounded chunks', async () =
 });
 
 test('exhausted storage cancels preparation without publication and permits recovery', async () => {
-  const f = await fixture(); await f.write('preserved', 'user content');
+  // X2c blocker (in-process fault injection: fs.statfs): the JavaScript ledger, test/javascript-ledger.js.
+  const f = await fixture({}, { ledger: javascriptLedger }); await f.write('preserved', 'user content');
   const lease = await f.runtime.reserve({ directory: f.directory, sessionID: 'a', userMessageID: 'pa', messageID: 'ma', callID: 'ca' });
   const space = spyOn(fs, 'statfs').mockResolvedValue({ bavail: 0n, bsize: 4096n });
   try {
@@ -174,7 +177,8 @@ test('live execution bases survive pruning and cleanup only releases terminal le
 
 
 test('changing file stamps stop preparation with a retryable error and no stale base', async () => {
-  const f = await fixture(); await f.write('hot', 'original');
+  // X2c blocker (in-process fault injection: fs.lstat): the JavaScript ledger, test/javascript-ledger.js.
+  const f = await fixture({}, { ledger: javascriptLedger }); await f.write('hot', 'original');
   const target = await fs.realpath(path.join(f.directory, 'hot'));
   const original = fs.lstat.bind(fs); let reads = 0;
   const changing = spyOn(fs, 'lstat').mockImplementation(async (file, options) => {
@@ -191,7 +195,8 @@ test('changing file stamps stop preparation with a retryable error and no stale 
 });
 
 test('concurrent ledger changes are bounded independently of stable file stamps', async () => {
-  const f = await fixture(); await f.write('hot', 'original');
+  // X2c blocker (in-process fault injection: fs.lstat): the JavaScript ledger, test/javascript-ledger.js.
+  const f = await fixture({}, { ledger: javascriptLedger }); await f.write('hot', 'original');
   await f.begin('baseline', 'u0', 'c0');
   const root = path.join(f.storage, changeKey(await fs.realpath(f.directory))), gitDir = path.join(root, 'git');
   const churn = async () => {
@@ -227,7 +232,7 @@ test('terminal cleanup survives restart and removes read-only private directorie
     JSON.stringify({ terminated: true, confined: true, cancelled: false, exitCode: 0 }), { flag: 'wx', mode: 0o600 });
   await f.finish(lease);
   await fs.chmod(path.join(f.directory, 'readonly'), 0o755);
-  const restarted = createSessionMutationRuntime({ directory: f.storage });
+  const restarted = createLedger({ directory: f.storage });
   expect((await restarted.pendingCleanup({ directory: f.directory })).map((row) => row.token)).toContain(lease.token);
   await expect(restarted.cleanupLease(lease)).resolves.toBe(true);
   expect((await fs.stat(external)).mode & 0o777).toBe(0o555);
@@ -253,8 +258,9 @@ test('cleanup recovers a legacy orphan pin and retains uncertain process receipt
 
 
 test('slow unchanged workspace enumeration keeps concurrent preparation making progress', async () => {
+  // X2c blocker (in-process fault injection: fs.readdir, which the host would not observe): the JavaScript ledger, test/javascript-ledger.js.
   const { withExecutionPreparation } = await import('./execution-admission.js');
-  const f = await fixture();
+  const f = await fixture({}, { ledger: javascriptLedger });
   for (let i = 0; i < 24; i++) {
     await fs.mkdir(path.join(f.directory, `d${i}`));
     await f.write(`d${i}/file`, 'unchanged');
@@ -347,7 +353,7 @@ test('lock-free reads fail closed when a materialization needs recovery', async 
   await f.write('x', '0'); const a = await f.begin('a', 'pa', 'ca');
   await fs.writeFile(path.join(a.viewDirectory, 'x'), '1'); await expect(f.finish(a)).rejects.toThrow('fixture crash');
   await f.write('x', 'foreign');
-  const restarted = createSessionMutationRuntime({ directory: f.storage });
+  const restarted = createLedger({ directory: f.storage });
   await expect(restarted.registerNativeSession({ directory: f.directory, sessionID: 'a' })).rejects.toMatchObject({ code: 'mutation_recovery_required' });
   await expect(restarted.assertAdmission({ directory: f.directory, sessionID: 'a' })).rejects.toMatchObject({ code: 'mutation_recovery_required' });
   await expect(restarted.executionOutcomes({ directory: f.directory, sessionID: 'a', calls: [{ messageID: 'pa-assistant', callID: 'ca' }] }))
@@ -371,7 +377,7 @@ test('admission reads never queue behind an intent this process is applying, and
   const owner = await f.begin('owner', 'p0', 'c0');
   await fs.writeFile(path.join(owner.viewDirectory, 'x'), 'new');
   // Another process knows nothing of this owner's intent: it still falls back.
-  probe = { restarted: createSessionMutationRuntime({ directory: f.storage, onLockTiming: (timing) => foreign.push(timing) }) };
+  probe = { restarted: createLedger({ directory: f.storage, onLockTiming: (timing) => foreign.push(timing) }) };
   await f.finish(owner);
   expect(observed).toEqual([expect.objectContaining({ held: false, reverting: false }), { admitted: true }]);
   // A revert's intent clears the session's pending mark; until it is applied,
@@ -388,13 +394,14 @@ test('admission reads never queue behind an intent this process is applying, and
 });
 
 test('a caller queued behind an un-admitted publication follows its progress', async () => {
+  // X2c blocker (observer progress does not reach a call queued in devryan-ledger): the JavaScript ledger, test/javascript-ledger.js.
   const { withExecutionAdmission, executionProgress } = await import('./execution-admission.js');
   let entered;
   const started = new Promise((resolve) => { entered = resolve; });
   const f = await fixture({ onMaterialize: async () => {
     entered();
     for (let n = 0; n < 12; n++) { await new Promise((resolve) => setTimeout(resolve, 50)); executionProgress(); }
-  } });
+  } }, { ledger: javascriptLedger });
   await f.write('x', 'old');
   const owner = await f.begin('owner', 'p0', 'c0');
   await fs.writeFile(path.join(owner.viewDirectory, 'x'), 'new');
@@ -407,13 +414,14 @@ test('a caller queued behind an un-admitted publication follows its progress', a
 });
 
 test('a caller queued behind a progressing lock holder is not expired by the idle deadline', async () => {
+  // X2c blocker (observer progress does not reach a call queued in devryan-ledger): the JavaScript ledger, test/javascript-ledger.js.
   const { withExecutionAdmission, executionProgress } = await import('./execution-admission.js');
   let entered;
   const started = new Promise((resolve) => { entered = resolve; });
   const f = await fixture({ onMaterialize: async () => {
     entered();
     for (let i = 0; i < 12; i++) { await new Promise((resolve) => setTimeout(resolve, 50)); executionProgress(); }
-  } });
+  } }, { ledger: javascriptLedger });
   await f.write('x', 'old');
   const owner = await f.begin('owner', 'p0', 'c0');
   await fs.writeFile(path.join(owner.viewDirectory, 'x'), 'new');
@@ -426,6 +434,7 @@ test('a caller queued behind a progressing lock holder is not expired by the idl
 });
 
 test('leaving the queue is progress: a long queue wait is never expired right after acquiring the lock', async () => {
+  // X2c blocker (observer progress does not reach a call queued in devryan-ledger): the JavaScript ledger, test/javascript-ledger.js.
   const { withExecutionAdmission, executionProgress } = await import('./execution-admission.js');
   for (let run = 0; run < 5; run++) {
     let entered;
@@ -434,7 +443,7 @@ test('leaving the queue is progress: a long queue wait is never expired right af
       entered();
       // The holder works (with progress) for well over the queued caller's idle window.
       for (let n = 0; n < 120; n++) { await new Promise((resolve) => setTimeout(resolve, 5)); executionProgress(); }
-    } });
+    } }, { ledger: javascriptLedger });
     await f.write('x', 'old');
     const owner = await f.begin('owner', 'p0', 'c0');
     await fs.writeFile(path.join(owner.viewDirectory, 'x'), 'new');

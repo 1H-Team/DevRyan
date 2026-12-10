@@ -6,7 +6,7 @@ import path from 'node:path';
 import { execFile, spawn } from 'node:child_process';
 import { promisify } from 'node:util';
 import { prepareSessionExecution, readSessionExecutionReceipt, removeExecutionSocketDirectory, startSessionExecution } from '../packages/harness-runtime/lib/session-execution.js';
-import { createSessionMutationRuntime } from '../packages/harness-runtime/lib/session-mutations.js';
+import { createSessionMutationHost } from '../packages/harness-runtime/lib/session-mutation-host.js';
 import { createSessionExecutionOwner } from '../packages/harness-runtime/lib/session-execution-owner.js';
 import { createSessionRevertCoordinator } from '../packages/harness-runtime/lib/session-revert-coordinator.js';
 import { git } from '../packages/harness-runtime/lib/session-changes-git.js';
@@ -501,7 +501,8 @@ native('a real command held open across Revert publishes only its surviving cont
   const f = await fixture(); await git(f.viewDirectory, ['init', '--quiet']);
   const directory = f.viewDirectory;
   const file = path.join(directory, 'x'); await fs.writeFile(file, 'a=1; b=2');
-  const runtime = createSessionMutationRuntime({ directory: path.join(f.root, 'ledger') });
+  const runtime = createSessionMutationHost({ directory: path.join(f.root, 'ledger') });
+  t.after(() => runtime.close());
   const owner = createSessionExecutionOwner({ runtime, launcher, verifyLauncher: async () => true,
     stopSessions: async ({ sessions }) => ({ terminated: true, sessions }) });
   const scope = (id) => ({ directory, sessionID: id, userMessageID: `p${id}`, messageID: `m${id}`, callID: `c${id}`,

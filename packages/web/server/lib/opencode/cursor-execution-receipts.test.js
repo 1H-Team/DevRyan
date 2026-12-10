@@ -1,12 +1,16 @@
-import { expect, test, vi } from 'vitest';
+import { afterEach, expect, test, vi } from 'vitest';
 import { createCursorExecutionReceipts } from './cursor-execution-receipts.js';
 import fs from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
 import { execFileSync } from 'node:child_process';
-import { createSessionMutationRuntime } from '@devryan/harness-runtime/lib/session-mutations.js';
+import { ledgerHosts } from '@devryan/harness-runtime/test/ledger-hosts.js';
 import { createSessionChangeHost } from '@devryan/harness-runtime/lib/session-changes-host.js';
 import { createNativeConsumerFixture } from './test-native-consumer-client.js';
+
+// The product's ledger: the session mutation host and its devryan-ledger process, closed after each test.
+const ledgers = ledgerHosts();
+afterEach(() => ledgers.close());
 
 const lease = { directory: '/fixture', token: 'lease_one', scope: { sessionID: 'child', messageID: 'assistant' } };
 const receipt = { ...lease.scope, directory: lease.directory, callID: 'cursor_assistant', source: 'confined-execution', files: [] };
@@ -84,7 +88,7 @@ test('published confinement covers native tasks through exact aliases while the 
   const base=await fs.mkdtemp(path.join(os.tmpdir(),'devryan-cursor-task-receipt-'));
   const directory=path.join(base,'project'); await fs.mkdir(directory);
   execFileSync('git',['init','-q'],{cwd:directory});
-  const runtime=createSessionMutationRuntime({directory:path.join(base,'private')});
+  const runtime=ledgers.create({directory:path.join(base,'private')});
   const messages=[{info:{id:'prompt',sessionID:'child',role:'user',time:{created:1}},parts:[]},
     {info:{id:'assistant',parentID:'prompt',sessionID:'child',role:'assistant',providerID:'cursor-acp',time:{created:2}},
       parts:[part('outer','cursor_sdk'),part('native_task','task'),part('internal_edit','edit'),part('reader','read')]

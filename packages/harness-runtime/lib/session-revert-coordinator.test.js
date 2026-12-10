@@ -3,16 +3,16 @@ import fs from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
 import { git } from './session-changes-git.js';
-import { createSessionMutationRuntime } from './session-mutations.js';
 import { createSessionRevertCoordinator } from './session-revert-coordinator.js';
+import { cleanupRoots as closeLedgers, createLedger } from '../test/session-mutations-fixture.js';
 
 const roots = [];
-afterEach(async () => { await Promise.all(roots.splice(0).map((root) => fs.rm(root, { recursive: true, force: true }))); });
+afterEach(async () => { await closeLedgers(); await Promise.all(roots.splice(0).map((root) => fs.rm(root, { recursive: true, force: true }))); });
 async function fixture() {
   const root = await fs.mkdtemp(path.join(os.tmpdir(), 'devryan-revert-coordinator-')); roots.push(root);
   const directory = await fs.realpath(root);
   const project = path.join(directory, 'project'); await fs.mkdir(project); await git(project, ['init', '--quiet']);
-  const runtime = createSessionMutationRuntime({ directory: path.join(directory, 'ledger') });
+  const runtime = createLedger({ directory: path.join(directory, 'ledger') });
   const sessions = new Map(['a', 'b'].map((id) => [id, { id, directory: project }]));
   const calls = [], events = [];
   const conversation = {

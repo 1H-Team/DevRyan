@@ -1,14 +1,16 @@
 import fs from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
-import { createSessionMutationRuntime } from '../../../../harness-runtime/lib/session-mutations.js';
+import { ledgerHosts } from '../../../../harness-runtime/test/ledger-hosts.js';
 import { changeKey } from '@devryan/harness-runtime/lib/session-changes-store.js';
 import { withCrossProcessFileLock } from '@devryan/harness-runtime/lib/atomic-file.js';
 import { test, expect, vi, afterEach } from 'vitest';
 import { createExecutionPreparations, recoverExecutionLeases } from './execution-preparations.js';
 import { executionSignal, withExecutionAdmission } from '@devryan/harness-runtime/lib/execution-admission.js';
 
-afterEach(() => { vi.useRealTimers(); });
+// The product's ledger: the session mutation host and its devryan-ledger process, closed after each test.
+const ledgers = ledgerHosts();
+afterEach(async () => { vi.useRealTimers(); await ledgers.close(); });
 
 test('authenticated polling remains available while reconciliation owns the ledger', async () => {
   let complete, launches = 0;
@@ -181,7 +183,7 @@ test('two sibling preparations remain pollable across a real held mutation lock 
   const root = await fs.realpath(await fs.mkdtemp(path.join(os.tmpdir(), 'devryan-poll-lock-')));
   const directory = path.join(root, 'project'), storage = path.join(root, 'ledger');
   await fs.mkdir(directory); await fs.writeFile(path.join(directory, 'input.txt'), 'fixture');
-  const runtime = createSessionMutationRuntime({ directory: storage });
+  const runtime = ledgers.create({ directory: storage });
   const owner = { id: 'fixture-owner', signal: new AbortController().signal, assert() {} };
   const jobs = createExecutionPreparations({ runtime, owner, pollMs: 1 });
   const inputs = [1, 2].map(n => ({ directory, sessionID: `session${n}`, userMessageID: `user${n}`,

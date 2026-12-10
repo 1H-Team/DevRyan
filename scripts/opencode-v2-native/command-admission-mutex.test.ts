@@ -16,7 +16,7 @@ import {SessionEvent} from '@opencode/core/session/event';
 import {SessionMessage} from '@opencode/core/session/message';
 import {SessionSchema} from '@opencode/core/session/schema';
 import {AbsolutePath} from '@opencode/schema/schema';
-import {createSessionMutationRuntime} from '../../packages/harness-runtime/lib/session-mutations.js';
+import {createSessionMutationHost} from '../../packages/harness-runtime/lib/session-mutation-host.js';
 import {createPrimaryRecoveryHost} from '../../packages/harness-runtime/index.js';
 import {createNativeAdmissionOwner} from '../../packages/web/server/lib/opencode/runtime-host/native-admission-owner.js';
 import {createAdmissionGates} from '../../packages/web/server/lib/opencode/runtime-host/admission-gates.js';
@@ -26,7 +26,7 @@ const deferred=()=>{let resolve!:()=>void;const promise=new Promise<void>(done=>
 test('actual native promotion waits for sealed command primary reservation and committed verification can reenter the inbox',async()=>{
  const root=await fs.realpath(await fs.mkdtemp(path.join(os.tmpdir(),'devryan-command-admission-')));
  const directory=path.join(root,'project');await fs.mkdir(directory);execFileSync('git',['init','--quiet'],{cwd:directory});
- const runtime=createSessionMutationRuntime({directory:path.join(root,'ledger')});
+ const runtime=createSessionMutationHost({directory:path.join(root,'ledger')});
  const unavailable=async()=>{throw Error('Unexpected observation in admission-only fixture');};
  const primary=createPrimaryRecoveryHost({dataDirectory:path.join(root,'primary'),isManaged:()=>true,mode:'observe',
   openCodeClient:{generation:()=>2,sessions:{get:unavailable,children:unavailable,status:unavailable,messages:unavailable,message:unavailable,todo:unavailable,abort:unavailable},
@@ -75,5 +75,5 @@ test('actual native promotion waits for sealed command primary reservation and c
    const row=await Effect.runPromise(store!.message(request.id));expect(row?.message.type).toBe('user');expect(row?.message.id).toBe(messageID);
   }));
  }).pipe(Effect.provide(layer),Effect.timeout('10 seconds'))));}
- finally{release.resolve();owner.dispose();await primary.drain();await fs.rm(root,{recursive:true,force:true});}
+ finally{release.resolve();owner.dispose();await primary.drain();await runtime.drain();await runtime.close();await fs.rm(root,{recursive:true,force:true});}
 });

@@ -1356,7 +1356,9 @@ test('Node helper independently validates pinned VCS info flags before launching
 });
 
 test('real ledger preserves a committed publication across interrupted materialization and restart', async () => {
-  const { createSessionMutationRuntime: createActualRuntime } = await vi.importActual('@devryan/harness-runtime/lib/session-mutations.js');
+  // The product's ledger: hosts on their own devryan-ledger processes, closed in `finally`.
+  const { ledgerHosts } = await vi.importActual('@devryan/harness-runtime/test/ledger-hosts.js');
+  const ledgers = ledgerHosts(), createActualRuntime = (options) => ledgers.create(options);
   const root = await fs.realpath(await fs.mkdtemp(path.join(os.tmpdir(), 'devryan-publication-recovery-')));
   const project = path.join(root, 'project'), home = path.join(root, 'home'), temporary = path.join(root, 'tmp'), storage = path.join(root, 'ledger');
   await Promise.all([fs.mkdir(project), fs.mkdir(home), fs.mkdir(temporary)]);
@@ -1385,6 +1387,7 @@ test('real ledger preserves a committed publication across interrupted materiali
     await expect(reopened.cancelLease({ directory: project, token: lease.token })).rejects.toMatchObject({ code: 'execution_already_published' });
   } finally {
     await Promise.allSettled([runtime.drain(), reopened?.drain()]);
+    await ledgers.close();
     await fs.rm(root, { recursive: true, force: true });
   }
 }, 60_000); // Real Git publication and restart, not a unit-test latency bound.

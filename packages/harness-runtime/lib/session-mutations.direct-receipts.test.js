@@ -3,18 +3,19 @@ import { createHash, randomUUID } from 'node:crypto';
 import fs from 'node:fs/promises';
 import path from 'node:path';
 import './session-changes-git.js';
-import { createSessionMutationRuntime } from './session-mutations.js';
 import './session-changes.js';
-import { openChangeStore, changeKey } from './session-changes-store.js';
+import { changeKey, readLedgerStore } from '../test/ledger-store-reader.js';
+import { openChangeStore } from './session-changes-store.js';
 import { withExecutionAdmission } from './execution-admission.js';
 import { withCrossProcessFileLock } from './atomic-file.js';
-import { cleanupRoots, fixture, ledgerState, manyFiles, test, withEnv } from '../test/session-mutations-fixture.js';
+import { cleanupRoots, createLedger, fixture, ledgerState, manyFiles, test, withEnv } from '../test/session-mutations-fixture.js';
+import { javascriptLedger } from '../test/javascript-ledger.js';
 
 afterEach(cleanupRoots);
 describe('baseline content references', () => {
   const documents = async (f) => {
     const root = path.join(f.storage, changeKey(await fs.realpath(f.directory)));
-    const db = await openChangeStore(root, path.join(root, 'git')), byPath = {};
+    const db = await readLedgerStore(root), byPath = {};
     for await (const { value } of db.entries('files')) {
       if (!value.published) continue;
       const pages = [];
@@ -57,10 +58,13 @@ describe('baseline content references', () => {
 
     const fresh = await fixture(); await fresh.write('large.txt', large); await fresh.write('empty.txt', '');
     await fresh.finish(await fresh.begin('s', 'p1', 'c1'));
-    const { db, byPath } = await documents(fresh);
+    const { byPath } = await documents(fresh);
     expect(byPath['large.txt'].pages).toEqual([{ key: '0000000000.json', page: { baseline: sha(large), size: Buffer.byteLength(large) } }]);
     expect(byPath['empty.txt'].pages).toEqual([]);
-    // A host predating references reads runs as arrays and fails closed.
+    // A host predating references reads runs as arrays and fails closed: its
+    // store reader (session-changes-store.js, which stays until X2d) is the reader here.
+    const freshRoot = path.join(fresh.storage, changeKey(await fs.realpath(fresh.directory)));
+    const db = await openChangeStore(freshRoot, path.join(freshRoot, 'git'));
     await expect((async () => { for await (const _ of db.list(`runs/${byPath['large.txt'].id}`)); })())
       .rejects.toMatchObject({ code: 'invalid_change_record' });
     // Edited documents keep granular inline runs, fenced because they replaced text.
@@ -70,7 +74,8 @@ describe('baseline content references', () => {
   }, 600_000);
 
   test('maintenance compacts inline baselines in place; pinned leases and concurrent edits stay exact', async () => {
-    const f = await fixture({ maintenance: { looseObjects: 1_000_000, packs: 1_000, commits: 1_000_000 } });
+    // X2c blocker (in-process fault injection: fs.lstat): the JavaScript ledger, test/javascript-ledger.js.
+    const f = await fixture({ maintenance: { looseObjects: 1_000_000, packs: 1_000, commits: 1_000_000 } }, { ledger: javascriptLedger });
     await manyFiles(f, 40); await f.write('large.txt', large);
     const { pinned, before } = await withEnv({ DEVRYAN_LEDGER_BASELINE_REFS: '0' }, async () => {
       const first = await f.begin('s', 'p1', 'c1');
@@ -161,7 +166,8 @@ describe('direct receipts for native read-only tools', () => {
     calls: [{ messageID: `${user}-assistant`, callID: call }] }))[0].outcome;
 
   test('queued finish pins its directory and identity before caller mutation, including calls without a meter', async () => {
-    const f = await fixture(), other = await fixture();
+    // X2c blocker (the host encodes a first call's arguments after its process starts): the JavaScript ledger, test/javascript-ledger.js.
+    const f = await fixture({}, { ledger: javascriptLedger }), other = await fixture({}, { ledger: javascriptLedger });
     const input = { ...scope(f, 'captured'), token: randomUUID(), generation: 0, executionFingerprint: digest };
     const original = { ...input }, receipt = f.runtime.finishDirect(input);
     input.directory = other.directory; input.sessionID = 'foreign'; input.callID = 'foreign'; input.token = randomUUID();
@@ -184,11 +190,11 @@ describe('direct receipts for native read-only tools', () => {
     expect(results.map(row => row.status)).toEqual(['fulfilled', 'rejected', 'fulfilled', 'fulfilled']);
     expect(results[1].reason.code).toBe('execution_reverted');
     expect(timings.filter(row => row.operation === 'finishDirect' && row.wrote)).toHaveLength(1);
-    const restarted = createSessionMutationRuntime({ directory: f.storage });
+    const restarted = createLedger({ directory: f.storage });
     for (const item of good) expect((await restarted.executionOutcomes({ directory: f.directory, sessionID: 's',
       calls: [{ messageID: item.messageID, callID: item.callID }] }))[0].outcome).toBe('finished');
     const root = path.join(f.storage, changeKey(await fs.realpath(f.directory)));
-    const db = await openChangeStore(root, path.join(root, 'git'));
+    const db = await readLedgerStore(root);
     expect(await db.get(`prompts/${changeKey('s\0failed-new-prompt')}.json`)).toBeNull();
     expect((await db.get('meta.json')).sequence).toBe(4);
   });
@@ -251,7 +257,8 @@ describe('direct receipts for native read-only tools', () => {
   });
 
   test('a failed shared commit acknowledges no call and all original tokens remain retryable', async () => {
-    const f = await fixture(); await f.runtime.registerPrompt(scope(f, 'seed'));
+    // X2c blocker (in-process fault injection: fs.writeFile): the JavaScript ledger, test/javascript-ledger.js.
+    const f = await fixture({}, { ledger: javascriptLedger }); await f.runtime.registerPrompt(scope(f, 'seed'));
     const inputs = ['c1', 'c2'].map(call => ({ ...scope(f, call), token: randomUUID(), generation: 0, executionFingerprint: digest }));
     const write = fs.writeFile.bind(fs), blocked = spyOn(fs, 'writeFile').mockImplementation(async (file, ...args) => {
       // Ledger metadata writes: index staging, or a direct tree commit's loose objects.
@@ -315,7 +322,7 @@ describe('direct receipts for native read-only tools', () => {
 
     // Admitted, then the process died before finishing: no record at all.
     await f.runtime.admitDirect(scope(f, 'c3', 'p3'));
-    const restarted = createSessionMutationRuntime({ directory: f.storage });
+    const restarted = createLedger({ directory: f.storage });
     expect((await restarted.executionOutcomes({ directory: f.directory, sessionID: 's',
       calls: [{ messageID: 'p3-assistant', callID: 'c3' }] }))[0].outcome).toBe('uncertain');
   });

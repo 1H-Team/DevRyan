@@ -3,25 +3,29 @@
 // prepared under the old order and settled under the new one is the one
 // stored effect of the change: its settle recomputes another digest and fails
 // closed with `restore_proof_stale`, changes nothing, and the restore can be
-// cancelled and made again. The old order is the product's own text with the
-// two comparators X2a replaced put back (root collation, `en`, the order on
-// an English machine), loaded from a copy under the test's temporary root.
+// cancelled and made again. The old order is the JavaScript ledger's text
+// (the frozen ledger reference's, scripts/ledger-native/ledger-reference.mjs)
+// with the two comparators X2a replaced put back (root collation, `en`, the
+// order on an English machine), loaded from a copy under the test's temporary
+// root; the ledger that settles is the product's, on its devryan-ledger
+// process.
 import { afterEach, expect } from 'bun:test';
 import fs from 'node:fs/promises';
 import path from 'node:path';
-import { fileURLToPath, pathToFileURL } from 'node:url';
+import { pathToFileURL } from 'node:url';
 import { git } from './session-changes-git.js';
-import { changeKey } from './session-changes-store.js';
+import { changeKey } from '../test/ledger-store-reader.js';
 import { cleanupRoots, fixture, test } from '../test/session-mutations-fixture.js';
+import { referenceLib } from '../../../scripts/ledger-native/ledger-reference.mjs';
 
 afterEach(cleanupRoots);
 
-const LIB = path.dirname(fileURLToPath(import.meta.url));
 const CODE_UNITS_ROWS = 'targets.rows.sort((a, b) => a.path < b.path ? -1 : a.path > b.path ? 1 : 0)';
 const CODE_UNITS_STAGED = '[...staged].sort(([a], [b]) => a < b ? -1 : a > b ? 1 : 0)';
 
 /** The runtime as it ordered before X2a, over the same storage. */
 async function localeOrderedRuntime(root, storage) {
+  const LIB = referenceLib();
   let text = await fs.readFile(path.join(LIB, 'session-mutations.js'), 'utf8');
   for (const [now, before] of [[CODE_UNITS_ROWS, "targets.rows.sort((a, b) => a.path.localeCompare(b.path, 'en'))"],
     [CODE_UNITS_STAGED, "[...staged].sort(([a], [b]) => a.localeCompare(b, 'en'))"]]) {

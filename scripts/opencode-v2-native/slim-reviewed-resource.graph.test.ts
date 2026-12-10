@@ -20,13 +20,15 @@ import {createExecutionRouting} from ${JSON.stringify(path.join(host,'execution-
 import {createNativeSlimOwner} from ${JSON.stringify(path.join(host,'native-slim-owner.js'))};
 import {captureReviewedSkill} from ${JSON.stringify(path.join(host,'reviewed-skills.js'))};
 import * as originals from ${JSON.stringify(path.join(repository,'packages/agents-core/src/devryan/index.ts'))};
+import {javascriptLedger} from ${JSON.stringify(path.join(repository,'packages/harness-runtime/test/javascript-ledger.js'))};
 `+source;
   replace('let nativeURL, ready = false, handler, map,',`let slimOwner;let servedRead=false;const stages=[];let nativeURL, ready = false, handler, map,`);
-  replace('const runtime = createSessionMutationRuntime(',`const skillRoot=path.join(globals.home,'private-skill');await fs.mkdir(skillRoot);const skillFile=path.join(skillRoot,'SKILL.md'),support=path.join(skillRoot,'support.txt');await fs.writeFile(skillFile,'# Reviewed body');await fs.writeFile(support,'EXACT REVIEWED SUPPORT BYTES\\n');
+  replace('const runtime = createSessionMutationHost(',`const skillRoot=path.join(globals.home,'private-skill');await fs.mkdir(skillRoot);const skillFile=path.join(skillRoot,'SKILL.md'),support=path.join(skillRoot,'support.txt');await fs.writeFile(skillFile,'# Reviewed body');await fs.writeFile(support,'EXACT REVIEWED SUPPORT BYTES\\n');
 const skill=await captureReviewedSkill({directory:directories[0],skill:{name:'Reviewed',path:skillFile},allowedRoots:[globals.home],parseMarkdown:()=>({body:'# Reviewed body',frontmatter:{}})});
 snapshot.locations[0].skills=[skill];for(const row of snapshot.locations){row.compatibility.slim={mergedConfig:{autoUpdate:false,companion:{enabled:false},backgroundJobs:{orchestratorWake:{enabled:false}},webfetch:{enabled:false}}};}
 const roots=directories.map(directory=>({directory,readRoots:[directory],protectedRoots:[globals.home]}));
-const runtime = createSessionMutationRuntime(`);
+// X2c blocker (devryan-ledger writes 'stdin closed' to the host's stderr when its host closes it, and this graph requires an empty stderr): the JavaScript ledger, test/javascript-ledger.js.
+const runtime = javascriptLedger(`);
   replace('const rpc = async (method, input, context) => {',`const rpc = async (method, input, context) => {
  if(method==='native.slim.path'){stages.push('path:'+input.action);try{return await slimOwner.path(input,context);}catch(error){stages.push('path-refused:'+error.code);throw error;}}
  if(method==='native.slim.hook')return slimOwner.hook(input,context);
@@ -69,7 +71,7 @@ const gates = createAdmissionGates({sessionHooks:(inner,location,owners)=>slim.d
   const built=await Bun.build({entrypoints:[entry],target:'bun',outdir:root,naming:{entry:'graph.mjs',asset:'[name]-[hash].[ext]'},plugins:[await createNativeAssetFixturePlugin(repository),reviewedNativeInputPlugin(await prepareReviewedNativeInputs(repository))]});
   if(!built.success)throw new AggregateError(built.logs,'Reviewed support graph build failed');await writeNativeFixtureOutputs(built.outputs);
   const home=path.join(root,'home'),tmp=path.join(home,'tmp');await fs.mkdir(tmp,{recursive:true});await fs.writeFile(path.join(tmp,'package.json'),'{"type":"commonjs"}');
-  child=Bun.spawn([process.execPath,path.join(root,'graph.mjs')],{cwd:repository,env:{PATH:'/usr/bin:/bin',HOME:home,TMPDIR:tmp,XDG_CONFIG_HOME:path.join(home,'config'),XDG_DATA_HOME:path.join(home,'data'),XDG_STATE_HOME:path.join(home,'state'),XDG_CACHE_HOME:path.join(home,'cache'),GIT_CEILING_DIRECTORIES:root,DEVRYAN_INTEGRATION_FIXTURE_ROOT:root},stdout:'pipe',stderr:'pipe'});
+  child=Bun.spawn([process.execPath,path.join(root,'graph.mjs')],{cwd:repository,env:{PATH:'/usr/bin:/bin',HOME:home,TMPDIR:tmp,XDG_CONFIG_HOME:path.join(home,'config'),XDG_DATA_HOME:path.join(home,'data'),XDG_STATE_HOME:path.join(home,'state'),XDG_CACHE_HOME:path.join(home,'cache'),GIT_CEILING_DIRECTORIES:root,DEVRYAN_INTEGRATION_FIXTURE_ROOT:root,DEVRYAN_LEDGER_NATIVE_PATH:path.join(repository,'packages/harness-runtime/lib/native/devryan-ledger')},stdout:'pipe',stderr:'pipe'});
   if(!child.stdout||typeof child.stdout==='number'||!child.stderr||typeof child.stderr==='number')throw Error('Owned pipes required');
   const deadline=setTimeout(()=>child?.kill('SIGKILL'),30000);
   try{

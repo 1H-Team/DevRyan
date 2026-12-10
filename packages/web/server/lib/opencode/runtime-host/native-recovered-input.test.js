@@ -4,7 +4,7 @@ import os from 'node:os';
 import {afterEach,expect,test} from 'vitest';
 import {resolveSqliteDriver} from '../sqlite-driver.js';
 import {readRecoveredNativeInputs,createNativeRecoveredInputOwner,recoveredInputHash,nativeInputCancellation,recoverAcceptedPromptBoundary} from './native-recovered-input.js';
-import {createSessionMutationRuntime} from '@devryan/harness-runtime/lib/session-mutations.js';
+import { ledgerHosts } from '@devryan/harness-runtime/test/ledger-hosts.js';
 import {changeKey,openChangeStore} from '@devryan/harness-runtime/lib/session-changes-store.js';
 import {createSessionRevertCoordinator} from '@devryan/harness-runtime/lib/session-revert-coordinator.js';
 import {verifyBundleRecoveredInputs} from './bundle-recovered-inputs.js';
@@ -16,7 +16,10 @@ import {createNativeAdmissionOwner} from './native-admission-owner.js';
 import {createOpenCodeClient} from '../opencode-client/index.js';
 import {createOpenCodeAdmission} from '../v2/admission.js';
 import {NATIVE_MANAGED_JOB_COMPLETION} from './native-managed-job-input.js';
-const roots=[];afterEach(async()=>{for(const {root,db} of roots.splice(0)){db.close();await fs.rm(root,{recursive:true,force:true});}});
+
+// The product's ledger: the session mutation host and its devryan-ledger process, closed after each test.
+const ledgers = ledgerHosts();
+const roots=[];afterEach(async()=>{await ledgers.close();for(const {root,db} of roots.splice(0)){db.close();await fs.rm(root,{recursive:true,force:true});}});
 async function fixture(){
  const root=await fs.realpath(await fs.mkdtemp(path.join(os.tmpdir(),'recovered-input-'))),file=path.join(root,'native.db');await fs.writeFile(file,'');const db=resolveSqliteDriver().open(file);roots.push({root,db});
  db.exec(`CREATE TABLE session_v2(id TEXT PRIMARY KEY,directory TEXT,parent_id TEXT,agent TEXT,model TEXT,permission TEXT,revert TEXT,time_archived INTEGER);
@@ -41,7 +44,7 @@ async function fixture(){
  return {primaryRuntime,root,file,db,sql,sessionID,messageID,add,message,owner,scope,write,record:()=>record,setRecord:value=>{record=value;},setRevoked:()=>{revoked=true;},loseAck:()=>{loseAck=true;},calls:()=>calls};
 }
 test('bundle inspection binds queued prompt records to exact canonical input and rejects malformed reservations',async()=>{
- const f=await fixture(),storage=path.join(f.root,'harness','session-mutations'),runtime=createSessionMutationRuntime({directory:storage});
+ const f=await fixture(),storage=path.join(f.root,'harness','session-mutations'),runtime=ledgers.create({directory:storage});
  const fingerprint='e'.repeat(64),item={type:'user',delivery:'queue',payload:{text:'retained input',metadata:{devryan:{admission:{v:1,fingerprint}}}}};
  f.db.prepare('UPDATE session_inbox SET payload=?').run(JSON.stringify(item.payload));await f.write();
  await runtime.registerNativeSession({directory:f.root,sessionID:f.sessionID});
@@ -73,7 +76,7 @@ test('a committed inbox input recovers its reserved zero-edit boundary after res
  const f=await fixture(),storage=path.join(f.root,'ledger'),fingerprint='a'.repeat(64);
  const item={type:'user',delivery:'queue',payload:{text:'retained input',metadata:{devryan:{admission:{v:1,fingerprint}}}}};
  const candidateHash=recoveredInputHash(item), scope={directory:f.root,sessionID:f.sessionID,userMessageID:f.messageID,parentID:null,fingerprint,candidateHash};
- const runtime=createSessionMutationRuntime({directory:storage});
+ const runtime=ledgers.create({directory:storage});
  await runtime.registerNativeSession({directory:f.root,sessionID:f.sessionID});
  f.db.prepare('DELETE FROM session_inbox').run();
  const reserved=await runtime.reservePromptBoundary(scope);
@@ -82,7 +85,7 @@ test('a committed inbox input recovers its reserved zero-edit boundary after res
  f.db.prepare('INSERT INTO session_inbox VALUES(?,?,?,?,?,?,?)').run(f.messageID,f.sessionID,'user',JSON.stringify({...item.payload,text:'forged'}),'queue',1,100);
  await expect(recoverAcceptedPromptBoundary({runtime,databasePath:f.file,...scope})).rejects.toMatchObject({code:'capture_identity_mismatch'});
  f.db.prepare('UPDATE session_inbox SET payload=?').run(JSON.stringify(item.payload));
- const reopened=createSessionMutationRuntime({directory:storage});
+ const reopened=ledgers.create({directory:storage});
  expect(await recoverAcceptedPromptBoundary({runtime:reopened,databasePath:f.file,...scope})).toBe(true);
  expect(await reopened.registerPrompt({...scope,proof:true})).toEqual(reserved);
  const tx=await reopened.prepareRevert({directory:f.root,sessionID:f.sessionID,messageID:f.messageID});
@@ -93,7 +96,7 @@ test('a committed inbox input recovers its reserved zero-edit boundary after res
 });
 
 test('Stop between native inbox commit and acknowledgement recovers the preflight boundary',async()=>{
- const f=await fixture(),storage=path.join(f.root,'stop-ledger'),runtime=createSessionMutationRuntime({directory:storage});
+ const f=await fixture(),storage=path.join(f.root,'stop-ledger'),runtime=ledgers.create({directory:storage});
  const fingerprint='b'.repeat(64);let allowed=true;
  const native=createNativeAdmissionOwner({runtime,directory:f.root,ownerID:'test-owner',getSession:async()=>({id:f.sessionID,directory:f.root}),
   authorizeOperation:async()=>{},captureWebAuthorization:async()=>async()=>{if(!allowed)throw Object.assign(Error('stopped'),{code:'revoked'});},
@@ -111,7 +114,7 @@ test('Stop between native inbox commit and acknowledgement recovers the prefligh
    await expect(native.handleRpc('native.admission.verifyAccepted',{permit,accepted:{item,phase:'committed'}})).rejects.toMatchObject({code:'revoked'});
   });
  } finally {native.dispose();}
- const reopened=createSessionMutationRuntime({directory:storage});
+ const reopened=ledgers.create({directory:storage});
  let session={id:f.sessionID,directory:f.root};
  const coordinator=createSessionRevertCoordinator({runtime:reopened,directory:path.join(f.root,'coordinator'),
   executions:{isConfined:async()=>true,cancelAndWait:async({sessions})=>({terminated:true,sessions})},
@@ -125,7 +128,7 @@ test('Stop between native inbox commit and acknowledgement recovers the prefligh
 test('recovered reserved sequence includes later published operations in Revert',async()=>{
  const f=await fixture(),directory=path.join(f.root,'project'),storage=path.join(f.root,'ordered-ledger');await fs.mkdir(directory);
  f.db.prepare('UPDATE session_v2 SET directory=?').run(directory);
- const runtime=createSessionMutationRuntime({directory:storage}),fingerprint='c'.repeat(64);
+ const runtime=ledgers.create({directory:storage}),fingerprint='c'.repeat(64);
  await runtime.registerNativeSession({directory,sessionID:f.sessionID});
  const item={type:'user',delivery:'queue',payload:{text:'retained input',metadata:{devryan:{admission:{v:1,fingerprint}}}}};
  f.db.prepare('UPDATE session_inbox SET payload=?').run(JSON.stringify(item.payload));
@@ -140,13 +143,13 @@ test('recovered reserved sequence includes later published operations in Revert'
 });
 
 test('a promoted native user row proves the same reserved prompt after restart',async()=>{
- const f=await fixture(),storage=path.join(f.root,'promoted-ledger'),runtime=createSessionMutationRuntime({directory:storage});
+ const f=await fixture(),storage=path.join(f.root,'promoted-ledger'),runtime=ledgers.create({directory:storage});
  const fingerprint='d'.repeat(64),item={type:'user',delivery:'queue',payload:{text:'retained input',metadata:{devryan:{admission:{v:1,fingerprint}}}}};
  await runtime.registerNativeSession({directory:f.root,sessionID:f.sessionID});
  const scope={directory:f.root,sessionID:f.sessionID,userMessageID:f.messageID,parentID:null,fingerprint,candidateHash:recoveredInputHash(item)};
  await runtime.reservePromptBoundary(scope);f.db.prepare('DELETE FROM session_inbox').run();
  f.message(f.messageID,'user',1,item.payload);
- const reopened=createSessionMutationRuntime({directory:storage});
+ const reopened=ledgers.create({directory:storage});
  expect(await recoverAcceptedPromptBoundary({runtime:reopened,databasePath:f.file,...scope})).toBe(true);
  expect((await reopened.prepareRevert({directory:f.root,sessionID:f.sessionID,messageID:f.messageID})).boundarySequence).toBe(1);
 });
@@ -391,9 +394,8 @@ test.each(['queued','promoted'])('authorized deletion disposes %s recovered inpu
  const f=await fixture();
  if(location==='promoted'){f.db.prepare('DELETE FROM session_inbox').run();f.message(f.messageID,'user',1,{text:'retained input'});}
  const recovered=f.owner();await recovered.install('epoch');
- const {createSessionMutationRuntime}=await import('../../../../../harness-runtime/lib/session-mutations.js');
  const {createNativeSessionRemoval}=await import('./native-session-removal.js');
- const runtime=createSessionMutationRuntime({directory:path.join(f.root,'ledger')});
+ const runtime=ledgers.create({directory:path.join(f.root,'ledger')});
  let allowed=true,exists=true;
  const owner=createNativeAdmissionOwner({directory:f.root,ownerID:'bundle',runtime,
   getSession:async()=>({id:f.sessionID,parentID:null,directory:f.root}),withSessionLock:async(_id,action)=>action(),

@@ -5,19 +5,22 @@ import os from 'node:os';
 import path from 'node:path';
 import { pathToFileURL } from 'node:url';
 import { git } from '../../../../../harness-runtime/lib/session-changes-git.js';
-import { createSessionMutationRuntime } from '../../../../../harness-runtime/lib/session-mutations.js';
+import { ledgerHosts } from '../../../../../harness-runtime/test/ledger-hosts.js';
 import { recoveredInputHash } from '../../opencode/runtime-host/native-recovered-input-hash.js';
 import { createNativeAdmissionOwner } from '../../opencode/runtime-host/native-admission-owner.js';
 import { createManagedOrchestrationPrivateHost } from '../../orchestration/private-host.js';
 
+// The product's ledger: the session mutation host and its devryan-ledger process, closed after each test.
+const ledgers = ledgerHosts();
+
 const roots = [];
-afterEach(async () => { await Promise.all(roots.splice(0).map((root) => fs.rm(root, { recursive: true, force: true }))); });
+afterEach(async () => { await ledgers.close(); await Promise.all(roots.splice(0).map((root) => fs.rm(root, { recursive: true, force: true }))); });
 async function fixture() {
   const root = await fs.realpath(await fs.mkdtemp(path.join(os.tmpdir(), 'native-holds-'))); roots.push(root);
   const directory = path.join(root, 'project'), storage = path.join(root, 'ledger');
   await fs.mkdir(directory); await git(directory, ['init', '--quiet']);
-  const runtime = createSessionMutationRuntime({ directory: storage });
-  const reopen = () => createSessionMutationRuntime({ directory: storage });
+  const runtime = ledgers.create({ directory: storage });
+  const reopen = () => ledgers.create({ directory: storage });
   await runtime.registerNativeSession({ directory, sessionID: 'ses_root' });
   await runtime.registerNativeSession({ directory, sessionID: 'ses_child', parentID: 'ses_root' });
   await runtime.registerNativeSession({ directory, sessionID: 'ses_other' });

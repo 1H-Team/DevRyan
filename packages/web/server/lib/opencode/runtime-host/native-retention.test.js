@@ -3,15 +3,18 @@ import fs from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
 import {git} from '../../../../../harness-runtime/lib/session-changes-git.js';
-import {createSessionMutationRuntime} from '../../../../../harness-runtime/lib/session-mutations.js';
+import { ledgerHosts } from '../../../../../harness-runtime/test/ledger-hosts.js';
 import {createNativeAdmissionOwner} from './native-admission-owner.js';
 import {createNativeSessionRemoval} from './native-session-removal.js';
 import {createNativeRetention} from './native-retention.js';
+
+// The product's ledger: the session mutation host and its devryan-ledger process, closed after each test.
+const ledgers = ledgerHosts();
 const roots=[];
-afterEach(async()=>{await Promise.all(roots.splice(0).map(root=>fs.rm(root,{recursive:true,force:true})));});
+afterEach(async()=>{await ledgers.close();await Promise.all(roots.splice(0).map(root=>fs.rm(root,{recursive:true,force:true})));});
 async function fixture(){
  const root=await fs.mkdtemp(path.join(os.tmpdir(),'quiet-retention-'));roots.push(root);const directory=path.join(root,'project');await fs.mkdir(directory);await git(directory,['init','--quiet']);await fs.writeFile(path.join(directory,'published.txt'),'published');
- const runtime=createSessionMutationRuntime({directory:path.join(root,'ledger')});
+ const runtime=ledgers.create({directory:path.join(root,'ledger')});
  const members=[{id:'ses_root',parentID:null,directory,time:{created:1,updated:1}},{id:'ses_child',parentID:'ses_root',directory,time:{created:1,updated:1}}];
  const sessions=new Map(members.map(row=>[row.id,row]));let epoch='epoch-a',allowed=true,failAfterTransfer=false;
  const owner=createNativeAdmissionOwner({runtime,directory,ownerID:'bundle',getInstanceID:()=>epoch,getSession:async id=>sessions.get(id),authorizeOperation:async()=>{throw Error('no generic authority');},withSessionLock:async(_id,fn)=>fn()});

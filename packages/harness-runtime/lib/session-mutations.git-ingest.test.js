@@ -3,11 +3,11 @@ import fs from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
 import { git } from './session-changes-git.js';
-import { createSessionMutationRuntime } from './session-mutations.js';
 import './session-changes.js';
-import { changeKey } from './session-changes-store.js';
+import { changeKey } from '../test/ledger-store-reader.js';
 import { withExecutionAdmission } from './execution-admission.js';
-import { cleanupRoots, fixture, ledgerState, manyFiles, roots, SMALL_BATCHES, test, withEnv } from '../test/session-mutations-fixture.js';
+import { cleanupRoots, createLedger, fixture, ledgerState, manyFiles, roots, SMALL_BATCHES, test, withEnv, withLedgerEnv } from '../test/session-mutations-fixture.js';
+import { javascriptLedger } from '../test/javascript-ledger.js';
 
 afterEach(cleanupRoots);
 test('a tracked directory replaced by a file is observed as that file, not a blocked project', async () => {
@@ -53,7 +53,7 @@ test('a corrupted object store entry fails view preparation instead of being clo
   expect(objects.length).toBeGreaterThan(0);
   // A fresh process has no verification cache; corrupt every stored object.
   for (const object of objects) { await fs.chmod(object, 0o600); await fs.writeFile(object, 'corrupted'); }
-  const reopened = createSessionMutationRuntime({ directory: f.storage });
+  const reopened = createLedger({ directory: f.storage });
   await expect(reopened.begin({ directory: f.directory, sessionID: 'b', userMessageID: 'pb', messageID: 'pb-assistant', callID: 'cb' }))
     .rejects.toMatchObject({ code: 'invalid_change_record' });
 });
@@ -92,7 +92,8 @@ test('fast first ingest records exactly the ledger the listing path records, acr
 });
 
 test('a writer committing between first-build batches is re-read, not overwritten by carried state', async () => {
-  const f = await fixture({ batching: SMALL_BATCHES }); await manyFiles(f, 150);
+  // X2c blocker (in-process fault injection: fs.open): the JavaScript ledger, test/javascript-ledger.js.
+  const f = await fixture({ batching: SMALL_BATCHES }, { ledger: javascriptLedger }); await manyFiles(f, 150);
   const open = fs.open.bind(fs);
   let triggered = null;
   const probe = spyOn(fs, 'open').mockImplementation(async (file, ...rest) => {
@@ -115,8 +116,9 @@ test('a writer committing between first-build batches is re-read, not overwritte
 });
 
 test('a warm first build yields its lock to a queued call and still installs every file', async () => {
+  // X2c blocker (in-process fault injection: fs.lstat): the JavaScript ledger, test/javascript-ledger.js.
   // One 1024-row initial batch would hold the lock for the whole build.
-  const f = await fixture(); await manyFiles(f, 150);
+  const f = await fixture({}, { ledger: javascriptLedger }); await manyFiles(f, 150);
   const lstat = fs.lstat.bind(fs);
   const seen = new Map();
   let queued = null, called = false, stampedAfterCall = 0;
@@ -173,7 +175,8 @@ test('a call that starts while a warm build runs supersedes advisory work and se
 });
 
 test('warm enumeration is bounded even for empty directories omitted by Git', async () => {
-  const f = await fixture();
+  // X2c blocker (in-process fault injection: fs.readdir): the JavaScript ledger, test/javascript-ledger.js.
+  const f = await fixture({}, { ledger: javascriptLedger });
   const project = await fs.realpath(f.directory);
   await Promise.all(Array.from({ length: 50 }, (_, index) => fs.mkdir(path.join(f.directory, `empty-${index}`))));
   let reads = 0;
@@ -189,7 +192,8 @@ test('warm enumeration is bounded even for empty directories omitted by Git', as
 });
 
 test('foreground observation stops a slow warm walk before unrelated directories and proves current bytes', async () => {
-  const f = await fixture();
+  // X2c blocker (in-process fault injection: fs.readdir): the JavaScript ledger, test/javascript-ledger.js.
+  const f = await fixture({}, { ledger: javascriptLedger });
   const project = await fs.realpath(f.directory);
   await f.write('keep.txt', 'before');
   for (let index = 0; index < 12; index++) {
@@ -272,7 +276,7 @@ test('background packing keeps the ledger exact, including while a call runs con
   // First run packs loose objects; a concurrent call must be unaffected.
   const [, concurrent] = await Promise.all([f.runtime.maintainLedger({ directory: f.directory }), call(1, 'd1/e1/f1.txt')]);
   expect(concurrent).toEqual([{ path: 'd1/e1/f1.txt', status: 'modified' }]);
-  await createSessionMutationRuntime({ directory: f.storage, maintenance: { ...limits, pruneExpiry: 'now' } }).maintainLedger({ directory: f.directory });
+  await createLedger({ directory: f.storage, maintenance: { ...limits, pruneExpiry: 'now' } }).maintainLedger({ directory: f.directory });
   const packed = await objects();
   expect(packed.packs).toBeGreaterThanOrEqual(1);
   // Consolidation and prune leave every reachable record readable.
@@ -289,7 +293,7 @@ test('background packing keeps the ledger exact, including while a call runs con
 test('packing can be switched off', async () => {
   const f = await fixture({ maintenance: { looseObjects: 1, packs: 1, commits: 1 } });
   await manyFiles(f, 10);
-  await withEnv({ DEVRYAN_LEDGER_PACK: '0' }, async () => {
+  await withLedgerEnv(f, { DEVRYAN_LEDGER_PACK: '0' }, async () => {
     await f.finish(await f.begin('s', 'p', 'c'));
     expect(await f.runtime.maintainLedger({ directory: f.directory })).toBeNull();
   });

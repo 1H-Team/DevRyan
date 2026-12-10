@@ -67,8 +67,8 @@ import {createNativeSlimOwner} from ${JSON.stringify(path.join(host,'native-slim
 import {createNativeSlimContextOwner} from ${JSON.stringify(path.join(host,'native-slim-context-owner.js'))};
 import * as originals from ${JSON.stringify(path.join(repository,'packages/agents-core/src/devryan/index.ts'))};
 `+source;
-   replace('const runtime = createSessionMutationRuntime(',`if(FIXTURE.slim)for(const row of snapshot.locations)row.compatibility.slim={mergedConfig:{autoUpdate:false,companion:{enabled:false},backgroundJobs:{orchestratorWake:{enabled:false}},webfetch:{enabled:false}},nativeRuntime:{runtimeChains:{},fallback:{enabled:false}}};
-const runtime = createSessionMutationRuntime(`);
+   replace('const runtime = createSessionMutationHost(',`if(FIXTURE.slim)for(const row of snapshot.locations)row.compatibility.slim={mergedConfig:{autoUpdate:false,companion:{enabled:false},backgroundJobs:{orchestratorWake:{enabled:false}},webfetch:{enabled:false}},nativeRuntime:{runtimeChains:{},fallback:{enabled:false}}};
+const runtime = createSessionMutationHost(`);
    replace("  if(method==='native.provider-timing'){",`  if(method==='native.slim.hook')return slimOwner.hook(input,context);
   if(method==='native.slim.path')return slimOwner.path(input,context);
   if(method==='native.slim.context')return input.action==='retry'?slimContext.retry(input,context):slimContext.transformMessages(input,context);
@@ -210,7 +210,7 @@ for(const {scenario,slim,compiled,setter} of cases.filter((_, index) => testCase
   const fixture:FixtureConfig={scenario,slim,...(setter?{setter}:{})};
   const command=compiled?[await sharedExecutable()]:[process.execPath,await sharedBundle()];
   const home=path.join(root,'home'),tmp=path.join(home,'tmp');await fs.mkdir(tmp,{recursive:true});await fs.writeFile(path.join(tmp,'package.json'),'{"type":"commonjs"}\n');
-  child=Bun.spawn(command,{cwd:repository,env:{PATH:'/usr/bin:/bin',HOME:home,TMPDIR:tmp,XDG_CONFIG_HOME:path.join(home,'config'),XDG_DATA_HOME:path.join(home,'data'),XDG_STATE_HOME:path.join(home,'state'),XDG_CACHE_HOME:path.join(home,'cache'),GIT_CEILING_DIRECTORIES:root,DEVRYAN_INTEGRATION_FIXTURE_ROOT:root,DEVRYAN_STREAM_FIXTURE:JSON.stringify(fixture)},stdout:'pipe',stderr:'pipe'});
+  child=Bun.spawn(command,{cwd:repository,env:{PATH:'/usr/bin:/bin',HOME:home,TMPDIR:tmp,XDG_CONFIG_HOME:path.join(home,'config'),XDG_DATA_HOME:path.join(home,'data'),XDG_STATE_HOME:path.join(home,'state'),XDG_CACHE_HOME:path.join(home,'cache'),GIT_CEILING_DIRECTORIES:root,DEVRYAN_INTEGRATION_FIXTURE_ROOT:root,DEVRYAN_LEDGER_NATIVE_PATH:path.join(repository,'packages/harness-runtime/lib/native/devryan-ledger'),DEVRYAN_STREAM_FIXTURE:JSON.stringify(fixture)},stdout:'pipe',stderr:'pipe'});
   if(!child.stdout||typeof child.stdout==='number'||!child.stderr||typeof child.stderr==='number')throw Error('Owned pipes required');
   const [stdout,stderr,code]=await Promise.all([new Response(child.stdout).text(),new Response(child.stderr).text(),child.exited]);
   if(code!==0){const errors=await fs.readFile(path.join(root,'rpc-errors.jsonl'),'utf8').catch(()=>'');const proof=await fs.readFile(path.join(root,'stream-proof.json'),'utf8').catch(()=>'');throw Error(JSON.stringify({code,stderr,errors,proof,root}));}
