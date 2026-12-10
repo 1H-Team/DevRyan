@@ -106,13 +106,22 @@ function slicesOf(tree) {
  * object of the result is new: two places that hold one slice get two copies,
  * so a reader that changes one never changes the other.
  */
+/** `value` and everything it holds made read-only (a resolved value shared within a case, package X6b-h). */
+function deepFreeze(value) {
+  if (value === null || typeof value !== 'object' || Object.isFrozen(value)) return value;
+  Object.freeze(value);
+  for (const key of Object.keys(value)) deepFreeze(value[key]);
+  return value;
+}
+
 function expand(tree, lookup, made = null) {
   const walk = (node, escapedValue) => {
     if (Array.isArray(node)) return node.map((item) => walk(item, false));
     if (node === null || typeof node !== 'object') return node;
     if (!escapedValue && isSlice(node)) {
       if (!made) return walk(lookup(node.hash), false);
-      if (!made.has(node.hash)) made.set(node.hash, walk(lookup(node.hash), false));
+      // A shared value is frozen: a reader that wrote to it would change every place it stands, so a write throws.
+      if (!made.has(node.hash)) made.set(node.hash, deepFreeze(walk(lookup(node.hash), false)));
       return made.get(node.hash);
     }
     const out = {};
@@ -292,7 +301,7 @@ export function readContainer(text) {
     const hash = slot.slice(1);
     if (made?.has(`=${hash}`)) return made.get(`=${hash}`);
     const tree = expand(values.get(hash), (inner) => values.get(inner), made);
-    made?.set(`=${hash}`, tree);
+    if (made) { deepFreeze(tree); made.set(`=${hash}`, tree); }
     return tree;
   };
   return { header, values, cases, resolve, lines };
