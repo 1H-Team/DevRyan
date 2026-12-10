@@ -5,7 +5,6 @@ import path from 'node:path';
 import { git } from './session-changes-git.js';
 import './session-changes.js';
 import { changeKey } from '../test/ledger-store-reader.js';
-import { withExecutionAdmission } from './execution-admission.js';
 import { cleanupRoots, createLedger, fixture, ledgerState, manyFiles, roots, SMALL_BATCHES, test, withEnv, withLedgerEnv } from '../test/session-mutations-fixture.js';
 
 afterEach(cleanupRoots);

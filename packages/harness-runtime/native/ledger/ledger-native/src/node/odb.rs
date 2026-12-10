@@ -327,7 +327,7 @@ pub fn write_loose_object(
 }
 
 /// Test-hooks only: the code of the first pass's stop (`write_loose_object`).
-const FAULT_PROBE: &str = "DEVRYAN_FS_FAULT_PROBE";
+const FAULT_PROBE: &str = "ledger_fault_probe";
 
 /// The real file system, except that `writeFile` stops before it writes and
 /// names its file (`write_loose_object`'s first pass in the test-hooks build).

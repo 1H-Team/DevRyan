@@ -8,7 +8,7 @@ import { changeKey, readLedgerStore } from '../test/ledger-store-reader.js';
 import { openChangeStore } from './session-changes-store.js';
 import { withExecutionAdmission } from './execution-admission.js';
 import { withCrossProcessFileLock } from './atomic-file.js';
-import { cleanupRoots, createLedger, fixture, ledgerState, manyFiles, test, withEnv } from '../test/session-mutations-fixture.js';
+import { cleanupRoots, createLedger, fixture, ledgerState, test, withEnv } from '../test/session-mutations-fixture.js';
 
 afterEach(cleanupRoots);
 describe('baseline content references', () => {
