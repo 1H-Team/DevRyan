@@ -232,8 +232,10 @@ retained original capture evidence may recover restore availability. Missing she
 from the current checkout.
 
 Production capture has no fixed snapshot-byte, path-count, operation-count,
-session-registration, or cumulative storage-admission ceiling. Explicit runtime
-options can impose operator/test limits; they are not enabled by the host.
+session-registration, or cumulative storage-admission ceiling. The runtime's
+test-only quota options (`maxBytes`, `maxOperations`, `maxCaptureBytes`) were
+deleted in X2d-0; `storage_limit` and `capture_limit` now come only from
+migrated V1 records.
 Disk failures (`storage_unavailable`), command/capture deadlines (`capture_timeout`),
 and interrupted captures remain distinct. A call whose confined command is still
 running (a background shell such as a dev server) is `background_running`, not

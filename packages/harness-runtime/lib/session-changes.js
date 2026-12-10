@@ -199,19 +199,6 @@ export function createSessionChangeRuntime(options) {
     await collect(repo);
     meta.completedSinceMaintenance = 0; repo.db.set('meta.json', meta); await repo.db.commit();
   };
-  const checkExplicitQuota = async () => {
-    if (!Number.isFinite(options.maxBytes)) return;
-    let bytes = 0;
-    const scan = async (directory) => {
-      for await (const entry of await fs.opendir(directory)) {
-        const file = path.join(directory, entry.name);
-        if (entry.isDirectory()) await scan(file);
-        else bytes += (await fs.stat(file).catch((error) => { if (error.code === 'ENOENT') return { size: 0 }; throw error; })).size;
-        if (bytes > options.maxBytes) throw failure('storage_limit');
-      }
-    };
-    await scan(storage);
-  };
   const begin = async (input) => {
     const deadline = input.captureDeadline ?? Date.now() + 30_000;
     const directory = await resolveDirectory(input.directory);
@@ -242,14 +229,8 @@ export function createSessionChangeRuntime(options) {
         paths, ownerPID: process.pid, overlap, createdAt: Date.now() };
       active.set(id, directory);
       try {
-        // Optional explicit quotas remain for embedders and fault fixtures;
-        // production has no cumulative byte/count admission ceiling.
-        if (Number.isFinite(options.maxOperations)) {
-          let count = 0; for await (const entry of repo.db.entries('operations')) { void entry; count++; }
-          if (count >= options.maxOperations) throw failure('storage_limit');
-        }
-        op.before = await captureSnapshot(repo, { paths, deadline, maxCaptureBytes: options.maxCaptureBytes });
-        await checkExplicitQuota();
+        // No cumulative byte or count admission ceiling.
+        op.before = await captureSnapshot(repo, { paths, deadline });
       } catch (error) { op.state = 'unavailable'; op.errorCode = normalizedError(error); active.delete(id); }
       putOperation(repo, op);
       await repo.db.commit();
@@ -270,8 +251,7 @@ export function createSessionChangeRuntime(options) {
       if (input.messageID && input.messageID !== op.messageID) throw failure('capture_identity_mismatch');
       if (op.state !== 'pending') return;
       try {
-        const after = await captureSnapshot(repo, { paths: op.paths, maxCaptureBytes: options.maxCaptureBytes, deadline: input.captureDeadline ?? Date.now() + 30_000 });
-        await checkExplicitQuota();
+        const after = await captureSnapshot(repo, { paths: op.paths, deadline: input.captureDeadline ?? Date.now() + 30_000 });
         const side = async function* (name) { for await (const change of changedEntries(repo, op.before, after, op.paths)) yield [change.file, change[name]]; };
         const before = await makeTree(repo, side('before'));
         const changedAfter = await makeTree(repo, side('after'));

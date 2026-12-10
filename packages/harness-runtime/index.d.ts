@@ -1085,10 +1085,10 @@ export interface SessionChangeRuntime {
 export interface SessionOwnedRestoreRequest { directory: string; sessionID: string; revision: string; redo: boolean;
   calls: Array<{ sessionID: string; messageID: string; callID: string }>;
   proof?: { version: 1; digest: string } }
-export function createSessionChangeRuntime(options: { directory: string; maxBytes?: number; maxOperations?: number;
+export function createSessionChangeRuntime(options: { directory: string;
   previewOwned?: (input: SessionOwnedRestoreRequest) => Promise<{ version: 1; digest: string }>;
   restoreOwned?: (input: SessionOwnedRestoreRequest & { proof: { version: 1; digest: string } }) => Promise<unknown>;
-  maxCaptureBytes?: number; maxRevisions?: number; maintenanceEvery?: number; maintenanceLooseObjects?: number;
+  maxRevisions?: number; maintenanceEvery?: number; maintenanceLooseObjects?: number;
   onDiagnostic?: (event: SessionChangeDiagnostic) => void | Promise<void>;
   onChange?: (scope: { directory: string; sessionID: string }) => void | Promise<void> }): SessionChangeRuntime;
 export interface SessionChangeHost {

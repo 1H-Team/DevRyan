@@ -166,11 +166,6 @@ describe('session changes', () => {
   test('missing capture remains explicit', async () => {
     expect((await summary('old-session')).reasons).toContain('historical_capture_unavailable');
   });
-  test('storage limits retain an explicit incomplete result', async () => {
-    runtime = createSessionChangeRuntime({ directory: path.join(base, 'storage'), maxOperations: 1 });
-    await change(() => write('a.txt', 'first\n')); await change(() => write('a.txt', 'second\n'));
-    expect((await summary()).reasons).toContain('storage_limit');
-  });
 
   test('interrupted captures cannot masquerade as completed edits after restarting', async () => {
     await runtime.begin(input()); await write('a.txt', 'interrupted\n');
@@ -204,14 +199,10 @@ describe('session changes', () => {
     expect((await summary()).files).toEqual([]);
   });
 
-  test('honors Git ignores and byte limits without touching ignored files', async () => {
+  test('honors Git ignores without touching ignored files', async () => {
     await write('.gitignore', 'ignored.bin\n'); command('add', '.gitignore'); command('commit', '-qm', 'ignore');
     await change(() => write('ignored.bin', 'ignored'));
     expect((await summary()).files).toEqual([]);
-    storage = path.join(base, 'small-storage');
-    runtime = createSessionChangeRuntime({ directory: storage, maxCaptureBytes: 2 });
-    await change(() => write('a.txt', 'larger than limit'));
-    expect((await summary()).reasons).toContain('capture_limit');
   });
   test('raw snapshots preserve CRLF and do not execute configured clean filters', async () => {
     await write('.gitattributes', '*.txt text eol=lf filter=unsafe\n');

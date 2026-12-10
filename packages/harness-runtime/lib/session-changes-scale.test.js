@@ -33,8 +33,6 @@ afterEach(async () => { await runtime.drain(); await fs.rm(base, { recursive: tr
 
 test('a scoped edit ignores unrelated checkout size and does not snapshot other files', async () => {
   const huge = await fs.open(path.join(directory, 'large.bin'), 'w'); await huge.truncate(128 * 1024 * 1024); await huge.close();
-  // This explicit small policy would fail immediately if scope regressed.
-  runtime = createSessionChangeRuntime({ directory: storage, maxCaptureBytes: 16 });
   const op = input({ paths: ['a.txt'] }); await runtime.begin(op);
   await fs.writeFile(path.join(directory, 'a.txt'), 'scoped\n'); await finish(op);
   const result = await summary();
@@ -98,14 +96,14 @@ test('summary pages and UTF-8 diff pages stay pinned to their stored revision', 
 });
 
 test('repairs failed native receipts individually and retains unrecoverable shell gaps', async () => {
-  runtime = createSessionChangeRuntime({ directory: storage, maxCaptureBytes: 1 });
-  const edit = input(), shell = input(); await runtime.begin(edit); await runtime.begin(shell);
+  // Both captures fail: their before-capture deadline has already passed.
+  const edit = input({ captureDeadline: 0 }), shell = input({ captureDeadline: 0 }); await runtime.begin(edit); await runtime.begin(shell);
   runtime = createSessionChangeRuntime({ directory: storage });
   await runtime.importHistorical([{ ...edit, createdAt: 1, files: [{ path: 'a.txt', before: 'base\n', after: 'recovered\n' }] }]);
   const result = await summary();
-  expect(result.fileCount).toBe(1); expect(result.reasons).toContain('capture_limit'); expect(result.restoreReasons).toContain('restore_evidence_unavailable');
+  expect(result.fileCount).toBe(1); expect(result.reasons).toContain('capture_timeout'); expect(result.restoreReasons).toContain('restore_evidence_unavailable');
   await runtime.importHistorical([{ ...shell, createdAt: 2, files: [{ path: 'other.txt', before: null, after: 'also recovered\n' }] }]);
-  const recovered = await summary(); expect(recovered.reasons).not.toContain('capture_limit'); expect(recovered.fileCount).toBe(2);
+  const recovered = await summary(); expect(recovered.reasons).not.toContain('capture_timeout'); expect(recovered.fileCount).toBe(2);
   expect(recovered).toMatchObject({ restoreAvailable: false });
 });
 

@@ -167,13 +167,12 @@ const statCache = (repo) => {
   };
 };
 
-export async function captureSnapshot(repo, { paths = null, maxCaptureBytes = Infinity, deadline = Date.now() + 30_000 } = {}) {
+export async function captureSnapshot(repo, { paths = null, deadline = Date.now() + 30_000 } = {}) {
   if (Date.now() >= deadline) throw changeError('capture_timeout');
   const cache = statCache(repo);
   const candidates = gitTokens(repo.directory, ['--literal-pathspecs', 'ls-files', '-z', '--cached', '--others', '--exclude-standard', '--deduplicate',
     ...(paths ? ['--', ...paths] : [])],
     { timeoutMs: Math.max(1, deadline - Date.now()) });
-  let bytes = 0;
   const entries = async function* () {
     let batch = [];
     const capture = async (files) => {
@@ -188,8 +187,6 @@ export async function captureSnapshot(repo, { paths = null, maxCaptureBytes = In
       const observed = [];
       for (const entry of states) {
         if (!entry) continue;
-        bytes += Number(entry.stat.size);
-        if (bytes > maxCaptureBytes) throw changeError('capture_limit'); // Explicit operator/test policy only.
         entry.oid = await cache.get(entry.file, entry.stat);
         observed.push(entry);
       }
