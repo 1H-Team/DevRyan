@@ -20,6 +20,7 @@ import { CHECKS, compareCalls, compareRuns, createDifferences, gitCensus, snapsh
 import { ChangeServiceProcess, recordedCalls, replayChanges } from './changes-replay.mjs';
 import { CHANGE_SCENARIOS, CRASH_POINTS, STORE, applyFx, changeOptions, changeScenario } from './changes-scenarios.mjs';
 import { CHANGE_OBSERVERS, OPEN_METHOD } from './changes-service.mjs';
+import { READ_PATH_METHODS, runChangeSegments } from './changes-segments.mjs';
 import { changesReferenceLib } from '../ledger-native/ledger-reference.mjs';
 
 const here = path.dirname(fileURLToPath(import.meta.url));
@@ -246,15 +247,19 @@ async function contentionRow(workspace, scenario, fixture, { libDir }) {
 
 /**
  * Runs the mode. `scenarios` (ids or names; default all), `suites` of
- * 'scenarios', 'crash', 'contention', 'plants'; `implementation` the arm
+ * 'scenarios', 'crash', 'contention', 'plants', and 'segments' (asked for by
+ * name: the segment replay of changes-segments.mjs on its scenarios, S3, S6,
+ * S11 and S12 unless `scenarios` names others, at every cut or `cuts`);
+ * `implementation` the arm
  * (`{ name, libDir } | { name, command, args }`, default arm A on the reference).
  * Returns `{ rows, census, coverage, passed }`.
  */
 export async function runChangesMode({ workspace, scenarios: names, suites = ['scenarios', 'crash', 'contention', 'plants'], plants: plantIDs, crashPoints: pointIDs,
-  implementation, log = () => {} }) {
+  cuts, implementation, log = () => {} }) {
   const libDir = changesReferenceLib();
   const arm = implementation ?? { name: 'js-process', libDir };
   const scenarios = names ? names.map(changeScenario) : [...CHANGE_SCENARIOS];
+  let segmentsCompared = null;
   const rows = [], census = { total: { calls: {}, refused: {}, callbacks: {}, errors: {}, git: {}, refs: {}, store: {}, files: {}, restores: 0 }, scenarios: {} };
   const compared = new Map(), observersSeen = new Set(), recordings = new Map(), fixtures = new Map();
   let sleeper = null;
@@ -343,6 +348,12 @@ export async function runChangesMode({ workspace, scenarios: names, suites = ['s
       log(`${passed ? 'passed' : 'failed'} contention: ${result.operations}/${result.expected} operations committed, ${result.oracle.length} lock-oracle findings, ${result.failures.length} failed calls, fsck ${result.fsck ? 'clean' : 'FAILED'}`);
       for (const finding of result.oracle.slice(0, 6)) log(`         ${finding}`);
     }
+    if (suites.includes('segments')) {
+      const context = { workspace, libDir, fixtureOf, recordingOf, logFiles, serviceEnvironment, compareChangeRuns, sleeper: () => sleeper?.pid };
+      const result = await runChangeSegments(context, { scenarios: names, cuts, crashPoints: pointIDs, arm, log });
+      rows.push(...result.rows);
+      segmentsCompared = result.compared;
+    }
     if (suites.includes('plants')) {
       for (const plant of CHANGE_PLANTS.filter((entry) => !plantIDs || plantIDs.includes(entry.id))) {
         const started = Date.now();
@@ -376,6 +387,13 @@ export async function runChangesMode({ workspace, scenarios: names, suites = ['s
     const codes = await errorCodes(libDir);
     coverage.errors = { reached: codes.filter((code) => census.total.errors[code]), unreached: codes.filter((code) => !census.total.errors[code]), total: codes.length };
   }
+  if (segmentsCompared) {
+    // Without `scenarios` named, every read-path method must have been compared after a cut.
+    coverage.segments = Object.fromEntries(READ_PATH_METHODS.map((method) => [method, segmentsCompared.get(method)?.length ?? 0]));
+    if (!names) for (const method of READ_PATH_METHODS) if (!segmentsCompared.has(method)) coverage.gaps.push(`segments: method ${method}: no successful call compared after a cut`);
+    const refused = rows.filter((row) => row.suite === 'segments' && row.refused.length);
+    if (refused.length) log(`segments: ${refused.length} rows not judged: calls refused as not ported (${refused.map((row) => row.name).join(', ')})`);
+  }
   if (suites.includes('crash')) {
     for (const row of rows.filter((entry) => entry.suite === 'crash')) coverage.crashPoints[row.name.split(' ')[0]] = row.outcome === 'waived' ? 'waived' : row.reached ? 'reached' : 'not reached';
     for (const [id, state] of Object.entries(coverage.crashPoints)) if (state === 'not reached') coverage.gaps.push(`crash point ${id} not reached`);
@@ -388,7 +406,7 @@ export async function runChangesMode({ workspace, scenarios: names, suites = ['s
 /** `dual-run-harness.mjs --service=changes`: prints the rows, census and coverage; exit 0 only when everything passed and nothing is uncovered. */
 export async function changesMain({ workspace, option, log = (line) => console.log(line) }) {
   const report = await runChangesMode({ workspace, log, scenarios: option('scenario')?.split(','), suites: option('suite')?.split(','),
-    plants: option('plant')?.split(','), crashPoints: option('crash')?.split(','),
+    plants: option('plant')?.split(','), crashPoints: option('crash')?.split(','), cuts: option('cuts')?.split(',').map(Number),
     implementation: option('implementation') ? { name: path.basename(option('implementation')), command: path.resolve(option('implementation')), args: ['--runtime=changes'] } : undefined });
   const { total } = report.census;
   log(`census: calls ${JSON.stringify(total.calls)}`);

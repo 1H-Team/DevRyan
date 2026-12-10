@@ -12,7 +12,7 @@ import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { decodeLine, decodeValue, encodeLine, encodeValue, lineReader } from './dual-run-codec.mjs';
 import { applyFx, observerHandler } from './changes-scenarios.mjs';
-import { OPEN_METHOD } from './changes-service.mjs';
+import { CALL_CONTEXT, OPEN_METHOD } from './changes-service.mjs';
 
 const here = path.dirname(fileURLToPath(import.meta.url));
 export const CHANGES_PROCESS = path.join(here, 'changes-process.mjs');
@@ -26,16 +26,26 @@ const stripError = (error) => {
 };
 const exitError = (cause) => ({ name: 'Error', message: 'session_changes_unavailable', code: 'session_changes_unavailable', status: 503, cause: { name: 'Error', message: cause } });
 
-/** One service process: `{ command, args }` (default: the JavaScript arm on `libDir`). */
+/**
+ * One service process: `{ command, args }` (default: the JavaScript arm on
+ * `libDir`). A `command` is the ledger's process (`devryan-ledger`, test-hooks
+ * build): it takes `init` first (protocol 2; its mutation runtime is the
+ * stub, `--runtime=changes`, given the stage's store as workerData), each
+ * call's execution context (`context`, arm A's CALL_CONTEXT) and freezes
+ * `Date.now()` of a call to its `clock` as arm A does; its steps
+ * (`[phase, {count, elapsedMs}]`) are compared as counts, as arm A gives them.
+ */
 export class ChangeServiceProcess {
   static async start({ stage, env, libDir, command, args, scenario, streams }) {
     const child = spawn(command ?? process.execPath, args ?? [CHANGES_PROCESS, libDir], { cwd: stage, env, stdio: ['pipe', 'pipe', 'inherit'] });
-    const service = new ChangeServiceProcess(child, { stage, scenario, streams });
+    const service = new ChangeServiceProcess(child, { stage, scenario, streams, native: command !== undefined });
+    if (service.native) service.send({ type: 'init', protocol: 2, workerData: { directory: path.join(stage, 'native-mutations'), observers: {} } });
     await service.ready;
     return service;
   }
 
-  constructor(child, { stage, scenario, streams }) {
+  constructor(child, { stage, scenario, streams, native = false }) {
+    this.native = native;
     this.child = child;
     this.pid = child.pid;
     this.stage = stage;
@@ -67,8 +77,9 @@ export class ChangeServiceProcess {
         const entry = this.pending.get(message.id);
         if (!entry) return;
         this.pending.delete(message.id);
+        const steps = (message.steps ?? []).map(([phase, step]) => [phase, this.native && step && typeof step === 'object' ? step.count : step]);
         entry.resolve({ ok: !message.failed, ...(message.failed ? { error: stripError(message.error) } : { value: encodeValue(message.value) }),
-          steps: message.steps ?? [], callbacks: entry.callbacks, streams: entry.streams });
+          steps, callbacks: entry.callbacks, streams: entry.streams });
         return;
       }
       case 'callback': {
@@ -110,7 +121,7 @@ export class ChangeServiceProcess {
       const streams = Object.fromEntries(streamIds.map((stream) => [stream, { pulled: 0, returned: false }]));
       if (this.exit) { resolve({ ok: false, error: exitError('worker_exit'), steps: [], callbacks: [], streams, crashed: true }); return; }
       this.pending.set(id, { resolve, callbacks: [], streams });
-      this.send({ type: 'call', id, method, input: args, clock });
+      this.send({ type: 'call', id, method, input: args, clock, ...(this.native ? { context: CALL_CONTEXT } : {}) });
     });
   }
 
