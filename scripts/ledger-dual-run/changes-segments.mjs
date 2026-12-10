@@ -86,10 +86,10 @@ async function segmentRun(context, scenario, recording, cut, { label, arm, crash
 }
 
 /** Compares a reference and a candidate segment run; refused calls are counted and left out. */
-async function judge(context, recording, reference, candidate) {
+async function judge(context, recording, reference, candidate, { crashed = false } = {}) {
   const refused = Object.keys(candidate.calls).filter((seq) => refusedAsUnported(candidate.calls[seq]));
   const keep = (calls) => Object.fromEntries(Object.entries(calls).filter(([seq]) => !refused.includes(seq)));
-  const result = await context.compareChangeRuns({ recording, first: { ...reference, calls: keep(reference.calls) }, second: { ...candidate, calls: keep(candidate.calls) } });
+  const result = await context.compareChangeRuns({ recording, crashed, first: { ...reference, calls: keep(reference.calls) }, second: { ...candidate, calls: keep(candidate.calls) } });
   return { refused, differences: result.differences };
 }
 
@@ -139,8 +139,12 @@ export async function runChangeSegments(context, { scenarios, cuts: wanted, cras
             : { ref: { phase: point.shim.phase, nth: point.shim.nth, action: 'kill', marker, armFile, ref: point.shim.ref ?? 'refs/devryan/state' } };
           const run = await segmentRun(context, scenario, recording, cut, { label, arm: side, crash: { seq: target.seq, armFile, env } });
           twins.push({ ...run, reached: existsSync(marker) });
+          // A cut whose rest never reaches the crash point on the reference (its call fails earlier, the
+          // writes it needs being before the cut and left out) has no crash to compare: no row.
+          if (twin === 'reference' && !twins[0].reached) break;
         }
-        const { refused, differences } = await judge(context, recording, twins[0], twins[1]);
+        if (!twins[0].reached) { log(`skipped ${point.id}@${cut}: the reference does not reach the crash point after this cut`); continue; }
+        const { refused, differences } = await judge(context, recording, twins[0], twins[1], { crashed: true });
         const problems = twins.every((twin) => twin.reached) ? [] : ['the crash point was not reached on both sides'];
         const outcome = differences.length || problems.length ? 'failed' : refused.length ? 'inconclusive' : 'passed';
         report({ suite: 'segments', name: `${point.id}@${cut}`, implementation: arm.name, outcome, cut, crash: point.id, reached: !problems.length, problems,

@@ -214,17 +214,34 @@ export function compareCalls(a, b, differences, { label = (seq) => `call ${seq}`
   }
 }
 
-/** Compares two snapshots, their shim logs and censuses. */
-export function compareRuns({ a, b, logs, differences }) {
+/**
+ * A diff cache temporary (`<key>.patch.<uuid>`) named without its random
+ * part: after a crash point that kills the service while Git writes it
+ * (C11), both runs leave one, which is compared by this name.
+ */
+const crashTemporary = (relative) => relative.replace(/\.patch\.[0-9a-f-]{36}$/, '.patch.<temporary>');
+/**
+ * Compares two snapshots, their shim logs and censuses. `crashed`: the runs
+ * recovered from a crash point, so a diff cache temporary the killed process
+ * left is compared by its name without the random part (a temporary left in
+ * one run only, or with other content, is still a difference); every other
+ * temporary is a difference wherever it is left.
+ */
+export function compareRuns({ a, b, logs, differences, crashed = false }) {
   const kindOf = (relative) => relative.startsWith(`${STORE}/`) || relative === STORE ? 'storage-files' : relative === 'tmp' || relative.startsWith('tmp/') ? 'temporaries' : 'project-files';
-  for (const relative of new Set([...a.files.keys(), ...b.files.keys()])) {
+  const named = (files) => (crashed ? new Map([...files].map(([relative, entry]) => [crashTemporary(relative), entry])) : files);
+  const filesA = named(a.files), filesB = named(b.files);
+  for (const relative of new Set([...filesA.keys(), ...filesB.keys()])) {
     if (relative === 'tmp') continue;
-    const x = a.files.get(relative), y = b.files.get(relative);
+    const x = filesA.get(relative), y = filesB.get(relative);
     const strip = (entry) => entry && { type: entry.type, mode: entry.mode, target: entry.target, size: entry.size, content: entry.text ?? entry.sha256 };
     if (!same(strip(x), strip(y))) differences.add(kindOf(relative), relative, { first: strip(x), second: strip(y) });
   }
   for (const [label, snapshot] of [['first', a], ['second', b]]) {
-    for (const relative of snapshot.files.keys()) if (TEMPORARY.test(relative) || relative.startsWith('tmp/')) differences.add('temporaries', relative, `left in the ${label} run`);
+    for (const relative of snapshot.files.keys()) {
+      if (crashed && crashTemporary(relative) !== relative) continue;
+      if (TEMPORARY.test(relative) || relative.startsWith('tmp/')) differences.add('temporaries', relative, `left in the ${label} run`);
+    }
   }
   for (const name of new Set([...a.repositories.keys(), ...b.repositories.keys()])) {
     const x = a.repositories.get(name), y = b.repositories.get(name);

@@ -123,11 +123,11 @@ const recordingOutcomes = (recording) => Object.fromEntries(recordedCalls(record
 const callLabel = (recording) => { const calls = new Map(recordedCalls(recording).map((call) => [String(call.seq), call])); return (seq) => `#${seq} ${calls.get(String(seq))?.method ?? '?'}`; };
 
 /** Compares two runs of one recording (each `{ calls, dir, logs, pids }`). */
-export async function compareChangeRuns({ recording, first, second }) {
+export async function compareChangeRuns({ recording, first, second, crashed = false }) {
   const differences = createDifferences();
   compareCalls(first.calls, second.calls, differences, { label: callLabel(recording) });
   const a = await snapshotRun(first.dir, { pids: first.pids }), b = await snapshotRun(second.dir, { pids: second.pids });
-  const extra = compareRuns({ a, b, differences, logs: { stage: recording.stage, a: first.logs, b: second.logs } });
+  const extra = compareRuns({ a, b, differences, crashed, logs: { stage: recording.stage, a: first.logs, b: second.logs } });
   return { differences: differences.list, snapshots: { a, b }, ...extra };
 }
 
@@ -328,7 +328,7 @@ export async function runChangesMode({ workspace, scenarios: names, suites = ['s
           twins.push({ ...replayed, reached: existsSync(marker) });
         }
         const result = await compareChangeRuns({ recording: recorded.recording, first: { calls: twins[0].run.calls, dir: twins[0].dir, logs: twins[0].logs, pids: twins[0].pids },
-          second: { calls: twins[1].run.calls, dir: twins[1].dir, logs: twins[1].logs, pids: twins[1].pids } });
+          second: { calls: twins[1].run.calls, dir: twins[1].dir, logs: twins[1].logs, pids: twins[1].pids }, crashed: true });
         const reached = twins.every((twin) => twin.reached), problems = [];
         if (!reached) problems.push('the crash point was not reached in both runs');
         if (point.hold && !twins.every((twin) => twin.waited)) problems.push('the contender did not wait while the holder lived');

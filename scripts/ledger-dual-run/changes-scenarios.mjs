@@ -1,4 +1,4 @@
-// Scenarios S1 to S15 and crash points C1 to C10 of the change-runtime mode
+// Scenarios S1 to S15 and crash points C1 to C11 of the change-runtime mode
 // (design file 36 §3.3 and §3.4). A scenario has a fixture (projects and,
 // for S11, S12, S14 and S15, a change store written beforehand; S15's is the
 // aged-profile corpus's V1 store), the options of
@@ -652,6 +652,7 @@ export const CRASH_POINTS = Object.freeze([
   { id: 'C8', scenario: 'S10', method: 'finish', nth: 3, shim: { command: 'gc', nth: 1 }, what: 'collect: after the tree refs are deleted, before gc' },
   { id: 'C9', scenario: 'S11', method: 'registerSession', nth: 1, shim: { phase: 'after', nth: 1 }, what: 'migrate: after the commit, before verification' },
   { id: 'C10', scenario: 'S1', method: 'begin', nth: 2, shim: { phase: 'before', nth: 1, action: 'hold' }, hold: true, what: 'inside locks/<key>.lock: the holder killed, the next owner reclaims' },
+  { id: 'C11', scenario: 'S6', method: 'diff', nth: 1, shim: { command: 'blob', nth: 1 }, what: 'diff: the cache file\'s temporary created, before `cat-file blob` writes the receipt patch into it (X2d-3a)' },
 ]);
 
 /** The options of `changes.open` for a scenario on `stage`. */
