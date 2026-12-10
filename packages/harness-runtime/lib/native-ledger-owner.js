@@ -44,7 +44,11 @@
 //
 // Sharing. `sharedNativeLedgerOwner` keeps one owner per host process (a
 // module-level registry), so both hosts attach to the same child; a host
-// built without one gets a private owner of its own. Each attach is a share;
+// built without one gets a private owner of its own. The composition gives
+// the registry the ledger's storage once, before either host is built
+// (`provideNativeLedgerStorage`, plan package X2d-3a): the registry's owner
+// then starts the child for the change service alone too (its `init`
+// carries that storage when no mutation share supplies one). Each attach is a share;
 // a share's release fails that share's calls in flight and detaches it, and
 // the child ends after the last share is released (the registry then
 // forgets the owner). One share per service.
@@ -240,7 +244,7 @@ const residentMB = (pid) => new Promise((resolve) => {
  * service's (`init` carries `workerData`); `prepare` runs before the
  * service's first call on each process (a promise its calls wait for).
  */
-export function createNativeLedgerOwner({ location, methods }) {
+export function createNativeLedgerOwner({ location, methods, storage }) {
   let eligibility = null, live = null, starting = null, fatal = null, closed = false, nextCall = 1, nextFunction = 1, nextInput = 1, peakMB = null;
   const closing = new AbortController();
   const calls = new Map(), pulls = new Map(), inputs = new Map(), exits = [], shares = new Set();
@@ -416,7 +420,9 @@ export function createNativeLedgerOwner({ location, methods }) {
     const faults = Array.isArray(options.fsFaults?.ops) && options.fsFaults.ops.length ? options.fsFaults.ops.join(',') : null;
     // Only a test-hooks build has the fault seams; another would ignore them.
     if (faults && !eligibility.build.startsWith('ledger+hooks+')) { failFatally('ledger_native_fs_faults'); return; }
-    const started = await startNativeLedgerProcess({ binary: eligibility.binary, workerData: options.workerData ?? { observers: {} },
+    // No attached service supplies the init (the change service alone): the storage the registry was given, if any.
+    const workerData = options.workerData ?? (typeof storage === 'string' ? { directory: storage, observers: {} } : { observers: {} });
+    const started = await startNativeLedgerProcess({ binary: eligibility.binary, workerData,
       env: faults ? { ...process.env, DEVRYAN_LEDGER_FS_FAULTS: faults } : process.env, build: eligibility.build, methods,
       readyTimeoutMs: options.readyTimeoutMs ?? NATIVE_LEDGER_READY_TIMEOUT_MS, signal: closing.signal, onMessage,
       onExit: ({ code, signal }, endpoint) => {
@@ -537,10 +543,35 @@ export function createNativeLedgerOwner({ location, methods }) {
 
 // One owner per host process: both hosts of a process attach to it.
 const registry = new Map();
+// The ledger's storage, given once by the composition (provideNativeLedgerStorage).
+let registryStorage = null;
+/**
+ * Gives the registry the ledger's storage directory (the mutation host's
+ * `directory`), once, before either host is built: an owner the registry
+ * creates then starts its process with `init.workerData = { directory,
+ * observers: {} }` when no attached service supplies one, so the change
+ * host can start the child on its own. Giving the same directory again does
+ * nothing; another one throws `ledger_owner_conflict`; a relative or empty
+ * one is refused (`TypeError`). A host built without the registry keeps an
+ * owner of its own (privateNativeLedgerOwner), which this does not reach.
+ * A process the change host started serves the mutation host when it
+ * attaches, with no mutation observers until the next process generation
+ * (the observers named in `init` are the started process's).
+ */
+export function provideNativeLedgerStorage(directory) {
+  if (typeof directory !== 'string' || !path.isAbsolute(directory)) throw new TypeError('The native ledger storage must be an absolute directory');
+  if (registryStorage !== null && registryStorage !== directory) {
+    throw Object.assign(new TypeError(`This process's native ledger storage is ${registryStorage}, not ${directory}`), { code: 'ledger_owner_conflict' });
+  }
+  registryStorage = directory;
+}
+/** Test-only: forgets the storage given to the registry. */
+export function resetNativeLedgerStorage() { registryStorage = null; }
 /**
  * The owner every host of this process shares (created by the first
- * caller with its `location` and `methods`; forgotten once its last share
- * is released, so a later caller starts a new one).
+ * caller with its `location` and `methods`, and the storage given to the
+ * registry; forgotten once its last share is released, so a later caller
+ * starts a new one).
  */
 export function sharedNativeLedgerOwner({ location, methods }) {
   const key = process.pid;
@@ -551,7 +582,7 @@ export function sharedNativeLedgerOwner({ location, methods }) {
     }
     return existing.owner;
   }
-  const owner = createNativeLedgerOwner({ location, methods });
+  const owner = createNativeLedgerOwner({ location, methods, ...(registryStorage !== null ? { storage: registryStorage } : {}) });
   owner.onClosed = () => { if (registry.get(key)?.owner === owner) registry.delete(key); };
   registry.set(key, { owner, location, get closed() { return owner.closed; } });
   return owner;

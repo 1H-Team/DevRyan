@@ -24,7 +24,7 @@ import { createNativeLedgerOwner, locateNativeLedger, nativeLedgerFatalCause, sh
 
 export {
   NATIVE_LEDGER_CRASH_LIMIT, NATIVE_LEDGER_CRASH_WINDOW_MS, NATIVE_LEDGER_PATH_VARIABLE, NATIVE_LEDGER_PROTOCOL, NATIVE_LEDGER_READY_TIMEOUT_MS,
-  locateNativeLedger, nativeLedgerEligibility, startNativeLedgerProcess,
+  locateNativeLedger, nativeLedgerEligibility, provideNativeLedgerStorage, resetNativeLedgerStorage, startNativeLedgerProcess,
 } from './native-ledger-owner.js';
 
 export const SESSION_MUTATION_METHODS = Object.freeze(['projectDirectories', 'projectDirectory', 'assertAdmission', 'registerNativeSession',
