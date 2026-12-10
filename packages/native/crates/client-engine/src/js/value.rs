@@ -439,6 +439,39 @@ pub struct Props {
     named: Vec<(Str, Value)>,
     /// Positions of the named keys, kept once an object has more than a few (a session map, a part map).
     positions: Option<HashMap<Str, usize>>,
+    /// Where writes are noted, when a binding attached one (`attach_journal`); a copy shares it.
+    journal: Option<Journal>,
+}
+
+/// A key `Props::set` or `Props::remove` was called with.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum Touched {
+    Index(u32),
+    Named(Str),
+}
+
+/// The keys written or deleted on the members of every `Props` that carries this journal, in the order of the calls
+/// (a key may repeat). A binding attaches one to a state's slices so it can name what changed without comparing
+/// every member; a copy of the members (`Props::clone`, what `{ ...slice }` makes of them in the shell's draft)
+/// shares the journal, so writes to the copy are noted too. Nothing in the engine reads it: what the families see of
+/// an object is unchanged.
+#[derive(Clone, Default)]
+pub struct Journal(Rc<RefCell<Vec<Touched>>>);
+
+impl Journal {
+    /// The same journal (not a copy of its notes).
+    pub fn same(&self, other: &Journal) -> bool {
+        Rc::ptr_eq(&self.0, &other.0)
+    }
+
+    /// The notes since the last `take`, the journal empty again.
+    pub fn take(&self) -> Vec<Touched> {
+        std::mem::take(&mut self.0.borrow_mut())
+    }
+
+    fn note(&self, touched: Touched) {
+        self.0.borrow_mut().push(touched);
+    }
 }
 
 /// From this many named members an object keeps an index of their positions.
@@ -480,8 +513,14 @@ impl Props {
 
     pub fn set(&mut self, key: Str, value: Value) {
         if let Some(index) = array_index(&key).filter(|_| !crate::plant::on("rv-props-insertion-order")) {
+            if let Some(journal) = &self.journal {
+                journal.note(Touched::Index(index));
+            }
             self.indexed.insert(index, value);
             return;
+        }
+        if let Some(journal) = &self.journal {
+            journal.note(Touched::Named(key.clone()));
         }
         match self.position(&key) {
             Some(at) => self.named[at].1 = value,
@@ -499,7 +538,13 @@ impl Props {
 
     pub fn remove(&mut self, key: &[u16]) -> Option<Value> {
         if let Some(index) = array_index(key).filter(|_| !crate::plant::on("rv-props-insertion-order")) {
+            if let Some(journal) = &self.journal {
+                journal.note(Touched::Index(index));
+            }
             return self.indexed.remove(&index);
+        }
+        if let Some(journal) = &self.journal {
+            journal.note(Touched::Named(key.into()));
         }
         let position = self.position(key)?;
         let (_, value) = self.named.remove(position);
@@ -510,6 +555,25 @@ impl Props {
             }
         }
         Some(value)
+    }
+
+    /// Notes every later write and deletion on these members, and on every copy made of them from now on, in
+    /// `journal` (a binding's record of what changed; nothing the families see changes).
+    pub fn attach_journal(&mut self, journal: Journal) {
+        self.journal = Some(journal);
+    }
+
+    /// The journal these members note their writes in, if any.
+    pub fn journal(&self) -> Option<&Journal> {
+        self.journal.as_ref()
+    }
+
+    /// Where the named member `key` sits among `named_members`, if it is one.
+    pub fn named_position(&self, key: &[u16]) -> Option<usize> {
+        if array_index(key).is_some_and(|_| !crate::plant::on("rv-props-insertion-order")) {
+            return None;
+        }
+        self.position(key)
     }
 
     /// The integer-like members, ascending, borrowed (a binding's diff walks them without copying).
@@ -532,5 +596,28 @@ impl Props {
             out.push((key.clone(), value.clone()));
         }
         out
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_journal_notes_writes_and_deletions_on_the_members_and_on_their_copies() {
+        let mut props = Props::default();
+        props.set(s("a"), Value::Number(1.0));
+        let journal = Journal::default();
+        props.attach_journal(journal.clone());
+        let mut copy = props.clone();
+        props.set(s("b"), Value::Number(2.0));
+        copy.set(s("7"), Value::Null);
+        copy.remove(&s("a"));
+        assert_eq!(journal.take(), vec![Touched::Named(s("b")), Touched::Index(7), Touched::Named(s("a"))]);
+        assert!(journal.take().is_empty(), "take leaves the journal empty");
+        // The members themselves are what they would be without a journal.
+        assert_eq!(props.named_members().len(), 2);
+        assert!(copy.get(&s("a")).is_none() && copy.get(&s("7")).is_some());
+        assert_eq!(copy.named_position(&s("7")), None);
     }
 }

@@ -390,3 +390,62 @@ fn a_slice_written_in_place_reaches_the_mirror_and_keeps_its_identity() {
     patch::write_state_patch(&mut out, &next, Some(visible)).unwrap();
     assert!(out.is_empty());
 }
+
+#[test]
+fn a_streamed_delta_is_patched_from_the_journal_alone() {
+    let mut pair = Pair::new();
+    pair.apply(&format!(
+        r#"{{"type":"session.status","properties":{{"sessionID":"{SESSION}","status":{{"type":"busy"}}}}}}"#
+    ));
+    for at in 0..20 {
+        pair.apply(&message(&format!("msg_{at:02}"), 10 + at));
+        pair.apply(&part(&format!("msg_{at:02}"), &format!("prt_{at:02}"), "x"));
+    }
+    let before = patch::journaled_patches();
+    for token in ["one ", "two ", "three"] {
+        pair.apply(&delta("msg_19", "prt_19", token));
+    }
+    // Each delta's `part` patch came from the journal (and, under test, equalled the member-by-member one).
+    assert!(patch::journaled_patches() >= before + 3, "the journal named the changed key");
+    assert!(member(&index(&member(&member(&pair.mirror, "part"), "msg_19"), 0), "text").is_str("xone two three"));
+}
+
+#[test]
+fn a_copy_made_before_the_last_patch_is_compared_member_by_member() {
+    // The batch's staged part map is a copy made before a patch the mirror took in between (a binding that patches
+    // after every event); what was written to it before that patch must still reach the mirror at the commit.
+    let mut pair = Pair::new();
+    pair.apply(&format!(
+        r#"{{"type":"session.status","properties":{{"sessionID":"{SESSION}","status":{{"type":"busy"}}}}}}"#
+    ));
+    for at in 1..=2 {
+        pair.apply(&message(&format!("msg_{at}"), 10 * at));
+        pair.apply(&part(&format!("msg_{at}"), &format!("prt_{at}"), "x"));
+    }
+    pair.shell.apply(&event(&delta("msg_1", "prt_1", "first")), 0.0).unwrap();
+    pair.sync();
+    pair.shell.apply(&event(&delta("msg_2", "prt_2", "second")), 0.0).unwrap();
+    pair.shell.commit_batch();
+    pair.sync();
+    assert!(member(&index(&member(&member(&pair.mirror, "part"), "msg_1"), 0), "text").is_str("xfirst"));
+    assert!(member(&index(&member(&member(&pair.mirror, "part"), "msg_2"), 0), "text").is_str("xsecond"));
+}
+
+#[test]
+fn a_key_deleted_and_set_again_in_a_journaled_slice_moves_last_in_the_mirror() {
+    let state = event(r#"{"message":{},"part":{"a":[1],"b":[2],"c":[3]}}"#);
+    let mut out = Vec::new();
+    let visible = patch::write_state_patch(&mut out, &state, None).unwrap();
+    let mirror = read(&out, None);
+    // The shell's draft: a copy of the slice (sharing its journal), one key deleted and set again.
+    let parts = member(&state, "part");
+    let copy = Obj::new(Kind::Object(Proto::Object), parts.as_object().unwrap().borrow().props.clone());
+    devryan_client_engine::js::delete(&copy, &s("a"));
+    devryan_client_engine::js::set(&copy, s("a"), Value::Object(Obj::array(vec![Value::Number(9.0)])));
+    let next = Value::Object(Obj::object());
+    devryan_client_engine::js::set(next.as_object().unwrap(), s("message"), member(&state, "message"));
+    devryan_client_engine::js::set(next.as_object().unwrap(), s("part"), Value::Object(copy));
+    patch::write_state_patch(&mut out, &next, Some(visible)).unwrap();
+    let mirror = read(&out, Some(&mirror));
+    assert_eq!(json(&mirror), r#"{"message":{},"part":{"b":[2],"c":[3],"a":[9]}}"#);
+}

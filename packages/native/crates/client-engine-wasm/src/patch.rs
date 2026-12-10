@@ -21,7 +21,7 @@
 use std::collections::{BTreeMap, HashMap};
 use std::rc::Rc;
 
-use devryan_client_engine::js::{Elements, Kind, Obj, Props, Proto, Str, Value, s};
+use devryan_client_engine::js::{Elements, Journal, Kind, Obj, Props, Proto, Str, Touched, Value, s};
 
 pub const KEEP: u8 = 0;
 pub const UNDEFINED: u8 = 1;
@@ -394,10 +394,18 @@ impl Writer<'_> {
 /// One top-level slice as the mirror holds it: the value the last patch left there and, for a plain object or a list,
 /// its members then. The members are kept apart from the object because the reducer may write into a slice in place
 /// (see `OBJ_EDIT`): comparing the object with itself would then show nothing.
+///
+/// A plain-object slice also has a journal (`js::Journal`), attached to the slice's members when the patch left it:
+/// every write and deletion on those members, and on every copy the shell's drafts make of them afterwards, is noted
+/// there. When the next state's slice carries that same journal, it is the held slice plus the noted writes, so only
+/// the noted keys are compared (`journaled_patch`); a slice with any other journal or none (a copy made before the last
+/// patch, an object the reducer built) is compared member by member as before. Each patch attaches a new journal, so
+/// a copy made before it can never pass for one made after.
 struct Slice {
     key: Str,
     value: Value,
     members: Option<Members>,
+    journal: Option<Journal>,
 }
 
 enum Members {
@@ -438,16 +446,196 @@ impl Visible {
                     key: key.clone(),
                     value: value.clone(),
                     members: Members::of(value),
+                    journal: attach_journal(value),
                 })
                 .collect(),
         }
     }
 }
 
+/// A new journal on a plain-object slice's members (none for any other value).
+fn attach_journal(value: &Value) -> Option<Journal> {
+    let object = value.as_object().filter(|object| object.is_plain())?;
+    let journal = Journal::default();
+    object.borrow_mut().props.attach_journal(journal.clone());
+    Some(journal)
+}
+
+#[cfg(test)]
+thread_local! {
+    static JOURNALED: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+}
+
+/// How many slice patches this thread wrote from a journal alone (tests).
+#[cfg(test)]
+pub fn journaled_patches() -> usize {
+    JOURNALED.with(std::cell::Cell::get)
+}
+
+impl Members {
+    #[cfg(test)]
+    fn copy(&self) -> Members {
+        match self {
+            Members::Object { indexed, named } => Members::Object {
+                indexed: indexed.clone(),
+                named: named.clone(),
+            },
+            Members::Array(items) => Members::Array(items.clone()),
+        }
+    }
+}
+
+/// Under test, every patch `journaled_patch` writes is checked against the member-by-member patch from the held
+/// members as they were (`before`): the same bytes, or a missed key would show here before any mirror diverged.
+#[cfg(test)]
+fn cross_check(written: &[u8], props: &Props, kept: bool, before: Option<Members>) {
+    let Some(Members::Object { indexed, named }) = before else {
+        panic!("a journaled patch of a slice held without members");
+    };
+    let mut walked = Vec::new();
+    let mut writer = Writer::new(&mut walked);
+    assert!(
+        writer.object_patch(props, &indexed, &named).expect("the walk writes"),
+        "the journaled patch kept an order the walk does not"
+    );
+    let changes = u32::from_le_bytes(walked[1..5].try_into().unwrap_or_default());
+    if kept && changes == 0 {
+        walked.clear();
+    } else if kept {
+        walked[0] = OBJ_EDIT;
+    }
+    assert_eq!(written, &walked[..], "the journaled patch differs from the member-by-member one");
+}
+
+/// A change `journaled_patch` found, in the order `object_patch` writes it.
+enum Noted {
+    DeleteIndex(u32),
+    SetIndex(u32, Value, Option<Value>),
+    Set(usize, Value),
+}
+
 impl Writer<'_> {
-    /// A slice relative to what the mirror holds; `false` (nothing written) when it did not change.
-    fn slice(&mut self, value: &Value, held: &Slice) -> Result<bool, Unsupported> {
+    /// A plain-object slice that carries the held slice's journal, from the noted keys alone: `None` (nothing written)
+    /// when the noted keys do not show the held order kept, and the slice is then compared member by member. Else the
+    /// patch `object_patch` would write (`OBJ_PATCH`, `OBJ_EDIT` when the slice is the held object, nothing when no
+    /// member changed) and the held members brought up to date; `Some(false)` when nothing changed.
+    ///
+    /// Why the noted keys are enough: the slice is the held one plus writes that were all noted. An unnoted key was
+    /// neither written nor deleted, so it is in both or in neither, with the same value, and the unnoted keys keep
+    /// their order. With as many named members as the held slice, and every noted key that the slice has at the same
+    /// position as in the held one, the two orders are the same (the unnoted keys fill the other positions, in their
+    /// order), so a noted key the slice lacks was not held either: nothing moved and nothing named was deleted.
+    fn journaled_patch(&mut self, props: &Props, kept: bool, held: &mut Slice, touched: Vec<Touched>) -> Result<Option<bool>, Unsupported> {
+        let Some(Members::Object { indexed, named }) = &mut held.members else {
+            return Ok(None);
+        };
+        if props.named_members().len() != named.len() {
+            return Ok(None);
+        }
+        let new = props.named_members();
+        let mut positions: Vec<usize> = Vec::new();
+        let mut indices: Vec<u32> = Vec::new();
+        for key in &touched {
+            match key {
+                Touched::Index(index) => indices.push(*index),
+                Touched::Named(key) => {
+                    if let Some(position) = props.named_position(key) {
+                        if named[position].0[..] != key[..] {
+                            return Ok(None);
+                        }
+                        positions.push(position);
+                    }
+                }
+            }
+        }
+        positions.sort_unstable();
+        positions.dedup();
+        indices.sort_unstable();
+        indices.dedup();
+        let mut changes: Vec<Noted> = Vec::new();
+        for index in &indices {
+            if !props.indexed_members().contains_key(index) && indexed.contains_key(index) {
+                changes.push(Noted::DeleteIndex(*index));
+            }
+        }
+        for index in &indices {
+            if let Some(value) = props.indexed_members().get(index) {
+                let before = indexed.get(index);
+                if !before.is_some_and(|before| same_value(value, before)) {
+                    changes.push(Noted::SetIndex(*index, value.clone(), before.cloned()));
+                }
+            }
+        }
+        for position in positions {
+            if !same_value(&new[position].1, &named[position].1) {
+                changes.push(Noted::Set(position, new[position].1.clone()));
+            }
+        }
+        if changes.is_empty() {
+            if kept {
+                return Ok(Some(false));
+            }
+            self.u8(OBJ_PATCH);
+            self.u32(0);
+            return Ok(Some(true));
+        }
+        self.u8(if kept { OBJ_EDIT } else { OBJ_PATCH });
+        self.u32(Writer::len(changes.len())?);
+        for change in &changes {
+            match change {
+                Noted::DeleteIndex(index) => {
+                    self.key_index(*index)?;
+                    self.u8(DELETE);
+                    indexed.remove(index);
+                }
+                Noted::SetIndex(index, value, before) => {
+                    self.key_index(*index)?;
+                    self.value(value, before.as_ref())?;
+                    indexed.insert(*index, value.clone());
+                }
+                Noted::Set(position, value) => {
+                    self.text(&named[*position].0)?;
+                    self.value(value, Some(&named[*position].1))?;
+                    named[*position].1 = value.clone();
+                }
+            }
+        }
+        Ok(Some(true))
+    }
+
+    /// A slice relative to what the mirror holds, the held slice brought up to date: `false` (nothing written) when
+    /// it did not change.
+    fn slice(&mut self, value: &Value, held: &mut Slice) -> Result<bool, Unsupported> {
         let kept = same_value(value, &held.value);
+        if let (Value::Object(object), Some(journal)) = (value, held.journal.clone()) {
+            let data = object.borrow();
+            if matches!(data.kind, Kind::Object(Proto::Object)) && data.props.journal().is_some_and(|carried| carried.same(&journal)) {
+                let touched = journal.take();
+                #[cfg(test)]
+                let before = held.members.as_ref().map(Members::copy);
+                let at = self.out.len();
+                if let Some(changed) = self.journaled_patch(&data.props, kept, held, touched)? {
+                    #[cfg(test)]
+                    {
+                        cross_check(&self.out[at..], &data.props, kept, before);
+                        JOURNALED.with(|count| count.set(count.get() + 1));
+                    }
+                    held.value = value.clone();
+                    return Ok(changed);
+                }
+                self.out.truncate(at);
+            }
+        }
+        let changed = self.slice_walked(value, held, kept)?;
+        if changed {
+            held.members = Members::of(value);
+            held.value = value.clone();
+        }
+        Ok(changed)
+    }
+
+    /// A slice compared member by member with the held one (`slice` without a journal).
+    fn slice_walked(&mut self, value: &Value, held: &Slice, kept: bool) -> Result<bool, Unsupported> {
         let (Value::Object(object), Some(members)) = (value, &held.members) else {
             if kept {
                 return Ok(false);
@@ -531,11 +719,11 @@ pub fn write_state_patch(out: &mut Vec<u8>, next: &Value, visible: Option<Visibl
         writer.text(key)?;
         if writer.slice(value, held)? {
             changes += 1;
-            held.value = value.clone();
-            held.members = Members::of(value);
         } else {
             writer.out.truncate(at);
         }
+        // A new journal for what comes after this patch: a copy made before it keeps the old one.
+        held.journal = attach_journal(value);
     }
     if changes == 0 {
         out.clear();
