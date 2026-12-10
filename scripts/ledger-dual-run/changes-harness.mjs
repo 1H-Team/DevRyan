@@ -20,7 +20,7 @@ import { CHECKS, compareCalls, compareRuns, createDifferences, gitCensus, snapsh
 import { ChangeServiceProcess, recordedCalls, replayChanges } from './changes-replay.mjs';
 import { CHANGE_SCENARIOS, CRASH_POINTS, STORE, applyFx, changeOptions, changeScenario } from './changes-scenarios.mjs';
 import { CHANGE_OBSERVERS, OPEN_METHOD } from './changes-service.mjs';
-import { READ_PATH_METHODS, runChangeSegments } from './changes-segments.mjs';
+import { PORTED_METHODS, runChangeSegments } from './changes-segments.mjs';
 import { changesReferenceLib } from '../ledger-native/ledger-reference.mjs';
 
 const here = path.dirname(fileURLToPath(import.meta.url));
@@ -248,8 +248,9 @@ async function contentionRow(workspace, scenario, fixture, { libDir }) {
 /**
  * Runs the mode. `scenarios` (ids or names; default all), `suites` of
  * 'scenarios', 'crash', 'contention', 'plants', and 'segments' (asked for by
- * name: the segment replay of changes-segments.mjs on its scenarios, S3, S6,
- * S11 and S12 unless `scenarios` names others, at every cut or `cuts`);
+ * name: the segment replay of changes-segments.mjs on its scenarios, S1,
+ * S3, S6, S10, S11, S12 and S13 unless `scenarios` names others, at every
+ * cut or `cuts`);
  * `implementation` the arm
  * (`{ name, libDir } | { name, command, args }`, default arm A on the reference).
  * Returns `{ rows, census, coverage, passed }`.
@@ -388,9 +389,9 @@ export async function runChangesMode({ workspace, scenarios: names, suites = ['s
     coverage.errors = { reached: codes.filter((code) => census.total.errors[code]), unreached: codes.filter((code) => !census.total.errors[code]), total: codes.length };
   }
   if (segmentsCompared) {
-    // Without `scenarios` named, every read-path method must have been compared after a cut.
-    coverage.segments = Object.fromEntries(READ_PATH_METHODS.map((method) => [method, segmentsCompared.get(method)?.length ?? 0]));
-    if (!names) for (const method of READ_PATH_METHODS) if (!segmentsCompared.has(method)) coverage.gaps.push(`segments: method ${method}: no successful call compared after a cut`);
+    // Without `scenarios` named, every ported method must have been compared after a cut.
+    coverage.segments = Object.fromEntries(PORTED_METHODS.map((method) => [method, segmentsCompared.get(method)?.length ?? 0]));
+    if (!names) for (const method of PORTED_METHODS) if (!segmentsCompared.has(method)) coverage.gaps.push(`segments: method ${method}: no successful call compared after a cut`);
     const refused = rows.filter((row) => row.suite === 'segments' && row.refused.length);
     if (refused.length) log(`segments: ${refused.length} rows not judged: calls refused as not ported (${refused.map((row) => row.name).join(', ')})`);
   }

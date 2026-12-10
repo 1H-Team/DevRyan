@@ -1,11 +1,11 @@
 // Segment replay of the change mode (`dual-run-harness.mjs --service=changes
-// --suite=segments`, plan package X2d-3a): the native change service, which
-// ports the runtime's read path, takes over a change store the JavaScript
+// --suite=segments`, plan packages X2d-3a and X2d-3b): the native change
+// service, which ports the runtime's read path and session change capture, takes over a change store the JavaScript
 // wrote, as dual-run-segments.mjs does for the mutation ledger.
 //
 // A recording is replayed by arm A (changes-process.mjs on the reference) up
 // to a cut; there a restart hands the stage to the candidate, which replays
-// only the ported calls of the rest of the recording (READ_PATH_METHODS), with
+// only the ported calls of the rest of the recording (PORTED_METHODS), with
 // the file actions. The reference is the same derived list replayed by arm A
 // on both sides of the cut. Both runs are compared as the change mode
 // compares a replay: every call after the cut (result, error field by field,
@@ -19,18 +19,28 @@
 // A call after the cut that the candidate refuses as not ported
 // (`session_changes_unavailable` caused by `change_method_unimplemented`) is
 // not judged: it is counted, left out of the call comparison, and its row is
-// inconclusive (never passed), with whatever else differed listed.
+// inconclusive (never passed), with whatever else differed listed. Calls
+// issued together on one directory race for its queue: a row of a concurrent
+// scenario (S13) is compared when its ref moves came in the reference's
+// order, both twins run again up to SEGMENT_CONCURRENT_ATTEMPTS times, and a
+// row whose order never matched is inconclusive.
 import { existsSync } from 'node:fs';
 import path from 'node:path';
 import { freshStage, parkStage } from './dual-run.mjs';
 import { recordedCalls, replayChanges } from './changes-replay.mjs';
 import { CRASH_POINTS, changeScenario } from './changes-scenarios.mjs';
 
-/** The methods the native change service ports (plan package X2d-3a): what a segment replays after its cut. */
+/** The read path the native change service ports (plan package X2d-3a). */
 export const READ_PATH_METHODS = Object.freeze(['registerSession', 'findCall', 'historyState', 'unresolvedHistory', 'summaryPage', 'diff']);
-const PORTED = new Set(READ_PATH_METHODS);
-/** The scenarios the segment suite runs by default: the read path's (file 36 §3, X2d-3a). */
-export const SEGMENT_SCENARIOS = Object.freeze(['S3', 'S6', 'S11', 'S12']);
+/** Session change capture, ported by plan package X2d-3b. */
+export const CAPTURE_METHODS = Object.freeze(['begin', 'finish', 'observe', 'settleHistoricalCall', 'drain']);
+/** Every method the native change service ports: what a segment replays after its cut. */
+export const PORTED_METHODS = Object.freeze([...READ_PATH_METHODS, ...CAPTURE_METHODS]);
+const PORTED = new Set(PORTED_METHODS);
+/** The scenarios the segment suite runs by default: the read path's (file 36 §3, X2d-3a) and capture's (X2d-3b). */
+export const SEGMENT_SCENARIOS = Object.freeze(['S1', 'S3', 'S6', 'S10', 'S11', 'S12', 'S13']);
+/** Runs of a concurrent scenario's segment row made to meet the reference's ref order (the scenarios suite's CONCURRENT_ATTEMPTS). */
+export const SEGMENT_CONCURRENT_ATTEMPTS = 10;
 /** The refusal of a method the candidate does not port. */
 export const UNPORTED_CAUSE = 'change_method_unimplemented';
 
@@ -118,11 +128,18 @@ export async function runChangeSegments(context, { scenarios, cuts: wanted, cras
     const cuts = segmentCuts(recording).filter((cut) => !wanted || wanted.includes(cut));
     for (const cut of cuts) {
       const started = Date.now();
-      const reference = await segmentRun(context, scenario, recording, cut, { label: `${id}@${cut}-reference`, arm: { name: 'js-process', libDir: context.libDir } });
-      const candidate = await segmentRun(context, scenario, recording, cut, { label: `${id}@${cut}-${arm.name}`, arm });
-      const { refused, differences } = await judge(context, recording, reference, candidate);
-      const outcome = differences.length ? 'failed' : refused.length ? 'inconclusive' : 'passed';
-      const row = { suite: 'segments', name: `${id}@${cut}`, implementation: arm.name, outcome, cut, calls: Object.keys(reference.calls).length, refused, differences, ms: Date.now() - started };
+      let reference, refused, differences, attempts = 0, orderMatched = true;
+      for (;;) {
+        attempts += 1;
+        reference = await segmentRun(context, scenario, recording, cut, { label: `${id}@${cut}-reference`, arm: { name: 'js-process', libDir: context.libDir } });
+        const candidate = await segmentRun(context, scenario, recording, cut, { label: `${id}@${cut}-${arm.name}`, arm });
+        ({ refused, differences } = await judge(context, recording, reference, candidate));
+        orderMatched = !differences.some((difference) => difference.check === 'ref-moves');
+        if (!scenario.concurrent || orderMatched || attempts >= SEGMENT_CONCURRENT_ATTEMPTS) break;
+      }
+      const outcome = differences.length ? (scenario.concurrent && !orderMatched ? 'inconclusive' : 'failed') : refused.length ? 'inconclusive' : 'passed';
+      const row = { suite: 'segments', name: `${id}@${cut}`, implementation: arm.name, outcome, cut, calls: Object.keys(reference.calls).length, refused, differences, ms: Date.now() - started,
+        ...(scenario.concurrent ? { attempts } : {}) };
       note(row, recording, reference);
       report(row);
     }
