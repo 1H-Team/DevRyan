@@ -116,7 +116,7 @@ describe('full test-suite contract', () => {
     // agents-core tests run once, through their own package (test:full, validate).
     assert.ok(!files.some(file => file.startsWith('packages/agents-core/')));
     const web = JSON.parse(readFileSync(path.join(repositoryRoot, 'packages/web/package.json'), 'utf8'));
-    assert.equal(web.scripts.test, 'node ../../scripts/test-isolation-guard.mjs bun run test:vitest && node ../../scripts/test-isolation-guard.mjs bun run test:native');
+    assert.equal(web.scripts.test, 'node ../../scripts/ensure-ledger-native.mjs && node ../../scripts/test-isolation-guard.mjs bun run test:vitest && node ../../scripts/test-isolation-guard.mjs bun run test:native');
     assert.deepEqual(files, [...files].sort());
   });
 
@@ -495,6 +495,8 @@ function packageScriptProblems(directory, name, seen = new Set()) {
   const absolute = path.join(repositoryRoot, directory);
   return script.split('&&').map((step) => step.trim()).flatMap((step) => {
     if (step.startsWith('node ../../scripts/test-isolation-guard.mjs ') || step.startsWith('node scripts/test-isolation-guard.mjs ')) return [];
+    // Builds devryan-ledger when it is missing or stale; it starts no test.
+    if (step === 'node ../../scripts/ensure-ledger-native.mjs') return [];
     if (/^bun test\b/.test(step)) return bunGuarded(absolute) ? [] : [`${directory} ${name}: bun test without the isolation preload`];
     if (/^vitest run\b/.test(step)) return vitestGuarded(absolute) ? [] : [`${directory} ${name}: vitest without the isolation setup`];
     const run = /^bun run ([\w:.-]+)$/.exec(step);

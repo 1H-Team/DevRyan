@@ -155,9 +155,8 @@ const nativePublicationResult = (result, publication, lease, tool, served) => {
  * Cursor execution requires its constructor-owned native authority.
  */
 export function createSessionExecutionHost(options) {
-  // The ledger runs in its own process, devryan-ledger (createSessionMutationHost
-  // under Node on macOS and Linux; inline with DEVRYAN_LEDGER_WORKER=0, under
-  // Bun), off the event loop that serves UI IPC and SSE.
+  // The ledger runs in its own process, devryan-ledger (createSessionMutationHost,
+  // under Node and Bun alike), off the event loop that serves UI IPC and SSE.
   const runtime = createSessionMutationHost({ directory: path.join(options.dataDirectory, 'harness', 'session-mutations'),
     onMaterialize: options.onMaterialize,
     // Ledger maintenance and input-classification failures reach the journal.

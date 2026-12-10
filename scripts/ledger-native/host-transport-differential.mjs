@@ -148,38 +148,41 @@ describe('the native transport', () => {
     await assert.rejects(host.projectDirectories(), (error) => error.code === 'mutation_runtime_unavailable' && error.status === 503);
   });
 
-  test('an inline host (DEVRYAN_LEDGER_WORKER=0, an injected Git runner) starts no process and journals nothing of one', async (t) => {
+  test('under Bun too the host runs devryan-ledger, journals no failure and leaves no process; an injected Git runner is refused', async (t) => {
+    // Before X2w a Bun host, DEVRYAN_LEDGER_WORKER=0 and an injected Git runner kept the JavaScript ledger inline.
     const fixture = await project();
     t.after(fixture.remove);
-    const child = `
-      import childProcess from 'node:child_process';
+    const script = path.join(fixture.root, 'bun-host.mjs');
+    writeFileSync(script, `
+      import { execFileSync } from 'node:child_process';
       import { appendFileSync, writeFileSync } from 'node:fs';
-      import { syncBuiltinESMExports } from 'node:module';
       import path from 'node:path';
-      const [hostURL, storage, directory] = process.argv.slice(1);
-      const spawned = [];
-      const spawnReal = childProcess.spawn;
-      childProcess.spawn = (command, ...rest) => { spawned.push(String(command)); return spawnReal(command, ...rest); };
-      syncBuiltinESMExports();
+      const [hostURL, storage, directory] = process.argv.slice(2);
       const { createSessionMutationHost } = await import(hostURL);
       const journal = [];
       const host = createSessionMutationHost({ directory: storage, onDiagnostic: (record) => journal.push([record.phase, record.state, record.code ?? null]) });
       const scope = { directory, sessionID: 's', userMessageID: 'u', messageID: 'u-a', callID: 'c' };
       await host.projectDirectories();
+      const rows = execFileSync('ps', ['-A', '-o', 'pid=,ppid=,command='], { encoding: 'utf8' }).split('\\n').map((line) => line.trim().split(/\\s+/));
+      const child = rows.find((row) => Number(row[1]) === process.pid && row.slice(2).join(' ').includes('devryan-ledger'));
       const lease = await host.begin(scope);
       await host.claimLease({ directory, token: lease.token, kind: 'process' });
       appendFileSync(path.join(lease.viewDirectory, 'd0', 'f0.txt'), 'edited\\n');
       writeFileSync(path.join(path.dirname(lease.viewDirectory), 'termination.json'), JSON.stringify({ terminated: true, confined: true, exitCode: 0, cancelled: false }), { flag: 'wx', mode: 0o600 });
       const finished = await host.finish({ directory, token: lease.token });
       await host.cleanupLease({ directory, token: lease.token });
-      console.log(JSON.stringify({ inline: typeof host.close !== 'function', ledgers: spawned.filter((command) => command.includes('devryan-ledger')),
-        native: journal.filter(([phase]) => phase === 'ledger_native'), files: finished.files }));`;
-    const env = { ...process.env, DEVRYAN_LEDGER_WORKER: '0', DEVRYAN_LEDGER_NATIVE_PATH: plain };
-    const { stdout } = await execute(process.execPath, ['--input-type=module', '-e', child, hostURL, path.join(fixture.root, 'private-inline'), fixture.directory], { env, timeout: 120_000 })
-      .catch((error) => { throw new Error(`the inline host child failed: ${error.stderr || error.message}`); });
-    assert.deepEqual(JSON.parse(stdout.trim().split('\n').at(-1)), { inline: true, ledgers: [], native: [], files: [{ path: 'd0/f0.txt', status: 'modified' }] });
-    // An injected Git runner keeps a Node host inline too.
-    assert.equal(withEnv({ DEVRYAN_LEDGER_NATIVE_PATH: plain }, () => typeof createSessionMutationHost({ directory: fixture.storage, gitRunner: {} }).close), 'undefined');
+      await host.close();
+      let alive = true;
+      try { process.kill(Number(child?.[0]), 0); } catch { alive = false; }
+      console.log(JSON.stringify({ bun: typeof process.versions.bun === 'string', ledger: child?.[2] ?? null, alive,
+        native: journal.filter(([phase]) => phase === 'ledger_native'), files: finished.files }));`);
+    const env = { ...process.env, DEVRYAN_LEDGER_NATIVE_PATH: plain };
+    const { stdout } = await execute('bun', [script, hostURL, path.join(fixture.root, 'private-bun'), fixture.directory], { env, timeout: 120_000 })
+      .catch((error) => { throw new Error(`the Bun host child failed: ${error.stderr || error.message}`); });
+    assert.deepEqual(JSON.parse(stdout.trim().split('\n').at(-1)), { bun: true, ledger: plain, alive: false, native: [], files: [{ path: 'd0/f0.txt', status: 'modified' }] });
+    // A Git runner reaches only the JavaScript ledger: refused, never silently dropped.
+    assert.throws(() => withEnv({ DEVRYAN_LEDGER_NATIVE_PATH: plain }, () => createSessionMutationHost({ directory: fixture.storage, gitRunner: {} })),
+      (error) => error instanceof TypeError && error.code === 'mutation_host_option_unsupported');
   });
 
   test('a process killed in the middle of a call fails it with mutation_runtime_unavailable; the next call starts a new process', async (t) => {
@@ -446,7 +449,7 @@ describe('the native transport', () => {
       await host.close();
       console.log(JSON.stringify({ locale: new Intl.Collator().resolvedOptions().locale, directories, running: status.running, journal: journal.filter((record) => record.phase === 'ledger_native') }));`;
     const { stdout } = await execute(process.execPath, ['--input-type=module', '-e', script, fixture.storage],
-      { env: { ...process.env, LC_ALL: 'da_DK.UTF-8', LANG: 'da_DK.UTF-8', DEVRYAN_LEDGER_WORKER: '1', DEVRYAN_LEDGER_NATIVE_PATH: plain }, timeout: 120_000 });
+      { env: { ...process.env, LC_ALL: 'da_DK.UTF-8', LANG: 'da_DK.UTF-8', DEVRYAN_LEDGER_NATIVE_PATH: plain }, timeout: 120_000 });
     const result = JSON.parse(stdout.trim().split('\n').at(-1));
     assert.match(result.locale, /^da/);
     assert.deepEqual({ ...result, locale: undefined }, { locale: undefined, directories: [], running: true, journal: [] });
@@ -484,7 +487,7 @@ describe('the native transport', () => {
       ${ending}`;
     for (const ending of ['process.exit(0);', 'setInterval(() => {}, 1000);']) {
       const host = spawn(process.execPath, ['--input-type=module', '-e', script(ending), fixture.storage],
-        { env: { ...process.env, DEVRYAN_LEDGER_WORKER: '1', DEVRYAN_LEDGER_NATIVE_PATH: plain }, stdio: ['ignore', 'pipe', 'inherit'] });
+        { env: { ...process.env, DEVRYAN_LEDGER_NATIVE_PATH: plain }, stdio: ['ignore', 'pipe', 'inherit'] });
       let output = '';
       host.stdout.on('data', (chunk) => { output += chunk; });
       const pid = await until(() => { try { return JSON.parse(output.split('\n')[0]).pid; } catch { return null; } }, 'the host child to report its ledger process', 60_000);

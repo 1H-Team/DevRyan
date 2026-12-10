@@ -100,7 +100,7 @@ const here = path.dirname(fileURLToPath(import.meta.url));
 /** A ledger as older hosts left it (inline baselines, stored closures), written by the product at the stage path. */
 const compactionFixture = async (stage) => {
   await new Promise((resolve, reject) => {
-    const child = fork(path.join(here, 'compaction-writer.mjs'), [stage], { env: armEnvironment(stage, { DEVRYAN_LEDGER_WORKER: '0' }), stdio: ['ignore', 'inherit', 'inherit', 'ipc'] });
+    const child = fork(path.join(here, 'compaction-writer.mjs'), [stage], { env: armEnvironment(stage), stdio: ['ignore', 'inherit', 'inherit', 'ipc'] });
     child.on('exit', (code) => (code === 0 ? resolve() : reject(new Error(`compaction writer exited ${code}`))));
   });
 };

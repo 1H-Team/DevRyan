@@ -1,5 +1,5 @@
-// The product host and its ledger process (plan package X2b): under Node the
-// host of session-mutation-host.js runs the ledger in devryan-ledger, and it
+// The product host and its ledger process (plan packages X2b, X2w): under Node
+// and Bun the host of session-mutation-host.js runs the ledger in devryan-ledger, and it
 // must answer exactly like the inline runtime: the same publications,
 // receipts, bytes and error codes, with the caller's summary steps,
 // cancellation, observers and input guards carried across the process
@@ -20,7 +20,7 @@ import os from 'node:os';
 import path from 'node:path';
 import { afterEach, test } from 'node:test';
 import { promisify } from 'node:util';
-import { createSessionMutationHost, sessionMutationWorkerEnabled } from '../../packages/harness-runtime/lib/session-mutation-host.js';
+import { createSessionMutationHost } from '../../packages/harness-runtime/lib/session-mutation-host.js';
 import { createSessionMutationRuntime } from '../../packages/harness-runtime/lib/session-mutations.js';
 import { withExecutionAdmission, withExecutionPreparation } from '../../packages/harness-runtime/lib/execution-admission.js';
 
@@ -80,7 +80,6 @@ const exercise = async (runtime, directory, { observed } = {}) => {
 };
 
 test('runs in its ledger process under Node and answers exactly like the inline runtime', async (t) => {
-  assert.equal(sessionMutationWorkerEnabled({}), true);
   const inline = await project(), remote = await project();
   t.after(() => Promise.all([inline.remove(), remote.remove()]));
   const changes = { inline: [], remote: [] };
@@ -185,18 +184,19 @@ test('a host started from an inline entry (node --input-type=module -e) starts i
   const script = `const { createSessionMutationHost } = await import(${JSON.stringify(host)});
     const runtime = createSessionMutationHost({ directory: process.argv[1] });
     console.log(JSON.stringify(await runtime.projectDirectories())); await runtime.close();`;
-  const { stdout } = await execute(process.execPath, ['--input-type=module', '-e', script, fixture.storage], { env: { ...process.env, DEVRYAN_LEDGER_WORKER: '1' } });
+  const { stdout } = await execute(process.execPath, ['--input-type=module', '-e', script, fixture.storage], { env: process.env });
   assert.deepEqual(JSON.parse(stdout.trim()), []);
 });
 
-test('the kill switch and an injected Git runner keep the runtime inline', () => {
-  const previous = process.env.DEVRYAN_LEDGER_WORKER;
-  try {
-    process.env.DEVRYAN_LEDGER_WORKER = '0';
-    assert.equal(sessionMutationWorkerEnabled({}), false);
-    assert.equal(typeof createSessionMutationHost({ directory: os.tmpdir() }).close, 'undefined');
-  } finally { if (previous === undefined) delete process.env.DEVRYAN_LEDGER_WORKER; else process.env.DEVRYAN_LEDGER_WORKER = previous; }
-  assert.equal(sessionMutationWorkerEnabled({ gitRunner: {} }), false);
+test('there is no inline ledger: an injected Git runner is refused, never dropped', () => {
+  // Before X2w DEVRYAN_LEDGER_WORKER=0 and a Git runner kept the runtime inline.
+  assert.throws(() => createSessionMutationHost({ directory: os.tmpdir(), gitRunner: {} }),
+    (error) => error instanceof TypeError && error.code === 'mutation_host_option_unsupported' && /gitRunner/.test(error.message));
+  // Any other host is the ledger process's: it has close() and workerStatus().
+  const host = createSessionMutationHost({ directory: os.tmpdir() });
+  assert.equal(typeof host.close, 'function');
+  assert.equal(typeof host.workerStatus, 'function');
+  return host.close();
 });
 
 test('input guards and observers run in the context of the call that caused them', async (t) => {

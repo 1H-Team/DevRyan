@@ -31,7 +31,7 @@ const shellEnvironment = (home) => {
     GIT_CONFIG_COUNT: '1', GIT_CONFIG_KEY_0: 'user.name', GIT_CONFIG_VALUE_0: 'Real Person', DEVRYAN_TEST_SEED: '7', DEVRYAN_KEEP_ARTIFACTS: '',
     OPENCODE_DB: path.join(home, 'opencode.db'), DEVRYAN_EXECUTION_ARTIFACTS: path.join(home, 'artifacts'), DEVRYAN_SESSION_TMP: path.join(home, 'tmp'),
     OPENCODE_BINARY: path.join(home, 'bin/opencode'), DEVRYAN_STANDARD_OPENCODE_BINARY: path.join(home, 'bin/opencode'), DEVRYAN_SERVER_URL: 'http://127.0.0.1:3000',
-    OPENCODE_PORT: '4096', OPENCODE_SERVER_PASSWORD: 'secret', SSH_AUTH_SOCK: path.join(home, 'agent.sock'), DEVRYAN_LEDGER_WORKER: '1' };
+    OPENCODE_PORT: '4096', OPENCODE_SERVER_PASSWORD: 'secret', SSH_AUTH_SOCK: path.join(home, 'agent.sock'), DEVRYAN_LEDGER_PACK: '1' };
   delete env[ISOLATION_ROOT_VARIABLE];
   return env;
 };
@@ -60,7 +60,7 @@ describe('test isolation environment', () => {
       }
       // Test controls and platform inputs pass through.
       assert.equal(env.DEVRYAN_TEST_SEED, '7');
-      assert.equal(env.DEVRYAN_LEDGER_WORKER, '1', 'a behaviour switch passes through');
+      assert.equal(env.DEVRYAN_LEDGER_PACK, '1', 'a behaviour switch passes through');
       assert.equal(env.DEVRYAN_KEEP_ARTIFACTS, '');
       assert.equal(env.PATH, process.env.PATH);
       const marker = readIsolationMarker(env);

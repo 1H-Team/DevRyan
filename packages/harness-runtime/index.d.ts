@@ -1,5 +1,5 @@
 export * from './lib/session-mutations.js';
-export { createSessionMutationHost, sessionMutationWorkerEnabled } from './lib/session-mutation-host.js';
+export { createSessionMutationHost } from './lib/session-mutation-host.js';
 export * from './lib/session-revert-coordinator.js';
 
 export interface HarnessPaths {

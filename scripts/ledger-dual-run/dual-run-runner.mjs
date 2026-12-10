@@ -59,9 +59,7 @@ export function armEnvironment(stage, extra = {}) {
   }
   return { ...env, HOME: home, XDG_CONFIG_HOME: path.join(home, '.config'), XDG_DATA_HOME: path.join(home, '.local/share'),
     XDG_STATE_HOME: path.join(home, '.local/state'), XDG_CACHE_HOME: path.join(home, '.cache'), TMPDIR: path.join(stage, 'tmp'),
-    GIT_CONFIG_NOSYSTEM: '1', GIT_CONFIG_GLOBAL: path.join(home, '.gitconfig'), GIT_TERMINAL_PROMPT: '0',
-    // Electron's Node and Node both run the ledger on its worker thread.
-    DEVRYAN_LEDGER_WORKER: '1', ...extra };
+    GIT_CONFIG_NOSYSTEM: '1', GIT_CONFIG_GLOBAL: path.join(home, '.gitconfig'), GIT_TERMINAL_PROMPT: '0', ...extra };
 }
 
 /** Environment that puts the git shim (dual-run-git-shim.mjs) first on an arm's PATH, logging ref moves to `log` and every command to `census`. */

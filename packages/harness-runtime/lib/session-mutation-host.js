@@ -1,11 +1,11 @@
 import { createNativeSessionMutationHost, locateNativeLedger } from './session-mutation-native.js';
-import { createSessionMutationRuntime } from './session-mutations.js';
 
 // The session mutation runtime behind its host: the same methods, results and
 // errors as createSessionMutationRuntime, with ledger work out of the host's
-// process. Wherever the ledger does not run inline (below), the host starts
-// the native ledger process `devryan-ledger` (session-mutation-native.js), a
-// supervised child with no JavaScript fallback: a binary that is missing or
+// process. The host always starts the native ledger process `devryan-ledger`
+// (session-mutation-native.js), under Node and Bun, in development, tests and
+// the product alike: a supervised child with no switch, no inline JavaScript
+// arm and no fallback: a binary that is missing or
 // fails its checks, a failed start and a crash loop are fatal errors the host
 // journals once and every later call reports. In the 2026-10-24 live QA, two
 // parallel editing subagents drove the Electron main thread to 231% CPU while
@@ -31,11 +31,10 @@ import { createSessionMutationRuntime } from './session-mutations.js';
 // moves only by compare-and-swap, so a late child makes one call fail and
 // cannot corrupt the ledger, the same exposure as after a host crash.
 //
-// Inline (the JavaScript ledger on the host's own loop, until plan package
-// X2w moves these paths): DEVRYAN_LEDGER_WORKER=0, Windows, a Windows owner
-// or launcher, or an injected Git runner (tests). Under Bun (development
-// servers and `bun test`) the runtime stays inline unless
-// DEVRYAN_LEDGER_WORKER=1.
+// There is no inline ledger. A Git runner can only be injected into the
+// JavaScript ledger, so `gitRunner` is refused (TypeError
+// `mutation_host_option_unsupported`) instead of being silently dropped;
+// tests reach Git through the test-hooks build or a PATH shim.
 export const SESSION_MUTATION_METHODS = Object.freeze(['projectDirectories', 'projectDirectory', 'assertAdmission', 'registerNativeSession',
   'nativeAdmissionState', 'holdNativeAdmission', 'releaseNativeAdmission', 'recoverNativeTransientHolds', 'beginNativeRemoval',
   'recoverNativeRemovalOwnership', 'abandonQuietNativeRemoval', 'nativeRetentionHolds', 'commitNativeRemoval', 'prepareNativeRemovalMembers',
@@ -47,14 +46,13 @@ export const SESSION_MUTATION_METHODS = Object.freeze(['projectDirectories', 'pr
   'capturedSessionState', 'restoreForeign', 'cancelLease', 'cancelUnstartedCall', 'activeLeases', 'pendingCleanup', 'executionOutcomes',
   'viewFreshness', 'maintainLedger', 'drain']);
 
-/** False when the ledger runs inline; true when the host starts the native ledger process. */
-export const sessionMutationWorkerEnabled = (options = {}) => {
-  const setting = process.env.DEVRYAN_LEDGER_WORKER;
-  if (setting === '0' || process.platform === 'win32' || options.windowsOwner || options.windowsLauncher || options.gitRunner) return false;
-  return setting === '1' || !process.versions.bun;
-};
+const UNSUPPORTED_OPTIONS = Object.freeze(['gitRunner']);
 
 export function createSessionMutationHost(options = {}) {
-  if (!sessionMutationWorkerEnabled(options)) return createSessionMutationRuntime(options);
+  const unsupported = UNSUPPORTED_OPTIONS.filter((name) => options[name] !== undefined);
+  if (unsupported.length) {
+    throw Object.assign(new TypeError(`The session mutation host has no inline ledger; unsupported option: ${unsupported.join(', ')}`),
+      { code: 'mutation_host_option_unsupported' });
+  }
   return createNativeSessionMutationHost(options, { methods: SESSION_MUTATION_METHODS, location: locateNativeLedger() });
 }

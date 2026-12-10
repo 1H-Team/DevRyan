@@ -32,7 +32,7 @@ const ends = (cuts) => [...new Set([cuts[0], cuts[Math.floor(cuts.length / 2)], 
 /** The aged-profile corpus, written by the product's own writers at the stage path. */
 const agedFixture = async (stage) => {
   await new Promise((resolve, reject) => {
-    const child = fork(path.join(here, 'aged-writer.mjs'), [stage], { env: armEnvironment(stage, { DEVRYAN_LEDGER_WORKER: '0' }), stdio: ['ignore', 'inherit', 'inherit', 'ipc'] });
+    const child = fork(path.join(here, 'aged-writer.mjs'), [stage], { env: armEnvironment(stage), stdio: ['ignore', 'inherit', 'inherit', 'ipc'] });
     child.on('exit', (code) => (code === 0 ? resolve() : reject(new Error(`aged writer exited ${code}`))));
   });
 };

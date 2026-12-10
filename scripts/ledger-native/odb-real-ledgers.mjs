@@ -80,7 +80,7 @@ describe('the aged-profile corpus, read by Git and by the Rust', () => {
     const writerEnv = {};
     for (const [name, value] of Object.entries(env)) if (!/^(DEVRYAN|OPENCHAMBER|OPENCODE|LEDGER_DUAL_RUN)_/.test(name)) writerEnv[name] = value;
     Object.assign(writerEnv, { HOME: home, TMPDIR: path.join(stage, 'tmp'), XDG_CONFIG_HOME: path.join(home, '.config'), XDG_DATA_HOME: path.join(home, '.local/share'),
-      XDG_STATE_HOME: path.join(home, '.local/state'), XDG_CACHE_HOME: path.join(home, '.cache'), GIT_CONFIG_GLOBAL: path.join(home, '.gitconfig'), DEVRYAN_LEDGER_WORKER: '0' });
+      XDG_STATE_HOME: path.join(home, '.local/state'), XDG_CACHE_HOME: path.join(home, '.cache'), GIT_CONFIG_GLOBAL: path.join(home, '.gitconfig') });
     mkdirSync(home, { recursive: true });
     writeFileSync(path.join(home, '.gitconfig'), '[user]\n\tname = Ledger Tests\n\temail = tests@devryan.invalid\n');
     const started = Date.now();
