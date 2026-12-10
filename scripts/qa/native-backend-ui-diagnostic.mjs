@@ -13,7 +13,7 @@ import { createRuntimeBundleCheckpoint } from '../../packages/web/server/lib/ope
 import { readRuntimeBundleBinding } from '../../packages/web/server/lib/opencode/runtime-host/runtime-bundle-binding.js';
 import { translateNativeConfiguration, nativeProviderConfigurations } from '../../packages/web/server/lib/opencode/runtime-host/native-configuration-data.js';
 import { listPackagedAgents } from '../../packages/web/server/lib/opencode/packaged-agents.js';
-import { openChangeStore, changeKey } from '../../packages/harness-runtime/lib/session-changes-store.js';
+import { openLedgerReader, changeKey } from '../../packages/harness-runtime/lib/ledger-plumbing-reader.js';
 import { readSessionExecutionReceipt } from '../../packages/harness-runtime/lib/session-execution.js';
 import { TARGET_OPENCODE_VERSION } from '../../packages/web/server/lib/opencode/version-policy.js';
 import { parseHelperModelSelection } from '../../packages/shared-runtime/lib/helper-model-selection.js';
@@ -160,7 +160,7 @@ export async function readRuntimeUiLease({ storage, directory, sessionID, callID
     const stat = await fs.lstat(target).catch(() => null);
     if (!stat?.isDirectory() || stat.isSymbolicLink() || await fs.realpath(target) !== target) throw fail('qa_runtime_fixture_ledger_missing');
   }
-  const db = await openChangeStore(root, gitDir);
+  const db = await openLedgerReader(root, gitDir);
   const meta = await db.get('meta.json');
   if (!db.exists || meta?.version !== 1 || meta.directory !== directory) throw fail('qa_runtime_fixture_ledger_invalid');
   if (await db.get('materialization.json') !== null) throw fail('qa_runtime_fixture_materialization_pending');

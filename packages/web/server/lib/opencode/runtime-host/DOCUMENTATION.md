@@ -1316,7 +1316,17 @@ which refuses any ledger lease that is not `published`/`cancelled` or still has
 read per-file content records (`files/`, `revisions/`, `runs/`, `bases/`):
 they never carry a session or message reference (`BUNDLE_REFERENCE_FIELDS`,
 asserted in its test), and on three 13k-file ledgers they made a launch scan
-take 4.3 s instead of 0.5 s. Relocation still reads and rewrites every record. In-runtime lease recovery runs
+take 4.3 s instead of 0.5 s. Relocation still reads and rewrites every record.
+The startup readers (`bundle-harness-integrity.js`, `readBundleLeaseInventory`
+and through it reboot recovery, and `scripts/qa/native-backend-ui-diagnostic.mjs`)
+open each ledger with the plumbing reader
+(`packages/harness-runtime/lib/ledger-plumbing-reader.js`), not the JavaScript
+change store: it answers the same `get`, `entries`, `list`, `records`, `exists`
+and `tree`, and the two writes made while no ledger owner runs (relocation and
+reboot recovery) as `set` plus one compare-and-swap `commit`
+(`ledger-plumbing-reader.test.js` compares it with `openChangeStore` on the
+aged-profile corpus, on a ledger `devryan-ledger` wrote and on planted shapes).
+In-runtime lease recovery runs
 only after launch. `native-bundle-lease-recovery.js` therefore settles the
 selected bundle's abandoned control leases first, inside the bootstrap lock and
 before setup-source removal and the startup upgrade

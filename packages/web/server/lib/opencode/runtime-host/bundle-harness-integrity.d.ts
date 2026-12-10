@@ -3,7 +3,6 @@ import type { VerifiedBundleContinuation } from './bundle-owned-continuations.js
 export interface BundleHarnessRef { readonly directory: string; readonly ref: string; readonly oid: string }
 export interface BundleHarnessInventory {readonly refs:readonly BundleHarnessRef[];readonly sessionReferences:readonly string[];readonly messageReferences:readonly string[]}
 export interface BundleHarnessOptions {
-  readonly gitRunner?:{git:typeof import('../../../../../harness-runtime/lib/session-changes-git.js').git;gitTokens:typeof import('../../../../../harness-runtime/lib/session-changes-git.js').gitTokens;gitRecords:typeof import('../../../../../harness-runtime/lib/session-changes-git.js').gitRecords};
   readonly projectMap?: readonly ProjectMapping[]; readonly relocate?: boolean; readonly checkpointID?: string;
   readonly sessionIDs?: readonly string[]; readonly messageIDs?: readonly string[]; readonly sourceWebDataDirectory?: string;
   readonly nativeUsers?: readonly { readonly id:string; readonly sessionID:string; readonly fingerprint:string }[];

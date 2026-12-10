@@ -2,7 +2,7 @@ import fs from 'node:fs/promises';
 import path from 'node:path';
 import { randomUUID } from 'node:crypto';
 import { withCrossProcessFileLock } from './atomic-file.js';
-import { changeKey } from './session-changes-store.js';
+import { changeKey } from './ledger-plumbing-reader.js';
 
 const failure = (code, cause) => Object.assign(new Error(code, { cause }), { code, status: 409 });
 
