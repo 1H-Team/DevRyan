@@ -5,7 +5,8 @@
 // - in-process fault injection: a spy on node:fs (open, lstat, mkdir,
 //   readdir, statfs, writeFile) that cannot reach the devryan-ledger process,
 //   where the test fails, or would pass without observing anything;
-// - an error that crosses the wire as an equal error, not the same object.
+// - an error that crosses the wire as an equal error, not the same object
+//   (the worker host before X2b handed back a copy too: inline-only).
 // X2c deletes this file once each has a native hook or a native test.
 import { createSessionMutationRuntime } from '../lib/session-mutations.js';
 

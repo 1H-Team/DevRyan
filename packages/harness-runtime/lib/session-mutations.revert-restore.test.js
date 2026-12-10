@@ -331,6 +331,8 @@ test('clean cancelled prelaunch leases without a tombstone have the same no-star
 });
 test('guarded negative cancellation rechecks queued authority and leaves no durable proof after revocation',async()=>{
   // X2c blocker (the host rejects with an equal error, not the guard's own object): the JavaScript ledger, test/javascript-ledger.js.
+  // This pins the inline path only: the product's worker host before X2b also handed back a copy
+  // (267ce650 session-mutation-host.js:148 encoded the guard's error, :132 rejected with decodeWireError's new Error).
   const f=await fixture({}, { ledger: javascriptLedger });let revoked=false;
   const cause=Object.assign(Error('revoked'),{code:'native_permit_revoked'});
   const input={directory:f.directory,sessionID:'a',messageID:'denied',callID:'denied',requireAbsent:true,
