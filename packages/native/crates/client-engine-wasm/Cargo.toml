@@ -1,0 +1,29 @@
+[package]
+name = "devryan-client-engine-wasm"
+version = "0.1.0"
+description = "The client engine built for wasm32-unknown-unknown with a hand-written binding (no third-party crate): the directory event reducer and the part-delta path behind a store shell, for the X6a measurement (nothing in the product loads it yet)"
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+publish.workspace = true
+
+# cdylib: the WebAssembly module; rlib: the native tests of the shell and the patch encoding.
+[lib]
+path = "src/lib.rs"
+crate-type = ["cdylib", "rlib"]
+
+[features]
+# The conformance runner's protocol through the WebAssembly module (scripts/client-engine-wasm/runner.mjs), so the
+# harness judges the engine as built for this target. Off in the measured module.
+conformance = ["dep:devryan-client-engine-runner"]
+
+[dependencies]
+devryan-client-engine.workspace = true
+
+# From the workspace too; a table only because the dependency is optional.
+[dependencies.devryan-client-engine-runner]
+workspace = true
+optional = true
+
+[lints]
+workspace = true
