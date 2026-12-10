@@ -4,11 +4,6 @@
   "mismatches": [
     {
       "declaration": "packages/harness-runtime/index.d.ts",
-      "name": "preparedBaselineUsage",
-      "reason": "Phantom re-export: index.d.ts re-exports all of lib/session-mutations.d.ts, but index.js re-exports only createSessionMutationRuntime."
-    },
-    {
-      "declaration": "packages/harness-runtime/index.d.ts",
       "name": "isLegacyDataRootBusy",
       "reason": "Phantom declaration: nothing implements or imports it."
     }

@@ -112,6 +112,19 @@ test('invalid receipts are never reboot proof; genuine receipts use ordinary rec
   expect(calls).toEqual([f.lease]);
 });
 
+test('the recovery store is drained, then closed, also when a recovery call fails', async () => {
+  // The default store is the session mutation host: its ledger process ends with the recovery.
+  const f = await fixture(), receiptFile = path.join(path.dirname(f.lease.viewDirectory), 'termination.json');
+  await fs.writeFile(receiptFile, JSON.stringify({ terminated: true, confined: true, cancelled: true, exitCode: 137 }), { mode: 0o600 });
+  const order = [];
+  const runtime = { activeLeases: async () => [f.lease], pendingCleanup: async () => [],
+    cancelLease: async () => { order.push('cancelLease'); throw Object.assign(Error('fixture'), { code: 'fixture_cancel_failed' }); },
+    drain: async () => { order.push('drain'); }, close: async () => { order.push('close'); } };
+  expect(await recoverAbandonedControlLeases({ ...f.options, launch: f.launch, createRuntime: () => runtime }))
+    .toEqual({ status: 'failed', code: 'fixture_cancel_failed' });
+  expect(order).toEqual(['cancelLease', 'drain', 'close']);
+});
+
 test('a relocated old recovery does not prevent a later independent fence', async () => {
   const f = await fixture(); await beginNativeBundleRebootRecovery(f.options); await f.finish();
   const db = await f.open(), old = await db.get(f.key);

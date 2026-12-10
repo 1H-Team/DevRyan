@@ -1,4 +1,4 @@
-export * from './lib/session-mutations.js';
+export type * from './lib/session-mutations.js';
 export { createSessionMutationHost } from './lib/session-mutation-host.js';
 export * from './lib/session-revert-coordinator.js';
 

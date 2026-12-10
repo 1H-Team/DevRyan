@@ -1,7 +1,7 @@
 import fs from 'node:fs/promises';
 import path from 'node:path';
 import { createHash } from 'node:crypto';
-import { createSessionMutationRuntime } from '@devryan/harness-runtime';
+import { createSessionMutationHost } from '@devryan/harness-runtime';
 import { openChangeStore } from '../../../../../harness-runtime/lib/session-changes-store.js';
 import { neverSpawnedControlLease, recoverExecutionLeases } from '../execution-preparations.js';
 import { readRuntimeBundleBinding } from './runtime-bundle-binding.js';
@@ -86,8 +86,10 @@ export async function assertSelectedBundleLeasesSettled({ controlRoot }) {
  * native owner probe and either a genuine supervisor receipt or the host's
  * no-launch attestation. An aged `ready` process lease with no receipt file
  * never reached its supervisor and is cancelled as unstarted; an empty or
- * invalid receipt stays held. */
-export async function recoverAbandonedControlLeases({ launch, createRuntime = createSessionMutationRuntime,
+ * invalid receipt stays held. The store is opened through the session mutation
+ * host (its ledger process, devryan-ledger), drained and closed before the
+ * final inventory, whatever the outcome. */
+export async function recoverAbandonedControlLeases({ launch, createRuntime = createSessionMutationHost,
   assertOwnerAbsent = assertNoLiveOwner, ownerLost = executionHostOwnerLost, verifyArtifacts = verifyNativeRuntimeArtifacts }) {
   const storage = path.join(launch.webDataDirectory, 'harness', 'session-mutations');
   const inventory = await readBundleLeaseInventory(launch);
@@ -121,7 +123,7 @@ export async function recoverAbandonedControlLeases({ launch, createRuntime = cr
           await runtime.settleRevert({ directory, transactionID, commit: false, cancelUnstarted: true });
         }
       }
-    } finally { await runtime.drain?.(); }
+    } finally { try { await runtime.drain?.(); } finally { await runtime.close?.(); } }
     if (!(await readBundleLeaseInventory(launch)).some(ledger => ledger.records.some(row => needsRecovery(row.value)))) return { status: 'recovered' };
     return { status: 'failed', code: [...new Set(failures)].join(',') || 'bundle_lease_recovery_incomplete' };
   });

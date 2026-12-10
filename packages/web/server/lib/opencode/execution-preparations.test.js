@@ -1,7 +1,7 @@
 import fs from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
-import { createSessionMutationRuntime } from '@devryan/harness-runtime';
+import { createSessionMutationRuntime } from '../../../../harness-runtime/lib/session-mutations.js';
 import { changeKey } from '@devryan/harness-runtime/lib/session-changes-store.js';
 import { withCrossProcessFileLock } from '@devryan/harness-runtime/lib/atomic-file.js';
 import { test, expect, vi, afterEach } from 'vitest';
