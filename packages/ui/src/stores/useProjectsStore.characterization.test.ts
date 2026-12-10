@@ -478,8 +478,10 @@ describe('projects store characterization (C25)', () => {
 
   test('a managed developer settings sync projects the assignments over the settings and reselects the current draft', async () => {
     reset([project('p1', '/cached/p1', { lastOpenedAt: 4, color: 'error' })], null)
-    useSessionUIStore.setState({ currentDraftId: 'c25-draft' })
-    const reselect = spyOn(useSessionUIStore.getState(), 'selectNewSessionDraft').mockImplementation((draftId: string) => { drafts.push(draftId) })
+    // The reselect is observed through the store's own state, not spyOn on a getState() object: bun's spyOn does not
+    // reach through a Proxy, and the conformance recorder hands the test a Proxy view of the store's state.
+    const selectNewSessionDraft = useSessionUIStore.getState().selectNewSessionDraft
+    useSessionUIStore.setState({ currentDraftId: 'c25-draft', selectNewSessionDraft: (draftId: string) => { drafts.push(draftId) } })
     setAuthPrincipal(principal('developer', [
       assignment({ projectId: 'p1', publicDirectory: '/projects/p1/main', label: 'One', branchName: 'main', isDefault: true }),
       assignment({ projectId: ' ', publicDirectory: '/projects/p2/', label: '' }),
@@ -495,8 +497,7 @@ describe('projects store characterization (C25)', () => {
     expect(drafts).toEqual([])
     await settle()
     expect(drafts).toEqual(['c25-draft'])
-    reselect.mockRestore()
-    useSessionUIStore.setState({ currentDraftId: null })
+    useSessionUIStore.setState({ currentDraftId: null, selectNewSessionDraft })
     setAuthPrincipal(null)
   })
 
