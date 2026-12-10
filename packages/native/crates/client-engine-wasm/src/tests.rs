@@ -336,6 +336,41 @@ fn the_draft_copies_only_what_the_event_writes() {
     assert!(same(&member(&again, "part"), &owned), "a batch's owned part map is reused");
 }
 
+/// The planted difference named by `CLIENT_ENGINE_PLANT` turned on for the process (how the shell's plant is scored:
+/// a test here must fail with it).
+fn planted() {
+    if let Ok(id) = std::env::var("CLIENT_ENGINE_PLANT") {
+        let _ = devryan_client_engine::plant::activate(&id);
+    }
+}
+
+#[test]
+fn completing_an_assistant_message_copies_the_part_map_it_normalizes() {
+    // `message.updated` normalizes the completed assistant's stored parts into `part` (X6c-0): into a copy, so the
+    // committed state before it keeps its map and records.
+    planted();
+    let mut pair = Pair::new();
+    pair.apply(&format!(
+        r#"{{"type":"session.status","properties":{{"sessionID":"{SESSION}","status":{{"type":"busy"}}}}}}"#
+    ));
+    pair.apply(&message("msg_1", 10));
+    pair.apply(&part(
+        "msg_1",
+        "prt_1",
+        r#"before\nSkipped malformed tool call \"edit\": Invalid arguments for tool \"edit\": missing required: old_string."#,
+    ));
+    let parts = member(&pair.shell.committed, "part");
+    let record = member(&parts, "msg_1");
+    let draft = create_event_draft(&pair.shell.committed, &event(&message("msg_1", 10)), None);
+    assert!(!same(&member(&draft, "part"), &parts), "the draft of a message.updated copies part");
+    pair.apply(&format!(
+        r#"{{"type":"message.updated","properties":{{"info":{{"id":"msg_1","sessionID":"{SESSION}","role":"assistant","finish":"stop","time":{{"created":10,"completed":11}}}}}}}}"#
+    ));
+    assert!(!same(&member(&pair.shell.committed, "part"), &parts), "a new part map");
+    assert!(same(&member(&parts, "msg_1"), &record), "the previous map keeps its record");
+    assert!(member(&index(&member(&member(&pair.shell.committed, "part"), "msg_1"), 0), "text").is_str("before"));
+}
+
 #[test]
 fn the_queue_coalesces_deltas_of_one_part_and_respects_snapshots() {
     let mut queue = Queue::default();

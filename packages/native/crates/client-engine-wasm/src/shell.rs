@@ -30,8 +30,9 @@ fn draft_slices(kind: &[u16]) -> &'static [&'static str] {
         "session.diff" => &["session_diff", "session"],
         "session.status" | "session.idle" | "session.error" => &["session_status"],
         "todo.updated" => &["todo"],
-        "message.updated" => &["message"],
-        "message.removed" | "message.part.updated" => &["message", "part"],
+        // Completing an assistant message normalizes its stored parts into `part`, so `message.updated` copies it.
+        "message.updated" if devryan_client_engine::plant::on("shell-message-updated-part-in-place") => &["message"],
+        "message.updated" | "message.removed" | "message.part.updated" => &["message", "part"],
         "message.part.removed" | "message.part.delta" => &["part"],
         "permission.asked" | "permission.replied" => &["permission"],
         "question.asked" | "question.replied" | "question.rejected" => &["question"],

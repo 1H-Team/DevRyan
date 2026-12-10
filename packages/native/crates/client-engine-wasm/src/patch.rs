@@ -38,8 +38,8 @@ pub const ARR_PATCH: u8 = 12;
 pub const RUN: u8 = 13;
 pub const ITEM: u8 = 14;
 /// `OBJ_PATCH`'s changes made on the previous object itself, not a copy: the reducer wrote into a slice the draft
-/// did not copy (`createEventDraft` copies the slices an event's case writes; `message.updated` also normalizes the
-/// message's parts into `part`), so the engine's object kept its identity and the mirror's must too.
+/// did not copy (`createEventDraft` copies the slices an event's case writes), so the engine's object kept its
+/// identity and the mirror's must too. No reducer case writes so since `message.updated` copies `part` (X6c-0).
 pub const OBJ_EDIT: u8 = 15;
 /// `ARR_PATCH` made on the previous list itself, for the same reason.
 pub const ARR_EDIT: u8 = 16;

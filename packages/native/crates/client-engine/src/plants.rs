@@ -3215,6 +3215,11 @@ pub const PLANTS: &[Plant] = &[
     plant("client-message-id-random-first", "client-message-id", "the random part comes before the time"),
     plant("runner-bytes-reversed", "runner", "a plain byte array reaches the family reversed"),
     plant(
+        "shell-message-updated-part-in-place",
+        "shell",
+        "message.updated's draft keeps the part map, so normalized parts are written into the committed one",
+    ),
+    plant(
         "session-children-stale-status-idle",
         "session-children",
         "a stale hook status reports nothing loading",
@@ -5586,6 +5591,7 @@ mod tests {
         ("runner", include_str!("../../client-engine-runner/src/codec.rs")),
         ("runner", include_str!("../../client-engine-runner/src/json.rs")),
         ("runner", include_str!("../../client-engine-runner/src/protocol.rs")),
+        ("shell", include_str!("../../client-engine-wasm/src/shell.rs")),
     ];
 
     fn sites(source: &str) -> Vec<String> {
