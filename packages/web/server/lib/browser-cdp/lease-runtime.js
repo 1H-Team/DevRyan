@@ -1,3 +1,4 @@
+import { peerAddress } from '../security/edge-facts.js';
 import crypto from 'node:crypto';
 
 import { openCodeClientErrorStatus, resolveGen2OpenCodeClient } from '../opencode/opencode-client-seam.js';
@@ -759,7 +760,7 @@ export const createBrowserLeaseRuntime = (options = {}) => {
 
   const authorize = (req, res) => {
     setPrivateResponseHeaders(res);
-    if (!isLoopbackSocketAddress(req.socket?.remoteAddress)) {
+    if (!isLoopbackSocketAddress(peerAddress(req))) {
       res.status(404).json({ error: { code: 'unavailable', message: 'Unavailable' } });
       return false;
     }

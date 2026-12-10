@@ -1,3 +1,4 @@
+import { isEncryptedSocket } from './edge-facts.js';
 import { requestUiSessionCookieName } from '../ui-auth/session-cookie.js';
 
 export const createRequestSecurityRuntime = (deps) => {
@@ -61,7 +62,7 @@ export const createRequestSecurityRuntime = (deps) => {
     const forwardedProto = typeof req.headers['x-forwarded-proto'] === 'string'
       ? req.headers['x-forwarded-proto'].split(',')[0].trim().toLowerCase()
       : '';
-    const protocol = forwardedProto || (req.socket?.encrypted ? 'https' : 'http');
+    const protocol = forwardedProto || (isEncryptedSocket(req) ? 'https' : 'http');
 
     const forwardedHost = typeof req.headers['x-forwarded-host'] === 'string'
       ? req.headers['x-forwarded-host'].split(',')[0].trim()

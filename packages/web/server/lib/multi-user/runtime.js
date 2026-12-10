@@ -1,3 +1,4 @@
+import { clientIp, peerAddress } from '../security/edge-facts.js';
 import express from 'express';
 import crypto from 'node:crypto';
 import { resolveGen2OpenCodeClient } from '../opencode/opencode-client-seam.js';
@@ -227,12 +228,12 @@ const requestIp = (req) => {
   const forwarded = req.headers?.['x-forwarded-for'];
   const value = typeof forwarded === 'string'
     ? forwarded.split(',')[0].trim()
-    : req.ip || req.socket?.remoteAddress || '';
+    : clientIp(req);
   return String(value).replace(/^::ffff:/, '');
 };
 
 const isLoopbackRequest = (req) => {
-  const ip = String(req.socket?.remoteAddress || '').replace(/^::ffff:/, '');
+  const ip = String(peerAddress(req) || '').replace(/^::ffff:/, '');
   const rawHost = String(req.headers?.host || '').trim().toLowerCase();
   const host = rawHost.startsWith('[')
     ? rawHost.slice(1, rawHost.indexOf(']') > 0 ? rawHost.indexOf(']') : undefined)

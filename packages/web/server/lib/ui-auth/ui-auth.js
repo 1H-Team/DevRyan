@@ -1,3 +1,4 @@
+import { clientIp } from '../security/edge-facts.js';
 import crypto from 'crypto';
 import fs from 'fs';
 import path from 'path';
@@ -31,7 +32,7 @@ const getClientIp = (req) => {
     return ip;
   }
 
-  const ip = req.ip || req.connection?.remoteAddress;
+  const ip = clientIp(req);
   if (ip) {
     if (ip.startsWith('::ffff:')) {
       return ip.substring(7);
