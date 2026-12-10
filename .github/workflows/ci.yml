@@ -245,15 +245,15 @@ jobs:
         # hosted runner: three tries.
         run: |
           bun install --frozen-lockfile || { sleep 20; bun install --frozen-lockfile; } || { sleep 60; bun install --frozen-lockfile; }
-      - name: Build and verify native v2 runtime
-        timeout-minutes: 20
-        run: bun scripts/build-native-runtime.mjs
       # The product host runs the ledger in devryan-ledger under Node on macOS
       # and Linux, with no fallback (plan package X2b): suites that start a
       # host under Node need the binary where the packaged app has it,
       # packages/harness-runtime/lib/native/devryan-ledger with its
       # provenance. The release build of it, about a minute with the toolchain
       # download; every lane builds its own (cheaper than shipping it).
+      # Built before the native runtime, as the release job does: the runtime's
+      # confined launcher acceptance (scripts/verify-session-execution.mjs)
+      # opens a native ledger.
       - name: Build devryan-ledger for the product host
         run: |
           # The download fails now and then on a hosted runner: three tries.
@@ -262,6 +262,9 @@ jobs:
           }
           install_rust || { sleep 20; install_rust; } || { sleep 60; install_rust; }
           node scripts/build-ledger-native.mjs --package
+      - name: Build and verify native v2 runtime
+        timeout-minutes: 20
+        run: bun scripts/build-native-runtime.mjs
       - name: Run every suite assigned to this lane and check scratch cleanup
         env:
           DEVRYAN_TEST_TIMINGS: ${{ runner.temp }}/test-timings/${{ matrix.lane }}.json
