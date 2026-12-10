@@ -151,7 +151,8 @@ export const SESSION_FOLDERS_PLANTS = Object.freeze([
   // The independent review's 42 plants (BH7 fix round 1), each with the row that catches it now, or why none can and
   // what holds it instead (VECTORS: tests/vectors.rs of the crate, run with the plants feature and ROUTE_PLANT).
   { id: 'rv-empty-doc-order', scenario: SF_RW, step: 'get-empty', component: 'headers.etag', rule: 'etag' },
-  { id: 'rv-get-text-no-path', scenario: SF_FS, step: 'get-directory', component: 'body', rule: 'bytes' },
+  // Under Electron's Node a directory read's EISDIR text names no path (BHN), so the plant shows first at EACCES.
+  { id: 'rv-get-text-no-path', scenario: SF_FS, step: 'get-unreadable', component: 'body', rule: 'bytes' },
   { id: 'rv-get-loop-empty', scenario: SF_FS, step: 'get-link-loop', component: 'status', rule: 'bytes' },
   { id: 'rv-tmp-in-subdir', scenario: SF_RW, step: 'post-document', component: 'tree..tmp', rule: 'inode' },
   { id: 'rv-tmp-in-os-tmpdir', scenario: SF_FS, step: 'post-directory', component: 'body', rule: 'bytes' },
