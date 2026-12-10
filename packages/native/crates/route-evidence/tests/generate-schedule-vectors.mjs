@@ -1,5 +1,6 @@
 #!/usr/bin/env node
-// Writes the schedule normalization's tables and vectors as the server's Node (26.13) and its packages give them,
+// Writes the schedule normalization's tables and vectors as the server's runtime, Electron's Node (from any other Node
+// this script runs itself again there; scripts/ledger-native/reference-runtime.mjs), and its packages give them,
 // so the Rust port (src/zones.rs, src/cron.rs, src/tasks.rs) is held to them (tests/schedule_vectors.rs):
 //
 //   - src/zones.txt: every time zone name `new Intl.DateTimeFormat('en-US', { timeZone }).format()` accepts (luxon
@@ -17,6 +18,10 @@ import fs from 'node:fs';
 import { createRequire } from 'node:module';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
+import { electronNodeRelaunch } from '../../../../../scripts/ledger-native/reference-runtime.mjs';
+
+const relaunched = electronNodeRelaunch(fileURLToPath(import.meta.url));
+if (relaunched !== null) process.exit(relaunched);
 
 const HERE = path.dirname(fileURLToPath(import.meta.url));
 const ROOT = path.resolve(HERE, '../../../../..');
@@ -116,5 +121,5 @@ if (process.argv.includes('--check')) {
 } else {
   fs.writeFileSync(ZONES_FILE, zonesText);
   fs.writeFileSync(VECTORS_FILE, vectorsText);
-  console.log(`wrote ${zonesText.split('\n').length - 1} zone names and the schedule vectors (Node ${process.version})`);
+  console.log(`wrote ${zonesText.split('\n').length - 1} zone names and the schedule vectors (Electron ${process.versions.electron}'s Node ${process.version})`);
 }

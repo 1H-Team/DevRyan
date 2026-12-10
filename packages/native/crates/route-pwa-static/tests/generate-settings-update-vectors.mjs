@@ -18,6 +18,12 @@ import os from 'node:os';
 import path from 'node:path';
 import crypto from 'node:crypto';
 import { fileURLToPath, pathToFileURL } from 'node:url';
+import { electronNodeRelaunch } from '../../../../../scripts/ledger-native/reference-runtime.mjs';
+
+// Run under Electron's Node, the runtime the product's server runs in: from any other Node this script runs itself
+// again there (before it changes HOME and its working directory).
+const relaunched = electronNodeRelaunch(fileURLToPath(import.meta.url));
+if (relaunched !== null) process.exit(relaunched);
 
 const HOME = '/home/harness';
 process.env.HOME = HOME;

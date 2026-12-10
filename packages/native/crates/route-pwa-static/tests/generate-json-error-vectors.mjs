@@ -1,12 +1,17 @@
 #!/usr/bin/env node
 // Writes json-error-vectors.json beside it: texts JSON.parse refuses (and some it takes), each with the message of the
-// SyntaxError this Node's V8 throws (null when it parses), for tests/json_error_vectors.rs (src/json_error.rs). The
+// SyntaxError Electron's Node's V8 throws (null when it parses; from any other Node this script runs itself again
+// under Electron's Node, the server's runtime: scripts/ledger-native/reference-runtime.mjs), for tests/json_error_vectors.rs (src/json_error.rs). The
 // texts are deterministic: hand-picked ones, then every one-unit deletion and cut of a few seeds, and insertions and replacements at every fourth unit.
 //
 //   node packages/native/crates/route-pwa-static/tests/generate-json-error-vectors.mjs
 import fs from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
+import { electronNodeRelaunch } from '../../../../../scripts/ledger-native/reference-runtime.mjs';
+
+const relaunched = electronNodeRelaunch(fileURLToPath(import.meta.url));
+if (relaunched !== null) process.exit(relaunched);
 
 const HERE = path.dirname(fileURLToPath(import.meta.url));
 const OUT = path.join(HERE, 'json-error-vectors.json');

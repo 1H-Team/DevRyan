@@ -34,7 +34,7 @@ import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { inspect } from 'node:util';
 import { createRunRoot, scratchParent } from '../../../../../scripts/qa/run-root.mjs';
-import { referenceRuntime } from '../../../../../scripts/ledger-native/reference-runtime.mjs';
+import { electronNodeRuntime } from '../../../../../scripts/ledger-native/reference-runtime.mjs';
 import { resolveSessionPlanRevision } from '../../../../web/server/lib/plans/revisions.js';
 
 const TESTS_DIR = path.dirname(fileURLToPath(import.meta.url));
@@ -486,7 +486,7 @@ async function main() {
     if (build.status !== 0) throw new Error('cargo build of the probe failed');
     probe = path.join(NATIVE_DIR, 'target', 'debug', 'plans-store-probe');
   }
-  const reference = referenceRuntime();
+  const reference = electronNodeRuntime();
   console.log(`JavaScript: ${reference.description}\nRust: ${probe}\nseed ${seed}`);
 
   // A pid that has exited (taken before the arms start, so no pid of theirs).

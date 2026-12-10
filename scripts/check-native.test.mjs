@@ -3,7 +3,7 @@
 // pins, the lockfile, the licence policy and the documentation of every crate.
 import assert from 'node:assert/strict';
 import { execFileSync } from 'node:child_process';
-import { existsSync, readFileSync } from 'node:fs';
+import { existsSync, readdirSync, readFileSync } from 'node:fs';
 import path from 'node:path';
 import { describe, test } from 'node:test';
 import YAML from 'yaml';
@@ -27,6 +27,7 @@ import { PLANTED_BUGS as SCHEDULER_POLICY_PLANTS, plantingProblems as schedulerP
   from '../packages/native/crates/scheduler-policy/tests/scheduler-policy-planted-bugs.mjs';
 import { PLANTED_BUGS as SCHEDULER_CORE_PLANTS, PLANT_SCENARIOS as SCHEDULER_CORE_PLANT_SCENARIOS, PLANT_TESTS as SCHEDULER_CORE_PLANT_TESTS, plantingProblems as schedulerCorePlantingProblems }
   from '../packages/native/crates/scheduler-core/tests/scheduler-core-plants.mjs';
+import { electronNodeRuntime } from './ledger-native/reference-runtime.mjs';
 
 const read = file => readFileSync(path.join(repositoryRoot, NATIVE_DIR, file), 'utf8');
 const tracked = execFileSync('git', ['ls-files', '--cached', '--others', '--exclude-standard', '--', NATIVE_DIR], { cwd: repositoryRoot, encoding: 'utf8' }).split('\n').filter(Boolean);
@@ -206,6 +207,35 @@ describe('packages/native Cargo workspace', () => {
       const current = stripVersion(read(file)) === stripVersion(renderVectors(generator));
       assert.ok(current, `${file} is not what jsonc-parser ${PACKAGE_VERSIONS.jsonc} and yaml ${PACKAGE_VERSIONS.yaml} give; if the change is intended, regenerate it with:\n  node ${NATIVE_DIR}/crates/config-text/tests/${generator.script}\nand make the crate match (cargo test -p devryan-config-text).`);
     }
+  });
+
+  test('server JavaScript is judged under Electron\'s Node, never under the Node running the check', () => {
+    // The helper every route group's reference goes through: Electron's Node or a loud failure, no fallback.
+    assert.throws(() => electronNodeRuntime({ binaryOf: () => ({ binary: null, reason: 'Electron\'s binary is absent (/e)' }) }),
+      /Electron's Node is required as the reference runtime and is missing: Electron's binary is absent \(\/e\)\..*never used instead/);
+    assert.throws(() => electronNodeRuntime({ binaryOf: () => ({ binary: '/e/electron', reason: null }), probe: () => ({ versions: null, problem: 'exit 127: no libnss3' }) }),
+      /\/e\/electron did not start as it \(exit 127: no libnss3\)/);
+    assert.throws(() => electronNodeRuntime({ binaryOf: () => ({ binary: '/e/electron', reason: null }), probe: () => ({ versions: { node: '26.13.0' } }) }), /did not start as it/);
+    const injected = electronNodeRuntime({ binaryOf: () => ({ binary: '/e/electron', reason: null }), probe: () => ({ versions: { electron: '44.9.3', node: '24.22.0', uv: '1.52.1' } }) });
+    assert.deepEqual([injected.command, injected.env, injected.electron], ['/e/electron', { ELECTRON_RUN_AS_NODE: '1' }, true]);
+    // On this machine and every CI lane (bun install downloads the binary) it is there and starts.
+    const runtime = electronNodeRuntime();
+    assert.ok(runtime.versions.electron, runtime.description);
+    // Every route group's vector generator computes under it (it runs itself again there from another Node) ...
+    const generators = readdirSync(path.join(repositoryRoot, NATIVE_DIR, 'crates'), { withFileTypes: true })
+      .filter(entry => entry.isDirectory() && entry.name.startsWith('route-') && existsSync(path.join(repositoryRoot, NATIVE_DIR, 'crates', entry.name, 'tests')))
+      .flatMap(entry => readdirSync(path.join(repositoryRoot, NATIVE_DIR, 'crates', entry.name, 'tests')).filter(name => /^generate-.*\.mjs$/.test(name)).map(name => `crates/${entry.name}/tests/${name}`));
+    assert.ok(generators.length >= 6, generators.join(', '));
+    for (const file of generators) assert.match(read(file), /electronNodeRelaunch\(fileURLToPath\(import\.meta\.url\)/, `${file} computes under Electron's Node`);
+    // ... and so do the backend harness's group host, its census, its JavaScript candidate (J) and the plans store's differential.
+    const harness = file => readFileSync(path.join(repositoryRoot, 'scripts/backend-conformance', file), 'utf8');
+    for (const file of ['host-launch.mjs', 'census.mjs', 'closure.mjs', 'process-limits.test.mjs']) {
+      assert.match(harness(file), /electronNodeRuntime\(\)/, `${file} starts the server JavaScript under Electron's Node`);
+    }
+    for (const file of ['host-launch.mjs', 'census.mjs', 'closure.mjs', 'closure-plants.mjs', 'closure.full.test.mjs', 'process-limits.test.mjs']) {
+      assert.doesNotMatch(harness(file), /process\.execPath, (\[`--import|args|JS_CANDIDATE|\[fileURLToPath)|process\.execPath, path\.join\(REPOSITORY_ROOT, 'scripts\/backend-conformance\/js-candidate/, `${file} starts no server JavaScript under the Node running the harness`);
+    }
+    assert.match(read('crates/plans-store/tests/plans-store-differential.mjs'), /const reference = electronNodeRuntime\(\);/);
   });
 
   test('the route-magic-prompts vectors are what the JavaScript they port gives', async () => {

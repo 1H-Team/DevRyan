@@ -35,6 +35,9 @@
 //   node packages/native/crates/route-magic-prompts/tests/generate-vectors.mjs --check   recomputes every stored
 //        row's output from its stored input and fails on any difference (inputs are not redrawn, so a change of
 //        the platform's zlib output does not matter; a package or Node change that alters an output does)
+//
+// Under any other Node the script runs itself again under Electron's Node, the runtime the product's server runs
+// in (scripts/ledger-native/reference-runtime.mjs), and fails when that is missing.
 import fs from 'node:fs';
 import http from 'node:http';
 import { createRequire } from 'node:module';
@@ -43,6 +46,7 @@ import os from 'node:os';
 import path from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 import zlib from 'node:zlib';
+import { PROBLEMS_LINE, electronNodeProblems, electronNodeRelaunch, runningInElectronNode } from '../../../../../scripts/ledger-native/reference-runtime.mjs';
 
 const HERE = path.dirname(fileURLToPath(import.meta.url));
 const ROOT = path.resolve(HERE, '../../../../..');
@@ -351,8 +355,12 @@ export function trackedVectors() {
   return Object.fromEntries(Object.entries(FILES).map(([name, file]) => [name, readRows(file).map(split)]));
 }
 
-/** Rows whose stored output is not what the installed packages compute from the stored input. */
+/**
+ * Rows whose stored output is not what the installed packages compute from the stored input, computed under
+ * Electron's Node (the server's runtime): in this process when it is that, else in a child started there.
+ */
 export async function vectorProblems() {
+  if (!runningInElectronNode()) return electronNodeProblems(fileURLToPath(import.meta.url));
   const tracked = trackedVectors();
   const computed = await computeVectors(Object.fromEntries(Object.entries(tracked).map(([name, rows]) => [name, rows.map(([input]) => input)])));
   const problems = [];
@@ -365,6 +373,14 @@ export async function vectorProblems() {
 }
 
 async function main(argv) {
+  // Every output is computed under Electron's Node, the runtime the product's server runs in, never the Node that
+  // started this script (it is run again there; docs/TESTING.md, "The reference runtime of server JavaScript").
+  const relaunched = electronNodeRelaunch(fileURLToPath(import.meta.url), argv);
+  if (relaunched !== null) return relaunched;
+  if (argv.includes('--problems-json')) {
+    process.stdout.write(`\n${PROBLEMS_LINE}${JSON.stringify(await vectorProblems())}\n`);
+    return 0;
+  }
   if (argv.includes('--check')) {
     const problems = await vectorProblems();
     for (const problem of problems) process.stderr.write(`${problem}\n`);
