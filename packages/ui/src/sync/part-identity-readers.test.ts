@@ -51,7 +51,7 @@ describe('part identity readers', () => {
       'return areRenderRelevantPartsEqual([prev.part], [next.part])',
       'entry.part === next[index]?.part && entry.messageId === next[index]?.messageId',
       'const beforeParts = { ...store.getState().part }',
-      'if (changedPartMessages(state, previous).size > 0) notify()',
+      'if (partsMayHaveChanged(state, previous)) notify()',
     ]) expect(readers(selector)).toEqual([]);
   });
 

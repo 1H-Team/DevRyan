@@ -14,7 +14,7 @@ import { openExternalUrl } from "@/lib/url"
 import { getAuthPrincipal, hasAuthCapability } from "@/lib/authSession"
 import { invalidateRuntimeCapabilities, refreshRuntimeCapabilities, useRuntimeCapabilityStore } from "@/lib/opencode/runtime-capabilities"
 import { applyStreamingEventBatch, createEventDraft, type StreamingEventBatch } from "./event-batch"
-import { changedPartMessages } from "./part-change-hints"
+import { partsMayHaveChanged } from "./part-change-hints"
 import {
   resolveEventPipelineConnectionUpdate,
   type EventPipelineConnectionEvent,
@@ -4689,7 +4689,7 @@ export function useSessionFirstUserText(sessionID?: string | null, directory?: s
       bootstrap: shouldBootstrapDirectorySubscription(targetDirectory, activeDirectory),
     })
     return store.subscribe((state, previous) => {
-      if (state.message !== previous.message || changedPartMessages(state, previous).size > 0) {
+      if (state.message !== previous.message || partsMayHaveChanged(state, previous)) {
         notify()
       }
     })

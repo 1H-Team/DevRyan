@@ -1198,9 +1198,11 @@ never retain a chain of old part maps; single and batched deltas inspect only na
 message IDs. Unhinted hydration, pruning, session updates, identity mismatches and
 hint overflow use the conservative membership scan. They notify only owners of
 changed arrays and retain sibling snapshots.
-Consumers learn which parts changed only from `changedPartMessages(next, previous)`
-(`part-change-hints.ts`): the hinted message IDs whose arrays changed, else a scan
-of both maps, answered once per committed pair. No consumer compares part maps or
+Consumers learn which parts changed only from `part-change-hints.ts`:
+`changedPartMessages(next, previous, among?)` answers the hinted message IDs whose
+arrays changed (once per committed pair), else a scan of the asked IDs (or of both
+maps), and `partsMayHaveChanged(next, previous)` is the cheap gate for work that
+re-reads the state anyway (the history byte budget, the first-user-text title). No consumer compares part maps or
 reads a previous state's part records, and no code keeps a part map to compare
 with later: the store shell's part table changes its members in place
 (`part-identity-readers.test.ts` fails on such a reader).

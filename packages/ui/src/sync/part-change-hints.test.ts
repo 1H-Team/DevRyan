@@ -1,5 +1,5 @@
 import { expect, test } from 'bun:test';
-import { changedPartMessages, getPartChangeHints, hintPartChange, invalidatePartChangeHints } from './part-change-hints';
+import { changedPartMessages, getPartChangeHints, partsMayHaveChanged, hintPartChange, invalidatePartChangeHints } from './part-change-hints';
 import type { State } from './types';
 
 test('part receipts hold predecessor maps weakly and overflow/invalidation fail back to scans', () => {
@@ -25,18 +25,20 @@ test('part receipts hold predecessor maps weakly and overflow/invalidation fail 
   } finally { globalThis.WeakRef = original; }
 });
 
-test('changed part messages: hinted IDs whose arrays changed, otherwise a scan of both maps', () => {
+test('changed part messages: hinted IDs whose arrays changed, otherwise a scan of the asked IDs or of both maps', () => {
   const kept: State['part'][string] = [], old: State['part'][string] = [];
   const previous: State['part'] = { kept, changed: old, removed: old };
   expect(changedPartMessages({ part: previous }, { part: previous }).size).toBe(0);
+  expect(partsMayHaveChanged({ part: previous }, { part: previous })).toBe(false);
   const hinted: State['part'] = { ...previous, changed: [] };
   hintPartChange(hinted, previous, 'changed');
   hintPartChange(hinted, hinted, 'kept');
-  expect([...changedPartMessages({ part: hinted }, { part: previous })]).toEqual(['changed']);
+  const answer = changedPartMessages({ part: hinted }, { part: previous });
+  expect([...answer]).toEqual(['changed']);
+  expect(changedPartMessages({ part: hinted }, { part: previous }, ['kept'])).toBe(answer);
   const scanned: State['part'] = { kept, changed: [], added: [] };
-  const answer = changedPartMessages({ part: scanned }, { part: previous });
-  expect([...answer].sort()).toEqual(['added', 'changed', 'removed']);
-  expect(changedPartMessages({ part: scanned }, { part: previous })).toBe(answer);
-  expect([...changedPartMessages({ part: scanned }, { part: { kept } })].sort()).toEqual(['added', 'changed']);
+  expect(partsMayHaveChanged({ part: scanned }, { part: previous })).toBe(true);
+  expect([...changedPartMessages({ part: scanned }, { part: previous })].sort()).toEqual(['added', 'changed', 'removed']);
+  expect([...changedPartMessages({ part: scanned }, { part: previous }, ['kept', 'removed'])]).toEqual(['removed']);
   expect(changedPartMessages({ part: { ...previous } }, { part: previous }).size).toBe(0);
 });
