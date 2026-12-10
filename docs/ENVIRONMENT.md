@@ -119,8 +119,8 @@ read per call. Each is on by default; `0` restores the previous behaviour.
 `build_identity` in `packages/harness-runtime/native/ledger/ledger-native/src/proto.rs` compiles its value into
 the build identity the process's `ready` message carries, and uses `development` when it is unset.
 `scripts/build-ledger-native.mjs` sets it to the digest of the workspace's sources for the builds it makes. The
-product's host always runs the ledger in that process under Node on macOS and Linux, with no switch and no
-fallback (inline only with `DEVRYAN_LEDGER_WORKER=0`, under Bun or on Windows; the
+product's host always runs the ledger in that process on macOS and Linux, under Node and Bun, in
+development, tests and the product, with no switch, no inline JavaScript ledger and no fallback (the
 [harness runtime](../packages/harness-runtime/DOCUMENTATION.md) describes it, and
 `DEVRYAN_LEDGER_NATIVE_PATH`, the test-only path to the binary, which the test isolation guard strips).
 
@@ -229,7 +229,7 @@ Each of these is read by shipped code and described on the linked page.
   `DEVRYAN_LEDGER_INCREMENTAL_FILE_INDEX`, `DEVRYAN_LEDGER_NATIVE_PATH`,
   `DEVRYAN_LEDGER_PATH_WINNERS`, `DEVRYAN_LEDGER_PERSISTENT_INDEX`,
   `DEVRYAN_LEDGER_PERSISTENT_READER`, `DEVRYAN_LEDGER_SYNC_WALKS`,
-  `DEVRYAN_LEDGER_WORKER`, `DEVRYAN_MODULE_CACHE_OVERLAY`, `DEVRYAN_PERSISTENT_OBJECT_VERIFY`,
+  `DEVRYAN_MODULE_CACHE_OVERLAY`, `DEVRYAN_PERSISTENT_OBJECT_VERIFY`,
   `DEVRYAN_PREPARED_BASELINE_REUSE`, `DEVRYAN_SESSION_TMP`, `DEVRYAN_VIEW_REUSE`,
   `DEVRYAN_VIEW_SHARED_STANDBY`, `DEVRYAN_WORKER_BROWSERS`, `DEVRYAN_WORKER_GROUP_SIGNALS`.
 - Concurrent revert ([concurrent revert](CONCURRENT_REVERT.md)): `DEVRYAN_EXECUTION_BOUNDARY`,

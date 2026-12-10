@@ -1321,6 +1321,10 @@ only after launch. `native-bundle-lease-recovery.js` therefore settles the
 selected bundle's abandoned control leases first, inside the bootstrap lock and
 before setup-source removal and the startup upgrade
 (`recoverSelectedBundleLeasesAtStartup`, called from `native-default-bundle.js`).
+Its store is the session mutation host (`createSessionMutationHost`, the
+`devryan-ledger` process; since plan package X2w it constructs no JavaScript
+ledger), drained and then closed whatever the outcome, before the final
+inventory: the decisions and their order are the same.
 It qualifies never-spawned control leases (`preparation: 'none'`) whose view
 lies inside their own ledger's `views/`. Orphan process leases additionally
 require a verified source launcher, a released native execution-owner lock and

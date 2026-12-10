@@ -516,8 +516,7 @@ asynchronous; and receipt byte streams are pulled on demand. The process runs
 its own stall clock: a stall of 1 s or more of its loop delays every session's
 ledger calls while the host's loop, and so `host_stall`, runs on, so it reaches
 the host's `onWorkerStall` observer, which the web server journals as
-`ledger_worker_stall` (`stallClock` tunes that clock for tests; inline, the
-host clock covers the ledger). A publication's `ledger_transaction` is
+`ledger_worker_stall` (`stallClock` tunes that clock for tests). A publication's `ledger_transaction` is
 attributed to exclusive steps of its summary (`finish_lookup`,
 `finish_reconcile`, `finish_publish`, `finish_receipt`, `finish_materialize`),
 so its lock hold is read directly, never by subtraction; a finish summary
@@ -541,15 +540,15 @@ worker thread changed, as a host or a journal reader sees it:
 - When its standard input closes (the host closed it or exited), the process
   writes one line to its standard error before it exits.
 
-The runtime stays inline with `DEVRYAN_LEDGER_WORKER=0`, on Windows, with a
-Windows owner or launcher, with an injected Git runner, and under Bun unless
-`DEVRYAN_LEDGER_WORKER=1` (plan package X2w moves those paths). The JavaScript
+There is no inline runtime (plan package X2w): under Node and Bun, in
+development, tests and the product, the host starts `devryan-ledger`, and an
+injected Git runner is refused (`mutation_host_option_unsupported`). The JavaScript
 ledger worker (`lib/session-mutation-worker.js`) stays, outside the product's
 path, as the reference the native ledger is judged against (the dual-run
 harness's reference host and replay arms, the native differentials) until X2c;
 it creates its runtime with `synchronousWalks: true` (`DEVRYAN_LEDGER_SYNC_WALKS=0`
 keeps the asynchronous calls). `scripts/ledger-native/host-tests.mjs` checks
-under Node that the ledger process answers like the inline runtime, receives
+under Node that the ledger process answers like the JavaScript runtime, receives
 the host's runtime limits and reports its stalls; the native verify runs it.
 Inline, ledger work runs on the host event loop. Gitignored directories without tracked content are inputs: linked into
 views, never ingested or published, and fenced from history replay
@@ -1664,8 +1663,8 @@ proof implemented** ("The read-only runtime", "Ledger maintenance",
 file-restore proof" below; the
 Git runner, the store and the content object store they use are ported,
 "The Git runner and the store" and "The content object store"). Since L3i the
-product host can start it, and since X2b it always does wherever the ledger
-is not inline ("The native ledger behind the host" below); the binary is
+product host can start it, since X2b it does under Node, and since X2w it
+always does ("The native ledger behind the host" below); the binary is
 built in the verify's scratch or by `--package`, and `native/ledger` (the
 sources) is excluded from packaging (above).
 
@@ -3210,8 +3209,7 @@ receipts, by the same rule (`ledger-native/src/natives.rs`, a child of
 ## The native ledger behind the host
 
 Plan packages L3i and X2b (research file 28, sections 1.2, 1.3, 2 and 9;
-plan section 0c): wherever the ledger does not run inline, the host of
-`lib/session-mutation-host.js` runs it in the native process
+plan section 0c): the host of `lib/session-mutation-host.js` runs the ledger in the native process
 `devryan-ledger` (`lib/session-mutation-native.js`, line codec
 `lib/session-mutation-line.js`). There is no switch, no worker and no
 fallback: L3i's opt-in switch, the worker host, its
@@ -3220,10 +3218,12 @@ worker's lock-token release (b921be05) were deleted in X2b. Removing the
 switch from `HARNESS_BEHAVIOUR_SWITCHES` changed every run fingerprint's
 `configurationHash` once.
 
-- **Inline.** `DEVRYAN_LEDGER_WORKER=0`, Windows, a Windows owner or
-  launcher, an injected Git runner, and Bun without
-  `DEVRYAN_LEDGER_WORKER=1` keep the runtime inline (plan package X2w); an
-  inline host starts no process and journals nothing of one.
+- **No inline ledger** (plan package X2w). `DEVRYAN_LEDGER_WORKER`,
+  `sessionMutationWorkerEnabled` and the inline branch were deleted: Bun
+  (development servers, `bun test`) starts the process as Node does. A
+  `gitRunner` option reaches only the JavaScript ledger, so the host throws
+  TypeError `mutation_host_option_unsupported` instead of dropping it; tests
+  reach Git through the test-hooks build or the dual-run PATH shim.
 - **The binary.** Packaged: `lib/native/devryan-ledger` beside the host
   module, read from `app.asar.unpacked`, with its provenance
   `lib/native/devryan-ledger.json` (`schemaVersion`, `sha256`, `bytes`,
@@ -3233,9 +3233,17 @@ switch from `HARNESS_BEHAVIOUR_SWITCHES` changed every run fingerprint's
   release's packaging job builds it, the packaged-app check and the
   predictor require both files, and the `afterPack` hook signs the binary
   and rewrites its provenance's size and SHA-256 (packages/electron,
-  "Packaging"). On Linux, where no app is shipped, `devryan serve` under
-  Node from a checkout needs `--package` run there first, as development and
-  the test suites on macOS do. Tests name a binary with
+  "Packaging"). From a checkout, `node scripts/ensure-ledger-native.mjs`
+  builds it when it is missing or stale: fresh means the binary's size and
+  SHA-256 equal its provenance, the provenance is of this platform and
+  architecture, and its `build` is `ledger+<digest>` of the current ledger
+  workspace and ledger-core sources (the digest the build embeds). A fresh
+  check only hashes those files; a stale one runs `--package` once. `bun run
+  dev` (through the web server scripts), the web package's `test` script
+  and every runner's
+  `prepareScriptTestEnvironment` call it first; it needs the pinned Rust
+  toolchain when it has to build. On Linux, where no app is shipped,
+  `devryan serve` needs it run there first. Tests name a binary with
   `DEVRYAN_LEDGER_NATIVE_PATH` (test-only; the isolation guard strips it and
   its preload admits it only inside the private root); its provenance is
   `<path>.json`. The location is read once, when the host is created.
