@@ -1768,7 +1768,20 @@ sources) is excluded from packaging (above).
   captures of dead owners interrupted), `makeChangeTree` (it pins the
   empty tree without its object, defect D13, kept), and the diff cache,
   written by `git::git_to_file` (Git's stdout is the file,
-  `node::child::Stdio::Fd`) to a temporary renamed into place. Every other
+  `node::child::Stdio::Fd`) to a temporary renamed into place. Session
+  change capture is ported too (plan package X2d-3b): `begin`, `finish`,
+  `observe`, `settleHistoricalCall` and `drain` in `src/change_runtime.rs`
+  with `maintain` and `collect` (`maintenanceEvery`,
+  `maintenanceLooseObjects`), the observers `changes.onDiagnostic` and
+  `changes.onChange` called back with the call's cause, and
+  `src/change_snapshot.rs` from `lib/session-changes-snapshot.js`:
+  `captureSnapshot` (`ls-files` names decoded as UTF-8 with U+FFFD,
+  `hash-object --stdin-paths` fed `JSON.stringify`'s paths, defect D3
+  kept), the stat cache (`stat-cache/<2 hex>.json`, pages refreshed and
+  flushed in the map's order, a page emptied when an entry would take it
+  past 64 KiB; the 256-page eviction is ported as written and cannot be
+  reached), `makeChangeTree` and `changedEntries`. A `session.deleted`
+  event given to `observe` is refused as `deleteSession` is. Every other
   change method is refused: `session_changes_unavailable` caused by
   `change_method_unimplemented`, its message naming the method
   (`change_method_unimplemented: begin`). The test-hooks build answers a
