@@ -297,6 +297,56 @@ export const agedProfileScenario = name => {
   return scenario;
 };
 
+/** The session IDs of the aged V1 change store (writeAgedChangeStore). */
+export const AGED_CHANGE_SESSIONS = Object.freeze(['ses_aged_changes_root', 'ses_aged_changes_child']);
+/** The summary revision the aged V1 change store keeps for its root session. */
+export const AGED_CHANGE_REVISION = 'a9'.repeat(32);
+
+/**
+ * A session change store as V1 (the release before the change store moved
+ * into Git, plan package X2d-3a) left it for the project at `directory`:
+ * `records/<sha256(directory)>.json` under `changeStore`, whose `changes`
+ * blobs are in the store's own bare repository (`<key>/git`), with a root
+ * and a child session, a complete snapshot edit, an unavailable capture
+ * (capture_limit), an issue, a summary with an earlier revision and a
+ * generation. Written by hand: no writer of V1 is left in the product. The
+ * next change call on that project migrates it (`migrate` of
+ * session-changes.js). Returns the record.
+ */
+export async function writeAgedChangeStore({ changeStore, directory }) {
+  directory = await fs.realpath(directory);
+  const key = changeKey(directory), gitDir = path.join(changeStore, key, 'git');
+  await fs.mkdir(path.join(changeStore, 'records'), { recursive: true, mode: 0o700 });
+  await fs.mkdir(gitDir, { recursive: true, mode: 0o700 });
+  await git(changeStore, ['init', '--quiet', '--bare', '--template=', gitDir]);
+  const blob = async (text) => {
+    const staged = path.join(changeStore, `aged-blob-${changeKey(text)}`);
+    await fs.writeFile(staged, text);
+    try { return (await git(changeStore, ['--git-dir', gitDir, 'hash-object', '-w', '--no-filters', staged])).toString().trim(); }
+    finally { await fs.rm(staged, { force: true }); }
+  };
+  const [root, child] = AGED_CHANGE_SESSIONS;
+  const entry = async (file, before, after) => ({ file, before: before === null ? null : { oid: await blob(before), mode: '100644' }, after: { oid: await blob(after), mode: '100644' } });
+  const op = (session, callID, extra) => ({ id: changeKey(`${session}\0${callID}`), sessionID: session, messageID: `msg_${callID}`, callID, ...extra });
+  const record = {
+    version: 1, directory,
+    sessions: [{ id: root, parentID: null, firstUserMessageID: 'msg_aged_user' }, { id: child, parentID: root, firstUserMessageID: null }],
+    operations: [
+      op(root, 'call_aged_edit', { state: 'complete', evidence: 'snapshot', createdAt: 1, changes: [await entry('aged-change.txt', null, 'aged change\n'), await entry('README.md', 'aged readme\n', 'aged readme, edited\n')] }),
+      op(root, 'call_aged_empty', { state: 'complete', evidence: 'snapshot', createdAt: 2, changes: [] }),
+      op(child, 'call_aged_limit', { state: 'unavailable', createdAt: 3 }),
+    ],
+    issues: [{ sessionID: child, code: 'capture_limit' }, { sessionID: root, code: 'history_pending' }],
+    summaries: { [root]: { summary: { revision: AGED_CHANGE_REVISION, coverage: 'partial', reasons: ['history_pending'], restoreReasons: [],
+      files: [{ path: 'aged-change.txt', status: 'added', additions: 1, deletions: 0 }, { path: 'README.md', status: 'modified', additions: 1, deletions: 1 }] },
+    before: 'b9'.repeat(20), after: 'c9'.repeat(20), operationIDs: [changeKey(`${root}\0call_aged_edit`)], createdAt: 4 } },
+    revisions: { [root]: [{ summary: { revision: 'e9'.repeat(32), coverage: 'complete', reasons: [], restoreReasons: [], files: [] }, before: 'b9'.repeat(20), after: 'b9'.repeat(20), createdAt: 2 }] },
+    generations: { [root]: 3 },
+  };
+  await fs.writeFile(path.join(changeStore, 'records', `${key}.json`), JSON.stringify({ record }), { mode: 0o600 });
+  return record;
+}
+
 /**
  * Writes the selected scenarios into `webDataDirectory` (a bundle's web data)
  * for the project at `directory` (an existing Git work tree). Returns the

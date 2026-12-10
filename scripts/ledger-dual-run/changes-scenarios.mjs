@@ -1,6 +1,7 @@
-// Scenarios S1 to S14 and crash points C1 to C10 of the change-runtime mode
+// Scenarios S1 to S15 and crash points C1 to C10 of the change-runtime mode
 // (design file 36 §3.3 and §3.4). A scenario has a fixture (projects and,
-// for S11, S12 and S14, a change store written beforehand), the options of
+// for S11, S12, S14 and S15, a change store written beforehand; S15's is the
+// aged-profile corpus's V1 store), the options of
 // `changes.open`, a driver and the answers of the host observers.
 //
 // The driver runs once, in the recorder (changes-recorder.mjs), against the
@@ -15,13 +16,15 @@
 // The observers (`handlers`) run in the recorder and, for every replay, in
 // the harness: each answer is compared, and `restoreOwned` restores the
 // project files as the mutation ledger would.
-import { execFileSync } from 'node:child_process';
+import { execFileSync, fork } from 'node:child_process';
 import { createHash } from 'node:crypto';
 import fs from 'node:fs/promises';
 import path from 'node:path';
 import { decodeValue, encodeValue } from './dual-run-codec.mjs';
 import { gitIn } from './dual-run-fixture.mjs';
 import { isolatedGitEnvironment } from './dual-run-snapshot.mjs';
+import { armEnvironment } from './dual-run-runner.mjs';
+import { referenceLib } from '../ledger-native/ledger-reference.mjs';
 
 export const STORE = 'store';
 export const BASE_CLOCK = 1_800_000_000_000;
@@ -595,7 +598,39 @@ const S14 = {
   },
 };
 
-export const CHANGE_SCENARIOS = Object.freeze([S1, S2, S3, S4, S5, S6, S7, S8, S9, S10, S11, S12, S13, S14]);
+// The aged-profile corpus (scripts/opencode-v2-native/aged-profile-fixture.mjs) with its V1 change store, written by
+// the corpus's own writer at the stage path, then migrated and read (plan package X2d-3a). Its session and revision
+// names are the corpus's (AGED_CHANGE_SESSIONS, AGED_CHANGE_REVISION), written out here so this module imports no writer.
+const AGED_ROOT = 'ses_aged_changes_root', AGED_CHILD = 'ses_aged_changes_child', AGED_REVISION = 'a9'.repeat(32);
+const S15 = {
+  id: 'S15', name: 'aged-v1',
+  fixture: async (stage) => {
+    referenceLib(); // the writer reuses this run's ledger reference checkout (named in the environment it inherits)
+    await new Promise((resolve, reject) => {
+      const child = fork(path.join(path.dirname(new URL(import.meta.url).pathname), 'aged-writer.mjs'), [stage, `--change-store=${path.join(stage, STORE)}`],
+        { env: armEnvironment(stage), stdio: ['ignore', 'inherit', 'inherit', 'ipc'] });
+      child.on('error', reject);
+      child.on('exit', (code) => (code === 0 ? resolve() : reject(new Error(`aged writer exited ${code}`))));
+    });
+  },
+  drive: async (rt, fx, { stage }) => {
+    const directory = path.join(stage, 'project');
+    await rt.call('registerSession', { directory, sessionID: AGED_ROOT });
+    await rt.call('registerSession', { directory, sessionID: AGED_CHILD, parentID: AGED_ROOT, userMessageID: 'msg_aged_child_user' });
+    await rt.call('registerSession', { directory, sessionID: AGED_CHILD, parentID: 'ses_other' });
+    const page = await rt.call('summaryPage', { directory, rootSessionID: AGED_ROOT, revision: AGED_REVISION });
+    await rt.call('summaryPage', { directory, rootSessionID: AGED_ROOT, revision: 'e9'.repeat(32) });
+    await rt.call('summaryPage', { directory, rootSessionID: AGED_ROOT, revision: AGED_REVISION, cursor: `${AGED_REVISION}:1` });
+    if (page.ok) await rt.call('diff', { directory, rootSessionID: AGED_ROOT, revision: AGED_REVISION, file: 'aged-change.txt' });
+    await rt.call('findCall', { directory, sessionID: AGED_ROOT, callID: 'call_aged_edit' });
+    await rt.call('historyState', { directory, sessionID: AGED_ROOT, state: { cursor: 'aged', complete: true, first: { id: 'msg_aged_user' } },
+      messages: [{ id: 'msg_call_aged_edit', createdAt: 1, calls: ['call_aged_edit', 'call_aged_empty'] }] });
+    await rt.call('unresolvedHistory', { directory, sessionID: AGED_ROOT });
+    await rt.call('findCall', { directory, sessionID: AGED_ROOT, callID: 'call_aged_empty' });
+  },
+};
+
+export const CHANGE_SCENARIOS = Object.freeze([S1, S2, S3, S4, S5, S6, S7, S8, S9, S10, S11, S12, S13, S14, S15]);
 export const changeScenario = (name) => CHANGE_SCENARIOS.find((scenario) => scenario.name === name || scenario.id === name)
   ?? (() => { throw new Error(`unknown change scenario ${name}`); })();
 
