@@ -15,7 +15,7 @@ import http from 'node:http';
 
 export const EDGE_FACTS_HEADER = 'x-devryan-edge-facts';
 const DOMAIN = 'devryan-edge-facts\n';
-/** Node 26's limits, which the edge enforces on the client's head: 16 KiB of
+/** Node's limits (measured on Electron 44's bundled Node and a newer one), which the edge enforces on the client's head: 16 KiB of
  * target, names and trimmed values, and 1,000 headers (with `maxHeadersCount`
  * unset, more fail as HPE_HEADER_OVERFLOW; measured). */
 export const NODE_MAX_HEADER_SIZE = 16 * 1024;

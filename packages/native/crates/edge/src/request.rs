@@ -29,12 +29,12 @@ pub const REQUEST_TIMEOUT: &[u8] = b"HTTP/1.1 408 Request Timeout\r\nConnection:
 #[derive(Clone, Copy, Debug)]
 pub struct Limits {
     /// `maxHeaderSize`: the target plus every header name and value (trimmed)
-    /// must stay under this many bytes (Node 26's count, measured).
+    /// must stay under this many bytes (Node's count, measured on Electron 44's bundled Node and a newer one).
     pub header_bytes: usize,
-    /// Node 26's header count: with `maxHeadersCount` unset (the server's
+    /// Node's header count (the same measurement): with `maxHeadersCount` unset (the server's
     /// default) a head with more than 1,000 headers fails as
     /// `HPE_HEADER_OVERFLOW` and gets the same 431 as an oversized one
-    /// (measured; earlier Node versions dropped the extra headers instead).
+    /// (older Node lines dropped the extra headers instead).
     pub headers: usize,
     /// `headersTimeout`: a head must be complete this long after its first byte.
     pub head_timeout: Duration,
@@ -687,7 +687,7 @@ mod tests {
     #[test]
     fn heads_over_nodes_limit_are_answered_431() {
         let head = |value: usize| format!("GET / HTTP/1.1\r\nHost: x\r\nX-A: {}\r\n\r\n", "a".repeat(value));
-        // Node 26: the target, names and trimmed values together under 16384 bytes.
+        // Node: the target, names and trimmed values together under 16384 bytes.
         // "/" + "Host" + "x" + "X-A" = 9 bytes.
         let (_, end) = run(&[head(16384 - 9 - 1).as_bytes()]);
         assert_eq!(end, End::Closed);
