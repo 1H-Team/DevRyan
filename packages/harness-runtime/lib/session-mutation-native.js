@@ -9,10 +9,11 @@
 // carry the seam's messages, one JSON text per line
 // (session-mutation-line.js); stderr is the host's own. The first line is
 // `init {protocol: 1, workerData}`; the child answers
-// `ready {methods, protocol, build}`. Calls made before `ready` wait in this
-// host for the start to settle. When the child exits, pending calls fail
-// with `mutation_runtime_unavailable` (503, cause `worker_exit` when it
-// exited with a non-zero status or a signal) and the next call starts a new
+// `ready {methods, protocol, build}`. Calls made before `ready` are encoded
+// at once (their input pinned) and wait in this host for the start to
+// settle. When the child exits, pending calls fail with
+// `mutation_runtime_unavailable` (503, cause `worker_exit` when it exited
+// with a non-zero status or a signal) and the next call starts a new
 // child, which must pass the same handshake. The child exits by itself when
 // its stdin ends or its parent is gone; `close()` ends its stdin and kills it
 // after 2 s, and the host process kills every child it still has when it
@@ -319,15 +320,18 @@ export function createNativeSessionMutationHost(options, { methods, location }) 
     if (closed) return Promise.reject(unavailable());
     return (starting ??= begin().finally(() => { starting = null; }));
   };
-  const call = (endpoint, method, args) => new Promise((resolve, reject) => {
+  // A call's input, context and line are encoded when it is made, as the
+  // worker's `postMessage` cloned them then: a caller that changes the input
+  // afterwards, even while a host's first call waits for its process to
+  // start, changes nothing the ledger records.
+  const prepare = (method, args) => {
+    const id = nextCall++, functions = new Map();
+    const input = encodeWireValue(args, { onFunction: (fn) => { const fnID = nextFunction++; functions.set(fnID, fn); return fnID; } });
+    return { id, functions, line: encodeLine({ type: 'call', id, method, input, context: captureExecutionContext() }) };
+  };
+  const call = (endpoint, { id, functions, line }) => new Promise((resolve, reject) => {
     const target = remoteExecutionTarget();
     try { target.signal?.throwIfAborted(); } catch (cause) { reject(cause); return; }
-    const id = nextCall++, functions = new Map();
-    let line;
-    try {
-      const input = encodeWireValue(args, { onFunction: (fn) => { const fnID = nextFunction++; functions.set(fnID, fn); return fnID; } });
-      line = encodeLine({ type: 'call', id, method, input, context: captureExecutionContext() });
-    } catch (cause) { reject(cause); return; }
     const onAbort = () => { if (endpoint === live) endpoint.post({ type: 'abort', id, reason: encodeWireError(target.signal.reason) }); };
     target.signal?.addEventListener('abort', onAbort, { once: true });
     calls.set(id, { endpoint, target, functions, resolve, reject, context: AsyncLocalStorage.snapshot(),
@@ -338,13 +342,22 @@ export function createNativeSessionMutationHost(options, { methods, location }) 
   // The steady state calls the live process directly; a call that finds no
   // process waits for the start, in its caller's context, then goes to the
   // process it started or reports the start's fatal failure.
-  const invoke = (method, args) => {
+  const dispatch = (prepared) => {
     if (fatal) return Promise.reject(fatal);
-    if (live) return call(live, method, args);
+    if (live) return call(live, prepared);
     const signal = remoteExecutionTarget().signal;
     if (signal?.aborted) return Promise.reject(signal.reason);
     const resume = AsyncLocalStorage.snapshot();
-    return ensure().then(() => resume(() => invoke(method, args)));
+    return ensure().then(() => resume(() => dispatch(prepared)));
+  };
+  const invoke = (method, args) => {
+    if (fatal) return Promise.reject(fatal);
+    if (closed) return Promise.reject(unavailable());
+    const signal = remoteExecutionTarget().signal;
+    if (signal?.aborted) return Promise.reject(signal.reason);
+    let prepared;
+    try { prepared = prepare(method, args); } catch (cause) { return Promise.reject(cause); }
+    return dispatch(prepared);
   };
   const host = Object.fromEntries(methods.map((method) => [method, (...args) => invoke(method, args)]));
   // Diagnostics: the worker's shape; the heap fields carry the child's

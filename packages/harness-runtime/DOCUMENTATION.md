@@ -3278,7 +3278,9 @@ switch from `HARNESS_BEHAVIOUR_SWITCHES` changed every run fingerprint's
   `mutation_runtime_unavailable` (503) whose cause is
   `Error('devryan-ledger failed: <code>')` with that code. The host never
   starts a process again. Calls made before `ready` wait in the host, so a
-  call never reaches a refused process. A started process that exits
+  call never reaches a refused process; each is encoded when it is made, as
+  the worker's `postMessage` cloned it, so a caller that changes its input
+  while it waits changes nothing the ledger records (X2b-fix). A started process that exits
   journals `{phase: 'ledger_native', state: 'failed', code:
   'ledger_native_exit', exitCode | signal}` (not fatal); its pending calls
   and pulls fail with `mutation_runtime_unavailable` (503, cause

@@ -166,8 +166,7 @@ describe('direct receipts for native read-only tools', () => {
     calls: [{ messageID: `${user}-assistant`, callID: call }] }))[0].outcome;
 
   test('queued finish pins its directory and identity before caller mutation, including calls without a meter', async () => {
-    // X2c blocker (the host encodes a first call's arguments after its process starts): the JavaScript ledger, test/javascript-ledger.js.
-    const f = await fixture({}, { ledger: javascriptLedger }), other = await fixture({}, { ledger: javascriptLedger });
+    const f = await fixture(), other = await fixture();
     const input = { ...scope(f, 'captured'), token: randomUUID(), generation: 0, executionFingerprint: digest };
     const original = { ...input }, receipt = f.runtime.finishDirect(input);
     input.directory = other.directory; input.sessionID = 'foreign'; input.callID = 'foreign'; input.token = randomUUID();
