@@ -65,6 +65,7 @@ import { caseEvents, casePlacement, EPOCH, EXIT, isArrivedEvent, loadTarget, PLA
 export const HARNESS_DIR = path.dirname(fileURLToPath(import.meta.url));
 export const CONTRACT_FILE = path.join(HARNESS_DIR, 'census.json');
 export const WAIVER_FILE = path.join(HARNESS_DIR, 'census-waivers.json');
+export const PARTIAL_FILE = path.join(HARNESS_DIR, 'census-partial.json');
 export const CENSUS_VERSION = 1;
 export const KINDS = Object.freeze(['member', 'control', 'port', 'option', 'input', 'place', 'launch', 'gap']);
 const LISTS = Object.freeze({ member: 'members', control: 'control', port: 'ports', option: 'options', input: 'inputs', place: 'places', launch: 'launch', gap: 'gaps' });
@@ -94,6 +95,17 @@ export const WAIVER_BASELINE = Object.freeze([
   'gap:fake-timers-case',
 ]);
 
+/**
+ * How a recorded case's comparison stops before its end (the first input the
+ * recorder could not place, `casePlacement`'s `busy`): `drained-port`, a port
+ * whose test code ran the microtask queue (a stop by design, O0i class G);
+ * `busy-answer`, a port's answer marked busy; `busy-input`, any other input
+ * marked busy. The partial-case list (census-partial.json, package X3a) states
+ * it for every case it names, and the census checks it.
+ */
+export const PARTIAL_STOPS = Object.freeze(['drained-port', 'busy-answer', 'busy-input']);
+export const stopOf = (busy) => (busy?.drained ? 'drained-port' : busy?.kind === 'answer' ? 'busy-answer' : 'busy-input');
+
 /** Every named check of a census run: the failures (exit 1) and what is inconclusive (exit 2). */
 export const CENSUS_CHECKS = Object.freeze({
   'census-member': 'a public member of the scheduler whose result no judged case compares',
@@ -110,6 +122,11 @@ export const CENSUS_CHECKS = Object.freeze({
   'waiver-new': 'a waiver that is not in the baseline: the waiver list only shrinks',
   'waiver-invalid': 'a waiver without a kind, a name, a class, a fitting need or a reason, or one given twice',
   'waiver-class': 'a waiver whose stated class (unreached, past-busy, call-only, uncompared, shallow) the corpus does not bear out',
+  'partial-invalid': 'the partial-case list (census-partial.json) is not well formed: an entry without a case, a stop of PARTIAL_STOPS, a scenario or a reason, or a case given twice',
+  'partial-uncovered': 'a test or package case whose comparison stops before its end (partial or crossed) that the partial-case list does not name with the scenarios that reach its tail at rest',
+  'partial-stop': 'a listed partial case that stops another way than the list states',
+  'partial-stale': 'a listed partial case that the whole corpus holds whole, or does not hold at all: remove it',
+  'partial-scenario': 'a scenario the partial-case list names that is not a scenario of the corpus reproduced whole',
   'contract-invalid': 'the contract file is not well formed',
   'contract-members': 'the contract\'s members are not the members an instance of the scheduler has',
   'contract-control': 'the contract\'s control methods are not the methods of the control object the scheduler hands its executor',
@@ -445,6 +462,62 @@ export function checkWaivers(parsed) {
   return { waivers, problems };
 }
 
+/** Reads the partial-case list: `{ version, cases: [{ case, stop, scenarios, reason }] }`. Returns `{ entries, problems }`. */
+export function loadPartialCover(file) {
+  let parsed;
+  try { parsed = JSON.parse(readFileSync(file, 'utf8')); } catch (error) { return { entries: [], problems: [`${file}: ${error.message}`] }; }
+  return checkPartialCover(parsed);
+}
+
+/** Checks a parsed partial-case list: each entry a case id, a stop of PARTIAL_STOPS, one or more scenario names and a reason; no case twice. */
+export function checkPartialCover(parsed) {
+  const problems = [];
+  if (parsed?.version !== CENSUS_VERSION || !Array.isArray(parsed?.cases)) return { entries: [], problems: ['the partial-case list must be { "version": 1, "cases": [...] }'] };
+  const seen = new Set();
+  const entries = [];
+  for (const [index, entry] of parsed.cases.entries()) {
+    const label = `partial case ${index}`;
+    if (!entry || typeof entry !== 'object' || typeof entry.case !== 'string' || !entry.case) { problems.push(`${label}: a case id is required`); continue; }
+    if (!PARTIAL_STOPS.includes(entry.stop)) { problems.push(`${label} (${entry.case}): a stop of ${PARTIAL_STOPS.join(', ')} is required`); continue; }
+    if (!Array.isArray(entry.scenarios) || entry.scenarios.length === 0 || entry.scenarios.some((name) => typeof name !== 'string' || !name)) { problems.push(`${label} (${entry.case}): one or more scenario names are required`); continue; }
+    if (typeof entry.reason !== 'string' || !entry.reason.trim()) { problems.push(`${label} (${entry.case}): every entry needs a reason`); continue; }
+    if (seen.has(entry.case)) { problems.push(`${label}: ${entry.case} is listed twice`); continue; }
+    seen.add(entry.case);
+    entries.push(entry);
+  }
+  return { entries, problems };
+}
+
+/**
+ * The partial-case list against a corpus (package X3a). `entries` the list;
+ * `partials` maps each test or package case whose comparison stops before its
+ * end to its stop (`stopOf`); `scenarios` maps each scenario case of the corpus
+ * (by name) to whether the closure reproduced it whole; `complete` whether the
+ * corpus is the whole one. Every stopped case must be listed with its stop, on
+ * any corpus; on the whole corpus every listed case must be a stopped one and
+ * every scenario it names one reproduced whole (with the scenarios source
+ * present, a named scenario that is there and not whole fails on any corpus).
+ * Returns the failures as `{ check, name, detail }`.
+ */
+export function partialCoverFailures({ entries, partials, scenarios, complete }) {
+  const failures = [];
+  const listed = new Map(entries.map((entry) => [entry.case, entry]));
+  for (const [id, stop] of partials) {
+    const entry = listed.get(id);
+    if (!entry) failures.push({ check: 'partial-uncovered', name: id, detail: `${id} stops at a ${stop} before its end, and census-partial.json does not name it with the scenarios that reach its tail at rest` });
+    else if (entry.stop !== stop) failures.push({ check: 'partial-stop', name: id, detail: `${id} is listed as stopping at a ${entry.stop}, but it stops at a ${stop}` });
+  }
+  for (const entry of entries) {
+    if (complete && !partials.has(entry.case)) failures.push({ check: 'partial-stale', name: entry.case, detail: `${entry.case} is listed as a partial case, but the whole corpus does not hold it stopped (whole, or absent): remove it` });
+    for (const name of entry.scenarios) {
+      const whole = scenarios.get(name);
+      if (whole === true) continue;
+      if (whole === false || complete) failures.push({ check: 'partial-scenario', name, detail: `${entry.case} names scenario ${name}, which ${whole === false ? 'the closure did not reproduce whole' : 'is not a scenario of the corpus'}` });
+    }
+  }
+  return failures;
+}
+
 /** The scheduler's public members: the keys of one instance built with the smallest options it accepts. */
 export async function moduleMembers(target) {
   const module = await import(pathToFileURL(target.module).href);
@@ -607,7 +680,7 @@ const refutes = (stated, item) => (stated === 'unreached' ? item.cases > 0 : sta
  * `baseline` the waivers that may exist (`kind:name`). Returns `{ code,
  * failures, problems, items, varies, info, cases, complete }`.
  */
-export function runCensus({ contract, waivers = [], waiverProblems = [], containers, results = null, expected = null, manifests = new Map(), surface, baseline = WAIVER_BASELINE, closureCode = EXIT.pass }) {
+export function runCensus({ contract, waivers = [], waiverProblems = [], partial = null, containers, results = null, expected = null, manifests = new Map(), surface, baseline = WAIVER_BASELINE, closureCode = EXIT.pass }) {
   const failures = [];
   const problems = [];
   const fail = (check, name, detail) => failures.push({ check, name, detail });
@@ -622,6 +695,8 @@ export function runCensus({ contract, waivers = [], waiverProblems = [], contain
   const seenFiles = new Map(); // `${source}|${testFile}` -> case names
   const bySource = new Map(); // source -> [{ name, text }]
   const unreadable = []; // containers that cannot be read: damage, whatever the manifest says
+  const partials = new Map(); // test or package case id -> its stop (`stopOf`), when its comparison stops before its end
+  const scenarioCases = new Map(); // scenario case name -> reproduced whole by the closure
   let recordedCases = 0;
   let judgedCases = 0;
 
@@ -660,6 +735,8 @@ export function runCensus({ contract, waivers = [], waiverProblems = [], contain
       const view = caseView(record, read.resolve);
       const { limit } = view;
       if (limit < view.events.length) info.busy += 1;
+      if (container.source === 'scenarios') scenarioCases.set(record.name, Boolean(result) && result.outcome === 'reproduced' && result.verdict === 'pass' && limit === view.events.length);
+      else if (limit < view.events.length) partials.set(record.id, stopOf(casePlacement(record).busy));
       const replayed = results ? Boolean(result) && ['reproduced', 'partial'].includes(result.outcome) && result.verdict === 'pass' : true;
       if (result && result.outcome === 'reproduced' && limit < view.events.length) fail('census-results', record.id, `${record.id} is reproduced by the closure but its compared prefix ends at ${limit} of ${view.events.length} events`);
       const judged = replayed && limit > 0;
@@ -758,6 +835,12 @@ export function runCensus({ contract, waivers = [], waiverProblems = [], contain
     }
   }
 
+  // The partial-case list (package X3a): every stopped case named with the scenarios that reach its tail at rest.
+  if (partial) {
+    for (const problem of partial.problems) fail('partial-invalid', '(partial cases)', problem);
+    for (const failure of partialCoverFailures({ entries: partial.entries, partials, scenarios: scenarioCases, complete })) fail(failure.check, failure.name, failure.detail);
+  }
+
   if (closureCode === EXIT.fail) fail('closure', '(closure)', 'the closure check failed: see its problems');
   else if (closureCode !== EXIT.pass) inconclusive('closure-inconclusive', `the closure check exited ${closureCode}`);
   const code = failures.length ? EXIT.fail : problems.length ? EXIT.inconclusive : EXIT.pass;
@@ -843,6 +926,7 @@ async function main(argv) {
   const { contract, problems: contractProblems } = loadContract(CONTRACT_FILE);
   if (contractProblems.length) { for (const problem of contractProblems) console.log(`FAILED (contract-invalid): ${problem}`); return EXIT.fail; }
   const { waivers, problems: waiverProblems } = loadWaivers(WAIVER_FILE);
+  const partial = loadPartialCover(PARTIAL_FILE);
   const scratch = createScratch('scheduler-conformance-census');
   let status = 'failed';
   try {
@@ -851,7 +935,7 @@ async function main(argv) {
     for (const problem of judged.problems) console.log(`closure ${problem.kind === 'fail' ? 'FAILED' : 'inconclusive'} (${problem.check})${problem.source ? ` ${problem.source}` : ''}: ${problem.detail}`);
     console.log(`closure: ${closure.CASE_OUTCOMES.map((outcome) => `${judged.counts[outcome]} ${outcome}`).join(', ')}; exit ${judged.code}`);
     const report = runCensus({
-      contract, waivers, waiverProblems, surface: await productSurface(contract), results: closureResults(judged), expected: await wholeCorpus(), closureCode: judged.code,
+      contract, waivers, waiverProblems, partial, surface: await productSurface(contract), results: closureResults(judged), expected: await wholeCorpus(), closureCode: judged.code,
       manifests: new Map(Object.entries(directories).map(([source, directory]) => [source, readManifestText(directory)])),
       containers: Object.entries(containers).flatMap(([source, files]) => files.map((file) => ({ source, file }))),
     });

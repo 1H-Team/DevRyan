@@ -478,6 +478,37 @@ const CHECKS = {
     }
     return null;
   },
+  // Package X3a: the partial-case list. Every stopped case listed with its stop; on the whole corpus nothing stale and
+  // every named scenario reproduced whole; the file well formed; runCensus wired to it.
+  'partial-cover': async (module) => {
+    const entry = (id, stop, scenarios = ['s']) => ({ case: id, stop, scenarios, reason: 'why' });
+    const run = (entries, partials, scenarios, complete) => module.partialCoverFailures({ entries, partials: new Map(partials), scenarios: new Map(scenarios), complete }).map((failure) => `${failure.check}:${failure.name}`).sort().join(',');
+    const cases = [
+      ['listed, its scenario whole', run([entry('a', 'busy-answer')], [['a', 'busy-answer']], [['s', true]], true), ''],
+      ['a stopped case not listed', run([], [['a', 'busy-answer']], [], false), 'partial-uncovered:a'],
+      ['listed with another stop', run([entry('a', 'drained-port')], [['a', 'busy-answer']], [['s', true]], true), 'partial-stop:a'],
+      ['listed, whole in the whole corpus', run([entry('a', 'busy-answer')], [], [['s', true]], true), 'partial-stale:a'],
+      ['listed, absent from a part of the corpus', run([entry('a', 'busy-answer')], [], [['s', true]], false), ''],
+      ['its scenario not whole', run([entry('a', 'busy-answer')], [['a', 'busy-answer']], [['s', false]], false), 'partial-scenario:s'],
+      ['its scenario not in the whole corpus', run([entry('a', 'busy-answer')], [['a', 'busy-answer']], [], true), 'partial-scenario:s'],
+      ['its scenario not in a part of the corpus', run([entry('a', 'busy-answer')], [['a', 'busy-answer']], [], false), ''],
+    ];
+    const wrong = cases.filter(([, got, want]) => got !== want).map(([what, got, want]) => `${what}: ${got || 'nothing'} (want ${want || 'nothing'})`);
+    const stops = [module.stopOf({ kind: 'answer', drained: true }), module.stopOf({ kind: 'answer', place: 'busy' }), module.stopOf({ kind: 'call', place: 'busy' })].join(',');
+    if (stops !== 'drained-port,busy-answer,busy-input') wrong.push(`stops ${stops}`);
+    const real = module.loadPartialCover(census.PARTIAL_FILE);
+    if (real.problems.length || real.entries.length === 0) wrong.push(`census-partial.json: ${real.problems.join('; ') || 'no entries'}`);
+    const bad = module.checkPartialCover({ version: 1, cases: [entry('a', 'other'), entry('b', 'busy-answer', []), { ...entry('c', 'busy-answer'), reason: ' ' }, entry('d', 'busy-answer'), entry('d', 'busy-answer')] });
+    if (bad.problems.length !== 4 || bad.entries.length !== 1) wrong.push(`malformed entries: ${bad.problems.length} problems, ${bad.entries.length} kept (want 4, 1)`);
+    // Wired: a hand case whose first input is busy fails partial-uncovered unless listed; a malformed list fails partial-invalid.
+    const read = handCase('stopped', (x) => { const h = helpers(x); h.call('getTask', { promise: false, value: null }); });
+    read.cases[0].constructions[0].events[0].place = 'busy';
+    const censusOf = (partial) => module.runCensus({ contract: realContract.contract, containers: [{ source: 'hand', read }], results: handResults(read, { outcome: 'partial', verdict: 'pass' }), expected: null, surface: null, baseline: null, partial });
+    if (!has(censusOf({ entries: [], problems: [] }), 'partial-uncovered', read.cases[0].id)) wrong.push('an unlisted stopped hand case did not fail partial-uncovered');
+    if (has(censusOf({ entries: [entry(read.cases[0].id, 'busy-input')], problems: [] }), 'partial-uncovered')) wrong.push('a listed stopped hand case failed partial-uncovered');
+    if (!has(censusOf({ entries: [], problems: ['malformed'] }), 'partial-invalid')) wrong.push('a malformed list did not fail partial-invalid');
+    return wrong.length ? wrong.join('; ') : null;
+  },
   // A case whose compared prefix is empty (its first input busy) judges nothing, whatever its verdict says.
   'crossed-not-judged': async (module) => {
     const read = handCase('crossed', (x) => { const h = helpers(x); h.call('getTask', { promise: false, value: null }); });
@@ -741,6 +772,17 @@ const PLANTS = [
   // Fix round 1: S4, the last line.
   { name: 'plants-left-out', check: 'printed', purpose: 'the last line without the plants\' counts', anchor: "  const planted = !plants ? '' :", with: "  const planted = true ? '' :" },
   { name: 'census-verdict-only', check: 'printed', purpose: 'the last line\'s verdict the census\'s alone, the plants\' failure left out', anchor: '  const verdict = code === EXIT.pass ?', with: '  const verdict = report.code === EXIT.pass ?' },
+  // Package X3a: the partial-case list.
+  { name: 'partial-uncovered-ignored', check: 'partial-cover', purpose: 'a stopped case missing from the list accepted', anchor: "if (!entry) failures.push({ check: 'partial-uncovered'", with: "if (!entry) void ({ check: 'partial-uncovered'" },
+  { name: 'partial-stop-ignored', check: 'partial-cover', purpose: 'a listed case that stops another way than stated accepted', anchor: 'else if (entry.stop !== stop) failures.push(', with: 'else if (false) failures.push(' },
+  { name: 'partial-stale-ignored', check: 'partial-cover', purpose: 'a listed case the whole corpus holds whole accepted', anchor: 'if (complete && !partials.has(entry.case)) failures.push(', with: 'if (false) failures.push(' },
+  { name: 'partial-stale-on-part', check: 'partial-cover', purpose: 'a listed case absent from a part of the corpus failed as stale', anchor: 'if (complete && !partials.has(entry.case)) failures.push(', with: 'if (!partials.has(entry.case)) failures.push(' },
+  { name: 'partial-scenario-unchecked', check: 'partial-cover', purpose: 'a named scenario not reproduced whole accepted', anchor: '      if (whole === true) continue;', with: '      continue;' },
+  { name: 'partial-scenario-missing-ok', check: 'partial-cover', purpose: 'a named scenario missing from the whole corpus accepted', anchor: 'if (whole === false || complete) failures.push(', with: 'if (whole === false) failures.push(' },
+  { name: 'partial-stop-undrained', check: 'partial-cover', purpose: 'a drained port\'s stop read as a busy answer', anchor: "(busy?.drained ? 'drained-port' :", with: "(false ? 'drained-port' :" },
+  { name: 'partial-not-collected', check: 'partial-cover', purpose: 'runCensus collecting no stopped case', anchor: 'else if (limit < view.events.length) partials.set(record.id, stopOf(casePlacement(record).busy));', with: '' },
+  { name: 'partial-file-unchecked', check: 'partial-cover', purpose: 'a malformed partial-case list not failing the census', anchor: "for (const problem of partial.problems) fail('partial-invalid'", with: "for (const problem of []) fail('partial-invalid'" },
+  { name: 'partial-duplicate-accepted', check: 'partial-cover', purpose: 'a case listed twice accepted', anchor: 'if (seen.has(entry.case)) { problems.push(', with: 'if (false) { problems.push(' },
 ];
 
 /** The harness files a planted census imports or reads, copied beside it; the packages and the shared codec through links. */
