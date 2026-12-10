@@ -106,12 +106,28 @@ const proofOf = ([input]) => {
 };
 const OBSERVERS_ALL = Object.freeze({ onDiagnostic: true, onChange: true, previewOwned: true, restoreOwned: true });
 
+/**
+ * Files whose stat-cache entries share one page (the first two hex digits of
+ * `changeKey(file)` are `00`), with long names (three 240-byte directories):
+ * together past the page's 64 KiB, so the capture that caches them empties
+ * the page (X2d-3b). Found by counting, the same every run.
+ */
+const CROWDED_PAGE = (() => {
+  const directory = ['a', 'b', 'c'].map((letter) => letter.repeat(240)).join('/');
+  const files = {};
+  for (let index = 0; Object.keys(files).length < 90; index += 1) {
+    const name = `crowded/${directory}/${index}.txt`;
+    if (sha256(name).startsWith('00')) files[name] = `${index}\n`;
+  }
+  return Object.freeze(files);
+})();
+
 // --------------------------------------------------------------- scenarios
 const S1 = {
   id: 'S1', name: 'capture',
   fixture: async (stage) => writeProject(stage, 'p', { 'a.txt': 'alpha\n', 'b.txt': 'bravo\n', 'dir/c.txt': 'charlie\n', 'sp ace.txt': 'space\n',
     'gl*ob[1].txt': 'glob\n', 'nön-ascii 漢字.txt': 'umlaut\n', 'exec.sh': { data: '#!/bin/sh\n', mode: 0o755 }, 'crlf.txt': 'one\r\ntwo\r\n',
-    '.gitignore': '*.log\n', link: { link: 'a.txt' }, 'ignored.log': 'skip\n' }),
+    '.gitignore': '*.log\n', link: { link: 'a.txt' }, 'ignored.log': 'skip\n', ...CROWDED_PAGE }),
   drive: async (rt, fx, { stage }) => {
     const directory = path.join(stage, 'p'), id = (callID, messageID, extra = {}) => ({ directory, sessionID: 's1', messageID, callID, ...extra });
     await rt.call('registerSession', { directory, sessionID: 's1', userMessageID: 'u1' });

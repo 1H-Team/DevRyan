@@ -12,7 +12,8 @@
 //   git-objects    every object of each store repository (loose or packed), by masked content
 //   git-refs       every ref of each store repository, by name and masked target
 //   git-fsck       `git fsck --strict` of each store repository: exit code and report equal in both runs
-//   storage-files  every file under the store outside Git's objects and refs (stat-cache pages, diff cache, records, locks)
+//   storage-files  every file under the store outside Git's objects and refs (stat-cache pages, diff cache, records, locks),
+//                  and the order each repository's stat-cache pages were last written in (their mtimes, pairs tied in either run left out)
 //   project-files  every file under each project (type, mode, bytes)
 //   ref-moves      each repository's ordered ref moves from the git shim (ref, deletion, exit code, masked target)
 //   lock-oracle    every move made while locks/<key>.lock names the moving process
@@ -55,6 +56,7 @@ const asText = (data) => {
 };
 
 // ------------------------------------------------------------ snapshot
+const STAT_CACHE_PAGE = /^store\/[0-9a-f]{64}\/stat-cache\/[0-9a-f]{2}\.json$/;
 async function walk(root, relative, entries, { skip }) {
   const absolute = path.join(root, relative);
   let stat;
@@ -69,7 +71,9 @@ async function walk(root, relative, entries, { skip }) {
   }
   if (!stat.isFile()) { entries.set(relative, { type: 'other', mode }); return; }
   const data = await fs.readFile(absolute);
-  entries.set(relative, { type: 'file', mode, size: data.length, sha256: digest(data), ...(data.length <= 1024 * 1024 ? { text: asText(data) } : {}) });
+  // A stat-cache page's last write: the cache flushes its pages in its map's order.
+  const written = STAT_CACHE_PAGE.test(relative) ? (await fs.lstat(absolute, { bigint: true })).mtimeNs : undefined;
+  entries.set(relative, { type: 'file', mode, size: data.length, sha256: digest(data), ...(data.length <= 1024 * 1024 ? { text: asText(data) } : {}), ...(written === undefined ? {} : { written }) });
 }
 
 /** Every object of a repository by masked digest (`<type>:<sha256>`), recursively for trees. */
@@ -241,6 +245,36 @@ export function compareRuns({ a, b, logs, differences, crashed = false }) {
     for (const relative of snapshot.files.keys()) {
       if (crashed && crashTemporary(relative) !== relative) continue;
       if (TEMPORARY.test(relative) || relative.startsWith('tmp/')) differences.add('temporaries', relative, `left in the ${label} run`);
+    }
+  }
+  // The order of the stat-cache pages' last writes, per repository: every pair of pages both runs left,
+  // whose mtimes differ in both, ordered the same way.
+  const pagesOf = (files) => {
+    const byRepository = new Map();
+    for (const [relative, entry] of files) {
+      if (entry.written === undefined) continue;
+      const repository = relative.split('/')[1];
+      byRepository.set(repository, [...(byRepository.get(repository) ?? []), [relative, entry.written]]);
+    }
+    return byRepository;
+  };
+  const pagesA = pagesOf(a.files), pagesB = pagesOf(b.files);
+  for (const [repository, pages] of pagesA) {
+    const second = new Map(pagesB.get(repository) ?? []);
+    const shared = pages.filter(([relative]) => second.has(relative));
+    const sign = (p, q) => (p < q ? -1 : p > q ? 1 : 0);
+    let crossed = null;
+    for (let i = 0; i < shared.length && !crossed; i += 1) {
+      for (let j = i + 1; j < shared.length; j += 1) {
+        const first = sign(shared[i][1], shared[j][1]), other = sign(second.get(shared[i][0]), second.get(shared[j][0]));
+        if (first && other && first !== other) { crossed = [shared[i][0], shared[j][0], first < 0 ? 'before' : 'after']; break; }
+      }
+    }
+    if (crossed) {
+      const order = (entries) => [...entries].sort((p, q) => sign(p[1], q[1])).map(([relative]) => path.basename(relative));
+      differences.add('storage-files', `${STORE}/${repository}/stat-cache (write order)`, { pages: crossed.slice(0, 2).map((relative) => path.basename(relative)),
+        first: `written ${crossed[2]}`, second: `written ${crossed[2] === 'before' ? 'after' : 'before'}`,
+        orderFirst: order(shared), orderSecond: order(shared.map(([relative]) => [relative, second.get(relative)])) });
     }
   }
   for (const name of new Set([...a.repositories.keys(), ...b.repositories.keys()])) {
