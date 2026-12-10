@@ -1282,6 +1282,21 @@ yet.
   carry such a transaction into a new bundle: a prepared transaction refuses
   migration (`migration_revert_pending`), so it is met where the code changes
   in place (a development or source checkout).
+- **The session change runtime's receipts** (X2d-0, 2026-12-10). A receipt's
+  patches are ordered by file in code units too (`session-changes-receipts.js`
+  `byFile`: the new list, and the stored list it is compared with on a
+  re-delivery); before, both called `localeCompare`. The order reaches stored
+  data only inside the operation's `receiptFingerprint` (each patch record is
+  its own key). Nothing stored is rewritten, so every stored fingerprint,
+  summary revision, segment key and restore proof stays; a record is
+  fingerprinted in the new order only when a delivery changes it (its
+  completion, evidence, trees or publication sequence), which moves its
+  summary's revision in either order. What it removes: names that the locale
+  calls equal (a precomposed and a decomposed `é`) kept their input order, so
+  a valid re-delivery in another order could be recorded as a permanent
+  `receipt_conflict`; and two servers with different default locales
+  fingerprinted one receipt differently
+  (`lib/session-changes-receipts.order.test.js`).
 
 ### The codecs in the crate (`tree`, `keys`, `text`, `paths`)
 
