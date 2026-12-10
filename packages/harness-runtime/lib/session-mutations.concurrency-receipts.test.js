@@ -232,7 +232,7 @@ test('lock-free reads fail closed when a materialization needs recovery', async 
 });
 
 test('admission reads never queue behind an intent this process is applying, and answer from before it', async () => {
-  const queued = (promise) => Promise.race([promise, new Promise((resolve) => setTimeout(() => resolve('queued'), 5_000))]);
+  const queued = (promise, ms = 5_000) => Promise.race([promise, new Promise((resolve) => setTimeout(() => resolve('queued'), ms))]);
   const timings = [], foreign = [];
   let probe = null, f;
   const observed = [];
@@ -243,12 +243,19 @@ test('admission reads never queue behind an intent this process is applying, and
     if (probe.reverting) return;
     observed.push(await queued(f.runtime.assertAdmission({ directory: f.directory, sessionID: 'owner' })));
     probe.other = probe.restarted.nativeAdmissionState({ directory: f.directory, sessionID: 'owner' });
+    // Give the other process's read time to find the intent still committed:
+    // it queues on the lock this owner holds, so this resolves 'queued'.
+    expect(await queued(probe.other, 1_000)).toBe('queued');
   } });
   await f.write('x', 'old');
   const owner = await f.begin('owner', 'p0', 'c0');
   await fs.writeFile(path.join(owner.viewDirectory, 'x'), 'new');
   // Another process knows nothing of this owner's intent: it still falls back.
   probe = { restarted: createLedger({ directory: f.storage, onLockTiming: (timing) => foreign.push(timing) }) };
+  // Its devryan-ledger is started now, so starting it cannot delay the read
+  // below until after the owner has finished (seen on a hosted runner).
+  await probe.restarted.nativeAdmissionState({ directory: f.directory, sessionID: 'owner' });
+  foreign.length = 0;
   await f.finish(owner);
   expect(observed).toEqual([expect.objectContaining({ held: false, reverting: false }), { admitted: true }]);
   // A revert's intent clears the session's pending mark; until it is applied,
