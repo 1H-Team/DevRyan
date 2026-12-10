@@ -72,15 +72,29 @@ fn visit(
 
 /// `decodeWireValue(value, { toFunction })` (the worker never decodes streams).
 pub fn decode_wire_value(value: &W, to_function: Option<&dyn Fn(&W) -> W>) -> W {
+    decode_wire_input(value, to_function, None)
+}
+
+/// `decodeWireValue(value, { toFunction, toStream })`: also an input stream
+/// (`{"__devryanStream":n}` in a change call's input or in an item one of its
+/// input streams yields, protocol 2) becomes `to_stream(n)`.
+pub fn decode_wire_input(
+    value: &W,
+    to_function: Option<&dyn Fn(&W) -> W>,
+    to_stream: Option<&dyn Fn(&W) -> W>,
+) -> W {
     match value {
         W::Array(items) => W::Array(
             items
                 .iter()
-                .map(|item| decode_wire_value(item, to_function))
+                .map(|item| decode_wire_input(item, to_function, to_stream))
                 .collect(),
         ),
         W::Object(object) => {
             if let (Some(id @ W::Number(_)), Some(make)) = (object.get(FUNCTION), to_function) {
+                return make(id);
+            }
+            if let (Some(id @ W::Number(_)), Some(make)) = (object.get(STREAM), to_stream) {
                 return make(id);
             }
             if matches!(object.get(ERROR), Some(W::Bool(true))) {
@@ -88,7 +102,10 @@ pub fn decode_wire_value(value: &W, to_function: Option<&dyn Fn(&W) -> W>) -> W 
             }
             let mut out = Obj::new();
             for (key, entry) in object.iter() {
-                out.set(key.clone(), decode_wire_value(entry, to_function));
+                out.set(
+                    key.clone(),
+                    decode_wire_input(entry, to_function, to_stream),
+                );
             }
             W::Object(out)
         }

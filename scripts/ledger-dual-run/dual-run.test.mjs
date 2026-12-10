@@ -55,6 +55,9 @@ test('a generation whose ready message is missing on either side is a protocol d
     return differences.list.filter((difference) => difference.category === 'protocol' && /ready\.methods/.test(JSON.stringify(difference.detail)));
   };
   assert.equal(compare([ready], [ready]).length, 0);
+  // Protocol 2 lists the change service's names after the runtime's: not the ledger's methods (X2d-2).
+  assert.equal(compare([ready], [{ dir: 'w2h', message: { type: 'ready', protocol: 2, methods: ['drain', 'changes.open', 'changes.diff'] } }]).length, 0);
+  assert.equal(compare([ready], [{ dir: 'w2h', message: { type: 'ready', protocol: 2, methods: ['changes.open'] } }]).length, 1);
   assert.equal(compare([], [ready]).length, 1);
   assert.equal(compare([ready], []).length, 1);
 });

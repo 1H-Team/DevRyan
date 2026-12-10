@@ -1,8 +1,12 @@
 #!/usr/bin/env node
-// Writes the method list of the native ledger's `ready` message
+// Writes the method lists of the native ledger's `ready` message
 // (packages/harness-runtime/native/ledger/ledger-native/src/methods.rs) from
-// the product itself: every function key of the runtime the ledger worker
-// builds, in the worker's order. Constructing the runtime touches no file.
+// the references themselves: every function key of the runtime the ledger
+// worker builds, in the worker's order, then (protocol 2) the change
+// service's: `changes.open` and each method of the change runtime under the
+// `changes.` prefix, sorted (the change reference, CHANGES_REFERENCE_COMMIT;
+// the order of the dual run's change arm, changes-process.mjs).
+// Constructing either runtime touches no file.
 //
 //   node scripts/ledger-native/generate-methods.mjs           rewrite the file
 //   node scripts/ledger-native/generate-methods.mjs --check   fail when it is stale
@@ -11,10 +15,12 @@ import os from 'node:os';
 import path from 'node:path';
 import process from 'node:process';
 import { fileURLToPath } from 'node:url';
-import { referenceModule } from './ledger-reference.mjs';
+import { pathToFileURL } from 'node:url';
+import { changesReferenceLib, referenceModule } from './ledger-reference.mjs';
 
 // The JavaScript this arm runs: the frozen ledger reference's (ledger-reference.mjs), never the working tree's.
 const { createSessionMutationRuntime } = await referenceModule('session-mutations.js');
+const { createSessionChangeRuntime } = await import(pathToFileURL(path.join(changesReferenceLib(), 'session-changes.js')).href);
 
 const repositoryRoot = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '../..');
 export const METHODS_FILE = 'packages/harness-runtime/native/ledger/ledger-native/src/methods.rs';
@@ -26,9 +32,15 @@ export function productMethods() {
   return Object.keys(runtime).filter((name) => typeof runtime[name] === 'function');
 }
 
-/** The generated Rust source for a method list. */
-export function methodsSource(methods = productMethods()) {
-  const rows = methods.map((name) => `    ${JSON.stringify(name)},`).join('\n');
+/** The change service's methods as `ready` lists them after the runtime's. */
+export function changeMethods() {
+  const runtime = createSessionChangeRuntime({ directory: path.join(os.tmpdir(), 'devryan-ledger-methods-unused') });
+  return ['changes.open', ...Object.keys(runtime).filter((name) => typeof runtime[name] === 'function').sort().map((name) => `changes.${name}`)];
+}
+
+/** The generated Rust source for the method lists. */
+export function methodsSource(methods = productMethods(), changes = changeMethods()) {
+  const rows = (list) => list.map((name) => `    ${JSON.stringify(name)},`).join('\n');
   return `//! Every method of the product's ledger runtime, in the order the worker's
 //! \`ready\` lists them. Generated from the product by
 //! \`node scripts/ledger-native/generate-methods.mjs\`; the build script's
@@ -36,7 +48,13 @@ export function methodsSource(methods = productMethods()) {
 #![forbid(unsafe_code)]
 
 pub const METHODS: &[&str] = &[
-${rows}
+${rows(methods)}
+];
+
+/// The change service's methods (protocol 2): \`changes.open\`, then each
+/// method of the change reference's runtime under the \`changes.\` prefix.
+pub const CHANGE_METHODS: &[&str] = &[
+${rows(changes)}
 ];
 `;
 }

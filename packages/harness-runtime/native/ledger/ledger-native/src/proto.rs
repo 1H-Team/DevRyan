@@ -1,12 +1,26 @@
 //! The stdio protocol of the ledger worker (`session-mutation-worker.js`;
-//! research file 28, section 2), message for message.
+//! research file 28, section 2), message for message, at protocol 2: the
+//! same process also serves the session change service (`changes`; design
+//! file 36, section 2).
 //!
-//! Host to ledger: `init` first (`protocol`, when present, must be 1), then
+//! Host to ledger: `init` first (`protocol`, when present, must be 2), then
 //! `call {id, method, input, context}`, `abort {id, reason}`,
 //! `callback-result {id, failed, value|error}`, `callback-progress {id,
-//! waiting}`, `pull {stream}` and `stream-return {stream}`. Ledger to host: `ready {methods, protocol,
-//! build}` first, then `result`, `report`, `progress`, `observe`,
-//! `callback` and `chunk`, in the worker's shapes and key order.
+//! waiting}`, `pull {stream}`, `stream-return {stream}` and
+//! `input-chunk {stream, value|done|error}`. Ledger to host: `ready
+//! {methods, protocol, build}` first, then `result`, `report`, `progress`,
+//! `observe`, `callback`, `chunk`, `input-pull {call, stream}` and
+//! `input-return {stream}`, in the worker's shapes and key order.
+//!
+//! Protocol 2 (plan package X2d-2) adds the change service beside the
+//! mutation runtime: `ready.methods` lists the runtime's methods, then
+//! `changes.open` and each `changes.<method>` (`methods::CHANGE_METHODS`); a
+//! change call is routed to `changes::ChangeService`, its observers are host
+//! callbacks named `changes.<name>`, and an async iterable in its input
+//! (`{"__devryanStream":n}`) is an input stream pulled from the host with
+//! `input-pull`, answered by `input-chunk` (an item is decoded as a call
+//! input of the same call); `input-return` tells the host the service
+//! stopped reading it. A mutation call's input decodes as before.
 //!
 //! Each message is handled in arrival order. A call starts at once as its
 //! own task (no queue, no cap, no delay) and runs in place up to its first
@@ -14,15 +28,14 @@
 //! written in emission order, before its `result`. A message of an unknown
 //! type is ignored (one line on stderr per type).
 //!
-//! `callback-progress` (package X2b-fix) is the one message the worker never
+//! `callback-progress` (package X2b-fix) is a message the worker never
 //! had: progress a host callback reports (`executionProgress()` or an I/O
 //! slot wait in its context, `withForwardedProgress` of
 //! execution-admission.js) moves the meter of the ledger context that
 //! called back, as it moves the holder's meter when the ledger runs inline,
-//! and every remote call that follows that meter forwards it at once. It is
-//! additive within protocol 1: the host only speaks to the build its
-//! provenance names, and a host that never sends it gets the worker's
-//! behaviour. The test-hooks build alone also writes `fs-fault` and reads
+//! and every remote call that follows that meter forwards it at once. A
+//! host that never sends it gets the worker's behaviour. The test-hooks
+//! build alone also writes `fs-fault` and reads
 //! `fs-fault-result` (the fault seams of `seams.rs`, asked only when the
 //! host's test-only `fsFaults` option names calls). Messages are written to
 //! an unbounded queue drained by the writer thread, so no call waits on a
@@ -35,6 +48,7 @@ use std::rc::Rc;
 
 use ledger_core::js::JsStr;
 
+use crate::changes::{ChangeService, is_change_method};
 use crate::codec::encode_line;
 use crate::ctx::{
     Ctx, Meter, Outcome, Remote, Step, execution_progress_meter, forward_remote_progress,
@@ -44,9 +58,11 @@ use crate::js::{self, Promise, Resolution, Resolvers, async_fn};
 use crate::runtime::{Factory, Observers, Runtime, Scope};
 use crate::signal::Controller;
 use crate::stall::{OnStall, StallClock, on_host_stall};
+use crate::value::IterStep;
 use crate::value::{Func, Key, Obj, Stream, W, code_error, to_number, truthy};
 use crate::wire::{
-    decode_wire_error, decode_wire_value, encode_wire_error, encode_wire_value, spread_arguments,
+    decode_wire_error, decode_wire_input, decode_wire_value, encode_wire_error, encode_wire_value,
+    spread_arguments,
 };
 use crate::{PROTOCOL, Report, WPromise};
 
@@ -80,6 +96,8 @@ struct State {
     /// whether it is waiting on an I/O slot now.
     callback_meters: HashMap<Key, (Meter, bool)>,
     streams: HashMap<Key, Rc<dyn Stream>>,
+    /// The pending `input-pull` of each input stream, and its call.
+    input_pulls: HashMap<Key, (Resolvers<IterStep, W>, W)>,
     calls: HashMap<Key, Controller>,
     ignored: HashSet<String>,
 }
@@ -90,6 +108,7 @@ pub struct Process {
     observers: HashSet<&'static str>,
     state: RefCell<State>,
     runtime: RefCell<Option<Rc<dyn Runtime>>>,
+    changes: RefCell<Option<Rc<ChangeService>>>,
     methods: RefCell<HashSet<JsStr>>,
 }
 
@@ -221,6 +240,7 @@ impl Process {
                 forward_remote_progress();
             }
             "pull" => self.on_pull(message.get("stream")),
+            "input-chunk" => self.on_input_chunk(&message),
             "stream-return" => {
                 let stream = message.get("stream");
                 let iterator =
@@ -304,19 +324,37 @@ impl Process {
                 Some(process) => process.host_function(call_id.clone(), fn_id.clone()),
                 None => W::Undefined,
             };
-            let input = decode_wire_value(&input, Some(&to_function));
+            let change = is_change_method(&method);
+            let input = if change {
+                // A change call's async iterables are input streams the host is asked for.
+                let weak = Rc::downgrade(&process);
+                let call_id = id.clone();
+                let to_stream = move |stream: &W| InputStream::make(&weak, &call_id, stream);
+                decode_wire_input(&input, Some(&to_function), Some(&to_stream))
+            } else {
+                decode_wire_value(&input, Some(&to_function))
+            };
             let runtime = process
                 .runtime
                 .borrow()
                 .clone()
                 .expect("a runtime after init");
+            let changes = process
+                .changes
+                .borrow()
+                .clone()
+                .expect("a change service after init");
             let scope = Scope { cause: id.clone() };
             // `() => activeCall.run(id, () => runtime[method](...input))`.
             let call = id.clone();
             let action: crate::ctx::Action = Box::new(move |ctx| {
                 ACTIVE_CALL.run(call, || {
                     let args = spread_arguments(&input)?;
-                    runtime.call(&method, args, ctx, scope)
+                    if change {
+                        changes.call(&method, args, ctx, scope)
+                    } else {
+                        runtime.call(&method, args, ctx, scope)
+                    }
                 })
             });
             let report: Report = {
@@ -374,6 +412,47 @@ impl Process {
             let _ = process.post(W::Object(result));
             process.state.borrow_mut().calls.remove(&key);
             Ok(Resolution::Value(()))
+        });
+    }
+
+    /// `input-chunk {stream, value | done | error}`: the host's answer to an
+    /// input stream's pull; a value is a call input of the stream's call
+    /// (its functions and streams that call's).
+    fn on_input_chunk(self: &Rc<Self>, message: &W) {
+        let stream = message.get("stream");
+        let pending =
+            Key::of(&stream).and_then(|key| self.state.borrow_mut().input_pulls.remove(&key));
+        let Some((resolvers, call)) = pending else {
+            return;
+        };
+        let error = message.get("error");
+        if !error.is_undefined() {
+            resolvers.reject(decode_wire_error(&error));
+            return;
+        }
+        if truthy(&message.get("done")) {
+            resolvers.fulfill(IterStep {
+                value: W::Undefined,
+                done: true,
+            });
+            return;
+        }
+        let value = message.get("value");
+        if value.has_unsupported() {
+            resolvers.reject(code_error("mutation_wire_type"));
+            return;
+        }
+        let weak = Rc::downgrade(self);
+        let (functions, streams) = (weak.clone(), weak);
+        let (function_call, stream_call) = (call.clone(), call);
+        let to_function = move |fn_id: &W| match functions.upgrade() {
+            Some(process) => process.host_function(function_call.clone(), fn_id.clone()),
+            None => W::Undefined,
+        };
+        let to_stream = move |id: &W| InputStream::make(&streams, &stream_call, id);
+        resolvers.fulfill(IterStep {
+            value: decode_wire_input(&value, Some(&to_function), Some(&to_stream)),
+            done: false,
         });
     }
 
@@ -483,6 +562,88 @@ fn steps_value(steps: &[(JsStr, Step)]) -> W {
     )
 }
 
+/// An input stream of a change call (protocol 2): each `next()` asks the
+/// host `input-pull {call, stream}` and takes its `input-chunk`; `return()`
+/// before the end tells it `input-return {stream}`.
+struct InputStream {
+    process: std::rc::Weak<Process>,
+    call: W,
+    stream: W,
+    done: std::cell::Cell<bool>,
+}
+
+impl InputStream {
+    fn make(process: &std::rc::Weak<Process>, call: &W, stream: &W) -> W {
+        W::Stream(Rc::new(InputStream {
+            process: process.clone(),
+            call: call.clone(),
+            stream: stream.clone(),
+            done: std::cell::Cell::new(false),
+        }))
+    }
+
+    fn ended() -> Promise<IterStep, W> {
+        Promise::resolve(Resolution::Value(IterStep {
+            value: W::Undefined,
+            done: true,
+        }))
+    }
+}
+
+impl Stream for InputStream {
+    fn next(self: Rc<Self>) -> Promise<IterStep, W> {
+        if self.done.get() {
+            return InputStream::ended();
+        }
+        let Some(process) = self.process.upgrade() else {
+            return Promise::reject(code_error("mutation_runtime_unavailable"));
+        };
+        let Some(key) = Key::of(&self.stream) else {
+            return Promise::reject(code_error("mutation_wire_type"));
+        };
+        let pulled = Promise::executor(|resolvers| {
+            process
+                .state
+                .borrow_mut()
+                .input_pulls
+                .insert(key, (resolvers, self.call.clone()));
+            process.post(W::object(vec![
+                ("type", W::string("input-pull")),
+                ("call", self.call.clone()),
+                ("stream", self.stream.clone()),
+            ]))
+        });
+        let (finished, failed) = (self.clone(), self);
+        pulled.then(
+            move |step: IterStep| {
+                if step.done {
+                    finished.done.set(true);
+                }
+                Ok(Resolution::Value(step))
+            },
+            move |reason| {
+                failed.done.set(true);
+                Err(reason)
+            },
+        )
+    }
+
+    fn finish(self: Rc<Self>) -> Promise<IterStep, W> {
+        if !self.done.replace(true)
+            && let Some(process) = self.process.upgrade()
+        {
+            if let Some(key) = Key::of(&self.stream) {
+                process.state.borrow_mut().input_pulls.remove(&key);
+            }
+            let _ = process.post(W::object(vec![
+                ("type", W::string("input-return")),
+                ("stream", self.stream.clone()),
+            ]));
+        }
+        InputStream::ended()
+    }
+}
+
 /// The observers a runtime sees: those the host has.
 struct HostObservers(std::rc::Weak<Process>);
 
@@ -560,8 +721,12 @@ pub fn start(init: &W, factory: Factory, out: Writer) -> Result<Rc<Process>, Ini
         observers,
         state: RefCell::new(State::default()),
         runtime: RefCell::new(None),
+        changes: RefCell::new(None),
         methods: RefCell::new(HashSet::new()),
     });
+    *process.changes.borrow_mut() = Some(ChangeService::new(Rc::new(HostObservers(
+        Rc::downgrade(&process),
+    ))));
     let runtime = factory(
         &worker_data,
         Rc::new(HostObservers(Rc::downgrade(&process))),
@@ -591,7 +756,13 @@ pub fn start(init: &W, factory: Factory, out: Writer) -> Result<Rc<Process>, Ini
         ]);
         let _ = process.observation("onDiagnostic", record, frame_cause());
     }));
-    let methods = runtime.methods();
+    // The mutation runtime's methods, then the change service's (protocol 2).
+    let mut methods = runtime.methods();
+    methods.extend(
+        crate::methods::CHANGE_METHODS
+            .iter()
+            .map(|name| JsStr::from(*name)),
+    );
     *process.methods.borrow_mut() = methods.iter().cloned().collect();
     *process.runtime.borrow_mut() = Some(runtime);
     let ready = W::object(vec![

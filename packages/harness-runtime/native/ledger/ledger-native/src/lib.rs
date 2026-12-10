@@ -8,7 +8,9 @@
 //!
 //! - `proto`: the stdio protocol of `session-mutation-worker.js` (calls,
 //!   aborts, callbacks, streams, reports, progress, observers), over
-//!   `codec` (the line codec) and `wire` (the wire markers).
+//!   `codec` (the line codec) and `wire` (the wire markers), at protocol 2:
+//!   `changes`, the session change service beside the mutation runtime
+//!   (`changes.open` and its methods; a stub of it with `test-hooks`).
 //! - `ctx`, `stall`, `iopool`: `execution-admission.js`,
 //!   `host-stall-clock.js` and `execution-io-pool.js` as the worker uses them.
 //! - `js`: JavaScript's jobs (promises, microtasks, ticks, async functions,
@@ -43,6 +45,7 @@ use std::rc::Rc;
 
 pub mod agen;
 pub mod atomic_file;
+pub mod changes;
 pub mod codec;
 pub mod ctx;
 pub mod durability;
@@ -100,5 +103,6 @@ pub type Report = Rc<dyn Fn(value::W)>;
 /// Whether this build has the test hooks (never a shipped build).
 pub const TEST_HOOKS: bool = cfg!(feature = "test-hooks");
 
-/// The wire protocol version of `init` and `ready`.
-pub const PROTOCOL: f64 = 1.0;
+/// The wire protocol version of `init` and `ready`: 2 since the change
+/// service shares the process (plan package X2d-2).
+pub const PROTOCOL: f64 = 2.0;

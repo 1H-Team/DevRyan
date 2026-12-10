@@ -9,6 +9,7 @@ import { chmodSync, copyFileSync, mkdirSync, mkdtempSync, rmSync, writeFileSync 
 import path from 'node:path';
 import { writeLedgerProvenance } from '../build-ledger-native.mjs';
 import { decodeLine, encodeLine, lineReader } from '../../packages/harness-runtime/lib/session-mutation-line.js';
+import { NATIVE_LEDGER_PROTOCOL } from '../../packages/harness-runtime/lib/native-ledger-owner.js';
 
 /** The `ready` message a ledger binary answers to `init` (it is killed right after). */
 export function probeReady(command, args = [], { timeoutMs = 60_000 } = {}) {
@@ -21,7 +22,7 @@ export function probeReady(command, args = [], { timeoutMs = 60_000 } = {}) {
     child.on('exit', (code, signal) => done(new Error(`${command} exited before ready (${code ?? signal})`)));
     child.stdin.on('error', () => {});
     child.stdout.on('data', lineReader((line) => { child.removeAllListeners('exit'); done(null, decodeLine(line)); }));
-    child.stdin.write(encodeLine({ type: 'init', protocol: 1, workerData: { directory: path.join(scratch, 'storage'), observers: {} } }));
+    child.stdin.write(encodeLine({ type: 'init', protocol: NATIVE_LEDGER_PROTOCOL, workerData: { directory: path.join(scratch, 'storage'), observers: {} } }));
   });
 }
 

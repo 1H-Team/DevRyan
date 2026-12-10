@@ -90,6 +90,11 @@ impl Env {
         })
     }
 
+    /// Sets register `name` (the change stub's `args`).
+    pub fn set_register(&self, name: &str, value: W) {
+        self.regs.borrow_mut().set(JsStr::from(name), value);
+    }
+
     fn store(&self, op: &W, value: W) {
         if let W::String(name) = op.get("as") {
             self.regs.borrow_mut().set(name, value);
@@ -195,6 +200,23 @@ pub fn value(template: &W, env: &Rc<Env>) -> Result<W, W> {
             _ => W::Undefined,
         },
         "regs" => W::Object(env.regs.borrow().clone()),
+        // The change stub: `args[index]`, then each key of `path`.
+        "arg" => {
+            let args = env.regs.borrow().get_js(&JsStr::from("args")).cloned();
+            let index = to_number(&field("index"));
+            let mut out = match args {
+                Some(W::Array(items)) if index >= 0.0 && index.fract() == 0.0 => {
+                    items.get(index as usize).cloned().unwrap_or(W::Undefined)
+                }
+                _ => W::Undefined,
+            };
+            if let W::Array(path) = field("path") {
+                for key in path {
+                    out = out.get(&to_js_string(&key).to_string_lossy());
+                }
+            }
+            out
+        }
         "fnarg" => env.function(&field("index")),
         other => return Err(ctx::type_error(&format!("unknown stub value {other}"))),
     })
@@ -596,6 +618,24 @@ pub fn run(env: Rc<Env>, ctx: Ctx, program: Vec<W>) -> Promise<Option<W>, W> {
                 "unhandled" => {
                     let _ = Promise::<W, W>::reject(value(&op.get("value"), &env)?);
                 }
+                // The change stub: reads an input stream (`drain`).
+                "drain" => {
+                    let W::Stream(stream) = value(&op.get("stream"), &env)? else {
+                        return Err(ctx::type_error("op.stream is not an async iterable"));
+                    };
+                    let limit = match op.get("limit") {
+                        W::Undefined => None,
+                        other => Some(to_number(&other).max(0.0) as usize),
+                    };
+                    let signal = if crate::value::truthy(&op.get("signal")) {
+                        ctx::execution_signal(&ctx)
+                    } else {
+                        None
+                    };
+                    let items =
+                        drain(stream, limit, crate::value::truthy(&op.get("deep")), signal).await?;
+                    env.store(&op, items);
+                }
                 "block" => std::thread::sleep(std::time::Duration::from_millis(
                     to_number(&op.get("ms")).max(0.0) as u64,
                 )),
@@ -623,6 +663,95 @@ pub fn run(env: Rc<Env>, ctx: Ctx, program: Vec<W>) -> Promise<Option<W>, W> {
             }
         }
         Ok(Resolution::Value(None))
+    })
+}
+
+type Drained = std::pin::Pin<Box<dyn std::future::Future<Output = Result<W, W>>>>;
+
+/// `for await (const item of stream)` collecting its items: at most
+/// `limit` of them (then `return()`), each item's own streams drained too
+/// when `deep`. With `signal`, an abort while it waits for an item returns
+/// the stream and throws the abort's reason.
+fn drain(
+    stream: Rc<dyn crate::value::Stream>,
+    limit: Option<usize>,
+    deep: bool,
+    signal: Option<crate::signal::Signal>,
+) -> Drained {
+    Box::pin(async move {
+        let mut items = Vec::new();
+        loop {
+            if limit.is_some_and(|limit| items.len() >= limit) {
+                stream.clone().finish().await?;
+                break;
+            }
+            let step = match &signal {
+                None => stream.clone().next().await?,
+                Some(signal) => {
+                    if signal.aborted() {
+                        let _ = stream.clone().finish().await;
+                        signal.throw_if_aborted()?;
+                    }
+                    let (raced, resolvers) = Promise::<crate::value::IterStep, W>::with_resolvers();
+                    let (fulfil, reject, abort) = (resolvers.clone(), resolvers.clone(), resolvers);
+                    let _ = stream.clone().next().then::<W>(
+                        move |step| {
+                            fulfil.fulfill(step);
+                            Ok(Resolution::Value(W::Undefined))
+                        },
+                        move |reason| {
+                            reject.reject(reason);
+                            Ok(Resolution::Value(W::Undefined))
+                        },
+                    );
+                    let listener = signal.add_listener(move |reason| abort.reject(reason.clone()));
+                    let step = raced.await;
+                    signal.remove_listener(listener);
+                    match step {
+                        Ok(step) => step,
+                        Err(reason) => {
+                            if signal.aborted() {
+                                let _ = stream.clone().finish().await;
+                            }
+                            return Err(reason);
+                        }
+                    }
+                }
+            };
+            if step.done {
+                break;
+            }
+            items.push(if deep {
+                drain_deep(step.value).await?
+            } else {
+                step.value
+            });
+        }
+        Ok(W::Array(items))
+    })
+}
+
+/// `value` with every stream in it drained (`drain`, deep).
+fn drain_deep(value: W) -> Drained {
+    Box::pin(async move {
+        Ok(match value {
+            W::Stream(stream) => drain(stream, None, true, None).await?,
+            W::Array(items) => {
+                let mut out = Vec::with_capacity(items.len());
+                for item in items {
+                    out.push(drain_deep(item).await?);
+                }
+                W::Array(out)
+            }
+            W::Object(object) => {
+                let mut out = Obj::new();
+                for (key, item) in object.iter() {
+                    out.set(key.clone(), drain_deep(item.clone()).await?);
+                }
+                W::Object(out)
+            }
+            other => other,
+        })
     })
 }
 
@@ -656,6 +785,48 @@ impl Runtime for StubRuntime {
             _ => UnportedRuntime.call(method, Vec::new(), ctx, scope),
         }
     }
+}
+
+thread_local! {
+    /// The change stub's gates and observers, kept across the calls of the
+    /// process (its one change service).
+    static CHANGE_GLOBAL: RefCell<Option<Rc<Global>>> = const { RefCell::new(None) };
+}
+
+/// The change service's stub (plan package X2d-2): `script[method]` of the
+/// options `changes.open` carried, run as a stub program with the call's
+/// arguments in register `args` (an async function's promise); a method
+/// the script does not name answers its arguments. Its observers are the
+/// host's change observers the open named (`emit` with
+/// `observer: 'changes.<name>'`).
+pub fn change_call(
+    method: &str,
+    options: &W,
+    args: Vec<W>,
+    ctx: Ctx,
+    scope: Scope,
+    observers: Rc<dyn Observers>,
+) -> Ret {
+    let script = options.get("script");
+    let program = crate::value::own_entries(&script)
+        .into_iter()
+        .find(|(key, _)| *key == method)
+        .map(|(_, program)| program);
+    let Some(W::Array(program)) = program else {
+        return Ok(Resolution::Value(W::Array(args)));
+    };
+    let global = CHANGE_GLOBAL.with(|global| {
+        global
+            .borrow_mut()
+            .get_or_insert_with(|| Global::new(Some(observers), None))
+            .clone()
+    });
+    let env = Env::new(Vec::new(), global, scope, W::Undefined);
+    env.set_register("args", W::Array(args));
+    Ok(Resolution::Promise(async_fn(async move {
+        let ran = run(env, ctx, program).await?;
+        Ok(Resolution::Value(ran.unwrap_or(W::Undefined)))
+    })))
 }
 
 /// The factory of a `test-hooks` build. It checks no option, as the

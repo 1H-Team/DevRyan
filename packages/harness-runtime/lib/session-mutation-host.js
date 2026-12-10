@@ -1,4 +1,4 @@
-import { createNativeSessionMutationHost, locateNativeLedger } from './session-mutation-native.js';
+import { SESSION_MUTATION_METHODS, createNativeSessionMutationHost, locateNativeLedger } from './session-mutation-native.js';
 
 // The session mutation runtime behind its host: the same methods, results and
 // errors as createSessionMutationRuntime, with ledger work out of the host's
@@ -35,16 +35,7 @@ import { createNativeSessionMutationHost, locateNativeLedger } from './session-m
 // JavaScript ledger, so `gitRunner` is refused (TypeError
 // `mutation_host_option_unsupported`) instead of being silently dropped;
 // tests reach Git through the test-hooks build or a PATH shim.
-export const SESSION_MUTATION_METHODS = Object.freeze(['projectDirectories', 'projectDirectory', 'assertAdmission', 'registerNativeSession',
-  'nativeAdmissionState', 'holdNativeAdmission', 'releaseNativeAdmission', 'recoverNativeTransientHolds', 'beginNativeRemoval',
-  'recoverNativeRemovalOwnership', 'abandonQuietNativeRemoval', 'nativeRetentionHolds', 'commitNativeRemoval', 'prepareNativeRemovalMembers',
-  'nativeRemoval', 'nativeRemovals', 'stageNativeRemovalMember', 'acknowledgeNativeRemoval', 'completeNativeRemoval', 'deferNativeContinuation',
-  'nativeContinuations', 'nativeShellContinuations', 'nativeExecutionContinuations', 'nativeTransactionHolds', 'acknowledgeNativeContinuation',
-  'bindNativeShellJob', 'nativeShellJob', 'bindNativeShellNotification', 'acknowledgeNativeShellCompletion', 'registerPrompt', 'reservePromptBoundary', 'pendingPromptBoundary', 'registerChild', 'prewarmView',
-  'reserve', 'prepare', 'warm', 'begin', 'admitDirect', 'finishDirect', 'claimLease', 'finish', 'cleanupLease', 'executionReceipt', 'aliasCalls',
-  'prepareRevert', 'prepareRedo', 'previewFileRestore', 'prepareFileRestore', 'settleRevert', 'leaseForCall', 'transaction', 'updateTransaction', 'pendingTransactions',
-  'capturedSessionState', 'restoreForeign', 'cancelLease', 'cancelUnstartedCall', 'activeLeases', 'pendingCleanup', 'executionOutcomes',
-  'viewFreshness', 'maintainLedger', 'drain']);
+export { SESSION_MUTATION_METHODS } from './session-mutation-native.js';
 
 const UNSUPPORTED_OPTIONS = Object.freeze(['gitRunner']);
 

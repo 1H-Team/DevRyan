@@ -9,7 +9,7 @@
 // sources build.
 //
 // Fresh means all of: the binary exists and is executable; its provenance
-// (devryan-ledger.json) is schema 1, protocol 1, of this platform and
+// (devryan-ledger.json) is schema 1, protocol 2 (NATIVE_LEDGER_PROTOCOL), of this platform and
 // architecture; the binary's size and SHA-256 equal the provenance; and the
 // provenance's build is `ledger+<sourceDigest>`, the SHA-256 over every path
 // and byte of the ledger workspace and the ledger-core crate (the digest the
@@ -44,6 +44,7 @@ import path from 'node:path';
 import process from 'node:process';
 import { fileURLToPath } from 'node:url';
 import { ledgerBuildEnvironment, sourceDigest } from './build-ledger-native.mjs';
+import { NATIVE_LEDGER_PROTOCOL } from '../packages/harness-runtime/lib/native-ledger-owner.js';
 import { PACKAGED_LEDGER } from './ledger-native/workspace.mjs';
 
 const repositoryRoot = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
@@ -57,7 +58,7 @@ export function packagedLedgerState(root = repositoryRoot, { platform = process.
   if (!stat.isFile() || (stat.mode & 0o111) === 0) return { fresh: false, reason: 'missing' };
   let provenance;
   try { provenance = JSON.parse(readFileSync(`${binary}.json`, 'utf8')); } catch { return { fresh: false, reason: 'provenance' }; }
-  if (provenance?.schemaVersion !== 1 || provenance.protocol !== 1 || typeof provenance.build !== 'string') return { fresh: false, reason: 'provenance' };
+  if (provenance?.schemaVersion !== 1 || provenance.protocol !== NATIVE_LEDGER_PROTOCOL || typeof provenance.build !== 'string') return { fresh: false, reason: 'provenance' };
   if (provenance.target !== `${platform}-${arch}`) return { fresh: false, reason: 'target' };
   const bytes = readFileSync(binary);
   if (bytes.length !== provenance.bytes || createHash('sha256').update(bytes).digest('hex') !== provenance.sha256) return { fresh: false, reason: 'hash' };

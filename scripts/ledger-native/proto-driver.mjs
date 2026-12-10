@@ -101,7 +101,12 @@ export function runTranscript(arm, transcript) {
 
 const DURATION_KEYS = new Set(['elapsedMs']);
 
-/** A message with what legitimately differs masked: stacks, durations, stall times. */
+/**
+ * A message with what legitimately differs masked: stacks, durations, stall
+ * times, and the change service's names in `ready` (protocol 2, plan
+ * package X2d-2: the frozen worker serves no change service; the
+ * differential asserts devryan-ledger lists them after the runtime's).
+ */
 export function normalizeMessage(message) {
   const visit = (value, key) => {
     if (Array.isArray(value)) return value.map((item) => visit(item));
@@ -118,7 +123,7 @@ export function normalizeMessage(message) {
     return out;
   };
   const normalized = visit(message);
-  if (normalized?.type === 'ready') return { type: 'ready', methods: normalized.methods };
+  if (normalized?.type === 'ready') return { type: 'ready', methods: Array.isArray(normalized.methods) ? normalized.methods.filter((name) => !String(name).startsWith('changes.')) : normalized.methods };
   if (normalized?.type === 'observe' && normalized.observer === 'onWorkerStall') {
     return { ...normalized, payload: Object.fromEntries(Object.keys(normalized.payload ?? {}).map((key) => [key, typeof normalized.payload[key]])) };
   }

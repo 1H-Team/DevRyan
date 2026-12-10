@@ -29,7 +29,8 @@ import { LEDGER_HOOKS_VARIABLE, LEDGER_PROBE_VARIABLE, LEDGER_VARIABLE, buildLed
 import { encodeLine } from '../ledger-dual-run/dual-run-codec.mjs';
 import { PORTED_METHODS } from '../ledger-dual-run/dual-run-segments.mjs';
 import { scratchParent } from '../qa/run-root.mjs';
-import { productMethods } from './generate-methods.mjs';
+import { changeMethods, productMethods } from './generate-methods.mjs';
+import { SESSION_CHANGE_METHODS } from '../../packages/harness-runtime/lib/session-change-native.js';
 import { normalizeMessage, progressPrecedesResults, runTranscript, shapeOf } from './proto-driver.mjs';
 import { PRODUCT_TRANSCRIPTS, STUB_TRANSCRIPTS, VIRTUAL_TRANSCRIPTS } from './proto-transcripts.mjs';
 import { referenceLib } from './ledger-reference.mjs';
@@ -124,10 +125,11 @@ describe('protocol conformance: the product worker with the stub runtime against
 describe('protocol conformance: the product worker with its runtime against the plain devryan-ledger', () => {
   for (const transcript of PRODUCT_TRANSCRIPTS) test(transcript.name, () => compare('product', transcript));
 
-  test('ready lists the product runtime\'s methods, then the native build\'s protocol and a ledger build identity', async () => {
+  test('ready lists the product runtime\'s methods, then the change service\'s, then the native build\'s protocol (2) and a ledger build identity', async () => {
     const run = await runTranscript(arms.product.rust(), { name: 'ready', steps: [], exit: 'eof' });
-    assert.deepEqual(run.raw[0].methods, productMethods());
-    assert.equal(run.raw[0].protocol, 1);
+    assert.deepEqual(run.raw[0].methods, [...productMethods(), ...changeMethods()]);
+    assert.deepEqual(changeMethods(), [...SESSION_CHANGE_METHODS], 'the host\'s change table names the reference runtime\'s methods');
+    assert.equal(run.raw[0].protocol, 2);
     assert.match(run.raw[0].build, /^ledger\+(?!hooks\+)/);
   });
 });
@@ -240,7 +242,8 @@ describe('what only the native process does', () => {
   });
 
   test('an init naming another protocol is refused before ready', async () => {
-    for (const protocol of [2, '1', 0]) {
+    // Protocol 1 too: a host from before the change service (X2d-2).
+    for (const protocol of [1, '2', 0, 3]) {
       const run = await rustOnly({ name: 'protocol', protocol, init: { directory: '/tmp/x' }, steps: [] }, 'plain');
       assert.deepEqual([run.exit.code, run.raw.length], [70, 0], `protocol ${JSON.stringify(protocol)}`);
     }

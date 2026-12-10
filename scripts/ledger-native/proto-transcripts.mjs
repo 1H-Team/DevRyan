@@ -666,7 +666,7 @@ export const PRODUCT_TRANSCRIPTS = [
     ],
     exit: 'eof',
   },
-  { name: 'init with protocol 1 is accepted', init: PRODUCT_INIT, protocol: 1, steps: [], exit: 'eof' },
+  { name: 'init with protocol 2 is accepted', init: PRODUCT_INIT, protocol: 2, steps: [], exit: 'eof' },
   { name: 'init without workerData is refused', init: { line: '{"type":"init"}\n' }, steps: [], exit: 'refused' },
   { name: 'init with a relative directory is refused', init: { directory: 'relative', observers: {} }, steps: [], exit: 'refused' },
   { name: 'init with a directory that is not a string is refused', init: { directory: 5 }, steps: [], exit: 'refused' },

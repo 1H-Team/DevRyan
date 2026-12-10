@@ -57,3 +57,17 @@ pub fn fs_fault(_op: &str, _path: &str) -> Option<crate::js::Promise<crate::node
 pub fn fs_fault_result(_kind: &str, _message: &W) -> bool {
     false
 }
+
+/// The change service's stub (`seams.rs`): the product build answers no
+/// change method.
+#[inline(always)]
+pub fn change_stub(
+    _method: &str,
+    _options: &W,
+    _args: Vec<W>,
+    _ctx: crate::ctx::Ctx,
+    _scope: crate::runtime::Scope,
+    _observers: std::rc::Rc<dyn crate::runtime::Observers>,
+) -> Option<crate::Ret> {
+    None
+}

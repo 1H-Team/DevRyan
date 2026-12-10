@@ -43,6 +43,7 @@ import path from 'node:path';
 import process from 'node:process';
 import { fileURLToPath } from 'node:url';
 import { CRATE_DIR as CORE_DIR, ancestorCargoConfigs, locateToolchain, readToolchainFile } from './build-ledger-core.mjs';
+import { NATIVE_LEDGER_PROTOCOL } from '../packages/harness-runtime/lib/native-ledger-owner.js';
 import { keepArtifactsRequested, scratchParent } from './qa/run-root.mjs';
 import { readIsolationMarker } from './test-isolation-check.mjs';
 import { checkLicences } from './ledger-native/licences.mjs';
@@ -110,7 +111,7 @@ export function sourceDigest(root = repositoryRoot) {
  * The provenance the host checks before it starts a ledger binary
  * (session-mutation-native.js): written to `<binary>.json` beside it.
  */
-export function ledgerProvenance(binary, { build, protocol = 1, ...extra }) {
+export function ledgerProvenance(binary, { build, protocol = NATIVE_LEDGER_PROTOCOL, ...extra }) {
   const bytes = readFileSync(binary);
   return { schemaVersion: 1, binary: path.basename(binary), sha256: createHash('sha256').update(bytes).digest('hex'), bytes: bytes.length, protocol, build, ...extra };
 }

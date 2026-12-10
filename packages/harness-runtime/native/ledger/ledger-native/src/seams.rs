@@ -262,3 +262,18 @@ pub fn fs_fault_result(kind: &str, message: &W) -> bool {
     });
     true
 }
+
+/// The change service's stub: each method answered from the script of
+/// `changes.open` (`stub::change_call`).
+pub fn change_stub(
+    method: &str,
+    options: &W,
+    args: Vec<W>,
+    ctx: crate::ctx::Ctx,
+    scope: crate::runtime::Scope,
+    observers: std::rc::Rc<dyn crate::runtime::Observers>,
+) -> Option<crate::Ret> {
+    Some(crate::stub::change_call(
+        method, options, args, ctx, scope, observers,
+    ))
+}

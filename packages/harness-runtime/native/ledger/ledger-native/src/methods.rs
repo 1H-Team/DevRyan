@@ -70,3 +70,28 @@ pub const METHODS: &[&str] = &[
     "maintainLedger",
     "drain",
 ];
+
+/// The change service's methods (protocol 2): `changes.open`, then each
+/// method of the change reference's runtime under the `changes.` prefix.
+pub const CHANGE_METHODS: &[&str] = &[
+    "changes.open",
+    "changes.begin",
+    "changes.deleteSession",
+    "changes.diff",
+    "changes.drain",
+    "changes.findCall",
+    "changes.finish",
+    "changes.historyState",
+    "changes.importHistorical",
+    "changes.observe",
+    "changes.previewRestore",
+    "changes.recordExecution",
+    "changes.recordReceipt",
+    "changes.recordReceipts",
+    "changes.registerSession",
+    "changes.restore",
+    "changes.settleHistoricalCall",
+    "changes.summarize",
+    "changes.summaryPage",
+    "changes.unresolvedHistory",
+];

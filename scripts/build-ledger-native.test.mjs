@@ -13,7 +13,9 @@ import { after, describe, test } from 'node:test';
 import { fileURLToPath } from 'node:url';
 
 import { LEDGER_BUILD_ARGS, LEDGER_HOOKS_BUILD_ARGS, LINUX_LINT_COMMANDS, LINUX_LINT_TARGET, PROBE_BUILD_ARGS, VERIFY_COMMANDS, WORKSPACE_DIR, WORKSPACE_FILE_RULES, cargoEnvironment, linuxLintPlan, treeFiles } from './ledger-native/workspace.mjs';
-import { methodsSource, trackedSource } from './ledger-native/generate-methods.mjs';
+import { changeMethods, methodsSource, productMethods, trackedSource } from './ledger-native/generate-methods.mjs';
+import { SESSION_CHANGE_METHODS } from '../packages/harness-runtime/lib/session-change-native.js';
+import { NATIVE_LEDGER_METHODS } from '../packages/harness-runtime/lib/session-mutation-native.js';
 import { ALLOWED_LICENCE_EXPRESSIONS, checkLicences } from './ledger-native/licences.mjs';
 import { NOT_RESTATED as CTX_NOT_RESTATED, SCENARIOS as CTX_SCENARIOS } from './ledger-native/ctx-scenarios.mjs';
 import { scratchParent } from './qa/run-root.mjs';
@@ -161,8 +163,11 @@ describe('native ledger workspace contract', () => {
     for (const module of ['stub', 'virtual_host']) assert.match(read('ledger-native/src/lib.rs'), new RegExp(`#\\[cfg\\(feature = "test-hooks"\\)\\]\\npub mod ${module};`));
   });
 
-  test('ready lists the product runtime\'s methods: the generated list is current', () => {
+  test('ready lists the product runtime\'s methods, then the change service\'s: the generated list is current', () => {
     assert.equal(trackedSource(repositoryRoot), methodsSource(), 'regenerate it with: node scripts/ledger-native/generate-methods.mjs');
+    // Protocol 2 (X2d-2): the host's change table names the change reference's runtime, and the handshake requires both lists.
+    assert.deepEqual([...SESSION_CHANGE_METHODS], changeMethods());
+    assert.deepEqual([...NATIVE_LEDGER_METHODS], [...productMethods(), ...changeMethods()]);
   });
 
   test('the context scenarios restate or list every test of the modules they mirror', () => {

@@ -1701,11 +1701,14 @@ sources) is excluded from packaging (above).
   with the line codec of `scripts/ledger-dual-run/dual-run-codec.mjs`
   and the markers of `lib/session-mutation-wire.js` (`src/codec.rs`,
   `src/wire.rs`, `src/proto.rs`). The first message is
-  `init {protocol?, workerData}`; a `protocol` other than 1 is refused. It
-  answers `ready {methods, protocol: 1, build}`, where `methods` is the
-  product runtime's method list (`src/methods.rs`, generated from the
-  product by `scripts/ledger-native/generate-methods.mjs` and checked by the
-  build script's contract test) and `build` is `ledger+<source digest>`
+  `init {protocol?, workerData}`; a `protocol` other than 2 is refused (1
+  too: a host from before the change service). It answers
+  `ready {methods, protocol: 2, build}`, where `methods` is the product
+  runtime's method list, then the change service's (`changes.open` and the
+  19 `changes.<method>` names of the change reference's runtime; both in
+  `src/methods.rs`, generated from the references by
+  `scripts/ledger-native/generate-methods.mjs` and checked by the build
+  script's contract test), and `build` is `ledger+<source digest>`
   (`ledger+hooks+<source digest>` for a test-hooks build, which the host
   refuses unless a test named the binary; before L3i it said `unported+`). A test-hooks build serves the protocol tests'
   stub runtime, or the ledger when started with `--runtime=ledger`; only
@@ -1728,7 +1731,7 @@ sources) is excluded from packaging (above).
   cap, throttle or delay. Inputs, callbacks (`callback`, `callback-result`,
   and `callback-progress {id, waiting}`, which the worker never had: an
   observer callback's progress moves the meter of the context that called
-  back, and every remote call that follows it forwards at once; additive
+  back, and every remote call that follows it forwards at once; added
   within protocol 1, because a host only speaks to the build its provenance
   names),
   observers (`observe`, observer callbacks with their cause), aborts, result
@@ -1737,6 +1740,30 @@ sources) is excluded from packaging (above).
   no `stack` (the host keeps its own). Tags for `Map`, `Set`, `Date` and
   `BigInt` are refused with `mutation_wire_type`; the JavaScript would take
   them, and no recording ever saw one.
+- **The change service** (protocol 2, plan package X2d-2; `src/changes.rs`,
+  design file 36 §2). A call named `changes.<method>` goes to the change
+  service, not the runtime. `changes.open {directory, maintenanceEvery?,
+  maintenanceLooseObjects?, maxRevisions?, observers}` comes first on each
+  process (idempotent; a `directory` that is not a string is refused with
+  `invalid_change_directory`, 400); any other change call before it is
+  refused with `session_changes_unavailable` (503). Its observers are host
+  callbacks `callback {target: {observer: 'changes.<name>', cause}}` for
+  the names `observers` flags (`onDiagnostic`, `onChange`, `previewOwned`,
+  `restoreOwned`). An async iterable in a change call's input
+  (`{"__devryanStream": n}`) is an input stream: the process asks for each
+  item with `input-pull {call, stream}`, the host answers `input-chunk
+  {stream, value | done | error}` (an item decodes as a call input of the
+  same call, so a nested byte stream is another input stream; chunk
+  boundaries are the producer's), and `input-return {stream}` tells the
+  host the process stopped reading it early or was aborted (the host calls
+  the producer's `return()`). No change method is ported: the product
+  build fails each with `session_changes_unavailable` caused by
+  `change_method_unimplemented`; the test-hooks build answers each from the
+  `script` its `changes.open` carried (`script.<method>`, a stub program run
+  by `stub::change_call` with the arguments in register `args`, which may
+  `drain` an input stream with a `limit` or the call's abort `signal`; a
+  method the script does not name answers its arguments). The JavaScript
+  change runtime still serves the product (`createSessionChangeHost`).
 - **Execution context** (`src/ctx.rs`, `src/stall.rs`, `src/iopool.rs`):
   `runInRemoteExecutionContext` and what the ledger calls of
   `lib/execution-admission.js` (deadline, cancellation, reports, the meter
@@ -3246,7 +3273,35 @@ receipts, by the same rule (`ledger-native/src/natives.rs`, a child of
 Plan packages L3i and X2b (research file 28, sections 1.2, 1.3, 2 and 9;
 plan section 0c): the host of `lib/session-mutation-host.js` runs the ledger in the native process
 `devryan-ledger` (`lib/session-mutation-native.js`, line codec
-`lib/session-mutation-line.js`). There is no switch, no worker and no
+`lib/session-mutation-line.js`).
+
+- **The process owner and its services** (plan package X2d-2, design file
+  36 §2). `lib/native-ledger-owner.js` owns the process: the location and
+  eligibility, the start and handshake, the crash-loop window, fatal
+  failures, `ref`/`unref`, closing, and the routing of `result`, `report`,
+  `progress`, `chunk`, `callback`, `callback-progress`, the input streams
+  and the test-only fault messages. A service table attaches to it
+  (`owner.attach({name, unavailable, observers, journal, workerData, ...})`)
+  and keeps its method names and an `invoke`: `lib/session-mutation-native.js`
+  the mutation runtime's 64 (`SESSION_MUTATION_METHODS`, re-exported by
+  the host), `lib/session-change-native.js` the change service's
+  (`createNativeSessionChangeService(options, {owner})`, `changes.open`
+  sent first on each process and again after a restart; not used by the
+  product yet). The handshake requires both lists (`NATIVE_LEDGER_METHODS`).
+  A host given `ledgerOwner` (from `processNativeLedgerOwner()`, one owner
+  per host process, keyed by its pid; another binary is refused with
+  `ledger_owner_conflict`) shares that process; a host without one gets a
+  private owner, as before. Each service's `close()` releases its share:
+  its calls in flight fail, and the process ends after the last share is
+  released. Shared fate (decisions OD-1, OD-5): a fatal failure of the
+  owner, journaled once (through the first service with a journal), fails
+  every mutation call with `mutation_runtime_unavailable` and every change
+  call with `session_changes_unavailable`, both with the owner's one cause;
+  an exit fails both services' calls in flight (cause `worker_exit`), and
+  the next call of either restarts the process (and opens the change
+  service again). The mutation runtime's storage (`workerData`, from the
+  mutation host) is what starts the process: a change service alone cannot
+  start it. There is no switch, no worker and no
 fallback: L3i's opt-in switch, the worker host, its
 fallback, its crash-loop fallback, its collation sample check and the
 worker's lock-token release (b921be05) were deleted in X2b. Removing the
@@ -3289,13 +3344,16 @@ switch from `HARNESS_BEHAVIOUR_SWITCHES` changed every run fingerprint's
   `DEVRYAN_LEDGER_NATIVE_PATH` (test-only; the isolation guard strips it and
   its preload admits it only inside the private root); its provenance is
   `<path>.json`. The location is read once, when the host is created.
-- **Eligibility** (once per host, before its first spawn): macOS or Linux;
-  the file present and executable; its provenance valid, protocol 1, a
+- **Eligibility** (once per owner, before its first spawn): macOS or Linux;
+  the file present and executable; its provenance valid, protocol 2 (a
+  protocol 1 binary serves no change service and is refused,
+  `ledger_native_protocol`), a
   `ledger+` build (a `ledger+hooks+` build only from the test path); its
   size and SHA-256 equal to the provenance. Then the handshake:
-  `init {protocol: 1, workerData}` answered by
-  `ready {methods, protocol, build}` with protocol 1, the provenance's build
-  and every seam method, within 10 s (`nativeReadyTimeoutMs` tunes it for
+  `init {protocol: 2, workerData}` answered by
+  `ready {methods, protocol, build}` with protocol 2, the provenance's build
+  and every method of both services (a binary missing one `changes.*` name
+  is refused, `ledger_native_methods`), within 10 s (`nativeReadyTimeoutMs` tunes it for
   tests). Both ledgers order staged keys and restore rows by code unit
   (decision D25, X2a), so no default locale is refused.
 - **Fatal errors.** Any refusal above, a spawn error, an exit before
@@ -3347,7 +3405,7 @@ switch from `HARNESS_BEHAVIOUR_SWITCHES` changed every run fingerprint's
   what `statfs` reports, anything else lets it run. The host passes
   `DEVRYAN_LEDGER_FS_FAULTS` to the process, which writes `fs-fault {id,
   op, path}` before each such call and waits for `fs-fault-result {id,
-  error?, value?}` (X2b-fix; protocol 1 unchanged for every other build).
+  error?, value?}` (X2b-fix; the protocol unchanged for every other build).
   Only the test-hooks build has the seams (`seams.rs`; the product's
   `seams_off.rs` asks no one): with any other build the host fails
   fatally with `ledger_native_fs_faults` instead of running unfaulted.
@@ -3365,8 +3423,16 @@ switch from `HARNESS_BEHAVIOUR_SWITCHES` changed every run fingerprint's
   test-hooks build's `owner-lock:before`, `owner-lock:after` and
   `project-write:before` crash points, a dead process's lock reclaimed by
   another host, the crash-loop limit as a fatal error, a Danish default
-  locale, and no process left behind. `scripts/ledger-native/host-planted.mjs`
-  plants six transport bugs, each caught by its named test. The dual-run
+  locale, and no process left behind; and (X2d-2) the change service on
+  the shared process: a call before `changes.open` refused, the product
+  build's `change_method_unimplemented`, every host observer answered, the
+  process ended by the last share, one owner per host process, a fatal
+  failure and a crash loop shared by both services with one cause, an exit
+  with both services' calls in flight and the re-open after the restart,
+  and input streams pulled on demand, returned early, aborted and failed by
+  their producer. `scripts/ledger-native/host-planted.mjs` plants fifteen
+  transport bugs in a copy of the working tree's lib (six since L3i, nine
+  for X2d-2), each caught by its named test. The dual-run
   harness records through the JavaScript reference host
   (`scripts/ledger-dual-run/reference-host.mjs`) and, with
   `--record=host-native-hooks:<test-hooks build>`, through the product host

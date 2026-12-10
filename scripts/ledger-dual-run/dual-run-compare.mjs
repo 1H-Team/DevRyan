@@ -360,11 +360,17 @@ export function compareTraces({ recording, run, identities, maskers, differences
       else if (found) differences.add('call', `${label} (${recorded.method})`, found);
     }
   }
-  // Messages tied to no call: the ready message's method list, observers and
-  // observer callbacks (onChange, onMaterialize) of background work, as multisets.
+  // Messages tied to no call: the ready message's method list (the mutation
+  // runtime's: the change service's `changes.*` names, which protocol 2 lists
+  // after them and the worker never had, are not the ledger's; plan package
+  // X2d-2), observers and observer callbacks (onChange, onMaterialize) of
+  // background work, as multisets.
   for (let generation = 0; generation < recording.generations.length; generation += 1) {
     const untiedA = recording.generations[generation]?.untied ?? [], untiedB = run.generations[generation]?.untied ?? [];
-    const methods = (list) => decodeValue(list.find(({ message }) => message?.type === 'ready')?.message ?? { methods: null }).methods;
+    const methods = (list) => {
+      const listed = decodeValue(list.find(({ message }) => message?.type === 'ready')?.message ?? { methods: null }).methods;
+      return Array.isArray(listed) ? listed.filter((name) => !String(name).startsWith('changes.')) : listed;
+    };
     const found = firstDifference(methods(untiedA), methods(untiedB), 'ready.methods');
     if (found && run.generations[generation]) differences.add('protocol', `generation ${generation}`, found);
     const background = (list, masker) => list.flatMap(({ message }) => {
