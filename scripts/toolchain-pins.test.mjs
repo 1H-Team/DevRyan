@@ -270,7 +270,7 @@ test('the Rust pin is one exact release that CI installs with what the build use
   assert.equal(releaseInstalls.length, 1, 'the release workflow installs Rust once, for devryan-ledger');
   assert.ok(release.includes(installCommand(rustToolchain)), 'the release workflow installs the ledger core toolchain');
   const jobStart = release.indexOf('\n  electron-package:\n');
-  const nextJob = release.slice(jobStart + 1).search(/\n  [a-z0-9-]+:\n/);
+  const nextJob = release.slice(jobStart + 1).search(/\n {2}[a-z0-9-]+:\n/);
   const packagingJob = release.slice(jobStart, nextJob === -1 ? undefined : jobStart + 1 + nextJob);
   const built = packagingJob.indexOf('node scripts/build-ledger-native.mjs --package');
   assert.ok(jobStart !== -1 && built > packagingJob.indexOf('bun install') && built < packagingJob.indexOf('- name: Package the app'),
