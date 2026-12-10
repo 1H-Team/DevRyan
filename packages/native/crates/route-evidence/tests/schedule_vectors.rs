@@ -1,4 +1,4 @@
-//! The schedule normalization's ports against Node 26 and the packages the server uses
+//! The schedule normalization's ports against Electron's Node (the server's runtime) and the packages the server uses
 //! (`generate-schedule-vectors.mjs` writes `schedule-vectors.json` and src/zones.txt):
 //!
 //! - `zones`: luxon 3.7.2 `IANAZone.isValidZone(zone)` (src/zones.rs);

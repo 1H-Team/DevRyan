@@ -136,6 +136,9 @@ mod tests {
         );
         let error = std::io::Error::from_raw_os_error(libc::EACCES);
         assert_eq!(fs_message(&error, "open", Some("/r/x")), "EACCES: permission denied, open '/r/x'");
+        // A failed read of fsPromises.readFile (a directory's) names no path on Electron's Node, the server's runtime.
+        let error = std::io::Error::from_raw_os_error(libc::EISDIR);
+        assert_eq!(fs_message(&error, "read", None), "EISDIR: illegal operation on a directory, read");
         let error = std::io::Error::other("not an OS error");
         assert_eq!(fs_message(&error, "write", None), "UNKNOWN: unknown error, write");
     }

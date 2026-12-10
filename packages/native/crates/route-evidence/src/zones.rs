@@ -1,9 +1,10 @@
 //! luxon 3.7.2 `IANAZone.isValidZone(zone)`: `new Intl.DateTimeFormat('en-US', { timeZone: zone }).format()` does
-//! not throw on Node 26 (V8 and its ICU). That takes:
+//! not throw on Electron's Node, the runtime the product's server runs in (V8 and its ICU). That takes:
 //!
 //! - an offset, `^[+\-−]([01]\d|2[0-3])(:?[0-5]\d)?$`;
 //! - a name ICU knows, in any letter case: the list in src/zones.txt (lower-cased), written by
-//!   tests/generate-schedule-vectors.mjs from Node 26 and held to it by tests/schedule_vectors.rs.
+//!   tests/generate-schedule-vectors.mjs under Electron's Node and held to it by tests/schedule_vectors.rs (its ICU
+//!   takes `Factory`, Node 26's does not).
 
 use std::sync::OnceLock;
 

@@ -55,15 +55,15 @@ pub fn read(path: &[u16]) -> Result<Vec<u8>> {
     fs::read(os(path)?).map_err(|error| failure(&error))
 }
 
-/// `fsPromises.readFile(path)` with Node's message on failure: an `open` failure and a failed `read` (a folder's
-/// EISDIR) both name the path, as Node 26 words them.
+/// `fsPromises.readFile(path)` with Node's message on failure: an `open` failure names the path, a failed `read` (a
+/// folder's EISDIR) does not, as Electron's Node words them (Node 26 names the path in both).
 pub fn read_worded(path: &[u16]) -> Result<Vec<u8>> {
     use std::io::Read;
     let mut file = fs::File::open(os(path)?).map_err(|error| Failure::io(&error, "open", path))?;
     let mut bytes = Vec::new();
     file.read_to_end(&mut bytes).map_err(|error| Failure {
         enoent: error.kind() == ErrorKind::NotFound,
-        message: Some(devryan_route_common::uv::fs_message(&error, "read", Some(&pathjs::lossy(path)))),
+        message: Some(devryan_route_common::uv::fs_message(&error, "read", None)),
     })?;
     Ok(bytes)
 }

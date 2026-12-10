@@ -1,11 +1,15 @@
-//! `Array.prototype.sort(comparator)` as Node 26's V8 runs it (TimSort with V8's rules exactly): adapted from
-//! devryan-client-engine's src/js/sort.rs (held to Electron's V8 there, call for call), generic over the element and
-//! with Node 26's rules where its V8 differs from Electron's (measured: tests/sort-vectors.tsv, made by
-//! tests/generate-sort-vectors.mjs under Node 26, 640 rows held call for call by tests/sort_vectors.rs):
+//! `Array.prototype.sort(comparator)` as the V8 of Electron's Node runs it (TimSort with V8's rules exactly), the
+//! runtime the product's server runs in: devryan-client-engine's src/js/sort.rs (held to the same V8 there, call for
+//! call), generic over the element. Measured: tests/sort-vectors.tsv, made by tests/generate-sort-vectors.mjs under
+//! Electron's Node, 640 rows held call for call by tests/sort_vectors.rs:
 //!
-//! - one minimum run length for the whole array (the classic rule: the top six bits of the length, plus one when
-//!   any bit below them is set), where Electron's V8 balances the forced runs;
-//! - TimSort's `MergeCollapse` (the run invariant on the top three runs), where Electron's V8 merges by powersort.
+//! - binary insertion alone up to 15 elements;
+//! - above that, natural runs (strictly descending ones reversed) extended to balanced minimum lengths by binary
+//!   insertion (the forced runs differ by at most one), merged by powersort's policy, each merge with CPython
+//!   listsort's galloping.
+//!
+//! Node 26's V8 sorts otherwise (one minimum run length, TimSort's `MergeCollapse`); the system Node is not the
+//! reference (docs/TESTING.md, "The reference runtime of server JavaScript").
 //!
 //! A comparator's answer is a number; NaN counts as 0, as V8's `< 0` tests count it.
 
@@ -24,14 +28,15 @@ pub fn sort_by<T: Clone>(items: Vec<T>, mut compare: impl FnMut(&T, &T) -> f64) 
 
 /// V8's `kMinGallopWins`.
 const MIN_GALLOP: usize = 7;
-/// Up to this length the sort is binary insertion alone, from the second element on, with no run detection (the
-/// vectors have no row of 8 to 15 elements that tells 7 from 15 apart: both give their calls).
+/// Up to this length the sort is binary insertion alone, from the second element on, with no run detection: what
+/// Electron's Node does (measured by devryan-client-engine: a sorted array of n <= 15 takes the binary insertion's
+/// calls, of 16 and more n - 1).
 const INSERTION_ONLY_UP_TO: usize = 15;
 
 struct State<'c, T> {
     work: Vec<T>,
-    /// The pending runs: base and length.
-    runs: Vec<(usize, usize)>,
+    /// The pending runs: base, length, and the power of the boundary after it (powersort).
+    runs: Vec<(usize, usize, u32)>,
     min_gallop: usize,
     compare: &'c mut dyn FnMut(&T, &T) -> Res<f64>,
 }
@@ -60,16 +65,17 @@ fn tim_sort<T: Clone>(work: Vec<T>, compare: &mut dyn FnMut(&T, &T) -> Res<f64>)
     }
     let mut remaining = length;
     let mut low = 0;
-    let min_run = min_run_length(length);
+    let mut min_runs = MinRun::new(length);
     while remaining != 0 {
+        let min_run = min_runs.next();
         let mut run = count_and_make_run(&mut state, low, low + remaining)?;
         if run < min_run {
             let forced = min_run.min(remaining);
             binary_insertion_sort(&mut state, low, low + run, low + forced)?;
             run = forced;
         }
-        state.runs.push((low, run));
-        merge_collapse(&mut state)?;
+        found_new_run(&mut state, run, length)?;
+        state.runs.push((low, run, 0));
         low += run;
         remaining -= run;
     }
@@ -77,15 +83,36 @@ fn tim_sort<T: Clone>(work: Vec<T>, compare: &mut dyn FnMut(&T, &T) -> Res<f64>)
     Ok(state.work)
 }
 
-/// V8's `ComputeMinRunLength(n)`: n shifted right until below 64, plus one when any bit shifted out was set.
-fn min_run_length(length: usize) -> usize {
-    let mut n = length;
-    let mut r = 0;
-    while n >= 64 {
-        r |= n & 1;
-        n >>= 1;
+/// The shortest run of each step, as V8 computes it (Tim Peters' balanced rule, CPython's `minrun_next`): with `e`
+/// the least shift that brings the length below 64, the k-th run's minimum is `(k * length) >> e` less the ones
+/// before, so the forced runs differ by at most one (65 elements: 32, then 33).
+struct MinRun {
+    shift: u32,
+    mask: usize,
+    current: usize,
+    length: usize,
+}
+
+impl MinRun {
+    fn new(length: usize) -> MinRun {
+        let mut shift = 0;
+        while (length >> shift) >= 64 {
+            shift += 1;
+        }
+        MinRun {
+            shift,
+            mask: (1usize << shift) - 1,
+            current: 0,
+            length,
+        }
     }
-    n + r
+
+    fn next(&mut self) -> usize {
+        self.current += self.length;
+        let result = self.current >> self.shift;
+        self.current &= self.mask;
+        result
+    }
 }
 
 fn binary_insertion_sort<T: Clone>(state: &mut State<'_, T>, low: usize, start: usize, high: usize) -> Res<()> {
@@ -139,21 +166,37 @@ fn count_and_make_run<T: Clone>(state: &mut State<'_, T>, low_arg: usize, high: 
     Ok(run)
 }
 
-/// TimSort's `MergeCollapse` with the run invariant checked on the top three runs (V8's array-sort.tq).
-fn merge_collapse<T: Clone>(state: &mut State<'_, T>) -> Res<()> {
-    let established = |runs: &[(usize, usize)], n: usize| n < 2 || runs[n - 2].1 > runs[n - 1].1 + runs[n].1;
-    while state.runs.len() > 1 {
-        let mut n = state.runs.len() - 2;
-        if !established(&state.runs, n + 1) || !established(&state.runs, n) {
-            if state.runs[n - 1].1 < state.runs[n + 1].1 {
-                n -= 1;
-            }
-            merge_at(state, n)?;
-        } else if state.runs[n].1 <= state.runs[n + 1].1 {
-            merge_at(state, n)?;
-        } else {
+/// The power of the boundary between the top run (starting at `s1`, `n1` long) and the next one (`n2`), in a list
+/// of `n`: the depth at which their midpoints part in a binary merge tree (powersort, CPython's `powerloop`).
+fn power(s1: usize, n1: usize, n2: usize, n: usize) -> u32 {
+    let mut result = 0;
+    let mut a = 2 * s1 + n1;
+    let mut b = a + n1 + n2;
+    loop {
+        result += 1;
+        if a >= n {
+            a -= n;
+            b -= n;
+        } else if b >= n {
             break;
         }
+        a <<= 1;
+        b <<= 1;
+    }
+    result
+}
+
+/// A new run of `n2` was found: merge the pending runs whose boundary is deeper than the new one's (powersort's merge
+/// policy, which Electron's V8 follows), then record the new power.
+fn found_new_run<T: Clone>(state: &mut State<'_, T>, n2: usize, n: usize) -> Res<()> {
+    let Some(&(s1, n1, _)) = state.runs.last() else { return Ok(()) };
+    let power = power(s1, n1, n2, n);
+    while state.runs.len() > 1 && state.runs[state.runs.len() - 2].2 > power {
+        let at = state.runs.len() - 2;
+        merge_at(state, at)?;
+    }
+    if let Some(top) = state.runs.last_mut() {
+        top.2 = power;
     }
     Ok(())
 }
@@ -170,8 +213,8 @@ fn merge_force_collapse<T: Clone>(state: &mut State<'_, T>) -> Res<()> {
 }
 
 fn merge_at<T: Clone>(state: &mut State<'_, T>, i: usize) -> Res<()> {
-    let (mut base_a, mut length_a) = state.runs[i];
-    let (base_b, mut length_b) = state.runs[i + 1];
+    let (mut base_a, mut length_a, _) = state.runs[i];
+    let (base_b, mut length_b, _) = state.runs[i + 1];
     state.runs[i].1 = length_a + length_b;
     state.runs.remove(i + 1);
     let key_right = state.work[base_b].clone();

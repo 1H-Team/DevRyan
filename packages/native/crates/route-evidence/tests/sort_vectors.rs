@@ -1,7 +1,7 @@
 //! The port of V8's `Array.prototype.sort` (`src/sort.rs`) against V8
 //! itself: `sort-vectors.tsv` holds, per row, a seeded input, a comparator
 //! kind (consistent, with ties, random, antisymmetric, NaN-answering), and
-//! the order and comparator call count Node 26 gave
+//! the order and comparator call count Electron's Node gave
 //! (`generate-sort-vectors.mjs`, a copy of devryan-client-engine's). The comparators are the generator's, from
 //! the same 32-bit hash, so an inconsistent comparator answers here as it did
 //! there, and the port must give V8's order with the same number of calls.

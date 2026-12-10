@@ -66,7 +66,7 @@ pub fn os_string(text: &[u16]) -> OsString {
     OsString::from_vec(devryan_config_text::js::to_utf8(text))
 }
 
-/// `util.inspect(text)` of a string (Node 26): single quotes, else double quotes when the text holds a single
+/// `util.inspect(text)` of a string (Electron's Node, as Node 26): single quotes, else double quotes when the text holds a single
 /// quote, else backticks when it holds both, else single quotes with `\'`; control characters, DEL, the C1 controls
 /// and lone surrogates escaped; a text longer than 76 units and 16 split after each line break into quoted pieces
 /// joined by ` +\n`.

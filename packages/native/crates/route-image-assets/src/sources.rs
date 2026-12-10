@@ -521,7 +521,8 @@ mod tests {
         (field != "-").then(|| hex_units(field))
     }
 
-    // Expected values from Node 26 running assistant-image-sources.js (BH15-probes/make-cases.mjs has the method).
+    // Expected values from Node 26 running assistant-image-sources.js (BH15-probes/make-cases.mjs has the method);
+    // Electron's Node gives every one of its 22,731 cases the same.
     #[test]
     fn canonical_sources_match_node() {
         let cases: &[(&str, Option<&str>)] = &[

@@ -502,6 +502,7 @@ europe/warsaw
 europe/zagreb
 europe/zaporozhye
 europe/zurich
+factory
 gb
 gb-eire
 gmt

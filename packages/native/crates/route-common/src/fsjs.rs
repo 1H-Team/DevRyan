@@ -47,8 +47,9 @@ fn failed(error: &std::io::Error, syscall: &str, path: &str) -> String {
     uv::fs_message(error, syscall, Some(path))
 }
 
-/// `fsPromises.readFile(path)`: the bytes, `Ok(None)` for ENOENT, or Node's error text (an open that fails names
-/// `open`, a read that fails, such as a directory's, names `read`; both with the path).
+/// `fsPromises.readFile(path)`: the bytes, `Ok(None)` for ENOENT, or Node's error text as Electron's Node, the
+/// server's runtime, words it: an open that fails names `open` and the path, a read that fails, such as a
+/// directory's, names `read` and no path (Node 26 names the path there too).
 pub fn read_file(path: &str) -> Result<Option<Vec<u8>>, (Option<&'static str>, String)> {
     let opened = if crate::plant::named("rv-read-nofollow") {
         OpenOptions::new().read(true).custom_flags(libc::O_NOFOLLOW).open(path)
@@ -63,7 +64,7 @@ pub fn read_file(path: &str) -> Result<Option<Vec<u8>>, (Option<&'static str>, S
     let mut bytes = Vec::with_capacity(file.metadata().map(|meta| meta.len() as usize).unwrap_or(0));
     match file.read_to_end(&mut bytes) {
         Ok(_) => Ok(Some(bytes)),
-        Err(error) => Err((error.raw_os_error().and_then(uv::name_of), failed(&error, "read", path))),
+        Err(error) => Err((error.raw_os_error().and_then(uv::name_of), uv::fs_message(&error, "read", None))),
     }
 }
 

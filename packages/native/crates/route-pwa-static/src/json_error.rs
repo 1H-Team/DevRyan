@@ -1,4 +1,4 @@
-//! The message of V8's `SyntaxError` for a text `JSON.parse` refuses (V8's JsonParser, as Node 26 words it): the
+//! The message of V8's `SyntaxError` for a text `JSON.parse` refuses (V8's JsonParser, as Electron's Node words it, and Node 26 alike): the
 //! project icon store's manifest read throws it, and the icon routes answer it (`error.message`). The parser here only
 //! finds where and why the text fails, as V8's does (one pass, the same states: a value, an object's property, an
 //! array's element, the end); it builds nothing. Positions and the context excerpts count UTF-16 units of the text.

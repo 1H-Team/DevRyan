@@ -168,10 +168,11 @@ impl Store {
             Err(error) => devryan_route_common::uv::fs_message(&error, "stat", Some(&path)),
             Ok(stat) if !stat.is_file() => "JSON record is not a regular file".to_owned(),
             Ok(stat) if stat.len() > MAX_READ_BYTES => format!("JSON record exceeds {MAX_READ_BYTES} bytes"),
-            Ok(_) => match fs::read(&path) {
-                Err(error) if error.kind() == ErrorKind::NotFound => return Ok(None),
-                Err(error) => devryan_route_common::uv::fs_message(&error, "read", Some(&path)),
-                Ok(bytes) => match jsv::parse(&bytes) {
+            // fsPromises.readFile, with its texts (an open names the path, a read does not: route-common's fsjs).
+            Ok(_) => match fsjs::read_file(&path) {
+                Ok(None) => return Ok(None),
+                Err((_, message)) => message,
+                Ok(Some(bytes)) => match jsv::parse(&bytes) {
                     None => "JSON record does not parse".to_owned(),
                     Some(value) => match validate_envelope(value) {
                         Ok(record) => return Ok(Some(record)),
