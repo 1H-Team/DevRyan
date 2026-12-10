@@ -20,6 +20,21 @@
 // that find it stale at the same moment both build; each build renames its
 // binary into place, so neither reads half a file.
 //
+// Inside a test isolation (scripts/test-isolation-guard.mjs) HOME is a private
+// folder, so rustup, which finds its toolchains under $RUSTUP_HOME or
+// $HOME/.rustup, would report the pinned toolchain as not installed. The
+// build alone therefore gets RUSTUP_HOME and CARGO_HOME resolved from the real
+// home the isolation marker records (ledgerBuildEnvironment); a value the
+// developer set is kept, as the guard passes both through. The test
+// environment itself is unchanged, and the build keeps the private HOME.
+// RUSTUP_HOME is only read (`rustup which` with auto-install off; cargo and
+// rustc then run from the toolchain's own bin). CARGO_HOME is only read too:
+// the build copies already-cached locked crates from it into the private
+// CARGO_HOME of its scratch folder (under the OS temp dir, removed afterwards),
+// and cargo runs with that private CARGO_HOME. The one write outside the
+// scratch folder is the product: the binary and its provenance in
+// packages/harness-runtime/lib/native.
+//
 //   node scripts/ensure-ledger-native.mjs     build devryan-ledger when it is missing or stale
 import { spawnSync } from 'node:child_process';
 import { createHash } from 'node:crypto';
@@ -28,6 +43,7 @@ import path from 'node:path';
 import process from 'node:process';
 import { fileURLToPath } from 'node:url';
 import { sourceDigest } from './build-ledger-native.mjs';
+import { readIsolationMarker } from './test-isolation-check.mjs';
 import { PACKAGED_LEDGER } from './ledger-native/workspace.mjs';
 
 const repositoryRoot = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
@@ -49,8 +65,23 @@ export function packagedLedgerState(root = repositoryRoot, { platform = process.
   return { fresh: true, build: provenance.build };
 }
 
-const packageLedger = (root) => {
-  const result = spawnSync(process.execPath, [path.join(root, 'scripts', 'build-ledger-native.mjs'), '--package'], { cwd: root, stdio: ['ignore', 'inherit', 'inherit'] });
+/**
+ * The environment of the ledger build: `environment` itself, except inside a
+ * test isolation, where RUSTUP_HOME and CARGO_HOME (when unset) name the real
+ * home's toolchain and cargo cache instead of the private HOME's.
+ */
+export function ledgerBuildEnvironment(environment = process.env) {
+  const realHome = readIsolationMarker(environment)?.realHomes[0];
+  if (!realHome) return environment;
+  return {
+    ...environment,
+    RUSTUP_HOME: environment.RUSTUP_HOME || path.join(realHome, '.rustup'),
+    CARGO_HOME: environment.CARGO_HOME || path.join(realHome, '.cargo'),
+  };
+}
+
+const packageLedger = (root, environment) => {
+  const result = spawnSync(process.execPath, [path.join(root, 'scripts', 'build-ledger-native.mjs'), '--package'], { cwd: root, env: ledgerBuildEnvironment(environment), stdio: ['ignore', 'inherit', 'inherit'] });
   if (result.error || result.status !== 0) throw new Error(`node scripts/build-ledger-native.mjs --package failed${result.error ? `: ${result.error.message}` : ` (exit ${result.status ?? result.signal})`}`);
 };
 
@@ -58,12 +89,12 @@ const packageLedger = (root) => {
  * Builds devryan-ledger when it is missing or stale; returns the state after.
  * Throws on an unsupported platform, a failed build, or a build that is still not fresh.
  */
-export function ensurePackagedLedger({ root = repositoryRoot, platform = process.platform, build = packageLedger, log = (line) => process.stderr.write(`${line}\n`) } = {}) {
+export function ensurePackagedLedger({ root = repositoryRoot, platform = process.platform, environment = process.env, build = packageLedger, log = (line) => process.stderr.write(`${line}\n`) } = {}) {
   if (!SUPPORTED.has(platform)) throw new Error(`devryan-ledger runs on macOS and Linux only, not ${platform}`);
   const before = packagedLedgerState(root, { platform });
   if (before.fresh) return before;
   log(`devryan-ledger is ${before.reason === 'missing' ? 'missing' : `stale (${before.reason})`}: building it with node scripts/build-ledger-native.mjs --package`);
-  build(root);
+  build(root, environment);
   const after = packagedLedgerState(root, { platform });
   if (!after.fresh) throw new Error(`devryan-ledger is still not fresh after its build (${after.reason})`);
   return after;
