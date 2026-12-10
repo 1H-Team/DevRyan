@@ -409,6 +409,11 @@ pub fn implemented() -> Vec<&'static str> {
 }
 
 impl Runner {
+    /// How many units are open (`open` answered, `close` not yet): with none, nothing a later request reads is held.
+    pub fn open_units(&self) -> usize {
+        self.units.len()
+    }
+
     /// Handles one request; `true` as the second value when the process must stop after answering.
     pub fn handle(&mut self, request: &Json) -> (Answer, bool) {
         let op = request.text("op").unwrap_or_default();

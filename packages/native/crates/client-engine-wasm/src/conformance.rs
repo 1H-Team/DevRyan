@@ -40,6 +40,13 @@ pub extern "C" fn dr_conformance(len: usize) -> i32 {
     i32::from(stop)
 }
 
+/// How many units the runner holds open: 0 when the module can be dropped between two requests and a fresh instance
+/// (its planted difference turned on again) answers the rest as this one would (`runner.mjs` frees memory so).
+#[unsafe(no_mangle)]
+pub extern "C" fn dr_conformance_open_units() -> u32 {
+    RUNNER.with(|runner| u32::try_from(runner.borrow().open_units()).unwrap_or(u32::MAX))
+}
+
 /// Turns on the planted difference named by the input (`--plant=<id>`): 0, or 2 with the reason in the error buffer.
 #[unsafe(no_mangle)]
 pub extern "C" fn dr_conformance_plant(len: usize) -> i32 {
