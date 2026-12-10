@@ -1,4 +1,4 @@
-import { getPartChangeHints } from './part-change-hints';
+import { changedPartMessages } from './part-change-hints';
 import type { StoreApi } from 'zustand/vanilla';
 import type { State } from './types';
 
@@ -14,7 +14,7 @@ export function subscribeSessionRecords(store: StoreApi<State>, sessionID: strin
   if (!observer) {
     const groups = new Map<string, Group>();
     const unsubscribe = store.subscribe((next, previous) => {
-      const hintedMessages = next.part !== previous.part ? getPartChangeHints(next.part, previous.part) : undefined;
+      const changedParts = changedPartMessages(next, previous);
       for (const [id, group] of groups) {
         const listChanged = next.message[id] !== previous.message[id];
         if (listChanged) group.messageIDs = new Set(next.message[id]?.map(message => message.id));
@@ -22,10 +22,9 @@ export function subscribeSessionRecords(store: StoreApi<State>, sessionID: strin
           || (next.session !== previous.session
             && next.session.find(session => session.id === id)?.revert !== previous.session.find(session => session.id === id)?.revert);
         let partsChanged = false;
-        if (next.part !== previous.part) {
-          for (const messageID of hintedMessages ?? group.messageIDs) {
-            if ((!hintedMessages || group.messageIDs.has(messageID)) && next.part[messageID] !== previous.part[messageID]) { partsChanged = true; break; }
-          }
+        if (changedParts.size) {
+          const [fewer, more] = changedParts.size <= group.messageIDs.size ? [changedParts, group.messageIDs] : [group.messageIDs, changedParts];
+          for (const messageID of fewer) if (more.has(messageID)) { partsChanged = true; break; }
         }
         if (!listChanged && !revertChanged && !partsChanged) continue;
         for (const listener of group.listeners) listener();

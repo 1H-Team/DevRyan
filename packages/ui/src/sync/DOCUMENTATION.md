@@ -1198,6 +1198,12 @@ never retain a chain of old part maps; single and batched deltas inspect only na
 message IDs. Unhinted hydration, pruning, session updates, identity mismatches and
 hint overflow use the conservative membership scan. They notify only owners of
 changed arrays and retain sibling snapshots.
+Consumers learn which parts changed only from `changedPartMessages(next, previous)`
+(`part-change-hints.ts`): the hinted message IDs whose arrays changed, else a scan
+of both maps, answered once per committed pair. No consumer compares part maps or
+reads a previous state's part records, and no code keeps a part map to compare
+with later: the store shell's part table changes its members in place
+(`part-identity-readers.test.ts` fails on such a reader).
 The last unsubscribe releases the directory observer and all membership state.
 
 Opened `TaskChildSessionSummary` cards use the existing history loader and SSE.

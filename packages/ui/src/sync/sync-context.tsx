@@ -14,6 +14,7 @@ import { openExternalUrl } from "@/lib/url"
 import { getAuthPrincipal, hasAuthCapability } from "@/lib/authSession"
 import { invalidateRuntimeCapabilities, refreshRuntimeCapabilities, useRuntimeCapabilityStore } from "@/lib/opencode/runtime-capabilities"
 import { applyStreamingEventBatch, createEventDraft, type StreamingEventBatch } from "./event-batch"
+import { changedPartMessages } from "./part-change-hints"
 import {
   resolveEventPipelineConnectionUpdate,
   type EventPipelineConnectionEvent,
@@ -2893,7 +2894,9 @@ export async function resyncDirectoryAfterReconnect(
     if (!isSessionCurrent(sessionId)) return
     const beforeMessages = store.getState().message[sessionId]
     const beforeMessagesById = new Map(beforeMessages?.map(message => [message.id, message]))
-    const beforeParts = store.getState().part
+    // The records as they are now, not the map: a later commit may change the
+    // map's members without replacing it (the store shell's part table).
+    const beforeParts = { ...store.getState().part }
     const [sessionResponse, messageResponse] = await Promise.all([
       retry(() => scopedClient.session.get({ sessionID: sessionId }).then((result) => unwrapSdkResult(result, "session.get"))).catch(() => null),
       retry(() => scopedClient.session.messages({ sessionID: sessionId, limit: RECONNECT_MESSAGE_LIMIT }).then(unwrapMessageRecordsResult)).catch(() => null),
@@ -4686,7 +4689,7 @@ export function useSessionFirstUserText(sessionID?: string | null, directory?: s
       bootstrap: shouldBootstrapDirectorySubscription(targetDirectory, activeDirectory),
     })
     return store.subscribe((state, previous) => {
-      if (state.message !== previous.message || state.part !== previous.part) {
+      if (state.message !== previous.message || changedPartMessages(state, previous).size > 0) {
         notify()
       }
     })
