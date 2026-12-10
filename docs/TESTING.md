@@ -10,6 +10,8 @@
 | `bun run test:full` | Scripts and every package suite, as one bounded concurrent pool (`node scripts/test-full.mjs [--suite=web,ui]`). |
 | `bun run docs:validate` | Markdown links and inline-code paths, and drift against package manifests, source exports and environment-variable names. |
 
+The product host runs the ledger in `devryan-ledger` under Node on macOS and Linux, with no fallback (plan package X2b), so every suite that starts a host under Node (the web suite's Vitest, the Node script tests, `scripts/predict-packaged-app.mjs` and its test) needs the binary where the packaged app has it: run `node scripts/build-ledger-native.mjs --package` (the pinned Rust; about 35 s warm) before them, and again after a change under `packages/harness-runtime/native/`. Without it each such host fails every ledger call with `mutation_runtime_unavailable` caused by `ledger_native_missing`. CI's test lanes build it first (Ubuntu and macOS).
+
 `bun run validate` runs:
 
 - oxlint on changed `.ts`/`.tsx` files inside the directories `bun run lint` covers (the targets of each workspace's oxlint `lint` script, today `packages/ui/src` and `packages/web/src`), so fast and full lint check the same files (everything when shared configuration changes);

@@ -3229,9 +3229,15 @@ switch from `HARNESS_BEHAVIOUR_SWITCHES` changed every run fingerprint's
 - **The binary.** Packaged: `lib/native/devryan-ledger` beside the host
   module, read from `app.asar.unpacked`, with its provenance
   `lib/native/devryan-ledger.json` (`schemaVersion`, `sha256`, `bytes`,
-  `protocol`, `build`, `target`, `toolchain`, `command`). Built by
-  `node scripts/build-ledger-native.mjs --package` (the release profile);
-  neither file is tracked. Tests name a binary with
+  `protocol`, `build`, `target`, `toolchain`, `command`, and `signing` once
+  signed). Built by `node scripts/build-ledger-native.mjs --package` (the
+  release profile, for the host's own target); neither file is tracked. The
+  release's packaging job builds it, the packaged-app check and the
+  predictor require both files, and the `afterPack` hook signs the binary
+  and rewrites its provenance's size and SHA-256 (packages/electron,
+  "Packaging"). On Linux, where no app is shipped, `devryan serve` under
+  Node from a checkout needs `--package` run there first, as development and
+  the test suites on macOS do. Tests name a binary with
   `DEVRYAN_LEDGER_NATIVE_PATH` (test-only; the isolation guard strips it and
   its preload admits it only inside the private root); its provenance is
   `<path>.json`. The location is read once, when the host is created.
