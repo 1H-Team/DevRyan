@@ -150,7 +150,7 @@ impl ChangeService {
             .filter(|name| truthy(&observers.get(name)))
             .map(|name| format!("{PREFIX}{name}"))
             .collect();
-        let runtime = ChangeRuntime::new(&options);
+        let runtime = ChangeRuntime::new(&options, self.observers.clone());
         *self.opened.borrow_mut() = Some(Opened { options, runtime });
         Ok(())
     }

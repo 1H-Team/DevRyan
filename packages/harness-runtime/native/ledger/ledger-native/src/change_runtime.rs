@@ -37,14 +37,16 @@ use std::rc::Rc;
 
 use ledger_core::js::{JsStr, number_to_string};
 
-use crate::agen::{self, Abrupt, Co};
+use crate::agen::{self, Abrupt, Co, IntoAsyncIterator};
+use crate::change_snapshot::{self, capture_snapshot, changed_entries, make_change_tree};
 use crate::ctx::{Ctx, execution_step, timed_execution_step, type_error};
-use crate::git::{self, GitOptions, Input, change_error};
+use crate::git::{self, GitOptions, change_error};
 use crate::host;
 use crate::js::{Promise, Resolution, async_fn};
 use crate::lock::{LockOptions, with_cross_process_file_lock};
 use crate::node::fs::{self as nfs, Flags, MkdirOptions, RmOptions, constants};
 use crate::node::{code_of, odb};
+use crate::runtime::{Observers, Scope};
 use crate::store::{ChangeStore, StoreOptions, Values, change_key, open_change_store};
 use crate::value::{Obj, W, is_safe_integer, own_entries, to_js_string, to_number, truthy};
 use crate::{Ret, WPromise};
@@ -55,17 +57,20 @@ const DIFF_BYTES: usize = 64 * 1024;
 const LOCK_TIMEOUT_MS: f64 = 60_000.0;
 /// V1's record guard.
 const LEGACY_LIMIT: f64 = 16.0 * 1024.0 * 1024.0;
-/// `makeChangeTree`'s `update-index` timeout without a deadline.
-const TREE_TIMEOUT_MS: f64 = 120_000.0;
 
 /// The methods this package ports.
-pub const PORTED: [&str; 6] = [
+pub const PORTED: [&str; 11] = [
     "registerSession",
     "findCall",
     "historyState",
     "unresolvedHistory",
     "summaryPage",
     "diff",
+    "begin",
+    "finish",
+    "observe",
+    "settleHistoricalCall",
+    "drain",
 ];
 
 /// `SESSION_CHANGE_READ_ONLY_TOOLS` of `session-changes-tools.js` (with
@@ -158,7 +163,7 @@ fn prop(value: &W, key: &str) -> Result<W, W> {
 
 /// `value[key]` of a value that is not `null` or `undefined`: an array's or
 /// a string's `length` and index too (`W::get` reads objects only).
-fn member(value: &W, key: &str) -> W {
+pub(crate) fn member(value: &W, key: &str) -> W {
     let index = || {
         key.parse::<usize>()
             .ok()
@@ -208,7 +213,7 @@ fn or_default(value: W, default: W) -> W {
 }
 
 /// `a === b` for the values records hold.
-fn seq(a: &W, b: &W) -> bool {
+pub(crate) fn seq(a: &W, b: &W) -> bool {
     match (a, b) {
         (W::Undefined, W::Undefined) | (W::Null, W::Null) => true,
         (W::Bool(a), W::Bool(b)) => a == b,
@@ -258,7 +263,7 @@ fn invalid_arg_type(message: String) -> W {
 
 /// `hash(value)` (`changeKey`): a string or bytes, anything else refused as
 /// `hash.update` refuses it.
-fn hash(value: &W) -> Result<String, W> {
+pub(crate) fn hash(value: &W) -> Result<String, W> {
     match value {
         W::String(text) => Ok(change_key(text)),
         W::Bytes(bytes) => Ok(odb::sha256_hex(bytes)),
@@ -379,7 +384,7 @@ fn includes(list: &W, item: &W) -> Result<bool, W> {
 }
 
 /// `for (const x of value)` over a value the runtime iterates.
-fn for_of(value: &W) -> Result<Vec<W>, W> {
+pub(crate) fn for_of(value: &W) -> Result<Vec<W>, W> {
     match value {
         W::Array(items) => Ok(items.clone()),
         W::Undefined | W::Null | W::Object(_) | W::Error(_) => Err(type_error(
@@ -435,7 +440,7 @@ fn trim(value: &JsStr) -> JsStr {
 }
 
 /// `safeChangePath(value)`.
-fn safe_change_path(value: &W) -> bool {
+pub(crate) fn safe_change_path(value: &W) -> bool {
     matches!(value, W::String(text) if ledger_core::paths::safe_change_path(text.units()))
 }
 
@@ -577,15 +582,181 @@ fn key_at_most(key: &W, cursor: &W) -> bool {
     }
 }
 
+/// The default capture deadline: 30 s after the call.
+const CAPTURE_DEADLINE_MS: f64 = 30_000.0;
+/// `collect`'s `gc --prune=now` timeout.
+const COLLECT_TIMEOUT_MS: f64 = 120_000.0;
+
+/// SameValueZero (a `Set`'s and `Map`'s key equality).
+fn same_value_zero(a: &W, b: &W) -> bool {
+    seq(a, b) || matches!((a, b), (W::Number(a), W::Number(b)) if a.is_nan() && b.is_nan())
+}
+
+/// A `Set` of tree ids: strings by their units, anything else by
+/// SameValueZero.
+#[derive(Default)]
+struct TreeSet {
+    strings: HashSet<Vec<u16>>,
+    others: Vec<W>,
+}
+
+impl TreeSet {
+    fn add(&mut self, value: &W) {
+        match value {
+            W::String(text) => {
+                self.strings.insert(text.units().to_vec());
+            }
+            other => {
+                if !self.others.iter().any(|seen| same_value_zero(seen, other)) {
+                    self.others.push(other.clone());
+                }
+            }
+        }
+    }
+
+    fn has(&self, value: &W) -> bool {
+        match value {
+            W::String(text) => self.strings.contains(text.units()),
+            other => self.others.iter().any(|seen| same_value_zero(seen, other)),
+        }
+    }
+}
+
+/// `value + 1`.
+fn plus_one(value: W) -> W {
+    match value {
+        W::String(_) | W::Object(_) | W::Array(_) | W::Error(_) => {
+            let mut out = to_js_string(&value);
+            out.push_str("1");
+            W::String(out)
+        }
+        other => W::Number(to_number(&other) + 1.0),
+    }
+}
+
+/// `a < b` (both strings by code unit, otherwise as numbers).
+fn less_than(a: &W, b: &W) -> bool {
+    match (a, b) {
+        (W::String(a), W::String(b)) => a.units() < b.units(),
+        (a, b) => to_number(a) < to_number(b),
+    }
+}
+
+/// `object[key] = value` (strict mode) on a record: an object takes it;
+/// `null` or `undefined` throws as V8 does.
+fn assign(object: &W, key: &str, value: W) -> Result<W, W> {
+    match object {
+        W::Object(_) => Ok(put(object, key, value)),
+        W::Undefined => Err(type_error(&format!(
+            "Cannot set properties of undefined (setting '{key}')"
+        ))),
+        W::Null => Err(type_error(&format!(
+            "Cannot set properties of null (setting '{key}')"
+        ))),
+        other => Err(type_error(&format!(
+            "Cannot create property '{key}' on {}",
+            to_js_string(other).to_string_lossy()
+        ))),
+    }
+}
+
+/// `Number(/^count: (\d+)$/m.exec(output.toString())?.[1] ?? 0)`.
+fn loose_count(output: &W) -> f64 {
+    let W::Bytes(bytes) = output else {
+        return 0.0;
+    };
+    let text = git::utf8_text(bytes);
+    // `^` and `$` with the `m` flag: at the input's ends and at each line terminator.
+    let terminator = |unit: &u16| matches!(*unit, 0x0a | 0x0d | 0x2028 | 0x2029);
+    for line in text.units().split(terminator) {
+        if let Some(digits) = line.strip_prefix(&[0x63, 0x6f, 0x75, 0x6e, 0x74, 0x3a, 0x20][..])
+            && !digits.is_empty()
+            && digits.iter().all(|unit| (0x30..=0x39).contains(unit))
+        {
+            return digits_number(&JsStr::from_units(digits.to_vec()));
+        }
+    }
+    0.0
+}
+
+/// `previous.paths.includes(file)` in `begin`'s overlap test.
+fn paths_include(list: &W, item: &W) -> Result<bool, W> {
+    match list {
+        W::Array(_) | W::String(_) => includes(list, item),
+        _ => Err(type_error("previous.paths.includes is not a function")),
+    }
+}
+
+/// `normalizedError(error)`: storage failures as `storage_unavailable`,
+/// otherwise the error's code, `capture_failed` without one.
+fn normalized_error(error: &W) -> W {
+    let code = error.get("code");
+    if ["ENOSPC", "EDQUOT", "EIO", "EROFS"]
+        .iter()
+        .any(|storage| seq_str(&code, storage))
+    {
+        return text("storage_unavailable");
+    }
+    nullish_or(code, || text("capture_failed"))
+}
+
+/// `begin`'s scoped paths: `input.paths` (a non-empty array), each made
+/// relative to the project (`path.isAbsolute(file) &&
+/// file.startsWith(`${input.directory}/`)` resolved through the input
+/// directory's real path), refused unless safe, without duplicates (`[...new
+/// Set(…)]`); `null` otherwise.
+fn scoped_paths(
+    paths: &W,
+    requested: &str,
+    input_directory: &str,
+    directory: &str,
+) -> Result<W, W> {
+    let W::Array(items) = paths else {
+        return Ok(W::Null);
+    };
+    if items.is_empty() {
+        return Ok(W::Null);
+    }
+    let prefix = format!("{requested}/");
+    let mut mapped = Vec::with_capacity(items.len());
+    for file in items {
+        let W::String(file) = file else {
+            return Err(invalid_arg_type(format!(
+                "The \"path\" argument must be of type string. {}",
+                received(file)
+            )));
+        };
+        let file = file.to_string_lossy();
+        let absolute = if file.starts_with('/') && file.starts_with(&prefix) {
+            odb::resolve(input_directory, &crate::ledger::relative(requested, &file))
+        } else {
+            odb::resolve(input_directory, &file)
+        };
+        let relative = text(&crate::ledger::relative(directory, &absolute));
+        if !safe_change_path(&relative) {
+            return Err(failure("unsupported_path", 409.0));
+        }
+        mapped.push(relative);
+    }
+    let mut unique: Vec<W> = Vec::with_capacity(mapped.len());
+    for file in mapped {
+        if !unique.iter().any(|seen| same_value_zero(seen, &file)) {
+            unique.push(file);
+        }
+    }
+    Ok(W::Array(unique))
+}
+
 // --- the runtime ----------------------------------------------------------------
 
 /// `repo`: `{ key, directory, storage, gitDir, run, db }`.
 #[derive(Clone)]
-struct Repo {
-    key: String,
-    directory: String,
-    git_dir: String,
-    db: ChangeStore,
+pub(crate) struct Repo {
+    pub(crate) key: String,
+    pub(crate) directory: String,
+    pub(crate) storage: String,
+    pub(crate) git_dir: String,
+    pub(crate) db: ChangeStore,
 }
 
 /// The runtime one `changes.open` builds (`createSessionChangeRuntime(options)`).
@@ -593,21 +764,31 @@ pub struct ChangeRuntime {
     storage: String,
     /// `tails`: a directory's queue.
     tails: RefCell<Vec<(String, WPromise)>>,
-    /// `active` and `nativeActive`: the call ids being captured. Nothing of
-    /// this package adds one; `load` and `historyState` read and clear them.
+    /// `active` (a `Map` of call id to directory, in insertion order) and
+    /// `nativeActive`: the call ids being captured. `begin` adds to
+    /// `active`; nothing of the ported methods adds to `nativeActive`.
     active: RefCell<Vec<(String, String)>>,
     native_active: RefCell<HashSet<String>>,
+    /// The host's observers: `options.onDiagnostic` and `options.onChange`
+    /// are `changes.onDiagnostic` and `changes.onChange` when the host has them.
+    observers: Rc<dyn Observers>,
+    /// `options.maintenanceEvery` and `options.maintenanceLooseObjects`.
+    maintenance_every: W,
+    maintenance_loose_objects: W,
 }
 
 impl ChangeRuntime {
     /// `createSessionChangeRuntime(options)`: `options.directory` resolved.
-    pub fn new(options: &W) -> Rc<ChangeRuntime> {
+    pub fn new(options: &W, observers: Rc<dyn Observers>) -> Rc<ChangeRuntime> {
         let directory = to_js_string(&options.get("directory")).to_string_lossy();
         Rc::new(ChangeRuntime {
             storage: odb::resolve(".", &directory),
             tails: RefCell::new(Vec::new()),
             active: RefCell::new(Vec::new()),
             native_active: RefCell::new(HashSet::new()),
+            observers,
+            maintenance_every: options.get("maintenanceEvery"),
+            maintenance_loose_objects: options.get("maintenanceLooseObjects"),
         })
     }
 
@@ -622,6 +803,11 @@ impl ChangeRuntime {
             "unresolvedHistory" => self.unresolved_history(ctx, first),
             "summaryPage" => self.summary_page(ctx, first),
             "diff" => self.diff(ctx, first),
+            "begin" => self.begin(ctx, first),
+            "finish" => self.finish(ctx, first),
+            "observe" => self.observe(ctx, first),
+            "settleHistoricalCall" => self.settle_historical_call(ctx, first),
+            "drain" => self.drain(),
             _ => return None,
         };
         Some(Ok(Resolution::Promise(promise)))
@@ -738,13 +924,6 @@ impl ChangeRuntime {
         out
     }
 
-    /// `repo.run(args, extra)`: Git in the storage directory on the store.
-    fn run(&self, ctx: &Ctx, repo: &Repo, args: Vec<String>, options: &GitOptions) -> WPromise {
-        let mut full = vec![String::from("--git-dir"), repo.git_dir.clone()];
-        full.extend(args);
-        git::git(ctx, &self.storage, &full, options)
-    }
-
     /// `putOperation(repo, op)`.
     fn put_operation(repo: &Repo, op: &W) -> Result<(), W> {
         let mut value = spread(op);
@@ -831,133 +1010,13 @@ impl ChangeRuntime {
         })
     }
 
-    /// `withChangeIndex(repo, fn)` around `makeChangeTree`'s body: a
-    /// temporary index beside the store's repository.
+    /// `makeChangeTree(repo, files)` of an array of rows
+    /// (`change_snapshot::make_change_tree`).
     fn make_tree(self: &Rc<Self>, ctx: &Ctx, repo: &Repo, files: Vec<W>) -> WPromise {
-        let (runtime, ctx, repo) = (self.clone(), ctx.clone(), repo.clone());
-        async_fn(async move {
-            let index = odb::join(&[
-                &odb::dirname(&repo.git_dir),
-                &format!("{}.index", odb::random_uuid()),
-            ]);
-            let env = vec![
-                (String::from("GIT_INDEX_FILE"), Some(index.clone())),
-                (String::from("GIT_WORK_TREE"), Some(repo.directory.clone())),
-            ];
-            let body: Result<W, W> = async {
-                runtime
-                    .run(
-                        &ctx,
-                        &repo,
-                        strings(&["read-tree", "--empty"]),
-                        &GitOptions {
-                            env: env.clone(),
-                            ..GitOptions::default()
-                        },
-                    )
-                    .await?;
-                let input = agen::async_gen(move |co: Co<W, W>| async move {
-                    let rows = agen::for_await(agen::from_sync(agen::array(
-                        files.into_iter().map(Resolution::Value).collect(),
-                    )));
-                    while let Some(row) = rows.next().await? {
-                        let (file, entry) = match &row {
-                            W::Array(items) => (
-                                items.first().cloned().unwrap_or(W::Undefined),
-                                items.get(1).cloned().unwrap_or(W::Undefined),
-                            ),
-                            _ => (W::Undefined, W::Undefined),
-                        };
-                        if !safe_change_path(&file) {
-                            return Err(rows
-                                .close_throw(failure("unsupported_path", 409.0))
-                                .await
-                                .into());
-                        }
-                        if truthy(&entry) {
-                            let mut line = to_js_string(&entry.get("mode"));
-                            line.push_str(" ");
-                            line.push_units(to_js_string(&entry.get("oid")).units());
-                            line.push_str("\t");
-                            line.push_units(to_js_string(&file).units());
-                            line.push_units(&[0]);
-                            let step: Result<(), Abrupt<W, W>> = async {
-                                co.yield_(Resolution::Value(W::String(line))).await?;
-                                Ok(())
-                            }
-                            .await;
-                            if let Err(abrupt) = step {
-                                return Err(rows.exit(abrupt).await);
-                            }
-                        }
-                    }
-                    Ok(())
-                });
-                runtime
-                    .run(
-                        &ctx,
-                        &repo,
-                        strings(&["update-index", "-z", "--index-info"]),
-                        &GitOptions {
-                            env: env.clone(),
-                            input: Input::Rows(input),
-                            timeout_ms: Some(TREE_TIMEOUT_MS),
-                            ..GitOptions::default()
-                        },
-                    )
-                    .await?;
-                let written = runtime
-                    .run(
-                        &ctx,
-                        &repo,
-                        strings(&["write-tree"]),
-                        &GitOptions {
-                            env: env.clone(),
-                            ..GitOptions::default()
-                        },
-                    )
-                    .await?;
-                let bytes = match written {
-                    W::Bytes(bytes) => bytes,
-                    _ => Rc::new(Vec::new()),
-                };
-                let tree = trim(&git::utf8_text(&bytes)).to_string_lossy();
-                // `retainTree(repo, tree)`: the empty tree is pinned like any
-                // other, without its object (D13).
-                runtime
-                    .run(
-                        &ctx,
-                        &repo,
-                        vec![
-                            String::from("update-ref"),
-                            format!("refs/devryan/trees/{tree}"),
-                            tree.clone(),
-                        ],
-                        &GitOptions::default(),
-                    )
-                    .await?;
-                Ok(text(&tree))
-            }
-            .await;
-            // `finally`
-            nfs::rm(
-                &index,
-                RmOptions {
-                    recursive: false,
-                    force: true,
-                },
-            )
-            .await?;
-            nfs::rm(
-                &format!("{index}.lock"),
-                RmOptions {
-                    recursive: false,
-                    force: true,
-                },
-            )
-            .await?;
-            Ok(Resolution::Value(body?))
-        })
+        let rows = agen::from_sync(agen::array(
+            files.into_iter().map(Resolution::Value).collect(),
+        ));
+        change_snapshot::make_change_tree(ctx, repo, rows, None)
     }
 
     /// `saveSummary(repo, id, stored, files, members)`: an async function.
@@ -1215,6 +1274,7 @@ impl ChangeRuntime {
             let repo = Repo {
                 key,
                 directory,
+                storage: runtime.storage.clone(),
                 git_dir,
                 db,
             };
@@ -1588,6 +1648,610 @@ impl ChangeRuntime {
             Ok(Resolution::Promise(
                 runtime.serialize(&ctx, &directory, body),
             ))
+        })
+    }
+
+    // --- capture (plan package X2d-3b) -----------------------------------------
+
+    /// `active.set(id, directory)`.
+    fn set_active(&self, id: &str, directory: &str) {
+        let mut active = self.active.borrow_mut();
+        match active.iter_mut().find(|(existing, _)| existing == id) {
+            Some(slot) => slot.1 = directory.to_owned(),
+            None => active.push((id.to_owned(), directory.to_owned())),
+        }
+    }
+
+    /// `active.delete(id)`.
+    fn delete_active(&self, id: &str) {
+        self.active
+            .borrow_mut()
+            .retain(|(existing, _)| existing != id);
+    }
+
+    /// `active.get(id)`.
+    fn active_directory(&self, id: &str) -> Option<String> {
+        self.active
+            .borrow()
+            .iter()
+            .find(|(existing, _)| existing == id)
+            .map(|(_, directory)| directory.clone())
+    }
+
+    /// `options[name]?.(payload)`: the host observer's promise, or
+    /// `undefined` (awaited as a value) when the host has none.
+    fn call_host(&self, name: &str, payload: W) -> WPromise {
+        let observer = format!("changes.{name}");
+        if self.observers.has(&observer) {
+            self.observers.callback(
+                &observer,
+                payload,
+                &Scope {
+                    cause: crate::proto::frame_cause(),
+                },
+            )
+        } else {
+            crate::js::value(W::Undefined)
+        }
+    }
+
+    /// `diagnostic(event)`: an async arrow; the observer's failure is swallowed.
+    fn diagnostic(self: &Rc<Self>, event: W) -> WPromise {
+        let runtime = self.clone();
+        async_fn(async move {
+            let answered = runtime.call_host("onDiagnostic", event).await;
+            // Optional journaling never invalidates capture.
+            drop(answered);
+            Ok(Resolution::Value(W::Undefined))
+        })
+    }
+
+    /// `notifyChanges(repo, sessionIDs)`: an async arrow; each session and
+    /// its ancestors once.
+    fn notify_changes(self: &Rc<Self>, ctx: &Ctx, repo: &Repo, session_ids: Vec<W>) -> WPromise {
+        let (runtime, ctx, repo) = (self.clone(), ctx.clone(), repo.clone());
+        async_fn(async move {
+            let mut notified: Vec<W> = Vec::new();
+            for session_id in session_ids {
+                let mut id = session_id;
+                while truthy(&id) && !notified.iter().any(|seen| same_value_zero(seen, &id)) {
+                    notified.push(id.clone());
+                    runtime
+                        .call_host(
+                            "onChange",
+                            W::object(vec![
+                                ("directory", text(&repo.directory)),
+                                ("sessionID", id.clone()),
+                            ]),
+                        )
+                        .await?;
+                    let record = repo.db.get(&ctx, &session_key(&id)?).await?;
+                    id = match record {
+                        W::Undefined | W::Null => W::Undefined,
+                        record => member(&record, "parentID"),
+                    };
+                }
+            }
+            Ok(Resolution::Value(W::Undefined))
+        })
+    }
+
+    /// `collect(repo)`: an async arrow.
+    fn collect(self: &Rc<Self>, ctx: &Ctx, repo: &Repo) -> WPromise {
+        let (ctx, repo) = (ctx.clone(), repo.clone());
+        async_fn(async move {
+            // `trees`: a Set of the tree ids still referenced.
+            let mut trees = TreeSet::default();
+            let entries = agen::for_await(repo.db.entries(&ctx, &text("operations")));
+            while let Some(entry) = entries.next().await? {
+                let checked: Result<(), W> = (|| {
+                    let op = entry.get("value");
+                    for name in ["before", "after", "patchTree"] {
+                        let tree = prop(&op, name)?;
+                        if truthy(&tree) {
+                            trees.add(&tree);
+                        }
+                    }
+                    Ok(())
+                })();
+                if let Err(error) = checked {
+                    return Err(entries.close_throw(error).await);
+                }
+            }
+            let entries = agen::for_await(repo.db.entries(&ctx, &text("revisions")));
+            while let Some(entry) = entries.next().await? {
+                let checked: Result<(), W> = (|| {
+                    let stored = entry.get("value");
+                    trees.add(&prop(&stored, "before")?);
+                    trees.add(&prop(&stored, "after")?);
+                    Ok(())
+                })();
+                if let Err(error) = checked {
+                    return Err(entries.close_throw(error).await);
+                }
+            }
+            let entries = agen::for_await(repo.db.entries(&ctx, &text("segments")));
+            while let Some(entry) = entries.next().await? {
+                let checked: Result<(), W> = (|| {
+                    let segment = entry.get("value");
+                    for name in ["beforeTree", "afterTree", "patchTree"] {
+                        let tree = prop(&segment, name)?;
+                        if truthy(&tree) {
+                            trees.add(&tree);
+                        }
+                    }
+                    Ok(())
+                })();
+                if let Err(error) = checked {
+                    return Err(entries.close_throw(error).await);
+                }
+            }
+            let folder = odb::join(&[&repo.storage, &repo.key]);
+            nfs::rm(
+                &odb::join(&[&folder, "stat-cache"]),
+                RmOptions {
+                    recursive: true,
+                    force: true,
+                },
+            )
+            .await?;
+            nfs::rm(
+                &odb::join(&[&folder, "stat-cache.json"]),
+                RmOptions {
+                    recursive: false,
+                    force: true,
+                },
+            )
+            .await?;
+            let rows = agen::for_await(git::git_tokens(
+                &ctx,
+                &repo.storage,
+                &[
+                    String::from("--git-dir"),
+                    repo.git_dir.clone(),
+                    String::from("for-each-ref"),
+                    String::from("--format=%(refname) %(objectname)"),
+                    String::from("refs/devryan/trees/"),
+                ],
+                &GitOptions {
+                    delimiter: Some(10),
+                    ..GitOptions::default()
+                },
+            ));
+            while let Some(row) = rows.next().await? {
+                // `const [ref, tree] = row.split(' ')`
+                let row = to_js_string(&row);
+                let mut parts = row.units().split(|unit| *unit == u16::from(b' '));
+                let reference = parts.next().map(|part| JsStr::from_units(part.to_vec()));
+                let tree = parts.next().map_or(W::Undefined, |part| {
+                    W::String(JsStr::from_units(part.to_vec()))
+                });
+                let Some(reference) = reference.filter(|reference| !reference.units().is_empty())
+                else {
+                    continue;
+                };
+                if trees.has(&tree) {
+                    continue;
+                }
+                let removed = change_snapshot::run(
+                    &ctx,
+                    &repo,
+                    vec![
+                        String::from("update-ref"),
+                        String::from("-d"),
+                        reference.to_string_lossy(),
+                    ],
+                    &GitOptions::default(),
+                )
+                .await;
+                if let Err(error) = removed {
+                    return Err(rows.close_throw(error).await);
+                }
+            }
+            change_snapshot::run(
+                &ctx,
+                &repo,
+                vec![String::from("gc"), String::from("--prune=now")],
+                &GitOptions {
+                    timeout_ms: Some(COLLECT_TIMEOUT_MS),
+                    ..GitOptions::default()
+                },
+            )
+            .await?;
+            nfs::rm(
+                &odb::join(&[&folder, "diffs"]),
+                RmOptions {
+                    recursive: true,
+                    force: true,
+                },
+            )
+            .await?;
+            Ok(Resolution::Value(W::Undefined))
+        })
+    }
+
+    /// `maintain(repo)`: an async arrow.
+    fn maintain(self: &Rc<Self>, ctx: &Ctx, repo: &Repo) -> WPromise {
+        let (runtime, ctx, repo) = (self.clone(), ctx.clone(), repo.clone());
+        async_fn(async move {
+            let meta = repo.db.get(&ctx, &text("meta.json")).await?;
+            // `meta.completedSinceMaintenance = (meta.completedSinceMaintenance ?? 0) + 1`
+            let count = plus_one(nullish_or(
+                prop(&meta, "completedSinceMaintenance")?,
+                || W::Number(0.0),
+            ));
+            let meta = assign(&meta, "completedSinceMaintenance", count.clone())?;
+            repo.db.set(&text("meta.json"), &meta)?;
+            repo.db.commit(&ctx, None).await?;
+            let every = nullish_or(runtime.maintenance_every.clone(), || W::Number(128.0));
+            if less_than(&count, &every) {
+                let output = change_snapshot::run(
+                    &ctx,
+                    &repo,
+                    vec![String::from("count-objects"), String::from("-v")],
+                    &GitOptions::default(),
+                )
+                .await?;
+                let loose = loose_count(&output);
+                let limit = nullish_or(runtime.maintenance_loose_objects.clone(), || {
+                    W::Number(1_000.0)
+                });
+                if less_than(&W::Number(loose), &limit) {
+                    return Ok(Resolution::Value(W::Undefined));
+                }
+            }
+            runtime.collect(&ctx, &repo).await?;
+            let meta = assign(&meta, "completedSinceMaintenance", W::Number(0.0))?;
+            repo.db.set(&text("meta.json"), &meta)?;
+            repo.db.commit(&ctx, None).await?;
+            Ok(Resolution::Value(W::Undefined))
+        })
+    }
+
+    /// `begin(input)`: an async function.
+    fn begin(self: &Rc<Self>, ctx: &Ctx, input: W) -> WPromise {
+        let (runtime, ctx) = (self.clone(), ctx.clone());
+        async_fn(async move {
+            let deadline = nullish_or(prop(&input, "captureDeadline")?, || {
+                W::Number(host::now() + CAPTURE_DEADLINE_MS)
+            });
+            let directory = runtime
+                .resolve_directory(&ctx, &input.get("directory"))
+                .await?;
+            let body = {
+                let (runtime, ctx, directory) = (runtime.clone(), ctx.clone(), directory.clone());
+                Box::new(move || {
+                    Ok(Resolution::Promise(async_fn(async move {
+                        let repo = runtime.load(&ctx, &directory).await?;
+                        Self::note_session(&ctx, &repo, &input).await?;
+                        let session = input.get("sessionID");
+                        let id = pair_hash(&session, &input.get("callID"));
+                        let existing = repo.db.get(&ctx, &operation_key(&text(&id))).await?;
+                        if truthy(&existing) {
+                            if !seq(&existing.get("messageID"), &input.get("messageID")) {
+                                Self::issue(
+                                    &ctx,
+                                    &repo,
+                                    &session,
+                                    &text("capture_identity_reused"),
+                                )
+                                .await?;
+                                repo.db.commit(&ctx, None).await?;
+                            }
+                            return Ok(Resolution::Value(W::Undefined));
+                        }
+                        let requested = to_js_string(&input.get("directory")).to_string_lossy();
+                        let input_directory = nfs::realpath(&requested).await?;
+                        let paths = scoped_paths(
+                            &input.get("paths"),
+                            &requested,
+                            &input_directory,
+                            &directory,
+                        )?;
+                        let mut overlap = false;
+                        let entries = agen::for_await(repo.db.entries(&ctx, &text("pending")));
+                        while let Some(entry) = entries.next().await? {
+                            let checked: Result<(), W> = (|| {
+                                let previous = entry.get("value");
+                                let previous_paths = prop(&previous, "paths")?;
+                                let mut hit = !truthy(&paths) || !truthy(&previous_paths);
+                                if !hit {
+                                    for file in for_of(&paths)? {
+                                        if paths_include(&previous_paths, &file)? {
+                                            hit = true;
+                                            break;
+                                        }
+                                    }
+                                }
+                                if hit {
+                                    let previous = assign(&previous, "overlap", W::Bool(true))?;
+                                    Self::put_operation(&repo, &previous)?;
+                                    overlap = true;
+                                }
+                                Ok(())
+                            })();
+                            if let Err(error) = checked {
+                                return Err(entries.close_throw(error).await);
+                            }
+                        }
+                        let mut op = Obj::with(vec![
+                            ("id", text(&id)),
+                            ("sessionID", session.clone()),
+                            ("messageID", input.get("messageID")),
+                            ("callID", input.get("callID")),
+                            ("state", text("pending")),
+                            ("evidence", text("snapshot")),
+                            (
+                                "source",
+                                nullish_or(input.get("source"), || text("opencode")),
+                            ),
+                            ("tool", nullish_or(input.get("tool"), || W::Null)),
+                            ("paths", paths.clone()),
+                            ("ownerPID", W::Number(f64::from(std::process::id()))),
+                            ("overlap", W::Bool(overlap)),
+                            ("createdAt", W::Number(host::now())),
+                        ]);
+                        runtime.set_active(&id, &directory);
+                        // No cumulative byte or count admission ceiling.
+                        match capture_snapshot(&ctx, &repo, paths, to_number(&deadline)).await {
+                            Ok(tree) => op.put("before", tree),
+                            Err(error) => {
+                                op.put("state", text("unavailable"));
+                                op.put("errorCode", normalized_error(&error));
+                                runtime.delete_active(&id);
+                            }
+                        }
+                        let op = W::Object(op);
+                        Self::put_operation(&repo, &op)?;
+                        repo.db.commit(&ctx, None).await?;
+                        if truthy(&op.get("errorCode")) {
+                            runtime
+                                .diagnostic(W::object(vec![
+                                    ("code", op.get("errorCode")),
+                                    ("phase", text("before")),
+                                    ("sessionID", op.get("sessionID")),
+                                    ("callID", op.get("callID")),
+                                ]))
+                                .await?;
+                        }
+                        Ok(Resolution::Value(W::Undefined))
+                    })))
+                }) as Box<dyn FnOnce() -> Ret>
+            };
+            Ok(Resolution::Promise(
+                runtime.serialize(&ctx, &directory, body),
+            ))
+        })
+    }
+
+    /// `finish(input)`: an async function.
+    fn finish(self: &Rc<Self>, ctx: &Ctx, input: W) -> WPromise {
+        let (runtime, ctx) = (self.clone(), ctx.clone());
+        async_fn(async move {
+            let directory = runtime
+                .resolve_directory(&ctx, &prop(&input, "directory")?)
+                .await?;
+            let body = {
+                let (runtime, ctx, directory) = (runtime.clone(), ctx.clone(), directory.clone());
+                Box::new(move || {
+                    Ok(Resolution::Promise(async_fn(async move {
+                        let repo = runtime.load(&ctx, &directory).await?;
+                        let session = input.get("sessionID");
+                        let id = pair_hash(&session, &input.get("callID"));
+                        let op = repo.db.get(&ctx, &operation_key(&text(&id))).await?;
+                        if !truthy(&op) {
+                            Self::note_session(&ctx, &repo, &input).await?;
+                            Self::put_operation(
+                                &repo,
+                                &W::object(vec![
+                                    ("id", text(&id)),
+                                    ("sessionID", session.clone()),
+                                    ("messageID", input.get("messageID")),
+                                    ("callID", input.get("callID")),
+                                    ("createdAt", W::Number(host::now())),
+                                    ("state", text("unavailable")),
+                                    ("evidence", text("snapshot")),
+                                    ("errorCode", text("missing_capture")),
+                                ]),
+                            )?;
+                            repo.db.commit(&ctx, None).await?;
+                            runtime.notify_changes(&ctx, &repo, vec![session]).await?;
+                            return Ok(Resolution::Value(W::Undefined));
+                        }
+                        let message = input.get("messageID");
+                        if truthy(&message) && !seq(&message, &op.get("messageID")) {
+                            return Err(failure("capture_identity_mismatch", 409.0));
+                        }
+                        if !seq_str(&op.get("state"), "pending") {
+                            return Ok(Resolution::Value(W::Undefined));
+                        }
+                        let mut record = spread(&op);
+                        let captured: Result<(W, W), W> = async {
+                            let paths = op.get("paths");
+                            let deadline = nullish_or(input.get("captureDeadline"), || {
+                                W::Number(host::now() + CAPTURE_DEADLINE_MS)
+                            });
+                            let after =
+                                capture_snapshot(&ctx, &repo, paths.clone(), to_number(&deadline))
+                                    .await?;
+                            // `side(name)`: an async generator over `changedEntries`.
+                            let side = |name: &'static str| {
+                                let (ctx, repo, before, after, paths) = (
+                                    ctx.clone(),
+                                    repo.clone(),
+                                    op.get("before"),
+                                    after.clone(),
+                                    paths.clone(),
+                                );
+                                agen::async_gen(move |co: Co<W, W>| async move {
+                                    let changes = agen::for_await(changed_entries(
+                                        &ctx, &repo, before, after, paths,
+                                    ));
+                                    while let Some(change) = changes.next().await? {
+                                        let step: Result<(), Abrupt<W, W>> = async {
+                                            co.yield_(Resolution::Value(W::Array(vec![
+                                                change.get("file"),
+                                                member(&change, name),
+                                            ])))
+                                            .await?;
+                                            Ok(())
+                                        }
+                                        .await;
+                                        if let Err(abrupt) = step {
+                                            return Err(changes.exit(abrupt).await);
+                                        }
+                                    }
+                                    Ok(())
+                                })
+                            };
+                            let before = make_change_tree(
+                                &ctx,
+                                &repo,
+                                side("before").into_async_iterator(),
+                                None,
+                            )
+                            .await?;
+                            let changed_after = make_change_tree(
+                                &ctx,
+                                &repo,
+                                side("after").into_async_iterator(),
+                                None,
+                            )
+                            .await?;
+                            Ok((before, changed_after))
+                        }
+                        .await;
+                        match captured {
+                            Ok((before, changed_after)) => {
+                                let changes = !seq(&before, &changed_after);
+                                record.put("before", before);
+                                record.put("after", changed_after);
+                                record.put("hasChanges", W::Bool(changes));
+                                record.put("state", text("complete"));
+                            }
+                            Err(error) => {
+                                record.put("state", text("unavailable"));
+                                record.put("errorCode", normalized_error(&error));
+                            }
+                        }
+                        runtime.delete_active(&id);
+                        let op = W::Object(record);
+                        Self::put_operation(&repo, &op)?;
+                        repo.db.commit(&ctx, None).await?;
+                        if truthy(&op.get("errorCode")) {
+                            runtime
+                                .diagnostic(W::object(vec![
+                                    ("code", op.get("errorCode")),
+                                    ("phase", text("after")),
+                                    ("sessionID", op.get("sessionID")),
+                                    ("callID", op.get("callID")),
+                                ]))
+                                .await?;
+                        } else if truthy(&op.get("hasChanges")) {
+                            runtime
+                                .diagnostic(W::object(vec![
+                                    ("code", text("snapshot_observation")),
+                                    ("phase", text("after")),
+                                    ("sessionID", op.get("sessionID")),
+                                    ("callID", op.get("callID")),
+                                    ("source", op.get("source")),
+                                    ("evidence", text("snapshot")),
+                                ]))
+                                .await?;
+                        }
+                        runtime
+                            .notify_changes(&ctx, &repo, vec![session.clone()])
+                            .await?;
+                        // Collection failure does not turn a durably captured change into a gap.
+                        let reporter = runtime.clone();
+                        runtime
+                            .maintain(&ctx, &repo)
+                            .catch(move |error| {
+                                // `async (error) => diagnostic({…})`
+                                Ok(Resolution::Promise(async_fn(async move {
+                                    let mut event = Obj::with(vec![
+                                        ("code", normalized_error(&error)),
+                                        ("phase", text("maintenance")),
+                                        ("sessionID", session),
+                                    ]);
+                                    for (name, value) in own_entries(&git::git_failure(&error)) {
+                                        event.set(name, value);
+                                    }
+                                    Ok(Resolution::Promise(reporter.diagnostic(W::Object(event))))
+                                })))
+                            })
+                            .await?;
+                        Ok(Resolution::Value(W::Undefined))
+                    })))
+                }) as Box<dyn FnOnce() -> Ret>
+            };
+            Ok(Resolution::Promise(
+                runtime.serialize(&ctx, &directory, body),
+            ))
+        })
+    }
+
+    /// `observe(event, directory)`: an async method; `directory` is unused.
+    fn observe(self: &Rc<Self>, ctx: &Ctx, event: W) -> WPromise {
+        let (runtime, ctx) = (self.clone(), ctx.clone());
+        async_fn(async move {
+            let part = event.get("properties").get("part");
+            let status = part.get("state").get("status");
+            if seq_str(&part.get("type"), "tool")
+                && (seq_str(&status, "completed") || seq_str(&status, "error"))
+            {
+                let id = pair_hash(&part.get("sessionID"), &part.get("callID"));
+                if let Some(captured) = runtime.active_directory(&id) {
+                    runtime
+                        .finish(
+                            &ctx,
+                            W::object(vec![
+                                ("directory", text(&captured)),
+                                ("sessionID", part.get("sessionID")),
+                                ("callID", part.get("callID")),
+                            ]),
+                        )
+                        .await?;
+                }
+            }
+            if seq_str(&event.get("type"), "session.deleted") {
+                let id = prop(&prop(&prop(&event, "properties")?, "info")?, "id")?;
+                runtime.delete_session(id).await?;
+            }
+            Ok(Resolution::Value(W::Undefined))
+        })
+    }
+
+    /// `deleteSession(sessionID)`: not ported (plan package X2d-3d); the
+    /// named refusal, as the service gives for the method itself.
+    fn delete_session(&self, _session: W) -> WPromise {
+        Promise::reject(crate::changes::unimplemented("deleteSession"))
+    }
+
+    /// `settleHistoricalCall(input)`: an async arrow.
+    fn settle_historical_call(self: &Rc<Self>, ctx: &Ctx, input: W) -> WPromise {
+        let (runtime, ctx) = (self.clone(), ctx.clone());
+        async_fn(async move {
+            let id = pair_hash(&prop(&input, "sessionID")?, &input.get("callID"));
+            if runtime.active_directory(&id).is_some() {
+                runtime.finish(&ctx, input).await?;
+            }
+            Ok(Resolution::Value(W::Undefined))
+        })
+    }
+
+    /// `drain()`: an async method; every queue's settled tail.
+    fn drain(self: &Rc<Self>) -> WPromise {
+        let runtime = self.clone();
+        async_fn(async move {
+            let tails: Vec<Resolution<W, W>> = runtime
+                .tails
+                .borrow()
+                .iter()
+                .map(|(_, promise)| Resolution::Promise(promise.clone()))
+                .collect();
+            Promise::all(tails).await?;
+            Ok(Resolution::Value(W::Undefined))
         })
     }
 

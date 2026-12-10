@@ -443,7 +443,7 @@ fn stringify(value: &W) -> Result<Option<JsStr>, W> {
 }
 
 /// `path.relative(from, to)` (posix) of two absolute paths.
-fn relative(from: &str, to: &str) -> String {
+pub(crate) fn relative(from: &str, to: &str) -> String {
     if from == to {
         return String::new();
     }
