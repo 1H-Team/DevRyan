@@ -34,7 +34,7 @@ import { availableParallelism } from 'node:os';
 import path from 'node:path';
 import { pathToFileURL } from 'node:url';
 import { ENGINES, readContainer, VALUE_REF } from './container.mjs';
-import { expandStrings, openEngine, prefixBase, PROTOCOL, shareStrings, stringTable, tableEntries, typescriptEngine } from './engine.mjs';
+import { expandAnswer, openEngine, prefixBase, PROTOCOL, shareStrings, stringTable, tableEntries, typescriptEngine } from './engine.mjs';
 import { checkManifest, readManifestText, recordedFamilies } from './manifest.mjs';
 import { importPortName, loadPortMap } from './port-map.mjs';
 import { createScratch, EXIT, HARNESS_DIR, parseOptions, recordOnce, REPOSITORY_ROOT, stopOnInterrupt, TOY_EXPECTED } from './record.mjs';
@@ -525,6 +525,10 @@ function readReplayed(replayed, kase) {
   const given = replayed !== null && typeof replayed === 'object' ? replayed : {};
   // Protocol 6: prefix strings made whole (JavaScript keeps a concatenation as a reference to its parts).
   const strings = Array.isArray(given.strings) ? stringTable(given.strings) : [];
+  // Protocol 6: the answer's tree table, each entry made once and shared where it stands (the comparison only reads).
+  const trees = Array.isArray(given.trees) ? given.trees : [];
+  const made = new Map();
+  const expandStrings = (node, table) => expandAnswer(node, table, trees, made);
   const steps = Array.isArray(given.steps) ? expandStrings(given.steps, strings).filter((step) => step !== null && typeof step === 'object').map((step) => ({ ...step, input: step.input ?? {} })) : [];
   const groups = Array.isArray(given.groups) ? expandStrings(given.groups, strings).map((group) => ({ effects: Array.isArray(group?.effects) ? group.effects : [] })) : [];
   const halt = given.halt && typeof given.halt === 'object' ? { ...given.halt, step: Number.isInteger(given.halt.step) ? (kase.steps[given.halt.step - 1]?.n ?? given.halt.step) : given.halt.step } : null;

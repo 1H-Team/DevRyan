@@ -796,6 +796,12 @@ fn describe(object: &Obj, nodes: &mut Vec<Node>, index: &mut HashMap<u64, usize>
 
 /// Writes the snapshots of one identity scope, in order (codec.mjs `emitSlots`).
 pub fn emit_slots(snapshots: &[&Snapshot]) -> Vec<Json> {
+    emit_slots_with(snapshots, |tree| tree)
+}
+
+/// emit_slots, each slot's tree handed to `each` as soon as it is written (package X6b-h: the end folds each into its
+/// tree table, so the written slots are never all held whole at once).
+pub fn emit_slots_with(snapshots: &[&Snapshot], mut each: impl FnMut(Json) -> Json) -> Vec<Json> {
     let mut totals: HashMap<u64, usize> = HashMap::new();
     for snapshot in snapshots {
         for (id, seen, _) in &snapshot.nodes {
@@ -814,7 +820,7 @@ pub fn emit_slots(snapshots: &[&Snapshot]) -> Vec<Json> {
             next: &mut next,
             here: HashSet::new(),
         };
-        out.push(emitter.emit(&snapshot.root));
+        out.push(each(emitter.emit(&snapshot.root)));
     }
     out
 }

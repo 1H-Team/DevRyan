@@ -118,7 +118,7 @@ use devryan_client_engine::plant;
 use devryan_client_engine::promise;
 use devryan_client_engine::toys::TOYS;
 
-use crate::codec::{Binds, Part, RebuildError, Snapshot, at_path, changed_paths, emit_slots, identity_paths, paths_value, rebuild, snapshot};
+use crate::codec::{Binds, Part, RebuildError, Snapshot, at_path, changed_paths, emit_slots_with, identity_paths, paths_value, rebuild, snapshot};
 use crate::json::Json;
 
 pub const PROTOCOL: f64 = 6.0;
@@ -160,7 +160,10 @@ impl Halt {
 struct Record {
     n: u32,
     echo: Vec<(&'static str, Json)>,
+    /// The input without its arguments, value and target, which wait as written (`packed`, package X6b-h: a JSON
+    /// tree costs many times its text, and a test's held calls wait together) until the step runs (`given_of`).
     given: Json,
+    packed: Option<Vec<u8>>,
     /// The answers the step's env holds for its effects and those of its nested inputs.
     env: Vec<Json>,
     bind: Vec<Json>,
@@ -887,9 +890,11 @@ impl Runner {
         let n = case.next_n;
         // A step's nested inputs keep the numbers right after it (delivered inside their port call: `deliver_nested`).
         case.next_n += 1 + nested_count(message);
+        let (given, packed) = pack_given(given);
         let record = Record {
             n,
             echo,
+            packed,
             together: given.get("together").is_some_and(Json::is_true),
             during: message.get("during").and_then(Json::as_array).map(<[Json]>::to_vec).unwrap_or_default(),
             next_nested: n + 1,
@@ -1008,8 +1013,9 @@ impl Runner {
         for member in &delivery {
             let record = &mut case.records[*member];
             if let Json::Object(members) = &mut record.given {
-                members.retain(|(key, _)| !["args", "value", "target"].iter().any(|heavy| key.iter().copied().eq(heavy.encode_utf16())));
+                members.retain(|(key, _)| !HEAVY_INPUT.iter().any(|heavy| key.iter().copied().eq(heavy.encode_utf16())));
             }
+            record.packed = None;
             record.env = Vec::new();
         }
         // Protocol 6: what no later request names is dropped once the delivery ran to quiescence.
@@ -1119,7 +1125,9 @@ impl Runner {
                 slots.len() - 1
             })
             .collect();
-        let trees = emit_slots(&slots);
+        // Protocol 6 (package X6b-h): a subtree the answer would write again is written once, in its tree table.
+        let mut folded = TreeTable::default();
+        let trees = emit_slots_with(&slots, |tree| folded.fold(tree));
         let tree = |at: Option<usize>| at.map(|at| trees[at].clone());
         let mut steps = Vec::with_capacity(case.records.len());
         for (record, place) in case.records.iter().zip(&places) {
@@ -1224,9 +1232,10 @@ impl Runner {
             .collect();
         let mut table: Vec<Str> = Vec::new();
         let mut known: HashMap<Str, usize> = HashMap::new();
+        let tree_table = share_strings(&Json::Array(folded.table), &mut table, &mut known);
         let steps = share_strings(&Json::Array(steps), &mut table, &mut known);
         let groups = share_strings(&Json::Array(groups), &mut table, &mut known);
-        let mut members = vec![("steps", steps), ("groups", groups)];
+        let mut members = vec![("steps", steps), ("groups", groups), ("trees", tree_table)];
         if let Some(entry) = tree(entry_place) {
             members.push(("entry", share_strings(&entry, &mut table, &mut known)));
         }
@@ -1853,6 +1862,7 @@ impl CaseHost<'_, '_> {
                 n,
                 echo,
                 given,
+                packed: None,
                 env: Vec::new(),
                 bind: step.get("bind").and_then(Json::as_array).map(<[Json]>::to_vec).unwrap_or_default(),
                 together: false,
@@ -1908,7 +1918,7 @@ impl CaseHost<'_, '_> {
             }
             return if self.case.halt.is_some() { Err(Halted) } else { Ok(()) };
         }
-        let given = self.case.records[index].given.clone();
+        let given = given_of(&self.case.records[index]);
         let kind = given.text("kind").unwrap_or_default();
         let entry = given.text("entry").unwrap_or_default();
         if kind == "callback" && !plant::on("runner-nested-callback-refused") {
@@ -2725,7 +2735,7 @@ fn schedule_next(case: &mut Case, jobs: &mut Jobs, index: usize) {
 /// input opens when the first reaction of that promise runs (the engine's own, registered before the module's).
 fn deliver_settle(case: &mut Case, jobs: &mut Jobs, index: usize) {
     let n = case.records[index].n;
-    let given = case.records[index].given.clone();
+    let given = given_of(&case.records[index]);
     let call = given.integer("call");
     let found = call.and_then(|call| case.deferred.get(&call).cloned());
     let (Some(call), Some((raw, answer)), Some(_)) = (call, found, given.get("port")) else {
@@ -2843,7 +2853,7 @@ fn deliver(
             detail,
         });
     };
-    let given = case.records[index].given.clone();
+    let given = given_of(&case.records[index]);
     let kind = given.text("kind").unwrap_or_default();
     let group = case.records[index].group.unwrap_or(0);
     if kind == "timer" {
@@ -3190,7 +3200,7 @@ fn deliver_callback(instance: &mut dyn Instance, names: &Names<'_>, case: &mut C
     let halt = |case: &mut Case, check: &'static str, detail: String| {
         case.halt.get_or_insert(Halt { step: Some(n), check, detail });
     };
-    let given = case.records[index].given.clone();
+    let given = given_of(&case.records[index]);
     let group = case.records[index].group.unwrap_or(0);
     let target = match rebuild(given.get("target").unwrap_or(&Json::Null), &mut case.bound) {
         Ok(Value::Object(function)) if function.is_function() && instance.owns(&function) => function,
@@ -3264,7 +3274,7 @@ fn deliver_callback(instance: &mut dyn Instance, names: &Names<'_>, case: &mut C
 /// stateful family's state and change set are taken after it.
 fn deliver_timer(instance: &mut dyn Instance, names: &Names<'_>, case: &mut Case, jobs: &mut Jobs, index: usize) {
     let n = case.records[index].n;
-    let given = case.records[index].given.clone();
+    let given = given_of(&case.records[index]);
     let group = case.records[index].group.unwrap_or(0);
     let id = given.integer("id");
     let found = id.and_then(|id| case.timer_names.iter().find(|(name, _)| *name == id).map(|(_, at)| *at));
@@ -3562,7 +3572,7 @@ fn deliver_store(family: &'static Family, store: &mut dyn StoreInstance, names: 
     let halt = |case: &mut Case, check: &'static str, detail: String| {
         case.halt.get_or_insert(Halt { step: Some(n), check, detail });
     };
-    let given = case.records[index].given.clone();
+    let given = given_of(&case.records[index]);
     let kind = given.text("kind").unwrap_or_default();
     let group = case.records[index].group.unwrap_or(0);
     if !case.records[index].during.is_empty() && case.reentry.is_none() {
@@ -3798,6 +3808,37 @@ fn bind_slot(case: &mut Case, n: Option<u32>, slot: &str, live: &Value, bind: &[
     }
 }
 
+/// The members of a step's input that carry its values (package X6b-h): packed as written while the step waits.
+const HEAVY_INPUT: [&str; 3] = ["args", "value", "target"];
+
+/// A step's input split into what the bookkeeping reads and its values written as JSON (none when it has none).
+fn pack_given(given: Json) -> (Json, Option<Vec<u8>>) {
+    let Json::Object(members) = given else { return (given, None) };
+    let (heavy, light): (Vec<_>, Vec<_>) = members
+        .into_iter()
+        .partition(|(key, _)| HEAVY_INPUT.iter().any(|name| key.iter().copied().eq(name.encode_utf16())));
+    if heavy.is_empty() {
+        return (Json::Object(light), None);
+    }
+    let mut bytes = Vec::new();
+    crate::json::write(&Json::Object(heavy), &mut bytes);
+    (Json::Object(light), Some(bytes))
+}
+
+/// A step's whole input: what `pack_given` set apart put back (after the other members, as the input's own order
+/// matters to no reader: each reads its members by name).
+fn given_of(record: &Record) -> Json {
+    let Some(bytes) = &record.packed else { return record.given.clone() };
+    let Ok(Json::Object(heavy)) = crate::json::parse(bytes) else {
+        return record.given.clone();
+    };
+    let mut given = record.given.clone();
+    if let Json::Object(members) = &mut given {
+        members.extend(heavy);
+    }
+    given
+}
+
 /// Appends a request's `strings` to the case's table (protocol 6): each a string, or a prefix string
 /// `{"$dr":"ext","base":k,"add":"..."}` made whole from the held entry k followed by `add`.
 fn add_strings(table: &mut Vec<Option<Str>>, entries: Option<&Json>) -> Result<(), String> {
@@ -3875,6 +3916,86 @@ fn expand(node: &Json, table: &[Option<Str>]) -> Result<Json, String> {
         }
         other => other.clone(),
     })
+}
+
+/// From this size (bytes, as written) an array or object of an `end` answer is written once, in the answer's tree table
+/// (engine.mjs TREE_MIN).
+const TREE_MIN: usize = 1024;
+
+/// An `end` answer's tree table (protocol 6, package X6b-h): every array or object of TREE_MIN bytes or more is
+/// written once as an entry and stands as `{"$dr":"tree","t":k}` wherever it is written, inner ones first (an entry
+/// refers to earlier ones only); an escaped object's content is left as it is.
+#[derive(Default)]
+struct TreeTable {
+    table: Vec<Json>,
+    by_hash: HashMap<u64, Vec<usize>>,
+}
+
+impl TreeTable {
+    fn fold(&mut self, node: Json) -> Json {
+        self.walk(node).0
+    }
+
+    /// The node with its large subtrees folded, and its size as written.
+    fn walk(&mut self, node: Json) -> (Json, usize) {
+        match node {
+            Json::Array(items) => {
+                let mut size = 2;
+                let items = items
+                    .into_iter()
+                    .map(|item| {
+                        let (item, bytes) = self.walk(item);
+                        size += bytes + 1;
+                        item
+                    })
+                    .collect();
+                self.share(Json::Array(items), size)
+            }
+            Json::Object(members)
+                if !members
+                    .iter()
+                    .any(|(key, value)| key.iter().copied().eq("$dr".encode_utf16()) && *value == Json::str("escape")) =>
+            {
+                let mut size = 2;
+                let members = members
+                    .into_iter()
+                    .map(|(key, value)| {
+                        let (value, bytes) = self.walk(value);
+                        size += key.len() + 4 + bytes;
+                        (key, value)
+                    })
+                    .collect();
+                self.share(Json::Object(members), size)
+            }
+            other => {
+                let mut bytes = Vec::new();
+                crate::json::write(&other, &mut bytes);
+                let size = bytes.len();
+                (other, size)
+            }
+        }
+    }
+
+    fn share(&mut self, node: Json, size: usize) -> (Json, usize) {
+        if size < TREE_MIN {
+            return (node, size);
+        }
+        let mut bytes = Vec::new();
+        crate::json::write(&node, &mut bytes);
+        let mut hasher = std::hash::DefaultHasher::new();
+        std::hash::Hash::hash(&bytes, &mut hasher);
+        let hash = std::hash::Hasher::finish(&hasher);
+        let found = self
+            .by_hash
+            .get(&hash)
+            .and_then(|bucket| bucket.iter().copied().find(|at| self.table[*at] == node));
+        let at = found.unwrap_or_else(|| {
+            self.table.push(node);
+            self.by_hash.entry(hash).or_default().push(self.table.len() - 1);
+            self.table.len() - 1
+        });
+        (Json::object(vec![("$dr", Json::str("tree")), ("t", Json::Number(at as f64))]), 22)
+    }
 }
 
 /// How many of the newest entries a string is tried against as the prefix it extends (engine.mjs PREFIX_CANDIDATES).

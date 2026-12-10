@@ -22,6 +22,16 @@ fn answer(line: &str) -> Json {
 
 const OPEN_STATUS: &str = r#"{"id":2,"op":"open","unit":1,"family":{"name":"tool-status","module":"/x/toolStatus.ts","state":null,"entries":[],"injected":[],"injectedNames":[],"wrapAnswers":["fetch"],"ports":[],"unordered":[]},"plants":[]}"#;
 
+/// A tree with an answer's tree-table references (`{"$dr":"tree","t":k}`, protocol 6) put back.
+fn untree(node: &Json, trees: &[Json]) -> Json {
+    match node {
+        Json::Array(items) => Json::Array(items.iter().map(|item| untree(item, trees)).collect()),
+        Json::Object(members) if node.is_tag("tree") && members.len() == 2 => untree(&trees[node.integer("t").expect("index") as usize], trees),
+        Json::Object(members) => Json::Object(members.iter().map(|(key, value)| (key.clone(), untree(value, trees))).collect()),
+        other => other.clone(),
+    }
+}
+
 #[test]
 fn hello_names_protocol_6_and_the_families_it_implements() {
     let lines = run(&[
@@ -171,7 +181,7 @@ fn held_calls_together_make_one_group_and_the_end_writes_one_identity_scope() {
     assert_eq!(lines[3], r#"{"id":5,"ok":true,"halted":null}"#);
     let steps = r#"[{"n":1,"input":{"kind":"call","entry":"normalizeToolStatus","now":1700000001000,"args":[{"$dr":"id","n":1,"value":{"status":"running"}}]},"group":1,"openedAt":0,"returnedAt":0,"returns":{"$dr":"undefined"},"after":[{"$dr":"id","n":1,"value":{"status":"running"}}]},{"n":2,"input":{"kind":"call","entry":"normalizeToolStatus","now":1700000001000,"args":[" In_Pro-gress\u2028"]},"group":1,"openedAt":0,"returnedAt":0,"returns":"inprogress","after":[" In_Pro-gress\u2028"]},{"n":3,"input":{"kind":"call","entry":"getToolLifecycleState","now":1700000002000,"args":[{"$dr":"id","n":1,"value":{"status":"running","time":{"$dr":"id","n":2,"value":{"start":5,"end":{"$dr":"number","value":"-0"}}}}}]},"group":2,"openedAt":0,"returnedAt":0,"returns":{"status":"running","start":5,"end":{"$dr":"undefined"},"hasStarted":true,"hasEnded":false,"isStatusActive":true,"isStatusFinal":false,"isInFlight":true,"isFinalized":false},"after":[{"$dr":"id","n":1,"value":{"status":"running","time":{"$dr":"id","n":2,"value":{"start":5,"end":{"$dr":"number","value":"-0"}}}}}]}]"#;
     let expected = format!(
-        r#"{{"id":7,"ok":true,"replayed":{{"steps":{steps},"groups":[{{"effects":[]}},{{"effects":[]}}],"pending":[],"strings":[],"halt":null,"outside":[],"bindFailures":[],"flags":[],"held":{{"strings":0,"ids":1}}}}}}"#
+        r#"{{"id":7,"ok":true,"replayed":{{"steps":{steps},"groups":[{{"effects":[]}},{{"effects":[]}}],"trees":[],"pending":[],"strings":[],"halt":null,"outside":[],"bindFailures":[],"flags":[],"held":{{"strings":0,"ids":1}}}}}}"#
     );
     // No forget list named object 1, so the end counts it held (protocol 6).
     assert_eq!(lines[5], expected);
@@ -274,6 +284,41 @@ fn long_strings_come_and_go_through_the_string_tables() {
 }
 
 #[test]
+fn an_end_answer_writes_a_large_subtree_once_in_its_tree_table() {
+    let long: String = "AB".repeat(600);
+    let step = |id: u32, strings: &str| {
+        format!(
+            r#"{{"id":{id},"op":"step","unit":1,"step":{{"input":{{"kind":"call","entry":"normalizeToolStatus","args":[{{"$dr":"slice","s":0}}],"now":1}},"env":[],"bind":[]{strings}}}}}"#
+        )
+    };
+    let first = step(3, &format!(r#","strings":["{long}"]"#));
+    let second = step(4, r#","forget":{"strings":[0]}"#);
+    let lines = run(&[
+        OPEN_STATUS,
+        r#"{"id":2,"op":"case","unit":1}"#,
+        &first,
+        &second,
+        r#"{"id":5,"op":"end","unit":1}"#,
+    ]);
+    let replayed = answer(&lines[4]);
+    let replayed = replayed.get("replayed").unwrap();
+    let trees = replayed.get("trees").and_then(Json::as_array).unwrap();
+    let steps = replayed.get("steps").and_then(Json::as_array).unwrap();
+    // Both steps' arguments (and what they were after the call) are the one entry: written once.
+    let args: Vec<&Json> = steps.iter().map(|step| step.get("input").unwrap().get("args").unwrap()).collect();
+    assert_eq!(args[0], args[1]);
+    assert!(args[0].is_tag("tree"), "{}", text(args[0]));
+    assert_eq!(trees.len(), 1, "{}", text(&Json::Array(trees.to_vec())));
+    assert_eq!(steps[0].get("after"), Some(args[0]));
+    let strings = replayed.get("strings").and_then(Json::as_array).unwrap();
+    assert_eq!(
+        untree(args[0], trees),
+        Json::Array(vec![Json::object(vec![("$dr", Json::str("slice")), ("s", Json::Number(0.0))])])
+    );
+    assert_eq!(strings[0], Json::str(&long));
+}
+
+#[test]
 fn prefix_strings_and_forget_lists_cost_what_the_case_still_names() {
     let long: String = "AB".repeat(600);
     let slice = |s: usize| format!(r#"{{"$dr":"slice","s":{s}}}"#);
@@ -301,10 +346,18 @@ fn prefix_strings_and_forget_lists_cost_what_the_case_still_names() {
     );
     // The answer's own table sends the second step's argument as a prefix string of the first's.
     let strings = replayed.get("strings").and_then(Json::as_array).unwrap();
-    assert_eq!(strings[0], Json::str(&long));
-    assert_eq!(
-        strings[2],
-        Json::object(vec![("$dr", Json::str("ext")), ("base", Json::Number(0.0)), ("add", Json::str("CD"))])
+    let base = strings
+        .iter()
+        .position(|entry| *entry == Json::str(&long))
+        .expect("the first argument in the answer's table");
+    assert!(
+        strings.contains(&Json::object(vec![
+            ("$dr", Json::str("ext")),
+            ("base", Json::Number(base as f64)),
+            ("add", Json::str("CD"))
+        ])),
+        "{}",
+        text(&Json::Array(strings.to_vec()))
     );
     // A forgotten entry named again, or a prefix string of one, is refused; a forget list naming no entry is refused.
     let again = step(6, 1, "");
@@ -2882,7 +2935,12 @@ fn an_export_nested_in_a_re_entrant_store_unit_s_port_call_runs_on_the_same_unit
             "timer.set"
         ]
     );
-    let steps = replayed.get("steps").and_then(Json::as_array).unwrap();
+    // The answer's tree table put back (protocol 6: large subtrees are written once).
+    let steps = untree(
+        replayed.get("steps").unwrap(),
+        replayed.get("trees").and_then(Json::as_array).unwrap_or_default(),
+    );
+    let steps = steps.as_array().unwrap();
     let shape: Vec<String> = steps
         .iter()
         .map(|step| {

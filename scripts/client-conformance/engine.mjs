@@ -200,7 +200,8 @@
 // the k-th string the case's requests added (`step.strings`, `seed.strings`;
 // protocol 6: an entry may be a prefix string, and an entry may be forgotten);
 // in an `end` answer, `replayed.strings[k]` (protocol 6: a prefix string, as
-// in requests, made whole in order). No codec tree has an own "$dr"
+// in requests, made whole in order; and an end answer's array or object may
+// stand as {"$dr":"tree","t":k}, `replayed.trees[k]`, see TREE_MIN). No codec tree has an own "$dr"
 // member unescaped, so the node is never a value. Strings are JSON strings: a
 // lone surrogate is a `\uD800`-style escape, which a reader that is not
 // JavaScript must accept and keep as one UTF-16 unit (see ENGINE_ACCIDENTS). A
@@ -389,6 +390,36 @@ export function addStrings(table, entries = []) {
     if (typeof table[entry.base] !== 'string') throw new Error(`a prefix string named string ${entry.base}, which the case forgot`);
     table.push(table[entry.base] + entry.add);
   }
+}
+
+// From this size (bytes, as written) an engine may write an array or object of its `end` answer once, in the
+// answer's tree table (`replayed.trees`), and stand it as {"$dr":"tree","t":k} wherever it is written (protocol 6,
+// package X6b-h; the Rust runner does).
+export const TREE_MIN = 1024;
+
+/**
+ * An `end` answer's tree put back: its string-table references (`strings`, made whole) and its tree-table references
+ * (`trees`: entry k refers to earlier entries only) replaced. Each tree-table entry is made once and shared wherever
+ * it stands (`made`, a Map kept across the calls of one answer): the reader only reads it. Inside an escaped object's
+ * content nothing is a tree reference.
+ */
+export function expandAnswer(node, strings, trees = [], made = new Map(), escaped = false) {
+  if (node === null || typeof node !== 'object') return node;
+  if (Array.isArray(node)) return node.map((item) => expandAnswer(item, strings, trees, made));
+  if (!escaped && node.$dr === 'tree' && Object.keys(node).length === 2 && Number.isInteger(node.t)) {
+    if (node.t < 0 || node.t >= trees.length) throw new Error(`a tree referred to tree ${node.t} of a table of ${trees.length}`);
+    if (!made.has(node.t)) { made.set(node.t, null); made.set(node.t, expandAnswer(trees[node.t], strings, trees, made)); }
+    if (made.get(node.t) === null) throw new Error(`tree ${node.t} refers to itself`);
+    return made.get(node.t);
+  }
+  if (node.$dr === 'slice' && Object.keys(node).length === 2 && Number.isInteger(node.s)) return expandStrings(node, strings);
+  const out = {};
+  for (const key of Object.keys(node)) {
+    const value = expandAnswer(node[key], strings, trees, made, node.$dr === 'escape' && key === 'value');
+    if (key === '__proto__') Object.defineProperty(out, key, { value, writable: true, enumerable: true, configurable: true });
+    else out[key] = value;
+  }
+  return out;
 }
 
 /** A string table made from its entries (an `end` answer's `strings`, or a case's requests'): prefix strings made whole. */

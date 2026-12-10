@@ -184,12 +184,13 @@ fn whole_strings(entries: &[Json]) -> Vec<Json> {
     table
 }
 
-/// A tree with the answer's string-table references put back.
-fn expand(node: &Json, table: &[Json]) -> Json {
+/// A tree with the answer's string-table and tree-table references put back (`trees`: protocol 6).
+fn expand(node: &Json, table: &[Json], trees: &[Json]) -> Json {
     match node {
-        Json::Array(items) => Json::Array(items.iter().map(|item| expand(item, table)).collect()),
+        Json::Array(items) => Json::Array(items.iter().map(|item| expand(item, table, trees)).collect()),
         Json::Object(members) if node.is_tag("slice") && members.len() == 2 => table[node.integer("s").expect("index") as usize].clone(),
-        Json::Object(members) => Json::Object(members.iter().map(|(key, value)| (key.clone(), expand(value, table))).collect()),
+        Json::Object(members) if node.is_tag("tree") && members.len() == 2 => expand(&trees[node.integer("t").expect("index") as usize], table, trees),
+        Json::Object(members) => Json::Object(members.iter().map(|(key, value)| (key.clone(), expand(value, table, trees))).collect()),
         other => other.clone(),
     }
 }
@@ -408,7 +409,10 @@ fn check_vectors() {
             let args = vector.get("args").expect("args");
             let mut actual = match replayed.get("halt") {
                 Some(halt) if !matches!(halt, Json::Null) => Json::object(vec![("halt", halt.clone())]),
-                _ => record_of(args, &expand(&replayed.get("steps").and_then(Json::as_array).expect("steps")[0], &table)),
+                _ => {
+                    let trees = replayed.get("trees").and_then(Json::as_array).unwrap_or_default();
+                    record_of(args, &expand(&replayed.get("steps").and_then(Json::as_array).expect("steps")[0], &table, trees))
+                }
             };
             let mut wanted = vector.get("record").cloned().expect("record");
             for path in vector.get("engineMessages").and_then(Json::as_array).unwrap_or_default() {

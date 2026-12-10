@@ -247,7 +247,7 @@ export async function runArm(name, runtime, { bundle, family, input, output }) {
 
 /** The Rust runner over the engine protocol: one case per call; resolves each call's record. */
 export async function rustRecords(engine, unit, calls) {
-  const { expandStrings, stringTable } = await import(pathToFileURL(path.join(HERE, 'engine.mjs')).href);
+  const { expandAnswer, stringTable } = await import(pathToFileURL(path.join(HERE, 'engine.mjs')).href);
   const out = [];
   for (const call of calls) {
     const opened = await engine.request({ op: 'case', unit }, { what: 'case' });
@@ -256,7 +256,7 @@ export async function rustRecords(engine, unit, calls) {
     if (!stepped.ok) throw new Error(`step: ${stepped.error}`);
     const ended = await engine.request({ op: 'end', unit }, { what: 'end' });
     if (!ended.ok) throw new Error(`end: ${ended.error}`);
-    const steps = expandStrings(ended.replayed.steps, stringTable(ended.replayed.strings ?? []));
+    const steps = expandAnswer(ended.replayed.steps, stringTable(ended.replayed.strings ?? []), ended.replayed.trees ?? []);
     out.push(ended.replayed.halt ? { halt: ended.replayed.halt } : recordOf(steps[0]));
   }
   return out;
