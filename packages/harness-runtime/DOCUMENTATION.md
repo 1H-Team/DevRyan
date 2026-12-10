@@ -686,8 +686,8 @@ Ledger stores read objects through one long-lived `git cat-file --batch`
 of a process per read, and read the state ref's loose file directly, asking
 Git only when it is absent or unexpected. Idle readers exit after 15 seconds
 and never keep the host alive; a dead or stuck reader fails its pending reads
-and the next read starts a new one. Constructor-owned Git runners
-keep one process per read. Owner-locked state commits keep the ledger's Git
+and the next read starts a new one. A store opened with its own `gitRunner`
+keeps one process per read. Owner-locked state commits keep the ledger's Git
 index (`state.metadata-index`) between commits instead of rebuilding it from
 the whole tree; it is trusted only while its sibling `.tree` record names the
 current tree, which is removed before the index changes and rewritten after
@@ -2572,7 +2572,9 @@ them, and the product is unchanged.
   `capture_timeout`, `storage_unavailable`, `capture_not_git`,
   `capture_git_failed` with `command` and `failure`, `writing` with `EPIPE`
   and `ERR_STREAM_PREMATURE_CLOSE` swallowed), `git`, `gitTokens`,
-  `gitRecords`, `createOwnedGitRunner`, `changeError`, `gitFailure`. The
+  `gitRecords`, `createOwnedGitRunner` (its JavaScript original, which no
+  product code called after X2w, was deleted in X2d-0), `changeError`,
+  `gitFailure`. The
   failure classes' regular expressions are matched by hand over UTF-16 code
   units, as JavaScript's non-unicode `/i` folds (ASCII letters only).
   Today's defects are kept: a raw `ECANCELED` or `ENOTCONN` from the stdin
