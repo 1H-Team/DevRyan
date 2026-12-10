@@ -112,3 +112,34 @@ test('an existing object linked since the last sync began is synced before a com
     expect(syncs.events).toEqual(['sync-start', 'sync-end']);
   } finally { syncs.restore(); }
 });
+
+test('a failed objects-directory sync stays pending until a later sync succeeds', async () => {
+  // The catch in syncPendingObjectDirectory re-arms the directory: a failed
+  // flush must never let a later commit reference objects whose entries were
+  // not made durable (X2w review S1).
+  const root = await fs.realpath(await fs.mkdtemp(path.join(os.tmpdir(), 'devryan-objects-'))); roots.push(root);
+  const directory = path.join(root, 'objects');
+  await fs.mkdir(directory);
+  const realOpen = fs.open.bind(fs);
+  let syncs = 0, failNext = true;
+  const open = spyOn(fs, 'open').mockImplementation(async (file, ...rest) => {
+    const handle = await realOpen(file, ...rest);
+    if (file !== directory) return handle;
+    return { sync: async () => {
+      syncs += 1;
+      if (failNext) { failNext = false; throw Object.assign(new Error('fixture fsync failed'), { code: 'EIO' }); }
+      return handle.sync();
+    }, close: () => handle.close() };
+  });
+  try {
+    markObjectDirectoryPending(directory);
+    await expect(syncPendingObjectDirectory(root)).rejects.toMatchObject({ code: 'EIO' });
+    expect(syncs).toBe(1);
+    // Still pending: the next call syncs again and succeeds.
+    await syncPendingObjectDirectory(root);
+    expect(syncs).toBe(2);
+    // Settled: nothing left to sync.
+    await syncPendingObjectDirectory(root);
+    expect(syncs).toBe(2);
+  } finally { open.mockRestore(); }
+});
