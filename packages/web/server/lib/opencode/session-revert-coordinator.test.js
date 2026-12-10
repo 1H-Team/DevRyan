@@ -119,16 +119,16 @@ it('keeps imported receipt history inspectable but refuses mutation without a na
     } }, admissionOwner: { withRevertOperation: async (_input, action) => action(), releaseTransactionHolds: async () => {}, recoverTransactionHolds: async () => {} } });
   const cancellations = [];
   const coordinator = createScopedRevertCoordinator({ runtime, devryanDataDir: directory, openCodeClient: client, nativeConversation,
-    legacy: { history: (input) => changes.legacyHistory(input), blob: (input) => changes.legacyBlob(input) },
+    legacy: true,
     executions: { isConfined: async () => true, cancelAndWait: async ({ sessions }) => { cancellations.push(sessions); return { terminated: true, sessions }; } } });
   const app = express(); registerScopedSessionRevertRoute(app, { sessionRevertCoordinator: coordinator });
   const base = await listen(app);
   const post = (route, body) => fetch(`${base}/api/devryan/session/L/${route}?directory=${encodeURIComponent(project)}`,
     { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify(body) });
 
-  // Imported receipts remain readable, but have no native ledger transaction.
-  const imported = await changes.legacyHistory({ directory: project, sessionIDs: ['L'], since: created });
-  expect(imported.map(file => file.path).sort()).toEqual(['x', 'y']);
+  // The change runtime holds the conversation's receipts, but no native ledger transaction exists.
+  const summary = await changes.summarize({ directory: project, rootSessionID: 'L' });
+  expect(summary.files.map(file => file.path).sort()).toEqual(['x', 'y']);
   const before = await Promise.all(['x', 'y'].map(file => fs.readFile(path.join(project, file), 'utf8')));
   const response = await post('scoped-revert', { messageID: 'pL' });
   expect(response.status).toBe(409);

@@ -1031,7 +1031,7 @@ export function createSessionExecutionHost(options) {
   };
   const rawCoordinator = createScopedRevertCoordinator({ runtime, executions, devryanDataDir: options.dataDirectory,
     nativeConversation: options.nativeExecution?.conversation,
-    onDiagnostic: options.onDiagnostic, legacy: options.legacyChanges,
+    onDiagnostic: options.onDiagnostic, legacy: options.legacyConversations === true,
     openCodeClient: options.openCodeClient });
   const coordinator = Object.fromEntries(Object.entries(rawCoordinator).map(([name, action]) => [name, typeof action === 'function'
     ? (input) => activity([input?.sessionID], () => action(input)) : action]));

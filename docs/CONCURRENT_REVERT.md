@@ -280,22 +280,18 @@ and health report the state, and Settings shows it.
 - Edits made while degraded are ordinary foreign changes to the ledger, which
   already never replaces unexpected newer foreign bytes.
 
-With the companion active, a conversation the ledger never owned can still be
-reverted. This covers one that ran while degraded, or before the companion
-existed. It uses its uncaptured per-call change evidence:
-- The evidence must be exact, whole-file and contiguous per path
-  (`session-changes.js` `legacyHistory`); anything else is
-  `mutation_history_unavailable`.
-- The coordinator stops the tree, moves the conversation marker with the
-  no-file rollback, and then calls `restoreForeign` under the publication lock.
-- Each path is written only while its bytes still equal what that conversation
-  last produced. Newer bytes from anyone else become conflicts (a partial
-  outcome), never overwritten.
-- One durable record per root session (`revert-transactions/<project>/legacy/`)
-  resumes an interrupted file phase and gives Redo its exact inverse.
-- A conversation that continued under the companion is exact only from its
-  first captured prompt. Reverting further back remains
-  `mutation_history_unavailable`.
+A conversation the ledger never owned (one that ran while degraded, or before
+the companion existed) is not reverted: the coordinator refuses it with
+`mutation_history_unavailable` before any message or file changes. The v1
+releases adopted such conversations from their uncaptured change evidence and
+kept one record per root session (`revert-transactions/<project>/legacy/`);
+since v2.0.0 adoption refuses, and recovery still stops with
+`mutation_recovery_required` while such a record is unfinished. The change
+runtime's evidence readers for adoption (`legacyHistory`, `legacyBlob`) were
+deleted in X2d-0; the product passes the coordinator only `legacy: true`
+(`application.js` `legacyConversations`). A conversation that continued under
+the companion is exact only from its first captured prompt. Reverting further
+back remains `mutation_history_unavailable`.
 
 A host started with `DEVRYAN_EXECUTION_BOUNDARY=1` requires capture. It still
 records `required_unavailable` and returns `execution_artifacts_unavailable`

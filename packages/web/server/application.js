@@ -1652,9 +1652,10 @@ async function constructWebHost(options = {}) {
     } } : {}),
     recordReceipt: (input) => sessionChangeHost.recordReceipt(input),
     recordReceipts: (inputs) => sessionChangeHost.recordReceipts(inputs),
-    // Uncaptured change evidence lets Revert adopt conversations that ran while
-    // the companion was unavailable (compare-and-swap, never overwriting).
-    legacyChanges: { history: (input) => sessionChangeHost.legacyHistory(input), blob: (input) => sessionChangeHost.legacyBlob(input) },
+    // Revert of a conversation the ledger never captured is refused
+    // (mutation_history_unavailable), and recovery stops at an unfinished
+    // adoption record a v1 release left (session-revert-coordinator.js).
+    legacyConversations: true,
     stopCursor: (input) => cursorSdkRuntime.abortAndWait(input.sessionID),
     // QA baselines set this to 0 so every dispatch's phase summary is journaled.
     admissionSummaryMinMs: /^\d{1,6}$/.test(process.env.DEVRYAN_EXECUTION_SUMMARY_MIN_MS ?? '')

@@ -910,42 +910,6 @@ export function createSessionChangeRuntime(options) {
       }
     }
   };
-  // Uncaptured evidence for adopting Revert of a conversation that ran without
-  // the companion. Per path: the entry the calls from `since` last produced
-  // (expected on disk now) and the entry they first replaced (to restore).
-  // Only exact, whole-file, contiguous evidence qualifies; anything else makes
-  // the whole range unavailable rather than guessing. Blob OIDs stay readable
-  // through `legacyBlob` while their operation records exist.
-  const legacyHistory = async ({ directory: requested, sessionIDs, since }) => {
-    const directory = await resolveDirectory(requested);
-    if (!Array.isArray(sessionIDs) || !sessionIDs.length || !Number.isFinite(since)) throw failure('invalid_change_record', 400);
-    return serialize(directory, async () => {
-      const repo = await load(directory), members = new Set(sessionIDs);
-      const operations = async function* () {
-        for (const prefix of ['publication-timeline', 'timeline']) for await (const { value: op } of repo.db.entries(prefix)) {
-          if (prefix === 'timeline' && op.publicationSequence !== undefined) continue;
-          if (members.has(op.sessionID) && op.createdAt >= since && !op.undone) yield op;
-        }
-      };
-      const files = new Map();
-      for await (const op of operations()) {
-        if (op.state !== 'complete' || op.receiptConflict || op.receiptComplete === false) throw failure('mutation_history_unavailable');
-        if (!op.hasChanges) continue;
-        if (op.evidence !== 'exact' && !op.historical || op.restoreVerified !== true) throw failure('mutation_history_unavailable');
-        for await (const change of exactSessionChanges(repo, op)) {
-          files.set(change.file, foldSessionChange(files.get(change.file), change, op.sessionID, op.publicationSequence));
-        }
-      }
-      if ([...files.values()].some(entry => entry.reviewMode !== 'net')) throw failure('mutation_history_unavailable');
-      return [...files].filter(([, entry]) => !equal(entry.before, entry.after))
-        .map(([file, entry]) => ({ path: file, current: entry.after ?? null, previous: entry.before ?? null }));
-    });
-  };
-  const legacyBlob = async ({ directory: requested, oid }) => {
-    if (typeof oid !== 'string' || !/^[a-f0-9]{40,64}$/.test(oid)) throw failure('invalid_change_record', 400);
-    const directory = await resolveDirectory(requested);
-    return serialize(directory, async () => (await load(directory)).run(['cat-file', 'blob', oid]));
-  };
   const deleteSession = async (sessionID) => {
     for await (const directory of repositories()) await serialize(directory, async () => {
       const repo = await load(directory), session = await repo.db.get(sessionKey(sessionID));
@@ -1078,7 +1042,6 @@ export function createSessionChangeRuntime(options) {
     if (active.has(id)) await finish(input);
   };
   return { begin, finish, recordReceipt, recordReceipts: inputs => recordReceipts(inputs, false), recordExecution, importHistorical, registerSession, summarize, previewRestore, summaryPage, diff, restore, deleteSession, historyState, findCall, unresolvedHistory, settleHistoricalCall,
-    legacyHistory, legacyBlob,
     async drain() { await Promise.all([...tails.values()]); },
     async observe(event, directory) {
       const part = event?.properties?.part;

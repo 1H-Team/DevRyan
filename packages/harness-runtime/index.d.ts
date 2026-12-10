@@ -1102,10 +1102,6 @@ export interface SessionChangeHost {
   getReadDiagnostics(): { active: number; queued: number; scopes: number; activeResponses: number; responseBytes: number; peakResponseBytes: number };
   observe(event: unknown, directory?: string | null): Promise<void>;
   drain(): Promise<void>;
-  /** Exact whole-file uncaptured evidence for a conversation tree from `since`; throws when incomplete. */
-  legacyHistory(input: { directory: string; sessionIDs: string[]; since: number }): Promise<Array<{ path: string;
-    current: { mode: string; oid: string } | null; previous: { mode: string; oid: string } | null }>>;
-  legacyBlob(input: { directory: string; oid: string }): Promise<Uint8Array>;
 }
 export function createSessionChangeHost(options: Pick<PrimaryRecoveryHostOptions, 'dataDirectory' | 'publishEvent' | 'openCodeClient' | 'executionOutcomes'> & {
   previewOwned?: (input: SessionOwnedRestoreRequest) => Promise<{ version: 1; digest: string }>;
