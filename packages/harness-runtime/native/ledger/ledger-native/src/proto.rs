@@ -3,8 +3,8 @@
 //!
 //! Host to ledger: `init` first (`protocol`, when present, must be 1), then
 //! `call {id, method, input, context}`, `abort {id, reason}`,
-//! `callback-result {id, failed, value|error}`, `pull {stream}` and
-//! `stream-return {stream}`. Ledger to host: `ready {methods, protocol,
+//! `callback-result {id, failed, value|error}`, `callback-progress {id,
+//! waiting}`, `pull {stream}` and `stream-return {stream}`. Ledger to host: `ready {methods, protocol,
 //! build}` first, then `result`, `report`, `progress`, `observe`,
 //! `callback` and `chunk`, in the worker's shapes and key order.
 //!
@@ -12,7 +12,17 @@
 //! own task (no queue, no cap, no delay) and runs in place up to its first
 //! suspension, as the worker's handler does. Everything a call emits is
 //! written in emission order, before its `result`. A message of an unknown
-//! type is ignored (one line on stderr per type). Messages are written to
+//! type is ignored (one line on stderr per type).
+//!
+//! `callback-progress` (package X2b-fix) is the one message the worker never
+//! had: progress a host callback reports (`executionProgress()` or an I/O
+//! slot wait in its context, `withForwardedProgress` of
+//! execution-admission.js) moves the meter of the ledger context that
+//! called back, as it moves the holder's meter when the ledger runs inline,
+//! and every remote call that follows that meter forwards it at once. It is
+//! additive within protocol 1: the host only speaks to the build its
+//! provenance names, and a host that never sends it gets the worker's
+//! behaviour. Messages are written to
 //! an unbounded queue drained by the writer thread, so no call waits on a
 //! write.
 #![forbid(unsafe_code)]
@@ -24,7 +34,10 @@ use std::rc::Rc;
 use ledger_core::js::JsStr;
 
 use crate::codec::encode_line;
-use crate::ctx::{Outcome, Remote, Step, run_in_remote_execution_context};
+use crate::ctx::{
+    Ctx, Meter, Outcome, Remote, Step, execution_progress_meter, forward_remote_progress,
+    run_in_remote_execution_context,
+};
 use crate::js::{self, Promise, Resolution, Resolvers, async_fn};
 use crate::runtime::{Factory, Observers, Runtime, Scope};
 use crate::signal::Controller;
@@ -61,6 +74,9 @@ struct State {
     next_stream: f64,
     fresh: u64,
     callbacks: HashMap<Key, Resolvers<W, W>>,
+    /// The meter each pending callback reports its progress to, and
+    /// whether it is waiting on an I/O slot now.
+    callback_meters: HashMap<Key, (Meter, bool)>,
     streams: HashMap<Key, Rc<dyn Stream>>,
     calls: HashMap<Key, Controller>,
     ignored: HashSet<String>,
@@ -85,14 +101,17 @@ impl Process {
     /// `callHost(target, args)`: `new Promise(…)` whose executor registers
     /// the callback and posts it; an encoding failure there rejects it.
     fn call_host(self: &Rc<Self>, target: Obj, args: Vec<W>) -> WPromise {
+        let meter = CALLBACK_METER.with(|meter| meter.borrow().clone());
         Promise::executor(|resolvers| {
             let id = {
                 let mut state = self.state.borrow_mut();
                 state.next_callback += 1.0;
                 let id = state.next_callback;
-                state
-                    .callbacks
-                    .insert(Key::of(&W::Number(id)).expect("a number key"), resolvers);
+                let key = Key::of(&W::Number(id)).expect("a number key");
+                if let Some(meter) = meter {
+                    state.callback_meters.insert(key.clone(), (meter, false));
+                }
+                state.callbacks.insert(key, resolvers);
                 id
             };
             let args = encode_wire_value(&W::Array(args), None, None)?;
@@ -155,8 +174,17 @@ impl Process {
                 }
             }
             "callback-result" => {
-                let pending = Key::of(&message.get("id"))
-                    .and_then(|key| self.state.borrow_mut().callbacks.remove(&key));
+                let key = Key::of(&message.get("id"));
+                // A slot wait the callback still reported ends with it.
+                let metered = key
+                    .as_ref()
+                    .and_then(|key| self.state.borrow_mut().callback_meters.remove(key));
+                if let Some((meter, true)) = metered {
+                    let mut state = meter.0.borrow_mut();
+                    state.waiters -= 1.0;
+                    state.progress = crate::host::now();
+                }
+                let pending = key.and_then(|key| self.state.borrow_mut().callbacks.remove(&key));
                 if let Some(pending) = pending {
                     if truthy(&message.get("failed")) {
                         pending.reject(decode_wire_error(&message.get("error")));
@@ -169,6 +197,26 @@ impl Process {
                         }
                     }
                 }
+            }
+            "callback-progress" => {
+                let key = Key::of(&message.get("id"));
+                let mut state = self.state.borrow_mut();
+                let Some((meter, waiting)) =
+                    key.and_then(|key| state.callback_meters.get_mut(&key))
+                else {
+                    return;
+                };
+                let now_waiting = matches!(message.get("waiting"), W::Bool(true));
+                {
+                    let mut meter = meter.0.borrow_mut();
+                    meter.progress = crate::host::now();
+                    if now_waiting != *waiting {
+                        meter.waiters += if now_waiting { 1.0 } else { -1.0 };
+                    }
+                }
+                *waiting = now_waiting;
+                drop(state);
+                forward_remote_progress();
             }
             "pull" => self.on_pull(message.get("stream")),
             "stream-return" => {
@@ -388,6 +436,22 @@ impl Process {
             Ok(Resolution::Value(()))
         });
     }
+}
+
+thread_local! {
+    /// The meter of the ledger context about to call the host (set by
+    /// [`with_callback_meter`] around the synchronous start of a callback).
+    static CALLBACK_METER: RefCell<Option<Meter>> = const { RefCell::new(None) };
+}
+
+/// Runs `action`, whose host callbacks (posted synchronously inside it)
+/// report their progress to the meter of `ctx`: the context the callback
+/// runs in when the ledger runs inline.
+pub fn with_callback_meter<T>(ctx: &Ctx, action: impl FnOnce() -> T) -> T {
+    let previous = CALLBACK_METER.with(|meter| meter.replace(execution_progress_meter(ctx)));
+    let result = action();
+    CALLBACK_METER.with(|meter| *meter.borrow_mut() = previous);
+    result
 }
 
 /// The worker's `activeCall` store: the id of the call whose work runs.

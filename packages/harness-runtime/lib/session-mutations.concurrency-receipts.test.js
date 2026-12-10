@@ -394,14 +394,13 @@ test('admission reads never queue behind an intent this process is applying, and
 });
 
 test('a caller queued behind an un-admitted publication follows its progress', async () => {
-  // X2c blocker (observer progress does not reach a call queued in devryan-ledger): the JavaScript ledger, test/javascript-ledger.js.
   const { withExecutionAdmission, executionProgress } = await import('./execution-admission.js');
   let entered;
   const started = new Promise((resolve) => { entered = resolve; });
   const f = await fixture({ onMaterialize: async () => {
     entered();
     for (let n = 0; n < 12; n++) { await new Promise((resolve) => setTimeout(resolve, 50)); executionProgress(); }
-  } }, { ledger: javascriptLedger });
+  } });
   await f.write('x', 'old');
   const owner = await f.begin('owner', 'p0', 'c0');
   await fs.writeFile(path.join(owner.viewDirectory, 'x'), 'new');
@@ -414,14 +413,13 @@ test('a caller queued behind an un-admitted publication follows its progress', a
 });
 
 test('a caller queued behind a progressing lock holder is not expired by the idle deadline', async () => {
-  // X2c blocker (observer progress does not reach a call queued in devryan-ledger): the JavaScript ledger, test/javascript-ledger.js.
   const { withExecutionAdmission, executionProgress } = await import('./execution-admission.js');
   let entered;
   const started = new Promise((resolve) => { entered = resolve; });
   const f = await fixture({ onMaterialize: async () => {
     entered();
     for (let i = 0; i < 12; i++) { await new Promise((resolve) => setTimeout(resolve, 50)); executionProgress(); }
-  } }, { ledger: javascriptLedger });
+  } });
   await f.write('x', 'old');
   const owner = await f.begin('owner', 'p0', 'c0');
   await fs.writeFile(path.join(owner.viewDirectory, 'x'), 'new');
@@ -434,7 +432,6 @@ test('a caller queued behind a progressing lock holder is not expired by the idl
 });
 
 test('leaving the queue is progress: a long queue wait is never expired right after acquiring the lock', async () => {
-  // X2c blocker (observer progress does not reach a call queued in devryan-ledger): the JavaScript ledger, test/javascript-ledger.js.
   const { withExecutionAdmission, executionProgress } = await import('./execution-admission.js');
   for (let run = 0; run < 5; run++) {
     let entered;
@@ -443,7 +440,7 @@ test('leaving the queue is progress: a long queue wait is never expired right af
       entered();
       // The holder works (with progress) for well over the queued caller's idle window.
       for (let n = 0; n < 120; n++) { await new Promise((resolve) => setTimeout(resolve, 5)); executionProgress(); }
-    } }, { ledger: javascriptLedger });
+    } });
     await f.write('x', 'old');
     const owner = await f.begin('owner', 'p0', 'c0');
     await fs.writeFile(path.join(owner.viewDirectory, 'x'), 'new');

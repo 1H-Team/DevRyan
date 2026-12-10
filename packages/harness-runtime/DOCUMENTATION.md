@@ -512,7 +512,12 @@ summary steps), which the ledger process recreates and reports back; input
 functions (native permit guards, `beforeCommit`) and the runtime's observers
 run in the host, inside the AsyncLocalStorage context of the call that caused
 them (a native permit guard asserts its controller there), so a guard check is
-asynchronous; and receipt byte streams are pulled on demand. The process runs
+asynchronous; progress an observer callback reports there (`executionProgress()`
+or an I/O slot wait in an `onMaterialize` or `onChange` observer) goes back as
+`callback-progress` and moves the meter of the ledger context that called back,
+so callers queued behind that lock holder follow it as they do inline (plan
+package X2b-fix; the worker before X2b lost it, and a queued call expired at
+its idle deadline); and receipt byte streams are pulled on demand. The process runs
 its own stall clock: a stall of 1 s or more of its loop delays every session's
 ledger calls while the host's loop, and so `host_stall`, runs on, so it reaches
 the host's `onWorkerStall` observer, which the web server journals as
@@ -1697,7 +1702,12 @@ sources) is excluded from packaging (above).
   worker's failed import does.
 - **Calls.** Each call starts at once as its own task and runs in place up
   to its first suspension, as the worker's handler does; there is no queue,
-  cap, throttle or delay. Inputs, callbacks (`callback`, `callback-result`),
+  cap, throttle or delay. Inputs, callbacks (`callback`, `callback-result`,
+  and `callback-progress {id, waiting}`, which the worker never had: an
+  observer callback's progress moves the meter of the context that called
+  back, and every remote call that follows it forwards at once; additive
+  within protocol 1, because a host only speaks to the build its provenance
+  names),
   observers (`observe`, observer callbacks with their cause), aborts, result
   streams (`pull`, `chunk`, `stream-return`), reports, summary steps and
   progress have the worker's shapes and key order. Natively an error carries

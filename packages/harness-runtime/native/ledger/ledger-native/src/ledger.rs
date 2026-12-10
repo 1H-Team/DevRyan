@@ -1881,11 +1881,15 @@ impl Ledger {
         })
     }
 
-    /// `await onMaterialize?.(row)`.
-    fn on_materialize(&self, row: &W) -> WPromise {
+    /// `await onMaterialize?.(row)`, its progress reported to the meter of
+    /// `ctx` (the host's `executionProgress()` in it moves this context's
+    /// meter, as inline).
+    fn on_materialize(&self, ctx: &Ctx, row: &W) -> WPromise {
         if self.observers.has("onMaterialize") {
-            self.observers
-                .callback("onMaterialize", row.clone(), &here())
+            crate::proto::with_callback_meter(ctx, || {
+                self.observers
+                    .callback("onMaterialize", row.clone(), &here())
+            })
         } else {
             js::value(W::Undefined)
         }
@@ -1912,7 +1916,7 @@ impl Ledger {
                         if !equal(&current, &prop(&row, "before")?) {
                             return Err(change_error("mutation_recovery_required", 503.0));
                         }
-                        ledger.on_materialize(&row).await?;
+                        ledger.on_materialize(&ctx, &row).await?;
                         Ledger::write(&ctx, &repo, &path, &after).await?;
                         current = Ledger::inspect(&ctx, &repo, &path).await?;
                         if !equal(&current, &after) {

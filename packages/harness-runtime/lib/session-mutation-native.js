@@ -39,7 +39,7 @@ import { createHash } from 'node:crypto';
 import { existsSync, readFileSync, statSync } from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { captureExecutionContext, remoteExecutionTarget } from './execution-admission.js';
+import { captureExecutionContext, remoteExecutionTarget, withForwardedProgress } from './execution-admission.js';
 import { decodeLine, encodeLine, lineReader } from './session-mutation-line.js';
 import { decodeWireError, decodeWireValue, encodeWireError, encodeWireValue } from './session-mutation-wire.js';
 
@@ -264,7 +264,10 @@ export function createNativeSessionMutationHost(options, { methods, location }) 
           const fn = target?.observer ? observers[target.observer] : owner?.endpoint === endpoint ? owner.functions.get(target?.fn) : undefined;
           if (typeof fn !== 'function') throw unavailable();
           const args = decodeWireValue(message.args ?? []);
-          const value = await inContext(target?.call ?? target?.cause, () => fn(...args));
+          // Progress the callback reports moves the ledger's meter of the
+          // context that called back (`callback-progress`), as inline.
+          const value = await inContext(target?.call ?? target?.cause, () => withForwardedProgress(
+            (waiting) => { if (endpoint === live) endpoint.post({ type: 'callback-progress', id, waiting }); }, () => fn(...args)));
           endpoint.post({ type: 'callback-result', id, failed: false, value: encodeWireValue(value) });
         } catch (cause) { endpoint.post({ type: 'callback-result', id, failed: true, error: encodeWireError(cause) }); }
         return;

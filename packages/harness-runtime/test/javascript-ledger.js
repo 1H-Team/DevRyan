@@ -5,8 +5,6 @@
 // - in-process fault injection: a spy on node:fs (open, lstat, mkdir,
 //   readdir, statfs, writeFile) that cannot reach the devryan-ledger process,
 //   where the test fails, or would pass without observing anything;
-// - progress from a host observer (onMaterialize calling executionProgress)
-//   that a call queued inside devryan-ledger does not see;
 // - arguments the host encodes only once its process has started, so a first
 //   call does not pin them before its caller changes them;
 // - an error that crosses the wire as an equal error, not the same object.

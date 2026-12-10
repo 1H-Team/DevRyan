@@ -630,6 +630,33 @@ pub fn execution_cleanup(ctx: &Ctx, action: Action, timeout_ms: f64, cap_ms: f64
     })
 }
 
+/// A remote call's progress forwarder, under the id that removes it.
+type Forward = (u64, Rc<dyn Fn()>);
+
+thread_local! {
+    /// The progress forwarders of the remote calls in flight (their meters'
+    /// `forward`), so progress a host callback reports reaches every call
+    /// that follows the meter it moved without waiting for a 250 ms tick.
+    static FORWARDS: RefCell<Vec<Forward>> = const { RefCell::new(Vec::new()) };
+    static NEXT_FORWARD: Cell<u64> = const { Cell::new(0) };
+}
+
+/// Forwards, now, the progress of every remote call in flight whose
+/// followed meters changed: run after a host callback moved a meter
+/// (`callback-progress`), where inline the queued callers would read the
+/// holder's meter directly at their next check.
+pub fn forward_remote_progress() {
+    let forwards: Vec<Rc<dyn Fn()>> = FORWARDS.with(|list| {
+        list.borrow()
+            .iter()
+            .map(|(_, forward)| forward.clone())
+            .collect()
+    });
+    for forward in forwards {
+        forward();
+    }
+}
+
 /// What a remote call settled with: `{ failed, result | failure, steps }`.
 #[derive(Clone)]
 pub struct Outcome {
@@ -699,6 +726,16 @@ pub fn run_in_remote_execution_context(
             timer.unref();
             timer
         });
+        let registered = meter.as_ref().map(|_| {
+            let id = NEXT_FORWARD.with(|next| {
+                let id = next.get();
+                next.set(id + 1);
+                id
+            });
+            let forward: Rc<dyn Fn()> = forward.clone();
+            FORWARDS.with(|list| list.borrow_mut().push((id, forward)));
+            id
+        });
         let deadline = match captured.get("deadline") {
             W::Null => W::Undefined,
             other => other,
@@ -725,6 +762,9 @@ pub fn run_in_remote_execution_context(
             .map(|summary| summary.0.borrow().steps.clone())
             .unwrap_or_default();
         host::clear_optional(&timer);
+        if let Some(id) = registered {
+            FORWARDS.with(|list| list.borrow_mut().retain(|(other, _)| *other != id));
+        }
         forward();
         Ok(Resolution::Value(outcome(result, steps)))
     })

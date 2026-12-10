@@ -3292,13 +3292,16 @@ impl Ledger {
             notice.put("directory", directory.clone());
             spread_into(&mut notice, &result);
             let notify = {
-                let (ledger, notice) = (ledger.clone(), W::Object(notice));
+                let (ledger, notice, here_ctx) = (ledger.clone(), W::Object(notice), ctx.clone());
                 timed_execution_step(&ctx, &js("finish_notify"), move || {
                     if ledger.observers.has("onChange") {
-                        Ok(Resolution::Promise(ledger.observers.callback(
-                            "onChange",
-                            notice,
-                            &super::super::here(),
+                        Ok(Resolution::Promise(crate::proto::with_callback_meter(
+                            &here_ctx,
+                            || {
+                                ledger
+                                    .observers
+                                    .callback("onChange", notice, &super::super::here())
+                            },
                         )))
                     } else {
                         Ok(Resolution::Value(W::Undefined))
