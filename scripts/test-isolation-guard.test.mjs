@@ -30,7 +30,7 @@ const shellEnvironment = (home) => {
     DEVRYAN_ELECTRON_USER_DATA_DIR: path.join(home, 'profile'), CLAUDE_CONFIG_DIR: path.join(home, '.claude'), GIT_DIR: path.join(home, 'repo/.git'),
     GIT_CONFIG_COUNT: '1', GIT_CONFIG_KEY_0: 'user.name', GIT_CONFIG_VALUE_0: 'Real Person', DEVRYAN_TEST_SEED: '7', DEVRYAN_KEEP_ARTIFACTS: '',
     OPENCODE_DB: path.join(home, 'opencode.db'), DEVRYAN_EXECUTION_ARTIFACTS: path.join(home, 'artifacts'), DEVRYAN_SESSION_TMP: path.join(home, 'tmp'),
-    OPENCODE_BINARY: path.join(home, 'bin/opencode'), DEVRYAN_STANDARD_OPENCODE_BINARY: path.join(home, 'bin/opencode'), DEVRYAN_SERVER_URL: 'http://127.0.0.1:3000',
+    OPENCODE_BINARY: path.join(home, 'bin/opencode'), DEVRYAN_LEDGER_NATIVE_PATH: path.join(home, 'bin/devryan-ledger'), DEVRYAN_SERVER_URL: 'http://127.0.0.1:3000',
     OPENCODE_PORT: '4096', OPENCODE_SERVER_PASSWORD: 'secret', SSH_AUTH_SOCK: path.join(home, 'agent.sock'), DEVRYAN_LEDGER_PACK: '1' };
   delete env[ISOLATION_ROOT_VARIABLE];
   return env;
@@ -54,7 +54,7 @@ describe('test isolation environment', () => {
       assert.match(readFileSync(env.GIT_CONFIG_GLOBAL, 'utf8'), /email = tests@devryan\.invalid/);
       for (const key of ['DEVRYAN_DATA_DIR', 'OPENCHAMBER_DATA_DIR', 'OPENCODE_CONFIG_DIR', 'OPENCODE_CONFIG', 'DEVRYAN_RUNTIME_BUNDLE_ROOT',
         'DEVRYAN_ELECTRON_USER_DATA_DIR', 'CLAUDE_CONFIG_DIR', 'GIT_DIR', 'GIT_CONFIG_COUNT', 'GIT_CONFIG_KEY_0', 'GIT_CONFIG_VALUE_0',
-        'OPENCODE_DB', 'DEVRYAN_EXECUTION_ARTIFACTS', 'DEVRYAN_SESSION_TMP', 'OPENCODE_BINARY', 'DEVRYAN_STANDARD_OPENCODE_BINARY', 'DEVRYAN_SERVER_URL',
+        'OPENCODE_DB', 'DEVRYAN_EXECUTION_ARTIFACTS', 'DEVRYAN_SESSION_TMP', 'OPENCODE_BINARY', 'DEVRYAN_LEDGER_NATIVE_PATH', 'DEVRYAN_SERVER_URL',
         'OPENCODE_PORT', 'OPENCODE_SERVER_PASSWORD', 'SSH_AUTH_SOCK']) {
         assert.equal(env[key], undefined, `${key} is removed so the root resolves under the private home`);
       }

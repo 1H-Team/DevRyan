@@ -93,7 +93,8 @@ test('packages omit vendored OpenAPI documents and captured test vectors but kee
 
 test('each package ships only its own platform and arch natives', () => {
   // `${os}` and `${arch}` are the target's, so x64 Mac builds keep their prebuilds
-  // (the `win` case keeps the patterns exact for any target); a platform `files` list is not used.
+  // (the `win` case below checks the patterns stay target-generic, not that a Windows build exists);
+  // a platform `files` list is not used.
   assert.deepEqual(packedFor('mac', 'arm64'), [
     'node_modules/@cursor/sdk-darwin-arm64/bin/rg',
     'node_modules/@ff-labs/fff-bin-darwin-arm64/fff',

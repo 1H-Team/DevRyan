@@ -619,7 +619,7 @@ describe('test isolation contract', () => {
       }
     }
     assert.ok(names.size > 150, `found ${names.size} variable names`);
-    for (const required of ['OPENCODE_DB', 'DEVRYAN_EXECUTION_ARTIFACTS', 'DEVRYAN_SESSION_TMP', 'OPENCODE_BINARY', 'DEVRYAN_STANDARD_OPENCODE_BINARY',
+    for (const required of ['OPENCODE_DB', 'DEVRYAN_EXECUTION_ARTIFACTS', 'DEVRYAN_SESSION_TMP', 'OPENCODE_BINARY', 'DEVRYAN_LEDGER_NATIVE_PATH',
       'DEVRYAN_SERVER_URL', 'OPENCODE_PORT', 'OPENCODE_SERVER_PASSWORD', 'SSH_AUTH_SOCK']) assert.equal(isStrippedVariable(required), true, required);
     const unknown = [...names].filter(([name]) => !isStrippedVariable(name) && !(name in PASSED_THROUGH)).map(([name, file]) => `${name} (${file})`);
     assert.deepEqual(unknown, [], 'a new variable must be stripped by scripts/test-isolation-check.mjs or listed in PASSED_THROUGH with its reason');

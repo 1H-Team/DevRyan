@@ -68,17 +68,3 @@ export function parseNativeMigrationReceipt(value:unknown):MigrationReceipt;
 export interface NativeAssetRequest {readonly protocol:1;readonly type:'verify-assets';readonly globals:NativeGlobalRoots;readonly verificationRoot:string}
 export function parseNativeAssetRequest(value:unknown):NativeAssetRequest;
 
-export const NATIVE_HARNESS_LIMITS:Readonly<{requestBytes:number;resultBytes:number}>;
-export interface NativeHarnessRequest {
- readonly protocol:'devryan-native-harness-relocation/1';readonly requestID:string;readonly webDataDirectory:string;readonly sourceWebDataDirectory:string;
- readonly checkpointID:string;readonly projectMap:readonly import('./bundle-migration-inventory.js').ProjectMapping[];readonly relocate:boolean;
- readonly sessionIDs?:readonly string[];readonly messageIDs?:readonly string[];
- readonly preservedRefs?:{readonly checkpointID:string;readonly refs:readonly import('./bundle-harness-integrity.js').BundleHarnessRef[]};
- readonly verifiedContinuations?:readonly import('./bundle-owned-continuations.js').VerifiedBundleContinuation[];
- readonly nativeUsers?:readonly {id:string;sessionID:string;fingerprint:string}[];
- readonly verifiedCancellations?:readonly {id:string;sessionID:string;directory:string;payloadHash:string}[];
- readonly archivedSessionIDs?:readonly string[];
-}
-export interface NativeHarnessResult {readonly protocol:'devryan-native-harness-relocation/1';readonly requestID:string;readonly status:'relocated'|'inspected';readonly harness:import('./bundle-harness-integrity.js').BundleHarnessInventory}
-export function parseNativeHarnessRequest(value:unknown):NativeHarnessRequest;
-export function parseNativeHarnessResult(value:unknown,request:NativeHarnessRequest):NativeHarnessResult;

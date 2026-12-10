@@ -2,7 +2,7 @@ import {afterEach,expect,test} from 'vitest';
 import fs from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
-import {git} from '../../../../../harness-runtime/lib/session-changes-git.js';
+import {createOwnedGitRunner,git} from '../../../../../harness-runtime/lib/session-changes-git.js';
 import {openChangeStore,changeKey} from '../../../../../harness-runtime/lib/session-changes-store.js';
 import {BUNDLE_REFERENCE_FIELDS,PER_FILE_RECORD,inspectBundleHarness} from './bundle-harness-integrity.js';
 import {createSessionMutationRuntime} from '../../../../../harness-runtime/lib/session-mutations.js';
@@ -530,3 +530,15 @@ test.each(AGED_PROFILE_SCENARIOS.map(scenario=>[scenario.name,scenario]))('aged 
   expect(aged.profile.expected.copyFindings.map(row=>row.code).every(code=>scenario.outcome.copyFindings.includes(code))).toBe(true);
   await agedGates(aged,{strictRefusal:scenario.outcome.strictRefusal});
 },60_000);
+
+// Moved from native-harness-relocation.test.js (X2w): POSIX coverage of project
+// relocation through an owned Git runner.
+test('owned Git seam preserves state, lease refs, archived objects and metadata through project relocation',async()=>{
+ const root=await fs.realpath(await fs.mkdtemp(path.join(os.tmpdir(),'devryan-native-relocation-')));roots.push(root);const web=path.join(root,'web'),source=path.join(root,'project'),target=path.join(root,'moved'),storage=path.join(web,'harness','session-mutations',changeKey(source)),gitDir=path.join(storage,'git');await fs.mkdir(storage,{recursive:true});await git(storage,['init','--bare','--quiet',gitDir]);
+ const commands=[],runner=createOwnedGitRunner({binary:'/usr/bin/git',environment:{PATH:'/usr/bin:/bin',HOME:root,GIT_CONFIG_NOSYSTEM:'1',GIT_CONFIG_GLOBAL:'/dev/null',GIT_CONFIG_SYSTEM:'/dev/null'},argumentsPrefix:['--no-pager','-c','core.hooksPath=/dev/null','-c','core.fsmonitor=false'],assertAllowed:(cwd,args)=>{commands.push(args);expect(path.dirname(cwd)).toBe(path.dirname(storage));expect(args.slice(0,2)).toEqual(['--git-dir',path.join(cwd,'git')]);}});
+ const state=await openChangeStore(storage,gitDir,{gitRunner:runner});state.set('meta.json',{version:1,directory:source,sequence:7});state.set('operations/history.json',{directory:source,payload:{retained:'all-fields'}});await state.commit();const lease='refs/devryan/leases/10000000-0000-4000-8000-000000000001';await runner.git(storage,['--git-dir',gitDir,'update-ref',lease,state.tree]);
+ const original=state.tree,config=await fs.readFile(path.join(gitDir,'config')),inventory=await inspectBundleHarness(web,{gitRunner:runner});expect((await runner.git(storage,['--git-dir',gitDir,'rev-parse','refs/devryan/state'])).toString().trim()).toBe(original);
+ await inspectBundleHarness(web,{gitRunner:runner,relocate:true,checkpointID:'owned',projectMap:[{sourceDirectory:source,targetDirectory:target,mode:'synthetic-copy'}]});const moved=path.join(path.dirname(storage),changeKey(target)),movedGit=path.join(moved,'git');expect(await fs.readFile(path.join(movedGit,'config'))).toEqual(config);
+ const after=await openChangeStore(moved,movedGit,{gitRunner:runner});expect(await after.get('operations/history.json')).toEqual({directory:target,payload:{retained:'all-fields'}});for(const ref of inventory.refs)expect((await runner.git(moved,['--git-dir',movedGit,'rev-parse',`refs/devryan/migration/owned/${ref.ref.slice('refs/devryan/'.length)}`])).toString().trim()).toBe(ref.oid);
+ const leaseStore=await openChangeStore(moved,movedGit,{ref:lease,gitRunner:runner});expect(await leaseStore.get('operations/history.json')).toEqual({directory:target,payload:{retained:'all-fields'}});expect(commands.some(args=>args.includes('cat-file'))).toBe(true);expect(commands.some(args=>args.includes('update-index'))).toBe(true);await expect(git(moved,['--git-dir',movedGit,'rev-parse','HEAD'],{ownedRunner:{}})).rejects.toMatchObject({code:'owned_git_runner_invalid'});
+});

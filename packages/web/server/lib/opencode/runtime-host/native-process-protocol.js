@@ -6,7 +6,6 @@ import {nativeManagedJobInput,NATIVE_MANAGED_JOB_PHASES} from './native-managed-
 
 export const NATIVE_PROCESS_PROTOCOL = 1;
 export const NATIVE_PROCESS_LIMITS = Object.freeze({ bootBytes: 4 * 1024 * 1024, messageBytes: 64 * 1024, recordBytes:32*1024*1024, inFlight: 32 });
-export const NATIVE_HARNESS_LIMITS=Object.freeze({requestBytes:4*1024*1024,resultBytes:1024*1024});
 const record = value => value !== null && typeof value === 'object' && !Array.isArray(value);
 const invalid = () => Object.assign(new Error('Invalid native process protocol'), { code: 'native_process_protocol_invalid' });
 const keys = (value, allowed) => { if (!record(value) || Object.keys(value).some(key => !allowed.includes(key))) throw invalid(); };
@@ -272,38 +271,3 @@ export function parseNativeAssetRequest(value) {
   return structuredClone(value);
 }
 
-export function parseNativeHarnessRequest(value){
- bounded(value,NATIVE_HARNESS_LIMITS.requestBytes);
- const fixedAbsolute=value=>{absolute(value);if(path.normalize(value)!==value)throw invalid();};
- keys(value,['protocol','requestID','webDataDirectory','sourceWebDataDirectory','checkpointID','projectMap','relocate','sessionIDs','messageIDs','preservedRefs','verifiedContinuations','nativeUsers','verifiedCancellations','archivedSessionIDs']);
- if(value.protocol!=='devryan-native-harness-relocation/1'||typeof value.relocate!=='boolean')throw invalid();
- string(value.requestID);fixedAbsolute(value.webDataDirectory);fixedAbsolute(value.sourceWebDataDirectory);string(value.checkpointID);
- if(!/^[a-zA-Z0-9_-]{1,128}$/.test(value.checkpointID))throw invalid();
- array(value.projectMap,mapping=>{keys(mapping,['sourceDirectory','targetDirectory','mode']);fixedAbsolute(mapping.sourceDirectory);fixedAbsolute(mapping.targetDirectory);if(!['identity','synthetic-copy'].includes(mapping.mode))throw invalid();});
- for(const field of ['sessionIDs','messageIDs','archivedSessionIDs'])if(value[field]!==undefined){if(!Array.isArray(value[field])||value[field].length>10000||new Set(value[field]).size!==value[field].length)throw invalid();value[field].forEach(string);}
- const refs=rows=>array(rows,row=>{keys(row,['directory','ref','oid']);absolute(row.directory);string(row.ref);if(row.ref.length>1024||!/^refs\//.test(row.ref)||typeof row.oid!=='string'||!/^(?:[a-f0-9]{40}|[a-f0-9]{64})$/.test(row.oid))throw invalid();});
- if(value.preservedRefs!==undefined){keys(value.preservedRefs,['checkpointID','refs']);string(value.preservedRefs.checkpointID);refs(value.preservedRefs.refs);}
- if(value.verifiedContinuations!==undefined)array(value.verifiedContinuations,row=>{
-  keys(row,['id','sessionID','directory','itemProof','inboxSha256','sessionSha256','sourceSha256','file','fileSha256','paths','cancellation','admissionFingerprint']);string(row.id);sessionID(row.sessionID);
-  if(row.admissionFingerprint!==undefined)digest(row.admissionFingerprint);
-  for(const field of ['directory','file'])if(row[field]!==undefined)absolute(row[field]);
-  for(const field of ['sessionSha256','sourceSha256'])digest(row[field]);
-  if(row.inboxSha256!==null)digest(row.inboxSha256);if(row.fileSha256!==undefined)digest(row.fileSha256);
-  if(row.paths!==undefined)array(row.paths,string);
-  if(row.itemProof!==undefined){keys(row.itemProof,['type','delivery','hash']);string(row.itemProof.type);string(row.itemProof.delivery);digest(row.itemProof.hash);}
-  if(row.cancellation!==undefined){keys(row.cancellation,['enqueuedSeq','payloadHash','type','delivery','eventID','seq','receiptSha256']);for(const field of ['enqueuedSeq','seq'])if(!Number.isSafeInteger(row.cancellation[field])||row.cancellation[field]<0)throw invalid();for(const field of ['payloadHash','receiptSha256'])digest(row.cancellation[field]);for(const field of ['type','delivery','eventID'])string(row.cancellation[field]);}
- });
- if(value.nativeUsers!==undefined){if(!Array.isArray(value.nativeUsers)||value.nativeUsers.length>10000||new Set(value.nativeUsers.map(row=>row?.id)).size!==value.nativeUsers.length)throw invalid();
-  value.nativeUsers.forEach(row=>{keys(row,['id','sessionID','fingerprint']);string(row.id);sessionID(row.sessionID);digest(row.fingerprint);});}
- if(value.verifiedCancellations!==undefined){if(!Array.isArray(value.verifiedCancellations)||value.verifiedCancellations.length>10000)throw invalid();
-  value.verifiedCancellations.forEach(row=>{keys(row,['id','sessionID','directory','payloadHash']);string(row.id);sessionID(row.sessionID);absolute(row.directory);digest(row.payloadHash);});}
- return structuredClone(value);
-}
-export function parseNativeHarnessResult(value,request){
- bounded(value,NATIVE_HARNESS_LIMITS.resultBytes-1);keys(value,['protocol','requestID','status','harness']);
- if(value.protocol!=='devryan-native-harness-relocation/1'||value.requestID!==request.requestID||value.status!==(request.relocate?'relocated':'inspected'))throw invalid();
- keys(value.harness,['refs','sessionReferences','messageReferences']);
- array(value.harness.refs,row=>{keys(row,['directory','ref','oid']);absolute(row.directory);string(row.ref);if(!/^refs\//.test(row.ref)||!/^(?:[a-f0-9]{40}|[a-f0-9]{64})$/.test(row.oid??''))throw invalid();});
- for(const field of ['sessionReferences','messageReferences']){if(!Array.isArray(value.harness[field])||value.harness[field].length>10000||new Set(value.harness[field]).size!==value.harness[field].length)throw invalid();value.harness[field].forEach(string);}
- return structuredClone(value);
-}
