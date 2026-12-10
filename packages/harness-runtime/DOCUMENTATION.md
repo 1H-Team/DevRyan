@@ -1675,7 +1675,11 @@ sources) is excluded from packaging (above).
 
 - **What it is.** One process speaking the protocol of
   `lib/session-mutation-worker.js` over stdin and stdout (stderr is free
-  text), with the line codec of `scripts/ledger-dual-run/dual-run-codec.mjs`
+  text, written only when something is broken: a panic, a failed stdout, a
+  queue past 64 MiB, an unknown message type; the end of stdin is written as
+  `devryan-ledger: stdin closed` by the test-hooks build only, because the
+  host's stderr is inherited and the worker wrote nothing there, X2b-fix),
+  with the line codec of `scripts/ledger-dual-run/dual-run-codec.mjs`
   and the markers of `lib/session-mutation-wire.js` (`src/codec.rs`,
   `src/wire.rs`, `src/proto.rs`). The first message is
   `init {protocol?, workerData}`; a `protocol` other than 1 is refused. It

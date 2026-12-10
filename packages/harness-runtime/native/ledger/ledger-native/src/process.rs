@@ -109,6 +109,10 @@ fn read_lines(inbox: Arc<Inbox>) {
             // A last line without its newline is never complete.
             Ok([]) => {
                 CLOSED.store(true, Ordering::Release);
+                // The product build writes nothing on its host's stderr here,
+                // as the worker wrote nothing when its host terminated it;
+                // the protocol tests of the test-hooks build wait for it.
+                #[cfg(feature = "test-hooks")]
                 eprintln!("devryan-ledger: stdin closed");
                 send(Input::Eof);
                 return;

@@ -185,6 +185,25 @@ describe('the native transport', () => {
       (error) => error instanceof TypeError && error.code === 'mutation_host_option_unsupported');
   });
 
+  test('the ledger process writes nothing to its host\'s stderr, on its calls or when the host closes it (the end of its stdin), as the worker wrote nothing (X2b-fix 4)', async (t) => {
+    // The product build: the host's stderr is inherited, and the native graphs assert their server's stderr is empty.
+    const fixture = await project();
+    t.after(fixture.remove);
+    const script = path.join(fixture.root, 'quiet-host.mjs');
+    writeFileSync(script, `
+      const [hostURL, storage, directory] = process.argv.slice(2);
+      const { createSessionMutationHost } = await import(hostURL);
+      const host = createSessionMutationHost({ directory: storage });
+      await host.projectDirectories();
+      await host.registerPrompt({ directory, sessionID: 's', userMessageID: 'u' });
+      await host.close();
+      console.log('done');`);
+    const env = { ...process.env, DEVRYAN_LEDGER_NATIVE_PATH: plain };
+    const { stdout, stderr } = await execute(process.execPath, [script, hostURL, path.join(fixture.root, 'private-quiet'), fixture.directory], { env, timeout: 120_000 });
+    assert.equal(stdout.trim(), 'done');
+    assert.equal(stderr, '');
+  });
+
   test('a process killed in the middle of a call fails it with mutation_runtime_unavailable; the next call starts a new process', async (t) => {
     const fixture = await project(400);
     t.after(fixture.remove);
