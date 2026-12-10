@@ -359,7 +359,9 @@ impl Binds for Bound {
 struct Case {
     bound: Bound,
     /// The case's string table (protocol 6: an entry a forget list named is `None`; indices never shift).
-    strings: Vec<Option<Str>>,
+    /// The request string table (protocol 6): each entry the number of a long string (`codec::LongStrings`), none
+    /// once forgotten.
+    strings: Vec<Option<usize>>,
     records: Vec<Record>,
     held: Vec<usize>,
     groups: Vec<Group>,
@@ -448,6 +450,8 @@ struct Unit {
     /// The module's copies of objects the test handed in with port objects at injected keys, and the test's objects
     /// (package C16b, `codec::alias`): in force while the unit's requests run.
     aliases: crate::codec::Aliases,
+    /// The long strings of its case (package X6b-h, `codec::LongStrings`): in force while the unit's requests run.
+    longs: crate::codec::Longs,
     /// How many cases the unit opened, and the timer handles its cases made (see `Case::handles`).
     cases: u64,
     handles: HashMap<u64, (u64, usize)>,
@@ -487,16 +491,18 @@ impl Runner {
                 None => fail("open needs a unit"),
             },
             "case" | "seed" | "step" | "end" | "close" => match unit {
-                Some(id) if self.units.contains_key(&id) => crate::codec::with_aliases(self.units[&id].aliases.clone(), || match op.as_str() {
-                    "case" => self.open_case(id),
-                    "seed" => self.seed(id, request),
-                    "step" => self.step(id, request.get("step").unwrap_or(&Json::Null)),
-                    "end" => self.end(id, request),
-                    _ => {
-                        self.units.remove(&id);
-                        Answer::Ok(vec![("between", Json::Array(Vec::new()))])
-                    }
-                }),
+                Some(id) if self.units.contains_key(&id) => {
+                    crate::codec::with_aliases(self.units[&id].aliases.clone(), self.units[&id].longs.clone(), || match op.as_str() {
+                        "case" => self.open_case(id),
+                        "seed" => self.seed(id, request),
+                        "step" => self.step(id, request.get("step").unwrap_or(&Json::Null)),
+                        "end" => self.end(id, request),
+                        _ => {
+                            self.units.remove(&id);
+                            Answer::Ok(vec![("between", Json::Array(Vec::new()))])
+                        }
+                    })
+                }
                 Some(id) => fail(format!("unit {id} is not open")),
                 None => fail(format!("{op} needs a unit")),
             },
@@ -719,6 +725,7 @@ impl Runner {
                 case: None,
                 engine,
                 aliases: std::rc::Rc::default(),
+                longs: std::rc::Rc::default(),
                 cases: 0,
                 handles: HashMap::new(),
                 primitive_handles: Vec::new(),
@@ -740,6 +747,7 @@ impl Runner {
 
     fn open_case(&mut self, id: i64) -> Answer {
         crate::codec::forget_snapshot_bodies();
+        crate::codec::forget_long_strings();
         let Some(unit) = self.units.get_mut(&id) else { return fail("no unit") };
         if unit.case.is_some() {
             return fail("a case is open: end it first");
@@ -1230,17 +1238,16 @@ impl Runner {
                 Json::object(vec![("effects", Json::Array(effects))])
             })
             .collect();
-        let mut table: Vec<Str> = Vec::new();
-        let mut known: HashMap<Str, usize> = HashMap::new();
-        let tree_table = share_strings(&Json::Array(folded.table), &mut table, &mut known);
-        let steps = share_strings(&Json::Array(steps), &mut table, &mut known);
-        let groups = share_strings(&Json::Array(groups), &mut table, &mut known);
+        let mut table = AnswerStrings::default();
+        let tree_table = table.share(&Json::Array(folded.table));
+        let steps = table.share(&Json::Array(steps));
+        let groups = table.share(&Json::Array(groups));
         let mut members = vec![("steps", steps), ("groups", groups), ("trees", tree_table)];
         if let Some(entry) = tree(entry_place) {
-            members.push(("entry", share_strings(&entry, &mut table, &mut known)));
+            members.push(("entry", table.share(&entry)));
         }
         if let Some(end) = tree(end_place) {
-            members.push(("end", share_strings(&end, &mut table, &mut known)));
+            members.push(("end", table.share(&end)));
         }
         let pending: Vec<Json> = pending
             .iter()
@@ -1256,7 +1263,7 @@ impl Runner {
             .collect();
         members.extend([
             ("pending", Json::Array(pending)),
-            ("strings", Json::Array(prefix_entries(&table))),
+            ("strings", Json::Array(table.entries())),
             ("halt", case.halt.as_ref().map_or(Json::Null, Halt::json)),
             ("outside", Json::Array(case.outside)),
             ("bindFailures", Json::Array(case.bind_failures)),
@@ -1264,6 +1271,7 @@ impl Runner {
             ("held", held),
         ]);
         crate::codec::forget_snapshot_bodies();
+        crate::codec::forget_long_strings();
         Answer::Ok(vec![("replayed", Json::object(members))])
     }
 }
@@ -3841,14 +3849,16 @@ fn given_of(record: &Record) -> Json {
 
 /// Appends a request's `strings` to the case's table (protocol 6): each a string, or a prefix string
 /// `{"$dr":"ext","base":k,"add":"..."}` made whole from the held entry k followed by `add`.
-fn add_strings(table: &mut Vec<Option<Str>>, entries: Option<&Json>) -> Result<(), String> {
+fn add_strings(table: &mut Vec<Option<usize>>, entries: Option<&Json>) -> Result<(), String> {
     let Some(entries) = entries else { return Ok(()) };
+    let longs = crate::codec::current_longs().ok_or("a string table outside a unit")?;
+    let mut longs = longs.borrow_mut();
     let Some(entries) = entries.as_array() else {
         return Err("a string table that is no list".into());
     };
     for entry in entries {
         match entry {
-            Json::String(text) => table.push(Some(text.clone())),
+            Json::String(text) => table.push(Some(longs.intern(text))),
             Json::Object(members) if entry.is_tag("ext") && members.len() == 3 => {
                 let base = entry.integer("base").ok_or("a prefix string without its base")?;
                 let Some(Json::String(add)) = entry.get("add") else {
@@ -3857,13 +3867,15 @@ fn add_strings(table: &mut Vec<Option<Str>>, entries: Option<&Json>) -> Result<(
                 let Some(held) = usize::try_from(base).ok().and_then(|at| table.get(at)) else {
                     return Err(format!("a prefix string named string {base} of a table of {}", table.len()));
                 };
-                let Some(held) = held else {
+                let Some(held) = *held else {
                     return Err(format!("a prefix string named string {base}, which the case forgot"));
                 };
+                let held = longs.whole(held);
                 let mut whole = Vec::with_capacity(held.len() + add.len());
-                whole.extend_from_slice(held);
+                whole.extend_from_slice(&held);
                 whole.extend_from_slice(add);
-                table.push(Some(whole.into()));
+                let whole: Str = whole.into();
+                table.push(Some(longs.intern(&whole)));
             }
             _ => return Err("a string table entry that is neither a string nor a prefix string".into()),
         }
@@ -3895,14 +3907,14 @@ fn apply_forget(case: &mut Case, forget: Option<&Json>) -> Result<(), String> {
 }
 
 /// A tree with the case's string-table references put back (`{"$dr":"slice","s":k}`); a forgotten entry is refused.
-fn expand(node: &Json, table: &[Option<Str>]) -> Result<Json, String> {
+fn expand(node: &Json, table: &[Option<usize>]) -> Result<Json, String> {
     Ok(match node {
         Json::Array(items) => Json::Array(items.iter().map(|item| expand(item, table)).collect::<Result<_, _>>()?),
         Json::Object(members) => {
             if node.is_tag("slice") && members.len() == 2 {
                 let index = node.integer("s").ok_or("a string-table reference without its index")?;
                 return match table.get(usize::try_from(index).map_err(|_| "a negative string-table index")?) {
-                    Some(Some(text)) => Ok(Json::String(text.clone())),
+                    Some(Some(at)) => Ok(crate::codec::long_marker(*at)),
                     Some(None) => Err(format!("a tree referred to string {index}, which the case forgot")),
                     None => Err(format!("a tree referred to string {index} of a table of {}", table.len())),
                 };
@@ -3967,12 +3979,18 @@ impl TreeTable {
                     .collect();
                 self.share(Json::Object(members), size)
             }
-            other => {
+            // A string's size is its length (a close estimate: the table's threshold need not be exact).
+            Json::String(text) => {
+                let size = text.len() + 2;
+                (Json::String(text), size)
+            }
+            other @ Json::Object(_) => {
                 let mut bytes = Vec::new();
                 crate::json::write(&other, &mut bytes);
                 let size = bytes.len();
                 (other, size)
             }
+            other => (other, 8),
         }
     }
 
@@ -4001,44 +4019,98 @@ impl TreeTable {
 /// How many of the newest entries a string is tried against as the prefix it extends (engine.mjs PREFIX_CANDIDATES).
 const PREFIX_CANDIDATES: usize = 8;
 
-/// An answer's string table as entries (engine.mjs `prefixEntries`, protocol 6): a string that extends one of the
-/// newest entries before it is a prefix string `{"$dr":"ext","base":k,"add":"..."}` of the longest such entry.
-fn prefix_entries(table: &[Str]) -> Vec<Json> {
-    let base_of = |index: usize| {
-        let text = &table[index];
-        let mut base: Option<usize> = None;
-        for back in (index.saturating_sub(PREFIX_CANDIDATES)..index).rev() {
-            let candidate = &table[back];
-            if base.is_none_or(|base| candidate.len() > table[base].len()) && text.starts_with(candidate) {
-                base = Some(back);
-            }
-        }
-        base
-    };
-    (0..table.len())
-        .map(|index| match base_of(index) {
-            Some(base) => Json::object(vec![
-                ("$dr", Json::str("ext")),
-                ("base", Json::Number(base as f64)),
-                ("add", Json::String(table[index][table[base].len()..].into())),
-            ]),
-            None => Json::String(table[index].clone()),
-        })
-        .collect()
+/// An `end` answer's string table (engine.mjs shareStrings, prefixEntries): a long string the case holds
+/// (`codec::LongStrings`) is written as the string it extends and what it adds, after that string; any other long
+/// string whole, or as the extension of the longest of the PREFIX_CANDIDATES entries before it that it starts with.
+#[derive(Default)]
+struct AnswerStrings {
+    entries: Vec<AnswerString>,
+    known: HashMap<Str, usize>,
+    longs: HashMap<usize, usize>,
 }
 
-/// Long strings of a tree put in the answer's string table (engine.mjs shareStrings).
-fn share_strings(node: &Json, table: &mut Vec<Str>, known: &mut HashMap<Str, usize>) -> Json {
-    match node {
-        Json::String(text) if text.len() >= LONG_STRING => {
-            let index = *known.entry(text.clone()).or_insert_with(|| {
-                table.push(text.clone());
-                table.len() - 1
-            });
-            Json::object(vec![("$dr", Json::str("slice")), ("s", Json::Number(index as f64))])
+enum AnswerString {
+    Whole(Str),
+    Extends(usize, Str),
+}
+
+impl AnswerStrings {
+    /// `node` with its long strings put in the table.
+    fn share(&mut self, node: &Json) -> Json {
+        if let Some(at) = crate::codec::long_of(node) {
+            return Self::slice(self.long(at));
         }
-        Json::Array(items) => Json::Array(items.iter().map(|item| share_strings(item, table, known)).collect()),
-        Json::Object(members) => Json::Object(members.iter().map(|(key, value)| (key.clone(), share_strings(value, table, known))).collect()),
-        other => other.clone(),
+        match node {
+            Json::String(text) if text.len() >= LONG_STRING => {
+                let index = match self.known.get(text) {
+                    Some(index) => *index,
+                    None => {
+                        self.entries.push(AnswerString::Whole(text.clone()));
+                        self.known.insert(text.clone(), self.entries.len() - 1);
+                        self.entries.len() - 1
+                    }
+                };
+                Self::slice(index)
+            }
+            Json::Array(items) => Json::Array(items.iter().map(|item| self.share(item)).collect()),
+            Json::Object(members) => Json::Object(members.iter().map(|(key, value)| (key.clone(), self.share(value))).collect()),
+            other => other.clone(),
+        }
     }
+
+    fn slice(index: usize) -> Json {
+        Json::object(vec![("$dr", Json::str("slice")), ("s", Json::Number(index as f64))])
+    }
+
+    /// The entry of the case's long string `at`, the strings it extends written first.
+    fn long(&mut self, at: usize) -> usize {
+        let Some(longs) = crate::codec::current_longs() else {
+            return self.entries.len();
+        };
+        let longs = longs.borrow();
+        let mut missing = Vec::new();
+        let mut next = Some(at);
+        while let Some(index) = next.filter(|index| !self.longs.contains_key(index)) {
+            missing.push(index);
+            next = longs.parts(index).0;
+        }
+        for index in missing.into_iter().rev() {
+            let (base, add) = longs.parts(index);
+            self.entries.push(match base {
+                Some(base) => AnswerString::Extends(self.longs[&base], add),
+                None => AnswerString::Whole(add),
+            });
+            self.longs.insert(index, self.entries.len() - 1);
+        }
+        self.longs[&at]
+    }
+
+    fn entries(self) -> Vec<Json> {
+        let whole_of = |index: usize| match &self.entries[index] {
+            AnswerString::Whole(text) => Some(text),
+            AnswerString::Extends(..) => None,
+        };
+        (0..self.entries.len())
+            .map(|index| match &self.entries[index] {
+                AnswerString::Extends(base, add) => ext_entry(*base, add.clone()),
+                AnswerString::Whole(text) => {
+                    let mut base: Option<usize> = None;
+                    for back in (index.saturating_sub(PREFIX_CANDIDATES)..index).rev() {
+                        let Some(candidate) = whole_of(back) else { continue };
+                        if base.is_none_or(|base| candidate.len() > whole_of(base).map_or(0, |text| text.len())) && text.starts_with(candidate) {
+                            base = Some(back);
+                        }
+                    }
+                    match base {
+                        Some(base) => ext_entry(base, text[whole_of(base).map_or(0, |text| text.len())..].into()),
+                        None => Json::String(text.clone()),
+                    }
+                }
+            })
+            .collect()
+    }
+}
+
+fn ext_entry(base: usize, add: Str) -> Json {
+    Json::object(vec![("$dr", Json::str("ext")), ("base", Json::Number(base as f64)), ("add", Json::String(add))])
 }

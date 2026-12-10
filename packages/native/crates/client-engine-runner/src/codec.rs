@@ -96,6 +96,10 @@ fn visit(node: &Json, bound: &mut dyn Binds, local: &mut HashMap<i64, Obj>) -> R
         Json::Bool(value) => Value::Bool(*value),
         Json::Number(value) => Value::Number(*value),
         Json::String(text) => Value::String(text.clone()),
+        Json::Object(_) if let Some(at) = long_of(node) => match current_longs() {
+            Some(longs) if at < longs.borrow().len() => Value::String(longs.borrow().whole(at)),
+            _ => return Err(RebuildError(format!("a tree named long string {at}, which the case does not hold"))),
+        },
         Json::Array(_) | Json::Object(_) => {
             let Some(kind) = tag(node) else {
                 let made = shell(node)?;
@@ -612,12 +616,146 @@ thread_local! {
     static ALIASES: std::cell::RefCell<Option<Aliases>> = const { std::cell::RefCell::new(None) };
 }
 
-/// The unit's wrapped holders, in force while `run` runs (the runner installs its unit's for each request).
-pub fn with_aliases<R>(aliases: Aliases, run: impl FnOnce() -> R) -> R {
+/// The unit's wrapped holders and long strings, in force while `run` runs (the runner installs its unit's for each
+/// request).
+pub fn with_aliases<R>(aliases: Aliases, longs: Longs, run: impl FnOnce() -> R) -> R {
     let before = ALIASES.with(|held| held.borrow_mut().replace(aliases));
+    let longs_before = LONGS.with(|held| held.borrow_mut().replace(longs));
     let result = run();
     ALIASES.with(|held| *held.borrow_mut() = before);
+    LONGS.with(|held| *held.borrow_mut() = longs_before);
     result
+}
+
+/// From this length (UTF-16 units) a string is a long string (engine.mjs LONG_STRING).
+pub const LONG_STRING: usize = 1024;
+
+/// How many of the newest long strings a new one is tried against as the string it extends (engine.mjs
+/// PREFIX_CANDIDATES).
+const LONG_CANDIDATES: usize = 8;
+
+/// A case's long strings (package X6b-h): each held once, as the earlier one it extends and what it adds, so a case
+/// whose strings grow by appending (a streamed text, taken at every step) holds them in the size of their growth. A
+/// snapshot and a request's string table name one by its number (`{"$dr":"long","k":k}` in a tree, a codec tag no
+/// recording writes); `rebuild` makes it whole, and the `end` answer writes the chain as prefix strings.
+#[derive(Default)]
+pub struct LongStrings {
+    entries: Vec<LongEntry>,
+    by_hash: HashMap<(u64, usize), Vec<usize>>,
+    recent: std::collections::VecDeque<(usize, Str)>,
+}
+
+struct LongEntry {
+    base: Option<usize>,
+    add: Str,
+    len: usize,
+}
+
+/// A unit's long strings (cleared when a case opens and when it ends).
+pub type Longs = Rc<RefCell<LongStrings>>;
+
+thread_local! {
+    static LONGS: RefCell<Option<Longs>> = const { RefCell::new(None) };
+}
+
+fn text_hash(text: &[u16]) -> u64 {
+    let mut hasher = std::hash::DefaultHasher::new();
+    std::hash::Hash::hash(text, &mut hasher);
+    std::hash::Hasher::finish(&hasher)
+}
+
+impl LongStrings {
+    /// The number of `text`, the one an equal string already has or a new one, written as the extension of the
+    /// longest of the newest strings it starts with.
+    pub fn intern(&mut self, text: &Str) -> usize {
+        if let Some((at, _)) = self.recent.iter().find(|(_, whole)| Rc::ptr_eq(whole, text) || **whole == **text) {
+            return *at;
+        }
+        let key = (text_hash(text), text.len());
+        if let Some(bucket) = self.by_hash.get(&key) {
+            for at in bucket.clone() {
+                if *self.whole(at) == **text {
+                    return at;
+                }
+            }
+        }
+        let base = self
+            .recent
+            .iter()
+            .filter(|(_, whole)| whole.len() < text.len() && text.starts_with(whole))
+            .max_by_key(|(_, whole)| whole.len())
+            .map(|(at, whole)| (*at, whole.len()));
+        let at = self.entries.len();
+        self.entries.push(LongEntry {
+            base: base.map(|(at, _)| at),
+            add: base.map_or_else(|| text.clone(), |(_, len)| text[len..].into()),
+            len: text.len(),
+        });
+        self.by_hash.entry(key).or_default().push(at);
+        if self.recent.len() == LONG_CANDIDATES {
+            self.recent.pop_front();
+        }
+        self.recent.push_back((at, text.clone()));
+        at
+    }
+
+    /// String `at` made whole.
+    pub fn whole(&self, at: usize) -> Str {
+        if let Some((_, whole)) = self.recent.iter().find(|(held, _)| *held == at) {
+            return whole.clone();
+        }
+        let mut chain = Vec::new();
+        let mut next = Some(at);
+        while let Some(index) = next {
+            chain.push(index);
+            next = self.entries[index].base;
+        }
+        let mut whole = Vec::with_capacity(self.entries[at].len);
+        for index in chain.into_iter().rev() {
+            whole.extend_from_slice(&self.entries[index].add);
+        }
+        whole.into()
+    }
+
+    /// String `at` as written: the string it extends and what it adds, or itself.
+    pub fn parts(&self, at: usize) -> (Option<usize>, Str) {
+        (self.entries[at].base, self.entries[at].add.clone())
+    }
+
+    pub fn len(&self) -> usize {
+        self.entries.len()
+    }
+
+    pub fn is_empty(&self) -> bool {
+        self.entries.is_empty()
+    }
+}
+
+/// The long strings in force (none outside a unit's request).
+pub fn current_longs() -> Option<Longs> {
+    LONGS.with(|held| held.borrow().clone())
+}
+
+/// Forgets the unit's long strings (a case opened or ended).
+pub fn forget_long_strings() {
+    LONGS.with(|held| {
+        if let Some(longs) = held.borrow().as_ref() {
+            *longs.borrow_mut() = LongStrings::default();
+        }
+    });
+}
+
+/// A tree that names long string `at`.
+pub fn long_marker(at: usize) -> Json {
+    Json::object(vec![("$dr", Json::str("long")), ("k", Json::Number(at as f64))])
+}
+
+/// The number a long-string marker names, when `node` is one.
+pub fn long_of(node: &Json) -> Option<usize> {
+    match node {
+        Json::Object(members) if members.len() == 2 && node.is_tag("long") => node.integer("k").and_then(|k| usize::try_from(k).ok()),
+        _ => None,
+    }
 }
 
 /// Notes that `copy` is the module's copy of the test's `original` (for the unit whose aliases are in force).
@@ -671,6 +809,12 @@ fn build(value: &Value, nodes: &mut Vec<Node>, index: &mut HashMap<u64, usize>) 
         Value::Null => Slot::Tree(Json::Null),
         Value::Bool(value) => Slot::Tree(Json::Bool(*value)),
         Value::Number(value) => Slot::Tree(number_tree(*value)),
+        Value::String(text)
+            if text.len() >= LONG_STRING
+                && let Some(longs) = current_longs() =>
+        {
+            Slot::Tree(long_marker(longs.borrow_mut().intern(text)))
+        }
         Value::String(text) => Slot::Tree(Json::String(text.clone())),
         Value::Object(object) => {
             let object = &unaliased(object);

@@ -285,37 +285,65 @@ fn long_strings_come_and_go_through_the_string_tables() {
 
 #[test]
 fn an_end_answer_writes_a_large_subtree_once_in_its_tree_table() {
-    let long: String = "AB".repeat(600);
-    let step = |id: u32, strings: &str| {
+    let item = "x".repeat(40);
+    let list = format!("[{}]", vec![format!(r#""{item}""#); 40].join(","));
+    let step = |id: u32| {
         format!(
-            r#"{{"id":{id},"op":"step","unit":1,"step":{{"input":{{"kind":"call","entry":"normalizeToolStatus","args":[{{"$dr":"slice","s":0}}],"now":1}},"env":[],"bind":[]{strings}}}}}"#
+            r#"{{"id":{id},"op":"step","unit":1,"step":{{"input":{{"kind":"call","entry":"normalizeToolStatus","args":[{list}],"now":1}},"env":[],"bind":[]}}}}"#
         )
     };
-    let first = step(3, &format!(r#","strings":["{long}"]"#));
-    let second = step(4, r#","forget":{"strings":[0]}"#);
     let lines = run(&[
         OPEN_STATUS,
         r#"{"id":2,"op":"case","unit":1}"#,
-        &first,
-        &second,
+        &step(3),
+        &step(4),
         r#"{"id":5,"op":"end","unit":1}"#,
     ]);
     let replayed = answer(&lines[4]);
     let replayed = replayed.get("replayed").unwrap();
     let trees = replayed.get("trees").and_then(Json::as_array).unwrap();
     let steps = replayed.get("steps").and_then(Json::as_array).unwrap();
-    // Both steps' arguments (and what they were after the call) are the one entry: written once.
-    let args: Vec<&Json> = steps.iter().map(|step| step.get("input").unwrap().get("args").unwrap()).collect();
+    // Both steps' argument lists (and what they were after the call) are the one entry: written once.
+    // (Each list is an object its step's argument and its after both reach: written with its number, its content
+    // the tree reference.)
+    let content = |list: &Json| list.get("value").cloned().unwrap_or_else(|| list.clone());
+    let args: Vec<Json> = steps
+        .iter()
+        .map(|step| content(&step.get("input").unwrap().get("args").unwrap().as_array().unwrap()[0]))
+        .collect();
     assert_eq!(args[0], args[1]);
-    assert!(args[0].is_tag("tree"), "{}", text(args[0]));
+    assert!(args[0].is_tag("tree"), "{}", text(&args[0]));
     assert_eq!(trees.len(), 1, "{}", text(&Json::Array(trees.to_vec())));
-    assert_eq!(steps[0].get("after"), Some(args[0]));
-    let strings = replayed.get("strings").and_then(Json::as_array).unwrap();
-    assert_eq!(
-        untree(args[0], trees),
-        Json::Array(vec![Json::object(vec![("$dr", Json::str("slice")), ("s", Json::Number(0.0))])])
+    assert_eq!(untree(&args[0], trees), Json::Array(vec![Json::str(&item); 40]));
+}
+
+#[test]
+fn a_string_that_extends_an_earlier_one_is_held_and_written_as_its_extension() {
+    let long: String = "AB".repeat(600);
+    // The second argument extends the first (a prefix string); the module returns each as given.
+    let first = format!(
+        r#"{{"id":3,"op":"step","unit":1,"step":{{"input":{{"kind":"call","entry":"normalizeToolStatus","args":[{{"$dr":"slice","s":0}}],"now":1}},"env":[],"bind":[],"strings":["{long}"]}}}}"#
     );
-    assert_eq!(strings[0], Json::str(&long));
+    let second = r#"{"id":4,"op":"step","unit":1,"step":{"input":{"kind":"call","entry":"normalizeToolStatus","args":[{"$dr":"slice","s":1}],"now":1},"env":[],"bind":[],"strings":[{"$dr":"ext","base":0,"add":"CD"}],"forget":{"strings":[0,1]}}}"#;
+    let lines = run(&[
+        OPEN_STATUS,
+        r#"{"id":2,"op":"case","unit":1}"#,
+        &first,
+        second,
+        r#"{"id":5,"op":"end","unit":1}"#,
+    ]);
+    let replayed = answer(&lines[4]);
+    let replayed = replayed.get("replayed").unwrap();
+    let strings = replayed.get("strings").and_then(Json::as_array).unwrap();
+    let base = strings.iter().position(|entry| *entry == Json::str(&long)).expect("the first argument whole");
+    let extension = Json::object(vec![("$dr", Json::str("ext")), ("base", Json::Number(base as f64)), ("add", Json::str("CD"))]);
+    let at = strings
+        .iter()
+        .position(|entry| *entry == extension)
+        .expect("the second argument as its extension");
+    let steps = replayed.get("steps").and_then(Json::as_array).unwrap();
+    let slice = |index: usize| Json::object(vec![("$dr", Json::str("slice")), ("s", Json::Number(index as f64))]);
+    assert_eq!(steps[1].get("input").unwrap().get("args"), Some(&Json::Array(vec![slice(at)])));
 }
 
 #[test]
