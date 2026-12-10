@@ -129,6 +129,7 @@ impl Parser<'_> {
                 Some(0x2c) => self.at += 1,
                 Some(0x7d) => {
                     self.at += 1;
+                    props.fit();
                     return Ok(Value::Object(Obj::new(super::value::Kind::Object(super::value::Proto::Object), props)));
                 }
                 _ => return Err(self.fail("a missing ',' or '}'")),
@@ -334,5 +335,23 @@ mod tests {
         })
         .join()
         .expect("the thread's checks pass");
+    }
+
+    #[test]
+    fn a_parsed_object_holds_no_room_beyond_its_members_and_finds_each_of_them() {
+        for count in 1..=40 {
+            let members: Vec<String> = (0..count).map(|at| format!(r#""m{at}":{at}"#)).collect();
+            let Ok(Value::Object(object)) = json_parse(&s(&format!("{{{}}}", members.join(",")))) else {
+                panic!("{count} members parse")
+            };
+            let data = object.borrow();
+            assert_eq!(data.props.named_capacity(), count, "{count} members, no spare room");
+            for at in 0..count {
+                let found = data.props.get(&s(&format!("m{at}"))).and_then(Value::as_number);
+                assert_eq!(found, Some(at as f64), "{count} members: m{at}");
+                assert_eq!(data.props.named_position(&s(&format!("m{at}"))), Some(at));
+            }
+            assert!(data.props.get(&s("m")).is_none() && data.props.get(&s(&format!("m{count}"))).is_none());
+        }
     }
 }

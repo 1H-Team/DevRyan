@@ -474,8 +474,9 @@ pub fn array_index(key: &[u16]) -> Option<u32> {
 pub struct Props {
     indexed: BTreeMap<u32, Value>,
     named: Vec<(Str, Value)>,
-    /// Positions of the named keys, kept once an object has more than a few (a session map, a part map).
-    positions: Option<HashMap<Str, usize>>,
+    /// Positions of the named keys, kept once an object has more than a few (a session map, a part map); boxed, so an
+    /// object without one (nearly every record) carries a pointer, not an empty map.
+    positions: Option<Box<HashMap<Str, usize>>>,
     /// Where writes are noted, when a binding attached one (`attach_journal`); a copy shares it.
     journal: Option<Journal>,
     /// Whether something was derived from this object's `id` (`watch_id`): a write or deletion of `id`, or the
@@ -612,7 +613,7 @@ impl Props {
                 }
                 self.named.push((key, value));
                 if self.positions.is_none() && self.named.len() > INDEXED_FROM {
-                    self.positions = Some(self.named.iter().enumerate().map(|(at, (name, _))| (name.clone(), at)).collect());
+                    self.positions = Some(Box::new(self.named.iter().enumerate().map(|(at, (name, _))| (name.clone(), at)).collect()));
                 }
             }
         }
@@ -640,6 +641,17 @@ impl Props {
             }
         }
         Some(value)
+    }
+
+    /// Gives back the room the members' list holds beyond its members (an object whose members are all set, as
+    /// `JSON.parse` makes one): nothing the families see changes.
+    pub fn fit(&mut self) {
+        self.named.shrink_to_fit();
+    }
+
+    /// The room the named members' list holds, members included (tests).
+    pub fn named_capacity(&self) -> usize {
+        self.named.capacity()
     }
 
     /// Notes every later write and deletion on these members, and on every copy made of them from now on, in
