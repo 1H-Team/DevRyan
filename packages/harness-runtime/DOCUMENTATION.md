@@ -275,6 +275,14 @@ in [identity compatibility](../../docs/IDENTITY_COMPATIBILITY.md#saved-settings-
 - `createSessionMutationRuntime({ complexity: { warnEntries, warnBytes, ceilingEntries, ceilingBytes } })` overrides the document complexity guard (defaults 250,000 entries / 16 MiB to journal, 1,000,000 / 64 MiB to record whole content; validated positive integers, each warning at most its ceiling). See [Concurrent Revert](../../docs/CONCURRENT_REVERT.md).
 - `createSessionMutationRuntime({ preparedBaselines: { rows, bytes } })` overrides the prepared-baseline budget this runtime admits entries under (defaults 100,000 rows and 32 MiB, shared by the process; validated positive integers); tests shrink it.
 - `openChangeStore(..., { listingLimitBytes })` overrides the 1 MiB in-memory key-listing bound (validated positive integer; default unchanged); tests pass a small value to cross it with a few hundred records.
+- `lib/ledger-plumbing-reader.js` (`openLedgerReader`, `changeKey`) is the host's
+  reader of a ledger's Git store for the startup readers in
+  `packages/web/server/lib/opencode/runtime-host/` and the QA diagnostic: Git
+  plumbing and the persistent object reader only, no ledger or change-store
+  code. It answers `get`, `entries`, `list`, `records`, `exists` and `tree` as
+  `openChangeStore` does (keys, row bounds and error codes included), and
+  writes only `set` plus one compare-and-swap `commit` through a private index.
+  It has no paged listings: `entries` lists its prefix through `ls-tree`.
 - Whole-ledger listings must stream. `openChangeStore().records()` yields every
   `{key, oid, value}` of a snapshot through `gitTokens` plus batched
   `gitRecords`, ignoring pending writes so callers may `set()` while iterating.
