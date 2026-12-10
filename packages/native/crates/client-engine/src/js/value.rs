@@ -505,6 +505,16 @@ impl Props {
         Some(value)
     }
 
+    /// The integer-like members, ascending, borrowed (a binding's diff walks them without copying).
+    pub fn indexed_members(&self) -> &BTreeMap<u32, Value> {
+        &self.indexed
+    }
+
+    /// Every other member in insertion order, borrowed.
+    pub fn named_members(&self) -> &[(Str, Value)] {
+        &self.named
+    }
+
     /// The members in V8's order.
     pub fn entries(&self) -> Vec<(Str, Value)> {
         let mut out = Vec::with_capacity(self.len());

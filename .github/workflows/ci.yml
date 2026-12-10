@@ -108,7 +108,7 @@ jobs:
         run: |
           # The download fails now and then on a hosted runner: three tries.
           install_rust() {
-            rustup toolchain install 1.99.1 --profile minimal --component rustfmt,clippy
+            rustup toolchain install 1.99.1 --profile minimal --component rustfmt,clippy --target wasm32-unknown-unknown
           }
           install_rust || { sleep 20; install_rust; } || { sleep 60; install_rust; }
           node scripts/check-native.mjs

@@ -72,8 +72,10 @@ describe('packages/native Cargo workspace', () => {
     const toolchain = readNativeToolchain();
     assert.match(toolchain.channel, /^\d+\.\d+\.\d+$/);
     assert.deepEqual(toolchain.components, ['rustfmt', 'clippy']);
+    // The client engine is also built for WebAssembly (packages/native/DOCUMENTATION.md, X6a).
+    assert.deepEqual(toolchain.targets, ['wasm32-unknown-unknown']);
     assert.equal(toolchain.channel, readToolchainFile().channel, `${NATIVE_DIR} and ${CRATE_DIR} pin the same Rust`);
-    assert.equal(nativeInstallCommand(toolchain), `rustup toolchain install ${toolchain.channel} --profile minimal --component rustfmt,clippy`);
+    assert.equal(nativeInstallCommand(toolchain), `rustup toolchain install ${toolchain.channel} --profile minimal --component rustfmt,clippy --target wasm32-unknown-unknown`);
   });
 
   test('checks formatting, clippy with warnings denied and the tests, locked and offline after one fetch', () => {
