@@ -568,10 +568,55 @@ function summarize(runs, checks) {
     lines.push(`${runtime} ${rate} tok/s ${arm}: proc p50 ${fixed(ratio((run) => run.stream.proc.p50), 2)}, p95 ${fixed(ratio((run) => run.stream.proc.p95), 2)}, p99 ${fixed(ratio((run) => run.stream.proc.p99), 2)}; stream CPU ${fixed(ratio((run) => run.stream.cpuMs), 2)}; replay wall ${fixed(ratio((run) => run.replay.wallMs), 2)}; loaded rss ${fixed(ratio((run) => run.memory.loaded.rss), 2)}`);
   }
   lines.push('');
+  lines.push(...spread(runs, groups));
+  lines.push('');
   const states = new Set(runs.map((run) => run.state));
   lines.push(`final states of the timed runs: ${states.size} distinct digest(s); module arms agree with their engine's own state: ${runs.filter((run) => run.engineAgrees === false).length === 0 ? 'yes' : 'NO'}`);
   for (const check of checks) lines.push(`check ${check.runtimeName} ${check.rate} ${check.arm}: ${check.flushes} flushes, state ${check.state.slice(0, 12)}, replaced objects ${check.identity.slice(0, 12)}${check.engineAgrees === null ? '' : `, engine agrees ${check.engineAgrees}`}`);
   return lines.join('\n');
+}
+
+/**
+ * Every round's reading, so that a machine whose load moves between runs shows as spread rather than as a result: per
+ * runtime, rate and arm the `proc` p95 of each round with the 1-minute load before and after it, and its range over
+ * the median; per module arm the ratio to the TypeScript arm of the same round (runs of one round are adjacent in
+ * time, their order rotated per round) with the median and range across rounds; and the bar of refactor plan section
+ * 0c for X6 (the module not slower at p95 per event on Electron's Node at every rate), judged on that median.
+ */
+function spread(runs, groups) {
+  const lines = ['per round: proc p95 ms (1-minute load before > after), then the range over the median'];
+  const p95 = (run) => run.stream.proc.p95;
+  for (const [key, list] of groups) {
+    const [runtime, rate, arm] = key.split('\t');
+    const values = list.map(p95);
+    const middle = median(values);
+    const readings = list.map((run) => `r${run.round + 1} ${fixed(p95(run), 2)} (${run.load.toFixed(1)}>${run.loadAfter.toFixed(1)})`).join('  ');
+    lines.push(`${runtime} ${rate} ${arm}: ${readings}; median ${fixed(middle, 2)}, range ${fixed(Math.min(...values), 2)} to ${fixed(Math.max(...values), 2)} (${fixed((Math.max(...values) - Math.min(...values)) / middle * 100, 0)} % of the median)`);
+  }
+  lines.push('');
+  lines.push('per round: module arm p95 over the TypeScript arm p95 of the same round; median and range across rounds');
+  const verdict = new Map();
+  for (const [key, list] of groups) {
+    const [runtime, rate, arm] = key.split('\t');
+    if (arm === 'ts') continue;
+    const base = groups.get(`${runtime}\t${rate}\tts`);
+    if (!base) continue;
+    const ratios = list.map((run) => {
+      const same = base.find((entry) => entry.round === run.round);
+      return same ? p95(run) / p95(same) : NaN;
+    }).filter(Number.isFinite);
+    const middle = median(ratios);
+    lines.push(`${runtime} ${rate} ${arm}: ${ratios.map((ratio, at) => `r${list[at].round + 1} ${fixed(ratio, 2)}`).join('  ')}; median ${fixed(middle, 2)}, range ${fixed(Math.min(...ratios), 2)} to ${fixed(Math.max(...ratios), 2)}`);
+    if (runtime === 'electron') {
+      if (!verdict.has(arm)) verdict.set(arm, []);
+      verdict.get(arm).push({ rate, middle, low: Math.min(...ratios), high: Math.max(...ratios) });
+    }
+  }
+  for (const [arm, cells] of verdict) {
+    const met = cells.every((cell) => cell.middle <= 1);
+    lines.push(`bar (section 0c, X6: not slower at p95 per event on Electron's Node at every rate), ${arm}: ${met ? 'met' : 'not met'} on the median ratio (${cells.map((cell) => `${cell.rate} tok/s ${fixed(cell.middle, 2)} [${fixed(cell.low, 2)} to ${fixed(cell.high, 2)}]`).join(', ')})`);
+  }
+  return lines;
 }
 
 async function parent(argv) {
