@@ -238,8 +238,8 @@ describe('native ledger workspace contract', () => {
     for (const file of closure) assert.ok(existsSync(path.join(repositoryRoot, file)), `${file} is loaded but missing`);
     // The JavaScript arms load the ledger from the frozen reference's checkout (ledger-reference.mjs), never from the
     // working tree: its pin is an input, and no module of the JavaScript ledger X2c deletes is loaded from the tree.
-    // The modules that stay in the product (the lock, the store, trees, Git runner, durability, the stall clock) are
-    // judged as the working tree has them.
+    // The modules that stay in the product (the lock, the store, trees, Git runner, durability) are judged as the
+    // working tree has them.
     for (const required of ['scripts/ledger-native/ledger-reference.mjs', 'packages/harness-runtime/lib/atomic-file.js', 'scripts/qa/run-root.mjs', 'scripts/test-isolation-preload.mjs', 'scripts/build-ledger-core.mjs',
       'packages/harness-runtime/lib/execution-admission.js', 'scripts/ledger-dual-run/ledger-process.mjs']) assert.ok(closure.includes(required), `the closure misses ${required}`);
     for (const reference of ['session-mutations.js', 'session-mutation-files.js', 'session-mutation-text.js', 'session-mutation-worker.js', 'ledger-core.js']) {

@@ -20,7 +20,9 @@ The following read the reference:
 
 These keep reading the working tree, because X2c keeps their modules:
 - the codec and host-transport differentials, which test the product's own transport;
-- the lock, store, object-database, child and context arms (`atomic-js-arm`, `atomic-js-worker`, `store-js-arm`, `odb-js-arm`, `child-js-arm`, `ctx-js-arm`), which judge the Rust against `atomic-file.js`, the store and its trees, the Git runner, `object-durability.js` and the stall clock. The cost is one partial checkout per run, about 0.15 s.
+- the lock, store, object-database and child arms (`atomic-js-arm`, `atomic-js-worker`, `store-js-arm`, `odb-js-arm`, `child-js-arm`), which judge the Rust against `atomic-file.js`, the store and its trees, the Git runner and `object-durability.js`.
+
+The context arm (`ctx-js-arm`) is the exception: it shares `stub-interpreter.mjs` with the prototype arms, which run the reference's worker in the same process, so it reads the reference's `execution-admission.js` and stall clock. Those two stay in the product, and a later change to them is not cross-checked by this arm. The cost is one partial checkout per run, about 0.15 s.
 
 ## Files X2c deletes
 
