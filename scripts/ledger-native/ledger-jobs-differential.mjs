@@ -24,6 +24,7 @@ import { fileURLToPath } from 'node:url';
 import { LEDGER_PROBE_VARIABLE, buildLedgerBinaries } from '../build-ledger-native.mjs';
 import { PORTED_METHODS } from '../ledger-dual-run/dual-run-segments.mjs';
 import { keepArtifactsRequested, scratchParent } from '../qa/run-root.mjs';
+import { LEDGER_REFERENCE_VARIABLE, ledgerReference } from './ledger-reference.mjs';
 import { referenceRuntime } from './reference-runtime.mjs';
 
 const here = path.dirname(fileURLToPath(import.meta.url));
@@ -85,7 +86,7 @@ before(() => {
     const root = path.join(scratch, name);
     fs.mkdirSync(path.join(root, 'project'), { recursive: true });
     const [command, args] = name === 'js' ? [reference.command, ['--no-warnings', path.join(here, 'ledger-js-arm.mjs')]] : [probe, ['ledger']];
-    arms.push({ name, root, server: server(`${name === 'js' ? 'Electron\'s Node' : 'the Rust'}`, command, args, { ...env, ...(name === 'js' ? reference.env : {}), TMPDIR: root }) });
+    arms.push({ name, root, server: server(`${name === 'js' ? 'Electron\'s Node' : 'the Rust'}`, command, args, { ...env, ...(name === 'js' ? { ...reference.env, [LEDGER_REFERENCE_VARIABLE]: ledgerReference().root } : {}), TMPDIR: root }) });
   }
   process.stdout.write(`# read-only job order on ${where()}\n`);
 });

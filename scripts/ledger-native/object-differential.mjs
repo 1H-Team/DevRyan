@@ -39,6 +39,7 @@ import { fileURLToPath } from 'node:url';
 
 import { EXTENDED_VARIABLE, LEDGER_PROBE_VARIABLE, buildLedgerBinaries } from '../build-ledger-native.mjs';
 import { keepArtifactsRequested, scratchParent } from '../qa/run-root.mjs';
+import { LEDGER_REFERENCE_VARIABLE, ledgerReference } from './ledger-reference.mjs';
 import { referenceRuntime } from './reference-runtime.mjs';
 
 const here = path.dirname(fileURLToPath(import.meta.url));
@@ -100,7 +101,7 @@ function startArm(arm, label, env = {}, { jsArgs = [], wrap = [] } = {}) {
     ? [reference.command, ['--no-warnings', ...jsArgs, path.join(here, 'object-js-arm.mjs')]]
     : [probe, ['objects']];
   const full = wrap.length ? [wrap[0], [...wrap.slice(1), command, ...args]] : [command, args];
-  return server(`${label}: ${arm === 'js' ? 'Electron\'s Node' : 'the Rust'}`, full[0], full[1], { ...baseEnv, ...(arm === 'js' ? reference.env : {}), ...env });
+  return server(`${label}: ${arm === 'js' ? 'Electron\'s Node' : 'the Rust'}`, full[0], full[1], { ...baseEnv, ...(arm === 'js' ? { ...reference.env, [LEDGER_REFERENCE_VARIABLE]: ledgerReference().root } : {}), ...env });
 }
 
 before(() => {
