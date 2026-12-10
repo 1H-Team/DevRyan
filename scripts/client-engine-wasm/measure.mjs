@@ -505,9 +505,16 @@ async function prepare(dir, { seconds, rates, build }) {
     writeFileSync(path.join(dir, `stream-${rate}.json`), JSON.stringify({ setup: texts(setup), deltas: texts(deltas), finish: texts(finish) }));
     streams[rate] = { deltas: deltas.length, textUnits };
   }
-  // The TypeScript arm: the product's modules bundled as they are.
+  // The TypeScript arm: the product's modules bundled as they are, each from where its family's TypeScript is
+  // (package X6b-r): the checkout of the commit client-reference.json pins the family at, else the working tree.
+  // part-delta.ts is the part-delta family's; the reducer's own module and the modules inlined with it, the reducer's.
+  const { clientPins, placeOf } = await import(pathToFileURL(path.join(ROOT, 'scripts', 'client-conformance', 'client-reference.mjs')).href);
+  const pins = clientPins();
+  const uiOf = (family) => placeOf(Object.hasOwn(pins, family) ? pins[family] : null).uiDir;
+  const FAMILY_OF = { 'part-delta.ts': 'part-delta' };
+  for (const family of ['part-delta', 'reducer']) if (Object.hasOwn(pins, family)) console.log(`ts arm: ${family}'s TypeScript from its client reference ${pins[family]} (${uiOf(family)})`);
   const zustand = createRequire(path.join(UI, 'package.json')).resolve('zustand/vanilla');
-  const sync = (file) => JSON.stringify(path.join(UI, 'src', 'sync', file));
+  const sync = (file) => JSON.stringify(path.join(uiOf(FAMILY_OF[file] ?? 'reducer'), 'src', 'sync', file));
   writeFileSync(path.join(dir, 'entry.mjs'), [
     `export { applyDirectoryEvent } from ${sync('event-reducer.ts')};`,
     `export { createEventDraft, applyStreamingEventBatch } from ${sync('event-batch.ts')};`,
