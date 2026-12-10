@@ -103,18 +103,22 @@ describe('packaged app check', () => {
   it('fails when a required file is missing or packed inside app.asar, and names it', async () => {
     const wasm = 'app.asar.unpacked/node_modules/@devryan/harness-runtime/lib/native/ledger-core.wasm';
     const provenance = 'app.asar.unpacked/node_modules/@devryan/harness-runtime/lib/native/ledger-core.json';
-    assert.deepEqual(packagedAppConfig.required.map((rule) => rule.path), [wasm, provenance]);
+    const ledger = 'app.asar.unpacked/node_modules/@devryan/harness-runtime/lib/native/devryan-ledger';
+    const ledgerProvenance = `${ledger}.json`;
+    assert.deepEqual(packagedAppConfig.required.map((rule) => rule.path), [wasm, provenance, ledger, ledgerProvenance]);
     const none = checkPackagedApp({ appPath: await createApp({ asar: { files: { 'main.mjs': file(1) } } }), config: config() });
     assert.equal(none.ok, false);
-    assert.deepEqual(none.missing, [{ id: 'ledger-core-module', path: wasm }, { id: 'ledger-core-provenance', path: provenance }]);
+    assert.deepEqual(none.missing, [{ id: 'ledger-core-module', path: wasm }, { id: 'ledger-core-provenance', path: provenance },
+      { id: 'ledger-native-binary', path: ledger }, { id: 'ledger-native-provenance', path: ledgerProvenance }]);
+    assert.match(formatPackagedAppReport(none), /\[ledger-native-binary\] required file missing: app\.asar\.unpacked\/node_modules\/@devryan\/harness-runtime\/lib\/native\/devryan-ledger$/m);
     assert.match(formatPackagedAppReport(none), /\[ledger-core-module\] required file missing: app\.asar\.unpacked\/node_modules\/@devryan\/harness-runtime\/lib\/native\/ledger-core\.wasm/);
     // Inside app.asar the loader's path is not the unpacked one: still missing.
     const packed = checkPackagedApp({ config: config(), appPath: await createApp({
       asar: { files: { node_modules: { files: { '@devryan': { files: { 'harness-runtime': { files: { lib: { files: { native: { files: {
-        'ledger-core.wasm': file(1), 'ledger-core.json': file(1) } } } } } } } } } } } },
-      resources: { [provenance]: '{}' } }) });
+        'ledger-core.wasm': file(1), 'ledger-core.json': file(1), 'devryan-ledger': file(1) } } } } } } } } } } } },
+      resources: { [provenance]: '{}', [ledgerProvenance]: '{}' } }) });
     assert.equal(packed.ok, false);
-    assert.deepEqual(packed.missing, [{ id: 'ledger-core-module', path: wasm }]);
+    assert.deepEqual(packed.missing, [{ id: 'ledger-core-module', path: wasm }, { id: 'ledger-native-binary', path: ledger }]);
     assert.equal(checkPackagedApp({ appPath: await createApp({ asar: { files: {} }, resources: requiredFiles }), config: config() }).ok, true);
   });
 
@@ -277,6 +281,6 @@ describe('packaged app config', () => {
     }
     assert.deepEqual(shipped.forbidden.map((rule) => rule.id).sort(),
       ['build-tool', 'duplicate-native-runtime', 'duplicate-web-dist', 'foreign-native', 'linux-prebuild', 'native-build-leftover', 'rust-build-leftover', 'rust-source', 'shell-source-tree', 'source-map', 'test-file', 'typescript-source']);
-    assert.deepEqual(shipped.required.map((rule) => rule.id), ['ledger-core-module', 'ledger-core-provenance']);
+    assert.deepEqual(shipped.required.map((rule) => rule.id), ['ledger-core-module', 'ledger-core-provenance', 'ledger-native-binary', 'ledger-native-provenance']);
   });
 });

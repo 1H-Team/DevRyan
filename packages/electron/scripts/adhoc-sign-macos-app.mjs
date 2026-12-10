@@ -5,6 +5,7 @@ import { spawnSync } from "node:child_process"
 import { restoreRevertRuntimeExecutableModes, refreshSignedRevertDigests } from "../../../scripts/verify-revert-runtime-artifacts.mjs"
 import { resolvePackagedMacArch, verifyPackagedNativeArtifacts } from "./packaged-native-modules.mjs"
 import { assertPackagedApp } from "../../../scripts/check-packaged-app.mjs"
+import { packagedLedgerPath, parseCodesignIdentity, refreshSignedLedgerProvenance } from "../../../scripts/ledger-native/packaged-ledger.mjs"
 
 function run(command, args, options = {}) {
   const result = spawnSync(command, args, {
@@ -95,7 +96,19 @@ export default async function adhocSignMacosApp(context) {
   }
 
   await refreshSignedRevertDigests(revert)
-  // Updating signed executable digests changes resources; reseal the app only.
+
+  // devryan-ledger, the product host's ledger process, is a Mach-O under
+  // app.asar.unpacked that --deep does not sign: sign it, then rewrite the
+  // size and SHA-256 its host checks against before starting it.
+  const ledger = packagedLedgerPath(appPath)
+  console.log(`[adhoc-sign] Ad-hoc signing ${ledger}`)
+  run("codesign", ["--force", "--sign", "-", ledger])
+  run("codesign", ["--verify", "--strict", ledger])
+  const identity = spawnSync("codesign", ["-d", "--verbose=4", ledger], { encoding: "utf8" })
+  if (identity.status !== 0) throw new Error(`codesign -d ${ledger} failed: ${identity.stderr}`)
+  const provenance = refreshSignedLedgerProvenance(ledger, parseCodesignIdentity(identity.stderr))
+  console.log(`[adhoc-sign] Rewrote ${ledger}.json (${provenance.bytes} bytes, sha256 ${provenance.sha256})`)
+  // Updating signed executable digests and the ledger's provenance changes resources; reseal the app only.
   run("codesign", ["--force", "--sign", "-", appPath])
 
   console.log(`[adhoc-sign] Verifying ${appPath}`)

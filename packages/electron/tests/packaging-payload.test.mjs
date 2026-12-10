@@ -118,15 +118,17 @@ test('each package ships only its own platform and arch natives', () => {
   ]);
 });
 
-test('the ledger core ships its WebAssembly module and provenance, never its crate', () => {
+test('the ledger core ships its WebAssembly module and provenance, and devryan-ledger its binary and provenance, never their sources', () => {
   const root = 'node_modules/@devryan/harness-runtime';
   const runtime = [`${root}/lib/ledger-core.js`, `${root}/lib/native/ledger-core.wasm`, `${root}/lib/native/ledger-core.json`,
+    // The product host's ledger process (plan package X2b), unpacked with the rest of harness-runtime.
+    `${root}/lib/native/devryan-ledger`, `${root}/lib/native/devryan-ledger.json`,
     // bun-pty loads its own Cargo build output at run time.
     'node_modules/bun-pty/rust-pty/target/release/librust_pty_arm64.dylib'];
   const crate = ['Cargo.toml', 'Cargo.lock', 'rust-toolchain.toml', '.gitignore', 'src/lib.rs', 'src/diff.rs', 'tests/vectors.rs',
     'tests/vectors.tsv', 'tests/generate-vectors.mjs', 'target/wasm32-unknown-unknown/release/ledger_core.wasm', 'build.rs']
     .map(file => `${root}/native/ledger-core/${file}`);
-  // The native ledger workspace is not wired in: none of it ships.
+  // Of the native ledger workspace only the built binary above ships: its sources and build directory never do.
   const workspace = ['Cargo.toml', 'Cargo.lock', '.gitignore', 'ledger-io/Cargo.toml', 'ledger-io/src/fs.rs', 'ledger-io/src/bin/atomic-probe.rs',
     'target/debug/atomic-probe', 'target/release/libledger_io.rlib'].map(file => `${root}/native/ledger/${file}`);
   const elsewhere = ['node_modules/some-crate/Cargo.toml', 'node_modules/some-crate/src/main.rs', 'node_modules/some-crate/rust-toolchain'];
@@ -150,4 +152,15 @@ test('afterPack checks packaged content before signing', () => {
   const source = fs.readFileSync(new URL('../scripts/adhoc-sign-macos-app.mjs', import.meta.url), 'utf8');
   assert.equal(build.afterPack, './scripts/adhoc-sign-macos-app.mjs');
   assert.match(source, /await assertPackagedApp\(\{ appPath, arch: resolvePackagedMacArch\(context\.arch\) \}\)/);
+});
+
+test('afterPack signs devryan-ledger explicitly and rewrites its provenance before the app is resealed', () => {
+  const source = fs.readFileSync(new URL('../scripts/adhoc-sign-macos-app.mjs', import.meta.url), 'utf8');
+  assert.ok(build.asarUnpack.some((pattern) => pattern.startsWith('node_modules/@devryan/harness-runtime/')), 'harness-runtime is unpacked');
+  const sign = source.indexOf('run("codesign", ["--force", "--sign", "-", ledger])');
+  const refresh = source.indexOf('refreshSignedLedgerProvenance(ledger,');
+  const reseal = source.lastIndexOf('run("codesign", ["--force", "--sign", "-", appPath])');
+  const verify = source.indexOf('run("codesign", ["--verify", "--deep", "--strict", "--verbose=2", appPath])');
+  assert.ok(sign > source.indexOf('run("codesign", ["--force", "--deep", "--sign", "-", appPath])'), 'signed after the deep signature');
+  assert.ok(sign > 0 && refresh > sign && reseal > refresh && verify > reseal, JSON.stringify({ sign, refresh, reseal, verify }));
 });

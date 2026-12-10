@@ -264,7 +264,18 @@ test('the Rust pin is one exact release that CI installs with what the build use
   const ci = read('.github/workflows/ci.yml');
   assert.ok(ci.includes(installCommand(rustToolchain)), 'ci.yml installs the ledger core toolchain');
   assert.ok(ci.includes(nativeInstallCommand(nativeToolchain)), 'ci.yml installs the packages/native toolchain');
-  assert.ok(!rust.installs.some(where => where.startsWith('.github/workflows/release.yml:')), 'the release workflow builds no Rust');
+  // The release builds one Rust binary, devryan-ledger, in its packaging job (plan package X2b), with the pinned install.
+  const release = read('.github/workflows/release.yml');
+  const releaseInstalls = rust.installs.filter(where => where.startsWith('.github/workflows/release.yml:'));
+  assert.equal(releaseInstalls.length, 1, 'the release workflow installs Rust once, for devryan-ledger');
+  assert.ok(release.includes(installCommand(rustToolchain)), 'the release workflow installs the ledger core toolchain');
+  const jobStart = release.indexOf('\n  electron-package:\n');
+  const nextJob = release.slice(jobStart + 1).search(/\n  [a-z0-9-]+:\n/);
+  const packagingJob = release.slice(jobStart, nextJob === -1 ? undefined : jobStart + 1 + nextJob);
+  const built = packagingJob.indexOf('node scripts/build-ledger-native.mjs --package');
+  assert.ok(jobStart !== -1 && built > packagingJob.indexOf('bun install') && built < packagingJob.indexOf('- name: Package the app'),
+    'the packaging job builds devryan-ledger after installing and before packaging');
+  assert.ok(packagingJob.includes(installCommand(rustToolchain)), 'with the pinned Rust');
   // The two Rust trees hold the only Rust toolchain files outside the frozen Tauri package.
   assert.deepEqual(tracked('*rust-toolchain', '*rust-toolchain.toml').filter(file => !file.startsWith('packages/desktop/')).sort(),
     [`${CRATE_DIR}/rust-toolchain.toml`, `${NATIVE_DIR}/rust-toolchain.toml`].sort());

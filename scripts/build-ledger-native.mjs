@@ -1,8 +1,8 @@
 #!/usr/bin/env node
 // Builds, lints and tests the native ledger's Rust workspace
 // (packages/harness-runtime/native/ledger: the crates ledger-io and
-// ledger-native, whose binary is devryan-ledger), which nothing in the
-// product calls yet. The toolchain is the ledger core's pin, selected
+// ledger-native, whose binary is devryan-ledger, the product host's ledger
+// process since plan package X2b). The toolchain is the ledger core's pin, selected
 // through RUSTUP_TOOLCHAIN; every cargo command runs with --locked on a copy
 // of the workspace and of the ledger-core crate it depends on, under the OS
 // temp dir, with a private CARGO_HOME and target directory there (removed
