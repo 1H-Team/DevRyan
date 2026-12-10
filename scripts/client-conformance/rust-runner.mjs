@@ -90,6 +90,34 @@ export async function judgeFamilies(setup, { engine, families, rules = 'candidat
   return { run, judged };
 }
 
+/**
+ * judgeFamilies one family at a time (package X6b-h): only one family's containers are read and planned at once, so
+ * the parent holds the largest family's recording, never the whole of it. Resolves the cases of every family (`run`),
+ * the failures, inconclusive lines and exit codes of each family's judgement (`judged`), and logs each family's
+ * peak resident memory of this process (sampled every 250 ms).
+ */
+export async function judgeEach(setup, { engine, families, rules = 'candidate', concurrency, log = () => {} }) {
+  const cases = [];
+  const judged = { failures: [], inconclusive: [], codes: [] };
+  for (const family of families) {
+    let peak = process.memoryUsage.rss();
+    const sampler = setInterval(() => { peak = Math.max(peak, process.memoryUsage.rss()); }, 250);
+    try {
+      const one = await judgeFamilies(setup, { engine, families: [family], rules, concurrency });
+      cases.push(...one.run.result.cases);
+      judged.failures.push(...one.judged.failures);
+      judged.inconclusive.push(...one.judged.inconclusive);
+      judged.codes.push(one.judged.code);
+    } finally {
+      clearInterval(sampler);
+    }
+    peak = Math.max(peak, process.memoryUsage.rss());
+    log(`${rules} rules: ${family}: parent peak ${(peak / 1048576).toFixed(0)} MB`);
+  }
+  judged.code = judged.codes.includes(EXIT.fail) ? EXIT.fail : judged.codes.includes(EXIT.inconclusive) ? EXIT.inconclusive : EXIT.pass;
+  return { run: { result: { cases } }, judged };
+}
+
 /** Per family: cases, judged (reproduced, different, inconclusive), not judged, against the contract's pin. */
 export function familyRows(run, families, contract) {
   const rows = {};
@@ -162,7 +190,7 @@ export async function main(argv = process.argv.slice(2), { log = console.log, er
     const keyOf = (kase) => `${kase.container}\0${kase.id}`;
     let engineWritten = new Set();
     for (const rules of ['candidate', 'exact']) {
-      const { run, judged } = await judgeFamilies(setup, { engine: rust, families: named, rules });
+      const { run, judged } = await judgeEach(setup, { engine: rust, families: named, rules, log });
       if (rules === 'candidate') engineWritten = new Set(run.result.cases.filter((kase) => kase.outcome === 'reproduced' && Object.values(kase.modes).some((entry) => (entry.freedoms ?? []).length) && Object.values(kase.modes).every((entry) => (entry.freedoms ?? []).every((name) => name === 'engine-message'))).map(keyOf));
       const excused = rules === 'exact' ? run.result.cases.filter((kase) => kase.outcome === 'different' && engineWritten.has(keyOf(kase))) : [];
       const rows = familyRows(run, named, setup.contract);
@@ -176,7 +204,7 @@ export async function main(argv = process.argv.slice(2), { log = console.log, er
         log(`${rules} rules: ${family}: ${row.cases} cases, ${row.reproduced + row.different + row.inconclusive + written} judged: ${row.reproduced} reproduced, ${row.different} different${written ? `, ${written} differing only by engine-written messages (reproduced under the candidate rules)` : ''}, ${row.inconclusive} inconclusive; ${row.notJudged} not judged (as recorded); pinned ${row.pinned}`);
         if (row.pinned === null || row.reproduced + written !== row.pinned || row.different || row.inconclusive) failures.push(`${rules} rules: ${family} reproduced ${row.reproduced} cases, ${row.different} different, ${row.inconclusive} inconclusive; the contract pins ${row.pinned}`);
       }
-      if (!judged.inconclusive.length && judged.code !== EXIT.inconclusive && judged.code !== EXIT.fail) failures.push(`${rules} rules: a partial run exited ${judged.code}, never 3`);
+      for (const code of judged.codes) if (!judged.inconclusive.length && code !== EXIT.inconclusive && code !== EXIT.fail) failures.push(`${rules} rules: a partial run exited ${code}, never 3`);
     }
     report.families = report.rules.candidate.rows;
     const others = portMap.families.map((family) => family.name).filter((family) => !implemented.includes(family));

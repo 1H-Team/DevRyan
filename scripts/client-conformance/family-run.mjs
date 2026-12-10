@@ -163,6 +163,10 @@ export async function recordFamilies({ setup, targets = [], runs = 2, families =
   if (!recorder && expected.length === 0) throw new Error('no test file to record: the targets name none');
   const recordings = [];
   const timings = [];
+  // What the first run's raw files say that the judgment reads (package X6b-h): taken as each run ends, so no run's
+  // parsed raw files stay alive while the next run is recorded and built.
+  let merged = null;
+  let passed = null;
   for (let run = 1; run <= runs; run += 1) {
     const dir = path.join(workDir, `recording-${run}`);
     const started = Date.now();
@@ -171,7 +175,8 @@ export async function recordFamilies({ setup, targets = [], runs = 2, families =
       : await recordOnce({ files, cwd: setup.cwd, portMap: setup.portMapFile, families: required, workDir: dir, plain: true, parallel: workers(expected.length), root, noFrame, timeoutMs: setup.timeoutMs, ...(setup.recorder ? { recorder: setup.recorder } : {}) });
     timings.push(Date.now() - started);
     recording.rawBytes ??= sizeOf(path.join(dir, 'raw'));
-    recordings.push({ ...recording, containers: recording.containers.filter((container) => inScope(container.family)) });
+    if (run === 1) { merged = mergeExports(recording.raws); passed = passedThrough(recording.raws); }
+    recordings.push({ ...recording, raws: null, containers: recording.containers.filter((container) => inScope(container.family)) });
   }
   const [first] = recordings;
   // A problem of another family than those asked for is not this run's.
@@ -187,11 +192,9 @@ export async function recordFamilies({ setup, targets = [], runs = 2, families =
   incomplete.push(...stability.incomplete);
   const unstableJudged = judgeUnstable(stability.unstable, census, { complete: complete && scope === null });
   const changeSets = checkChangeSets(first.containers, portMap);
-  const merged = mergeExports(first.raws);
   const censusResult = runCensus({ portMap, census, containers: first.containers, moduleExports: merged.exports, readSource: (file) => readFileSync(file, 'utf8'), families: scope, complete });
   incomplete.push(...merged.problems, ...censusResult.problems);
   for (const item of changeSets.unverifiable) incomplete.push({ check: 'change-set-unverifiable', detail: `${item.container} ${item.case} step ${item.step}: ${item.detail}` });
-  const passed = passedThrough(first.raws);
   incomplete.push(...unclassifiedCallers(passed, { scope: setup.scope, reachable: setup.reachable() }));
   const noFrameStale = staleNoFrame(passed, scope ? { ...census, noFrame: census.noFrame.filter((item) => inScope(item.family)) } : census, { complete });
   const failures = [...changeSets.failures, ...censusResult.failures, ...judged.stale, ...noFrameStale, ...(complete ? staleExclusions : []), ...unstableJudged.stale];

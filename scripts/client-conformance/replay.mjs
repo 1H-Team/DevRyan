@@ -684,7 +684,12 @@ export function reportLines(result, verdict, modes = MODES) {
 
 /** Containers of a directory, by name. */
 export function readContainerDir(directory) {
-  return readdirSync(directory).filter((name) => name.endsWith('.ndjson')).sort().map((name) => ({ name, text: readFileSync(path.join(directory, name), 'utf8') }));
+  // Each container's text is read from its file whenever it is asked for (package X6b-h): a recording is hundreds of
+  // megabytes, and a reader that judges some families, or one family at a time, holds only what it reads.
+  return readdirSync(directory).filter((name) => name.endsWith('.ndjson')).sort().map((name) => {
+    const file = path.join(directory, name);
+    return { name, file, get text() { return readFileSync(file, 'utf8'); } };
+  });
 }
 
 /**

@@ -26,7 +26,7 @@
 // short, a case re-marked, a file from another recording), not against a
 // writer who edits the manifest too: it is a list, not a signature.
 import { createHash } from 'node:crypto';
-import { existsSync, readFileSync, writeFileSync } from 'node:fs';
+import { closeSync, existsSync, openSync, readFileSync, readSync, writeFileSync } from 'node:fs';
 import path from 'node:path';
 
 export const MANIFEST_FILE = 'recording-manifest.json';
@@ -34,6 +34,14 @@ export const MANIFEST_FORMAT = 'devryan-client-conformance-recording';
 export const MANIFEST_VERSION = 2;
 
 const digestOf = (text) => `sha256:${createHash('sha256').update(text, 'utf8').digest('hex')}`;
+// The same digest of a container read from its file a megabyte at a time (its bytes are its text's UTF-8).
+const digestOfFile = (file) => {
+  const hash = createHash('sha256');
+  const chunk = Buffer.alloc(1 << 20);
+  const fd = openSync(file, 'r');
+  try { for (let read; (read = readSync(fd, chunk, 0, chunk.length, null)) > 0;) hash.update(chunk.subarray(0, read)); } finally { closeSync(fd); }
+  return `sha256:${hash.digest('hex')}`;
+};
 const familyOfName = (name) => String(name).split('.').slice(-2, -1)[0] ?? '?';
 
 /** The cases of a container counted by outcome, read from its case lines (line 3 on). */
@@ -93,12 +101,13 @@ export function checkManifest(manifestText, list, { portMap = null } = {}) {
   if (manifest.verdict !== undefined && (manifest.verdict === null || typeof manifest.verdict !== 'object' || !Number.isInteger(manifest.verdict.code))) fail(`${MANIFEST_FILE}: its verdict has no exit code`);
   if (manifest.items !== undefined && (manifest.items === null || typeof manifest.items !== 'object' || Array.isArray(manifest.items))) fail(`${MANIFEST_FILE}: its items are not an object of families`);
   if (portMap !== null && manifest.portMap !== portMap) fail(`recorded with port map ${manifest.portMap}, read with ${portMap}`);
-  const present = new Map(list.map((item) => [item.name, item.text]));
+  // Each container is checked one at a time: one read from a directory is digested from its file in chunks.
+  const present = new Map(list.map((item) => [item.name, item]));
   for (const [name, entry] of Object.entries(manifest.containers)) {
-    const text = present.get(name);
-    if (text === undefined) { fail(`${name} (family ${entry.family}, ${entry.cases} cases) is listed but missing`, name); continue; }
-    if (digestOf(text) !== entry.digest) {
-      const now = countOutcomes(text);
+    const item = present.get(name);
+    if (item === undefined) { fail(`${name} (family ${entry.family}, ${entry.cases} cases) is listed but missing`, name); continue; }
+    if ((item.file ? digestOfFile(item.file) : digestOf(item.text)) !== entry.digest) {
+      const now = countOutcomes(item.text);
       const counts = JSON.stringify(now.outcomes) === JSON.stringify(entry.outcomes) ? 'its counts by outcome are as listed' : `its cases by outcome are ${JSON.stringify(now.outcomes)}, listed ${JSON.stringify(entry.outcomes)}`;
       fail(`${name} is not the container recorded (its digest differs; ${counts})`, name);
     }
