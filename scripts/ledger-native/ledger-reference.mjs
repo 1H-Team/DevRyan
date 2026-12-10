@@ -31,6 +31,16 @@ import { createRunRoot, scratchParent } from '../qa/run-root.mjs';
 export const LEDGER_REFERENCE_COMMIT = '396bc2610f99d4b5df01eb9e8c9889276a976210';
 /** An existing checkout of the reference a parent run made; its children reuse it. */
 export const LEDGER_REFERENCE_VARIABLE = 'LEDGER_REFERENCE_ROOT';
+/**
+ * The last program commit whose JavaScript session change runtime
+ * (`session-changes.js` and its private modules) the native change service is
+ * judged against (refactor/2026-11 after plan package X2d-0). The change-runtime
+ * mode of the dual run (`--service=changes`) takes it from here, never from the
+ * working tree; `changesReference()` checks it out like the ledger's.
+ */
+export const CHANGES_REFERENCE_COMMIT = '0da49dfd01ba0e3a16d4fdb1885c4c445fc9582f';
+/** An existing checkout of the change reference a parent run made; its children reuse it. */
+export const CHANGES_REFERENCE_VARIABLE = 'CHANGES_REFERENCE_ROOT';
 /** The part of the tree a reference checkout holds. */
 export const LEDGER_REFERENCE_PATHS = Object.freeze(['packages/harness-runtime/package.json', 'packages/harness-runtime/lib']);
 const LIB = 'packages/harness-runtime/lib';
@@ -59,12 +69,12 @@ export function assertLedgerReference({ commit = LEDGER_REFERENCE_COMMIT, repo =
 }
 
 /** `{ commit, root, lib }` of an existing checkout at `root`, after checking it is the reference. */
-function adopt(root, commit) {
+function adopt(root, commit, { variable = LEDGER_REFERENCE_VARIABLE, entry = 'session-mutations.js' } = {}) {
   let head = null;
   try { head = git(['-C', root, 'rev-parse', 'HEAD']); } catch { /* not a Git checkout */ }
-  if (head !== commit) throw new Error(`${LEDGER_REFERENCE_VARIABLE}=${root} is at ${head ?? 'no commit'}, not the ledger reference ${commit}`);
+  if (head !== commit) throw new Error(`${variable}=${root} is at ${head ?? 'no commit'}, not the reference ${commit}`);
   const lib = path.join(root, LIB);
-  if (!existsSync(path.join(lib, 'session-mutations.js'))) throw new Error(`${root} holds no ${LIB}/session-mutations.js: not a ledger reference checkout`);
+  if (!existsSync(path.join(lib, entry))) throw new Error(`${root} holds no ${LIB}/${entry}: not a reference checkout`);
   return { commit, root, lib, owned: false, close: () => {} };
 }
 
@@ -129,10 +139,35 @@ export function ledgerReference({ env = process.env } = {}) {
   return current;
 }
 
+let currentChanges = null;
+
+/**
+ * The change runtime's reference of this run (CHANGES_REFERENCE_COMMIT),
+ * opened once per process as `ledgerReference()` is: the checkout named in
+ * CHANGES_REFERENCE_VARIABLE when a parent made one, else a new one, which
+ * this process names in its own environment for the processes it starts.
+ */
+export function changesReference({ env = process.env } = {}) {
+  if (currentChanges) return currentChanges;
+  const named = env[CHANGES_REFERENCE_VARIABLE];
+  if (typeof named === 'string' && named !== '') {
+    currentChanges = adopt(path.resolve(named), CHANGES_REFERENCE_COMMIT, { variable: CHANGES_REFERENCE_VARIABLE, entry: 'session-changes.js' });
+  } else {
+    currentChanges = openLedgerReference({ commit: CHANGES_REFERENCE_COMMIT, owner: 'scripts/ledger-native/ledger-reference.mjs (changes)' });
+    env[CHANGES_REFERENCE_VARIABLE] = currentChanges.root;
+  }
+  return currentChanges;
+}
+/** `packages/harness-runtime/lib` of the run's change reference checkout. */
+export const changesReferenceLib = () => changesReference().lib;
+
 /** `packages/harness-runtime/lib` of the run's reference checkout. */
 export const referenceLib = () => ledgerReference().lib;
 /** A module of the reference's `packages/harness-runtime/lib`, imported. */
 export const referenceModule = (name) => import(pathToFileURL(path.join(referenceLib(), name)).href);
 
-// `node scripts/ledger-native/ledger-reference.mjs` prints the commit (CI fetches it into its shallow clone).
-if (process.argv[1] && path.resolve(process.argv[1]) === fileURLToPath(import.meta.url)) console.log(LEDGER_REFERENCE_COMMIT);
+// `node scripts/ledger-native/ledger-reference.mjs` prints the commit (CI fetches it into its shallow clone);
+// `--changes` prints the change runtime's.
+if (process.argv[1] && path.resolve(process.argv[1]) === fileURLToPath(import.meta.url)) {
+  console.log(process.argv.includes('--changes') ? CHANGES_REFERENCE_COMMIT : LEDGER_REFERENCE_COMMIT);
+}
