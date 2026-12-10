@@ -51,6 +51,19 @@ pub enum Stdio {
     Pipe,
     /// `'ignore'`: `/dev/null`.
     Ignore,
+    /// A descriptor of this process (an open file's `fd`): the child gets a
+    /// duplicate of it.
+    Fd(i32),
+}
+
+/// The descriptor the child gets for one stdio stream: its end of the
+/// socket pair, the descriptor given, or `/dev/null`.
+fn child_end(kind: Stdio, pair: Option<(i32, i32)>) -> Option<i32> {
+    match kind {
+        Stdio::Pipe => pair.map(|(_, end)| end),
+        Stdio::Fd(fd) => Some(fd),
+        Stdio::Ignore => None,
+    }
 }
 
 /// `spawn(file, args, { cwd, env, stdio })`: `env` in the object's key
@@ -235,9 +248,9 @@ pub fn spawn(options: Spawn) -> Result<ChildProcess, W> {
             env: &env,
             cwd,
             stdio: [
-                pairs[0].map(|(_, end)| end),
-                pairs[1].map(|(_, end)| end),
-                pairs[2].map(|(_, end)| end),
+                child_end(options.stdio[0], pairs[0]),
+                child_end(options.stdio[1], pairs[1]),
+                child_end(options.stdio[2], pairs[2]),
             ],
         }),
     };

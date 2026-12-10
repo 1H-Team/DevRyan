@@ -15,7 +15,12 @@
 // test-hooks build's stub change service from a script: `changes.open`
 // first and again after a restart, every host observer answered, input
 // streams pulled, returned early and aborted, the owner's fatal failure and
-// an exit shared by both services, and the child ended by the last share.
+// an exit shared by both services, and the child ended by the last share
+// (the stub serves an open that carries `script`). X2d-3a: the product
+// build serves the read path and refuses the other methods by name; with
+// the registry given the ledger's storage (provideNativeLedgerStorage), the
+// change service starts the child alone, either host shares the other's
+// process, and the shared fate holds for a process the change call started.
 // `LEDGER_NATIVE_HOST_LIB` runs the tests against a copy of the product's lib
 // (host-planted.mjs plants bugs in one).
 import assert from 'node:assert/strict';
@@ -585,20 +590,96 @@ describe('the change service on the shared ledger process', () => {
     const invalid = await settle(raw.invoke('changes.open', [{ observers: {} }]));
     assert.deepEqual([invalid.code, invalid.status], ['invalid_change_directory', 400]);
     assert.equal((await settle(raw.invoke('changes.diff', [{}]))).code, 'session_changes_unavailable');
-    assert.deepEqual(await raw.invoke('changes.open', [{ directory: fixture.root, observers: {} }]), undefined);
-    assert.deepEqual(await raw.invoke('changes.open', [{ directory: fixture.root, observers: {} }]), undefined, 'idempotent');
+    assert.deepEqual(await raw.invoke('changes.open', [{ directory: fixture.root, observers: {}, script: {} }]), undefined);
+    assert.deepEqual(await raw.invoke('changes.open', [{ directory: fixture.root, observers: {}, script: {} }]), undefined, 'idempotent');
     assert.deepEqual(await raw.invoke('changes.diff', [{ sessionID: 's' }]), [{ sessionID: 's' }], 'the stub answers a method its script does not name with its arguments');
   });
 
-  test('the product build lists the change methods and refuses each call after the open: change_method_unimplemented', async (t) => {
+  test('the product build serves the read path and refuses every other change method by name: change_method_unimplemented', async (t) => {
     const fixture = await project();
     t.after(fixture.remove);
     const { host, changes, native, close } = shared(fixture, plain);
     t.after(close);
     assert.deepEqual(await host.projectDirectories(), []);
-    const refused = await changes.diff({ sessionID: 's' }).catch((error) => error);
-    assert.deepEqual([refused.code, refused.status, refused.cause?.code], ['session_changes_unavailable', 503, 'change_method_unimplemented']);
+    // The read path is the runtime's: its own refusal of a call without a directory, then real answers.
+    const invalid = await changes.diff({ sessionID: 's' }).catch((error) => error);
+    assert.deepEqual([invalid.code, invalid.status], ['invalid_change_directory', 400]);
+    assert.equal(await changes.registerSession({ directory: fixture.directory, sessionID: 's' }), undefined);
+    assert.equal(await changes.findCall({ directory: fixture.directory, sessionID: 's', callID: 'none' }), null);
+    assert.deepEqual(await changes.unresolvedHistory({ directory: fixture.directory, sessionID: 's' }), { messages: [], more: false });
+    for (const method of ['begin', 'summarize', 'drain']) {
+      const refused = await changes[method]({ sessionID: 's' }).catch((error) => error);
+      assert.deepEqual([refused.code, refused.status, refused.cause?.code, refused.cause?.message], ['session_changes_unavailable', 503, 'change_method_unimplemented', `change_method_unimplemented: ${method}`]);
+    }
     assert.deepEqual(native(), []);
+  });
+
+  // The composition gives the registry the ledger's storage before either host is built (plan package X2d-3a).
+  const withStorage = (t, fixture) => {
+    transport.resetNativeLedgerStorage();
+    transport.provideNativeLedgerStorage(fixture.storage);
+    t.after(() => transport.resetNativeLedgerStorage());
+    assert.throws(() => transport.provideNativeLedgerStorage(fixture.root), (error) => error.code === 'ledger_owner_conflict');
+    assert.throws(() => transport.provideNativeLedgerStorage('relative'), TypeError);
+    transport.provideNativeLedgerStorage(fixture.storage);
+    return transport.processNativeLedgerOwner(location(plain));
+  };
+  const readCall = (changes, fixture) => changes.findCall({ directory: fixture.directory, sessionID: 's', callID: 'none' });
+
+  test('with the registry given the storage, a change call starts the process alone and the mutation host then shares it', async (t) => {
+    const fixture = await project();
+    t.after(fixture.remove);
+    const owner = withStorage(t, fixture);
+    const changes = createNativeSessionChangeService({ directory: path.join(fixture.root, 'changes') }, { owner });
+    t.after(() => changes.close());
+    assert.equal(await readCall(changes, fixture), null);
+    const pid = owner.pid;
+    assert.ok(alive(pid), 'the change service started the process');
+    const host = createSessionMutationHost({ directory: fixture.storage, ledgerOwner: owner });
+    t.after(() => host.close());
+    assert.deepEqual(await host.projectDirectories(), []);
+    assert.equal(owner.pid, pid, 'one process for both services');
+    assert.equal(await readCall(changes, fixture), null);
+    await host.close();
+    await changes.close();
+    await until(() => !alive(pid), 'the process to end with the last share');
+  });
+
+  test('with the registry given the storage, the mutation host starts the process and a change call then shares it', async (t) => {
+    const fixture = await project();
+    t.after(fixture.remove);
+    const owner = withStorage(t, fixture);
+    const host = createSessionMutationHost({ directory: fixture.storage, ledgerOwner: owner });
+    t.after(() => host.close());
+    assert.deepEqual(await host.projectDirectories(), []);
+    const pid = owner.pid;
+    const changes = createNativeSessionChangeService({ directory: path.join(fixture.root, 'changes') }, { owner });
+    t.after(() => changes.close());
+    assert.equal(await readCall(changes, fixture), null);
+    assert.equal(owner.pid, pid, 'one process for both services');
+    await changes.close();
+    await host.close();
+    await until(() => !alive(pid), 'the process to end with the last share');
+  });
+
+  test('a process the change service started alone keeps the shared fate: its crash loop is fatal for both services', async (t) => {
+    const fixture = await project();
+    t.after(fixture.remove);
+    const owner = withStorage(t, fixture);
+    const journal = [];
+    const changes = createNativeSessionChangeService({ directory: path.join(fixture.root, 'changes') }, { owner });
+    const host = createSessionMutationHost({ directory: fixture.storage, ledgerOwner: owner, onDiagnostic: (record) => journal.push(record) });
+    t.after(() => Promise.all([changes.close(), host.close()]));
+    const native = () => journal.filter((record) => record.phase === 'ledger_native');
+    for (let round = 1; round <= 3; round += 1) {
+      // Every generation is started by a change call.
+      assert.equal(await readCall(changes, fixture), null);
+      process.kill(owner.pid, 'SIGKILL');
+      await until(() => native().length === round, `exit ${round} to be journaled`);
+    }
+    assert.deepEqual(await settle(readCall(changes, fixture)), changeFatal('ledger_native_crash_loop'));
+    assert.deepEqual(await settle(host.projectDirectories()), fatalAnswer('ledger_native_crash_loop'));
+    assert.deepEqual(native().map((record) => record.code), ['ledger_native_exit', 'ledger_native_exit', 'ledger_native_exit', 'ledger_native_crash_loop']);
   });
 
   test('both services share one process: every host observer is answered, and the process ends only when the last share is released', async (t) => {
@@ -644,7 +725,7 @@ describe('the change service on the shared ledger process', () => {
     assert.equal(transport.processNativeLedgerOwner(location(hooks)), first);
     assert.throws(() => transport.processNativeLedgerOwner(location(plain)), (error) => error.code === 'ledger_owner_conflict');
     const host = createSessionMutationHost({ directory: fixture.storage, ledgerOwner: first });
-    const changes = createNativeSessionChangeService({ directory: path.join(fixture.root, 'changes') }, { owner: first });
+    const changes = createNativeSessionChangeService({ directory: path.join(fixture.root, 'changes'), script: {} }, { owner: first });
     assert.throws(() => createNativeSessionChangeService({ directory: fixture.root }, { owner: first }), (error) => error.code === 'ledger_owner_service_taken');
     assert.throws(() => createNativeSessionChangeService({ directory: fixture.root }, {}), (error) => error.code === 'ledger_owner_required');
     await host.projectDirectories();
@@ -683,7 +764,7 @@ describe('the change service on the shared ledger process', () => {
   test('a crash loop is fatal for both services', async (t) => {
     const fixture = await project();
     t.after(fixture.remove);
-    const { owner, host, changes, native, close } = shared(fixture, hooks);
+    const { owner, host, changes, native, close } = shared(fixture, hooks, { script: {} });
     t.after(close);
     for (let round = 1; round <= 3; round += 1) {
       assert.deepEqual(await (round % 2 ? changes.diff({ round }) : host.projectDirectories()), round % 2 ? [{ round }] : []);

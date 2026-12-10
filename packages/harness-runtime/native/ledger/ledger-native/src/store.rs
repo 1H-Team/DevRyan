@@ -485,7 +485,7 @@ fn js_space(unit: u16) -> bool {
 }
 
 /// `text.trim()`.
-fn trim(text: &JsStr) -> JsStr {
+pub(crate) fn trim(text: &JsStr) -> JsStr {
     let units = text.units();
     let start = units
         .iter()

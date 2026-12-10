@@ -45,6 +45,7 @@ use std::rc::Rc;
 
 pub mod agen;
 pub mod atomic_file;
+pub mod change_runtime;
 pub mod changes;
 pub mod codec;
 pub mod ctx;

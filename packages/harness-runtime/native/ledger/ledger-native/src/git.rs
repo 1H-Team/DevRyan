@@ -41,9 +41,11 @@
 //! kept open as Git keeps them, replace refs and alternates read once, at
 //! its first lookup, as Git reads them) and its Git live exactly as long.
 //!
-//! Not ported: `gitToFile` (a descriptor as stdout; only
-//! `session-changes.js` calls it, outside the worker) and the reader's
-//! `ref`/`unref` (the native process does not exit when its loop is idle).
+//! - [`git_to_file`]: Git's stdout written straight into a new file (the
+//!   change service's diff cache, plan package X2d-3a).
+//!
+//! Not ported: the reader's `ref`/`unref` (the native process does not exit
+//! when its loop is idle).
 //!
 //! The JavaScript reads the execution context (`executionSignal()`,
 //! `executionProgress()`) from an `AsyncLocalStorage`; here it is passed as
@@ -326,6 +328,9 @@ pub struct GitOptions {
     pub limit: Option<f64>,
     /// `delimiter` of `gitTokens` (0 when `undefined`).
     pub delimiter: Option<u8>,
+    /// `stdout` of `start`: a descriptor (`gitToFile`'s file) in place of
+    /// `'pipe'`.
+    pub stdout_fd: Option<i32>,
     pub(crate) owned: Option<Rc<Owned>>,
 }
 
@@ -364,7 +369,11 @@ pub fn start(ctx: &Ctx, cwd: &str, args: &[String], options: &GitOptions) -> Res
         args: argv.clone(),
         cwd: Some(cwd.to_owned()),
         env: git_environment(&base, &options.env),
-        stdio: [Stdio::Pipe, Stdio::Pipe, Stdio::Pipe],
+        stdio: [
+            Stdio::Pipe,
+            options.stdout_fd.map_or(Stdio::Pipe, Stdio::Fd),
+            Stdio::Pipe,
+        ],
     })?;
     let abort_id = signal.as_ref().map(|signal| {
         let child = child.clone();
@@ -590,6 +599,60 @@ pub fn git(ctx: &Ctx, cwd: &str, args: &[String], options: &GitOptions) -> WProm
         ])
         .await?;
         Ok(Resolution::Value(W::Bytes(Rc::new(body?))))
+    })
+}
+
+/// `gitToFile(cwd, args, file, options)`: an async function. The file is
+/// created (`wx`, mode 0o600) and given to Git as its stdout, so the kernel
+/// carries the bytes; synced once Git has exited.
+pub fn git_to_file(
+    ctx: &Ctx,
+    cwd: &str,
+    args: &[String],
+    file: &str,
+    options: &GitOptions,
+) -> WPromise {
+    let (ctx, cwd, args, file, options) = (
+        ctx.clone(),
+        cwd.to_owned(),
+        args.to_vec(),
+        file.to_owned(),
+        options.clone(),
+    );
+    async_fn(async move {
+        let handle =
+            crate::node::fs::open(&file, crate::node::fs::Flags::Str("wx"), Some(0o600)).await?;
+        let mut process: Option<Started> = None;
+        let body: Result<(), W> = async {
+            let started = start(
+                &ctx,
+                &cwd,
+                &args,
+                &GitOptions {
+                    stdout_fd: Some(handle.fd()),
+                    ..options.clone()
+                },
+            )?;
+            let (writing, done) = (started.writing.clone(), started.done.clone());
+            process = Some(started);
+            writing.await?;
+            done.await?;
+            handle.sync().await?;
+            Ok(())
+        }
+        .await;
+        // `finally`
+        if let Some(process) = &process {
+            let _ = process.child.kill(Signal::Kill);
+            Promise::all_settled(vec![
+                Resolution::Promise(process.done.clone()),
+                Resolution::Promise(process.writing.clone()),
+            ])
+            .await?;
+        }
+        handle.close().await?;
+        body?;
+        Ok(Resolution::Value(W::Undefined))
     })
 }
 

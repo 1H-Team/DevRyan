@@ -14,14 +14,21 @@
 //! the process pulls from the host (`proto`: `input-pull`, `input-chunk`,
 //! `input-return`).
 //!
-//! No change method is ported yet: the product build serves `changes.open`
-//! and fails every other call with `session_changes_unavailable` whose cause
-//! is `change_method_unimplemented`. With `test-hooks` only, the seam
-//! `seams::change_stub` answers each method from the script `changes.open`
-//! carries (`script.<method>`: a program of the conformance suite's stub
-//! interpreter, `stub::change_call`, with the call's arguments in its
-//! register `args`; a method the script does not name answers its
-//! arguments), so the transport is tested end to end before the port.
+//! The read path is ported (plan package X2d-3a, `change_runtime.rs`):
+//! `changes.open` builds a runtime (`createSessionChangeRuntime(options)`,
+//! a new one at each open, as the JavaScript service does), which serves
+//! `registerSession`, `findCall`, `historyState`, `unresolvedHistory`,
+//! `summaryPage` and `diff`. Every other method fails with
+//! `session_changes_unavailable` whose cause is `change_method_unimplemented`
+//! (its message `change_method_unimplemented: <method>`): a named refusal,
+//! never a guess.
+//!
+//! With `test-hooks` only, an open that carries `script` makes the seam
+//! `seams::change_stub` answer each method from it (`script.<method>`: a
+//! program of the conformance suite's stub interpreter, `stub::change_call`,
+//! with the call's arguments in its register `args`; a method the script
+//! does not name answers its arguments), so the transport is tested end to
+//! end apart from the runtime.
 #![forbid(unsafe_code)]
 
 use std::cell::RefCell;
@@ -31,10 +38,11 @@ use std::rc::Rc;
 use ledger_core::js::JsStr;
 
 use crate::Ret;
+use crate::change_runtime::ChangeRuntime;
 use crate::ctx::Ctx;
 use crate::js::{Promise, Resolution};
 use crate::runtime::{Observers, Scope};
-use crate::value::{W, code_error, status_error, truthy};
+use crate::value::{W, status_error, truthy};
 
 /// The prefix of every change call.
 pub const PREFIX: &str = "changes.";
@@ -55,10 +63,23 @@ pub fn unavailable(cause: Option<W>) -> W {
     W::Error(Rc::new(error))
 }
 
+/// `session_changes_unavailable` caused by `change_method_unimplemented`,
+/// the cause's message naming the method (`change_method_unimplemented:
+/// <method>`; the wire carries an error's message and code, not other
+/// fields).
+pub fn unimplemented(method: &str) -> W {
+    let mut cause =
+        crate::value::JsError::new("Error", &format!("change_method_unimplemented: {method}"));
+    cause.set_field("code", W::string("change_method_unimplemented"));
+    unavailable(Some(W::Error(Rc::new(cause))))
+}
+
 /// What `changes.open` configured.
 struct Opened {
     /// The options as the host sent them (`script` read by the stub only).
     options: W,
+    /// The runtime these options built.
+    runtime: Rc<ChangeRuntime>,
 }
 
 /// The observers a stub program may call: the host's change observers that
@@ -129,27 +150,33 @@ impl ChangeService {
             .filter(|name| truthy(&observers.get(name)))
             .map(|name| format!("{PREFIX}{name}"))
             .collect();
-        *self.opened.borrow_mut() = Some(Opened { options });
+        let runtime = ChangeRuntime::new(&options);
+        *self.opened.borrow_mut() = Some(Opened { options, runtime });
         Ok(())
     }
 
-    /// A change method after `changes.open`. None is ported: the product
-    /// build fails it (`session_changes_unavailable`, caused by
-    /// `change_method_unimplemented`); the test-hooks build's seam answers it
-    /// from the open's script (`stub::change_call`).
+    /// A change method after `changes.open`: the runtime's (a method of the
+    /// read path), else a named refusal (`session_changes_unavailable`,
+    /// caused by `change_method_unimplemented` naming it). With
+    /// `test-hooks`, an open that carried `script` is answered by the stub
+    /// (`stub::change_call`) instead.
     fn serve(&self, method: &str, args: Vec<W>, ctx: Ctx, scope: Scope) -> Ret {
-        let options = match self.opened.borrow().as_ref() {
-            Some(opened) => opened.options.clone(),
-            None => W::Undefined,
+        let (options, runtime) = match self.opened.borrow().as_ref() {
+            Some(opened) => (opened.options.clone(), opened.runtime.clone()),
+            None => return Ok(Resolution::Promise(Promise::reject(unavailable(None)))),
         };
-        let observers: Rc<dyn Observers> = self.observers.clone();
-        if let Some(answered) =
-            crate::seams::change_stub(method, &options, args, ctx, scope, observers)
-        {
+        if !matches!(options.get("script"), W::Undefined) {
+            let observers: Rc<dyn Observers> = self.observers.clone();
+            if let Some(answered) =
+                crate::seams::change_stub(method, &options, args, ctx, scope, observers)
+            {
+                return answered;
+            }
+            return Ok(Resolution::Promise(Promise::reject(unimplemented(method))));
+        }
+        if let Some(answered) = runtime.call(method, args, &ctx) {
             return answered;
         }
-        Ok(Resolution::Promise(Promise::reject(unavailable(Some(
-            code_error("change_method_unimplemented"),
-        )))))
+        Ok(Resolution::Promise(Promise::reject(unimplemented(method))))
     }
 }
