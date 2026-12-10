@@ -4,6 +4,12 @@
 //   node scripts/ledger-dual-run/dual-run-harness.mjs [--scenario=a,b] [--implementation=worker,process,native:<path>[,native-hooks:<path>][,native-unseeded:<path>]]
 //       [--suite=scenarios,cross-read,aged,mutants,crash,contention] [--allow-inconclusive=<scenario>,...] [--json=<file>] [--keep-artifacts]
 //       [--record=host-native-hooks:<path>]
+//   node scripts/ledger-dual-run/dual-run-harness.mjs --service=changes [--scenario=S1,...] [--suite=scenarios,crash,contention,plants]
+//       [--crash=C1,...] [--plant=<id>,...] [--implementation=<service binary>] [--json=<file>] [--keep-artifacts]
+//
+// `--service=changes` runs the session change runtime's mode instead
+// (changes-harness.mjs, plan package X2d-1): exit 0 when every row passed and
+// every method, observer and crash point was exercised, else 1.
 //
 // `--record=host-native-hooks:<path>` records every scenario (and the
 // contention suite's product party) through the product host, whose ledger
@@ -57,7 +63,15 @@ if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) 
   }
   const workspace = createWorkspace({ keepArtifacts: process.argv.includes('--keep-artifacts') });
   let status = 'failed', launchers = null, disposeBuild = () => {};
-  try {
+  if (option('service') === 'changes') {
+    // The session change runtime's mode (plan package X2d-1): changes-harness.mjs.
+    try {
+      const { changesMain } = await import('./changes-harness.mjs');
+      const report = await changesMain({ workspace, option });
+      status = report.passed ? 'passed' : 'failed';
+      process.exitCode = report.passed ? 0 : 1;
+    } finally { workspace.finish(status); }
+  } else try {
     const record = option('record');
     const suites = (option('suite') ?? SUITES.join(',')).split(',');
     if (record && !record.startsWith('host-native-hooks:')) throw new TypeError(`unknown --record=${record} (use host-native-hooks:<path>)`);
