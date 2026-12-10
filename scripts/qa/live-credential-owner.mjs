@@ -213,7 +213,7 @@ export async function runLiveCredentialOwner({sessionFile,input=process.stdin,em
   try{
     await beforeStart?.(session);
     let start=startServer;
-    if(!start){const module=await import('../../packages/web/server/index.js');start=module.startWebUiServer;failedStartStop=module.gracefulShutdown;}
+    if(!start){const module=await import('../../packages/web/server/lib/edge/start-server.js');start=module.startServer;failedStartStop=module.stopServerAfterFailedStart;}
     handle=await timed('source-start',()=>start({host:'127.0.0.1',port:0,attachSignals:true,exitOnShutdown:false,retainRuntimeBundleCheckpoint:value=>{if(++grantCount!==1||!Object.isFrozen(value)||Object.keys(value).some(key=>!['ownerID','controlRoot','withHeldCheckpoint'].includes(key)))throw fail('qa_live_grant_invalid');grant=value;}}));
     hostPort=handle.getPort();
     await timed('source-ready',()=>waitForQaHostReady({origin:`http://127.0.0.1:${hostPort}`,checkAlive:()=>{if(stopRequested)throw fail('qa_live_interrupted');}}));

@@ -13,7 +13,7 @@ async function runDriver({ mode = 'upgrade', cleanupFails = false, settleStop = 
   let source = await fs.readFile(new URL('./package-application-lifecycle-driver.mjs', import.meta.url), 'utf8');
   source = source.replace(/^import .*;\n/gm, '')
     .replace("await import('../../packages/web/server/lib/opencode/runtime-host/runtime-bundle-binding.js')", 'runtimeBinding')
-    .replace("await import('../../packages/web/server/index.js')", 'webServer')
+    .replace("await import('../../packages/web/server/lib/edge/start-server.js')", 'webServer')
     .replace("await import('./package-plan-implement-lane.mjs')", 'planImplementation');
   const output = [], phases = [], crashMessages=[], rollbackMode=mode==='rollback'||mode==='rollback-crash', sessionID = mode === 'upgrade' ? 'ses_owned' : 'ses_candidate', assistantID = 'msg_active';
   const oldHistory = { ses_old: ['msg_old_user', 'msg_old_assistant'] };
@@ -122,7 +122,7 @@ async function runDriver({ mode = 'upgrade', cleanupFails = false, settleStop = 
     options => openApplicationStopStream({ ...options, fetchImpl: fetch, ...(stream === 'no-ready' ? { deadline: Date.now() + 20 } : {}) }), fakeProcess, fetch, {},
     { readRuntimeBundleBinding: () => ({ admission: 'open', descriptor: { bundleID: mode === 'upgrade' ? 'bundle_A' : 'bundle_B',
       launch: { global: { state: '/owned' }, artifactManifestSha256: (mode === 'upgrade' ? 'a' : 'b').repeat(64) } } }) },
-    { startWebUiServer: async () => server },
+    { startServer: async () => server },
     { runApplicationPlanImplementation: async () => { phases.push('plan-complete'); if(planFails)throw Error('Actual Plan acceptance failed'); return {status:'passed'}; } },
     (callback, milliseconds) => {
       if(mode==='plan-implement'){assert.equal(milliseconds,90000);return setTimeout(callback,browserAck?milliseconds:0);}

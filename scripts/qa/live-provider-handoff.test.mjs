@@ -295,7 +295,7 @@ test('registration publication syncs its directory and removes temporary data af
 
 test('Claude security home uses trusted OS-user constructor value without a public command or HOME override', async () => {
   const source = await fs.readFile(new URL('./live-provider-handoff.mjs', import.meta.url), 'utf8');
-  assert.match(source, /startWebUiServer\(\{[^}]*nativeClaudeSecurityHome: userInfo\(\)\.homedir,/);
+  assert.match(source, /startServer\(\{[^}]*nativeClaudeSecurityHome: userInfo\(\)\.homedir,/);
   assert.ok(path.isAbsolute(userInfo().homedir));
   assert.throws(() => parseHandoffCommand(JSON.stringify({ command: 'restart', nativeClaudeSecurityHome: '/forged' })), /qa_handoff_command_invalid/);
   assert.equal(source.includes('HOME: userInfo().homedir'), false, 'Only the constructor-scoped security owner may use the OS home');
