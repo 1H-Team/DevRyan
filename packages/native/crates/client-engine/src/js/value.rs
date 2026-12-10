@@ -455,6 +455,8 @@ impl Props {
 
     fn position(&self, key: &[u16]) -> Option<usize> {
         match &self.positions {
+            // The first member is checked before the index is hashed: a record's `id` comes first.
+            Some(_) if self.named.first().is_some_and(|(name, _)| &**name == key) => Some(0),
             Some(positions) => positions.get(key).copied(),
             None => self.named.iter().position(|(name, _)| &**name == key),
         }
@@ -465,6 +467,11 @@ impl Props {
             Some(index) => self.indexed.get(&index),
             None => self.position(key).map(|at| &self.named[at].1),
         }
+    }
+
+    /// The member `key` for a key that is no array index (the caller knows it), without the index check `get` makes.
+    pub fn get_named(&self, key: &[u16]) -> Option<&Value> {
+        self.position(key).map(|at| &self.named[at].1)
     }
 
     pub fn has(&self, key: &[u16]) -> bool {

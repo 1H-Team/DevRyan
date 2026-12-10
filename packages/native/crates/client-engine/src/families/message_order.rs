@@ -169,7 +169,24 @@ pub fn find_message_index(messages: &Value, message_id: &Value) -> Js<i64> {
                 Some((at, _)) if *at == index => present.next().map_or(&Value::Undefined, |(_, message)| message),
                 _ => &Value::Undefined,
             };
-            if strict_equals(&get_key(message, id, "message.id")?, message_id) {
+            // A record (an object of no other kind) answers `id` from its own members or not at all (`id` is no
+            // index and no member of Object.prototype): read in place; anything else through the general read.
+            let record = match message {
+                Value::Object(object) => {
+                    let data = object.borrow();
+                    matches!(data.kind, Kind::Object(_)).then(|| {
+                        data.props
+                            .get_named(id)
+                            .map_or(matches!(message_id, Value::Undefined), |value| strict_equals(value, message_id))
+                    })
+                }
+                _ => None,
+            };
+            let matched = match record {
+                Some(matched) => matched,
+                None => strict_equals(&get_key(message, id, "message.id")?, message_id),
+            };
+            if matched {
                 found = i64::from(index) + i64::from(plant::on("message-order-find-index-one-based"));
                 if !plant::on("message-order-find-last") {
                     break;
