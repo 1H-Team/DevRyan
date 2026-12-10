@@ -1,3 +1,5 @@
+import { edgeRequestSocket } from '../edge/child.js';
+
 // The error listeners act through the process-wide gracefulShutdown, so one set
 // per process serves every web host constructed in it; a restart adds none.
 const processesWithErrorHandlers = new WeakSet();
@@ -33,8 +35,11 @@ export const createServerStartupRuntime = (dependencies) => {
     bindHost,
     startupTunnelRequest,
     onTunnelReady,
+    edge = null,
   }) => {
-    let activePort = port;
+    // Behind the edge the server listens on its private socket and the edge's
+    // public port is the server's port for everything it reports.
+    let activePort = edge ? edge.publicPort : port;
 
     await new Promise((resolve, reject) => {
       const onError = (error) => {
@@ -44,8 +49,17 @@ export const createServerStartupRuntime = (dependencies) => {
       server.once('error', onError);
       const onListening = async () => {
         server.off('error', onError);
-        const addressInfo = server.address();
-        activePort = typeof addressInfo === 'object' && addressInfo ? addressInfo.port : port;
+        if (!edge) {
+          const addressInfo = server.address();
+          activePort = typeof addressInfo === 'object' && addressInfo ? addressInfo.port : port;
+        } else {
+          try {
+            edge.ready?.();
+          } catch (error) {
+            reject(error);
+            return;
+          }
+        }
 
         try {
           process.send?.({ type: 'devryan:ready', port: activePort });
@@ -131,7 +145,8 @@ export const createServerStartupRuntime = (dependencies) => {
         resolve();
       };
 
-      server.listen(port, bindHost, onListening);
+      if (edge) server.listen(edgeRequestSocket(edge), onListening);
+      else server.listen(port, bindHost, onListening);
     });
 
     return { activePort };

@@ -18,6 +18,8 @@ import path from 'path';
 import { spawn } from 'child_process';
 import fs from 'fs';
 import http from 'http';
+import { createEdgeServer } from './lib/security/edge-facts.js';
+import { validateEdgeOptions } from './lib/edge/child.js';
 import net from 'net';
 import { fileURLToPath } from 'url';
 import os from 'os';
@@ -770,6 +772,8 @@ async function constructWebHost(options = {}) {
   // Non-HMR state (safe to reset on reload)
   let healthCheckInterval = null;
   let server = null;
+  // The edge's start option when the server listens behind the Rust edge.
+  let edgeOptions = null;
   let expressApp = null;
   let currentRestartPromise = null;
   let isRestartingOpenCode = false;
@@ -1683,7 +1687,13 @@ async function constructWebHost(options = {}) {
       clientDependencies: openCodeClientDeps,
       getManagedBrowserEnvironment: async () => managedBrowserEnvironmentProvider?.(),
       getBrowserLeaseRuntime: () => browserLeaseRuntime,
-      getWebBaseURL: () => { const address=server?.address();if(!address||typeof address==='string')throw new Error('native_interview_web_owner_required');return `http://127.0.0.1:${address.port}`; },
+      getWebBaseURL: () => {
+        if (edgeOptions) {
+          const host = ['0.0.0.0', '::', '127.0.0.1'].includes(edgeOptions.publicHost) ? '127.0.0.1' : edgeOptions.publicHost.includes(':') ? `[${edgeOptions.publicHost}]` : edgeOptions.publicHost;
+          return `http://${host}:${edgeOptions.publicPort}`;
+        }
+        const address=server?.address();if(!address||typeof address==='string')throw new Error('native_interview_web_owner_required');return `http://127.0.0.1:${address.port}`;
+      },
       emitIntegrationEvent: event => broadcastGlobalUiEvent({type:'devryan:integration',properties:{...event,eventID:crypto.randomUUID()}},{directory:event.directory}),
       cursorRuntime:cursorSdkRuntime,
       executionHost: sessionExecutionHost, primaryRuntime: primaryRecoveryRuntime, taskContext: harnessTaskContext,
@@ -2008,8 +2018,12 @@ async function constructWebHost(options = {}) {
       ? options.getManagedBrowserEnvironment
       : null;
     const harnessInitialization = harnessRuntime.initialize();
-    const port = Number.isFinite(options.port) && options.port >= 0 ? Math.trunc(options.port) : DEFAULT_PORT;
-    const host = typeof options.host === 'string' && options.host.length > 0 ? options.host : undefined;
+    edgeOptions = validateEdgeOptions(options.edge);
+    const port = edgeOptions ? edgeOptions.publicPort
+      : Number.isFinite(options.port) && options.port >= 0 ? Math.trunc(options.port) : DEFAULT_PORT;
+    // Behind the edge the exposure policy reads the host the edge listens on.
+    const host = edgeOptions ? edgeOptions.listenHost
+      : typeof options.host === 'string' && options.host.length > 0 ? options.host : undefined;
     const effectiveBindHost = host
       || (typeof process.env.DEVRYAN_HOST === 'string' && process.env.DEVRYAN_HOST.trim().length > 0
         ? process.env.DEVRYAN_HOST.trim()
@@ -2094,7 +2108,9 @@ async function constructWebHost(options = {}) {
       threshold: 1024,
     }));
     expressApp = app;
-    server = http.createServer(app);
+    server = edgeOptions
+      ? createEdgeServer(app, { key: edgeOptions.key, onRefused: reason => console.warn(`[edge] request refused: ${reason}`) })
+      : http.createServer(app);
 
     reportStartupPhase('identity', 'Loading local access policy…');
     const multiUserRuntimePromise = createMultiUserRuntime({
@@ -2838,6 +2854,7 @@ async function constructWebHost(options = {}) {
       TUNNEL_MODE_MANAGED_REMOTE,
       host,
       port,
+      edge: edgeOptions,
       startupTunnelRequest,
       onTunnelReady,
       tunnelRuntimeContext,

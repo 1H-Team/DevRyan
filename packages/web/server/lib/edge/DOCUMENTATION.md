@@ -6,6 +6,16 @@ This module is the server's side of the Rust edge (`packages/native/crates/edge`
 ## Entrypoints and structure
 - `packages/web/server/lib/edge/start-server.js`: `startServer(options, { loadServer })` imports the server entry (`server/index.js`, which selects the main or the runtime-bundle recovery application) and starts it; `stopServerAfterFailedStart(options)` runs the entry's graceful shutdown for a start that threw before it returned a handle. Exported as `@devryan/web/server/lib/edge/start-server.js`.
 
+## Listening behind the edge
+
+`packages/web/server/lib/edge/child.js` is how a server learns it sits behind the edge:
+
+- `validateEdgeOptions(edge)` checks the `edge` start option `startWebUiServer` takes from either entry (the main application and the bundle-recovery application): `{ dir, key, publicHost, publicPort, listenHost, ready }`. `dir` is the edge's private directory and `key` the 32-byte MAC key; `publicHost`/`publicPort` is the public address the edge listens on, which the server reports as its own port (the startup `devryan:ready` message, tunnels' origin port, the native interview's `getWebBaseURL`, the recovery handle's `getPort`); `listenHost` is the host the edge was asked to listen on, which the exposure policy reads (a network-exposed host still requires a UI password). With it, the entry listens with `createEdgeServer` on `<dir>/c.sock` and calls `ready()` once listening. The recovery application still refuses any non-loopback `listenHost`.
+- `readEdgeChild()` is for a server process `devryan-edge serve --spawn` started (the CLI entry, `cli-entry-runtime.js`, calls it). It reads `DEVRYAN_EDGE_DIR`, `DEVRYAN_EDGE_PUBLIC_HOST`, `DEVRYAN_EDGE_PUBLIC_PORT` and `DEVRYAN_EDGE_LISTEN_HOST` from the environment the edge set, and the key and UI password from descriptor 3 (one JSON line, read once, closed; at most 64 KiB). A malformed line fails with a code only and never echoes the secrets. `ready` then writes `{"event":"ready"}` on descriptor 4 and closes it. Without `DEVRYAN_EDGE_DIR` it returns `null` and the entry listens on TCP as before.
+- `edgeRequestSocket(edge)` is `<dir>/c.sock`.
+
+Nothing in the product passes `edge` yet: `devryan serve` and Electron start the edge in X4b step 4.
+
 ## Socket facts
 
 Behind the edge the request socket is the edge's private Unix socket, so its address, port, TLS state and server say nothing about the client. The edge signs what it saw in one header per request (`X-DevRyan-Edge-Facts`, format in [packages/native](../../../../native/DOCUMENTATION.md#devryan-edge)), and `packages/web/server/lib/security/edge-facts.js` is the server's side:

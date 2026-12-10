@@ -5,6 +5,8 @@ import { selectedRuntimeBundle } from './runtime-bundle-binding.js';
 import { parseServeCliOptions } from '../cli-options.js';
 import { runCliEntryIfMain } from '../cli-entry-runtime.js';
 import { legacyApiPathRewrite } from '../../legacy-api-path.js';
+import { createEdgeServer } from '../../security/edge-facts.js';
+import { edgeRequestSocket, validateEdgeOptions } from '../../edge/child.js';
 
 const fail = () => Object.assign(new Error('bundle_rollback_reconciliation_required'), { code: 'bundle_rollback_reconciliation_required', status: 503 });
 const emptySchedule = Object.freeze({ hasEnabledScheduledTasks: false, hasPendingScheduledTasks: false,
@@ -34,7 +36,9 @@ export function createRuntimeBundleRecoveryApplication({ binding = selectedRunti
     if (server) throw Object.assign(new Error('bundle_recovery_already_started'), { code: 'bundle_recovery_already_started' });
     // Inspection contains no paths, user data or credentials, and binds only
     // loopback. Remote interfaces and saved tunnels remain inactive.
-    if (options.host && !['127.0.0.1', 'localhost', '::1'].includes(options.host)) throw Object.assign(new Error('bundle_recovery_loopback_required'), { code: 'bundle_recovery_loopback_required' });
+    const edge = validateEdgeOptions(options.edge);
+    const bindHost = edge ? edge.listenHost : options.host;
+    if (bindHost && !['127.0.0.1', 'localhost', '::1'].includes(bindHost)) throw Object.assign(new Error('bundle_recovery_loopback_required'), { code: 'bundle_recovery_loopback_required' });
     const port = options.port ?? 3000;
     if (!Number.isInteger(port) || port < 0 || port > 65535) throw new TypeError('Invalid port');
     app = express(); app.disable('x-powered-by'); app.use(legacyApiPathRewrite);
@@ -48,8 +52,14 @@ export function createRuntimeBundleRecoveryApplication({ binding = selectedRunti
       res.type('html').send('<!doctype html><html lang="en"><meta charset="utf-8"><meta name="viewport" content="width=device-width"><title>DevRyan Runtime Recovery</title><style>' + recoveryStyles + '</style><body><main><h1>Runtime recovery is required</h1><p>Your runtime bundles are retained. Provider and session work is paused while rollback credentials are reconciled.</p><p>Resume the retained candidate with the local owner command:</p><pre><code>devryan runtime bundle resume --expected-revision ' + binding.selection.revision + '</code></pre><p>The original checkpoint and unchanged candidate are required; no HTTP mutation is available.</p><button id="resume" hidden>Resume retained candidate</button><p id="result" role="status"></p><p><a href="/api/runtime/bundle">Inspect recovery status</a></p></main><script>(()=>{const invoke=window.__TAURI__?.core?.invoke,button=document.getElementById("resume"),result=document.getElementById("result");if(typeof invoke!=="function"||' + JSON.stringify(status.resumeAvailable) + '!==true)return;button.hidden=false;button.addEventListener("click",async()=>{button.disabled=true;try{const response=await invoke("desktop_runtime_bundle_resume",{expectedRevision:' + binding.selection.revision + '});if(response?.state==="cancelled"){result.textContent="Resume cancelled.";button.disabled=false;return;}if(response?.state!=="restart_required")throw Error("bundle_recovery_failed");result.textContent="Retained candidate resumed. Restarting DevRyan.";}catch(error){const serialized=typeof error?.message==="string"&&error.message.length<=256?error.message.match(/^Error invoking remote method \'(?:devryan|openchamber):invoke\': Error: (bundle_[a-z0-9_]{1,100})$/)?.[1]:undefined;const code=typeof error?.code==="string"&&/^bundle_[a-z0-9_]{1,100}$/.test(error.code)?error.code:serialized??"bundle_recovery_failed";result.textContent=code;button.disabled=false;}});})();</script></body></html>');
     });
     app.use((_req, res) => res.status(503).json({ code: 'bundle_rollback_reconciliation_required' }));
-    server = http.createServer(app);
-    await new Promise((resolve, reject) => { server.once('error', reject); server.listen(port, options.host ?? '127.0.0.1', () => { server.off('error', reject); resolve(); }); });
+    server = edge ? createEdgeServer(app, { key: edge.key }) : http.createServer(app);
+    await new Promise((resolve, reject) => {
+      const listening = () => { server.off('error', reject); resolve(); };
+      server.once('error', reject);
+      if (edge) server.listen(edgeRequestSocket(edge), listening);
+      else server.listen(port, options.host ?? '127.0.0.1', listening);
+    });
+    edge?.ready?.();
     options.onOpenCodeStartupStatus?.('Runtime recovery is required. Both bundles are retained.');
     if (options.attachSignals !== false) {
       const signal = () => { void stop({ exitProcess: exitOnShutdown || options.exitOnShutdown === true }); };
@@ -57,6 +67,7 @@ export function createRuntimeBundleRecoveryApplication({ binding = selectedRunti
       server.once('close', () => { processLike.removeListener('SIGINT', signal); processLike.removeListener('SIGTERM', signal); });
     }
     return { expressApp: app, httpServer: server, getPort: () => {
+      if (edge) return edge.publicPort;
       const address = server.address(); return address && typeof address !== 'string' ? address.port : null;
     }, getOpenCodePort: () => null, isReady: () => false, runtimeBundle: { inspect, resume: input=>resume({controlRoot:binding.controlRoot,input}), upgrade: async () => { throw fail(); }, rollback: async () => { throw fail(); } },
     getManagedOrchestrationDiagnostics: () => null, getBrowserLeaseDiagnostics: () => ({ activeLeases: 0 }),

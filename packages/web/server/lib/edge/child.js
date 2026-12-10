@@ -1,0 +1,89 @@
+// The server's side of being started behind the Rust edge
+// (packages/native/crates/edge; ./DOCUMENTATION.md). The edge owns the public
+// socket; the server listens on `<dir>/c.sock` with createEdgeServer and treats
+// the edge's public address as its own.
+//
+// Under `devryan-edge serve --spawn` the server is the edge's child: the edge
+// sets DEVRYAN_EDGE_DIR, DEVRYAN_EDGE_PUBLIC_HOST, DEVRYAN_EDGE_PUBLIC_PORT and
+// DEVRYAN_EDGE_LISTEN_HOST, writes one JSON line with the MAC key and the UI
+// password on descriptor 3, and waits for one ready line on descriptor 4. Under
+// Electron the main process holds the key itself and passes `edge` directly.
+import fs from 'node:fs';
+import path from 'node:path';
+
+export const EDGE_SECRETS_FD = 3;
+export const EDGE_READY_FD = 4;
+const SECRETS_LIMIT = 64 * 1024;
+
+const fail = (code) => Object.assign(new Error(code), { code });
+const isPort = (value) => Number.isInteger(value) && value > 0 && value <= 65535;
+
+/**
+ * Checks an `edge` start option: the private directory, the 32-byte key, the
+ * public host and port the edge listens on, and the host it was asked to
+ * listen on (`127.0.0.1`, `0.0.0.0`, …), which the exposure policy reads.
+ */
+export function validateEdgeOptions(edge) {
+  if (edge === undefined || edge === null) return null;
+  if (typeof edge !== 'object') throw fail('edge_options_invalid');
+  const { dir, key, publicHost, publicPort, listenHost, ready } = edge;
+  if (typeof dir !== 'string' || !path.isAbsolute(dir)) throw fail('edge_dir_invalid');
+  if (!Buffer.isBuffer(key) || key.length !== 32) throw fail('edge_key_invalid');
+  if (typeof publicHost !== 'string' || !publicHost || typeof listenHost !== 'string' || !listenHost) throw fail('edge_host_invalid');
+  if (!isPort(publicPort)) throw fail('edge_port_invalid');
+  if (ready !== undefined && typeof ready !== 'function') throw fail('edge_options_invalid');
+  return Object.freeze({ dir, key, publicHost, publicPort, listenHost, ready });
+}
+
+/** The private socket the server listens on behind the edge. */
+export const edgeRequestSocket = (edge) => path.join(edge.dir, 'c.sock');
+
+const readDescriptor = (fd) => {
+  const chunks = [];
+  let total = 0;
+  const buffer = Buffer.alloc(8192);
+  for (;;) {
+    let count;
+    try { count = fs.readSync(fd, buffer, 0, buffer.length, null); } catch (error) {
+      if (error?.code === 'EAGAIN') continue;
+      throw fail('edge_secrets_unreadable');
+    }
+    if (count === 0) break;
+    total += count;
+    if (total > SECRETS_LIMIT) throw fail('edge_secrets_too_large');
+    chunks.push(Buffer.from(buffer.subarray(0, count)));
+  }
+  try { fs.closeSync(fd); } catch { /* already closed */ }
+  return Buffer.concat(chunks).toString('utf8');
+};
+
+/**
+ * For a server process the edge started: the `edge` start option and the UI
+ * password, read once from descriptor 3, or null when no edge started it. The
+ * secrets are never echoed: a malformed line fails with a code only.
+ */
+export function readEdgeChild({ env = process.env, read = readDescriptor, writeReady = reportEdgeReady } = {}) {
+  const dir = env.DEVRYAN_EDGE_DIR;
+  if (typeof dir !== 'string' || dir === '') return null;
+  let secrets;
+  try { secrets = JSON.parse(read(EDGE_SECRETS_FD)); } catch (error) {
+    throw error?.code?.startsWith?.('edge_') ? error : fail('edge_secrets_malformed');
+  }
+  if (!secrets || typeof secrets !== 'object' || typeof secrets.key !== 'string') throw fail('edge_secrets_malformed');
+  if (secrets.uiPassword !== undefined && secrets.uiPassword !== null && typeof secrets.uiPassword !== 'string') throw fail('edge_secrets_malformed');
+  const edge = validateEdgeOptions({
+    dir,
+    key: Buffer.from(secrets.key, 'base64'),
+    publicHost: env.DEVRYAN_EDGE_PUBLIC_HOST,
+    publicPort: Number(env.DEVRYAN_EDGE_PUBLIC_PORT),
+    listenHost: env.DEVRYAN_EDGE_LISTEN_HOST,
+    ready: () => writeReady(),
+  });
+  return { edge, uiPassword: typeof secrets.uiPassword === 'string' ? secrets.uiPassword : null };
+}
+
+/** Tells the edge the server listens: one line on descriptor 4, then closes it. */
+export function reportEdgeReady({ fd = EDGE_READY_FD } = {}) {
+  fs.writeSync(fd, '{"event":"ready"}\n');
+  fs.closeSync(fd);
+}
