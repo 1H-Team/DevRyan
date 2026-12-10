@@ -128,6 +128,7 @@ const configuration = { model: 'openai/gpt-6.1-sol', providers: { openai: { pack
 const snapshot = { schema: 1, revision: 1, sourceStamp: 'a'.repeat(64), digest: 'd'.repeat(64), registrationManifestDigest: 'c'.repeat(64),
   locations: directories.map(directory => ({ directory, configuration, skills: [], instructions: [], textReferences: [], aliases: [], activePlugins: [],
     compatibility: { legacy: {}, agents: {}, commands: {}, slim: {}, mcp: {} }, requiredCatalogs: { agents: [], plugins: [], tools: [], models: [], skills: [], commands: [], mcp: [] } })) };
+// X2c blocker (devryan-ledger writes 'stdin closed' to its host's stderr when the host closes it, and every graph built on this fixture requires an empty stderr): the JavaScript ledger.
 const runtime = createSessionMutationRuntime({ directory: path.join(root, 'ledger') });
 const locks = new Map();
 const lock = (id, action) => { const previous = locks.get(id) ?? Promise.resolve(); const result = previous.then(action); const settled = result.then(() => undefined, () => undefined); locks.set(id, settled); settled.finally(() => { if (locks.get(id) === settled) locks.delete(id); }); return result; };
