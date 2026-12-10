@@ -316,6 +316,11 @@ impl Process {
         };
         let process = self.clone();
         let (input, context) = (message.get("input"), message.get("context"));
+        // Test hooks only: the dual run's frozen clock (`clock`, design file 36 section 3).
+        let clock = match message.get("clock") {
+            W::Number(clock) if cfg!(feature = "test-hooks") => Some(clock),
+            _ => None,
+        };
         // The rest of the async message handler.
         let _ = async_fn::<(), W>(async move {
             let weak = Rc::downgrade(&process);
@@ -348,14 +353,20 @@ impl Process {
             // `() => activeCall.run(id, () => runtime[method](...input))`.
             let call = id.clone();
             let action: crate::ctx::Action = Box::new(move |ctx| {
-                ACTIVE_CALL.run(call, || {
-                    let args = spread_arguments(&input)?;
-                    if change {
-                        changes.call(&method, args, ctx, scope)
-                    } else {
-                        runtime.call(&method, args, ctx, scope)
-                    }
-                })
+                let run = move || {
+                    ACTIVE_CALL.run(call, || {
+                        let args = spread_arguments(&input)?;
+                        if change {
+                            changes.call(&method, args, ctx, scope)
+                        } else {
+                            runtime.call(&method, args, ctx, scope)
+                        }
+                    })
+                };
+                match clock {
+                    Some(clock) => CALL_CLOCK.run(clock, run),
+                    None => run(),
+                }
             });
             let report: Report = {
                 let (process, id) = (process.clone(), id.clone());
@@ -539,6 +550,17 @@ pub fn with_callback_meter<T>(ctx: &Ctx, action: impl FnOnce() -> T) -> T {
 
 /// The worker's `activeCall` store: the id of the call whose work runs.
 static ACTIVE_CALL: js::Store<W> = js::Store::new();
+
+/// The clock a test-hooks call message carries (`clock`): `Date.now()` of
+/// that call and every continuation it causes, as the dual run's
+/// JavaScript service freezes it (`changes-service.mjs`). Never set in the
+/// product build.
+static CALL_CLOCK: js::Store<f64> = js::Store::new();
+
+/// The frozen clock of the call in progress (test hooks only).
+pub fn call_clock() -> Option<f64> {
+    CALL_CLOCK.get()
+}
 
 /// The cause of the work in progress (`activeCall.getStore()`).
 pub fn frame_cause() -> W {

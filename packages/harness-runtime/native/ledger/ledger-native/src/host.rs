@@ -720,6 +720,10 @@ pub fn current() -> Rc<EventLoop> {
 
 /// `Date.now()`.
 pub fn now() -> f64 {
+    #[cfg(feature = "test-hooks")]
+    if let Some(clock) = crate::proto::call_clock() {
+        return clock;
+    }
     current().clock.epoch_ms()
 }
 
