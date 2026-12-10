@@ -1588,8 +1588,6 @@ async function constructWebHost(options = {}) {
       }
     },
     publishEvent: emitSyntheticOpenCodeEvent,
-    buildOpenCodeUrl: (pathname) => buildOpenCodeUrl(pathname, ''),
-    getOpenCodeAuthHeaders,
     reconcileExecutionReceipts: (input) => cursorSdkRuntime.reconcileSessionChanges(input),
     executionOutcomes: (input) => sessionExecutionHost.runtime.executionOutcomes(input),
     activeExecutionCalls: (input) => sessionExecutionHost.activeExecutionCalls(input),
