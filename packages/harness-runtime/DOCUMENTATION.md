@@ -1756,14 +1756,30 @@ sources) is excluded from packaging (above).
   same call, so a nested byte stream is another input stream; chunk
   boundaries are the producer's), and `input-return {stream}` tells the
   host the process stopped reading it early or was aborted (the host calls
-  the producer's `return()`). No change method is ported: the product
-  build fails each with `session_changes_unavailable` caused by
-  `change_method_unimplemented`; the test-hooks build answers each from the
-  `script` its `changes.open` carried (`script.<method>`, a stub program run
-  by `stub::change_call` with the arguments in register `args`, which may
-  `drain` an input stream with a `limit` or the call's abort `signal`; a
-  method the script does not name answers its arguments). The JavaScript
-  change runtime still serves the product (`createSessionChangeHost`).
+  the producer's `return()`. The read path is ported (plan package
+  X2d-3a, `src/change_runtime.rs`, line for line from
+  `createSessionChangeRuntime`): each `changes.open` builds a runtime,
+  and `registerSession`, `findCall`, `historyState`, `unresolvedHistory`,
+  `summaryPage` and `diff` are served by it in both builds, with what they
+  need: `serialize` (the per-directory queue, the cross-process lock
+  `locks/<key>.lock`, the `changes_queue_wait` and `changes_transaction`
+  steps), `resolveDirectory`, `load` (the bare repository, V1 migration of
+  `records/<key>.json` with its 16 MiB guard and its verification, pending
+  captures of dead owners interrupted), `makeChangeTree` (it pins the
+  empty tree without its object, defect D13, kept), and the diff cache,
+  written by `git::git_to_file` (Git's stdout is the file,
+  `node::child::Stdio::Fd`) to a temporary renamed into place. Every other
+  change method is refused: `session_changes_unavailable` caused by
+  `change_method_unimplemented`, its message naming the method
+  (`change_method_unimplemented: begin`). The test-hooks build answers a
+  `changes.open` that carries a `script` from that script instead
+  (`script.<method>`, a stub program run by `stub::change_call` with the
+  arguments in register `args`, which may `drain` an input stream with a
+  `limit` or the call's abort `signal`; a method the script does not name
+  answers its arguments), and honours a call's `clock` (`Date.now()` of
+  the call and its continuations, `proto::call_clock`); the product build
+  ignores both. The JavaScript change runtime still serves the product
+  (`createSessionChangeHost`).
 - **Execution context** (`src/ctx.rs`, `src/stall.rs`, `src/iopool.rs`):
   `runInRemoteExecutionContext` and what the ledger calls of
   `lib/execution-admission.js` (deadline, cancellation, reports, the meter
@@ -3300,8 +3316,14 @@ plan section 0c): the host of `lib/session-mutation-host.js` runs the ledger in 
   an exit fails both services' calls in flight (cause `worker_exit`), and
   the next call of either restarts the process (and opens the change
   service again). The mutation runtime's storage (`workerData`, from the
-  mutation host) is what starts the process: a change service alone cannot
-  start it. There is no switch, no worker and no
+  mutation host) is what starts the process; since X2d-3a the composition
+  can give the registry that storage once, before either host is built
+  (`provideNativeLedgerStorage(directory)`, absolute; another value is
+  refused with `ledger_owner_conflict`; `resetNativeLedgerStorage()` for
+  tests), and then a change call alone starts the process with it as
+  `init.workerData`. Such a process has no mutation observers until the
+  next generation started by the mutation host. The product does not call
+  it yet. There is no switch, no worker and no
 fallback: L3i's opt-in switch, the worker host, its
 fallback, its crash-loop fallback, its collation sample check and the
 worker's lock-token release (b921be05) were deleted in X2b. Removing the
@@ -3430,7 +3452,11 @@ switch from `HARNESS_BEHAVIOUR_SWITCHES` changed every run fingerprint's
   failure and a crash loop shared by both services with one cause, an exit
   with both services' calls in flight and the re-open after the restart,
   and input streams pulled on demand, returned early, aborted and failed by
-  their producer. `scripts/ledger-native/host-planted.mjs` plants fifteen
+  their producer; and (X2d-3a) the product build's read path answering and
+  every other change method refused by name, and, with the registry given
+  its storage, a change call starting the process alone, either host
+  sharing the process the other started, and the shared fate of a process
+  a change call started. `scripts/ledger-native/host-planted.mjs` plants fifteen
   transport bugs in a copy of the working tree's lib (six since L3i, nine
   for X2d-2), each caught by its named test. The dual-run
   harness records through the JavaScript reference host
