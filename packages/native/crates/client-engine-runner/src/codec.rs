@@ -12,6 +12,7 @@
 //! the families do not have (accessors, symbols, bigints, promises) is
 //! refused, so the step halts rather than run on a wrong value.
 
+use std::cell::RefCell;
 use std::collections::{HashMap, HashSet};
 use std::rc::Rc;
 
@@ -522,13 +523,14 @@ fn reconcile(target: &Obj, node: &Json, bound: &mut dyn Binds, local: &mut HashM
 // ---------------------------------------------------------------- snapshots
 
 /// A slot of a snapshot: a tree, or an object (its number in the case's identity scope, `id()`).
-#[derive(Clone)]
+#[derive(Clone, PartialEq)]
 enum Slot {
     Tree(Json),
     Object(u64),
 }
 
 /// An object's content when the snapshot was taken.
+#[derive(PartialEq)]
 enum Body {
     Members {
         members: Vec<(Str, Slot)>,
@@ -558,6 +560,7 @@ enum Body {
     },
 }
 
+#[derive(PartialEq)]
 enum Wrap {
     Plain,
     NullProto,
@@ -567,7 +570,35 @@ enum Wrap {
 /// A value taken now: its root and every object it reaches, with how often.
 pub struct Snapshot {
     root: Slot,
-    nodes: Vec<(u64, usize, Body)>,
+    nodes: Vec<Node>,
+}
+
+/// An object of a snapshot: its identity, how often the snapshot reaches it, and its content (shared with the
+/// object's last snapshot when that content is the same: package X6b-h).
+type Node = (u64, usize, Rc<Body>);
+
+thread_local! {
+    /// Each object's content when it was last taken, by its identity (package X6b-h): a long case takes the same
+    /// unchanged objects again at every step, and their snapshots share one content. Cleared when a case ends.
+    static BODIES: RefCell<HashMap<u64, Rc<Body>>> = RefCell::new(HashMap::new());
+}
+
+/// The content of object `id` as one shared with its last snapshot when the two are the same.
+fn interned(id: u64, body: Body) -> Rc<Body> {
+    BODIES.with(|bodies| {
+        let mut bodies = bodies.borrow_mut();
+        if let Some(last) = bodies.get(&id).filter(|last| ***last == body) {
+            return last.clone();
+        }
+        let made = Rc::new(body);
+        bodies.insert(id, made.clone());
+        made
+    })
+}
+
+/// Forgets the contents of the last snapshots (a case ended: the next takes every object anew).
+pub fn forget_snapshot_bodies() {
+    BODIES.with(|bodies| bodies.borrow_mut().clear());
 }
 
 /// A unit's wrapped holders: the module's copy's identity, and the test's object it stands for.
@@ -610,7 +641,7 @@ fn unaliased(object: &Obj) -> Obj {
 
 /// Takes `value`'s content now (codec.mjs `snapshot`).
 pub fn snapshot(value: &Value) -> Snapshot {
-    let mut nodes: Vec<(u64, usize, Body)> = Vec::new();
+    let mut nodes: Vec<Node> = Vec::new();
     let mut index: HashMap<u64, usize> = HashMap::new();
     let root = build(value, &mut nodes, &mut index);
     Snapshot { root, nodes }
@@ -634,7 +665,7 @@ fn number_tree(value: f64) -> Json {
     Json::object(vec![("$dr", Json::str("number")), ("value", Json::str(word))])
 }
 
-fn build(value: &Value, nodes: &mut Vec<(u64, usize, Body)>, index: &mut HashMap<u64, usize>) -> Slot {
+fn build(value: &Value, nodes: &mut Vec<Node>, index: &mut HashMap<u64, usize>) -> Slot {
     match value {
         Value::Undefined => Slot::Tree(Json::object(vec![("$dr", Json::str("undefined"))])),
         Value::Null => Slot::Tree(Json::Null),
@@ -649,19 +680,19 @@ fn build(value: &Value, nodes: &mut Vec<(u64, usize, Body)>, index: &mut HashMap
                 return Slot::Object(id);
             }
             index.insert(id, nodes.len());
-            nodes.push((id, 1, Body::Tree(Json::Null)));
+            nodes.push((id, 1, Rc::new(Body::Tree(Json::Null))));
             let at = nodes.len() - 1;
             let body = describe(object, nodes, index);
-            nodes[at].2 = body;
+            nodes[at].2 = interned(id, body);
             Slot::Object(id)
         }
     }
 }
 
-fn describe(object: &Obj, nodes: &mut Vec<(u64, usize, Body)>, index: &mut HashMap<u64, usize>) -> Body {
+fn describe(object: &Obj, nodes: &mut Vec<Node>, index: &mut HashMap<u64, usize>) -> Body {
     let data = object.borrow();
     let props: Vec<(Str, Value)> = data.props.entries();
-    let slots = |list: Vec<(Str, Value)>, nodes: &mut Vec<(u64, usize, Body)>, index: &mut HashMap<u64, usize>| {
+    let slots = |list: Vec<(Str, Value)>, nodes: &mut Vec<Node>, index: &mut HashMap<u64, usize>| {
         list.into_iter().map(|(key, value)| (key, build(&value, nodes, index))).collect::<Vec<_>>()
     };
     match &data.kind {
@@ -775,7 +806,7 @@ pub fn emit_slots(snapshots: &[&Snapshot]) -> Vec<Json> {
     let mut next = 0;
     let mut out = Vec::with_capacity(snapshots.len());
     for snapshot in snapshots {
-        let bodies: HashMap<u64, &Body> = snapshot.nodes.iter().map(|(id, _, body)| (*id, body)).collect();
+        let bodies: HashMap<u64, &Body> = snapshot.nodes.iter().map(|(id, _, body)| (*id, &**body)).collect();
         let mut emitter = Emitter {
             bodies,
             totals: &totals,

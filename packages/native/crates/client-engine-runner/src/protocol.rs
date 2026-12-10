@@ -736,6 +736,7 @@ impl Runner {
     }
 
     fn open_case(&mut self, id: i64) -> Answer {
+        crate::codec::forget_snapshot_bodies();
         let Some(unit) = self.units.get_mut(&id) else { return fail("no unit") };
         if unit.case.is_some() {
             return fail("a case is open: end it first");
@@ -1001,6 +1002,16 @@ impl Runner {
         }
         case.after_quiet.clear();
         case.current = None;
+        // What the delivery was handed and nothing reads once it ran (package X6b-h): its members' argument trees
+        // (rebuilt when the step ran; the end writes the values taken then) and their answers (pooled into the group's
+        // env above). A group's env and binds stay: a timer or a continuation of the group runs in a later delivery.
+        for member in &delivery {
+            let record = &mut case.records[*member];
+            if let Json::Object(members) = &mut record.given {
+                members.retain(|(key, _)| !["args", "value", "target"].iter().any(|heavy| key.iter().copied().eq(heavy.encode_utf16())));
+            }
+            record.env = Vec::new();
+        }
         // Protocol 6: what no later request names is dropped once the delivery ran to quiescence.
         if let Err(error) = apply_forget(case, message.get("forget")) {
             return fail(error);
@@ -1243,6 +1254,7 @@ impl Runner {
             ("flags", Json::Array(Vec::new())),
             ("held", held),
         ]);
+        crate::codec::forget_snapshot_bodies();
         Answer::Ok(vec![("replayed", Json::object(members))])
     }
 }
