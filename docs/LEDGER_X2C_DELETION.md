@@ -4,7 +4,7 @@ The session mutation ledger runs in `devryan-ledger` behind `createSessionMutati
 
 ## The frozen reference
 
-The harnesses that judge the native ledger against the JavaScript one no longer read the JavaScript from the working tree. `scripts/ledger-native/ledger-reference.mjs` names the reference commit (`LEDGER_REFERENCE_COMMIT`, `396bc2610f99d4b5df01eb9e8c9889276a976210`, the program branch before X2c-prep) and checks out `packages/harness-runtime/package.json` and `packages/harness-runtime/lib` at that commit with `git worktree add --detach --no-checkout` under `<os tmpdir>/devryan-test/ledger-reference/`, once per run. The checkout is removed on success, failure and interruption (`createRunRoot`). Child processes reuse it through `LEDGER_REFERENCE_ROOT`. On CI the commit is fetched first, because CI's clone is shallow.
+The harnesses that judge the native ledger against the JavaScript one no longer read the JavaScript from the working tree. `scripts/ledger-native/ledger-reference.mjs` names the reference commit (`LEDGER_REFERENCE_COMMIT`, `396bc2610f99d4b5df01eb9e8c9889276a976210`, the program branch before X2c-prep) and checks out `packages/harness-runtime/package.json` and `packages/harness-runtime/lib` at that commit with `git worktree add --detach --no-checkout` under `<os tmpdir>/devryan-ledger-reference/`, once per run. The checkout is removed on success, failure and interruption (`createRunRoot`). Child processes reuse it through `LEDGER_REFERENCE_ROOT`; a harness that clears `LEDGER_*` from a child's environment passes it back explicitly, so a child killed by a crash point never owns a checkout. On CI the commit is fetched first, because CI's clone is shallow.
 
 The following read the reference:
 - the dual-run reference arm and replays;
