@@ -175,7 +175,12 @@ export async function main(argv = process.argv.slice(2), { log = console.log, er
       directory = path.join(scratch.dir, 'containers');
       const recorded = await product.recordProduct({ workDir: path.join(scratch.dir, 'record'), out: directory });
       log(`recording: exit ${recorded.code}; ${recorded.report.cases} cases`);
-      if (recorded.code !== EXIT.pass) { error('inconclusive: the product recording did not pass its own checks'); return EXIT.inconclusive; }
+      if (recorded.code !== EXIT.pass) {
+        // What the recording's own checks found, so a run that stops here says why.
+        for (const item of [...(recorded.report.failures ?? []), ...(recorded.report.incomplete ?? [])].slice(0, 20)) error(`recording: ${typeof item === 'string' ? item : `${item.check ?? 'problem'}: ${item.detail ?? JSON.stringify(item).slice(0, 300)}`}`);
+        error('inconclusive: the product recording did not pass its own checks');
+        return EXIT.inconclusive;
+      }
     }
     const setup = { recording: readRecording(directory, portMap), portMap, recordingCensus: loadCensus(product.PRODUCT_CENSUS), contract: loadContract(PRODUCT_CONTRACT) };
     if (setup.recording.problems.length) { for (const problem of setup.recording.problems) error(`inconclusive: ${problem.check}: ${problem.detail}`); return EXIT.inconclusive; }
