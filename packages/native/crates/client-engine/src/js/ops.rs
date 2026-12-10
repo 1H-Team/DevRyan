@@ -326,7 +326,7 @@ pub fn with_units<T>(text: &str, read: impl FnOnce(&[u16]) -> T) -> T {
         buffer[count] = unit;
         count += 1;
     }
-    if crate::plant::on("rv-key-buffer-short") && count == 31 {
+    if crate::plant::on("rv-key-buffer-short") && count == 36 {
         count -= 1;
     }
     read(&buffer[..count])

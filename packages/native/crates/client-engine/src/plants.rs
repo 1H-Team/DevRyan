@@ -369,7 +369,7 @@ pub const PLANTS: &[Plant] = &[
     plant(
         "rv-key-buffer-short",
         "js",
-        "a member name of 31 units encoded on the stack loses its last unit",
+        "a member name of 36 units encoded on the stack loses its last unit",
     ),
     plant("rv-truthy-negative-zero", "js", "-0 is truthy"),
     plant("rv-eq-nan", "js", "NaN === NaN"),
