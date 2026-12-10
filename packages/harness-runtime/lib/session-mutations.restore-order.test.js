@@ -9,16 +9,20 @@
 // order on an English machine), loaded from a copy under the test's temporary
 // root; the ledger that settles is the product's, on its devryan-ledger
 // process.
-import { afterEach, expect } from 'bun:test';
+import { afterAll, afterEach, expect } from 'bun:test';
 import fs from 'node:fs/promises';
 import path from 'node:path';
 import { pathToFileURL } from 'node:url';
 import { git } from './session-changes-git.js';
 import { changeKey } from '../test/ledger-store-reader.js';
 import { cleanupRoots, fixture, test } from '../test/session-mutations-fixture.js';
-import { referenceLib } from '../../../scripts/ledger-native/ledger-reference.mjs';
+import { openLedgerReference } from '../../../scripts/ledger-native/ledger-reference.mjs';
 
 afterEach(cleanupRoots);
+// Bun's test runner does not run exit hooks, so this file closes the reference checkout itself.
+let reference = null;
+afterAll(() => reference?.close());
+const referenceLib = () => (reference ??= openLedgerReference({ owner: 'session-mutations.restore-order.test.js' })).lib;
 
 const CODE_UNITS_ROWS = 'targets.rows.sort((a, b) => a.path < b.path ? -1 : a.path > b.path ? 1 : 0)';
 const CODE_UNITS_STAGED = '[...staged].sort(([a], [b]) => a < b ? -1 : a > b ? 1 : 0)';

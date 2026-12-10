@@ -13,6 +13,8 @@
 // the first process that asks creates it and names it in
 // LEDGER_REFERENCE_VARIABLE, so the processes it starts reuse it; it is
 // removed when that process exits, fails or is interrupted.
+// Bun's test runner runs no exit hooks: a `bun test` file opens its own
+// checkout (openLedgerReference) and closes it in `afterAll`.
 //
 // The commit must be in the local history. CI's checkout is shallow, so on
 // CI it is fetched on first use; elsewhere a missing commit fails loudly
