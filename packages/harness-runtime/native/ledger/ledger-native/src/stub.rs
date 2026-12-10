@@ -666,8 +666,6 @@ pub fn run(env: Rc<Env>, ctx: Ctx, program: Vec<W>) -> Promise<Option<W>, W> {
     })
 }
 
-type Drained = std::pin::Pin<Box<dyn std::future::Future<Output = Result<W, W>>>>;
-
 /// `for await (const item of stream)` collecting its items: at most
 /// `limit` of them (then `return()`), each item's own streams drained too
 /// when `deep`. With `signal`, an abort while it waits for an item returns
@@ -677,8 +675,8 @@ fn drain(
     limit: Option<usize>,
     deep: bool,
     signal: Option<crate::signal::Signal>,
-) -> Drained {
-    Box::pin(async move {
+) -> WPromise {
+    async_fn(async move {
         let mut items = Vec::new();
         loop {
             if limit.is_some_and(|limit| items.len() >= limit) {
@@ -727,17 +725,18 @@ fn drain(
                 step.value
             });
         }
-        Ok(W::Array(items))
+        Ok(Resolution::Value(W::Array(items)))
     })
 }
 
 /// `value` with every stream in it drained (`drain`, deep).
-fn drain_deep(value: W) -> Drained {
-    Box::pin(async move {
-        Ok(match value {
+fn drain_deep(value: W) -> WPromise {
+    async_fn(async move {
+        Ok(Resolution::Value(match value {
             W::Stream(stream) => drain(stream, None, true, None).await?,
             W::Array(items) => {
                 let mut out = Vec::with_capacity(items.len());
+                // port: for-of over an awaited value (the item's array, each item drained in turn)
                 for item in items {
                     out.push(drain_deep(item).await?);
                 }
@@ -751,7 +750,7 @@ fn drain_deep(value: W) -> Drained {
                 W::Object(out)
             }
             other => other,
-        })
+        }))
     })
 }
 
