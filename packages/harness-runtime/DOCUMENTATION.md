@@ -3239,7 +3239,14 @@ switch from `HARNESS_BEHAVIOUR_SWITCHES` changed every run fingerprint's
   TypeError `mutation_host_option_unsupported` instead of dropping it; tests
   reach Git through the test-hooks build or the dual-run PATH shim.
 - **The binary.** Packaged: `lib/native/devryan-ledger` beside the host
-  module, read from `app.asar.unpacked`, with its provenance
+  module (found through the module's own URL, so the module must not be
+  bundled into another file: no product path bundles it; the two paths that
+  open a host, `session-execution-host.js` and startup lease recovery
+  `native-bundle-lease-recovery.js`, run in the web server from
+  `node_modules`, and neither the compiled native controller, writer and
+  configuration nor Electron's main bundle contains the host, checked with
+  Bun's metafile in X2b-fix; a test that bundles it names the binary with
+  `DEVRYAN_LEDGER_NATIVE_PATH`), read from `app.asar.unpacked`, with its provenance
   `lib/native/devryan-ledger.json` (`schemaVersion`, `sha256`, `bytes`,
   `protocol`, `build`, `target`, `toolchain`, `command`, and `signing` once
   signed). Built by `node scripts/build-ledger-native.mjs --package` (the

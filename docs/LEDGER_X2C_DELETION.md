@@ -69,7 +69,6 @@ Product type imports (`import type`) move to `session-mutation-host.d.ts`:
 
 Test imports, the X2c blockers:
 - `packages/harness-runtime/test/javascript-ledger.js`;
-- `scripts/opencode-v2-native/controller-integrations.graph-fixture.mjs` (`createSessionMutationRuntime`);
 - the internal tests above.
 
 Configuration that names the files:
@@ -129,7 +128,7 @@ All of them go with the file. Nothing else in the repository passes `windowsOwne
 
 ## X2c blockers: seam tests still on the JavaScript ledger
 
-X2c-prep moved every seam-class test to the host, except for 16 tests in 7 files and the native graph fixture (13 graph tests). X2b-fix moved to the host the three concurrency-receipts progress tests (observer progress now reaches queued calls) and direct-receipts "queued finish pins…" (the host encodes a call when it is made). Each of these is marked `X2c blocker (<reason>)` beside its `javascriptLedger` call. Their assertions are unchanged. A test kept on the JavaScript ledger still guards that ledger, not the product, so each needs a native hook (the test-hooks build already has crash points) or a native test before X2c can delete `javascript-ledger.js`.
+X2c-prep moved every seam-class test to the host, except for 16 tests in 7 files. X2b-fix moved to the host the three concurrency-receipts progress tests (observer progress now reaches queued calls), direct-receipts "queued finish pins…" (the host encodes a call when it is made), and the native graph fixture with its 13 graph tests (the product build writes nothing on stderr; the fixture, which most graphs run bundled, names the repository's binary, because a bundled `session-mutation-native.js` is not beside `lib/native`, and no product path bundles the host). Each of these is marked `X2c blocker (<reason>)` beside its `javascriptLedger` call. Their assertions are unchanged. A test kept on the JavaScript ledger still guards that ledger, not the product, so each needs a native hook (the test-hooks build already has crash points) or a native test before X2c can delete `javascript-ledger.js`.
 
 **In-process fault injection.** A `spyOn` on `node:fs` cannot reach `devryan-ledger`. On the host these tests fail, or they pass without observing anything (the ones marked "would not observe"):
 - `session-mutations-lock-timing`: "native registration outside any execution context reports lock wait and hold time" (`fs.mkdir`).
@@ -154,7 +153,6 @@ X2c-prep moved every seam-class test to the host, except for 16 tests in 7 files
 
 **Behaviour the host does not have.** These are product findings, not fixture limits:
 - `session-mutations.revert-restore`: "guarded negative cancellation rechecks queued authority". The guard's error comes back as an equal error, not the guard's own object (`rejects.toBe(cause)`). Passing on the host would need `toBe` weakened to `toMatchObject`. X2b-fix found this is not a port defect: the product's JavaScript path before X2b, the worker host, also handed back a copy (at 267ce650, `session-mutation-host.js:148` encoded the guard's error into `callback-result`, the worker's `session-mutation-worker.js:105` rejected with `decodeWireError`, and `session-mutation-host.js:132` rejected the call with a second `decodeWireError`, a new `Error` each time, `session-mutation-wire.js:61`). The test pins the inline path only (Bun, Windows, `DEVRYAN_LEDGER_WORKER=0`), and X2c decides whether it is dropped with that path or re-expressed for the copy.
-- `scripts/opencode-v2-native/controller-integrations.graph-fixture.mjs`, and with it the 13 native graph tests built on it (`controller-integrations`, `controller-model-encoding`, `controller-providers`, `native-auto-compaction`, `native-cursor-catalog`, `native-helper-credentials`, `native-notification`, `native-observation`, `native-provider-catalog`, `native-result-publication`, `native-stream-continuation`, `primary-step-interruption`, `slim-reviewed-resource`). Each graph requires its bundled server's stderr to be empty, but `devryan-ledger` writes `devryan-ledger: stdin closed` to its host's stderr (inherited) when the host closes it. The fixture keeps `createSessionMutationRuntime`. On the host a bundled graph would also need `DEVRYAN_LEDGER_NATIVE_PATH`, because a bundle cannot locate the binary beside `session-mutation-native.js`.
 
 ## The internal tests: each assertion's fate
 
