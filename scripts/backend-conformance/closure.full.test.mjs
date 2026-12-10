@@ -10,7 +10,7 @@
 // closure-plants.mjs (docs/TESTING.md).
 import assert from 'node:assert/strict';
 import { after, before, describe, test } from 'node:test';
-import { JS_CANDIDATE, runClosure } from './closure.mjs';
+import { jsCandidateLaunch, runClosure } from './closure.mjs';
 import { interruptTeardown, liveGroups } from './driver.mjs';
 import { GROUPS } from './groups.mjs';
 import { ALL_PLANTS, plantResult, plantedFiles } from './plants.mjs';
@@ -62,7 +62,7 @@ describe('the closure check on the pilot\'s write lock', { concurrency: true, ..
   test('planted differences: each caught by its named rule, or under the named limit', DEADLINE, async (t) => {
     const table = await Promise.all(CHOSEN.map(async (entry) => {
       const { handlers, compose } = plantedFiles(run, entry);
-      const result = plantResult(entry, await runClosure({ run, scenario: WRITE_LOCK, name: NAME, group: GROUP, candidateCommand: [process.execPath, JS_CANDIDATE, '--group', NAME, '--handlers', handlers, ...(compose ? ['--compose', compose] : [])], candidateLabel: `planted-${entry.id}`, recordings: { reference: base.recordings.reference, second: base.recordings.second, js: base.recordings.js } }));
+      const result = plantResult(entry, await runClosure({ run, scenario: WRITE_LOCK, name: NAME, group: GROUP, ...jsCandidateLaunch(['--group', NAME, '--handlers', handlers, ...(compose ? ['--compose', compose] : [])]), candidateLabel: `planted-${entry.id}`, recordings: { reference: base.recordings.reference, second: base.recordings.second, js: base.recordings.js } }));
       return { entry, result, asExpected: entry.expect === 'caught' ? result.matches : result.outcome === 'escaped' };
     }));
     t.diagnostic(table.map(({ entry, result }) => `${result.outcome} ${entry.id} (expected ${entry.expect}): ${result.by ?? '-'}`).join('\n'));

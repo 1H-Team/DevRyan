@@ -34,6 +34,7 @@ import { GROUPS } from './groups.mjs';
 import { GROUPS as TOY_GROUPS } from './toy/toy-groups.mjs';
 import { harmlessnessVerdict, learnVaryingSpans, maskVaryingSpans, parseVitestJunit } from './harmlessness-judge.mjs';
 import { exchangeRegistration } from './exchange-reading.mjs';
+import { electronNodeRuntime } from '../ledger-native/reference-runtime.mjs';
 
 const HERE = path.dirname(fileURLToPath(import.meta.url));
 const REPOSITORY_ROOT = path.resolve(HERE, '../..');
@@ -814,7 +815,8 @@ test('the tap records the toy group exactly, and the edge probes find the re-sta
   assert.deepEqual([httpRequest.method, httpRequest.path, httpRequest.port, httpRequest.body.map(decode).join(''), httpRequest.response.status], ['POST', '/stub', stub.address().port, 'http-body', 200]);
   assert.ok(httpRequest.headers.some(([name, value]) => name.toLowerCase() === 'x-toy-out' && value === 'h'));
   const child = of('child').effects.find((effect) => effect.kind === 'child');
-  assert.deepEqual([child.file, child.args[0], child.sync, child.stdin.bytes.map(decode).join(''), child.exit], [process.execPath, '-e', true, 'stdin-bytes', { code: 0, signal: null }]);
+  // The toy's child is its host's own executable: the host runs under Electron's Node (host-launch.mjs).
+  assert.deepEqual([child.file, child.args[0], child.sync, child.stdin.bytes.map(decode).join(''), child.exit], [electronNodeRuntime().command, '-e', true, 'stdin-bytes', { code: 0, signal: null }]);
   assert.deepEqual([child.env.inherited, Object.keys(child.env.set), child.env.unset], [false, ['TOY_CHILD'], []]);
   assert.match(child.env.set.TOY_CHILD, /^sha256:[0-9a-f]{16}$/, 'environment values are written as digests');
   const childAsync = of('childAsync').effects.find((effect) => effect.kind === 'child');

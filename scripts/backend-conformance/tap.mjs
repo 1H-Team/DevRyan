@@ -906,12 +906,25 @@ function arm(setup) {
         where = siteOf(stackFrames);
         // A pooled outbound connection (undici's or an http.Agent's socket and its keep-alive timer) outlives the
         // request that opened it; the request itself is pending through its promise. Counted, never pending.
-        if (type !== 'PROMISE' && stackFrames.some((frame) => POOL_FRAME.test(frame.file)) && (!stackFrames.find((frame) => !frame.node) || /^(?:TCPWRAP|TCPCONNECTWRAP|Timeout|TIMERWRAP|GETADDRINFOREQWRAP|PIPEWRAP)$/.test(type))) {
+        // So is a promise undici makes on its own, with no product or group frame: Electron's Node (24) leaves the
+        // read-ahead of a fetch body that was read to its end unsettled until garbage collection. The caller's
+        // fetch and body-read promises carry its frame and stay pending until they settle.
+        const internal = !stackFrames.find((frame) => !frame.node);
+        if (stackFrames.some((frame) => POOL_FRAME.test(frame.file)) && (internal || (type !== 'PROMISE' && /^(?:TCPWRAP|TCPCONNECTWRAP|Timeout|TIMERWRAP|GETADDRINFOREQWRAP|PIPEWRAP)$/.test(type)))) {
           owners.set(asyncId, { exchange, declared: null, transmission: false, pool: true });
           exchange.poolWork += 1;
           return;
         }
-      } else if (type === 'PROMISE') exchange.unsampledPromises += 1;
+      } else if (type === 'PROMISE') {
+        // Past the sampled sites a promise keeps no site, but one of undici's own is still pool work (above).
+        const stackFrames = captureFrames(12);
+        if (stackFrames.some((frame) => POOL_FRAME.test(frame.file)) && !stackFrames.find((frame) => !frame.node)) {
+          owners.set(asyncId, { exchange, declared: null, transmission: false, pool: true });
+          exchange.poolWork += 1;
+          return;
+        }
+        exchange.unsampledPromises += 1;
+      }
       owners.set(asyncId, { exchange, declared: declaredBy });
       // A timer product or group code started: when it fires, a later exchange that entered the group meanwhile may ride on it.
       if (type === 'Timeout' && !declaredBy && where) { const code = codeFrame(captureFrames(16)); if (code) codeTimers.set(asyncId, { seq: exchange.seq, site: `${code.file}:${code.line}` }); }

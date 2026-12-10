@@ -7,6 +7,7 @@ import path from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 import { REPOSITORY_ROOT, SERVER_ROOT } from './edge.mjs';
 import { onceFinished } from './child-finish.mjs';
+import { electronNodeRuntime } from '../ledger-native/reference-runtime.mjs';
 
 const serverModule = (relative) => import(pathToFileURL(path.join(SERVER_ROOT, relative)).href);
 
@@ -27,7 +28,9 @@ async function censusHere({ dataDirectory }) {
  */
 export async function runCensus({ dataDirectory, timeoutMs = 120_000 }) {
   const { spawn } = await import('node:child_process');
-  const child = spawn(process.execPath, [fileURLToPath(import.meta.url), '--census', `--data-root=${dataDirectory}`], { cwd: REPOSITORY_ROOT, env: process.env, stdio: ['pipe', 'pipe', 'pipe'] });
+  // Under Electron's Node, like the group host whose composition the census describes.
+  const runtime = electronNodeRuntime();
+  const child = spawn(runtime.command, [fileURLToPath(import.meta.url), '--census', `--data-root=${dataDirectory}`], { cwd: REPOSITORY_ROOT, env: { ...process.env, ...runtime.env }, stdio: ['pipe', 'pipe', 'pipe'] });
   let stdout = '';
   let stderr = '';
   child.stdout.setEncoding('utf8');

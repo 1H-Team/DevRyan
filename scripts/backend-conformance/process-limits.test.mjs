@@ -14,6 +14,7 @@ import { test } from 'node:test';
 import { onceFinished } from './child-finish.mjs';
 import { REPOSITORY_ROOT } from './edge.mjs';
 import { PRINCIPALS, encodeEnvelope, envelopeFor } from './scenario.mjs';
+import { electronNodeRuntime } from '../ledger-native/reference-runtime.mjs';
 
 const EXPECTED = JSON.parse(fs.readFileSync(path.join(REPOSITORY_ROOT, 'packages/native/crates/route-session-folders/tests/process-limits.json'), 'utf8'));
 const FILE = 'sessions-directories.json';
@@ -21,14 +22,15 @@ const READY_MS = 30_000;
 const EXCHANGE_MS = 60_000;
 const STOP_MS = 10_000;
 
-/** J on its own scratch roots, under `ulimit -f <blocks>` (the shell's exec keeps the pid). */
+/** J on its own scratch roots, under `ulimit -f <blocks>` (the shell's exec keeps the pid), under Electron's Node as the harness runs it. */
 async function startArm(t, blocks) {
+  const runtime = electronNodeRuntime();
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'devryan-process-limits-'));
   const root = path.join(dir, 'data');
   fs.mkdirSync(root);
   fs.mkdirSync(path.join(dir, 'home'));
-  const child = spawn('/bin/sh', ['-c', `ulimit -f ${blocks} && exec "$0" "$@"`, process.execPath, path.join(REPOSITORY_ROOT, 'scripts/backend-conformance/js-candidate.mjs'),
-    '--group', 'session-folders', '--listen', '127.0.0.1:0', '--control', '127.0.0.1:0', '--data-root', root, '--home', path.join(dir, 'home')], { stdio: ['pipe', 'pipe', 'pipe'], env: { ...process.env, TZ: 'UTC' } });
+  const child = spawn('/bin/sh', ['-c', `ulimit -f ${blocks} && exec "$0" "$@"`, runtime.command, path.join(REPOSITORY_ROOT, 'scripts/backend-conformance/js-candidate.mjs'),
+    '--group', 'session-folders', '--listen', '127.0.0.1:0', '--control', '127.0.0.1:0', '--data-root', root, '--home', path.join(dir, 'home')], { stdio: ['pipe', 'pipe', 'pipe'], env: { ...process.env, ...runtime.env, TZ: 'UTC' } });
   child.stdin.on('error', () => {});
   let stderr = '';
   child.stderr.setEncoding('utf8');

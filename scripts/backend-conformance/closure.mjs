@@ -27,6 +27,7 @@ import { REFERENCE_EDGE_FILES, REFERENCE_EDGE_STARTUP_FILES, candidateArm, refer
 import { allOf, compareRecordings, dateLagOf, differenceLine } from './compare.mjs';
 import { CANDIDATE_FAULTS, UNRECORDABLE, recordingJson, runScenario } from './driver.mjs';
 import { GROUPS } from './groups.mjs';
+import { electronNodeRuntime } from '../ledger-native/reference-runtime.mjs';
 import { sharedFolder } from './shared.mjs';
 
 const HERE = path.dirname(fileURLToPath(import.meta.url));
@@ -115,9 +116,19 @@ export const declarationsFor = (name, group = GROUPS[name]) => ({ ...(DECLARATIO
 /** The principals J and a candidate are given: those the reference can produce (a step the reference cannot make has nothing to be compared with, and would change the candidate's state). */
 export const JUDGED_PRINCIPALS = Object.freeze(['local-admin', 'public-local', 'public-remote']);
 
+/**
+ * How J starts with `args`: js-candidate.mjs under Electron's Node, the runtime the product's server runs in, as
+ * `{ candidateCommand, candidateEnv }` (runClosure's options). Throws when Electron's Node is missing.
+ */
+export function jsCandidateLaunch(args) {
+  const runtime = electronNodeRuntime();
+  return { candidateCommand: [runtime.command, JS_CANDIDATE, ...args], candidateEnv: runtime.env };
+}
+
 /** J as a candidate arm: `handlers` is a directory holding a copy of the group's files (planted differences), or null. */
 export function jsArm({ name, label, handlers = null, env = process.env }) {
-  return candidateArm({ command: [process.execPath, JS_CANDIDATE, '--group', name, ...(handlers ? ['--handlers', handlers] : [])], label, env, principals: JUDGED_PRINCIPALS });
+  const { candidateCommand, candidateEnv } = jsCandidateLaunch(['--group', name, ...(handlers ? ['--handlers', handlers] : [])]);
+  return candidateArm({ command: candidateCommand, label, env: { ...env, ...candidateEnv }, principals: JUDGED_PRINCIPALS });
 }
 
 const problemsOf = (step) => step?.problems ?? [];
@@ -203,20 +214,21 @@ export function closureRows({ scenario, reference, second, js, candidate = null,
 }
 
 /**
- * Runs `scenario` on R, R' and J (and C when `candidateCommand` is given)
+ * Runs `scenario` on R, R' and J (and C when `candidateCommand` is given,
+ * with `candidateEnv` over `env`: jsCandidateLaunch gives both for a planted J)
  * inside `run`, writes each recording to `recordings/<scenario>/<arm>.json`,
  * and returns `{ rows, recordings, comparisons }`. The arms of one scenario
  * run at the same time, each on its own data root and HOME. `coverage`: R
  * takes the group's block coverage (the census reads it).
  */
-export async function runClosure({ run, scenario, name, group, candidateCommand = null, candidateLabel = 'candidate', handlers = null, limits, env = process.env, recordings: given = {}, coverage = true }) {
+export async function runClosure({ run, scenario, name, group, candidateCommand = null, candidateEnv = {}, candidateLabel = 'candidate', handlers = null, limits, env = process.env, recordings: given = {}, coverage = true }) {
   const label = (arm) => `scenarios/${scenario.id}/${arm}`;
   const arms = {
     // R takes the group's block coverage for the census (R' does not: R against R' also shows that taking it changed nothing).
     reference: () => referenceArm({ run, name, group, label: label('reference'), env, coverage }),
     second: () => referenceArm({ run, name, group, label: label('reference-2'), env }),
     js: () => jsArm({ name, label: label(handlers ? 'js-planted' : 'js'), handlers, env }),
-    ...(candidateCommand ? { candidate: () => candidateArm({ command: candidateCommand, label: label(candidateLabel), env, principals: JUDGED_PRINCIPALS }) } : {}),
+    ...(candidateCommand ? { candidate: () => candidateArm({ command: candidateCommand, label: label(candidateLabel), env: { ...env, ...candidateEnv }, principals: JUDGED_PRINCIPALS }) } : {}),
   };
   const recordings = { ...given };
   // A folder the scenario shares between its arms (BH17): built once per run, the same path for every arm.

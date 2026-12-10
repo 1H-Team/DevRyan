@@ -11,6 +11,7 @@ import { REPOSITORY_ROOT, SERVER_REQUIRE_BASE } from './edge.mjs';
 import { TAP_SETUP_VARIABLE } from './tap.mjs';
 import { onceFinished } from './child-finish.mjs';
 import { groupSpans } from './group-spans.mjs';
+import { electronNodeRuntime } from '../ledger-native/reference-runtime.mjs';
 
 const HERE = path.dirname(fileURLToPath(import.meta.url));
 export const TAP_MODULE = path.join(HERE, 'tap.mjs');
@@ -65,8 +66,11 @@ export async function startGroupHost({ run, name, group, label, table = null, en
   const setupFile = run.writeFile(`${label}/tap-setup.json`, `${JSON.stringify(tapSetupFor(name, group, { outDir }), null, 2)}\n`);
   const stubList = Object.entries(stubs).map(([stub, url]) => `${stub}=${url}`);
   const args = [`--import=${pathToFileURL(TAP_MODULE).href}`, GROUP_HOST, `--group=${name}`, `--data-root=${data}`, ...(table ? [`--table=${table}`] : []), ...(variants.length ? [`--variants=${variants.join(',')}`] : []), ...(stubList.length ? [`--stubs=${stubList.join(',')}`] : []), ...(home ? [`--home=${home}`] : []), ...(coverage ? ['--coverage=block'] : [])];
-  // processGroup: the host leads a process group of its own (the scenario driver freezes and kills it by group).
-  const child = spawn(process.execPath, args, { cwd: REPOSITORY_ROOT, env: { ...env, [TAP_SETUP_VARIABLE]: setupFile }, stdio: ['pipe', 'pipe', 'pipe'], detached: processGroup });
+  // The host runs under Electron's Node, the runtime the product's server runs in (never the Node running the
+  // harness; electronNodeRuntime throws when it is missing). processGroup: the host leads a process group of its
+  // own (the scenario driver freezes and kills it by group).
+  const runtime = electronNodeRuntime();
+  const child = spawn(runtime.command, args, { cwd: REPOSITORY_ROOT, env: { ...env, ...runtime.env, [TAP_SETUP_VARIABLE]: setupFile }, stdio: ['pipe', 'pipe', 'pipe'], detached: processGroup });
   // stdin stays open: it closes when this process dies, which stops the host.
   child.stdin.on('error', () => {});
   let stdout = '';

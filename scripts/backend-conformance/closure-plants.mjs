@@ -16,7 +16,7 @@
 // last line with every count. Exit 0: everything as expected; 1: a mismatch; 64: refused.
 import path from 'node:path';
 import { pathToFileURL } from 'node:url';
-import { JS_CANDIDATE, runClosure } from './closure.mjs';
+import { jsCandidateLaunch, runClosure } from './closure.mjs';
 import { interruptTeardown } from './driver.mjs';
 import { GROUPS } from './groups.mjs';
 import { CANDIDATE_EFFECT_LIMIT } from './observe.mjs';
@@ -72,7 +72,7 @@ export async function main({ argv = process.argv.slice(2), log = (line) => proce
       const { recordings } = base.get(plant.scenario);
       let result;
       try {
-        result = plantResult(plant, await runClosure({ run, scenario, name: NAME, group: GROUP, candidateCommand: [process.execPath, JS_CANDIDATE, '--group', NAME, '--handlers', handlers, ...(compose ? ['--compose', compose] : [])], candidateLabel: `planted-${plant.id}`, recordings: { reference: recordings.reference, second: recordings.second, js: recordings.js } }));
+        result = plantResult(plant, await runClosure({ run, scenario, name: NAME, group: GROUP, ...jsCandidateLaunch(['--group', NAME, '--handlers', handlers, ...(compose ? ['--compose', compose] : [])]), candidateLabel: `planted-${plant.id}`, recordings: { reference: recordings.reference, second: recordings.second, js: recordings.js } }));
       } catch (failure) { result = { outcome: 'error', matches: false, by: String(failure?.message ?? failure).slice(0, 300), failedRows: 0, rules: '' }; }
       const asExpected = plant.expect === 'caught' ? result.matches : result.outcome === 'escaped';
       if (!asExpected) mismatches += 1;

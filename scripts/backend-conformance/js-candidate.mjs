@@ -71,17 +71,30 @@ const SEQ = 'x-devryan-harness-seq';
 
 // ------------------------------------------------------------------ quiescence
 const WORK = new Set(['FSREQCALLBACK', 'FSREQPROMISE', 'FILEHANDLECLOSEREQ', 'STATWATCHER', 'FSEVENTWRAP', 'GETADDRINFOREQWRAP', 'GETNAMEINFOREQWRAP', 'QUERYWRAP', 'HTTPCLIENTREQUEST', 'TCPCONNECTWRAP', 'PIPECONNECTWRAP', 'TCPWRAP', 'PIPEWRAP', 'PROCESSWRAP', 'SHUTDOWNWRAP', 'WRITEWRAP', 'UDPSENDWRAP', 'PBKDF2REQUEST', 'RANDOMBYTESREQUEST', 'SCRYPTREQUEST', 'TLSWRAP', 'WORKER', 'Timeout', 'Immediate', 'TickObject', 'Microtask']);
+const CRYPTO_JOBS = new Set(['PBKDF2REQUEST', 'RANDOMBYTESREQUEST', 'SCRYPTREQUEST']);
+/** Calls `asynchronous` when `job.ondone` is set (the job runs asynchronously); the value is kept as set. */
+function awaitOndone(job, asynchronous) {
+  let ondone;
+  try {
+    Object.defineProperty(job, 'ondone', { configurable: true, enumerable: true, get: () => ondone, set: (value) => { ondone = value; asynchronous(); } });
+  } catch { asynchronous(); }
+}
 const owners = new Map(); // asyncId -> exchange
 const exchanges = new Map(); // seq -> { seq, pending: Set, finished, waiters }
 const settle = (exchange) => { if (exchange.finished && exchange.pending.size === 0) for (const waiter of exchange.waiters.splice(0)) waiter(); };
 createHook({
-  init(asyncId, type, triggerAsyncId) {
+  init(asyncId, type, triggerAsyncId, resource) {
     const exchange = owners.get(executionAsyncId()) ?? owners.get(triggerAsyncId);
     if (!exchange) return;
     owners.set(asyncId, exchange);
     // Only the runtime's own kinds of work are pending; a promise or a JavaScript AsyncResource (a bound
     // callback of a library) carries the attribution but is a context, not work.
-    if (WORK.has(type)) exchange.pending.set(asyncId, type);
+    if (!WORK.has(type)) return;
+    // A crypto job is work only when it runs asynchronously, which its caller says by setting `ondone` right
+    // after constructing it; a synchronous one (Electron's Node makes one for crypto.randomUUID's pool) has
+    // finished when its constructor's caller returns and is destroyed only by garbage collection.
+    if (CRYPTO_JOBS.has(type)) { awaitOndone(resource, () => exchange.pending.set(asyncId, type)); return; }
+    exchange.pending.set(asyncId, type);
   },
   destroy(asyncId) {
     const exchange = owners.get(asyncId);
