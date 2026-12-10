@@ -96,10 +96,10 @@ export async function packageQaElectron({ webDist, nativeSourceApp, nativeRuntim
       electronVersion: installedElectron,
       directories: { ...packageJson.build.directories, output: path.join(output, 'app') },
       files: [
-        ...packageJson.build.files.filter(file => !['dist-bundle/main.mjs', 'dist-bundle/entry.mjs', 'dist-bundle/early-startup.mjs', 'dist-bundle/startup-splash.mjs', 'dist-bundle/desktop-update-install.mjs', 'dist-bundle/desktop-update-install-windows.mjs'].includes(file)),
+        ...packageJson.build.files.filter(file => !['dist-bundle/main.mjs', 'dist-bundle/entry.mjs', 'dist-bundle/early-startup.mjs', 'dist-bundle/startup-splash.mjs', 'dist-bundle/desktop-update-install.mjs'].includes(file)),
         // Deterministic suites create and remove private fixtures while QA builds.
         '!node_modules/**/.tmp{,/**/*}',
-        { from: path.dirname(main), to: 'dist-bundle', filter: ['main.mjs', 'entry.mjs', 'early-startup.mjs', 'startup-splash.mjs', 'desktop-update-install.mjs', 'desktop-update-install-windows.mjs'] },
+        { from: path.dirname(main), to: 'dist-bundle', filter: ['main.mjs', 'entry.mjs', 'early-startup.mjs', 'startup-splash.mjs', 'desktop-update-install.mjs'] },
         { from: path.join(root, 'scripts/qa'), to: '.', filter: ['packaged-host.mjs', 'packaged-host-policy.mjs', 'isolated-home.mjs'] },
       ],
       extraMetadata: { main: './packaged-host.mjs' },
@@ -134,7 +134,7 @@ export async function packageQaElectron({ webDist, nativeSourceApp, nativeRuntim
     const packagedMain = asar.extractFile(archive, 'dist-bundle/main.mjs');
     if (sha256(packagedMain) !== sha256(await readFile(main))) throw new Error('Packaged Electron main differs from the fresh bundle');
     for (const [file, expected] of [['entry.mjs', mainInputs.entrySha256], ['early-startup.mjs', mainInputs.earlyStartupSha256],
-      ['startup-splash.mjs', mainInputs.startupSplashSha256], ['desktop-update-install.mjs', mainInputs.installerSha256], ['desktop-update-install-windows.mjs', mainInputs.windowsInstallerSha256]]) {
+      ['startup-splash.mjs', mainInputs.startupSplashSha256], ['desktop-update-install.mjs', mainInputs.installerSha256]]) {
       if (sha256(asar.extractFile(archive, `dist-bundle/${file}`)) !== expected) throw new Error(`Packaged startup/helper differs from the fresh bundle: ${file}`);
     }
     for (const input of mainInputs.inputs) {

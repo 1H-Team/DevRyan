@@ -80,9 +80,8 @@ const credentialMutation = value => {
 /** The data descriptor supplies configuration; executable registrations remain compiled. */
 export function parseNativeBoot(value) {
   bounded(value, NATIVE_PROCESS_LIMITS.bootBytes);
-  keys(value, ['protocol', 'type', 'bundleID', 'instanceID', 'buildId', 'manifestSha256', 'databasePath', 'globals', 'directory', 'locations', 'bridge', 'httpToken', 'configuration', 'configurationSnapshot', 'reviewedPlugins', 'migrationEvidence', 'catalogRequirements', 'cursorCatalog','recoveredSessionIDs','setupCredentialSeed','hostOperations']);
+  keys(value, ['protocol', 'type', 'bundleID', 'instanceID', 'buildId', 'manifestSha256', 'databasePath', 'globals', 'directory', 'locations', 'bridge', 'httpToken', 'configuration', 'configurationSnapshot', 'reviewedPlugins', 'migrationEvidence', 'catalogRequirements', 'cursorCatalog','recoveredSessionIDs','hostOperations']);
   if(value.hostOperations!==undefined){array(value.hostOperations,row=>{keys(row,['id','directory','description','purpose']);absolute(row.directory);if(!/^host_[a-z0-9_]{1,64}$/.test(row.id??'')||typeof row.description!=='string'||row.description.length>256||!['verification','deployment'].includes(row.purpose))throw invalid();return row;});if(value.hostOperations.length>32)throw invalid();}
-  if(value.setupCredentialSeed!==undefined&&value.setupCredentialSeed!==null){keys(value.setupCredentialSeed,['sha256','count']);digest(value.setupCredentialSeed.sha256);if(!Number.isSafeInteger(value.setupCredentialSeed.count)||value.setupCredentialSeed.count<0||value.setupCredentialSeed.count>128)throw invalid();}
   if(value.recoveredSessionIDs!==undefined){array(value.recoveredSessionIDs,sessionID);if(value.recoveredSessionIDs.length>128||new Set(value.recoveredSessionIDs).size!==value.recoveredSessionIDs.length)throw invalid();}
   if (value.protocol !== 1 || value.type !== 'boot') throw invalid();
   string(value.bundleID); string(value.instanceID); digest(value.buildId); digest(value.manifestSha256); absolute(value.databasePath); absolute(value.directory);
@@ -220,8 +219,7 @@ export function parseNativeReply(value) {
   bounded(value, NATIVE_PROCESS_LIMITS.messageBytes);
   if (!record(value) || value.protocol !== 1) throw invalid();
   if (value.type === 'bound') {
-    keys(value, ['protocol', 'type', 'bundleID', 'instanceID', 'url', 'port', 'buildId', 'catalog', 'migration','setupCredentialSeed']);
-    if(value.setupCredentialSeed!==undefined){const seed=value.setupCredentialSeed;keys(seed,['status','count','sha256']);if(!['applied','already-applied','absent'].includes(seed.status)||!Number.isSafeInteger(seed.count)||seed.count<0||seed.count>128)throw invalid();if(seed.status==='absent'){if(seed.count!==0||seed.sha256!==null)throw invalid();}else digest(seed.sha256);}
+    keys(value, ['protocol', 'type', 'bundleID', 'instanceID', 'url', 'port', 'buildId', 'catalog', 'migration']);
     string(value.bundleID); string(value.instanceID); digest(value.buildId);
     const url = new URL(string(value.url));
     if (url.protocol !== 'http:' || url.hostname !== '127.0.0.1' || !Number.isSafeInteger(value.port) || value.port < 1 || value.port > 65535 || Number(url.port) !== value.port) throw invalid();

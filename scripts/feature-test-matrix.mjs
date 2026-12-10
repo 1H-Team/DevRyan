@@ -51,7 +51,7 @@ export const FEATURE_TEST_MATRIX = Object.freeze([
       'packages/harness-runtime/lib/session-execution-owner.js', 'packages/web/server/lib/opencode/session-execution-host.js',
       'packages/web/server/lib/opencode/execution-artifacts.js', 'scripts/build-revert-runtime.mjs', 'scripts/build-native-runtime.mjs',
       'scripts/verify-revert-runtime-artifacts.mjs', 'packages/harness-runtime/native/session-execution.c',
-      'packages/harness-runtime/native/session-execution-windows.c', 'packages/harness-runtime/native/session-spawn-darwin.c',
+      'packages/harness-runtime/native/session-spawn-darwin.c',
       'packages/harness-runtime/native/session-group-darwin.h',
       'packages/web/server/lib/opencode/session-revert-coordinator.js', 'packages/web/server/lib/opencode/session-scoped-revert.js'],
     testPaths: ['packages/harness-runtime/lib/session-mutations.revert-restore.test.js', 'packages/harness-runtime/lib/session-mutations.lease-ownership.test.js', 'packages/harness-runtime/lib/session-mutation-text.test.js',

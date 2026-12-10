@@ -40,10 +40,8 @@ export const KNOWN_ENGINE_DISCREPANCIES = Object.freeze([
     // record the ledger wrote has a duplicate key. The ledger also parses
     // JSON it did not write with JSON.stringify:
     // - termination.json receipts (session-execution.js, read at
-    //   `readSessionExecutionReceipt`) and the Windows process identity
-    //   (session-execution.js `parseWindowsExecutionProcessIdentity`): both
-    //   are printed by the confined launchers (native/session-execution.c,
-    //   native/session-execution-windows.c) from fixed formats with distinct
+    //   `readSessionExecutionReceipt`): printed by the confined launcher
+    //   (native/session-execution.c) from a fixed format with distinct
     //   keys, so they cannot hold a duplicate either;
     // - the launcher manifest `<launcher>.json` (session-execution.js): a
     //   build artifact, checked by identity before use;

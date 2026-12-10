@@ -16,7 +16,7 @@ Both accept `--json`. Preview before `--apply`; nothing stops running builds or 
 
 `cache:prune` deletes every `.cache` family except:
 
-- build caches and tool state: `typecheck`, `shared`, `worktrees`, `session-execution` and `windows-native` (`KEPT_CACHE_FAMILIES`, derived from `GUARD_ALLOWANCES` in `scripts/cache-guard.mjs`, which names each one's writer);
+- build caches and tool state: `typecheck`, `shared`, `worktrees` and `session-execution` (`KEPT_CACHE_FAMILIES`, derived from `GUARD_ALLOWANCES` in `scripts/cache-guard.mjs`, which names each one's writer);
 - `sessions/*` entries younger than 14 days (agent session notes live in `.cache/sessions/<date>-<task>/`);
 - runs pinned with `"pinned": true` in `run.json` or `storage-retention.json` (the reusable live-provider QA profile);
 - anything modified in the last hour, and symlinks.

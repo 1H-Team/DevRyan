@@ -1,6 +1,6 @@
 import {test} from 'bun:test';import assert from 'node:assert/strict';import fs from 'node:fs/promises';import {createRequire} from 'node:module';import {createHash} from 'node:crypto';import path from 'node:path';
 import os from 'node:os';
-import {rewriteNativeAsset,rewriteNativeAgentDefaults,NATIVE_AGENT_DEFAULTS_SOURCE_SHA256,rewriteUnavailableNativePty,NATIVE_ASSET_SOURCE_SHA,prepareReviewedNativeInputs,REVIEWED_AST_FILENAME} from '../native-runtime-assets.mjs';
+import {rewriteNativeAsset,rewriteNativeAgentDefaults,NATIVE_AGENT_DEFAULTS_SOURCE_SHA256,NATIVE_ASSET_SOURCE_SHA,prepareReviewedNativeInputs,REVIEWED_AST_FILENAME} from '../native-runtime-assets.mjs';
 import {execFileSync} from 'node:child_process';
 import {findNativeCoreSources} from '../native-core-sources.mjs';
 const repository=path.resolve(import.meta.dirname,'../..'),core=await fs.realpath(path.join(repository,'node_modules/@opencode/core'));
@@ -50,14 +50,6 @@ test('agent defaults regain only the 2.0.24 external-directory ask directly afte
  const rules=text=>[...text.matchAll(/\{ action: "([^"]+)", resource: "([^"]+)", effect: "([^"]+)" \}/g)].map(match=>match.slice(1).join(' '));
  assert.deepEqual(rules(rewriteNativeAgentDefaults(source)),['* * allow','external_directory * ask',...rules(source.toString('utf8')).slice(1)]);
  assert.throws(()=>rewriteNativeAgentDefaults(Buffer.from('changed source')),/agent defaults changed/);
-});
-test('Windows native PTY refuses before environment or filesystem discovery',async()=>{
- const source=await fs.readFile(path.join(core,'dist/persistent-pty/binary.bun.js'));
- const transformed=rewriteUnavailableNativePty(source);
- const resolveBinary=new Function('process',transformed.replace('export {resolveBinary};','return resolveBinary;'))(new Proxy({}, {get(){throw new Error('environment must not be read');}}));
- await assert.rejects(resolveBinary('/not-an-owned-path'),/native_pty_platform_unsupported/);
- assert.doesNotMatch(transformed,/import|require|mkdir|OPENCODE_PTY_BIN|process/);
- assert.throws(()=>rewriteUnavailableNativePty(Buffer.concat([source,Buffer.from('\n')])),/resolver changed/);
 });
 test('reviewed original closure and exact constructor transforms are inventoried without runtime cache roots',async()=>{
  const reviewed=await prepareReviewedNativeInputs(repository);

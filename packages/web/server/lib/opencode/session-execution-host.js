@@ -157,9 +157,8 @@ const nativePublicationResult = (result, publication, lease, tool, served) => {
 export function createSessionExecutionHost(options) {
   // The ledger runs in its own process, devryan-ledger (createSessionMutationHost
   // under Node on macOS and Linux; inline with DEVRYAN_LEDGER_WORKER=0, under
-  // Bun or on Windows), off the event loop that serves UI IPC and SSE.
+  // Bun), off the event loop that serves UI IPC and SSE.
   const runtime = createSessionMutationHost({ directory: path.join(options.dataDirectory, 'harness', 'session-mutations'),
-    windowsOwner: options.windowsOwner, windowsLauncher: options.windowsLauncher,
     onMaterialize: options.onMaterialize,
     // Ledger maintenance and input-classification failures reach the journal.
     onDiagnostic: (record) => { try { options.onDiagnostic?.({ event: 'session_execution', ...record }); } catch { /* Observer only. */ } },
@@ -435,7 +434,7 @@ export function createSessionExecutionHost(options) {
       const controller = new AbortController(), handle = randomUUID();
       const job = { input, controller, done: false, cursor: 0, acknowledged: 0 };
       nativeHandles.set(handle, job);
-      job.settled = runReadOnlySessionExecution({ launcher: launcher(), windowsOwner: options.windowsOwner, storage: path.join(options.dataDirectory, 'harness', 'native-helpers'),
+      job.settled = runReadOnlySessionExecution({ launcher: launcher(), storage: path.join(options.dataDirectory, 'harness', 'native-helpers'),
         logicalDirectory: cwd, command, args: ['-c', 'core.fsmonitor=false', '-c', 'core.hooksPath=/dev/null', '-c', 'credential.helper=', ...input.args],
         env: { PATH: '/usr/bin:/bin', LANG: 'C', LC_ALL: 'C', GIT_CONFIG_GLOBAL: '/dev/null', GIT_CONFIG_SYSTEM: '/dev/null',
           GIT_CONFIG_NOSYSTEM: '1', GIT_TERMINAL_PROMPT: '0', GIT_NO_LAZY_FETCH: '1', GIT_NO_REPLACE_OBJECTS: '1', GIT_CEILING_DIRECTORIES: ceiling },
@@ -639,7 +638,7 @@ export function createSessionExecutionHost(options) {
         const bounded = createNativeSearchOutput({ tool: input.tool,
           emit: data => nativeEvent(job, { type: 'output', stream: 'stdout', data: data.toString('base64') }),
           stop: () => { job.searchTruncated = true; searchLimit.abort(failure('native_search_truncated')); } });
-        const started = await startReadOnlySessionExecution({ launcher: launcher(), windowsOwner: options.windowsOwner, storage: path.join(options.dataDirectory, 'harness', 'native-readers'),
+        const started = await startReadOnlySessionExecution({ launcher: launcher(), storage: path.join(options.dataDirectory, 'harness', 'native-readers'),
           logicalDirectory: readDirectory, command: input.command, args: readArgs, env,
           socketDirectory: nativeOptions.socketDirectory, workerBrowsers: false, deniedReadDirectories: nativeOptions.deniedReadDirectories, signal: AbortSignal.any([controller.signal, searchLimit.signal, ...(signal ? [signal] : [])]),
           onOutput: ({ stream, data }) => stream === 'stdout' ? bounded.write(data) : nativeEvent(job, { type: 'output', stream, data: data.toString('base64') }) });
@@ -1032,7 +1031,6 @@ export function createSessionExecutionHost(options) {
     },
   };
   const rawCoordinator = createScopedRevertCoordinator({ runtime, executions, devryanDataDir: options.dataDirectory,
-    windowsOwner: options.windowsOwner, windowsLauncher: options.windowsLauncher,
     nativeConversation: options.nativeExecution?.conversation,
     onDiagnostic: options.onDiagnostic, legacy: options.legacyChanges,
     openCodeClient: options.openCodeClient });
@@ -1581,7 +1579,7 @@ export function createSessionExecutionHost(options) {
       }
       retentionReady = !failed;
     },
-    startReadOnly: (input) => { options.assertExecutionReady?.(); return startReadOnlySessionExecution({ ...input, launcher: launcher(), windowsOwner: options.windowsOwner,
+    startReadOnly: (input) => { options.assertExecutionReady?.(); return startReadOnlySessionExecution({ ...input, launcher: launcher(),
       storage: path.join(options.dataDirectory, 'harness', 'provider-executions'), interactive: true }); },
     beforeCursorPrompt: async (input) => { options.assertExecutionReady?.(); await runtime.assertAdmission(input); return (await session(input)).revert ?? null; },
     settleController,

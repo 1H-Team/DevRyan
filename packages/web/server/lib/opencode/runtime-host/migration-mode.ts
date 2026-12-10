@@ -1,5 +1,4 @@
 import fs from 'node:fs/promises';
-import {createNativeMigrationFiles} from './native-migration-files.js';
 import path from 'node:path';
 import { Database as SQLite } from 'bun:sqlite';
 import { Effect, FileSystem, Layer, Logger, Schema } from 'effect';
@@ -44,16 +43,15 @@ const ownedFile = async (root: string, file: string) => {
 };
 
 /** Offline copy importer. Deliberately does not acquire a server or any plugin. */
-export async function runMigrationRequest(input: MigrationRequest,options:{readonly nativeInstanceID?:string}={}): Promise<MigrationReceipt> {
+export async function runMigrationRequest(input: MigrationRequest): Promise<MigrationReceipt> {
   const request = parseNativeMigrationRequest(input);
-  const files=process.platform==='win32'?await createNativeMigrationFiles(request,options.nativeInstanceID):undefined;
-  const readDocument=files?.read??readBundleJSON,saveDocument=files?.save??saveBundleJSON;
+  const readDocument=readBundleJSON,saveDocument=saveBundleJSON;
   const root = await fs.realpath(path.dirname(request.isolatedRoot));
   if (request.isolatedRoot !== path.join(root, 'global') || !containsPath(root, request.receiptPath)
     || !containsPath(root, request.candidateDatabasePath) || await fs.realpath(path.dirname(request.receiptPath)) !== path.dirname(request.receiptPath)) throw bundleFailure('migration_path_invalid');
   await ownedFile(root, request.candidateDatabasePath);
   const globals = Object.fromEntries(['home','data','config','state','cache','tmp','bin','log','repos'].map(key => [key,path.join(request.isolatedRoot,key)]));
-  if(!files)await fs.mkdir(request.isolatedRoot, { recursive:true, mode:0o700 });
+  await fs.mkdir(request.isolatedRoot, { recursive:true, mode:0o700 });
   await absent(path.join(request.isolatedRoot,'data','auth.json'));
   const nextPath = request.auxiliary.kind === 'copy' ? request.auxiliary.databasePath : path.join(root,'sources','absent-opencode-next.db');
   if (request.auxiliary.kind === 'absent') await absent(nextPath);
@@ -74,7 +72,7 @@ export async function runMigrationRequest(input: MigrationRequest,options:{reado
       }
     } finally { auxiliary.close(); }
   }
-  if(!files)await fs.mkdir(path.join(root,'sources'),{recursive:true,mode:0o700});
+  await fs.mkdir(path.join(root,'sources'),{recursive:true,mode:0o700});
   const snapshotPath = request.receiptPath + '.source.json';
   const requestSha256 = sha256(canonicalJSON(request));
   let snapshot: typeof Snapshot.Type;

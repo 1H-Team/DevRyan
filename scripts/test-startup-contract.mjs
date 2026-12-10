@@ -15,7 +15,7 @@ const root = fileURLToPath(new URL('../', import.meta.url));
 
 export const STARTUP_CONTRACT_GROUPS = Object.freeze([
   { name: 'electron', owner: 'electron', command: 'node', args: [...NODE_ISOLATION_ARGS, '--test', 'packages/electron/tests/startup-retry.test.mjs', 'packages/electron/tests/early-startup.test.mjs',
-    'packages/electron/tests/runtime-service-startup.test.mjs', 'packages/electron/tests/runtime-service-source.test.mjs', 'packages/electron/tests/windows-preview.test.mjs',
+    'packages/electron/tests/runtime-service-startup.test.mjs', 'packages/electron/tests/runtime-service-source.test.mjs',
     'packages/electron/tests/runtime-service.test.mjs', 'packages/electron/tests/runtime-bundle-bootstrap.test.mjs'] },
   { name: 'scripts', owner: 'scripts', command: 'node', args: [...NODE_ISOLATION_ARGS, '--test', 'scripts/qa/native-startup-benchmark.test.mjs',
     'scripts/qa/host-readiness.test.mjs', 'scripts/opencode-v2-native/artifacts.test.mjs'] },

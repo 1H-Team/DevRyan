@@ -1,5 +1,4 @@
 import { selectedRuntimeBundle, getRuntimeHome } from './lib/opencode/runtime-host/runtime-bundle-binding.js';
-import {createNativePrivatePersistence} from './lib/opencode/runtime-host/native-private-persistence.js';
 import { loadNativeRuntimeBundle, createNativeRuntimeOwner, createRuntimeBundleVerifier } from './lib/opencode/runtime-host/native-runtime-owner.js';
 import { startupUpgradeFailureOver } from './lib/opencode/runtime-host/bundle-startup-upgrade-status.js';
 import { startupNotices } from './lib/opencode/runtime-host/startup-notices.js';
@@ -188,8 +187,7 @@ import { createProxyMiddleware, responseInterceptor } from 'http-proxy-middlewar
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
 const bundleWork = createRuntimeBundleWorkFence();
-const privatePersistence = selectedRuntimeBundle ? await createNativePrivatePersistence(selectedRuntimeBundle) : {};
-const verifySelectedRuntimeBundle = selectedRuntimeBundle ? createRuntimeBundleVerifier(selectedRuntimeBundle, privatePersistence) : null;
+const verifySelectedRuntimeBundle = selectedRuntimeBundle ? createRuntimeBundleVerifier(selectedRuntimeBundle) : null;
 // Boot verifies once, before any setup, and passes the result to loadNativeRuntimeBundle.
 // No await separates the two, so a second ledger scan would see the same state.
 const bootVerifiedRuntimeBundle = verifySelectedRuntimeBundle ? await verifySelectedRuntimeBundle().catch(error => { throw startupUpgradeFailureOver(error); }) : undefined;
@@ -398,7 +396,6 @@ async function constructWebHost(options = {}) {
     dataDirectory: DEVRYAN_DATA_DIR,
   });
   const harnessRuntime = createWebHarnessRuntime({
-    ...privatePersistence,
     dataDirectory: DEVRYAN_DATA_DIR,
     runtime: process.env.DEVRYAN_RUNTIME || 'web',
     logger: console,
@@ -761,7 +758,6 @@ async function constructWebHost(options = {}) {
     projectsDirPath: DEVRYAN_PROJECTS_CONFIG_DIR,
   });
   evidenceRuntime = createWebEvidenceRuntime({
-    ...privatePersistence,
     evidenceDirectory: harnessRuntime.paths.evidenceDir,
     projectConfigRuntime,
     getSessionActivity: (sessionID) => sessionRuntime.getSessionActivitySnapshot()[sessionID] ?? null,
@@ -1500,7 +1496,6 @@ async function constructWebHost(options = {}) {
   });
   harnessRuntime.setCommandDeadlineRuntime(commandDeadlineRuntime);
   const primaryRecoveryRuntime = createWebPrimaryRecoveryRuntime({
-    ...privatePersistence,
     openCodeClient,
     ...(nativeBundle?{isNativeFallbackError:error=>nativeBundle.reviewedConfiguration?.isReviewedSlimFailoverError(error)===true,
       dispatchNativeRecovery:(record,prompt)=>nativeRuntime.dispatchNativeRecovery(record,prompt)}:{}),
@@ -1560,7 +1555,6 @@ async function constructWebHost(options = {}) {
     recordDiagnostic: (entry) => harnessRuntime.record(entry),
   });
   const harnessTaskContext = createHarnessTaskContextHost({
-    ...privatePersistence,
     openCodeClient,
     dataDirectory: DEVRYAN_DATA_DIR, buildOpenCodeUrl, getOpenCodeAuthHeaders,
     readPrimaryRecord: (sessionID) => primaryRecoveryRuntime.readRecord(sessionID),
@@ -1582,7 +1576,6 @@ async function constructWebHost(options = {}) {
   });
   harnessRuntime.setTaskContextRuntime(harnessTaskContext);
   const sessionChangeHost = createSessionChangeHost({
-    ...privatePersistence,
     openCodeClient,
     previewOwned: input => sessionExecutionHost.runtime.previewFileRestore(input),
     restoreOwned: input => sessionExecutionHost.coordinator.restoreFiles(input),
@@ -1603,7 +1596,7 @@ async function constructWebHost(options = {}) {
   });
   harnessRuntime.setSessionChangeHost(sessionChangeHost);
   const sessionExecutionHost = createSessionExecutionHost({
-    ...privatePersistence, assertExecutionReady: executionReadiness.assertReady, dataDirectory: DEVRYAN_DATA_DIR, activityGate: sessionActivityGate,
+    assertExecutionReady: executionReadiness.assertReady, dataDirectory: DEVRYAN_DATA_DIR, activityGate: sessionActivityGate,
     openCodeClient, onShellJobBound: (input) => registerCommandDeadline(input),
     getLauncher: () => nativeBundle?.artifacts.launcher ?? executionArtifacts().launcher, buildOpenCodeUrl, getOpenCodeAuthHeaders,
     ...(nativeBundle ? { nativeExecution: {
@@ -1683,7 +1676,7 @@ async function constructWebHost(options = {}) {
     throw new Error('Selected runtime bundles require their owned controller');
   }
   if (nativeBundle) {
-    nativeRuntime = createNativeRuntimeOwner({ privatePersistence, bundle: nativeBundle, openCodeClient, admission: openCodeAdmission,
+    nativeRuntime = createNativeRuntimeOwner({ bundle: nativeBundle, openCodeClient, admission: openCodeAdmission,
       childAttempt: childAttemptFor,
       onPresentationProgress: input => sessionRuntime.updateSessionPresentation(input),
       onPresentationOwnerRetired: ownerID => sessionRuntime.clearSessionPresentationOwner(ownerID),
@@ -1913,7 +1906,7 @@ async function constructWebHost(options = {}) {
     const requestHostRestart = typeof options.onRestartHost === 'function' ? options.onRestartHost
       : process.env.DEVRYAN_SUPERVISED_RESTART === '1'
         ? async () => { await gracefulShutdown({ exitProcess: false }); process.exit(1); } : undefined;
-    const runtimeBundleLifecycle = createRuntimeBundleLifecycle({ privatePersistence, binding: selectedRuntimeBundle,
+    const runtimeBundleLifecycle = createRuntimeBundleLifecycle({ binding: selectedRuntimeBundle,
       retainCheckpoint: options.retainRuntimeBundleCheckpoint,
       // Rollback waits until no session, scheduled task or managed launch is active.
       waitForIdle: async () => {
@@ -2402,8 +2395,6 @@ async function constructWebHost(options = {}) {
       return execution;
     };
     managedOrchestrationRuntime = createWebManagedOrchestrationRuntime({
-      windowsLedgerOwner: privatePersistence.windowsLedgerOwner,
-      windowsLauncher: privatePersistence.windowsLauncher,
       openCodeClient,
       onRequiredCheckReceipt: ({ task, receipt }) => {
         harnessRuntime.record({ type: 'lifecycle', event: 'required_check_observed', sessionID: task.rootSessionId,

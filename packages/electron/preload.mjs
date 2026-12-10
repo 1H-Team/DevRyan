@@ -14,7 +14,6 @@ const readArgValue = (name) => {
 
 const localOrigin = readArgValue('--devryan-local-origin');
 const serverOrigin = readArgValue('--devryan-server-origin');
-const isPreview = readArgValue('--devryan-runtime-mode') === 'standard-preview';
 const homeDirectory = readArgValue('--devryan-home');
 const macosMajorRaw = readArgValue('--devryan-macos-major');
 const macosMajor = Number.parseInt(macosMajorRaw, 10);
@@ -92,7 +91,6 @@ if (Number.isFinite(macosMajor) && macosMajor > 0) {
 
 exposeDesktopGlobal('ELECTRON', {
   runtime: 'electron',
-  ...(isPreview ? { runtimeMode: 'standard-preview', capabilities: { browser: false, terminal: false, media: false, updater: false } } : {}),
 });
 
 // Note: bootOutcome must stay writable from the main world's initScript so

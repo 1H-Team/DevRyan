@@ -47,7 +47,6 @@
       "file": "packages/harness-runtime/lib/session-execution.test.js",
       "ciJobs": ["native-tests"],
       "guards": [
-        { "mechanism": "early return", "text": "if (process.platform === 'win32') return;", "condition": "the termination-receipt test returns at once on Windows", "ci": "yes" },
         { "mechanism": "skipIf", "text": "skipIf(process.platform !== 'darwin')", "condition": "darwinTest cases are skipped off macOS", "ci": "yes" }
       ]
     },

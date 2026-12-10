@@ -140,8 +140,7 @@ downgrade while native receipts remain pending.
 
 The atomic ledger reports content-free physical progress to its constructor
 save observer: write completion, file sync, rename, directory sync and final
-owner verification. Windows reports its native CAS commit as one physical
-boundary. The scheduler's independent `managed_persistence` journal observation
+owner verification. The scheduler's independent `managed_persistence` journal observation
 can require attention while a save holds the mutation queue. It retains uncertain
 write ownership and leaves terminal/action publication withheld until actual
 settlement; a healthy process heartbeat does not count as write progress. This

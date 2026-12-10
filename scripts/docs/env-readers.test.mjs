@@ -215,7 +215,6 @@ test('docs:validate runs the check: a planted read fails it with the instruction
 // drops a folder or an extension loses one of these.
 const SENTINELS = [
   ['DEVRYAN_EXECUTION_CWD', 'packages/harness-runtime/native/session-execution.c'],
-  ['DEVRYAN_NATIVE_IMPORT_ENVIRONMENT_ROOT', 'packages/harness-runtime/native/session-execution-windows.c'],
   ['DEVRYAN_WORKER_GROUP_SIGNALS', 'packages/harness-runtime/native/session-group-darwin.h'],
   ['DEVRYAN_SSH_ASKPASS_VALUE', 'packages/electron/ssh-manager.mjs'],
   ['DEVRYAN_TOOL_ATTACHMENT_OMIT', 'packages/web/server/lib/opencode/tool-attachment-summary.js'],

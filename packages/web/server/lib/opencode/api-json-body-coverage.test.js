@@ -281,7 +281,8 @@ describe('API JSON body coverage', () => {
 
   it('sees the real route registrations, including previously broken body routes', () => {
     // A scanner regression that stops recognizing registrations must fail loudly.
-    expect(routes.length).toBeGreaterThan(250);
+    // 249 since the Windows preview's standard-preview routes were deleted (X2w).
+    expect(routes.length).toBeGreaterThanOrEqual(249);
     const find = (method, routePath) => routes.find((route) => route.method === method && route.path === routePath);
     expect(find('patch', '/api/system/supabase-connection')).toMatchObject({ readsBody: true, parsed: true });
     expect(find('post', '/api/question/:requestID/reply')).toMatchObject({ readsBody: true, parsed: true });

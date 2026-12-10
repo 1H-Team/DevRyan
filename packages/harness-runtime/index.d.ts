@@ -1,4 +1,3 @@
-import type {WindowsPrivateFileOwner} from './lib/windows-private-files.js';
 export * from './lib/session-mutations.js';
 export { createSessionMutationHost, sessionMutationWorkerEnabled } from './lib/session-mutation-host.js';
 export * from './lib/session-revert-coordinator.js';
@@ -180,8 +179,6 @@ export function withCrossProcessFileLock<T>(
     wait?: (milliseconds: number) => Promise<void>;
     randomToken?: () => string;
     isProcessAlive?: (pid: number) => boolean;
-    /** Constructor-owned, verified Windows SDK helper; never obtained from HTTP. */
-    windowsLauncher?: string;
     signal?: AbortSignal;
     fs?: unknown;
   },
@@ -469,7 +466,6 @@ export interface DiagnosticJournal {
 }
 
 export function createDiagnosticJournal(options: {
-  windowsOwner?:WindowsPrivateFileOwner;
   directory: string;
   sanitizer: DiagnosticSanitizer;
   runtime?: string;

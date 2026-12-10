@@ -38,7 +38,6 @@ export const GUARD_ALLOWANCES = Object.freeze([
   { kind: 'output', path: '.cache/typecheck', reason: 'tsBuildInfoFile of packages/ui and packages/web, scripts/typecheck-diagnostics.mjs' },
   { kind: 'output', path: '.cache/shared', reason: 'BUN_INSTALL_CACHE_DIR of QA profiles (scripts/qa/profile-preparation.mjs)' },
   { kind: 'output', path: '.cache/session-execution', reason: 'default output of scripts/build-session-execution.mjs' },
-  { kind: 'output', path: '.cache/windows-native', reason: 'Windows runtime candidate and reviewed executables (scripts/build-native-runtime.mjs, build-windows-*.mjs)' },
   { kind: 'output', path: '.cache/worktrees', reason: 'Git worktrees made by agents and tools; never scratch' },
   { kind: 'output', path: '.cache/sessions', reason: 'agent session notes (.cache/sessions/<date>-<task>/), written beside a run' },
   { kind: 'scratch-family', path: '.cache', reason: 'parent of the families; prepareScriptTestEnvironment creates it' },

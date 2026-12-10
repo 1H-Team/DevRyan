@@ -49,7 +49,6 @@
       "dist-bundle/startup-splash.mjs",
       "dist-bundle/main.mjs",
       "dist-bundle/desktop-update-install.mjs",
-      "dist-bundle/desktop-update-install-windows.mjs",
       "preload.mjs",
       "origin-policy.mjs",
       "browser-webview-policy.mjs",
@@ -98,34 +97,6 @@
     "artifactName": "${productName}-${version}-${arch}.${ext}",
     "afterPack": "./scripts/adhoc-sign-macos-app.mjs",
     "npmRebuild": false,
-    "win": {
-      "appId": "dev.devryan.desktop",
-      "target": [
-        "nsis"
-      ],
-      "artifactName": "DevRyan-${version}-win-${arch}.exe",
-      "signExecutable": false,
-      "extraResources": [
-        {
-          "from": "../web/runtime",
-          "to": "revert-runtime",
-          "filter": [
-            "win32-${arch}/native-bundle.json",
-            "win32-${arch}/DevRyan-*",
-            "!**/DevRyan-opencode*",
-            "!**/companion.json"
-          ]
-        }
-      ]
-    },
-    "nsis": {
-      "guid": "f8140f18-5574-54bc-8df6-bf218619bfba",
-      "oneClick": true,
-      "perMachine": false,
-      "allowElevation": false,
-      "runAfterFinish": false,
-      "artifactName": "DevRyan-${version}-win-${arch}.exe"
-    },
     "mac": {
       "category": "public.app-category.developer-tools",
       "icon": "resources/icons/icon.icns",

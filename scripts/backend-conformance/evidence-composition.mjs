@@ -12,14 +12,13 @@
 //   projectConfigRuntime         createProjectConfigRuntime({ fsPromises, path, projectsDirPath })
 //   harnessRuntime.paths         createHarnessPaths({ rootDir: DEVRYAN_DATA_DIR }) (createWebHarnessRuntime): the
 //                                evidence folder is <data root>/harness/evidence.
-//   evidenceRuntime              createWebEvidenceRuntime({ ...privatePersistence, evidenceDirectory, projectConfigRuntime,
+//   evidenceRuntime              createWebEvidenceRuntime({ evidenceDirectory, projectConfigRuntime,
 //                                getSessionActivity, journal, runtime, logger: console })
 //   harnessRuntime.initialize()  among other stores, evidenceRuntime.initialize(): the ledger loads its records,
 //                                reconciles those still capturing and prunes (git update-ref -d for a pruned record's
 //                                refs). The registrar is called only once it has settled.
 //
 // Declared differences, each a state of a server that has just started:
-//   privatePersistence           {} (no runtime bundle: createNativePrivatePersistence is not called), as on a web start.
 //   getSessionActivity           sessionRuntime.getSessionActivitySnapshot()[id] ?? null on a session runtime that has
 //                                seen no session yet: always null, so the reconcile keeps every capturing record
 //                                active ('unknown'); the idle settlement and the gap it may mark are never reached.
@@ -58,7 +57,6 @@ export function evidenceDependencies({ dataRoot }) {
   const DEVRYAN_DATA_DIR = dataRoot;
   const DEVRYAN_USER_CONFIG_ROOT = selectedRuntimeBundle?.descriptor.launch.webConfigDirectory ?? resolveDevRyanDataRoot({ env: {} });
   const DEVRYAN_PROJECTS_CONFIG_DIR = path.join(DEVRYAN_USER_CONFIG_ROOT, 'projects');
-  const privatePersistence = {};
   const paths = createHarnessPaths({ rootDir: DEVRYAN_DATA_DIR });
   const projectConfigRuntime = createProjectConfigRuntime({
     fsPromises,
@@ -67,7 +65,6 @@ export function evidenceDependencies({ dataRoot }) {
   });
   const sessionActivitySnapshot = {};
   const evidenceRuntime = createWebEvidenceRuntime({
-    ...privatePersistence,
     evidenceDirectory: paths.evidenceDir,
     projectConfigRuntime,
     getSessionActivity: (sessionID) => sessionActivitySnapshot[sessionID] ?? null,

@@ -83,7 +83,7 @@ test('every allowance names its writer and the prune list is derived from it', (
     assert.match(pattern.source, /^\^.*\$$/, `${pattern} is anchored at both ends`);
     assert.doesNotMatch(pattern.source, /^\^[^(]*\|/, `${pattern} has no top-level alternation that escapes an anchor`);
   }
-  assert.deepEqual(KEPT_CACHE_FAMILIES, ['typecheck', 'shared', 'session-execution', 'windows-native', 'worktrees', 'sessions']);
+  assert.deepEqual(KEPT_CACHE_FAMILIES, ['typecheck', 'shared', 'session-execution', 'worktrees', 'sessions']);
 });
 
 test('a new file outside .cache, an empty directory and a dot-named directory in a package folder each fail the gate', (t) => {

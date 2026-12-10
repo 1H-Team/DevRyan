@@ -404,7 +404,6 @@ const CLASSES = [
 // Registration call sites that are not part of the main server.
 const NOT_ON_MAIN_SERVER = [
   { file: 'lib/opencode/runtime-host/runtime-bundle-recovery.js', reason: 'separate loopback-only recovery server started instead of the main host' },
-  { file: 'lib/opencode/standard-preview/application.js', reason: 'separate standard-preview server, not the managed host' },
 ];
 
 // Main-server registrations this host never makes, with the reason.

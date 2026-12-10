@@ -187,7 +187,6 @@ export const RESTATED = [
  * other ten cases are RESTATED above, one scenario each.
  */
 export const NOT_RESTATED = [
-  { source: 'Windows persistence uses constructor owners, identity-bound quarantine and guarded deletion', why: 'Windows paths (owner objects, launcher locks): out of scope for the Unix port' },
   { source: 'replaces a user-owned file synchronously, keeping its mode and leaving no temporary file', why: 'writeFileAtomicSync is not part of the port' },
   { source: 'keeps the old bytes and removes its temporary file when the synchronous replace fails', why: 'writeFileAtomicSync is not part of the port' },
   { source: 'follows a symlink, even a dangling one, and keeps the link', why: 'writeFileAtomicSync is not part of the port' },

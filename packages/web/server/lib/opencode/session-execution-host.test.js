@@ -1860,17 +1860,6 @@ test('a failed settlement never replaces the finish failure', async () => {
     .rejects.toMatchObject({ code: 'native_permit_invalid' });
 });
 
-test('read-only execution receives only the host-owned Windows storage authority', async () => {
-  const native = await import('@devryan/harness-runtime/lib/session-execution.js');
-  const windowsOwner = { ensureDirectory: vi.fn(), createDirectory: vi.fn() };
-  const callerOwner = { ensureDirectory: vi.fn() };
-  native.startReadOnlySessionExecution.mockResolvedValue({ child: {}, result: Promise.resolve({ confined: true }) });
-  const { host } = fixture({ windowsOwner });
-  await host.startReadOnly({ command: '/fixture/command', windowsOwner: callerOwner });
-  expect(native.startReadOnlySessionExecution).toHaveBeenCalledWith(expect.objectContaining({ windowsOwner }));
-  expect(mocks.runtimeOptions.windowsOwner).toBe(windowsOwner);
-});
-
 test.each(['limited', 'unconfined', 'unterminated', 'user-abort', 'overflow'])('native bounded grep %s preserves complete records and authoritative termination', async outcome => {
   const native = await import('@devryan/harness-runtime/lib/session-execution.js');
   const client = createFakeClient(), controller = new AbortController();

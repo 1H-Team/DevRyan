@@ -134,7 +134,6 @@ export async function recoverAbandonedControlLeases({ launch, createRuntime = cr
  * abandoned. Process leases keep their termination-receipt rules. Never throws:
  * an unsettled lease left behind still fails the strict startup gate. */
 export async function recoverSelectedBundleLeasesAtStartup({ controlRoot, log = console, ...options }) {
-  if (process.platform === 'win32') return { status: 'skipped' };
   let result;
   try {
     const binding = readRuntimeBundleBinding({ DEVRYAN_RUNTIME_BUNDLE_ROOT: controlRoot }, { allowHeldInspection: true });

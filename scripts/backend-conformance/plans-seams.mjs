@@ -12,7 +12,7 @@ import { namedTexts } from './composition.mjs';
  * a change to any of them is composition drift of the plans group until this file is reviewed.
  */
 export const SEAM_PINS = Object.freeze([
-  Object.freeze({ file: 'application.js', declaration: 'harnessTaskContext', digest: '0152e41a4e7e59c2', reason: 'the task-context host and every option the server passes it (classified above)' }),
+  Object.freeze({ file: 'application.js', declaration: 'harnessTaskContext', digest: 'bebaa3017b2d4365', reason: 'the task-context host and every option the server passes it (classified above)' }),
   Object.freeze({ file: 'application.js', declaration: 'openCodeClientDeps', digest: '08b2d9b49196638f', reason: 'the clients\' deps (runtime identity, auth headers, projector, diagnostics, archive index, the native wrapper)' }),
   Object.freeze({ file: 'application.js', declaration: 'openCodeClient', digest: '9098e82e32c585df', reason: 'the public client from those deps' }),
   Object.freeze({ file: 'application.js', declaration: 'getOpenCodeAuthHeaders', digest: '1d0feed3a1f3f725', reason: 'the auth headers come from the native runtime with a bundle (a fixed harness value here)' }),

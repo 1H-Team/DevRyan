@@ -93,8 +93,7 @@ is visible there read-only. A read-only provider transport could therefore use
 the real path as its working directory on Linux, as macOS does, for a stable
 environment prompt and cached prefix; it keeps the private view because the
 Linux launcher is unverified (2026-09-24: Docker Desktop's 6.12 kernel predates
-Landlock ABI 9, and the companion ships only for darwin-arm64). Windows uses restricted tokens, private ACLs, an isolated desktop
-and an owned job object. Commands inherit only their explicit standard handles.
+Landlock ABI 9, and the companion ships only for darwin-arm64). Commands inherit only their explicit standard handles.
 The supervisor acknowledges completion after all descendants stop, including
 background children. Long-running unrelated executions keep their immutable
 bases; their eventual publication cannot resurrect reverted contributions.

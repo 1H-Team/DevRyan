@@ -16,7 +16,9 @@ test('the native runtime ships once, as the revert-runtime resource', () => {
   // reviewed-inputs are build inputs of that runtime (the ast-grep input alone is ~49 MB).
   assert.ok(build.files.includes('!node_modules/@devryan/web/runtime/reviewed-inputs{,/**}'));
   assert.equal(runtimeCopy(build.mac.extraResources)?.to, 'revert-runtime');
-  assert.equal(runtimeCopy(build.win.extraResources)?.to, 'revert-runtime');
+  // No Windows target is built (the Windows preview was deleted).
+  assert.equal(build.win, undefined);
+  assert.equal(build.nsis, undefined);
 });
 
 test('the web package stays unpacked without the runtime forcing it', () => {
@@ -30,8 +32,7 @@ test('the app ships no duplicate web build, source maps, tests, sources or Linux
   for (const pattern of ['!node_modules/@devryan/web/dist{,/**}', '!**/*.map', '!**/*.{test,spec}.*', '!**/__tests__{,/**}', '!**/*.{ts,tsx,mts,cts}']) {
     assert.ok(build.files.includes(pattern), pattern);
   }
-  // Native modules load their compiled .node; no Linux app is built. Windows prebuilds
-  // stay for the Windows preview package.
+  // Native modules load their compiled .node; no Linux or Windows app is built.
   for (const pattern of ['!**/*.{c,cc,cpp,h,hpp}', '!**/build/Release/obj{,/**}', '!**/prebuilds/linux-*{,/**}',
     // Rust sources never ship; the ledger core runs as its built WebAssembly module.
     '!**/*.rs', '!**/{Cargo.toml,Cargo.lock,rust-toolchain,rust-toolchain.toml}', '!node_modules/@devryan/harness-runtime/native/ledger-core{,/**}',
@@ -41,7 +42,6 @@ test('the app ships no duplicate web build, source maps, tests, sources or Linux
   // A platform `files` list makes electron-builder prepend `**/*`, which packs this
   // whole package directory (tests, scripts, a second web-dist) into app.asar.
   assert.equal(build.mac.files, undefined);
-  assert.equal(build.win.files, undefined);
   assert.ok(build.extraResources.some((resource) => resource.from === 'resources/web-dist' && resource.to === 'web-dist'));
 });
 
@@ -92,8 +92,8 @@ test('packages omit vendored OpenAPI documents and captured test vectors but kee
 });
 
 test('each package ships only its own platform and arch natives', () => {
-  // `${os}` and `${arch}` are the target's, so the Windows preview keeps its
-  // prebuilds and x64 Mac builds keep theirs; a platform `files` list is not used.
+  // `${os}` and `${arch}` are the target's, so x64 Mac builds keep their prebuilds
+  // (the `win` case keeps the patterns exact for any target); a platform `files` list is not used.
   assert.deepEqual(packedFor('mac', 'arm64'), [
     'node_modules/@cursor/sdk-darwin-arm64/bin/rg',
     'node_modules/@ff-labs/fff-bin-darwin-arm64/fff',

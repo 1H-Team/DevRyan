@@ -6,8 +6,6 @@ export const RELEASE_VERSION_PATTERN = /^\d+\.\d+\.\d+$/;
 
 const ASSETS = Object.freeze({
   'macos-arm64': (version) => `DevRyan-${version}-arm64.dmg`,
-  'win-x64': (version) => `DevRyan-${version}-win-x64.exe`,
-  'win-arm64': (version) => `DevRyan-${version}-win-arm64.exe`,
   web: (version) => `DevRyan-web-${version}.tgz`,
 });
 

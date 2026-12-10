@@ -1,4 +1,3 @@
-import {isWindowsPrivateControlName} from '../../../../../harness-runtime/lib/windows-private-files.js';
 import fs from 'node:fs/promises';
 import path from 'node:path';
 import { readBundleRecoveryEnvelope } from './bundle-owned-continuations.js';
@@ -6,7 +5,7 @@ import { git } from '../../../../../harness-runtime/lib/session-changes-git.js';
 import { openChangeStore, changeKey } from '../../../../../harness-runtime/lib/session-changes-store.js';
 import { isRebootRecoveredLease } from '../../../../../harness-runtime/lib/session-reboot-recovery.js';
 import { isTerminalManagedTaskStatus, validateManagedTaskRecord } from '../../../../../orchestration-runtime/contract.js';
-import { bundleFailure, containsPath, isRecord, readBundleJSON as readBundleJSONOwned, saveBundleJSON as saveBundleJSONOwned, sha256, canonicalJSON } from './bundle-migration-inventory.js';
+import { bundleFailure, containsPath, isRecord, readBundleJSON, saveBundleJSON, sha256, canonicalJSON } from './bundle-migration-inventory.js';
 import { readBundleNativeJobProofs } from './bundle-native-job-proofs.js';
 
 export const PER_FILE_RECORD=/^(?:files|revisions|runs|bases)\//;
@@ -141,12 +140,8 @@ const registeredIdentityDirectories=async(readJSON,webDataDirectory,sourceWebDat
 };
 /** Reads/reconciles the existing stores; it never creates an execution ledger. */
 export async function inspectBundleHarness(webDataDirectory,{projectMap=[],relocate=false,checkpointID='checkpoint',sessionIDs,messageIDs,
-  sourceWebDataDirectory=webDataDirectory,preservedRefs,verifiedContinuations=[],nativeUsers=[],verifiedCancellations=[],archivedSessionIDs=[],windowsOwner,windowsLedgerOwner,gitRunner,nativeFiles,runWindowsInspection,storeOptions={}}={}) {
-  const windows=process.platform==='win32'||windowsOwner!==undefined||nativeFiles!==undefined;
-  const documentOptions={windowsOwner:windowsLedgerOwner??windowsOwner};
-  const readBundleJSON=nativeFiles?.readJSON??(file=>readBundleJSONOwned(file,documentOptions)),saveBundleJSON=nativeFiles?.saveJSON??((file,value)=>saveBundleJSONOwned(file,value,documentOptions));
+  sourceWebDataDirectory=webDataDirectory,preservedRefs,verifiedContinuations=[],nativeUsers=[],verifiedCancellations=[],archivedSessionIDs=[],gitRunner,storeOptions={}}={}) {
   const runGit=gitRunner?.git??git;
-  if(windows&&!nativeFiles&&typeof windowsOwner?.tree!=='function')throw bundleFailure('private_windows_storage_authority_unavailable');
   const collected = {sessions:new Set(),messages:new Set(),messageScopes:new Map(),messageSources:new Map(),sessionSources:new Map(),at:null}, refs = [];
   // Refuse only in-flight or foreign state. A defect in a terminal record or a
   // stray entry is a finding: identifiers only, reported by the caller. Moving
@@ -160,19 +155,14 @@ export async function inspectBundleHarness(webDataDirectory,{projectMap=[],reloc
   };
   const removed={sessions:new Set(),messages:new Set()}, verifiedFiles=new Set(),shellPins=[],tombstones=[];
   const storage = path.join(webDataDirectory,'harness','session-mutations');
-  const storesToInspect=(await entries(storage)).filter(entry=>!windows||!isWindowsPrivateControlName(entry.name));
-  if(windows&&!gitRunner&&storesToInspect.length){
-   if(typeof runWindowsInspection!=='function')throw bundleFailure('private_windows_git_relocation_unavailable');
-   return runWindowsInspection({projectMap,relocate,checkpointID,sessionIDs,messageIDs,sourceWebDataDirectory,preservedRefs,verifiedContinuations,nativeUsers,verifiedCancellations,archivedSessionIDs});
-  }
+  const storesToInspect=await entries(storage);
   let registered;
   const getRegistered=()=>registered??=registeredIdentityDirectories(readBundleJSON,webDataDirectory,sourceWebDataDirectory,projectMap);
   for (const entry of storesToInspect) {
     if (!entry.isDirectory() || !/^[a-f0-9]{64}$/.test(entry.name)) { finding('bundle_harness_layout_invalid','session-mutations',entry.name); continue; }
-    if(windows&&relocate&&!nativeFiles)throw bundleFailure('private_windows_git_relocation_unavailable');
     const root = path.join(storage,entry.name), gitDirectory = path.join(root,'git');
     const before = (await runGit(root,['--git-dir',gitDirectory,'for-each-ref','--format=%(refname) %(objectname)'])).toString().trim().split('\n').filter(Boolean);
-    const db = await openChangeStore(root,gitDirectory,{...storeOptions,gitRunner,...nativeFiles?{syncObjects:nativeFiles.deferObjectDurability}:{}});
+    const db = await openChangeStore(root,gitDirectory,{...storeOptions,gitRunner});
     if (!db.exists || await db.get('materialization.json')) throw bundleFailure('bundle_materialization_pending');
     const meta = await db.get('meta.json');
     if (!meta || meta.version !== 1 || changeKey(meta.directory) !== entry.name) throw bundleFailure('bundle_harness_layout_invalid');
@@ -192,7 +182,7 @@ export async function inspectBundleHarness(webDataDirectory,{projectMap=[],reloc
     const stores = [{store:db,ref:'refs/devryan/state'}];
     if (relocate) for (const ref of before) {
       const name = ref.split(' ')[0];
-      if (/^refs\/devryan\/leases\/[a-f0-9-]{36}$/.test(name)) stores.push({store:await openChangeStore(root,gitDirectory,{...storeOptions,ref:name,gitRunner,...nativeFiles?{syncObjects:nativeFiles.deferObjectDurability}:{}}),ref:name});
+      if (/^refs\/devryan\/leases\/[a-f0-9-]{36}$/.test(name)) stores.push({store:await openChangeStore(root,gitDirectory,{...storeOptions,ref:name,gitRunner}),ref:name});
     }
     for (const {store,ref} of stores) {
       // Native history may clip reverted turns when a later user turn commits.
@@ -384,7 +374,7 @@ export async function inspectBundleHarness(webDataDirectory,{projectMap=[],reloc
       if (targetRoot !== root) {
         try { await fs.lstat(targetRoot); throw bundleFailure('bundle_harness_relocation_conflict'); }
         catch (error) { if (error.code !== 'ENOENT') throw error; }
-        if(nativeFiles)await nativeFiles.renameDirectory(root,targetRoot);else if(windows)await windowsOwner.renameTree(root,targetRoot,await windowsOwner.tree(root));else await fs.rename(root,targetRoot);
+        await fs.rename(root,targetRoot);
       }
     }
   }
@@ -396,11 +386,10 @@ export async function inspectBundleHarness(webDataDirectory,{projectMap=[],reloc
     if (oid!==expected.oid) throw bundleFailure('bundle_harness_reference_lost');
   }
   for (const directory of ['provider-recovery','provider-stream','context']) for (const entry of await entries(path.join(webDataDirectory,'harness',directory))) {
-    if(windows&&isWindowsPrivateControlName(entry.name))continue;
     if (!entry.isFile() || !entry.name.endsWith('.json')) continue;
     const file = path.join(webDataDirectory,'harness',directory,entry.name);
     const exception=!relocate && directory==='provider-recovery' ? verifiedContinuations.filter(proof=>proof.file===file) : [];
-    const loaded=exception.length ? await readBundleRecoveryEnvelope(file,{windowsOwner:nativeFiles?{read:async file=>({bytes:await nativeFiles.readEnvelope(file)})}:windowsOwner}) : undefined;
+    const loaded=exception.length ? await readBundleRecoveryEnvelope(file) : undefined;
     if (exception.length) {
       if (exception.some(proof=>loaded.sha256!==proof.fileSha256) || verifiedFiles.has(file)) throw bundleFailure('bundle_message_reference_lost');
       verifiedFiles.add(file);
@@ -419,11 +408,11 @@ export async function inspectBundleHarness(webDataDirectory,{projectMap=[],reloc
           .find(row => entry.name === `task_${sha256(`${record.sessionID}:${row.sourceDirectory}`)}.json`);
         if (!sourceScope) throw bundleFailure('bundle_context_scope_unknown');
         const targetFile = path.join(path.dirname(file),`task_${sha256(`${record.sessionID}:${sourceScope.targetDirectory}`)}.json`);
-        const previous=windows&&!nativeFiles?await windowsOwner.read(file):undefined;await saveBundleJSON(targetFile,next); if (targetFile !== file){if(nativeFiles)await nativeFiles.deleteFile(file);else if(windows)await windowsOwner.delete(file,{expected:previous});else await fs.rm(file);}
+        await saveBundleJSON(targetFile,next); if (targetFile !== file)await fs.rm(file);
       } else await saveBundleJSON(file,next);
     }
   }
-  for(const pin of shellPins){try{const current=await openChangeStore(pin.root,pin.gitDirectory,{...storeOptions,ref:pin.ref,gitRunner,...nativeFiles?{syncObjects:nativeFiles.deferObjectDurability}:{}}),record=await current.get(pin.key),session=await current.get(pin.sessionKey);
+  for(const pin of shellPins){try{const current=await openChangeStore(pin.root,pin.gitDirectory,{...storeOptions,ref:pin.ref,gitRunner}),record=await current.get(pin.key),session=await current.get(pin.sessionKey);
     if(!record||!session||sha256(canonicalJSON(record))!==pin.recordHash||sha256(canonicalJSON(session))!==pin.sessionHash
       ||sha256(canonicalJSON(await readBundleJSON(pin.file)))!==pin.receiptHash)throw bundleFailure('migration_pending_input_unsupported');
   }catch{throw bundleFailure('migration_pending_input_unsupported');}}
@@ -476,7 +465,6 @@ export async function inspectBundleHarness(webDataDirectory,{projectMap=[],reloc
     if (relocate) await saveBundleJSON(file,await relocateLedgerDocument(document));
   }
   for (const entry of await entries(path.join(webDataDirectory,'harness','evidence','records'))) {
-    if(windows&&isWindowsPrivateControlName(entry.name))continue;
     if (!entry.isFile() || !entry.name.endsWith('.json')) { finding('bundle_evidence_layout_invalid','evidence',entry.name); continue; }
     const file=path.join(webDataDirectory,'harness','evidence','records',entry.name),record=await readBundleJSON(file);
     if (!isRecord(record) || !['complete','gap'].includes(record.status)) finding('bundle_evidence_unsettled','evidence',entry.name);

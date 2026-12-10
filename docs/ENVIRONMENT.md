@@ -65,8 +65,7 @@ tests, `scripts/` or build configuration read are in [Not covered](#not-covered)
 | `DEVRYAN_RUNTIME` | `application.js`, `packages/cursor-sdk-runtime/index.js` | Runtime label reported to subsystems and in health and analytics payloads; `desktop` also turns desktop notifications on and API compression off. Electron sets `desktop` for its in-process server; Electron's SSH manager (`packages/electron/ssh-managed-probe.mjs`) sets `ssh-remote` for the DevRyan it starts on a remote host. | `web` · `web`, `desktop`, `ssh-remote` | internal handoff |
 | `DEVRYAN_DESKTOP_NOTIFY` | `application.js` | Enables native desktop notifications. Electron sets it to `true`. | off (on with `DEVRYAN_RUNTIME=desktop`) · `true` | setting |
 | `DEVRYAN_DIST_DIR` | `lib/opencode/static-routes-runtime.js` | Directory of the built web UI the server serves. Electron sets it. | `dist` beside the server code (`resolveDistPath`) · path | path override |
-| `DEVRYAN_RUNTIME_MODE` | `packages/web/server/index.js`, `packages/electron/windows-preview.mjs` | `standard-preview` loads the Windows standard-preview application; any value other than `native` or unset is refused (`runtime_mode_invalid`). Electron accepts `standard-preview` only in the packaged Windows preview app and sets it for that server. | native · `native`, `standard-preview` | internal handoff |
-| `DEVRYAN_STANDARD_OPENCODE_BINARY` | `lib/opencode/standard-preview/application.js` | OpenCode executable of the Windows standard preview; set by `packages/electron/windows-preview.mjs`. | unset · path | internal handoff |
+| `DEVRYAN_RUNTIME_MODE` | `packages/web/server/index.js` | Any value other than `native` or unset is refused (`runtime_mode_invalid`). | native · `native` | internal handoff |
 | `DEVRYAN_BUN_EXECUTABLE` | `lib/agent-browser/install.js` | Bun used to install agent-browser, tried after the explicit option and before `BUN_EXECUTABLE` and `BUN_INSTALL`; a relative path is ignored. | unset · absolute path | path override |
 | `DEVRYAN_XAI_TOOLS_SESSION_FREEZE` | `lib/opencode/routes.js` | Keeps an xAI session's reduced tool overrides fixed after first use so the cached prompt prefix does not change mid-session. | on · `0` turns off | kill switch |
 | `DEVRYAN_DUPLICATE_IDENTITY` | `lib/opencode/harness-duplicate-qualification.js` | `binary` makes duplicate-output qualification pin the exact runtime binary hash instead of the build identity. | build identity · `binary` | setting |
@@ -136,13 +135,10 @@ Set by DevRyan in the environment of a process it launches; not user settings.
 | Variable | Set by | Read by | Purpose |
 | --- | --- | --- | --- |
 | `DEVRYAN_EXECUTION_WORKER` | `packages/harness-runtime/lib/session-execution.js`, `runtime-host/native-process.js` (supervised controller) | `packages/cursor-sdk-runtime/node-worker.mjs`, `default-config/plugins/devryan-browser.mjs`, the shell transform in `runtime-host/reviewed-browser-transform.js` | `1` marks a confined worker. |
-| `DEVRYAN_EXECUTION_CWD` | `session-execution.js`, `runtime-host/native-process.js` | `packages/harness-runtime/native/session-execution.c`, `session-execution-windows.c` | Logical working directory inside the view. |
+| `DEVRYAN_EXECUTION_CWD` | `session-execution.js`, `runtime-host/native-process.js` | `packages/harness-runtime/native/session-execution.c` | Logical working directory inside the view. |
 | `DEVRYAN_EXECUTION_CACHE` | `session-execution.js` | the native launchers, `devryan-browser.mjs` | Auxiliary cache directory the launcher grants. |
-| `DEVRYAN_EXECUTION_CANCEL_EVENT` | `session-execution.js` | `session-execution-windows.c`; `session-execution.js` passes it to the launcher's `--cancel` | Name of the Windows cancellation event. |
 | `DEVRYAN_EXECUTION_READ_ONLY` | `session-execution.js` | `session-execution.c` | `1` also unshares the network namespace on Linux. |
 | `DEVRYAN_EXECUTION_BROWSER_SCOPE` | nothing in shipped code | `devryan-browser.mjs` | Browser lease scope of a confined worker; the plugin fails closed without it. |
-| `DEVRYAN_NATIVE_IMPORT_OPERATION`, `DEVRYAN_NATIVE_IMPORT_ROOT`, `DEVRYAN_NATIVE_IMPORT_ROOT_EXCLUSIONS`, `DEVRYAN_NATIVE_IMPORT_MUTATING` | the Windows native import launcher (`session-execution-windows.c`, `native_import_environment`) | `runtime-host/native-migration-files.js` | Windows only (the reader refuses other platforms). Must equal the import being proved, or the migration child is refused (`native_migration_owner_unverified`). |
-| `DEVRYAN_NATIVE_IMPORT_ENVIRONMENT_ROOT` | `session-execution-windows.c` (`native_import_environment`) | nothing reads it back | Windows only. Private root of the migration child's environment; its `HOME`, `TEMP`/`TMP`, `USERPROFILE` and `XDG_*` directories are created below it. |
 | `DEVRYAN_NATIVE_SHELL_TICKET` | `runtime-host/execution-routing.ts` | `runtime-host/execution-routing.ts` | One-use ticket the native shell tool puts in a command's environment so the spawner can match the spawn to the permitted command; it is removed before the command runs and a spawn without a matching ticket is refused (`native_spawn_ownership_required`). |
 | `DEVRYAN_OPENCODE_ARTIFACT` | `packages/web/server/application.js` (execution readiness environment) | `application.js` | Path of the native controller artifact, used as the runtime binary for duplicate-output qualification. |
 | `DEVRYAN_SSH_ASKPASS_VALUE` | `packages/electron/ssh-manager.mjs` | the askpass script `ssh-manager.mjs` writes for the SSH master connection | The saved SSH password, passed only to the `ssh` process when one is configured; the script prints it for a password or passphrase prompt. Credential. |
@@ -173,21 +169,10 @@ The CLI also reads `DEVRYAN_HOST` (the host it connects to; `0.0.0.0` means
 | Variable | Reader (`packages/electron/`) | What it does | Default · values | Kind |
 | --- | --- | --- | --- | --- |
 | `DEVRYAN_SERVER_URL` | `main.mjs` | Opens this DevRyan server instead of the local one or the saved default host (not during runtime-bundle recovery), and allows it as a content origin. | unset · URL | host override |
-| `DEVRYAN_PREVIEW_SMOKE_ROOT`, `DEVRYAN_PREVIEW_SMOKE_RECEIPT`, `DEVRYAN_PREVIEW_SMOKE_PHASE`, `DEVRYAN_PREVIEW_SMOKE_USER_DATA` | `windows-preview.mjs`, `windows-preview-smoke.mjs`, `main.mjs` | Fixture root, receipt path, phase and user-data override of the packaged Windows preview smoke; honoured only with `--devryan-preview-smoke` in a packaged Windows preview. | unset · absolute paths, phase name | QA hook |
 
 Electron main sets `DEVRYAN_HOST`, `DEVRYAN_DIST_DIR`, `DEVRYAN_RUNTIME`,
 `DEVRYAN_DESKTOP_NOTIFY`, `DEVRYAN_SKIP_API_COMPRESSION` and
 `DEVRYAN_ALLOW_UNAUTHENTICATED_LAN` for the in-process server before importing it.
-
-Before it starts the Windows standard-preview server, `windows-preview.mjs` removes
-these inherited names (and the `OPENCHAMBER_*` alias of each DevRyan one) from its
-environment: `DEVRYAN_RUNTIME_BUNDLE_ROOT`, `DEVRYAN_ELECTRON_USER_DATA_DIR`,
-`DEVRYAN_ELECTRON_DEV`, `DEVRYAN_SKIP_OPENCODE_START`, and OpenCode's own
-`OPENCODE_BINARY`, `OPENCODE_PATH`, `OPENCODE_CONFIG`, `OPENCODE_CONFIG_CONTENT`,
-`OPENCODE_CONFIG_DIR`, `OPENCODE_PORT`, `OPENCODE_SERVER_URL`,
-`OPENCODE_SERVER_USERNAME`, `OPENCODE_SERVER_PASSWORD` and `OPENCODE_SKIP_START`,
-so that no installed bundle, development redirect, external OpenCode endpoint or
-credential reaches the preview.
 
 ## Built-in agent configuration
 

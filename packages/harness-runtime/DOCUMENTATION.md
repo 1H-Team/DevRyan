@@ -58,7 +58,7 @@ release token still matches. Project configuration uses this primitive to
 serialize scheduler claims and ordinary mutations across web/Electron server
 processes.
 The legacy malformed-lock threshold remains 30 seconds; existing lock records
-keep their format. Windows continues to use its execution-host owner.
+keep their format.
 
 `writeFileAtomicSync` is the synchronous replace for user-owned files that
 another process watches (the web server's OpenCode config, agent and command
@@ -560,7 +560,7 @@ profile when they stay inside the project and outside the ledger storage.
 Dependencies (`node_modules`, `.venv`, `__pycache__`, `vendor`, virtualenvs),
 hidden folders other than known output locations (so `.husky/_`, `.opencode/`
 and `.claude/` stay read-only), and anything resolving elsewhere stay
-read-only; Linux and Windows keep every input read-only
+read-only; Linux keeps every input read-only
 (`DEVRYAN_IGNORED_WRITE_THROUGH=0` restores that on macOS).
 The supported place for a call's evidence is `$DEVRYAN_ARTIFACT_DIR`. On
 macOS, preparation creates a missing `.artifacts/` when Git ignores it, so it
@@ -589,8 +589,7 @@ Linux launcher creates a private network namespace before its acknowledgement.
 On Linux the original snapshot remains visible as its logical working directory
 under the read-only host mount/profile; on macOS a lease reserved with
 `preparation: 'read-only'` has no snapshot and runs from the live project
-directory under the same read-only profile. Windows refuses this mode because its current
-LPAC policy lacks equivalent read-only workspace and isolated-network grants.
+directory under the same read-only profile.
 An ignored folder a call creates in its view is published like any other output.
 A `node_modules` input links instead to a
 host-owned overlay under the ledger's `module-overlays/`: one link per project
@@ -683,7 +682,7 @@ Ledger stores read objects through one long-lived `git cat-file --batch`
 of a process per read, and read the state ref's loose file directly, asking
 Git only when it is absent or unexpected. Idle readers exit after 15 seconds
 and never keep the host alive; a dead or stuck reader fails its pending reads
-and the next read starts a new one. Windows and constructor-owned Git runners
+and the next read starts a new one. Constructor-owned Git runners
 keep one process per read. Owner-locked state commits keep the ledger's Git
 index (`state.metadata-index`) between commits instead of rebuilding it from
 the whole tree; it is trusted only while its sibling `.tree` record names the
@@ -758,8 +757,7 @@ adopts the most recent one another session of the same project parked (parallel
 calls in one session and a primary session's first calls copied the whole
 project otherwise: 7 of 36 preparations in the 2026-10-24 replay); adoption
 checks every file against the adopting lease's snapshot either way. Kill switch:
-`DEVRYAN_VIEW_SHARED_STANDBY=0`. Windows views
-carry owner-created ACLs and are still rebuilt per lease. A later single-file
+`DEVRYAN_VIEW_SHARED_STANDBY=0`. A later single-file
 edit (prepare, publish, cleanup; p50 of 12 on an idle machine) went from
 0.98 s to 0.71 s on 2,000 files, 2.1 s to 1.1 s on 6,000 and 5.4 s to 2.0 s on
 12,000, where `view_files` fell from 2,050 ms to 74 ms (plus 81 ms
