@@ -4,30 +4,34 @@ The `devryan` command-line tool (`packages/web/bin/cli.js`, its `openchamber` al
 the way `rust-anything` 5.0.1 ports a whole CLI: its behaviour recorded from the outside, a Rust front
 door that owns the entry point and hands every command it does not answer to the original, and the
 commands that need no process, port or network moved into one unit crate, proven by replay. Nothing in the product calls, builds, ships
-or installs any of it; the released CLI is `cli.js`, unchanged. No unit is lifted, enabled or packaged.
+or installs any of it; the released CLI is `cli.js`, unchanged.
 
 | Folder | What |
 | --- | --- |
 | `app-cases/` | 232 recorded cases (`<case>.toml` with the arguments and exit code, `.stdout`, `.stderr`; `<case>.in/` is the working folder of a case with fixture state), `rust-anything.json` (how they were recorded) |
-| `app/` | The front door (`app front-door`), binary `devryan`: a clap router, `src/original.rs` runs the original for anything not answered, `src/units/cli_pure.rs` is the glue to the unit |
-| `cli-pure/` | The unit: `src/port.rs` (parseArgs and the pure commands), `src/state.rs` (status, logs and tunnel profile, which read the data root; a strict `JSON.parse`; clack's output), `texts/` (help, tunnel help and the three completion scripts, the original's bytes) |
 | `run.sh`, `allowed.txt`, `inputs.jsonl`, `gen-inputs.mjs`, `free-pids.txt` | How the original is run: only the vectors `gen-inputs.mjs` lists, under `scripts/test-isolation-guard.mjs`; `gen-inputs.mjs` also holds the fixtures and the pids they use |
 | `seed.sh` | Inside the guard: copies a case's `./home` into the private home (`*.b64` decoded, `home.modes` applied), then runs the command; refuses any HOME that is not a private test home |
 | `replay-build.sh` | The `--build` of every front-door replay: guard, then `seed.sh`, then the binary |
-| `setup-scratch.sh` | Lays out the scratch repository the tool works in (`<tmp>/ra-cli-repo/rust/...`) |
+| `setup-scratch.sh` | Lays out the scratch repository the tool works in (`<tmp>/ra-cli-repo/rust/app-cases`) |
 
-Both crates are standalone (`[workspace]` of their own) and are not members of `packages/native`'s
-workspace. How to record and replay safely: `scripts/rust-anything/README.md`, "The devryan CLI".
+The Rust is no longer here: since X7a (2026-12-10) the front door and what was the `cli-pure` unit
+are one crate of `packages/native`'s workspace, `packages/native/crates/cli` (`devryan-cli`, binary
+`devryan`; see `packages/native/DOCUMENTATION.md`). The front door has no router and no switch:
+every argument vector goes to the library, and what it does not answer runs the original through
+this folder's `run.sh`. This folder keeps the recording and how to replay it
+(`scripts/rust-anything/README.md`, "The devryan CLI"). `app-cases/.gitignore` re-includes the pid
+records and log files the repository-wide ignore rules would drop; until X7a they had been dropped,
+so the replay had not reached the pid and log paths.
 
 ## Numbers
 
 | Replay (build under the guard) | Passed | Fallback |
 | --- | ---: | ---: |
-| The original (`app replay`) | 232/232 | - |
-| Front door, unit switched off (`RUST_ANYTHING_UNIT_CLI_PURE=original`) | 232/232 | 100.0% (232/232) |
-| Front door with `cli-pure` wired | 232/232 | 5.6% (13/232) |
+| The original (`app replay`, fixtures restored) | 232/232 | - |
+| `devryan-cli` (`packages/native/crates/cli`), X7a | 232/232 | 0.0% (0/232) |
 
-219 cases are answered in Rust, 13 by the original (before fixtures: 163 cases, 133 in Rust, 18.4%
+Every case is answered in Rust (before X7a: 219 in Rust and 13 documented as falling back, of which the
+replay saw only 8 because the pid fixtures were not tracked; before fixtures: 163 cases, 18.4%
 fallback). Every case ran twice when recorded; none was unstable. Normalized: the guard's own line
 after a non-zero exit (`[run-root] test-isolation failed; ... keep <tmp>/devryan-test/run-XXXXXX.`) and
 the private home in the profile permission warning (`runroot`), the `crypto.randomUUID()` ids
@@ -59,8 +63,7 @@ sets file modes):
 
 ## Commands
 
-State: **in Rust** (answered by `cli-pure`), **falls back** (recorded; the original answers through the
-front door), **not recorded** (never run, not even under the guard, for the reason given).
+State: **in Rust** (answered by `devryan-cli`), **not recorded** (never run, not even under the guard, for the reason given).
 
 | Command / flags | What it does | State | Cases | Why |
 | --- | --- | --- | ---: | --- |
@@ -74,11 +77,11 @@ front door), **not recorded** (never run, not even under the guard, for the reas
 | `tunnel completion [bash\|zsh\|fish\|<other>]` | Completion script or error | in Rust | 10 | Pure text |
 | `runtime ...` refused by its checks (`bundle_command_invalid`, `bundle_selection_revision_conflict`) | Error code, exit 2 | in Rust | 12 | Validation before the bundle owner is reached |
 | `status` (`--json`, `-q`, `--plain`) with no pid to check and no desktop port | "stopped" | in Rust | 14 | Reads `run/` and `settings.json`; creates `run/` (0700) and removes records with a non-positive pid, as the original does |
-| `status` with a record holding a positive pid, a record that is not a plain file, or a desktop port | Checks the instance | falls back | 3 | `process.kill(pid, 0)`, then an HTTP probe of the port and `ps`; the desktop port is probed over HTTP |
+| `status` with records holding positive pids, a record that is not a plain file, or a desktop port | `kill(pid, 0)`, then `GET /api/system/info` on the record port and `ps`; the desktop port probed the same way; failed records removed | in Rust | 3 | `discovery.rs`, `http.rs`; recorded only with free pids (the probes never run) |
 | `logs` (`--json`, `--no-follow`, `--all`, `--port`, `--lines`, `-q`) with no pid to check | "No running DevRyan instance found[ on port N]." | in Rust | 13 | As `status`; no log is read on this path |
-| `logs` with a positive pid | Checks the instance, then tails its log | falls back | 2 | Signal, probe, `ps`; following a log is the original's |
+| `logs` with a positive pid | Checks the instance, then tails and follows its log | in Rust | 2 | Recorded only with free pids; tail, follow and the probes are unit-tested |
 | `tunnel profile`, `list`, `show`, `remove` of a missing name, errors | Saved managed-remote profiles | in Rust | 44 | Reads the store (permission warning from `stat`), and the legacy file only to see that it has nothing to migrate |
-| `tunnel profile` when the store would be rewritten (version not 2, `null`), migrated from the legacy file, or a `--json` profile has a made-up id or time; `remove` of an existing profile | | falls back | 8 | Writes the store, or prints `crypto.randomUUID()`/`Date.now()` values |
+| `tunnel profile` when the store is rewritten (version not 2, `null`), migrated from the legacy file, with made-up ids or times, or `remove` of an existing profile | Writes the store (and the legacy file) atomically, mode 600 | in Rust | 8 | `profiles.rs`; `crypto.randomUUID()` and `Date.now()` from `System` |
 | Object-prototype names as commands (`toString`, `constructor`, `valueOf`, `hasOwnProperty`, `isPrototypeOf`, `propertyIsEnumerable`, `toLocaleString`, `__lookupGetter__`, `__lookupSetter__`, `__defineGetter__`, `__defineSetter__`, `__proto__`) | `commands[command](options)`: exit 0 silently, `Object.prototype.__defineGetter__: Expecting function`, or `commands[command] is not a function` | in Rust | 15 | No I/O |
 | `serve` (and no command at all, an empty first word, any port-only vector such as `--port 8080` or `--port ' 80 '`) | Starts the server (daemon by default) | not recorded | - | Starts a server, writes pid files, opens a port |
 | `stop`, `restart` | Signal and restart instances | not recorded | - | Sends signals |
@@ -88,12 +91,12 @@ front door), **not recorded** (never run, not even under the guard, for the reas
 | `tunnel profile add` | Saves a profile with a token | not recorded | - | Writes a credential |
 | `runtime bundle resume --expected-revision <N>` (valid) | Resumes a retained runtime bundle | not recorded | - | Changes runtime bundle state |
 
-Through the front door every "not recorded" command falls back to the original as well (the unit
+Through the front door every "not recorded" command runs the original through `run.sh` (the library
 returns no answer for it), but no case exercises it.
 
-## What the unit answers, exactly
+## What the library answers, exactly
 
-`cli_pure::answer(args, context)` mirrors `parseArgs` in full and `main()` up to the command dispatch.
+`devryan_cli::answer(args, context)` mirrors `parseArgs` in full and `main()` up to the command dispatch.
 It returns no answer (the original runs) when:
 
 - the arguments are not UTF-8, or package.json's version cannot be read (version only);
@@ -106,7 +109,8 @@ It returns no answer (the original runs) when:
 - clack output would be coloured (stdout is a terminal, or `FORCE_COLOR` is set); `TERM=linux` gets
   clack's ASCII symbols;
 - for `status`, `logs` and `tunnel profile`: the data root is not surely `<HOME>/.config/devryan`
-  (an explicit data root, a legacy `~/.config/openchamber`, a HOME that is not normalized), or the
-  files hold what the rows above send to the original. Every check is made before anything is
-  removed or printed;
+  (an explicit data root, a legacy `~/.config/openchamber`, a HOME that is not normalized), the data
+  root or its `run` is not a folder, a profile file holds a string with a lone surrogate, a read JSON
+  file nests deeper than 256 levels, or (`logs` in quiet mode, and `tunnel profile` when it may write)
+  an error could need clack frames. Every check is made before anything is removed or written;
 - the command is not one of the paths above.

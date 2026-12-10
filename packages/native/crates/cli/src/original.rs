@@ -5,7 +5,9 @@ use std::process::{Command, ExitCode, ExitStatus};
 
 const ROOT: &str = match option_env!("RUST_ANYTHING_REPO") {
     Some(root) => root,
-    None => concat!(env!("CARGO_MANIFEST_DIR"), "/../.."),
+    // The recording's runner: packages/native/ported/cli/run.sh (the original under the test
+    // isolation guard). Until X4 nothing else runs the original.
+    None => concat!(env!("CARGO_MANIFEST_DIR"), "/../../ported/cli"),
 };
 const RUN: &[&str] = &["./run.sh"];
 const FALLBACK_LOG: &str = "RUST_ANYTHING_FALLBACK_LOG";
@@ -51,11 +53,7 @@ fn resolve(word: &str) -> OsString {
 
 fn log() -> Option<std::fs::File> {
     let path = std::env::var_os(FALLBACK_LOG)?;
-    std::fs::OpenOptions::new()
-        .create(true)
-        .append(true)
-        .open(path)
-        .ok()
+    std::fs::OpenOptions::new().create(true).append(true).open(path).ok()
 }
 
 /// Tells `rust-anything app replay` this build counts its fallbacks, even when it makes none.
@@ -78,10 +76,7 @@ pub fn run_with_stdin(args: &[OsString], input: &[u8]) -> ExitCode {
 
 fn run_with(args: &[OsString], input: Option<&[u8]>) -> ExitCode {
     if let Some(mut file) = log() {
-        let line: Vec<String> = args
-            .iter()
-            .map(|a| a.to_string_lossy().into_owned())
-            .collect();
+        let line: Vec<String> = args.iter().map(|a| a.to_string_lossy().into_owned()).collect();
         let _ = writeln!(file, "{}", line.join(" "));
     }
     let Some((program, rest)) = RUN.split_first() else {
@@ -93,34 +88,24 @@ fn run_with(args: &[OsString], input: Option<&[u8]>) -> ExitCode {
     if Path::new(program)
         .file_stem()
         .and_then(|name| name.to_str())
-        .is_some_and(|name| {
-            ["python", "python3", "py"]
-                .iter()
-                .any(|candidate| name.eq_ignore_ascii_case(candidate))
-        })
+        .is_some_and(|name| ["python", "python3", "py"].iter().any(|candidate| name.eq_ignore_ascii_case(candidate)))
         && std::env::var_os("PYTHONIOENCODING").is_none()
     {
         command.env("PYTHONIOENCODING", "utf-8");
     }
     let status = match input {
         None => command.status(),
-        Some(input) => command
-            .stdin(std::process::Stdio::piped())
-            .spawn()
-            .and_then(|mut child| {
-                if let Some(mut pipe) = child.stdin.take() {
-                    let _ = pipe.write_all(input);
-                }
-                child.wait()
-            }),
+        Some(input) => command.stdin(std::process::Stdio::piped()).spawn().and_then(|mut child| {
+            if let Some(mut pipe) = child.stdin.take() {
+                let _ = pipe.write_all(input);
+            }
+            child.wait()
+        }),
     };
     match status {
         Ok(status) => ExitCode::from(exit_code(status)),
         Err(e) => {
-            eprintln!(
-                "front door: cannot run the original `{}`: {e}",
-                RUN.join(" ")
-            );
+            eprintln!("front door: cannot run the original `{}`: {e}", RUN.join(" "));
             ExitCode::from(127)
         }
     }

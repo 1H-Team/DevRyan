@@ -58,9 +58,10 @@ counts the built file, not the TypeScript.
 
 ## The devryan CLI (whole app)
 
-`packages/native/ported/cli/` ports the `devryan` CLI (`packages/web/bin/cli.js`) with the whole-app
-commands: recorded cases, a front door and one unit; `packages/native/ported/cli/MAP.md` has every
-command, its state and the numbers. The CLI manages real things (servers, pid files, signals, the
+`packages/native/ported/cli/` holds the recording of the `devryan` CLI (`packages/web/bin/cli.js`)
+made with the whole-app commands, and how to replay it; the Rust it is replayed against is the
+workspace crate `packages/native/crates/cli` (`devryan-cli`, binary `devryan`).
+`packages/native/ported/cli/MAP.md` has every command, its state and the numbers. The CLI manages real things (servers, pid files, signals, the
 DevRyan and OpenCode configuration, tunnels, updates), so:
 
 - The original runs only through `packages/native/ported/cli/run.sh`: under
@@ -89,22 +90,20 @@ From the repository root, with `rust-anything` and the pinned Rust toolchain on 
 ```sh
 C="$PWD/packages/native/ported/cli"
 (cd "$C" && node gen-inputs.mjs)                    # after editing the vectors: inputs.jsonl, allowed.txt
-S=$(sh "$C/setup-scratch.sh")                       # <tmp>/ra-cli-repo: run.sh with absolute paths, rust/{app-cases,app,cli-pure}
+S=$(sh "$C/setup-scratch.sh")                       # <tmp>/ra-cli-repo: run.sh with absolute paths, rust/app-cases
 for pid in $(cat "$C/free-pids.txt"); do ps -p "$pid" >/dev/null && echo "pid $pid is taken"; done
 rust-anything app record "$S" --inputs "$S/inputs.jsonl" --no-traps --name devryan \
   --normalize 'runroot=/[^ ]*/devryan-test/run-[A-Za-z0-9]+' --normalize uuids --normalize 'nowms=17[0-9]{11}' -- ./run.sh
 rust-anything app replay "$S"                       # the original: every case must pass
-(cd "$C/app" && RUST_ANYTHING_REPO="$C" cargo build)  # the in-tree front door; it falls back through $C/run.sh
-rust-anything app replay "$S" --build "sh $C/replay-build.sh $CARGO_TARGET_DIR/debug/devryan"
-RUST_ANYTHING_UNIT_CLI_PURE=original rust-anything app replay "$S" --build "sh $C/replay-build.sh $CARGO_TARGET_DIR/debug/devryan"   # unit off: 100% fallback
+(cd packages/native && cargo build --locked --offline -p devryan-cli)  # falls back through $C/run.sh
+rust-anything app replay "$S" --build "sh $C/replay-build.sh $CARGO_TARGET_DIR/debug/devryan"   # 232/232, 0.0% fallback
 ```
 
 `app record` runs about five cases at once (about 75 MB each). Copy a new recording back with
 `cp "$S"/rust/app-cases/*.{toml,stdout,stderr} "$S"/rust/app-cases/rust-anything.json "$C/app-cases/"`
 and `cp -R "$S"/rust/app-cases/*.in "$C/app-cases/"` (the working folders of the fixture cases).
-Inside the tree `cargo fmt` uses `packages/native/rustfmt.toml` (width 160); these crates are kept at
-the default width the tool generates them with: `rustfmt --edition 2024 --config max_width=100 <file>`.
-A front door built inside the scratch repository needs `RA_CLI_PACKAGE_JSON=$PWD/packages/web/package.json`
-at build time (the glue reads the version there; in the tree it finds it by path). `app wire` was run
-with `--skip-gate`: the unit has no function of `cli.js` to bridge without changing `packages/web`, so
-its proof is the replay. Remove the scratch folder and the target folder by their exact paths when done.
+The crate is formatted and linted with the workspace (`node scripts/check-native.mjs`). A binary
+built elsewhere needs `RA_CLI_PACKAGE_JSON=<repo>/packages/web/package.json` and
+`RUST_ANYTHING_REPO=<repo>/packages/native/ported/cli` at build time (the version and the runner
+are found by path from the crate otherwise). `app record`, `app front-door` and `app wire` are not
+needed to replay; re-record only after changing `gen-inputs.mjs`. Remove the scratch folder and the target folder by their exact paths when done.

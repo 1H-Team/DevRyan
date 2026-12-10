@@ -4,11 +4,11 @@
 //! `answer` mirrors `parseArgs` and `main()` and answers `--version`, `--help`, removed and
 //! unknown flags, the parser's argument errors, unknown commands (object-prototype names
 //! included), unknown tunnel subcommands, `tunnel completion`, the argument checks of
-//! `runtime bundle resume`, and, reading the data root (`state.rs`), `status` and `logs` when no
-//! record holds a pid to check and `tunnel profile` list/show/errors when nothing would be written.
+//! `runtime bundle resume`, and, reading the data root, `status` and `logs` (`state.rs`, with the
+//! instance checks of `discovery.rs`) and `tunnel profile` without `add` (`profiles.rs`).
 //! Every other path returns `None` and the original answers (serve, stop, restart, update,
-//! enroll-owner, the tunnel network commands, `tunnel profile add` and a removing `remove`, a
-//! valid `runtime bundle resume`, any pid record with a positive pid).
+//! enroll-owner, the tunnel network commands, `tunnel profile add`, a valid
+//! `runtime bundle resume`).
 //!
 //! JavaScript rules kept on purpose: `String.prototype.trim` whitespace, `parseInt` and
 //! `Number` on digit strings (f64), `Number#toString` for the port error, UTF-16 lengths and
@@ -39,6 +39,8 @@ pub struct Context<'a> {
     pub plain_styles: bool,
     /// `TERM=linux`: clack draws ASCII symbols.
     pub ascii_symbols: bool,
+    /// Signals, the system-info probe, `ps`, the clock and random ids.
+    pub system: &'a dyn crate::discovery::System,
 }
 
 /// The whole observable result of one run.
@@ -47,6 +49,8 @@ pub struct Answer {
     pub stdout: String,
     pub stderr: String,
     pub code: u8,
+    /// Logs to keep following once the answer is printed (`logs` without `--no-follow`).
+    pub follow: Option<crate::state::Follow>,
 }
 
 /// Answers `devryan <args>` (without the program name), or `None` when the original must.
@@ -61,10 +65,7 @@ pub fn answer(args: &[String], ctx: &Context) -> Option<Answer> {
     if parsed.version {
         let version = ctx.version?;
         let stdout = if parsed.json {
-            print_json(vec![
-                ("status", Json::str("ok")),
-                ("version", Json::str(version)),
-            ])
+            print_json(vec![("status", Json::str("ok")), ("version", Json::str(version))])
         } else {
             format!("{version}\n")
         };
@@ -72,6 +73,7 @@ pub fn answer(args: &[String], ctx: &Context) -> Option<Answer> {
             stdout,
             stderr: String::new(),
             code: 0,
+            follow: None,
         });
     }
 
@@ -83,38 +85,21 @@ pub fn answer(args: &[String], ctx: &Context) -> Option<Answer> {
     if !parsed.removed.is_empty() {
         if parsed.json {
             let details = parsed.removed.iter().map(|e| Json::str(e)).collect();
-            let error = Json::Obj(vec![
-                ("message", Json::str(&parsed.removed[0])),
-                ("details", Json::Arr(details)),
-            ]);
-            return Some(out(
-                print_json(vec![("status", Json::str("error")), ("error", error)]),
-                EXIT_GENERAL_ERROR,
-            ));
+            let error = Json::Obj(vec![("message", Json::str(&parsed.removed[0])), ("details", Json::Arr(details))]);
+            return Some(out(print_json(vec![("status", Json::str("error")), ("error", error)]), EXIT_GENERAL_ERROR));
         }
-        let stderr = parsed
-            .removed
-            .iter()
-            .map(|e| format!("Error: {e}\n"))
-            .collect();
+        let stderr = parsed.removed.iter().map(|e| format!("Error: {e}\n")).collect();
         return Some(Answer {
             stdout: String::new(),
             stderr,
             code: EXIT_GENERAL_ERROR,
+            follow: None,
         });
     }
 
     let command = parsed.command();
     if parsed.help {
-        return Some(out(
-            if command == "tunnel" {
-                TUNNEL_HELP
-            } else {
-                HELP
-            }
-            .to_string(),
-            0,
-        ));
+        return Some(out(if command == "tunnel" { TUNNEL_HELP } else { HELP }.to_string(), 0));
     }
 
     match command {
@@ -124,20 +109,9 @@ pub fn answer(args: &[String], ctx: &Context) -> Option<Answer> {
         "logs" => crate::state::logs(&parsed, has_plain_flag, ctx),
         "enroll-owner" | "serve" | "stop" | "restart" | "update" => None,
         // `commands[command]` finds these on Object.prototype and calls (or fails to call) them.
-        name if OBJECT_PROTOTYPE_NAMES.contains(&name) => {
-            prototype_call(name, &parsed, has_plain_flag, ctx)
-        }
+        name if OBJECT_PROTOTYPE_NAMES.contains(&name) => prototype_call(name, &parsed, has_plain_flag, ctx),
         unknown => {
-            let known = [
-                "serve",
-                "stop",
-                "restart",
-                "status",
-                "tunnel",
-                "logs",
-                "update",
-                "enroll-owner",
-            ];
+            let known = ["serve", "stop", "restart", "status", "tunnel", "logs", "update", "enroll-owner"];
             let hint = suggestion_hint(unknown, &known);
             let message = format!("Unknown command '{unknown}'.{hint}");
             if parsed.json {
@@ -147,11 +121,7 @@ pub fn answer(args: &[String], ctx: &Context) -> Option<Answer> {
                     ("code", Json::str("USAGE_HELP")),
                     ("message", Json::str("Use --help to see available commands")),
                 ]);
-                let payload = vec![
-                    ("status", Json::str("error")),
-                    ("error", error),
-                    ("messages", Json::Arr(vec![help])),
-                ];
+                let payload = vec![("status", Json::str("error")), ("error", error), ("messages", Json::Arr(vec![help]))];
                 return Some(out(print_json(payload), EXIT_USAGE_ERROR));
             }
             let stderr = format!("Error: {message}\nUse --help to see available commands\n");
@@ -159,6 +129,7 @@ pub fn answer(args: &[String], ctx: &Context) -> Option<Answer> {
                 stdout: String::new(),
                 stderr,
                 code: EXIT_USAGE_ERROR,
+                follow: None,
             })
         }
     }
@@ -180,12 +151,7 @@ const OBJECT_PROTOTYPE_NAMES: [&str; 12] = [
 ];
 
 /// `await commands[name](options)` for a name `commands` inherits from Object.prototype.
-fn prototype_call(
-    name: &str,
-    parsed: &Parsed,
-    has_plain_flag: bool,
-    ctx: &Context,
-) -> Option<Answer> {
+fn prototype_call(name: &str, parsed: &Parsed, has_plain_flag: bool, ctx: &Context) -> Option<Answer> {
     let message = match name {
         "__defineGetter__" | "__defineSetter__" => {
             format!("Object.prototype.{name}: Expecting function")
@@ -194,13 +160,7 @@ fn prototype_call(
         // Called with the options object; they return without output.
         _ => return Some(out(String::new(), 0)),
     };
-    caught(
-        &message,
-        EXIT_GENERAL_ERROR,
-        parsed.json,
-        has_plain_flag,
-        ctx,
-    )
+    caught(&message, EXIT_GENERAL_ERROR, parsed.json, has_plain_flag, ctx)
 }
 
 pub(crate) fn out(stdout: String, code: u8) -> Answer {
@@ -208,24 +168,16 @@ pub(crate) fn out(stdout: String, code: u8) -> Answer {
         stdout,
         stderr: String::new(),
         code,
+        follow: None,
     }
 }
 
 /// `main().catch`: JSON when the options are known and ask for it, clack frames on a TTY
 /// without `--plain` (left to the original), else `Error: <message>` on stderr.
-pub(crate) fn caught(
-    message: &str,
-    code: u8,
-    json: bool,
-    has_plain_flag: bool,
-    ctx: &Context,
-) -> Option<Answer> {
+pub(crate) fn caught(message: &str, code: u8, json: bool, has_plain_flag: bool, ctx: &Context) -> Option<Answer> {
     if json {
         let error = Json::Obj(vec![("message", Json::str(message))]);
-        return Some(out(
-            print_json(vec![("status", Json::str("error")), ("error", error)]),
-            code,
-        ));
+        return Some(out(print_json(vec![("status", Json::str("error")), ("error", error)]), code));
     }
     if ctx.stdout_is_tty && !has_plain_flag {
         return None;
@@ -234,6 +186,7 @@ pub(crate) fn caught(
         stdout: String::new(),
         stderr: format!("Error: {message}\n"),
         code,
+        follow: None,
     })
 }
 
@@ -248,30 +201,18 @@ fn tunnel(parsed: &Parsed, has_plain_flag: bool, ctx: &Context) -> Option<Answer
                 "zsh" => COMPLETION_ZSH,
                 "fish" => COMPLETION_FISH,
                 _ => {
-                    let message =
-                        format!("Unsupported shell '{shell}'. Supported: bash, zsh, fish.");
+                    let message = format!("Unsupported shell '{shell}'. Supported: bash, zsh, fish.");
                     return caught(&message, EXIT_USAGE_ERROR, parsed.json, has_plain_flag, ctx);
                 }
             };
             Some(out(script.to_string(), 0))
         }
-        "profile" => crate::state::profile(parsed, has_plain_flag, ctx),
+        "profile" => crate::profiles::profile(parsed, has_plain_flag, ctx),
         "providers" | "ready" | "doctor" | "status" | "start" | "stop" => None,
         unknown => {
-            let known = [
-                "help",
-                "providers",
-                "ready",
-                "doctor",
-                "status",
-                "start",
-                "stop",
-                "profile",
-                "completion",
-            ];
+            let known = ["help", "providers", "ready", "doctor", "status", "start", "stop", "profile", "completion"];
             let hint = suggestion_hint(unknown, &known);
-            let message =
-                format!("Unknown tunnel subcommand '{unknown}'.{hint} Use 'devryan tunnel help'.");
+            let message = format!("Unknown tunnel subcommand '{unknown}'.{hint} Use 'devryan tunnel help'.");
             caught(&message, EXIT_USAGE_ERROR, parsed.json, has_plain_flag, ctx)
         }
     }
@@ -289,9 +230,7 @@ fn runtime(parsed: &Parsed) -> Option<Answer> {
         "bundle_command_invalid"
     } else {
         let valid = parsed.expected_revision.as_deref().is_some_and(|text| {
-            !text.is_empty() && text.bytes().all(|b| b.is_ascii_digit()) && {
-                (1.0..=9_007_199_254_740_991.0).contains(&digits_to_f64(text))
-            }
+            !text.is_empty() && text.bytes().all(|b| b.is_ascii_digit()) && { (1.0..=9_007_199_254_740_991.0).contains(&digits_to_f64(text)) }
         });
         if valid {
             return None;
@@ -299,19 +238,14 @@ fn runtime(parsed: &Parsed) -> Option<Answer> {
         "bundle_selection_revision_conflict"
     };
     if parsed.json {
-        let error = Json::Obj(vec![
-            ("code", Json::str(code)),
-            ("message", Json::str(code)),
-        ]);
-        return Some(out(
-            print_json(vec![("status", Json::str("error")), ("error", error)]),
-            EXIT_USAGE_ERROR,
-        ));
+        let error = Json::Obj(vec![("code", Json::str(code)), ("message", Json::str(code))]);
+        return Some(out(print_json(vec![("status", Json::str("error")), ("error", error)]), EXIT_USAGE_ERROR));
     }
     Some(Answer {
         stdout: String::new(),
         stderr: format!("{code}\n"),
         code: EXIT_USAGE_ERROR,
+        follow: None,
     })
 }
 
@@ -331,6 +265,10 @@ pub(crate) struct Parsed {
     /// `options.provider` / `options.name`: the last value given (a flag without one keeps it).
     pub(crate) provider: Option<String>,
     pub(crate) name: Option<String>,
+    /// `--no-follow` was given (`options.follow` is then false).
+    pub(crate) no_follow: bool,
+    /// `options.lines` when `--lines` gave a positive number (`parseInt`).
+    pub(crate) lines: Option<f64>,
     pub(crate) removed: Vec<String>,
     pub(crate) help: bool,
     pub(crate) version: bool,
@@ -339,10 +277,7 @@ pub(crate) struct Parsed {
 impl Parsed {
     /// `positional[i] || fallback`: an empty word counts as missing.
     pub(crate) fn positional_or(&self, index: usize) -> Option<&str> {
-        self.positionals
-            .get(index)
-            .map(String::as_str)
-            .filter(|w| !w.is_empty())
+        self.positionals.get(index).map(String::as_str).filter(|w| !w.is_empty())
     }
 
     fn command(&self) -> &str {
@@ -450,7 +385,15 @@ fn parse_args(args: &[String]) -> Result<Parsed, String> {
                     }
                 }
             }
-            "ui-password" | "mode" | "profile" | "config" | "token" | "token-file" | "hostname" | "connect-ttl" | "session-ttl" | "lines" => {
+            "lines" => {
+                let (value, next) = consume(i, inline);
+                i = next;
+                let lines = js_parse_int(value.as_deref().unwrap_or(""));
+                if lines.is_finite() && lines > 0.0 {
+                    parsed.lines = Some(lines);
+                }
+            }
+            "ui-password" | "mode" | "profile" | "config" | "token" | "token-file" | "hostname" | "connect-ttl" | "session-ttl" => {
                 i = consume(i, inline).1;
             }
             "json" => parsed.json = true,
@@ -459,7 +402,8 @@ fn parse_args(args: &[String]) -> Result<Parsed, String> {
             "quiet" | "q" => parsed.quiet = true,
             "all" => parsed.all = true,
             "show-secrets" => parsed.show_secrets = true,
-            "token-stdin" | "no-follow" | "qr" | "no-qr" | "force" | "dry-run" | "plain" | "foreground" | "no-daemon" | "daemon" | "d" => {}
+            "no-follow" => parsed.no_follow = true,
+            "token-stdin" | "qr" | "no-qr" | "force" | "dry-run" | "plain" | "foreground" | "no-daemon" | "daemon" | "d" => {}
             "try-cf-tunnel" => parsed
                 .removed
                 .push("`--try-cf-tunnel` was removed. Use: devryan tunnel start --provider cloudflare --mode quick".to_string()),
@@ -481,11 +425,8 @@ fn parse_args(args: &[String]) -> Result<Parsed, String> {
         i += 1;
     }
 
-    if parsed.command() != "runtime" && parsed.option_names.iter().any(|n| n == "expected-revision")
-    {
-        parsed
-            .removed
-            .push("`--expected-revision` requires: devryan runtime bundle resume".to_string());
+    if parsed.command() != "runtime" && parsed.option_names.iter().any(|n| n == "expected-revision") {
+        parsed.removed.push("`--expected-revision` requires: devryan runtime bundle resume".to_string());
     }
     Ok(parsed)
 }
@@ -529,10 +470,7 @@ pub(crate) fn js_parse_int(text: &str) -> f64 {
         Some(r) => (true, r),
         None => (false, rest.strip_prefix('+').unwrap_or(rest)),
     };
-    let end = rest
-        .bytes()
-        .position(|b| !b.is_ascii_digit())
-        .unwrap_or(rest.len());
+    let end = rest.bytes().position(|b| !b.is_ascii_digit()).unwrap_or(rest.len());
     if end == 0 {
         return f64::NAN;
     }
@@ -620,6 +558,10 @@ fn levenshtein(a: &[u16], b: &[u16]) -> usize {
 
 pub(crate) enum Json {
     Str(String),
+    /// UTF-16 units that may hold a lone surrogate (escaped as `JSON.stringify` escapes it).
+    Units(Vec<u16>),
+    Bool(bool),
+    Null,
     /// A finite number, written as `Number#toString` writes it.
     Num(f64),
     Arr(Vec<Json>),
@@ -640,11 +582,35 @@ pub(crate) fn print_json(fields: Vec<(&'static str, Json)>) -> String {
     text
 }
 
+/// `JSON.stringify(value, null, 2)` without a trailing newline.
+pub(crate) fn stringify(value: &Json) -> String {
+    let mut text = String::new();
+    write_json(value, 0, &mut text);
+    text
+}
+
+#[cfg(test)]
+pub(crate) fn write_json_value(value: &Json, text: &mut String) {
+    write_json(value, 0, text);
+}
+
 /// `JSON.stringify(value, null, 2)`.
 fn write_json(value: &Json, depth: usize, text: &mut String) {
     let indent = |level: usize| "  ".repeat(level);
     match value {
         Json::Str(s) => write_json_string(s, text),
+        Json::Units(units) => {
+            text.push('"');
+            for decoded in char::decode_utf16(units.iter().copied()) {
+                match decoded {
+                    Ok(c) => push_json_char(c, text),
+                    Err(lone) => text.push_str(&format!("\\u{:04x}", lone.unpaired_surrogate())),
+                }
+            }
+            text.push('"');
+        }
+        Json::Bool(value) => text.push_str(if *value { "true" } else { "false" }),
+        Json::Null => text.push_str("null"),
         Json::Num(n) => text.push_str(&js_number_to_string(*n)),
         Json::Arr(items) if items.is_empty() => text.push_str("[]"),
         Json::Obj(fields) if fields.is_empty() => text.push_str("{}"),
@@ -665,11 +631,7 @@ fn write_json(value: &Json, depth: usize, text: &mut String) {
                 write_json_string(key, text);
                 text.push_str(": ");
                 write_json(item, depth + 1, text);
-                text.push_str(if index + 1 < fields.len() {
-                    ",\n"
-                } else {
-                    "\n"
-                });
+                text.push_str(if index + 1 < fields.len() { ",\n" } else { "\n" });
             }
             text.push_str(&indent(depth));
             text.push('}');
@@ -680,19 +642,23 @@ fn write_json(value: &Json, depth: usize, text: &mut String) {
 pub(crate) fn write_json_string(s: &str, text: &mut String) {
     text.push('"');
     for c in s.chars() {
-        match c {
-            '"' => text.push_str("\\\""),
-            '\\' => text.push_str("\\\\"),
-            '\u{8}' => text.push_str("\\b"),
-            '\u{c}' => text.push_str("\\f"),
-            '\n' => text.push_str("\\n"),
-            '\r' => text.push_str("\\r"),
-            '\t' => text.push_str("\\t"),
-            c if (c as u32) < 0x20 => text.push_str(&format!("\\u{:04x}", c as u32)),
-            c => text.push(c),
-        }
+        push_json_char(c, text);
     }
     text.push('"');
+}
+
+fn push_json_char(c: char, text: &mut String) {
+    match c {
+        '"' => text.push_str("\\\""),
+        '\\' => text.push_str("\\\\"),
+        '\u{8}' => text.push_str("\\b"),
+        '\u{c}' => text.push_str("\\f"),
+        '\n' => text.push_str("\\n"),
+        '\r' => text.push_str("\\r"),
+        '\t' => text.push_str("\\t"),
+        c if (c as u32) < 0x20 => text.push_str(&format!("\\u{:04x}", c as u32)),
+        c => text.push(c),
+    }
 }
 
 #[cfg(test)]
@@ -702,10 +668,7 @@ mod tests {
     #[test]
     fn number_to_string_follows_javascript() {
         assert_eq!(js_number_to_string(1e23), "1e+23");
-        assert_eq!(
-            js_number_to_string(-1.2345678901234569e23),
-            "-1.2345678901234569e+23"
-        );
+        assert_eq!(js_number_to_string(-1.2345678901234569e23), "-1.2345678901234569e+23");
         assert_eq!(js_number_to_string(1e20), "100000000000000000000");
         assert_eq!(js_number_to_string(-0.0), "0");
         assert_eq!(js_number_to_string(70000.0), "70000");
@@ -713,10 +676,7 @@ mod tests {
 
     #[test]
     fn closest_match_counts_utf16_units() {
-        assert_eq!(
-            suggestion_hint("stätus", &["status"]),
-            " Did you mean 'status'?"
-        );
+        assert_eq!(suggestion_hint("stätus", &["status"]), " Did you mean 'status'?");
         assert_eq!(suggestion_hint("zzzzzzz", &["list"]), "");
     }
 }
