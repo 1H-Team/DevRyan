@@ -1,22 +1,27 @@
 #!/usr/bin/env node
-// The Rust front's real-server lane (packages/native/DOCUMENTATION.md, "Real-server lane").
-// On one private QA profile with the deterministic loopback model it:
-//   1. starts `devryan serve --foreground` under `devryan-front serve --spawn`, inside the
-//      test isolation guard's private environment (createTestIsolation);
-//   2. sends a fixed set of requests through the front and, the same bytes, directly to the
-//      server: health, a static asset, the owner enrolment page, the first events of the
-//      SSE stream, and a WebSocket upgrade with one ping/pong exchange. Each must succeed
-//      both ways; a response whose bytes are deterministic (two direct sends agree, the
-//      Date header aside) must be byte-identical through the front;
-//   3. kills the child with SIGKILL while a stream is open through the front, and checks
-//      what the docs say the front does: `child-exited`, the open stream ends, `stopped`,
+// The edge's real-server lane (packages/native/DOCUMENTATION.md, devryan-edge): the edge
+// supervising the server, design X4a §1.3 (`devryan-edge serve --spawn`), on one private QA
+// profile with the deterministic loopback model. It:
+//   1. starts `devryan-edge serve --listen 127.0.0.1:0 --spawn -- node server/index.js` with the
+//      test isolation guard's private environment plus the profile's (the edge hands its own
+//      environment to the server and the MAC key on descriptor 3; the server listens only on
+//      the edge's private socket and reports ready on descriptor 4), then waits until the
+//      server's health says OpenCode is ready;
+//   2. sends a fixed set of requests through the edge: health, a static asset, the owner
+//      enrolment page, the first events of the SSE stream, and a WebSocket upgrade with one
+//      ping/pong exchange. Each must succeed; a response whose bytes are deterministic must
+//      be byte-identical on two sends (the Date header and the page's nonces aside). The
+//      edge's byte transparency against a direct upstream is its own Rust tests' job
+//      (crates/edge/tests/transparency.rs): there is no direct listen to compare with;
+//   3. kills the child with SIGKILL while a stream is open through the edge, and checks
+//      what the docs say the edge does: `child-exited`, the open stream ends, `stopped`,
 //      exit code 3, the listen port closed, and no process the lane started left.
 // Nothing touches the owner's app, data or ports; no credential is used. Everything is
 // made in this run's scratch folder under the OS temp dir, except the runtime clone the
 // profile preparation requires under the repository's .cache, which the run owns. On
 // success, failure, SIGINT, SIGTERM or SIGHUP the lane stops every process it started
 // (recorded by pid, start time and process group while they run) and removes both. On
-// failure the result keeps the tail of the server's and the front's logs, and both whole
+// failure the result keeps the tail of the server's and the edge's logs, and both whole
 // logs are kept beside the result file (or in a folder the lane names).
 //
 //   node scripts/qa/front-lane.mjs [--result FILE] [--keep-artifacts]
@@ -31,9 +36,9 @@ import { prepareRuntimeUiProfile } from './native-backend-ui-diagnostic.mjs';
 import { createQaHostLaunchEnvironment } from './launch-environment.mjs';
 import { cloneTree, createRunRoot, scratchParent } from './run-root.mjs';
 import { createTestIsolation } from '../test-isolation-guard.mjs';
+import { PACKAGED_EDGE, ensurePackagedEdge } from '../ensure-edge-native.mjs';
 
 const repository = fs.realpathSync(path.resolve(path.dirname(fileURLToPath(import.meta.url)), '../..'));
-const workspaceDir = path.join(repository, 'packages/native');
 const argv = process.argv.slice(2);
 const option = (name, fallback) => { const index = argv.indexOf(name); return index >= 0 ? argv[index + 1] : fallback; };
 const resultFile = option('--result') && path.resolve(option('--result'));
@@ -56,7 +61,6 @@ const profiles = [];
 const result = { loadStart: os.loadavg(), node: process.version, scratch: { run: run.dir, isolation: isolation.root, runtimeClone: path.join(cacheParent, path.basename(run.dir)) } };
 const logs = { server: path.join(run.dir, 'server.log'), front: path.join(run.dir, 'front.log') };
 let front = null;
-let building = null;
 
 // Every process the lane starts, directly or not: the lane's descendants, read from the
 // process table while they run (pid, start time and group), so one that is reparented
@@ -119,7 +123,6 @@ async function stopEverything() {
     front.child.kill('SIGTERM');
     if (await Promise.race([front.exited.then(() => true), pause(30_000).then(() => false)]) === false) front.child.kill('SIGKILL');
   }
-  if (alive(building)) { building.kill('SIGTERM'); await Promise.race([exitOf(building), pause(10_000)]); if (alive(building)) building.kill('SIGKILL'); }
   for (const profile of profiles.splice(0)) { try { await profile.close(); } catch (error) { log(`profile close: ${error.message}`); } }
   let left = survivors();
   const forced = left;
@@ -187,20 +190,10 @@ for (const signal of STOP_SIGNALS) {
   });
 }
 
-// The pinned toolchain, without changing the default one. The binary is built into the run's folder.
-async function buildFront() {
-  const toolchainFile = fs.readFileSync(path.join(workspaceDir, 'rust-toolchain.toml'), 'utf8');
-  const channel = /channel\s*=\s*"([^"]+)"/.exec(toolchainFile)?.[1];
-  result.rust = channel;
-  const rustBin = execFileSync('rustup', ['which', '--toolchain', channel, 'cargo'], { encoding: 'utf8', env: { ...process.env, RUSTUP_AUTO_INSTALL: '0' } }).trim();
-  const targetDir = path.join(run.dir, 'target');
-  log(`building devryan-front (release) with Rust ${channel}`);
-  building = spawn(rustBin, ['build', '--release', '--locked', '--offline', '-p', 'devryan-front', '--target-dir', targetDir], { cwd: workspaceDir, stdio: ['ignore', 'ignore', 'inherit'],
-    env: { ...process.env, PATH: `${path.dirname(rustBin)}:${process.env.PATH}`, RUSTUP_TOOLCHAIN: channel, CARGO_TARGET_DIR: targetDir } });
-  const { code, signal } = await exitOf(building);
-  building = null;
-  if (code !== 0) throw new Error(`cargo build failed (${signal ?? code})`);
-  return path.join(targetDir, 'release/devryan-front');
+// This checkout's devryan-edge, built when it is missing or stale (the one every server start runs).
+function edgeBinary() {
+  result.edgeBuild = ensurePackagedEdge().build;
+  return path.join(repository, PACKAGED_EDGE);
 }
 
 async function prepareProfile() {
@@ -218,15 +211,14 @@ async function prepareProfile() {
     fixtureResponder: () => ({ items: [{ type: 'textDelta', text: 'Front lane reply.' }], reason: 'stop' }) });
   profiles.push(profile);
   await profile.verifyInputs();
-  const env = createQaHostLaunchEnvironment(profile.env, { DEVRYAN_DIST_DIR: path.join(repository, 'packages/web/dist') });
-  const envFile = path.join(root, 'child-env.json');
-  fs.writeFileSync(envFile, JSON.stringify(env), { mode: 0o600 });
-  return { root, envFile };
+  // The edge passes its own environment to the server: the guard's private one plus the profile's.
+  const env = { ...isolation.env, ...createQaHostLaunchEnvironment(profile.env, { DEVRYAN_DIST_DIR: path.join(repository, 'packages/web/dist') }) };
+  return { root, env };
 }
 
 /** Starts the front; resolves with its ready line, a way to wait for later lines, and the process. */
-function startFront(frontBinary, args) {
-  const child = spawn(frontBinary, args, { stdio: ['ignore', 'pipe', 'pipe'], env: isolation.env });
+function startFront(frontBinary, args, env) {
+  const child = spawn(frontBinary, args, { stdio: ['ignore', 'pipe', 'pipe'], env });
   const events = [];
   let waiting = null;
   readline.createInterface({ input: child.stdout }).on('line', line => { try { events.push(JSON.parse(line)); waiting?.(); } catch { /* not a status line */ } });
@@ -262,17 +254,14 @@ const withoutDate = buffer => buffer.toString('latin1').replace(/\r\nDate: [^\r\
 const statusLine = buffer => buffer.toString('latin1').split('\r\n')[0];
 const headerNames = buffer => buffer.subarray(0, Math.max(0, headEnd(buffer))).toString('latin1').split('\r\n').slice(1).map(line => line.split(':')[0].toLowerCase());
 
-/** One request sent the same way twice directly and once through the front, interleaved. */
-async function compare(name, request, { front, direct, mask }) {
-  const first = await exchange(direct, request);
-  const through = await exchange(front, request);
-  const second = await exchange(direct, request);
+/** One request sent the same way twice through the edge: both succeed, and agree byte for byte once masked. */
+async function compare(name, request, { front, mask }) {
+  const first = await exchange(front, request);
+  const second = await exchange(front, request);
   const normal = buffer => (mask ? mask(withoutDate(buffer)) : withoutDate(buffer));
-  const deterministic = normal(first) === normal(second);
-  const out = { name, status: { direct: statusLine(first), front: statusLine(through) }, bytes: { direct: first.length, front: through.length },
-    sameHeaderNames: JSON.stringify(headerNames(first)) === JSON.stringify(headerNames(through)), deterministic,
-    identical: deterministic ? normal(through) === normal(first) : null, masked: Boolean(mask) };
-  out.ok = /^HTTP\/1\.1 2\d\d /.test(out.status.direct) && out.status.direct === out.status.front && out.sameHeaderNames && out.identical !== false;
+  const out = { name, status: [statusLine(first), statusLine(second)], bytes: [first.length, second.length],
+    sameHeaderNames: JSON.stringify(headerNames(first)) === JSON.stringify(headerNames(second)), identical: normal(first) === normal(second), masked: Boolean(mask) };
+  out.ok = /^HTTP\/1\.1 2\d\d /.test(out.status[0]) && out.status[0] === out.status[1] && out.sameHeaderNames;
   return out;
 }
 
@@ -349,20 +338,34 @@ async function websocket(port, host) {
 const refusedOn = port => new Promise(resolve => { const socket = net.connect(port, '127.0.0.1'); socket.on('connect', () => { socket.destroy(); resolve(false); }); socket.on('error', error => resolve(error.code)); });
 const pidGone = pid => { try { process.kill(pid, 0); return false; } catch (error) { return error.code === 'ESRCH'; } };
 
+/** Polls the server's health through the edge until OpenCode is ready. */
+async function waitForOpenCode(port, host, timeout) {
+  const deadline = Date.now() + timeout;
+  for (;;) {
+    const received = await exchange(port, Buffer.from(`GET /api/health HTTP/1.1\r\nHost: ${host}\r\nAccept-Encoding: identity\r\nConnection: close\r\n\r\n`)).catch(() => Buffer.alloc(0));
+    const start = headEnd(received);
+    const head = start < 0 ? '' : received.subarray(0, start).toString('latin1');
+    const body = start < 0 ? '' : (/\r\ntransfer-encoding: chunked/i.test(head) ? dechunk(received.subarray(start + 4)) : received.subarray(start + 4)).toString('utf8');
+    try { if (JSON.parse(body).isOpenCodeReady === true) return; } catch { /* not ready yet */ }
+    if (Date.now() > deadline) throw new Error(`OpenCode not ready through the edge within ${timeout} ms`);
+    await pause(500);
+  }
+}
+
 try {
-  const frontBinary = await buildFront();
+  const frontBinary = edgeBinary();
   const profile = await prepareProfile();
-  log('profile ready; starting the server under the front');
+  log('profile ready; starting the server under the edge');
   const startedAt = performance.now();
-  front = await startFront(frontBinary, ['serve', '--listen', '127.0.0.1:0', '--spawn', '--child-env-file', profile.envFile, '--child-cwd', repository, '--child-log', logs.server,
-    '--ready-field', 'isOpenCodeReady', '--ready-timeout-ms', '240000', '--', process.execPath, path.join(repository, 'packages/web/bin/cli.js'), 'serve', '--foreground', '--port', '{port}']);
+  front = await startFront(frontBinary, ['serve', '--listen', '127.0.0.1:0', '--spawn', '--child-cwd', repository, '--child-log', logs.server,
+    '--ready-timeout-ms', '240000', '--', process.execPath, path.join(repository, 'packages/web/server/index.js'), '--port', '0'], profile.env);
+  const frontPort = Number(front.ready.listen.split(':').pop());
+  const host = front.ready.listen;
+  await waitForOpenCode(frontPort, host, 240_000);
   result.ready = { ...front.ready, healthyAfterMs: Math.round(performance.now() - startedAt) };
   log(`healthy after ${result.ready.healthyAfterMs} ms`);
   record(tableNow());
-  const frontPort = Number(front.ready.listen.split(':').pop()), directPort = Number(front.ready.upstream.split(':').pop());
-  // The same request bytes go both ways: the front keeps Host as sent, so the server sees one request.
-  const host = front.ready.upstream;
-  const ports = { front: frontPort, direct: directPort };
+  const ports = { front: frontPort };
   const get = target => Buffer.from(`GET ${target} HTTP/1.1\r\nHost: ${host}\r\nAccept-Encoding: identity\r\nConnection: close\r\n\r\n`);
   const asset = fs.readdirSync(path.join(repository, 'packages/web/dist/assets')).filter(file => file.endsWith('.css')).sort()[0];
   result.requests = [
@@ -375,20 +378,15 @@ try {
   ];
   // The asset and the enrolment page must have been compared byte for byte, not only by status.
   result.byteCompared = result.requests.filter(entry => entry.identical === true).map(entry => entry.name);
-  const sse = {};
-  for (const [side, port] of Object.entries(ports)) {
-    const received = await exchange(port, sseRequest(host, `front-lane-sse-${side}`), { until: buffer => sseEventNames(buffer).includes(SUBSCRIBED) });
-    // Up to the subscription's ready event: what follows it in the same read depends on timing.
-    const events = sseEventNames(received);
-    sse[side] = { status: statusLine(received), contentType: /\r\ncontent-type: ([^\r\n]*)/i.exec(received.subarray(0, headEnd(received)).toString('latin1'))?.[1],
-      events: events.slice(0, events.indexOf(SUBSCRIBED) + 1) };
-  }
-  result.sse = { ...sse, ok: sse.direct.status === 'HTTP/1.1 200 OK' && sse.front.status === sse.direct.status && sse.front.contentType === sse.direct.contentType
-    && JSON.stringify(sse.front.events) === JSON.stringify(sse.direct.events) && sse.front.events.includes(SUBSCRIBED) };
-  const ws = { direct: await websocket(directPort, host), front: await websocket(frontPort, host) };
-  result.websocket = { ...ws, ok: ws.direct.status.startsWith('HTTP/1.1 101 ') && ws.front.head === ws.direct.head && JSON.stringify(ws.front.beforeReady) === JSON.stringify(ws.direct.beforeReady)
-    && ws.front.pong === PING.toString() && ws.direct.pong === PING.toString() && ws.front.close && ws.direct.close };
-  for (const entry of Object.values(ws)) { entry.headBytes = entry.head.length; delete entry.head; }
+  const received = await exchange(frontPort, sseRequest(host, 'front-lane-sse'), { until: buffer => sseEventNames(buffer).includes(SUBSCRIBED) });
+  const events = sseEventNames(received);
+  result.sse = { status: statusLine(received), contentType: /\r\ncontent-type: ([^\r\n]*)/i.exec(received.subarray(0, headEnd(received)).toString('latin1'))?.[1],
+    events: events.slice(0, events.indexOf(SUBSCRIBED) + 1) };
+  result.sse.ok = result.sse.status === 'HTTP/1.1 200 OK' && /^text\/event-stream/.test(result.sse.contentType ?? '') && result.sse.events.includes(SUBSCRIBED);
+  const ws = await websocket(frontPort, host);
+  result.websocket = { ...ws, ok: ws.status.startsWith('HTTP/1.1 101 ') && ws.beforeReady.includes('ready') && ws.pong === PING.toString() && ws.close };
+  result.websocket.headBytes = ws.head.length;
+  delete result.websocket.head;
   // The child dies with a stream open through the front.
   log('killing the child with SIGKILL');
   let streamEnded = null;
@@ -416,9 +414,9 @@ try {
   // Anything else still running is the lane's own (none is expected); teardown stops it and reports it.
   result.childDeath = { otherProcesses: survivors().filter(entry => !entry.viaFront) };
   result.childDeath = { ...result.childDeath, childExited: exitedLine, heldStream: heldEnd, stopped, exit, msToExit: Math.round(performance.now() - killedAt), listenAfterExit: refused,
-    upstreamAfterExit: await refusedOn(directPort), childGone: pidGone(front.ready.child_pid), watchdogGone: pidGone(front.ready.watchdog_pid), processesLeft };
+    upstreamGone: !fs.existsSync(front.ready.upstream), childGone: pidGone(front.ready.child_pid), watchdogGone: pidGone(front.ready.watchdog_pid), processesLeft };
   result.childDeath.ok = exitedLine.status === 'signal 9' && heldEnd !== 'still open after 20 s' && exit.code === 3 && refused === 'ECONNREFUSED'
-    && result.childDeath.upstreamAfterExit === 'ECONNREFUSED' && result.childDeath.childGone && result.childDeath.watchdogGone && processesLeft.length === 0;
+    && result.childDeath.upstreamGone && result.childDeath.childGone && result.childDeath.watchdogGone && processesLeft.length === 0;
   front = null;
   const ok = result.requests.every(entry => entry.ok) && result.byteCompared.length >= 2 && result.sse.ok && result.websocket.ok && result.childDeath.ok;
   await teardown(ok ? 'passed' : 'failed');
