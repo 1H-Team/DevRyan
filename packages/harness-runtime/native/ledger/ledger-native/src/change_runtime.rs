@@ -38,7 +38,9 @@ use std::rc::Rc;
 use ledger_core::js::{JsStr, number_to_string};
 
 use crate::agen::{self, Abrupt, Co, IntoAsyncIterator};
+use crate::change_receipts;
 use crate::change_snapshot::{self, capture_snapshot, changed_entries, make_change_tree};
+use crate::change_tools::classify_tool;
 use crate::ctx::{Ctx, execution_step, timed_execution_step, type_error};
 use crate::git::{self, GitOptions, change_error};
 use crate::host;
@@ -59,7 +61,7 @@ const LOCK_TIMEOUT_MS: f64 = 60_000.0;
 const LEGACY_LIMIT: f64 = 16.0 * 1024.0 * 1024.0;
 
 /// The methods this package ports.
-pub const PORTED: [&str; 11] = [
+pub const PORTED: [&str; 15] = [
     "registerSession",
     "findCall",
     "historyState",
@@ -71,62 +73,10 @@ pub const PORTED: [&str; 11] = [
     "observe",
     "settleHistoricalCall",
     "drain",
-];
-
-/// `SESSION_CHANGE_READ_ONLY_TOOLS` of `session-changes-tools.js` (with
-/// `REVIEWED_READ_ONLY_TOOLS` of `session-tool-effects.js`), in its order.
-const READ_ONLY_TOOLS: [&str; 24] = [
-    "read",
-    "oc_read",
-    "glob",
-    "oc_glob",
-    "grep",
-    "oc_grep",
-    "list",
-    "ls",
-    "oc_ls",
-    "stat",
-    "oc_stat",
-    "webfetch",
-    "websearch",
-    "todowrite",
-    "todoread",
-    "question",
-    "skill",
-    "task",
-    "devryan_task",
-    "council_session",
-    "devryan_document",
-    "devryan_plan_read",
-    "ctx_search",
-    "ctx_stats",
-];
-/// `FILE_TOOLS`.
-const FILE_TOOLS: [&str; 8] = [
-    "edit",
-    "write",
-    "apply_patch",
-    "multiedit",
-    "create",
-    "file_write",
-    "str_replace",
-    "str_replace_based_edit_tool",
-];
-/// `ALIASES`.
-const ALIASES: [(&str, &str); 13] = [
-    ("multi_edit", "multiedit"),
-    ("oc_edit", "edit"),
-    ("oc_write", "write"),
-    ("oc_apply_patch", "apply_patch"),
-    ("oc_multiedit", "multiedit"),
-    ("edit_file", "edit"),
-    ("file_edit", "edit"),
-    ("write_file", "write"),
-    ("create_file", "create"),
-    ("applypatch", "apply_patch"),
-    ("patch", "apply_patch"),
-    ("apply_diff", "apply_patch"),
-    ("file_patch", "apply_patch"),
+    "recordReceipt",
+    "recordReceipts",
+    "importHistorical",
+    "recordExecution",
 ];
 
 // --- helpers ------------------------------------------------------------------
@@ -149,7 +99,7 @@ fn failure(code: &str, status: f64) -> W {
 }
 
 /// `value.key` where `value` may be `null` or `undefined`.
-fn prop(value: &W, key: &str) -> Result<W, W> {
+pub(crate) fn prop(value: &W, key: &str) -> Result<W, W> {
     match value {
         W::Undefined => Err(type_error(&format!(
             "Cannot read properties of undefined (reading '{key}')"
@@ -223,12 +173,12 @@ pub(crate) fn seq(a: &W, b: &W) -> bool {
     }
 }
 
-fn seq_str(value: &W, expected: &str) -> bool {
+pub(crate) fn seq_str(value: &W, expected: &str) -> bool {
     matches!(value, W::String(text) if crate::value::units_are(text.units(), expected))
 }
 
 /// `a ?? b`.
-fn nullish_or(value: W, other: impl FnOnce() -> W) -> W {
+pub(crate) fn nullish_or(value: W, other: impl FnOnce() -> W) -> W {
     match value {
         W::Undefined | W::Null => other(),
         value => value,
@@ -236,7 +186,7 @@ fn nullish_or(value: W, other: impl FnOnce() -> W) -> W {
 }
 
 /// How Node's argument errors show a value (`Received …`).
-fn received(value: &W) -> String {
+pub(crate) fn received(value: &W) -> String {
     match value {
         W::Undefined => String::from("Received undefined"),
         W::Null => String::from("Received null"),
@@ -255,7 +205,7 @@ fn received(value: &W) -> String {
     }
 }
 
-fn invalid_arg_type(message: String) -> W {
+pub(crate) fn invalid_arg_type(message: String) -> W {
     let mut error = crate::value::JsError::new("TypeError", &message);
     error.set_field("code", text("ERR_INVALID_ARG_TYPE"));
     W::Error(Rc::new(error))
@@ -279,7 +229,7 @@ fn hash_text(value: &str) -> String {
 }
 
 /// `` `${a}\0${b}` `` hashed.
-fn pair_hash(a: &W, b: &W) -> String {
+pub(crate) fn pair_hash(a: &W, b: &W) -> String {
     let mut out = to_js_string(a);
     out.push_units(&[0]);
     out.push_units(to_js_string(b).units());
@@ -365,7 +315,7 @@ fn revision_segment_key(id: &W, revision: &W, file: &W, index: f64) -> Result<W,
 }
 
 /// `entry.oid === other.oid && entry.mode === other.mode` with `?.`.
-fn equal_entry(a: &W, b: &W) -> bool {
+pub(crate) fn equal_entry(a: &W, b: &W) -> bool {
     seq(&a.get("oid"), &b.get("oid")) && seq(&a.get("mode"), &b.get("mode"))
 }
 
@@ -409,7 +359,7 @@ fn text_char(character: char) -> W {
 }
 
 /// `{ ...value }`.
-fn spread(value: &W) -> Obj {
+pub(crate) fn spread(value: &W) -> Obj {
     let mut object = Obj::new();
     for (name, entry) in own_entries(value) {
         object.set(name, entry);
@@ -428,6 +378,12 @@ fn without(object: &Obj, key: &str) -> Obj {
     out
 }
 
+/// `{ ...object, key: entry }` of an object already spread.
+fn put_into(mut object: Obj, key: &str, entry: W) -> Obj {
+    object.put(key, entry);
+    object
+}
+
 fn put(value: &W, key: &str, entry: W) -> W {
     let mut object = spread(value);
     object.put(key, entry);
@@ -435,7 +391,7 @@ fn put(value: &W, key: &str, entry: W) -> W {
 }
 
 /// `value.trim()`.
-fn trim(value: &JsStr) -> JsStr {
+pub(crate) fn trim(value: &JsStr) -> JsStr {
     crate::store::trim(value)
 }
 
@@ -444,85 +400,8 @@ pub(crate) fn safe_change_path(value: &W) -> bool {
     matches!(value, W::String(text) if ledger_core::paths::safe_change_path(text.units()))
 }
 
-/// `normalizeSessionChangeTool(value)`.
-fn normalize_tool(value: &W) -> String {
-    let W::String(value) = value else {
-        return String::new();
-    };
-    let source: Vec<char> = value.to_string_lossy().chars().collect();
-    // `.replace(/([a-z0-9])([A-Z])/g, '$1_$2')`: matches do not overlap.
-    let mut split = String::new();
-    let mut index = 0;
-    while index < source.len() {
-        let current = source[index];
-        if (current.is_ascii_lowercase() || current.is_ascii_digit())
-            && source.get(index + 1).is_some_and(char::is_ascii_uppercase)
-        {
-            split.push(current);
-            split.push('_');
-            split.push(source[index + 1]);
-            index += 2;
-            continue;
-        }
-        split.push(current);
-        index += 1;
-    }
-    // `.replace(/[-\s]+/g, '_')`.
-    let mut joined = String::new();
-    let mut run = false;
-    for character in split.chars() {
-        if character == '-' || js_space(character) {
-            if !run {
-                joined.push('_');
-            }
-            run = true;
-        } else {
-            joined.push(character);
-            run = false;
-        }
-    }
-    let lower = joined.to_lowercase();
-    // `.replace(/_?tool_?call$/, '')`.
-    let name = ["_tool_call", "tool_call", "_toolcall", "toolcall"]
-        .iter()
-        .find_map(|suffix| lower.strip_suffix(suffix))
-        .map_or(lower.clone(), str::to_owned);
-    ALIASES
-        .iter()
-        .find(|(alias, _)| *alias == name)
-        .map_or(name.clone(), |(_, target)| (*target).to_owned())
-}
-
-/// JavaScript's `\s`.
-fn js_space(character: char) -> bool {
-    matches!(
-        character,
-        '\t' | '\n' | '\u{0b}' | '\u{0c}' | '\r' | ' ' | '\u{a0}' | '\u{1680}' | '\u{2000}'
-            ..='\u{200a}'
-                | '\u{2028}'
-                | '\u{2029}'
-                | '\u{202f}'
-                | '\u{205f}'
-                | '\u{3000}'
-                | '\u{feff}'
-    )
-}
-
-/// `classifySessionChangeTool(value)`.
-pub fn classify_tool(value: &W) -> &'static str {
-    let name = normalize_tool(value);
-    if READ_ONLY_TOOLS.contains(&name.as_str()) {
-        return "read-only";
-    }
-    if FILE_TOOLS.contains(&name.as_str()) {
-        "file"
-    } else {
-        "execution"
-    }
-}
-
 /// `/^[a-f0-9]{n}$/.test(value)` of a string value.
-fn lower_hex(value: &W, length: usize) -> bool {
+pub(crate) fn lower_hex(value: &W, length: usize) -> bool {
     matches!(value, W::String(text) if text.len() == length
         && text.units().iter().all(|unit| matches!(*unit, 0x30..=0x39 | 0x61..=0x66)))
 }
@@ -588,7 +467,7 @@ const CAPTURE_DEADLINE_MS: f64 = 30_000.0;
 const COLLECT_TIMEOUT_MS: f64 = 120_000.0;
 
 /// SameValueZero (a `Set`'s and `Map`'s key equality).
-fn same_value_zero(a: &W, b: &W) -> bool {
+pub(crate) fn same_value_zero(a: &W, b: &W) -> bool {
     seq(a, b) || matches!((a, b), (W::Number(a), W::Number(b)) if a.is_nan() && b.is_nan())
 }
 
@@ -766,7 +645,7 @@ pub struct ChangeRuntime {
     tails: RefCell<Vec<(String, WPromise)>>,
     /// `active` (a `Map` of call id to directory, in insertion order) and
     /// `nativeActive`: the call ids being captured. `begin` adds to
-    /// `active`; nothing of the ported methods adds to `nativeActive`.
+    /// `active`, `recordExecution` to `nativeActive`.
     active: RefCell<Vec<(String, String)>>,
     native_active: RefCell<HashSet<String>>,
     /// The host's observers: `options.onDiagnostic` and `options.onChange`
@@ -775,11 +654,18 @@ pub struct ChangeRuntime {
     /// `options.maintenanceEvery` and `options.maintenanceLooseObjects`.
     maintenance_every: W,
     maintenance_loose_objects: W,
+    /// `process.env.DEVRYAN_CONFINED_RECEIPT_AUTHORITY !== '0'`, read once
+    /// when the process started (`changes::ChangeService::new`).
+    confined_authority: bool,
 }
 
 impl ChangeRuntime {
     /// `createSessionChangeRuntime(options)`: `options.directory` resolved.
-    pub fn new(options: &W, observers: Rc<dyn Observers>) -> Rc<ChangeRuntime> {
+    pub fn new(
+        options: &W,
+        observers: Rc<dyn Observers>,
+        confined_authority: bool,
+    ) -> Rc<ChangeRuntime> {
         let directory = to_js_string(&options.get("directory")).to_string_lossy();
         Rc::new(ChangeRuntime {
             storage: odb::resolve(".", &directory),
@@ -789,6 +675,7 @@ impl ChangeRuntime {
             observers,
             maintenance_every: options.get("maintenanceEvery"),
             maintenance_loose_objects: options.get("maintenanceLooseObjects"),
+            confined_authority,
         })
     }
 
@@ -808,6 +695,10 @@ impl ChangeRuntime {
             "observe" => self.observe(ctx, first),
             "settleHistoricalCall" => self.settle_historical_call(ctx, first),
             "drain" => self.drain(),
+            "recordReceipt" => self.record_receipts(ctx, W::Array(vec![first]), false),
+            "recordReceipts" => self.record_receipts(ctx, first, false),
+            "importHistorical" => self.record_receipts(ctx, first, true),
+            "recordExecution" => self.record_execution(ctx, first),
             _ => return None,
         };
         Some(Ok(Resolution::Promise(promise)))
@@ -2252,6 +2143,490 @@ impl ChangeRuntime {
                 .collect();
             Promise::all(tails).await?;
             Ok(Resolution::Value(W::Undefined))
+        })
+    }
+
+    // --- receipts and executions (plan package X2d-3c) ----------------------
+
+    /// `recordReceipts(inputs, historical)`: an async arrow; `recordReceipt`
+    /// is `recordReceipts([input], false)`, `importHistorical` is
+    /// `recordReceipts(inputs, true)`.
+    fn record_receipts(self: &Rc<Self>, ctx: &Ctx, inputs: W, historical: bool) -> WPromise {
+        let (runtime, ctx) = (self.clone(), ctx.clone());
+        async_fn(async move {
+            let W::Array(list) = &inputs else {
+                return Err(failure("invalid_change_receipt", 400.0));
+            };
+            if list.is_empty() {
+                return Ok(Resolution::Value(W::Undefined));
+            }
+            // Validate the entire trusted batch before any transaction state changes.
+            let first_directory = list[0].get("directory");
+            for input in list {
+                let identities = ["sessionID", "messageID", "callID"].iter().all(|name| {
+                    matches!(input.get(name), W::String(id) if !id.is_empty() && id.len() <= 512)
+                });
+                let files = input.get("files");
+                let iterable = truthy(&files)
+                    && matches!(
+                        files,
+                        W::Array(_) | W::String(_) | W::Bytes(_) | W::Stream(_)
+                    );
+                if !truthy(input)
+                    || !seq(&input.get("directory"), &first_directory)
+                    || !identities
+                    || !iterable
+                {
+                    return Err(failure("invalid_change_receipt", 400.0));
+                }
+            }
+            let directory = runtime.resolve_directory(&ctx, &first_directory).await?;
+            let input_directory =
+                nfs::realpath(&to_js_string(&first_directory).to_string_lossy()).await?;
+            let inputs = list.clone();
+            let body = {
+                let (runtime, ctx, directory) = (runtime.clone(), ctx.clone(), directory.clone());
+                Box::new(move || {
+                    Ok(Resolution::Promise(async_fn(async move {
+                        let repo = runtime.load(&ctx, &directory).await?;
+                        let mut changed: Vec<W> = Vec::new();
+                        let mut diagnostics: Vec<W> = Vec::new();
+                        let (mut settled, mut native_settled): (Vec<String>, Vec<String>) =
+                            (Vec::new(), Vec::new());
+                        let add = |set: &mut Vec<W>, value: W| {
+                            if !set.iter().any(|seen| same_value_zero(seen, &value)) {
+                                set.push(value);
+                            }
+                        };
+                        for input in inputs {
+                            let session = input.get("sessionID");
+                            let id = pair_hash(&session, &input.get("callID"));
+                            let existing = repo.db.get(&ctx, &operation_key(&text(&id))).await?;
+                            Self::note_session(&ctx, &repo, &input).await?;
+                            let existing_message = existing.get("messageID");
+                            if truthy(&existing_message)
+                                && !seq(&existing_message, &input.get("messageID"))
+                            {
+                                Self::issue(
+                                    &ctx,
+                                    &repo,
+                                    &session,
+                                    &text("capture_identity_reused"),
+                                )
+                                .await?;
+                                continue;
+                            }
+                            let input_fingerprint =
+                                change_receipts::receipt_input_fingerprint(&input)?;
+                            if truthy(&input_fingerprint)
+                                && seq_str(&existing.get("evidence"), "exact")
+                                && seq(&existing.get("receiptInputFingerprint"), &input_fingerprint)
+                            {
+                                continue;
+                            }
+                            // A confined publication records the call's exact bytes and is the
+                            // authority for it: receipts derived from tool metadata may fill a
+                            // gap but never override or conflict with a confined receipt, and a
+                            // confined receipt replaces them. DEVRYAN_CONFINED_RECEIPT_AUTHORITY=0
+                            // compares them as before (read once, when the process started).
+                            let confined_authority = runtime.confined_authority;
+                            let confined = seq_str(&input.get("source"), "confined-execution");
+                            let existing_exact = seq_str(&existing.get("evidence"), "exact");
+                            let existing_confined =
+                                seq_str(&existing.get("source"), "confined-execution");
+                            if confined_authority
+                                && !confined
+                                && existing_exact
+                                && existing_confined
+                            {
+                                continue;
+                            }
+                            let prior = if confined_authority
+                                && confined
+                                && existing_exact
+                                && !existing_confined
+                            {
+                                W::Object(put_into(spread(&existing), "evidence", W::Null))
+                            } else {
+                                existing.clone()
+                            };
+                            // Textual historical receipts are immutable inputs. An unchanged failed
+                            // read must not publish another update that asks the UI to read again.
+                            // Object receipts can become valid when their referenced blobs arrive.
+                            let textual = || -> Result<bool, W> {
+                                for file in for_of(&input.get("files"))? {
+                                    let patch = prop(&file, "patch")?;
+                                    if matches!(patch, W::String(_)) {
+                                        continue;
+                                    }
+                                    let sides = [prop(&file, "before")?, file.get("after")];
+                                    if !sides
+                                        .iter()
+                                        .all(|value| matches!(value, W::Null | W::String(_)))
+                                    {
+                                        return Ok(false);
+                                    }
+                                }
+                                Ok(true)
+                            };
+                            let rejected_fingerprint =
+                                if historical && truthy(&input_fingerprint) && textual()? {
+                                    text(&format!("v1:{}", to_js_string(&input_fingerprint)))
+                                } else {
+                                    W::Null
+                                };
+                            if truthy(&rejected_fingerprint)
+                                && seq(
+                                    &existing.get("rejectedReceiptFingerprint"),
+                                    &rejected_fingerprint,
+                                )
+                                && seq_str(&existing.get("state"), "unavailable")
+                                && seq_str(&existing.get("errorCode"), "invalid_change_receipt")
+                            {
+                                continue;
+                            }
+                            let mut stored_input = spread(&input);
+                            stored_input.put("historical", W::Bool(historical));
+                            stored_input.put("receiptInputFingerprint", input_fingerprint.clone());
+                            let stored = change_receipts::store_session_change_receipt(
+                                &ctx,
+                                &repo,
+                                W::Object(stored_input),
+                                prior,
+                                input_directory.clone(),
+                            )
+                            .await;
+                            // The `try` holds the store, the operation put and what follows.
+                            let outcome = match stored {
+                                Ok(op) if !truthy(&op) => Ok(None),
+                                Ok(op) => {
+                                    settled.push(id.clone());
+                                    native_settled.push(id.clone());
+                                    Self::put_operation(&repo, &op).map(|()| Some(op))
+                                }
+                                Err(error) => Err(error),
+                            };
+                            match outcome {
+                                Ok(None) => continue,
+                                Ok(Some(op)) => {
+                                    add(&mut changed, session.clone());
+                                    diagnostics.push(W::object(vec![
+                                        ("code", text("exact_tool_receipt")),
+                                        (
+                                            "phase",
+                                            text(if historical { "history" } else { "receipt" }),
+                                        ),
+                                        ("sessionID", session.clone()),
+                                        ("messageID", input.get("messageID")),
+                                        ("callID", input.get("callID")),
+                                        ("source", op.get("source")),
+                                        ("evidence", text("exact")),
+                                        (
+                                            "hasChanges",
+                                            W::Bool(matches!(op.get("hasChanges"), W::Bool(true))),
+                                        ),
+                                    ]));
+                                }
+                                Err(error) => {
+                                    let code = error.get("code");
+                                    if historical
+                                        && (seq_str(&code, "unsupported_path")
+                                            || seq_str(&code, "invalid_change_receipt"))
+                                        && !existing_exact
+                                    {
+                                        // One malformed historical receipt must not hide other verified
+                                        // files. Keep a call-scoped gap that a later valid receipt can repair.
+                                        let mut gap = spread(&existing);
+                                        let created = nullish_or(existing.get("createdAt"), || {
+                                            nullish_or(input.get("createdAt"), || {
+                                                W::Number(host::now())
+                                            })
+                                        });
+                                        for (name, value) in [
+                                            ("id", text(&id)),
+                                            ("sessionID", session.clone()),
+                                            ("messageID", input.get("messageID")),
+                                            ("callID", input.get("callID")),
+                                            ("createdAt", created),
+                                            ("state", text("unavailable")),
+                                            ("evidence", text("snapshot")),
+                                            ("errorCode", text("invalid_change_receipt")),
+                                            (
+                                                "rejectedReceiptFingerprint",
+                                                rejected_fingerprint.clone(),
+                                            ),
+                                            (
+                                                "source",
+                                                nullish_or(input.get("source"), || {
+                                                    text("native-tool")
+                                                }),
+                                            ),
+                                        ] {
+                                            gap.put(name, value);
+                                        }
+                                        Self::put_operation(&repo, &W::Object(gap))?;
+                                        settled.push(id.clone());
+                                        add(&mut changed, session.clone());
+                                        diagnostics.push(W::object(vec![
+                                            ("code", text("invalid_change_receipt")),
+                                            ("phase", text("history")),
+                                            ("sessionID", session.clone()),
+                                            ("callID", input.get("callID")),
+                                        ]));
+                                        continue;
+                                    }
+                                    if !seq_str(&code, "receipt_conflict") {
+                                        return Err(error);
+                                    }
+                                    if matches!(existing.get("receiptConflict"), W::Bool(true)) {
+                                        continue;
+                                    }
+                                    // Conflicting content is permanent for this call, not for unrelated
+                                    // calls or messages hidden by conversation rewind.
+                                    let conflict = put_into(
+                                        spread(&existing),
+                                        "receiptConflict",
+                                        W::Bool(true),
+                                    );
+                                    Self::put_operation(&repo, &W::Object(conflict))?;
+                                    add(&mut changed, session.clone());
+                                    diagnostics.push(W::object(vec![
+                                        ("code", text("receipt_conflict")),
+                                        ("phase", text("receipt")),
+                                        ("sessionID", session.clone()),
+                                        ("callID", input.get("callID")),
+                                    ]));
+                                }
+                            }
+                        }
+                        repo.db.commit(&ctx, None).await?;
+                        for id in &settled {
+                            runtime.delete_active(id);
+                        }
+                        for id in &native_settled {
+                            runtime.native_active.borrow_mut().remove(id);
+                        }
+                        for event in diagnostics {
+                            runtime.diagnostic(event).await?;
+                        }
+                        runtime.notify_changes(&ctx, &repo, changed).await?;
+                        Ok(Resolution::Value(W::Undefined))
+                    })))
+                }) as Box<dyn FnOnce() -> Ret>
+            };
+            Ok(Resolution::Promise(
+                runtime.serialize(&ctx, &directory, body),
+            ))
+        })
+    }
+
+    /// `recordExecution(input)`: an async arrow, the private provider
+    /// channel. Native tasks remain operations of their real session; nested
+    /// call IDs are scoped by the parent tool, never UI sessions.
+    fn record_execution(self: &Rc<Self>, ctx: &Ctx, input: W) -> WPromise {
+        let (runtime, ctx) = (self.clone(), ctx.clone());
+        async_fn(async move {
+            let directory = runtime
+                .resolve_directory(&ctx, &prop(&input, "directory")?)
+                .await?;
+            let parent = input.get("parentCallID");
+            let call_id = if truthy(&parent) {
+                text(&format!(
+                    "native_{}",
+                    pair_hash(&parent, &input.get("callID"))
+                ))
+            } else {
+                input.get("callID")
+            };
+            let mut receipt_error = W::Null;
+            let receipt = input.get("receipt");
+            if truthy(&receipt) {
+                let mut merged = spread(&input);
+                for (name, value) in spread(&receipt).iter() {
+                    merged.set(name.clone(), value.clone());
+                }
+                merged.put("callID", call_id.clone());
+                if let Err(cause) = runtime
+                    .record_receipts(&ctx, W::Array(vec![W::Object(merged)]), false)
+                    .await
+                {
+                    let code = cause.get("code");
+                    if !seq_str(&code, "invalid_change_receipt")
+                        && !seq_str(&code, "unsupported_path")
+                    {
+                        return Err(cause);
+                    }
+                    receipt_error = text("invalid_change_receipt");
+                }
+            }
+            let body = {
+                let (runtime, ctx, directory) = (runtime.clone(), ctx.clone(), directory.clone());
+                Box::new(move || {
+                    Ok(Resolution::Promise(async_fn(async move {
+                        let repo = runtime.load(&ctx, &directory).await?;
+                        Self::note_session(&ctx, &repo, &input).await?;
+                        let session = input.get("sessionID");
+                        let phase = input.get("phase");
+                        if seq_str(&phase, "run-settled") || seq_str(&phase, "interrupted") {
+                            let entries =
+                                agen::for_await(repo.db.entries(&ctx, &text("operations")));
+                            while let Some(entry) = entries.next().await? {
+                                let settled: Result<(), W> = (|| {
+                                    let op = entry.get("value");
+                                    let message = input.get("messageID");
+                                    if !truthy(&prop(&op, "native")?)
+                                        || !seq(&op.get("sessionID"), &session)
+                                        || (truthy(&message)
+                                            && !seq(&op.get("messageID"), &message))
+                                        || (!seq_str(&op.get("state"), "pending")
+                                            && !(seq_str(&phase, "run-settled")
+                                                && seq_str(
+                                                    &op.get("errorCode"),
+                                                    "capture_interrupted",
+                                                )))
+                                    {
+                                        return Ok(());
+                                    }
+                                    let complete = seq_str(&phase, "run-settled")
+                                        && !truthy(&input.get("captureFailed"))
+                                        && !truthy(&op.get("captureGap"))
+                                        && seq_str(&op.get("evidence"), "task")
+                                        && truthy(&op.get("taskStarted"))
+                                        && truthy(&op.get("taskTerminal"));
+                                    let mut record = spread(&op);
+                                    record.put(
+                                        "state",
+                                        text(if complete { "complete" } else { "unavailable" }),
+                                    );
+                                    record.put(
+                                        "errorCode",
+                                        if complete {
+                                            W::Null
+                                        } else if seq_str(&phase, "interrupted") {
+                                            text("capture_interrupted")
+                                        } else {
+                                            text("execution_receipt_unavailable")
+                                        },
+                                    );
+                                    runtime
+                                        .native_active
+                                        .borrow_mut()
+                                        .remove(&to_js_string(&op.get("id")).to_string_lossy());
+                                    Self::put_operation(&repo, &W::Object(record))
+                                })();
+                                if let Err(error) = settled {
+                                    return Err(entries.close_throw(error).await);
+                                }
+                            }
+                        } else {
+                            let tool = input.get("tool");
+                            let task = seq_str(&tool, "task") && !truthy(&parent);
+                            if !task
+                                && !seq_str(&tool, "task")
+                                && classify_tool(&tool) == "read-only"
+                            {
+                                return Ok(Resolution::Value(W::Undefined));
+                            }
+                            let id = pair_hash(&session, &call_id);
+                            let existing = repo.db.get(&ctx, &operation_key(&text(&id))).await?;
+                            let existing_message = existing.get("messageID");
+                            if truthy(&existing_message)
+                                && !seq(&existing_message, &input.get("messageID"))
+                            {
+                                return Err(failure("capture_identity_mismatch", 409.0));
+                            }
+                            let gap = seq_str(&phase, "stream-gap");
+                            if seq_str(&existing.get("evidence"), "exact")
+                                || (seq_str(&existing.get("state"), "complete") && !gap)
+                            {
+                                return Ok(Resolution::Value(W::Undefined));
+                            }
+                            let terminal = !gap && !seq_str(&input.get("state"), "running");
+                            // Outbox replay and older observations cannot reopen a settled call.
+                            if !terminal && truthy(&existing.get("terminalSeen")) && !gap {
+                                return Ok(Resolution::Value(W::Undefined));
+                            }
+                            let settled_gap = gap && seq_str(&existing.get("state"), "complete");
+                            let or =
+                                |value: W, other: W| if truthy(&value) { value } else { other };
+                            let pending = task || !terminal;
+                            let mut op = spread(&existing);
+                            let created = nullish_or(existing.get("createdAt"), || {
+                                nullish_or(input.get("createdAt"), || W::Number(host::now()))
+                            });
+                            let error_code = nullish_or(receipt_error, || {
+                                if settled_gap {
+                                    text("execution_receipt_unavailable")
+                                } else if pending {
+                                    W::Null
+                                } else {
+                                    text("execution_receipt_unavailable")
+                                }
+                            });
+                            for (name, value) in [
+                                ("id", text(&id)),
+                                ("sessionID", session.clone()),
+                                ("messageID", input.get("messageID")),
+                                ("callID", call_id.clone()),
+                                ("createdAt", created),
+                                ("native", W::Bool(true)),
+                                ("ownerPID", W::Number(f64::from(std::process::id()))),
+                                ("source", text("cursor-native")),
+                                ("tool", tool.clone()),
+                                ("evidence", text(if task { "task" } else { "snapshot" })),
+                                ("hasChanges", W::Bool(false)),
+                                (
+                                    "state",
+                                    text(if settled_gap {
+                                        "unavailable"
+                                    } else if pending {
+                                        "pending"
+                                    } else {
+                                        "unavailable"
+                                    }),
+                                ),
+                                (
+                                    "terminalSeen",
+                                    or(existing.get("terminalSeen"), W::Bool(terminal)),
+                                ),
+                                ("captureGap", or(existing.get("captureGap"), W::Bool(gap))),
+                                ("errorCode", error_code),
+                            ] {
+                                op.put(name, value);
+                            }
+                            if task {
+                                let state = input.get("state");
+                                op.put(
+                                    "taskStarted",
+                                    or(
+                                        existing.get("taskStarted"),
+                                        W::Bool(seq_str(&state, "running")),
+                                    ),
+                                );
+                                op.put(
+                                    "taskTerminal",
+                                    or(
+                                        existing.get("taskTerminal"),
+                                        W::Bool(seq_str(&state, "completed")),
+                                    ),
+                                );
+                            }
+                            if seq_str(op.get("state").unwrap_or(&W::Undefined), "pending") {
+                                runtime.native_active.borrow_mut().insert(id.clone());
+                            } else {
+                                runtime.native_active.borrow_mut().remove(&id);
+                            }
+                            Self::put_operation(&repo, &W::Object(op))?;
+                        }
+                        repo.db.commit(&ctx, None).await?;
+                        runtime.notify_changes(&ctx, &repo, vec![session]).await?;
+                        Ok(Resolution::Value(W::Undefined))
+                    })))
+                }) as Box<dyn FnOnce() -> Ret>
+            };
+            Ok(Resolution::Promise(
+                runtime.serialize(&ctx, &directory, body),
+            ))
         })
     }
 

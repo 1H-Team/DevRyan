@@ -90,6 +90,29 @@ pub trait Stream {
     fn finish(self: Rc<Self>) -> Promise<IterStep, W>;
 }
 
+/// An input stream as `for await` (and `pipeline`'s pump) iterates it: its
+/// `next()` and `return()`; it has no `throw()`.
+struct StreamIterator(Rc<dyn Stream>);
+
+impl crate::agen::AsyncIterator<W, W> for StreamIterator {
+    fn next(&self, _value: W) -> crate::agen::Call<W, W> {
+        Ok(self.0.clone().next())
+    }
+
+    fn return_(&self, _value: W) -> Option<crate::agen::Call<W, W>> {
+        Some(Ok(self.0.clone().finish()))
+    }
+
+    fn throw_(&self, _reason: W) -> Option<crate::agen::Call<W, W>> {
+        None
+    }
+}
+
+/// `stream[Symbol.asyncIterator]()`: the stream itself, as an async iterator.
+pub fn stream_iterator(stream: Rc<dyn Stream>) -> Rc<dyn crate::agen::AsyncIterator<W, W>> {
+    Rc::new(StreamIterator(stream))
+}
+
 /// An async generator in a result: the host's pulls are its `next()` and
 /// `return()`.
 impl Stream for crate::agen::AsyncGen<W, W> {

@@ -14,11 +14,15 @@
 //! the process pulls from the host (`proto`: `input-pull`, `input-chunk`,
 //! `input-return`).
 //!
-//! The read path is ported (plan package X2d-3a, `change_runtime.rs`):
-//! `changes.open` builds a runtime (`createSessionChangeRuntime(options)`,
-//! a new one at each open, as the JavaScript service does), which serves
-//! `registerSession`, `findCall`, `historyState`, `unresolvedHistory`,
-//! `summaryPage` and `diff`. Every other method fails with
+//! The read path (plan package X2d-3a), capture (X2d-3b) and receipts and
+//! executions (X2d-3c) are ported (`change_runtime.rs`, `change_receipts.rs`,
+//! `change_tools.rs`): `changes.open` builds a runtime
+//! (`createSessionChangeRuntime(options)`, a new one at each open, as the
+//! JavaScript service does), which serves the methods of
+//! `change_runtime::PORTED`. `DEVRYAN_CONFINED_RECEIPT_AUTHORITY` is read
+//! once, when the service is made at the process's start (the JavaScript
+//! reads it per call; its process's environment does not change either).
+//! Every other method fails with
 //! `session_changes_unavailable` whose cause is `change_method_unimplemented`
 //! (its message `change_method_unimplemented: <method>`): a named refusal,
 //! never a guess.
@@ -106,6 +110,8 @@ impl Observers for ChangeObservers {
 /// The change service of one process.
 pub struct ChangeService {
     observers: Rc<ChangeObservers>,
+    /// `process.env.DEVRYAN_CONFINED_RECEIPT_AUTHORITY !== '0'` at the start.
+    confined_authority: bool,
     opened: RefCell<Option<Opened>>,
 }
 
@@ -116,6 +122,8 @@ impl ChangeService {
                 host,
                 named: RefCell::new(HashSet::new()),
             }),
+            confined_authority: crate::host::env("DEVRYAN_CONFINED_RECEIPT_AUTHORITY").as_deref()
+                != Some("0"),
             opened: RefCell::new(None),
         })
     }
@@ -150,7 +158,7 @@ impl ChangeService {
             .filter(|name| truthy(&observers.get(name)))
             .map(|name| format!("{PREFIX}{name}"))
             .collect();
-        let runtime = ChangeRuntime::new(&options, self.observers.clone());
+        let runtime = ChangeRuntime::new(&options, self.observers.clone(), self.confined_authority);
         *self.opened.borrow_mut() = Some(Opened { options, runtime });
         Ok(())
     }

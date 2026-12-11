@@ -1198,11 +1198,13 @@ impl IntoAsyncIterator<W, W> for &Socket {
 
 /// What `pipeline(source, child.stdin)` reads at the ledger's sites:
 /// `Readable.from([input])` (a string or a `Buffer`), `Readable.from([])`, or
-/// an async generator of strings (`update-index --index-info`'s rows).
+/// an async generator of strings (`update-index --index-info`'s rows), or
+/// another async iterable (a receipt's byte stream, pulled from the host).
 pub enum PipeInput {
     Bytes(Rc<Vec<u8>>),
     Empty,
     Generator(AsyncGen<W, W>),
+    Iterator(Rc<dyn AsyncIterator<W, W>>),
 }
 
 /// `await pipeline(source, child.stdin)` (`stream/promises`): the source's
@@ -1277,8 +1279,12 @@ pub fn pipeline(input: PipeInput, to: &Socket) -> Promise<(), W> {
                         watch.wait().await?;
                     }
                 }
-                PipeInput::Generator(rows) => {
-                    let rows = agen::for_await(rows);
+                PipeInput::Generator(_) | PipeInput::Iterator(_) => {
+                    let rows = agen::for_await(match input {
+                        PipeInput::Generator(rows) => rows.into_async_iterator(),
+                        PipeInput::Iterator(iterator) => iterator,
+                        PipeInput::Bytes(_) | PipeInput::Empty => unreachable!("matched above"),
+                    });
                     while let Some(row) = rows.next().await? {
                         let bytes = match &row {
                             W::Bytes(bytes) => bytes.as_ref().clone(),

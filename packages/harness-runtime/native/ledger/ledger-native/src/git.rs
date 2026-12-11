@@ -303,6 +303,9 @@ pub enum Input {
     Text(JsStr),
     Bytes(Rc<Vec<u8>>),
     Rows(AsyncGen<W, W>),
+    /// An async iterable of a call's input (an input stream the process
+    /// pulls from the host: a receipt's `byteStream`).
+    Stream(Rc<dyn crate::value::Stream>),
 }
 
 /// `createOwnedGitRunner`'s check: `assertAllowed(cwd, args, { env })`.
@@ -517,6 +520,7 @@ pub fn start(ctx: &Ctx, cwd: &str, args: &[String], options: &GitOptions) -> Res
         Input::Text(text) => PipeInput::Bytes(Rc::new(text.to_utf8())),
         Input::Bytes(bytes) => PipeInput::Bytes(bytes.clone()),
         Input::Rows(rows) => PipeInput::Generator(rows.clone()),
+        Input::Stream(stream) => PipeInput::Iterator(crate::value::stream_iterator(stream.clone())),
         Input::None => PipeInput::Empty,
     };
     let stdin = child.stdin().expect("stdio is set up once stderr is");
