@@ -1789,7 +1789,22 @@ sources) is excluded from packaging (above).
   flushed in the map's order, a page emptied when an entry would take it
   past 64 KiB; the 256-page eviction is ported as written and cannot be
   reached), `makeChangeTree` and `changedEntries`. A `session.deleted`
-  event given to `observe` is refused as `deleteSession` is. Every other
+  event given to `observe` is refused as `deleteSession` is. Receipts and
+  executions are ported too (plan package X2d-3c): `recordReceipt`,
+  `recordReceipts`, `importHistorical` and `recordExecution` in
+  `src/change_runtime.rs`, `storeSessionChangeReceipt`,
+  `receiptInputFingerprint` and `changeTreeEntries` in
+  `src/change_receipts.rs` (a confined receipt's `byteStream`, an input
+  stream, goes chunk by chunk into `hash-object --stdin` through
+  `git::Input::Stream`; patches sorted by UTF-16 code unit), and the patch
+  parser and tool classifier of `lib/session-changes-tools.js` in
+  `src/change_tools.rs`, held to `tests/change-tools-vectors.jsonl`,
+  generated from the reference by
+  `scripts/ledger-native/generate-change-tools-vectors.mjs` (`--check`
+  regenerates and compares; `scripts/build-ledger-native.test.mjs` does so
+  without Rust). `DEVRYAN_CONFINED_RECEIPT_AUTHORITY` is read once, when
+  the process starts. `summarize`, `previewRestore`, `restore` and
+  `deleteSession` stay refused (X2d-3d). Every other
   change method is refused: `session_changes_unavailable` caused by
   `change_method_unimplemented`, its message naming the method
   (`change_method_unimplemented: begin`). The test-hooks build answers a
