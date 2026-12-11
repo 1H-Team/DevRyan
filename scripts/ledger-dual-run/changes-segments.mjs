@@ -1,8 +1,8 @@
 // Segment replay of the change mode (`dual-run-harness.mjs --service=changes
-// --suite=segments`, plan packages X2d-3a, X2d-3b and X2d-3c): the native
-// change service, which ports the runtime's read path, session change capture,
-// and receipts and executions, takes over a change store the JavaScript
-// wrote, as dual-run-segments.mjs does for the mutation ledger.
+// --suite=segments`, plan packages X2d-3a to X2d-3d): the native change
+// service, which ports the runtime's read path, session change capture,
+// receipts and executions, and summaries, restore and deletion (every method),
+// takes over a change store the JavaScript wrote, as dual-run-segments.mjs does for the mutation ledger.
 //
 // A recording is replayed by arm A (changes-process.mjs on the reference) up
 // to a cut; there a restart hands the stage to the candidate, which replays
@@ -42,11 +42,13 @@ export const READ_PATH_METHODS = Object.freeze(['registerSession', 'findCall', '
 export const CAPTURE_METHODS = Object.freeze(['begin', 'finish', 'observe', 'settleHistoricalCall', 'drain']);
 /** Receipts and executions, ported by plan package X2d-3c. */
 export const RECEIPT_METHODS = Object.freeze(['recordReceipt', 'recordReceipts', 'importHistorical', 'recordExecution']);
+/** Summaries, restore and deletion, ported by plan package X2d-3d: with them, every method of the runtime. */
+export const SUMMARY_METHODS = Object.freeze(['summarize', 'previewRestore', 'restore', 'deleteSession']);
 /** Every method the native change service ports: what a segment replays after its cut. */
-export const PORTED_METHODS = Object.freeze([...READ_PATH_METHODS, ...CAPTURE_METHODS, ...RECEIPT_METHODS]);
+export const PORTED_METHODS = Object.freeze([...READ_PATH_METHODS, ...CAPTURE_METHODS, ...RECEIPT_METHODS, ...SUMMARY_METHODS]);
 const PORTED = new Set(PORTED_METHODS);
-/** The scenarios the segment suite runs by default: the read path's (file 36 §3, X2d-3a), capture's (X2d-3b) and receipts' and executions' (X2d-3c). */
-export const SEGMENT_SCENARIOS = Object.freeze(['S1', 'S2', 'S3', 'S4', 'S6', 'S10', 'S11', 'S12', 'S13']);
+/** The scenarios the segment suite runs by default: the read path's (file 36 §3, X2d-3a), capture's (X2d-3b), receipts' and executions' (X2d-3c), and summaries', restore's and deletion's (X2d-3d). */
+export const SEGMENT_SCENARIOS = Object.freeze(['S1', 'S2', 'S3', 'S4', 'S5', 'S6', 'S7', 'S8', 'S9', 'S10', 'S11', 'S12', 'S13', 'S14']);
 /** Runs of a concurrent scenario's segment row made to meet the reference's ref order (the scenarios suite's CONCURRENT_ATTEMPTS). */
 export const SEGMENT_CONCURRENT_ATTEMPTS = 10;
 /** The refusal of a method the candidate does not port. */

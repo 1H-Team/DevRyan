@@ -171,13 +171,13 @@ const mergeCounts = (target, source) => { for (const [key, value] of Object.entr
 
 // ------------------------------------------------------------------ suites
 /** The C10 flow: the holder stopped inside the lock by the shim, a second process waits, the holder is killed, the second reclaims. */
-async function replayHeld(workspace, scenario, fixture, recording, { label, libDir, point, target }) {
+async function replayHeld(workspace, scenario, fixture, recording, { label, libDir, command, args, point, target }) {
   const stage = await freshStage(workspace);
   await fixture.place(stage);
   const logs = logFiles(workspace, label), marker = path.join(workspace.dir, 'audit', `${label}.marker`), armFile = path.join(workspace.dir, 'audit', `${label}.armed`);
   const env = serviceEnvironment(workspace, stage, { logs, crash: { ref: { phase: point.shim.phase, nth: point.shim.nth, action: 'hold', marker, armFile } } });
   const options = decodeValue(recording.options);
-  const holder = await ChangeServiceProcess.start({ stage, env, libDir, scenario, streams: recording.streams });
+  const holder = await ChangeServiceProcess.start({ stage, env, libDir, command, args, scenario, streams: recording.streams });
   const pids = [holder.pid];
   await holder.call(0, OPEN_METHOD, [options], target.clock);
   const calls = {};
@@ -191,7 +191,7 @@ async function replayHeld(workspace, scenario, fixture, recording, { label, libD
         writeFileSync(armFile, '');
         held = holder.call(call.seq, `changes.${call.method}`, decodeValue(call.args), call.clock, Object.keys(call.streams ?? {}));
         for (let index = 0; index < 200 && !existsSync(marker); index += 1) await wait(50);
-        contender = await ChangeServiceProcess.start({ stage, env, libDir, scenario, streams: recording.streams });
+        contender = await ChangeServiceProcess.start({ stage, env, libDir, command, args, scenario, streams: recording.streams });
         pids.push(contender.pid);
         await contender.call(0, OPEN_METHOD, [options], call.clock);
         const directory = decodeValue(call.args)[0].directory;
@@ -214,13 +214,14 @@ async function replayHeld(workspace, scenario, fixture, recording, { label, libD
 }
 
 /** Two service processes capture on one project at once: both commit, every state move under its mover's lock. */
-async function contentionRow(workspace, scenario, fixture, { libDir }) {
+async function contentionRow(workspace, scenario, fixture, { libDir, command, args }) {
   const stage = await freshStage(workspace);
   await fixture.place(stage);
   const logs = logFiles(workspace, 'contention');
   const env = serviceEnvironment(workspace, stage, { logs });
   const options = changeOptions(scenario, stage);
-  const services = [await ChangeServiceProcess.start({ stage, env, libDir, scenario, streams: {} }), await ChangeServiceProcess.start({ stage, env, libDir, scenario, streams: {} })];
+  const start = () => ChangeServiceProcess.start({ stage, env, libDir, command, args, scenario, streams: {} });
+  const services = [await start(), await start()];
   for (const service of services) await service.call(0, OPEN_METHOD, [options], 1);
   const directory = path.join(stage, 'p1'), failures = [];
   let id = 1;
@@ -321,7 +322,7 @@ export async function runChangesMode({ workspace, scenarios: names, suites = ['s
         const twins = [];
         for (const twin of ['x', 'y']) {
           const label = `${point.id}-${twin}`;
-          if (point.hold) { twins.push(await replayHeld(workspace, scenario, fixture, recorded.recording, { label, libDir: arm.libDir, point, target })); continue; }
+          if (point.hold) { twins.push(await replayHeld(workspace, scenario, fixture, recorded.recording, { label, libDir: arm.libDir, command: arm.command, args: arm.args, point, target })); continue; }
           const marker = path.join(workspace.dir, 'audit', `${label}.marker`), armFile = path.join(workspace.dir, 'audit', `${label}.armed`);
           const env = point.shim.command ? { command: `${point.shim.command} ${point.shim.nth} ${marker} ${armFile}` }
             : { ref: { phase: point.shim.phase, nth: point.shim.nth, action: 'kill', marker, armFile, ref: point.shim.ref ?? 'refs/devryan/state' } };
@@ -343,7 +344,7 @@ export async function runChangesMode({ workspace, scenarios: names, suites = ['s
     }
     if (suites.includes('contention')) {
       const scenario = changeScenario('S13');
-      const result = await contentionRow(workspace, scenario, await fixtureOf(scenario), { libDir: arm.libDir });
+      const result = await contentionRow(workspace, scenario, await fixtureOf(scenario), { libDir: arm.libDir, command: arm.command, args: arm.args });
       const passed = !result.failures.length && !result.oracle.length && result.operations === result.expected && result.fsck;
       rows.push({ suite: 'contention', name: 'two service processes on one store', outcome: passed ? 'passed' : 'failed', ...result });
       log(`${passed ? 'passed' : 'failed'} contention: ${result.operations}/${result.expected} operations committed, ${result.oracle.length} lock-oracle findings, ${result.failures.length} failed calls, fsck ${result.fsck ? 'clean' : 'FAILED'}`);
