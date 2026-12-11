@@ -14,6 +14,7 @@ import { fileURLToPath } from 'node:url';
 
 import { LEDGER_BUILD_ARGS, LEDGER_HOOKS_BUILD_ARGS, LINUX_LINT_COMMANDS, LINUX_LINT_TARGET, PROBE_BUILD_ARGS, VERIFY_COMMANDS, WORKSPACE_DIR, WORKSPACE_FILE_RULES, cargoEnvironment, linuxLintPlan, treeFiles } from './ledger-native/workspace.mjs';
 import { changeMethods, methodsSource, productMethods, trackedSource } from './ledger-native/generate-methods.mjs';
+import { CHANGE_TOOLS_VECTORS_FILE, referenceToolsModule, renderChangeToolsVectors } from './ledger-native/generate-change-tools-vectors.mjs';
 import { SESSION_CHANGE_METHODS } from '../packages/harness-runtime/lib/session-change-native.js';
 import { NATIVE_LEDGER_METHODS } from '../packages/harness-runtime/lib/session-mutation-native.js';
 import { ALLOWED_LICENCE_EXPRESSIONS, checkLicences } from './ledger-native/licences.mjs';
@@ -161,6 +162,11 @@ describe('native ledger workspace contract', () => {
     const readers = treeFiles(workspace).filter((name) => name.startsWith('ledger-native/src/') && /feature\s*=\s*"test-hooks"/.test(read(name)));
     assert.deepEqual(readers, ['ledger-native/src/lib.rs', 'ledger-native/src/process.rs']);
     for (const module of ['stub', 'virtual_host']) assert.match(read('ledger-native/src/lib.rs'), new RegExp(`#\\[cfg\\(feature = "test-hooks"\\)\\]\\npub mod ${module};`));
+  });
+
+  test('the change tools vectors are the reference\'s: regenerated from session-changes-tools.js with no Rust (X2d-3c)', async () => {
+    const tracked = readFileSync(CHANGE_TOOLS_VECTORS_FILE, 'utf8');
+    assert.equal(renderChangeToolsVectors(await referenceToolsModule()), tracked, 'regenerate them with: node scripts/ledger-native/generate-change-tools-vectors.mjs');
   });
 
   test('ready lists the product runtime\'s methods, then the change service\'s: the generated list is current', () => {
