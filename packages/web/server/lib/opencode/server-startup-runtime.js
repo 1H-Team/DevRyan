@@ -31,15 +31,15 @@ export const createServerStartupRuntime = (dependencies) => {
       : '127.0.0.1');
 
   const startListeningAndMaybeTunnel = async ({
-    port,
     bindHost,
     startupTunnelRequest,
     onTunnelReady,
     edge = null,
   }) => {
-    // Behind the edge the server listens on its private socket and the edge's
-    // public port is the server's port for everything it reports.
-    let activePort = edge ? edge.publicPort : port;
+    // The server listens only on the edge's private socket (lib/edge/held.js);
+    // the edge's public port is the server's port for everything it reports.
+    if (!edge) throw Object.assign(new Error('edge_required'), { code: 'edge_required' });
+    const activePort = edge.publicPort;
 
     await new Promise((resolve, reject) => {
       const onError = (error) => {
@@ -49,16 +49,11 @@ export const createServerStartupRuntime = (dependencies) => {
       server.once('error', onError);
       const onListening = async () => {
         server.off('error', onError);
-        if (!edge) {
-          const addressInfo = server.address();
-          activePort = typeof addressInfo === 'object' && addressInfo ? addressInfo.port : port;
-        } else {
-          try {
-            edge.ready?.();
-          } catch (error) {
-            reject(error);
-            return;
-          }
+        try {
+          edge.ready?.();
+        } catch (error) {
+          reject(error);
+          return;
         }
 
         try {
@@ -145,8 +140,7 @@ export const createServerStartupRuntime = (dependencies) => {
         resolve();
       };
 
-      if (edge) server.listen(edgeRequestSocket(edge), onListening);
-      else server.listen(port, bindHost, onListening);
+      server.listen(edgeRequestSocket(edge), onListening);
     });
 
     return { activePort };

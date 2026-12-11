@@ -17,7 +17,6 @@ import compression from 'compression';
 import path from 'path';
 import { spawn } from 'child_process';
 import fs from 'fs';
-import http from 'http';
 import { createEdgeServer } from './lib/security/edge-facts.js';
 import { validateEdgeOptions } from './lib/edge/child.js';
 import net from 'net';
@@ -1688,11 +1687,9 @@ async function constructWebHost(options = {}) {
       getManagedBrowserEnvironment: async () => managedBrowserEnvironmentProvider?.(),
       getBrowserLeaseRuntime: () => browserLeaseRuntime,
       getWebBaseURL: () => {
-        if (edgeOptions) {
-          const host = ['0.0.0.0', '::', '127.0.0.1'].includes(edgeOptions.publicHost) ? '127.0.0.1' : edgeOptions.publicHost.includes(':') ? `[${edgeOptions.publicHost}]` : edgeOptions.publicHost;
-          return `http://${host}:${edgeOptions.publicPort}`;
-        }
-        const address=server?.address();if(!address||typeof address==='string')throw new Error('native_interview_web_owner_required');return `http://127.0.0.1:${address.port}`;
+        if (!edgeOptions) throw new Error('native_interview_web_owner_required');
+        const host = ['0.0.0.0', '::', '127.0.0.1'].includes(edgeOptions.publicHost) ? '127.0.0.1' : edgeOptions.publicHost.includes(':') ? `[${edgeOptions.publicHost}]` : edgeOptions.publicHost;
+        return `http://${host}:${edgeOptions.publicPort}`;
       },
       emitIntegrationEvent: event => broadcastGlobalUiEvent({type:'devryan:integration',properties:{...event,eventID:crypto.randomUUID()}},{directory:event.directory}),
       cursorRuntime:cursorSdkRuntime,
@@ -2018,16 +2015,13 @@ async function constructWebHost(options = {}) {
       ? options.getManagedBrowserEnvironment
       : null;
     const harnessInitialization = harnessRuntime.initialize();
+    // The server listens only behind its own edge (lib/edge/held.js resolves the public host
+    // and port and starts it), never on TCP; the exposure policy reads the host the edge listens on.
     edgeOptions = validateEdgeOptions(options.edge);
-    const port = edgeOptions ? edgeOptions.publicPort
-      : Number.isFinite(options.port) && options.port >= 0 ? Math.trunc(options.port) : DEFAULT_PORT;
-    // Behind the edge the exposure policy reads the host the edge listens on.
-    const host = edgeOptions ? edgeOptions.listenHost
-      : typeof options.host === 'string' && options.host.length > 0 ? options.host : undefined;
-    const effectiveBindHost = host
-      || (typeof process.env.DEVRYAN_HOST === 'string' && process.env.DEVRYAN_HOST.trim().length > 0
-        ? process.env.DEVRYAN_HOST.trim()
-        : '127.0.0.1');
+    if (!edgeOptions) throw Object.assign(new Error('edge_required'), { code: 'edge_required' });
+    const port = edgeOptions.publicPort;
+    const host = edgeOptions.listenHost;
+    const effectiveBindHost = host;
     const configuredUiPassword = typeof options.uiPassword === 'string'
       ? options.uiPassword
       : (typeof process.env.DEVRYAN_UI_PASSWORD === 'string' ? process.env.DEVRYAN_UI_PASSWORD : null);
@@ -2108,9 +2102,7 @@ async function constructWebHost(options = {}) {
       threshold: 1024,
     }));
     expressApp = app;
-    server = edgeOptions
-      ? createEdgeServer(app, { key: edgeOptions.key, onRefused: reason => console.warn(`[edge] request refused: ${reason}`) })
-      : http.createServer(app);
+    server = createEdgeServer(app, { key: edgeOptions.key, onRefused: reason => console.warn(`[edge] request refused: ${reason}`) });
 
     reportStartupPhase('identity', 'Loading local access policy…');
     const multiUserRuntimePromise = createMultiUserRuntime({
