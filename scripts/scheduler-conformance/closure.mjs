@@ -5,13 +5,16 @@
 // run root, JavaScript against JavaScript, and must be reproduced exactly or
 // classified.
 //
-//   node scripts/scheduler-conformance/closure.mjs [--sources=tests,package,scenarios]
+//   node scripts/scheduler-conformance/closure.mjs [--sources=tests,package,scenarios[,server]]
 //     [--containers=<source>=<dir>,...] [--workers=N] [--json=<file>] [--keep-artifacts]
 //
 // Sources: `tests` (the 21 scheduler.*.test.js files), `package` (the other
 // package test files that build a scheduler), `scenarios` (the driver's
-// scenario corpus, crash points included). Each is recorded twice (stability)
-// unless `--containers` names a directory of containers for it.
+// scenario corpus, crash points included), and, only when named, `server`
+// (package O0g: the web server's orchestration test files that build a
+// scheduler, vitest-tests.mjs, recorded under Vitest on Electron's Node, one
+// process per file). Each is recorded twice (stability) unless `--containers`
+// names a directory of containers for it.
 //
 // Outcomes per case: reproduced (every event); partial (every event before the
 // case's first input the recorder marked busy: compared, but never counted as
@@ -53,6 +56,7 @@ import { writeManifest } from './recording-manifest.mjs';
 import { prepareCopy } from './replay.mjs';
 import { COPY_PLANTS, REPLAYER_PLANTS } from './replay-mutants.mjs';
 import { buildContainers, casePlacement, EXIT, formatIncomplete, headerEngine, readContainer, readRaws } from './trace.mjs';
+import { runVitestTests, SERVER_TEST_FILES, WEB_DIR } from './vitest-tests.mjs';
 
 export const HARNESS_DIR = path.dirname(fileURLToPath(import.meta.url));
 export const REPLAY = path.join(HARNESS_DIR, 'replay.mjs');
@@ -62,6 +66,12 @@ const SHAPES = '../../scripts/scheduler-conformance/shapes.toy.mjs';
 /** How long one replay process or one plant process may take before it is killed and named. */
 export const CHILD_DEADLINE_MS = 600_000;
 export const SOURCES = Object.freeze(['tests', 'package', 'scenarios']);
+/**
+ * Every source a run can name: the three above (the whole corpus, the default) and `server` (package O0g): the
+ * server's own orchestration test files under Vitest on Electron's Node, recorded where the server builds its
+ * scheduler (vitest-tests.mjs). Named only on request: the whole corpus's counts stay those of the three.
+ */
+export const SOURCE_NAMES = Object.freeze([...SOURCES, 'server']);
 /** The full suite's sample of the scheduler's test files: leases and admission (the launch path), and recovery (where a late settlement delivery shows on a real recording). */
 export const SAMPLE_TESTS = Object.freeze(['./scheduler.lease.test.js', './scheduler.admission.test.js', './scheduler.recovery.test.js']);
 export const CASE_OUTCOMES = Object.freeze(['reproduced', 'partial', 'crossed', 'unrecordable', 'empty', 'different', 'inconclusive']);
@@ -73,7 +83,7 @@ export const packageTestFiles = (directory = PACKAGE_DIR) => readdirSync(directo
 
 /** Records one source twice into `<workDir>/containers/<source>`, with the manifest of what it wrote; returns its directory, its containers' paths and the recording's judgement. */
 export async function recordSource(source, { workDir, names = null, engine = 'javascriptcore' }) {
-  if (engine !== 'javascriptcore' && source !== 'scenarios') throw new Error(`the ${source} source is recorded on Bun only (its bun:test files); only the scenarios run on ${engine}`);
+  if (engine !== 'javascriptcore' && source !== 'scenarios') throw new Error(`the ${source} source is recorded on its own engine (Bun for the bun:test files, Electron's Node for the server's Vitest files); only the scenarios run on ${engine}`);
   const out = path.join(workDir, 'containers', source);
   mkdirSync(out, { recursive: true });
   const sourceDir = path.join(workDir, `record-${source}`);
@@ -81,6 +91,8 @@ export async function recordSource(source, { workDir, names = null, engine = 'ja
   let recorded;
   if (source === 'scenarios') {
     recorded = await recordCorpus({ names, runs: 2, workDir: sourceDir, paranoid: false, engine });
+  } else if (source === 'server') {
+    recorded = await recordFiles({ files: names ?? [...SERVER_TEST_FILES], cwd: WEB_DIR, runs: 2, workDir: sourceDir, runner: runVitestTests });
   } else {
     const files = source === 'tests' ? (names ?? schedulerTestFiles()) : (names ?? packageTestFiles());
     recorded = await recordFiles({ files, runs: 2, workDir: sourceDir });
@@ -382,18 +394,18 @@ export function judgePlants(plants, { copyPlants = COPY_PLANTS.length, replayerP
   return { problems, lines };
 }
 
-const USAGE = 'usage: closure.mjs [--sources=tests,package,scenarios] [--engine=javascriptcore|v8] [--containers=<source>=<dir>,...] [--workers=N] [--plants] [--json=<file>] [--keep-artifacts]';
+const USAGE = 'usage: closure.mjs [--sources=tests,package,scenarios,server] [--engine=javascriptcore|v8] [--containers=<source>=<dir>,...] [--workers=N] [--plants] [--json=<file>] [--keep-artifacts]';
 
 async function main(argv) {
   const parsed = parseOptions(argv, { flags: ['keep-artifacts', 'plants'], values: ['sources', 'containers', 'workers', 'json', 'engine'] });
   if (parsed.error || parsed.positionals.length) { console.error(`${parsed.error ?? 'no positional arguments'}\n${USAGE}`); return EXIT.usage; }
   const { options } = parsed;
   const sources = options.sources ? options.sources.split(',') : [...SOURCES];
-  if (sources.some((source) => !SOURCES.includes(source))) { console.error(`--sources: one of ${SOURCES.join(', ')}\n${USAGE}`); return EXIT.usage; }
+  if (sources.some((source) => !SOURCE_NAMES.includes(source))) { console.error(`--sources: one of ${SOURCE_NAMES.join(', ')}\n${USAGE}`); return EXIT.usage; }
   const given = new Map();
   for (const item of options.containers ? options.containers.split(',') : []) {
     const [source, directory] = item.split('=');
-    if (!SOURCES.includes(source) || !directory || !existsSync(directory)) { console.error(`--containers: <source>=<existing dir>\n${USAGE}`); return EXIT.usage; }
+    if (!SOURCE_NAMES.includes(source) || !directory || !existsSync(directory)) { console.error(`--containers: <source>=<existing dir>\n${USAGE}`); return EXIT.usage; }
     given.set(source, path.resolve(directory));
   }
   const workers = Number(options.workers ?? 4);

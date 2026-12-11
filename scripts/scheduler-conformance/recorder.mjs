@@ -85,13 +85,13 @@
 // (the target spec; default target.json beside this file).
 import { AsyncLocalStorage } from 'node:async_hooks';
 import { createHash } from 'node:crypto';
-import { register } from 'node:module';
+import { createRequire, register, syncBuiltinESMExports } from 'node:module';
 import { closeSync, mkdirSync, openSync, readFileSync, realpathSync, writeFileSync, writeSync } from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 import { CODEC_VERSION, createCodecContext, emitSlots, hashText, snapshot, stringifyTree } from '../client-conformance/codec.mjs';
 import { pathStem } from '../client-conformance/container.mjs';
-import { IS_BUN, mainFile, peekStatus, runtimeHeader, testApi as bunTest } from './runtime.mjs';
+import { IS_BUN, IS_VITEST, mainFile, peekStatus, runtimeHeader, testApi as bunTest } from './runtime.mjs';
 import { CHAIN_GENERATIONS, EPOCH, importClosure, loadTarget, PERFORMANCE_ORIGIN, RAW_VERSION, RECORDING_VERSION, servedUuid, SPIN_LIMIT } from './trace.mjs';
 
 const RealProxy = Proxy;
@@ -123,8 +123,8 @@ const realSetImmediate = globalThis.setImmediate;
 const realQueueMicrotask = globalThis.queueMicrotask;
 const { afterEach, beforeEach } = bunTest;
 const afterAll = bunTest.afterAll ?? bunTest.after;
-// bun:test takes a hook's timeout as a number, node:test as `{ timeout }`.
-const hookTimeout = (ms) => (IS_BUN ? ms : { timeout: ms });
+// bun:test and Vitest take a hook's timeout as a number, node:test as `{ timeout }`.
+const hookTimeout = (ms) => (IS_BUN || IS_VITEST ? ms : { timeout: ms });
 
 const HERE = path.dirname(fileURLToPath(import.meta.url));
 const ROOT = realpathSync(process.env.DEVRYAN_CONFORMANCE_BASE || path.resolve(HERE, '../..'));
@@ -384,8 +384,10 @@ function sameShape(real, wrapper) {
 // whatever advances the fake clock calls it, synchronously, with microtasks still queued, so no timer entry is a
 // rest point (O0c review 3, B1).
 const fakeTimers = { installed: false };
-const runnerIsFake = typeof bunTest.jest?.isFakeTimers === 'function' ? bunTest.jest.isFakeTimers : null;
-const fakeTimersOn = () => fakeTimers.installed || (runnerIsFake !== null && apply(runnerIsFake, bunTest.jest, []) === true);
+// Vitest's switches are its `vi` (package O0g); bun:test answers through `jest`.
+const runnerFakeHolder = IS_VITEST ? bunTest.vi : bunTest.jest;
+const runnerIsFake = typeof runnerFakeHolder?.isFakeTimers === 'function' ? runnerFakeHolder.isFakeTimers : null;
+const fakeTimersOn = () => fakeTimers.installed || (runnerIsFake !== null && apply(runnerIsFake, runnerFakeHolder, []) === true);
 for (const holder of [bunTest.jest, bunTest.vi]) {
   if (!holder || typeof holder !== 'object') continue;
   for (const name of ['useFakeTimers', 'useRealTimers']) {
@@ -445,17 +447,29 @@ function ownMacrotask(route) {
 // recorder's own timers are: whether the recorder's probe ran before it, or a real timer of the scheduler's fired
 // just before it in the same timer phase, is the wall clock's choice, and a mark must not depend on it. Only an
 // entry from the event loop, with fake timers off, is one.
+// Under the server-level recording (package O0g) the nominal clock also moves when a timer of the test's or the
+// server's own code fires from the event loop: to its virtual due time (the case's time when it was set, plus its
+// delay; an interval's n-th firing n delays on), never backward, as a timer the recorder set for a scheduler moves it.
+// The server measures its own waits with Date.now() (a start wait bounded at 45 ms is asserted to have lasted that
+// long), which a clock that only scheduler timers move would answer with 0. A fake clock's advance moves no time.
+const SERVER_TIME = IS_VITEST && CLOCK === 'nominal';
+const OWN_GLOBAL_TIMERS = new RealMap(); // 'setTimeout' -> the recorder's own wrapper of the global
 for (const name of ['setTimeout', 'setInterval']) {
   const real = globalThis[name];
   globalThis[name] = sameShape(real, function (handler, ...rest) {
     ownMacrotask(name);
     if (typeof handler !== 'function') return apply(real, this, [handler, ...rest]);
+    const owner = SERVER_TIME ? ownerNow() : null;
+    const setAt = owner ? owner.clock : 0;
+    let firings = 0;
     return apply(real, this, [function (...args) {
       if (!enteredFromEventLoop(true)) return apply(handler, this, args);
+      if (owner) { firings += 1; advance(owner, setAt + firings * effectiveDelay(rest[0])); }
       markRest();
       return restWindow(() => apply(handler, this, args));
     }, ...rest]);
   });
+  OWN_GLOBAL_TIMERS.set(name, globalThis[name]);
 }
 // The other ways to queue a macrotask, watched for the scheduler's own calls (queueMicrotask and process.nextTick
 // queue jobs Bun runs to the end before any timer or immediate callback: no rest point is passed while one waits).
@@ -1168,6 +1182,11 @@ function siteOf(kind, inst) {
       break;
     }
     if (HELPERS.has(`${frame.file}:${frame.line}`)) continue;
+    // A helper the spec lets non-product code call directly (`direct`), called by such code inside a chain: a
+    // server port's own read (package O0g: the server's executor draws a recovery message id while the scheduler
+    // waits on it), no scheduler input, as outside a chain (`unownedRead`).
+    const caller = frames[outside + index + 1];
+    if (index === 0 && DIRECT.has(`${frame.file}:${frame.line}`) && caller && !PRODUCT_FILES.has(caller.file)) return null;
     const entry = SITES.get(`${frame.file}:${frame.line}:${kind}`);
     if (entry) return entry.site;
     noteError(`a ${kind} read at ${relative(frame.file)}:${frame.line} has no site in the target spec`);
@@ -1183,14 +1202,15 @@ const DIRECT = new Set(TARGET.direct.map((entry) => `${entry.file}:${entry.line}
  * case, a hooks case or one that built no scheduler included. The one
  * exemption is by function: a line of a product helper the target spec lets
  * tests call directly (`direct`), when the code that called the helper is no
- * product module (a test calling it is no scheduler input).
+ * product module (a test calling it is no scheduler input). Returns true when the code that read is no product code
+ * (or a direct helper called by such code), false after noting a product read.
  */
 function unownedRead(kind) {
   const frames = stackFrames();
   const at = frames.findIndex((frame) => !RECORDER_FILES.has(frame.file));
-  if (at < 0 || !PRODUCT_FILES.has(frames[at].file)) return;
+  if (at < 0 || !PRODUCT_FILES.has(frames[at].file)) return true;
   const caller = frames[at + 1];
-  if (DIRECT.has(`${frames[at].file}:${frames[at].line}`) && caller && !PRODUCT_FILES.has(caller.file)) return;
+  if (DIRECT.has(`${frames[at].file}:${frames[at].line}`) && caller && !PRODUCT_FILES.has(caller.file)) return true;
   noteError(`a ${kind} read in product code outside any construction's chain (an event listener?) at ${relative(frames[at].file)}:${frames[at].line} in ${keyOf(current)}: the real value was used`);
 }
 function hiddenDraw(inst, site) {
@@ -1200,14 +1220,69 @@ function hiddenDraw(inst, site) {
   input(inst, 'draw', { site, source: 'hidden', value: slot(inst, value, 'in') });
   return value;
 }
-defineProperty(realCrypto, 'randomUUID', {
-  configurable: true, writable: true, enumerable: false,
-  value: function randomUUID() {
+/**
+ * A draw by the code of a port (a test's stub, or the server's own executor under the server-level recording,
+ * package O0g) while a construction's chain runs: no scheduler input (what the port hands the scheduler is recorded
+ * where it crosses), but served from the case, so a value the port hands on (the server's native job id, a recovery
+ * message id) is the same in every recording of the case and the recording stays stable. Not written as an event.
+ */
+function portDraw(inst) {
+  const count = (inst.draws.get('(port)') ?? 0) + 1;
+  inst.draws.set('(port)', count);
+  return servedUuid(`${keyOf(inst.case)}:${inst.n}:(port):${count}`);
+}
+// Under the server-level recording (package O0g), a draw by the test's or the server's own code outside any chain
+// (a plugin's claimant id made when the test builds it) is served from the test file and its order, so a value it
+// hands the scheduler later is the same in every recording. Elsewhere such a draw stays real, as before.
+let testDraws = 0;
+function servedRandomUUID(real, holder) {
+  return function randomUUID(...args) {
     const inst = als.getStore()?.inst;
-    if (inst) { const site = siteOf('draw', inst); if (site) return hiddenDraw(inst, site); } else unownedRead('draw');
-    return apply(realRandomUUID, realCrypto, []);
-  },
-});
+    if (inst) { const site = siteOf('draw', inst); return site ? hiddenDraw(inst, site) : portDraw(inst); }
+    if (unownedRead('draw') && IS_VITEST) return servedUuid(`${TEST_FILE}:(test):${(testDraws += 1)}`);
+    return apply(real, holder, args);
+  };
+}
+defineProperty(realCrypto, 'randomUUID', { configurable: true, writable: true, enumerable: false, value: servedRandomUUID(realRandomUUID, realCrypto) });
+// On Node, `randomUUID` of `node:crypto` too (the server's executor imports it, package O0g): the builtin's export,
+// its ES module binding synced, so a module that imported it reads the served function from now on.
+if (!IS_BUN) {
+  const nodeCrypto = createRequire(import.meta.url)('node:crypto');
+  nodeCrypto.randomUUID = servedRandomUUID(nodeCrypto.randomUUID, nodeCrypto);
+  syncBuiltinESMExports();
+}
+// Under the server-level recording (package O0g), a temporary directory the test or the server makes (`mkdtemp`)
+// gets a name from the test file and its order instead of a random one: the server's tests hand such paths to the
+// scheduler (a task's directory), so a random suffix would make every recording of the case differ. vitest-tests.mjs
+// gives each run the same, empty TMPDIR, so the names are free; one taken anyway moves on to the next, as mkdtemp does.
+if (IS_VITEST) {
+  const require = createRequire(import.meta.url);
+  const fs = require('node:fs');
+  const fsPromises = require('node:fs/promises');
+  const ALPHABET = 'ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789';
+  let made = 0;
+  const nextName = (prefix) => {
+    const digest = createHash('sha256').update(`scheduler-conformance:${TEST_FILE}:(mkdtemp):${(made += 1)}`).digest();
+    let suffix = '';
+    for (let index = 0; index < 6; index += 1) suffix += ALPHABET[digest[index] % ALPHABET.length];
+    return `${prefix}${suffix}`;
+  };
+  const taken = (error) => error?.code === 'EEXIST';
+  const mkdtempSync = function mkdtempSync(prefix) {
+    for (;;) { const name = nextName(String(prefix)); try { fs.mkdirSync(name, 0o700); return name; } catch (error) { if (!taken(error)) throw error; } }
+  };
+  const mkdtempPromise = async function mkdtemp(prefix) {
+    for (;;) { const name = nextName(String(prefix)); try { await fsPromises.mkdir(name, 0o700); return name; } catch (error) { if (!taken(error)) throw error; } }
+  };
+  const mkdtemp = function mkdtemp(prefix, options, callback) {
+    const done = typeof options === 'function' ? options : callback;
+    apply(PromiseThen, mkdtempPromise(prefix), [(name) => done(null, name), (error) => done(error)]);
+  };
+  fs.mkdtempSync = sameShape(fs.mkdtempSync, mkdtempSync);
+  fs.mkdtemp = sameShape(fs.mkdtemp, mkdtemp);
+  fsPromises.mkdtemp = sameShape(fsPromises.mkdtemp, mkdtempPromise);
+  syncBuiltinESMExports();
+}
 const nominalPerformance = (record) => PERFORMANCE_ORIGIN + (record.clock - EPOCH);
 defineProperty(realPerformance, 'now', {
   configurable: true, writable: true, enumerable: true,
@@ -1293,8 +1368,14 @@ function construct(real, thisArg, args) {
     input(inst, 'clock', { source: CLOCK, value: slot(inst, value, 'in') });
     return value;
   }));
-  supplied.set('scheduleTimeout', timers.schedule(null));
-  supplied.set('cancelTimeout', timers.cancel(null));
+  // The scheduler reads `globalThis.setTimeout` when it is built. Under the server-level recording (package O0g) a
+  // test that installed its runner's fake timers before the server built its scheduler (vi.useFakeTimers) has the
+  // scheduler's timers on that fake clock, as without the recorder: the recorder's timers then go through the global
+  // the scheduler would have read, as a test's own injected timers do (no rest point, no time moved at a fire).
+  const fakeGlobal = IS_VITEST && globalThis.setTimeout !== OWN_GLOBAL_TIMERS.get('setTimeout') ? { set: globalThis.setTimeout, clear: globalThis.clearTimeout } : null;
+  if (fakeGlobal) inst.case.notes.add('fake-timers');
+  supplied.set('scheduleTimeout', timers.schedule(fakeGlobal?.set ?? null));
+  supplied.set('cancelTimeout', timers.cancel(fakeGlobal?.clear ?? null));
   for (const site of FACTORIES) {
     const prefix = TARGET.defaults[site];
     if (typeof prefix !== 'string') continue;

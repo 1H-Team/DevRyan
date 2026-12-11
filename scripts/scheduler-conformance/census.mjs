@@ -4,7 +4,7 @@
 // and the closure check's verdict on each case, against a contract that pins
 // what must be covered.
 //
-//   node scripts/scheduler-conformance/census.mjs [--sample] [--plants] [--sources=tests,package,scenarios]
+//   node scripts/scheduler-conformance/census.mjs [--sample] [--plants] [--sources=tests,package,scenarios,server]
 //     [--tests=<file,...>] [--containers=<source>=<dir>,...] [--workers=N] [--json=<file>] [--keep-artifacts]
 //
 // The command runs the closure check (it records each source twice, or reads
@@ -886,7 +886,7 @@ export function censusLines(report, { waivers = [], plants = null, code = report
 
 // ------------------------------------------------------------------ the command
 
-const USAGE = 'usage: census.mjs [--sample] [--plants] [--sources=tests,package,scenarios] [--tests=<file,...>] [--containers=<source>=<dir>,...] [--workers=N] [--json=<file>] [--keep-artifacts]';
+const USAGE = 'usage: census.mjs [--sample] [--plants] [--sources=tests,package,scenarios,server] [--tests=<file,...>] [--containers=<source>=<dir>,...] [--workers=N] [--json=<file>] [--keep-artifacts]';
 
 /** The whole corpus: every source's every file, and every scenario case of the corpus. */
 export async function wholeCorpus() {
@@ -912,12 +912,12 @@ async function main(argv) {
   const closure = await import('./closure.mjs');
   const { createScratch } = await import('./record.mjs');
   const sources = options.sources ? options.sources.split(',') : options.sample ? ['tests', 'scenarios'] : [...closure.SOURCES];
-  if (sources.some((source) => !closure.SOURCES.includes(source))) { console.error(`--sources: one of ${closure.SOURCES.join(', ')}\n${USAGE}`); return EXIT.usage; }
+  if (sources.some((source) => !closure.SOURCE_NAMES.includes(source))) { console.error(`--sources: one of ${closure.SOURCE_NAMES.join(', ')}\n${USAGE}`); return EXIT.usage; }
   const tests = options.tests ? options.tests.split(',') : options.sample ? [...closure.SAMPLE_TESTS] : null;
   const given = new Map();
   for (const item of options.containers ? options.containers.split(',') : []) {
     const [source, directory] = item.split('=');
-    if (!closure.SOURCES.includes(source) || !directory || !existsSync(directory)) { console.error(`--containers: <source>=<existing dir>\n${USAGE}`); return EXIT.usage; }
+    if (!closure.SOURCE_NAMES.includes(source) || !directory || !existsSync(directory)) { console.error(`--containers: <source>=<existing dir>\n${USAGE}`); return EXIT.usage; }
     given.set(source, path.resolve(directory));
   }
   const workers = Number(options.workers ?? 4);

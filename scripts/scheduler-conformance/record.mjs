@@ -101,17 +101,18 @@ export function createScratch(owner) {
  * recorder. Returns everything the judgement needs:
  * `{ files, expectedFiles, plain, recordings: [{ status, junit, raws, containers, incomplete, outcomes, cases }] }`.
  */
-export async function recordFiles({ files, cwd = PACKAGE_DIR, runs = 2, workDir, recorder = RECORDER, root = REPOSITORY_ROOT, env = {}, parallel, clock, plainRun = true }) {
+export async function recordFiles({ files, cwd = PACKAGE_DIR, runs = 2, workDir, recorder = RECORDER, root = REPOSITORY_ROOT, env = {}, parallel, clock, plainRun = true, runner = runBunTests }) {
   const expectedFiles = discoverTestFiles(files, { cwd, root });
   const workers = parallel ?? Math.max(1, Math.min(files.length, 4));
   // The pass set without the recorder (`plainRun: false` skips it, for planted recorders judged by their traces alone).
-  const plain = plainRun ? await runBunTests({ files, cwd, root, junitFile: path.join(workDir, 'plain.xml'), parallel: workers }) : null;
+  // `runner`: `runBunTests`, or `runVitestTests` for the server's files (package O0g, vitest-tests.mjs).
+  const plain = plainRun ? await runner({ files, cwd, root, junitFile: path.join(workDir, 'plain.xml'), parallel: workers }) : null;
   const recordings = [];
   for (let run = 1; run <= runs; run += 1) {
     const out = path.join(workDir, `raw-${run}`);
     mkdirSync(out, { recursive: true });
     const recorderEnv = { DEVRYAN_CONFORMANCE_OUT: out, ...(clock ? { DEVRYAN_SCHEDULER_CONFORMANCE_CLOCK: clock } : {}), ...env };
-    const result = await runBunTests({ files, cwd, root, preload: [recorder], env: recorderEnv, junitFile: path.join(workDir, `recorded-${run}.xml`), parallel: workers });
+    const result = await runner({ files, cwd, root, preload: [recorder], env: recorderEnv, junitFile: path.join(workDir, `recorded-${run}.xml`), parallel: workers });
     const raws = readRaws(out);
     recordings.push({ run, harnessDir: path.dirname(recorder), status: result.status, junit: result.junit, junitError: result.junitError, output: result.output, raws, ...buildContainers({ raws, junit: result.junit, root, expectedFiles, harnessDir: path.dirname(recorder) }) });
   }

@@ -95,8 +95,8 @@ export const MUTANTS = Object.freeze([
   recorder('N21-listener-rule-only-in-test-cases', 'refused', [['  const frames = stackFrames();\n  const at = frames.findIndex', "  if (current.kind !== 'test') return;\n  const frames = stackFrames();\n  const at = frames.findIndex"]], ['refused']),
   // The second fix round's.
   recorder('listener-exempt-without-a-scheduler', 'refused', [['  const frames = stackFrames();\n  const at = frames.findIndex', '  if (current.constructions.length === 0) return;\n  const frames = stackFrames();\n  const at = frames.findIndex']], ['refused']),
-  recorder('direct-helper-exempt-for-any-caller', 'refused', [['  if (DIRECT.has(`${frames[at].file}:${frames[at].line}`) && caller && !PRODUCT_FILES.has(caller.file)) return;', '  if (DIRECT.has(`${frames[at].file}:${frames[at].line}`)) return;']], ['refused']),
-  recorder('direct-helper-never-exempt', 'refused', [['  if (DIRECT.has(`${frames[at].file}:${frames[at].line}`) && caller && !PRODUCT_FILES.has(caller.file)) return;', '  void caller;']], ['refused']),
+  recorder('direct-helper-exempt-for-any-caller', 'refused', [['  if (DIRECT.has(`${frames[at].file}:${frames[at].line}`) && caller && !PRODUCT_FILES.has(caller.file)) return true;', '  if (DIRECT.has(`${frames[at].file}:${frames[at].line}`)) return true;']], ['refused']),
+  recorder('direct-helper-never-exempt', 'refused', [['  if (DIRECT.has(`${frames[at].file}:${frames[at].line}`) && caller && !PRODUCT_FILES.has(caller.file)) return true;', '  void caller;']], ['refused']),
   recorder('late-error-dropped', 'refused', [['  lateErrors.push(message);\n  writeUnplaced();', '  void message;']], ['refused']),
   recorder('out-mutation-always-a-note', 'fixtures', [["    if (!again) for (const item of record.snaps[index].nodes.keys())", '    if (false) for (const item of record.snaps[index].nodes.keys())']], ['fixtures']),
   recorder('every-mutation-a-note', 'fixtures', [["    let again = record.dirs[index] !== 'out';", '    let again = false;'], ["    if (!again) for (const item of record.snaps[index].nodes.keys())", '    if (false) for (const item of record.snaps[index].nodes.keys())']], ['fixtures']),
@@ -123,11 +123,11 @@ export const MUTANTS = Object.freeze([
   // The second fix round's (O0c review 2, B1' and S1): the settlement's window and the test timer's turn.
   recorder('settle-window-opened-in-the-reaction', 'settle-window', [['  apply(realQueueMicrotask, globalThis, [() => { lastSettle = mark; chainOpen(chain, 0); }]);', '  lastSettle = mark;\n  apply(realQueueMicrotask, globalThis, [() => { chainOpen(chain, 0); }]);']]),
   recorder('caller-holds-the-schedulers-promise', 'settle-window', [['    return handed;\n  } else {', '    void handed;\n  } else {']]),
-  recorder('test-timer-entry-not-a-rest-point', 'settle-window', [['    return apply(real, this, [function (...args) {\n      if (!enteredFromEventLoop(true)) return apply(handler, this, args);\n      markRest();\n      return restWindow(() => apply(handler, this, args));\n    }, ...rest]);', '    return apply(real, this, [handler, ...rest]);']]),
+  recorder('test-timer-entry-not-a-rest-point', 'settle-window', [['    return apply(real, this, [function (...args) {\n      if (!enteredFromEventLoop(true)) return apply(handler, this, args);\n      if (owner) { firings += 1; advance(owner, setAt + firings * effectiveDelay(rest[0])); }\n      markRest();\n      return restWindow(() => apply(handler, this, args));\n    }, ...rest]);', '    return apply(real, this, [handler, ...rest]);']]),
   // The third fix round's (O0c review 3): fake timers (B1), the timer globals' own properties (S2), one promise per
   // promise (S3), the scheduler's own macrotasks (S4).
   recorder('fake-clock-entry-a-rest-point', 'fake-timers', [['function enteredFromEventLoop(timer) {\n', 'function enteredFromEventLoop(timer) {\n  if (timer) return true;\n']]),
-  recorder('fake-timers-unseen', 'fake-timers', [['const fakeTimersOn = () => fakeTimers.installed || (runnerIsFake !== null && apply(runnerIsFake, bunTest.jest, []) === true);', 'const fakeTimersOn = () => false;']]),
+  recorder('fake-timers-unseen', 'fake-timers', [['const fakeTimersOn = () => fakeTimers.installed || (runnerIsFake !== null && apply(runnerIsFake, runnerFakeHolder, []) === true);', 'const fakeTimersOn = () => false;']]),
   recorder('timer-globals-reshaped', 'timer-globals', [['  for (const key of ownKeys(real)) {\n    if (key === \'prototype\') continue;', '  for (const key of ownKeys(real)) {\n    if (key !== \'name\') continue;']]),
   recorder('handed-promise-per-call', 'promise-identity', [['    const known = apply(WeakMapGet, handedFor, [result]);', '    const known = undefined;']]),
   recorder('own-setTimeout-unseen', 'own-macrotask', [['    ownMacrotask(name);\n', "    if (name !== 'setTimeout') ownMacrotask(name);\n"]]),

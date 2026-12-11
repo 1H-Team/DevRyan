@@ -127,7 +127,7 @@ export const RECORDING_VERSION = 8;
 export const SPIN_LIMIT = 1_000_000;
 export const EPOCH = 1700000000000;
 export const PERFORMANCE_ORIGIN = 1000;
-export const HEADER_KEYS = Object.freeze(['format', 'version', 'codec', 'recording', 'recorder', 'modules', 'target', 'clock', 'bun', 'node', 'electron', 'testFile', 'testFileDigest']);
+export const HEADER_KEYS = Object.freeze(['format', 'version', 'codec', 'recording', 'recorder', 'modules', 'target', 'clock', 'bun', 'node', 'electron', 'vitest', 'testFile', 'testFileDigest']);
 export const EXIT = Object.freeze({ pass: 0, fail: 1, inconclusive: 2, usage: 64 });
 export const OUTCOMES = Object.freeze(['recorded', 'unrecordable', 'inconclusive', 'empty']);
 export const FLAG_REASONS = Object.freeze({
@@ -461,7 +461,7 @@ export function buildContainers({ raws: all, junit, root, expectedFiles = [], ha
     }
     const testFilePath = path.join(root, raw.file);
     const header = {
-      codec: raw.codec, recording: raw.recording, recorder: raw.recorder, modules: raw.modules, target: raw.target, clock: raw.clock, ...(raw.bun !== undefined ? { bun: raw.bun } : {}), ...(raw.node !== undefined ? { node: raw.node } : {}), ...(raw.electron !== undefined ? { electron: raw.electron } : {}),
+      codec: raw.codec, recording: raw.recording, recorder: raw.recorder, modules: raw.modules, target: raw.target, clock: raw.clock, ...(raw.bun !== undefined ? { bun: raw.bun } : {}), ...(raw.node !== undefined ? { node: raw.node } : {}), ...(raw.electron !== undefined ? { electron: raw.electron } : {}), ...(raw.vitest !== undefined ? { vitest: raw.vitest } : {}),
       testFile: raw.file, testFileDigest: existsSync(testFilePath) ? sha256(readFileSync(testFilePath)) : null,
     };
     containers.push({ testFile: raw.file, name: `${pathStem(raw.file)}.ndjson`, cases: cases.length, text: containerText(header, cases, raw.values) });
