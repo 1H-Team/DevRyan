@@ -781,3 +781,229 @@ pub(crate) fn store_session_change_receipt(
         Ok(Resolution::Value(W::Object(op)))
     })
 }
+
+// --- the summary's fold (plan package X2d-3d) ---------------------------------
+
+/// `a < b` as JavaScript compares two values (`None`: undefined, a NaN).
+pub(crate) fn js_less(a: &W, b: &W) -> Option<bool> {
+    if let (W::String(a), W::String(b)) = (a, b) {
+        return Some(a.units() < b.units());
+    }
+    let (a, b) = (crate::value::to_number(a), crate::value::to_number(b));
+    (!a.is_nan() && !b.is_nan()).then_some(a < b)
+}
+
+/// `a >= b`.
+pub(crate) fn js_ge(a: &W, b: &W) -> bool {
+    js_less(a, b).is_some_and(|less| !less)
+}
+
+/// `a <= b`.
+pub(crate) fn js_le(a: &W, b: &W) -> bool {
+    js_less(b, a).is_some_and(|less| !less)
+}
+
+/// One chain of `foldSessionChange`: `{ before, after, firstSequence, lastSequence }`.
+#[derive(Clone)]
+struct Chain {
+    before: W,
+    after: W,
+    first: W,
+    last: W,
+}
+
+/// A file's entry of `foldSessionChange`: `{ chains, hasPatch,
+/// segmentCount, sessions (a Set), ambiguous?, reviewMode, before, after }`.
+#[derive(Clone)]
+pub(crate) struct Fold {
+    chains: Vec<Chain>,
+    pub(crate) has_patch: bool,
+    segment_count: f64,
+    /// `sessions`: a `Set`, in insertion order (SameValueZero).
+    pub(crate) sessions: Vec<W>,
+    ambiguous: bool,
+    /// `'net'` or `'segments'`.
+    pub(crate) segments: bool,
+    pub(crate) before: W,
+    pub(crate) after: W,
+}
+
+fn defined(value: &W) -> bool {
+    !matches!(value, W::Undefined)
+}
+
+/// `a ?? b` of a chain's sequence that may be absent.
+fn sequence_or(value: Option<&W>, other: impl FnOnce() -> W) -> W {
+    match value {
+        Some(value) if !matches!(value, W::Undefined | W::Null) => value.clone(),
+        _ => other(),
+    }
+}
+
+/// `foldSessionChange(previous, change, sessionID, publicationSequence)`:
+/// historical delivery can precede an earlier publication, so only unique
+/// byte-and-mode boundaries join; disconnected or branching histories stay
+/// segments.
+pub(crate) fn fold_session_change(
+    previous: Option<Fold>,
+    change: &W,
+    session: &W,
+    sequence: &W,
+) -> Fold {
+    let had_previous = previous.is_some();
+    let mut entry = previous.unwrap_or(Fold {
+        chains: Vec::new(),
+        has_patch: false,
+        segment_count: 0.0,
+        sessions: Vec::new(),
+        ambiguous: false,
+        segments: false,
+        before: W::Undefined,
+        after: W::Undefined,
+    });
+    if !entry
+        .sessions
+        .iter()
+        .any(|seen| crate::change_runtime::same_value_zero(seen, session))
+    {
+        entry.sessions.push(session.clone());
+    }
+    entry.segment_count += 1.0;
+    let patch = truthy(&change.get("patchOID"));
+    entry.has_patch = entry.has_patch || patch;
+    let (change_before, change_after) = (change.get("before"), change.get("after"));
+    if !patch {
+        let left: Vec<usize> = (0..entry.chains.len())
+            .filter(|at| {
+                let chain = &entry.chains[*at];
+                equal_entry(&chain.after, &change_before)
+                    && !(defined(sequence) && defined(&chain.last) && js_ge(&chain.last, sequence))
+            })
+            .collect();
+        let right: Vec<usize> = (0..entry.chains.len())
+            .filter(|at| {
+                let chain = &entry.chains[*at];
+                equal_entry(&chain.before, &change_after)
+                    && !(defined(sequence)
+                        && defined(&chain.first)
+                        && js_le(&chain.first, sequence))
+            })
+            .collect();
+        let (l0, r0) = (left.first().copied(), right.first().copied());
+        let joins_backwards = match (l0, r0) {
+            (Some(l), Some(r)) if l != r => {
+                let (left, right) = (&entry.chains[l], &entry.chains[r]);
+                defined(&left.last) && defined(&right.first) && js_ge(&left.last, &right.first)
+            }
+            _ => false,
+        };
+        if left.len() > 1 || right.len() > 1 || joins_backwards {
+            entry.ambiguous = true;
+        }
+        if left.len() <= 1 && right.len() <= 1 && !joins_backwards {
+            let left_chain = l0.map(|at| entry.chains[at].clone());
+            let right_chain = r0.map(|at| entry.chains[at].clone());
+            let before = left_chain
+                .as_ref()
+                .map_or_else(|| change_before.clone(), |chain| chain.before.clone());
+            let after = match (&right_chain, r0 != l0) {
+                (Some(chain), true) => chain.after.clone(),
+                _ => change_after.clone(),
+            };
+            let first = sequence_or(left_chain.as_ref().map(|chain| &chain.first), || {
+                sequence_or(Some(sequence), || {
+                    right_chain
+                        .as_ref()
+                        .map_or(W::Undefined, |chain| chain.first.clone())
+                })
+            });
+            let last = sequence_or(right_chain.as_ref().map(|chain| &chain.last), || {
+                sequence_or(Some(sequence), || {
+                    left_chain
+                        .as_ref()
+                        .map_or(W::Undefined, |chain| chain.last.clone())
+                })
+            });
+            let mut at = 0;
+            entry.chains.retain(|_| {
+                let keep = Some(at) != l0 && Some(at) != r0;
+                at += 1;
+                keep
+            });
+            entry.chains.push(Chain {
+                before,
+                after,
+                first,
+                last,
+            });
+        } else {
+            entry.chains.push(Chain {
+                before: change_before.clone(),
+                after: change_after.clone(),
+                first: sequence.clone(),
+                last: sequence.clone(),
+            });
+        }
+    }
+    entry.segments = entry.has_patch || entry.ambiguous || entry.chains.len() != 1;
+    entry.before = if !entry.segments {
+        entry.chains[0].before.clone()
+    } else if had_previous {
+        entry.before.clone()
+    } else {
+        change_before
+    };
+    entry.after = if !entry.segments {
+        entry.chains[0].after.clone()
+    } else {
+        change_after
+    };
+    entry
+}
+
+/// `exactSessionChanges(repo, op)`: an async generator. Historical v1/v2
+/// native receipts were already file-scoped, even when their capture window
+/// overlapped; snapshot-only records never acquire authority.
+pub(crate) fn exact_session_changes(ctx: &Ctx, repo: &Repo, op: W) -> agen::AsyncGen<W, W> {
+    let (ctx, repo) = (ctx.clone(), repo.clone());
+    agen::async_gen(move |co: Co<W, W>| async move {
+        if !seq_str(&op.get("evidence"), "exact") && !truthy(&op.get("historical")) {
+            return Ok(());
+        }
+        let (before, after) = (op.get("before"), op.get("after"));
+        let changes = agen::for_await(change_snapshot::changed_entries(
+            &ctx,
+            &repo,
+            before.clone(),
+            after.clone(),
+            W::Null,
+        ));
+        while let Some(change) = changes.next().await? {
+            let step: Result<(), Abrupt<W, W>> = async {
+                let mut value = spread(&change);
+                value.put("beforeTree", before.clone());
+                value.put("afterTree", after.clone());
+                co.yield_(Resolution::Value(W::Object(value))).await?;
+                Ok(())
+            }
+            .await;
+            if let Err(abrupt) = step {
+                return Err(changes.exit(abrupt).await);
+            }
+        }
+        let patches = agen::for_await(repo.db.entries(&ctx, &receipt_patches_key(&op.get("id"))));
+        while let Some(entry) = patches.next().await? {
+            let step: Result<(), Abrupt<W, W>> = async {
+                let mut value = spread(&entry.get("value"));
+                value.put("patchTree", op.get("patchTree"));
+                co.yield_(Resolution::Value(W::Object(value))).await?;
+                Ok(())
+            }
+            .await;
+            if let Err(abrupt) = step {
+                return Err(patches.exit(abrupt).await);
+            }
+        }
+        Ok(())
+    })
+}

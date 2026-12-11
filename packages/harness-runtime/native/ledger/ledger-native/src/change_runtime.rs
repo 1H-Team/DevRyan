@@ -20,9 +20,12 @@
 //!   `observeChangeEntry`) and `diff` (64 KiB pages, cursors, the diff cache
 //!   file written by `gitToFile` through a temporary and a rename).
 //!
-//! Every other method of the runtime is not ported: `changes.rs` refuses it
-//! (`session_changes_unavailable`, caused by `change_method_unimplemented`
-//! naming the method). The defects of design file 36 section 7 on this path
+//! Capture (X2d-3b), receipts and executions (X2d-3c) and summaries,
+//! restore and deletion (X2d-3d: `summarize`, `previewRestore`, `restore`,
+//! `deleteSession` with `repositories`) follow, so every method of the
+//! runtime is ported; `changes.rs` refuses only a name the runtime does not
+//! have (`session_changes_unavailable`, caused by
+//! `change_method_unimplemented`). The defects of design file 36 section 7 on this path
 //! are kept as the JavaScript has them: the empty tree pinned without its
 //! object (D13), and D1 (a store with a repository and no state has no
 //! `meta.json`).
@@ -32,13 +35,13 @@
 #![forbid(unsafe_code)]
 
 use std::cell::RefCell;
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 use std::rc::Rc;
 
 use ledger_core::js::{JsStr, number_to_string};
 
 use crate::agen::{self, Abrupt, Co, IntoAsyncIterator};
-use crate::change_receipts;
+use crate::change_receipts::{self, Fold, exact_session_changes, fold_session_change, js_less};
 use crate::change_snapshot::{self, capture_snapshot, changed_entries, make_change_tree};
 use crate::change_tools::classify_tool;
 use crate::ctx::{Ctx, execution_step, timed_execution_step, type_error};
@@ -55,13 +58,15 @@ use crate::{Ret, WPromise};
 
 /// `DIFF_BYTES`.
 const DIFF_BYTES: usize = 64 * 1024;
+/// `ATTRIBUTION_VERSION`.
+const ATTRIBUTION_VERSION: f64 = 4.0;
 /// The change lock's `timeoutMs`.
 const LOCK_TIMEOUT_MS: f64 = 60_000.0;
 /// V1's record guard.
 const LEGACY_LIMIT: f64 = 16.0 * 1024.0 * 1024.0;
 
 /// The methods this package ports.
-pub const PORTED: [&str; 15] = [
+pub const PORTED: [&str; 19] = [
     "registerSession",
     "findCall",
     "historyState",
@@ -77,6 +82,10 @@ pub const PORTED: [&str; 15] = [
     "recordReceipts",
     "importHistorical",
     "recordExecution",
+    "summarize",
+    "previewRestore",
+    "restore",
+    "deleteSession",
 ];
 
 // --- helpers ------------------------------------------------------------------
@@ -626,6 +635,389 @@ fn scoped_paths(
     Ok(W::Array(unique))
 }
 
+// --- summaries, restore and deletion: helpers (plan package X2d-3d) -------------
+
+/// A `Set` in insertion order (SameValueZero; strings by their units).
+#[derive(Clone, Default)]
+pub(crate) struct JsSet {
+    items: Vec<W>,
+    strings: HashSet<Vec<u16>>,
+}
+
+impl JsSet {
+    fn of(values: Vec<W>) -> JsSet {
+        let mut set = JsSet::default();
+        for value in values {
+            set.add(&value);
+        }
+        set
+    }
+
+    /// `set.add(value)`: whether it was new.
+    fn add(&mut self, value: &W) -> bool {
+        if self.has(value) {
+            return false;
+        }
+        if let W::String(text) = value {
+            self.strings.insert(text.units().to_vec());
+        }
+        self.items.push(value.clone());
+        true
+    }
+
+    fn has(&self, value: &W) -> bool {
+        match value {
+            W::String(text) => self.strings.contains(text.units()),
+            other => self.items.iter().any(|seen| same_value_zero(seen, other)),
+        }
+    }
+
+    fn delete(&mut self, value: &W) {
+        if !self.has(value) {
+            return;
+        }
+        if let W::String(text) = value {
+            self.strings.remove(text.units());
+        }
+        self.items.retain(|seen| !same_value_zero(seen, value));
+    }
+
+    fn len(&self) -> usize {
+        self.items.len()
+    }
+
+    fn items(&self) -> Vec<W> {
+        self.items.clone()
+    }
+}
+
+/// `[...values].sort()`: by `String(value)`'s code units, `undefined` last,
+/// stable.
+fn default_sorted(values: Vec<W>) -> Vec<W> {
+    let (mut defined, undefined): (Vec<W>, Vec<W>) = values
+        .into_iter()
+        .partition(|value| !matches!(value, W::Undefined));
+    defined.sort_by(|a, b| to_js_string(a).units().cmp(to_js_string(b).units()));
+    defined.extend(undefined);
+    defined
+}
+
+/// `` `${a}\0${b}` `` as code units.
+fn pair_units(a: &W, b: &W) -> Vec<u16> {
+    let mut out = to_js_string(a).units().to_vec();
+    out.push(0);
+    out.extend_from_slice(to_js_string(b).units());
+    out
+}
+
+/// The items of an array the summary calls a method of (`list.map`,
+/// `list.find`); anything else is not callable, as V8 words it.
+fn array_items(value: &W, method: &str) -> Result<Vec<W>, W> {
+    match value {
+        W::Array(items) => Ok(items.clone()),
+        W::Undefined | W::Null => Err(prop(value, method.rsplit('.').next().unwrap_or(method))
+            .err()
+            .unwrap_or(W::Undefined)),
+        _ => Err(type_error(&format!("{method} is not a function"))),
+    }
+}
+
+/// `list.find((entry) => entry.sessionID === id)`.
+fn find_by_session(list: &W, method: &str, id: &W) -> Result<W, W> {
+    for entry in array_items(list, method)? {
+        if seq(&prop(&entry, "sessionID")?, id) {
+            return Ok(entry);
+        }
+    }
+    Ok(W::Undefined)
+}
+
+/// `a + b` of two numbers the summary adds (a string concatenates).
+fn plus(a: &W, b: &W) -> W {
+    match (a, b) {
+        (W::Number(a), W::Number(b)) => W::Number(a + b),
+        (W::String(_), _) | (_, W::String(_)) => {
+            let mut out = to_js_string(a);
+            out.push_units(to_js_string(b).units());
+            W::String(out)
+        }
+        _ => W::Number(to_number(a) + to_number(b)),
+    }
+}
+
+/// `Number(value)` of a numstat field.
+fn numstat_number(value: &W) -> W {
+    if seq_str(value, "-") {
+        W::Null
+    } else {
+        W::Number(to_number(value))
+    }
+}
+
+/// `text.split('\t')`.
+fn split_tabs(value: &JsStr) -> Vec<W> {
+    value
+        .units()
+        .split(|unit| *unit == u16::from(b'\t'))
+        .map(|part| W::String(JsStr::from_units(part.to_vec())))
+        .collect()
+}
+
+/// `fingerprint.update(JSON.stringify(value))`.
+fn fingerprint_update(fingerprint: &mut Vec<u8>, value: &W) -> Result<(), W> {
+    match crate::store::stringify_utf8(value) {
+        Ok(Some(bytes)) => {
+            fingerprint.extend_from_slice(&bytes);
+            Ok(())
+        }
+        Ok(None) => Err(invalid_arg_type(String::from(
+            "The \"data\" argument must be of type string or an instance of Buffer, TypedArray, or DataView. Received undefined",
+        ))),
+        Err(_) => Err(failure("ledger_record_too_deep", 503.0)),
+    }
+}
+
+/// A `Map` keyed by file names (strings), in insertion order; a deleted
+/// key set again goes last.
+struct FileMap<T> {
+    entries: Vec<Option<(W, T)>>,
+    index: HashMap<Vec<u16>, usize>,
+}
+
+impl<T> FileMap<T> {
+    fn new() -> FileMap<T> {
+        FileMap {
+            entries: Vec::new(),
+            index: HashMap::new(),
+        }
+    }
+
+    fn key(file: &W) -> Option<Vec<u16>> {
+        match file {
+            W::String(text) => Some(text.units().to_vec()),
+            _ => None,
+        }
+    }
+
+    fn get(&self, file: &W) -> Option<&T> {
+        let at = *self.index.get(&Self::key(file)?)?;
+        self.entries[at].as_ref().map(|(_, value)| value)
+    }
+
+    fn get_mut(&mut self, file: &W) -> Option<&mut T> {
+        let at = *self.index.get(&Self::key(file)?)?;
+        self.entries[at].as_mut().map(|(_, value)| value)
+    }
+
+    /// `map.set(file, value)`: in place when present.
+    fn set(&mut self, file: W, value: T) {
+        let Some(key) = Self::key(&file) else {
+            return;
+        };
+        match self.index.get(&key) {
+            Some(at) => self.entries[*at] = Some((file, value)),
+            None => {
+                self.index.insert(key, self.entries.len());
+                self.entries.push(Some((file, value)));
+            }
+        }
+    }
+
+    fn delete(&mut self, file: &W) {
+        if let Some(at) = Self::key(file).and_then(|key| self.index.remove(&key)) {
+            self.entries[at] = None;
+        }
+    }
+
+    fn iter(&self) -> impl Iterator<Item = (&W, &T)> {
+        self.entries
+            .iter()
+            .filter_map(|slot| slot.as_ref().map(|(file, value)| (file, value)))
+    }
+
+    fn len(&self) -> usize {
+        self.index.len()
+    }
+}
+
+/// A summary row: `{ path, oldPath, status, additions, deletions,
+/// reviewMode, segmentCount, sessions }`.
+#[derive(Clone)]
+struct Row {
+    path: W,
+    old_path: W,
+    status: &'static str,
+    additions: W,
+    deletions: W,
+    segments: bool,
+    segment_count: f64,
+    sessions: Vec<W>,
+}
+
+impl Row {
+    fn value(&self) -> W {
+        W::object(vec![
+            ("path", self.path.clone()),
+            ("oldPath", self.old_path.clone()),
+            ("status", text(self.status)),
+            ("additions", self.additions.clone()),
+            ("deletions", self.deletions.clone()),
+            (
+                "reviewMode",
+                text(if self.segments { "segments" } else { "net" }),
+            ),
+            ("segmentCount", W::Number(self.segment_count)),
+            ("sessions", W::Array(self.sessions.clone())),
+        ])
+    }
+}
+
+/// `[...new Set(values)]`.
+fn unique(values: Vec<W>) -> Vec<W> {
+    JsSet::of(values).items()
+}
+
+/// `summarize`'s destructured input.
+struct SummaryRequest {
+    requested: W,
+    root: W,
+    sessions: W,
+    first_user: W,
+    coverage_reasons: W,
+    session_coverage: W,
+    expected_calls: W,
+    hidden_messages: W,
+    reverts: W,
+    active_calls: W,
+}
+
+/// `reasons` and `scopedReasons` of a summary, and `addReason`.
+struct Reasons {
+    all: JsSet,
+    scoped: Vec<(W, JsSet)>,
+}
+
+impl Reasons {
+    /// `addReason(reason, id)`: `scopedReasons.get(id)?.add(reason)`.
+    fn add(&mut self, reason: W, id: &W) {
+        self.all.add(&reason);
+        if let Some((_, codes)) = self
+            .scoped
+            .iter_mut()
+            .find(|(scoped, _)| same_value_zero(scoped, id))
+        {
+            codes.add(&reason);
+        }
+    }
+
+    fn sorted(&self) -> Vec<W> {
+        default_sorted(self.all.items())
+    }
+}
+
+/// `validProof(proof)`: `{ version: 1, digest: <64 lower hex> }` and no
+/// other key.
+fn valid_proof(proof: &W) -> bool {
+    let W::Object(object) = proof else {
+        return false;
+    };
+    matches!(proof.get("version"), W::Number(version) if version == 1.0)
+        && lower_hex(&proof.get("digest"), 64)
+        && object.iter().all(|(key, _)| {
+            crate::value::units_are(key.units(), "version")
+                || crate::value::units_are(key.units(), "digest")
+        })
+}
+
+/// `isSessionChangeProofEligible(summary)`: complete, with files, and no
+/// restore reason but `segmented_changes` or `restore_evidence_unavailable`.
+fn proof_eligible(summary: &W) -> Result<bool, W> {
+    if !seq_str(&prop(summary, "coverage")?, "complete") {
+        return Ok(false);
+    }
+    let count = summary.get("fileCount");
+    if !js_less(&W::Number(0.0), &count).unwrap_or(false) {
+        return Ok(false);
+    }
+    let reasons = summary.get("restoreReasons");
+    let W::Array(reasons) = reasons else {
+        return Err(type_error("summary.restoreReasons.every is not a function"));
+    };
+    Ok(reasons.iter().all(|reason| {
+        seq_str(reason, "segmented_changes") || seq_str(reason, "restore_evidence_unavailable")
+    }))
+}
+
+/// The operations of a summary (`operations()`): the publication timeline's
+/// first (publication sequence is assigned by the mutation owner under its
+/// project lock; tool start times and receipt arrival are not that order),
+/// then the timeline's without a sequence; each of the summary's sessions,
+/// not undone, not hidden.
+fn summary_operations(
+    ctx: &Ctx,
+    repo: &Repo,
+    ids: Rc<JsSet>,
+    hidden: Rc<HashSet<Vec<u16>>>,
+) -> agen::AsyncGen<W, W> {
+    let (ctx, repo) = (ctx.clone(), repo.clone());
+    agen::async_gen(move |co: Co<W, W>| async move {
+        let entries = agen::for_await(repo.db.entries(&ctx, &text("publication-timeline")));
+        while let Some(entry) = entries.next().await? {
+            let step: Result<(), Abrupt<W, W>> = async {
+                let op = entry.get("value");
+                if ids.has(&prop(&op, "sessionID")?)
+                    && !truthy(&op.get("undone"))
+                    && !hidden.contains(&pair_units(&op.get("sessionID"), &op.get("messageID")))
+                {
+                    co.yield_(Resolution::Value(op)).await?;
+                }
+                Ok(())
+            }
+            .await;
+            if let Err(abrupt) = step {
+                return Err(entries.exit(abrupt).await);
+            }
+        }
+        let entries = agen::for_await(repo.db.entries(&ctx, &text("timeline")));
+        while let Some(entry) = entries.next().await? {
+            let step: Result<(), Abrupt<W, W>> = async {
+                let op = entry.get("value");
+                if matches!(prop(&op, "publicationSequence")?, W::Undefined)
+                    && ids.has(&op.get("sessionID"))
+                    && !truthy(&op.get("undone"))
+                    && !hidden.contains(&pair_units(&op.get("sessionID"), &op.get("messageID")))
+                {
+                    co.yield_(Resolution::Value(op)).await?;
+                }
+                Ok(())
+            }
+            .await;
+            if let Err(abrupt) = step {
+                return Err(entries.exit(abrupt).await);
+            }
+        }
+        Ok(())
+    })
+}
+
+/// `members()`: each summary operation's id.
+fn summary_members(operations: agen::AsyncGen<W, W>) -> agen::AsyncGen<W, W> {
+    agen::async_gen(move |co: Co<W, W>| async move {
+        let ops = agen::for_await(operations);
+        while let Some(op) = ops.next().await? {
+            let step: Result<(), Abrupt<W, W>> = async {
+                co.yield_(Resolution::Value(op.get("id"))).await?;
+                Ok(())
+            }
+            .await;
+            if let Err(abrupt) = step {
+                return Err(ops.exit(abrupt).await);
+            }
+        }
+        Ok(())
+    })
+}
+
 // --- the runtime ----------------------------------------------------------------
 
 /// `repo`: `{ key, directory, storage, gitDir, run, db }`.
@@ -654,6 +1046,8 @@ pub struct ChangeRuntime {
     /// `options.maintenanceEvery` and `options.maintenanceLooseObjects`.
     maintenance_every: W,
     maintenance_loose_objects: W,
+    /// `options.maxRevisions` (retention opt-in: only a finite number prunes).
+    max_revisions: W,
     /// `process.env.DEVRYAN_CONFINED_RECEIPT_AUTHORITY !== '0'`, read once
     /// when the process started (`changes::ChangeService::new`).
     confined_authority: bool,
@@ -675,6 +1069,7 @@ impl ChangeRuntime {
             observers,
             maintenance_every: options.get("maintenanceEvery"),
             maintenance_loose_objects: options.get("maintenanceLooseObjects"),
+            max_revisions: options.get("maxRevisions"),
             confined_authority,
         })
     }
@@ -699,6 +1094,10 @@ impl ChangeRuntime {
             "recordReceipts" => self.record_receipts(ctx, first, false),
             "importHistorical" => self.record_receipts(ctx, first, true),
             "recordExecution" => self.record_execution(ctx, first),
+            "summarize" => self.summarize(ctx, first),
+            "previewRestore" => self.preview_restore(ctx, first),
+            "restore" => self.restore(ctx, first),
+            "deleteSession" => self.delete_session(ctx, first),
             _ => return None,
         };
         Some(Ok(Resolution::Promise(promise)))
@@ -910,13 +1309,38 @@ impl ChangeRuntime {
         change_snapshot::make_change_tree(ctx, repo, rows, None)
     }
 
-    /// `saveSummary(repo, id, stored, files, members)`: an async function.
+    /// `saveSummary(repo, id, stored, files, members)` with arrays (a falsy
+    /// value is left out).
     fn save_summary(ctx: &Ctx, repo: &Repo, id: &W, stored: &W, files: W, members: W) -> WPromise {
+        let values = |value: W| -> Result<Option<Values>, W> {
+            Ok(if truthy(&value) {
+                Some(Values::Array(for_of(&value)?))
+            } else {
+                None
+            })
+        };
+        match (values(files), values(members)) {
+            (Ok(files), Ok(members)) => {
+                Self::save_summary_values(ctx, repo, id, stored, files, members)
+            }
+            (Err(error), _) | (_, Err(error)) => Promise::reject(error),
+        }
+    }
+
+    /// `saveSummary(repo, id, stored, files, members)`: an async function;
+    /// `files` and `members` an array or an async iterable, `None` when null.
+    fn save_summary_values(
+        ctx: &Ctx,
+        repo: &Repo,
+        id: &W,
+        stored: &W,
+        files: Option<Values>,
+        members: Option<Values>,
+    ) -> WPromise {
         let (ctx, repo, id, stored) = (ctx.clone(), repo.clone(), id.clone(), stored.clone());
         async_fn(async move {
             let revision = prop(&prop(&stored, "summary")?, "revision")?;
-            if truthy(&files) {
-                let values = Values::Array(for_of(&files)?);
+            if let Some(values) = files {
                 repo.db
                     .set_list(
                         &ctx,
@@ -928,8 +1352,7 @@ impl ChangeRuntime {
                     )
                     .await?;
             }
-            if truthy(&members) {
-                let values = Values::Array(for_of(&members)?);
+            if let Some(values) = members {
                 repo.db
                     .set_list(
                         &ctx,
@@ -2107,16 +2530,10 @@ impl ChangeRuntime {
             }
             if seq_str(&event.get("type"), "session.deleted") {
                 let id = prop(&prop(&prop(&event, "properties")?, "info")?, "id")?;
-                runtime.delete_session(id).await?;
+                runtime.delete_session(&ctx, id).await?;
             }
             Ok(Resolution::Value(W::Undefined))
         })
-    }
-
-    /// `deleteSession(sessionID)`: not ported (plan package X2d-3d); the
-    /// named refusal, as the service gives for the method itself.
-    fn delete_session(&self, _session: W) -> WPromise {
-        Promise::reject(crate::changes::unimplemented("deleteSession"))
     }
 
     /// `settleHistoricalCall(input)`: an async arrow.
@@ -2142,6 +2559,1497 @@ impl ChangeRuntime {
                 .map(|(_, promise)| Resolution::Promise(promise.clone()))
                 .collect();
             Promise::all(tails).await?;
+            Ok(Resolution::Value(W::Undefined))
+        })
+    }
+
+    // --- summaries, restore and deletion (plan package X2d-3d) ---------------
+
+    /// `summarize({ directory, rootSessionID, sessions = [], firstUserMessageID
+    /// = null, coverageReasons = [], sessionCoverage = [], expectedCalls = [],
+    /// hiddenMessages = [], reverts = [], activeCalls = [] })`: an async function.
+    fn summarize(self: &Rc<Self>, ctx: &Ctx, input: W) -> WPromise {
+        let (runtime, ctx) = (self.clone(), ctx.clone());
+        async_fn(async move {
+            destructure(&input, "directory")?;
+            let empty = || W::Array(Vec::new());
+            let request = Rc::new(SummaryRequest {
+                requested: input.get("directory"),
+                root: input.get("rootSessionID"),
+                sessions: or_default(input.get("sessions"), empty()),
+                first_user: or_default(input.get("firstUserMessageID"), W::Null),
+                coverage_reasons: or_default(input.get("coverageReasons"), empty()),
+                session_coverage: or_default(input.get("sessionCoverage"), empty()),
+                expected_calls: or_default(input.get("expectedCalls"), empty()),
+                hidden_messages: or_default(input.get("hiddenMessages"), empty()),
+                reverts: or_default(input.get("reverts"), empty()),
+                active_calls: or_default(input.get("activeCalls"), empty()),
+            });
+            let directory = runtime.resolve_directory(&ctx, &request.requested).await?;
+            let body = {
+                let (runtime, ctx, directory) = (runtime.clone(), ctx.clone(), directory.clone());
+                Box::new(move || {
+                    Ok(Resolution::Promise(
+                        runtime.summary_transaction(&ctx, directory, request),
+                    ))
+                }) as Box<dyn FnOnce() -> Ret>
+            };
+            Ok(Resolution::Promise(
+                runtime.serialize(&ctx, &directory, body),
+            ))
+        })
+    }
+
+    /// `summarize`'s transaction (the async arrow `serialize` runs).
+    #[allow(clippy::too_many_lines)]
+    fn summary_transaction(
+        self: &Rc<Self>,
+        ctx: &Ctx,
+        directory: String,
+        request: Rc<SummaryRequest>,
+    ) -> WPromise {
+        let (runtime, ctx) = (self.clone(), ctx.clone());
+        async_fn(async move {
+            let root = request.root.clone();
+            let repo = runtime.load(&ctx, &directory).await?;
+            let saved = repo.db.get(&ctx, &summary_key(&root)?).await?;
+            let mut ids = JsSet::default();
+            ids.add(&root);
+            for entry in array_items(&request.sessions, "sessions.map")? {
+                ids.add(&prop(&entry, "id")?);
+            }
+            let mut expanded = true;
+            while expanded {
+                expanded = false;
+                let entries = agen::for_await(repo.db.entries(&ctx, &text("sessions")));
+                while let Some(row) = entries.next().await? {
+                    let step: Result<(), W> = (|| {
+                        let entry = row.get("value");
+                        if ids.has(&prop(&entry, "parentID")?) && !ids.has(&entry.get("id")) {
+                            ids.add(&entry.get("id"));
+                            expanded = true;
+                        }
+                        Ok(())
+                    })();
+                    if let Err(error) = step {
+                        return Err(entries.close_throw(error).await);
+                    }
+                }
+                let entries = agen::for_await(repo.db.entries(&ctx, &text("operations")));
+                while let Some(row) = entries.next().await? {
+                    let step: Result<(), W> = (|| {
+                        let op = row.get("value");
+                        if ids.has(&prop(&op, "ownerSessionID")?) && !ids.has(&op.get("sessionID"))
+                        {
+                            ids.add(&op.get("sessionID"));
+                            expanded = true;
+                        }
+                        Ok(())
+                    })();
+                    if let Err(error) = step {
+                        return Err(entries.close_throw(error).await);
+                    }
+                }
+            }
+            let mut hidden: HashSet<Vec<u16>> = HashSet::new();
+            for entry in array_items(&request.hidden_messages, "hiddenMessages.map")? {
+                hidden.insert(pair_units(
+                    &prop(&entry, "sessionID")?,
+                    &entry.get("messageID"),
+                ));
+            }
+            let mut observed_sessions: HashMap<String, W> = HashMap::new();
+            let mut observed = JsSet::default();
+            for call in array_items(&request.expected_calls, "expectedCalls.map")? {
+                let key = pair_hash(&prop(&call, "sessionID")?, &call.get("callID"));
+                observed_sessions.insert(key.clone(), call.get("sessionID"));
+                observed.add(&text(&key));
+            }
+            for id in ids.items() {
+                let revert = find_by_session(&request.reverts, "reverts.find", &id)?;
+                let revert_id = match &revert {
+                    W::Undefined | W::Null => W::Undefined,
+                    entry => entry.get("messageID"),
+                };
+                let boundary = if truthy(&revert_id) {
+                    let key = text(&format!(
+                        "history/{}/messages/{}.json",
+                        hash(&id)?,
+                        hash(&revert_id)?
+                    ));
+                    repo.db.get(&ctx, &key).await?
+                } else {
+                    W::Null
+                };
+                if truthy(&revert_id) && !truthy(&boundary) {
+                    return Err(failure("revert_boundary_unavailable", 503.0));
+                }
+                let prefix = text(&format!("history/{}/messages", hash(&id)?));
+                let entries = agen::for_await(repo.db.entries(&ctx, &prefix));
+                while let Some(row) = entries.next().await? {
+                    let step: Result<(), W> = (|| {
+                        let message = row.get("value");
+                        for call in for_of(&prop(&message, "calls")?)? {
+                            let key = pair_hash(&id, &call);
+                            observed.add(&text(&key));
+                            observed_sessions.insert(key, id.clone());
+                        }
+                        if truthy(&boundary)
+                            && crate::change_receipts::js_ge(
+                                &message.get("createdAt"),
+                                &boundary.get("createdAt"),
+                            )
+                        {
+                            hidden.insert(pair_units(&id, &message.get("id")));
+                        }
+                        Ok(())
+                    })();
+                    if let Err(error) = step {
+                        return Err(entries.close_throw(error).await);
+                    }
+                }
+            }
+            let root_entry = repo.db.get(&ctx, &session_key(&root)?).await?;
+            let mut reasons = Reasons {
+                all: JsSet::of(for_of(&request.coverage_reasons)?),
+                scoped: Vec::new(),
+            };
+            for id in ids.items() {
+                let found =
+                    find_by_session(&request.session_coverage, "sessionCoverage.find", &id)?;
+                let codes = match &found {
+                    W::Undefined | W::Null => W::Undefined,
+                    entry => entry.get("reasons"),
+                };
+                let codes = nullish_or(codes, || W::Array(Vec::new()));
+                reasons.scoped.push((id, JsSet::of(for_of(&codes)?)));
+            }
+            for id in ids.items() {
+                let mut entry = repo.db.get(&ctx, &session_key(&id)?).await?;
+                let issues = match &entry {
+                    W::Undefined | W::Null => W::Undefined,
+                    entry => entry.get("issues"),
+                };
+                // `for (const reason of entry?.issues ?? [])`: the array as it was.
+                for reason in for_of(&nullish_or(issues, || W::Array(Vec::new())))? {
+                    if seq_str(&reason, "missing_capture") {
+                        let history = repo
+                            .db
+                            .get(&ctx, &text(&format!("history/{}/state.json", hash(&id)?)))
+                            .await?;
+                        // Old session-wide flags have no call identity. Clear only after a
+                        // complete scan accounts for every expected call in that session.
+                        let mut accounted = match &history {
+                            W::Undefined | W::Null => false,
+                            history => matches!(history.get("complete"), W::Bool(true)),
+                        };
+                        let prefix = text(&format!("history/{}/messages", hash(&id)?));
+                        let entries = agen::for_await(repo.db.entries(&ctx, &prefix));
+                        while let Some(row) = entries.next().await? {
+                            let step: Result<(), W> = async {
+                                let message = row.get("value");
+                                for call in for_of(&prop(&message, "calls")?)? {
+                                    let op = repo
+                                        .db
+                                        .get(&ctx, &operation_key(&text(&pair_hash(&id, &call))))
+                                        .await?;
+                                    if !truthy(&op) || !seq_str(&op.get("state"), "complete") {
+                                        accounted = false;
+                                    }
+                                }
+                                Ok(())
+                            }
+                            .await;
+                            if let Err(error) = step {
+                                return Err(entries.close_throw(error).await);
+                            }
+                        }
+                        if accounted {
+                            let current = match prop(&entry, "issues")? {
+                                W::Array(items) => items,
+                                _ => {
+                                    return Err(type_error(
+                                        "entry.issues.filter is not a function",
+                                    ));
+                                }
+                            };
+                            let kept: Vec<W> = current
+                                .into_iter()
+                                .filter(|code| !seq(code, &reason))
+                                .collect();
+                            entry = assign(&entry, "issues", W::Array(kept))?;
+                            repo.db.set(&session_key(&id)?, &entry)?;
+                            continue;
+                        }
+                    }
+                    reasons.add(reason, &id);
+                }
+            }
+            if !truthy(&root_entry)
+                || (truthy(&request.first_user)
+                    && !seq(&root_entry.get("firstUserMessageID"), &request.first_user))
+            {
+                reasons.add(text("historical_capture_unavailable"), &root);
+            }
+            let entries = agen::for_await(repo.db.entries(&ctx, &text("operations")));
+            while let Some(row) = entries.next().await? {
+                match prop(&row.get("value"), "id") {
+                    Ok(id) => observed.delete(&id),
+                    Err(error) => return Err(entries.close_throw(error).await),
+                }
+            }
+            // A still-running command (background shell) records its change receipt
+            // when it ends or a Stop ends it; until then it is not a missing record.
+            let mut running = JsSet::default();
+            for call in array_items(&request.active_calls, "activeCalls.map")? {
+                running.add(&text(&pair_hash(
+                    &prop(&call, "sessionID")?,
+                    &call.get("callID"),
+                )));
+            }
+            for call in observed.items() {
+                let id = observed_sessions
+                    .get(&to_js_string(&call).to_string_lossy())
+                    .cloned()
+                    .unwrap_or(W::Undefined);
+                let reason = if running.has(&call) {
+                    "background_running"
+                } else {
+                    "missing_capture"
+                };
+                reasons.add(text(reason), &id);
+            }
+            let mut fingerprint: Vec<u8> = Vec::new();
+            let generation_key = text(&format!("generations/{}.json", hash(&root)?));
+            let generation =
+                nullish_or(repo.db.get(&ctx, &generation_key).await?, || W::Number(0.0));
+            fingerprint_update(
+                &mut fingerprint,
+                &W::object(vec![
+                    ("attributionVersion", W::Number(ATTRIBUTION_VERSION)),
+                    ("ids", W::Array(default_sorted(ids.items()))),
+                    ("firstUserMessageID", request.first_user.clone()),
+                    ("generation", generation.clone()),
+                    ("directory", request.requested.clone()),
+                ]),
+            )?;
+            let (ids, hidden) = (Rc::new(ids), Rc::new(hidden));
+            let operations = || summary_operations(&ctx, &repo, ids.clone(), hidden.clone());
+            let mut folded: FileMap<Fold> = FileMap::new();
+            let mut restore_reasons = JsSet::default();
+            let mut only_noops = true;
+            let ops = agen::for_await(operations());
+            while let Some(op) = ops.next().await? {
+                let step: Result<(), W> = async {
+                    fingerprint_update(
+                        &mut fingerprint,
+                        &W::Array(
+                            [
+                                "id",
+                                "state",
+                                "before",
+                                "after",
+                                "historical",
+                                "evidence",
+                                "receiptFingerprint",
+                                "restoreVerified",
+                                "receiptComplete",
+                                "receiptConflict",
+                                "createdAt",
+                                "publicationSequence",
+                                "source",
+                                "tool",
+                            ]
+                            .iter()
+                            .map(|name| op.get(name))
+                            .collect(),
+                        ),
+                    )?;
+                    let session = op.get("sessionID");
+                    if truthy(&op.get("receiptConflict")) {
+                        reasons.add(text("receipt_conflict"), &session);
+                    }
+                    let state = op.get("state");
+                    if !seq_str(&state, "complete") {
+                        let reason = if seq_str(&state, "pending") {
+                            text("capture_pending")
+                        } else {
+                            nullish_or(op.get("errorCode"), || text("capture_unavailable"))
+                        };
+                        reasons.add(reason, &session);
+                        only_noops = false;
+                        return Ok(());
+                    }
+                    let has_changes = truthy(&op.get("hasChanges"));
+                    if has_changes {
+                        only_noops = false;
+                    }
+                    if !seq_str(&op.get("evidence"), "exact") && !truthy(&op.get("historical")) {
+                        if has_changes {
+                            reasons.add(text("unverified_tool_changes"), &session);
+                        }
+                        return Ok(());
+                    }
+                    if matches!(op.get("receiptComplete"), W::Bool(false)) {
+                        reasons.add(text("tool_changes_incomplete"), &session);
+                    }
+                    if has_changes && !matches!(op.get("restoreVerified"), W::Bool(true)) {
+                        restore_reasons.add(&text("restore_evidence_unavailable"));
+                    }
+                    let sequence = op.get("publicationSequence");
+                    let changes = agen::for_await(exact_session_changes(&ctx, &repo, op.clone()));
+                    while let Some(change) = changes.next().await? {
+                        let file = change.get("file");
+                        let next = fold_session_change(
+                            folded.get(&file).cloned(),
+                            &change,
+                            &session,
+                            &sequence,
+                        );
+                        folded.set(file, next);
+                    }
+                    Ok(())
+                }
+                .await;
+                if let Err(error) = step {
+                    return Err(ops.close_throw(error).await);
+                }
+            }
+            let mut unchanged = Vec::new();
+            for (file, entry) in folded.iter() {
+                if !entry.segments && equal_entry(&entry.before, &entry.after) {
+                    unchanged.push(file.clone());
+                } else if entry.segments {
+                    restore_reasons.add(&text("segmented_changes"));
+                }
+            }
+            for file in unchanged {
+                folded.delete(&file);
+            }
+            let scoped_sorted: Vec<W> = reasons
+                .scoped
+                .iter()
+                .map(|(id, codes)| {
+                    W::Array(vec![id.clone(), W::Array(default_sorted(codes.items()))])
+                })
+                .collect();
+            fingerprint_update(
+                &mut fingerprint,
+                &W::object(vec![
+                    ("reasons", W::Array(reasons.sorted())),
+                    ("scopedReasons", W::Array(scoped_sorted)),
+                ]),
+            )?;
+            let source_fingerprint = text(&odb::sha256_hex(&fingerprint));
+            let saved_present = !matches!(saved, W::Undefined | W::Null);
+            if saved_present && truthy(&saved.get("undone")) && reasons.all.len() == 0 && only_noops
+            {
+                // No-op calls after Undo join the same operation set for Redo.
+                let mut members = Vec::new();
+                let ops = agen::for_await(operations());
+                while let Some(op) = ops.next().await? {
+                    let step: Result<(), W> = (|| {
+                        let op = assign(&op, "undone", W::Bool(true))?;
+                        Self::put_operation(&repo, &op)?;
+                        members.push(op.get("id"));
+                        Ok(())
+                    })();
+                    if let Err(error) = step {
+                        return Err(ops.close_throw(error).await);
+                    }
+                }
+                if !members.is_empty() {
+                    let revision = prop(&prop(&saved, "summary")?, "revision")?;
+                    let committed = open_change_store(
+                        &ctx,
+                        &runtime.storage,
+                        &repo.git_dir,
+                        StoreOptions::default(),
+                    )
+                    .await?;
+                    let original = committed.list(&ctx, &text(&members_key(&root, &revision)?));
+                    let joined = agen::async_gen(move |co: Co<W, W>| async move {
+                        co.delegate(original).await?;
+                        co.delegate(agen::from_sync(agen::array(
+                            members.into_iter().map(Resolution::Value).collect(),
+                        )))
+                        .await?;
+                        Ok(())
+                    });
+                    repo.db
+                        .set_list(
+                            &ctx,
+                            &text(&members_key(&root, &revision)?),
+                            Values::Gen(joined),
+                            false,
+                            0.0,
+                            None,
+                        )
+                        .await?;
+                    repo.db.commit(&ctx, None).await?;
+                }
+                repo.db.commit(&ctx, None).await?;
+                return Ok(Resolution::Promise(Self::page(
+                    &ctx,
+                    &repo,
+                    &root,
+                    &saved,
+                    &W::Null,
+                )));
+            }
+            if saved_present && seq(&saved.get("sourceFingerprint"), &source_fingerprint) {
+                repo.db.commit(&ctx, None).await?;
+                return Ok(Resolution::Promise(Self::page(
+                    &ctx,
+                    &repo,
+                    &root,
+                    &saved,
+                    &W::Null,
+                )));
+            }
+            let side = |before: bool| -> Vec<W> {
+                folded
+                    .iter()
+                    .filter(|(_, entry)| !entry.segments)
+                    .map(|(file, entry)| {
+                        W::Array(vec![
+                            file.clone(),
+                            if before {
+                                entry.before.clone()
+                            } else {
+                                entry.after.clone()
+                            },
+                        ])
+                    })
+                    .collect()
+            };
+            let before = runtime.make_tree(&ctx, &repo, side(true)).await?;
+            let after = runtime.make_tree(&ctx, &repo, side(false)).await?;
+            let mut rows: FileMap<Row> = FileMap::new();
+            let tokens = git::git_tokens(
+                &ctx,
+                &repo.storage,
+                &[
+                    String::from("--git-dir"),
+                    repo.git_dir.clone(),
+                    String::from("diff"),
+                    String::from("--no-ext-diff"),
+                    String::from("--no-textconv"),
+                    String::from("--find-renames"),
+                    String::from("--numstat"),
+                    String::from("-z"),
+                    to_js_string(&before).to_string_lossy(),
+                    to_js_string(&after).to_string_lossy(),
+                ],
+                &GitOptions::default(),
+            );
+            let numstat: Result<(), W> = async {
+                loop {
+                    // port: manual next
+                    let token = tokens.next(W::Undefined).await?;
+                    if token.done {
+                        break;
+                    }
+                    // `const [added, deleted, ...name] = token.value.split('\t')`
+                    let parts = split_tabs(&to_js_string(&token.value));
+                    let field = |at: usize| parts.get(at).cloned().unwrap_or(W::Undefined);
+                    let (added, deleted) = (field(0), field(1));
+                    let mut name = JsStr::new();
+                    for (at, part) in parts.iter().skip(2).enumerate() {
+                        if at > 0 {
+                            name.push_str("\t");
+                        }
+                        name.push_units(to_js_string(part).units());
+                    }
+                    let (mut file, mut old_path) = (W::String(name), W::Null);
+                    if to_js_string(&file).units().is_empty() {
+                        // port: manual next
+                        old_path = tokens.next(W::Undefined).await?.value;
+                        // port: manual next
+                        file = tokens.next(W::Undefined).await?.value;
+                    }
+                    let Some(entry) = folded.get(&file) else {
+                        return Err(failure("invalid_change_record", 409.0));
+                    };
+                    let renamed = truthy(&old_path);
+                    let status = if renamed {
+                        "renamed"
+                    } else if !truthy(&entry.before) {
+                        "added"
+                    } else if !truthy(&entry.after) {
+                        "deleted"
+                    } else {
+                        "modified"
+                    };
+                    let mut sessions = entry.sessions.clone();
+                    if renamed && let Some(old) = folded.get(&old_path) {
+                        sessions.extend(old.sessions.iter().cloned());
+                    }
+                    let row = Row {
+                        path: file.clone(),
+                        old_path,
+                        status,
+                        additions: numstat_number(&added),
+                        deletions: numstat_number(&deleted),
+                        segments: false,
+                        segment_count: 0.0,
+                        sessions: unique(sessions),
+                    };
+                    rows.set(file, row);
+                }
+                Ok(())
+            }
+            .await;
+            // `finally { await iterator.return?.(); }`: its failure replaces the completion.
+            tokens.return_(Resolution::Value(W::Undefined)).await?;
+            numstat?;
+            // Store bounded segment records separately, so no file row grows with
+            // session length. Old revisions keep these immutable object references.
+            let ops = agen::for_await(operations());
+            while let Some(op) = ops.next().await? {
+                let step: Result<(), W> = async {
+                    if !seq_str(&op.get("state"), "complete") {
+                        return Ok(());
+                    }
+                    let changes = agen::for_await(exact_session_changes(&ctx, &repo, op.clone()));
+                    while let Some(change) = changes.next().await? {
+                        let segment: Result<(), W> = async {
+                            let file = change.get("file");
+                            let sessions = match folded.get(&file) {
+                                Some(entry) if entry.segments => entry.sessions.clone(),
+                                _ => return Ok(()),
+                            };
+                            if rows.get(&file).is_none() {
+                                rows.set(
+                                    file.clone(),
+                                    Row {
+                                        path: file.clone(),
+                                        old_path: W::Null,
+                                        status: "modified",
+                                        additions: W::Number(0.0),
+                                        deletions: W::Number(0.0),
+                                        segments: true,
+                                        segment_count: 0.0,
+                                        sessions,
+                                    },
+                                );
+                            }
+                            let (mut additions, mut deletions) =
+                                (change.get("additions"), change.get("deletions"));
+                            if !truthy(&change.get("patchOID")) {
+                                let output = change_snapshot::run(
+                                    &ctx,
+                                    &repo,
+                                    vec![
+                                        String::from("--literal-pathspecs"),
+                                        String::from("diff"),
+                                        String::from("--no-ext-diff"),
+                                        String::from("--no-textconv"),
+                                        String::from("--no-renames"),
+                                        String::from("--numstat"),
+                                        String::from("-z"),
+                                        to_js_string(&change.get("beforeTree")).to_string_lossy(),
+                                        to_js_string(&change.get("afterTree")).to_string_lossy(),
+                                        String::from("--"),
+                                        to_js_string(&file).to_string_lossy(),
+                                    ],
+                                    &GitOptions::default(),
+                                )
+                                .await?;
+                                let shown = match &output {
+                                    W::Bytes(bytes) => git::utf8_text(bytes),
+                                    other => to_js_string(other),
+                                };
+                                let stats = split_tabs(&shown);
+                                let stat =
+                                    |at: usize| stats.get(at).cloned().unwrap_or(W::Undefined);
+                                additions = numstat_number(&stat(0));
+                                deletions = numstat_number(&stat(1));
+                            }
+                            let Some(row) = rows.get_mut(&file) else {
+                                return Ok(());
+                            };
+                            row.additions =
+                                if seq(&row.additions, &W::Null) || seq(&additions, &W::Null) {
+                                    W::Null
+                                } else {
+                                    plus(&row.additions, &additions)
+                                };
+                            row.deletions =
+                                if seq(&row.deletions, &W::Null) || seq(&deletions, &W::Null) {
+                                    W::Null
+                                } else {
+                                    plus(&row.deletions, &deletions)
+                                };
+                            let mut value = spread(&change);
+                            value.put("sessionID", op.get("sessionID"));
+                            value.put("messageID", op.get("messageID"));
+                            value.put("callID", op.get("callID"));
+                            value.put(
+                                "source",
+                                nullish_or(op.get("source"), || text("native-tool")),
+                            );
+                            value.put("createdAt", op.get("createdAt"));
+                            value.put("index", W::Number(row.segment_count));
+                            let key = revision_segment_key(
+                                &root,
+                                &source_fingerprint,
+                                &file,
+                                row.segment_count,
+                            )?;
+                            repo.db.set(&key, &W::Object(value))?;
+                            row.segment_count += 1.0;
+                            Ok(())
+                        }
+                        .await;
+                        if let Err(error) = segment {
+                            return Err(changes.close_throw(error).await);
+                        }
+                    }
+                    Ok(())
+                }
+                .await;
+                if let Err(error) = step {
+                    return Err(ops.close_throw(error).await);
+                }
+            }
+            let recorded = rows.iter().any(|(_, row)| row.segments);
+            if reasons.all.len() > 0 {
+                restore_reasons.add(&text("summary_incomplete"));
+            }
+            let sorted_reasons = reasons.sorted();
+            let unattributed = sorted_reasons
+                .iter()
+                .any(|reason| !seq_str(reason, "native_revert_active"));
+            let pending = ["history_pending", "capture_pending", "receipts_pending"]
+                .iter()
+                .any(|reason| reasons.all.has(&text(reason)));
+            let first_user = nullish_or(request.first_user.clone(), || {
+                let stored = match &root_entry {
+                    W::Undefined | W::Null => W::Undefined,
+                    entry => entry.get("firstUserMessageID"),
+                };
+                nullish_or(stored, || W::Null)
+            });
+            let coverage_by_session: Vec<W> = reasons
+                .scoped
+                .iter()
+                .map(|(id, codes)| {
+                    W::object(vec![
+                        ("sessionID", id.clone()),
+                        ("reasons", W::Array(default_sorted(codes.items()))),
+                    ])
+                })
+                .collect();
+            let result = W::object(vec![
+                ("rootSessionID", root.clone()),
+                ("directory", request.requested.clone()),
+                ("worktreeDirectory", text(&directory)),
+                ("worktreeID", text(&repo.key)),
+                ("attributionVersion", W::Number(ATTRIBUTION_VERSION)),
+                (
+                    "totalsMode",
+                    text(if recorded { "recorded" } else { "net" }),
+                ),
+                (
+                    "restoreAvailable",
+                    W::Bool(restore_reasons.len() == 0 && rows.len() > 0),
+                ),
+                (
+                    "restoreReasons",
+                    W::Array(default_sorted(restore_reasons.items())),
+                ),
+                ("coverageBySession", W::Array(coverage_by_session)),
+                ("sessionCount", W::Number(ids.len() as f64)),
+                ("firstUserMessageID", first_user),
+                (
+                    "coverage",
+                    text(if reasons.all.len() > 0 {
+                        "partial"
+                    } else {
+                        "complete"
+                    }),
+                ),
+                ("reasons", W::Array(sorted_reasons)),
+                ("hasUnattributedMutations", W::Bool(unattributed)),
+                (
+                    "reconciliationState",
+                    text(if pending { "pending" } else { "settled" }),
+                ),
+            ]);
+            let mut row_fingerprint: Vec<u8> = Vec::new();
+            for (_, row) in rows.iter() {
+                fingerprint_update(&mut row_fingerprint, &row.value())?;
+            }
+            let revision_input = W::object(vec![
+                ("before", before.clone()),
+                ("after", after.clone()),
+                ("result", result.clone()),
+                ("generation", generation.clone()),
+                ("rows", text(&odb::sha256_hex(&row_fingerprint))),
+                (
+                    "segments",
+                    if recorded {
+                        source_fingerprint.clone()
+                    } else {
+                        W::Null
+                    },
+                ),
+            ]);
+            let revision = text(&change_key(
+                &crate::store::stringify(&revision_input)?.unwrap_or_default(),
+            ));
+            let members = || Values::Gen(summary_members(operations()));
+            if saved_present && seq(&prop(&saved, "summary")?.get("revision"), &revision) {
+                let saved = assign(&saved, "sourceFingerprint", source_fingerprint.clone())?;
+                Self::save_summary_values(&ctx, &repo, &root, &saved, None, Some(members()))
+                    .await?;
+                repo.db.commit(&ctx, None).await?;
+                return Ok(Resolution::Promise(Self::page(
+                    &ctx,
+                    &repo,
+                    &root,
+                    &saved,
+                    &W::Null,
+                )));
+            }
+            let (mut additions, mut deletions) = (W::Number(0.0), W::Number(0.0));
+            for (_, row) in rows.iter() {
+                additions = plus(
+                    &additions,
+                    &nullish_or(row.additions.clone(), || W::Number(0.0)),
+                );
+                deletions = plus(
+                    &deletions,
+                    &nullish_or(row.deletions.clone(), || W::Number(0.0)),
+                );
+            }
+            let mut ordered: Vec<Row> = rows.iter().map(|(_, row)| row.clone()).collect();
+            ordered.sort_by(|a, b| {
+                to_js_string(&a.path)
+                    .units()
+                    .cmp(to_js_string(&b.path).units())
+            });
+            let mut summary = spread(&result);
+            summary.put("revision", revision.clone());
+            summary.put("fileCount", W::Number(rows.len() as f64));
+            summary.put("additions", additions);
+            summary.put("deletions", deletions);
+            let stored = W::object(vec![
+                ("summary", W::Object(summary)),
+                ("before", before.clone()),
+                ("after", after.clone()),
+                (
+                    "segmentRevision",
+                    if recorded {
+                        source_fingerprint.clone()
+                    } else {
+                        W::Null
+                    },
+                ),
+                ("sourceFingerprint", source_fingerprint.clone()),
+                ("createdAt", W::Number(host::now())),
+            ]);
+            let mut evidence = Vec::with_capacity(ordered.len());
+            for row in &ordered {
+                let Some(entry) = folded.get(&row.path) else {
+                    return Err(type_error(
+                        "Cannot read properties of undefined (reading 'hasPatch')",
+                    ));
+                };
+                let mut paths = vec![row.path.clone()];
+                if truthy(&row.old_path) {
+                    paths.push(row.old_path.clone());
+                }
+                let paths: Vec<W> = paths
+                    .into_iter()
+                    .map(|file| {
+                        let (before, after) =
+                            folded.get(&file).map_or((W::Null, W::Null), |entry| {
+                                (
+                                    nullish_or(entry.before.clone(), || W::Null),
+                                    nullish_or(entry.after.clone(), || W::Null),
+                                )
+                            });
+                        W::object(vec![("path", file), ("before", before), ("after", after)])
+                    })
+                    .collect();
+                evidence.push(W::object(vec![
+                    ("complete", W::Bool(!entry.has_patch)),
+                    (
+                        "reviewMode",
+                        text(if row.segments { "segments" } else { "net" }),
+                    ),
+                    ("paths", W::Array(paths)),
+                ]));
+            }
+            repo.db
+                .set_list(
+                    &ctx,
+                    &text(&evidence_key(&root, &revision)?),
+                    Values::Array(evidence),
+                    false,
+                    0.0,
+                    None,
+                )
+                .await?;
+            let ordered_values: Vec<W> = ordered.iter().map(Row::value).collect();
+            Self::save_summary_values(
+                &ctx,
+                &repo,
+                &root,
+                &stored,
+                Some(Values::Array(ordered_values)),
+                Some(members()),
+            )
+            .await?;
+            // Explicit opt-in retention remains supported for embedders. The host
+            // default retains all revisions until deletion.
+            if matches!(runtime.max_revisions, W::Number(limit) if limit.is_finite()) {
+                let limit = to_number(&runtime.max_revisions);
+                let mut revisions = Vec::new();
+                let prefix = text(&format!("revisions/{}", hash(&root)?));
+                let entries = agen::for_await(repo.db.entries(&ctx, &prefix));
+                while let Some(entry) = entries.next().await? {
+                    revisions.push(entry);
+                }
+                let mut previous = Vec::new();
+                for entry in revisions {
+                    let value = entry.get("value");
+                    if !seq(&prop(&prop(&value, "summary")?, "revision")?, &revision) {
+                        previous.push(entry);
+                    }
+                }
+                let created = |entry: &W| {
+                    to_number(&nullish_or(
+                        prop(&entry.get("value"), "createdAt").unwrap_or(W::Undefined),
+                        || W::Number(0.0),
+                    ))
+                };
+                previous.sort_by(|a, b| {
+                    let order = created(a) - created(b);
+                    order.partial_cmp(&0.0).unwrap_or(std::cmp::Ordering::Equal)
+                });
+                let mut previous = std::collections::VecDeque::from(previous);
+                while previous.len() as f64 > limit {
+                    let Some(old) = previous.pop_front() else {
+                        break;
+                    };
+                    repo.db.remove(&old.get("key"))?;
+                    let value = old.get("value");
+                    let old_revision = prop(&prop(&value, "summary")?, "revision")?;
+                    let mut prefixes = vec![
+                        rows_key(&root, &old_revision)?,
+                        evidence_key(&root, &old_revision)?,
+                        members_key(&root, &old_revision)?,
+                    ];
+                    let segment_revision = value.get("segmentRevision");
+                    if truthy(&segment_revision) {
+                        prefixes.push(format!(
+                            "segments/{}/{}",
+                            hash(&root)?,
+                            to_js_string(&segment_revision)
+                        ));
+                    }
+                    for prefix in prefixes {
+                        let entries = agen::for_await(repo.db.entries(&ctx, &text(&prefix)));
+                        while let Some(entry) = entries.next().await? {
+                            if let Err(error) = repo.db.remove(&entry.get("key")) {
+                                return Err(entries.close_throw(error).await);
+                            }
+                        }
+                    }
+                }
+            }
+            repo.db.commit(&ctx, None).await?;
+            Ok(Resolution::Promise(Self::page(
+                &ctx,
+                &repo,
+                &root,
+                &stored,
+                &W::Null,
+            )))
+        })
+    }
+
+    /// `previewRestore({ directory, rootSessionID, summary })`: an async function.
+    fn preview_restore(self: &Rc<Self>, ctx: &Ctx, input: W) -> WPromise {
+        let (runtime, ctx) = (self.clone(), ctx.clone());
+        async_fn(async move {
+            destructure(&input, "directory")?;
+            let (requested, root, summary) = (
+                input.get("directory"),
+                input.get("rootSessionID"),
+                input.get("summary"),
+            );
+            if !runtime.observers.has("changes.restoreOwned") {
+                return Ok(Resolution::Value(summary));
+            }
+            let unavailable = {
+                let summary = summary.clone();
+                move || -> Result<W, W> {
+                    let mut reasons = for_of(&prop(&summary, "restoreReasons")?)?;
+                    reasons.push(text("restore_evidence_unavailable"));
+                    let mut out = spread(&summary);
+                    out.put("restoreAvailable", W::Bool(false));
+                    out.put("restoreReasons", W::Array(unique(reasons)));
+                    Ok(W::Object(out))
+                }
+            };
+            if !runtime.observers.has("changes.previewOwned") || !proof_eligible(&summary)? {
+                return Ok(Resolution::Value(unavailable()?));
+            }
+            let directory = runtime.resolve_directory(&ctx, &requested).await?;
+            let body = {
+                let (runtime, ctx, directory, root, summary) = (
+                    runtime.clone(),
+                    ctx.clone(),
+                    directory.clone(),
+                    root.clone(),
+                    summary.clone(),
+                );
+                Box::new(move || {
+                    Ok(Resolution::Promise(async_fn(async move {
+                        let repo = runtime.load(&ctx, &directory).await?;
+                        let stored = repo.db.get(&ctx, &summary_key(&root)?).await?;
+                        let revision = prop(&summary, "revision")?;
+                        if !truthy(&stored)
+                            || !seq(&prop(&prop(&stored, "summary")?, "revision")?, &revision)
+                        {
+                            return Ok(Resolution::Value(W::Null));
+                        }
+                        let mut calls = Vec::new();
+                        let ids = agen::for_await(
+                            repo.db.list(&ctx, &text(&members_key(&root, &revision)?)),
+                        );
+                        while let Some(id) = ids.next().await? {
+                            let op = match repo.db.get(&ctx, &operation_key(&id)).await {
+                                Ok(op) => op,
+                                Err(error) => return Err(ids.close_throw(error).await),
+                            };
+                            if !truthy(&op) || !seq_str(&op.get("evidence"), "exact") {
+                                ids.close().await?;
+                                return Ok(Resolution::Value(W::Null));
+                            }
+                            calls.push(W::object(vec![
+                                ("sessionID", op.get("sessionID")),
+                                ("messageID", op.get("messageID")),
+                                ("callID", op.get("callID")),
+                            ]));
+                        }
+                        Ok(Resolution::Value(W::object(vec![
+                            ("calls", W::Array(calls)),
+                            (
+                                "redo",
+                                W::Bool(matches!(stored.get("undone"), W::Bool(true))),
+                            ),
+                        ])))
+                    })))
+                }) as Box<dyn FnOnce() -> Ret>
+            };
+            let selection = runtime.serialize(&ctx, &directory, body).await?;
+            if !truthy(&selection) {
+                return Ok(Resolution::Value(unavailable()?));
+            }
+            let mut payload = Obj::new();
+            payload.put("directory", requested.clone());
+            payload.put("sessionID", root.clone());
+            payload.put("revision", prop(&summary, "revision")?);
+            for (name, value) in own_entries(&selection) {
+                payload.set(name, value);
+            }
+            let proof = match runtime.call_host("previewOwned", W::Object(payload)).await {
+                Ok(proof) => proof,
+                Err(_) => return Ok(Resolution::Value(unavailable()?)),
+            };
+            if !valid_proof(&proof) {
+                return Ok(Resolution::Value(unavailable()?));
+            }
+            let redo = selection.get("redo");
+            let body = {
+                let (runtime, ctx, directory) = (runtime.clone(), ctx.clone(), directory.clone());
+                Box::new(move || {
+                    Ok(Resolution::Promise(async_fn(async move {
+                        let repo = runtime.load(&ctx, &directory).await?;
+                        let stored = repo.db.get(&ctx, &summary_key(&root)?).await?;
+                        if !truthy(&stored)
+                            || !seq(
+                                &prop(&prop(&stored, "summary")?, "revision")?,
+                                &prop(&summary, "revision")?,
+                            )
+                            || !seq(
+                                &W::Bool(matches!(stored.get("undone"), W::Bool(true))),
+                                &redo,
+                            )
+                        {
+                            return Ok(Resolution::Value(unavailable()?));
+                        }
+                        let mut restore_proof = spread(&proof);
+                        restore_proof.put("redo", redo.clone());
+                        let stored = assign(&stored, "restoreProof", W::Object(restore_proof))?;
+                        repo.db.set(&summary_key(&root)?, &stored)?;
+                        repo.db.commit(&ctx, None).await?;
+                        let mut out = spread(&summary);
+                        out.put("restoreAvailable", W::Bool(true));
+                        out.put("restoreReasons", W::Array(Vec::new()));
+                        out.put("restoreProof", proof);
+                        Ok(Resolution::Value(W::Object(out)))
+                    })))
+                }) as Box<dyn FnOnce() -> Ret>
+            };
+            Ok(Resolution::Promise(
+                runtime.serialize(&ctx, &directory, body),
+            ))
+        })
+    }
+
+    /// `restore({ directory, rootSessionID, revision, redo = false,
+    /// restoreProof })`: an async function. Files are restored only by the
+    /// mutation ledger (`restoreOwned`); a runtime built without it has no Undo.
+    fn restore(self: &Rc<Self>, ctx: &Ctx, input: W) -> WPromise {
+        let (runtime, ctx) = (self.clone(), ctx.clone());
+        async_fn(async move {
+            destructure(&input, "directory")?;
+            let (requested, root, revision) = (
+                input.get("directory"),
+                input.get("rootSessionID"),
+                input.get("revision"),
+            );
+            let redo = or_default(input.get("redo"), W::Bool(false));
+            let restore_proof = input.get("restoreProof");
+            let directory = runtime.resolve_directory(&ctx, &requested).await?;
+            if !runtime.observers.has("changes.restoreOwned") {
+                return Err(failure("mutation_runtime_unsupported", 409.0));
+            }
+            let body = {
+                let (runtime, ctx, directory, root, revision, redo, restore_proof) = (
+                    runtime.clone(),
+                    ctx.clone(),
+                    directory.clone(),
+                    root.clone(),
+                    revision.clone(),
+                    redo.clone(),
+                    restore_proof.clone(),
+                );
+                Box::new(move || {
+                    Ok(Resolution::Promise(async_fn(async move {
+                        let repo = runtime.load(&ctx, &directory).await?;
+                        let stored = repo.db.get(&ctx, &summary_key(&root)?).await?;
+                        if !truthy(&stored)
+                            || !seq(&prop(&prop(&stored, "summary")?, "revision")?, &revision)
+                        {
+                            return Err(failure("summary_revision_changed", 409.0));
+                        }
+                        let kept = stored.get("restoreProof");
+                        let redo_of = match &kept {
+                            W::Undefined | W::Null => W::Undefined,
+                            kept => kept.get("redo"),
+                        };
+                        let proof = if seq(&redo_of, &redo) { kept } else { W::Null };
+                        if !valid_proof(&restore_proof)
+                            || !truthy(&proof)
+                            || !seq(&proof.get("version"), &restore_proof.get("version"))
+                            || !seq(&proof.get("digest"), &restore_proof.get("digest"))
+                        {
+                            return Err(failure("restore_proof_stale", 409.0));
+                        }
+                        let summary = prop(&stored, "summary")?;
+                        if !proof_eligible(&summary)?
+                            || !matches!(summary.get("attributionVersion"), W::Number(version) if version == ATTRIBUTION_VERSION)
+                        {
+                            return Err(failure("summary_incomplete", 409.0));
+                        }
+                        let mut calls = Vec::new();
+                        let ids = agen::for_await(
+                            repo.db.list(&ctx, &text(&members_key(&root, &revision)?)),
+                        );
+                        while let Some(id) = ids.next().await? {
+                            let op = match repo.db.get(&ctx, &operation_key(&id)).await {
+                                Ok(op) => op,
+                                Err(error) => return Err(ids.close_throw(error).await),
+                            };
+                            if !truthy(&op) || !seq_str(&op.get("evidence"), "exact") {
+                                return Err(ids
+                                    .close_throw(failure("mutation_history_unavailable", 409.0))
+                                    .await);
+                            }
+                            calls.push(W::object(vec![
+                                ("sessionID", op.get("sessionID")),
+                                ("messageID", op.get("messageID")),
+                                ("callID", op.get("callID")),
+                            ]));
+                        }
+                        Ok(Resolution::Value(W::object(vec![
+                            ("stored", stored),
+                            ("calls", W::Array(calls)),
+                            ("proof", proof),
+                        ])))
+                    })))
+                }) as Box<dyn FnOnce() -> Ret>
+            };
+            let selection = runtime.serialize(&ctx, &directory, body).await?;
+            // Never hold the observation-store lock while terminating a provider:
+            // its final receipts may need that lock before termination can settle.
+            runtime
+                .call_host(
+                    "restoreOwned",
+                    W::object(vec![
+                        ("directory", requested.clone()),
+                        ("sessionID", root.clone()),
+                        ("revision", revision.clone()),
+                        ("redo", redo.clone()),
+                        ("calls", selection.get("calls")),
+                        ("proof", restore_proof.clone()),
+                    ]),
+                )
+                .await?;
+            let body = {
+                let (runtime, ctx, directory) = (runtime.clone(), ctx.clone(), directory.clone());
+                Box::new(move || {
+                    Ok(Resolution::Promise(async_fn(async move {
+                        let repo = runtime.load(&ctx, &directory).await?;
+                        let current = repo.db.get(&ctx, &summary_key(&root)?).await?;
+                        let generation_key = text(&format!("generations/{}.json", hash(&root)?));
+                        let generation = plus_one(nullish_or(
+                            repo.db.get(&ctx, &generation_key).await?,
+                            || W::Number(0.0),
+                        ));
+                        repo.db.set(&generation_key, &generation)?;
+                        let undone = W::Bool(!truthy(&redo));
+                        let ids = agen::for_await(
+                            repo.db.list(&ctx, &text(&members_key(&root, &revision)?)),
+                        );
+                        while let Some(id) = ids.next().await? {
+                            let step: Result<(), W> = async {
+                                let op = repo.db.get(&ctx, &operation_key(&id)).await?;
+                                if !truthy(&op) {
+                                    return Err(failure("invalid_change_record", 409.0));
+                                }
+                                let op = assign(&op, "undone", undone.clone())?;
+                                Self::put_operation(&repo, &op)
+                            }
+                            .await;
+                            if let Err(error) = step {
+                                return Err(ids.close_throw(error).await);
+                            }
+                        }
+                        let current_revision = match &current {
+                            W::Undefined | W::Null => W::Undefined,
+                            current => prop(current, "summary")?.get("revision"),
+                        };
+                        if seq(&current_revision, &revision) {
+                            let stored = selection.get("stored");
+                            let mut key = to_js_string(&revision);
+                            key.push_units(&[0]);
+                            key.push_units(to_js_string(&redo).units());
+                            key.push_units(&[0]);
+                            key.push_units(to_js_string(&generation).units());
+                            let mut summary = spread(&prop(&stored, "summary")?);
+                            summary.put("revision", text(&change_key(&key)));
+                            let mut next = spread(&stored);
+                            next.put("undone", undone.clone());
+                            next.put("createdAt", W::Number(host::now()));
+                            next.put("summary", W::Object(summary));
+                            let next = W::Object(next);
+                            let next_revision = prop(&prop(&next, "summary")?, "revision")?;
+                            repo.db
+                                .set_list(
+                                    &ctx,
+                                    &text(&evidence_key(&root, &next_revision)?),
+                                    Values::Gen(
+                                        repo.db.list(&ctx, &text(&evidence_key(&root, &revision)?)),
+                                    ),
+                                    false,
+                                    0.0,
+                                    None,
+                                )
+                                .await?;
+                            let rows = repo.db.list(&ctx, &text(&rows_key(&root, &revision)?));
+                            let members =
+                                repo.db.list(&ctx, &text(&members_key(&root, &revision)?));
+                            Self::save_summary_values(
+                                &ctx,
+                                &repo,
+                                &root,
+                                &next,
+                                Some(Values::Gen(rows)),
+                                Some(Values::Gen(members)),
+                            )
+                            .await?;
+                        }
+                        repo.db.commit(&ctx, None).await?;
+                        Ok(Resolution::Value(W::object(vec![("undone", undone)])))
+                    })))
+                }) as Box<dyn FnOnce() -> Ret>
+            };
+            Ok(Resolution::Promise(
+                runtime.serialize(&ctx, &directory, body),
+            ))
+        })
+    }
+
+    /// `repositories()`: an async generator of each project's directory, from
+    /// its store's `meta.json` or, before migration, its V1 record (D1: a
+    /// repository without either throws).
+    fn repositories(self: &Rc<Self>, ctx: &Ctx) -> agen::AsyncGen<W, W> {
+        let (runtime, ctx) = (self.clone(), ctx.clone());
+        agen::async_gen(move |co: Co<W, W>| async move {
+            let dirents = match nfs::opendir_entries(&runtime.storage).await {
+                Ok(entries) => entries,
+                Err(error) if code_of(&error) == "ENOENT" => return Ok(()),
+                Err(error) => return Err(Abrupt::Throw(error)),
+            };
+            // port: for-of over an awaited value (the `Dir` read to its end)
+            for entry in dirents {
+                if !entry.is_directory() || !lower_hex(&text(&entry.name), 64) {
+                    continue;
+                }
+                let git_dir = odb::join(&[&runtime.storage, &entry.name, "git"]);
+                let db =
+                    open_change_store(&ctx, &runtime.storage, &git_dir, StoreOptions::default())
+                        .await?;
+                let meta = db.get(&ctx, &text("meta.json")).await?;
+                let directory = match &meta {
+                    W::Undefined | W::Null => W::Undefined,
+                    meta => meta.get("directory"),
+                };
+                if truthy(&directory) {
+                    co.yield_(Resolution::Value(directory)).await?;
+                } else {
+                    let legacy_path =
+                        odb::join(&[&runtime.storage, "records", &format!("{}.json", entry.name)]);
+                    let data = nfs::read_file_utf8(&legacy_path).await?;
+                    let legacy = git::json_parse(&data)?;
+                    let record = legacy.get("record");
+                    let directory = match &record {
+                        W::Undefined | W::Null => W::Undefined,
+                        record => record.get("directory"),
+                    };
+                    if truthy(&directory) {
+                        co.yield_(Resolution::Value(directory)).await?;
+                    }
+                }
+            }
+            Ok(())
+        })
+    }
+
+    /// `deleteSession(sessionID)`: an async function; each project, in turn,
+    /// under its queue.
+    fn delete_session(self: &Rc<Self>, ctx: &Ctx, session: W) -> WPromise {
+        let (runtime, ctx) = (self.clone(), ctx.clone());
+        async_fn(async move {
+            let directories = agen::for_await(runtime.repositories(&ctx));
+            while let Some(directory) = directories.next().await? {
+                let directory = to_js_string(&directory).to_string_lossy();
+                let body = {
+                    let (runtime, ctx, directory, session) = (
+                        runtime.clone(),
+                        ctx.clone(),
+                        directory.clone(),
+                        session.clone(),
+                    );
+                    Box::new(move || {
+                        Ok(Resolution::Promise(
+                            runtime.delete_from(&ctx, directory, session),
+                        ))
+                    }) as Box<dyn FnOnce() -> Ret>
+                };
+                if let Err(error) = runtime.serialize(&ctx, &directory, body).await {
+                    return Err(directories.close_throw(error).await);
+                }
+            }
+            Ok(Resolution::Value(W::Undefined))
+        })
+    }
+
+    /// `deleteSession`'s transaction in one project (the async arrow).
+    #[allow(clippy::too_many_lines)]
+    fn delete_from(self: &Rc<Self>, ctx: &Ctx, directory: String, session_id: W) -> WPromise {
+        let (runtime, ctx) = (self.clone(), ctx.clone());
+        async_fn(async move {
+            let repo = runtime.load(&ctx, &directory).await?;
+            let session = repo.db.get(&ctx, &session_key(&session_id)?).await?;
+            let mut owned = truthy(&session);
+            if !owned {
+                let entries = agen::for_await(repo.db.entries(&ctx, &text("operations")));
+                while let Some(row) = entries.next().await? {
+                    let op = row.get("value");
+                    let matched = match prop(&op, "sessionID") {
+                        Ok(id) => {
+                            seq(&id, &session_id) || seq(&op.get("ownerSessionID"), &session_id)
+                        }
+                        Err(error) => return Err(entries.close_throw(error).await),
+                    };
+                    if matched {
+                        owned = true;
+                        entries.close().await?;
+                        break;
+                    }
+                }
+            }
+            if !owned {
+                return Ok(Resolution::Value(W::Undefined));
+            }
+            let parent = match &session {
+                W::Undefined | W::Null => W::Undefined,
+                session => session.get("parentID"),
+            };
+            let retained =
+                truthy(&parent) && truthy(&repo.db.get(&ctx, &session_key(&parent)?).await?);
+            let mut removed = JsSet::default();
+            removed.add(&session_id);
+            if !retained {
+                let mut expanded = true;
+                while expanded {
+                    expanded = false;
+                    let entries = agen::for_await(repo.db.entries(&ctx, &text("sessions")));
+                    while let Some(row) = entries.next().await? {
+                        let step: Result<(), W> = (|| {
+                            let entry = row.get("value");
+                            if removed.has(&prop(&entry, "parentID")?)
+                                && !removed.has(&entry.get("id"))
+                            {
+                                removed.add(&entry.get("id"));
+                                expanded = true;
+                            }
+                            Ok(())
+                        })();
+                        if let Err(error) = step {
+                            return Err(entries.close_throw(error).await);
+                        }
+                    }
+                    let entries = agen::for_await(repo.db.entries(&ctx, &text("operations")));
+                    while let Some(row) = entries.next().await? {
+                        let step: Result<(), W> = (|| {
+                            let op = row.get("value");
+                            if removed.has(&prop(&op, "ownerSessionID")?)
+                                && !removed.has(&op.get("sessionID"))
+                            {
+                                removed.add(&op.get("sessionID"));
+                                expanded = true;
+                            }
+                            Ok(())
+                        })();
+                        if let Err(error) = step {
+                            return Err(entries.close_throw(error).await);
+                        }
+                    }
+                }
+            }
+            let entries = agen::for_await(repo.db.entries(&ctx, &text("operations")));
+            while let Some(row) = entries.next().await? {
+                let step: Result<(), W> = async {
+                    let op = row.get("value");
+                    let id = to_js_string(&prop(&op, "id")?).to_string_lossy();
+                    if retained
+                        && (seq(&op.get("sessionID"), &session_id)
+                            || seq(&op.get("ownerSessionID"), &session_id))
+                    {
+                        runtime.delete_active(&id);
+                        runtime.native_active.borrow_mut().remove(&id);
+                        let mut op = assign(&op, "ownerSessionID", parent.clone())?;
+                        if seq_str(&op.get("state"), "pending") {
+                            op = assign(&op, "state", text("unavailable"))?;
+                            op = assign(&op, "errorCode", text("capture_interrupted"))?;
+                        }
+                        Self::put_operation(&repo, &op)?;
+                    } else if !retained && removed.has(&op.get("sessionID")) {
+                        runtime.delete_active(&id);
+                        runtime.native_active.borrow_mut().remove(&id);
+                        repo.db.remove(&operation_key(&op.get("id")))?;
+                        repo.db.remove(&timeline_key(&op))?;
+                        if !matches!(op.get("publicationSequence"), W::Undefined) {
+                            repo.db.remove(&publication_key(&op))?;
+                        }
+                        repo.db.remove(&text(&format!("pending/{id}.json")))?;
+                        let patches = agen::for_await(repo.db.entries(
+                            &ctx,
+                            &crate::change_receipts::receipt_patches_key(&op.get("id")),
+                        ));
+                        while let Some(patch) = patches.next().await? {
+                            if let Err(error) = repo.db.remove(&patch.get("key")) {
+                                return Err(patches.close_throw(error).await);
+                            }
+                        }
+                    }
+                    Ok(())
+                }
+                .await;
+                if let Err(error) = step {
+                    return Err(entries.close_throw(error).await);
+                }
+            }
+            for id in removed.items() {
+                // Retain lineage and expected calls beneath a surviving parent, even
+                // when the deleted intermediate session made no edits of its own.
+                if retained {
+                    repo.db
+                        .set(&session_key(&id)?, &put(&session, "deleted", W::Bool(true)))?;
+                } else {
+                    repo.db.remove(&session_key(&id)?)?;
+                }
+                let key = hash(&id)?;
+                repo.db.remove(&summary_key(&id)?)?;
+                repo.db.remove(&text(&format!("generations/{key}.json")))?;
+                let mut prefixes = vec![
+                    format!("revisions/{key}"),
+                    format!("rows/{key}"),
+                    format!("current-evidence/{key}"),
+                    format!("members/{key}"),
+                ];
+                if !retained {
+                    prefixes.push(format!("history/{key}"));
+                }
+                prefixes.push(format!("segments/{key}"));
+                for prefix in prefixes {
+                    let entries = agen::for_await(repo.db.entries(&ctx, &text(&prefix)));
+                    while let Some(entry) = entries.next().await? {
+                        if let Err(error) = repo.db.remove(&entry.get("key")) {
+                            return Err(entries.close_throw(error).await);
+                        }
+                    }
+                }
+            }
+            repo.db.commit(&ctx, None).await?;
+            if retained {
+                runtime
+                    .notify_changes(&ctx, &repo, vec![parent.clone()])
+                    .await?;
+            }
+            let mut remaining = false;
+            let entries = agen::for_await(repo.db.entries(&ctx, &text("sessions")));
+            if entries.next().await?.is_some() {
+                remaining = true;
+                entries.close().await?;
+            }
+            if !remaining {
+                let entries = agen::for_await(repo.db.entries(&ctx, &text("operations")));
+                if entries.next().await?.is_some() {
+                    remaining = true;
+                    entries.close().await?;
+                }
+            }
+            if remaining {
+                runtime.collect(&ctx, &repo).await?;
+            } else {
+                nfs::rm(
+                    &odb::join(&[&runtime.storage, &repo.key]),
+                    RmOptions {
+                        recursive: true,
+                        force: true,
+                    },
+                )
+                .await?;
+                nfs::rm(
+                    &odb::join(&[&runtime.storage, "records", &format!("{}.json", repo.key)]),
+                    RmOptions {
+                        recursive: false,
+                        force: true,
+                    },
+                )
+                .await?;
+            }
             Ok(Resolution::Value(W::Undefined))
         })
     }
