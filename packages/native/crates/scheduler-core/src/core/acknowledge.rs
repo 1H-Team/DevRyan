@@ -10,7 +10,7 @@ use devryan_js_layer::jobs::async_fn;
 use devryan_js_layer::js::JsStr;
 use devryan_scheduler_policy::{auto_resume, contract, persistence, retry};
 
-use super::{Op, P, R, Sched, clone_task, done, js_max, js_str, js_trim, num, pol, refuse, task_id, tree, with};
+use super::{Op, P, R, Sched, clone_task, done, js_max, js_str, js_trim, num, pol, refuse, structured, task_id, tree, with};
 use crate::value::V;
 
 const ACTIONS: [&str; 7] = ["collect", "continue", "resume", "retry", "recover_in_place", "retry_in_place", "abandon"];
@@ -474,7 +474,7 @@ impl Sched {
         props.set("prompt", or_source("prompt"));
         for key in ["approvedPlanRef", "requiredChecks", "taskPrerequisites", "requiredCheckCorrections"] {
             if source.get(key).truthy() {
-                props.set(key, V::from_tree(&tree(&source.get(key))));
+                props.set(key, structured(&source.get(key))); // structuredClone (scheduler.js:3648-3651)
             }
         }
         props.set("attempt", V::Num(num(&source.get("attempt"), "attempt") + 1.0));

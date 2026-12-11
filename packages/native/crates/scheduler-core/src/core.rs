@@ -142,6 +142,15 @@ fn tree(value: &V) -> Value {
     }
 }
 
+/// `structuredClone(value)` of data, with the sharing inside it kept (`V::structured_clone_shared`), or a refusal
+/// naming what it holds.
+pub(crate) fn structured(value: &V) -> V {
+    match value.structured_clone_shared() {
+        Ok(copy) => copy,
+        Err(not) => refuse(not.0),
+    }
+}
+
 /// `await value`: a promise is followed, anything else is wrapped (one job either way).
 async fn wait(value: V) -> R<V> {
     match value {
@@ -465,7 +474,7 @@ pub fn clone_task_checked(task: &V) -> Option<V> {
     ] {
         let value = task.get(key);
         if value.truthy() {
-            props.set(key, V::from_tree(&tree(&value)));
+            props.set(key, structured(&value));
         }
     }
     let spread_or_null = |value: V| if value.truthy() { V::from_props(value.spread()) } else { V::Null };
@@ -1510,6 +1519,15 @@ impl Sched {
         let event = V::from_tree(&pol(contract::to_managed_task_event(&tree(task), &tree(&envelope)))?);
         // projectTaskForEvent shares the task's canonicalRefs array (contract.js:410).
         event.get("properties").get("task").set("canonicalRefs", task.get("canonicalRefs"));
+        // ... and structured-clones these (contract.js:375-376, :434), which keeps what they share shared.
+        for key in ["requiredChecks", "taskPrerequisites"] {
+            if !matches!(event.get("properties").get("task").get(key), V::Undef) {
+                event.get("properties").get("task").set(key, structured(&task.get(key)));
+            }
+        }
+        if !matches!(event.get("properties").get("resultEnvelope"), V::Undef) {
+            event.get("properties").set("resultEnvelope", structured(&envelope));
+        }
         if self.opt("onBarrierChange").is_function() {
             // scheduler.js:431-440: a change of the root's barrier state is reported (the last 512 roots kept);
             // a throw of the observer, or of the clock, is ignored.
@@ -2538,9 +2556,9 @@ impl Sched {
             } else {
                 None
             };
-            // `dispatchObjectiveId` and `approvedPlanRef` of a host's submission are copied as a follow-up's are (the
-            // record is rebuilt from its tree, so `approvedPlanRef` is a copy, as `structuredClone` makes one). No
-            // product path sets the other two on a host's submission (X3b-2's static walk).
+            // `dispatchObjectiveId` and `approvedPlanRef` of a host's submission are copied as a follow-up's are
+            // (`approvedPlanRef` cloned below, as `structuredClone` clones it). No product path sets the other two on
+            // a host's submission (X3b-2's static walk).
             for key in ["priorTaskId", "transportRecovery"] {
                 if internal.is_none() && !input.get(key).is_nullish() {
                     refuse(&format!("a submission with {key}"));
@@ -2599,6 +2617,13 @@ impl Sched {
             record.set("timeoutAt", or("timeoutAt", V::Null));
             record.set("recoveryLineageId", or("recoveryLineageId", V::Null));
             let next = V::from_tree(&pol(contract::create_managed_task_record(&tree(&V::from_props(record))))?);
+            // scheduler.js:2520-2523 clone each of these with `structuredClone`, which keeps an object the value shares
+            // (two checks with one `paths` array) shared; the tree above does not, so they are put back cloned so.
+            for key in ["approvedPlanRef", "requiredChecks", "taskPrerequisites", "requiredCheckCorrections"] {
+                if !matches!(next.get(key), V::Undef) {
+                    next.set(key, structured(&input.get(key)));
+                }
+            }
             waits::throw_if_aborted(&signal)?; // scheduler.js:2531
             let authorized = s.call_optional(&authorize)?;
             wait(authorized).await?; // await scheduler.js:2532 (`authorize?.()`)

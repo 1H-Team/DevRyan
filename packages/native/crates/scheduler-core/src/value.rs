@@ -521,6 +521,48 @@ impl V {
         Ok(V::from_tree(&self.to_tree()?))
     }
 
+    /// `structuredClone(value)` of data with the sharing inside it kept: an object met twice in `value` is one object
+    /// twice in the copy, as the HTML structured clone's memory makes it (a member array two entries share stays
+    /// shared, and a save then writes it once). Refused for what `to_tree` refuses.
+    pub fn structured_clone_shared(&self) -> Result<V, NotData> {
+        self.to_tree()?;
+        let mut memory: Vec<(*const ObjData, V)> = Vec::new();
+        Ok(self.clone_shared(&mut memory))
+    }
+
+    fn clone_shared(&self, memory: &mut Vec<(*const ObjData, V)>) -> V {
+        let V::Obj(object) = self else { return self.clone() };
+        let key = Rc::as_ptr(&object.0);
+        if let Some((_, copy)) = memory.iter().find(|(seen, _)| *seen == key) {
+            return copy.clone();
+        }
+        let body = object.0.body.borrow();
+        match &*body {
+            Body::Array(items) => {
+                let copy = V::array(Vec::new());
+                memory.push((key, copy.clone()));
+                let cloned: Vec<V> = items.iter().map(|item| item.clone_shared(memory)).collect();
+                if let V::Obj(target) = &copy {
+                    *target.0.body.borrow_mut() = Body::Array(cloned);
+                }
+                copy
+            }
+            Body::Object(props) => {
+                let copy = V::from_props(Props::new());
+                memory.push((key, copy.clone()));
+                let mut cloned = Props::new();
+                for (name, value) in props.entries() {
+                    cloned.set_js(name, value.clone_shared(memory));
+                }
+                if let V::Obj(target) = &copy {
+                    *target.0.body.borrow_mut() = Body::Object(cloned);
+                }
+                copy
+            }
+            Body::Error { .. } => unreachable!("to_tree refused an error inside the value"),
+        }
+    }
+
     /// The value as a policy tree (a deep copy without identity).
     pub fn to_tree(&self) -> Result<Value, NotData> {
         Ok(match self {
@@ -567,5 +609,27 @@ impl V {
                 V::from_props(props)
             }
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// X3b-2: `structuredClone([{ paths }, { paths }])` keeps the one `paths` array shared, in fresh objects.
+    #[test]
+    fn structured_clone_shared_keeps_sharing() {
+        let paths = V::array(vec![V::str("source.txt")]);
+        let mut first = Props::new();
+        first.set("paths", paths.clone());
+        let mut second = Props::new();
+        second.set("paths", paths.clone());
+        let checks = V::array(vec![V::from_props(first), V::from_props(second)]);
+        let Ok(copy) = checks.structured_clone_shared() else { panic!("data") };
+        let (left, right) = (copy.get("0").get("paths"), copy.get("1").get("paths"));
+        assert!(left.same(&right));
+        assert!(!left.same(&paths));
+        assert!(!copy.same(&checks));
+        assert_eq!(left.get("0").to_tree().ok(), Some(Value::String(JsStr::from("source.txt"))));
     }
 }
