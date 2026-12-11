@@ -35,6 +35,18 @@ pub fn request_socket(dir: &Path) -> Result<PathBuf, String> {
     Ok(path)
 }
 
+/// Where the edge's private directory `name` goes: under `temp`, or under
+/// /tmp when the request socket's path there would pass the limit (as the
+/// held start does in lib/edge/held.js).
+pub fn private_dir_path(temp: &Path, name: &str) -> PathBuf {
+    let dir = temp.join(name);
+    if dir.join("c.sock").as_os_str().len() <= MAX_SOCKET_PATH {
+        dir
+    } else {
+        Path::new("/tmp").join(name)
+    }
+}
+
 /// Lowercase hexadecimal.
 pub fn hex(bytes: &[u8]) -> String {
     bytes.iter().map(|byte| format!("{byte:02x}")).collect()
@@ -59,5 +71,7 @@ mod tests {
         assert!(request_socket(Path::new("/tmp/dre-01234567")).is_ok());
         let long = format!("/tmp/{}", "d".repeat(100));
         assert!(request_socket(Path::new(&long)).unwrap_err().starts_with("edge_socket_path_too_long"));
+        assert_eq!(private_dir_path(Path::new("/var/t"), "dre-01234567"), Path::new("/var/t/dre-01234567"));
+        assert_eq!(private_dir_path(Path::new(&long), "dre-01234567"), Path::new("/tmp/dre-01234567"));
     }
 }

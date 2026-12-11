@@ -161,7 +161,7 @@ impl Drop for PrivateDir {
 
 fn create_private_dir() -> Result<PrivateDir, String> {
     let name = format!("dre-{}", util::hex(&sys::random_bytes(4).map_err(|e| e.to_string())?));
-    let dir = std::env::temp_dir().join(name);
+    let dir = util::private_dir_path(&std::env::temp_dir(), &name);
     std::fs::DirBuilder::new()
         .mode(0o700)
         .create(&dir)
@@ -234,6 +234,8 @@ fn serve(args: &Args) -> Result<u8, String> {
     }
     // Bind first: no probe-then-bind race, and the port is known before the child starts.
     let listener = TcpListener::bind(listen).map_err(|e| format!("bind {listen}: {e}"))?;
+    // Node's backlog, not Rust's 128: a burst Node would queue is not reset.
+    sys::set_listen_backlog(&listener, sys::NODE_LISTEN_BACKLOG).map_err(|e| format!("listen {listen}: {e}"))?;
     let bound = listener.local_addr().map_err(|e| e.to_string())?;
     let proxy = Proxy::new(upstream, key.clone(), bound, Limits::default());
     let serving = Arc::clone(&proxy);

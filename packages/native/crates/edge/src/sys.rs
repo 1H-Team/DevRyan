@@ -70,6 +70,19 @@ pub fn reset(stream: &TcpStream) {
     }
 }
 
+/// Node's listen backlog (`server.listen` without one: 511, capped by the
+/// kernel's `somaxconn`). Rust's `TcpListener::bind` listens with 128, so a
+/// burst of connections that Node would queue could be reset on Linux.
+pub const NODE_LISTEN_BACKLOG: i32 = 511;
+
+/// Listens again on a bound, listening socket with `backlog`; the kernel
+/// takes the new length (and caps it at `somaxconn`).
+pub fn set_listen_backlog(listener: &std::net::TcpListener, backlog: i32) -> io::Result<()> {
+    // SAFETY: the descriptor is owned by `listener` and open for this call.
+    let result = unsafe { libc::listen(listener.as_raw_fd(), backlog) };
+    if result == 0 { Ok(()) } else { Err(io::Error::last_os_error()) }
+}
+
 /// Raises the soft limit on open files as far as the kernel allows, the way
 /// Node does at start (its `node.cc`): to the hard limit, or, when the kernel
 /// refuses that (macOS caps it at `kern.maxfilesperproc` even when the hard
