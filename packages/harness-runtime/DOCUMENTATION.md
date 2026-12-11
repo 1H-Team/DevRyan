@@ -3465,8 +3465,8 @@ switch from `HARNESS_BEHAVIOUR_SWITCHES` changed every run fingerprint's
   failure and a crash loop shared by both services with one cause, an exit
   with both services' calls in flight and the re-open after the restart,
   and input streams pulled on demand, returned early, aborted and failed by
-  their producer; and (X2d-3a) the product build's read path answering and
-  every other change method refused by name, and, with the registry given
+  their producer; and (X2d-3a, X2d-3b) the product build's read path and
+  capture answering and every other change method refused by name, and, with the registry given
   its storage, a change call starting the process alone, either host
   sharing the process the other started, and the shared fate of a process
   a change call started. `scripts/ledger-native/host-planted.mjs` plants fifteen

@@ -595,7 +595,7 @@ describe('the change service on the shared ledger process', () => {
     assert.deepEqual(await raw.invoke('changes.diff', [{ sessionID: 's' }]), [{ sessionID: 's' }], 'the stub answers a method its script does not name with its arguments');
   });
 
-  test('the product build serves the read path and refuses every other change method by name: change_method_unimplemented', async (t) => {
+  test('the product build serves the read path and capture and refuses every other change method by name: change_method_unimplemented', async (t) => {
     const fixture = await project();
     t.after(fixture.remove);
     const { host, changes, native, close } = shared(fixture, plain);
@@ -607,7 +607,13 @@ describe('the change service on the shared ledger process', () => {
     assert.equal(await changes.registerSession({ directory: fixture.directory, sessionID: 's' }), undefined);
     assert.equal(await changes.findCall({ directory: fixture.directory, sessionID: 's', callID: 'none' }), null);
     assert.deepEqual(await changes.unresolvedHistory({ directory: fixture.directory, sessionID: 's' }), { messages: [], more: false });
-    for (const method of ['begin', 'summarize', 'drain']) {
+    // Capture is the runtime's too (plan package X2d-3b): the same refusal without a directory, a missing capture recorded, drain.
+    const unscoped = await changes.begin({ sessionID: 's' }).catch((error) => error);
+    assert.deepEqual([unscoped.code, unscoped.status], ['invalid_change_directory', 400]);
+    assert.equal(await changes.finish({ directory: fixture.directory, sessionID: 's', messageID: 'm', callID: 'none' }), undefined);
+    assert.equal(await changes.settleHistoricalCall({ directory: fixture.directory, sessionID: 's', callID: 'none' }), undefined);
+    assert.equal(await changes.drain(), undefined);
+    for (const method of ['summarize', 'recordReceipt', 'deleteSession']) {
       const refused = await changes[method]({ sessionID: 's' }).catch((error) => error);
       assert.deepEqual([refused.code, refused.status, refused.cause?.code, refused.cause?.message], ['session_changes_unavailable', 503, 'change_method_unimplemented', `change_method_unimplemented: ${method}`]);
     }
