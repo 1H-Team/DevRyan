@@ -96,7 +96,7 @@ jobs:
         env:
           BASE: ${{ github.event_name == 'pull_request' && github.event.pull_request.base.sha || '' }}
         run: |
-          paths="packages/native scripts/check-native.mjs scripts/check-native-licenses.mjs .github/workflows/ci.yml packages/harness-runtime/native/ledger-core/src/js/number.rs packages/harness-runtime/native/ledger-core/tests/numbers.tsv packages/harness-runtime/native/ledger-core/tests/json.tsv packages/harness-runtime/native/ledger/ledger-io/src/fs.rs packages/harness-runtime/native/ledger/ledger-io/src/path.rs packages/harness-runtime/native/ledger/ledger-io/src/atomic.rs"
+          paths="packages/native scripts/check-native.mjs scripts/check-native-licenses.mjs .github/workflows/ci.yml packages/harness-runtime/native/ledger-core/src/js/number.rs packages/harness-runtime/native/ledger-core/tests/numbers.tsv packages/harness-runtime/native/ledger-core/tests/json.tsv packages/harness-runtime/native/ledger/ledger-io/src/fs.rs packages/harness-runtime/native/ledger/ledger-io/src/path.rs packages/harness-runtime/native/ledger/ledger-io/src/atomic.rs packages/orchestration-runtime/lib/native scripts/build-scheduler-core.mjs packages/harness-runtime/native/ledger-core/src/js packages/harness-runtime/native/ledger/ledger-native/src/js.rs"
           if [ -n "$BASE" ] && git fetch --no-tags --depth=1 origin "$BASE" && git diff --quiet "$BASE" HEAD -- $paths; then
             echo "No packages/native change in this pull request: its checks are skipped."
             echo "run=false" >> "$GITHUB_OUTPUT"
@@ -112,6 +112,8 @@ jobs:
           }
           install_rust || { sleep 20; install_rust; } || { sleep 60; install_rust; }
           node scripts/check-native.mjs
+          # The scheduler core's tracked WebAssembly module rebuilds byte for byte on this Linux runner.
+          node scripts/build-scheduler-core.mjs --check
       # cargo-deny, built once with the pinned Rust and kept in GitHub's cache:
       # a hit restores the binary in seconds, a miss builds it (minutes) and the
       # job saves it. The key names the cargo-deny release (CARGO_DENY_VERSION in

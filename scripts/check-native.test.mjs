@@ -155,7 +155,12 @@ describe('packages/native Cargo workspace', () => {
     const index = predicate => steps.findIndex(predicate);
     const gate = index(step => step.id === 'native');
     assert.ok(gate >= 0, 'the static job decides once whether packages/native is checked');
-    assert.match(steps[gate].run, /paths="packages\/native scripts\/check-native\.mjs scripts\/check-native-licenses\.mjs \.github\/workflows\/ci\.yml packages\/harness-runtime\/native\/ledger-core\/src\/js\/number\.rs packages\/harness-runtime\/native\/ledger-core\/tests\/numbers\.tsv packages\/harness-runtime\/native\/ledger-core\/tests\/json\.tsv packages\/harness-runtime\/native\/ledger\/ledger-io\/src\/fs\.rs packages\/harness-runtime\/native\/ledger\/ledger-io\/src\/path\.rs packages\/harness-runtime\/native\/ledger\/ledger-io\/src\/atomic\.rs"/);
+    assert.match(steps[gate].run, /paths="packages\/native scripts\/check-native\.mjs scripts\/check-native-licenses\.mjs \.github\/workflows\/ci\.yml packages\/harness-runtime\/native\/ledger-core\/src\/js\/number\.rs packages\/harness-runtime\/native\/ledger-core\/tests\/numbers\.tsv packages\/harness-runtime\/native\/ledger-core\/tests\/json\.tsv packages\/harness-runtime\/native\/ledger\/ledger-io\/src\/fs\.rs packages\/harness-runtime\/native\/ledger\/ledger-io\/src\/path\.rs packages\/harness-runtime\/native\/ledger\/ledger-io\/src\/atomic\.rs packages\/orchestration-runtime\/lib\/native scripts\/build-scheduler-core\.mjs packages\/harness-runtime\/native\/ledger-core\/src\/js packages\/harness-runtime\/native\/ledger\/ledger-native\/src\/js\.rs"/);
+    // The scheduler core's module (scripts/build-scheduler-core.mjs): its tracked files, its build script and the
+    // ledger sources js-layer compiles by path are in that filter, and the gated step rebuilds it byte for byte.
+    const jsLayer = readFileSync(path.join(repositoryRoot, 'packages/native/crates/js-layer/src/lib.rs'), 'utf8');
+    assert.match(jsLayer, /harness-runtime\/native\/ledger\/ledger-native\/src\/js\.rs/);
+    assert.match(jsLayer, /harness-runtime\/native\/ledger-core\/src\/js\//);
     // The ledger core's files the client engine compiles in (`#[path]`) or reads as vectors are in that filter.
     const engineNumber = readFileSync(path.join(repositoryRoot, 'packages/native/crates/client-engine/src/js/number.rs'), 'utf8');
     assert.match(engineNumber, /#\[path = "\.\.\/\.\.\/\.\.\/\.\.\/\.\.\/harness-runtime\/native\/ledger-core\/src\/js\/number\.rs"\]/);
@@ -170,6 +175,7 @@ describe('packages/native Cargo workspace', () => {
     assert.ok(gate < check && check < cache && cache < advisories, `order: gate, check (installs Rust), cache, advisories (${[gate, check, cache, advisories]})`);
     for (const at of [check, cache, advisories]) assert.equal(steps[at].if, gated, steps[at].name);
     assert.ok(steps[check].run.includes(nativeInstallCommand(readNativeToolchain())));
+    assert.match(steps[check].run, /^node scripts\/build-scheduler-core\.mjs --check$/m);
     // The cache action is pinned to a full commit, with its release named beside it.
     const [, hash] = /^actions\/cache@([0-9a-f]{40})$/.exec(steps[cache].uses) ?? [];
     assert.ok(hash, `${steps[cache].uses} is not pinned to a full commit hash`);

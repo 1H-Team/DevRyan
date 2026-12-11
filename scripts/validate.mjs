@@ -125,6 +125,19 @@ const isNativeInput = (file) => file.startsWith(nativeWorkspace) || nativeInclud
 const nativeCommands = (files) => files.some(isNativeInput)
   ? [{ label: 'native', executable: 'node', args: ['scripts/check-native.mjs'] }] : [];
 
+// The scheduler core as WebAssembly (packages/orchestration-runtime/DOCUMENTATION.md, "The scheduler core in
+// process"): a change to its crates, the sources js-layer compiles by path, the tracked module or its build script
+// rebuilds it and fails unless the tracked files are byte-identical (`--check`); fmt, clippy and cargo test of the
+// crates are the native step's. Its contract test (scripts/build-scheduler-core.test.mjs) needs no Rust.
+const schedulerCoreCrates = ['scheduler-core-wasm', 'scheduler-core', 'scheduler-policy', 'js-layer'].map((crate) => `packages/native/crates/${crate}/`);
+const schedulerCoreModule = new Set(['packages/orchestration-runtime/lib/native/scheduler-core.wasm', 'packages/orchestration-runtime/lib/native/scheduler-core.json']);
+const isSchedulerCoreInput = (file) => schedulerCoreCrates.some((crate) => file.startsWith(crate)) || schedulerCoreModule.has(file)
+  || file === 'scripts/build-scheduler-core.mjs' || file === 'packages/native/Cargo.toml' || file === 'packages/native/Cargo.lock'
+  || file === 'packages/native/rust-toolchain.toml' || file === 'packages/harness-runtime/native/ledger/ledger-native/src/js.rs'
+  || file.startsWith('packages/harness-runtime/native/ledger-core/src/js/');
+const schedulerCoreCommands = (files) => files.some(isSchedulerCoreInput)
+  ? [{ label: 'scheduler-core', executable: 'node', args: ['scripts/build-scheduler-core.mjs', '--check'] }] : [];
+
 // Files `node scripts/bump-version.mjs` rewrites. A change confined to their
 // version field is release metadata: `versions` checks they agree instead of
 // re-running every package's lint, types and tests (CI still runs everything).
@@ -529,7 +542,7 @@ export function buildPlan(requestedMode, providedFiles, { versionOnly } = {}) {
     commands.push(...packageCommands(typeChecked, 'typeCheck'));
   }
   if (codeFiles.some((file) => file.startsWith(modelCatalogPrefix))) commands.push(command('catalog:check', 'bun', ['run', 'catalog:check']));
-  commands.push(...importBoundaryCommands(codeFiles), ...declarationCommands(codeFiles), ...ledgerCoreCommands(codeFiles), ...ledgerNativeCommands(codeFiles), ...nativeCommands(codeFiles));
+  commands.push(...importBoundaryCommands(codeFiles), ...declarationCommands(codeFiles), ...ledgerCoreCommands(codeFiles), ...ledgerNativeCommands(codeFiles), ...nativeCommands(codeFiles), ...schedulerCoreCommands(codeFiles));
   const suites = affectedTests(codeFiles);
   // Markdown is not a code file, but the scripts that read all of it must run.
   // Full-suite-only script tests (FULL_SUITE_ONLY) never run here, even when the whole suite is selected.

@@ -1,0 +1,20 @@
+[package]
+name = "devryan-scheduler-core-wasm"
+version = "0.1.0"
+description = "The orchestration scheduler's Rust core built for wasm32-unknown-unknown with a hand-written binding (no third-party crate): the candidate protocol over one host import and one re-entrant export, run in the server's own process (plan package X3b; the product does not construct it yet)"
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+publish.workspace = true
+
+# cdylib: the WebAssembly module; rlib: the native tests of the binding.
+[lib]
+path = "src/lib.rs"
+crate-type = ["cdylib", "rlib"]
+
+[dependencies]
+devryan-js-layer.workspace = true
+devryan-scheduler-core.workspace = true
+
+[lints]
+workspace = true

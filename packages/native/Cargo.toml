@@ -2,7 +2,7 @@
 # ships in the app; packaging excludes the whole folder.
 [workspace]
 resolver = "3"
-members = ["crates/cli", "crates/client-engine", "crates/client-engine-runner", "crates/client-engine-wasm", "crates/config-text", "crates/edge", "crates/js-layer", "crates/plans-store", "crates/route-common", "crates/route-evidence", "crates/route-global-agents-md", "crates/route-image-assets", "crates/route-magic-prompts", "crates/route-plans", "crates/route-project-icons", "crates/route-pwa-static", "crates/route-session-folders", "crates/route-themes", "crates/scheduler-core", "crates/scheduler-policy"]
+members = ["crates/cli", "crates/client-engine", "crates/client-engine-runner", "crates/client-engine-wasm", "crates/config-text", "crates/edge", "crates/js-layer", "crates/plans-store", "crates/route-common", "crates/route-evidence", "crates/route-global-agents-md", "crates/route-image-assets", "crates/route-magic-prompts", "crates/route-plans", "crates/route-project-icons", "crates/route-pwa-static", "crates/route-session-folders", "crates/route-themes", "crates/scheduler-core", "crates/scheduler-core-wasm", "crates/scheduler-policy"]
 
 [workspace.package]
 edition = "2024"
@@ -29,6 +29,7 @@ devryan-route-image-assets = { path = "crates/route-image-assets" }
 devryan-route-plans = { path = "crates/route-plans" }
 devryan-route-project-icons = { path = "crates/route-project-icons" }
 devryan-route-pwa-static = { path = "crates/route-pwa-static" }
+devryan-scheduler-core = { path = "crates/scheduler-core" }
 devryan-scheduler-policy = { path = "crates/scheduler-policy" }
 
 [workspace.lints.rust]

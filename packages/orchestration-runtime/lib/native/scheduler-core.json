@@ -1,0 +1,83 @@
+{
+  "schemaVersion": 1,
+  "module": "scheduler-core.wasm",
+  "sha256": "79bd8790b0c799da6595817df1be085c15d7bcf4a5def5da5df064b42f1e8fc6",
+  "bytes": 2236617,
+  "abiVersion": 1,
+  "target": "wasm32-unknown-unknown",
+  "toolchain": {
+    "channel": "1.99.1",
+    "rustc": "rustc 1.99.1 (58cf8f9c3 2026-10-13)",
+    "cargo": "cargo 1.99.1 (5f94df478 2026-08-27)"
+  },
+  "build": {
+    "command": "cargo build --locked --offline --release --target wasm32-unknown-unknown -p devryan-scheduler-core-wasm --lib",
+    "rustflags": [
+      "--remap-path-prefix={native}=/native",
+      "--remap-path-prefix={cargoHome}=/cargo",
+      "--remap-path-prefix={toolchain}=/toolchain",
+      "-Ctarget-cpu=generic"
+    ],
+    "environment": {
+      "SOURCE_DATE_EPOCH": "0"
+    }
+  },
+  "sources": {
+    "crate": "packages/native/crates/scheduler-core-wasm",
+    "digest": "36fe4244ee13857fa2bcb3efbc1f4fb5550e7dbc8741b7955cf399c782933ed3",
+    "files": {
+      "packages/native/Cargo.toml#build-sections": "6d980b7d77e174f3acb694bf949f9041fe7951d308a4b1303d892c7deff43f7a",
+      "packages/native/rust-toolchain.toml": "f3e797d28d4f6d91291d7a0dd8ece02be58d51b9b3ea14920de4554e91d420ac",
+      "packages/native/crates/scheduler-core-wasm/Cargo.toml": "43b7f88276dd91753dbb605dff87c7333868424430bbaeea102d3519daa571b3",
+      "packages/native/crates/scheduler-core-wasm/build.rs": "9a47d4c67df27885fba3790caad406da06c36d917eafc03f92b32a6c80e2c33c",
+      "packages/native/crates/scheduler-core-wasm/src/lib.rs": "0453315ffd154b24739b90d84a0b9539385f410f3e5c937dbe9801e67104d1d4",
+      "packages/native/crates/scheduler-core/Cargo.toml": "3db2ca6abd55ee4bee3954f107737a727a1e8da6dd96ec8a63b3fbc9391141c5",
+      "packages/native/crates/scheduler-core/src/core/acknowledge.rs": "4b74e74d8fd5f2be48293385c8c1e50e7a3485aeafb8c6081976ceca75b9d494",
+      "packages/native/crates/scheduler-core/src/core/cancel.rs": "7bb6dfc99fbb9dccc51ac3cb833b3fff7804c2f50e1c495063e2b15ce4f16809",
+      "packages/native/crates/scheduler-core/src/core/claims.rs": "7b97c602cbf60fd237938a4196188489942a17f7ab48ffaa4e71f1c93f916145",
+      "packages/native/crates/scheduler-core/src/core/handoff.rs": "f694d1ec1a63269f17ea0b58eb155869f644792c7c2c6f2c880d50357266896d",
+      "packages/native/crates/scheduler-core/src/core/objectives.rs": "5279c9726e40bf1e22c710ab777293b568eb53f4354ca7c6a202d9c018a8916b",
+      "packages/native/crates/scheduler-core/src/core/operator_stop.rs": "8f8b4eaea3a798742d38c99396213cea5b9e91cfb306a5befc1ff034f9575fed",
+      "packages/native/crates/scheduler-core/src/core/prerequisites.rs": "3024c46db7662fcd705e1f513f2fa35be0199009f32e550ff23627ccef35d7b7",
+      "packages/native/crates/scheduler-core/src/core/prompt_context.rs": "7011811582abc2e402edf2d76af68fdd49f0a863993ae4a93a4256af833601b1",
+      "packages/native/crates/scheduler-core/src/core/proofs.rs": "b862eaa8438a7630e8270c2ac190e228322339c43377b33916b0ffb121a7b360",
+      "packages/native/crates/scheduler-core/src/core/removal.rs": "a32c92ee10d854dec74e48b82bc91fcdcba62c5aae479063bfe83141e9e42bfa",
+      "packages/native/crates/scheduler-core/src/core/restart.rs": "800751f58a63cbea2f28102db7b0731571511d0fb07e2023e6051ed29c532356",
+      "packages/native/crates/scheduler-core/src/core/resume.rs": "823cc1669669784b4253dcdefb8c47a537599a07a5e12eed3d3f6eddb43ed04f",
+      "packages/native/crates/scheduler-core/src/core/run_cleanup.rs": "053bb615281da111a52d869096edba43b058049ad9e9c474feea758b8b5890b9",
+      "packages/native/crates/scheduler-core/src/core/step_budget.rs": "1a4c53f283b9c0ae1d7359b05c264cd3966ce4a18ca1f2f33f3873a997e52691",
+      "packages/native/crates/scheduler-core/src/core/waits.rs": "9952d9f6c7572d06d7fcde853f39e3634141977fbbb2eebc399c556a43133e27",
+      "packages/native/crates/scheduler-core/src/core.rs": "dae6dbe6058f7f4d93ef3595d0b3891d6bb7b727d0676d6033a8c9a77c54dc24",
+      "packages/native/crates/scheduler-core/src/host.rs": "b1347a37a84121bb7d34de36a94b060340a72fdfe814d02601fca7ce85e36d38",
+      "packages/native/crates/scheduler-core/src/lib.rs": "7f99b32c46f75a6d75d5c44016e7e30cf49c92fd564af49d96db4a51d3890cd2",
+      "packages/native/crates/scheduler-core/src/main.rs": "76dcd1cd5a68ddfaa730ccf970b29b221337684179d60cd43c0d8e35afab9f21",
+      "packages/native/crates/scheduler-core/src/value.rs": "01644e45ba193b5c2c3a8fc4153d7d020553ddcb5c30dbcacded90e81015724c",
+      "packages/native/crates/scheduler-core/src/wire.rs": "4006abcb21264b4be8e351d22972c71cffa0a20d9c3a4ff4e03bedd02cb2b023",
+      "packages/native/crates/scheduler-policy/Cargo.toml": "5fbbc8fae150ed0ed6d6f81a85add394e5fbad6977f6423d80f533d4baccb7f7",
+      "packages/native/crates/scheduler-policy/src/auto_resume.rs": "3f579b5514b704d4391772f141b62b15a82ac2be3c713af722a53e5ba51836e4",
+      "packages/native/crates/scheduler-policy/src/checks.rs": "00d8f030a46166cd94ca64fe606b431478b0a2b1333f8f1c34b7609506e77638",
+      "packages/native/crates/scheduler-policy/src/codec.rs": "f6e865d7bc7479e445604de7d0df5e358836a0df3865d22ad27ba7a125dc1a66",
+      "packages/native/crates/scheduler-policy/src/contract.rs": "050515dd09ffdb5a361e8d17d2a722eeed718c33dd806fcb59f9d524190ed7fd",
+      "packages/native/crates/scheduler-policy/src/envelope.rs": "80f3af3f1bb3c8ed408cf522038f3062762fd56f597d5cad2a4e0e1c701fc340",
+      "packages/native/crates/scheduler-policy/src/error.rs": "0d5aca999547b67714cd531cb8814fbd50f46c8ba784d010e2f12fdea1b9c211",
+      "packages/native/crates/scheduler-policy/src/jsv.rs": "41a36718b4a4d5553bf2e8e8d694047401fd0c6c00d50067e01ae01c5821fc26",
+      "packages/native/crates/scheduler-policy/src/leaves.rs": "6b55c2e03868d11a9338dc499dca217dea2d9a9916fc16cf23da177029b2fa53",
+      "packages/native/crates/scheduler-policy/src/lib.rs": "642e60f27f2524d5300e252ebe326f300d23a39bcf8fc3b542f1489778d38025",
+      "packages/native/crates/scheduler-policy/src/persistence.rs": "566b1315a5877dca34230146949b23f5a253e254f00d84fd0c58525efd51d7eb",
+      "packages/native/crates/scheduler-policy/src/primitives.rs": "24f0d924124d2d41efb91ed8d6adf092ed13bd1973b01dcda5f55a9f831ac97d",
+      "packages/native/crates/scheduler-policy/src/proof_store.rs": "8e23ea00b3a5acfc064f4561632ddf0a835d2f189a70e5776de1aa622fc6d83b",
+      "packages/native/crates/scheduler-policy/src/regex.rs": "6de93edc90d4c8f26586b10716bb585c0bd8fb3206c3580a5cf33ce1e9edd495",
+      "packages/native/crates/scheduler-policy/src/retry.rs": "6cb378d2c5ab65918d85864334a4fbca9276d3a2299d1adae8aa0ccb51801368",
+      "packages/native/crates/scheduler-policy/src/text.rs": "86b9985fe77175ba7a437559863837b157090ee0896c3f9a906f4b35e899670b",
+      "packages/native/crates/scheduler-policy/src/transitions.rs": "a7383ec3669f2099adc55f26cf74a10576d75957f60762e431d035af645dc97b",
+      "packages/native/crates/js-layer/Cargo.toml": "d5613dc0da11c0ef17173db1e41e4ca2547ba7fbea01e6c711d0c007c34c1810",
+      "packages/native/crates/js-layer/src/lib.rs": "4e510b880d531c72c886f5d1b73bbc3f1777648735a8fac05894e64c02ee779f",
+      "packages/harness-runtime/native/ledger/ledger-native/src/js.rs": "78ee0ffc7d9d1032ccbda80f4a42ec0a36e117562305dace558d5771e97d4853",
+      "packages/harness-runtime/native/ledger-core/src/js/json.rs": "4e2a97e1ea6b1b92d30b6f39250e1c8b96e7289a26b5e2787144ded6f1424b9f",
+      "packages/harness-runtime/native/ledger-core/src/js/mod.rs": "85e12a88df4574a9d6ee3b104b7a158201a73544babc86c0b8f0bc69594a4049",
+      "packages/harness-runtime/native/ledger-core/src/js/number.rs": "3c32fadaf2729563e8c5e5798995ce4120580353d8d8e9d17d286de208714565",
+      "packages/harness-runtime/native/ledger-core/src/js/string.rs": "0ace4f39b174b0aeee0c37050f0269d55ac60c096942f09a928d6a39b0fe2a20",
+      "packages/harness-runtime/native/ledger-core/src/js/value.rs": "25aefa9bf78424e7ab4024ebc94156e150b6ee86789eb4c22092060c4a65abf9"
+    }
+  }
+}
