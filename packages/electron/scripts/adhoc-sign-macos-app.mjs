@@ -6,6 +6,7 @@ import { restoreRevertRuntimeExecutableModes, refreshSignedRevertDigests } from 
 import { resolvePackagedMacArch, verifyPackagedNativeArtifacts } from "./packaged-native-modules.mjs"
 import { assertPackagedApp } from "../../../scripts/check-packaged-app.mjs"
 import { packagedLedgerPath, parseCodesignIdentity, refreshSignedLedgerProvenance } from "../../../scripts/ledger-native/packaged-ledger.mjs"
+import { packagedEdgePath, refreshSignedEdgeProvenance } from "../../../scripts/edge-native/packaged-edge.mjs"
 
 function run(command, args, options = {}) {
   const result = spawnSync(command, args, {
@@ -108,7 +109,19 @@ export default async function adhocSignMacosApp(context) {
   if (identity.status !== 0) throw new Error(`codesign -d ${ledger} failed: ${identity.stderr}`)
   const provenance = refreshSignedLedgerProvenance(ledger, parseCodesignIdentity(identity.stderr))
   console.log(`[adhoc-sign] Rewrote ${ledger}.json (${provenance.bytes} bytes, sha256 ${provenance.sha256})`)
-  // Updating signed executable digests and the ledger's provenance changes resources; reseal the app only.
+
+  // devryan-edge, which every server start runs in front of the server (X4b),
+  // is a Mach-O under app.asar.unpacked too: sign it, then rewrite the size
+  // and SHA-256 the server checks against before starting it.
+  const edge = packagedEdgePath(appPath)
+  console.log(`[adhoc-sign] Ad-hoc signing ${edge}`)
+  run("codesign", ["--force", "--sign", "-", edge])
+  run("codesign", ["--verify", "--strict", edge])
+  const edgeIdentity = spawnSync("codesign", ["-d", "--verbose=4", edge], { encoding: "utf8" })
+  if (edgeIdentity.status !== 0) throw new Error(`codesign -d ${edge} failed: ${edgeIdentity.stderr}`)
+  const edgeProvenance = refreshSignedEdgeProvenance(edge, parseCodesignIdentity(edgeIdentity.stderr))
+  console.log(`[adhoc-sign] Rewrote ${edge}.json (${edgeProvenance.bytes} bytes, sha256 ${edgeProvenance.sha256})`)
+  // Updating signed executable digests and the native provenances changes resources; reseal the app only.
   run("codesign", ["--force", "--sign", "-", appPath])
 
   console.log(`[adhoc-sign] Verifying ${appPath}`)

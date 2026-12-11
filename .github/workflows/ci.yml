@@ -199,6 +199,8 @@ jobs:
           }
           install_rust || { sleep 20; install_rust; } || { sleep 60; install_rust; }
           node scripts/build-ledger-native.mjs --package
+          # Every server start runs behind devryan-edge (X4b, no direct listen): its release build too.
+          node scripts/ensure-edge-native.mjs --package
       - name: Run every suite assigned to this lane and check scratch cleanup
         env:
           DEVRYAN_TEST_TIMINGS: ${{ runner.temp }}/test-timings/${{ matrix.lane }}.json
@@ -264,6 +266,8 @@ jobs:
           }
           install_rust || { sleep 20; install_rust; } || { sleep 60; install_rust; }
           node scripts/build-ledger-native.mjs --package
+          # Every server start runs behind devryan-edge (X4b, no direct listen): its release build too.
+          node scripts/ensure-edge-native.mjs --package
       - name: Build and verify native v2 runtime
         timeout-minutes: 20
         run: bun scripts/build-native-runtime.mjs

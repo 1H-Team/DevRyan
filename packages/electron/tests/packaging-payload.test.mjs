@@ -165,3 +165,22 @@ test('afterPack signs devryan-ledger explicitly and rewrites its provenance befo
   assert.ok(sign > source.indexOf('run("codesign", ["--force", "--deep", "--sign", "-", appPath])'), 'signed after the deep signature');
   assert.ok(sign > 0 && refresh > sign && reseal > refresh && verify > reseal, JSON.stringify({ sign, refresh, reseal, verify }));
 });
+
+test('devryan-edge ships as its built binary and provenance beside the server\'s edge module, unpacked, never its crate', () => {
+  const root = 'node_modules/@devryan/web/server/lib/edge';
+  const runtime = [`${root}/held.js`, `${root}/native-edge.js`, `${root}/native/devryan-edge`, `${root}/native/devryan-edge.json`];
+  assert.ok(build.asarUnpack.some((pattern) => pattern.startsWith('node_modules/@devryan/web/')), '@devryan/web is unpacked');
+  const crate = ['Cargo.toml', 'Cargo.lock', 'rust-toolchain.toml', 'src/main.rs', 'tests/transparency.rs'].map(file => `node_modules/@devryan/web/native/crates/edge/${file}`);
+  for (const [os, arch] of [['mac', 'arm64'], ['mac', 'x64']]) {
+    assert.deepEqual(packedFor(os, arch, [...runtime, ...crate]), runtime);
+  }
+});
+
+test('afterPack signs devryan-edge explicitly and rewrites its provenance before the app is resealed', () => {
+  const source = fs.readFileSync(new URL('../scripts/adhoc-sign-macos-app.mjs', import.meta.url), 'utf8');
+  const sign = source.indexOf('run("codesign", ["--force", "--sign", "-", edge])');
+  const refresh = source.indexOf('refreshSignedEdgeProvenance(edge,');
+  const reseal = source.lastIndexOf('run("codesign", ["--force", "--sign", "-", appPath])');
+  assert.ok(sign > source.indexOf('run("codesign", ["--force", "--deep", "--sign", "-", appPath])'), 'signed after the deep signature');
+  assert.ok(sign > 0 && refresh > sign && reseal > refresh, JSON.stringify({ sign, refresh, reseal }));
+});

@@ -275,6 +275,9 @@ test('the Rust pin is one exact release that CI installs with what the build use
   const built = packagingJob.indexOf('node scripts/build-ledger-native.mjs --package');
   assert.ok(jobStart !== -1 && built > packagingJob.indexOf('bun install') && built < packagingJob.indexOf('- name: Package the app'),
     'the packaging job builds devryan-ledger after installing and before packaging');
+  const edgeBuilt = packagingJob.indexOf('node scripts/ensure-edge-native.mjs --package');
+  assert.ok(edgeBuilt > packagingJob.indexOf('bun install') && edgeBuilt < packagingJob.indexOf('- name: Package the app'),
+    'the packaging job builds devryan-edge (X4b) after installing and before packaging, with the same Rust');
   assert.ok(packagingJob.includes(installCommand(rustToolchain)), 'with the pinned Rust');
   // The two Rust trees hold the only Rust toolchain files outside the frozen Tauri package.
   assert.deepEqual(tracked('*rust-toolchain', '*rust-toolchain.toml').filter(file => !file.startsWith('packages/desktop/')).sort(),

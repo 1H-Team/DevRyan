@@ -41,11 +41,13 @@ export const CALIBRATED_BUILDER_VERSION = '26.15.3';
  * Repository-relative build outputs the package takes from a source directory.
  * Every other file a module or the app takes from the repository counts only when
  * git tracks it: a clean release checkout has no untracked files. devryan-ledger
- * and its provenance are written by `node scripts/build-ledger-native.mjs --package`
- * before packaging (the release's packaging job runs it).
+ * and its provenance are written by `node scripts/build-ledger-native.mjs --package`,
+ * devryan-edge and its provenance by `node scripts/ensure-edge-native.mjs --package`,
+ * before packaging (the release's packaging job runs both).
  */
 export const KNOWN_BUILD_OUTPUTS = Object.freeze(['packages/electron/dist-bundle/',
-  'packages/harness-runtime/lib/native/devryan-ledger', 'packages/harness-runtime/lib/native/devryan-ledger.json']);
+  'packages/harness-runtime/lib/native/devryan-ledger', 'packages/harness-runtime/lib/native/devryan-ledger.json',
+  'packages/web/server/lib/edge/native/devryan-edge', 'packages/web/server/lib/edge/native/devryan-edge.json']);
 const LISTED = 10;
 const BREAKDOWN_PACKAGES = 15;
 // @electron/asar header: one SHA-256 per 4 MiB block plus one for the tail.

@@ -188,6 +188,9 @@ jobs:
           }
           install_rust || { sleep 20; install_rust; } || { sleep 60; install_rust; }
           node scripts/build-ledger-native.mjs --package
+          # Every server start runs behind devryan-edge (X4b): its release build and provenance,
+          # written to packages/web/server/lib/edge/native/, signed and rewritten by the afterPack hook.
+          node scripts/ensure-edge-native.mjs --package
       - name: Build and verify native v2 runtime
         if: ${{ env.REUSE_RUN_ID == '' }}
         timeout-minutes: 20

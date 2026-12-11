@@ -50,6 +50,12 @@ export default {
     { id: 'ledger-core-provenance', path: 'app.asar.unpacked/node_modules/@devryan/harness-runtime/lib/native/ledger-core.json' },
     { id: 'ledger-native-binary', path: 'app.asar.unpacked/node_modules/@devryan/harness-runtime/lib/native/devryan-ledger' },
     { id: 'ledger-native-provenance', path: 'app.asar.unpacked/node_modules/@devryan/harness-runtime/lib/native/devryan-ledger.json' },
+    // The web server listens only behind devryan-edge (X4b, no direct listen):
+    // without the binary and its provenance, unpacked beside the server's edge
+    // module (`node scripts/ensure-edge-native.mjs --package` writes both), every
+    // start fails with edge_native_missing or edge_native_provenance.
+    { id: 'edge-native-binary', path: 'app.asar.unpacked/node_modules/@devryan/web/server/lib/edge/native/devryan-edge' },
+    { id: 'edge-native-provenance', path: 'app.asar.unpacked/node_modules/@devryan/web/server/lib/edge/native/devryan-edge.json' },
   ],
   // Apparent bytes of the local 2.1.10 arm64 build, before the content cleanup.
   // Frozen: a ceiling may never exceed it.
