@@ -16,8 +16,8 @@
 // first and again after a restart, every host observer answered, input
 // streams pulled, returned early and aborted, the owner's fatal failure and
 // an exit shared by both services, and the child ended by the last share
-// (the stub serves an open that carries `script`). X2d-3a: the product
-// build serves the read path and refuses the other methods by name; with
+// (the stub serves an open that carries `script`). X2d-3a to X2d-3c: the product
+// build serves the read path, capture, receipts and executions and refuses the other methods by name; with
 // the registry given the ledger's storage (provideNativeLedgerStorage), the
 // change service starts the child alone, either host shares the other's
 // process, and the shared fate holds for a process the change call started.
@@ -595,7 +595,7 @@ describe('the change service on the shared ledger process', () => {
     assert.deepEqual(await raw.invoke('changes.diff', [{ sessionID: 's' }]), [{ sessionID: 's' }], 'the stub answers a method its script does not name with its arguments');
   });
 
-  test('the product build serves the read path and capture and refuses every other change method by name: change_method_unimplemented', async (t) => {
+  test('the product build serves the read path, capture, receipts and executions and refuses every other change method by name: change_method_unimplemented', async (t) => {
     const fixture = await project();
     t.after(fixture.remove);
     const { host, changes, native, close } = shared(fixture, plain);
@@ -613,7 +613,16 @@ describe('the change service on the shared ledger process', () => {
     assert.equal(await changes.finish({ directory: fixture.directory, sessionID: 's', messageID: 'm', callID: 'none' }), undefined);
     assert.equal(await changes.settleHistoricalCall({ directory: fixture.directory, sessionID: 's', callID: 'none' }), undefined);
     assert.equal(await changes.drain(), undefined);
-    for (const method of ['summarize', 'recordReceipt', 'deleteSession']) {
+    // Receipts and executions are the runtime's too (plan package X2d-3c): the batch check, a receipt recorded, an empty
+    // import, an execution of a read-only tool skipped, and recordExecution's refusal without a directory.
+    const unchecked = await changes.recordReceipt({ sessionID: 's' }).catch((error) => error);
+    assert.deepEqual([unchecked.code, unchecked.status], ['invalid_change_receipt', 400]);
+    assert.equal(await changes.recordReceipt({ directory: fixture.directory, sessionID: 's', messageID: 'm', callID: 'r', files: [{ path: 'receipt.txt', before: null, after: 'r\n' }] }), undefined);
+    assert.equal(await changes.importHistorical([]), undefined);
+    assert.equal(await changes.recordExecution({ directory: fixture.directory, sessionID: 's', messageID: 'm', callID: 'e', tool: 'read', phase: 'tool', state: 'completed' }), undefined);
+    const undirected = await changes.recordExecution({ sessionID: 's' }).catch((error) => error);
+    assert.deepEqual([undirected.code, undirected.status], ['invalid_change_directory', 400]);
+    for (const method of ['summarize', 'previewRestore', 'restore', 'deleteSession']) {
       const refused = await changes[method]({ sessionID: 's' }).catch((error) => error);
       assert.deepEqual([refused.code, refused.status, refused.cause?.code, refused.cause?.message], ['session_changes_unavailable', 503, 'change_method_unimplemented', `change_method_unimplemented: ${method}`]);
     }
