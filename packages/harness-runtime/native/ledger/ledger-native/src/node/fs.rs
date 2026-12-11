@@ -11,11 +11,12 @@
 //! `copyFile`, `link`, `lstat`, `mkdir`, `open` and the `FileHandle`'s
 //! `read`, `write`, `writeFile`, `stat`, `chmod`, `sync`, `close`,
 //! `readFile` (bytes and `'utf8'`), `readdir` (names and `withFileTypes`),
-//! `readlink` (`'utf8'` and `{ encoding: 'buffer' }`), `realpath`,
+//! `readlink` (`'utf8'` and `{ encoding: 'buffer' }`), `opendir` read to
+//! its end (the change service's `deleteSession`), `realpath`,
 //! `rename`, `rm`, `rmdir`, `stat`, `statfs`, `symlink` (a string target
 //! and a `Buffer` one), `unlink`, `utimes`, `writeFile`. Not built because no
 //! reachable site calls them: `mkdtemp` (only `session-execution.js`'s
-//! provider setup, which the worker never runs), `opendir`, `truncate`,
+//! provider setup, which the worker never runs), `truncate`,
 //! `cp`, `readv`/`writev`, `lchmod`/`lutimes`/`chown`, `watch`, a
 //! `FileHandle`'s `readFile`, `truncate`, `utimes`, `datasync`, `readLines`
 //! and streams made from a handle. Of the synchronous calls the worker's
@@ -639,6 +640,30 @@ pub fn readdir_with_file_types(path: &str) -> Promise<Vec<Dirent>, W> {
         faulted("readdir", path, |path, _| {
             io(move || {
                 lio::readdir_entries(&path).map(|entries| {
+                    entries
+                        .into_iter()
+                        .map(|(name, kind)| Dirent {
+                            name,
+                            parent_path: path.clone(),
+                            kind,
+                        })
+                        .collect()
+                })
+            })
+        })
+    })
+}
+
+/// `fs.promises.opendir(path)` read to its end by `for await`: the entries
+/// in the system's order (not sorted, unlike `readdir`), settled once (the
+/// `Dir`'s batches of 32 are loop round trips no output sees, as for the
+/// other composite calls).
+pub fn opendir_entries(path: &str) -> Promise<Vec<Dirent>, W> {
+    let path = path.to_owned();
+    checked!([("path", &path)], || {
+        faulted("opendir", path, |path, _| {
+            io(move || {
+                lio::opendir_entries(&path).map(|entries| {
                     entries
                         .into_iter()
                         .map(|(name, kind)| Dirent {

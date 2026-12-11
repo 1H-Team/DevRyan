@@ -1222,6 +1222,44 @@ pub fn readdir_entries(dir: &str) -> Result<Vec<(String, DirentKind)>> {
         .collect())
 }
 
+/// Every entry of `fs.promises.opendir(dir)` read to its end (`for await
+/// (const entry of dir)`): libuv's `uv_fs_readdir` hands the entries in the
+/// system's `readdir(3)` order, unsorted (APFS: its own hash order), every
+/// one but `.` and `..`; the type from `d_type`, `lstat` when unknown
+/// (Node's `getDirectoryEntriesPromise`; `std::fs::read_dir` reads the same
+/// way). A failure to open is the `opendir` syscall's.
+pub fn opendir_entries(dir: &str) -> Result<Vec<(String, DirentKind)>> {
+    use std::os::unix::ffi::OsStrExt;
+    use std::os::unix::fs::FileTypeExt;
+    let map = |error: std::io::Error| {
+        Error::os(
+            error.raw_os_error().unwrap_or(libc::EIO),
+            "opendir",
+            Some(dir),
+        )
+    };
+    let mut out = Vec::new();
+    for entry in std::fs::read_dir(dir).map_err(map)? {
+        let entry = entry.map_err(map)?;
+        let kind = match entry.file_type() {
+            Ok(kind) if kind.is_file() => DirentKind::File,
+            Ok(kind) if kind.is_dir() => DirentKind::Directory,
+            Ok(kind) if kind.is_symlink() => DirentKind::SymbolicLink,
+            Ok(kind) if kind.is_fifo() => DirentKind::Fifo,
+            Ok(kind) if kind.is_socket() => DirentKind::Socket,
+            Ok(kind) if kind.is_char_device() => DirentKind::CharacterDevice,
+            Ok(kind) if kind.is_block_device() => DirentKind::BlockDevice,
+            Ok(_) => DirentKind::Unknown,
+            Err(error) => return Err(map(error)),
+        };
+        out.push((
+            String::from_utf8_lossy(entry.file_name().as_bytes()).into_owned(),
+            kind,
+        ));
+    }
+    Ok(out)
+}
+
 /// How many descriptors this process has open (the entries of `/dev/fd`,
 /// less the one the listing itself opens), for tests that check a handle
 /// was closed.
