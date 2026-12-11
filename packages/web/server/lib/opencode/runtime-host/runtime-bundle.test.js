@@ -371,7 +371,8 @@ test('sealed bundle documents stay the same size however many files a clone copi
  await expect(f.store.verify({bundleID:'large',phase:'prepared'})).rejects.toMatchObject({code:'ENOENT'});
  await fs.writeFile(sidecar,sealed);
  expect((await f.store.verify({bundleID:'large',phase:'prepared'})).integrity).toBe('verified');
-});
+// A hang guard for CPU-bound work: about 10 s of CPU (3000 files copied twice and hashed at every verify), past 30 s at a load average over 50.
+},180_000);
 test('a schema 1 bundle with inline rows still verifies and is a clone source for a sidecar bundle',async()=>{
  const f=await fixture(),baseline=await f.store.prepare(f.baselineInput),root=path.dirname(baseline.preparedManifestPath);
  const manifest=JSON.parse(await fs.readFile(baseline.preparedManifestPath,'utf8'));

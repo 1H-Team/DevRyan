@@ -225,7 +225,8 @@ it('pins at most the verifySeed row budget, generated rows first, with a marker 
  expect((await fs.stat(path.join(target.webDataDirectory,'native-setup-seed.json'))).size).toBeGreaterThan(1024*1024);
  expect(await seedNativeSetup({source:f.source,target,captureLogicalSetup})).toMatchObject({files:marker.files});
  await removeNativeSetupSource({controlRoot,sourceRoot,verifySelected:async()=>{}});expect(await fs.stat(sourceRoot).catch(error=>error.code)).toBe('ENOENT');
-},120_000);
+// A hang guard for CPU-bound work: about 15 s of CPU (4100 files written, seeded twice), which a load average over 50 stretches past 120 s.
+},300_000);
 it('skips FIFOs, sockets and unreadable entries with coded results instead of hanging',async()=>{
  const f=await fixture(),config=f.source.opencodeConfigDirectory;
  await f.text(path.join(config,'skills','ff','SKILL.md'),'ff');execFileSync('mkfifo',[path.join(config,'skills','ff','pipe')]);
