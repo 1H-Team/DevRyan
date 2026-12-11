@@ -531,6 +531,8 @@ export const enumerateServerRoutes = ({ multiUserRuntime, dataDirectory }) => wi
     ['registerIndexingPolicy(app', () => registerIndexingPolicy(app)],
     ['app.use(', nothing], // dynamicNoStoreMiddleware
     ['app.use(', nothing], // compression
+    // Behind the edge the server is createEdgeServer(app); otherwise http.createServer(app).
+    ['createEdgeServer(app', nothing],
     ['http.createServer(app', nothing],
     ['registerLocalOwnerBootstrap(app', () => registerLocalOwnerBootstrap(app, deps({ connection: multiUserRuntime.connection }))],
     ['registerTunnelAccessBoundary(app', () => registerTunnelAccessBoundary(app, server, deps({ connection: multiUserRuntime.connection }))],
