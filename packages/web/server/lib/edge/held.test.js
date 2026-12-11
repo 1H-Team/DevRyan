@@ -1,0 +1,142 @@
+// The server's own held edge, with the real devryan-edge this checkout builds
+// (the web `test` script runs scripts/ensure-edge-native.mjs first).
+import fs from 'node:fs';
+import http from 'node:http';
+import net from 'node:net';
+import os from 'node:os';
+import { describe, expect, it, vi } from 'vitest';
+import { createEdgeServer, clientIp, isLoopbackPeer, localPort, peerAddress } from '../security/edge-facts.js';
+import { isDirectLocalRequest } from '../security/direct-local-request.js';
+import { edgeRequestSocket, validateEdgeOptions } from './child.js';
+import { createEdgeDirectory, removeEdgeDirectory, resolveEdgeListen, startBehindEdge } from './held.js';
+import { startServer } from './start-server.js';
+
+// A stand-in entry: listens the way both entries do behind the edge and records what each request's accessors read.
+const stubEntry = ({ seen = [] } = {}) => {
+  const state = { seen, stops: 0, server: null, edge: null, recorded: [] };
+  state.start = async (options) => {
+    const edge = validateEdgeOptions(options.edge);
+    state.edge = edge;
+    const server = createEdgeServer((req, res) => {
+      seen.push({ peer: peerAddress(req), loopback: isLoopbackPeer(req), direct: isDirectLocalRequest(req), ip: clientIp(req), port: localPort(req) });
+      res.end('ok');
+    }, { key: edge.key });
+    state.server = server;
+    await new Promise((resolve) => server.listen(edgeRequestSocket(edge), resolve));
+    edge.ready();
+    return {
+      getPort: () => edge.publicPort,
+      recordEdgeExited: (detail) => state.recorded.push(detail),
+      stop: async () => { state.stops += 1; await new Promise((resolve) => server.close(resolve)); },
+    };
+  };
+  return state;
+};
+
+const get = (host, port, path = '/', { localAddress, headers } = {}) => new Promise((resolve, reject) => {
+  const req = http.get({ host, port, path, localAddress, headers, agent: false }, (res) => {
+    let body = '';
+    res.setEncoding('utf8');
+    res.on('data', (chunk) => { body += chunk; });
+    res.on('end', () => resolve({ status: res.statusCode, body }));
+  });
+  req.on('error', reject);
+});
+
+const alive = (pid) => { try { process.kill(pid, 0); return true; } catch { return false; } };
+const waitFor = async (check, ms = 10_000) => {
+  const until = Date.now() + ms;
+  while (!check()) {
+    if (Date.now() > until) throw new Error('timed out');
+    await new Promise((resolve) => setTimeout(resolve, 20));
+  }
+};
+
+describe('startBehindEdge', () => {
+  it('starts the server behind a held edge on port 0 and stops both, leaving no directory', async () => {
+    const entry = stubEntry();
+    const handle = await startBehindEdge(entry.start, { host: '127.0.0.1', port: 0 });
+    const port = handle.getPort();
+    try {
+      expect(port).toBeGreaterThan(0);
+      expect(entry.edge.publicHost).toBe('127.0.0.1');
+      expect(entry.edge.listenHost).toBe('127.0.0.1');
+      expect((fs.statSync(entry.edge.dir).mode & 0o777)).toBe(0o700);
+      expect(edgeRequestSocket(entry.edge).length).toBeLessThanOrEqual(103);
+      expect(await get('127.0.0.1', port)).toEqual({ status: 200, body: 'ok' });
+      expect(entry.seen[0]).toMatchObject({ peer: '127.0.0.1', loopback: true, direct: true, ip: '127.0.0.1', port });
+    } finally { await handle.stop(); }
+    expect(entry.stops).toBe(1);
+    expect(alive(handle.edgePid)).toBe(false);
+    expect(fs.existsSync(entry.edge.dir)).toBe(false);
+    // Nothing listens on the public port any more.
+    await expect(get('127.0.0.1', port)).rejects.toMatchObject({ code: 'ECONNREFUSED' });
+  });
+
+  it('refuses a taken port as EADDRINUSE and a missing binary by code, starting nothing', async () => {
+    const blocker = net.createServer();
+    await new Promise((resolve) => blocker.listen(0, '127.0.0.1', resolve));
+    try {
+      const entry = stubEntry();
+      await expect(startBehindEdge(entry.start, { host: '127.0.0.1', port: blocker.address().port })).rejects.toMatchObject({ code: 'EADDRINUSE' });
+      expect(entry.edge).toBeNull();
+    } finally { await new Promise((resolve) => blocker.close(resolve)); }
+    const entry = stubEntry();
+    await expect(startBehindEdge(entry.start, { port: 0 }, { locate: () => '/nonexistent/devryan-edge' })).rejects.toMatchObject({ code: 'edge_native_missing' });
+    await expect(startBehindEdge(entry.start, { port: 0, edge: {} })).rejects.toMatchObject({ code: 'edge_already_given' });
+    expect(entry.edge).toBeNull();
+  });
+
+  it('stops the edge when the server start throws', async () => {
+    let dir = null;
+    await expect(startBehindEdge(async (options) => { dir = options.edge.dir; throw Object.assign(new Error('boom'), { code: 'boom' }); }, { host: '127.0.0.1', port: 0 }))
+      .rejects.toMatchObject({ code: 'boom' });
+    expect(fs.existsSync(dir)).toBe(false);
+  });
+
+  it('journals edge_exited and stops the server when the edge dies', async () => {
+    const entry = stubEntry();
+    const log = { error: vi.fn(), warn: vi.fn() };
+    const handle = await startBehindEdge(entry.start, { host: '127.0.0.1', port: 0 }, { log });
+    process.kill(handle.edgePid, 'SIGKILL');
+    await waitFor(() => entry.stops === 1);
+    expect(entry.recorded).toEqual([{ code: null, signal: 'SIGKILL' }]);
+    expect(fs.existsSync(entry.edge.dir)).toBe(false);
+    expect(log.error).toHaveBeenCalledOnce();
+  });
+
+  it('a LAN-bound edge hands the server a non-loopback peer: not local, keyed by its own address', async () => {
+    const lan = Object.values(os.networkInterfaces()).flat().find((entry) => entry && entry.family === 'IPv4' && !entry.internal);
+    expect(lan, 'this test needs a non-loopback IPv4 interface').toBeTruthy();
+    const entry = stubEntry();
+    const handle = await startBehindEdge(entry.start, { host: '0.0.0.0', port: 0 });
+    try {
+      expect(entry.edge.listenHost).toBe('0.0.0.0');
+      expect(entry.edge.publicHost).toBe('127.0.0.1');
+      const port = handle.getPort();
+      expect(await get(lan.address, port, '/', { localAddress: lan.address, headers: { 'X-Forwarded-For': '203.0.113.9' } })).toEqual({ status: 200, body: 'ok' });
+      expect(await get(lan.address, port, '/', { localAddress: lan.address })).toEqual({ status: 200, body: 'ok' });
+      // Rows 1-6 read the peer: not loopback, not local. Rows 7-8 key on clientIp, row 10 on the public port.
+      expect(entry.seen[0]).toMatchObject({ peer: lan.address, loopback: false, direct: false, ip: '203.0.113.9', port });
+      expect(entry.seen[1]).toMatchObject({ peer: lan.address, loopback: false, direct: false, ip: lan.address, port });
+    } finally { await handle.stop(); }
+  });
+
+  it('resolves host and port as the entries do', () => {
+    expect(resolveEdgeListen({}, {})).toEqual({ host: '127.0.0.1', port: 3000 });
+    expect(resolveEdgeListen({}, { DEVRYAN_HOST: ' 0.0.0.0 ' })).toEqual({ host: '0.0.0.0', port: 3000 });
+    expect(resolveEdgeListen({ host: 'localhost', port: 0 }, { DEVRYAN_HOST: '0.0.0.0' })).toEqual({ host: 'localhost', port: 0 });
+    expect(() => resolveEdgeListen({ port: 70000 }, {})).toThrow('Invalid port');
+    const dir = createEdgeDirectory({ tmpdir: `/tmp/${'x'.repeat(120)}` });
+    try { expect(dir.startsWith('/tmp/dre-')).toBe(true); } finally { removeEdgeDirectory(dir); }
+  });
+});
+
+describe('startServer', () => {
+  it('starts whatever entry it loads behind the edge', async () => {
+    const entry = stubEntry();
+    const handle = await startServer({ host: '127.0.0.1', port: 0 }, { loadServer: async () => ({ startWebUiServer: entry.start }) });
+    try { expect(await get('127.0.0.1', handle.getPort())).toEqual({ status: 200, body: 'ok' }); } finally { await handle.stop(); }
+    expect(alive(handle.edgePid)).toBe(false);
+  });
+});

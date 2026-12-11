@@ -1,4 +1,5 @@
 import { readEdgeChild } from '../edge/child.js';
+import { startBehindEdge } from '../edge/held.js';
 
 export const runCliEntryIfMain = (dependencies) => {
   const {
@@ -11,6 +12,7 @@ export const runCliEntryIfMain = (dependencies) => {
     setExitOnShutdown,
     startServer,
     readEdge = readEdgeChild,
+    startHeld = startBehindEdge,
   } = dependencies;
 
   const isCliExecution = process.argv[1] === currentFilename;
@@ -40,7 +42,9 @@ export const runCliEntryIfMain = (dependencies) => {
     process.exit(1);
     return;
   }
-  startServer({
+  // Otherwise the server starts its own held edge (the daemon `devryan serve`
+  // spawns, `bun server/index.js`, the dev servers): it never listens on TCP.
+  const options = {
     port: cliOptions.port,
     host: cliOptions.host,
     tryCfTunnel: cliOptions.tryCfTunnel,
@@ -53,7 +57,8 @@ export const runCliEntryIfMain = (dependencies) => {
     exitOnShutdown: true,
     uiPassword: edgeChild ? (edgeChild.uiPassword ?? undefined) : cliOptions.uiPassword,
     ...(edgeChild ? { edge: edgeChild.edge } : {}),
-  }).catch((error) => {
+  };
+  (edgeChild ? startServer(options) : startHeld(startServer, options)).catch((error) => {
     console.error('Failed to start server:', error);
     process.exit(1);
   });

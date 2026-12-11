@@ -3225,8 +3225,10 @@ const commands = {
       const effectiveHost = typeof options.host === 'string' && options.host.length > 0
         ? options.host : undefined;
 
-      const { startWebUiServer } = await import(pathToFileURL(serverPath).href);
-      const controller = await startWebUiServer({
+      // The server starts its own held devryan-edge in this process (lib/edge/held.js): the CLI stays the
+      // server's process, the edge runs in its own process group, and nothing listens on TCP but the edge.
+      const { startServer } = await import(pathToFileURL(path.join(path.dirname(serverPath), 'lib', 'edge', 'start-server.js')).href);
+      const controller = await startServer({
         port: targetPort,
         host: effectiveHost,
         uiPassword: effectiveUiPassword,

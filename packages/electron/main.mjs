@@ -37,6 +37,7 @@ import { clearElectronRuntimeCaches, getElectronRuntimeCacheInfo } from './cache
 import { createKeepAwakeController } from './keep-awake-controller.mjs';
 import { finishQuitAfterCleanup } from './quit-cleanup.mjs';
 import { createModuleEntryLoader, routeStartupRetry } from './startup-retry.mjs';
+import { startBehindEdge } from '@devryan/web/server/lib/edge/held.js';
 import { createRuntimeServiceCoordinator, waitForRuntimeServiceOwnerStopped as waitForOwnerStopped } from './runtime-service.mjs';
 import { createRuntimeServiceRegistration } from './runtime-service-registration.mjs';
 import { createRuntimeServiceNativeControl } from './runtime-service-native.mjs';
@@ -841,7 +842,9 @@ const startLocalServer = async () => {
   });
   const { startWebUiServer } = await runStartupPhase('server_import', () => webServerEntry.load(), log);
 
-  const handle = await runStartupPhase('server_listen', () => startWebUiServer({
+  // The server listens only behind its own held devryan-edge (design X4a §1.4): the edge binds the
+  // public port; handle.stop() stops the server, then the edge.
+  const handle = await runStartupPhase('server_listen', () => startBehindEdge(startWebUiServer, {
     port: chosenPort,
     host: bindHost,
     attachSignals: false,

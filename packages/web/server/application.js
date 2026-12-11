@@ -2934,6 +2934,11 @@ async function constructWebHost(options = {}) {
       isOpenCodeStartupDeferred: () => !deferredOpenCodeStartupComplete,
       isReady: () => isOpenCodeReady,
       restartOpenCode: () => restartOpenCode(),
+      // The server's held edge (lib/edge/held.js) exited on its own: journaled before the server stops.
+      recordEdgeExited: (detail = {}) => {
+        harnessRuntime.record({ type: 'lifecycle', event: 'edge_exited', sessionID: null,
+          payload: { code: Number.isInteger(detail.code) ? detail.code : null, signal: typeof detail.signal === 'string' ? detail.signal : null } });
+      },
       stop: (shutdownOptions = {}) => {
         return gracefulShutdown({ exitProcess: shutdownOptions.exitProcess ?? false });
       }

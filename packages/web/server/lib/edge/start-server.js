@@ -1,21 +1,22 @@
-// The one way a script, a QA lane or a test starts the web server in its own
-// process (packages/web/server/lib/edge/DOCUMENTATION.md). X4b puts the Rust
-// edge in front of the server: every start then goes through here, so the
-// edge, its key and the private sockets are set up in one place and no caller
-// listens on TCP itself. `devryan serve` and Electron have their own start
-// paths (packages/web/bin/cli.js, packages/electron/main.mjs) built on the
-// same pieces.
+// The one way anything starts the web server in its own process
+// (packages/web/server/lib/edge/DOCUMENTATION.md): Electron, `devryan serve
+// --foreground`, the QA lanes and the native drivers. The server always
+// listens behind its own held devryan-edge (./held.js): the edge, its key and
+// the private socket are set up here and no caller listens on TCP itself.
+// The daemon and `bun server/index.js` reach the same helper through the
+// entry's command line (lib/opencode/cli-entry-runtime.js).
+import { startBehindEdge } from './held.js';
 
 const loadServerEntry = () => import('../../index.js');
 
 /**
  * Imports the server entry (which selects the main or the runtime-bundle
- * recovery application) and starts it with `options`, as `startWebUiServer`
- * did when callers imported it directly. Returns the server handle.
+ * recovery application) and starts it with `options` behind its own held
+ * edge. Returns the server handle; its `stop` stops the edge too.
  */
-export const startServer = async (options = {}, { loadServer = loadServerEntry } = {}) => {
+export const startServer = async (options = {}, { loadServer = loadServerEntry, ...held } = {}) => {
   const entry = await loadServer();
-  return entry.startWebUiServer(options);
+  return startBehindEdge((startOptions) => entry.startWebUiServer(startOptions), options, held);
 };
 
 /**

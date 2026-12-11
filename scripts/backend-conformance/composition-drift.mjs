@@ -109,7 +109,7 @@ export const APPLICATION_TABLE = Object.freeze({
     entry("no-request", null, "05ad4dec5a754714", "terminalRuntime = startupPipelineResult.terminalRuntime;", [], "keeps the terminal runtime the startup pipeline made"),
     entry("no-request", null, "3d226da357084ed1", "messageStreamRuntime = startupPipelineResult.messageStreamRuntime;", [], "keeps the message stream runtime the startup pipeline made"),
     entry("no-request", null, "2e4d4c152e6b7066", "multiUserRuntime.connection?.configureDriver({ pauseAdmissions: () => scheduledTasksRuntim…", [], "configures the Supabase connection driver; touches no request"),
-    entry("no-request", null, "c6aad90f18f45cd7", "return { runtimeBundle: runtimeBundleLifecycle, issueLocalOwnerSession: async () => { if (…", [], "the host handle returned to the caller; what the caller does with the app is outside this file (docs/TESTING.md, the drift check's limits)"),
+    entry("no-request", null, "9a389dbd3c14b1b6", "return { runtimeBundle: runtimeBundleLifecycle, issueLocalOwnerSession: async () => { if (…", [], "the host handle returned to the caller; what the caller does with the app is outside this file (docs/TESTING.md, the drift check's limits)"),
   ]),
   definitions: Object.freeze({
     DEVRYAN_DATA_DIR: def(["2f8c4879d489ca2a"], ["resolveDevRyanDataRoot"], "the data root; the host substitutes the harness data root", "const DEVRYAN_DATA_DIR = resolveDevRyanDataRoot();"),
