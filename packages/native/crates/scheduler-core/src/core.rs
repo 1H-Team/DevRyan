@@ -2379,9 +2379,6 @@ impl Sched {
         } else {
             (self.member(&options, "signal"), self.member(&options, "authorize"))
         };
-        if !authorize.is_nullish() {
-            refuse("submit with an authorize hook");
-        }
         let s = self.clone();
         Ok(V::Promise(async_fn(async move {
             waits::throw_if_aborted(&signal)?; // scheduler.js:2549
@@ -2390,7 +2387,7 @@ impl Sched {
             let operation: Op = Box::new(move || {
                 let inner = inner.clone();
                 Ok(async_fn(async move {
-                    let next = inner.prepare_submission_locked(input, None, V::Undef, signal).await?; // await scheduler.js:2552
+                    let next = inner.prepare_submission_locked(input, None, authorize, signal).await?; // await scheduler.js:2552
                     if !inner.tasks.borrow().has(&task_id(&next)) {
                         inner.commit_new_task_locked(next.clone()).await?; // await scheduler.js:2553
                     }
@@ -2404,9 +2401,9 @@ impl Sched {
     }
 
     /// `prepareSubmissionLocked(input, { signal, authorize })` (scheduler.js:2416-2535); `signal` is a host's submission's
-    /// (nullish for a follow-up), and `authorize` is
-    /// `undefined` for a host's submission (one with a hook is refused there) and the acknowledgement's own hook for
-    /// a follow-up (`actionOptions.authorize`). `automatic` is `input[AUTO_RESUME_SUBMISSION]` (`{ taskId, generation }`), which only the scheduler's own
+    /// (nullish for a follow-up), and `authorize` is the host's submission's own hook (`submit`'s second argument; the
+    /// server passes one with every dispatch) and the acknowledgement's own hook for a follow-up
+    /// (`actionOptions.authorize`), each called before and after the record is made. `automatic` is `input[AUTO_RESUME_SUBMISSION]` (`{ taskId, generation }`), which only the scheduler's own
     /// follow-ups carry; those follow-ups (`internal`) may also carry what a host submission is refused for.
     fn prepare_submission_locked(self: &Rc<Self>, input: V, internal: Option<V>, authorize: V, signal: V) -> P {
         let s = self.clone();
@@ -2464,12 +2461,17 @@ impl Sched {
             }
             // assertManagedReadOnlyAgentSupport(input) (scheduler.js:212-218, provider-capabilities.js:26-29)
             if input.get("readOnly").truthy() {
+                // `String(agent ?? '').trim().toLowerCase()` compared with '' and 'designer': a trimmed name with a unit
+                // outside ASCII is neither, since no lowercase mapping gives ASCII but U+212A's `k` and U+0130's `i`
+                // with U+0307 (lowercase_classes), and 'designer' has no `k` and no U+0307.
                 let agent = match input.get("agent") {
                     V::Str(text) => {
-                        if text.units().iter().any(|unit| *unit > 0x7f) {
-                            refuse("a read-only submission whose agent is not ASCII (toLowerCase)");
+                        let trimmed = js_trim(&text);
+                        if trimmed.iter().any(|unit| *unit > 0x7f) {
+                            String::from("(not ascii)")
+                        } else {
+                            String::from_utf16_lossy(trimmed).to_ascii_lowercase()
                         }
-                        String::from_utf16_lossy(js_trim(&text)).to_ascii_lowercase()
                     }
                     _ => String::new(),
                 };
@@ -2536,13 +2538,13 @@ impl Sched {
             } else {
                 None
             };
-            for key in ["priorTaskId", "transportRecovery", "approvedPlanRef"] {
+            // `dispatchObjectiveId` and `approvedPlanRef` of a host's submission are copied as a follow-up's are (the
+            // record is rebuilt from its tree, so `approvedPlanRef` is a copy, as `structuredClone` makes one). No
+            // product path sets the other two on a host's submission (X3b-2's static walk).
+            for key in ["priorTaskId", "transportRecovery"] {
                 if internal.is_none() && !input.get(key).is_nullish() {
                     refuse(&format!("a submission with {key}"));
                 }
-            }
-            if internal.is_none() && !matches!(input.get("dispatchObjectiveId"), V::Undef) {
-                refuse("a submission with dispatchObjectiveId");
             }
             let or = |key: &str, fallback: V| {
                 let value = input.get(key);
@@ -4305,17 +4307,36 @@ impl Sched {
     }
 }
 
-/// `dispatchFingerprint(input)` (scheduler.js:180-196), for ASCII prompts (the lowercasing of other text is
-/// refused rather than guessed).
+/// What `prompt.toLowerCase()` (scheduler.js:183) leaves for the two replacements after it, one byte per UTF-16 unit
+/// (two for U+0130), with nothing guessed. Everything outside `[a-z0-9]` becomes a space in the end
+/// (`/[^a-z0-9]+/g`), so a unit needs only its class: an ASCII unit lowercased; the only two code points outside ASCII
+/// whose lowercase holds ASCII `[a-z0-9]`, KELVIN SIGN U+212A (`k`) and U+0130 (`i` and U+0307, SpecialCasing), as
+/// such (checked over every code point on Bun's JavaScriptCore and Electron's V8: X3b-2); the line terminators of `^`
+/// under `m` (U+2028, U+2029) as `\n`; the rest of `\s` (U+00A0, U+1680, U+2000-U+200A, U+202F, U+205F, U+3000,
+/// U+FEFF) as a space; any other unit (a lone or paired surrogate among them) as 0x01, which is neither `\s`, `:` nor
+/// `[a-z0-9]`. No case mapping turns a unit into whitespace or a line terminator.
+fn lowercase_classes(units: &[u16]) -> Vec<u8> {
+    let mut out = Vec::with_capacity(units.len());
+    for unit in units {
+        match *unit {
+            0..=0x7f => out.push((*unit as u8).to_ascii_lowercase()),
+            0x212a => out.push(b'k'),
+            0x0130 => out.extend_from_slice(&[b'i', 0x01]),
+            0x2028 | 0x2029 => out.push(b'\n'),
+            0x00a0 | 0x1680 | 0x2000..=0x200a | 0x202f | 0x205f | 0x3000 | 0xfeff => out.push(b' '),
+            _ => out.push(0x01),
+        }
+    }
+    out
+}
+
+/// `dispatchFingerprint(input)` (scheduler.js:180-196).
 fn dispatch_fingerprint(input: &V) -> Option<JsStr> {
     let prompt = match input.get("prompt") {
         V::Str(text) => text,
         _ => JsStr::from(""),
     };
-    if prompt.units().iter().any(|unit| *unit > 0x7f) {
-        refuse("the duplicate fingerprint of a non-ASCII prompt (toLowerCase)");
-    }
-    let lower: Vec<u8> = prompt.units().iter().map(|unit| (*unit as u8).to_ascii_lowercase()).collect();
+    let lower = lowercase_classes(prompt.units());
     let stripped = strip_scaffolding(&lower);
     // `.replace(/[^a-z0-9]+/g, ' ')`
     let mut normalized: Vec<u8> = Vec::new();

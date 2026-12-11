@@ -1243,6 +1243,22 @@ const DEFINED = [
       await d.step(d.call('shutdown'));
     },
   },
+  {
+    name: 'server-submission',
+    purpose: 'A submission as the server makes one (X3b-2: runtime.js:1209-1248): with its authorize hook (called before the task ID is drawn and again after the record is made), a dispatch objective and an approved plan reference, all copied into the record; then the duplicate collapse over prompts outside ASCII (toLowerCase: the same prompt in other case, with a no-break space after its scaffolding label, a KELVIN SIGN for a k and U+0130 for the last i of a word collapses onto the running task; a prompt with an accented letter in another place does not, and launches); then two Plan Mode submissions whose agents are outside ASCII: one named with an accented letter is admitted, one named only with an ideographic space is refused (MANAGED_READ_ONLY_AGENT_UNSUPPORTED); shutdown saves once more',
+    async run(d) {
+      await boot(d);
+      const authorize = d.hook('authorize', { mode: 'auto', answer: () => undefined });
+      const plan = { rootSessionId: 'ses_root', objectiveId: 'msg_objective', sourceMessageId: 'msg_plan', version: 'a'.repeat(64), phase: 'Phase 1', paths: ['src/a.js'], content: '## Phase 1\nDo it.', contentHash: 'b'.repeat(64) };
+      await d.step(d.call('submit', taskInput('planned', { agent: 'builder', mode: 'builder', dispatchObjectiveId: 'msg_objective', approvedPlanRef: plan, prompt: 'Goal: check the na\u00efve caf\u00e9 menu, call a taxi quickly' }), { authorize }));
+      await acceptAll(d);
+      await d.step(d.call('submit', taskInput('again', { agent: 'builder', mode: 'builder', dispatchObjectiveId: 'msg_objective', prompt: 'goal:\u00a0CHECK the na\u00efve CAF\u00c9 menu, call a TAX\u0130 quic\u212aly' })));
+      await d.step(d.call('submit', taskInput('other', { agent: 'builder', mode: 'builder', dispatchObjectiveId: 'msg_objective', prompt: 'Goal: check the n\u00e0ive caf\u00e9 menu, call a taxi quickly' })));
+      await d.step(d.call('submit', taskInput('plan-mode', { agent: '\u00a0Expl\u00f6rer ', mode: 'builder', readOnly: true })));
+      await d.step(d.call('submit', taskInput('plan-mode-blank', { agent: '\u3000', mode: 'builder', readOnly: true })));
+      await d.step(d.call('shutdown'));
+    },
+  },
 ];
 const HANDOFF = Object.freeze({ rootSessionId: 'ses_root', fromMode: 'orchestrator', toMode: 'builder' });
 // handoff-clear: the held task's prerequisites verify from this call on, and this save (its admission in the pump
@@ -2206,6 +2222,19 @@ const FACTS = {
     timers: { '300000 at +0 cleared +0': 8, '60000 at +0 cleared +0': 1 },
     outcomes: ['initialize resolved', 'submit resolved starting', 'control.setChildSessionId resolved true', 'control.markAccepted resolved true', 'verifyTaskDispatch rejected native_managed_task_lease_invalid', 'getResultEnvelope returned completed', 'shutdown resolved'],
     final: { completed: 'cleanup' },
+  },
+  // X3b-2: authorize is called twice for the first submit (before the ID is drawn, after the record is made); submit
+  // `again` collapses onto `planned` (the same fingerprint through toLowerCase outside ASCII: no save, no launch).
+  'server-submission': {
+    steps: 23,
+    clock: ['+0 1-23'],
+    groups: [],
+    ports: { 'persistence.load': '1', 'persistence.save': '2 6-7 9 11 14-15 17-18 21', authorize: '4-5', publishEvent: '7-8 10 12 15-16 18-19', 'executor.start': '8 16 19', 'executor.shutdown': '22' },
+    answers: { 'persistence.load': '2', 'persistence.save': '3 7-8 10 12 15-16 18-19 22', authorize: '5-6', 'executor.shutdown': '23' },
+    launches: ['planned @8 after 3', 'other @16 after 7', 'plan-mode @19 after 9'],
+    timers: { '300000 at +0 cleared +0': 10, '60000 at +0 cleared +0': 3 },
+    outcomes: ['initialize resolved', 'submit resolved starting', 'control.setChildSessionId resolved true', 'control.markAccepted resolved true', 'submit resolved running', 'submit resolved starting x2', 'submit rejected MANAGED_READ_ONLY_AGENT_UNSUPPORTED', 'shutdown resolved'],
+    final: { running: 'planned', starting: 'other, plan-mode' },
   },
 };
 
