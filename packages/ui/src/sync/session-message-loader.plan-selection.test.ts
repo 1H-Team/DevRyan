@@ -137,7 +137,9 @@ describe("selected-session Plan history authority", () => {
     expect(stores.getChild(target.directory)?.getState().message[target.sessionID]).toHaveLength(1_000)
     expect(loader.getSnapshot(target).planSelectionStatus).toBe("error")
     expect(() => captureCurrentSendConfig(target.sessionID)).toThrow("Retry")
-  })
+    // A hang guard sized to the recorded run: under the conformance recorder the 1,000 records cost about 10 s of
+    // CPU (under 1 s plainly), which a load average over 30 stretched past the recording's 30 s limit (33 to 73 s).
+  }, 180_000)
 
   test("rejects an oversized authority page before materializing it", async () => {
     const { target, stores, loader } = setup("byte-cap", async request => {
