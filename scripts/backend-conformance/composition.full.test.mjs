@@ -108,7 +108,8 @@ test('the drift detector names every planted change of the server\'s own composi
     ['A2 a closure declared before the start registers a layer; called inside', `${app.slice(0, app.lastIndexOf('\n', start) + 1)}    const installEarly = () => app.use(extraLayer);\n${before('    installEarly();').slice(app.lastIndexOf('\n', start) + 1)}`, feature, /installEarly\(\); — it calls installEarly/],
     ['A3 a root read as a property', before('    openCodeLifecycleState.expressApp.use(extraLayer);'), feature, /expressApp\.use\(extraLayer\); — it reads expressApp as a property/],
     ['A4 express.response.json patched', before('    express.response.json = function patchedJson(body) { return this.send(body); };'), feature, /express\.response\.json = .* — it mutates express/],
-    ['A5 ServerResponse.prototype.setHeader patched', before('    { const original = http.ServerResponse.prototype.setHeader; http.ServerResponse.prototype.setHeader = function (n, v) { return original.call(this, n, v); }; }'), feature, /it mutates http/],
+    // application.js no longer imports http (the edge's server replaced http.createServer): the patch brings its own import.
+    ['A5 ServerResponse.prototype.setHeader patched', "import http from 'http';\n" + before('    { const original = http.ServerResponse.prototype.setHeader; http.ServerResponse.prototype.setHeader = function (n, v) { return original.call(this, n, v); }; }'), feature, /it mutates http/],
     ['A6 compression.filter mutated', before('    compression.filter = () => true;'), feature, /compression\.filter = .* — it mutates compression/],
     ['A7 a conditional registration', before("    if (process.env.DEVRYAN_AUDIT === '1') app.use(auditLayer);"), feature, /app\.use\(auditLayer\)/],
     ['A10 a second app mounted into the first', before('    const auditApp = express(); auditApp.use(auditLayer); app.use(auditApp);'), feature, /app\.use\(auditApp\)/],
