@@ -139,6 +139,20 @@ export const PLANTED_BUGS = Object.freeze([
   ['maintenance-parent-dropped', 'step_budget.rs', '                        list.push(V::object(vec![("parentID", parent.clone()), ("userMessageID", user.clone())]));\n', '', 'designer-step-budget.test.js:value'],
 ]);
 
+/**
+ * Plants in the process transport (`host.rs` `ProcessBackend`), which the WebAssembly module does not run: under
+ * `--wasm` each is replaced by its counterpart in the module's boundary (`MODULE_PLANTED_BUGS`, by the same id).
+ */
+export const PROCESS_TRANSPORT_PLANTS = Object.freeze(new Set(['nested-input-dropped']));
+/** The module's counterparts, planted in crates/scheduler-core-wasm/src (`file` relative to it), with the same expectation. */
+export const MODULE_PLANTED_BUGS = Object.freeze([
+  // An input delivered while the core waits inside a host call (a re-entrant `sc_deliver`) answered without running.
+  ['nested-input-dropped', 'lib.rs', '    let answer = stringify(&wire::decorate(server.dispatch(&message)));\n',
+    '    thread_local! { static PLANT_DEPTH: std::cell::Cell<u32> = const { std::cell::Cell::new(0) }; }\n    let depth = PLANT_DEPTH.with(|d| { let v = d.get(); d.set(v + 1); v });\n    let tree = if depth > 0 { obj(vec![("r", obj(vec![("return", obj(vec![("$", Value::string("u"))]))])), ("pending", Value::Bool(false))]) } else { server.dispatch(&message) };\n    PLANT_DEPTH.with(|d| d.set(depth));\n    let answer = stringify(&wire::decorate(tree));\n',
+    'scheduler.actions.test.js:order'],
+]);
+const MODULE_CRATE = path.join(CRATE, '..', 'scheduler-core-wasm');
+
 /** Each planting site must exist exactly once (a Rust-free check the native contract test runs). */
 const CORE_FILES = new Set(['waits.rs', 'step_budget.rs', 'removal.rs', 'objectives.rs', 'resume.rs', 'proofs.rs', 'acknowledge.rs', 'cancel.rs', 'restart.rs', 'handoff.rs', 'operator_stop.rs', 'claims.rs', 'prompt_context.rs', 'run_cleanup.rs', 'prerequisites.rs']);
 export const plantFile = (file) => (CORE_FILES.has(file) ? path.join('core', file) : file);
@@ -148,6 +162,11 @@ export function plantingProblems(read = (file) => readFileSync(path.join(CRATE, 
   for (const [id, file, find] of PLANTED_BUGS) {
     const count = read(file).split(find).length - 1;
     if (count !== 1) problems.push(`${id}: ${file} holds the planting site ${count} times`);
+  }
+  for (const [id, file, find] of MODULE_PLANTED_BUGS) {
+    if (!PROCESS_TRANSPORT_PLANTS.has(id)) problems.push(`${id}: a module plant with no process-transport plant of that id`);
+    const count = readFileSync(path.join(MODULE_CRATE, 'src', file), 'utf8').split(find).length - 1;
+    if (count !== 1) problems.push(`${id}: scheduler-core-wasm/src/${file} holds the planting site ${count} times`);
   }
   return problems;
 }

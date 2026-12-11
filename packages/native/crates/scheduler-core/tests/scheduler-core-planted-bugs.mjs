@@ -12,7 +12,11 @@
 // bug, and replays the recording against each build. One cargo build or one
 // replay at a time.
 //
-//   node packages/native/crates/scheduler-core/tests/scheduler-core-planted-bugs.mjs [--only <id>,...] [--keep-artifacts]
+//   node packages/native/crates/scheduler-core/tests/scheduler-core-planted-bugs.mjs [--only <id>,...] [--wasm] [--keep-artifacts]
+//
+// `--wasm` builds each copy as the WebAssembly module instead (crates/scheduler-core-wasm, release, as the
+// product's) and replays through the in-process channel with `eager` on, as the product's shell runs the core
+// (plan package X3b).
 //
 // Exit code 1 when a planted bug survives (or is caught by another check or in
 // another scenario than the one named), when the unchanged build does not
@@ -23,9 +27,9 @@ import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { createRunRoot, scratchParent } from '../../../../../scripts/qa/run-root.mjs';
 import { recordQuick } from '../../../../../scripts/scheduler-conformance/closure.mjs';
-import { runProcess } from '../../../../../scripts/scheduler-conformance/process-run.mjs';
+import { runProcess, wasmChannel } from '../../../../../scripts/scheduler-conformance/process-run.mjs';
 import { prepareCopy } from '../../../../../scripts/scheduler-conformance/replay.mjs';
-import { PLANT_SCENARIOS, PLANT_TESTS, PLANTED_BUGS, plantFile, plantingProblems } from './scheduler-core-plants.mjs';
+import { MODULE_PLANTED_BUGS, PLANT_SCENARIOS, PLANT_TESTS, PLANTED_BUGS, PROCESS_TRANSPORT_PLANTS, plantFile, plantingProblems } from './scheduler-core-plants.mjs';
 
 const REPOSITORY_ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..', '..', '..', '..', '..');
 const NATIVE = path.join(REPOSITORY_ROOT, 'packages', 'native');
@@ -49,6 +53,7 @@ async function main() {
   const argv = process.argv.slice(2);
   const onlyAt = argv.indexOf('--only');
   const only = onlyAt >= 0 ? new Set(argv[onlyAt + 1].split(',')) : null;
+  const wasm = argv.includes('--wasm');
   const problems = plantingProblems();
   if (problems.length) throw new Error(problems.join('\n'));
   const run = createRunRoot({ parent: scratchParent('qa'), prefix: 'scheduler-core-planted-', owner: 'scheduler-core-planted-bugs' });
@@ -58,9 +63,9 @@ async function main() {
     const workspace = path.join(root, 'packages', 'native');
     mkdirSync(path.join(workspace, 'crates'), { recursive: true });
     for (const file of ['Cargo.lock', 'rust-toolchain.toml']) cpSync(path.join(NATIVE, file), path.join(workspace, file));
-    const manifest = readFileSync(path.join(NATIVE, 'Cargo.toml'), 'utf8').replace(/^members = \[[^\]]*\]/m, 'members = ["crates/js-layer", "crates/scheduler-policy", "crates/scheduler-core"]');
+    const manifest = readFileSync(path.join(NATIVE, 'Cargo.toml'), 'utf8').replace(/^members = \[[^\]]*\]/m, `members = ["crates/js-layer", "crates/scheduler-policy", "crates/scheduler-core"${wasm ? ', "crates/scheduler-core-wasm"' : ''}]`);
     writeFileSync(path.join(workspace, 'Cargo.toml'), manifest);
-    for (const crate of ['js-layer', 'scheduler-policy']) cpSync(path.join(NATIVE, 'crates', crate), path.join(workspace, 'crates', crate), { recursive: true, filter: (source) => !source.includes(`${path.sep}tests${path.sep}vectors`) });
+    for (const crate of ['js-layer', 'scheduler-policy', ...(wasm ? ['scheduler-core-wasm'] : [])]) cpSync(path.join(NATIVE, 'crates', crate), path.join(workspace, 'crates', crate), { recursive: true, filter: (source) => !source.includes(`${path.sep}tests${path.sep}vectors`) });
     for (const source of ['ledger-core/src/js', 'ledger/ledger-native/src/js.rs']) {
       cpSync(path.join(REPOSITORY_ROOT, 'packages', 'harness-runtime', 'native', source), path.join(root, 'packages', 'harness-runtime', 'native', source), { recursive: true });
     }
@@ -68,13 +73,17 @@ async function main() {
     cpSync(CRATE, copy, { recursive: true });
     const target = path.join(run.dir, 'target');
     const binary = path.join(target, 'debug', 'scheduler-candidate');
-    const build = () => spawnSync('cargo', ['build', '--offline', '--quiet', '-p', 'devryan-scheduler-core', '--bin', 'scheduler-candidate'], { cwd: workspace, encoding: 'utf8', env: { ...process.env, CARGO_TARGET_DIR: target } });
+    const module = path.join(target, 'wasm32-unknown-unknown', 'release', 'devryan_scheduler_core_wasm.wasm');
+    const args = wasm
+      ? ['build', '--offline', '--quiet', '--release', '--target', 'wasm32-unknown-unknown', '-p', 'devryan-scheduler-core-wasm', '--lib']
+      : ['build', '--offline', '--quiet', '-p', 'devryan-scheduler-core', '--bin', 'scheduler-candidate'];
+    const build = () => spawnSync('cargo', args, { cwd: workspace, encoding: 'utf8', env: { ...process.env, CARGO_TARGET_DIR: target } });
     const baselineBuild = build();
     if (baselineBuild.status !== 0) throw new Error(`the unmodified copy does not build:\n${baselineBuild.stderr.slice(0, 3000)}`);
     const recorded = await recordQuick({ workDir: path.join(run.dir, 'record'), scenarios: [...PLANT_SCENARIOS], tests: [...PLANT_TESTS] });
     if (recorded.problems.length || recorded.scenarios.length !== 1 || recorded.tests.length !== PLANT_TESTS.length) throw new Error(`the scenarios and tests did not record: ${recorded.problems.join('; ')}`);
     const copyDir = prepareCopy(run.dir);
-    const replay = () => runProcess({ files: [...recorded.scenarios, ...recorded.tests], copyDir, command: binary });
+    const replay = () => runProcess({ files: [...recorded.scenarios, ...recorded.tests], copyDir, ...(wasm ? { channel: wasmChannel(module), eager: true } : { command: binary }) });
     const baseline = await replay();
     const scenarioCases = baseline.filter((result) => result.id.includes('scenarios.corpus'));
     // Plant scenarios refused later than what they plant (F10, F11: acknowledgeResult, confirmAgentHandoff) are compared up to their refusal.
@@ -85,10 +94,15 @@ async function main() {
     console.log(`baseline: ${baseline.length} cases (${Object.entries(tally).map(([outcome, count]) => `${count} ${outcome}`).join(', ')}), none different`);
     const survivors = [];
     let ran = 0;
-    for (const [id, file, find, replacement, expected] of PLANTED_BUGS) {
+    // Under --wasm the process transport's plants are planted in the module's boundary instead.
+    const plants = wasm
+      ? [...PLANTED_BUGS.filter(([id]) => !PROCESS_TRANSPORT_PLANTS.has(id)).map((plant) => [...plant, path.join(copy, 'src')]),
+        ...MODULE_PLANTED_BUGS.map((plant) => [...plant, path.join(workspace, 'crates', 'scheduler-core-wasm', 'src')])]
+      : PLANTED_BUGS.map((plant) => [...plant, path.join(copy, 'src')]);
+    for (const [id, file, find, replacement, expected, sourceDir] of plants) {
       if (only && !only.has(id)) continue;
       ran += 1;
-      const planted = path.join(copy, 'src', plantFile(file));
+      const planted = sourceDir === path.join(copy, 'src') ? path.join(sourceDir, plantFile(file)) : path.join(sourceDir, file);
       const original = readFileSync(planted, 'utf8');
       writeFileSync(planted, original.replace(find, () => replacement));
       let built;

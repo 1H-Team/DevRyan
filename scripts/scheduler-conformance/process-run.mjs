@@ -5,8 +5,14 @@
 // (`free`), with the replayer's checks, the comparer and its oracles, exactly
 // as the JavaScript candidate is judged.
 //
-//   node scripts/scheduler-conformance/process-run.mjs --command=<binary> [--arg=<argument>]...
+//   node scripts/scheduler-conformance/process-run.mjs (--command=<binary> [--arg=<argument>]... | --wasm[=<module>] [--eager])
 //        (--scenarios=<name,...> | --containers=<file or directory>,...) [--json=<file>] [--keep-artifacts]
+//
+// `--wasm` runs the core in this process instead (plan package X3b): the WebAssembly module, the tracked one
+// (packages/orchestration-runtime/lib/native/scheduler-core.wasm, after its provenance check) or the one named,
+// behind the same candidate through its synchronous channel (`openSchedulerCoreChannel`), a fresh instance per
+// case. `--eager` asks for the core's changed objects at every crossing (protocol version 6), as the product's
+// shell does.
 //
 // It prints each case's outcome, then per member of the scheduler (a member
 // call or a control method a case makes) how many of the cases that touch it
@@ -19,6 +25,7 @@ import path from 'node:path';
 import { pathToFileURL } from 'node:url';
 import { recordQuick } from './closure.mjs';
 import { CandidateProcessError, processCandidate } from './process-candidate.mjs';
+import { compileSchedulerCoreBytes, loadSchedulerCoreModule, openSchedulerCoreChannel } from '../../packages/orchestration-runtime/scheduler-core.js';
 import { createScratch } from './record.mjs';
 import { DEFAULT_MODE, installReplayHooks, loadCopy, loadReference, prepareCopy, replayCase } from './replay.mjs';
 import { caseEvents, EXIT, headerEngine, readContainer } from './trace.mjs';
@@ -78,8 +85,28 @@ export function recordingEngine(header, file = 'the container') {
   throw new RecordingEngineError(`${file}: the recording names no engine, or two (its header has ${['bun', 'node'].filter((key) => key in (header ?? {})).join(' and ') || 'neither `bun` nor `node`'}), so its job order is unknown`);
 }
 
-/** Replays every case of `files` against the process; one result per case. */
-export async function runProcess({ files, copyDir, command, args = [], deadlineMs = undefined }) {
+/**
+ * The in-process channel factory of a WebAssembly module (`--wasm`): the tracked module when `module` is true, else
+ * the module file named. Each case opens its own instance.
+ */
+export function wasmChannel(module = true) {
+  const compiled = module === true ? loadSchedulerCoreModule() : compileSchedulerCoreBytes(readFileSync(module));
+  return ({ onMessage }) => {
+    const channel = openSchedulerCoreChannel({ compiled, onMessage });
+    // The module's own failures (a fatal error, a trap, a protocol failure) are the candidate's, as a process's are;
+    // what the host throws from its requests (a stop of the case) passes through as it is.
+    const own = (error) => (typeof error?.code === 'string' && error.code.startsWith('scheduler_core_') ? new CandidateProcessError(error.message) : error);
+    return {
+      exchange(message, onRequest) { try { return channel.exchange(message, onRequest); } catch (error) { throw own(error); } },
+      close() { return channel.close(); },
+      get closed() { return channel.closed; },
+      get abandoned() { return channel.abandoned; },
+    };
+  };
+}
+
+/** Replays every case of `files` against the process (or the in-process module, `channel`); one result per case. */
+export async function runProcess({ files, copyDir, command, args = [], deadlineMs = undefined, channel = undefined, eager = false }) {
   installReplayHooks();
   const copy = await loadCopy(copyDir);
   const reference = await loadReference();
@@ -88,7 +115,7 @@ export async function runProcess({ files, copyDir, command, args = [], deadlineM
   for (const entry of containers) entry.engine = recordingEngine(entry.read.header, entry.file);
   const results = [];
   for (const { read, engine } of containers) {
-    const makeCandidate = processCandidate({ command, args, engine, ...(deadlineMs ? { deadlineMs } : {}) });
+    const makeCandidate = processCandidate({ command, args, engine, channel, eager, ...(deadlineMs ? { deadlineMs } : {}) });
     for (const record of read.cases) {
       let result;
       const started = Number(process.hrtime.bigint() / 1_000_000n);
@@ -123,8 +150,8 @@ async function main(argv) {
     if (match[1] === 'arg') options.arg.push(match[2] ?? '');
     else options[match[1]] = match[2] ?? true;
   }
-  if (typeof options.command !== 'string' || (!options.scenarios && !options.containers)) {
-    console.error('usage: node scripts/scheduler-conformance/process-run.mjs --command=<binary> [--arg=<argument>]... (--scenarios=<name,...> | --containers=<file or directory>,...) [--json=<file>] [--deadline-ms=<ms>] [--keep-artifacts]');
+  if ((typeof options.command !== 'string') === !options.wasm || (!options.scenarios && !options.containers)) {
+    console.error('usage: node scripts/scheduler-conformance/process-run.mjs (--command=<binary> [--arg=<argument>]... | --wasm[=<module>] [--eager]) (--scenarios=<name,...> | --containers=<file or directory>,...) [--json=<file>] [--deadline-ms=<ms>] [--keep-artifacts]');
     return EXIT.usage;
   }
   const scratch = createScratch('scheduler-conformance-process-run');
@@ -140,7 +167,8 @@ async function main(argv) {
     const copyDir = prepareCopy(scratch.dir);
     let results;
     try {
-      results = await runProcess({ files, copyDir, command: path.resolve(options.command), args: options.arg, deadlineMs: options['deadline-ms'] ? Number(options['deadline-ms']) : undefined });
+      const channel = options.wasm ? wasmChannel(options.wasm === true ? true : path.resolve(options.wasm)) : undefined;
+      results = await runProcess({ files, copyDir, command: options.command ? path.resolve(options.command) : undefined, args: options.arg, channel, eager: Boolean(options.eager), deadlineMs: options['deadline-ms'] ? Number(options['deadline-ms']) : undefined });
     } catch (error) {
       if (!(error instanceof RecordingEngineError)) throw error;
       console.error(`process run: ${error.message}`);
