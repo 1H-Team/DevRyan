@@ -16,7 +16,7 @@ import { Global } from '@opencode/util/global';
 import { LocationActivity } from '@opencode/core/location-activity';
 import { LocationServiceMap } from '@opencode/core/location-service-map';
 import { Integration } from '@opencode/core/integration';
-import { Location } from '@opencode/core/location';
+import '@opencode/core/location';
 import { Database } from '@opencode/core/database/database';
 import { createControllerIntegrations } from '../../packages/web/server/lib/opencode/runtime-host/controller-integrations.ts';
 import { createNativeIntegrationOwner } from '../../packages/web/server/lib/opencode/runtime-host/native-integration-owner.js';
@@ -31,7 +31,7 @@ import { credentialMutationFingerprint as hash } from '../../packages/web/server
 import { runWithRequestPermit } from '../../packages/web/server/lib/opencode/runtime-host/native-admission-contract.ts';
 import { runWithIntegrationGrant } from '../../packages/web/server/lib/opencode/runtime-host/native-integration-context.ts';
 import { runWithHostRefusal } from '../../packages/web/server/lib/opencode/runtime-host/host-refusal.ts';
-import { createSessionMutationRuntime } from '../../packages/harness-runtime/lib/session-mutations.js';
+import { createSessionMutationHost } from '../../packages/harness-runtime/lib/session-mutation-host.js';
 import { createOpenCodeClient } from '../../packages/web/server/lib/opencode/opencode-client/index.js';
 import { createOpenCodeAdmission } from '../../packages/web/server/lib/opencode/v2/admission.js';
 
@@ -128,7 +128,15 @@ const configuration = { model: 'openai/gpt-6.1-sol', providers: { openai: { pack
 const snapshot = { schema: 1, revision: 1, sourceStamp: 'a'.repeat(64), digest: 'd'.repeat(64), registrationManifestDigest: 'c'.repeat(64),
   locations: directories.map(directory => ({ directory, configuration, skills: [], instructions: [], textReferences: [], aliases: [], activePlugins: [],
     compatibility: { legacy: {}, agents: {}, commands: {}, slim: {}, mcp: {} }, requiredCatalogs: { agents: [], plugins: [], tools: [], models: [], skills: [], commands: [], mcp: [] } })) };
-const runtime = createSessionMutationRuntime({ directory: path.join(root, 'ledger') });
+// The ledger on the product's host, in its own devryan-ledger process. Most graphs run this fixture bundled
+// (Bun.build), and a bundled session-mutation-native.js is no longer beside lib/native: the binary is named, the one
+// of the repository every graph runs in (its working directory). The product never bundles the host (X2b-fix 5).
+const withNamedLedger = (create) => {
+  const saved = process.env.DEVRYAN_LEDGER_NATIVE_PATH;
+  process.env.DEVRYAN_LEDGER_NATIVE_PATH = path.resolve('packages/harness-runtime/lib/native/devryan-ledger');
+  try { return create(); } finally { if (saved === undefined) delete process.env.DEVRYAN_LEDGER_NATIVE_PATH; else process.env.DEVRYAN_LEDGER_NATIVE_PATH = saved; }
+};
+const runtime = withNamedLedger(() => createSessionMutationHost({ directory: path.join(root, 'ledger') }));
 const locks = new Map();
 const lock = (id, action) => { const previous = locks.get(id) ?? Promise.resolve(); const result = previous.then(action); const settled = result.then(() => undefined, () => undefined); locks.set(id, settled); settled.finally(() => { if (locks.get(id) === settled) locks.delete(id); }); return result; };
 const admissionOwner = createNativeAdmissionOwner({ runtime, directory: directories[0], ownerID: 'owned-integration-server',
@@ -339,6 +347,7 @@ try {
   await cleanup(() => factory.close()); await cleanup(() => integrationOwner.invalidate());
   await cleanup(() => runtime.drain()); await cleanup(() => admissionOwner.invalidateController());
   await cleanup(() => admissionOwner.dispose());
+  await cleanup(() => runtime.close());
   for (const socket of outstandingSockets) socket.destroy();
   await cleanup(() => new Promise(resolve => transport.close(resolve)));
   if (failures.length) throw new AggregateError([...(primaryFailure ? [primaryFailure] : []), ...failures], 'Owned fixture and cleanup failures');

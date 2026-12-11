@@ -13,7 +13,7 @@ const deferredLinks = [];
 export const selectPackagedUserDataDirectory = ({ appDataDirectory, legacyProfileExists }) => path.join(
   appDataDirectory, legacyProfileExists ? '@openchamber/electron' : '@devryan/electron');
 
-export function configureEarlyStartup({ app, isPreview, WINDOWS_PREVIEW_NAME, APP_USER_MODEL_ID,
+export function configureEarlyStartup({ app, APP_USER_MODEL_ID,
   isRuntimeServiceMode, isRuntimeServiceControlProbe }) {
   if (configured) return true;
   // Runs before main adopts OPENCHAMBER_* aliases, so read the alias directly.
@@ -28,7 +28,7 @@ export function configureEarlyStartup({ app, isPreview, WINDOWS_PREVIEW_NAME, AP
     // single-instance lock and Chromium profile. Isolate both before acquiring
     // the lock so visual verification never disrupts the user's running app.
     app.setPath('userData', devUserDataDirectory);
-  } else if (app.isPackaged && !isPreview) {
+  } else if (app.isPackaged) {
     // Electron derives this directory from package.name before setName runs.
     // Keep an existing Chromium profile in place: its cookies and IndexedDB
     // must remain under the same directory on upgrade.
@@ -75,7 +75,7 @@ export function configureEarlyStartup({ app, isPreview, WINDOWS_PREVIEW_NAME, AP
 
   // Set the product name early so electron-log derives its log directory as
   // ~/Library/Logs/DevRyan/ (independent of the selected profile directory).
-  app.setName(isPreview ? WINDOWS_PREVIEW_NAME : 'DevRyan');
+  app.setName('DevRyan');
   app.setAppUserModelId(APP_USER_MODEL_ID);
   app.commandLine.appendSwitch('proxy-bypass-list', '<-loopback>');
 
@@ -83,7 +83,7 @@ export function configureEarlyStartup({ app, isPreview, WINDOWS_PREVIEW_NAME, AP
   return true;
 }
 
-export function createStartupWindowOptions({ app, isPreview = false, palette,
+export function createStartupWindowOptions({ app, palette,
   localOrigin = '', serverOrigin = '', bootOutcome = null, macosMajor = 0 }) {
   return {
     title: 'DevRyan', width: 1280, height: 800, minWidth: 800, minHeight: 520, show: false,
@@ -92,7 +92,6 @@ export function createStartupWindowOptions({ app, isPreview = false, palette,
     trafficLightPosition: process.platform === 'darwin' ? { x: 16, y: 17 } : undefined,
     webPreferences: {
       additionalArguments: [
-        `--devryan-runtime-mode=${isPreview ? 'standard-preview' : 'native'}`,
         `--devryan-local-origin=${localOrigin}`,
         `--devryan-server-origin=${serverOrigin}`,
         `--devryan-home=${os.homedir() || ''}`,

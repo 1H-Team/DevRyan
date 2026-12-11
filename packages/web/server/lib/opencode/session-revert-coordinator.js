@@ -90,9 +90,9 @@ export function createScopedRevertConversation({ openCodeClient, nativeConversat
  * this directory is captured and confined. Runtime version alone is not proof.
  */
 export function createScopedRevertCoordinator({ runtime, executions, devryanDataDir,
-  onDiagnostic, legacy, openCodeClient, nativeConversation, windowsOwner, windowsLauncher }) {
+  onDiagnostic, legacy, openCodeClient, nativeConversation }) {
   return createSessionRevertCoordinator({ directory: path.join(devryanDataDir, 'harness', 'revert-transactions'), runtime, executions,
-    onDiagnostic, legacy, windowsOwner, windowsLauncher, conversation: createScopedRevertConversation({
+    onDiagnostic, legacy, conversation: createScopedRevertConversation({
       openCodeClient, nativeConversation,
     }) });
 }

@@ -1,41 +1,59 @@
 // Shared fixture for the session-mutations suites (one file per concern so
 // Bun schedules them on separate workers). Each test gets a fresh repository,
 // copied from a template rather than `git init`, and fresh private storage.
+// The ledger is the product's: the session mutation host and its
+// `devryan-ledger` process (createSessionMutationHost), closed after each
+// test; what it left on disk is read by Git plumbing (ledger-store-reader.js),
+// never through the JavaScript ledger.
 import { test as bunTest } from 'bun:test';
+import { assertTestIsolation } from '../../../scripts/test-isolation-check.mjs';
 import fs from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
 import { initGitRepository } from '../../../scripts/test-git-template.mjs';
-import { createSessionMutationRuntime } from '../lib/session-mutations.js';
-import { openChangeStore, changeKey } from '../lib/session-changes-store.js';
+import { ledgerHosts } from './ledger-hosts.js';
+import { changeKey, readLedgerStore } from './ledger-store-reader.js';
+
+// A `bun test` started inside a source subfolder reads no bunfig.toml, so the
+// test isolation preload never ran there: this shared setup stops such a run
+// with the same explanation (scripts/test-isolation-check.mjs).
+assertTestIsolation({ selectors: false });
 
 export const roots = [];
+const hosts = ledgerHosts();
+/** A ledger on the product's host (its own `devryan-ledger` process), closed by `cleanupRoots`. */
+export const createLedger = (options) => hosts.create(options);
 /** A test with the suite's 60 s budget. */
 export const test = (name, body, timeout = 60_000) => bunTest(name, body, timeout);
 /** Register in each test file: `afterEach(cleanupRoots)` (a shared module loads once per process). */
-export const cleanupRoots = async () => { await Promise.all(roots.splice(0).map((root) => fs.rm(root, { recursive: true, force: true }))); };
+export const cleanupRoots = async () => {
+  await hosts.close();
+  await Promise.all(roots.splice(0).map((root) => fs.rm(root, { recursive: true, force: true })));
+};
 // Small batches so tests cross install-batch boundaries with ~150 files (a few commits each), not thousands.
 export const SMALL_BATCHES = Object.freeze({ install: 32, initialInstall: 64 });
-export async function fixture(options = {}) {
+/** `ledger` makes the runtime: the product's host by default (test/javascript-ledger.js for the X2c blockers). */
+export async function fixture(options = {}, { ledger = createLedger } = {}) {
   const root = await fs.mkdtemp(path.join(os.tmpdir(), 'devryan-mutations-')); roots.push(root);
   const directory = path.join(root, 'project'), storage = path.join(root, 'private');
   await initGitRepository(directory);
-  const runtime = createSessionMutationRuntime({ directory: storage, ...options });
-  const begin = (sessionID, userMessageID, callID, extra = {}) => runtime.begin({ directory, sessionID, userMessageID,
+  // The helpers call `f.runtime`, which withLedgerEnv replaces for its action.
+  const f = { runtime: ledger({ directory: storage, ...options }), options, root, directory, storage };
+  f.begin = (sessionID, userMessageID, callID, extra = {}) => f.runtime.begin({ directory, sessionID, userMessageID,
     messageID: `${userMessageID}-assistant`, callID, ...extra });
-  const finish = (lease) => runtime.finish({ directory, token: lease.token });
-  const revert = async (sessionID, messageID) => {
-    const tx = await runtime.prepareRevert({ directory, sessionID, messageID });
-    return runtime.settleRevert({ directory, transactionID: tx.id, commit: true });
+  f.finish = (lease) => f.runtime.finish({ directory, token: lease.token });
+  f.revert = async (sessionID, messageID) => {
+    const tx = await f.runtime.prepareRevert({ directory, sessionID, messageID });
+    return f.runtime.settleRevert({ directory, transactionID: tx.id, commit: true });
   };
-  return { runtime, root, directory, storage, begin, finish, revert,
-    read: (name) => fs.readFile(path.join(directory, name), 'utf8'),
-    write: (name, text) => fs.writeFile(path.join(directory, name), text) };
+  f.read = (name) => fs.readFile(path.join(directory, name), 'utf8');
+  f.write = (name, text) => fs.writeFile(path.join(directory, name), text);
+  return f;
 }
 
 export async function ledgerState(f) {
   const root = path.join(f.storage, changeKey(await fs.realpath(f.directory)));
-  const db = await openChangeStore(root, path.join(root, 'git'));
+  const db = await readLedgerStore(root);
   const state = {};
   for await (const { value } of db.entries('files')) {
     if (!value.published) continue;
@@ -69,4 +87,18 @@ export const withEnv = async (values, action) => {
   try { return await action(); }
   finally { for (const [name, value] of Object.entries(previous)) { if (value === undefined) delete process.env[name]; else process.env[name] = value; } }
 };
+/**
+ * `action` with `values` in the environment of the ledger it calls. The
+ * native ledger reads its switches (DEVRYAN_VIEW_REUSE, DEVRYAN_LEDGER_PACK,
+ * ...) from its own process environment, fixed when the process starts, so
+ * for the action `f.runtime` is a second ledger on the same storage whose
+ * process starts under `values`; it is drained and closed afterwards and
+ * `f.runtime` is the first ledger again.
+ */
+export const withLedgerEnv = (f, values, action) => withEnv(values, async () => {
+  const outer = f.runtime, inner = createLedger({ directory: f.storage, ...f.options });
+  f.runtime = inner;
+  try { return await action(); }
+  finally { f.runtime = outer; await inner.drain(); await inner.close(); }
+});
 

@@ -1,0 +1,190 @@
+//! The few operating-system calls std does not offer: signals to a process
+//! group, a reset (SO_LINGER 0) close, a SIGTERM/SIGINT flag, raising the
+//! open-file limit, pipes and descriptor moves for the child's descriptors 3
+//! and 4, and reading a secrets descriptor once.
+
+use std::fs::File;
+use std::io::{self, Read};
+use std::net::TcpStream;
+use std::os::fd::{AsRawFd, FromRawFd, OwnedFd, RawFd};
+use std::sync::atomic::{AtomicBool, Ordering};
+
+pub const SIGTERM: i32 = libc::SIGTERM;
+pub const SIGKILL: i32 = libc::SIGKILL;
+
+/// Sends `signal` to the process group `pgid`. Refuses group 0 and 1, which
+/// would mean "my own group" and "every process".
+pub fn kill_group(pgid: i32, signal: i32) -> io::Result<()> {
+    if pgid <= 1 {
+        return Err(io::Error::new(io::ErrorKind::InvalidInput, "refusing to signal process group 0 or 1"));
+    }
+    // SAFETY: killpg has no memory-safety preconditions; the group id was checked above.
+    let result = unsafe { libc::killpg(pgid, signal) };
+    if result == 0 { Ok(()) } else { Err(io::Error::last_os_error()) }
+}
+
+/// Sends `signal` to one process.
+pub fn kill_pid(pid: i32, signal: i32) -> io::Result<()> {
+    if pid <= 1 {
+        return Err(io::Error::new(io::ErrorKind::InvalidInput, "refusing to signal pid 0 or 1"));
+    }
+    // SAFETY: kill has no memory-safety preconditions; the pid was checked above.
+    let result = unsafe { libc::kill(pid, signal) };
+    if result == 0 { Ok(()) } else { Err(io::Error::last_os_error()) }
+}
+
+/// True while any process of group `pgid` exists (signal 0 probes without delivering).
+pub fn group_alive(pgid: i32) -> bool {
+    if pgid <= 1 {
+        return false;
+    }
+    // SAFETY: as in kill_group; signal 0 only checks existence and permission.
+    let result = unsafe { libc::killpg(pgid, 0) };
+    result == 0 || io::Error::last_os_error().raw_os_error() == Some(libc::EPERM)
+}
+
+/// True while the process `pid` exists.
+pub fn pid_alive(pid: i32) -> bool {
+    if pid <= 1 {
+        return false;
+    }
+    // SAFETY: as in kill_pid; signal 0 only checks existence and permission.
+    let result = unsafe { libc::kill(pid, 0) };
+    result == 0 || io::Error::last_os_error().raw_os_error() == Some(libc::EPERM)
+}
+
+/// Closes `stream` with a reset instead of a FIN, as a refused or reset
+/// connection looks to a client.
+pub fn reset(stream: &TcpStream) {
+    let linger = libc::linger { l_onoff: 1, l_linger: 0 };
+    // SAFETY: the descriptor is owned by `stream` and open for this call; the
+    // option value points at a live `linger` of the size passed.
+    unsafe {
+        libc::setsockopt(
+            stream.as_raw_fd(),
+            libc::SOL_SOCKET,
+            libc::SO_LINGER,
+            (&linger as *const libc::linger).cast(),
+            std::mem::size_of::<libc::linger>() as libc::socklen_t,
+        );
+    }
+}
+
+/// Raises the soft limit on open files as far as the kernel allows, the way
+/// Node does at start (its `node.cc`): to the hard limit, or, when the kernel
+/// refuses that (macOS caps it at `kern.maxfilesperproc` even when the hard
+/// limit is unlimited), to the highest value it accepts, found by halving.
+/// Returns the soft limit in force afterwards. Processes started later inherit
+/// it, as children of Node inherit Node's.
+pub fn raise_open_file_limit() -> io::Result<libc::rlim_t> {
+    let mut limit = libc::rlimit { rlim_cur: 0, rlim_max: 0 };
+    // SAFETY: getrlimit writes one `rlimit` through a pointer to a live value.
+    if unsafe { libc::getrlimit(libc::RLIMIT_NOFILE, &mut limit) } != 0 {
+        return Err(io::Error::last_os_error());
+    }
+    if limit.rlim_cur == libc::RLIM_INFINITY || limit.rlim_cur >= limit.rlim_max {
+        return Ok(limit.rlim_cur);
+    }
+    let hard = limit.rlim_max;
+    let set = |value: libc::rlim_t| {
+        let attempt = libc::rlimit {
+            rlim_cur: value,
+            rlim_max: hard,
+        };
+        // SAFETY: setrlimit reads one `rlimit` through a pointer to a live value.
+        unsafe { libc::setrlimit(libc::RLIMIT_NOFILE, &attempt) == 0 }
+    };
+    let ceiling: libc::rlim_t = if hard == libc::RLIM_INFINITY { 1 << 20 } else { hard };
+    if set(ceiling) {
+        return Ok(ceiling);
+    }
+    // `low` is in force (or the original value), `high` was refused. A refused
+    // call changes nothing, so the last accepted value is the one in force.
+    let (mut low, mut high) = (limit.rlim_cur, ceiling);
+    while low + 1 < high {
+        let middle = low + (high - low) / 2;
+        if set(middle) {
+            low = middle;
+        } else {
+            high = middle;
+        }
+    }
+    Ok(low)
+}
+
+static STOP_REQUESTED: AtomicBool = AtomicBool::new(false);
+
+extern "C" fn on_stop_signal(_signal: libc::c_int) {
+    STOP_REQUESTED.store(true, Ordering::SeqCst);
+}
+
+/// Routes SIGTERM and SIGINT to a flag that `stop_requested` reads.
+pub fn install_stop_handler() {
+    let handler = on_stop_signal as extern "C" fn(libc::c_int) as libc::sighandler_t;
+    // SAFETY: the handler only stores to an atomic, which is async-signal-safe.
+    unsafe {
+        libc::signal(libc::SIGTERM, handler);
+        libc::signal(libc::SIGINT, handler);
+    }
+}
+
+pub fn stop_requested() -> bool {
+    STOP_REQUESTED.load(Ordering::SeqCst)
+}
+
+/// A pipe; both ends close-on-exec.
+pub fn pipe() -> io::Result<(OwnedFd, OwnedFd)> {
+    let mut fds = [0 as libc::c_int; 2];
+    // SAFETY: pipe writes two descriptors into a live two-element array.
+    if unsafe { libc::pipe(fds.as_mut_ptr()) } != 0 {
+        return Err(io::Error::last_os_error());
+    }
+    // SAFETY: pipe succeeded, so both descriptors are open and owned by nothing else.
+    let (read, write) = unsafe { (OwnedFd::from_raw_fd(fds[0]), OwnedFd::from_raw_fd(fds[1])) };
+    for fd in [&read, &write] {
+        // SAFETY: fcntl on a descriptor this function owns.
+        if unsafe { libc::fcntl(fd.as_raw_fd(), libc::F_SETFD, libc::FD_CLOEXEC) } != 0 {
+            return Err(io::Error::last_os_error());
+        }
+    }
+    Ok((read, write))
+}
+
+/// A close-on-exec duplicate of `fd` numbered 10 or higher.
+pub fn dup_high(fd: &OwnedFd) -> io::Result<OwnedFd> {
+    // SAFETY: fcntl F_DUPFD_CLOEXEC on an open descriptor returns a new one or -1.
+    let duplicate = unsafe { libc::fcntl(fd.as_raw_fd(), libc::F_DUPFD_CLOEXEC, 10) };
+    if duplicate < 0 {
+        return Err(io::Error::last_os_error());
+    }
+    // SAFETY: the duplicate is open and owned by nothing else.
+    Ok(unsafe { OwnedFd::from_raw_fd(duplicate) })
+}
+
+/// Reads descriptor `fd` (3 or higher, inherited from the parent for this
+/// purpose) to end of file, at most `limit` bytes, and closes it.
+pub fn read_secrets_fd(fd: RawFd, limit: usize) -> io::Result<Vec<u8>> {
+    if fd < 3 {
+        return Err(io::Error::new(io::ErrorKind::InvalidInput, "the secrets descriptor must be 3 or higher"));
+    }
+    // SAFETY: fcntl F_GETFD only reads descriptor flags.
+    if unsafe { libc::fcntl(fd, libc::F_GETFD) } < 0 {
+        return Err(io::Error::new(io::ErrorKind::NotFound, format!("descriptor {fd} is not open")));
+    }
+    // SAFETY: the parent opened `fd` for this process to read once; nothing
+    // else in the edge uses it, and the File closes it when dropped.
+    let file = unsafe { File::from_raw_fd(fd) };
+    let mut bytes = Vec::new();
+    file.take(limit as u64 + 1).read_to_end(&mut bytes)?;
+    if bytes.len() > limit {
+        return Err(io::Error::new(io::ErrorKind::InvalidData, "the secrets descriptor holds too much"));
+    }
+    Ok(bytes)
+}
+
+/// `count` bytes from the kernel's random source.
+pub fn random_bytes(count: usize) -> io::Result<Vec<u8>> {
+    let mut bytes = vec![0u8; count];
+    File::open("/dev/urandom")?.read_exact(&mut bytes)?;
+    Ok(bytes)
+}

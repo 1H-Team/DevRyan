@@ -963,7 +963,7 @@ graphs, changed source layouts and lower migration levels still refuse.
 
 An upgrade whose shipped manifest keeps the selected `opencodeVersion` and
 `inputs.coreDigest` does not clone (`runtime-bundle-lifecycle.js` `applyCandidate`,
-result `mode: 'rebind'`). On non-Windows hosts it calls
+result `mode: 'rebind'`). It calls
 the store's `rebindArtifacts` under the same checkpoint and `selection.lock`: the
 selected bundle keeps its ID, data and checkpoint; `descriptor.json` gets the new
 controller, writer and artifact manifest, `config/reviewed-plugins.json` the new
@@ -1010,8 +1010,7 @@ Released native-job proofs live beside the ledger in
 store). Clone, rebind and rollback copy and inventory the whole web-data tree, so
 the shards travel with `ledger.json`; native setup seeding excludes the whole
 `orchestration` directory as before. `bundle-native-job-proofs.js` reads the 64
-fixed shard names through the caller's bounded document reader (and its Windows
-owner) and decodes each shard whole with the core codec; a malformed or invalid
+fixed shard names through the caller's bounded document reader and decodes each shard whole with the core codec; a malformed or invalid
 shard refuses with `bundle_native_job_proof_invalid`. A shard copy of a task the
 ledger still lists is superseded by the ledger record, as in the scheduler.
 `bundle-managed-jobs.js` binds Job rows and pending receipts of released proofs
@@ -1020,8 +1019,7 @@ task history owned by its child session (references of a removed session resolve
 a lost one is a finding), and relocation rewrites each shard with the ledger. A
 result envelope and an objective check repeat their task's directory, so ledger
 relocation now moves `resultEnvelopes` and `objectiveChecks` with the tasks; the
-codec refuses an envelope whose directory differs from its task's. Windows
-relocation may write exactly the shard files besides `ledger.json`.
+codec refuses an envelope whose directory differs from its task's.
 `native-bundle-task-recovery.js` gives its settling scheduler the same proof-shard
 operations behind its physical-stop checks.
 
@@ -1040,7 +1038,7 @@ entry without a valid descriptor; it prunes nothing while a rebind is `pending`
 or `restoring`. Clone origins (`sources/clone.json` `migrationOrigin`) and
 source bundle IDs are only compared as strings, so removing `default-native` or
 an older source is safe. Removal renames to `.stale-*` first; an interrupted
-removal is swept at the next launch. Windows keeps every bundle.
+removal is swept at the next launch.
 
 ## Startup diagnostics
 
@@ -1318,11 +1316,25 @@ which refuses any ledger lease that is not `published`/`cancelled` or still has
 read per-file content records (`files/`, `revisions/`, `runs/`, `bases/`):
 they never carry a session or message reference (`BUNDLE_REFERENCE_FIELDS`,
 asserted in its test), and on three 13k-file ledgers they made a launch scan
-take 4.3 s instead of 0.5 s. Relocation still reads and rewrites every record. In-runtime lease recovery runs
+take 4.3 s instead of 0.5 s. Relocation still reads and rewrites every record.
+The startup readers (`bundle-harness-integrity.js`, `readBundleLeaseInventory`
+and through it reboot recovery, and `scripts/qa/native-backend-ui-diagnostic.mjs`)
+open each ledger with the plumbing reader
+(`packages/harness-runtime/lib/ledger-plumbing-reader.js`), not the JavaScript
+change store: it answers the same `get`, `entries`, `list`, `records`, `exists`
+and `tree`, and the two writes made while no ledger owner runs (relocation and
+reboot recovery) as `set` plus one compare-and-swap `commit`
+(`ledger-plumbing-reader.test.js` compares it with `openChangeStore` on the
+aged-profile corpus, on a ledger `devryan-ledger` wrote and on planted shapes).
+In-runtime lease recovery runs
 only after launch. `native-bundle-lease-recovery.js` therefore settles the
 selected bundle's abandoned control leases first, inside the bootstrap lock and
 before setup-source removal and the startup upgrade
 (`recoverSelectedBundleLeasesAtStartup`, called from `native-default-bundle.js`).
+Its store is the session mutation host (`createSessionMutationHost`, the
+`devryan-ledger` process; since plan package X2w it constructs no JavaScript
+ledger), drained and then closed whatever the outcome, before the final
+inventory: the decisions and their order are the same.
 It qualifies never-spawned control leases (`preparation: 'none'`) whose view
 lies inside their own ledger's `views/`. Orphan process leases additionally
 require a verified source launcher, a released native execution-owner lock and
@@ -1333,8 +1345,7 @@ never started: the supervisor creates its receipt exclusively before it forks,
 the confined command cannot write beside its view, and no owner of the bundle is
 alive to launch a late supervisor. An existing but empty or invalid receipt
 means the command may have run and stays held. It refuses while a live process
-owns the bundle (`assertNoLiveOwner`), refuses pending materialization, and is
-skipped on Windows. It cancels and cleans through the existing
+owns the bundle (`assertNoLiveOwner`), refuses pending materialization. It cancels and cleans through the existing
 `recoverExecutionLeases` and logs the `bundle_lease_recovery` startup phase only
 when it has work. It never throws; anything left unsettled still fails the
 strict gate. Its log line lists every distinct failure and names system errors
@@ -1514,9 +1525,7 @@ disk, including files a concurrent writer has published, rather than a ledger
 snapshot, exactly like native `read`/`glob`/`grep`.
 Its macOS profile denies network operations, including localhost POST/push;
 Linux adds a private network namespace. Other execution modes retain their
-existing network policy. The current Windows LPAC policy cannot supply a
-read-only original workspace and isolated network, so Plan shell returns
-`native_plan_confinement_unavailable` before creating its replacement view.
+existing network policy.
 The native runtime's private `readCanonicalPlanSequence` delegates to the
 privileged client; application wiring supplies it only to the Plan source
 owner. It reads at most 2,000 native rows/8 MiB, preserves canonical paging

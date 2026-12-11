@@ -22,11 +22,11 @@ import {captureReviewedSkill} from ${JSON.stringify(path.join(host,'reviewed-ski
 import * as originals from ${JSON.stringify(path.join(repository,'packages/agents-core/src/devryan/index.ts'))};
 `+source;
   replace('let nativeURL, ready = false, handler, map,',`let slimOwner;let servedRead=false;const stages=[];let nativeURL, ready = false, handler, map,`);
-  replace('const runtime = createSessionMutationRuntime(',`const skillRoot=path.join(globals.home,'private-skill');await fs.mkdir(skillRoot);const skillFile=path.join(skillRoot,'SKILL.md'),support=path.join(skillRoot,'support.txt');await fs.writeFile(skillFile,'# Reviewed body');await fs.writeFile(support,'EXACT REVIEWED SUPPORT BYTES\\n');
+  replace('const runtime = withNamedLedger(',`const skillRoot=path.join(globals.home,'private-skill');await fs.mkdir(skillRoot);const skillFile=path.join(skillRoot,'SKILL.md'),support=path.join(skillRoot,'support.txt');await fs.writeFile(skillFile,'# Reviewed body');await fs.writeFile(support,'EXACT REVIEWED SUPPORT BYTES\\n');
 const skill=await captureReviewedSkill({directory:directories[0],skill:{name:'Reviewed',path:skillFile},allowedRoots:[globals.home],parseMarkdown:()=>({body:'# Reviewed body',frontmatter:{}})});
 snapshot.locations[0].skills=[skill];for(const row of snapshot.locations){row.compatibility.slim={mergedConfig:{autoUpdate:false,companion:{enabled:false},backgroundJobs:{orchestratorWake:{enabled:false}},webfetch:{enabled:false}}};}
 const roots=directories.map(directory=>({directory,readRoots:[directory],protectedRoots:[globals.home]}));
-const runtime = createSessionMutationRuntime(`);
+const runtime = withNamedLedger(`);
   replace('const rpc = async (method, input, context) => {',`const rpc = async (method, input, context) => {
  if(method==='native.slim.path'){stages.push('path:'+input.action);try{return await slimOwner.path(input,context);}catch(error){stages.push('path-refused:'+error.code);throw error;}}
  if(method==='native.slim.hook')return slimOwner.hook(input,context);

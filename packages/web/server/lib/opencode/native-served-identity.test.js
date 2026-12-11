@@ -3,13 +3,16 @@ import { spawn } from 'node:child_process';
 import fs from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
-import { createSessionMutationRuntime } from '@devryan/harness-runtime/lib/session-mutations.js';
+import { ledgerHosts } from '@devryan/harness-runtime/test/ledger-hosts.js';
 import { git } from '@devryan/harness-runtime/lib/session-changes-git.js';
 import { EXECUTION_VIEW_ENV, executionViewMarker } from '@devryan/harness-runtime/lib/session-execution.js';
 import { browserOpenTargets, createServedIdentity, loopbackPorts, previewStaleMessage, publicServedIdentity, servedFreshness } from './native-served-identity.js';
 
+// The product's ledger: the session mutation host and its devryan-ledger process, closed after each test.
+const ledgers = ledgerHosts();
+
 const cleanups = [];
-afterEach(async () => { for (const cleanup of cleanups.splice(0).reverse()) await cleanup(); });
+afterEach(async () => { for (const cleanup of cleanups.splice(0).reverse()) await cleanup(); await ledgers.close(); });
 
 describe('loopback addresses a call names', () => {
   it('finds loopback URLs and host:port pairs, with default ports, and nothing else', () => {
@@ -112,7 +115,7 @@ describe.skipIf(process.platform !== 'darwin')('a server started in an earlier c
     await fs.writeFile(path.join(directory, 'fixture.txt'), 'before');
     await git(directory, ['add', 'fixture.txt']);
     await git(directory, ['-c', 'user.name=Fixture', '-c', 'user.email=fixture@example.invalid', 'commit', '-qm', 'fixture']);
-    const runtime = createSessionMutationRuntime({ directory: path.join(root, 'private') });
+    const runtime = ledgers.create({ directory: path.join(root, 'private') });
     cleanups.push(() => runtime.drain());
     const begin = (sessionID, callID) => runtime.begin({ directory, sessionID, userMessageID: `msg_${callID}`, messageID: `msg_${callID}_assistant`, callID });
     const finish = async (lease) => {

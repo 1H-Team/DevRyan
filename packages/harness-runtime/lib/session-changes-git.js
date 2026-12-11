@@ -4,18 +4,6 @@ import { Readable } from 'node:stream';
 import { pipeline } from 'node:stream/promises';
 import fs from 'node:fs/promises';
 
-const ownedRunners=new WeakMap();
-/** Constructor-only runner for an immutable executable inside an already owned
- * offline job. Requests never supply this handle or its executable/environment. */
-export function createOwnedGitRunner({binary,environment,argumentsPrefix=[],assertAllowed}){
- const handle=Object.freeze({});ownedRunners.set(handle,{binary,environment:Object.freeze({...environment}),argumentsPrefix:[...argumentsPrefix],assertAllowed});
- return Object.freeze({
-  git:(cwd,args,options)=>git(cwd,args,{...options,ownedRunner:handle}),
-  gitTokens:(cwd,args,options)=>gitTokens(cwd,args,{...options,ownedRunner:handle}),
-  gitRecords:(cwd,args,rows)=>gitRecords(cwd,args,rows,{ownedRunner:handle}),
- });
-}
-
 export const changeError = (code, status = 409) => Object.assign(new Error(code), { code, status });
 // The failed Git subcommand and failure class of an error, for diagnostics.
 export const gitFailure = (cause) => ({ ...(typeof cause?.command === 'string' ? { command: cause.command } : {}),
@@ -45,13 +33,10 @@ const failureClass = ({ timedOut, diskFull, notRepository, stderr, code, signal 
   : diskFull ? 'no_space' : notRepository ? 'not_git' : LOCK_FAILURE.test(stderr) ? 'lock'
     : CORRUPT_FAILURE.test(stderr) ? 'corrupt' : signal ? 'signal'
       : Number.isSafeInteger(code) && code >= 0 && code < 256 ? `exit_${code}` : 'exit_unknown';
-const start = (cwd, args, { env, input, timeoutMs = 30_000, stdout = 'pipe', acceptExitCodes = [],ownedRunner } = {}) => {
+const start = (cwd, args, { env, input, timeoutMs = 30_000, stdout = 'pipe', acceptExitCodes = [] } = {}) => {
   const signal = executionSignal();
   signal?.throwIfAborted();
-  const owned=ownedRunner?ownedRunners.get(ownedRunner):undefined;
-  if(ownedRunner&&!owned)throw changeError('owned_git_runner_invalid',503);
-  owned?.assertAllowed?.(cwd,args,{env});
-  const child = spawn(owned?.binary??'git', [...(owned?.argumentsPrefix??[]),...args], { cwd, env: gitEnvironment(owned?.environment??process.env, env),
+  const child = spawn('git', args, { cwd, env: gitEnvironment(process.env, env),
     stdio: ['pipe', stdout, 'pipe'] });
   const abort = () => child.kill('SIGKILL');
   signal?.addEventListener('abort', abort, { once: true });
@@ -73,7 +58,7 @@ const start = (cwd, args, { env, input, timeoutMs = 30_000, stdout = 'pipe', acc
     child.on('error', reject);
     child.on('close', (code, exitSignal) => {
       // Which command failed and how, as bounded identifiers only.
-      const failed = (errorCode, status) => Object.assign(changeError(errorCode, status), { command: gitCommand(owned ? [...owned.argumentsPrefix, ...args] : args),
+      const failed = (errorCode, status) => Object.assign(changeError(errorCode, status), { command: gitCommand(args),
         failure: failureClass({ timedOut, diskFull, notRepository, stderr: `${stderrHead}\n${stderrTail}`, code, signal: exitSignal }) });
       if (signal?.aborted) reject(signal.reason);
       else if (timedOut) reject(failed('capture_timeout', 503));

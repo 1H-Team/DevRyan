@@ -6,7 +6,7 @@ import { randomUUID, createHash } from 'node:crypto';
 import { git } from '../../../../../harness-runtime/lib/session-changes-git.js';
 import { openChangeStore, changeKey } from '../../../../../harness-runtime/lib/session-changes-store.js';
 import { isRebootRecoveredLease, rebootRecoveryHash } from '../../../../../harness-runtime/lib/session-reboot-recovery.js';
-import { createSessionMutationRuntime } from '../../../../../harness-runtime/lib/session-mutations.js';
+import { ledgerHosts } from '../../../../../harness-runtime/test/ledger-hosts.js';
 import { withCrossProcessFileLock } from '../../../../../harness-runtime/lib/atomic-file.js';
 import { beginNativeBundleRebootRecovery, finishNativeBundleRebootRecoveryAtStartup } from './native-bundle-reboot-recovery.js';
 import { assertSelectedBundleLeasesSettled, readBundleLeaseInventory, recoverAbandonedControlLeases } from './native-bundle-lease-recovery.js';
@@ -14,9 +14,12 @@ import { execFile } from 'node:child_process';
 import { promisify } from 'node:util';
 import { inspectBundleHarness } from './bundle-harness-integrity.js';
 
+// The product's ledger: the session mutation host and its devryan-ledger process, closed after each test.
+const ledgers = ledgerHosts();
+
 const roots = [], oldBoot = '10000000-0000-4000-8000-000000000001', newBoot = '20000000-0000-4000-8000-000000000002';
 const hash = bytes => createHash('sha256').update(bytes).digest('hex');
-afterEach(async () => { await Promise.all(roots.splice(0).map(root => fs.rm(root, { recursive: true, force: true }))); });
+afterEach(async () => { await ledgers.close(); await Promise.all(roots.splice(0).map(root => fs.rm(root, { recursive: true, force: true }))); });
 
 async function fixture() {
   const root = await fs.realpath(await fs.mkdtemp(path.join(os.tmpdir(), 'devryan-reboot-recovery-'))); roots.push(root);
@@ -112,6 +115,19 @@ test('invalid receipts are never reboot proof; genuine receipts use ordinary rec
   expect(calls).toEqual([f.lease]);
 });
 
+test('the recovery store is drained, then closed, also when a recovery call fails', async () => {
+  // The default store is the session mutation host: its ledger process ends with the recovery.
+  const f = await fixture(), receiptFile = path.join(path.dirname(f.lease.viewDirectory), 'termination.json');
+  await fs.writeFile(receiptFile, JSON.stringify({ terminated: true, confined: true, cancelled: true, exitCode: 137 }), { mode: 0o600 });
+  const order = [];
+  const runtime = { activeLeases: async () => [f.lease], pendingCleanup: async () => [],
+    cancelLease: async () => { order.push('cancelLease'); throw Object.assign(Error('fixture'), { code: 'fixture_cancel_failed' }); },
+    drain: async () => { order.push('drain'); }, close: async () => { order.push('close'); } };
+  expect(await recoverAbandonedControlLeases({ ...f.options, launch: f.launch, createRuntime: () => runtime }))
+    .toEqual({ status: 'failed', code: 'fixture_cancel_failed' });
+  expect(order).toEqual(['cancelLease', 'drain', 'close']);
+});
+
 test('a relocated old recovery does not prevent a later independent fence', async () => {
   const f = await fixture(); await beginNativeBundleRebootRecovery(f.options); await f.finish();
   const db = await f.open(), old = await db.get(f.key);
@@ -128,7 +144,7 @@ test('a genuine reserved/prepared/claimed process retains its pin and supports c
   const f = await fixture(), initial = await f.open(); initial.remove(f.key); await initial.commit();
   const project = f.lease.directory; await git(project, ['init', '--quiet']); await fs.writeFile(path.join(project, 'input.txt'), 'project unchanged');
   const storage = path.join(f.launch.webDataDirectory, 'harness', 'session-mutations');
-  const runtime = createSessionMutationRuntime({ directory: storage });
+  const runtime = ledgers.create({ directory: storage });
   const reserved = await runtime.reserve({ directory: project, sessionID: 'real-session', userMessageID: 'real-user', messageID: 'real-message',
     callID: 'real-call', ownerID: randomUUID() });
   const prepared = await runtime.prepare(reserved);
@@ -225,7 +241,7 @@ test('cold recovery cancels an aged receiptless process lease as never started; 
   const project = f.lease.directory; await git(project, ['init', '--quiet']); await fs.writeFile(path.join(project, 'input.txt'), 'project unchanged');
   const storage = path.join(f.launch.webDataDirectory, 'harness', 'session-mutations');
   const seed = async (callID) => {
-    const runtime = createSessionMutationRuntime({ directory: storage });
+    const runtime = ledgers.create({ directory: storage });
     const reserved = await runtime.reserve({ directory: project, sessionID: 'real-session', userMessageID: 'real-user', messageID: 'real-message', callID, ownerID: randomUUID() });
     const lease = await runtime.claimLease({ directory: project, token: (await runtime.prepare(reserved)).token, kind: 'process' });
     await runtime.drain(); return { lease, key: `leases/${changeKey(lease.token)}.json` };

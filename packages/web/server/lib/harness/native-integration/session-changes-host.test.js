@@ -5,9 +5,12 @@ import path from 'node:path';
 import { execFileSync } from 'node:child_process';
 import { createSessionChangeHost } from '../../../../../harness-runtime/lib/session-changes-host.js';
 import { withCrossProcessFileLock } from '../../../../../harness-runtime/lib/atomic-file.js';
-import { createSessionMutationRuntime } from '../../../../../harness-runtime/lib/session-mutations.js';
+import { ledgerHosts } from '../../../../../harness-runtime/test/ledger-hosts.js';
 import { changeKey, openChangeStore } from '../../../../../harness-runtime/lib/session-changes-store.js';
 import { createNativeConsumerFixture } from '../../opencode/test-native-consumer-client.js';
+
+// The product's ledger: the session mutation host and its devryan-ledger process, closed after each test.
+const ledgers = ledgerHosts();
 
 const createFixtureHost = options => createSessionChangeHost({ ...options, openCodeClient: options.openCodeClient ?? createNativeConsumerFixture({ readFixture: options.fetchImpl }) });
 
@@ -34,7 +37,7 @@ beforeEach(async () => {
     },
   });
 });
-afterEach(async () => { await host.drain(); await fs.rm(base, { recursive: true, force: true }); }, 30_000);
+afterEach(async () => { await ledgers.close(); await host.drain(); await fs.rm(base, { recursive: true, force: true }); }, 30_000);
 const endpoint = (action = '') => `/api/devryan/session/ses_a/changes${action}?directory=${encodeURIComponent(directory)}`;
 const tool = (callID) => ({ info: { id: `msg_${callID}`, parentID: 'user_1', role: 'assistant', time: { created: 2 } },
   parts: [{ id: `part_${callID}`, type: 'tool', callID, tool: 'bash', state: { status: 'completed' } }] });
@@ -68,7 +71,7 @@ test('missing hooks cannot report complete coverage after a successful prompt re
 });
 
 test('plan reads require a durable call-bound reviewed effect', async () => {
-  const mutations = createSessionMutationRuntime({ directory: path.join(base, 'mutations') });
+  const mutations = ledgers.create({ directory: path.join(base, 'mutations') });
   const record = tool('plan_one'); record.parts[0].tool = 'devryan_plan_read'; messages.push(record);
   const owned = hostWithOutcomes(input => mutations.executionOutcomes(input));
   expect((await owned.handleRequest('GET', endpoint())).body).toMatchObject({ coverage: 'partial', reasons: ['missing_capture'] });
@@ -132,11 +135,11 @@ const hostWithOutcomes = executionOutcomes => createFixtureHost({ dataDirectory:
 
 test('exact durable no-start outcomes repair denied writer coverage and survive reopening', async () => {
   const storage = path.join(base, 'mutations');
-  let mutations = createSessionMutationRuntime({ directory: storage });
+  let mutations = ledgers.create({ directory: storage });
   const denied = tool('denied'); denied.parts[0].tool = 'write'; denied.parts[0].state.status = 'error';
   messages.push(denied);
   await mutations.cancelUnstartedCall({ directory, sessionID: 'ses_a', messageID: denied.info.id, callID: 'denied', requireAbsent: true });
-  mutations = createSessionMutationRuntime({ directory: storage });
+  mutations = ledgers.create({ directory: storage });
   const owned = hostWithOutcomes(input => mutations.executionOutcomes(input));
   const first = await owned.handleRequest('GET', endpoint());
   expect(first.body).toMatchObject({ coverage: 'complete', reasons: [], fileCount: 0 });
@@ -146,7 +149,7 @@ test('exact durable no-start outcomes repair denied writer coverage and survive 
 });
 
 test('error text, absent outcomes, mismatched durable identity and nonterminal calls cannot repair coverage', async () => {
-  const mutations = createSessionMutationRuntime({ directory: path.join(base, 'mutations') });
+  const mutations = ledgers.create({ directory: path.join(base, 'mutations') });
   for (const [callID, status] of [['unknown', 'error'], ['mismatch', 'error'], ['unfinished', 'running'], ['successful', 'completed']]) {
     const record = tool(callID); record.parts[0].tool = 'write'; record.parts[0].state.status = status;
     record.parts[0].state.error = 'native_plan_write_denied'; messages.push(record);
@@ -457,7 +460,7 @@ test('cached display summaries stay responsive for one and three clients while r
   let reconciliations = 0, historyReads = 0, proofs = 0, outcomeCalls = 0, observerThrows = 0;
   const lockTimings = [];
   const mutationStorage = path.join(base, 'display-mutations');
-  const mutations = createSessionMutationRuntime({ directory: mutationStorage, onLockTiming: timing => lockTimings.push(timing) });
+  const mutations = ledgers.create({ directory: mutationStorage, onLockTiming: timing => lockTimings.push(timing) });
   await mutations.activeLeases({ directory });
   const historicalReads = sessionID => Array.from({ length: 32 }, (_, i) => {
     const record = tool(`read_${sessionID}_${i}`); record.parts[0].tool = 'read'; return record;

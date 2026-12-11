@@ -17,7 +17,7 @@ import { Global } from '@opencode/util/global';
 import path from 'node:path';
 import os from 'node:os';
 import fs from 'node:fs/promises';
-import { createSessionMutationRuntime } from '../../packages/harness-runtime/lib/session-mutations.js';
+import { createSessionMutationHost } from '../../packages/harness-runtime/lib/session-mutation-host.js';
 import type { SessionMutationRuntime } from '../../packages/harness-runtime/lib/session-mutations.js';
 import { createRemoteNativeAdmissionBridge } from '../../packages/web/server/lib/opencode/runtime-host/native-admission-bridge.js';
 import { createAdmissionGates, createChildThroughSession, observeDeferredNativeWake, observeOwnedShellNotification, observeOwnedPrimaryInput } from '../../packages/web/server/lib/opencode/runtime-host/admission-gates.js';
@@ -238,7 +238,8 @@ test('permission-filtered registered Plan writers reach the original negative ad
   const request = { ...invocation, call: { ...invocation.call, name: 'write' } };
   const storage = await fs.realpath(await fs.mkdtemp(path.join(os.tmpdir(),'devryan-plan-denial-types-')));
   const state = () => ({ held: false, revision: 0, reverting: false, holds: [] });
-  const runtime: SessionMutationRuntime = { ...createSessionMutationRuntime({directory:storage}),
+  const ledger = createSessionMutationHost({directory:storage});
+  const runtime: SessionMutationRuntime = { ...ledger,
     registerNativeSession: async () => state(), nativeAdmissionState: async () => state(),
     cancelUnstartedCall: async (input: unknown) => { cancelled.push(input); } };
   const owner = createNativeAdmissionOwner({ runtime, directory: child.directory, ownerID: 'fixture',
@@ -268,7 +269,7 @@ test('permission-filtered registered Plan writers reach the original negative ad
       yield* Effect.exit(snapshot.execute({ ...request, call: { ...request.call, name: 'unknown' } }));
       expect(cancelled).toHaveLength(1); expect(f.dispatched).toEqual([]);
     }).pipe(Effect.provide(f.layer))));
-  } finally { owner.dispose();await runtime.drain();await fs.rm(storage,{recursive:true,force:true}); }
+  } finally { owner.dispose();await runtime.drain();await ledger.close();await fs.rm(storage,{recursive:true,force:true}); }
 });
 
 test('the mandatory native Tool override beats competing replacement and gates final post-hook input without Code Mode', async () => {

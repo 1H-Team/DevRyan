@@ -1356,7 +1356,9 @@ test('Node helper independently validates pinned VCS info flags before launching
 });
 
 test('real ledger preserves a committed publication across interrupted materialization and restart', async () => {
-  const { createSessionMutationRuntime: createActualRuntime } = await vi.importActual('@devryan/harness-runtime/lib/session-mutations.js');
+  // The product's ledger: hosts on their own devryan-ledger processes, closed in `finally`.
+  const { ledgerHosts } = await vi.importActual('@devryan/harness-runtime/test/ledger-hosts.js');
+  const ledgers = ledgerHosts(), createActualRuntime = (options) => ledgers.create(options);
   const root = await fs.realpath(await fs.mkdtemp(path.join(os.tmpdir(), 'devryan-publication-recovery-')));
   const project = path.join(root, 'project'), home = path.join(root, 'home'), temporary = path.join(root, 'tmp'), storage = path.join(root, 'ledger');
   await Promise.all([fs.mkdir(project), fs.mkdir(home), fs.mkdir(temporary)]);
@@ -1385,6 +1387,7 @@ test('real ledger preserves a committed publication across interrupted materiali
     await expect(reopened.cancelLease({ directory: project, token: lease.token })).rejects.toMatchObject({ code: 'execution_already_published' });
   } finally {
     await Promise.allSettled([runtime.drain(), reopened?.drain()]);
+    await ledgers.close();
     await fs.rm(root, { recursive: true, force: true });
   }
 }, 60_000); // Real Git publication and restart, not a unit-test latency bound.
@@ -1839,7 +1842,7 @@ test('a finish refused after the tool permit retired cancels and cleans the exac
 });
 
 test.each([
-  ['another token', f => ({ token: 'control_other' })], ['a published lease', () => ({ state: 'published' })],
+  ['another token', _f => ({ token: 'control_other' })], ['a published lease', () => ({ state: 'published' })],
   ['a process lease', () => ({ executionKind: 'process', preparation: undefined })],
   ['another message', f => ({ scope: { ...f.lease.scope, messageID: 'msg_other' } })],
 ])('a failed finish leaves %s untouched', async (_label, change) => {
@@ -1858,17 +1861,6 @@ test('a failed settlement never replaces the finish failure', async () => {
   mocks.runtime.cancelLease.mockRejectedValue(Object.assign(Error('locked'), { code: 'LOCK_TIMEOUT' }));
   await expect(f.host.nativeManagedControl({ action: 'finish', invocation: f.invocation, token: f.lease.token }))
     .rejects.toMatchObject({ code: 'native_permit_invalid' });
-});
-
-test('read-only execution receives only the host-owned Windows storage authority', async () => {
-  const native = await import('@devryan/harness-runtime/lib/session-execution.js');
-  const windowsOwner = { ensureDirectory: vi.fn(), createDirectory: vi.fn() };
-  const callerOwner = { ensureDirectory: vi.fn() };
-  native.startReadOnlySessionExecution.mockResolvedValue({ child: {}, result: Promise.resolve({ confined: true }) });
-  const { host } = fixture({ windowsOwner });
-  await host.startReadOnly({ command: '/fixture/command', windowsOwner: callerOwner });
-  expect(native.startReadOnlySessionExecution).toHaveBeenCalledWith(expect.objectContaining({ windowsOwner }));
-  expect(mocks.runtimeOptions.windowsOwner).toBe(windowsOwner);
 });
 
 test.each(['limited', 'unconfined', 'unterminated', 'user-abort', 'overflow'])('native bounded grep %s preserves complete records and authoritative termination', async outcome => {

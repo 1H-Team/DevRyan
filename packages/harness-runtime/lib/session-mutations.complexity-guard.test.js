@@ -2,7 +2,7 @@ import { afterEach, describe, expect } from 'bun:test';
 import fs from 'node:fs/promises';
 import path from 'node:path';
 import { cleanupRoots, fixture, test, withEnv } from '../test/session-mutations-fixture.js';
-import { openChangeStore, changeKey } from './session-changes-store.js';
+import { changeKey, readLedgerStore } from '../test/ledger-store-reader.js';
 
 afterEach(cleanupRoots);
 
@@ -20,7 +20,7 @@ const edit = async (f, sessionID, messageID, after) => {
 };
 const document = async (f) => {
   const root = path.join(f.storage, changeKey(await fs.realpath(f.directory)));
-  const db = await openChangeStore(root, path.join(root, 'git'));
+  const db = await readLedgerStore(root);
   for await (const { value } of db.entries('files')) {
     if (value.published?.path !== FILE) continue;
     const revisions = [];

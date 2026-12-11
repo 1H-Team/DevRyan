@@ -26,7 +26,9 @@ export function createEventDraft(current: State, payload: Event, ownedParts?: St
       draft.session_status = { ...current.session_status }
       break
     case "todo.updated": draft.todo = { ...current.todo }; break
-    case "message.updated": draft.message = { ...current.message }; break
+    // Completing an assistant message normalizes its stored parts into `part`
+    // (event-reducer.ts), so the map is copied, never written in place.
+    case "message.updated":
     case "message.removed":
     case "message.part.updated":
       draft.message = { ...current.message }
@@ -43,6 +45,7 @@ export function createEventDraft(current: State, payload: Event, ownedParts?: St
   }
   if (draft.part !== current.part || ownedParts === current.part) {
     const messageID = payload.type === 'message.part.updated' ? payload.properties.part.messageID
+      : payload.type === 'message.updated' ? payload.properties.info.id
       : payload.type === 'message.part.delta' || payload.type === 'message.part.removed' || payload.type === 'message.removed'
         ? payload.properties.messageID : undefined;
     if (messageID) hintPartChange(draft.part, current.part, messageID);

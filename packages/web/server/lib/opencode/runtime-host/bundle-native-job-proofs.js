@@ -13,8 +13,7 @@ export const bundleNativeJobProofShardFiles = webDataDirectory => MANAGED_NATIVE
 }));
 
 /**
- * Reads every proof shard through the caller's bounded document reader (which
- * carries the Windows owner). Each shard decodes whole with the core codec; a
+ * Reads every proof shard through the caller's bounded document reader. Each shard decodes whole with the core codec; a
  * malformed or invalid shard refuses, an absent one is empty. The scheduler
  * resolves a task held by both stores to the main ledger, so callers skip a
  * proof whose task the ledger still lists.

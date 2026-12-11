@@ -66,8 +66,8 @@ export function projectNativeSetupSettings(value){
 export async function seedNativeSetup(input){
  try{return await seed(input);}catch(error){throw coded(error);}
 }
-async function seed({source,target,environment={},captureLogicalSetup,windowsOwner}){
- const operations=nativeBundleFileOperations({windowsOwner});
+async function seed({source,target,environment={},captureLogicalSetup}){
+ const operations=nativeBundleFileOperations();
  const marker=path.join(target.webDataDirectory,'native-setup-seed.json');
  let total=0,visited=0,pinned=24,exhausted=false,skippedCount=0;const files=[],skippedRows=[],reasons={};
  const skip=(relative,reason,detail={})=>{skippedCount++;reasons[reason]=(reasons[reason]??0)+1;if(skippedRows.length<MAX_REPORTED)skippedRows.push({relativePath:sanitize(relative),reason,...detail});};
@@ -103,12 +103,10 @@ async function seed({source,target,environment={},captureLogicalSetup,windowsOwn
  };
  // Destination reads: anything unreadable or oversized cannot be the pinned bytes.
  const readTarget=async(file,root,code,limit=MAX_FILE_BYTES)=>{
-  if(!operations.windows)return read(file,root,limit).catch(error=>{if(error.code==='native_setup_source_skipped')throw fail(code);throw error;});
-  try{const value=await windowsOwner.read(file);if(value.bytes.length>limit)throw fail(code);return value.bytes;}
-  catch(error){if(error.code==='ENOENT')return undefined;throw error;}
+  return read(file,root,limit).catch(error=>{if(error.code==='native_setup_source_skipped')throw fail(code);throw error;});
  };
  const roots=[target.webDataDirectory,target.webConfigDirectory,target.opencodeConfigDirectory,target.global.home].map(value=>path.resolve(value));
- for(const root of roots){await operations.ensureDirectory(root);if(operations.windows)continue;const stat=await fs.lstat(root);
+ for(const root of roots){await operations.ensureDirectory(root);const stat=await fs.lstat(root);
   if(!stat.isDirectory()||stat.isSymbolicLink()||await fs.realpath(root)!==root||typeof process.getuid==='function'&&stat.uid!==process.getuid())throw fail('native_setup_target_invalid');
   await fs.chmod(root,0o700);
  }
@@ -138,7 +136,7 @@ async function seed({source,target,environment={},captureLogicalSetup,windowsOwn
   const existing=await readTarget(file,root,'native_setup_seed_changed');
   if(existing!==undefined){if(hash(existing)!==hash(bytes))throw fail('native_setup_seed_changed');}
   else await operations.writeFresh(file,bytes);
-  if(!operations.windows)await fs.chmod(file,0o600);files.push(row);total+=bytes.length;pinned+=size;
+  await fs.chmod(file,0o600);files.push(row);total+=bytes.length;pinned+=size;
  };
  const uid=typeof process.getuid==='function'?process.getuid():undefined,owned=stat=>uid===undefined||stat.uid===uid;
  // A source root (stow-managed ~/.config/opencode, ~/.agents, ...) is canonicalized once:
@@ -317,7 +315,7 @@ async function seed({source,target,environment={},captureLogicalSetup,windowsOwn
   }
  }
  for(const relative of ['.agents/skills','.opencode/skill','.opencode/skills'])await copy(source.home,relative,path.join(target.global.home,relative));
- const saved={schema:1,files};await saveBundleJSON(marker,saved,{windowsOwner});
+ const saved={schema:1,files};await saveBundleJSON(marker,saved);
  if(skippedCount)console.warn(`[native-setup] seed skipped ${skippedCount} setup entries (${Object.entries(reasons).map(([reason,count])=>reason+'='+count).join(', ')}): `
   +skippedRows.slice(0,5).map(row=>row.relativePath).join(', ')+(skippedCount>5?', ...':''));
  return {...saved,skipped:skippedRows,skippedCount};

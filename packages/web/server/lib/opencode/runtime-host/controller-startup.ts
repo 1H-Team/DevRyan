@@ -137,7 +137,6 @@ export async function startNativeController(boot:NativeProcessBoot,identity:{cor
   }):undefined;
   if(slim)executeOwned=slim.executeOwned;
   const providerOrigin=origins.find(row=>row.id==='devryan.provider-compat');
-  let setupCredentialSeed:import('./native-process-protocol.js').NativeSetupCredentialAck|undefined;
   // Shared by the owned MCP service (in-flight calls) and the Form gate.
   const mcpElicitationCalls=createMcpElicitationCalls();
   const integrations=boot.configurationSnapshot?createControllerIntegrations({controllerInstanceID:boot.instanceID,mcpElicitationCalls,
@@ -149,7 +148,7 @@ export async function startNativeController(boot:NativeProcessBoot,identity:{cor
     reviewedConfigurationOrigins:new Map([...nativePlugins].filter(([id])=>['opencode.config.mcp','opencode.mcp.codemode.defaults','opencode.provider.opencode','opencode.config.policy'].includes(id))),
     isBound:()=>bound,isExecutionReady:()=>executionReady,executeOwnedFallback:executeOwned,
     authorizeMcpCall:(invocation,_binding,action)=>routing.withControl(invocation,action),
-    bootstrapCredentials:()=>bootstrapNativeSetupCredentials({seedPath:path.join(boot.globals.config,'native-setup-credentials.json'),expected:boot.setupCredentialSeed}).pipe(Effect.tap(result=>Effect.sync(()=>{if('sha256' in result)setupCredentialSeed={status:result.status,count:result.count,sha256:result.sha256};})),Effect.asVoid),
+    bootstrapCredentials:()=>bootstrapNativeSetupCredentials({seedPath:path.join(boot.globals.config,'native-setup-credentials.json')}).pipe(Effect.asVoid),
     authorizeCursorKey:input=>Effect.promise(()=>rpc('native.cursor.key.assert',input)).pipe(Effect.asVoid),
     authorizeCursorReadOnlyKey:input=>Effect.promise(()=>rpc('native.cursor.readonly.key.assert',input)).pipe(Effect.asVoid),
   }):undefined;
@@ -271,5 +270,5 @@ export async function startNativeController(boot:NativeProcessBoot,identity:{cor
       case 'cancel-recovered-input-owned':return runWithRequestPermit(new Headers({'x-devryan-native-permit':JSON.stringify(input.permit)}),()=>host.cancelRecoveredInputOwned(input));
     }
   };
-  return {...host,...(process.platform==='win32'?{setupCredentialSeed}:{}),close,command,closeStartup:()=>{executionReady=false;host.closeStartup();}};
+  return {...host,close,command,closeStartup:()=>{executionReady=false;host.closeStartup();}};
 }

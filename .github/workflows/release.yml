@@ -174,6 +174,20 @@ jobs:
         env:
           DEVRYAN_SKIP_INSTALL_PREPARE: '1'
         run: bun install --frozen-lockfile --cpu '*' --os darwin
+      # The product host runs the ledger in devryan-ledger, with no fallback
+      # (plan package X2b): its release build and provenance, written to
+      # packages/harness-runtime/lib/native/ where electron-builder packs them
+      # unpacked; the afterPack hook signs it and rewrites its provenance, and
+      # the packaged-app check requires both files.
+      - name: Build devryan-ledger
+        if: ${{ env.REUSE_RUN_ID == '' }}
+        run: |
+          # The download fails now and then on a hosted runner: three tries.
+          install_rust() {
+            rustup toolchain install 1.99.1 --profile minimal --component rustfmt,clippy --target wasm32-unknown-unknown
+          }
+          install_rust || { sleep 20; install_rust; } || { sleep 60; install_rust; }
+          node scripts/build-ledger-native.mjs --package
       - name: Build and verify native v2 runtime
         if: ${{ env.REUSE_RUN_ID == '' }}
         timeout-minutes: 20

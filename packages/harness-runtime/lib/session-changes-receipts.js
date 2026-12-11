@@ -11,6 +11,7 @@ export const revisionSegmentKey = (id, revision, file, index) =>
   `${revisionSegmentsKey(id, revision)}/${changeKey(file)}/${String(index).padStart(10, '0')}.json`;
 
 const MODES = new Set(['100644', '100755', '120000']);
+const byFile = (left, right) => left.file < right.file ? -1 : left.file > right.file ? 1 : 0;
 const isObjectEntry = (value) => value !== null && typeof value === 'object'
   && /^(?:[a-f0-9]{40}|[a-f0-9]{64})$/.test(value.oid) && MODES.has(value.mode);
 
@@ -128,7 +129,9 @@ export async function storeSessionChangeReceipt(repo, input, existing, canonical
   if (!count && input.source !== 'confined-execution') throw changeError('invalid_change_receipt', 400);
   let before = await makeChangeTree(repo, beforeFiles), after = await makeChangeTree(repo, afterFiles);
   const patchTree = patches.length ? await makeChangeTree(repo, patches.map((entry) => [`${changeKey(entry.file)}.patch`, { oid: entry.patchOID, mode: '100644' }])) : null;
-  patches.sort((left, right) => left.file.localeCompare(right.file));
+  // UTF-16 code units, the same on every machine (decision D25; never the
+  // locale's order, under which distinct names can compare equal).
+  patches.sort(byFile);
   const complete = input.complete !== false;
   const publicationSequence = input.source === 'confined-execution' ? input.publicationSequence ?? existing?.publicationSequence : existing?.publicationSequence;
   if (publicationSequence !== undefined && (!Number.isSafeInteger(publicationSequence) || publicationSequence < 1)) throw changeError('invalid_change_receipt', 400);
@@ -136,7 +139,7 @@ export async function storeSessionChangeReceipt(repo, input, existing, canonical
   if (existing?.evidence === 'exact') {
     const storedPatches = [];
     for await (const { value } of repo.db.entries(receiptPatchesKey(existing.id))) storedPatches.push(value);
-    storedPatches.sort((left, right) => left.file.localeCompare(right.file));
+    storedPatches.sort(byFile);
     // Compare content, including records written before completion was removed
     // from the fingerprint. A stale delivery must never downgrade evidence.
     const oldModesKnown = existing.restoreEvidence === true || existing.restoreVerified === true;

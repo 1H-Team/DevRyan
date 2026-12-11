@@ -1,14 +1,13 @@
-import { afterEach, describe, expect, spyOn } from 'bun:test';
-import { createHash, randomUUID } from 'node:crypto';
+import { afterEach, expect } from 'bun:test';
+import { createHash } from 'node:crypto';
 import fs from 'node:fs/promises';
-import os from 'node:os';
 import path from 'node:path';
 import { git } from './session-changes-git.js';
-import { createSessionMutationRuntime } from './session-mutations.js';
 import { createSessionChangeRuntime } from './session-changes.js';
-import { openChangeStore, changeKey } from './session-changes-store.js';
-import { withExecutionAdmission } from './execution-admission.js';
-import { cleanupRoots, fixture, ledgerState, manyFiles, roots, SMALL_BATCHES, test, withEnv } from '../test/session-mutations-fixture.js';
+import { openChangeStore } from './session-changes-store.js';
+import { changeKey } from '../test/ledger-store-reader.js';
+import { cleanupRoots, createLedger, fixture, test } from '../test/session-mutations-fixture.js';
+import { javascriptLedger } from '../test/javascript-ledger.js';
 
 afterEach(cleanupRoots);
 test('an uncommitted prompt intent preserves existing Redo and cannot authorize execution', async () => {
@@ -193,7 +192,7 @@ test('a committed file proof recovers its exact receipt after materialization in
   const proof = await f.runtime.previewFileRestore(selection), tx = await f.runtime.prepareFileRestore({ ...selection, proof });
   crash = true;
   await expect(f.runtime.settleRevert({ directory: f.directory, transactionID: tx.id, commit: true })).rejects.toThrow('fixture crash');
-  const reopened = createSessionMutationRuntime({ directory: f.storage });
+  const reopened = createLedger({ directory: f.storage });
   const result = await reopened.settleRevert({ directory: f.directory, transactionID: tx.id, commit: true });
   expect(result.files).toEqual([{ path: 'x', status: 'modified' }]); expect(await f.read('x')).toBe('before');
   expect((await reopened.prepareFileRestore({ ...selection, proof })).id).toBe(tx.id);
@@ -281,7 +280,7 @@ test('a cached file restore cannot reuse a new exact denial under the same provi
   const proof=await f.runtime.previewFileRestore(selection);
   const original=await f.runtime.prepareFileRestore({...selection,proof});
   expect((await f.runtime.prepareFileRestore({...selection,proof})).id).toBe(original.id);
-  const reopened=createSessionMutationRuntime({directory:f.storage});
+  const reopened=createLedger({directory:f.storage});
   expect((await reopened.prepareFileRestore({...selection,proof})).id).toBe(original.id);
   const later={...denied,messageID:'later-denial'};await f.runtime.cancelUnstartedCall(later);
   expect((await f.runtime.executionOutcomes({directory:f.directory,sessionID:'a',calls:[later]}))[0].outcome).toBe('never_started');
@@ -331,7 +330,10 @@ test('clean cancelled prelaunch leases without a tombstone have the same no-star
   const redo=await f.runtime.prepareFileRestore({...redoSelection,proof:await f.runtime.previewFileRestore(redoSelection)});await f.runtime.settleRevert({directory:f.directory,transactionID:redo.id,commit:true});expect(await f.read('x')).toBe('after');
 });
 test('guarded negative cancellation rechecks queued authority and leaves no durable proof after revocation',async()=>{
-  const f=await fixture();let revoked=false;
+  // X2c blocker (the host rejects with an equal error, not the guard's own object): the JavaScript ledger, test/javascript-ledger.js.
+  // This pins the inline path only: the product's worker host before X2b also handed back a copy
+  // (267ce650 session-mutation-host.js:148 encoded the guard's error, :132 rejected with decodeWireError's new Error).
+  const f=await fixture({}, { ledger: javascriptLedger });let revoked=false;
   const cause=Object.assign(Error('revoked'),{code:'native_permit_revoked'});
   const input={directory:f.directory,sessionID:'a',messageID:'denied',callID:'denied',requireAbsent:true,
     guard:{admissionRevision:0,assertCurrent:()=>{if(revoked)throw cause;queueMicrotask(()=>{revoked=true;});}}};

@@ -4,9 +4,9 @@
 import { afterEach, expect } from 'bun:test';
 import fs from 'node:fs/promises';
 import path from 'node:path';
-import { changeKey } from './session-changes-store.js';
+import { changeKey } from '../test/ledger-store-reader.js';
 import { withExecutionPreparation } from './execution-admission.js';
-import { cleanupRoots, fixture, manyFiles, test, withEnv } from '../test/session-mutations-fixture.js';
+import { cleanupRoots, fixture, manyFiles, test, withLedgerEnv } from '../test/session-mutations-fixture.js';
 
 afterEach(cleanupRoots);
 
@@ -113,9 +113,12 @@ test('only provably untouched parked files are adopted, never through a planted 
   const first = await prepare(f, 's', 'c1');
   await complete(f, first.lease);
   // With shared standbys off, another session never adopts this session's view.
-  const other = await withEnv({ DEVRYAN_VIEW_SHARED_STANDBY: '0' }, () => prepare(f, 'other', 'c2'));
-  expect(other.steps.view_reused).toBe(0);
-  await complete(f, other.lease);
+  // The lease completes on the ledger that prepared it, which parks its view.
+  await withLedgerEnv(f, { DEVRYAN_VIEW_SHARED_STANDBY: '0' }, async () => {
+    const other = await prepare(f, 'other', 'c2');
+    expect(other.steps.view_reused).toBe(0);
+    await complete(f, other.lease);
+  });
 
   // Tamper with every parked view: a same-size rewrite, a link where a
   // directory was, and a hard link shared with a directory outside.
@@ -155,7 +158,7 @@ test('cancelled leases are never parked, and DEVRYAN_VIEW_REUSE=0 copies every f
   await f.runtime.cleanupLease({ directory: f.directory, token: cancelled.lease.token });
   const next = await prepare(f, 's', 'c2');
   expect(next.steps.view_reused).toBe(0);
-  await withEnv({ DEVRYAN_VIEW_REUSE: '0' }, async () => {
+  await withLedgerEnv(f, { DEVRYAN_VIEW_REUSE: '0' }, async () => {
     await complete(f, next.lease);
     const later = await prepare(f, 's', 'c3');
     expect(later.steps.view_reused).toBe(0);
@@ -183,7 +186,7 @@ test('a prewarmed child view is adopted by its first lease, equals a full copy a
   expect(child.steps.view_reused).toBeGreaterThan(100);
   expect(child.steps.view_copied).toBeLessThan(10);
   // A full copy for reference: shared standbys off, so nothing is adopted.
-  const reference = await withEnv({ DEVRYAN_VIEW_SHARED_STANDBY: '0' }, () => prepare(f, 'other', 'c2'));
+  const reference = await withLedgerEnv(f, { DEVRYAN_VIEW_SHARED_STANDBY: '0' }, () => prepare(f, 'other', 'c2'));
   expect(reference.steps.view_reused).toBe(0);
   expect(await describeTree(child.lease.viewDirectory)).toEqual(await describeTree(reference.lease.viewDirectory));
   expect(await fs.readFile(path.join(child.lease.viewDirectory, 'd3/e3/f3.txt'), 'utf8')).toBe('changed after the prewarm\n');
@@ -200,7 +203,7 @@ test('a first lease waits for its running prewarm instead of copying twice; the 
   expect(await prewarm).toEqual({ prepared: expect.any(Number) });
   expect(child.steps.view_reused).toBeGreaterThan(100);
   await complete(f, child.lease);
-  await withEnv({ DEVRYAN_CHILD_VIEW_PREWARM: '0' }, async () => {
+  await withLedgerEnv(f, { DEVRYAN_CHILD_VIEW_PREWARM: '0' }, async () => {
     expect(await f.runtime.prewarmView({ directory: f.directory, sessionID: 'disabled' })).toEqual({ skipped: 'disabled' });
   });
   await expect(f.runtime.prewarmView({ directory: f.directory, sessionID: '' })).rejects.toMatchObject({ code: 'invalid_capture_identity' });
@@ -214,7 +217,7 @@ test('a session without its own standby adopts another session\'s, and the adopt
   await f.write('d5/e0/f5.txt', 'changed meanwhile\n');
   const child = await prepare(f, 'sibling', 'c2');
   expect(child.steps.view_reused).toBeGreaterThan(100);
-  const reference = await withEnv({ DEVRYAN_VIEW_SHARED_STANDBY: '0' }, () => prepare(f, 'fresh', 'c3'));
+  const reference = await withLedgerEnv(f, { DEVRYAN_VIEW_SHARED_STANDBY: '0' }, () => prepare(f, 'fresh', 'c3'));
   expect(reference.steps.view_reused).toBe(0);
   expect(await describeTree(child.lease.viewDirectory)).toEqual(await describeTree(reference.lease.viewDirectory));
   expect(await fs.readFile(path.join(child.lease.viewDirectory, 'd5/e0/f5.txt'), 'utf8')).toBe('changed meanwhile\n');
@@ -228,7 +231,7 @@ test('a session without its own standby adopts another session\'s, and the adopt
 test('prewarm benchmark compares cold, warm, subsequent and two concurrent isolated leases', async () => {
   const f = await fixture();
   await manyFiles(f, 240);
-  await withEnv({ DEVRYAN_VIEW_SHARED_STANDBY: '0', DEVRYAN_CHILD_VIEW_PREWARM: '1' }, async () => {
+  await withLedgerEnv(f, { DEVRYAN_VIEW_SHARED_STANDBY: '0', DEVRYAN_CHILD_VIEW_PREWARM: '1' }, async () => {
     await complete(f, (await prepare(f, 'parent', 'bench-parent')).lease);
     const measure = async (action) => {
       const started = performance.now();

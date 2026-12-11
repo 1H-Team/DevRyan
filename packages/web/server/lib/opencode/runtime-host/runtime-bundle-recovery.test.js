@@ -65,3 +65,41 @@ test('the actual recovery page preserves finite Electron errors without exposing
     }
   } finally { await runtime.stop(); }
 });
+
+test('behind the edge, recovery listens on the private socket, reports the public port and refuses unsigned requests', async () => {
+  const { createHmac } = await import('node:crypto');
+  const fs = await import('node:fs');
+  const net = await import('node:net');
+  const os = await import('node:os');
+  const path = await import('node:path');
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'dre-recovery-'));
+  const key = Buffer.alloc(32, 7);
+  const ready = vi.fn();
+  const application = createRuntimeBundleRecoveryApplication({ binding });
+  const runtime = await application.startWebUiServer({ attachSignals: false,
+    edge: { dir, key, publicHost: '127.0.0.1', publicPort: 4321, listenHost: '127.0.0.1', ready } });
+  const ask = head => new Promise((resolve, reject) => {
+    const socket = net.createConnection(path.join(dir, 'c.sock'));
+    let text = '';
+    socket.on('data', chunk => { text += chunk; });
+    socket.on('close', () => resolve(text));
+    socket.on('error', reject);
+    socket.end(head);
+  });
+  try {
+    expect(ready).toHaveBeenCalledOnce();
+    expect(runtime.getPort()).toBe(4321);
+    const json = JSON.stringify({ peer: { address: '127.0.0.1', port: 5000, family: 'IPv4' }, local: { address: '127.0.0.1', port: 4321 },
+      listen: { address: '127.0.0.1', port: 4321 }, tls: false, conn: 1, seq: 1 });
+    const mac = createHmac('sha256', key).update(`devryan-edge-facts\n${json}\nGET /api/runtime/bundle`).digest('base64url');
+    const signed = await ask(`GET /api/runtime/bundle HTTP/1.1\r\nHost: localhost:4321\r\nConnection: close\r\nX-DevRyan-Edge-Facts: 1.${Buffer.from(json).toString('base64url')}.${mac}\r\n\r\n`);
+    expect(signed).toMatch(/^HTTP\/1\.1 200 OK\r\n/);
+    expect(await ask('GET /api/runtime/bundle HTTP/1.1\r\nHost: localhost:4321\r\nConnection: close\r\n\r\n')).toMatch(/^HTTP\/1\.1 400 /);
+  } finally {
+    await runtime.stop();
+    fs.rmSync(path.join(dir, 'c.sock'), { force: true });
+    fs.rmdirSync(dir);
+  }
+  await expect(createRuntimeBundleRecoveryApplication({ binding }).startWebUiServer({ attachSignals: false,
+    edge: { dir: os.tmpdir(), key, publicHost: '0.0.0.0', publicPort: 4321, listenHost: '0.0.0.0' } })).rejects.toMatchObject({ code: 'bundle_recovery_loopback_required' });
+});

@@ -1,6 +1,5 @@
-import type {WindowsPrivateFileOwner} from './lib/windows-private-files.js';
-export * from './lib/session-mutations.js';
-export { createSessionMutationHost, sessionMutationWorkerEnabled } from './lib/session-mutation-host.js';
+export type * from './lib/session-mutations.js';
+export { createSessionMutationHost } from './lib/session-mutation-host.js';
 export * from './lib/session-revert-coordinator.js';
 
 export interface HarnessPaths {
@@ -180,8 +179,6 @@ export function withCrossProcessFileLock<T>(
     wait?: (milliseconds: number) => Promise<void>;
     randomToken?: () => string;
     isProcessAlive?: (pid: number) => boolean;
-    /** Constructor-owned, verified Windows SDK helper; never obtained from HTTP. */
-    windowsLauncher?: string;
     signal?: AbortSignal;
     fs?: unknown;
   },
@@ -469,7 +466,6 @@ export interface DiagnosticJournal {
 }
 
 export function createDiagnosticJournal(options: {
-  windowsOwner?:WindowsPrivateFileOwner;
   directory: string;
   sanitizer: DiagnosticSanitizer;
   runtime?: string;
@@ -1054,6 +1050,8 @@ export interface SessionChangeSummary extends SessionChangePage {
     additions: number | null; deletions: number | null; sessions: string[]; reviewMode: 'net' | 'segments'; segmentCount: number }>;
 }
 export function isSessionChangeProofEligible(summary: SessionChangeSummary): boolean;
+/** Whether the session change runtime's `observe` acts on this event (a tool part that reached `completed` or `error`, or `session.deleted`); the host forwards only these. */
+export function sessionChangeObserves(event: unknown): boolean;
 export interface SessionChangeRuntime {
   begin(input: SessionChangeIdentity & { messageID: string; callID: string }): Promise<void>;
   finish(input: SessionChangeIdentity & { callID: string }): Promise<void>;
@@ -1079,6 +1077,7 @@ export interface SessionChangeRuntime {
     reviewMode: 'net' | 'segments'; segmentIndex: number | null; segmentCount: number;
     segment: { sessionID: string; messageID: string; callID: string; source: string } | null;
   }>;
+  /** Undo or Redo through `restoreOwned` (the mutation ledger); a runtime built without it refuses with `mutation_runtime_unsupported`. */
   restore(input: { directory: string; rootSessionID: string; revision: string; redo?: boolean; restoreProof?: { version: 1; digest: string } }): Promise<{ undone: boolean }>;
   previewRestore(input: { directory: string; rootSessionID: string; summary: SessionChangeSummary }): Promise<SessionChangeSummary>;
   deleteSession(sessionID: string): Promise<void>;
@@ -1088,10 +1087,10 @@ export interface SessionChangeRuntime {
 export interface SessionOwnedRestoreRequest { directory: string; sessionID: string; revision: string; redo: boolean;
   calls: Array<{ sessionID: string; messageID: string; callID: string }>;
   proof?: { version: 1; digest: string } }
-export function createSessionChangeRuntime(options: { directory: string; maxBytes?: number; maxOperations?: number;
+export function createSessionChangeRuntime(options: { directory: string;
   previewOwned?: (input: SessionOwnedRestoreRequest) => Promise<{ version: 1; digest: string }>;
   restoreOwned?: (input: SessionOwnedRestoreRequest & { proof: { version: 1; digest: string } }) => Promise<unknown>;
-  maxCaptureBytes?: number; maxRevisions?: number; maintenanceEvery?: number; maintenanceLooseObjects?: number;
+  maxRevisions?: number; maintenanceEvery?: number; maintenanceLooseObjects?: number;
   onDiagnostic?: (event: SessionChangeDiagnostic) => void | Promise<void>;
   onChange?: (scope: { directory: string; sessionID: string }) => void | Promise<void> }): SessionChangeRuntime;
 export interface SessionChangeHost {
@@ -1106,16 +1105,10 @@ export interface SessionChangeHost {
   getReadDiagnostics(): { active: number; queued: number; scopes: number; activeResponses: number; responseBytes: number; peakResponseBytes: number };
   observe(event: unknown, directory?: string | null): Promise<void>;
   drain(): Promise<void>;
-  /** Exact whole-file uncaptured evidence for a conversation tree from `since`; throws when incomplete. */
-  legacyHistory(input: { directory: string; sessionIDs: string[]; since: number }): Promise<Array<{ path: string;
-    current: { mode: string; oid: string } | null; previous: { mode: string; oid: string } | null }>>;
-  legacyBlob(input: { directory: string; oid: string }): Promise<Uint8Array>;
 }
 export function createSessionChangeHost(options: Pick<PrimaryRecoveryHostOptions, 'dataDirectory' | 'publishEvent' | 'openCodeClient' | 'executionOutcomes'> & {
   previewOwned?: (input: SessionOwnedRestoreRequest) => Promise<{ version: 1; digest: string }>;
   restoreOwned?: (input: SessionOwnedRestoreRequest & { proof: { version: 1; digest: string } }) => Promise<unknown>;
-  /** Without the ownership ledger, rejects restoring a conversation the ledger owns. */
-  assertLegacyRestore?: (input: { directory: string; sessionID: string }) => Promise<void>;
   onDiagnostic?: (event: SessionChangeDiagnostic) => void | Promise<void>;
   reconcileExecutionReceipts?: (scope: { directory: string; sessionID: string }) => Promise<{ pending: boolean; reasons: string[] }>;
   /** Call IDs of the session whose confined command is still running (reported as `background_running`). */

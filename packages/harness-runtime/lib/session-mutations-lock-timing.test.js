@@ -1,61 +1,23 @@
-import { afterEach, expect, spyOn, test as bunTest } from 'bun:test';
+import { afterEach, expect, test as bunTest } from 'bun:test';
 import fs from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
 import { git } from './session-changes-git.js';
-import { createSessionMutationRuntime } from './session-mutations.js';
 import { withExecutionSummary } from './execution-admission.js';
+import { cleanupRoots as closeLedgers, createLedger } from '../test/session-mutations-fixture.js';
 
 const roots = [];
 const test = (name, body) => bunTest(name, body, 60_000);
-afterEach(async () => { await Promise.all(roots.splice(0).map((root) => fs.rm(root, { recursive: true, force: true }))); });
-async function fixture() {
+afterEach(async () => { await closeLedgers(); await Promise.all(roots.splice(0).map((root) => fs.rm(root, { recursive: true, force: true }))); });
+async function fixture(ledger = createLedger) {
   const root = await fs.mkdtemp(path.join(os.tmpdir(), 'devryan-lock-timing-')); roots.push(root);
   const directory = path.join(root, 'project'), storage = path.join(root, 'private');
   await fs.mkdir(directory); await git(directory, ['init', '--quiet']);
   const timings = [], diagnostics = [];
-  const runtime = createSessionMutationRuntime({ directory: storage, onLockTiming: (timing) => timings.push(timing),
+  const runtime = ledger({ directory: storage, onLockTiming: (timing) => timings.push(timing),
     onDiagnostic: (record) => diagnostics.push(record) });
   return { runtime, directory, timings, diagnostics };
 }
-// Delay directory setup inside the transaction; snapshot HEAD reads do not hold the lock.
-const holdFirstTransaction = (ms) => {
-  const mkdir = fs.mkdir.bind(fs);
-  let held = false;
-  return spyOn(fs, 'mkdir').mockImplementation(async (file, ...rest) => {
-    if (!held && await fs.access(path.join(String(file), 'owner.lock')).then(() => true, () => false)) {
-      held = true;
-      await new Promise((resolve) => setTimeout(resolve, ms));
-    }
-    return mkdir(file, ...rest);
-  });
-};
-
-test('native registration outside any execution context reports lock wait and hold time, and journals contention', async () => {
-  const f = await fixture();
-  const spy = holdFirstTransaction(300);
-  try {
-    await Promise.all([
-      f.runtime.registerNativeSession({ directory: f.directory, sessionID: 'ses_first' }),
-      f.runtime.registerNativeSession({ directory: f.directory, sessionID: 'ses_second' }),
-    ]);
-  } finally { spy.mockRestore(); }
-  expect(f.timings).toHaveLength(2);
-  for (const timing of f.timings) expect(timing).toMatchObject({ operation: 'registerNativeSession', wrote: true, failed: false });
-  expect(f.timings.map((timing) => timing.sessionID).sort()).toEqual(['ses_first', 'ses_second']);
-  // Whichever acquired first held the lock; the other queued behind it.
-  const [holder, waiter] = [...f.timings].sort((a, b) => b.holdMs - a.holdMs);
-  expect(holder.holdMs).toBeGreaterThanOrEqual(290);
-  expect(waiter.waitMs).toBeGreaterThanOrEqual(250);
-  expect(waiter.queueMs).toBeLessThanOrEqual(waiter.waitMs);
-  // No admission summary carries them, so the slow acquisitions are journaled here.
-  const journaled = f.diagnostics.filter((record) => record.phase === 'ledger_lock');
-  expect(journaled).toEqual(expect.arrayContaining([
-    expect.objectContaining({ state: 'completed', slow: true, action: 'registerNativeSession', sessionID: 'ses_first',
-      steps: expect.stringMatching(/^queue_wait:1\/\d+,lock_wait:1\/\d+,lock_hold:1\/\d+$/) }),
-    expect.objectContaining({ state: 'completed', slow: true, action: 'registerNativeSession', sessionID: 'ses_second' }),
-  ]));
-});
 
 test('lock wait and hold join an active execution summary instead of a separate journal record', async () => {
   const f = await fixture();

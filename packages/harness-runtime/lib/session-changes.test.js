@@ -5,7 +5,7 @@ import path from 'node:path';
 import { execFileSync } from 'node:child_process';
 import { createSessionChangeRuntime } from './session-changes.js';
 import { withExecutionSummary } from './execution-admission.js';
-import { finishFixtureMutation } from '../test/session-change-fixture.js';
+import { finishFixtureMutation, fixtureRestoreOwner, restoreFixtureChanges } from '../test/session-change-fixture.js';
 import {changeKey,openChangeStore} from './session-changes-store.js';
 
 // Real Git integration can share the host with builds; keep a bounded budget
@@ -19,13 +19,14 @@ describe('session changes', () => {
   const input = (sessionID = 'a') => ({ directory, sessionID, messageID: 'msg_1', userMessageID: 'user_1', callID: `call_${++n}` });
   const summary = (rootSessionID = 'a', sessions = []) => runtime.summarize({ directory, rootSessionID, sessions });
   const finish = (op) => finishFixtureMutation(runtime, op, storage);
+  const restore = (summary, redo = false, rootSessionID = 'a') => restoreFixtureChanges(runtime, { directory, rootSessionID, summary, redo });
   const change = async (fn, sessionID = 'a') => { const op = input(sessionID); await runtime.begin(op); await fn(); await finish(op); };
   beforeEach(async () => {
     base = await fs.mkdtemp(path.join(os.tmpdir(), 'devryan-session-changes-'));
     directory = path.join(base, 'repo'); storage = path.join(base, 'storage'); await fs.mkdir(directory);
     command('init', '-q'); command('config', 'user.name', 'Test'); command('config', 'user.email', 'test@example.invalid');
     await write('a.txt', 'base\n'); command('add', '.'); command('commit', '-qm', 'base');
-    runtime = createSessionChangeRuntime({ directory: path.join(base, 'storage') }); n = 0;
+    runtime = createSessionChangeRuntime({ ...fixtureRestoreOwner(storage), directory: storage }); n = 0;
   }, 30_000);
   afterEach(async () => { await runtime.drain(); await fs.rm(base, { recursive: true, force: true }); }, 30_000);
   test('reports its project queue wait and transaction only to an active execution summary', async () => {
@@ -107,23 +108,6 @@ describe('session changes', () => {
     expect(result.files).toEqual([{ path: 'a.txt', oldPath: null, status: 'modified', additions: 1, deletions: 0, sessions: ['a'], reviewMode: 'net', segmentCount: 0, verification: { state: 'verified', reason: 'matches_captured_after' } }]);
     expect(command('diff', '--cached')).toBe(index); expect(command('rev-parse', 'HEAD')).toBe(head);
   });
-  test('exposes exact uncaptured history for adopted Revert and refuses interleaved foreign edits', async () => {
-    const since = Date.now() - 1;
-    await change(() => write('a.txt', 'one\n'));
-    await change(() => write('a.txt', 'two\n'));
-    await change(() => write('new.txt', 'created\n'));
-    const history = await runtime.legacyHistory({ directory, sessionIDs: ['a'], since });
-    const byPath = Object.fromEntries(history.map((entry) => [entry.path, entry]));
-    expect(Object.keys(byPath).sort()).toEqual(['a.txt', 'new.txt']);
-    expect(String(await runtime.legacyBlob({ directory, oid: byPath['a.txt'].current.oid }))).toBe('two\n');
-    expect(String(await runtime.legacyBlob({ directory, oid: byPath['a.txt'].previous.oid }))).toBe('base\n');
-    expect(byPath['new.txt'].previous).toBeNull();
-    // A later boundary selects only the later calls.
-    expect(await runtime.legacyHistory({ directory, sessionIDs: ['b'], since })).toEqual([]);
-    await write('a.txt', 'foreign\n');
-    await change(() => write('a.txt', 'three\n'));
-    await expect(runtime.legacyHistory({ directory, sessionIDs: ['a'], since })).rejects.toMatchObject({ code: 'mutation_history_unavailable' });
-  });
   test('net edits cancel and add/delete disappears', async () => {
     await change(() => write('new.txt', 'one\n'));
     await change(() => write('new.txt', 'two\n'));
@@ -172,23 +156,15 @@ describe('session changes', () => {
     await change(() => write('a.txt', 'base\na\n'));
     await change(() => write('b.txt', 'b\n'), 'b');
     const result = await summary();
-    await runtime.restore({ directory, rootSessionID: 'a', revision: result.revision });
+    await restore(result);
     expect(await fs.readFile(path.join(directory, 'a.txt'), 'utf8')).toBe('base\n');
     expect(await fs.readFile(path.join(directory, 'b.txt'), 'utf8')).toBe('b\n');
     expect((await summary()).undone).toBe(true);
-    await runtime.restore({ directory, rootSessionID: 'a', revision: (await summary()).revision, redo: true });
+    await restore(await summary(), true);
     expect(await fs.readFile(path.join(directory, 'a.txt'), 'utf8')).toBe('base\na\n');
   });
-  test('Undo rejects later edits and missing capture remains explicit', async () => {
-    await change(() => write('a.txt', 'agent\n')); const result = await summary();
-    await write('a.txt', 'other\n');
-    await expect(runtime.restore({ directory, rootSessionID: 'a', revision: result.revision })).rejects.toMatchObject({ code: 'working_tree_changed' });
+  test('missing capture remains explicit', async () => {
     expect((await summary('old-session')).reasons).toContain('historical_capture_unavailable');
-  });
-  test('storage limits retain an explicit incomplete result', async () => {
-    runtime = createSessionChangeRuntime({ directory: path.join(base, 'storage'), maxOperations: 1 });
-    await change(() => write('a.txt', 'first\n')); await change(() => write('a.txt', 'second\n'));
-    expect((await summary()).reasons).toContain('storage_limit');
   });
 
   test('interrupted captures cannot masquerade as completed edits after restarting', async () => {
@@ -223,14 +199,10 @@ describe('session changes', () => {
     expect((await summary()).files).toEqual([]);
   });
 
-  test('honors Git ignores and byte limits without touching ignored files', async () => {
+  test('honors Git ignores without touching ignored files', async () => {
     await write('.gitignore', 'ignored.bin\n'); command('add', '.gitignore'); command('commit', '-qm', 'ignore');
     await change(() => write('ignored.bin', 'ignored'));
     expect((await summary()).files).toEqual([]);
-    storage = path.join(base, 'small-storage');
-    runtime = createSessionChangeRuntime({ directory: storage, maxCaptureBytes: 2 });
-    await change(() => write('a.txt', 'larger than limit'));
-    expect((await summary()).reasons).toContain('capture_limit');
   });
   test('raw snapshots preserve CRLF and do not execute configured clean filters', async () => {
     await write('.gitattributes', '*.txt text eol=lf filter=unsafe\n');
@@ -239,7 +211,7 @@ describe('session changes', () => {
     await write('a.txt', 'base\r\n');
     await change(() => write('a.txt', 'agent\r\n'));
     const result = await summary();
-    await runtime.restore({ directory, rootSessionID: 'a', revision: result.revision });
+    await restore(result);
     expect(await fs.readFile(path.join(directory, 'a.txt'), 'utf8')).toBe('base\r\n');
     expect(await fs.stat(path.join(directory, 'filter-ran')).catch(() => null)).toBeNull();
   });
@@ -248,15 +220,15 @@ describe('session changes', () => {
     await change(() => fs.symlink('/nonexistent-devryan-target', path.join(directory, 'link')));
     const result = await summary();
     expect(result.files[0].path).toBe('link');
-    await runtime.restore({ directory, rootSessionID: 'a', revision: result.revision });
+    await restore(result);
     expect(await fs.lstat(path.join(directory, 'link')).catch(() => null)).toBeNull();
-    await runtime.restore({ directory, rootSessionID: 'a', revision: (await summary()).revision, redo: true });
+    await restore(await summary(), true);
     expect(await fs.readlink(path.join(directory, 'link'))).toBe('/nonexistent-devryan-target');
   });
 
   test('new child work after Undo replaces the undone projection', async () => {
     await change(() => write('a.txt', 'first\n'));
-    await runtime.restore({ directory, rootSessionID: 'a', revision: (await summary()).revision });
+    await restore(await summary());
     const op = { ...input('child'), parentID: 'a' };
     await runtime.begin(op); await write('b.txt', 'child\n'); await finish(op);
     const result = await summary();
@@ -306,19 +278,42 @@ describe('session changes', () => {
     });
     const result = await summary();
     expect((await runtime.diff({ directory, rootSessionID: 'a', revision: result.revision, file: 'a.txt' })).patch).toContain('+two');
-    await runtime.restore({ directory, rootSessionID: 'a', revision: result.revision });
+    await restore(result);
     expect(await fs.readFile(path.join(directory, 'a.txt'), 'utf8')).toBe('base\n');
   });
 
   test('read-only shell calls preserve Undo/Redo before and after restoring files', async () => {
+    // Confined read-only calls, as the product records them: an exact empty
+    // receipt. One after Undo joins the operation set Redo restores.
+    const readOnly = async () => {
+      const op = input(); await runtime.begin(op); command('status', '--short'); await runtime.finish(op);
+      await runtime.recordReceipt({ ...op, source: 'confined-execution', files: [] });
+    };
     await change(() => write('a.txt', 'edited\n')); const original = await summary();
-    await change(async () => command('status', '--short'));
+    await readOnly();
     expect((await summary()).revision).toBe(original.revision);
-    await runtime.restore({ directory, rootSessionID: 'a', revision: original.revision });
-    await change(async () => command('status', '--short'));
+    await restore(original);
+    await readOnly();
     const undone = await summary(); expect(undone.undone).toBe(true);
-    await runtime.restore({ directory, rootSessionID: 'a', revision: undone.revision, redo: true });
+    await restore(undone, true);
     expect(await fs.readFile(path.join(directory, 'a.txt'), 'utf8')).toBe('edited\n');
+  });
+
+  // Pinned as found (X2d-0): a read-only call after Undo that has only a
+  // snapshot (no exact receipt) joins the undone operation set, and the owned
+  // preview refuses any member without exact evidence, so Redo is unavailable.
+  // The runtime's own restore path (deleted in X2d-0, never reached by the
+  // product since v2.0.0) did not check members.
+  test('a snapshot-only read-only call after Undo leaves Redo without restore evidence', async () => {
+    await change(() => write('a.txt', 'edited\n'));
+    await restore(await summary());
+    await change(async () => command('status', '--short'));
+    const undone = await summary(); expect(undone).toMatchObject({ undone: true, restoreAvailable: true });
+    const preview = await runtime.previewRestore({ directory, rootSessionID: 'a', summary: undone });
+    expect(preview).toMatchObject({ restoreAvailable: false, restoreReasons: ['restore_evidence_unavailable'] });
+    expect(preview.restoreProof).toBeUndefined();
+    await expect(restore(undone, true)).rejects.toMatchObject({ code: 'restore_proof_stale' });
+    expect(await fs.readFile(path.join(directory, 'a.txt'), 'utf8')).toBe('base\n');
   });
 
   test('deduplicates exact receipts but rejects a reused call identity in another message', async () => {

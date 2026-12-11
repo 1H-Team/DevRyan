@@ -3,17 +3,20 @@ import fs from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
 import { git } from '../../../../../harness-runtime/lib/session-changes-git.js';
-import { createSessionMutationRuntime } from '../../../../../harness-runtime/lib/session-mutations.js';
+import { ledgerHosts } from '../../../../../harness-runtime/test/ledger-hosts.js';
 import { createNativeAdmissionOwner } from '../../opencode/runtime-host/native-admission-owner.js';
 
+// The product's ledger: the session mutation host and its devryan-ledger process, closed after each test.
+const ledgers = ledgerHosts();
+
 const roots = [];
-afterEach(async () => { await Promise.all(roots.splice(0).map(root => fs.rm(root, { recursive: true, force: true }))); });
+afterEach(async () => { await ledgers.close(); await Promise.all(roots.splice(0).map(root => fs.rm(root, { recursive: true, force: true }))); });
 const scopeFor = directory => ({ directory, sessionID: 'ses_child' });
 async function fixture(onContinuation) {
   const root = await fs.mkdtemp(path.join(os.tmpdir(), 'native-wake-')); roots.push(root);
   const directory = path.join(root, 'project'), storage = path.join(root, 'ledger');
   await fs.mkdir(directory); await git(directory, ['init', '--quiet']);
-  let runtime = createSessionMutationRuntime({ directory: storage });
+  let runtime = ledgers.create({ directory: storage });
   await runtime.registerNativeSession({ directory, sessionID: 'ses_root' });
   await runtime.registerNativeSession({ directory, sessionID: 'ses_child', parentID: 'ses_root' });
   const reads = [], policy = [];
@@ -24,7 +27,7 @@ async function fixture(onContinuation) {
     withSessionLock: async (_id, action) => action(), onContinuation: input => onContinuation(input, api) });
   const api = { directory, reads, policy, get runtime() { return runtime; }, get owner() { return owner; },
     rpc: (method, input) => owner.handleRpc(`native.admission.${method}`, input),
-    reopen: () => { owner.dispose(); runtime = createSessionMutationRuntime({ directory: storage }); owner = compose(); },
+    reopen: () => { owner.dispose(); runtime = ledgers.create({ directory: storage }); owner = compose(); },
     defer: operation => runtime.deferNativeContinuation({ ...scopeFor(directory), operation }),
     pending: () => runtime.nativeContinuations(scopeFor(directory)),
     release: () => owner.handleRpc('native.admission.releaseHold', { sessionID: 'ses_child' }) };

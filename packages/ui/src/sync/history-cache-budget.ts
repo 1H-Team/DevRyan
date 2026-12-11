@@ -1,6 +1,7 @@
 import type { StoreApi } from "zustand"
 import type { DirectoryStore } from "./child-store"
 import { dropSessionCaches, getProtectedSessionCacheIds } from "./session-cache"
+import { partsMayHaveChanged } from "./part-change-hints"
 
 /** Estimated retained JS bytes, not a claim about browser RSS. Active work may exceed it. */
 export const HISTORY_CACHE_BYTE_LIMIT = 128 * 1024 * 1024
@@ -55,7 +56,7 @@ export class HistoryCacheBudget {
     this.removeDirectory(directory)
     this.stores.set(directory, store)
     this.unsubscribers.set(directory, store.subscribe((state, previous) => {
-      if (state.message !== previous.message || state.part !== previous.part
+      if (state.message !== previous.message || partsMayHaveChanged(state, previous)
         || state.session_status !== previous.session_status || state.permission !== previous.permission
         || state.question !== previous.question || state.revert_transaction !== previous.revert_transaction) {
         this.schedule(directory)

@@ -12,6 +12,15 @@ export default {
     { id: 'typescript-source', pattern: /\.(?:ts|tsx|mts|cts)$/ },
     // Native modules load their compiled .node; sources and objects only build it.
     { id: 'native-build-leftover', pattern: /(?:\.(?:c|cc|cpp|h|hpp)|\/build\/Release\/obj\/.*)$/ },
+    // Rust sources never ship: the ledger core runs as its built WebAssembly
+    // module (harness-runtime/lib/native/ledger-core.wasm), its crate stays out,
+    // and of the native ledger workspace (harness-runtime/native/ledger) only its
+    // built binary ships, from harness-runtime/lib/native (required below).
+    { id: 'rust-source', pattern: /(?:\.rs|(?:^|\/)(?:Cargo\.toml|Cargo\.lock|rust-toolchain(?:\.toml)?))$/ },
+    // The ledger-core crate folder, the native ledger workspace, or a Cargo build directory (a `target/` holding a
+    // profile or a target triple) under a first-party package. A source folder that is
+    // merely named `target` is not one.
+    { id: 'rust-build-leftover', pattern: /\/node_modules\/@devryan\/(?:harness-runtime\/native\/ledger(?:-core)?\/|[^/]+\/(?:.*\/)?target\/(?:release|debug|wasm32-[^/]+|[a-z0-9_]+-[a-z0-9_]+-[a-z0-9_-]+)\/)/ },
     // npm's lifecycle runner (@opencode/util → @npmcli/arborist) depends on node-gyp,
     // but the app never builds addons and gyp's Python cannot read inside app.asar.
     { id: 'build-tool', pattern: /\/node_modules\/node-gyp\// },
@@ -28,6 +37,19 @@ export default {
     // The server runs executables from Resources/revert-runtime only; runtime/ holds
     // the platform builds and their reviewed build inputs.
     { id: 'duplicate-native-runtime', pattern: /^app\.asar(?:\.unpacked)?\/node_modules\/@devryan\/web\/runtime\// },
+  ],
+  // Resources-relative files the app cannot run without. The ledger's text diff
+  // is the Rust core only (harness-runtime/lib/ledger-core.js): without its
+  // module and provenance, unpacked beside the loader, every publication fails.
+  // The ledger itself runs in devryan-ledger (plan package X2b, no fallback):
+  // without the binary and its provenance, unpacked beside the host module
+  // (`node scripts/build-ledger-native.mjs --package` writes both), every
+  // ledger call fails with ledger_native_missing or ledger_native_provenance.
+  required: [
+    { id: 'ledger-core-module', path: 'app.asar.unpacked/node_modules/@devryan/harness-runtime/lib/native/ledger-core.wasm' },
+    { id: 'ledger-core-provenance', path: 'app.asar.unpacked/node_modules/@devryan/harness-runtime/lib/native/ledger-core.json' },
+    { id: 'ledger-native-binary', path: 'app.asar.unpacked/node_modules/@devryan/harness-runtime/lib/native/devryan-ledger' },
+    { id: 'ledger-native-provenance', path: 'app.asar.unpacked/node_modules/@devryan/harness-runtime/lib/native/devryan-ledger.json' },
   ],
   // Apparent bytes of the local 2.1.10 arm64 build, before the content cleanup.
   // Frozen: a ceiling may never exceed it.

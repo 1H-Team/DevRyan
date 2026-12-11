@@ -34,12 +34,13 @@ import path from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 import { promisify } from 'node:util';
 import { createRunRoot, scratchParent } from '../qa/run-root.mjs';
+import { referenceLib } from '../ledger-native/ledger-reference.mjs';
 
 const execute = promisify(execFile);
 const repositoryRoot = fileURLToPath(new URL('../../', import.meta.url));
 
 export function parseToolLatencyArgs(argv) {
-  const options = { runtime: path.join(repositoryRoot, 'packages/harness-runtime/lib'), files: 3000, seedCalls: 12_000,
+  const options = { runtime: null, files: 3000, seedCalls: 12_000,
     reads: 40, bursts: 8, parallel: 8, edits: 12, writers: 1, warmup: 0, host: false, countGit: false, out: null, keep: false };
   const numbers = { '--files': 'files', '--seed-calls': 'seedCalls', '--reads': 'reads', '--bursts': 'bursts', '--parallel': 'parallel', '--edits': 'edits', '--writers': 'writers', '--warmup': 'warmup' };
   for (let index = 0; index < argv.length; index += 1) {
@@ -63,6 +64,8 @@ export function parseToolLatencyArgs(argv) {
   if (options.warmup > 20) throw new Error('--warmup must be an integer from 0 to 20');
   if (options.parallel < 1 || options.parallel > 64) throw new Error('--parallel must be an integer from 1 to 64');
   if (options.writers < 1 || options.writers > 8) throw new Error('--writers must be an integer from 1 to 8');
+  // The JavaScript ledger is the frozen reference's (scripts/ledger-native/ledger-reference.mjs) unless --runtime names another lib (--host: the product's host).
+  options.runtime ??= options.host ? path.join(repositoryRoot, 'packages/harness-runtime/lib') : referenceLib();
   return options;
 }
 
@@ -121,9 +124,8 @@ export async function runToolLatencyBenchmark(options) {
   try {
     const counter = options.countGit ? await installGitCounter(root) : null;
     await createRepository(directory, options.files);
-    const { createSessionMutationRuntime } = await import(pathToFileURL(path.join(options.runtime, 'session-mutations.js')).href);
     const create = options.host ? (await import(pathToFileURL(path.join(options.runtime, 'session-mutation-host.js')).href)).createSessionMutationHost
-      : createSessionMutationRuntime;
+      : (await import(pathToFileURL(path.join(options.runtime, 'session-mutations.js')).href)).createSessionMutationRuntime;
     const { withExecutionPreparation, withExecutionTiming } = await import(pathToFileURL(path.join(options.runtime, 'execution-admission.js')).href);
     runtime = create({ directory: storage, maintenance: { looseObjects: 1_000, packs: 12, commits: 64 } });
     const report = { files: options.files, seedCalls: options.seedCalls, writers: options.writers, host: options.host, phases: {}, steps: {}, units: {}, cpu: {}, git: {}, samples: [], waves: [], warmup: options.warmup, cold: {} };

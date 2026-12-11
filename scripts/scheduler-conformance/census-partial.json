@@ -1,0 +1,47 @@
+{
+  "version": 1,
+  "cases": [
+    {
+      "case": "packages/orchestration-runtime/scheduler.barrier.test.js:242 managed scheduler dispatch waves (display-only label) > labels every grouped start while the barrier is locked with the same wave #1",
+      "stop": "busy-answer",
+      "scenarios": ["dispatch-wave-awaiting-acknowledgement", "dispatch-barrier-states"],
+      "reason": "Two start answers settled in one generation (runs[0] and runs[1] resolved in one job): the second is behind the first's write, so the recorder cannot place it (O0i section 4). The tail (both completions, the waits after their terminal saves, the barrier awaiting acknowledgement, a third grouped start joining the locked wave and launching) is reached at rest by dispatch-wave-awaiting-acknowledgement; the barrier's states through a group's life by dispatch-barrier-states"
+    },
+    {
+      "case": "packages/orchestration-runtime/scheduler.cancellation.test.js:64 managed scheduler cancellation > a cancelled submission queued behind persistence never creates or launches a task #1",
+      "stop": "busy-answer",
+      "scenarios": ["submit-signal-behind-save"],
+      "reason": "The held save is released in the job that aborted the queued submit's signal, after the abort's input wrote: the save's answer is busy. The tail (the save answered, the cancelled submit rejecting with its signal's reason without drawing a task ID, the kept task launching and settling, listTasks, shutdown) is reached at rest by submit-signal-behind-save"
+    },
+    {
+      "case": "packages/orchestration-runtime/scheduler.removal.test.js:15 removal fences dispatch, requires exact native settlement, and disposes only its subtree #1",
+      "stop": "busy-answer",
+      "scenarios": ["start-answer-during-shutdown", "removal"],
+      "reason": "The finally block resolves a running task's start after shutdown began its save, in another job of the test's window: the answer is busy (O0i section 4). The tail (a start answering while shutdown's save is in flight, ignored; the save answered; shutdown resolved) is reached at rest by start-answer-during-shutdown; the removal itself, compared whole here up to the finally, by removal"
+    },
+    {
+      "case": "packages/orchestration-runtime/scheduler.removal.test.js:97 a proof callback cannot excuse a live child outside the settled subtree #1",
+      "stop": "busy-answer",
+      "scenarios": ["start-answer-during-shutdown"],
+      "reason": "As removal.test.js:15: the finally block resolves the running task's start while shutdown's save is in flight, in another job of the test's window. The tail is reached at rest by start-answer-during-shutdown"
+    },
+    {
+      "case": "packages/orchestration-runtime/scheduler.recovery.test.js:721 terminal-only runtime replacement > terminal preflight commits before replacement and holds new dispatch throughout it #1",
+      "stop": "drained-port",
+      "scenarios": ["runtime-restart-terminal-preflight"],
+      "reason": "A stop by design (O0i class G): the replacement action's test code runs the microtask queue (`await expect(...).rejects` on acknowledgeResult), so the comparison ends at that port's call. The tail (a loaded running task reconciled terminal and committed before the action is called; an acknowledgement resuming it refused managed_runtime_restarting while the action is held; the restart resolved with nothing dispatched; shutdown) is reached at rest by runtime-restart-terminal-preflight"
+    },
+    {
+      "case": "packages/orchestration-runtime/scheduler.run-cleanup.test.js:70 managed task run cleanup > a settled attempt records a durable cleanup intent and stops its runs once the commit is released #1",
+      "stop": "drained-port",
+      "scenarios": ["run-cleanup-verify-during-stop", "run-cleanup"],
+      "reason": "A stop by design (O0i class G): stopAttemptRuns's test code runs the microtask queue (`await expect(scheduler.verifyTaskDispatch(...)).rejects`), so the comparison ends at that port's call. The tail (verifyTaskDispatch of the settled lease refused while the stop is held outside the exclusive section; the stop answering two runs; the cleanup saved done and observed; shutdown) is reached at rest by run-cleanup-verify-during-stop; a failed stop and its retry by run-cleanup"
+    },
+    {
+      "case": "packages/orchestration-runtime/native-job-segments.test.js:48 native managed job receipts > acknowledges only after atomic terminal persistence and fences foreign segment roots #1",
+      "stop": "busy-answer",
+      "scenarios": ["native-ack-after-held-terminal-save", "native-segments"],
+      "reason": "The held terminal save is released in the test's job after waitForTask, an input written in that window: the save's answer is busy (O0i section 4). The tail (the terminal save answered, the wait resolving, acknowledgeNativeJob called only then and its completion saved, the reads, shutdown) is reached at rest by native-ack-after-held-terminal-save; a failed acknowledgement and its retry by native-segments"
+    }
+  ]
+}

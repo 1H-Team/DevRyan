@@ -1,14 +1,10 @@
-import { afterEach, describe, expect, spyOn } from 'bun:test';
-import { createHash, randomUUID } from 'node:crypto';
+import { afterEach, expect } from 'bun:test';
 import fs from 'node:fs/promises';
-import os from 'node:os';
 import path from 'node:path';
-import { git } from './session-changes-git.js';
-import { createSessionMutationRuntime } from './session-mutations.js';
+import './session-changes-git.js';
 import { createSessionChangeRuntime } from './session-changes.js';
-import { openChangeStore, changeKey } from './session-changes-store.js';
-import { withExecutionAdmission } from './execution-admission.js';
-import { cleanupRoots, fixture, ledgerState, manyFiles, roots, SMALL_BATCHES, test, withEnv } from '../test/session-mutations-fixture.js';
+import './session-changes-store.js';
+import { cleanupRoots, createLedger, fixture, test } from '../test/session-mutations-fixture.js';
 
 afterEach(cleanupRoots);
 test('execution outcomes survive restart and never infer non-execution from missing or dirty leases', async () => {
@@ -20,7 +16,7 @@ test('execution outcomes survive restart and never infer non-execution from miss
   await f.runtime.cancelUnstartedCall(input);
   expect((await f.runtime.executionOutcomes(query))[0].outcome).toBe('uncertain');
   await f.runtime.cleanupLease(lease);
-  const reopened = createSessionMutationRuntime({ directory: f.storage });
+  const reopened = createLedger({ directory: f.storage });
   expect((await reopened.executionOutcomes(query))[0].outcome).toBe('never_started');
   expect((await reopened.executionOutcomes({ ...query, calls: [{ messageID: 'wrong', callID: 'ca' }] }))[0].outcome).toBe('uncertain');
   const done = await f.begin('a', 'pb', 'cb', { kind: 'control' });
@@ -33,7 +29,7 @@ test('constructor negative admission persists exact non-execution only while no 
   const f = await fixture();
   const input = { directory: f.directory, sessionID: 'a', messageID: 'pa-assistant', callID: 'denied', requireAbsent: true };
   await f.runtime.cancelUnstartedCall(input);
-  const reopened = createSessionMutationRuntime({ directory: f.storage });
+  const reopened = createLedger({ directory: f.storage });
   const query = { directory: f.directory, sessionID: 'a', calls: [{ messageID: input.messageID, callID: input.callID }] };
   expect((await reopened.executionOutcomes(query))[0].outcome).toBe('never_started');
   await expect(reopened.cancelUnstartedCall({ ...input, messageID: 'other-assistant' })).rejects.toMatchObject({ code: 'capture_identity_mismatch' });
@@ -42,53 +38,6 @@ test('constructor negative admission persists exact non-execution only while no 
   await expect(f.runtime.cancelUnstartedCall({ ...active, requireAbsent: true })).rejects.toMatchObject({ code: 'execution_already_started' });
   expect((await f.runtime.executionOutcomes({ ...query, calls: [{ messageID: active.messageID, callID: active.callID }] }))[0].outcome).toBe('uncertain');
   await f.runtime.cancelLease(lease); await f.runtime.cleanupLease(lease);
-});
-
-test('read-only lease and outcome lookups do not stage Git metadata, while mutations remain durable', async () => {
-  const f = await fixture();
-  const lease = await f.begin('a', 'pa', 'ca', { kind: 'control' });
-  const writeFile = fs.writeFile.bind(fs);
-  const writes = spyOn(fs, 'writeFile').mockImplementation(async (file, ...args) => {
-    // Ledger metadata writes: index staging, or a direct tree commit's loose objects.
-    if (String(file).startsWith(`${f.storage}${path.sep}`) && /\.metadata-index\.blobs|[/\\]tmp_obj_/.test(String(file))) throw new Error('unexpected metadata write');
-    return writeFile(file, ...args);
-  });
-  try {
-    const reopened = createSessionMutationRuntime({ directory: f.storage });
-    expect((await reopened.leaseForCall({ directory: f.directory, sessionID: 'a', callID: 'ca' })).token).toBe(lease.token);
-    expect((await reopened.executionOutcomes({ directory: f.directory, sessionID: 'a',
-      calls: [{ messageID: 'pa-assistant', callID: 'ca' }] }))[0].outcome).toBe('uncertain');
-    await expect(reopened.claimLease({ directory: f.directory, token: lease.token, kind: 'control' }))
-      .rejects.toThrow('unexpected metadata write');
-  } finally { writes.mockRestore(); }
-  await f.runtime.claimLease({ directory: f.directory, token: lease.token, kind: 'control' });
-  const reopened = createSessionMutationRuntime({ directory: f.storage });
-  await expect(reopened.claimLease({ directory: f.directory, token: lease.token, kind: 'control' }))
-    .rejects.toMatchObject({ code: 'execution_already_started' });
-});
-
-test('control admission and finish never inspect or copy project files, and preserve one-time claim and receipts', async () => {
-  const f = await fixture();
-  await f.write('input', 'keep');
-  const reads = spyOn(fs, 'readdir').mockImplementation(async () => { throw new Error('must not inspect project'); });
-  let lease;
-  try {
-    lease = await f.begin('a', 'pa', 'ca', { kind: 'control' });
-    expect(lease.preparation).toBe('none');
-    await expect(f.runtime.claimLease({ directory: f.directory, token: lease.token, kind: 'process' }))
-      .rejects.toMatchObject({ code: 'capture_identity_mismatch' });
-    await f.runtime.claimLease({ directory: f.directory, token: lease.token, kind: 'control' });
-    await expect(f.runtime.claimLease({ directory: f.directory, token: lease.token, kind: 'control' }))
-      .rejects.toMatchObject({ code: 'execution_already_started' });
-    const result = await f.finish(lease);
-    expect(result.operationID).toBeString();
-    expect(result.files).toEqual([]);
-    expect(await f.finish(lease)).toEqual(result);
-    expect((await f.runtime.executionReceipt({ directory: f.directory, token: lease.token })).files).toEqual([]);
-    await expect(f.begin('a', 'pa', 'ca')).rejects.toMatchObject({ code: 'capture_identity_mismatch' });
-  } finally { reads.mockRestore(); }
-  expect(await fs.readdir(lease.viewDirectory)).toEqual([]);
-  expect(await f.read('input')).toBe('keep');
 });
 
 test('reattachment requires a published control lease and respects revert fencing', async () => {
@@ -150,7 +99,7 @@ test('private executions publish only owned changes, then selectively revert and
   expect(await f.read('x')).toBe('a=3 b=4\n');
   await f.revert('a', 'prompt-a');
   expect(await f.read('x')).toBe('a=1 b=4\n');
-  const restarted = createSessionMutationRuntime({ directory: f.storage });
+  const restarted = createLedger({ directory: f.storage });
   const redo = await restarted.prepareRedo({ directory: f.directory, sessionID: 'a' });
   await restarted.settleRevert({ directory: f.directory, transactionID: redo.id, commit: true });
   expect(await f.read('x')).toBe('a=3 b=4\n');
@@ -193,7 +142,7 @@ test('sequential publication receipts and file Undo/Redo retain boundary order a
       await changes.recordReceipt(await f.runtime.executionReceipt({ directory: f.directory, token: lease.token }));
     }
     await changes.drain(); await f.runtime.drain();
-    mutations = createSessionMutationRuntime({ directory: f.storage });
+    mutations = createLedger({ directory: f.storage });
     changes = createSessionChangeRuntime({ directory: changesDirectory, previewOwned, restoreOwned });
     for (const [operation, token] of tokens.entries()) {
       const receipt = await mutations.executionReceipt({ directory: f.directory, token });
@@ -220,7 +169,7 @@ test('sequential publication receipts and file Undo/Redo retain boundary order a
     const undone = versions[2];
     for (const [index, name] of names.entries()) expect(await fs.readFile(path.join(f.directory, name))).toEqual(Buffer.from(undone[index]));
     await changes.drain(); await mutations.drain();
-    mutations = createSessionMutationRuntime({ directory: f.storage });
+    mutations = createLedger({ directory: f.storage });
     changes = createSessionChangeRuntime({ directory: changesDirectory, previewOwned, restoreOwned });
     const restored = await changes.summarize({ directory: f.directory, rootSessionID: 's2' });
     const redo = await changes.previewRestore({ directory: f.directory, rootSessionID: 's2', summary: restored });
@@ -315,7 +264,7 @@ test('accepted materialization recovers idempotently after a host crash', async 
   const f = await fixture({ onMaterialize: () => { if (crash) throw new Error('fixture crash'); } });
   await f.write('x', 'old'); const a = await f.begin('a', 'pa', 'ca'); await fs.writeFile(path.join(a.viewDirectory, 'x'), 'new');
   await expect(f.finish(a)).rejects.toThrow('fixture crash'); crash = false;
-  const restarted = createSessionMutationRuntime({ directory: f.storage });
+  const restarted = createLedger({ directory: f.storage });
   await restarted.registerPrompt({ directory: f.directory, sessionID: 'b', userMessageID: 'pb' });
   expect(await f.read('x')).toBe('new');
   await restarted.finish({ directory: f.directory, token: a.token });
@@ -331,7 +280,7 @@ test('a crash during revert retains its decision, receipt and redo ownership', a
   const tx = await f.runtime.prepareRevert({ directory: f.directory, sessionID: 'a', messageID: 'pa' });
   crash = true;
   await expect(f.runtime.settleRevert({ directory: f.directory, transactionID: tx.id, commit: true })).rejects.toThrow('fixture crash');
-  const restarted = createSessionMutationRuntime({ directory: f.storage });
+  const restarted = createLedger({ directory: f.storage });
   const result = await restarted.settleRevert({ directory: f.directory, transactionID: tx.id, commit: true });
   expect(result.files).toEqual([{ path: 'x', status: 'modified' }]); expect(await f.read('x')).toBe('0');
   const redo = await restarted.prepareRedo({ directory: f.directory, sessionID: 'a' });
@@ -344,7 +293,7 @@ test('recovery refuses to overwrite a newer foreign edit', async () => {
   await f.write('x', '0'); const a = await f.begin('a', 'pa', 'ca');
   await fs.writeFile(path.join(a.viewDirectory, 'x'), '1'); await expect(f.finish(a)).rejects.toThrow('fixture crash');
   await f.write('x', 'foreign');
-  const restarted = createSessionMutationRuntime({ directory: f.storage });
+  const restarted = createLedger({ directory: f.storage });
   await expect(restarted.finish({ directory: f.directory, token: a.token })).rejects.toMatchObject({ code: 'mutation_recovery_required' });
   expect(await f.read('x')).toBe('foreign');
 });

@@ -3,17 +3,16 @@ import fs from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
 import { git } from './session-changes-git.js';
-import { createSessionMutationRuntime } from './session-mutations.js';
-import { changeKey } from './session-changes-store.js';
 import { createSessionRevertCoordinator } from './session-revert-coordinator.js';
+import { cleanupRoots as closeLedgers, createLedger } from '../test/session-mutations-fixture.js';
 
 const roots = [];
-afterEach(async () => { await Promise.all(roots.splice(0).map((root) => fs.rm(root, { recursive: true, force: true }))); });
+afterEach(async () => { await closeLedgers(); await Promise.all(roots.splice(0).map((root) => fs.rm(root, { recursive: true, force: true }))); });
 async function fixture() {
   const root = await fs.mkdtemp(path.join(os.tmpdir(), 'devryan-revert-coordinator-')); roots.push(root);
   const directory = await fs.realpath(root);
   const project = path.join(directory, 'project'); await fs.mkdir(project); await git(project, ['init', '--quiet']);
-  const runtime = createSessionMutationRuntime({ directory: path.join(directory, 'ledger') });
+  const runtime = createLedger({ directory: path.join(directory, 'ledger') });
   const sessions = new Map(['a', 'b'].map((id) => [id, { id, directory: project }]));
   const calls = [], events = [];
   const conversation = {
@@ -189,21 +188,3 @@ test('startup recovery and a subdirectory retry share the same transaction owner
   expect(f.calls).toHaveLength(1);
   expect(f.sessions.get('a').revert.messageID).toBe('pa');
 }, 60_000);
-
-test('Windows Revert prepares its protected storage and exact lock parent before acquiring native authority', async () => {
-  const root = await fs.mkdtemp(path.join(os.tmpdir(), 'devryan-revert-authority-')); roots.push(root);
-  const directory = await fs.realpath(root), storage = path.join(directory, 'coordinator');
-  const lockDirectory = path.join(storage, changeKey(directory));
-  const calls = [], refusal = Object.assign(new Error('private parent refused'), { code: 'private_windows_file_unverified' });
-  const runtime = { projectDirectory: async () => directory, pendingTransactions: async () => [{ id: 'fixture-transaction' }] };
-  const coordinator = createSessionRevertCoordinator({ runtime, directory: storage,
-    conversation: { capabilities: async () => ({ conversationOnlyRevert: 1 }) }, executions: { isConfined: async () => true },
-    windowsOwner: { ensureDirectory: async target => { calls.push(target); if (target === lockDirectory) throw refusal; } } });
-  const descriptor = Object.getOwnPropertyDescriptor(process, 'platform');
-  try {
-    Object.defineProperty(process, 'platform', { ...descriptor, value: 'win32' });
-    await expect(coordinator.recover({ directory })).rejects.toBe(refusal);
-    expect(calls).toEqual([storage, lockDirectory]);
-    await expect(fs.access(storage)).rejects.toMatchObject({ code: 'ENOENT' });
-  } finally { Object.defineProperty(process, 'platform', descriptor); }
-});

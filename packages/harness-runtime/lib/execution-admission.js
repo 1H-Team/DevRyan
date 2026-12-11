@@ -316,6 +316,32 @@ export const remoteExecutionTarget = () => {
     settle: () => { if (waiting && current?.meter) { current.meter.waiters -= 1; current.meter.progress = Date.now(); } waiting = false; },
   };
 };
+// The caller's side of a host callback the remote work made (an observer
+// such as onMaterialize, or a function in the call's input): runs `action` in
+// the current context with a meter whose progress and slot waits also reach
+// the context's own meter and `onProgress(waiting)`, at most once per
+// microtask. The remote side moves the meter of the context that called back,
+// so callers queued behind that work follow the callback's progress, as they
+// do when the ledger runs in this process.
+export const withForwardedProgress = (onProgress, action) => {
+  const current = context.getStore(), own = current?.meter;
+  const local = { progress: Date.now(), waiters: 0, following: undefined };
+  let scheduled = false;
+  const notify = () => {
+    if (scheduled) return;
+    scheduled = true;
+    queueMicrotask(() => { scheduled = false; try { onProgress(local.waiters > 0); } catch { /* Observer only. */ } });
+  };
+  const meter = {
+    get progress() { return local.progress; },
+    set progress(value) { local.progress = value; if (own) own.progress = value; notify(); },
+    get waiters() { return local.waiters; },
+    set waiters(value) { if (own) own.waiters += value - local.waiters; local.waiters = value; notify(); },
+    get following() { return local.following; },
+    set following(value) { local.following = value; },
+  };
+  return context.run({ ...(current ?? {}), meter }, action);
+};
 // The worker's side: runs `action` in a context equivalent to `captured`.
 // `onReport` and `onProgress` forward records and meter state. Resolves
 // `{ failed, result | failure, steps }`, the summary steps recorded either way.

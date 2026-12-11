@@ -5,7 +5,7 @@ import {
   hasPendingBlockingRequests,
   pickDirectoriesToEvict,
 } from "../eviction"
-import { getProtectedSessionCacheIds, pickSessionCacheEvictions } from "../session-cache"
+import { dropSessionCaches, getProtectedSessionCacheIds, pickSessionCacheEvictions } from "../session-cache"
 import { INITIAL_STATE, type DirState, type State } from "../types"
 
 const DAY_MS = 24 * 60 * 60 * 1000
@@ -171,5 +171,92 @@ describe("session cache eviction", () => {
     expect(seen.has("ses_permission")).toBe(true)
     expect(seen.has("ses_question")).toBe(true)
     expect(seen.has("ses_streaming")).toBe(true)
+  })
+})
+
+describe("eviction characterization (CT1)", () => {
+  const plan = (overrides: Partial<Parameters<typeof pickDirectoriesToEvict>[0]>) => ({
+    stores: [] as string[],
+    state: new Map<string, DirState>(),
+    pins: new Set<string>(),
+    max: 30,
+    ttl: 1000,
+    now: DAY_MS,
+    ...overrides,
+  })
+
+  test("a pinned idle directory is never evicted", () => {
+    const list = pickDirectoriesToEvict(plan({
+      stores: ["/pinned", "/free"],
+      state: new Map([["/pinned", { lastAccessAt: 0 }], ["/free", { lastAccessAt: 0 }]]),
+      pins: new Set(["/pinned"]),
+    }))
+    expect(list).toEqual(["/free"])
+  })
+
+  test("a directory idle exactly the ttl is evicted", () => {
+    const list = pickDirectoriesToEvict(plan({
+      stores: ["/edge"],
+      state: new Map([["/edge", { lastAccessAt: 1_000 }]]),
+      ttl: 1_000,
+      now: 2_000,
+    }))
+    expect(list).toEqual(["/edge"])
+  })
+
+  test("overflow evicts only as many fresh directories as exceed the maximum, oldest first", () => {
+    const list = pickDirectoriesToEvict(plan({
+      stores: ["/a", "/b", "/c"],
+      state: new Map([["/a", { lastAccessAt: 3 }], ["/b", { lastAccessAt: 1 }], ["/c", { lastAccessAt: 2 }]]),
+      max: 2,
+      ttl: 60_000,
+      now: 10,
+    }))
+    expect(list).toEqual(["/b"])
+  })
+
+  test("a booting directory cannot be disposed", () => {
+    expect(canDisposeDirectory({
+      directory: "/repo",
+      hasStore: true,
+      pinned: false,
+      booting: true,
+      loadingSessions: false,
+      hasPendingBlockingRequests: false,
+    })).toBe(false)
+  })
+})
+
+describe("session cache characterization (CT1)", () => {
+  test("pickSessionCacheEvictions moves the kept session to the newest place and evicts the oldest down to the limit", () => {
+    const seen = new Set(["a", "b", "c", "d"])
+    expect(pickSessionCacheEvictions({ seen, keep: "a", limit: 2 })).toEqual(["b", "c"])
+    expect([...seen]).toEqual(["d", "a"])
+  })
+
+  test("pickSessionCacheEvictions keeps exactly the limit", () => {
+    const seen = new Set(["a", "b", "c"])
+    expect(pickSessionCacheEvictions({ seen, keep: "c", limit: 2 })).toEqual(["a"])
+    expect([...seen]).toEqual(["b", "c"])
+  })
+
+  test("dropSessionCaches deletes the dropped sessions and the parts of their messages", () => {
+    const store = {
+      session_status: { s1: { type: "idle" as const }, s2: { type: "idle" as const } },
+      session_diff: { s1: [] },
+      todo: { s1: [] },
+      message: {
+        s1: [{ id: "m1", sessionID: "s1", role: "user", time: { created: 1 } } as Message],
+        s2: [{ id: "m2", sessionID: "s2", role: "user", time: { created: 1 } } as Message],
+      },
+      part: { m1: [], m2: [], other: [{ id: "p", sessionID: "s1", messageID: "x", type: "text", text: "" }] },
+      permission: { s1: [] },
+      question: { s1: [] },
+    } as unknown as Parameters<typeof dropSessionCaches>[0]
+    dropSessionCaches(store, ["s1", ""])
+    expect(Object.keys(store.message)).toEqual(["s2"])
+    expect(Object.keys(store.part)).toEqual(["m2"])
+    expect(Object.keys(store.session_status)).toEqual(["s2"])
+    expect(Object.keys(store.todo)).toEqual([])
   })
 })

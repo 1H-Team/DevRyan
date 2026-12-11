@@ -18,13 +18,6 @@ const resolvePinnedJsonc=async resolved=>{
  return {modulePath,packagePath,packageBytes};
 };
 export const NATIVE_ASSET_SOURCE_SHA=Object.freeze({pty:'5902fc8958dfa8b535a1c048af6f6a9140656d06d642dbbfb32a70136364a86c',photon:'d60656705f0d59baa79e36b0381eb023f1864eeb57e92956cf21dcd9fb8f879f'});
-export const NATIVE_WINDOWS_PTY_SOURCE_SHA256='419c42c9700f6fb97d440ba9c4c8a53a8fb6fb018b80968272b8bee40ce3ff8f';
-/** Windows has no approved persistent PTY. Refuse before resolving a command,
- * creating an installation directory, or reading an environment override. */
-export function rewriteUnavailableNativePty(source) {
- if(hash(source)!==NATIVE_WINDOWS_PTY_SOURCE_SHA256)throw new Error('Pinned native PTY resolver changed');
- return 'async function resolveBinary(){throw new Error("native_pty_platform_unsupported");}\nexport {resolveBinary};\n';
-}
 /** Build-only transformations require the exact pinned bytes before rewriting. */
 export function rewriteNativeAsset(kind,source,{assetPath,assetSha256}={}) {
  if(!Object.hasOwn(NATIVE_ASSET_SOURCE_SHA,kind)||hash(source)!==NATIVE_ASSET_SOURCE_SHA[kind]) throw new Error('Pinned native asset resolver changed');
@@ -57,8 +50,9 @@ export function rewriteNativePhotonWorker(source) {
 }
 export const REVIEWED_AST_FILENAME='DevRyan-ast-grep-darwin-arm64';
 
-/** Build-only original closure; none of these paths are runtime search roots. */
-export async function prepareReviewedNativeInputs(repository,{target='darwin-arm64'}={}) {
+/** Build-only original closure; none of these paths are runtime search roots.
+ * Target-independent: `ast` is the darwin-arm64 asset. */
+export async function prepareReviewedNativeInputs(repository) {
  const root=path.join(repository,'packages/web/runtime/reviewed-inputs');
  const inputFiles=new Map();
  // Resolve declared workspace roots before entering Bun.build's callback.

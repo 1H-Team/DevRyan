@@ -35,8 +35,7 @@
     "verify:runtime-service-package": "node ./scripts/verify-runtime-service-package.mjs",
     "package": "bun run prepare && bun run package:prepared",
     "test": "node ../../scripts/test-electron.mjs",
-    "type-check": "node --check ./origin-policy.mjs && node --check ./browser-webview-policy.mjs && node --check ./browser-devtools-controller.mjs && node --check ./browser-surface-manager.mjs && node --check ./browser-cdp-bridge.mjs && node --check ./runtime-service.mjs && node --check ./runtime-service-native.mjs && node --check ./runtime-service-registration.mjs && node --check ./runtime-service-startup.mjs && node --check ./scripts/build-web-assets.mjs && node --check ./scripts/build-speech-helper.mjs && node --check ./scripts/build-runtime-service-control.mjs && node --check ./scripts/verify-runtime-service-package.mjs && node --check ./scripts/bundle-main.mjs && node --check ./scripts/electron-cdp-smoke.mjs && node --check ./main.mjs && node --check ./preload.mjs",
-    "lint": "node -e \"process.exit(0)\"",
+    "type-check": "node --check ./origin-policy.mjs && node --check ./browser-webview-policy.mjs && node --check ./browser-devtools-controller.mjs && node --check ./browser-surface-manager.mjs && node --check ./browser-cdp-bridge.mjs && node --check ./runtime-service.mjs && node --check ./runtime-service-native.mjs && node --check ./runtime-service-registration.mjs && node --check ./runtime-service-startup.mjs && node --check ./scripts/build-web-assets.mjs && node --check ./scripts/build-speech-helper.mjs && node --check ./scripts/build-runtime-service-control.mjs && node --check ./scripts/verify-runtime-service-package.mjs && node --check ./scripts/bundle-main.mjs && node --check ./main.mjs && node --check ./preload.mjs",
     "prepare:native": "bun run build:native-helpers && bun run bundle:main && bun run rebuild:native",
     "prepare": "node ./scripts/prepare.mjs",
     "package:prepared": "node ./scripts/package-prepared.mjs"
@@ -50,7 +49,6 @@
       "dist-bundle/startup-splash.mjs",
       "dist-bundle/main.mjs",
       "dist-bundle/desktop-update-install.mjs",
-      "dist-bundle/desktop-update-install-windows.mjs",
       "preload.mjs",
       "origin-policy.mjs",
       "browser-webview-policy.mjs",
@@ -75,6 +73,12 @@
       "!**/__tests__{,/**}",
       "!**/*.{ts,tsx,mts,cts}",
       "!**/*.{c,cc,cpp,h,hpp}",
+      "!**/*.rs",
+      "!**/{Cargo.toml,Cargo.lock,rust-toolchain,rust-toolchain.toml}",
+      "!node_modules/@devryan/harness-runtime/native/ledger-core{,/**}",
+      "!node_modules/@devryan/harness-runtime/native/ledger{,/**}",
+      "!node_modules/@devryan/orchestration-runtime/lib/native/scheduler-core.{wasm,json}",
+      "!node_modules/@devryan/orchestration-runtime/scheduler-core.js",
       "!**/build/Release/obj{,/**}",
       "!**/prebuilds/linux-*{,/**}",
       "!**/node_modules/{,@*/}?(*-){[!${os}]in32,d[!${os}]rwin}-*{,/**}",
@@ -95,34 +99,6 @@
     "artifactName": "${productName}-${version}-${arch}.${ext}",
     "afterPack": "./scripts/adhoc-sign-macos-app.mjs",
     "npmRebuild": false,
-    "win": {
-      "appId": "dev.devryan.desktop",
-      "target": [
-        "nsis"
-      ],
-      "artifactName": "DevRyan-${version}-win-${arch}.exe",
-      "signExecutable": false,
-      "extraResources": [
-        {
-          "from": "../web/runtime",
-          "to": "revert-runtime",
-          "filter": [
-            "win32-${arch}/native-bundle.json",
-            "win32-${arch}/DevRyan-*",
-            "!**/DevRyan-opencode*",
-            "!**/companion.json"
-          ]
-        }
-      ]
-    },
-    "nsis": {
-      "guid": "f8140f18-5574-54bc-8df6-bf218619bfba",
-      "oneClick": true,
-      "perMachine": false,
-      "allowElevation": false,
-      "runAfterFinish": false,
-      "artifactName": "DevRyan-${version}-win-${arch}.exe"
-    },
     "mac": {
       "category": "public.app-category.developer-tools",
       "icon": "resources/icons/icon.icns",

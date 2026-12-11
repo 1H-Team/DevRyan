@@ -675,3 +675,34 @@ describe('getMutationBlockingReasons', () => {
     expect(reasons[0]).toEqual({ reason: 'dirty' });
   });
 });
+
+describe('path handling characterization (CT1)', () => {
+  test('backslashes count as path separators', () => {
+    expect(isWithinWorktreeRoot('C:\\repo\\src', 'C:/repo')).toBe(true);
+  });
+
+  test('a trailing slash is dropped from the fallback directory', () => {
+    expect(getAttachedSessionDirectory(null, '/repo/worktree//')).toBe('/repo/worktree');
+  });
+
+  test('a sibling directory that has the root as a prefix is not inside', () => {
+    expect(isWithinWorktreeRoot('/repo/feat-ab', '/repo/feat-a')).toBe(false);
+  });
+
+  test('a canonicalization without a branch keeps the existing attachment branch', () => {
+    const attachment = buildAttachmentFromCanonicalization(
+      { worktreeRoot: '/repo', cwd: '/repo', branch: null, headState: 'branch', worktreeStatus: 'ready', legacy: false, degraded: false },
+      { existingAttachment: { worktreeRoot: '/repo', cwd: '/repo', branch: 'main', headState: 'branch', worktreeStatus: 'ready', worktreeSource: null, legacy: false, degraded: false, attentionReason: null } },
+    );
+    expect(attachment.branch).toBe('main');
+  });
+
+  test('a session directory outside the worktree falls back to the root and is degraded', () => {
+    const state = resolveSessionWorktreeState({
+      sessionDirectory: '/elsewhere',
+      metadata: { path: '/repo', projectDirectory: '/repo', branch: 'feat', label: 'feat' },
+    });
+    expect(state.cwd).toBe('/repo');
+    expect(state.degraded).toBe(true);
+  });
+});

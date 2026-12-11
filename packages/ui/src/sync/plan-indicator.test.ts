@@ -96,3 +96,17 @@ describe("nextPlanIndicatorEntry", () => {
     })
   })
 })
+
+describe("nextPlanIndicatorEntry characterization (CT1)", () => {
+  test("an unchanged entry is returned as the same object", () => {
+    const current = { state: "implementing" as const, sourceMessageId: "msg_a", implementationMessageId: "msg_i" }
+    expect(nextPlanIndicatorEntry(current, "implementing", "msg_a")).toBe(current)
+  })
+
+  test("a missing source is taken from the current entry", () => {
+    expect(nextPlanIndicatorEntry({ state: "proposed", sourceMessageId: "msg_a" }, "implementing")).toEqual({
+      state: "implementing",
+      sourceMessageId: "msg_a",
+    })
+  })
+})

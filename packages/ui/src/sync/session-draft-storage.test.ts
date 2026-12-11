@@ -293,3 +293,55 @@ describe("session draft storage", () => {
     }
   })
 })
+
+// Characterization (CT1), written so a port map that declares the storage
+// argument as an injected port could record it: the storage has no accessor
+// (no `length` getter), and the test seeds and reads it only through the
+// module's own exports, never by calling the storage itself.
+describe("session draft storage characterization (CT1)", () => {
+  const plainStorage = () => {
+    const store = new Map<string, string>()
+    return {
+      getItem: (key: string) => store.get(key) ?? null,
+      setItem: (key: string, value: string) => { store.set(key, value) },
+      removeItem: (key: string) => { store.delete(key) },
+    } as unknown as Storage
+  }
+  const draft = (id: string, text: string, extra: Record<string, unknown> = {}) => ({
+    id,
+    text,
+    attachmentCount: 0,
+    createdAt: 1,
+    updatedAt: 2,
+    selectedProjectId: null,
+    directoryOverride: null,
+    parentID: null,
+    ...extra,
+  })
+
+  test("only drafts with text, attachments or a send config persist, in the given order", () => {
+    const storage = plainStorage()
+    persistDrafts(storage, {
+      a: draft("a", "first"),
+      b: draft("b", "   "),
+      c: draft("c", "", { attachmentCount: 2.7 }),
+    }, ["c", "b", "a", "missing"])
+    const read = readPersistedDrafts(storage)
+    expect(read.draftOrder).toEqual(["c", "a"])
+    expect(read.draftsById.c?.attachmentCount).toBe(2)
+    expect(read.draftsById.a?.text).toBe("first")
+  })
+
+  test("persisting no draft worth keeping removes the stored drafts", () => {
+    const storage = plainStorage()
+    persistDrafts(storage, { a: draft("a", "kept") }, ["a"])
+    persistDrafts(storage, { a: draft("a", "") }, ["a"])
+    expect(readPersistedDrafts(storage)).toEqual({ draftsById: {}, draftOrder: [] })
+  })
+
+  test("directory overrides are stored with slashes and without trailing slashes", () => {
+    const storage = plainStorage()
+    persistDrafts(storage, { a: draft("a", "text", { directoryOverride: "C:\\repo\\app\\" }) }, ["a"])
+    expect(readPersistedDrafts(storage).draftsById.a?.directoryOverride).toBe("C:/repo/app")
+  })
+})

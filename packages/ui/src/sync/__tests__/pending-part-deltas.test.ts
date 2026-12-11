@@ -1,16 +1,19 @@
 import { describe, expect, test } from "bun:test"
-import type { Part } from "@opencode-ai/sdk/v2/client"
+import type { Message, Part } from "@opencode-ai/sdk/v2/client"
 import {
   addPendingPartDelta,
   applyPendingPartDeltasToParts,
+  applyPendingPartDeltasToState,
   buildProvisionalPartFromPendingDeltas,
   clearPartTypeHintsForDirectory,
   consumePendingPartDeltas,
   getPartTypeHint,
+  readPendingPartDeltaFromEvent,
   recordPartTypeHintFromEvent,
   type PartTypeHintStore,
   type PendingPartDeltaStore,
 } from "../pending-part-deltas"
+import { INITIAL_STATE, type State } from "../types"
 
 const textPart = (text = ""): Part => ({
   id: "prt_1",
@@ -292,5 +295,83 @@ describe("part type hints", () => {
     recordPartTypeHintFromEvent(store, "/repo", partUpdatedEvent("prt_2", "text"), 400_001)
     clearPartTypeHintsForDirectory(store, "/repo")
     expect(getPartTypeHint(store, "/repo", "prt_2", 400_002)).toBe(undefined)
+  })
+})
+
+describe("pending part deltas characterization (CT1)", () => {
+  const diagnostic = 'Skipped malformed tool call "edit": Invalid arguments for tool "edit": missing required: old_string. missing required: old_string | edit requires path, old_string, and new_string'
+  const partUpdated = (partID: string, type: string) => ({
+    type: "message.part.updated",
+    properties: { part: { id: partID, messageID: "msg_1", sessionID: "ses_1", type } },
+  }) as never
+
+  test("an output delta that replays the whole buffered frame is dropped", () => {
+    const store: PendingPartDeltaStore = new Map()
+    const frame = "line one of a long tool output frame\n"
+    addPendingPartDelta(store, "/repo", { messageID: "msg_1", partID: "prt_1", field: "output", delta: frame }, 1)
+    addPendingPartDelta(store, "/repo", { messageID: "msg_1", partID: "prt_1", field: "output", delta: frame }, 2)
+    expect(Array.from(store.values()).map((pending) => pending.delta)).toEqual([frame])
+  })
+
+  test("recording a hint prunes hints older than five minutes", () => {
+    const store: PartTypeHintStore = new Map()
+    recordPartTypeHintFromEvent(store, "/repo", partUpdated("prt_1", "reasoning"), 1)
+    recordPartTypeHintFromEvent(store, "/repo", partUpdated("prt_2", "text"), 400_000)
+    expect(store.size).toBe(1)
+    expect(getPartTypeHint(store, "/repo", "prt_2", 400_001)).toBe("text")
+  })
+
+  test("a hint still answers after the 30 s delta ttl", () => {
+    const store: PartTypeHintStore = new Map()
+    recordPartTypeHintFromEvent(store, "/repo", partUpdated("prt_1", "reasoning"), 1)
+    expect(getPartTypeHint(store, "/repo", "prt_1", 60_000)).toBe("reasoning")
+  })
+
+  test("readPendingPartDeltaFromEvent refuses an empty delta and reads a complete one", () => {
+    const event = (delta: string) => ({
+      type: "message.part.delta",
+      properties: { messageID: "msg_1", partID: "prt_1", field: "text", delta },
+    }) as never
+    expect(readPendingPartDeltaFromEvent(event(""))).toBeNull()
+    expect(readPendingPartDeltaFromEvent(event("x"))).toEqual({ messageID: "msg_1", partID: "prt_1", field: "text", delta: "x" })
+  })
+
+  test("consumed deltas come oldest first whatever their insertion order", () => {
+    const store: PendingPartDeltaStore = new Map()
+    addPendingPartDelta(store, "/repo", { messageID: "msg_1", partID: "prt_1", field: "text", delta: "newer" }, 5)
+    addPendingPartDelta(store, "/repo", { messageID: "msg_1", partID: "prt_1", field: "metadata", delta: "older" }, 3)
+    const pending = consumePendingPartDeltas(store, "/repo", "msg_1", "prt_1", 6)
+    expect(pending.map((entry) => entry.field)).toEqual(["metadata", "text"])
+    expect(store.size).toBe(0)
+  })
+
+  test("a provisional text part is normalized", () => {
+    const part = buildProvisionalPartFromPendingDeltas("msg_1", "prt_1", "ses_1", [{
+      messageID: "msg_1",
+      partID: "prt_1",
+      field: "text",
+      delta: `Continuing implementation.${diagnostic}`,
+      updatedAt: 1,
+    }])
+    expect((part as unknown as { text: string }).text).toBe("Continuing implementation.")
+  })
+
+  test("applyPendingPartDeltasToState sanitizes only an assistant message's text", () => {
+    const pending = [{
+      messageID: "msg_1",
+      partID: "prt_1",
+      field: "text",
+      delta: `Continuing implementation.${diagnostic}`,
+      updatedAt: 1,
+    }]
+    const stateFor = (role: "user" | "assistant"): State => ({
+      ...INITIAL_STATE,
+      message: { ses_1: [{ id: "msg_1", sessionID: "ses_1", role, time: { created: 1 } } as Message] },
+      part: { msg_1: [textPart()] },
+    })
+    const fromUser = applyPendingPartDeltasToState(stateFor("user"), "msg_1", "prt_1", pending)
+    expect((fromUser?.part.msg_1?.[0] as { text?: string } | undefined)?.text).toBe(`Continuing implementation.${diagnostic}`)
+    const fromAssistant = applyPendingPartDeltasToState(stateFor("assistant"), "msg_1", "prt_1", pending)
+    expect((fromAssistant?.part.msg_1?.[0] as { text?: string } | undefined)?.text).toBe("Continuing implementation.")
   })
 })

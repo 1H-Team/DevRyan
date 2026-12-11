@@ -1,0 +1,33 @@
+[package]
+name = "devryan-route-evidence"
+version = "0.1.0"
+description = "The evidence route group (GET, PUT and DELETE /api/evidence/project, GET /api/evidence/turns/:sessionID, GET /api/evidence/checkpoints/:checkpointID/diff) as a standalone candidate for the backend conformance harness (tests only; nothing calls it)"
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+publish.workspace = true
+
+[[bin]]
+name = "devryan-route-evidence"
+path = "src/main.rs"
+
+[lib]
+path = "src/lib.rs"
+
+[features]
+# Test-only: `--plant <id>` switches on one planted behaviour change (src/plant.rs and the shared crate's), so the
+# harness can be shown to catch it. A build without the feature has no such option.
+plants = ["devryan-route-common/plants"]
+
+[dependencies]
+devryan-config-text.workspace = true
+devryan-js-layer.workspace = true
+devryan-plans-store.workspace = true
+devryan-route-common.workspace = true
+devryan-route-plans.workspace = true
+devryan-route-project-icons.workspace = true
+devryan-route-pwa-static.workspace = true
+libc.workspace = true
+
+[lints]
+workspace = true

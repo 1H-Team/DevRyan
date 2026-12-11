@@ -5,11 +5,13 @@ import path from 'node:path';
 import { execFileSync } from 'node:child_process';
 import { createSessionChangeRuntime } from './session-changes.js';
 import { classifySessionChangeTool, sessionChangeReceipt, sessionChangePatchFiles } from './session-changes-tools.js';
+import { fixtureRestoreOwner, restoreFixtureChanges } from '../test/session-change-fixture.js';
 
 const test = (name, fn) => bunTest(name, fn, 60_000);
 let base, directory, storage, runtime, count;
 const input = (sessionID = 'a', extra = {}) => ({ directory, sessionID, messageID: 'message', userMessageID: 'user', callID: `call_${++count}`, ...extra });
 const summary = (rootSessionID = 'a') => runtime.summarize({ directory, rootSessionID });
+const restore = (result) => restoreFixtureChanges(runtime, { directory, rootSessionID: 'a', summary: result });
 const write = (file, value) => fs.writeFile(path.join(directory, file), value);
 const edit = async (before, after, sessionID = 'a', extra = {}) => {
   const op = input(sessionID, extra); await runtime.begin(op); await write('a.txt', after); await runtime.finish(op);
@@ -19,7 +21,7 @@ beforeEach(async () => {
   base = await fs.mkdtemp(path.join(os.tmpdir(), 'devryan-exact-changes-'));
   directory = path.join(base, 'repo'); storage = path.join(base, 'storage'); await fs.mkdir(directory);
   execFileSync('git', ['init', '-q'], { cwd: directory }); await write('a.txt', 'base\n');
-  runtime = createSessionChangeRuntime({ directory: storage }); count = 0;
+  runtime = createSessionChangeRuntime({ ...fixtureRestoreOwner(storage), directory: storage }); count = 0;
 });
 afterEach(async () => { await runtime.drain(); await fs.rm(base, { recursive: true, force: true }); }, 30_000);
 
@@ -38,7 +40,7 @@ test('exact receipts recover concurrent file edits without claiming an external 
     expect(result.files[0].path).toBe(`${id}.txt`); expect(result.files[0].sessions).toEqual([id]);
   }
   const result = await summary();
-  await runtime.restore({ directory, rootSessionID: 'a', revision: result.revision });
+  await restore(result);
   expect(await fs.readFile(path.join(directory, 'b.txt'), 'utf8')).toBe('session b\n');
   expect(await fs.readFile(path.join(directory, 'external.txt'), 'utf8')).toBe('external only\n');
 });
@@ -63,10 +65,10 @@ test('interleaved known edits remain reviewable as immutable session-only segmen
   expect(first.patch).toContain('+first'); expect(first.patch).not.toContain('other session');
   expect(second.patch).toContain('-other session'); expect(second.patch).toContain('+last');
   expect(second.segment.sessionID).toBe('a'); expect(second.segmentIndex).toBe(1);
-  await expect(runtime.restore({ directory, rootSessionID: 'a', revision: result.revision })).rejects.toMatchObject({ code: 'summary_incomplete' });
+  expect(result.restoreReasons).toContain('segmented_changes');
   await expect(runtime.diff({ directory, rootSessionID: 'a', revision: result.revision, file: 'a.txt', segment: 2 })).rejects.toMatchObject({ code: 'invalid_change_segment' });
   await edit('last\n', 'later\n', 'b');
-  runtime = createSessionChangeRuntime({ directory: storage });
+  runtime = createSessionChangeRuntime({ ...fixtureRestoreOwner(storage), directory: storage });
   expect((await runtime.diff({ directory, rootSessionID: 'a', revision: result.revision, file: 'a.txt', segment: 1 })).patch).toBe(second.patch);
 });
 
@@ -264,10 +266,10 @@ test('out-of-order historical bodies compose by content lineage rather than tool
   expect(result).toMatchObject({ coverage: 'complete', totalsMode: 'net', restoreAvailable: true, hasUnattributedMutations: false });
   const patch = await runtime.diff({ directory, rootSessionID: 'a', revision: result.revision, file: 'a.txt' });
   expect(patch.patch).toContain('-base'); expect(patch.patch).toContain('+last'); expect(patch.patch).not.toContain('+one');
-  runtime = createSessionChangeRuntime({ directory: storage });
+  runtime = createSessionChangeRuntime({ ...fixtureRestoreOwner(storage), directory: storage });
   await runtime.recordReceipt(calls[0]);
   expect((await summary()).revision).toBe(result.revision);
-  await runtime.restore({ directory, rootSessionID: 'a', revision: result.revision });
+  await restore(result);
   expect(await fs.readFile(path.join(directory, 'a.txt'), 'utf8')).toBe('base\n');
 });
 
@@ -285,7 +287,7 @@ test('publication order composes sibling contributions while each selected child
   expect((await summary('child')).files[0].sessions).toEqual(['child']);
   expect((await summary('sibling')).files[0].sessions).toEqual(['sibling']);
   await runtime.recordReceipt(receipts[0]);
-  runtime = createSessionChangeRuntime({ directory: storage });
+  runtime = createSessionChangeRuntime({ ...fixtureRestoreOwner(storage), directory: storage });
   expect((await summary()).revision).toBe(root.revision);
 });
 
@@ -296,7 +298,6 @@ test('publication order refuses to reorder a disconnected sibling branch into re
   }
   const result = await summary();
   expect(result).toMatchObject({ totalsMode: 'recorded', restoreAvailable: false });
-  await expect(runtime.restore({ directory, rootSessionID: 'a', revision: result.revision })).rejects.toMatchObject({ code: 'summary_incomplete' });
 });
 
 test('unattributed evidence stays explicit until the exact missing call is repaired', async () => {
@@ -316,16 +317,16 @@ test('late receipt repair preserves renames, deletions and executable modes acro
       after: { bytes: Buffer.from('#!/bin/sh\necho new\n'), mode: '100755' } },
     { path: 'gone.txt', before: { bytes: Buffer.from('remove\n'), mode: '100644' }, after: null },
   ] };
-  runtime = createSessionChangeRuntime({ directory: storage });
+  runtime = createSessionChangeRuntime({ ...fixtureRestoreOwner(storage), directory: storage });
   await runtime.recordReceipt(receipt);
   await fs.rename(path.join(directory, 'old.sh'), path.join(directory, 'new.sh'));
   await write('new.sh', '#!/bin/sh\necho new\n'); await fs.rm(path.join(directory, 'gone.txt'));
   const captured = await summary();
   expect(captured).toMatchObject({ coverage: 'complete', restoreAvailable: true });
-  runtime = createSessionChangeRuntime({ directory: storage });
+  runtime = createSessionChangeRuntime({ ...fixtureRestoreOwner(storage), directory: storage });
   await runtime.recordReceipt({ ...receipt, complete: false });
   expect((await summary()).revision).toBe(captured.revision);
-  await runtime.restore({ directory, rootSessionID: 'a', revision: captured.revision });
+  await restore(captured);
   expect(await fs.readFile(path.join(directory, 'old.sh'), 'utf8')).toBe('#!/bin/sh\necho old\n');
   expect((await fs.stat(path.join(directory, 'old.sh'))).mode & 0o111).toBe(0o111);
   expect(await fs.readFile(path.join(directory, 'gone.txt'), 'utf8')).toBe('remove\n');

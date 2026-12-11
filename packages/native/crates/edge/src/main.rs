@@ -1,0 +1,363 @@
+//! The `devryan-edge` command line. See packages/native/DOCUMENTATION.md.
+//!
+//!   devryan-edge serve --listen HOST:PORT --spawn [--secrets-fd N] [child options] -- PROGRAM ARGS...
+//!   devryan-edge serve --listen HOST:PORT --hold --upstream-dir DIR --secrets-fd N
+//!   devryan-edge watchdog --pgid N --expect TEXT [--grace-ms N]      (internal)
+//!
+//! `--spawn` (`devryan serve`): the edge generates the MAC key, creates the
+//! private directory, starts the server as its child with the edge's own
+//! environment plus `DEVRYAN_EDGE_*`, hands it `{"key","uiPassword"}` on the
+//! child's descriptor 3 and waits for its ready line on descriptor 4. The
+//! optional secrets descriptor carries `{"uiPassword":…}` from the CLI.
+//!
+//! `--hold` (Electron): the secrets descriptor carries `{"key":"<base64>"}`;
+//! the server runs in the parent's process. The edge binds, prints its ready
+//! line, and resets every connection until `go` arrives on stdin; `stop` or the
+//! end of stdin stops it.
+//!
+//! Output on stdout is one JSON object per line (`ready`, `child-exited`,
+//! `stopped`). No key, password or environment value is ever printed.
+//!
+//! Exit codes: 0 stopped cleanly, 2 refused (a bad option or address, a child
+//! that could not start or never got ready), 3 the child or its watchdog died.
+
+use std::io::{BufRead, Write};
+use std::net::TcpListener;
+use std::os::unix::fs::DirBuilderExt;
+use std::path::PathBuf;
+use std::process::ExitCode;
+use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::thread;
+use std::time::Duration;
+
+use serde_json::{Value, json};
+
+use devryan_edge::proxy::Proxy;
+use devryan_edge::request::Limits;
+use devryan_edge::supervise::{self, ChildSpec, Supervised};
+use devryan_edge::{crypto, sys, util};
+
+/// The command refused to run: a bad option or address, or a child that could not start or never got ready.
+const REFUSED: u8 = 2;
+/// `serve`: the supervised child or its watchdog died.
+const CHILD_EXITED: u8 = 3;
+/// The MAC key's length in bytes.
+const KEY_BYTES: usize = 32;
+/// The most a secrets descriptor may carry.
+const SECRETS_LIMIT: usize = 64 * 1024;
+
+struct Args {
+    values: Vec<(String, String)>,
+    flags: Vec<String>,
+    rest: Vec<String>,
+}
+
+const FLAGS: &[&str] = &["--spawn", "--hold"];
+
+/// The options each command accepts; anything else is refused.
+fn allowed(command: &str) -> &'static [&'static str] {
+    match command {
+        "serve" => &[
+            "--listen",
+            "--spawn",
+            "--hold",
+            "--upstream-dir",
+            "--secrets-fd",
+            "--child-cwd",
+            "--child-log",
+            "--ready-timeout-ms",
+            "--stop-grace-ms",
+        ],
+        "watchdog" => &["--pgid", "--expect", "--grace-ms"],
+        _ => &[],
+    }
+}
+
+fn parse(command: &str, argv: &[String]) -> Result<Args, String> {
+    let mut args = Args {
+        values: Vec::new(),
+        flags: Vec::new(),
+        rest: Vec::new(),
+    };
+    let mut index = 0;
+    while index < argv.len() {
+        let arg = &argv[index];
+        if arg == "--" {
+            if command != "serve" {
+                return Err("-- is only for serve --spawn".into());
+            }
+            args.rest = argv[index + 1..].to_vec();
+            break;
+        }
+        if arg.starts_with("--") && !allowed(command).contains(&arg.as_str()) {
+            return Err(format!("{command} does not take {arg} (packages/native/DOCUMENTATION.md)"));
+        }
+        if FLAGS.contains(&arg.as_str()) {
+            args.flags.push(arg.clone());
+        } else if arg.starts_with("--") {
+            let value = argv.get(index + 1).ok_or_else(|| format!("{arg} needs a value"))?;
+            args.values.push((arg.clone(), value.clone()));
+            index += 1;
+        } else {
+            return Err(format!("unexpected argument {arg:?}"));
+        }
+        index += 1;
+    }
+    Ok(args)
+}
+
+impl Args {
+    fn one(&self, name: &str) -> Option<&str> {
+        self.values.iter().rev().find(|(key, _)| key == name).map(|(_, value)| value.as_str())
+    }
+    fn required(&self, name: &str) -> Result<&str, String> {
+        self.one(name).ok_or_else(|| format!("{name} is required"))
+    }
+    fn flag(&self, name: &str) -> bool {
+        self.flags.iter().any(|flag| flag == name)
+    }
+    fn millis(&self, name: &str) -> Result<Option<Duration>, String> {
+        self.one(name)
+            .map(|text| text.parse().map(Duration::from_millis).map_err(|_| format!("{name} must be milliseconds")))
+            .transpose()
+    }
+}
+
+fn emit(value: Value) {
+    let mut stdout = std::io::stdout();
+    let _ = writeln!(stdout, "{value}");
+    let _ = stdout.flush();
+}
+
+/// The JSON object on the secrets descriptor, or an empty one when none is named.
+fn read_secrets(args: &Args) -> Result<serde_json::Map<String, Value>, String> {
+    let Some(text) = args.one("--secrets-fd") else {
+        return Ok(serde_json::Map::new());
+    };
+    let fd: i32 = text.parse().map_err(|_| "--secrets-fd must be a descriptor number")?;
+    let bytes = sys::read_secrets_fd(fd, SECRETS_LIMIT).map_err(|e| format!("--secrets-fd {fd}: {e}"))?;
+    if bytes.iter().all(u8::is_ascii_whitespace) {
+        return Ok(serde_json::Map::new());
+    }
+    match serde_json::from_slice::<Value>(&bytes) {
+        Ok(Value::Object(map)) => Ok(map),
+        // The value is never echoed: it may hold a password.
+        _ => Err(format!("--secrets-fd {fd} must carry one JSON object")),
+    }
+}
+
+/// Removes the private directory the edge created, by exact names.
+struct PrivateDir(PathBuf);
+
+impl Drop for PrivateDir {
+    fn drop(&mut self) {
+        for name in ["c.sock", "k.sock"] {
+            let _ = std::fs::remove_file(self.0.join(name));
+        }
+        let _ = std::fs::remove_dir(&self.0);
+    }
+}
+
+fn create_private_dir() -> Result<PrivateDir, String> {
+    let name = format!("dre-{}", util::hex(&sys::random_bytes(4).map_err(|e| e.to_string())?));
+    let dir = std::env::temp_dir().join(name);
+    std::fs::DirBuilder::new()
+        .mode(0o700)
+        .create(&dir)
+        .map_err(|e| format!("{}: {e}", dir.display()))?;
+    Ok(PrivateDir(dir))
+}
+
+fn public_host(listen: &std::net::SocketAddr) -> String {
+    if listen.ip().is_unspecified() {
+        "127.0.0.1".into()
+    } else {
+        listen.ip().to_string()
+    }
+}
+
+fn serve(args: &Args) -> Result<u8, String> {
+    let listen = util::parse_listen(args.required("--listen")?)?;
+    let (spawn, hold) = (args.flag("--spawn"), args.flag("--hold"));
+    if spawn == hold {
+        return Err("serve takes exactly one of --spawn and --hold".into());
+    }
+    if hold && !args.rest.is_empty() {
+        return Err("--hold starts no child; -- PROGRAM is for --spawn".into());
+    }
+    if hold && (args.one("--child-cwd").is_some() || args.one("--child-log").is_some() || args.one("--ready-timeout-ms").is_some()) {
+        return Err("--child-cwd, --child-log and --ready-timeout-ms are for --spawn".into());
+    }
+    if spawn && args.one("--upstream-dir").is_some() {
+        return Err("--upstream-dir is for --hold; --spawn creates its own directory".into());
+    }
+    let grace = args.millis("--stop-grace-ms")?.unwrap_or(Duration::from_millis(20_000));
+    // Parsed before anything starts, so a bad value is refused with nothing running.
+    let ready_timeout = args.millis("--ready-timeout-ms")?;
+    let secrets = read_secrets(args)?;
+    let key = if hold {
+        let text = secrets
+            .get("key")
+            .and_then(Value::as_str)
+            .ok_or("--hold needs {\"key\":\"<base64>\"} on --secrets-fd")?;
+        crypto::base64_decode(text)
+            .filter(|key| key.len() == KEY_BYTES)
+            .ok_or("the key on --secrets-fd must be 32 bytes of base64")?
+    } else {
+        sys::random_bytes(KEY_BYTES).map_err(|e| format!("no random key: {e}"))?
+    };
+    let ui_password = match secrets.get("uiPassword") {
+        None | Some(Value::Null) => Value::Null,
+        Some(Value::String(text)) => Value::String(text.clone()),
+        Some(_) => return Err("uiPassword on --secrets-fd must be a string".into()),
+    };
+    if hold && !ui_password.is_null() {
+        return Err("--hold takes no uiPassword: the server runs in the parent".into());
+    }
+    let program = if spawn {
+        Some(args.rest.first().ok_or("--spawn needs -- PROGRAM ARGS...")?.clone())
+    } else {
+        None
+    };
+    let (dir, owned_dir) = if hold {
+        (PathBuf::from(args.required("--upstream-dir")?), None)
+    } else {
+        let created = create_private_dir()?;
+        (created.0.clone(), Some(created))
+    };
+    let upstream = util::request_socket(&dir)?;
+    sys::install_stop_handler();
+    // Each connection holds two descriptors; macOS starts a process with a soft limit of 256.
+    if let Err(error) = sys::raise_open_file_limit() {
+        eprintln!("{}", json!({ "event": "open-file-limit-not-raised", "error": error.to_string() }));
+    }
+    // Bind first: no probe-then-bind race, and the port is known before the child starts.
+    let listener = TcpListener::bind(listen).map_err(|e| format!("bind {listen}: {e}"))?;
+    let bound = listener.local_addr().map_err(|e| e.to_string())?;
+    let proxy = Proxy::new(upstream, key.clone(), bound, Limits::default());
+    let serving = Arc::clone(&proxy);
+    let accept = thread::spawn(move || serving.serve(listener));
+    let mut child = None;
+    if let Some(program) = program {
+        let mut child_secrets = serde_json::to_vec(&json!({ "key": crypto::base64(&key), "uiPassword": ui_password })).map_err(|e| e.to_string())?;
+        child_secrets.push(b'\n');
+        let spec = ChildSpec {
+            program,
+            args: args.rest[1..].to_vec(),
+            env: vec![
+                ("DEVRYAN_EDGE_DIR".into(), dir.display().to_string()),
+                ("DEVRYAN_EDGE_PUBLIC_HOST".into(), public_host(&bound)),
+                ("DEVRYAN_EDGE_PUBLIC_PORT".into(), bound.port().to_string()),
+                ("DEVRYAN_EDGE_LISTEN_HOST".into(), bound.ip().to_string()),
+            ],
+            secrets: child_secrets,
+            cwd: args.one("--child-cwd").map(PathBuf::from),
+            log: args.one("--child-log").map(PathBuf::from),
+        };
+        let started = Supervised::spawn(&spec, grace).map_err(|e| format!("could not start the child: {e}"));
+        let mut supervised = match started {
+            Ok(supervised) => supervised,
+            Err(error) => {
+                proxy.stop();
+                let _ = accept.join();
+                return Err(error);
+            }
+        };
+        if let Err(error) = supervised.wait_ready(ready_timeout) {
+            let outcome = supervised.stop(grace);
+            proxy.stop();
+            let _ = accept.join();
+            return Err(format!("{error}; child stopped ({outcome})"));
+        }
+        child = Some(supervised);
+        proxy.open();
+    }
+    emit(json!({
+        "event": "ready",
+        "listen": bound.to_string(),
+        "upstream": dir.join("c.sock").display().to_string(),
+        "pid": std::process::id(),
+        "child_pid": child.as_ref().map(|c| c.pid),
+        "watchdog_pid": child.as_ref().and_then(Supervised::watchdog_pid),
+    }));
+    let control_ended = Arc::new(AtomicBool::new(false));
+    if hold {
+        // The parent's control channel: `go` opens the edge; `stop` or the end of stdin stops it.
+        let (opening, ended) = (Arc::clone(&proxy), Arc::clone(&control_ended));
+        thread::spawn(move || {
+            for line in std::io::stdin().lock().lines() {
+                match line.as_deref().map(str::trim) {
+                    Ok("go") => opening.open(),
+                    Ok("stop") | Err(_) => break,
+                    Ok(_) => {}
+                }
+            }
+            ended.store(true, Ordering::SeqCst);
+        });
+    }
+    let mut code = 0u8;
+    loop {
+        if sys::stop_requested() || control_ended.load(Ordering::SeqCst) {
+            break;
+        }
+        if let Some(supervised) = child.as_mut()
+            && let Some(status) = supervised.try_exit()
+        {
+            emit(json!({ "event": "child-exited", "pid": supervised.pid, "status": supervise::describe(status) }));
+            code = CHILD_EXITED;
+            break;
+        }
+        if let Some(supervised) = child.as_mut()
+            && let Some(status) = supervised.watchdog_exit()
+        {
+            // Without its watchdog a kill -9 of the edge would leave the child running: stop it now.
+            emit(json!({ "event": "watchdog-exited", "status": supervise::describe(status) }));
+            code = CHILD_EXITED;
+            break;
+        }
+        thread::sleep(Duration::from_millis(25));
+    }
+    proxy.stop();
+    let _ = accept.join();
+    // Connections end once their sockets are shut.
+    if !proxy.wait_idle(Duration::from_secs(10)) {
+        emit(json!({ "event": "connections-still-open" }));
+    }
+    let outcome = child.as_mut().map(|c| c.stop(grace));
+    drop(owned_dir);
+    emit(json!({ "event": "stopped", "child": outcome, "connections": proxy.accepted.load(Ordering::SeqCst) }));
+    Ok(code)
+}
+
+fn main() -> ExitCode {
+    let argv: Vec<String> = std::env::args().skip(1).collect();
+    let Some(command) = argv.first().cloned() else {
+        eprintln!("usage: devryan-edge serve ... (packages/native/DOCUMENTATION.md)");
+        return ExitCode::from(REFUSED);
+    };
+    let args = match parse(&command, &argv[1..]) {
+        Ok(args) => args,
+        Err(error) => {
+            eprintln!("devryan-edge: {error}");
+            return ExitCode::from(REFUSED);
+        }
+    };
+    let result = match command.as_str() {
+        "serve" => serve(&args),
+        "watchdog" => (|| {
+            let pgid: i32 = args.required("--pgid")?.parse().map_err(|_| "--pgid must be a number")?;
+            let grace = args.millis("--grace-ms")?.unwrap_or(Duration::from_millis(20_000));
+            Ok(supervise::watchdog_main(pgid, args.required("--expect")?, grace) as u8)
+        })(),
+        other => Err(format!("unknown command {other:?}")),
+    };
+    match result {
+        Ok(code) => ExitCode::from(code),
+        Err(error) => {
+            // A refusal: the command did not run (see packages/native/DOCUMENTATION.md).
+            eprintln!("devryan-edge: {error}");
+            ExitCode::from(REFUSED)
+        }
+    }
+}

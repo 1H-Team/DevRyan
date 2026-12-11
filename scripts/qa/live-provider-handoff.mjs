@@ -335,11 +335,11 @@ async function runChild(stateFile, target, qualificationReport) {
     if (pending && process.env.DEVRYAN_EXECUTION_ARTIFACTS !== pending.targetArtifactRoot) throw fail('qa_handoff_environment_invalid');
     await import('./isolated-home.mjs');
     check();
-    const { startWebUiServer } = await import('../../packages/web/server/index.js');
+    const { startServer } = await import('../../packages/web/server/lib/edge/start-server.js');
     check();
     const ownedExerciseSessions = new Set(), ownedExerciseDirectories = new Set([state.workspace]);
     const safeSessionID = value => typeof value === 'string' && /^[a-zA-Z0-9][a-zA-Z0-9_-]{0,159}$/.test(value);
-    handle = await startWebUiServer({ host: '127.0.0.1', port: 0, attachSignals: false, exitOnShutdown: false,
+    handle = await startServer({ host: '127.0.0.1', port: 0, attachSignals: false, exitOnShutdown: false,
       nativeClaudeSecurityHome: userInfo().homedir,
       retainRuntimeBundleCheckpoint: value => { if (++checkpointCount !== 1 || !Object.isFrozen(value)
         || Object.keys(value).some(key => !['ownerID', 'controlRoot', 'withHeldCheckpoint'].includes(key))

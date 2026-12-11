@@ -48,6 +48,8 @@ const createApp = async ({ asar, resources = {} }) => {
 };
 
 const file = (size, extra = {}) => ({ size, offset: '0', ...extra });
+// The files the config requires (the ledger core's module and provenance), empty.
+const requiredFiles = Object.fromEntries(packagedAppConfig.required.map((rule) => [rule.path, '']));
 const config = (overrides = {}) => ({
   ...packagedAppConfig,
   baseline: { resourcesBytes: 10_000, asarBytes: 10_000, unpackedBytes: 10_000 },
@@ -87,7 +89,7 @@ describe('packaged app check', () => {
   it('passes a clean app and reports sizes', async () => {
     const appPath = await createApp({
       asar: { files: { 'main.mjs': file(10), node_modules: { files: { w: { files: { 'run.js': file(3, { unpacked: true }) } } } } } },
-      resources: { 'app.asar.unpacked/node_modules/w/run.js': 'abc', 'web-dist/index.html': '<html>' },
+      resources: { 'app.asar.unpacked/node_modules/w/run.js': 'abc', 'web-dist/index.html': '<html>', ...requiredFiles },
     });
     const report = checkPackagedApp({ appPath, config: config() });
     assert.equal(report.ok, true, formatPackagedAppReport(report));
@@ -95,6 +97,29 @@ describe('packaged app check', () => {
     assert.ok(report.sizes.asarBytes > 16);
     assert.equal(report.sizes.resourcesBytes, report.sizes.asarBytes + 3 + 6);
     assert.deepEqual(report.violations, []);
+    assert.deepEqual(report.missing, []);
+  });
+
+  it('fails when a required file is missing or packed inside app.asar, and names it', async () => {
+    const wasm = 'app.asar.unpacked/node_modules/@devryan/harness-runtime/lib/native/ledger-core.wasm';
+    const provenance = 'app.asar.unpacked/node_modules/@devryan/harness-runtime/lib/native/ledger-core.json';
+    const ledger = 'app.asar.unpacked/node_modules/@devryan/harness-runtime/lib/native/devryan-ledger';
+    const ledgerProvenance = `${ledger}.json`;
+    assert.deepEqual(packagedAppConfig.required.map((rule) => rule.path), [wasm, provenance, ledger, ledgerProvenance]);
+    const none = checkPackagedApp({ appPath: await createApp({ asar: { files: { 'main.mjs': file(1) } } }), config: config() });
+    assert.equal(none.ok, false);
+    assert.deepEqual(none.missing, [{ id: 'ledger-core-module', path: wasm }, { id: 'ledger-core-provenance', path: provenance },
+      { id: 'ledger-native-binary', path: ledger }, { id: 'ledger-native-provenance', path: ledgerProvenance }]);
+    assert.match(formatPackagedAppReport(none), /\[ledger-native-binary\] required file missing: app\.asar\.unpacked\/node_modules\/@devryan\/harness-runtime\/lib\/native\/devryan-ledger$/m);
+    assert.match(formatPackagedAppReport(none), /\[ledger-core-module\] required file missing: app\.asar\.unpacked\/node_modules\/@devryan\/harness-runtime\/lib\/native\/ledger-core\.wasm/);
+    // Inside app.asar the loader's path is not the unpacked one: still missing.
+    const packed = checkPackagedApp({ config: config(), appPath: await createApp({
+      asar: { files: { node_modules: { files: { '@devryan': { files: { 'harness-runtime': { files: { lib: { files: { native: { files: {
+        'ledger-core.wasm': file(1), 'ledger-core.json': file(1), 'devryan-ledger': file(1) } } } } } } } } } } } },
+      resources: { [provenance]: '{}', [ledgerProvenance]: '{}' } }) });
+    assert.equal(packed.ok, false);
+    assert.deepEqual(packed.missing, [{ id: 'ledger-core-module', path: wasm }, { id: 'ledger-native-binary', path: ledger }]);
+    assert.equal(checkPackagedApp({ appPath: await createApp({ asar: { files: {} }, resources: requiredFiles }), config: config() }).ok, true);
   });
 
   it('fails on every forbidden pattern, inside the asar and in the unpacked tree', async () => {
@@ -110,6 +135,15 @@ describe('packaged app check', () => {
         'app.asar.unpacked/node_modules/@devryan/web/dist/index.html': '',
         'app.asar.unpacked/node_modules/@devryan/web/runtime/reviewed-inputs/manifest.json': '',
         'app.asar.unpacked/node_modules/tree-sitter-bash/prebuilds/linux-x64/tree-sitter-bash.node': '',
+        'app.asar.unpacked/node_modules/@devryan/harness-runtime/native/ledger-core/src/lib.rs': '',
+        'app.asar.unpacked/node_modules/@devryan/harness-runtime/native/ledger-core/tests/vectors.tsv': '',
+        'app.asar.unpacked/node_modules/@devryan/harness-runtime/native/ledger/ledger-io/src/atomic.rs': '',
+        'app.asar.unpacked/node_modules/@devryan/harness-runtime/native/ledger/.gitignore': '',
+        'app.asar.unpacked/node_modules/@devryan/web/server/target/release/x.wasm': '',
+        'app.asar.unpacked/node_modules/@devryan/harness-runtime/x/target/wasm32-unknown-unknown/release/x.wasm': '',
+        'app.asar.unpacked/node_modules/@devryan/web/target/aarch64-apple-darwin/debug/x': '',
+        'app.asar.unpacked/node_modules/some-crate/Cargo.toml': '',
+        'app.asar.unpacked/node_modules/some-crate/rust-toolchain.toml': '',
       },
     });
     const report = checkPackagedApp({ appPath, config: config() });
@@ -128,6 +162,21 @@ describe('packaged app check', () => {
       'shell-source-tree': ['app.asar/resources/web-dist/index.html'],
       'duplicate-web-dist': ['app.asar.unpacked/node_modules/@devryan/web/dist/index.html'],
       'duplicate-native-runtime': ['app.asar.unpacked/node_modules/@devryan/web/runtime/reviewed-inputs/manifest.json'],
+      'rust-source': [
+        'app.asar.unpacked/node_modules/@devryan/harness-runtime/native/ledger-core/src/lib.rs',
+        'app.asar.unpacked/node_modules/@devryan/harness-runtime/native/ledger/ledger-io/src/atomic.rs',
+        'app.asar.unpacked/node_modules/some-crate/Cargo.toml',
+        'app.asar.unpacked/node_modules/some-crate/rust-toolchain.toml',
+      ],
+      'rust-build-leftover': [
+        'app.asar.unpacked/node_modules/@devryan/harness-runtime/native/ledger-core/src/lib.rs',
+        'app.asar.unpacked/node_modules/@devryan/harness-runtime/native/ledger-core/tests/vectors.tsv',
+        'app.asar.unpacked/node_modules/@devryan/harness-runtime/native/ledger/.gitignore',
+        'app.asar.unpacked/node_modules/@devryan/harness-runtime/native/ledger/ledger-io/src/atomic.rs',
+        'app.asar.unpacked/node_modules/@devryan/harness-runtime/x/target/wasm32-unknown-unknown/release/x.wasm',
+        'app.asar.unpacked/node_modules/@devryan/web/server/target/release/x.wasm',
+        'app.asar.unpacked/node_modules/@devryan/web/target/aarch64-apple-darwin/debug/x',
+      ],
     });
     assert.match(formatPackagedAppReport(report), /\[duplicate-web-dist\] 1 forbidden file/);
   });
@@ -142,6 +191,13 @@ describe('packaged app check', () => {
         'app.asar.unpacked/node_modules/@devryan/web/server/lib/opencode/runtime-host/native-artifacts.js': '',
         'app.asar.unpacked/node_modules/tree-sitter-bash/prebuilds/darwin-arm64/tree-sitter-bash.node': '',
         'app.asar.unpacked/node_modules/better-sqlite3/build/Release/better_sqlite3.node': '',
+        // The built ledger core ships; bun-pty's own Cargo output is its runtime library.
+        'app.asar.unpacked/node_modules/@devryan/harness-runtime/lib/native/ledger-core.wasm': '',
+        'app.asar.unpacked/node_modules/@devryan/harness-runtime/lib/native/ledger-core.json': '',
+        'app.asar.unpacked/node_modules/bun-pty/rust-pty/target/release/librust_pty_arm64.dylib': '',
+        'app.asar.unpacked/node_modules/x/trust.js': '', 'app.asar.unpacked/node_modules/x/cargo.json': '',
+        // A first-party source folder that is only named `target`.
+        'app.asar.unpacked/node_modules/@devryan/web/server/lib/target/select.js': '',
       },
     });
     const report = checkPackagedApp({ appPath, config: config() });
@@ -211,6 +267,12 @@ describe('packaged app config', () => {
     })), /ceilings can only be lowered/);
   });
 
+  it('rejects required rules without an id and a path', () => {
+    for (const required of [undefined, {}, [{ id: 'x' }], [{ path: 'a' }], [{ id: 'x', path: '' }]]) {
+      assert.throws(() => validatePackagedAppConfig(config({ required })), /required rules need an id and a Resources-relative path/);
+    }
+  });
+
   it('ships a valid config whose ceilings meet the 850 MB Resources target', async () => {
     const shipped = await loadPackagedAppConfig();
     assert.ok(shipped.ceiling.resourcesBytes <= 850_000_000);
@@ -218,6 +280,7 @@ describe('packaged app config', () => {
       assert.ok(shipped.ceiling[key] < shipped.baseline[key], key);
     }
     assert.deepEqual(shipped.forbidden.map((rule) => rule.id).sort(),
-      ['build-tool', 'duplicate-native-runtime', 'duplicate-web-dist', 'foreign-native', 'linux-prebuild', 'native-build-leftover', 'shell-source-tree', 'source-map', 'test-file', 'typescript-source']);
+      ['build-tool', 'duplicate-native-runtime', 'duplicate-web-dist', 'foreign-native', 'linux-prebuild', 'native-build-leftover', 'rust-build-leftover', 'rust-source', 'shell-source-tree', 'source-map', 'test-file', 'typescript-source']);
+    assert.deepEqual(shipped.required.map((rule) => rule.id), ['ledger-core-module', 'ledger-core-provenance', 'ledger-native-binary', 'ledger-native-provenance']);
   });
 });

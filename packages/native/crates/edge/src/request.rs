@@ -1,0 +1,728 @@
+//! The request direction of one connection (design 35 §2.3 point 6). The edge
+//! reads request heads line by line, forwards each line as it completes, drops
+//! client headers named `x-devryan-edge-*`, and adds the facts header as the
+//! last line of every head. Bodies are copied as they are; the edge reads
+//! their framing (a length or chunked) only to find where the next head
+//! starts. Nothing is re-encoded.
+//!
+//! What the edge cannot frame without doubt (a malformed request line or
+//! header line, folding, a framing that Node refuses or reads to the close) is
+//! never guessed at: from there the connection is copied raw, and no later head
+//! on it gets facts, so the server answers a malformed head exactly as it does
+//! today and refuses anything after it (no facts, no handler). The edge itself
+//! answers only the two cases the server can no longer see: a head over Node's
+//! header-size limit (the server's limit is raised by the facts header's size)
+//! and a head that stalls past Node's headers timeout.
+#![forbid(unsafe_code)]
+
+use std::io::{self, ErrorKind, Read, Write};
+use std::net::TcpStream;
+use std::time::{Duration, Instant};
+
+use crate::facts::{self, Connection};
+
+/// Node's answers, byte for byte (`_http_server.js` `socketOnError` defaults).
+pub const HEADERS_TOO_LARGE: &[u8] = b"HTTP/1.1 431 Request Header Fields Too Large\r\nConnection: close\r\n\r\n";
+pub const REQUEST_TIMEOUT: &[u8] = b"HTTP/1.1 408 Request Timeout\r\nConnection: close\r\n\r\n";
+
+/// Node's limits for a request head.
+#[derive(Clone, Copy, Debug)]
+pub struct Limits {
+    /// `maxHeaderSize`: the target plus every header name and value (trimmed)
+    /// must stay under this many bytes (Node's count, measured on Electron 44's bundled Node and a newer one).
+    pub header_bytes: usize,
+    /// Node's header count (the same measurement): with `maxHeadersCount` unset (the server's
+    /// default) a head with more than 1,000 headers fails as
+    /// `HPE_HEADER_OVERFLOW` and gets the same 431 as an oversized one
+    /// (older Node lines dropped the extra headers instead).
+    pub headers: usize,
+    /// `headersTimeout`: a head must be complete this long after its first byte.
+    pub head_timeout: Duration,
+}
+
+impl Default for Limits {
+    fn default() -> Self {
+        Self {
+            header_bytes: 16 * 1024,
+            headers: 1000,
+            head_timeout: Duration::from_secs(60),
+        }
+    }
+}
+
+/// The client side the request direction reads from.
+pub trait Source {
+    fn read_some(&mut self, buffer: &mut [u8]) -> io::Result<usize>;
+    /// `Some(d)`: a read waiting longer than `d` fails with `WouldBlock` or `TimedOut`.
+    fn set_read_deadline(&mut self, timeout: Option<Duration>) -> io::Result<()>;
+}
+
+impl Source for &TcpStream {
+    fn read_some(&mut self, buffer: &mut [u8]) -> io::Result<usize> {
+        Read::read(self, buffer)
+    }
+    fn set_read_deadline(&mut self, timeout: Option<Duration>) -> io::Result<()> {
+        self.set_read_timeout(timeout)
+    }
+}
+
+/// How the request direction ended.
+#[derive(Debug, PartialEq, Eq)]
+pub enum End {
+    /// The client closed between requests, or mid-message (what it sent is forwarded).
+    Closed,
+    /// From here the connection is a byte splice: an upgrade or CONNECT was
+    /// forwarded, or something the edge does not frame. Every byte read so far
+    /// has been forwarded.
+    Splice,
+    /// The edge answers the client with these bytes and closes; the upstream
+    /// connection must be dropped (it holds an unfinished head).
+    Refuse(&'static [u8]),
+}
+
+/// Reading from the client or writing to the upstream failed.
+#[derive(Debug)]
+pub enum Failure {
+    Client(io::Error),
+    Upstream(io::Error),
+}
+
+const READ: usize = 64 * 1024;
+/// Chunk extensions longer than this make Node answer 413; the edge stops framing.
+const MAX_CHUNK_EXTENSION: usize = 16 * 1024;
+const MAX_TRAILER_LINE: usize = 64 * 1024;
+
+pub struct Requests<'a, S: Source, W: Write> {
+    client: S,
+    upstream: W,
+    key: &'a [u8],
+    connection: &'a Connection,
+    limits: Limits,
+    buffer: Vec<u8>,
+    /// Where reads land before they join `buffer`.
+    scratch: Box<[u8]>,
+    at: usize,
+    out: Vec<u8>,
+    seq: u64,
+    deadline_set: bool,
+}
+
+enum Body {
+    None,
+    Fixed(u64),
+    Chunked,
+}
+
+enum Head {
+    /// The client closed before the first byte of a head.
+    Closed,
+    Framed(Body),
+    Splice,
+    Refuse(&'static [u8]),
+}
+
+fn is_tchar(byte: u8) -> bool {
+    byte.is_ascii_alphanumeric() || b"!#$%&'*+-.^_`|~".contains(&byte)
+}
+
+fn trim(mut value: &[u8]) -> &[u8] {
+    while let [b' ' | b'\t', rest @ ..] = value {
+        value = rest;
+    }
+    while let [rest @ .., b' ' | b'\t'] = value {
+        value = rest;
+    }
+    value
+}
+
+fn has_token(value: &[u8], token: &[u8]) -> bool {
+    value.split(|&byte| byte == b',').any(|part| trim(part).eq_ignore_ascii_case(token))
+}
+
+/// `METHOD SP+ TARGET SP+ HTTP/d.d`, as llhttp reads it; `None` when it is not one.
+fn request_line(line: &[u8]) -> Option<(&[u8], &[u8])> {
+    let space = line.iter().position(|&byte| byte == b' ')?;
+    let (method, rest) = line.split_at(space);
+    if method.is_empty() || !method.iter().all(|&byte| byte.is_ascii_uppercase() || byte == b'-' || byte == b'_') {
+        return None;
+    }
+    let rest = &rest[rest.iter().position(|&byte| byte != b' ')?..];
+    let end = rest.iter().position(|&byte| byte == b' ')?;
+    let (target, rest) = rest.split_at(end);
+    if target.is_empty() || target.iter().any(|&byte| byte < 0x21 || byte == 0x7f) {
+        return None;
+    }
+    let version = &rest[rest.iter().position(|&byte| byte != b' ')?..];
+    match version {
+        [b'H', b'T', b'T', b'P', b'/', major, b'.', minor] if major.is_ascii_digit() && minor.is_ascii_digit() => Some((method, target)),
+        _ => None,
+    }
+}
+
+impl<'a, S: Source, W: Write> Requests<'a, S, W> {
+    pub fn new(client: S, upstream: W, key: &'a [u8], connection: &'a Connection, limits: Limits) -> Self {
+        Self {
+            client,
+            upstream,
+            key,
+            connection,
+            limits,
+            buffer: Vec::with_capacity(READ),
+            scratch: vec![0u8; READ].into_boxed_slice(),
+            at: 0,
+            out: Vec::with_capacity(4096),
+            seq: 0,
+            deadline_set: false,
+        }
+    }
+
+    /// The upstream writer, for the caller's shutdown.
+    pub fn upstream(&self) -> &W {
+        &self.upstream
+    }
+
+    /// Bytes the client sent after the point `run` returned `Splice`: they
+    /// must be forwarded before any further raw copy. (`run` forwards them
+    /// itself; this is empty unless a write failed.)
+    pub fn flush(&mut self) -> Result<(), Failure> {
+        if !self.out.is_empty() {
+            self.upstream.write_all(&self.out).map_err(Failure::Upstream)?;
+            self.out.clear();
+        }
+        Ok(())
+    }
+
+    /// Reads more client bytes; forwards everything queued first, so the
+    /// upstream never waits for bytes the edge already has. `Ok(0)` at end of stream.
+    fn fill(&mut self, head_started: Option<Instant>) -> Result<usize, Failure> {
+        self.flush()?;
+        if self.at > 0 {
+            self.buffer.drain(..self.at);
+            self.at = 0;
+        }
+        match head_started {
+            Some(started) => {
+                let left = self.limits.head_timeout.saturating_sub(started.elapsed());
+                if left.is_zero() {
+                    return Err(Failure::Client(io::Error::from(ErrorKind::TimedOut)));
+                }
+                self.client.set_read_deadline(Some(left)).map_err(Failure::Client)?;
+                self.deadline_set = true;
+            }
+            None if self.deadline_set => {
+                self.client.set_read_deadline(None).map_err(Failure::Client)?;
+                self.deadline_set = false;
+            }
+            None => {}
+        }
+        loop {
+            match self.client.read_some(&mut self.scratch[..]) {
+                Ok(count) => {
+                    self.buffer.extend_from_slice(&self.scratch[..count]);
+                    return Ok(count);
+                }
+                Err(error) if error.kind() == ErrorKind::Interrupted => {}
+                Err(error) => return Err(Failure::Client(error)),
+            }
+        }
+    }
+
+    /// Queues every unread byte for the upstream: the rest is copied raw.
+    fn rest_raw(&mut self) {
+        self.out.extend_from_slice(&self.buffer[self.at..]);
+        self.at = self.buffer.len();
+    }
+
+    /// Forwards requests until the client closes, the connection becomes a
+    /// splice, or the edge must answer. Returns with everything read forwarded.
+    pub fn run(&mut self) -> Result<End, Failure> {
+        loop {
+            let head = match self.head() {
+                Ok(head) => head,
+                Err(Failure::Client(error)) if matches!(error.kind(), ErrorKind::WouldBlock | ErrorKind::TimedOut) => {
+                    return Ok(End::Refuse(REQUEST_TIMEOUT));
+                }
+                Err(failure) => return Err(failure),
+            };
+            match head {
+                Head::Closed => {
+                    self.flush()?;
+                    return Ok(End::Closed);
+                }
+                Head::Splice => {
+                    self.rest_raw();
+                    self.flush()?;
+                    return Ok(End::Splice);
+                }
+                Head::Refuse(bytes) => return Ok(End::Refuse(bytes)),
+                Head::Framed(body) => {
+                    if let Some(end) = self.body(body)? {
+                        self.flush()?;
+                        return Ok(end);
+                    }
+                }
+            }
+        }
+    }
+
+    /// One complete line at `self.at` (its length up to and including LF),
+    /// reading as needed. `Ok(None)` at end of stream (the partial line stays unread).
+    fn line(&mut self, started: &mut Option<Instant>, cap: usize) -> Result<Option<usize>, Failure> {
+        let mut searched = 0;
+        loop {
+            if let Some(found) = self.buffer[self.at + searched..].iter().position(|&byte| byte == b'\n') {
+                return Ok(Some(searched + found + 1));
+            }
+            searched = self.buffer.len() - self.at;
+            if searched > cap {
+                return Ok(Some(usize::MAX));
+            }
+            if started.is_none() && searched > 0 {
+                *started = Some(Instant::now());
+            }
+            if self.fill(*started)? == 0 {
+                return Ok(None);
+            }
+            if started.is_none() {
+                *started = Some(Instant::now());
+            }
+        }
+    }
+
+    fn head(&mut self) -> Result<Head, Failure> {
+        let mut started: Option<Instant> = None;
+        // A line longer than this would overflow the limit once complete.
+        let cap = self.limits.header_bytes + 8 * 1024;
+        // The request line, after any empty lines llhttp skips.
+        let (method, target) = loop {
+            let Some(length) = self.line(&mut started, cap)? else {
+                if self.at == self.buffer.len() && started.is_none() {
+                    return Ok(Head::Closed);
+                }
+                return Ok(Head::Splice);
+            };
+            if length == usize::MAX {
+                return Ok(Head::Refuse(HEADERS_TOO_LARGE));
+            }
+            let line = &self.buffer[self.at..self.at + length];
+            if line == b"\r\n" {
+                self.out.extend_from_slice(line);
+                self.at += length;
+                continue;
+            }
+            let Some(body) = line.strip_suffix(b"\r\n") else { return Ok(Head::Splice) };
+            let Some((method, target)) = request_line(body) else {
+                return Ok(Head::Splice);
+            };
+            let parts = (method.to_vec(), target.to_vec());
+            self.out.extend_from_slice(line);
+            self.at += length;
+            break parts;
+        };
+        let mut size = target.len();
+        let mut count = 0usize;
+        let (mut lengths, mut length_value, mut codings, mut chunked_count, mut has_coding) = (0usize, Vec::new(), Vec::new(), 0usize, false);
+        let (mut connection_upgrade, mut upgrade) = (false, false);
+        loop {
+            let Some(length) = self.line(&mut started, cap)? else {
+                return Ok(Head::Splice);
+            };
+            if length == usize::MAX {
+                return Ok(Head::Refuse(HEADERS_TOO_LARGE));
+            }
+            let line = &self.buffer[self.at..self.at + length];
+            if line == b"\r\n" {
+                break;
+            }
+            let Some(body) = line.strip_suffix(b"\r\n") else { return Ok(Head::Splice) };
+            if matches!(body.first(), Some(b' ' | b'\t')) {
+                return Ok(Head::Splice);
+            }
+            let Some(colon) = body.iter().position(|&byte| byte == b':') else {
+                return Ok(Head::Splice);
+            };
+            let (name, value) = (&body[..colon], &body[colon + 1..]);
+            if name.is_empty() || !name.iter().all(|&byte| is_tchar(byte)) {
+                return Ok(Head::Splice);
+            }
+            if value.iter().any(|&byte| (byte < 0x20 && byte != b'\t') || byte == 0x7f) {
+                return Ok(Head::Splice);
+            }
+            let value = trim(value);
+            size += name.len() + value.len();
+            if size >= self.limits.header_bytes {
+                return Ok(Head::Refuse(HEADERS_TOO_LARGE));
+            }
+            count += 1;
+            if count > self.limits.headers {
+                return Ok(Head::Refuse(HEADERS_TOO_LARGE));
+            }
+            if name.eq_ignore_ascii_case(b"content-length") {
+                lengths += 1;
+                length_value = value.to_vec();
+            } else if name.eq_ignore_ascii_case(b"transfer-encoding") {
+                has_coding = true;
+                for coding in value.split(|&byte| byte == b',') {
+                    let coding = trim(coding);
+                    if coding.eq_ignore_ascii_case(b"chunked") {
+                        chunked_count += 1;
+                    }
+                    codings.push(coding.to_ascii_lowercase());
+                }
+            } else if name.eq_ignore_ascii_case(b"connection") {
+                connection_upgrade |= has_token(value, b"upgrade");
+            } else if name.eq_ignore_ascii_case(b"upgrade") {
+                upgrade = true;
+            }
+            let forwarded = !(name.len() >= facts::PREFIX.len() && name[..facts::PREFIX.len()].eq_ignore_ascii_case(facts::PREFIX));
+            if forwarded {
+                let line = &self.buffer[self.at..self.at + length];
+                self.out.extend_from_slice(line);
+            }
+            self.at += length;
+        }
+        // The empty line is still unread; the facts header goes before it.
+        self.seq += 1;
+        let line = facts::header_line(self.key, self.connection, self.seq, &method, &target);
+        self.out.extend_from_slice(&line);
+        self.out.extend_from_slice(b"\r\n");
+        self.at += 2;
+        if self.deadline_set {
+            self.client.set_read_deadline(None).map_err(Failure::Client)?;
+            self.deadline_set = false;
+        }
+        if method == b"CONNECT" || (connection_upgrade && upgrade) {
+            return Ok(Head::Splice);
+        }
+        if has_coding {
+            // Node refuses a length beside a coding, and a repeated `chunked`;
+            // a coding list not ending in `chunked` is read to the close.
+            let last_chunked = codings.last().is_some_and(|coding| coding == b"chunked");
+            return Ok(if lengths == 0 && chunked_count == 1 && last_chunked {
+                Head::Framed(Body::Chunked)
+            } else {
+                Head::Splice
+            });
+        }
+        match lengths {
+            0 => Ok(Head::Framed(Body::None)),
+            1 if !length_value.is_empty() && length_value.len() <= 18 && length_value.iter().all(u8::is_ascii_digit) => {
+                let value = length_value.iter().fold(0u64, |acc, digit| acc * 10 + u64::from(digit - b'0'));
+                Ok(Head::Framed(if value == 0 { Body::None } else { Body::Fixed(value) }))
+            }
+            _ => Ok(Head::Splice),
+        }
+    }
+
+    /// Copies one body. `Ok(None)` when the message ended and the next head follows.
+    fn body(&mut self, body: Body) -> Result<Option<End>, Failure> {
+        match body {
+            Body::None => Ok(None),
+            Body::Fixed(mut left) => {
+                while left > 0 {
+                    if self.at == self.buffer.len() && self.fill(None)? == 0 {
+                        return Ok(Some(End::Closed));
+                    }
+                    let take = (left.min((self.buffer.len() - self.at) as u64)) as usize;
+                    self.out.extend_from_slice(&self.buffer[self.at..self.at + take]);
+                    self.at += take;
+                    left -= take as u64;
+                    if self.out.len() >= READ {
+                        self.flush()?;
+                    }
+                }
+                Ok(None)
+            }
+            Body::Chunked => self.chunked(),
+        }
+    }
+
+    fn chunked(&mut self) -> Result<Option<End>, Failure> {
+        #[derive(Clone, Copy, PartialEq, Eq)]
+        enum State {
+            Size,
+            Extension,
+            SizeLf,
+            Data(u64),
+            DataCr,
+            DataLf,
+            TrailerLine,
+            TrailerLf,
+        }
+        let (mut state, mut size, mut digits, mut extension, mut trailer, mut trailer_empty) = (State::Size, 0u64, 0usize, 0usize, 0usize, true);
+        loop {
+            if self.at == self.buffer.len() {
+                if self.out.len() >= READ {
+                    self.flush()?;
+                }
+                if self.fill(None)? == 0 {
+                    return Ok(Some(End::Closed));
+                }
+            }
+            let byte = self.buffer[self.at];
+            let end_size = |size: u64, digits: usize| -> Option<State> {
+                match (digits, size) {
+                    (0, _) => None,
+                    (_, 0) => Some(State::TrailerLine),
+                    (_, size) => Some(State::Data(size)),
+                }
+            };
+            let next = match state {
+                State::Size => match byte {
+                    b'0'..=b'9' | b'a'..=b'f' | b'A'..=b'F' => {
+                        digits += 1;
+                        if digits > 16 {
+                            return Ok(Some(self.splice()?));
+                        }
+                        size = size * 16 + u64::from((byte as char).to_digit(16).unwrap_or(0));
+                        Some(State::Size)
+                    }
+                    b';' => Some(State::Extension),
+                    b'\r' => Some(State::SizeLf),
+                    b'\n' => end_size(size, digits),
+                    _ => None,
+                },
+                State::Extension => {
+                    extension += 1;
+                    match byte {
+                        _ if extension > MAX_CHUNK_EXTENSION => None,
+                        b'\r' => Some(State::SizeLf),
+                        b'\n' => end_size(size, digits),
+                        _ => Some(State::Extension),
+                    }
+                }
+                State::SizeLf => (byte == b'\n').then(|| end_size(size, digits)).flatten(),
+                State::Data(left) => {
+                    let take = left.min((self.buffer.len() - self.at) as u64) as usize;
+                    self.out.extend_from_slice(&self.buffer[self.at..self.at + take]);
+                    self.at += take;
+                    state = if left == take as u64 {
+                        State::DataCr
+                    } else {
+                        State::Data(left - take as u64)
+                    };
+                    continue;
+                }
+                State::DataCr => (byte == b'\r').then_some(State::DataLf),
+                State::DataLf => (byte == b'\n').then_some(State::Size),
+                State::TrailerLine => match byte {
+                    b'\r' => Some(State::TrailerLf),
+                    b'\n' => None,
+                    _ => {
+                        trailer += 1;
+                        trailer_empty = false;
+                        (trailer <= MAX_TRAILER_LINE).then_some(State::TrailerLine)
+                    }
+                },
+                State::TrailerLf => (byte == b'\n').then_some(State::TrailerLine),
+            };
+            let Some(next) = next else { return Ok(Some(self.splice()?)) };
+            self.out.push(byte);
+            self.at += 1;
+            if matches!(state, State::Size | State::Extension | State::SizeLf) && next != state && !matches!(next, State::Extension | State::SizeLf) {
+                size = 0;
+                digits = 0;
+                extension = 0;
+            }
+            if state == State::TrailerLf {
+                if trailer_empty {
+                    return Ok(None);
+                }
+                trailer = 0;
+                trailer_empty = true;
+            }
+            state = next;
+        }
+    }
+
+    fn splice(&mut self) -> Result<End, Failure> {
+        self.rest_raw();
+        self.flush()?;
+        Ok(End::Splice)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::collections::VecDeque;
+
+    /// A client that delivers `pieces` one read at a time.
+    struct Script(VecDeque<Vec<u8>>);
+
+    impl Source for &mut Script {
+        fn read_some(&mut self, buffer: &mut [u8]) -> io::Result<usize> {
+            let Some(mut piece) = self.0.pop_front() else { return Ok(0) };
+            let take = piece.len().min(buffer.len());
+            buffer[..take].copy_from_slice(&piece[..take]);
+            if take < piece.len() {
+                self.0.push_front(piece.split_off(take));
+            }
+            Ok(take)
+        }
+        fn set_read_deadline(&mut self, _: Option<Duration>) -> io::Result<()> {
+            Ok(())
+        }
+    }
+
+    const KEY: &[u8] = &[9; 32];
+
+    fn connection() -> Connection {
+        Connection {
+            peer: "127.0.0.1:50000".parse().unwrap(),
+            local: "127.0.0.1:3000".parse().unwrap(),
+            listen: "127.0.0.1:3000".parse().unwrap(),
+            id: 1,
+        }
+    }
+
+    /// Runs `pieces` through, one byte per read and in one read; both must agree.
+    fn run(pieces: &[&[u8]]) -> (Vec<u8>, End) {
+        let connection = connection();
+        let whole: Vec<u8> = pieces.concat();
+        let mut results = Vec::new();
+        for script in [vec![whole.clone()], whole.iter().map(|&byte| vec![byte]).collect::<Vec<_>>()] {
+            let mut upstream = Vec::new();
+            let mut client = Script(script.into());
+            let end = {
+                let mut requests = Requests::new(&mut client, &mut upstream, KEY, &connection, Limits::default());
+                requests.run().unwrap()
+            };
+            match end {
+                // The caller copies the rest raw.
+                End::Splice => upstream.extend(client.0.drain(..).flatten()),
+                // The caller drops the upstream connection: what it got does not matter.
+                End::Refuse(_) => upstream.clear(),
+                End::Closed => {}
+            }
+            results.push((upstream, end));
+        }
+        let second = results.pop().unwrap();
+        let first = results.pop().unwrap();
+        assert_eq!(first.0, second.0, "one read and one byte per read differ");
+        assert_eq!(first.1, second.1);
+        first
+    }
+
+    fn facts(seq: u64, method: &str, target: &str) -> String {
+        String::from_utf8(facts::header_line(KEY, &connection(), seq, method.as_bytes(), target.as_bytes())).unwrap()
+    }
+
+    #[test]
+    fn facts_go_last_in_each_head_and_bodies_pass_unchanged() {
+        let input = b"\r\nPOST /a HTTP/1.1\r\nHost: x\r\nContent-Length: 5\r\n\r\nhelloGET /b?q=1 HTTP/1.1\r\nHost: x\r\nTransfer-Encoding: chunked\r\n\r\n3;e=1\r\nabc\r\n0\r\nT: 1\r\n\r\n";
+        let (upstream, end) = run(&[input]);
+        let expected = format!(
+            "\r\nPOST /a HTTP/1.1\r\nHost: x\r\nContent-Length: 5\r\n{}\r\nhelloGET /b?q=1 HTTP/1.1\r\nHost: x\r\nTransfer-Encoding: chunked\r\n{}\r\n3;e=1\r\nabc\r\n0\r\nT: 1\r\n\r\n",
+            facts(1, "POST", "/a"),
+            facts(2, "GET", "/b?q=1")
+        );
+        assert_eq!(String::from_utf8(upstream).unwrap(), expected);
+        assert_eq!(end, End::Closed);
+    }
+
+    #[test]
+    fn client_facts_headers_are_dropped_in_any_case() {
+        let (upstream, _) =
+            run(&[b"GET / HTTP/1.1\r\nX-DevRyan-Edge-Facts: 1.forged.x\r\nx-devryan-edge-other: y\r\nX-DEVRYAN-EDGE-FACTS: z\r\nHost: x\r\n\r\n"]);
+        assert_eq!(
+            String::from_utf8(upstream).unwrap(),
+            format!("GET / HTTP/1.1\r\nHost: x\r\n{}\r\n", facts(1, "GET", "/"))
+        );
+    }
+
+    #[test]
+    fn upgrades_and_connect_become_a_splice_after_the_head() {
+        let (upstream, end) = run(&[b"GET /ws HTTP/1.1\r\nConnection: keep-alive, Upgrade\r\nUpgrade: websocket\r\n\r\n\x81\x02hiGET /x HTTP/1.1\r\n\r\n"]);
+        assert_eq!(end, End::Splice);
+        let text = String::from_utf8_lossy(&upstream).into_owned();
+        assert!(text.ends_with("\r\n\r\n\u{81}\u{2}hiGET /x HTTP/1.1\r\n\r\n") || upstream.ends_with(b"\r\n\r\n\x81\x02hiGET /x HTTP/1.1\r\n\r\n"));
+        assert_eq!(upstream.windows(20).filter(|w| w.starts_with(b"X-DevRyan-Edge-Facts")).count(), 1);
+        let (_, end) = run(&[b"CONNECT a:443 HTTP/1.1\r\nHost: a:443\r\n\r\n"]);
+        assert_eq!(end, End::Splice);
+        // An Upgrade header without the Connection token is an ordinary request (llhttp).
+        let (_, end) = run(&[b"GET /ws HTTP/1.1\r\nUpgrade: websocket\r\n\r\n"]);
+        assert_eq!(end, End::Closed);
+    }
+
+    #[test]
+    fn what_node_refuses_or_reads_to_the_close_is_copied_raw_without_facts_after_it() {
+        for input in [
+            &b"GET /a HTTP/1.1\r\nHost: x\r\nX-Folded: one\r\n  two\r\n\r\nGET /b HTTP/1.1\r\n\r\n"[..],
+            b"GET /a HTTP/1.1\nHost: x\n\n",
+            b"get /a HTTP/1.1\r\n\r\n",
+            b"GET /a HTTP/1.1\r\nHost : x\r\n\r\n",
+            b"GET /a HTTP/1.1\r\nX: a\x01b\r\n\r\n",
+            b"GET /a HTTP/1.1\r\nnocolon\r\n\r\n",
+        ] {
+            let (upstream, end) = run(&[input]);
+            assert_eq!(end, End::Splice, "{}", String::from_utf8_lossy(input));
+            assert!(
+                !upstream.windows(20).any(|w| w == b"X-DevRyan-Edge-Facts"),
+                "{}",
+                String::from_utf8_lossy(input)
+            );
+            assert_eq!(upstream, input, "raw from the first byte");
+        }
+        // Framings Node refuses after the head: facts on that head, raw after it.
+        for input in [
+            &b"POST /c HTTP/1.1\r\nContent-Length: 4\r\nTransfer-Encoding: chunked\r\n\r\n0\r\n\r\nGET /hidden HTTP/1.1\r\n\r\n"[..],
+            b"POST /d HTTP/1.1\r\nContent-Length: 1\r\nContent-Length: 1\r\n\r\naGET /hidden HTTP/1.1\r\n\r\n",
+            b"POST /d HTTP/1.1\r\nContent-Length: +1\r\n\r\naGET /hidden HTTP/1.1\r\n\r\n",
+            b"POST /d HTTP/1.1\r\nTransfer-Encoding: chunked, chunked\r\n\r\n0\r\n\r\nGET /hidden HTTP/1.1\r\n\r\n",
+            b"POST /d HTTP/1.1\r\nTransfer-Encoding: gzip\r\n\r\nGET /hidden HTTP/1.1\r\n\r\n",
+        ] {
+            let (upstream, end) = run(&[input]);
+            assert_eq!(end, End::Splice);
+            assert_eq!(
+                upstream.windows(20).filter(|w| w == b"X-DevRyan-Edge-Facts").count(),
+                1,
+                "{}",
+                String::from_utf8_lossy(input)
+            );
+            assert!(upstream.ends_with(b"GET /hidden HTTP/1.1\r\n\r\n"));
+        }
+    }
+
+    #[test]
+    fn heads_over_nodes_limit_are_answered_431() {
+        let head = |value: usize| format!("GET / HTTP/1.1\r\nHost: x\r\nX-A: {}\r\n\r\n", "a".repeat(value));
+        // Node: the target, names and trimmed values together under 16384 bytes.
+        // "/" + "Host" + "x" + "X-A" = 9 bytes.
+        let (_, end) = run(&[head(16384 - 9 - 1).as_bytes()]);
+        assert_eq!(end, End::Closed);
+        let (_, end) = run(&[head(16384 - 9).as_bytes()]);
+        assert_eq!(end, End::Refuse(HEADERS_TOO_LARGE));
+        // A line that never ends is refused once it could no longer fit.
+        let endless = format!("GET / HTTP/1.1\r\nX-A: {}", "a".repeat(40_000));
+        let (_, end) = run(&[endless.as_bytes()]);
+        assert_eq!(end, End::Refuse(HEADERS_TOO_LARGE));
+    }
+
+    #[test]
+    fn more_headers_than_node_takes_are_answered_431() {
+        let head = |count: usize| {
+            let mut input = b"GET / HTTP/1.1\r\n".to_vec();
+            for at in 0..count {
+                input.extend(format!("h{at}: v\r\n").as_bytes());
+            }
+            input.extend(b"\r\n");
+            input
+        };
+        let (upstream, end) = run(&[&head(1000)]);
+        assert!(String::from_utf8(upstream).unwrap().contains("h999: v\r\nX-DevRyan-Edge-Facts"));
+        assert_eq!(end, End::Closed);
+        let (_, end) = run(&[&head(1001)]);
+        assert_eq!(end, End::Refuse(HEADERS_TOO_LARGE));
+    }
+
+    #[test]
+    fn a_client_closing_mid_head_forwards_what_it_sent() {
+        let (upstream, end) = run(&[b"GET / HTTP/1.1\r\nHost: x\r\nX-Partial: ab"]);
+        assert_eq!(upstream, b"GET / HTTP/1.1\r\nHost: x\r\nX-Partial: ab");
+        assert_eq!(end, End::Splice);
+        let (upstream, end) = run(&[b"POST / HTTP/1.1\r\nContent-Length: 10\r\n\r\nabc"]);
+        assert!(upstream.ends_with(b"\r\n\r\nabc"));
+        assert_eq!(end, End::Closed);
+    }
+}

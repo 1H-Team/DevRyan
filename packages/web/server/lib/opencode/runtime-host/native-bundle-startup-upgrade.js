@@ -82,7 +82,7 @@ const sweepUnsealedCandidate = async (controlRoot, bundleID) => {
  * is an older reviewed native release, this process runs it instead of the pin
  * and the upgrade retries at the next start. */
 export async function upgradeSelectedNativeBundleAtStartup({ controlRoot, env = process.env, artifactDirectory,
-  verifyArtifacts, credentialProcess, privatePersistence = {}, createLifecycle = createRuntimeBundleLifecycle, log = console }) {
+  verifyArtifacts, credentialProcess, createLifecycle = createRuntimeBundleLifecycle, log = console }) {
   let upgradeStartedAt, selectedVersion = null, expected;
   recordStartupBundleUpgradeFailure(null);
   const refused = (code, error) => {
@@ -121,7 +121,7 @@ export async function upgradeSelectedNativeBundleAtStartup({ controlRoot, env = 
     const lifecycle = createLifecycle({ binding, neverStarted: true, getController: () => null,
       closeAdmission: async () => {}, assertAdmissionClosed: () => assertNoLiveOwner(launch),
       stopProducers: async () => {}, drainStores: async () => {}, executionHost: { drain: async () => {} },
-      artifactDirectory, verifyArtifacts, credentialProcess, privatePersistence });
+      artifactDirectory, verifyArtifacts, credentialProcess });
     const result = await lifecycle.upgrade({ expectedRevision: binding.selection.revision });
     const mode = result.mode === 'rebind' ? 'rebind' : 'clone';
     log.info?.(mode === 'rebind'

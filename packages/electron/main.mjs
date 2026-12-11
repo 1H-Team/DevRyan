@@ -5,7 +5,6 @@ import { resolveDevRyanDataRoot } from '../shared-runtime/lib/data-root.js';
 import { configureEarlyStartup, createStartupWindowOptions, takeEarlyStartupWindow, takeEarlyAppLinks } from './early-startup.mjs';
 import { artifactDiagnostic, describeArtifactFailure, describeReferenceFailure, startupDiagnosticSummary, startupFailureDetail } from '../shared-runtime/startup-diagnostics.js';
 import {createNativeSettingsDirectory,readNativeShellBundleBinding} from './native-settings-directory.mjs';
-import { isWindowsPreview, WINDOWS_PREVIEW_APP_ID, WINDOWS_PREVIEW_NAME, createPreviewUpdater, isPreviewUnsupportedCommand } from './windows-preview.mjs';
 import {selectInheritedShellEnv,selectShellDataRoots} from './shell-env-inheritance.mjs';
 import { AGENT_BROWSER_VERSION } from '@devryan/web/server/lib/agent-browser/install.js';
 import { restartSupabaseHost } from './supabase-host-restart.mjs';
@@ -30,10 +29,7 @@ import { Readable } from 'node:stream';
 import { pipeline } from 'node:stream/promises';
 import { createDesktopUpdater } from './desktop-updater.mjs';
 import { createMacDmgInstaller } from './desktop-updater-macos.mjs';
-import { createWindowsNsisInstaller } from './desktop-updater-windows.mjs';
-import { createWindowsUpdateOwner } from './windows-update-owner.mjs';
-import { verifyWindowsInstalledArtifacts } from './windows-installed-artifacts.mjs';
-import { verifyNativeRuntimeArtifacts, verifyUpdateCandidateArtifacts } from '@devryan/web/server/lib/opencode/runtime-host/native-artifacts.js';
+import { verifyUpdateCandidateArtifacts } from '@devryan/web/server/lib/opencode/runtime-host/native-artifacts.js';
 import { setStartupPhaseListener } from '@devryan/web/server/lib/opencode/startup-timing.js';
 import { ElectronSshManager } from './ssh-manager.mjs';
 import { MacosSpeechManager } from './speech-manager.mjs';
@@ -89,7 +85,6 @@ const execFileAsync = promisify(execFile);
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
 const isDev = process.env.DEVRYAN_ELECTRON_DEV === '1' || !app.isPackaged;
-const isPreview = isWindowsPreview({ app });
 const isRuntimeServiceMode = process.argv.includes('--runtime-service');
 const isRuntimeServiceControlProbe = process.argv.includes('--runtime-service-control=status');
 
@@ -110,9 +105,9 @@ const STARTUP_PHASE_STATUS = Object.freeze({
   application_import: 'Loading DevRyan…',
   web_host_construction: 'Starting local services…',
 });
-const APP_USER_MODEL_ID = isPreview ? WINDOWS_PREVIEW_APP_ID : 'dev.devryan.desktop';
+const APP_USER_MODEL_ID = 'dev.devryan.desktop';
 
-if (!configureEarlyStartup({ app, isPreview, WINDOWS_PREVIEW_NAME, APP_USER_MODEL_ID,
+if (!configureEarlyStartup({ app, APP_USER_MODEL_ID,
   isRuntimeServiceMode, isRuntimeServiceControlProbe })) process.exit(0);
 const browserPartitionIdentity = selectBrowserPartitionIdentity({ userDataDirectory: app.getPath('userData') });
 
@@ -168,7 +163,7 @@ const cleanupExpiredDiagnosticsTemps = async (destination) => {
 
 try {
   for (const scheme of DEEP_LINK_PROTOCOLS) {
-    if (!isPreview && !app.isDefaultProtocolClient(scheme)) app.setAsDefaultProtocolClient(scheme);
+    if (!app.isDefaultProtocolClient(scheme)) app.setAsDefaultProtocolClient(scheme);
   }
 } catch (error) {
   // log.* not yet initialized at this point; fall back to console.
@@ -475,7 +470,7 @@ if (!isRuntimeServiceControlProbe) {
 // One-time move of ~/.config/openchamber to ~/.config/devryan, after the shell's
 // data-root choice is known and before any reader. It never throws; a folder that
 // cannot move stays in use and the open app shows a notice.
-if (!isRuntimeServiceControlProbe && !isPreview) {
+if (!isRuntimeServiceControlProbe) {
   const { migrateDataRootAtStartup } = await import('@devryan/web/server/lib/opencode/runtime-host/data-root-startup.js');
   await migrateDataRootAtStartup({ log });
 }
@@ -490,19 +485,19 @@ const bindingFailed = () => {
   return null;
 };
 try {
-  if (!isPreview && !isRuntimeServiceControlProbe) ({readRuntimeBundleBinding}=await import('@devryan/web/server/lib/opencode/runtime-host/runtime-bundle-binding.js'));
+  if (!isRuntimeServiceControlProbe) ({readRuntimeBundleBinding}=await import('@devryan/web/server/lib/opencode/runtime-host/runtime-bundle-binding.js'));
 } catch { bindingFailed(); }
 const shellRuntimeBundleBinding=(() => {
-  if (isPreview || shellRuntimeBundleBindingError || isRuntimeServiceControlProbe) return null;
+  if (shellRuntimeBundleBindingError || isRuntimeServiceControlProbe) return null;
   try { return readNativeShellBundleBinding({environment:{...process.env},home:os.homedir(),existsSync:fs.existsSync,readRuntimeBundleBinding}); }
   catch { return bindingFailed(); }
 })();
 const runtimeBundleRecoveryRequired=Boolean(shellRuntimeBundleBindingError)||shellRuntimeBundleBinding?.admission==='held'||shellRuntimeBundleBinding?.selection.reconciliationRequired===true;
 const resolveSettingsDirectory=shellRuntimeBundleBindingError
   ? () => { throw shellRuntimeBundleBindingError; }
-  : isPreview || isRuntimeServiceControlProbe ? () => hostDataRootDirectory
+  : isRuntimeServiceControlProbe ? () => hostDataRootDirectory
     : createNativeSettingsDirectory({environment:{...process.env},home:os.homedir(),existsSync:fs.existsSync,readRuntimeBundleBinding});
-const { settingsFilePath, readSettingsRoot, mutateSettingsRoot, normalizeHostUrl, readDesktopHostsConfig, writeDesktopHostsConfig, readWindowState, writeWindowState, debounceWindowStatePersist, holdForCheckpoint: holdDesktopSettingsForCheckpoint } = createDesktopSettings({
+const { settingsFilePath, readSettingsRoot, mutateSettingsRoot, normalizeHostUrl, readDesktopHostsConfig, writeDesktopHostsConfig, readWindowState, debounceWindowStatePersist, holdForCheckpoint: holdDesktopSettingsForCheckpoint } = createDesktopSettings({
   fs, fsp, os, process, log, getMainWindow: () => state.mainWindow,
   minWidth: MIN_WINDOW_WIDTH, minHeight: MIN_WINDOW_HEIGHT, LOCAL_HOST_ID, resolveDataDirectory:resolveSettingsDirectory,
 });
@@ -738,7 +733,7 @@ const spawnLocalServer = () => {
 const startLocalServer = async () => {
   if(!runtimeBundleRecoveryRequired)inheritUserShellEnv();
 
-  if (!isPreview) await runStartupPhase('ownership_resolved', () => acquireRuntimeOwner('app_bound'), log);
+  await runStartupPhase('ownership_resolved', () => acquireRuntimeOwner('app_bound'), log);
 
   const settings = readSettingsRoot();
   // NOTE: We intentionally do NOT call preflightMacosProtectedDirectoryAccess
@@ -752,7 +747,7 @@ const startLocalServer = async () => {
   // When the user enables "Desktop Network Access" we bind on all interfaces
   // so phones/tablets on the same Wi-Fi can reach the app. UI shows a clear
   // warning and persists the flag via /api/config/settings.
-  const lanAccessEnabled = !isPreview && !runtimeBundleRecoveryRequired && settings.desktopLanAccessEnabled === true;
+  const lanAccessEnabled = !runtimeBundleRecoveryRequired && settings.desktopLanAccessEnabled === true;
   const bindHost = lanAccessEnabled ? '0.0.0.0' : '127.0.0.1';
   // The in-process web server refuses to bind a network-exposed host without UI
   // auth (see server/lib/security/bind-host.js). Desktop Network Access is a
@@ -807,7 +802,7 @@ const startLocalServer = async () => {
   delete process.env.DEVRYAN_BROWSER_CDP_TOKEN;
   delete process.env.DEVRYAN_AGENT_BROWSER_BIN;
 
-  if (!isPreview) try {
+  try {
     const {
       createAgentBrowserInstaller,
       provisionAgentBrowserSkill,
@@ -851,8 +846,6 @@ const startLocalServer = async () => {
     host: bindHost,
     attachSignals: false,
     exitOnShutdown: false,
-    ...(isPreview && process.argv.includes('--devryan-preview-smoke')
-      ? { runtimeConfigFile: path.join(process.env.DEVRYAN_PREVIEW_SMOKE_ROOT, 'project', 'opencode.json') } : {}),
     onRuntimeBundleCheckpoint: async () => {
       await holdDesktopSettingsForCheckpoint();
     },
@@ -880,7 +873,6 @@ const startLocalServer = async () => {
     releaseBrowserLease: (request) => releaseDesktopBrowserLease(request),
     deferOpenCodeStartup: true,
     getManagedBrowserEnvironment: async () => {
-      if (isPreview) return {};
       // This callback is invoked only on the managed-child launch path. Keep
       // installation and ~/.agents skill provisioning lazy so configured
       // external/remote OpenCode runtimes remain completely untouched.
@@ -964,9 +956,11 @@ const startLocalServer = async () => {
 
   if(recoveryOnly)return url;
 
-  // Managed startup invokes getManagedBrowserEnvironment before it can become
-  // ready. If readiness arrives without that callback, the lifecycle selected
-  // an existing external runtime (for example an occupied OPENCODE_PORT).
+  // Managed startup: the native runtime owner invokes
+  // getManagedBrowserEnvironment while it prepares the reviewed browser
+  // plugin, before the controller can become ready. If readiness arrives
+  // without that callback, no managed browser handoff was made and the agent
+  // browser is treated as external.
   const runtimeModeTimer = setInterval(() => {
     if (state.agentBrowserRuntimeMode !== 'pending') {
       clearInterval(runtimeModeTimer);
@@ -1294,7 +1288,7 @@ const buildStartupErrorHtml = (error, { retainRecovery = false } = {}) => {
   try { if (!shellRuntimeBundleBindingError) settings = readSettingsRoot(); } catch { /* Use the default appearance. */ }
   return buildStartupErrorHtmlFromSettings(settings, {
     message: details.displayMessage,
-    rebootRecovery: !isPreview && process.platform === 'darwin' && (retainRecovery || rebootRecoveryPreparable(details.code)),
+    rebootRecovery: process.platform === 'darwin' && (retainRecovery || rebootRecoveryPreparable(details.code)),
     rebootRequired: details.code === 'bundle_reboot_required',
   });
 };
@@ -1311,8 +1305,6 @@ const startupActionForUrl = (rawUrl) => {
     return null;
   }
 };
-
-const isStartupRetryUrl = (rawUrl) => startupActionForUrl(rawUrl) === 'retry-startup';
 
 const navigateWindow = async (browserWindow, url, { allowAbort = false } = {}) => {
   try {
@@ -1427,7 +1419,7 @@ const handleDeepLinks = (urls) => {
 const extractInitialDeepLinks = () =>
   process.argv.filter(isDeepLinkArg);
 
-const { buildMacMenu, dispatchMenuAction, dispatchCheckForUpdates, dispatchDomEventToWindow } = createDesktopMenu({
+const { buildMacMenu } = createDesktopMenu({
   BrowserWindow, Menu, app, shell, log, getMainWindow: () => state.mainWindow,
   getFocusedWebContents: () => webContents.getFocusedWebContents(),
   isAppDocumentWindow,
@@ -2204,10 +2196,9 @@ const createBrowserWindow = ({ label, restoreGeometry, url }) => {
   const useSaved = saved && typeof saved.width === 'number' && typeof saved.height === 'number';
   const desktopLocalOrigin = state.localOrigin || '';
   const desktopServerOrigin = state.sidecarUrl || state.localOrigin || '';
-  const desktopHome = os.homedir() || '';
   const desktopMacosMajor = String(macosMajorVersion());
   const startupSplashPalette = currentStartupSplashPalette();
-  const options = createStartupWindowOptions({ app, isPreview, palette: startupSplashPalette,
+  const options = createStartupWindowOptions({ app, palette: startupSplashPalette,
     localOrigin: desktopLocalOrigin, serverOrigin: desktopServerOrigin,
     bootOutcome: state.bootOutcome || null, macosMajor: desktopMacosMajor });
   const early = label === 'main' ? takeEarlyStartupWindow() : null;
@@ -2539,7 +2530,6 @@ const createBrowserPopoutWindow = async ({ surfaceId = '', workspaceId = '', bas
     trafficLightPosition: process.platform === 'darwin' ? { x: 16, y: 12 } : undefined,
     webPreferences: {
       additionalArguments: [
-        `--devryan-runtime-mode=${isPreview ? 'standard-preview' : 'native'}`,
         `--devryan-local-origin=${desktopLocalOrigin}`,
         `--devryan-server-origin=${desktopServerOrigin}`,
       ],
@@ -2660,7 +2650,6 @@ const createMiniChatWindow = async ({ mode, sessionId = '', directory = '', proj
     trafficLightPosition: process.platform === 'darwin' ? { x: 16, y: 17 } : undefined,
     webPreferences: {
       additionalArguments: [
-        `--devryan-runtime-mode=${isPreview ? 'standard-preview' : 'native'}`,
         `--devryan-local-origin=${desktopLocalOrigin}`,
         `--devryan-server-origin=${desktopServerOrigin}`,
         `--devryan-home=${desktopHome}`,
@@ -2830,7 +2819,7 @@ const showStartupFailure = async (error, { retainRecovery = false } = {}) => {
 
 let preparingStartupRebootRecovery = false;
 const prepareStartupRebootRecovery = async () => {
-  if (preparingStartupRebootRecovery || isPreview || process.platform !== 'darwin'
+  if (preparingStartupRebootRecovery || process.platform !== 'darwin'
     || !rebootRecoveryPreparable(startupErrorDetails(startupRecoveryFailure).code)) return;
   preparingStartupRebootRecovery = true;
   try {
@@ -2857,7 +2846,7 @@ const isLocalStartupTarget = ({ initialUrl, localUiUrl }) => {
 };
 
 const prepareForegroundRuntime = async () => {
-  if(isPreview || runtimeBundleRecoveryRequired)return;
+  if(runtimeBundleRecoveryRequired)return;
   await retireBackgroundRuntime();
 };
 
@@ -2908,31 +2897,13 @@ const startDesktopRuntime = () => {
 };
 
 const updateCacheDirectory = path.join(app.getPath('userData'), 'updates');
-const windowsUpdateRuntimeDirectory = path.join(process.resourcesPath, 'revert-runtime', `win32-${process.arch}`);
-const windowsUpdateLauncher = path.join(windowsUpdateRuntimeDirectory, `DevRyan-execution-win32-${process.arch}.exe`);
-const verifyWindowsUpdateLauncher = async () => {
-  const manifestPath = path.join(windowsUpdateRuntimeDirectory, 'native-bundle.json');
-  const stat = await fsp.lstat(manifestPath);
-  if (!stat.isFile() || stat.isSymbolicLink() || stat.size > 4 * 1024 * 1024) throw new Error('update_native_manifest_unverified');
-  const bytes = await fsp.readFile(manifestPath);
-  if (bytes.length !== stat.size) throw new Error('update_native_manifest_changed');
-  return verifyNativeRuntimeArtifacts({ manifestPath, manifestSha256: crypto.createHash('sha256').update(bytes).digest('hex'), launcher: windowsUpdateLauncher });
-};
-const windowsUpdateOwner = !isPreview && app.isPackaged && process.platform === 'win32' && ['x64', 'arm64'].includes(process.arch)
-  ? createWindowsUpdateOwner({ launcher: windowsUpdateLauncher, verifyLauncher: verifyWindowsUpdateLauncher }) : null;
-const verifyWindowsUpdateArtifacts = () => verifyWindowsInstalledArtifacts({ target: path.dirname(process.execPath), arch: process.arch,
-  owner: windowsUpdateOwner, verifyNativeArtifacts: verifyNativeRuntimeArtifacts });
-const desktopUpdater = isPreview ? createPreviewUpdater() : createDesktopUpdater({ currentVersion: APP_VERSION, cacheDirectory: updateCacheDirectory,
-  windowsOwner: windowsUpdateOwner, verifyWindowsArtifacts: verifyWindowsUpdateArtifacts,
+const desktopUpdater = createDesktopUpdater({ currentVersion: APP_VERSION, cacheDirectory: updateCacheDirectory,
   onProgress: progress => emitToAllWindows('devryan:update-progress', progress) });
 const desktopDmgInstaller = app.isPackaged && process.platform === 'darwin' && !isRuntimeServiceControlProbe
   ? createMacDmgInstaller({ installedBundle: path.dirname(path.dirname(path.dirname(process.execPath))),
     currentVersion: APP_VERSION, cacheDirectory: updateCacheDirectory, verifyNativeArtifacts: verifyUpdateCandidateArtifacts,
     trashItem: target => shell.trashItem(target), onRollbackRequested: () => rollbackCandidateUpdate() })
-  : windowsUpdateOwner && !isRuntimeServiceControlProbe
-    ? createWindowsNsisInstaller({ installedDirectory: path.dirname(process.execPath), currentVersion: APP_VERSION, cacheDirectory: updateCacheDirectory,
-      owner: windowsUpdateOwner, verifyNativeArtifacts: ({ target, arch }) => verifyWindowsInstalledArtifacts({ target, arch,
-        owner: windowsUpdateOwner, verifyNativeArtifacts: verifyNativeRuntimeArtifacts }), onRollbackRequested: () => rollbackCandidateUpdate() }) : null;
+  : null;
 const cleanupUpdateOwners = async () => {
   // A startup that has not published its handle still owns native resources.
   // Never acknowledge candidate shutdown while that construction is pending.
@@ -3041,49 +3012,6 @@ const buildInstalledApps = async (apps) => {
   return results;
 };
 
-const parseSshConfigImports = () => {
-  const sshConfigPath = path.join(os.homedir(), '.ssh', 'config');
-  if (!fs.existsSync(sshConfigPath)) return [];
-  const lines = fs.readFileSync(sshConfigPath, 'utf8').split(/\r?\n/);
-  const results = [];
-  for (const line of lines) {
-    const trimmed = line.trim();
-    if (!trimmed || trimmed.startsWith('#') || !trimmed.toLowerCase().startsWith('host ')) {
-      continue;
-    }
-    const hosts = trimmed.slice(5).trim().split(/\s+/).filter(Boolean);
-    for (const host of hosts) {
-      results.push({
-        host,
-        pattern: /[*?]/.test(host),
-        source: sshConfigPath,
-        sshCommand: `ssh ${host}`,
-      });
-    }
-  }
-  return results;
-};
-
-const readDesktopSshInstances = () => {
-  const root = readSettingsRoot();
-  return { instances: Array.isArray(root.desktopSshInstances) ? root.desktopSshInstances : [] };
-};
-
-const writeDesktopSshInstances = async (config) => {
-  const nextInstances = Array.isArray(config?.instances) ? config.instances : [];
-  await mutateSettingsRoot((root) => {
-    root.desktopSshInstances = nextInstances;
-  });
-  return { instances: nextInstances };
-};
-
-const updateHostUrlForSshInstance = async (id, label, localUrl) => {
-  const config = readDesktopHostsConfig();
-  const nextHosts = config.hosts.filter((entry) => entry.id !== id);
-  nextHosts.push({ id, label, url: localUrl });
-  await writeDesktopHostsConfig({ hosts: nextHosts, defaultHostId: config.defaultHostId });
-};
-
 const JETBRAINS_APP_IDS = new Set([
   'pycharm',
   'intellij',
@@ -3164,9 +3092,6 @@ const runSpecChain = (specs, appName) => {
 };
 
 const handleInvoke = async (browserWindow, command, args = {}) => {
-  if (isPreview && isPreviewUnsupportedCommand(command)) {
-    throw new Error('windows_preview_feature_unavailable');
-  }
   switch (command) {
     case 'desktop_start_window_drag':
       return null;
@@ -3963,7 +3888,6 @@ const SENSITIVE_NATIVE_BROWSER_COMMANDS = new Set([
 ]);
 
 ipcMain.handle('devryan:invoke', async (event, command, args) => {
-  if (isPreview && isPreviewUnsupportedCommand(command)) throw new Error('windows_preview_feature_unavailable');
   const browserWindow = BrowserWindow.fromWebContents(event.sender);
   if(command==='desktop_runtime_bundle_resume'){
     const handle=state.serverHandle;
@@ -4188,11 +4112,6 @@ app.whenReady().then(async () => {
   if (initial.length > 0) handleDeepLinks(initial);
 
   await startDesktopRuntime();
-  if (isPreview && process.argv.includes('--devryan-preview-smoke')) {
-    const { runPackagedPreviewSmoke } = await import('./windows-preview-smoke.mjs');
-    await runPackagedPreviewSmoke({ app, window: state.mainWindow, session: session.defaultSession, baseUrl: state.sidecarUrl });
-    performConfirmedQuit();
-  }
 }).catch(async (error) => {
   if (desktopDmgInstaller?.isCandidateStartup()) { await desktopDmgInstaller.refuseStartup();return; }
   const details = startupErrorDetails(error);

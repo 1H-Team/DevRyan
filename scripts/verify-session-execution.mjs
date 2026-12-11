@@ -6,13 +6,11 @@ import path from 'node:path';
 import { execFile, spawn } from 'node:child_process';
 import { promisify } from 'node:util';
 import { prepareSessionExecution, readSessionExecutionReceipt, removeExecutionSocketDirectory, startSessionExecution } from '../packages/harness-runtime/lib/session-execution.js';
-import { createSessionMutationRuntime } from '../packages/harness-runtime/lib/session-mutations.js';
+import { createSessionMutationHost } from '../packages/harness-runtime/lib/session-mutation-host.js';
 import { createSessionExecutionOwner } from '../packages/harness-runtime/lib/session-execution-owner.js';
 import { createSessionRevertCoordinator } from '../packages/harness-runtime/lib/session-revert-coordinator.js';
 import { git } from '../packages/harness-runtime/lib/session-changes-git.js';
 import { fileURLToPath } from 'node:url';
-import { createWindowsPrivateFile, createWindowsPrivateFileOwner, ensureWindowsPrivateDirectory, readWindowsPrivateFile } from '../packages/harness-runtime/lib/windows-private-files.js';
-import { randomUUID } from 'node:crypto';
 import { createServer } from 'node:http';
 import { readOnlyShellLease } from '../packages/web/server/lib/opencode/native-readonly-shell.js';
 
@@ -22,26 +20,17 @@ const native = (name, body, timeout) => test(name, { timeout }, body);
 const roots = [];
 afterEach(async () => { await Promise.all(roots.splice(0).map((root) => fs.rm(root, { recursive: true, force: true }))); });
 async function fixture({ scope, readOnly = false } = {}) {
-  const root = process.platform === 'win32' ? path.join(os.tmpdir(), `devryan-execution-${randomUUID()}`)
-    : await fs.mkdtemp(path.join(os.tmpdir(), 'devryan-execution-'));
-  if (process.platform === 'win32') await ensureWindowsPrivateDirectory(launcher, root);
+  const root = await fs.mkdtemp(path.join(os.tmpdir(), 'devryan-execution-'));
   roots.push(root);
   const canonical = await fs.realpath(root), viewDirectory = path.join(canonical, 'worktree');
-  if (process.platform === 'win32') await ensureWindowsPrivateDirectory(launcher, viewDirectory);
-  else await fs.mkdir(viewDirectory);
+  await fs.mkdir(viewDirectory);
   const originalLease = { viewDirectory, ...(scope ? { scope } : {}) };
   const lease = readOnly ? await readOnlyShellLease(originalLease) : originalLease;
   const start = async (command, args, signal) => {
     let stdout = '', stderr = '';
     const handle = await startSessionExecution({ launcher, lease, command, args, env: { PATH: process.env.PATH }, signal,
       onOutput: ({ stream, data }) => { if (stream === 'stdout') stdout += data; else stderr += data; } });
-    const result = handle.result.catch(cause => {
-      // Retain the native operation/error number without printing worker output.
-      const refusal = process.platform === 'win32' ? /^([a-z ]{1,80}) failed \(([0-9]{1,10})\)$/.exec(stderr.trim()) : null;
-      if (cause instanceof Error && refusal) cause.message += `: ${refusal[1]} failed (${refusal[2]})`;
-      throw cause;
-    });
-    return { ...handle, result, output: () => ({ stdout, stderr }) };
+    return { ...handle, output: () => ({ stdout, stderr }) };
   };
   return { root: canonical, viewDirectory, lease, run: (source, signal) => start(process.execPath, ['-e', source], signal),
     // Through /bin/sh, as `npm run` starts scripts: macOS strips DYLD_* here.
@@ -49,8 +38,7 @@ async function fixture({ scope, readOnly = false } = {}) {
     exec: (command, args, signal) => start(command, args, signal) };
 }
 
-native('Plan boundary preserves workspace reads and denies writes and localhost POST without changing ordinary execution', async t => {
-  if (process.platform === 'win32') { t.skip('LPAC read-only workspace/network policy unavailable'); return; }
+native('Plan boundary preserves workspace reads and denies writes and localhost POST without changing ordinary execution', async () => {
   const plan = await fixture({readOnly:true}), implementation = await fixture();
   for (const f of [plan, implementation]) await fs.writeFile(path.join(f.viewDirectory,'tracked'),'original');
   let requests=0;
@@ -85,26 +73,6 @@ native('native boundary denies absolute, symlink and hardlink writes while allow
   const receipt = await handle.result;
   assert.equal(handle.output().stderr, ''); assert.equal(receipt.terminated, true); assert.equal(receipt.exitCode, 0);
   assert.equal(await fs.readFile(original, 'utf8'), 'preserved');
-  assert.equal(await fs.readFile(path.join(f.viewDirectory, 'owned'), 'utf8'), 'private');
-}, 20_000);
-
-if (process.platform === 'win32') native('LPAC denies private host and other execution reads and cannot rewrite its sealed runtime', async () => {
-  const f = await fixture(), other = await fixture();
-  const secret = path.join(f.root, 'host-secret'), foreign = path.join(other.viewDirectory, 'other-execution');
-  await fs.writeFile(secret, 'private-fixture-only'); await fs.writeFile(foreign, 'other-fixture-only');
-  const handle = await f.run(`const fs = require('node:fs');
-    for (const file of ${JSON.stringify([secret, foreign])}) {
-      try { fs.readFileSync(file); process.exit(2); }
-      catch (error) { if (!['EPERM', 'EACCES'].includes(error.code)) throw error; }
-    }
-    try { fs.writeFileSync(process.execPath, 'changed'); process.exit(3); }
-    catch (error) { if (!['EPERM', 'EACCES', 'EBUSY'].includes(error.code)) throw error; }
-    fs.writeFileSync('owned', 'private'); process.stdout.write('read-boundary-held');`);
-  const receipt = await handle.result;
-  assert.equal(receipt.confined, true); assert.equal(receipt.exitCode, 0, handle.output().stderr);
-  assert.equal(handle.output().stdout, 'read-boundary-held');
-  assert.equal(await fs.readFile(secret, 'utf8'), 'private-fixture-only');
-  assert.equal(await fs.readFile(foreign, 'utf8'), 'other-fixture-only');
   assert.equal(await fs.readFile(path.join(f.viewDirectory, 'owned'), 'utf8'), 'private');
 }, 20_000);
 
@@ -180,15 +148,13 @@ native('name resolution is reachable while other local unix sockets stay denied'
   const f = await fixture();
   const net = await import('node:net');
   // A host-side socket stands in for any local daemon (Docker, ssh-agent).
-  const socketPath = process.platform === 'win32' ? `\\\\.\\pipe\\DevRyan-fixture-${randomUUID()}` : path.join(f.root, 'daemon.sock');
+  const socketPath = path.join(f.root, 'daemon.sock');
   const server = net.createServer((socket) => socket.end('reached')).listen(socketPath);
   await new Promise((resolve, reject) => { server.once('listening', resolve); server.once('error', reject); });
   try {
     const probe = (target) => `new Promise((resolve) => { const s = require('node:net').connect(${JSON.stringify(target)});
       s.once('connect', () => { s.destroy(); resolve('connected'); }); s.once('error', (e) => resolve(e.code)); })`;
-    const resolver = process.platform === 'win32'
-      ? `require('node:dns').promises.lookup('localhost').then(({ address }) => address ? 'connected' : 'unresolved')`
-      : probe('/private/var/run/mDNSResponder');
+    const resolver = probe('/private/var/run/mDNSResponder');
     const handle = await f.run(`Promise.all([${resolver}, ${probe(socketPath)}])
       .then(([resolver, daemon]) => require('node:fs').writeFileSync('probe', JSON.stringify({ resolver, daemon })))`);
     assert.equal((await handle.result).exitCode, 0, handle.output().stderr);
@@ -218,24 +184,15 @@ native('an execution reaches sockets only in its own short directory, which term
 
 native('metadata writes cannot change the original project through an absolute path', async () => {
   const f = await fixture(), original = path.join(f.root, 'original');
-  if (process.platform === 'win32') await createWindowsPrivateFile(launcher, original, Buffer.from('preserved'));
-  else await fs.writeFile(original, 'preserved', { mode: 0o600 });
-  const before = process.platform === 'win32' ? await readWindowsPrivateFile(launcher, original) : null;
-  const ownedMode = process.platform === 'win32' ? 0o400 : 0o755;
+  await fs.writeFile(original, 'preserved', { mode: 0o600 });
+  const ownedMode = 0o755;
   const handle = await f.run(`const fs = require('node:fs');
     fs.writeFileSync('owned', 'private'); fs.chmodSync('owned', ${ownedMode});
     try { fs.chmodSync(${JSON.stringify(original)}, 0o777); process.exit(2); }
     catch (error) { if (!['EPERM', 'EACCES', 'EROFS'].includes(error.code)) throw error; }`);
   assert.equal((await handle.result).exitCode, 0);
-  if (process.platform === 'win32') {
-    const after = await readWindowsPrivateFile(launcher, original);
-    assert.deepEqual(after.identity, before.identity); assert.deepEqual(after.bytes, before.bytes);
-    assert.equal((await fs.stat(path.join(f.viewDirectory, 'owned'))).mode & 0o222, 0);
-    await fs.chmod(path.join(f.viewDirectory, 'owned'), 0o600); // Allow disposable fixture cleanup.
-  } else {
-    assert.equal((await fs.stat(original)).mode & 0o777, 0o600);
-    assert.equal((await fs.stat(path.join(f.viewDirectory, 'owned'))).mode & 0o777, 0o755);
-  }
+  assert.equal((await fs.stat(original)).mode & 0o777, 0o600);
+  assert.equal((await fs.stat(path.join(f.viewDirectory, 'owned'))).mode & 0o777, 0o755);
 }, 20_000);
 
 native('a detached spawn cannot escape execution ownership', async () => {
@@ -544,9 +501,8 @@ native('a real command held open across Revert publishes only its surviving cont
   const f = await fixture(); await git(f.viewDirectory, ['init', '--quiet']);
   const directory = f.viewDirectory;
   const file = path.join(directory, 'x'); await fs.writeFile(file, 'a=1; b=2');
-  const windowsOwner = process.platform === 'win32' ? createWindowsPrivateFileOwner({ launcher }) : undefined;
-  const authorities = { windowsOwner, windowsLauncher: process.platform === 'win32' ? launcher : undefined };
-  const runtime = createSessionMutationRuntime({ directory: path.join(f.root, 'ledger'), ...authorities });
+  const runtime = createSessionMutationHost({ directory: path.join(f.root, 'ledger') });
+  t.after(() => runtime.close());
   const owner = createSessionExecutionOwner({ runtime, launcher, verifyLauncher: async () => true,
     stopSessions: async ({ sessions }) => ({ terminated: true, sessions }) });
   const scope = (id) => ({ directory, sessionID: id, userMessageID: `p${id}`, messageID: `m${id}`, callID: `c${id}`,
@@ -561,7 +517,7 @@ native('a real command held open across Revert publishes only its surviving cont
   try {
     await Promise.race([started, b.then(() => { throw new Error('Writer exited before readiness'); })]);
     let session = { id: 'a', directory };
-    const coordinator = createSessionRevertCoordinator({ runtime, executions: owner, directory: path.join(f.root, 'coordinator'), ...authorities,
+    const coordinator = createSessionRevertCoordinator({ runtime, executions: owner, directory: path.join(f.root, 'coordinator'),
       conversation: { capabilities: async () => ({ conversationOnlyRevert: 1 }), get: async () => session,
         revert: async ({ messageID, files }) => { session = { ...session, revert: { messageID, fileRestore: files !== false } }; return session; },
         unrevert: async () => { session = { ...session, revert: undefined }; return session; } } });

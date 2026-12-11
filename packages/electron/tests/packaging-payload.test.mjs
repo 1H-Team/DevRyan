@@ -16,7 +16,9 @@ test('the native runtime ships once, as the revert-runtime resource', () => {
   // reviewed-inputs are build inputs of that runtime (the ast-grep input alone is ~49 MB).
   assert.ok(build.files.includes('!node_modules/@devryan/web/runtime/reviewed-inputs{,/**}'));
   assert.equal(runtimeCopy(build.mac.extraResources)?.to, 'revert-runtime');
-  assert.equal(runtimeCopy(build.win.extraResources)?.to, 'revert-runtime');
+  // No Windows target is built (the Windows preview was deleted).
+  assert.equal(build.win, undefined);
+  assert.equal(build.nsis, undefined);
 });
 
 test('the web package stays unpacked without the runtime forcing it', () => {
@@ -30,15 +32,16 @@ test('the app ships no duplicate web build, source maps, tests, sources or Linux
   for (const pattern of ['!node_modules/@devryan/web/dist{,/**}', '!**/*.map', '!**/*.{test,spec}.*', '!**/__tests__{,/**}', '!**/*.{ts,tsx,mts,cts}']) {
     assert.ok(build.files.includes(pattern), pattern);
   }
-  // Native modules load their compiled .node; no Linux app is built. Windows prebuilds
-  // stay for the Windows preview package.
-  for (const pattern of ['!**/*.{c,cc,cpp,h,hpp}', '!**/build/Release/obj{,/**}', '!**/prebuilds/linux-*{,/**}']) {
+  // Native modules load their compiled .node; no Linux or Windows app is built.
+  for (const pattern of ['!**/*.{c,cc,cpp,h,hpp}', '!**/build/Release/obj{,/**}', '!**/prebuilds/linux-*{,/**}',
+    // Rust sources never ship; the ledger core runs as its built WebAssembly module.
+    '!**/*.rs', '!**/{Cargo.toml,Cargo.lock,rust-toolchain,rust-toolchain.toml}', '!node_modules/@devryan/harness-runtime/native/ledger-core{,/**}',
+    '!node_modules/@devryan/harness-runtime/native/ledger{,/**}']) {
     assert.ok(build.files.includes(pattern), pattern);
   }
   // A platform `files` list makes electron-builder prepend `**/*`, which packs this
   // whole package directory (tests, scripts, a second web-dist) into app.asar.
   assert.equal(build.mac.files, undefined);
-  assert.equal(build.win.files, undefined);
   assert.ok(build.extraResources.some((resource) => resource.from === 'resources/web-dist' && resource.to === 'web-dist'));
 });
 
@@ -89,8 +92,9 @@ test('packages omit vendored OpenAPI documents and captured test vectors but kee
 });
 
 test('each package ships only its own platform and arch natives', () => {
-  // `${os}` and `${arch}` are the target's, so the Windows preview keeps its
-  // prebuilds and x64 Mac builds keep theirs; a platform `files` list is not used.
+  // `${os}` and `${arch}` are the target's, so x64 Mac builds keep their prebuilds
+  // (the `win` case below checks the patterns stay target-generic, not that a Windows build exists);
+  // a platform `files` list is not used.
   assert.deepEqual(packedFor('mac', 'arm64'), [
     'node_modules/@cursor/sdk-darwin-arm64/bin/rg',
     'node_modules/@ff-labs/fff-bin-darwin-arm64/fff',
@@ -115,6 +119,25 @@ test('each package ships only its own platform and arch natives', () => {
   ]);
 });
 
+test('the ledger core ships its WebAssembly module and provenance, and devryan-ledger its binary and provenance, never their sources', () => {
+  const root = 'node_modules/@devryan/harness-runtime';
+  const runtime = [`${root}/lib/ledger-core.js`, `${root}/lib/native/ledger-core.wasm`, `${root}/lib/native/ledger-core.json`,
+    // The product host's ledger process (plan package X2b), unpacked with the rest of harness-runtime.
+    `${root}/lib/native/devryan-ledger`, `${root}/lib/native/devryan-ledger.json`,
+    // bun-pty loads its own Cargo build output at run time.
+    'node_modules/bun-pty/rust-pty/target/release/librust_pty_arm64.dylib'];
+  const crate = ['Cargo.toml', 'Cargo.lock', 'rust-toolchain.toml', '.gitignore', 'src/lib.rs', 'src/diff.rs', 'tests/vectors.rs',
+    'tests/vectors.tsv', 'tests/generate-vectors.mjs', 'target/wasm32-unknown-unknown/release/ledger_core.wasm', 'build.rs']
+    .map(file => `${root}/native/ledger-core/${file}`);
+  // Of the native ledger workspace only the built binary above ships: its sources and build directory never do.
+  const workspace = ['Cargo.toml', 'Cargo.lock', '.gitignore', 'ledger-io/Cargo.toml', 'ledger-io/src/fs.rs', 'ledger-io/src/bin/atomic-probe.rs',
+    'target/debug/atomic-probe', 'target/release/libledger_io.rlib'].map(file => `${root}/native/ledger/${file}`);
+  const elsewhere = ['node_modules/some-crate/Cargo.toml', 'node_modules/some-crate/src/main.rs', 'node_modules/some-crate/rust-toolchain'];
+  for (const [os, arch] of [['mac', 'arm64'], ['mac', 'x64'], ['win', 'x64']]) {
+    assert.deepEqual(packedFor(os, arch, [...runtime, ...crate, ...workspace, ...elsewhere]), runtime);
+  }
+});
+
 test('Claude uses the installed CLI and keeps only the server SDK entrypoints', () => {
   const root = 'node_modules/@anthropic-ai';
   const runtime = ['sdk.mjs', 'core.mjs', 'core-6z7brxfa.mjs', 'core-x118ntbh.mjs', 'package.json']
@@ -130,4 +153,15 @@ test('afterPack checks packaged content before signing', () => {
   const source = fs.readFileSync(new URL('../scripts/adhoc-sign-macos-app.mjs', import.meta.url), 'utf8');
   assert.equal(build.afterPack, './scripts/adhoc-sign-macos-app.mjs');
   assert.match(source, /await assertPackagedApp\(\{ appPath, arch: resolvePackagedMacArch\(context\.arch\) \}\)/);
+});
+
+test('afterPack signs devryan-ledger explicitly and rewrites its provenance before the app is resealed', () => {
+  const source = fs.readFileSync(new URL('../scripts/adhoc-sign-macos-app.mjs', import.meta.url), 'utf8');
+  assert.ok(build.asarUnpack.some((pattern) => pattern.startsWith('node_modules/@devryan/harness-runtime/')), 'harness-runtime is unpacked');
+  const sign = source.indexOf('run("codesign", ["--force", "--sign", "-", ledger])');
+  const refresh = source.indexOf('refreshSignedLedgerProvenance(ledger,');
+  const reseal = source.lastIndexOf('run("codesign", ["--force", "--sign", "-", appPath])');
+  const verify = source.indexOf('run("codesign", ["--verify", "--deep", "--strict", "--verbose=2", appPath])');
+  assert.ok(sign > source.indexOf('run("codesign", ["--force", "--deep", "--sign", "-", appPath])'), 'signed after the deep signature');
+  assert.ok(sign > 0 && refresh > sign && reseal > refresh && verify > reseal, JSON.stringify({ sign, refresh, reseal, verify }));
 });

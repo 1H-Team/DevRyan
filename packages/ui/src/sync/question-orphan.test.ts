@@ -103,3 +103,31 @@ describe("countLivePendingQuestions", () => {
     expect(countLivePendingQuestions(state, "ses_none")).toBe(0)
   })
 })
+
+describe("question orphan characterization (CT1)", () => {
+  const aborted = { error: { name: "MessageAbortedError", data: {} }, time: { created: 1, completed: 2 } }
+
+  test("an empty tool status is not settled", () => {
+    expect(isQuestionOrphaned(request, { parts: [toolPart("")], messages: undefined })).toBe(false)
+  })
+
+  test("a request without a call id is never orphaned", () => {
+    const withoutCall = { ...request, tool: { messageID: "msg_asst", callID: "" } }
+    expect(isQuestionOrphaned(withoutCall, { parts: undefined, messages: [assistant(aborted)] })).toBe(false)
+  })
+
+  test("an aborted user message does not orphan the question", () => {
+    expect(isQuestionOrphaned(request, { parts: undefined, messages: [assistant({ ...aborted, role: "user" })] })).toBe(false)
+  })
+
+  test("an untitled question is numbered from 1 and blank answers are dropped", () => {
+    const text = formatOrphanedQuestionAnswers([
+      { request: { questions: [{ question: "  " }] }, answers: [["  ", " yes "]] },
+    ])
+    expect(text).toBe([
+      "My answers to the question you asked before the previous turn stopped:",
+      "- Question 1\n  Answer: yes",
+      "Continue the task using these answers.",
+    ].join("\n"))
+  })
+})

@@ -1,15 +1,14 @@
 import fs from 'node:fs/promises';
 import path from 'node:path';
 import { createHash } from 'node:crypto';
-import { createSessionMutationRuntime } from '@devryan/harness-runtime';
-import { openChangeStore } from '../../../../../harness-runtime/lib/session-changes-store.js';
+import { createSessionMutationHost } from '@devryan/harness-runtime';
+import { openLedgerReader, changeKey } from '../../../../../harness-runtime/lib/ledger-plumbing-reader.js';
 import { neverSpawnedControlLease, recoverExecutionLeases } from '../execution-preparations.js';
 import { readRuntimeBundleBinding } from './runtime-bundle-binding.js';
 import { assertNoLiveOwner } from './native-bundle-startup-upgrade.js';
 import { containsPath } from './bundle-migration-inventory.js';
 import { timeStartupPhase } from '../startup-timing.js';
 import { executionHostOwnerLost } from '../../../../../harness-runtime/lib/execution-host-owner.js';
-import { changeKey } from '../../../../../harness-runtime/lib/session-changes-store.js';
 import { executionArtifacts } from '../execution-artifacts.js';
 import { verifyNativeRuntimeArtifacts } from './native-artifacts.js';
 import { git } from '../../../../../harness-runtime/lib/session-changes-git.js';
@@ -27,7 +26,7 @@ const needsRecovery = lease => unsettled(lease) || ['published', 'cancelled'].in
  * them: a ledger holds several records per project file. A lease this `intent`
  * already recovered is digested as its original. Returns leases and IDs of
  * initial Revert/Redo fences that have not reached conversation mutation. */
-export async function readBundleLeaseInventory(launch, { allRecords = false, intent, storeOptions = {} } = {}) {
+export async function readBundleLeaseInventory(launch, { allRecords = false, intent } = {}) {
   const storage = path.join(launch.webDataDirectory, 'harness', 'session-mutations');
   let names;
   try { names = await fs.readdir(storage, { withFileTypes: true }); }
@@ -41,7 +40,7 @@ export async function readBundleLeaseInventory(launch, { allRecords = false, int
     const gitDirectory = path.join(root, 'git'), gitStat = await fs.lstat(gitDirectory);
     if (!gitStat.isDirectory() || gitStat.isSymbolicLink() || await fs.realpath(gitDirectory) !== gitDirectory)
       throw Object.assign(Error('bundle_path_invalid'), { code: 'bundle_path_invalid' });
-    const db = await openChangeStore(root, gitDirectory, storeOptions);
+    const db = await openLedgerReader(root, gitDirectory);
     if (!db.exists || await db.get('materialization.json')) throw Object.assign(Error('bundle_materialization_pending'), { code: 'bundle_materialization_pending' });
     const meta = await db.get('meta.json');
     if (meta?.version !== 1 || !path.isAbsolute(meta.directory ?? '') || changeKey(meta.directory) !== entry.name)
@@ -86,8 +85,10 @@ export async function assertSelectedBundleLeasesSettled({ controlRoot }) {
  * native owner probe and either a genuine supervisor receipt or the host's
  * no-launch attestation. An aged `ready` process lease with no receipt file
  * never reached its supervisor and is cancelled as unstarted; an empty or
- * invalid receipt stays held. */
-export async function recoverAbandonedControlLeases({ launch, createRuntime = createSessionMutationRuntime,
+ * invalid receipt stays held. The store is opened through the session mutation
+ * host (its ledger process, devryan-ledger), drained and closed before the
+ * final inventory, whatever the outcome. */
+export async function recoverAbandonedControlLeases({ launch, createRuntime = createSessionMutationHost,
   assertOwnerAbsent = assertNoLiveOwner, ownerLost = executionHostOwnerLost, verifyArtifacts = verifyNativeRuntimeArtifacts }) {
   const storage = path.join(launch.webDataDirectory, 'harness', 'session-mutations');
   const inventory = await readBundleLeaseInventory(launch);
@@ -121,7 +122,7 @@ export async function recoverAbandonedControlLeases({ launch, createRuntime = cr
           await runtime.settleRevert({ directory, transactionID, commit: false, cancelUnstarted: true });
         }
       }
-    } finally { await runtime.drain?.(); }
+    } finally { try { await runtime.drain?.(); } finally { await runtime.close?.(); } }
     if (!(await readBundleLeaseInventory(launch)).some(ledger => ledger.records.some(row => needsRecovery(row.value)))) return { status: 'recovered' };
     return { status: 'failed', code: [...new Set(failures)].join(',') || 'bundle_lease_recovery_incomplete' };
   });
@@ -134,7 +135,6 @@ export async function recoverAbandonedControlLeases({ launch, createRuntime = cr
  * abandoned. Process leases keep their termination-receipt rules. Never throws:
  * an unsettled lease left behind still fails the strict startup gate. */
 export async function recoverSelectedBundleLeasesAtStartup({ controlRoot, log = console, ...options }) {
-  if (process.platform === 'win32') return { status: 'skipped' };
   let result;
   try {
     const binding = readRuntimeBundleBinding({ DEVRYAN_RUNTIME_BUNDLE_ROOT: controlRoot }, { allowHeldInspection: true });

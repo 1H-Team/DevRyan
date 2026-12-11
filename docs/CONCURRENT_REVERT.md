@@ -53,8 +53,10 @@ Each implementation was audited to read only:
 
 Publication renames each file atomically, so a read never observes a partial
 write. The exemption is keyed by built-in object identity: a plugin or file tool
-reusing one of those ids stays confined. `DEVRYAN_NATIVE_READ_TOOLS=0` confines
-them again. Workers for built-in tools boot without plugins, because plugin
+reusing one of those ids stays confined. No switch confines them again: in the
+native runtime, `packages/web/server/lib/opencode/runtime-host/execution-routing.ts` runs `read`, `glob` and
+`grep` as direct reads, each target checked by `createNativeReadGuard`
+(`execution-read-guard.ts` beside it). Workers for built-in tools boot without plugins, because plugin
 hooks run in the control process and only plugin-defined tools need their
 plugin inside the worker.
 
@@ -91,8 +93,7 @@ is visible there read-only. A read-only provider transport could therefore use
 the real path as its working directory on Linux, as macOS does, for a stable
 environment prompt and cached prefix; it keeps the private view because the
 Linux launcher is unverified (2026-09-24: Docker Desktop's 6.12 kernel predates
-Landlock ABI 9, and the companion ships only for darwin-arm64). Windows uses restricted tokens, private ACLs, an isolated desktop
-and an owned job object. Commands inherit only their explicit standard handles.
+Landlock ABI 9, and the companion ships only for darwin-arm64). Commands inherit only their explicit standard handles.
 The supervisor acknowledges completion after all descendants stop, including
 background children. Long-running unrelated executions keep their immutable
 bases; their eventual publication cannot resurrect reverted contributions.
@@ -251,8 +252,12 @@ ships them under `Resources/revert-runtime`. An explicit
 `DEVRYAN_EXECUTION_ARTIFACTS` directory supports isolated verification. Electron
 packaging verifies artifacts before signing, refreshes digests after its owned
 ad-hoc signing operation, and reseals/verifies the application. Releases ship
-Apple silicon only (`supportedArtifacts: ["darwin-arm64"]`), built and tested on
-a native macOS arm64 runner. The npm package includes those same artifacts.
+Apple silicon only (`SUPPORTED_NATIVE_RUNTIME_TARGETS` in
+`scripts/verify-revert-runtime-artifacts.mjs` is `darwin-arm64`), built and tested on
+a native macOS arm64 runner. No npm package is published
+([release pipeline](RELEASE_PIPELINE.md)); `scripts/pack-web-release.mjs` refuses a
+universal web package until verified artifacts exist for every target in
+`REQUIRED_WEB_NATIVE_RUNTIME_TARGETS`.
 Packing verifies every declared supported architecture before staging and
 verifies the staged copies. Intel Macs are no longer a supported artifact
 target, so the host there runs managed sessions without native capture, as on
@@ -275,22 +280,18 @@ and health report the state, and Settings shows it.
 - Edits made while degraded are ordinary foreign changes to the ledger, which
   already never replaces unexpected newer foreign bytes.
 
-With the companion active, a conversation the ledger never owned can still be
-reverted. This covers one that ran while degraded, or before the companion
-existed. It uses its uncaptured per-call change evidence:
-- The evidence must be exact, whole-file and contiguous per path
-  (`session-changes.js` `legacyHistory`); anything else is
-  `mutation_history_unavailable`.
-- The coordinator stops the tree, moves the conversation marker with the
-  no-file rollback, and then calls `restoreForeign` under the publication lock.
-- Each path is written only while its bytes still equal what that conversation
-  last produced. Newer bytes from anyone else become conflicts (a partial
-  outcome), never overwritten.
-- One durable record per root session (`revert-transactions/<project>/legacy/`)
-  resumes an interrupted file phase and gives Redo its exact inverse.
-- A conversation that continued under the companion is exact only from its
-  first captured prompt. Reverting further back remains
-  `mutation_history_unavailable`.
+A conversation the ledger never owned (one that ran while degraded, or before
+the companion existed) is not reverted: the coordinator refuses it with
+`mutation_history_unavailable` before any message or file changes. The v1
+releases adopted such conversations from their uncaptured change evidence and
+kept one record per root session (`revert-transactions/<project>/legacy/`);
+since v2.0.0 adoption refuses, and recovery still stops with
+`mutation_recovery_required` while such a record is unfinished. The change
+runtime's evidence readers for adoption (`legacyHistory`, `legacyBlob`) were
+deleted in X2d-0; the product passes the coordinator only `legacy: true`
+(`application.js` `legacyConversations`). A conversation that continued under
+the companion is exact only from its first captured prompt. Reverting further
+back remains `mutation_history_unavailable`.
 
 A host started with `DEVRYAN_EXECUTION_BOUNDARY=1` requires capture. It still
 records `required_unavailable` and returns `execution_artifacts_unavailable`

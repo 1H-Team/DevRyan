@@ -14,6 +14,7 @@ import { openExternalUrl } from "@/lib/url"
 import { getAuthPrincipal, hasAuthCapability } from "@/lib/authSession"
 import { invalidateRuntimeCapabilities, refreshRuntimeCapabilities, useRuntimeCapabilityStore } from "@/lib/opencode/runtime-capabilities"
 import { applyStreamingEventBatch, createEventDraft, type StreamingEventBatch } from "./event-batch"
+import { partsMayHaveChanged } from "./part-change-hints"
 import {
   resolveEventPipelineConnectionUpdate,
   type EventPipelineConnectionEvent,
@@ -37,7 +38,6 @@ import {
   areSessionListsEquivalent,
   areStatusMapsEquivalent,
   findLiveSession,
-  findLiveSessionStatus,
 } from "./live-aggregate"
 import { bootstrapGlobal, bootstrapDirectory } from "./bootstrap"
 import { retry } from "./retry"
@@ -463,13 +463,6 @@ function useLiveSyncSelector<T>(selector: (states: State[]) => T, isEqual: (left
 // Each event reads live state, creates a shallow draft, applies, writes back.
 // React 18 batches synchronous setState calls automatically.
 // ---------------------------------------------------------------------------
-
-/** Read status for a session across all directories */
-export function useGlobalSessionStatus(sessionId: string): SessionStatus | undefined {
-  return useLiveSyncSelector(
-    useCallback((states) => findLiveSessionStatus(states, sessionId), [sessionId]),
-  )
-}
 
 /** Read all session statuses (for sidebar) */
 export function useAllSessionStatuses(enabled = true): Record<string, SessionStatus> {
@@ -2901,7 +2894,9 @@ export async function resyncDirectoryAfterReconnect(
     if (!isSessionCurrent(sessionId)) return
     const beforeMessages = store.getState().message[sessionId]
     const beforeMessagesById = new Map(beforeMessages?.map(message => [message.id, message]))
-    const beforeParts = store.getState().part
+    // The records as they are now, not the map: a later commit may change the
+    // map's members without replacing it (the store shell's part table).
+    const beforeParts = { ...store.getState().part }
     const [sessionResponse, messageResponse] = await Promise.all([
       retry(() => scopedClient.session.get({ sessionID: sessionId }).then((result) => unwrapSdkResult(result, "session.get"))).catch(() => null),
       retry(() => scopedClient.session.messages({ sessionID: sessionId, limit: RECONNECT_MESSAGE_LIMIT }).then(unwrapMessageRecordsResult)).catch(() => null),
@@ -4451,11 +4446,6 @@ export function SyncProvider(props: {
 // Hooks
 // ---------------------------------------------------------------------------
 
-/** Access the global sync store */
-export function useGlobalSync() {
-  return useGlobalSyncStore()
-}
-
 /** Access the global sync store with a selector */
 export function useGlobalSyncSelector<T>(selector: (state: GlobalSyncStore) => T): T {
   return useGlobalSyncStore(selector)
@@ -4699,7 +4689,7 @@ export function useSessionFirstUserText(sessionID?: string | null, directory?: s
       bootstrap: shouldBootstrapDirectorySubscription(targetDirectory, activeDirectory),
     })
     return store.subscribe((state, previous) => {
-      if (state.message !== previous.message || state.part !== previous.part) {
+      if (state.message !== previous.message || partsMayHaveChanged(state, previous)) {
         notify()
       }
     })
@@ -4762,11 +4752,6 @@ export function useSessionChildren(parentID?: string | null, directory?: string)
   )
 
   return React.useSyncExternalStore(subscribe, getSnapshot, getSnapshot)
-}
-
-/** Get the SDK client */
-export function useSyncSDK() {
-  return useSyncSystem().sdk
 }
 
 /** Get the current directory */

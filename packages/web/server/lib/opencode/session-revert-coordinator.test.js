@@ -3,13 +3,16 @@ import fs from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
 import express from 'express';
-import { createSessionMutationRuntime } from '@devryan/harness-runtime';
+import { ledgerHosts } from '../../../../harness-runtime/test/ledger-hosts.js';
 import { git } from '../../../../harness-runtime/lib/session-changes-git.js';
 import { registerScopedSessionRevertRoute } from './session-scoped-revert.js';
 import { createNativeRevertConversation, createScopedRevertConversation, createScopedRevertCoordinator } from './session-revert-coordinator.js';
 
+// The product's ledger: the session mutation host and its devryan-ledger process, closed after each test.
+const ledgers = ledgerHosts();
+
 const roots = [], servers = [];
-afterEach(async () => {
+afterEach(async () => {await ledgers.close();
   await Promise.all(servers.splice(0).map((server) => new Promise((resolve) => server.close(resolve))));
   await Promise.all(roots.splice(0).map((root) => fs.rm(root, { recursive: true, force: true })));
 });
@@ -22,13 +25,16 @@ it('serves concurrent Revert and Redo through the existing HTTP envelopes withou
   const root = await fs.mkdtemp(path.join(os.tmpdir(), 'devryan-concurrent-route-')); roots.push(root);
   const directory = await fs.realpath(root); const project = path.join(directory, 'project'); await fs.mkdir(project);
   await git(project, ['init', '--quiet']); await fs.writeFile(path.join(project, 'x'), 'a=1; b=2');
-  const runtime = createSessionMutationRuntime({ directory: path.join(directory, 'ledger') });
+  const runtime = ledgers.create({ directory: path.join(directory, 'ledger') });
   const begin = (id) => runtime.begin({ directory: project, sessionID: id, userMessageID: `p${id}`, messageID: `m${id}`, callID: `c${id}` });
   const a = await begin('a'); await fs.writeFile(path.join(a.viewDirectory, 'x'), 'a=3; b=2');
   await runtime.finish({ directory: project, token: a.token });
   const b = await begin('b'); await fs.writeFile(path.join(b.viewDirectory, 'x'), 'a=3; b=4');
   let session = { id: 'a', directory: project }; let statusReads = 0;
-  const client = { generation: () => 2, sessions: { get: async () => session } };
+  // Session b is busy: a scoped revert of a must not consult that foreign activity (the read this counted
+  // was GET /session/status before the v2 client; its v2 form is sessions.status).
+  const client = { generation: () => 2, sessions: { get: async () => session,
+    status: async () => { statusReads++; return { b: { type: 'busy' } }; } } };
   const nativeConversation = createNativeRevertConversation({ openCodeClient: client, isReady: async () => true,
     privilegedClient: { revert: {
       stage: async (_id, body) => { expect(body.files).toBe(false); session = { ...session, revert: { messageID: body.messageID, files: [] } }; },
@@ -58,7 +64,7 @@ it('refuses the legacy revert path for ledger-owned conversations when no coordi
   const root = await fs.mkdtemp(path.join(os.tmpdir(), 'devryan-legacy-guard-')); roots.push(root);
   const directory = await fs.realpath(root); const project = path.join(directory, 'project'); await fs.mkdir(project);
   await git(project, ['init', '--quiet']); await fs.writeFile(path.join(project, 'x'), 'a=1');
-  const runtime = createSessionMutationRuntime({ directory: path.join(directory, 'ledger') });
+  const runtime = ledgers.create({ directory: path.join(directory, 'ledger') });
   // No ledger exists yet: nothing is owned and the lookup must not create one.
   expect(await runtime.capturedSessionState({ directory: project, sessionID: 'a' })).toEqual({ captured: false, pending: false });
   await expect(fs.readdir(path.join(directory, 'ledger'))).rejects.toMatchObject({ code: 'ENOENT' });
@@ -96,7 +102,7 @@ it('keeps imported receipt history inspectable but refuses mutation without a na
   await git(project, ['add', '.']); await git(project, ['commit', '-qm', 'base']);
   const changeStorage = path.join(directory, 'changes');
   const changes = createSessionChangeRuntime({ directory: changeStorage });
-  const runtime = createSessionMutationRuntime({ directory: path.join(directory, 'ledger') });
+  const runtime = ledgers.create({ directory: path.join(directory, 'ledger') });
   // The legacy conversation edits x and y while no companion runs.
   const created = Date.now() - 1; let call = 0;
   for (const [file, text] of [['x', 'a=2\n'], ['y', 'b=2\n']]) {
@@ -113,16 +119,16 @@ it('keeps imported receipt history inspectable but refuses mutation without a na
     } }, admissionOwner: { withRevertOperation: async (_input, action) => action(), releaseTransactionHolds: async () => {}, recoverTransactionHolds: async () => {} } });
   const cancellations = [];
   const coordinator = createScopedRevertCoordinator({ runtime, devryanDataDir: directory, openCodeClient: client, nativeConversation,
-    legacy: { history: (input) => changes.legacyHistory(input), blob: (input) => changes.legacyBlob(input) },
+    legacy: true,
     executions: { isConfined: async () => true, cancelAndWait: async ({ sessions }) => { cancellations.push(sessions); return { terminated: true, sessions }; } } });
   const app = express(); registerScopedSessionRevertRoute(app, { sessionRevertCoordinator: coordinator });
   const base = await listen(app);
   const post = (route, body) => fetch(`${base}/api/devryan/session/L/${route}?directory=${encodeURIComponent(project)}`,
     { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify(body) });
 
-  // Imported receipts remain readable, but have no native ledger transaction.
-  const imported = await changes.legacyHistory({ directory: project, sessionIDs: ['L'], since: created });
-  expect(imported.map(file => file.path).sort()).toEqual(['x', 'y']);
+  // The change runtime holds the conversation's receipts, but no native ledger transaction exists.
+  const summary = await changes.summarize({ directory: project, rootSessionID: 'L' });
+  expect(summary.files.map(file => file.path).sort()).toEqual(['x', 'y']);
   const before = await Promise.all(['x', 'y'].map(file => fs.readFile(path.join(project, file), 'utf8')));
   const response = await post('scoped-revert', { messageID: 'pL' });
   expect(response.status).toBe(409);
@@ -204,7 +210,7 @@ it('refuses Revert and Redo on generation 2 before any conversation or file muta
   const root = await fs.mkdtemp(path.join(os.tmpdir(), 'devryan-v2-revert-')); roots.push(root);
   const directory = await fs.realpath(root); const project = path.join(directory, 'project'); await fs.mkdir(project);
   await git(project, ['init', '--quiet']); await fs.writeFile(path.join(project, 'x'), 'a=1');
-  const runtime = createSessionMutationRuntime({ directory: path.join(directory, 'ledger') });
+  const runtime = ledgers.create({ directory: path.join(directory, 'ledger') });
   const client = createFakeClient();
   const cancellations = [];
   const coordinator = createScopedRevertCoordinator({ runtime, devryanDataDir: directory, openCodeClient: client,
