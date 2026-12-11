@@ -23,10 +23,15 @@
 // inconclusive (never passed), with whatever else differed listed. Calls
 // issued together on one directory race for its queue: a row of a concurrent
 // scenario (S13) is compared when its ref moves came in the reference's
-// order, both twins run again up to SEGMENT_CONCURRENT_ATTEMPTS times, and a
-// row whose order never matched is inconclusive.
+// order and each store's state was listed (`ls-tree`) at the same points
+// between those moves (a read racing a write moves no ref: S13's findCall
+// against registerSession lists the state once or twice by which entered the
+// queue first, X2d-3c), both twins run again up to
+// SEGMENT_CONCURRENT_ATTEMPTS times, and a row whose order never matched is
+// inconclusive.
 import { existsSync } from 'node:fs';
 import path from 'node:path';
+import { readGitCensus } from './dual-run-git-shim.mjs';
 import { freshStage, parkStage } from './dual-run.mjs';
 import { recordedCalls, replayChanges } from './changes-replay.mjs';
 import { CRASH_POINTS, changeScenario } from './changes-scenarios.mjs';
@@ -98,6 +103,27 @@ async function segmentRun(context, scenario, recording, cut, { label, arm, crash
   return { calls: second.calls, dir, logs, pids, methods: second.methods };
 }
 
+/**
+ * Each repository's state listings and state moves in order, from a run's
+ * Git census: `list` for an `ls-tree`, `move` for an `update-ref` of
+ * `refs/devryan/state`. Two runs whose queues served racing calls in the
+ * same order give the same lists.
+ */
+export function storeOrder(censusFile) {
+  const order = {};
+  for (const words of readGitCensus(censusFile)) {
+    const at = words.indexOf('--git-dir');
+    if (at < 0) continue;
+    const command = words.slice(at + 2).find((word) => !word.startsWith('-'));
+    const step = command === 'ls-tree' ? 'list' : command === 'update-ref' && words.includes('refs/devryan/state') ? 'move' : null;
+    if (!step) continue;
+    const repository = path.basename(path.dirname(words[at + 1]));
+    (order[repository] ??= []).push(step);
+  }
+  // By repository name: two directories' calls interleave in either order.
+  return Object.fromEntries(Object.entries(order).sort(([left], [right]) => (left < right ? -1 : left > right ? 1 : 0)));
+}
+
 /** Compares a reference and a candidate segment run; refused calls are counted and left out. */
 async function judge(context, recording, reference, candidate, { crashed = false } = {}) {
   const refused = Object.keys(candidate.calls).filter((seq) => refusedAsUnported(candidate.calls[seq]));
@@ -137,7 +163,8 @@ export async function runChangeSegments(context, { scenarios, cuts: wanted, cras
         reference = await segmentRun(context, scenario, recording, cut, { label: `${id}@${cut}-reference`, arm: { name: 'js-process', libDir: context.libDir } });
         const candidate = await segmentRun(context, scenario, recording, cut, { label: `${id}@${cut}-${arm.name}`, arm });
         ({ refused, differences } = await judge(context, recording, reference, candidate));
-        orderMatched = !differences.some((difference) => difference.check === 'ref-moves');
+        orderMatched = !differences.some((difference) => difference.check === 'ref-moves')
+          && (!scenario.concurrent || JSON.stringify(storeOrder(reference.logs.census)) === JSON.stringify(storeOrder(candidate.logs.census)));
         if (!scenario.concurrent || orderMatched || attempts >= SEGMENT_CONCURRENT_ATTEMPTS) break;
       }
       const outcome = differences.length ? (scenario.concurrent && !orderMatched ? 'inconclusive' : 'failed') : refused.length ? 'inconclusive' : 'passed';
