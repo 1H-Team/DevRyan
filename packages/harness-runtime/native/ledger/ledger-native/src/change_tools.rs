@@ -489,3 +489,68 @@ pub fn session_change_patch_files(patch: &W, fallback: &W) -> Vec<W> {
         Vec::new()
     }
 }
+
+/// Every vector of `change_tools_vectors.rs` (what the reference answers,
+/// written by `scripts/ledger-native/generate-change-tools-vectors.mjs`),
+/// none skipped. Needs no JavaScript.
+#[cfg(test)]
+mod vectors {
+    use super::{classify_tool, session_change_patch_files};
+    use crate::change_tools_vectors::VECTORS;
+    use crate::git::parse_json;
+    use crate::store::stringify;
+    use crate::value::W;
+
+    fn json(value: &W) -> String {
+        stringify(value)
+            .ok()
+            .flatten()
+            .map_or_else(|| String::from("undefined"), |text| text.to_string_lossy())
+    }
+
+    #[test]
+    fn the_port_reproduces_every_tools_vector() {
+        let (mut classified, mut parsed) = (0, 0);
+        let mut failures = Vec::new();
+        for (number, line) in VECTORS.lines().enumerate().skip(1) {
+            let units: Vec<u16> = line.encode_utf16().collect();
+            let Ok(vector) = parse_json(&units) else {
+                panic!("line {}: not JSON", number + 1);
+            };
+            let function = json(&vector.get("fn"));
+            let expected = vector.get("output");
+            let actual = match function.as_str() {
+                "\"classify\"" => {
+                    classified += 1;
+                    W::string(classify_tool(&vector.get("input")))
+                }
+                "\"patchFiles\"" => {
+                    parsed += 1;
+                    W::Array(session_change_patch_files(
+                        &vector.get("patch"),
+                        &vector.get("fallback"),
+                    ))
+                }
+                other => panic!("line {}: unknown function {other}", number + 1),
+            };
+            if json(&actual) != json(&expected) {
+                failures.push(format!(
+                    "line {}: {line}\n  got {}",
+                    number + 1,
+                    json(&actual)
+                ));
+            }
+        }
+        assert!(
+            classified >= 500 && parsed >= 600,
+            "only {classified} classifier and {parsed} parser vectors"
+        );
+        assert!(
+            failures.is_empty(),
+            "{} of {} vectors differ:\n{}",
+            failures.len(),
+            classified + parsed,
+            failures.join("\n")
+        );
+    }
+}

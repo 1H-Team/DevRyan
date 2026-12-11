@@ -49,6 +49,8 @@ pub mod change_receipts;
 pub mod change_runtime;
 pub mod change_snapshot;
 pub mod change_tools;
+#[cfg(test)]
+mod change_tools_vectors;
 pub mod changes;
 pub mod codec;
 pub mod ctx;

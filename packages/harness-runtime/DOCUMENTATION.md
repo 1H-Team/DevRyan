@@ -1798,7 +1798,7 @@ sources) is excluded from packaging (above).
   stream, goes chunk by chunk into `hash-object --stdin` through
   `git::Input::Stream`; patches sorted by UTF-16 code unit), and the patch
   parser and tool classifier of `lib/session-changes-tools.js` in
-  `src/change_tools.rs`, held to `tests/change-tools-vectors.jsonl`,
+  `src/change_tools.rs`, held to `src/change_tools_vectors.rs`,
   generated from the reference by
   `scripts/ledger-native/generate-change-tools-vectors.mjs` (`--check`
   regenerates and compares; `scripts/build-ledger-native.test.mjs` does so
