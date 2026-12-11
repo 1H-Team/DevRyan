@@ -1,8 +1,9 @@
 #!/usr/bin/env node
 // Planted bugs in the native change service's read path (plan package
 // X2d-3a, ledger-native/src/change_runtime.rs), its session change
-// capture (X2d-3b, ledger-native/src/change_snapshot.rs) and its receipts
+// capture (X2d-3b, ledger-native/src/change_snapshot.rs), its receipts
 // and executions (X2d-3c, change_receipts.rs, change_tools.rs and
+// change_runtime.rs) and its summaries, restore and deletion (X2d-3d,
 // change_runtime.rs): each is one small change to
 // the Rust in a copy of the workspace, built as the test-hooks build
 // (devryan-ledger), then run against the change mode's segment replay
@@ -79,6 +80,20 @@ export const BUGS = Object.freeze([
   { name: 'P15 an import that skips a historical call already present', check: 'store-records', case: segment('S3', 0),
     edits: [{ file: C, find: '                            let input_fingerprint =\n',
       replace: '                            if historical && truthy(&existing) {\n                                continue;\n                            }\n                            let input_fingerprint =\n' }] },
+  // Summaries, restore and deletion (X2d-3d).
+  { name: 'P16 a summary\'s rows out of order', check: 'call-result', case: segment('S5', 0),
+    edits: [{ file: C, find: 'ordered.sort_by(|a, b| to_js_string(&a.path).units().cmp(to_js_string(&b.path).units()));',
+      replace: 'ordered.sort_by(|a, b| to_js_string(&b.path).units().cmp(to_js_string(&a.path).units()));' }] },
+  { name: 'P17 a segment boundary off by one', check: 'store-records', case: segment('S5', 0),
+    edits: [{ file: C, find: 'let key = revision_segment_key(&root, &source_fingerprint, &file, row.segment_count)?;',
+      replace: 'let key = revision_segment_key(&root, &source_fingerprint, &file, row.segment_count + 1.0)?;' }] },
+  { name: 'P18 a fingerprint over a field the JavaScript leaves out', check: 'store-records', case: segment('S5', 0),
+    edits: [{ file: C, find: '"receiptConflict", "createdAt", "publicationSequence", "source",', replace: '"receiptConflict", "createdAt", "publicationSequence", "source", "messageID",' }] },
+  { name: 'P19 restore writing before it verifies', check: 'callbacks', case: segment('S7', 0),
+    edits: [{ file: C, find: '            let body = {\n                let (runtime, ctx, directory, root, revision, redo, restore_proof) = (',
+      replace: '            runtime.call_host("restoreOwned", W::object(vec![("directory", requested.clone()), ("sessionID", root.clone()), ("revision", revision.clone()), ("redo", redo.clone()), ("calls", W::Array(Vec::new())), ("proof", restore_proof.clone())])).await?;\n            let body = {\n                let (runtime, ctx, directory, root, revision, redo, restore_proof) = (' }] },
+  { name: 'P20 a deletion that leaves the session\'s tree refs', check: 'git-refs', case: segment('S10', 0),
+    edits: [{ file: C, find: '            if remaining {\n                runtime.collect(&ctx, &repo).await?;', replace: '            if remaining {' }] },
 ]);
 
 function run(command, args, options) {
