@@ -16,6 +16,7 @@
 //! `.await`, as in `change_runtime.rs`.
 #![forbid(unsafe_code)]
 
+use std::cell::Cell;
 use std::collections::HashMap;
 use std::rc::Rc;
 
@@ -250,7 +251,7 @@ pub(crate) fn change_tree_entries(ctx: &Ctx, repo: &Repo, tree: W) -> agen::Asyn
 }
 
 /// A `Map` keyed by strings, in insertion order.
-#[derive(Default)]
+#[derive(Clone, Default)]
 struct Files {
     entries: Vec<(W, W)>,
     index: HashMap<Vec<u16>, usize>,
@@ -322,6 +323,7 @@ fn files_iterator(files: &W) -> Result<Rc<dyn agen::AsyncIterator<W, W>>, W> {
 }
 
 /// `repo.run(['hash-object', '-w', '--stdin', '--no-filters'], { input })`, trimmed.
+// port: inline await (one JavaScript `await repo.run(…)`, not a JavaScript function)
 async fn hash_object(ctx: &Ctx, repo: &Repo, input: Input) -> Result<W, W> {
     let output = change_snapshot::run(
         ctx,
@@ -339,65 +341,71 @@ async fn hash_object(ctx: &Ctx, repo: &Repo, input: Input) -> Result<W, W> {
     Ok(output_text(&output))
 }
 
-/// What `content(value)` gives: an entry (or `null`), and whether it was a text.
-async fn content(ctx: &Ctx, repo: &Repo, input: &W, value: &W) -> Result<(W, bool), W> {
-    if matches!(value, W::Null) {
-        return Ok((W::Null, false));
-    }
-    let confined = seq_str(&input.get("source"), "confined-execution");
-    if confined
-        && let Some(stream) = byte_stream(value)
-        && lower_hex(
-            &W::String(to_js_string(&nullish_or(value.get("sha256"), || text("")))),
-            64,
+/// `content(value)`: an async arrow of `storeSessionChangeReceipt`, the
+/// entry of one side of a file (or `null`). A text clears `explicitModes`
+/// (`explicit`), as the JavaScript's closure does.
+fn content(ctx: &Ctx, repo: &Repo, input: &W, value: W, explicit: Rc<Cell<bool>>) -> WPromise {
+    let (ctx, repo, input) = (ctx.clone(), repo.clone(), input.clone());
+    async_fn(async move {
+        if matches!(value, W::Null) {
+            return Ok(Resolution::Value(W::Null));
+        }
+        let confined = seq_str(&input.get("source"), "confined-execution");
+        if confined
+            && let Some(stream) = byte_stream(&value)
+            && lower_hex(
+                &W::String(to_js_string(&nullish_or(value.get("sha256"), || text("")))),
+                64,
+            )
+            && known_mode(&value.get("mode"))
+        {
+            let oid = hash_object(&ctx, &repo, Input::Stream(stream)).await?;
+            return Ok(Resolution::Value(W::object(vec![
+                ("oid", oid),
+                ("mode", value.get("mode")),
+            ])));
+        }
+        if let Some(bytes) = buffer(&value)
+            && known_mode(&value.get("mode"))
+            && confined
+        {
+            let oid = hash_object(&ctx, &repo, Input::Bytes(bytes)).await?;
+            return Ok(Resolution::Value(W::object(vec![
+                ("oid", oid),
+                ("mode", value.get("mode")),
+            ])));
+        }
+        if let W::String(data) = &value {
+            explicit.set(false);
+            let oid = hash_object(&ctx, &repo, Input::Text(data.clone())).await?;
+            return Ok(Resolution::Value(W::object(vec![
+                ("oid", oid),
+                ("mode", text("100644")),
+            ])));
+        }
+        if !is_object_entry(&value) {
+            return Err(change_error("invalid_change_receipt", 400.0));
+        }
+        let oid = value.get("oid");
+        let kind = change_snapshot::run(
+            &ctx,
+            &repo,
+            vec![
+                String::from("cat-file"),
+                String::from("-t"),
+                to_js_string(&oid).to_string_lossy(),
+            ],
+            &GitOptions::default(),
         )
-        && known_mode(&value.get("mode"))
-    {
-        let oid = hash_object(ctx, repo, Input::Stream(stream)).await?;
-        return Ok((
-            W::object(vec![("oid", oid), ("mode", value.get("mode"))]),
-            false,
-        ));
-    }
-    if let Some(bytes) = buffer(value)
-        && known_mode(&value.get("mode"))
-        && confined
-    {
-        let oid = hash_object(ctx, repo, Input::Bytes(bytes)).await?;
-        return Ok((
-            W::object(vec![("oid", oid), ("mode", value.get("mode"))]),
-            false,
-        ));
-    }
-    if let W::String(data) = value {
-        let oid = hash_object(ctx, repo, Input::Text(data.clone())).await?;
-        return Ok((
-            W::object(vec![("oid", oid), ("mode", text("100644"))]),
-            true,
-        ));
-    }
-    if !is_object_entry(value) {
-        return Err(change_error("invalid_change_receipt", 400.0));
-    }
-    let oid = value.get("oid");
-    let kind = change_snapshot::run(
-        ctx,
-        repo,
-        vec![
-            String::from("cat-file"),
-            String::from("-t"),
-            to_js_string(&oid).to_string_lossy(),
-        ],
-        &GitOptions::default(),
-    )
-    .await?;
-    if !seq_str(&output_text(&kind), "blob") {
-        return Err(change_error("invalid_change_receipt", 400.0));
-    }
-    Ok((
-        W::object(vec![("oid", oid), ("mode", value.get("mode"))]),
-        false,
-    ))
+        .await?;
+        if !seq_str(&output_text(&kind), "blob") {
+            return Err(change_error("invalid_change_receipt", 400.0));
+        }
+        Ok(Resolution::Value(W::object(vec![
+            ("oid", oid),
+            ("mode", value.get("mode")),
+        ])))
+    })
 }
 
 /// `JSON.stringify(value)` for a comparison.
@@ -439,18 +447,21 @@ fn by_file(left: &W, right: &W) -> std::cmp::Ordering {
 
 /// `sameBlobs(tree, files)`: every blob of the tree is the file's, and no
 /// file is left over.
-async fn same_blobs(ctx: &Ctx, repo: &Repo, tree: W, files: &Files) -> Result<bool, W> {
-    let mut count = 0;
-    let entries = agen::for_await(change_tree_entries(ctx, repo, tree));
-    while let Some(row) = entries.next().await? {
-        let (file, entry) = (member(&row, "0"), member(&row, "1"));
-        if !seq(&files.get(&file).get("oid"), &entry.get("oid")) {
-            entries.close().await?;
-            return Ok(false);
+fn same_blobs(ctx: &Ctx, repo: &Repo, tree: W, files: Rc<Files>) -> WPromise {
+    let (ctx, repo) = (ctx.clone(), repo.clone());
+    async_fn(async move {
+        let mut count = 0;
+        let entries = agen::for_await(change_tree_entries(&ctx, &repo, tree));
+        while let Some(row) = entries.next().await? {
+            let (file, entry) = (member(&row, "0"), member(&row, "1"));
+            if !seq(&files.get(&file).get("oid"), &entry.get("oid")) {
+                entries.close().await?;
+                return Ok(Resolution::Value(W::Bool(false)));
+            }
+            count += 1;
         }
-        count += 1;
-    }
-    Ok(count == files.entries.len())
+        Ok(Resolution::Value(W::Bool(count == files.entries.len())))
+    })
 }
 
 /// `storeSessionChangeReceipt(repo, input, existing, canonicalInputDirectory)`:
@@ -483,7 +494,8 @@ pub(crate) fn store_session_change_receipt(
                 }
             }
         }
-        let (mut explicit_modes, mut matches_observation, mut count) = (true, observed, 0usize);
+        let explicit_modes = Rc::new(Cell::new(true));
+        let (mut matches_observation, mut count) = (observed, 0usize);
         let directory = repo.directory.clone();
         let requested = to_js_string(&input.get("directory")).to_string_lossy();
         let resolve = |file: &W| receipt_path(&directory, &requested, &canonical, file);
@@ -533,16 +545,26 @@ pub(crate) fn store_session_change_receipt(
                         ("deletions", first.get("deletions")),
                         ("status", first.get("status")),
                     ]));
-                    explicit_modes = false;
+                    explicit_modes.set(false);
                     matches_observation = false;
                     return Ok(());
                 }
-                let (before, before_text) =
-                    content(&ctx, &repo, &input, &file.get("before")).await?;
-                let (after, after_text) = content(&ctx, &repo, &input, &file.get("after")).await?;
-                if before_text || after_text {
-                    explicit_modes = false;
-                }
+                let before = content(
+                    &ctx,
+                    &repo,
+                    &input,
+                    file.get("before"),
+                    explicit_modes.clone(),
+                )
+                .await?;
+                let after = content(
+                    &ctx,
+                    &repo,
+                    &input,
+                    file.get("after"),
+                    explicit_modes.clone(),
+                )
+                .await?;
                 if !equal_entry(&observations[0].get(&old_path), &before)
                     || !equal_entry(&observations[1].get(&relative), &after)
                 {
@@ -623,14 +645,29 @@ pub(crate) fn store_session_change_receipt(
             // from the fingerprint. A stale delivery must never downgrade evidence.
             let old_modes_known = matches!(existing.get("restoreEvidence"), W::Bool(true))
                 || matches!(existing.get("restoreVerified"), W::Bool(true));
-            let new_modes_known = explicit_modes || matches_observation;
+            let new_modes_known = explicit_modes.get() || matches_observation;
             let conflict = json(&W::Array(stored_patches))? != json(&W::Array(patches.clone()))?
                 || ((!seq(&existing.get("before"), &before)
                     || !seq(&existing.get("after"), &after))
                     && ((old_modes_known && new_modes_known)
-                        || !same_blobs(&ctx, &repo, existing.get("before"), &before_files)
-                            .await?
-                        || !same_blobs(&ctx, &repo, existing.get("after"), &after_files).await?));
+                        || !truthy(
+                            &same_blobs(
+                                &ctx,
+                                &repo,
+                                existing.get("before"),
+                                Rc::new(before_files.clone()),
+                            )
+                            .await?,
+                        )
+                        || !truthy(
+                            &same_blobs(
+                                &ctx,
+                                &repo,
+                                existing.get("after"),
+                                Rc::new(after_files.clone()),
+                            )
+                            .await?,
+                        )));
             if conflict {
                 return Err(change_error("receipt_conflict", 409.0));
             }
@@ -692,7 +729,7 @@ pub(crate) fn store_session_change_receipt(
             ));
             repo.db.set(&key, entry)?;
         }
-        let modes = explicit_modes || matches_observation;
+        let modes = explicit_modes.get() || matches_observation;
         let mut op = spread(&existing);
         let created = nullish_or(existing.get("createdAt"), || {
             nullish_or(input.get("createdAt"), || W::Number(host::now()))
