@@ -1788,8 +1788,7 @@ sources) is excluded from packaging (above).
   kept), the stat cache (`stat-cache/<2 hex>.json`, pages refreshed and
   flushed in the map's order, a page emptied when an entry would take it
   past 64 KiB; the 256-page eviction is ported as written and cannot be
-  reached), `makeChangeTree` and `changedEntries`. A `session.deleted`
-  event given to `observe` is refused as `deleteSession` is. Receipts and
+  reached), `makeChangeTree` and `changedEntries`. Receipts and
   executions are ported too (plan package X2d-3c): `recordReceipt`,
   `recordReceipts`, `importHistorical` and `recordExecution` in
   `src/change_runtime.rs`, `storeSessionChangeReceipt`,
@@ -1803,11 +1802,22 @@ sources) is excluded from packaging (above).
   `scripts/ledger-native/generate-change-tools-vectors.mjs` (`--check`
   regenerates and compares; `scripts/build-ledger-native.test.mjs` does so
   without Rust). `DEVRYAN_CONFINED_RECEIPT_AUTHORITY` is read once, when
-  the process starts. `summarize`, `previewRestore`, `restore` and
-  `deleteSession` stay refused (X2d-3d). Every other
-  change method is refused: `session_changes_unavailable` caused by
+  the process starts. Summaries, restore and deletion are ported too (plan
+  package X2d-3d), so every one of the runtime's 19 methods is served:
+  `summarize` (lineage, coverage reasons, the fold of
+  `foldSessionChange` and `exactSessionChanges` in
+  `src/change_receipts.rs`, the source fingerprint, net rows from `diff
+  --numstat -z --find-renames` of two made trees, segment records,
+  revisions, evidence, members, the no-op-after-Undo join and the opt-in
+  `maxRevisions` pruning), `previewRestore` and `restore` (the observers
+  `changes.previewOwned` and `changes.restoreOwned`, called outside the
+  lock; D9 kept), and `deleteSession` (each project of the storage in
+  `fs.opendir` order through `node::fs::opendir_entries`, retained
+  parents, `collect` or the project folder removed; D1 and D10 kept), also
+  reached by `observe` of `session.deleted`. A method name the runtime does
+  not have is refused: `session_changes_unavailable` caused by
   `change_method_unimplemented`, its message naming the method
-  (`change_method_unimplemented: begin`). The test-hooks build answers a
+  (`change_method_unimplemented: <method>`). The test-hooks build answers a
   `changes.open` that carries a `script` from that script instead
   (`script.<method>`, a stub program run by `stub::change_call` with the
   arguments in register `args`, which may `drain` an input stream with a
@@ -3488,8 +3498,8 @@ switch from `HARNESS_BEHAVIOUR_SWITCHES` changed every run fingerprint's
   failure and a crash loop shared by both services with one cause, an exit
   with both services' calls in flight and the re-open after the restart,
   and input streams pulled on demand, returned early, aborted and failed by
-  their producer; and (X2d-3a, X2d-3b) the product build's read path and
-  capture answering and every other change method refused by name, and, with the registry given
+  their producer; and (X2d-3a to X2d-3d) the product build answering every
+  change method, and, with the registry given
   its storage, a change call starting the process alone, either host
   sharing the process the other started, and the shared fate of a process
   a change call started. `scripts/ledger-native/host-planted.mjs` plants fifteen
