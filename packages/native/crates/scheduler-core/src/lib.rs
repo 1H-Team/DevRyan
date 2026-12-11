@@ -36,20 +36,45 @@ thread_local! {
     static CALLS: RefCell<HashMap<(i64, i64), Promise<V, V>>> = RefCell::new(HashMap::new());
 }
 
+/// One candidate: the core, its job queues and whether it refuses everything. The candidate process holds one
+/// for its life; the WebAssembly module one per instance.
+pub struct Server {
+    core: Rc<core::Core>,
+    queues: Rc<Jobs>,
+    refuse_all: bool,
+}
+
+impl Server {
+    /// Installs this thread's job queues (the async functions' stack budget is taken from here) and the core.
+    pub fn start(refuse_all: bool) -> Rc<Server> {
+        let queues = Jobs::new(Rc::new(|| {}));
+        jobs::install(queues.clone());
+        jobs::register_errors::<V>(|name, message| V::error(name, message, value::Props::new()));
+        jobs::on_unhandled_rejection(Rc::new(|_| host::unhandled()));
+        Rc::new(Server {
+            core: Rc::new(core::Core::new()),
+            queues,
+            refuse_all,
+        })
+    }
+
+    /// One request of the host, answered.
+    pub fn dispatch(&self, message: &Value) -> Value {
+        dispatch(&self.core, &self.queues, message, self.refuse_all)
+    }
+}
+
 /// Serves the protocol until the host closes the input.
 pub fn serve(input: Box<dyn BufRead>, output: Box<dyn Write>, refuse_all: bool) {
     wire::install(input, output);
-    let queues = Jobs::new(Rc::new(|| {}));
-    jobs::install(queues.clone());
-    jobs::register_errors::<V>(|name, message| V::error(name, message, value::Props::new()));
-    jobs::on_unhandled_rejection(Rc::new(|_| host::unhandled()));
-    let core = Rc::new(core::Core::new());
-    // An input the host delivers while this process waits for one of its answers (placed `during` a port
-    // call, or in a settlement's continuation) is handled there, by the same dispatch.
-    let nested = (core.clone(), queues.clone());
-    host::set_nested(Box::new(move |message| dispatch(&nested.0, &nested.1, message, refuse_all)));
+    wire::set_backend(Rc::new(host::ProcessBackend));
+    let server = Server::start(refuse_all);
+    // An input the host delivers while this process waits for one of its answers (placed `during` a port call, or
+    // in a settlement's continuation) is handled there, by the same dispatch.
+    let nested = server.clone();
+    host::set_nested(Box::new(move |message| nested.dispatch(message)));
     while let Some(message) = wire::read() {
-        let answer = dispatch(&core, &queues, &message, refuse_all);
+        let answer = server.dispatch(&message);
         wire::write(&answer);
     }
 }
@@ -70,6 +95,11 @@ fn dispatch(core: &core::Core, queues: &Jobs, message: &Value, refuse_all: bool)
                     _ => wire::fatal("the host names an engine this candidate does not know"),
                 },
             }
+            // Version 6: changed objects at every crossing, and the host values this side dropped.
+            wire::set_options(
+                matches!(get(message, "eager"), Value::Bool(true)),
+                matches!(get(message, "release"), Value::Bool(true)),
+            );
             let members = if refuse_all {
                 Vec::new()
             } else {
@@ -81,6 +111,20 @@ fn dispatch(core: &core::Core, queues: &Jobs, message: &Value, refuse_all: bool)
                 ("members", Value::Array(members)),
             ]);
             obj(vec![("r", hello)])
+        }
+        "release" => {
+            // Version 6: functions and signals of this side the host no longer holds.
+            let ids: Vec<i64> = get(message, "ids")
+                .as_array()
+                .unwrap_or(&[])
+                .iter()
+                .filter_map(|id| match id {
+                    Value::Number(id) if id.is_finite() && id.fract() == 0.0 => Some(*id as i64),
+                    _ => None,
+                })
+                .collect();
+            wire::release(&ids);
+            obj(vec![("r", Value::Null)])
         }
         "construct" | "call" | "invoke" => {
             if refuse_all {
@@ -212,17 +256,5 @@ fn outcome(c: i64, call: i64, result: Result<V, V>) -> Value {
         }
         Ok(value) => obj(vec![("return", encode(&value))]),
         Err(reason) => obj(vec![("throw", encode(&reason))]),
-    }
-}
-
-/// Temporary coverage.
-pub fn cov(id: &str) {
-    use std::io::Write;
-    if let Ok(mut f) = std::fs::OpenOptions::new()
-        .create(true)
-        .append(true)
-        .open("/private/tmp/claude-501/-Users-zoubair-Repositories-DevRyan/55def5a3-7c7c-49df-8ae8-b9cee5a0260d/scratchpad/or2d/cov.txt")
-    {
-        let _ = writeln!(f, "{id}");
     }
 }

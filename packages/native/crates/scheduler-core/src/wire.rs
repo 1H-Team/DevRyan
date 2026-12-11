@@ -1,33 +1,98 @@
-//! The process candidate's protocol (`devryan-scheduler-candidate`, version 5;
+//! The candidate's protocol (`devryan-scheduler-candidate`, version 6;
 //! `scripts/scheduler-conformance/process-candidate.mjs` is its other side and
-//! says what each message means): one JSON object per line on stdin and
-//! stdout, values tagged under `$`, objects named by ids that both sides keep
-//! for good, so identity crosses both ways.
+//! says what each message means): one JSON object per message, values tagged
+//! under `$`, objects named by ids that both sides keep while either holds the
+//! object, so identity crosses both ways.
 //!
 //! This side only answers: every request of the host is answered once, after
 //! the requests of this side it caused (a port call, an option read), which
 //! the host answers in turn. A request this side makes waits for its answer;
 //! a request the host sends meanwhile (a `sync`, an input the recording places
 //! inside a port call, a continuation queued there) is dispatched there as at
-//! the top (`host.rs`).
+//! the top. How a message travels is the [`Backend`]'s: lines on stdin and
+//! stdout in the candidate process (`host.rs`), a host import and a re-entrant
+//! export in the WebAssembly module (`devryan-scheduler-core-wasm`).
+//!
+//! Version 6 (plan package X3b) adds two things a host asks for in its
+//! `hello`, both off unless asked:
+//! - `eager`: every message of this side carries `d`, the objects this side
+//!   changed since they last crossed (what `sync` gives), so a host sees each
+//!   change at the next crossing, as it would in JavaScript, not only at a
+//!   `sync`;
+//! - `release`: every message of this side carries `rel`, the host values
+//!   (`x`) this side no longer holds, which the host may then forget; and the
+//!   host's `release {ids}` lets this side forget its functions the host no
+//!   longer holds. The objects this side made or took are held weakly by id
+//!   in any case, so the table of ids holds only what one side still holds.
 
 use std::cell::{Cell, RefCell};
 use std::collections::{HashMap, HashSet};
 use std::io::{BufRead, Write};
-use std::rc::Rc;
+use std::rc::{Rc, Weak};
 
 use devryan_js_layer::js::{self, JsObject, JsStr, Value};
 
-use crate::value::{Body, HostRef, Obj, ObjData, Props, SymbolName, V};
+use crate::value::{Body, HostRef, HostRefData, Obj, ObjData, Opaque, OpaqueData, Props, SymbolName, V};
 
 pub const PROTOCOL: &str = "devryan-scheduler-candidate";
-pub const PROTOCOL_VERSION: f64 = 5.0;
+pub const PROTOCOL_VERSION: f64 = 6.0;
+
+/// How this side's messages travel.
+pub trait Backend {
+    /// Sends a request of this side and returns the host's answer (its `r`); a request of the host that arrives
+    /// meanwhile is dispatched before it.
+    fn exchange(&self, request: Value) -> Value;
+    /// Reports a fatal error of this side to the host; never returns.
+    fn fatal(&self, message: &str) -> !;
+    /// Reports what this side does not reproduce (`refuse`); never returns.
+    fn refuse(&self, detail: &str) -> !;
+}
+
+/// One entry of the id table: functions and host signals are held until the host releases them (it calls the
+/// one, aborts the other, by id); objects and host values only while this side holds them.
+enum Entry {
+    Strong(V),
+    Object(Weak<ObjData>),
+    Host(Weak<OpaqueData>),
+    Stand(Weak<HostRefData>),
+}
+
+impl Entry {
+    fn get(&self) -> Option<V> {
+        match self {
+            Entry::Strong(value) => Some(value.clone()),
+            Entry::Object(weak) => weak.upgrade().map(|data| V::Obj(Obj(data))),
+            Entry::Host(weak) => weak.upgrade().map(|data| V::Opaque(Opaque(data))),
+            Entry::Stand(weak) => weak.upgrade().map(|data| V::Host(HostRef(data))),
+        }
+    }
+
+    fn live(&self) -> bool {
+        match self {
+            Entry::Strong(_) => true,
+            Entry::Object(weak) => weak.strong_count() > 0,
+            Entry::Host(weak) => weak.strong_count() > 0,
+            Entry::Stand(weak) => weak.strong_count() > 0,
+        }
+    }
+}
 
 thread_local! {
     static IO: RefCell<Option<Io>> = const { RefCell::new(None) };
-    /// Every object and function that crossed, by id.
-    static REGISTRY: RefCell<HashMap<i64, V>> = RefCell::new(HashMap::new());
+    static BACKEND: RefCell<Option<Rc<dyn Backend>>> = const { RefCell::new(None) };
+    /// Every object, function and host value that crossed, by id (`Entry`).
+    static REGISTRY: RefCell<HashMap<i64, Entry>> = RefCell::new(HashMap::new());
+    /// The table's size after its last sweep of dead entries.
+    static SWEPT: Cell<usize> = const { Cell::new(0) };
     static NEXT_ID: Cell<i64> = const { Cell::new(0) };
+    /// Objects with an id changed since they last crossed (`sync` sorts them by id). Held until they are written
+    /// back: a change the host must see outlives this side's own use of the object.
+    static DIRTY: RefCell<Vec<Rc<ObjData>>> = const { RefCell::new(Vec::new()) };
+    /// Host values this side dropped, not yet reported (`rel`).
+    static RELEASED: RefCell<Vec<i64>> = const { RefCell::new(Vec::new()) };
+    /// What the host asked for in its `hello`.
+    static EAGER: Cell<bool> = const { Cell::new(false) };
+    static RELEASE: Cell<bool> = const { Cell::new(false) };
 }
 
 struct Io {
@@ -40,7 +105,38 @@ pub fn install(input: Box<dyn BufRead>, output: Box<dyn Write>) {
     IO.with(|io| *io.borrow_mut() = Some(Io { input, output }));
 }
 
-/// The next line as a JSON tree; `None` at the end of input.
+/// Installs how messages travel.
+pub fn set_backend(backend: Rc<dyn Backend>) {
+    BACKEND.with(|slot| *slot.borrow_mut() = Some(backend));
+}
+
+fn backend() -> Option<Rc<dyn Backend>> {
+    BACKEND.with(|slot| slot.borrow().clone())
+}
+
+/// The host's `hello` options (version 6): `eager` changes and `release` of host values.
+pub fn set_options(eager: bool, release: bool) {
+    EAGER.with(|flag| flag.set(eager));
+    RELEASE.with(|flag| flag.set(release));
+}
+
+/// Sends a request of this side and returns the host's answer.
+pub fn exchange(request: Value) -> Value {
+    match backend() {
+        Some(backend) => backend.exchange(request),
+        None => fatal("no backend is installed"),
+    }
+}
+
+/// Refuses what the case needs (the host stops the case as not-ported).
+pub fn refuse(detail: &str) -> ! {
+    match backend() {
+        Some(backend) => backend.refuse(detail),
+        None => fatal("no backend is installed"),
+    }
+}
+
+/// The next line as a JSON tree; `None` at the end of input (the process backend).
 pub fn read() -> Option<Value> {
     let mut line = String::new();
     let read = IO.with(|io| io.borrow_mut().as_mut().expect("streams installed").input.read_line(&mut line));
@@ -54,9 +150,10 @@ pub fn read() -> Option<Value> {
     }
 }
 
-/// Writes one line.
+/// Writes one line (the process backend), with what version 6 adds to every message of this side.
 pub fn write(tree: &Value) {
-    let Ok(Some(mut bytes)) = js::stringify_utf8(tree) else {
+    let tree = decorate(tree.clone());
+    let Ok(Some(mut bytes)) = js::stringify_utf8(&tree) else {
         fatal("a message that does not stringify")
     };
     bytes.push(b'\n');
@@ -70,8 +167,43 @@ pub fn write(tree: &Value) {
     }
 }
 
-/// A fatal error of this process: reported, then the process ends.
+/// A message of this side with `d` (its changed objects, when the host asked for them eagerly) and `rel` (the host
+/// values it dropped, when the host asked to be told).
+pub fn decorate(tree: Value) -> Value {
+    let eager = EAGER.with(Cell::get);
+    let release = RELEASE.with(Cell::get);
+    if !eager && !release {
+        return tree;
+    }
+    let mut object = match &tree {
+        Value::Object(object) => object.clone(),
+        _ => return tree,
+    };
+    if eager {
+        let changed = drain_changed();
+        if !changed.is_empty() {
+            object.set("d", Value::Array(changed.iter().map(encode).collect()));
+        }
+    }
+    if release {
+        let released = RELEASED.with(|list| std::mem::take(&mut *list.borrow_mut()));
+        if !released.is_empty() {
+            object.set("rel", Value::Array(released.into_iter().map(|id| Value::Number(id as f64)).collect()));
+        }
+    }
+    Value::Object(object)
+}
+
+/// A fatal error of this side: reported, then this side ends (the process exits; the module traps).
 pub fn fatal(message: &str) -> ! {
+    if let Some(backend) = backend() {
+        backend.fatal(message)
+    }
+    process_fatal(message)
+}
+
+/// The process backend's fatal error: the line `{x}`, then exit 70.
+pub fn process_fatal(message: &str) -> ! {
     let mut out = JsObject::new();
     out.set("x", Value::string(message));
     let bytes = js::stringify_utf8(&Value::Object(out)).ok().flatten().unwrap_or_default();
@@ -124,11 +256,78 @@ fn next_id() -> i64 {
 }
 
 fn register(id: i64, value: V) {
-    REGISTRY.with(|registry| registry.borrow_mut().insert(id, value));
+    let entry = match &value {
+        V::Obj(object) => Entry::Object(Rc::downgrade(&object.0)),
+        V::Opaque(host) => Entry::Host(Rc::downgrade(&host.0)),
+        V::Host(reference) => Entry::Stand(Rc::downgrade(&reference.0)),
+        _ => Entry::Strong(value),
+    };
+    REGISTRY.with(|registry| {
+        let mut registry = registry.borrow_mut();
+        registry.insert(id, entry);
+        // Dead entries are swept once the table has doubled since the last sweep: amortized constant time per
+        // entry, and the table never holds more than twice what is live.
+        let swept = SWEPT.with(Cell::get);
+        if registry.len() > 64 && registry.len() > swept.saturating_mul(2) {
+            registry.retain(|_, entry| entry.live());
+            SWEPT.with(|cell| cell.set(registry.len()));
+        }
+    });
 }
 
 fn lookup(id: i64) -> Option<V> {
-    REGISTRY.with(|registry| registry.borrow().get(&id).cloned())
+    REGISTRY.with(|registry| registry.borrow().get(&id).and_then(Entry::get))
+}
+
+/// How many ids the table holds, dead entries not yet swept included (tests of the bound).
+pub fn registry_len() -> usize {
+    REGISTRY.with(|registry| registry.borrow().len())
+}
+
+/// How many ids the table holds that are still live.
+pub fn live_len() -> usize {
+    REGISTRY.with(|registry| registry.borrow().values().filter(|entry| entry.live()).count())
+}
+
+/// The host's `release {ids}`: it no longer holds these functions or signals of the host, so this side forgets
+/// their ids (what it still holds itself lives on).
+pub fn release(ids: &[i64]) {
+    REGISTRY.with(|registry| {
+        let mut registry = registry.borrow_mut();
+        for id in ids {
+            registry.remove(id);
+        }
+    });
+}
+
+/// An object with an id was changed here (`V::set`): it is written back at the next crossing (`eager`) or `sync`.
+pub fn note_changed(object: &Rc<ObjData>) {
+    DIRTY.with(|dirty| dirty.borrow_mut().push(object.clone()));
+}
+
+/// A host value this side held was dropped: the host may forget it (`rel`, when it asked).
+pub fn note_dropped(id: i64) {
+    if id == 0 || !RELEASE.with(Cell::get) {
+        return;
+    }
+    RELEASED.with(|list| {
+        if let Ok(mut list) = list.try_borrow_mut() {
+            list.push(id);
+        }
+    });
+}
+
+/// The objects changed since they last crossed, live and still changed, each once, by id.
+fn drain_changed() -> Vec<V> {
+    let pending = DIRTY.with(|dirty| std::mem::take(&mut *dirty.borrow_mut()));
+    let mut seen = HashSet::new();
+    let mut objects: Vec<(i64, V)> = pending
+        .into_iter()
+        .filter(|data| data.dirty.get() && data.id.get() != 0 && seen.insert(data.id.get()))
+        .map(|data| (data.id.get(), V::Obj(Obj(data))))
+        .collect();
+    objects.sort_by_key(|(id, _)| *id);
+    objects.into_iter().map(|(_, value)| value).collect()
 }
 
 /// The id of an object or function, given when it first crosses.
@@ -210,7 +409,7 @@ fn encode_in(value: &V, seen: &mut HashSet<i64>) -> Value {
             }
         }
         V::Host(reference) => tag("h", vec![("id", Value::Number(reference.id as f64))]),
-        V::Opaque(id, _) => tag("x", vec![("id", Value::Number(*id as f64))]),
+        V::Opaque(host) => tag("x", vec![("id", Value::Number(host.0.id as f64))]),
         V::Signal(signal) => {
             if signal.0.id.get() == 0 {
                 signal.0.id.set(next_id());
@@ -346,16 +545,39 @@ pub fn decode(tree: &Value) -> V {
                     Value::String(text) => Some(Rc::from(text.to_string_lossy().as_str())),
                     _ => None,
                 };
-                V::Host(HostRef {
-                    id: wire_id(tree),
+                let id = wire_id(tree);
+                if let Some(known @ V::Host(_)) = lookup(id) {
+                    return known;
+                }
+                RELEASED.with(|list| list.borrow_mut().retain(|held| *held != id));
+                let made = V::Host(HostRef(Rc::new(HostRefData {
+                    id,
                     kind: Rc::from(text(tree, "k").as_str()),
                     name: optional("name"),
                     key: optional("key"),
-                })
+                })));
+                register(id, made.clone());
+                made
             }
             "x" => {
+                // A value the host holds: one value per id while this side holds it, so the host hears when the
+                // last copy here is dropped (`rel`). An id dropped and reported only later is taken back here.
                 let id = number(tree, "id");
-                V::Opaque(if id.is_finite() { id as i64 } else { 0 }, Rc::from(text(tree, "what").as_str()))
+                let id = if id.is_finite() { id as i64 } else { 0 };
+                if id != 0 {
+                    if let Some(known @ V::Opaque(_)) = lookup(id) {
+                        return known;
+                    }
+                    RELEASED.with(|list| list.borrow_mut().retain(|held| *held != id));
+                }
+                let made = V::Opaque(Opaque(Rc::new(OpaqueData {
+                    id,
+                    what: Rc::from(text(tree, "what").as_str()),
+                })));
+                if id != 0 {
+                    register(id, made.clone());
+                }
+                made
             }
             "s" => crate::host::refuse("the scheduler object passed back in a value"),
             "G" => {
@@ -404,18 +626,9 @@ pub fn decode(tree: &Value) -> V {
     }
 }
 
-/// Every object that crossed, as it is now (`sync`).
+/// Every object changed since it last crossed, as it is now (`sync`), by id.
 pub fn sync_list() -> Value {
-    let objects: Vec<V> = REGISTRY.with(|registry| {
-        let registry = registry.borrow();
-        let mut ids: Vec<&i64> = registry.keys().collect();
-        ids.sort();
-        ids.into_iter()
-            .map(|id| registry[id].clone())
-            .filter(|value| matches!(value, V::Obj(object) if object.0.dirty.get()))
-            .collect()
-    });
-    Value::Array(objects.iter().map(encode).collect())
+    Value::Array(drain_changed().iter().map(encode).collect())
 }
 
 /// A signal of the host by its id (the host's `abort` names it).
@@ -431,5 +644,80 @@ pub fn function(id: i64) -> Option<V> {
     match lookup(id) {
         Some(found @ V::Func(_)) => Some(found),
         _ => None,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn field<'a>(tree: &'a Value, key: &str) -> &'a Value {
+        get(tree, key)
+    }
+
+    #[test]
+    fn a_change_after_crossing_goes_out_with_the_next_message_when_eager() {
+        set_options(true, false);
+        let object = V::object(vec![("status", V::str("queued"))]);
+        let crossed = encode(&object);
+        let id = number(&crossed, "id");
+        assert!(id > 0.0);
+        // Nothing changed: no `d`.
+        assert!(matches!(field(&decorate(obj(vec![("r", Value::Null)])), "d"), Value::Undefined));
+        object.set("status", V::str("running"));
+        object.set("startedAt", V::Num(1.0));
+        let out = decorate(obj(vec![("r", Value::Null)]));
+        let changed = field(&out, "d").as_array().expect("d").to_vec();
+        assert_eq!(changed.len(), 1, "one entry per changed object");
+        assert_eq!(number(&changed[0], "id"), id);
+        // Written back once: the next message carries nothing.
+        assert!(matches!(field(&decorate(obj(vec![("r", Value::Null)])), "d"), Value::Undefined));
+        set_options(false, false);
+    }
+
+    #[test]
+    fn a_change_outlives_the_object_until_it_is_written_back() {
+        set_options(false, false);
+        let object = V::object(vec![("n", V::Num(1.0))]);
+        encode(&object);
+        object.set("n", V::Num(2.0));
+        drop(object);
+        let list = sync_list();
+        assert_eq!(list.as_array().map(<[Value]>::len), Some(1));
+    }
+
+    #[test]
+    fn the_id_table_holds_what_is_live_and_at_most_twice_that() {
+        set_options(false, false);
+        let kept: Vec<V> = (0..10).map(|n| V::object(vec![("n", V::Num(n as f64))])).collect();
+        for item in &kept {
+            encode(item);
+        }
+        for round in 0..2_000 {
+            let passing = V::object(vec![("round", V::Num(round as f64))]);
+            encode(&passing);
+        }
+        assert_eq!(live_len(), 10);
+        assert!(registry_len() <= 2 * 64 + 10, "the table swept dead entries: {}", registry_len());
+        drop(kept);
+    }
+
+    #[test]
+    fn a_host_value_dropped_here_is_reported_once_and_taken_back_if_it_crosses_again() {
+        set_options(false, true);
+        let host = obj(vec![("$", Value::string("x")), ("id", Value::Number(-7.0)), ("what", Value::string("Timeout"))]);
+        let first = decode(&host);
+        let second = decode(&host);
+        assert!(first.same(&second), "one value per id while held");
+        drop(first);
+        assert!(matches!(field(&decorate(obj(vec![("r", Value::Null)])), "rel"), Value::Undefined), "still held");
+        drop(second);
+        // Dropped, then crossing again before the report: taken back, never reported.
+        let again = decode(&host);
+        assert!(matches!(field(&decorate(obj(vec![("r", Value::Null)])), "rel"), Value::Undefined));
+        drop(again);
+        let out = decorate(obj(vec![("r", Value::Null)]));
+        assert_eq!(field(&out, "rel").as_array().map(<[Value]>::to_vec), Some(vec![Value::Number(-7.0)]));
+        set_options(false, false);
     }
 }

@@ -1,7 +1,10 @@
-//! What this process asks of the host (the replayer, through the process
-//! candidate): every effect and every input the scheduler reads. Each call
-//! writes one request and waits for its answer (`wire`), dispatching any
-//! request of the host's that arrives meanwhile as at the top (`set_nested`).
+//! What this side asks of the host (the replayer, through the process
+//! candidate; the product's shell): every effect and every input the
+//! scheduler reads. Each call sends one request and waits for its answer
+//! (`wire::exchange`); a request of the host that arrives meanwhile is
+//! dispatched there as at the top. In the candidate process that is
+//! [`ProcessBackend`]: lines on stdin and stdout, the nested dispatch through
+//! `set_nested`.
 
 use devryan_js_layer::jobs::{Promise, Resolvers};
 use devryan_js_layer::js::Value;
@@ -25,38 +28,56 @@ thread_local! {
     static PORTS: RefCell<HashMap<(i64, i64), Resolvers<V, V>>> = RefCell::new(HashMap::new());
 }
 
-/// Sends a request and returns its answer (`r`).
-fn request(message: Value) -> Value {
-    wire::write(&message);
-    loop {
-        let Some(tree) = wire::read() else { std::process::exit(0) };
-        if let Some(answer) = tree.as_object().and_then(|object| object.get_str("r")) {
-            return answer.clone();
+/// The candidate process's backend: one line per message on stdin and stdout.
+pub struct ProcessBackend;
+
+impl wire::Backend for ProcessBackend {
+    fn exchange(&self, request: Value) -> Value {
+        wire::write(&request);
+        loop {
+            let Some(tree) = wire::read() else { std::process::exit(0) };
+            if let Some(answer) = tree.as_object().and_then(|object| object.get_str("r")) {
+                return answer.clone();
+            }
+            match text(&tree, "t").as_str() {
+                "" => wire::fatal("a line that is neither an answer nor a request"),
+                _ => {
+                    let answer = NESTED.with(|nested| {
+                        let nested = nested.borrow();
+                        let handler = nested.as_ref().expect("the dispatch is installed");
+                        handler(&tree)
+                    });
+                    wire::write(&answer);
+                }
+            }
         }
-        match text(&tree, "t").as_str() {
-            "" => wire::fatal("a line that is neither an answer nor a request"),
-            _ => {
-                let answer = NESTED.with(|nested| {
-                    let nested = nested.borrow();
-                    let handler = nested.as_ref().expect("the dispatch is installed");
-                    handler(&tree)
-                });
-                wire::write(&answer);
+    }
+
+    fn fatal(&self, message: &str) -> ! {
+        wire::process_fatal(message)
+    }
+
+    /// The host stops the case as not-ported and never answers; this process then only answers `sync` until its
+    /// input ends.
+    fn refuse(&self, detail: &str) -> ! {
+        wire::write(&obj(vec![("q", Value::string("refuse")), ("detail", Value::string(detail))]));
+        loop {
+            let Some(tree) = wire::read() else { std::process::exit(0) };
+            if text(&tree, "t") == "sync" {
+                wire::write(&obj(vec![("r", wire::sync_list())]));
             }
         }
     }
 }
 
-/// Refuses what the case needs: the host stops the case as not-ported and never answers. This process then
-/// only answers `sync` until its input ends.
+/// Sends a request and returns its answer (`r`).
+fn request(message: Value) -> Value {
+    wire::exchange(message)
+}
+
+/// Refuses what the case needs: the host stops the case as not-ported (`wire::Backend::refuse`).
 pub fn refuse(detail: &str) -> ! {
-    wire::write(&obj(vec![("q", Value::string("refuse")), ("detail", Value::string(detail))]));
-    loop {
-        let Some(tree) = wire::read() else { std::process::exit(0) };
-        if text(&tree, "t") == "sync" {
-            wire::write(&obj(vec![("r", wire::sync_list())]));
-        }
-    }
+    wire::refuse(detail)
 }
 
 fn c_field(c: i64) -> (&'static str, Value) {

@@ -36,7 +36,7 @@ pub enum V {
     Host(HostRef),
     Promise(Promise<V, V>),
     /// A value the host holds and this process cannot (a signal, a platform object): it can only be passed back.
-    Opaque(i64, Rc<str>),
+    Opaque(Opaque),
     /// An `AbortController`'s signal this process made: the host makes a real one when it crosses.
     Signal(Signal),
     /// An abort signal of the host (one the recording places), with its state and this process's listeners.
@@ -115,13 +115,48 @@ pub struct SignalData {
     pub aborted: Cell<bool>,
 }
 
-/// A stand-in of the host, named by its id and kind.
+/// A value of the host this process can only pass back (tag `x`): one per id while held here; dropping the last
+/// copy tells the host it may forget it (`crate::wire::note_dropped`).
+#[derive(Clone)]
+pub struct Opaque(pub Rc<OpaqueData>);
+
+pub struct OpaqueData {
+    /// The host's id (0 for a value with none: a symbol, a bigint).
+    pub id: i64,
+    pub what: Rc<str>,
+}
+
+impl Drop for OpaqueData {
+    fn drop(&mut self) {
+        crate::wire::note_dropped(self.id);
+    }
+}
+
+/// A stand-in of the host, named by its id and kind: one per id while held here (`crate::wire`); dropping the last
+/// copy tells the host it may forget it, as for [`Opaque`].
 #[derive(Clone, Debug)]
-pub struct HostRef {
+pub struct HostRef(pub Rc<HostRefData>);
+
+#[derive(Debug)]
+pub struct HostRefData {
     pub id: i64,
     pub kind: Rc<str>,
     pub name: Option<Rc<str>>,
     pub key: Option<Rc<str>>,
+}
+
+impl std::ops::Deref for HostRef {
+    type Target = HostRefData;
+
+    fn deref(&self) -> &HostRefData {
+        &self.0
+    }
+}
+
+impl Drop for HostRefData {
+    fn drop(&mut self) {
+        crate::wire::note_dropped(self.id);
+    }
 }
 
 /// What a function of this process does when the host calls it: its result
@@ -384,7 +419,7 @@ impl V {
             (V::Func(a), V::Func(b)) => Rc::ptr_eq(&a.0, &b.0),
             (V::Host(a), V::Host(b)) => a.id == b.id,
             (V::Promise(a), V::Promise(b)) => a.same(b),
-            (V::Opaque(a, _), V::Opaque(b, _)) => a == b,
+            (V::Opaque(a), V::Opaque(b)) => a.0.id == b.0.id,
             (V::Signal(a), V::Signal(b)) => Rc::ptr_eq(&a.0, &b.0),
             (V::HostSignal(a), V::HostSignal(b)) => Rc::ptr_eq(&a.0, &b.0),
             _ => false,
@@ -423,6 +458,10 @@ impl V {
     /// `object[key] = value` on a plain object (anything else is a harness error).
     pub fn set(&self, key: &str, value: V) {
         if let V::Obj(object) = self {
+            // An object that crossed is written back when it changes (`crate::wire`), once per change since then.
+            if object.0.id.get() != 0 && !object.0.dirty.get() {
+                crate::wire::note_changed(&object.0);
+            }
             object.0.dirty.set(true);
             match &mut *object.0.body.borrow_mut() {
                 Body::Object(props) | Body::Error { props, .. } => props.set(key, value),

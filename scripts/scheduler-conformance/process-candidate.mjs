@@ -10,15 +10,27 @@
 // posted the child's next line, which it takes with `receiveMessageOnPort`.
 // Every wait has a deadline and names what it waited for.
 //
-// The protocol (`devryan-scheduler-candidate`, version 5) is one JSON object
+// The same candidate runs the core in this process too (plan package X3b):
+// `channel` opens the WebAssembly module's synchronous channel
+// (`@devryan/orchestration-runtime/scheduler-core`, `openSchedulerCoreChannel`)
+// in place of the process, and the protocol, the values and every check stay
+// as they are.
+//
+// The protocol (`devryan-scheduler-candidate`, version 6) is one JSON object
 // per line, in both directions. A request carries `t` (to the process) or `q`
 // (from it); its answer is `{ r }`. Either side may make requests of the other
 // while it waits for an answer, so a request is answered only after the
 // requests it caused (a port call made while a member runs, an option read).
 //
-//   to the process:   hello {protocol, version, engine?}   engine: the JavaScript engine whose job order the
+//   to the process:   hello {protocol, version, engine?, eager?, release?}
+//                                                     engine: the JavaScript engine whose job order the
 //                                                     recording has, `v8` or `javascriptcore` (decision OD3);
-//                                                     the process takes V8 when it is absent
+//                                                     the process takes V8 when it is absent. eager (version 6):
+//                                                     every message of the process carries `d`, the objects it
+//                                                     changed since they last crossed (what `sync` gives). release
+//                                                     (version 6): every message carries `rel`, the host values
+//                                                     (`x`) it no longer holds
+//                     release {ids}                   (version 6) functions of the process the host no longer holds
 //                     construct {c, args}             the factory, call 0
 //                     call {c, call, member, args}    a member of construction c's scheduler
 //                     invoke {c, call, fn, args}      a function it handed out (control, callback, timer)
@@ -73,6 +85,9 @@
 // hold (`id`, `what`). An object `o` may also carry `y`: its own enumerable
 // data members keyed by a symbol, each `[symbol tag y, value]` (an object with
 // a symbol key that cannot be named, or not enumerable, crosses as `x`).
+// Version 6 (package X3b) added `eager`, `release`, `d`, `rel` and the
+// host's `release`; the process holds objects and host values by id only while
+// one side holds them.
 // Version 2 added the host's `abort`, the tag `G` and the tag `y`; version 3
 // the `hops` of `continue-after` and `continue-now`; version 4 the `y`
 // members of an object; version 5 (package O0i) `continue-now` inside a port
@@ -84,7 +99,7 @@ import { MessageChannel, receiveMessageOnPort, Worker } from 'node:worker_thread
 import { ReplayInputError } from './candidate.mjs';
 
 export const PROTOCOL = 'devryan-scheduler-candidate';
-export const PROTOCOL_VERSION = 5;
+export const PROTOCOL_VERSION = 6;
 const WORKER_URL = new URL('./process-worker.mjs', import.meta.url);
 const DEFAULT_DEADLINE_MS = 60_000;
 const RealProxy = Proxy;
@@ -101,7 +116,7 @@ export class CandidateProcessError extends Error {
 // ------------------------------------------------------------------ the synchronous channel
 
 /** Spawns `command args` under a worker thread; `exchange(message, onRequest)` sends one request and returns its answer. */
-export function openChannel({ command, args = [], deadlineMs = DEFAULT_DEADLINE_MS }) {
+export function openChannel({ command, args = [], deadlineMs = DEFAULT_DEADLINE_MS, onMessage = () => {} }) {
   const signal = new Int32Array(new SharedArrayBuffer(4));
   const { port1, port2 } = new MessageChannel();
   const worker = new Worker(WORKER_URL, { workerData: { command, args, port: port2, signal }, transferList: [port2] });
@@ -155,6 +170,7 @@ export function openChannel({ command, args = [], deadlineMs = DEFAULT_DEADLINE_
       try { parsed = JSON.parse(text); } catch { throw new CandidateProcessError(`a line that is no JSON: ${text.slice(0, 200)}`); }
       if (parsed === null || typeof parsed !== 'object') throw new CandidateProcessError(`a line that is no object: ${text.slice(0, 200)}`);
       if ('x' in parsed) throw new CandidateProcessError(`the process failed: ${String(parsed.x).slice(0, 2000)}`);
+      onMessage(parsed);
       if ('r' in parsed) return parsed;
       if (typeof parsed.q !== 'string') throw new CandidateProcessError(`a line that is neither an answer nor a request: ${text.slice(0, 200)}`);
       write({ r: onRequest(parsed) });
@@ -191,13 +207,20 @@ const FACTORIES = ['createTaskId', 'createLeaseToken', 'createWaveId'];
  * A `makeCandidate` for the replayer (replay.mjs `replayCase`): each case gets
  * its own process `command args`, which must speak the protocol above.
  */
-export function processCandidate({ command, args = [], deadlineMs = DEFAULT_DEADLINE_MS, engine = undefined }) {
-  return (context) => createProcessCandidate({ ...context, command, args, deadlineMs, engine });
+export function processCandidate({ command, args = [], deadlineMs = DEFAULT_DEADLINE_MS, engine = undefined, channel = undefined, eager = false }) {
+  return (context) => createProcessCandidate({ ...context, command, args, deadlineMs, engine, channel, eager });
 }
 
-export function createProcessCandidate({ host, names, rawOf, clock, sites = null, exports = {}, exportName = 'createManagedTaskScheduler', savedState = null, command, args = [], deadlineMs = DEFAULT_DEADLINE_MS, engine = undefined }) {
+/**
+ * `channel`, when given, opens the synchronous channel in place of a process: `channel({ onMessage })` returns
+ * `{ exchange, close, closed, abandoned }` as `openChannel` does (the WebAssembly module in this process). `eager`
+ * asks for the changed objects at every crossing (version 6), as the product's shell does.
+ */
+export function createProcessCandidate({ host, names, rawOf, clock, sites = null, exports = {}, exportName = 'createManagedTaskScheduler', savedState = null, command, args = [], deadlineMs = DEFAULT_DEADLINE_MS, engine = undefined, channel: openOther = undefined, eager = false }) {
   const errorClasses = { ManagedOrchestrationError: exports.ManagedOrchestrationError };
-  const channel = openChannel({ command, args, deadlineMs });
+  // Changed objects (version 6, `eager`): written into their live objects before the message is handled.
+  const onMessage = (message) => { if (Array.isArray(message.d)) for (const wire of message.d) decode(wire, 0); };
+  const channel = openOther ? openOther({ onMessage }) : openChannel({ command, args, deadlineMs, onMessage });
   const insts = new Map();
   const byId = new Map(); // id -> live object (both sides' ids)
   const idOf = new WeakMap(); // live object -> id
@@ -683,10 +706,10 @@ export function createProcessCandidate({ host, names, rawOf, clock, sites = null
 
   // ---------------------------------------------------------------- the start
 
-  const hello = channel.exchange({ t: 'hello', protocol: PROTOCOL, version: PROTOCOL_VERSION, ...(engine ? { engine } : {}) }, onRequest).r;
+  const hello = channel.exchange({ t: 'hello', protocol: PROTOCOL, version: PROTOCOL_VERSION, ...(engine ? { engine } : {}), ...(eager ? { eager: true } : {}) }, onRequest).r;
   if (hello?.protocol !== PROTOCOL || hello?.version !== PROTOCOL_VERSION) {
     channel.close();
-    throw new CandidateProcessError(`${command} speaks ${JSON.stringify(hello)}, not ${PROTOCOL} ${PROTOCOL_VERSION}`);
+    throw new CandidateProcessError(`${command ?? 'the channel'} speaks ${JSON.stringify(hello)}, not ${PROTOCOL} ${PROTOCOL_VERSION}`);
   }
 
   let tokens = 0;
