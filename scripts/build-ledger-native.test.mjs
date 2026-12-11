@@ -22,7 +22,7 @@ import { NOT_RESTATED as CTX_NOT_RESTATED, SCENARIOS as CTX_SCENARIOS } from './
 import { scratchParent } from './qa/run-root.mjs';
 import { NOT_RESTATED, RESTATED, SCENARIOS, runJavaScript, scenarioRoot } from './ledger-native/atomic-spec.mjs';
 import { LEDGER_NATIVE_INPUTS, isLedgerNativeInput } from './ledger-native/inputs.mjs';
-import { electronBinary } from './ledger-native/reference-runtime.mjs';
+import { electronBinary, ensureElectronBinary } from './ledger-native/reference-runtime.mjs';
 import { buildPlan } from './validate.mjs';
 import { DIFFERENTIAL_TESTS, EXTENDED_TESTS, indexEntryPath, ledgerToolchain, lockedRegistryPackages, seedCargoHome } from './build-ledger-native.mjs';
 import { locateToolchain, readToolchainFile } from './build-ledger-core.mjs';
@@ -344,6 +344,19 @@ describe('native ledger workspace contract', () => {
     assert.deepEqual(electronBinary({ load: () => '/e/Electron', exists: () => true }), { binary: '/e/Electron', reason: null });
     assert.match(electronBinary({ load: () => '/e/Electron', exists: () => false }).reason, /absent/);
     assert.match(electronBinary({ load: () => { throw new Error('not installed'); } }).reason, /not installed/);
+  });
+
+  test('the test runners fetch Electron\'s binary once before units start, and say when it stays absent', () => {
+    const lines = [];
+    const present = { binary: '/e/Electron', reason: null };
+    assert.equal(ensureElectronBinary({ resolve: () => present, log: (line) => lines.push(line) }), present);
+    assert.deepEqual(lines, []);
+    assert.equal(ensureElectronBinary({ resolve: () => ({ binary: null, reason: 'offline' }), log: (line) => lines.push(line) }).binary, null);
+    assert.match(lines.join('\n'), /unavailable before the tests start: offline/);
+    // Two units requiring `electron` at once both download it, and one's extraction made the other's spawn fail with ETXTBSY.
+    const runner = readFileSync(fileURLToPath(new URL('./test-scripts.mjs', import.meta.url)), 'utf8');
+    const prepare = runner.slice(runner.indexOf('export function prepareScriptTestEnvironment'));
+    assert.ok(prepare.indexOf('ensureElectronBinary();') > 0 && prepare.indexOf('ensureElectronBinary();') < prepare.indexOf('return {'), 'prepareScriptTestEnvironment fetches the binary before returning');
   });
 
   for (const scenario of SCENARIOS) {

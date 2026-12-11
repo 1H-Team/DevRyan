@@ -10,6 +10,7 @@ import { discoverTestFiles, isBunTestSource } from './test-runner-utils.mjs';
 import { runTestUnits, summarizeTestUnits, testConcurrency } from './test-pool.mjs';
 import { NODE_ISOLATION_ARGS, createTestIsolation } from './test-isolation-guard.mjs';
 import { ensurePackagedLedger } from './ensure-ledger-native.mjs';
+import { ensureElectronBinary } from './ledger-native/reference-runtime.mjs';
 
 const repositoryRoot = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
 /** Exclusive pool resource shared by native graph files (see planScriptTests). */
@@ -80,6 +81,8 @@ export function planScriptTests(root = repositoryRoot, environment = process.env
 export function prepareScriptTestEnvironment(root = repositoryRoot, environment = process.env) {
   // The session mutation host always runs devryan-ledger: build this checkout's binary first when it is missing or stale.
   ensurePackagedLedger();
+  // Electron downloads its binary on first use: fetch it once here, never from two units at once (ensureElectronBinary).
+  ensureElectronBinary();
   for (const family of ['v2-validation', 'perf', 'qa']) mkdirSync(path.join(root, '.cache', family), { recursive: true, mode: 0o700 });
   chmodSync(path.join(root, '.cache', 'qa'), 0o700);
   const isolation = createTestIsolation({ environment });

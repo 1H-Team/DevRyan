@@ -24,6 +24,23 @@ export function electronBinary({ load = (name) => require(name), exists = exists
   return { binary, reason: null };
 }
 
+/**
+ * Makes Electron's binary present before tests run in parallel. The `electron`
+ * package downloads its binary on its first `require` (it has no install
+ * script, so `bun install` leaves it absent), and two processes that require it
+ * at once both download and extract over the same dist/: on Linux the later
+ * extraction holds the binary open for writing while the other process's arms
+ * start it, which fails their spawn with ETXTBSY (census-bites, CI
+ * 2026-12-10). One `require` here, before any unit starts, settles it. Returns
+ * electronBinary's answer; a binary still absent is logged, not thrown, so the
+ * units that need it fail with their own reason and the others run.
+ */
+export function ensureElectronBinary({ resolve = electronBinary, log = (line) => process.stderr.write(`${line}\n`) } = {}) {
+  const result = resolve();
+  if (!result.binary) log(`[electron] the reference runtime's binary is unavailable before the tests start: ${result.reason}`);
+  return result;
+}
+
 let cached;
 
 /**
