@@ -93,9 +93,32 @@ impl System for Host {
 
     fn random_uuid(&self) -> String {
         let mut bytes = [0u8; 16];
-        // SAFETY: arc4random_buf fills exactly `bytes.len()` bytes of the buffer it is given.
-        unsafe { libc::arc4random_buf(bytes.as_mut_ptr().cast(), bytes.len()) };
+        fill_random(&mut bytes);
         uuid_v4(bytes)
+    }
+}
+
+/// Fills `bytes` from the system's cryptographic random source, as Node's
+/// `crypto.randomUUID()` does: `arc4random_buf` on macOS, `getrandom(2)` on
+/// Linux (the `libc` crate has no `arc4random_buf` for glibc targets).
+#[cfg(target_os = "macos")]
+fn fill_random(bytes: &mut [u8]) {
+    // SAFETY: arc4random_buf fills exactly `bytes.len()` bytes of the buffer it is given.
+    unsafe { libc::arc4random_buf(bytes.as_mut_ptr().cast(), bytes.len()) };
+}
+
+#[cfg(not(target_os = "macos"))]
+fn fill_random(bytes: &mut [u8]) {
+    let mut filled = 0;
+    while filled < bytes.len() {
+        // SAFETY: the pointer and length name the unfilled tail of `bytes`.
+        let n = unsafe { libc::getrandom(bytes[filled..].as_mut_ptr().cast(), bytes.len() - filled, 0) };
+        if n < 0 {
+            let error = std::io::Error::last_os_error();
+            assert!(error.kind() == std::io::ErrorKind::Interrupted, "getrandom failed: {error}");
+            continue;
+        }
+        filled += n as usize;
     }
 }
 
