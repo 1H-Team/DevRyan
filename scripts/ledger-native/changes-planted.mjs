@@ -1,7 +1,9 @@
 #!/usr/bin/env node
 // Planted bugs in the native change service's read path (plan package
-// X2d-3a, ledger-native/src/change_runtime.rs) and its session change
-// capture (X2d-3b, ledger-native/src/change_snapshot.rs): each is one small change to
+// X2d-3a, ledger-native/src/change_runtime.rs), its session change
+// capture (X2d-3b, ledger-native/src/change_snapshot.rs) and its receipts
+// and executions (X2d-3c, change_receipts.rs, change_tools.rs and
+// change_runtime.rs): each is one small change to
 // the Rust in a copy of the workspace, built as the test-hooks build
 // (devryan-ledger), then run against the change mode's segment replay
 // (dual-run-harness.mjs --service=changes --suite=segments) at the scenario,
@@ -27,6 +29,8 @@ const here = path.dirname(fileURLToPath(import.meta.url));
 const root = path.resolve(here, '../..');
 const C = 'ledger-native/src/change_runtime.rs';
 const S = 'ledger-native/src/change_snapshot.rs';
+const R = 'ledger-native/src/change_receipts.rs';
+const T = 'ledger-native/src/change_tools.rs';
 const HARNESS = 'scripts/ledger-dual-run/dual-run-harness.mjs';
 
 /** A segment case: the scenario, its cut, the crash point if any, and the row that must fail. */
@@ -61,6 +65,20 @@ export const BUGS = Object.freeze([
   { name: 'P10 an extra hash-object per file', check: 'git-census', case: segment('S1', 0),
     edits: [{ file: S, find: '            let current = nfs::lstat(&target, true).await?;\n',
       replace: '            run(&ctx, &repo, vec![String::from("hash-object"), String::from("-w"), String::from("--no-filters"), String::from("--stdin")],\n                &GitOptions { input: Input::Text(JsStr::new()), ..GitOptions::default() }).await?;\n            let current = nfs::lstat(&target, true).await?;\n' }] },
+  // Receipts and executions (X2d-3c).
+  { name: 'P11 a receipt fingerprint over patches in the locale\'s order', check: 'store-records', case: segment('S2', 0),
+    edits: [{ file: R, find: '        // locale\'s order, under which distinct names can compare equal).\n        patches.sort_by(by_file);',
+      replace: '        // locale\'s order, under which distinct names can compare equal).\n        patches.sort_by(|a, b| to_js_string(&a.get("file")).to_string_lossy().to_lowercase().cmp(&to_js_string(&b.get("file")).to_string_lossy().to_lowercase()));' }] },
+  { name: 'P12 an execution record missing one field', check: 'store-records', case: segment('S4', 0),
+    edits: [{ file: C, find: '                                ("captureGap", or(existing.get("captureGap"), W::Bool(gap))),\n', replace: '' }] },
+  { name: 'P13 a patch classifier that calls a rename an add', check: 'store-records', case: segment('S2', 0),
+    edits: [{ file: T, find: '        } else if self.moved() {\n            "renamed"', replace: '        } else if self.moved() {\n            "added"' }] },
+  { name: 'P14 a byte stream hashed after one chunk too many', check: 'git-objects', case: segment('S2', 0),
+    edits: [{ file: R, find: '        let oid = hash_object(ctx, repo, Input::Stream(stream)).await?;',
+      replace: '        let doubled = agen::async_gen(move |co: Co<W, W>| async move {\n            let chunks = agen::for_await(crate::value::stream_iterator(stream));\n            let mut last = W::Undefined;\n            while let Some(chunk) = chunks.next().await? {\n                last = chunk.clone();\n                co.yield_(Resolution::Value(chunk)).await?;\n            }\n            co.yield_(Resolution::Value(last)).await?;\n            Ok(())\n        });\n        let oid = hash_object(ctx, repo, Input::Rows(doubled)).await?;' }] },
+  { name: 'P15 an import that skips a historical call already present', check: 'store-records', case: segment('S3', 0),
+    edits: [{ file: C, find: '                            let input_fingerprint =\n',
+      replace: '                            if historical && truthy(&existing) {\n                                continue;\n                            }\n                            let input_fingerprint =\n' }] },
 ]);
 
 function run(command, args, options) {
