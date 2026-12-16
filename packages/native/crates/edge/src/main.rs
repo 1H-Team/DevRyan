@@ -3,6 +3,7 @@
 //!   devryan-edge serve --listen HOST:PORT --spawn [--secrets-fd N] [child options] -- PROGRAM ARGS...
 //!   devryan-edge serve --listen HOST:PORT --hold --upstream-dir DIR --secrets-fd N
 //!   devryan-edge watchdog --pgid N --expect TEXT [--grace-ms N]      (internal)
+//!   devryan-edge tune-upstream --fd N                               (internal)
 //!
 //! `--spawn` (`devryan serve`): the edge generates the MAC key, creates the
 //! private directory, starts the server as its child with the edge's own
@@ -14,6 +15,11 @@
 //! the server runs in the parent's process. The edge binds, prints its ready
 //! line, and resets every connection until `go` arrives on stdin; `stop` or the
 //! end of stdin stops it.
+//!
+//! `tune-upstream`: the server's listening private socket arrives as
+//! descriptor N (3 or higher, shared by the server that listens on it); the
+//! command sets its send and receive buffers (sys::UPSTREAM_SOCKET_BUFFER),
+//! which every connection it accepts takes, and prints `tuned` with the sizes.
 //!
 //! Output on stdout is one JSON object per line (`ready`, `child-exited`,
 //! `stopped`). No key, password or environment value is ever printed.
@@ -70,6 +76,7 @@ fn allowed(command: &str) -> &'static [&'static str] {
             "--stop-grace-ms",
         ],
         "watchdog" => &["--pgid", "--expect", "--grace-ms"],
+        "tune-upstream" => &["--fd"],
         _ => &[],
     }
 }
@@ -332,6 +339,18 @@ fn serve(args: &Args) -> Result<u8, String> {
     Ok(code)
 }
 
+/// Sets the buffers of the server's listening private socket (descriptor `--fd`).
+fn tune_upstream(args: &Args) -> Result<u8, String> {
+    let fd: i32 = args.required("--fd")?.parse().map_err(|_| "--fd must be a descriptor number")?;
+    if fd < 3 {
+        return Err("--fd must be 3 or higher".into());
+    }
+    sys::check_unix_listener(fd).map_err(|e| format!("--fd {fd}: {e}"))?;
+    let (send, receive) = sys::set_socket_buffers(fd, sys::UPSTREAM_SOCKET_BUFFER).map_err(|e| format!("--fd {fd}: {e}"))?;
+    emit(json!({ "event": "tuned", "sndbuf": send, "rcvbuf": receive }));
+    Ok(0)
+}
+
 fn main() -> ExitCode {
     let argv: Vec<String> = std::env::args().skip(1).collect();
     let Some(command) = argv.first().cloned() else {
@@ -352,6 +371,7 @@ fn main() -> ExitCode {
             let grace = args.millis("--grace-ms")?.unwrap_or(Duration::from_millis(20_000));
             Ok(supervise::watchdog_main(pgid, args.required("--expect")?, grace) as u8)
         })(),
+        "tune-upstream" => tune_upstream(&args),
         other => Err(format!("unknown command {other:?}")),
     };
     match result {

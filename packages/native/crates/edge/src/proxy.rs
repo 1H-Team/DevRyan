@@ -15,6 +15,7 @@
 
 use std::io::{self, ErrorKind, Read, Write};
 use std::net::{Shutdown, SocketAddr, TcpListener, TcpStream};
+use std::os::fd::AsRawFd;
 use std::os::unix::net::UnixStream;
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
@@ -187,6 +188,8 @@ impl Proxy {
                 return;
             }
         };
+        // The edge's end sends request bodies to the server: the same buffers as the server's end.
+        let _ = sys::set_socket_buffers(upstream.as_raw_fd(), sys::UPSTREAM_SOCKET_BUFFER);
         let (Ok(peer), Ok(local)) = (client.peer_addr(), client.local_addr()) else {
             sys::reset(&client);
             return;

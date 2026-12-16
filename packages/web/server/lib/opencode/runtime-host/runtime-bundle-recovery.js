@@ -56,7 +56,7 @@ export function createRuntimeBundleRecoveryApplication({ binding = selectedRunti
       server.once('error', reject);
       server.listen(edgeRequestSocket(edge), listening);
     });
-    edge.ready?.();
+    edge.ready?.(server);
     options.onOpenCodeStartupStatus?.('Runtime recovery is required. Both bundles are retained.');
     if (options.attachSignals !== false) {
       const signal = () => { void stop({ exitProcess: exitOnShutdown || options.exitOnShutdown === true }); };

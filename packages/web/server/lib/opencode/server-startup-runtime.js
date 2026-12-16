@@ -50,7 +50,7 @@ export const createServerStartupRuntime = (dependencies) => {
       const onListening = async () => {
         server.off('error', onError);
         try {
-          edge.ready?.();
+          edge.ready?.(server);
         } catch (error) {
           reject(error);
           return;

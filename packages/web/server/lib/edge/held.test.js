@@ -9,6 +9,7 @@ import { createEdgeServer, clientIp, isLoopbackPeer, localPort, peerAddress } fr
 import { isDirectLocalRequest } from '../security/direct-local-request.js';
 import { edgeRequestSocket, validateEdgeOptions } from './child.js';
 import { createEdgeDirectory, removeEdgeDirectory, resolveEdgeListen, startBehindEdge } from './held.js';
+import { tuneEdgeUpstream } from './native-edge.js';
 import { startServer } from './start-server.js';
 
 // A stand-in entry: listens the way both entries do behind the edge and records what each request's accessors read.
@@ -23,7 +24,7 @@ const stubEntry = ({ seen = [] } = {}) => {
     }, { key: edge.key });
     state.server = server;
     await new Promise((resolve) => server.listen(edgeRequestSocket(edge), resolve));
-    edge.ready();
+    edge.ready(server);
     return {
       getPort: () => edge.publicPort,
       recordEdgeExited: (detail) => state.recorded.push(detail),
@@ -55,7 +56,8 @@ const waitFor = async (check, ms = 10_000) => {
 describe('startBehindEdge', () => {
   it('starts the server behind a held edge on port 0 and stops both, leaving no directory', async () => {
     const entry = stubEntry();
-    const handle = await startBehindEdge(entry.start, { host: '127.0.0.1', port: 0 });
+    const tuned = [];
+    const handle = await startBehindEdge(entry.start, { host: '127.0.0.1', port: 0 }, { tune: (server, options) => { const result = tuneEdgeUpstream(server, options); tuned.push(result); return result; } });
     const port = handle.getPort();
     try {
       expect(port).toBeGreaterThan(0);
@@ -65,6 +67,10 @@ describe('startBehindEdge', () => {
       expect(edgeRequestSocket(entry.edge).length).toBeLessThanOrEqual(103);
       expect(await get('127.0.0.1', port)).toEqual({ status: 200, body: 'ok' });
       expect(entry.seen[0]).toMatchObject({ peer: '127.0.0.1', loopback: true, direct: true, ip: '127.0.0.1', port });
+      // The listener got the edge's socket buffers once, before the edge opened.
+      expect(tuned).toHaveLength(1);
+      expect(tuned[0].ok).toBe(true);
+      expect(tuned[0].sndbuf).toBeGreaterThanOrEqual(1024 * 1024);
     } finally { await handle.stop(); }
     expect(entry.stops).toBe(1);
     expect(alive(handle.edgePid)).toBe(false);
@@ -129,6 +135,14 @@ describe('startBehindEdge', () => {
     expect(() => resolveEdgeListen({ port: 70000 }, {})).toThrow('Invalid port');
     const dir = createEdgeDirectory({ tmpdir: `/tmp/${'x'.repeat(120)}` });
     try { expect(dir.startsWith('/tmp/dre-')).toBe(true); } finally { removeEdgeDirectory(dir); }
+  });
+
+  it('a listener the edge binary cannot tune keeps its buffers, said once by code', () => {
+    const warnings = [];
+    const log = { warn: (message) => warnings.push(message) };
+    expect(tuneEdgeUpstream({}, { binary: '/bin/true', log })).toEqual({ ok: false, code: 'edge_upstream_fd_unknown' });
+    expect(tuneEdgeUpstream({ _handle: { fd: 0 } }, { binary: '/usr/bin/false', log })).toEqual({ ok: false, code: 'edge_upstream_tune_refused' });
+    expect(warnings).toHaveLength(2);
   });
 });
 

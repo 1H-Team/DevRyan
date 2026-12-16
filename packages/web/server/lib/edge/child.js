@@ -10,10 +10,18 @@
 // Electron the main process holds the key itself and passes `edge` directly.
 import fs from 'node:fs';
 import path from 'node:path';
+import { edgeEligibility, locateEdgeBinary, tuneEdgeUpstream } from './native-edge.js';
 
 export const EDGE_SECRETS_FD = 3;
 export const EDGE_READY_FD = 4;
 const SECRETS_LIMIT = 64 * 1024;
+
+/** tuneEdgeUpstream with this checkout's or app's devryan-edge, checked as a start checks it. */
+const tuneWithThisBuild = (server) => {
+  const checked = edgeEligibility(locateEdgeBinary());
+  if (!checked.ok) { console.warn(`[edge] the private socket keeps its default buffers (${checked.code})`); return; }
+  tuneEdgeUpstream(server, { binary: checked.binary });
+};
 
 const fail = (code) => Object.assign(new Error(code), { code });
 const isPort = (value) => Number.isInteger(value) && value > 0 && value <= 65535;
@@ -62,7 +70,7 @@ const readDescriptor = (fd) => {
  * password, read once from descriptor 3, or null when no edge started it. The
  * secrets are never echoed: a malformed line fails with a code only.
  */
-export function readEdgeChild({ env = process.env, read = readDescriptor, writeReady = reportEdgeReady } = {}) {
+export function readEdgeChild({ env = process.env, read = readDescriptor, writeReady = reportEdgeReady, tuneListener = tuneWithThisBuild } = {}) {
   const dir = env.DEVRYAN_EDGE_DIR;
   if (typeof dir !== 'string' || dir === '') return null;
   let secrets;
@@ -77,7 +85,8 @@ export function readEdgeChild({ env = process.env, read = readDescriptor, writeR
     publicHost: env.DEVRYAN_EDGE_PUBLIC_HOST,
     publicPort: Number(env.DEVRYAN_EDGE_PUBLIC_PORT),
     listenHost: env.DEVRYAN_EDGE_LISTEN_HOST,
-    ready: () => writeReady(),
+    // The listening server gets the edge's socket buffers (native-edge.js), then the edge hears ready.
+    ready: (server) => { if (server) tuneListener(server); writeReady(); },
   });
   return { edge, uiPassword: typeof secrets.uiPassword === 'string' ? secrets.uiPassword : null };
 }

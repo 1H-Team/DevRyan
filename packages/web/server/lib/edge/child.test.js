@@ -28,7 +28,11 @@ describe('edge child', () => {
     expect(child.edge).toMatchObject({ dir: env.DEVRYAN_EDGE_DIR, publicHost: '0.0.0.0', publicPort: 3000, listenHost: '0.0.0.0' });
     expect(child.edge.key.equals(KEY)).toBe(true);
     expect(edgeRequestSocket(child.edge)).toBe('/tmp/dre-0123abcd/c.sock');
-    child.edge.ready();
+    const tuneListener = vi.fn();
+    const tuned = readEdgeChild({ env, read, writeReady, tuneListener });
+    const server = {};
+    tuned.edge.ready(server);
+    expect(tuneListener).toHaveBeenCalledExactlyOnceWith(server);
     expect(writeReady).toHaveBeenCalledOnce();
     expect(readEdgeChild({ env, read: () => JSON.stringify({ key: KEY.toString('base64') }) }).uiPassword).toBeNull();
   });

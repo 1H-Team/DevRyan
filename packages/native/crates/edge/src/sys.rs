@@ -83,6 +83,75 @@ pub fn set_listen_backlog(listener: &std::net::TcpListener, backlog: i32) -> io:
     if result == 0 { Ok(()) } else { Err(io::Error::last_os_error()) }
 }
 
+/// The kernel buffers asked for on the private socket, both ways. macOS gives
+/// a Unix stream socket 8 KiB (`net.local.stream.sendspace`), and the sender's
+/// send buffer alone sets how much one write moves: Node's writes of a large
+/// response then wake the event loop every 8 KiB. An accepted socket takes its
+/// buffers from the listening socket, so `tune-upstream` sets them on the
+/// server's listener and the edge on its own end of each connection.
+pub const UPSTREAM_SOCKET_BUFFER: i32 = 1024 * 1024;
+
+fn socket_int(fd: RawFd, level: i32, name: i32) -> io::Result<i32> {
+    let mut value: libc::c_int = 0;
+    let mut length = std::mem::size_of::<libc::c_int>() as libc::socklen_t;
+    // SAFETY: getsockopt writes at most `length` bytes into a live c_int and updates `length`.
+    let result = unsafe { libc::getsockopt(fd, level, name, (&mut value as *mut libc::c_int).cast(), &mut length) };
+    if result == 0 { Ok(value) } else { Err(io::Error::last_os_error()) }
+}
+
+fn set_socket_int(fd: RawFd, level: i32, name: i32, value: i32) -> io::Result<()> {
+    // SAFETY: setsockopt reads one live c_int of the size passed.
+    let result = unsafe {
+        libc::setsockopt(
+            fd,
+            level,
+            name,
+            (&value as *const libc::c_int).cast(),
+            std::mem::size_of::<libc::c_int>() as libc::socklen_t,
+        )
+    };
+    if result == 0 { Ok(()) } else { Err(io::Error::last_os_error()) }
+}
+
+/// Sets the send and receive buffers of the socket `fd` to `bytes` each and
+/// returns the sizes the kernel reports afterwards.
+pub fn set_socket_buffers(fd: RawFd, bytes: i32) -> io::Result<(i32, i32)> {
+    set_socket_int(fd, libc::SOL_SOCKET, libc::SO_SNDBUF, bytes)?;
+    set_socket_int(fd, libc::SOL_SOCKET, libc::SO_RCVBUF, bytes)?;
+    Ok((
+        socket_int(fd, libc::SOL_SOCKET, libc::SO_SNDBUF)?,
+        socket_int(fd, libc::SOL_SOCKET, libc::SO_RCVBUF)?,
+    ))
+}
+
+/// Refuses `fd` unless it is a listening Unix stream socket.
+pub fn check_unix_listener(fd: RawFd) -> io::Result<()> {
+    let refuse = |what: &str| io::Error::new(io::ErrorKind::InvalidInput, format!("descriptor {fd} is not {what}"));
+    if socket_int(fd, libc::SOL_SOCKET, libc::SO_TYPE).map_err(|_| refuse("a socket"))? != libc::SOCK_STREAM {
+        return Err(refuse("a stream socket"));
+    }
+    // macOS answers SO_ACCEPTCONN with ENOPROTOOPT on Unix sockets: a socket
+    // with a peer is a connection, not a listener.
+    // SAFETY: as below; getpeername writes at most `length` bytes into the live `peer`.
+    let mut peer: libc::sockaddr_storage = unsafe { std::mem::zeroed() };
+    let mut peer_length = std::mem::size_of::<libc::sockaddr_storage>() as libc::socklen_t;
+    // SAFETY: the pointer and length describe the live `peer`.
+    if unsafe { libc::getpeername(fd, (&mut peer as *mut libc::sockaddr_storage).cast(), &mut peer_length) } == 0 {
+        return Err(refuse("a listener (it has a peer)"));
+    }
+    // SAFETY: an all-zero sockaddr_storage is a valid value; getsockname writes at most `length` bytes into it.
+    let mut address: libc::sockaddr_storage = unsafe { std::mem::zeroed() };
+    let mut length = std::mem::size_of::<libc::sockaddr_storage>() as libc::socklen_t;
+    // SAFETY: as above; the pointer and length describe the live `address`.
+    if unsafe { libc::getsockname(fd, (&mut address as *mut libc::sockaddr_storage).cast(), &mut length) } != 0 {
+        return Err(io::Error::last_os_error());
+    }
+    if i32::from(address.ss_family) != libc::AF_UNIX {
+        return Err(refuse("a Unix socket"));
+    }
+    Ok(())
+}
+
 /// Raises the soft limit on open files as far as the kernel allows, the way
 /// Node does at start (its `node.cc`): to the hard limit, or, when the kernel
 /// refuses that (macOS caps it at `kern.maxfilesperproc` even when the hard

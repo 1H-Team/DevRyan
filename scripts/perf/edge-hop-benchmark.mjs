@@ -66,7 +66,7 @@ async function child() {
     edgeServer.keepAliveTimeout = 60_000;
     edgeServer.on('upgrade', upgrade);
     await new Promise((resolve) => edgeServer.listen(edgeRequestSocket(edge), resolve));
-    edge.ready();
+    edge.ready(edgeServer);
     return { getPort: () => edge.publicPort, stop: () => new Promise((resolve) => { edgeServer.closeAllConnections?.(); edgeServer.close(resolve); }) };
   }, { host: '127.0.0.1', port: 0 });
   process.on('message', async (message) => {

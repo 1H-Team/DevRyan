@@ -16,7 +16,9 @@
 //      on the pipe at descriptor 3 and closes it;
 //   4. reads the edge's ready line for the bound port (port 0 works);
 //   5. starts the entry with `edge: { dir, key, publicHost, publicPort,
-//      listenHost, ready }`; `ready()` writes `go`, which opens the edge;
+//      listenHost, ready }`; `ready(server)`, called once the server listens,
+//      gives its listener the edge's socket buffers (tuneEdgeUpstream) and
+//      writes `go`, which opens the edge;
 //   6. on stop (the handle's `stop`), stops the server first, then writes
 //      `stop`, waits for the edge to exit and removes `c.sock` and the
 //      directory by exact names.
@@ -31,7 +33,7 @@ import fs from 'node:fs';
 import net from 'node:net';
 import os from 'node:os';
 import path from 'node:path';
-import { edgeEligibility, locateEdgeBinary } from './native-edge.js';
+import { edgeEligibility, locateEdgeBinary, tuneEdgeUpstream } from './native-edge.js';
 
 const DEFAULT_PORT = 3000;
 // macOS refuses Unix socket paths of 104 bytes or more.
@@ -156,7 +158,7 @@ export async function spawnHeldEdge({ binary, listen, dir, key, env = process.en
  * also stops the edge.
  */
 export async function startBehindEdge(start, options = {}, { env = process.env, locate = locateEdgeBinary, eligibility = edgeEligibility,
-  spawnEdge = spawnHeldEdge, log = console } = {}) {
+  spawnEdge = spawnHeldEdge, tune = tuneEdgeUpstream, log = console } = {}) {
   if (options.edge) throw fail('edge_already_given', 'the server starts its own edge; options.edge is set by it');
   const checked = eligibility(locate());
   if (!checked.ok) throw fail(checked.code, `${checked.code}: devryan-edge is missing or not this build's (run node scripts/ensure-edge-native.mjs)`);
@@ -193,7 +195,7 @@ export async function startBehindEdge(start, options = {}, { env = process.env, 
     try { await server.stop({ exitProcess: options.exitOnShutdown === true }); } catch (error) { log.warn?.('[edge] server stop after the edge exited failed:', error); }
   });
   try {
-    handle = await start({ ...options, edge: { dir, key, publicHost, publicPort: edge.port, listenHost: host, ready: edge.go } });
+    handle = await start({ ...options, edge: { dir, key, publicHost, publicPort: edge.port, listenHost: host, ready: (listening) => { if (listening) tune(listening, { binary: checked.binary, log }); edge.go(); } } });
   } catch (error) {
     await stopEdge();
     throw error;
