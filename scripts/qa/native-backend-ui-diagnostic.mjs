@@ -229,6 +229,9 @@ export async function prepareRuntimeUiProfile({ cell, runtimeRoot, workspace, ta
     || !inside(path.join(repository, '.cache'), artifactRoot) || await fs.realpath(artifactRoot) !== artifactRoot) throw fail('qa_runtime_fixture_path_invalid');
   await fs.mkdir(runtimeRoot, { recursive: true, mode: 0o700 });
   const provider = await createRuntimeUiProvider({ generation: targetGeneration, directory: workspace, fixtureResponder, packetDelayMs, truncateFixtureReply });
+  // The prepared source's checkpoint hosts hold devryan-ledger shares; closing it ends them.
+  let source = null;
+  const closeAll = async () => { try { await source?.close?.(); } finally { await provider.close(); } };
   try {
     const sourceHome = path.join(runtimeRoot, 'mirror'); await fs.mkdir(sourceHome);
     const legacy = runtimeUiConfiguration(provider.baseURL, { modelContext }), native = runtimeUiNativeConfiguration(legacy, catalogProviders);
@@ -259,7 +262,7 @@ export async function prepareRuntimeUiProfile({ cell, runtimeRoot, workspace, ta
     const factory = await createQaNativePreparationFactory({ preparedInput, runScope,
       mirror: { reviewedNativeFile: 'reviewed-native.json', reviewedPluginFile: 'reviewed-plugins.json', opencodeConfigDirectory: 'opencode', webConfigDirectory: 'web' },
       bootstrapCredentials: async () => { throw fail('qa_runtime_fixture_accounts_forbidden'); } });
-    const source = await factory.prepareSource({ runtimeRoot, workspace, sourceHome, artifactRoot });
+    source = await factory.prepareSource({ runtimeRoot, workspace, sourceHome, artifactRoot });
     const emptyStartupSource = startupUpgrade && manifest.opencodeVersion !== TARGET_OPENCODE_VERSION;
     if (emptyStartupSource) {
       // Production first installs import an empty.db, rather than the factory's
@@ -303,10 +306,10 @@ export async function prepareRuntimeUiProfile({ cell, runtimeRoot, workspace, ta
       toolPrompt: runtimeUiToolPrompt, verifyInputs: verifier.verifyInputs,
       verifyToolPublication: async input => { provider.check(); return assertRuntimeUiPublication({ ...input, directory: workspace,
         leaseForCall: scope => readRuntimeUiLease({ ...scope, storage, runScope }) }); },
-      close: () => provider.close(),
+      close: closeAll,
       evidence: { transport: 'runtime-fixture', generation: targetGeneration, credentialsCopied: false, personalSetup: false, legacyOpenAiBrowser,
         inputDigest: verifier.inputDigest, sourceHome, modelSelection: runtimeUiTuple, providerRequests: provider.observations,
         nativeBundle: { bundleID: selected.bundleID, revision: binding.selection.revision },
         excludedAcceptance: ['saved-user-graph', 'paid-provider', 'reasoning-policy', 'native-compaction', 'managed-task-ui'] } };
-  } catch (error) { try { await provider.close(); } catch (cleanup) { throw new AggregateError([error, cleanup], 'Synthetic preparation and cleanup failed'); } throw error; }
+  } catch (error) { try { await closeAll(); } catch (cleanup) { throw new AggregateError([error, cleanup], 'Synthetic preparation and cleanup failed'); } throw error; }
 }

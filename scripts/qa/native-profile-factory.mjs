@@ -78,10 +78,13 @@ export async function createQaNativePreparationFactory({ preparedInput, mirror, 
     const launch = { opencodeDatabasePath, webDataDirectory, webConfigDirectory, opencodeConfigDirectory: global.config, global: { home: global.home } };
     // This newly created source/baseline has never run a controller or producer.
     // The actual host/store drain supplies the checkpoint; no fabricated stamp.
+    // Each checkpoint host holds a share of a devryan-ledger process until its runtime closes.
+    const checkpointHosts = new Set();
     const checkpointOptions = async ({ launch: capturedLaunch, generation }) => {
       const client = createOpenCodeClient({ getRuntime: () => ({ generation, ready: false }) });
       const host = createSessionExecutionHost({ dataDirectory: capturedLaunch.webDataDirectory, openCodeClient: client,
         getLauncher: () => artifacts.launcher, buildOpenCodeUrl: () => { throw fail('qa_native_source_never_started'); }, getOpenCodeAuthHeaders: () => ({}) });
+      checkpointHosts.add(host);
       return { neverStarted: true, closeAdmission: () => host.runtime.drain(), getController: () => null,
         stopProducers: () => host.runtime.drain(), executionHost: host, drainStores: () => host.runtime.drain() };
     };
@@ -92,7 +95,18 @@ export async function createQaNativePreparationFactory({ preparedInput, mirror, 
         GIT_CEILING_DIRECTORIES: repository, GIT_CONFIG_NOSYSTEM: '1', GIT_TERMINAL_PROMPT: '0' }),
       beforeSpawn: async () => { await verifier.verifyInputs(); await verifyNativeRuntimeArtifacts({ manifestPath, manifestSha256, launcher: artifacts.launcher }); } });
     await verifier.verifyInputs();
-    return { launch, nativeArtifacts, projectMap: [{ sourceDirectory: workspace, targetDirectory: workspace, mode: 'identity' }], checkpointOptions, runMigration };
+    // Drains and closes every checkpoint host, so no ledger process outlives the
+    // prepared source; the caller calls it when it is done with the source.
+    const close = async () => {
+      const failures = [];
+      for (const host of [...checkpointHosts]) {
+        checkpointHosts.delete(host);
+        try { await host.runtime.drain(); } catch (error) { failures.push(error); }
+        try { await host.runtime.close(); } catch (error) { failures.push(error); }
+      }
+      if (failures.length) throw new AggregateError(failures, 'Closing the checkpoint hosts failed');
+    };
+    return { launch, nativeArtifacts, projectMap: [{ sourceDirectory: workspace, targetDirectory: workspace, mode: 'identity' }], checkpointOptions, runMigration, close };
   };
   return Object.freeze({ preparedInput: verifier.input, prepareSource, bootstrapCredentials });
 }
