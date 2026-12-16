@@ -129,6 +129,7 @@ function externalAllowlist(): Array<[string, string]> {
     ['runtime-host', 'retained-native-artifacts.js', `${temporary} Date.now()/new Date() stamp retention markers and mtimes.`],
     ['runtime-host', 'writer-worker.ts', rpc],
     ['orchestration-runtime', 'persistence.js', 'Date.now() is the default clock for durable record timestamps; record times are never rendered into system or tool-definition text.'],
+    ['orchestration-runtime', 'scheduler-core.js', 'randomUUID() supplies the same default ID draws scheduler.js makes (managed task and job IDs, which appear only in tool replies after the cached prefix) to the Rust scheduler core it hosts, and the core\'s other draws; performance.now() answers the core\'s mutation-timing clock reads, as in scheduler.js.'],
     ['orchestration-runtime', 'scheduler.js', 'randomUUID() (Date.now()/Math.random() fallback) mints managed task IDs, which appear only in tool replies after the cached prefix; performance.now() measures mutation timing diagnostics.'],
     ['orchestration-runtime', 'transport-recovery.js', 'randomUUID() suffixes an ascending recovery message ID; message IDs are not provider request text.'],
     ['orchestration-runtime', 'xai-tool-catalog.js', 'Date.now() is the default cache-age clock; catalog content and tool order do not depend on it.'],
