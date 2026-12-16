@@ -3,11 +3,13 @@ import fs from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
 import { execFileSync } from 'node:child_process';
-import { createSessionChangeRuntime } from './session-changes.js';
+import { changeRuntimes } from '../test/change-runtimes.js';
 import { classifySessionChangeTool, sessionChangeReceipt, sessionChangePatchFiles } from './session-changes-tools.js';
 import { fixtureRestoreOwner, restoreFixtureChanges } from '../test/session-change-fixture.js';
 
 const test = (name, fn) => bunTest(name, fn, 60_000);
+// The runtime is the product's: devryan-ledger's change service (X2d-4).
+const runtimes = changeRuntimes();
 let base, directory, storage, runtime, count;
 const input = (sessionID = 'a', extra = {}) => ({ directory, sessionID, messageID: 'message', userMessageID: 'user', callID: `call_${++count}`, ...extra });
 const summary = (rootSessionID = 'a') => runtime.summarize({ directory, rootSessionID });
@@ -21,9 +23,9 @@ beforeEach(async () => {
   base = await fs.mkdtemp(path.join(os.tmpdir(), 'devryan-exact-changes-'));
   directory = path.join(base, 'repo'); storage = path.join(base, 'storage'); await fs.mkdir(directory);
   execFileSync('git', ['init', '-q'], { cwd: directory }); await write('a.txt', 'base\n');
-  runtime = createSessionChangeRuntime({ ...fixtureRestoreOwner(storage), directory: storage }); count = 0;
+  runtime = runtimes.create({ ...fixtureRestoreOwner(storage), directory: storage }); count = 0;
 });
-afterEach(async () => { await runtime.drain(); await fs.rm(base, { recursive: true, force: true }); }, 30_000);
+afterEach(async () => { await runtime.drain(); await runtimes.close(); await fs.rm(base, { recursive: true, force: true }); }, 30_000);
 
 test('exact receipts recover concurrent file edits without claiming an external writer', async () => {
   const a = input('a', { source: 'opencode', tool: 'edit' }), b = input('b', { source: 'cursor', tool: 'write' });
@@ -68,7 +70,7 @@ test('interleaved known edits remain reviewable as immutable session-only segmen
   expect(result.restoreReasons).toContain('segmented_changes');
   await expect(runtime.diff({ directory, rootSessionID: 'a', revision: result.revision, file: 'a.txt', segment: 2 })).rejects.toMatchObject({ code: 'invalid_change_segment' });
   await edit('last\n', 'later\n', 'b');
-  runtime = createSessionChangeRuntime({ ...fixtureRestoreOwner(storage), directory: storage });
+  runtime = await runtimes.restart(runtime, { ...fixtureRestoreOwner(storage), directory: storage });
   expect((await runtime.diff({ directory, rootSessionID: 'a', revision: result.revision, file: 'a.txt', segment: 1 })).patch).toBe(second.patch);
 });
 
@@ -266,7 +268,7 @@ test('out-of-order historical bodies compose by content lineage rather than tool
   expect(result).toMatchObject({ coverage: 'complete', totalsMode: 'net', restoreAvailable: true, hasUnattributedMutations: false });
   const patch = await runtime.diff({ directory, rootSessionID: 'a', revision: result.revision, file: 'a.txt' });
   expect(patch.patch).toContain('-base'); expect(patch.patch).toContain('+last'); expect(patch.patch).not.toContain('+one');
-  runtime = createSessionChangeRuntime({ ...fixtureRestoreOwner(storage), directory: storage });
+  runtime = await runtimes.restart(runtime, { ...fixtureRestoreOwner(storage), directory: storage });
   await runtime.recordReceipt(calls[0]);
   expect((await summary()).revision).toBe(result.revision);
   await restore(result);
@@ -287,7 +289,7 @@ test('publication order composes sibling contributions while each selected child
   expect((await summary('child')).files[0].sessions).toEqual(['child']);
   expect((await summary('sibling')).files[0].sessions).toEqual(['sibling']);
   await runtime.recordReceipt(receipts[0]);
-  runtime = createSessionChangeRuntime({ ...fixtureRestoreOwner(storage), directory: storage });
+  runtime = await runtimes.restart(runtime, { ...fixtureRestoreOwner(storage), directory: storage });
   expect((await summary()).revision).toBe(root.revision);
 });
 
@@ -317,13 +319,13 @@ test('late receipt repair preserves renames, deletions and executable modes acro
       after: { bytes: Buffer.from('#!/bin/sh\necho new\n'), mode: '100755' } },
     { path: 'gone.txt', before: { bytes: Buffer.from('remove\n'), mode: '100644' }, after: null },
   ] };
-  runtime = createSessionChangeRuntime({ ...fixtureRestoreOwner(storage), directory: storage });
+  runtime = await runtimes.restart(runtime, { ...fixtureRestoreOwner(storage), directory: storage });
   await runtime.recordReceipt(receipt);
   await fs.rename(path.join(directory, 'old.sh'), path.join(directory, 'new.sh'));
   await write('new.sh', '#!/bin/sh\necho new\n'); await fs.rm(path.join(directory, 'gone.txt'));
   const captured = await summary();
   expect(captured).toMatchObject({ coverage: 'complete', restoreAvailable: true });
-  runtime = createSessionChangeRuntime({ ...fixtureRestoreOwner(storage), directory: storage });
+  runtime = await runtimes.restart(runtime, { ...fixtureRestoreOwner(storage), directory: storage });
   await runtime.recordReceipt({ ...receipt, complete: false });
   expect((await summary()).revision).toBe(captured.revision);
   await restore(captured);

@@ -3,14 +3,17 @@ import fs from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
 import { execFileSync } from 'node:child_process';
-import { createSessionChangeRuntime } from './session-changes.js';
+import { changeRuntimes } from '../test/change-runtimes.js';
 import { withExecutionSummary } from './execution-admission.js';
 import { finishFixtureMutation, fixtureRestoreOwner, restoreFixtureChanges } from '../test/session-change-fixture.js';
-import {changeKey,openChangeStore} from './session-changes-store.js';
+import { changeKey, readLedgerStore } from '../test/ledger-store-reader.js';
 
 // Real Git integration can share the host with builds; keep a bounded budget
 // that does not tear down a live fixture at Bun's five-second default.
 const test = (name, run) => bunTest(name, run, 60_000);
+
+// The runtime is the product's: devryan-ledger's change service (X2d-4).
+const runtimes = changeRuntimes();
 
 describe('session changes', () => {
   let base, directory, storage, runtime, n;
@@ -26,9 +29,9 @@ describe('session changes', () => {
     directory = path.join(base, 'repo'); storage = path.join(base, 'storage'); await fs.mkdir(directory);
     command('init', '-q'); command('config', 'user.name', 'Test'); command('config', 'user.email', 'test@example.invalid');
     await write('a.txt', 'base\n'); command('add', '.'); command('commit', '-qm', 'base');
-    runtime = createSessionChangeRuntime({ ...fixtureRestoreOwner(storage), directory: storage }); n = 0;
+    runtime = runtimes.create({ ...fixtureRestoreOwner(storage), directory: storage }); n = 0;
   }, 30_000);
-  afterEach(async () => { await runtime.drain(); await fs.rm(base, { recursive: true, force: true }); }, 30_000);
+  afterEach(async () => { await runtime.drain(); await runtimes.close(); await fs.rm(base, { recursive: true, force: true }); }, 30_000);
   test('reports its project queue wait and transaction only to an active execution summary', async () => {
     await runtime.recordReceipt({ ...input(), source: 'confined-execution', files: [] });
     const records = [];
@@ -39,7 +42,7 @@ describe('session changes', () => {
   });
   test('trusted batches notify once, suppress identical evidence, and publish coverage improvements without file changes', async () => {
     const changes = [];
-    runtime = createSessionChangeRuntime({ directory: storage, onChange: event => changes.push(event) });
+    runtime = await runtimes.restart(runtime, { directory: storage, onChange: event => changes.push(event) });
     const one = { ...input(), source: 'confined-execution', complete: false, files: [] };
     const two = { ...input(), source: 'confined-execution', complete: true, files: [] };
     await runtime.recordReceipts([one, two]);
@@ -65,7 +68,7 @@ describe('session changes', () => {
     const invalid={...input(),files:(async function*(){throw Object.assign(Error('later receipt failed'),{code:'EIO'});})()};
     await expect(runtime.recordReceipts([valid,{...native,source:'confined-execution',files:[]},invalid])).rejects.toMatchObject({code:'EIO'});
     const operation=async op=>{
-      const db=await openChangeStore(storage,path.join(storage,changeKey(await fs.realpath(directory)),'git'));
+      const db=await readLedgerStore(storage,path.join(storage,changeKey(await fs.realpath(directory)),'git'));
       return db.get(`operations/${changeKey(`${op.sessionID}\0${op.callID}`)}.json`);
     };
     // A fresh load must not mark either still-owned pending call interrupted.
@@ -89,7 +92,7 @@ describe('session changes', () => {
     const files=(async function*(){await fs.writeFile(lock,'fixture\n',{flag:'wx'});})();
     try { await expect(runtime.recordReceipts([receipts[0],{...receipts[1],files}])).rejects.toThrow(); }
     finally { await fs.rm(lock,{force:true}); }
-    const operation=async op=>(await openChangeStore(storage,gitDir)).get(`operations/${changeKey(`${op.sessionID}\0${op.callID}`)}.json`);
+    const operation=async op=>(await readLedgerStore(storage,gitDir)).get(`operations/${changeKey(`${op.sessionID}\0${op.callID}`)}.json`);
     await runtime.findCall(snapshot);
     await runtime.recordExecution({...native,phase:'tool',tool:'edit',state:'running'});
     expect((await operation(snapshot)).state).toBe('pending');
@@ -127,7 +130,7 @@ describe('session changes', () => {
     const a = input('a'); const b = input('b');
     await runtime.begin(a); await runtime.begin(b);
     await write('a.txt', 'concurrent\n'); await runtime.finish(a); await runtime.finish(b);
-    runtime = createSessionChangeRuntime({ directory: path.join(base, 'storage') });
+    runtime = await runtimes.restart(runtime, { directory: path.join(base, 'storage') });
     for (const id of ['a', 'b']) {
       const result = await summary(id); expect(result.files).toEqual([]); expect(result.reasons).toContain('unverified_tool_changes');
     }
@@ -170,7 +173,7 @@ describe('session changes', () => {
   test('interrupted captures cannot masquerade as completed edits after restarting', async () => {
     await runtime.begin(input()); await write('a.txt', 'interrupted\n');
     await runtime.drain();
-    runtime = createSessionChangeRuntime({ directory: path.join(base, 'storage') });
+    runtime = await runtimes.restart(runtime, { directory: path.join(base, 'storage') });
     const result = await summary();
     expect(result.files).toEqual([]); expect(result.reasons).toContain('capture_interrupted');
   });
@@ -236,7 +239,7 @@ describe('session changes', () => {
   });
 
   test('keeps selected revisions across later edits and explicitly expires bounded old detail', async () => {
-    runtime = createSessionChangeRuntime({ directory: path.join(base, 'storage'), maxRevisions: 1 });
+    runtime = await runtimes.restart(runtime, { directory: path.join(base, 'storage'), maxRevisions: 1 });
     await change(() => write('a.txt', 'first\n')); const first = await summary();
     await change(() => write('a.txt', 'second\n')); const second = await summary();
     expect((await runtime.diff({ directory, rootSessionID: 'a', revision: first.revision, file: 'a.txt' })).patch).toContain('+first');

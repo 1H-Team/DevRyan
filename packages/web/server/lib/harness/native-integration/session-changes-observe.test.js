@@ -5,7 +5,8 @@ import path from 'node:path';
 import { execFileSync } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
 import { createSessionChangeHost } from '../../../../../harness-runtime/lib/session-changes-host.js';
-import { createSessionChangeRuntime, sessionChangeObserves } from '../../../../../harness-runtime/lib/session-changes.js';
+import { sessionChangeObserves } from '../../../../../harness-runtime/lib/session-changes-tools.js';
+import { changeRuntimes } from '../../../../../harness-runtime/test/change-runtimes.js';
 import { changeKey, readLedgerStore } from '../../../../../harness-runtime/test/ledger-store-reader.js';
 import { createNativeConsumerFixture } from '../../opencode/test-native-consumer-client.js';
 
@@ -30,6 +31,8 @@ const declared = async (file, union) => {
 const SYNTHETIC = ['session.changes.updated', 'session.plan.updated', 'session.status', 'session.updated', 'message.part.updated',
   'devryan:managed-orchestration-warning', 'devryan:primary-recovery', 'devryan:unknown'];
 
+// Both are the product's change service in devryan-ledger (X2d-4): the host's, and a bare one.
+const runtimes = changeRuntimes();
 let base, directory, host, runtime, eventTypes, partTypes, toolStatuses;
 beforeAll(async () => {
   eventTypes = [...new Set([...await declared('v2/gen/types.gen.d.ts', 'Event'), ...await declared('gen/types.gen.d.ts', 'Event'), ...SYNTHETIC])].sort();
@@ -39,10 +42,10 @@ beforeAll(async () => {
   directory = path.join(base, 'repo'); await fs.mkdir(directory);
   execFileSync('git', ['init', '-q'], { cwd: directory });
   host = createSessionChangeHost({ dataDirectory: path.join(base, 'host'), openCodeClient: createNativeConsumerFixture({ readFixture: async () => { throw new Error('unused'); } }) });
-  runtime = createSessionChangeRuntime({ directory: path.join(base, 'runtime') });
+  runtime = runtimes.create({ directory: path.join(base, 'runtime') });
 });
 afterAll(async () => {
-  await host?.drain(); await runtime?.drain();
+  await host?.drain(); await runtime?.drain(); await runtimes.close();
   if (base) await fs.rm(base, { recursive: true, force: true });
 });
 

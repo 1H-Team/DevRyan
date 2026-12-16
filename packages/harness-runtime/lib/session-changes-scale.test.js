@@ -4,11 +4,14 @@ import crypto from 'node:crypto';
 import os from 'node:os';
 import path from 'node:path';
 import { execFileSync } from 'node:child_process';
-import { createSessionChangeRuntime } from './session-changes.js';
+import { changeRuntimes } from '../test/change-runtimes.js';
 import { finishFixtureMutation, fixtureRestoreOwner, restoreFixtureChanges } from '../test/session-change-fixture.js';
-import { openChangeStore, changeKey } from './session-changes-store.js';
+import { openChangeStore } from './session-changes-store.js';
+import { changeKey, readLedgerStore } from '../test/ledger-store-reader.js';
 
 const test = (name, run) => bunTest(name, run, 180_000);
+// The runtime is the product's: devryan-ledger's change service (X2d-4).
+const runtimes = changeRuntimes();
 let base, directory, storage, runtime, count;
 const git = (...args) => execFileSync('git', args, { cwd: directory, encoding: 'utf8' }).trim();
 const input = (extra = {}) => ({ directory, sessionID: 'root', messageID: 'message', userMessageID: 'user', callID: `call_${++count}`, ...extra });
@@ -27,9 +30,9 @@ beforeEach(async () => {
   base = await fs.realpath(await fs.mkdtemp(path.join(os.tmpdir(), 'devryan-changes-scale-')));
   directory = path.join(base, 'repo'); storage = path.join(base, 'storage'); await fs.mkdir(directory);
   git('init', '-q'); await fs.writeFile(path.join(directory, 'a.txt'), 'base\n');
-  runtime = createSessionChangeRuntime({ ...fixtureRestoreOwner(storage), directory: storage }); count = 0;
+  runtime = runtimes.create({ ...fixtureRestoreOwner(storage), directory: storage }); count = 0;
 });
-afterEach(async () => { await runtime.drain(); await fs.rm(base, { recursive: true, force: true }); }, 30_000);
+afterEach(async () => { await runtime.drain(); await runtimes.close(); await fs.rm(base, { recursive: true, force: true }); }, 30_000);
 
 test('a scoped edit ignores unrelated checkout size and does not snapshot other files', async () => {
   const huge = await fs.open(path.join(directory, 'large.bin'), 'w'); await huge.truncate(128 * 1024 * 1024); await huge.close();
@@ -98,7 +101,7 @@ test('summary pages and UTF-8 diff pages stay pinned to their stored revision', 
 test('repairs failed native receipts individually and retains unrecoverable shell gaps', async () => {
   // Both captures fail: their before-capture deadline has already passed.
   const edit = input({ captureDeadline: 0 }), shell = input({ captureDeadline: 0 }); await runtime.begin(edit); await runtime.begin(shell);
-  runtime = createSessionChangeRuntime({ directory: storage });
+  runtime = await runtimes.restart(runtime, { directory: storage });
   await runtime.importHistorical([{ ...edit, createdAt: 1, files: [{ path: 'a.txt', before: 'base\n', after: 'recovered\n' }] }]);
   const result = await summary();
   expect(result.fileCount).toBe(1); expect(result.reasons).toContain('capture_timeout'); expect(result.restoreReasons).toContain('restore_evidence_unavailable');
@@ -121,18 +124,20 @@ test('migrates more than 2000 operations and registrations without losing V1 evi
   expect(await summary()).toMatchObject({ coverage: 'complete', fileCount: 1 });
   expect(await fs.readFile(legacyPath, 'utf8')).toBe(legacy);
   await runtime.registerSession({ directory, sessionID: 'new_registration' });
-  const db = await openChangeStore(storage, gitDir); let registered = 0;
+  const db = await readLedgerStore(storage, gitDir); let registered = 0;
   for await (const entry of db.entries('sessions')) { void entry; registered++; }
   expect(registered).toBe(2012);
 });
 
 test('metadata transactions survive an abandoned write and GC retains review and Undo data', async () => {
-  runtime = createSessionChangeRuntime({ ...fixtureRestoreOwner(storage), directory: storage, maintenanceEvery: 1 });
+  runtime = await runtimes.restart(runtime, { ...fixtureRestoreOwner(storage), directory: storage, maintenanceEvery: 1 });
   const op = input({ paths: ['a.txt'] }); await runtime.begin(op); await fs.writeFile(path.join(directory, 'a.txt'), 'first\n'); await finish(op);
   const first = await summary(), gitDir = path.join(storage, changeKey(directory), 'git');
+  // A writer of the store (session-changes-store.js, which the startup
+  // readers still open in the server) that sets a key and never commits.
   const abandoned = await openChangeStore(storage, gitDir);
   abandoned.set('meta.json', { version: 999 });
-  expect((await (await openChangeStore(storage, gitDir)).get('meta.json')).version).toBe(2);
+  expect((await (await readLedgerStore(storage, gitDir)).get('meta.json')).version).toBe(2);
   const second = input({ paths: ['a.txt'] }); await runtime.begin(second); await fs.writeFile(path.join(directory, 'a.txt'), 'second\n'); await finish(second);
   expect((await runtime.diff({ directory, rootSessionID: 'root', revision: first.revision, file: 'a.txt' })).patch).toContain('+first');
   await restore();
@@ -192,12 +197,12 @@ test('a failed migration publication keeps V1 authoritative and retries without 
   const lock = path.join(gitDir, 'refs', 'devryan', 'state.lock');
   await fs.mkdir(path.dirname(lock), { recursive: true }); await fs.writeFile(lock, 'fixture-owned lock');
   await expect(runtime.registerSession({ directory, sessionID: 'new-session' })).rejects.toMatchObject({ code: 'capture_git_failed' });
-  expect((await openChangeStore(storage, gitDir)).exists).toBe(false);
+  expect((await readLedgerStore(storage, gitDir)).tree).toBeNull();
   expect(await fs.readFile(legacyPath, 'utf8')).toBe(legacy);
   await fs.rm(lock);
-  runtime = createSessionChangeRuntime({ directory: storage });
+  runtime = await runtimes.restart(runtime, { directory: storage });
   await runtime.registerSession({ directory, sessionID: 'new-session' });
-  const db = await openChangeStore(storage, gitDir);
+  const db = await readLedgerStore(storage, gitDir);
   expect(await db.get(`sessions/${changeKey('root')}.json`)).toMatchObject({ id: 'root', firstUserMessageID: 'user' });
   expect(await db.get(`sessions/${changeKey('new-session')}.json`)).toMatchObject({ id: 'new-session' });
   expect(await fs.readFile(legacyPath, 'utf8')).toBe(legacy);
@@ -213,7 +218,7 @@ test('scoped captures preserve Git ignore policy and literal filenames', async (
 });
 
 test('segmented UTF-8 patches stay cursor-pinned through collection and restart', async () => {
-  runtime = createSessionChangeRuntime({ directory: storage, maintenanceEvery: 1 });
+  runtime = await runtimes.restart(runtime, { directory: storage, maintenanceEvery: 1 });
   const content = 'é漢🙂\n'.repeat(15_000);
   const patch = `--- a/patch.txt\n+++ b/patch.txt\n@@ -1 +1,15000 @@\n-old\n${content.split('\n').filter(Boolean).map(line => `+${line}\n`).join('')}`;
   const first = input();
@@ -227,7 +232,7 @@ test('segmented UTF-8 patches stay cursor-pinned through collection and restart'
   // Settling an unrelated observation forces private GC without a new receipt.
   const unrelated = input({ sessionID: 'other', paths: ['a.txt'] });
   await runtime.begin(unrelated); await runtime.finish(unrelated);
-  runtime = createSessionChangeRuntime({ directory: storage });
+  runtime = await runtimes.restart(runtime, { directory: storage });
   let cursor = null, reconstructed = '';
   do {
     const page = await runtime.diff({ directory, rootSessionID: 'root', revision: recorded.revision, file: 'patch.txt', cursor });

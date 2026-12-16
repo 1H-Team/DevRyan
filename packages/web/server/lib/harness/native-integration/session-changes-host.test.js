@@ -6,10 +6,12 @@ import { execFileSync } from 'node:child_process';
 import { createSessionChangeHost } from '../../../../../harness-runtime/lib/session-changes-host.js';
 import { withCrossProcessFileLock } from '../../../../../harness-runtime/lib/atomic-file.js';
 import { ledgerHosts } from '../../../../../harness-runtime/test/ledger-hosts.js';
-import { changeKey, openChangeStore } from '../../../../../harness-runtime/lib/session-changes-store.js';
+import { createNativeLedgerOwnerFor } from '../../../../../harness-runtime/lib/session-mutation-native.js';
+import { changeKey, readLedgerStore } from '../../../../../harness-runtime/test/ledger-store-reader.js';
 import { createNativeConsumerFixture } from '../../opencode/test-native-consumer-client.js';
 
 // The product's ledger: the session mutation host and its devryan-ledger process, closed after each test.
+// Each change host runs the change runtime in devryan-ledger too (X2d-4), a process of its own per host.
 const ledgers = ledgerHosts();
 
 const createFixtureHost = options => createSessionChangeHost({ ...options, openCodeClient: options.openCodeClient ?? createNativeConsumerFixture({ readFixture: options.fetchImpl }) });
@@ -62,6 +64,43 @@ test('private hook receipts feed summary and diff; mutation requires native owne
   expect((await host.handleRequest('POST', endpoint('/redo'), { revision })).status).toBe(409);
 });
 
+// X2d-4: the change runtime runs only in devryan-ledger, on the process the
+// composition shares with the mutation host (decision OD-1, shared fate). A
+// fatal failure of that process is journaled once (by the owner, through the
+// mutation host's journal, as X2b journals the ledger's) and every call of
+// either service reports it: change calls `session_changes_unavailable`
+// (503, decision OD-5), mutation calls `mutation_runtime_unavailable`, both
+// with the owner's cause. A change call that starts the process alone fails
+// it the same way; nothing falls back and no process starts again.
+test('a fatal ledger failure is journaled once and fails every change and mutation call, with no fallback', async () => {
+  const storage = path.join(base, 'harness', 'session-mutations');
+  const missing = { binary: path.join(base, 'missing', 'devryan-ledger'), source: 'test' };
+  const ledgerOwner = createNativeLedgerOwnerFor(storage, missing);
+  const journal = [];
+  const changes = createFixtureHost({ dataDirectory: base, ledgerOwner, fetchImpl: async (raw) => {
+    const url = new URL(raw);
+    if (url.pathname.endsWith('/message')) return Response.json(messages);
+    if (url.pathname.endsWith('/children')) return Response.json([]);
+    return Response.json({ id: 'ses_a', directory });
+  } });
+  const mutations = ledgers.create({ directory: storage, ledgerOwner, onDiagnostic: (record) => journal.push(record) });
+  try {
+    // The change route answers the owner's failure; the first call started the owner alone.
+    const route = await changes.handleRequest('GET', endpoint());
+    expect(route).toMatchObject({ status: 503, body: { code: 'session_changes_unavailable' } });
+    const direct = await changes.findCall({ directory, sessionID: 'ses_a', callID: 'none' }).then(() => null, (cause) => cause);
+    expect(direct).toMatchObject({ code: 'session_changes_unavailable', status: 503 });
+    expect(direct.cause).toMatchObject({ code: 'ledger_native_missing', message: 'devryan-ledger failed: ledger_native_missing' });
+    const mutation = await mutations.projectDirectories().then(() => null, (cause) => cause);
+    expect(mutation).toMatchObject({ code: 'mutation_runtime_unavailable', status: 503 });
+    expect(mutation.cause).toBe(direct.cause);
+    expect(ledgerOwner.pid).toBeNull();
+    expect(journal.filter((record) => record.phase === 'ledger_native'))
+      .toEqual([{ phase: 'ledger_native', state: 'failed', code: 'ledger_native_missing', fatal: true }]);
+  } finally { await changes.drain(); }
+  expect(journal.filter((record) => record.phase === 'ledger_native')).toHaveLength(1);
+});
+
 test('missing hooks cannot report complete coverage after a successful prompt registration', async () => {
   await host.plugin({ action: 'message', sessionID: 'ses_a', directory, userMessageID: 'user_1' });
   messages.push(tool('missing'));
@@ -82,7 +121,7 @@ test('plan reads require a durable call-bound reviewed effect', async () => {
   await mutations.finish({ directory, token: lease.token, effect: { tool: 'devryan_plan_read', origin, reviewedOrigin: origin } });
   expect((await owned.handleRequest('GET', endpoint())).body).toMatchObject({ coverage: 'complete', reasons: [], fileCount: 0 });
   const storage = path.join(base, 'harness', 'session-changes');
-  const db = await openChangeStore(storage, path.join(storage, changeKey(await fs.realpath(directory)), 'git'));
+  const db = await readLedgerStore(storage, path.join(storage, changeKey(await fs.realpath(directory)), 'git'));
   expect(await db.get(`operations/${changeKey('ses_a\0plan_one')}.json`)).toBeNull();
   const unknown = tool('unknown'); unknown.parts[0].tool = 'unknown_plan_read'; messages.push(unknown);
   expect((await owned.handleRequest('GET', endpoint())).body).toMatchObject({ coverage: 'partial', reasons: ['missing_capture'] });

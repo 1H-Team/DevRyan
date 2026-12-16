@@ -93,7 +93,7 @@ it('refuses the legacy revert path for ledger-owned conversations when no coordi
 }, 60_000);
 
 it('keeps imported receipt history inspectable but refuses mutation without a native ledger transaction', async () => {
-  const { createSessionChangeRuntime } = await import('../../../../harness-runtime/lib/session-changes.js');
+  const { changeRuntimes } = await import('../../../../harness-runtime/test/change-runtimes.js');
   const { finishFixtureMutation } = await import('../../../../harness-runtime/test/session-change-fixture.js');
   const root = await fs.mkdtemp(path.join(os.tmpdir(), 'devryan-legacy-adopt-')); roots.push(root);
   const directory = await fs.realpath(root); const project = path.join(directory, 'project'); await fs.mkdir(project);
@@ -101,8 +101,10 @@ it('keeps imported receipt history inspectable but refuses mutation without a na
   await fs.writeFile(path.join(project, 'x'), 'a=1\n'); await fs.writeFile(path.join(project, 'y'), 'b=1\n');
   await git(project, ['add', '.']); await git(project, ['commit', '-qm', 'base']);
   const changeStorage = path.join(directory, 'changes');
-  const changes = createSessionChangeRuntime({ directory: changeStorage });
+  // The change runtime is devryan-ledger's change service, on the ledger's process (X2d-4).
   const runtime = ledgers.create({ directory: path.join(directory, 'ledger') });
+  const changeHosts = changeRuntimes();
+  const changes = changeHosts.create({ directory: changeStorage }, { owner: runtime.ledgerOwner });
   // The legacy conversation edits x and y while no companion runs.
   const created = Date.now() - 1; let call = 0;
   for (const [file, text] of [['x', 'a=2\n'], ['y', 'b=2\n']]) {
@@ -135,7 +137,7 @@ it('keeps imported receipt history inspectable but refuses mutation without a na
   expect((await response.json()).code).toBe('mutation_history_unavailable');
   expect(await Promise.all(['x', 'y'].map(file => fs.readFile(path.join(project, file), 'utf8')))).toEqual(before);
   expect(session.revert).toBeUndefined(); expect(cancellations).toEqual([]);
-  await changes.drain();
+  await changes.drain(); await changeHosts.close();
 }, 90_000);
 
 // ---------------------------------------------------------------------------

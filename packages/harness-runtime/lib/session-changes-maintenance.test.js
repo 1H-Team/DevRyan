@@ -3,11 +3,13 @@ import fs from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
 import { execFileSync } from 'node:child_process';
-import { createSessionChangeRuntime } from './session-changes.js';
+import { changeRuntimes } from '../test/change-runtimes.js';
 import { finishFixtureMutation, fixtureRestoreOwner, restoreFixtureChanges } from '../test/session-change-fixture.js';
-import { changeKey } from './session-changes-store.js';
+import { changeKey } from '../test/ledger-store-reader.js';
 
 const test = (name, run) => bunTest(name, run, 60_000);
+// The runtime is the product's: devryan-ledger's change service (X2d-4).
+const runtimes = changeRuntimes();
 let base, directory, storage, runtime, count;
 const input = () => ({ directory, sessionID: 'root', messageID: 'message', userMessageID: 'user', callID: `call_${++count}` });
 const stats = () => Object.fromEntries(execFileSync('git', ['--git-dir', path.join(storage, changeKey(directory), 'git'), 'count-objects', '-v'], { encoding: 'utf8' })
@@ -25,11 +27,11 @@ beforeEach(async () => {
   for (let index = 0; index < 4; index++) await fs.writeFile(path.join(directory, `f${index}.txt`), 'base\n');
   count = 0;
 });
-afterEach(async () => { await runtime?.drain(); await fs.rm(base, { recursive: true, force: true }); }, 30_000);
+afterEach(async () => { await runtime?.drain(); await runtimes.close(); runtime = undefined; await fs.rm(base, { recursive: true, force: true }); }, 30_000);
 
 test('loose objects trigger collection between the every-N runs', async () => {
   // Control: only the operation count triggers, so loose objects accumulate.
-  runtime = createSessionChangeRuntime({ directory: storage, maintenanceEvery: 1_000_000, maintenanceLooseObjects: Number.POSITIVE_INFINITY });
+  runtime = await runtimes.restart(runtime, { directory: storage, maintenanceEvery: 1_000_000, maintenanceLooseObjects: Number.POSITIVE_INFINITY });
   for (let index = 0; index < 6; index++) await capture(index);
   const unbounded = stats();
   expect(unbounded.packs).toBe(0);
@@ -37,7 +39,7 @@ test('loose objects trigger collection between the every-N runs', async () => {
   await runtime.drain(); await fs.rm(storage, { recursive: true, force: true });
   for (let index = 0; index < 4; index++) await fs.writeFile(path.join(directory, `f${index}.txt`), 'base\n');
 
-  runtime = createSessionChangeRuntime({ ...fixtureRestoreOwner(storage), directory: storage, maintenanceEvery: 1_000_000, maintenanceLooseObjects: 20 });
+  runtime = await runtimes.restart(runtime, { ...fixtureRestoreOwner(storage), directory: storage, maintenanceEvery: 1_000_000, maintenanceLooseObjects: 20 });
   const counts = [];
   for (let index = 0; index < 6; index++) { await capture(index); counts.push(stats().count); }
   expect(stats().packs).toBeGreaterThanOrEqual(1);

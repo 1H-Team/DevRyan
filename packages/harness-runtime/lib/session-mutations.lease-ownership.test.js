@@ -2,11 +2,14 @@ import { afterEach, expect } from 'bun:test';
 import fs from 'node:fs/promises';
 import path from 'node:path';
 import './session-changes-git.js';
-import { createSessionChangeRuntime } from './session-changes.js';
+import { changeRuntimes } from '../test/change-runtimes.js';
 import './session-changes-store.js';
 import { cleanupRoots, createLedger, fixture, test } from '../test/session-mutations-fixture.js';
 
 afterEach(cleanupRoots);
+// The change runtime is the product's: devryan-ledger's change service, on
+// the mutation host's process (X2d-4).
+const changeHosts = changeRuntimes();
 test('execution outcomes survive restart and never infer non-execution from missing or dirty leases', async () => {
   const f = await fixture();
   const input = { directory: f.directory, sessionID: 'a', userMessageID: 'pa', messageID: 'pa-assistant', callID: 'ca', kind: 'control' };
@@ -122,7 +125,7 @@ test('sequential publication receipts and file Undo/Redo retain boundary order a
     await mutations.settleRevert({ directory: f.directory, transactionID: tx.id, commit: true });
   };
   const previewOwned = input => mutations.previewFileRestore(input);
-  let changes = createSessionChangeRuntime({ directory: changesDirectory, previewOwned, restoreOwned });
+  let changes = changeHosts.create({ directory: changesDirectory, previewOwned, restoreOwned }, { owner: f.runtime.ledgerOwner });
   const tokens = [];
   const receiptBytes = async (content) => {
     const chunks = [];
@@ -143,7 +146,7 @@ test('sequential publication receipts and file Undo/Redo retain boundary order a
     }
     await changes.drain(); await f.runtime.drain();
     mutations = createLedger({ directory: f.storage });
-    changes = createSessionChangeRuntime({ directory: changesDirectory, previewOwned, restoreOwned });
+    changes = await changeHosts.restart(changes, { directory: changesDirectory, previewOwned, restoreOwned }, { owner: mutations.ledgerOwner });
     for (const [operation, token] of tokens.entries()) {
       const receipt = await mutations.executionReceipt({ directory: f.directory, token });
       expect(receipt).toMatchObject({ sessionID: `s${operation}`, complete: true, source: 'confined-execution' });
@@ -170,13 +173,13 @@ test('sequential publication receipts and file Undo/Redo retain boundary order a
     for (const [index, name] of names.entries()) expect(await fs.readFile(path.join(f.directory, name))).toEqual(Buffer.from(undone[index]));
     await changes.drain(); await mutations.drain();
     mutations = createLedger({ directory: f.storage });
-    changes = createSessionChangeRuntime({ directory: changesDirectory, previewOwned, restoreOwned });
+    changes = await changeHosts.restart(changes, { directory: changesDirectory, previewOwned, restoreOwned }, { owner: mutations.ledgerOwner });
     const restored = await changes.summarize({ directory: f.directory, rootSessionID: 's2' });
     const redo = await changes.previewRestore({ directory: f.directory, rootSessionID: 's2', summary: restored });
     expect(redo.restoreAvailable).toBe(true);
     await changes.restore({ directory: f.directory, rootSessionID: 's2', revision: restored.revision, redo: true, restoreProof: redo.restoreProof });
     for (const [index, name] of names.entries()) expect(await fs.readFile(path.join(f.directory, name))).toEqual(Buffer.from(versions[3][index]));
-  } finally { await changes.drain(); await mutations.drain(); }
+  } finally { await changes.drain(); await changes.close(); await mutations.drain(); }
 });
 
 test('late unrelated execution keeps its changes without resurrecting reverted bytes', async () => {

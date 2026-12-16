@@ -5,13 +5,15 @@
 // the product's own text with the two comparators put back (`en`, the order on
 // an English machine), loaded from a copy under the test's temporary root;
 // both runtimes share one storage, as a server restarted across the change does.
+// The current runtime is the product's, devryan-ledger's change service
+// (X2d-4); the old one is that JavaScript copy, in this process.
 import { afterEach, beforeEach, expect, test as bunTest } from 'bun:test';
 import { execFileSync } from 'node:child_process';
 import fs from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
 import { pathToFileURL } from 'node:url';
-import { createSessionChangeRuntime } from './session-changes.js';
+import { changeRuntimes } from '../test/change-runtimes.js';
 import { changeKey, readLedgerStore } from '../test/ledger-store-reader.js';
 
 const test = (name, run) => bunTest(name, run, 60_000);
@@ -19,6 +21,7 @@ const LIB = import.meta.dir;
 const CODE_UNITS = 'const byFile = (left, right) => left.file < right.file ? -1 : left.file > right.file ? 1 : 0;';
 const LOCALE = "const byFile = (left, right) => left.file.localeCompare(right.file, 'en');";
 
+const changeHosts = changeRuntimes();
 let base, directory, storage, runtimes;
 beforeEach(async () => {
   base = await fs.realpath(await fs.mkdtemp(path.join(os.tmpdir(), 'devryan-receipt-order-')));
@@ -28,6 +31,7 @@ beforeEach(async () => {
 });
 afterEach(async () => {
   for (const runtime of runtimes) await runtime.drain();
+  await changeHosts.close();
   await fs.rm(base, { recursive: true, force: true });
 }, 30_000);
 
@@ -47,7 +51,7 @@ async function localeOrdered() {
   const runtime = create({ directory: storage }); runtimes.push(runtime);
   return runtime;
 }
-const current = () => { const runtime = createSessionChangeRuntime({ directory: storage }); runtimes.push(runtime); return runtime; };
+const current = () => { const runtime = changeHosts.create({ directory: storage }); runtimes.push(runtime); return runtime; };
 
 const scope = (callID) => ({ directory, sessionID: 'a', messageID: 'm', userMessageID: 'u', callID });
 const patch = (file) => ({ path: file, patch: `--- /dev/null\n+++ b/${file}\n@@ -0,0 +1 @@\n+${file}\n` });

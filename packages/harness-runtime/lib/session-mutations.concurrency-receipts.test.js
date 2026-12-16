@@ -2,12 +2,15 @@ import { afterEach, expect } from 'bun:test';
 import fs from 'node:fs/promises';
 import path from 'node:path';
 import { git } from './session-changes-git.js';
-import { createSessionChangeRuntime } from './session-changes.js';
+import { changeRuntimes } from '../test/change-runtimes.js';
 import { openChangeStore } from './session-changes-store.js';
 import { changeKey } from '../test/ledger-store-reader.js';
 import { cleanupRoots, createLedger, fixture, test } from '../test/session-mutations-fixture.js';
 
 afterEach(cleanupRoots);
+// The change runtime is the product's: devryan-ledger's change service, on
+// the mutation host's process (X2d-4).
+const changeHosts = changeRuntimes();
 test('expired concurrent admissions never run after a held publication and a later prompt succeeds', async () => {
   const { withExecutionAdmission } = await import('./execution-admission.js');
   let release, entered;
@@ -89,14 +92,14 @@ test('large execution receipts are lazy streams with bounded chunks', async () =
   let size = 0;
   for await (const chunk of after.byteStream) { expect(chunk.length).toBeLessThanOrEqual(128 * 1024); size += chunk.length; }
   expect(size).toBe(9 * 1024 * 1024);
-  const changes = createSessionChangeRuntime({ directory: path.join(f.root, 'changes') });
+  const changes = changeHosts.create({ directory: path.join(f.root, 'changes') }, { owner: f.runtime.ledgerOwner });
   try {
     // Read fresh iterables: the size check above deliberately consumed one.
     const input = await f.runtime.executionReceipt({ directory: f.directory, token: lease.token });
     await changes.recordReceipt(input);
     expect(await changes.summarize({ directory: f.directory, rootSessionID: 'a' }))
       .toMatchObject({ fileCount: 1, coverage: 'complete' });
-  } finally { await changes.drain(); }
+  } finally { await changes.drain(); await changes.close(); }
 });
 
 test('live execution bases survive pruning and cleanup only releases terminal leases', async () => {
