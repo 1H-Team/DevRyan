@@ -120,8 +120,12 @@ test('behind the edge, recovery listens on the private socket, reports the publi
   } finally {
     await runtime.stop();
     fs.rmSync(path.join(dir, 'c.sock'), { force: true });
+  }
+  try {
+    await expect(createRuntimeBundleRecoveryApplication({ binding }).startWebUiServer({ attachSignals: false,
+      edge: { dir, key, publicHost: '0.0.0.0', publicPort: 4321, listenHost: '0.0.0.0' } })).rejects.toMatchObject({ code: 'bundle_recovery_loopback_required' });
+  } finally {
+    fs.rmSync(path.join(dir, 'c.sock'), { force: true });
     fs.rmdirSync(dir);
   }
-  await expect(createRuntimeBundleRecoveryApplication({ binding }).startWebUiServer({ attachSignals: false,
-    edge: { dir: os.tmpdir(), key, publicHost: '0.0.0.0', publicPort: 4321, listenHost: '0.0.0.0' } })).rejects.toMatchObject({ code: 'bundle_recovery_loopback_required' });
 });

@@ -29,7 +29,8 @@ const fail = (code) => Object.assign(new Error(code), { code });
 const isPort = (value) => Number.isInteger(value) && value > 0 && value <= 65535;
 
 /**
- * Checks an `edge` start option: the private directory, the 32-byte key, the
+ * Checks an `edge` start option: the private directory (an existing directory,
+ * no symbolic link, owned by this user, no group or other permission bits), the 32-byte key, the
  * public host and port the edge listens on, and the host it was asked to
  * listen on (`127.0.0.1`, `0.0.0.0`, …), which the exposure policy reads.
  */
@@ -38,6 +39,11 @@ export function validateEdgeOptions(edge) {
   if (typeof edge !== 'object') throw fail('edge_options_invalid');
   const { dir, key, publicHost, publicPort, listenHost, ready } = edge;
   if (typeof dir !== 'string' || !path.isAbsolute(dir)) throw fail('edge_dir_invalid');
+  // The socket's own mode follows the umask: only its directory keeps other users out.
+  let stat;
+  try { stat = fs.lstatSync(dir); } catch { throw fail('edge_dir_invalid'); }
+  const uid = typeof process.getuid === 'function' ? process.getuid() : null;
+  if (!stat.isDirectory() || (stat.mode & 0o077) !== 0 || (uid !== null && stat.uid !== uid)) throw fail('edge_dir_insecure');
   if (!Buffer.isBuffer(key) || key.length !== 32) throw fail('edge_key_invalid');
   if (typeof publicHost !== 'string' || !publicHost || typeof listenHost !== 'string' || !listenHost) throw fail('edge_host_invalid');
   if (!isPort(publicPort)) throw fail('edge_port_invalid');

@@ -1,12 +1,16 @@
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
-import { describe, expect, it, vi } from 'vitest';
+import { afterAll, describe, expect, it, vi } from 'vitest';
 import { edgeRequestSocket, readEdgeChild, reportEdgeReady, validateEdgeOptions } from './child.js';
 
 const KEY = Buffer.alloc(32, 1);
+// A private directory as the edge makes it (0700, this user's).
+const EDGE_DIR = fs.mkdtempSync(path.join(os.tmpdir(), 'dre-child-'));
+fs.chmodSync(EDGE_DIR, 0o700);
+afterAll(() => fs.rmdirSync(EDGE_DIR));
 const env = {
-  DEVRYAN_EDGE_DIR: '/tmp/dre-0123abcd',
+  DEVRYAN_EDGE_DIR: EDGE_DIR,
   DEVRYAN_EDGE_PUBLIC_HOST: '0.0.0.0',
   DEVRYAN_EDGE_PUBLIC_PORT: '3000',
   DEVRYAN_EDGE_LISTEN_HOST: '0.0.0.0',
@@ -27,7 +31,7 @@ describe('edge child', () => {
     expect(child.uiPassword).toBe('pw');
     expect(child.edge).toMatchObject({ dir: env.DEVRYAN_EDGE_DIR, publicHost: '0.0.0.0', publicPort: 3000, listenHost: '0.0.0.0' });
     expect(child.edge.key.equals(KEY)).toBe(true);
-    expect(edgeRequestSocket(child.edge)).toBe('/tmp/dre-0123abcd/c.sock');
+    expect(edgeRequestSocket(child.edge)).toBe(path.join(EDGE_DIR, 'c.sock'));
     const tuneListener = vi.fn();
     const tuned = readEdgeChild({ env: { ...env }, read, writeReady, tuneListener });
     const server = {};
@@ -64,8 +68,26 @@ describe('edge child', () => {
   it('validates the start option Electron passes directly', () => {
     expect(validateEdgeOptions(undefined)).toBeNull();
     expect(() => validateEdgeOptions({ dir: 'relative', key: KEY, publicHost: 'h', publicPort: 1, listenHost: 'h' })).toThrow('edge_dir_invalid');
-    expect(() => validateEdgeOptions({ dir: '/d', key: KEY, publicHost: 'h', publicPort: 0, listenHost: 'h' })).toThrow('edge_port_invalid');
-    expect(Object.isFrozen(validateEdgeOptions({ dir: '/d', key: KEY, publicHost: 'h', publicPort: 1, listenHost: 'h' }))).toBe(true);
+    const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'edge-dir-'));
+    try {
+      fs.chmodSync(dir, 0o700);
+      expect(() => validateEdgeOptions({ dir, key: KEY, publicHost: 'h', publicPort: 0, listenHost: 'h' })).toThrow('edge_port_invalid');
+      expect(Object.isFrozen(validateEdgeOptions({ dir, key: KEY, publicHost: 'h', publicPort: 1, listenHost: 'h' }))).toBe(true);
+      // The private socket is guarded only by its directory: one other users can enter, a link or a missing one is refused.
+      const options = (at) => ({ dir: at, key: KEY, publicHost: 'h', publicPort: 1, listenHost: 'h' });
+      expect(() => validateEdgeOptions(options(path.join(dir, 'missing')))).toThrow('edge_dir_invalid');
+      fs.chmodSync(dir, 0o750);
+      expect(() => validateEdgeOptions(options(dir))).toThrow('edge_dir_insecure');
+      fs.chmodSync(dir, 0o701);
+      expect(() => validateEdgeOptions(options(dir))).toThrow('edge_dir_insecure');
+      fs.chmodSync(dir, 0o700);
+      const link = `${dir}-link`;
+      fs.symlinkSync(dir, link);
+      try { expect(() => validateEdgeOptions(options(link))).toThrow('edge_dir_insecure'); } finally { fs.unlinkSync(link); }
+      const file = path.join(dir, 'file');
+      fs.writeFileSync(file, '', { mode: 0o600 });
+      try { expect(() => validateEdgeOptions(options(file))).toThrow('edge_dir_insecure'); } finally { fs.unlinkSync(file); }
+    } finally { fs.rmdirSync(dir); }
   });
 
   it('writes one ready line and closes the descriptor', () => {
