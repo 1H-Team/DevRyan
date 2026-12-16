@@ -22,19 +22,28 @@ describe('edge child', () => {
   it('reads the key and the password from descriptor 3 once, and reports ready on 4', () => {
     const read = vi.fn(() => JSON.stringify({ key: KEY.toString('base64'), uiPassword: 'pw' }) + '\n');
     const writeReady = vi.fn();
-    const child = readEdgeChild({ env, read, writeReady });
+    const child = readEdgeChild({ env: { ...env }, read, writeReady });
     expect(read).toHaveBeenCalledExactlyOnceWith(3);
     expect(child.uiPassword).toBe('pw');
     expect(child.edge).toMatchObject({ dir: env.DEVRYAN_EDGE_DIR, publicHost: '0.0.0.0', publicPort: 3000, listenHost: '0.0.0.0' });
     expect(child.edge.key.equals(KEY)).toBe(true);
     expect(edgeRequestSocket(child.edge)).toBe('/tmp/dre-0123abcd/c.sock');
     const tuneListener = vi.fn();
-    const tuned = readEdgeChild({ env, read, writeReady, tuneListener });
+    const tuned = readEdgeChild({ env: { ...env }, read, writeReady, tuneListener });
     const server = {};
     tuned.edge.ready(server);
     expect(tuneListener).toHaveBeenCalledExactlyOnceWith(server);
     expect(writeReady).toHaveBeenCalledOnce();
-    expect(readEdgeChild({ env, read: () => JSON.stringify({ key: KEY.toString('base64') }) }).uiPassword).toBeNull();
+    expect(readEdgeChild({ env: { ...env }, read: () => JSON.stringify({ key: KEY.toString('base64') }) }).uiPassword).toBeNull();
+  });
+
+  it('removes the edge variables from the environment it read, so no child inherits them', () => {
+    const own = { ...env, PATH: '/usr/bin' };
+    expect(readEdgeChild({ env: own, read: () => JSON.stringify({ key: KEY.toString('base64') }) }).edge.publicPort).toBe(3000);
+    expect(own).toEqual({ PATH: '/usr/bin' });
+    const failing = { ...env };
+    expect(() => readEdgeChild({ env: failing, read: () => 'not json' })).toThrow('edge_secrets_malformed');
+    expect(failing).toEqual({});
   });
 
   it('fails by code, never echoing the secrets', () => {
@@ -45,7 +54,7 @@ describe('edge child', () => {
       [JSON.stringify({ key: Buffer.alloc(16).toString('base64') }), 'edge_key_invalid'],
     ]) {
       let thrown;
-      try { readEdgeChild({ env, read: () => line }); } catch (error) { thrown = error; }
+      try { readEdgeChild({ env: { ...env }, read: () => line }); } catch (error) { thrown = error; }
       expect(thrown?.code).toBe(code);
       expect(String(thrown?.message)).not.toContain('secret-value');
     }

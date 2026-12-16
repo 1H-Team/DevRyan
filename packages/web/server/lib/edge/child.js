@@ -14,6 +14,8 @@ import { edgeEligibility, locateEdgeBinary, tuneEdgeUpstream } from './native-ed
 
 export const EDGE_SECRETS_FD = 3;
 export const EDGE_READY_FD = 4;
+/** What the edge sets for its child; readEdgeChild removes them from the environment it read. */
+export const EDGE_CHILD_VARIABLES = Object.freeze(['DEVRYAN_EDGE_DIR', 'DEVRYAN_EDGE_PUBLIC_HOST', 'DEVRYAN_EDGE_PUBLIC_PORT', 'DEVRYAN_EDGE_LISTEN_HOST']);
 const SECRETS_LIMIT = 64 * 1024;
 
 /** tuneEdgeUpstream with this checkout's or app's devryan-edge, checked as a start checks it. */
@@ -68,11 +70,17 @@ const readDescriptor = (fd) => {
 /**
  * For a server process the edge started: the `edge` start option and the UI
  * password, read once from descriptor 3, or null when no edge started it. The
- * secrets are never echoed: a malformed line fails with a code only.
+ * `DEVRYAN_EDGE_*` variables are removed from `env` once read, so no process
+ * this one starts inherits them. The secrets are never echoed: a malformed
+ * line fails with a code only.
  */
 export function readEdgeChild({ env = process.env, read = readDescriptor, writeReady = reportEdgeReady, tuneListener = tuneWithThisBuild } = {}) {
   const dir = env.DEVRYAN_EDGE_DIR;
   if (typeof dir !== 'string' || dir === '') return null;
+  const { DEVRYAN_EDGE_PUBLIC_HOST: publicHost, DEVRYAN_EDGE_PUBLIC_PORT: publicPort, DEVRYAN_EDGE_LISTEN_HOST: listenHost } = env;
+  // Read once, then gone: a terminal, OpenCode or a tool this server starts must not
+  // take the edge-child path with this process's descriptors, nor learn the private socket.
+  for (const name of EDGE_CHILD_VARIABLES) delete env[name];
   let secrets;
   try { secrets = JSON.parse(read(EDGE_SECRETS_FD)); } catch (error) {
     throw error?.code?.startsWith?.('edge_') ? error : fail('edge_secrets_malformed');
@@ -82,9 +90,9 @@ export function readEdgeChild({ env = process.env, read = readDescriptor, writeR
   const edge = validateEdgeOptions({
     dir,
     key: Buffer.from(secrets.key, 'base64'),
-    publicHost: env.DEVRYAN_EDGE_PUBLIC_HOST,
-    publicPort: Number(env.DEVRYAN_EDGE_PUBLIC_PORT),
-    listenHost: env.DEVRYAN_EDGE_LISTEN_HOST,
+    publicHost,
+    publicPort: Number(publicPort),
+    listenHost,
     // The listening server gets the edge's socket buffers (native-edge.js), then the edge hears ready.
     ready: (server) => { if (server) tuneListener(server); writeReady(); },
   });
