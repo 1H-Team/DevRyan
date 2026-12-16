@@ -1,8 +1,8 @@
 {
   "schemaVersion": 1,
   "module": "scheduler-core.wasm",
-  "sha256": "79bd8790b0c799da6595817df1be085c15d7bcf4a5def5da5df064b42f1e8fc6",
-  "bytes": 2236617,
+  "sha256": "cf2910b10e4cb4448085b33fe8c07c71acc3fc45257238db7f1d644b257e3b21",
+  "bytes": 1828493,
   "abiVersion": 1,
   "target": "wasm32-unknown-unknown",
   "toolchain": {
@@ -16,7 +16,8 @@
       "--remap-path-prefix={native}=/native",
       "--remap-path-prefix={cargoHome}=/cargo",
       "--remap-path-prefix={toolchain}=/toolchain",
-      "-Ctarget-cpu=generic"
+      "-Ctarget-cpu=generic",
+      "-Cstrip=symbols"
     ],
     "environment": {
       "SOURCE_DATE_EPOCH": "0"

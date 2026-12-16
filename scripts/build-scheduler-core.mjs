@@ -45,12 +45,16 @@ export const BUILD_ARGS = Object.freeze(['build', '--locked', '--offline', '--re
 /**
  * RUSTFLAGS of the module build: `{native}`, `{cargoHome}` and `{toolchain}` stand for this checkout's workspace,
  * CARGO_HOME and the toolchain directory, so no host path reaches the module and two checkouts build the same bytes.
+ * `-Cstrip=symbols` drops the `name` section: cargo hashes the host's `rustc -vV` (its host triple) into symbol
+ * names, so a module that kept them differed between a macOS and a Linux build of the same sources (same size,
+ * other bytes). For wasm32 the strip is wasm-ld's own, with no objcopy needed. The ledger core strips too.
  */
 export const RUSTFLAG_TEMPLATES = Object.freeze([
   '--remap-path-prefix={native}=/native',
   '--remap-path-prefix={cargoHome}=/cargo',
   '--remap-path-prefix={toolchain}=/toolchain',
   '-Ctarget-cpu=generic',
+  '-Cstrip=symbols',
 ]);
 export const BUILD_ENVIRONMENT = Object.freeze({ SOURCE_DATE_EPOCH: '0' });
 const ARTIFACT = 'devryan_scheduler_core_wasm.wasm';
