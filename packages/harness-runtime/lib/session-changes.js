@@ -8,19 +8,15 @@ import { openChangeStore, changeKey as hash } from './session-changes-store.js';
 import { captureSnapshot, changedEntries, equalEntry as equal,
   makeChangeTree as makeTree, safeChangePath as safePath, observeChangeEntry } from './session-changes-snapshot.js';
 import { exactSessionChanges, foldSessionChange, receiptInputFingerprint, receiptPatchesKey, revisionSegmentKey, revisionSegmentsKey, storeSessionChangeReceipt } from './session-changes-receipts.js';
-import { classifySessionChangeTool } from './session-changes-tools.js';
+import { classifySessionChangeTool, isSessionChangeProofEligible } from './session-changes-tools.js';
+
+// Moved to session-changes-tools.js (X2d-4), which the change host uses
+// without loading this runtime; re-exported here for its own callers.
+export { isSessionChangeProofEligible, sessionChangeObserves } from './session-changes-tools.js';
 
 const sessionKey = (id) => `sessions/${hash(id)}.json`;
 const operationKey = (id) => `operations/${id}.json`;
 
-/** The events the runtime's `observe` acts on: a tool part that reached
- * `completed` or `error`, and `session.deleted` (whatever else the event
- * carries). Every other event returns without effect, so the host does not
- * forward it (X2d-0, OD-7). Kept equal to `observe` below. */
-export const sessionChangeObserves = (event) => {
-  const part = event?.properties?.part;
-  return part?.type === 'tool' && ['completed', 'error'].includes(part.state?.status) || event?.type === 'session.deleted';
-};
 const timelineKey = (op) => `timeline/${String(op.createdAt).padStart(16, '0')}-${op.id}.json`;
 const publicationKey = (op) => `publication-timeline/${String(op.publicationSequence).padStart(16, '0')}-${op.id}.json`;
 const summaryKey = (id) => `summaries/${hash(id)}.json`;
@@ -31,9 +27,6 @@ const membersKey = (id, revision) => `members/${hash(id)}/${revision}`;
 const normalizedError = (error) => ['ENOSPC', 'EDQUOT', 'EIO', 'EROFS'].includes(error?.code) ? 'storage_unavailable' : error?.code ?? 'capture_failed';
 const DIFF_BYTES = 64 * 1024;
 const ATTRIBUTION_VERSION = 4;
-
-export const isSessionChangeProofEligible = summary => summary.coverage === 'complete' && summary.fileCount > 0
-  && summary.restoreReasons.every(reason => ['segmented_changes', 'restore_evidence_unavailable'].includes(reason));
 
 export function createSessionChangeRuntime(options) {
   const storage = path.resolve(options.directory);
