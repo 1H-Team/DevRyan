@@ -17,9 +17,12 @@
 
 use std::io::{self, ErrorKind, Read, Write};
 use std::net::TcpStream;
+use std::os::fd::AsRawFd;
 use std::time::{Duration, Instant};
 
+use crate::buffers;
 use crate::facts::{self, Connection};
+use crate::sys;
 
 /// Node's answers, byte for byte (`_http_server.js` `socketOnError` defaults).
 pub const HEADERS_TOO_LARGE: &[u8] = b"HTTP/1.1 431 Request Header Fields Too Large\r\nConnection: close\r\n\r\n";
@@ -55,6 +58,15 @@ pub trait Source {
     fn read_some(&mut self, buffer: &mut [u8]) -> io::Result<usize>;
     /// `Some(d)`: a read waiting longer than `d` fails with `WouldBlock` or `TimedOut`.
     fn set_read_deadline(&mut self, timeout: Option<Duration>) -> io::Result<()>;
+    /// Waits, holding no buffer, until a read would not block; `TimedOut`
+    /// after `timeout`. A source that never blocks has nothing to wait for.
+    fn wait_readable(&mut self, _timeout: Option<Duration>) -> io::Result<()> {
+        Ok(())
+    }
+    /// True when a read would not block now (a source that never blocks always).
+    fn readable_now(&mut self) -> bool {
+        true
+    }
 }
 
 impl Source for &TcpStream {
@@ -63,6 +75,16 @@ impl Source for &TcpStream {
     }
     fn set_read_deadline(&mut self, timeout: Option<Duration>) -> io::Result<()> {
         self.set_read_timeout(timeout)
+    }
+    fn wait_readable(&mut self, timeout: Option<Duration>) -> io::Result<()> {
+        if sys::wait_readable(self.as_raw_fd(), timeout)? {
+            Ok(())
+        } else {
+            Err(io::Error::from(ErrorKind::TimedOut))
+        }
+    }
+    fn readable_now(&mut self) -> bool {
+        sys::wait_readable(self.as_raw_fd(), Some(Duration::ZERO)).unwrap_or(true)
     }
 }
 
@@ -87,6 +109,7 @@ pub enum Failure {
     Upstream(io::Error),
 }
 
+/// Queued bytes past this are written to the upstream before more are framed.
 const READ: usize = 64 * 1024;
 /// Chunk extensions longer than this make Node answer 413; the edge stops framing.
 const MAX_CHUNK_EXTENSION: usize = 16 * 1024;
@@ -98,9 +121,8 @@ pub struct Requests<'a, S: Source, W: Write> {
     key: &'a [u8],
     connection: &'a Connection,
     limits: Limits,
+    /// Client bytes read and not yet forwarded; released while the connection is idle.
     buffer: Vec<u8>,
-    /// Where reads land before they join `buffer`.
-    scratch: Box<[u8]>,
     at: usize,
     out: Vec<u8>,
     seq: u64,
@@ -167,10 +189,9 @@ impl<'a, S: Source, W: Write> Requests<'a, S, W> {
             key,
             connection,
             limits,
-            buffer: Vec::with_capacity(READ),
-            scratch: vec![0u8; READ].into_boxed_slice(),
+            buffer: Vec::new(),
             at: 0,
-            out: Vec::with_capacity(4096),
+            out: Vec::new(),
             seq: 0,
             deadline_set: false,
         }
@@ -200,6 +221,7 @@ impl<'a, S: Source, W: Write> Requests<'a, S, W> {
             self.buffer.drain(..self.at);
             self.at = 0;
         }
+        let mut wait = None;
         match head_started {
             Some(started) => {
                 let left = self.limits.head_timeout.saturating_sub(started.elapsed());
@@ -208,6 +230,7 @@ impl<'a, S: Source, W: Write> Requests<'a, S, W> {
                 }
                 self.client.set_read_deadline(Some(left)).map_err(Failure::Client)?;
                 self.deadline_set = true;
+                wait = Some(left);
             }
             None if self.deadline_set => {
                 self.client.set_read_deadline(None).map_err(Failure::Client)?;
@@ -215,10 +238,17 @@ impl<'a, S: Source, W: Write> Requests<'a, S, W> {
             }
             None => {}
         }
+        // Nothing held and nothing to read: an idle connection keeps no buffer.
+        if self.buffer.is_empty() && !self.client.readable_now() {
+            self.buffer = Vec::new();
+            self.out = Vec::new();
+        }
+        self.client.wait_readable(wait).map_err(Failure::Client)?;
+        let mut scratch = buffers::lease();
         loop {
-            match self.client.read_some(&mut self.scratch[..]) {
+            match self.client.read_some(&mut scratch) {
                 Ok(count) => {
-                    self.buffer.extend_from_slice(&self.scratch[..count]);
+                    self.buffer.extend_from_slice(&scratch[..count]);
                     return Ok(count);
                 }
                 Err(error) if error.kind() == ErrorKind::Interrupted => {}

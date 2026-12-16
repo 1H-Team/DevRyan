@@ -152,6 +152,30 @@ pub fn check_unix_listener(fd: RawFd) -> io::Result<()> {
     Ok(())
 }
 
+/// Waits until `fd` has bytes to read, its peer closed, or it failed: true.
+/// False when `timeout` passed first (`None` waits as long as it takes).
+pub fn wait_readable(fd: RawFd, timeout: Option<std::time::Duration>) -> io::Result<bool> {
+    let millis = timeout.map_or(-1, |timeout| {
+        i32::try_from(timeout.as_millis().max(u128::from(!timeout.is_zero()))).unwrap_or(i32::MAX)
+    });
+    let mut entry = libc::pollfd {
+        fd,
+        events: libc::POLLIN,
+        revents: 0,
+    };
+    loop {
+        // SAFETY: poll reads and writes one live pollfd.
+        let result = unsafe { libc::poll(&mut entry, 1, millis) };
+        if result >= 0 {
+            return Ok(result > 0);
+        }
+        let error = io::Error::last_os_error();
+        if error.kind() != io::ErrorKind::Interrupted {
+            return Err(error);
+        }
+    }
+}
+
 /// Raises the soft limit on open files as far as the kernel allows, the way
 /// Node does at start (its `node.cc`): to the hard limit, or, when the kernel
 /// refuses that (macOS caps it at `kern.maxfilesperproc` even when the hard

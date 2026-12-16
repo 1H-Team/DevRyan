@@ -23,14 +23,15 @@ use std::sync::{Arc, Mutex};
 use std::thread;
 use std::time::{Duration, Instant};
 
+use crate::buffers;
 use crate::facts::Connection;
 use crate::request::{End, Failure, Limits, Requests};
 use crate::sys;
 
-const BUFFER: usize = 64 * 1024;
-
 /// A socket both directions share.
 pub trait Endpoint: Send + Sync {
+    /// Waits for bytes, the peer's close or an error, holding no buffer.
+    fn wait_readable(&self) -> io::Result<()>;
     fn read_some(&self, buffer: &mut [u8]) -> io::Result<usize>;
     fn write_all_bytes(&self, bytes: &[u8]) -> io::Result<()>;
     fn shut(&self, how: Shutdown);
@@ -39,6 +40,9 @@ pub trait Endpoint: Send + Sync {
 }
 
 impl Endpoint for TcpStream {
+    fn wait_readable(&self) -> io::Result<()> {
+        sys::wait_readable(self.as_raw_fd(), None).map(|_| ())
+    }
     fn read_some(&self, buffer: &mut [u8]) -> io::Result<usize> {
         (&*self).read(buffer)
     }
@@ -54,6 +58,9 @@ impl Endpoint for TcpStream {
 }
 
 impl Endpoint for UnixStream {
+    fn wait_readable(&self) -> io::Result<()> {
+        sys::wait_readable(self.as_raw_fd(), None).map(|_| ())
+    }
     fn read_some(&self, buffer: &mut [u8]) -> io::Result<usize> {
         (&*self).read(buffer)
     }
@@ -258,19 +265,7 @@ impl Proxy {
 /// The response direction: a copy loop that, at the upstream's end, first
 /// delivers an answer the request direction left pending.
 fn responses(from: &UnixStream, to: &TcpStream, answer: &Mutex<Answer>) {
-    let mut buffer = vec![0u8; BUFFER];
-    let outcome: io::Result<()> = loop {
-        match from.read_some(&mut buffer) {
-            Ok(0) => break Ok(()),
-            Ok(count) => {
-                if let Err(error) = to.write_all_bytes(&buffer[..count]) {
-                    break Err(error);
-                }
-            }
-            Err(error) if error.kind() == ErrorKind::Interrupted => {}
-            Err(error) => break Err(error),
-        }
-    };
+    let outcome = copy(from, to);
     if let Ok(mut answer) = answer.lock() {
         answer.responses_done = true;
         if let Some(bytes) = answer.pending.take() {
@@ -285,20 +280,28 @@ fn responses(from: &UnixStream, to: &TcpStream, answer: &Mutex<Answer>) {
 
 /// Copies `from` to `to` until `from` ends.
 pub fn pump(from: &(impl Endpoint + ?Sized), to: &(impl Endpoint + ?Sized)) {
-    let mut buffer = vec![0u8; BUFFER];
-    let outcome: io::Result<()> = loop {
-        match from.read_some(&mut buffer) {
-            Ok(0) => break Ok(()),
-            Ok(count) => {
-                if let Err(error) = to.write_all_bytes(&buffer[..count]) {
-                    break Err(error);
-                }
+    finish(copy(from, to), from, to);
+}
+
+/// Writes on whatever `from` delivers, unchanged and as it arrives, until it
+/// ends (`Ok`) or a read or write fails. Waits holding no buffer and borrows
+/// one (buffers::lease) for each read and its write.
+fn copy(from: &(impl Endpoint + ?Sized), to: &(impl Endpoint + ?Sized)) -> io::Result<()> {
+    loop {
+        from.wait_readable()?;
+        let mut buffer = buffers::lease();
+        let count = loop {
+            match from.read_some(&mut buffer) {
+                Ok(count) => break count,
+                Err(error) if error.kind() == ErrorKind::Interrupted => {}
+                Err(error) => return Err(error),
             }
-            Err(error) if error.kind() == ErrorKind::Interrupted => {}
-            Err(error) => break Err(error),
+        };
+        if count == 0 {
+            return Ok(());
         }
-    };
-    finish(outcome, from, to);
+        to.write_all_bytes(&buffer[..count])?;
+    }
 }
 
 /// An orderly end becomes a half-close of `to`; a reset becomes a reset of `to`.

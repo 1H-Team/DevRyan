@@ -14,7 +14,7 @@ It does three things:
 
 Until the server is ready (`--spawn`) or `go` arrives (`--hold`) every connection is reset with no bytes, which a client sees as a port nothing listens on.
 
-Socket buffers. The private socket's buffers are 1 MiB both ways: the edge sets them on its own end of each connection, and `devryan-edge tune-upstream --fd N` sets them on the server's listening socket (shared for that call; `lib/edge/native-edge.js`, `tuneEdgeUpstream`), which every accepted connection takes. It refuses a descriptor below 3 or anything but a Unix stream socket without a peer, and prints `{"event":"tuned","sndbuf":N,"rcvbuf":N}`.
+Copying (`crates/edge/src/proxy.rs`, `buffers.rs`). Each connection runs on two threads, one per direction. A direction waits for readable bytes holding no buffer (`poll`), borrows a 256 KiB buffer for one read and the write after it, and gives it back: an idle connection holds none, and memory follows the bytes in flight, not the connections open. Up to four returned buffers are kept; the rest are anonymous mappings unmapped on return, so their pages go back to the kernel. The request direction drops its head buffer and its write queue while the connection is idle. The private socket's buffers are 1 MiB both ways: the edge sets them on its own end of each connection, and `devryan-edge tune-upstream --fd N` sets them on the server's listening socket (shared for that call; `lib/edge/native-edge.js`, `tuneEdgeUpstream`), which every accepted connection takes. It refuses a descriptor below 3 or anything but a Unix stream socket without a peer, and prints `{"event":"tuned","sndbuf":N,"rcvbuf":N}`.
 
 ### The hop's cost (scripts/perf/edge-hop-benchmark.mjs)
 

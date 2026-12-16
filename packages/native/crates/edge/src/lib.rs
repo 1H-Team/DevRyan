@@ -4,6 +4,7 @@
 //! socket-facts header, and under `devryan serve` supervises the server as its
 //! child.
 
+pub mod buffers;
 pub mod crypto;
 pub mod facts;
 pub mod proxy;
