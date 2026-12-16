@@ -2,7 +2,7 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { afterAll, describe, expect, it, vi } from 'vitest';
-import { edgeRequestSocket, readEdgeChild, reportEdgeReady, validateEdgeOptions } from './child.js';
+import { edgeRequestSocket, readEdgeChild, reopenCloseOnExec, reportEdgeReady, validateEdgeOptions } from './child.js';
 
 const KEY = Buffer.alloc(32, 1);
 // A private directory as the edge makes it (0700, this user's).
@@ -38,12 +38,12 @@ describe('edge child', () => {
     tuned.edge.ready(server);
     expect(tuneListener).toHaveBeenCalledExactlyOnceWith(server);
     expect(writeReady).toHaveBeenCalledOnce();
-    expect(readEdgeChild({ env: { ...env }, read: () => JSON.stringify({ key: KEY.toString('base64') }) }).uiPassword).toBeNull();
+    expect(readEdgeChild({ env: { ...env }, read: () => JSON.stringify({ key: KEY.toString('base64') }), writeReady }).uiPassword).toBeNull();
   });
 
   it('removes the edge variables from the environment it read, so no child inherits them', () => {
     const own = { ...env, PATH: '/usr/bin' };
-    expect(readEdgeChild({ env: own, read: () => JSON.stringify({ key: KEY.toString('base64') }) }).edge.publicPort).toBe(3000);
+    expect(readEdgeChild({ env: own, read: () => JSON.stringify({ key: KEY.toString('base64') }), writeReady: () => {} }).edge.publicPort).toBe(3000);
     expect(own).toEqual({ PATH: '/usr/bin' });
     const failing = { ...env };
     expect(() => readEdgeChild({ env: failing, read: () => 'not json' })).toThrow('edge_secrets_malformed');
@@ -63,6 +63,27 @@ describe('edge child', () => {
       expect(String(thrown?.message)).not.toContain('secret-value');
     }
     expect(() => readEdgeChild({ env: { ...env, DEVRYAN_EDGE_PUBLIC_PORT: 'x' }, read: () => JSON.stringify({ key: KEY.toString('base64') }) })).toThrow('edge_port_invalid');
+  });
+
+  it('moves the ready descriptor to a close-on-exec one before anything is started', () => {
+    const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'edge-ready-'));
+    const file = path.join(dir, 'ready');
+    try {
+      const inherited = fs.openSync(file, 'w');
+      const moved = reopenCloseOnExec(inherited);
+      expect(moved).not.toBe(inherited);
+      expect(() => fs.fstatSync(inherited)).toThrow(/EBADF/);
+      // Where the kernel says, the new descriptor is close-on-exec (O_CLOEXEC is 02000000 in Linux's fdinfo flags).
+      const info = `/proc/self/fdinfo/${moved}`;
+      if (fs.existsSync(info)) expect(Number.parseInt(/flags:\s*([0-7]+)/.exec(fs.readFileSync(info, 'utf8'))[1], 8) & 0o2000000).not.toBe(0);
+      reportEdgeReady({ fd: moved });
+      expect(fs.readFileSync(file, 'utf8')).toBe('{"event":"ready"}\n');
+      expect(() => fs.fstatSync(moved)).toThrow(/EBADF/);
+      // Where neither path reopens it, the descriptor stays as it is.
+      const closed = [];
+      expect(reopenCloseOnExec(42, { open: () => { throw new Error('ENOENT'); }, close: (fd) => closed.push(fd) })).toBe(42);
+      expect(closed).toEqual([]);
+    } finally { fs.rmSync(file, { force: true }); fs.rmdirSync(dir); }
   });
 
   it('validates the start option Electron passes directly', () => {

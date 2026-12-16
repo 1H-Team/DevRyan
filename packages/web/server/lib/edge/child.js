@@ -80,7 +80,7 @@ const readDescriptor = (fd) => {
  * this one starts inherits them. The secrets are never echoed: a malformed
  * line fails with a code only.
  */
-export function readEdgeChild({ env = process.env, read = readDescriptor, writeReady = reportEdgeReady, tuneListener = tuneWithThisBuild } = {}) {
+export function readEdgeChild({ env = process.env, read = readDescriptor, writeReady = null, tuneListener = tuneWithThisBuild } = {}) {
   const dir = env.DEVRYAN_EDGE_DIR;
   if (typeof dir !== 'string' || dir === '') return null;
   const { DEVRYAN_EDGE_PUBLIC_HOST: publicHost, DEVRYAN_EDGE_PUBLIC_PORT: publicPort, DEVRYAN_EDGE_LISTEN_HOST: listenHost } = env;
@@ -93,6 +93,7 @@ export function readEdgeChild({ env = process.env, read = readDescriptor, writeR
   }
   if (!secrets || typeof secrets !== 'object' || typeof secrets.key !== 'string') throw fail('edge_secrets_malformed');
   if (secrets.uiPassword !== undefined && secrets.uiPassword !== null && typeof secrets.uiPassword !== 'string') throw fail('edge_secrets_malformed');
+  let report = writeReady;
   const edge = validateEdgeOptions({
     dir,
     key: Buffer.from(secrets.key, 'base64'),
@@ -100,9 +101,32 @@ export function readEdgeChild({ env = process.env, read = readDescriptor, writeR
     publicPort: Number(publicPort),
     listenHost,
     // The listening server gets the edge's socket buffers (native-edge.js), then the edge hears ready.
-    ready: (server) => { if (server) tuneListener(server); writeReady(); },
+    ready: (server) => { if (server) tuneListener(server); report(); },
   });
+  if (!report) {
+    // Descriptor 4 came through exec, so it is not close-on-exec: moved to one that is before
+    // anything is started, or a process the server starts before it reports ready would hold
+    // the ready pipe open (libuv on Linux closes only close-on-exec descriptors).
+    const fd = reopenCloseOnExec(EDGE_READY_FD);
+    report = () => reportEdgeReady({ fd });
+  }
   return { edge, uiPassword: typeof secrets.uiPassword === 'string' ? secrets.uiPassword : null };
+}
+
+/**
+ * Reopens descriptor `fd` through `/proc/self/fd` or `/dev/fd` (Node opens
+ * every file close-on-exec) and closes `fd`: the same file or pipe end, which
+ * no process this one starts inherits. Returns the new descriptor, or `fd`
+ * itself where neither path reopens it.
+ */
+export function reopenCloseOnExec(fd, { open = fs.openSync, close = fs.closeSync } = {}) {
+  for (const at of [`/proc/self/fd/${fd}`, `/dev/fd/${fd}`]) {
+    let moved;
+    try { moved = open(at, fs.constants.O_WRONLY); } catch { continue; }
+    try { close(fd); } catch { /* already closed */ }
+    return moved;
+  }
+  return fd;
 }
 
 /** Tells the edge the server listens: one line on descriptor 4, then closes it. */
