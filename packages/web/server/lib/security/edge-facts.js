@@ -27,6 +27,27 @@ const REFUSAL = 'HTTP/1.1 400 Bad Request\r\nConnection: close\r\nContent-Length
 
 const lastSeq = new WeakMap();
 const connectionIds = new WeakMap();
+// Per key (one edge's life): every connection number already bound to a socket, as a bit set.
+// The edge numbers its connections from 1 up, so a number seen on one socket and then
+// presented on another is a header carried from one connection to the next: refused.
+const boundConnections = new WeakMap();
+/** The largest connection number taken; the edge would need this many connections first. */
+const MAX_CONNECTION = 2 ** 31;
+
+/** Binds `conn` to its first socket; false when another socket already had it. */
+const bindConnection = (key, conn) => {
+  let bits = boundConnections.get(key);
+  const byte = Math.floor(conn / 8), bit = 1 << (conn % 8);
+  if (!bits || byte >= bits.length) {
+    const grown = new Uint8Array(Math.max(byte + 1, (bits?.length ?? 64) * 2));
+    if (bits) grown.set(bits);
+    bits = grown;
+    boundConnections.set(key, bits);
+  }
+  if (bits[byte] & bit) return false;
+  bits[byte] |= bit;
+  return true;
+};
 
 const isObject = value => value !== null && typeof value === 'object' && !Array.isArray(value);
 const isPort = value => Number.isSafeInteger(value) && value >= 0 && value <= 65535;
@@ -57,7 +78,7 @@ const removeEdgeHeaders = req => {
 /**
  * Checks the facts header of `req` against `key`: one header, a MAC over its
  * JSON and this request's method and target, a sequence that grows on its
- * connection. On success the header is gone from the request and the facts
+ * connection, and a connection number no other socket presented first. On success the header is gone from the request and the facts
  * are frozen on `req.edgeFacts`; on failure the reason is returned.
  */
 export function verifyEdgeFacts(req, key) {
@@ -85,6 +106,7 @@ export function verifyEdgeFacts(req, key) {
     const known = connectionIds.get(socket);
     if (known !== undefined && known !== facts.conn) return 'edge_facts_connection';
     if (facts.seq <= (lastSeq.get(socket) ?? 0)) return 'edge_facts_replayed';
+    if (known === undefined && (facts.conn > MAX_CONNECTION || !bindConnection(key, facts.conn))) return 'edge_facts_connection_reused';
     connectionIds.set(socket, facts.conn);
     lastSeq.set(socket, facts.seq);
   }

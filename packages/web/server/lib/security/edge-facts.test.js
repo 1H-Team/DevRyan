@@ -20,7 +20,9 @@ const KEY = Buffer.alloc(32, 0x5a);
 const SHARED_JSON = '{"peer":{"address":"::ffff:127.0.0.1","port":5000,"family":"IPv6"},"local":{"address":"127.0.0.1","port":3000},"listen":{"address":"0.0.0.0","port":3000},"tls":false,"conn":4,"seq":2}';
 const SHARED_VALUE = '1.eyJwZWVyIjp7ImFkZHJlc3MiOiI6OmZmZmY6MTI3LjAuMC4xIiwicG9ydCI6NTAwMCwiZmFtaWx5IjoiSVB2NiJ9LCJsb2NhbCI6eyJhZGRyZXNzIjoiMTI3LjAuMC4xIiwicG9ydCI6MzAwMH0sImxpc3RlbiI6eyJhZGRyZXNzIjoiMC4wLjAuMCIsInBvcnQiOjMwMDB9LCJ0bHMiOmZhbHNlLCJjb25uIjo0LCJzZXEiOjJ9.LjcoZBNr-ohvHGEvy1VC5IB4vU8jLu-udvuL_QMaWUw';
 
-const factsJson = ({ peer = '192.168.1.20', port = 51000, conn = 1, seq = 1, listen = '0.0.0.0' } = {}) => JSON.stringify({
+// Each call is a new edge connection unless the test names one: the edge never numbers two connections alike.
+let lastConnection = 100;
+const factsJson = ({ peer = '192.168.1.20', port = 51000, conn = ++lastConnection, seq = 1, listen = '0.0.0.0' } = {}) => JSON.stringify({
   peer: { address: peer, port, family: peer.includes(':') ? 'IPv6' : 'IPv4' },
   local: { address: '192.168.1.5', port: 3000 },
   listen: { address: listen, port: 3000 },
@@ -97,14 +99,23 @@ describe('edge facts', () => {
       expect(req.edgeFacts).toBeUndefined();
     }
     const socket = {};
-    const first = { ...fakeRequest('GET', '/', [['X-DevRyan-Edge-Facts', sign(factsJson({ seq: 2 }), 'GET', '/')]]), socket };
-    const replay = { ...fakeRequest('GET', '/', [['X-DevRyan-Edge-Facts', sign(factsJson({ seq: 2 }), 'GET', '/')]]), socket };
-    const older = { ...fakeRequest('GET', '/', [['X-DevRyan-Edge-Facts', sign(factsJson({ seq: 1 }), 'GET', '/')]]), socket };
+    const first = { ...fakeRequest('GET', '/', [['X-DevRyan-Edge-Facts', sign(factsJson({ seq: 2, conn: 5 }), 'GET', '/')]]), socket };
+    const replay = { ...fakeRequest('GET', '/', [['X-DevRyan-Edge-Facts', sign(factsJson({ seq: 2, conn: 5 }), 'GET', '/')]]), socket };
+    const older = { ...fakeRequest('GET', '/', [['X-DevRyan-Edge-Facts', sign(factsJson({ seq: 1, conn: 5 }), 'GET', '/')]]), socket };
     const otherConnection = { ...fakeRequest('GET', '/', [['X-DevRyan-Edge-Facts', sign(factsJson({ seq: 3, conn: 9 }), 'GET', '/')]]), socket };
     expect(verifyEdgeFacts(first, KEY)).toBeNull();
     expect(verifyEdgeFacts(replay, KEY)).toBe('edge_facts_replayed');
     expect(verifyEdgeFacts(older, KEY)).toBe('edge_facts_replayed');
     expect(verifyEdgeFacts(otherConnection, KEY)).toBe('edge_facts_connection');
+    // A header carried to another connection: its number was first seen on another socket.
+    const carried = sign(factsJson({ conn: 7 }), 'GET', '/');
+    expect(verifyEdgeFacts({ ...fakeRequest('GET', '/', [['X-DevRyan-Edge-Facts', carried]]), socket: {} }, KEY)).toBeNull();
+    const elsewhere = { ...fakeRequest('GET', '/', [['Host', 'other'], ['X-DevRyan-Edge-Facts', carried]]), socket: {} };
+    expect(verifyEdgeFacts(elsewhere, KEY)).toBe('edge_facts_connection_reused');
+    expect(elsewhere.edgeFacts).toBeUndefined();
+    // Another edge (another key) numbers its own connections from 1 again.
+    const otherKey = Buffer.alloc(32, 0x33);
+    expect(verifyEdgeFacts({ ...fakeRequest('GET', '/', [['X-DevRyan-Edge-Facts', sign(factsJson({ conn: 7 }), 'GET', '/', otherKey)]]), socket: {} }, otherKey)).toBeNull();
   });
 
   it('reports a LAN peer behind the edge as remote, and X-Forwarded-For only through clientIp', () => {
