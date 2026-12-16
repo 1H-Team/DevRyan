@@ -158,6 +158,16 @@ export function createEdgeServer(app, { key, onRefused } = {}) {
   return server;
 }
 
+/**
+ * An entry's `onRefused`: one warning line and one diagnostic-journal event
+ * `edge_facts_invalid` (`record`, when the entry has a journal), both with the
+ * reason code only, never the header. A journal failure does not stop the refusal.
+ */
+export const reportEdgeRefusal = ({ record, warn = console.warn } = {}) => (reason) => {
+  warn(`[edge] request refused: ${reason}`);
+  try { record?.({ type: 'lifecycle', event: 'edge_facts_invalid', payload: { reason } }); } catch { /* best effort */ }
+};
+
 const facts = req => req?.edgeFacts;
 const socketOf = req => req?.socket ?? req?.connection;
 

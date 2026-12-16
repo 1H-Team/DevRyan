@@ -17,7 +17,7 @@ import compression from 'compression';
 import path from 'path';
 import { spawn } from 'child_process';
 import fs from 'fs';
-import { createEdgeServer } from './lib/security/edge-facts.js';
+import { createEdgeServer, reportEdgeRefusal } from './lib/security/edge-facts.js';
 import { validateEdgeOptions } from './lib/edge/child.js';
 import net from 'net';
 import { fileURLToPath } from 'url';
@@ -2102,7 +2102,7 @@ async function constructWebHost(options = {}) {
       threshold: 1024,
     }));
     expressApp = app;
-    server = createEdgeServer(app, { key: edgeOptions.key, onRefused: reason => console.warn(`[edge] request refused: ${reason}`) });
+    server = createEdgeServer(app, { key: edgeOptions.key, onRefused: reportEdgeRefusal({ record: (entry) => harnessRuntime.record(entry) }) });
 
     reportStartupPhase('identity', 'Loading local access policy…');
     const multiUserRuntimePromise = createMultiUserRuntime({

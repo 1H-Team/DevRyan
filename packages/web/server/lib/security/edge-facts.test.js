@@ -12,6 +12,7 @@ import {
   listenAddress,
   localPort,
   peerAddress,
+  reportEdgeRefusal,
   verifyEdgeFacts,
 } from './edge-facts.js';
 
@@ -154,6 +155,15 @@ describe('edge facts', () => {
     for (const answer of [bare, forged, upgrade, expectation]) expect(answer).toMatch(/^HTTP\/1\.1 400 Bad Request\r\n/);
     expect(reached).toEqual([]);
     expect(refused).toEqual(['edge_facts_missing', 'edge_facts_mac', 'edge_facts_missing', 'edge_facts_missing']);
+
+    // What an entry passes as onRefused: a warning and a journal event, each with the code only.
+    const journal = [];
+    const warnings = [];
+    const report = reportEdgeRefusal({ record: entry => journal.push(entry), warn: line => warnings.push(line) });
+    for (const reason of refused) report(reason);
+    expect(journal).toEqual(refused.map(reason => ({ type: 'lifecycle', event: 'edge_facts_invalid', payload: { reason } })));
+    expect(warnings).toEqual(refused.map(reason => `[edge] request refused: ${reason}`));
+    expect(() => reportEdgeRefusal({ record: () => { throw new Error('journal closed'); }, warn: () => {} })('edge_facts_mac')).not.toThrow();
 
     const good = await exchange(socket, `GET /e HTTP/1.1\r\nHost: x\r\nConnection: close\r\nX-DevRyan-Edge-Facts: ${sign(factsJson(), 'GET', '/e')}\r\n\r\n`);
     expect(good).toMatch(/^HTTP\/1\.1 200 OK\r\n[\s\S]*\r\n\r\nok$/);
