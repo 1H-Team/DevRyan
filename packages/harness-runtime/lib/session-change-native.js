@@ -2,10 +2,12 @@
 // (design file 36, section 2): the change runtime's methods as
 // `changes.<method>` calls on the process the owner runs
 // (native-ledger-owner.js), shared with the session mutation runtime when
-// both are given the same owner. Nothing in the product builds it yet: the
-// change host still runs the JavaScript runtime (plan package X2d-2 is the
-// transport; the product build of devryan-ledger lists these methods and
-// refuses every call), so only tests and the dual run's change mode drive it.
+// both are given the same owner. Since plan package X2d-4 it is the
+// product's change runtime: the change host (session-changes-host.js) builds
+// it on the composition's owner, with no switch and no fallback to the
+// JavaScript runtime (which stays in the tree as the dual run's reference
+// until X2d-5). Its pending captures are owned by the process's pid, so an
+// exit of the process interrupts them (decision OD-8).
 //
 // `changes.open {directory, <numeric options>, observers}` is sent first on
 // each process (each generation of the owner) before any other change call,

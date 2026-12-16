@@ -20,6 +20,8 @@ export * from './lib/session-changes.js';
 export * from './lib/session-changes-host.js';
 export * from './lib/session-changes-tools.js';
 export { createSessionMutationHost } from './lib/session-mutation-host.js';
+// The composition's one ledger process for both hosts (X2d-4).
+export { createNativeLedgerOwnerFor } from './lib/session-mutation-native.js';
 export { createSessionRevertCoordinator } from './lib/session-revert-coordinator.js';
 export * from './lib/worktree-bootstrap.js';
 export * from './lib/task-context.js';

@@ -41,8 +41,19 @@ export const SESSION_MUTATION_METHODS = Object.freeze(['projectDirectories', 'pr
 /** Every method a protocol 2 `ready` must list: the mutation service's, then the change service's. */
 export const NATIVE_LEDGER_METHODS = Object.freeze([...SESSION_MUTATION_METHODS, ...SESSION_CHANGE_METHODS]);
 
-/** An owner of its own (a host built without a shared one). */
-export const privateNativeLedgerOwner = (location = locateNativeLedger()) => createNativeLedgerOwner({ location, methods: NATIVE_LEDGER_METHODS });
+/**
+ * An owner of its own (a host built without a shared one). `storage`, the
+ * ledger's storage directory, lets the change service start the process
+ * alone (as the registry's storage does, provideNativeLedgerStorage).
+ */
+export const privateNativeLedgerOwner = (location = locateNativeLedger(), storage = undefined) =>
+  createNativeLedgerOwner({ location, methods: NATIVE_LEDGER_METHODS, ...(storage !== undefined ? { storage } : {}) });
+/**
+ * One owner for the hosts of one composition (the web host's session
+ * mutation host and session change host): an owner of its own with the
+ * ledger's storage, so either host's first call starts the shared child.
+ */
+export const createNativeLedgerOwnerFor = (storage, location = locateNativeLedger()) => privateNativeLedgerOwner(location, storage);
 /** The owner both hosts of this process share (the binary located by its first caller). */
 export const processNativeLedgerOwner = (location = locateNativeLedger()) => sharedNativeLedgerOwner({ location, methods: NATIVE_LEDGER_METHODS });
 

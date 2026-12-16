@@ -2,26 +2,45 @@ import { AsyncLocalStorage } from 'node:async_hooks';
 import { createBoundedReadPool } from './bounded-read-pool.js';
 import path from 'node:path';
 import fs from 'node:fs/promises';
-import { createSessionChangeRuntime, isSessionChangeProofEligible, sessionChangeObserves } from './session-changes.js';
-
-import { SESSION_CHANGE_READ_ONLY_TOOLS, classifySessionChangeTool, isSyntheticSessionChange,
-  normalizeSessionChangeTool, sessionChangeCapturePaths, sessionChangeReceipt } from './session-changes-tools.js';
+import { createNativeSessionChangeService } from './session-change-native.js';
+import { locateNativeLedger, privateNativeLedgerOwner } from './session-mutation-native.js';
+import { SESSION_CHANGE_READ_ONLY_TOOLS, classifySessionChangeTool, isSessionChangeProofEligible, isSyntheticSessionChange,
+  normalizeSessionChangeTool, sessionChangeCapturePaths, sessionChangeObserves, sessionChangeReceipt } from './session-changes-tools.js';
 
 const error = (code, status = 409) => Object.assign(new Error(code), { code, status });
 
 // Authenticated host routers own principal authorization. Plugin calls arrive
 // only on the bearer-authenticated private bridge; validate their session and
 // directory against OpenCode before touching the filesystem.
+//
+// The change runtime is the native ledger process's change service
+// (devryan-ledger, session-change-native.js; plan package X2d-4): no switch,
+// no JavaScript runtime and no fallback. `ledgerOwner` is the process owner
+// the composition shares with the session mutation host
+// (createNativeLedgerOwnerFor), so one child serves both; a host built
+// without one (tests) gets an owner of its own,
+// given the ledger storage beside this data directory so a change call can
+// start its process alone. A fatal failure of the owner (a refused binary,
+// a failed start, a crash loop) is journaled once by the owner and makes
+// every change call reject with `session_changes_unavailable` (503); an exit
+// fails the calls in flight and the next call starts a new child, which the
+// service opens again (`changes.open`). Captures are owned by the child's
+// pid (`ownerPID`), so a child restart while this process lives interrupts
+// the captures in flight (`capture_interrupted`), as a server restart does.
 export function createSessionChangeHost(options) {
-  const runtime = createSessionChangeRuntime({ directory: path.join(options.dataDirectory, 'harness', 'session-changes'),
-    onDiagnostic: options.onDiagnostic,
+  const ledgerOwner = options.ledgerOwner
+    ?? privateNativeLedgerOwner(locateNativeLedger(), path.join(options.dataDirectory, 'harness', 'session-mutations'));
+  const runtime = createNativeSessionChangeService({ directory: path.join(options.dataDirectory, 'harness', 'session-changes'),
+    // The runtime awaits each observer; their answers carry no meaning (only
+    // the owned preview and restore answer), so none crosses the wire.
+    ...(typeof options.onDiagnostic === 'function' ? { onDiagnostic: async (event) => { await options.onDiagnostic(event); } } : {}),
     restoreOwned: options.restoreOwned,
     previewOwned: options.previewOwned,
-    onChange: ({ directory, sessionID }) => {
+    onChange: async ({ directory, sessionID }) => {
       if (!projectionContext.getStore()) invalidateProjections(directory);
-      return options.publishEvent?.({ type: 'session.changes.updated', properties: { sessionID } }, { directory });
+      await options.publishEvent?.({ type: 'session.changes.updated', properties: { sessionID } }, { directory });
     },
-  });
+  }, { owner: ledgerOwner });
   const readPool = createBoundedReadPool();
   const readContext = new AsyncLocalStorage();
   const responseMetrics = { activeResponses: 0, responseBytes: 0, peakResponseBytes: 0 };
@@ -390,7 +409,12 @@ export function createSessionChangeHost(options) {
       await Promise.allSettled([...projections.values()].map(entry => entry.pending).filter(Boolean));
       projections.clear();
       while (observations.size) await Promise.allSettled([...observations.values()].flatMap((pending) => [...pending]));
-      await runtime.drain();
+      // A live process drains its change queues; with none (never started,
+      // or failed) there is nothing queued in one, and none is started here.
+      try { if (ledgerOwner.pid !== null) await runtime.drain(); } finally {
+        // This host's share of the ledger process; the process ends with the last share.
+        await runtime.close();
+      }
     },
     async handleRequest(method, rawPath, body = {}, { projection = false } = {}) {
       const url = new URL(rawPath, 'http://session-changes.invalid');

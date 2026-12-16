@@ -1,5 +1,6 @@
 export type * from './lib/session-mutations.js';
-export { createSessionMutationHost } from './lib/session-mutation-host.js';
+export { createNativeLedgerOwnerFor, createSessionMutationHost } from './lib/session-mutation-host.js';
+export type { NativeLedgerOwner } from './lib/session-mutation-host.js';
 export * from './lib/session-revert-coordinator.js';
 
 export interface HarnessPaths {
@@ -1107,6 +1108,8 @@ export interface SessionChangeHost {
   drain(): Promise<void>;
 }
 export function createSessionChangeHost(options: Pick<PrimaryRecoveryHostOptions, 'dataDirectory' | 'publishEvent' | 'openCodeClient' | 'executionOutcomes'> & {
+  /** The ledger process owner shared with the session mutation host (createNativeLedgerOwnerFor); without one the host has an owner of its own. */
+  ledgerOwner?: import('./lib/session-mutation-host.js').NativeLedgerOwner;
   previewOwned?: (input: SessionOwnedRestoreRequest) => Promise<{ version: 1; digest: string }>;
   restoreOwned?: (input: SessionOwnedRestoreRequest & { proof: { version: 1; digest: string } }) => Promise<unknown>;
   onDiagnostic?: (event: SessionChangeDiagnostic) => void | Promise<void>;

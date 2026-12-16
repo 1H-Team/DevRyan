@@ -15,6 +15,31 @@ pending captures even when a failed or cancelled command bypasses the after hook
 Before-capture receipts must settle within 30 seconds, before the plugin
 transport timeout; a late snapshot is unavailable even if execution proceeds.
 
+The change runtime itself runs in the native ledger process, `devryan-ledger`,
+as its change service (`changes.*` on protocol 2; plan package X2d-4), with no
+switch, no JavaScript runtime and no fallback. Each web host construction makes
+one ledger process owner (`createNativeLedgerOwnerFor`) and gives it to both
+the session mutation host and the session change host, so one child serves
+both (shared fate, decision OD-1). A fatal failure of that child (a refused
+binary, a failed start or handshake, three exits in 10 minutes) is journaled
+once (`ledger_native`, `fatal: true`) and every change call then fails with
+`session_changes_unavailable` (503, decision OD-5), as every mutation call fails
+with `mutation_runtime_unavailable`, until the server restarts. What moving into
+the child changes (decision OD-8):
+
+- A pending capture is owned by the child's pid (`ownerPID`), not the server's.
+  An exit of the child while the server lives fails the change calls in flight
+  (cause `worker_exit`); the next call starts a new child, which opens the
+  service again, and its first load marks every pending capture of the dead
+  child `capture_interrupted`. Before X2d-4 only a server restart did that.
+- The change lock (`locks/<h>.lock`) is held under the child's pid, so a dead
+  child's lock is reclaimed under the cross-process rules.
+- `DEVRYAN_CONFINED_RECEIPT_AUTHORITY` and the store's reader switches are read
+  when the child starts, not per call.
+- The runtime's observers (`onDiagnostic`, `onChange`, `previewOwned`,
+  `restoreOwned`) are calls back to the server over the child's pipe; the
+  runtime still awaits each, under the project's change lock for the first two.
+
 Snapshots use a private bare Git repository and disposable private indexes under
 `<data-root>/harness/session-changes/`. They enumerate tracked and non-ignored
 untracked files, preserve raw bytes/modes/symlinks, and bypass clean filters.

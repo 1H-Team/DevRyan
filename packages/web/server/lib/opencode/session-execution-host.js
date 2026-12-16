@@ -157,7 +157,9 @@ const nativePublicationResult = (result, publication, lease, tool, served) => {
 export function createSessionExecutionHost(options) {
   // The ledger runs in its own process, devryan-ledger (createSessionMutationHost,
   // under Node and Bun alike), off the event loop that serves UI IPC and SSE.
+  // `ledgerOwner` (the composition's) shares that process with the session change host.
   const runtime = createSessionMutationHost({ directory: path.join(options.dataDirectory, 'harness', 'session-mutations'),
+    ...(options.ledgerOwner ? { ledgerOwner: options.ledgerOwner } : {}),
     onMaterialize: options.onMaterialize,
     // Ledger maintenance and input-classification failures reach the journal.
     onDiagnostic: (record) => { try { options.onDiagnostic?.({ event: 'session_execution', ...record }); } catch { /* Observer only. */ } },

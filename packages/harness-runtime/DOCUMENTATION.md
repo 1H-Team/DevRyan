@@ -430,7 +430,7 @@ removed. Cleanup failure keeps that removal retryable.
 
 ## Session-owned changes
 
-`lib/session-changes.js` owns always-on execution receipts, private Git snapshots, cumulative net summaries, paged stored revisions retained until deletion, and the bookkeeping of file-only Undo/Redo, whose files only the mutation ledger restores (`previewOwned`/`restoreOwned`; without them the runtime has no Undo). It is independent of optional diagnostic evidence. `lib/session-changes-host.js` validates canonical session identity, lineage and directory; consumes and repairs paginated history; acknowledges private native execution receipts; reconciles pending observations before summary and restore; forwards to the runtime's `observe` only the events it acts on (`sessionChangeObserves`: a tool part reaching `completed` or `error`, and `session.deleted`; X2d-0); and exposes the same plugin/HTTP contract in web/Electron. The focused `session-changes-{git,snapshot,store}.js` modules own bounded Git I/O, scoped raw capture/stat caching, and atomic individually indexed metadata. Full contract, operational limits and verification: `docs/SESSION_CHANGES.md`.
+The session change runtime (`lib/session-changes.js` is its JavaScript reference; since X2d-4 the product runs it only as `devryan-ledger`'s change service, `lib/session-change-native.js`, kept in the tree until X2d-5) owns always-on execution receipts, private Git snapshots, cumulative net summaries, paged stored revisions retained until deletion, and the bookkeeping of file-only Undo/Redo, whose files only the mutation ledger restores (`previewOwned`/`restoreOwned`; without them the runtime has no Undo). It is independent of optional diagnostic evidence. `lib/session-changes-host.js` validates canonical session identity, lineage and directory; consumes and repairs paginated history; acknowledges private native execution receipts; reconciles pending observations before summary and restore; forwards to the runtime's `observe` only the events it acts on (`sessionChangeObserves` in `lib/session-changes-tools.js`, with `isSessionChangeProofEligible`: a tool part reaching `completed` or `error`, and `session.deleted`; X2d-0); builds the runtime as the native change service on the composition's ledger owner (`ledgerOwner`, from `createNativeLedgerOwnerFor`, shared with the session mutation host; a host without one gets an owner of its own, given the ledger storage beside its data root), drains it and releases its share on `drain`; and exposes the same plugin/HTTP contract in web/Electron. The focused `session-changes-{git,snapshot,store}.js` modules own bounded Git I/O, scoped raw capture/stat caching, and atomic individually indexed metadata. Full contract, operational limits and verification: `docs/SESSION_CHANGES.md`.
 Attribution version 4 orders confined receipts through a private publication
 index using the mutation owner's sequence. Legacy full-file histories compose
 only along unique byte/mode lineage, keeping disconnected evidence segmented.
@@ -1835,8 +1835,9 @@ sources) is excluded from packaging (above).
   `limit` or the call's abort `signal`; a method the script does not name
   answers its arguments), and honours a call's `clock` (`Date.now()` of
   the call and its continuations, `proto::call_clock`); the product build
-  ignores both. The JavaScript change runtime still serves the product
-  (`createSessionChangeHost`).
+  ignores both. Since X2d-4 this service is the product's change runtime
+  (`createSessionChangeHost`); the JavaScript runtime is no longer
+  constructed in the product (decision OD-8 below).
 - **Execution context** (`src/ctx.rs`, `src/stall.rs`, `src/iopool.rs`):
   `runInRemoteExecutionContext` and what the ledger calls of
   `lib/execution-admission.js` (deadline, cancellation, reports, the meter
@@ -3369,8 +3370,8 @@ plan section 0c): the host of `lib/session-mutation-host.js` runs the ledger in 
   the mutation runtime's 64 (`SESSION_MUTATION_METHODS`, re-exported by
   the host), `lib/session-change-native.js` the change service's
   (`createNativeSessionChangeService(options, {owner})`, `changes.open`
-  sent first on each process and again after a restart; not used by the
-  product yet). The handshake requires both lists (`NATIVE_LEDGER_METHODS`).
+  sent first on each process and again after a restart; the product's
+  change runtime since X2d-4). The handshake requires both lists (`NATIVE_LEDGER_METHODS`).
   A host given `ledgerOwner` (from `processNativeLedgerOwner()`, one owner
   per host process, keyed by its pid; another binary is refused with
   `ledger_owner_conflict`) shares that process; a host without one gets a
@@ -3389,8 +3390,24 @@ plan section 0c): the host of `lib/session-mutation-host.js` runs the ledger in 
   refused with `ledger_owner_conflict`; `resetNativeLedgerStorage()` for
   tests), and then a change call alone starts the process with it as
   `init.workerData`. Such a process has no mutation observers until the
-  next generation started by the mutation host. The product does not call
-  it yet. There is no switch, no worker and no
+  next generation started by the mutation host. The product does not use
+  the registry: a web host construction makes its own owner,
+  `createNativeLedgerOwnerFor(storage)` (an owner given the mutation
+  storage, as the registry's would be), and gives it to both hosts
+  (`ledgerOwner`), so a later construction in the same process (a web host
+  restart, `createWebHostLifecycle`) gets a new owner instead of meeting
+  the previous construction's unreleased mutation share
+  (`ledger_owner_service_taken`) or another storage
+  (`ledger_owner_conflict`). The change host releases its share at its
+  `drain`; the mutation host keeps its share for the process's life, as
+  before. Decision OD-8 (X2d-4, owner to know): the change runtime's
+  pending captures are owned by the child's pid (`ownerPID`), so a child
+  restart while the server lives interrupts captures in flight
+  (`capture_interrupted` at the next load), which only a server restart
+  did before; the change lock is held under the child's pid; the
+  environment switches are read when the child starts; and the runtime's
+  four observers are calls back over the pipe (the first two under the
+  project's change lock, defect D8). There is no switch, no worker and no
 fallback: L3i's opt-in switch, the worker host, its
 fallback, its crash-loop fallback, its collation sample check and the
 worker's lock-token release (b921be05) were deleted in X2b. Removing the

@@ -169,7 +169,7 @@ import { createWebManagedOrchestrationRuntime } from './lib/orchestration/runtim
 import { resolveManagedAgentExecution } from './lib/multi-user/managed-agent-defaults.js';
 import { registerManagedOrchestrationRoutes, captureRequiredCheckUserAuthority, authorizeObjectiveRead } from './lib/orchestration/routes.js';
 import { createWebHarnessRuntime, createManagedOperatorStopPreparation } from './lib/harness/runtime.js';
-import { createSessionChangeHost } from '@devryan/harness-runtime';
+import { createNativeLedgerOwnerFor, createSessionChangeHost } from '@devryan/harness-runtime';
 import { createSessionActivityGate } from './lib/opencode/session-activity-gate.js';
 import { createSessionRetention, registerSessionRetentionRoutes } from './lib/opencode/session-retention.js';
 import { createWebPrimaryRecoveryRuntime } from './lib/harness/provider-recovery.js';
@@ -1578,7 +1578,14 @@ async function constructWebHost(options = {}) {
     publishEvent: emitSyntheticOpenCodeEvent,
   });
   harnessRuntime.setTaskContextRuntime(harnessTaskContext);
+  // One devryan-ledger child serves this construction's session mutation
+  // runtime and session change runtime (shared fate, decision OD-1). The
+  // owner is given the ledger's storage, so whichever host calls first starts
+  // the child. It belongs to this construction, not to the process: a later
+  // construction in the same process (a web host restart) gets its own.
+  const ledgerOwner = createNativeLedgerOwnerFor(path.join(DEVRYAN_DATA_DIR, 'harness', 'session-mutations'));
   const sessionChangeHost = createSessionChangeHost({
+    ledgerOwner,
     openCodeClient,
     previewOwned: input => sessionExecutionHost.runtime.previewFileRestore(input),
     restoreOwned: input => sessionExecutionHost.coordinator.restoreFiles(input),
@@ -1597,7 +1604,7 @@ async function constructWebHost(options = {}) {
   });
   harnessRuntime.setSessionChangeHost(sessionChangeHost);
   const sessionExecutionHost = createSessionExecutionHost({
-    assertExecutionReady: executionReadiness.assertReady, dataDirectory: DEVRYAN_DATA_DIR, activityGate: sessionActivityGate,
+    assertExecutionReady: executionReadiness.assertReady, dataDirectory: DEVRYAN_DATA_DIR, activityGate: sessionActivityGate, ledgerOwner,
     openCodeClient, onShellJobBound: (input) => registerCommandDeadline(input),
     getLauncher: () => nativeBundle?.artifacts.launcher ?? executionArtifacts().launcher, buildOpenCodeUrl, getOpenCodeAuthHeaders,
     ...(nativeBundle ? { nativeExecution: {
