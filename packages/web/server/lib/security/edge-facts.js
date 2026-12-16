@@ -9,7 +9,7 @@
 // `createEdgeServer` verifies it before any route handler or upgrade listener
 // runs, removes it from the request, and freezes what it says on
 // `req.edgeFacts`. Every site that used to read the socket reads these
-// accessors instead (the lint rule in .oxlintrc.json keeps it that way).
+// accessors instead (the source scan in edge-facts-sites.test.js keeps it that way).
 import { createHmac, timingSafeEqual } from 'node:crypto';
 import http from 'node:http';
 
