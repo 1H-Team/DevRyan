@@ -109,7 +109,10 @@ impl Supervised {
                 Ok(())
             });
         }
-        let mut child = command.spawn()?;
+        let mut child = {
+            let _starting = sys::DESCRIPTORS.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+            command.spawn()?
+        };
         drop(secrets_read);
         drop(ready_write);
         if let Some(stdout) = child.stdout.take() {
@@ -238,6 +241,7 @@ impl Supervised {
 
 fn spawn_watchdog(pgid: i32, expect: &str, grace: Duration) -> io::Result<(Child, ChildStdin)> {
     let exe = std::env::current_exe()?;
+    let _starting = sys::DESCRIPTORS.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
     let mut watchdog = Command::new(exe)
         .args([
             "watchdog",

@@ -238,22 +238,51 @@ pub fn stop_requested() -> bool {
     STOP_REQUESTED.load(Ordering::SeqCst)
 }
 
-/// A pipe; both ends close-on-exec.
+/// Held while a descriptor is made without close-on-exec and then marked
+/// (where the system has no `pipe2`), and while the edge starts a process
+/// (supervise.rs), so no process the edge starts inherits a half-made one.
+pub static DESCRIPTORS: std::sync::Mutex<()> = std::sync::Mutex::new(());
+
+/// A pipe; both ends close-on-exec from the start: `pipe2(O_CLOEXEC)` where
+/// the system has it, otherwise `pipe` and `fcntl` under `DESCRIPTORS`.
 pub fn pipe() -> io::Result<(OwnedFd, OwnedFd)> {
     let mut fds = [0 as libc::c_int; 2];
-    // SAFETY: pipe writes two descriptors into a live two-element array.
-    if unsafe { libc::pipe(fds.as_mut_ptr()) } != 0 {
-        return Err(io::Error::last_os_error());
-    }
-    // SAFETY: pipe succeeded, so both descriptors are open and owned by nothing else.
-    let (read, write) = unsafe { (OwnedFd::from_raw_fd(fds[0]), OwnedFd::from_raw_fd(fds[1])) };
-    for fd in [&read, &write] {
-        // SAFETY: fcntl on a descriptor this function owns.
-        if unsafe { libc::fcntl(fd.as_raw_fd(), libc::F_SETFD, libc::FD_CLOEXEC) } != 0 {
+    #[cfg(any(target_os = "linux", target_os = "android", target_os = "freebsd", target_os = "netbsd", target_os = "openbsd"))]
+    {
+        // SAFETY: pipe2 writes two descriptors into a live two-element array.
+        if unsafe { libc::pipe2(fds.as_mut_ptr(), libc::O_CLOEXEC) } != 0 {
             return Err(io::Error::last_os_error());
         }
+        // SAFETY: pipe2 succeeded, so both descriptors are open and owned by nothing else.
+        Ok(unsafe { (OwnedFd::from_raw_fd(fds[0]), OwnedFd::from_raw_fd(fds[1])) })
     }
-    Ok((read, write))
+    #[cfg(not(any(target_os = "linux", target_os = "android", target_os = "freebsd", target_os = "netbsd", target_os = "openbsd")))]
+    {
+        let _made = DESCRIPTORS.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+        // SAFETY: pipe writes two descriptors into a live two-element array.
+        if unsafe { libc::pipe(fds.as_mut_ptr()) } != 0 {
+            return Err(io::Error::last_os_error());
+        }
+        // SAFETY: pipe succeeded, so both descriptors are open and owned by nothing else.
+        let (read, write) = unsafe { (OwnedFd::from_raw_fd(fds[0]), OwnedFd::from_raw_fd(fds[1])) };
+        for fd in [&read, &write] {
+            // SAFETY: fcntl on a descriptor this function owns.
+            if unsafe { libc::fcntl(fd.as_raw_fd(), libc::F_SETFD, libc::FD_CLOEXEC) } != 0 {
+                return Err(io::Error::last_os_error());
+            }
+        }
+        Ok((read, write))
+    }
+}
+
+/// True when `fd` is close-on-exec.
+pub fn close_on_exec(fd: RawFd) -> io::Result<bool> {
+    // SAFETY: F_GETFD reads one open descriptor's flags.
+    let flags = unsafe { libc::fcntl(fd, libc::F_GETFD) };
+    if flags < 0 {
+        return Err(io::Error::last_os_error());
+    }
+    Ok(flags & libc::FD_CLOEXEC != 0)
 }
 
 /// A close-on-exec duplicate of `fd` numbered 10 or higher.
@@ -293,4 +322,16 @@ pub fn random_bytes(count: usize) -> io::Result<Vec<u8>> {
     let mut bytes = vec![0u8; count];
     File::open("/dev/urandom")?.read_exact(&mut bytes)?;
     Ok(bytes)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn both_pipe_ends_are_close_on_exec() {
+        let (read, write) = pipe().unwrap();
+        assert!(close_on_exec(read.as_raw_fd()).unwrap());
+        assert!(close_on_exec(write.as_raw_fd()).unwrap());
+    }
 }
