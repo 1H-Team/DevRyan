@@ -29,7 +29,7 @@
 
 use std::io::{BufRead, Write};
 use std::net::TcpListener;
-use std::os::unix::fs::DirBuilderExt;
+use std::os::unix::fs::{DirBuilderExt, OpenOptionsExt};
 use std::path::PathBuf;
 use std::process::ExitCode;
 use std::sync::Arc;
@@ -154,12 +154,17 @@ fn read_secrets(args: &Args) -> Result<serde_json::Map<String, Value>, String> {
     }
 }
 
+/// The private directory's owner file: `{"pid":N,"startMs":N}` (lib/edge/held.js reads it).
+const OWNER_FILE: &str = "owner";
+/// When this process started, as near as it can tell (the first call, at the top of `main`).
+static STARTED: std::sync::LazyLock<std::time::Instant> = std::sync::LazyLock::new(std::time::Instant::now);
+
 /// Removes the private directory the edge created, by exact names.
 struct PrivateDir(PathBuf);
 
 impl Drop for PrivateDir {
     fn drop(&mut self) {
-        for name in ["c.sock", "k.sock"] {
+        for name in ["c.sock", "k.sock", OWNER_FILE] {
             let _ = std::fs::remove_file(self.0.join(name));
         }
         let _ = std::fs::remove_dir(&self.0);
@@ -173,7 +178,21 @@ fn create_private_dir() -> Result<PrivateDir, String> {
         .mode(0o700)
         .create(&dir)
         .map_err(|e| format!("{}: {e}", dir.display()))?;
-    Ok(PrivateDir(dir))
+    let created = PrivateDir(dir);
+    // Who made it, so a later start can sweep it if this edge is killed (lib/edge/held.js).
+    let started_ms = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map_or(0, |since| since.as_millis())
+        .saturating_sub(STARTED.elapsed().as_millis());
+    let owner = format!("{}\n", json!({ "pid": std::process::id(), "startMs": started_ms }));
+    std::fs::OpenOptions::new()
+        .write(true)
+        .create_new(true)
+        .mode(0o600)
+        .open(created.0.join(OWNER_FILE))
+        .and_then(|mut file| file.write_all(owner.as_bytes()))
+        .map_err(|e| format!("{}: {e}", created.0.join(OWNER_FILE).display()))?;
+    Ok(created)
 }
 
 fn public_host(listen: &std::net::SocketAddr) -> String {
@@ -352,6 +371,7 @@ fn tune_upstream(args: &Args) -> Result<u8, String> {
 }
 
 fn main() -> ExitCode {
+    std::sync::LazyLock::force(&STARTED);
     let argv: Vec<String> = std::env::args().skip(1).collect();
     let Some(command) = argv.first().cloned() else {
         eprintln!("usage: devryan-edge serve ... (packages/native/DOCUMENTATION.md)");

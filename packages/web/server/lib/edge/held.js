@@ -26,7 +26,7 @@
 // handle's `recordEdgeExited`, the diagnostic journal) and stops. If the
 // server's process dies, the edge's control pipe reaches its end and the edge
 // exits. The key is never in an environment, a file, a log or argv.
-import { spawn } from 'node:child_process';
+import { execFileSync, spawn } from 'node:child_process';
 import { randomBytes } from 'node:crypto';
 import { lookup } from 'node:dns/promises';
 import fs from 'node:fs';
@@ -62,19 +62,80 @@ async function listenAddress(host) {
 
 const formatListen = (address, port) => (net.isIPv6(address) ? `[${address}]:${port}` : `${address}:${port}`);
 
+// Who created a private directory: `{"pid":N,"startMs":N}`, the creating
+// process and the time it started (milliseconds since the epoch). The edge
+// writes the same file when it creates one (serve --spawn).
+export const EDGE_OWNER_FILE = 'owner';
+const EDGE_DIRECTORY_NAME = /^dre-[0-9a-f]{8}$/;
+const EDGE_DIRECTORY_FILES = ['c.sock', 'k.sock', EDGE_OWNER_FILE];
+// A process started within this much of the recorded time is the recorded one (ps reports whole seconds).
+const START_TOLERANCE_MS = 2000;
+
 /** A 0700 private directory short enough for its sockets: under the OS temp dir, else /tmp. */
-export function createEdgeDirectory({ tmpdir = os.tmpdir() } = {}) {
+export function createEdgeDirectory({ tmpdir = os.tmpdir(), pid = process.pid, startMs = Math.round(Date.now() - process.uptime() * 1000) } = {}) {
   const name = `dre-${randomBytes(4).toString('hex')}`;
   const parent = path.join(tmpdir, name, 'c.sock').length <= MAX_SOCKET_PATH ? tmpdir : '/tmp';
   const dir = path.join(parent, name);
   fs.mkdirSync(dir, { mode: 0o700 });
+  fs.writeFileSync(path.join(dir, EDGE_OWNER_FILE), `${JSON.stringify({ pid, startMs })}\n`, { mode: 0o600, flag: 'wx' });
   return dir;
 }
 
 /** Removes the private directory by exact names. */
 export function removeEdgeDirectory(dir) {
-  for (const name of ['c.sock', 'k.sock']) { try { fs.unlinkSync(path.join(dir, name)); } catch { /* not there */ } }
-  try { fs.rmdirSync(dir); } catch { /* not there */ }
+  for (const name of EDGE_DIRECTORY_FILES) { try { fs.unlinkSync(path.join(dir, name)); } catch { /* not there */ } }
+  try { fs.rmdirSync(dir); } catch { /* not there, or holds something else */ }
+}
+
+const processAlive = (pid) => { try { process.kill(pid, 0); return true; } catch (error) { return error.code === 'EPERM'; } };
+/** When `pid` started (milliseconds since the epoch), from ps; null when ps cannot say. */
+function processStartMs(pid) {
+  try {
+    const started = Date.parse(execFileSync('/bin/ps', ['-o', 'lstart=', '-p', String(pid)], { encoding: 'utf8', timeout: 5000 }).trim());
+    return Number.isFinite(started) ? started : null;
+  } catch { return null; }
+}
+
+/**
+ * Removes the private directories a killed server or edge left: a `dre-`
+ * directory of this user, no symbolic link, under `parents`, whose owner file
+ * names a process that is gone or a pid now held by a process that started
+ * at another time. Only the directory's own files are removed, by exact
+ * names; a directory holding anything else, or without an owner file, is
+ * left. Returns the directories removed.
+ */
+export function sweepStaleEdgeDirectories({ parents = [os.tmpdir(), '/tmp'], alive = processAlive, startOf = processStartMs } = {}) {
+  const removed = [];
+  const uid = typeof process.getuid === 'function' ? process.getuid() : null;
+  const seen = new Set();
+  for (const parent of parents) {
+    let real;
+    try { real = fs.realpathSync(parent); } catch { continue; }
+    if (seen.has(real)) continue;
+    seen.add(real);
+    let names;
+    try { names = fs.readdirSync(real); } catch { continue; }
+    for (const name of names) {
+      if (!EDGE_DIRECTORY_NAME.test(name)) continue;
+      const dir = path.join(real, name);
+      let owner;
+      try {
+        const stat = fs.lstatSync(dir);
+        if (!stat.isDirectory() || (uid !== null && stat.uid !== uid)) continue;
+        const file = path.join(dir, EDGE_OWNER_FILE);
+        if (!fs.lstatSync(file).isFile()) continue;
+        owner = JSON.parse(fs.readFileSync(file, 'utf8'));
+      } catch { continue; }
+      if (!Number.isSafeInteger(owner?.pid) || owner.pid <= 1 || !Number.isFinite(owner.startMs)) continue;
+      if (alive(owner.pid)) {
+        const started = startOf(owner.pid);
+        if (started === null || Math.abs(started - owner.startMs) <= START_TOLERANCE_MS) continue;
+      }
+      removeEdgeDirectory(dir);
+      if (!fs.existsSync(dir)) removed.push(dir);
+    }
+  }
+  return removed;
 }
 
 const exitOf = (child) => new Promise((resolve) => {
@@ -164,6 +225,8 @@ export async function startBehindEdge(start, options = {}, { env = process.env, 
   if (!checked.ok) throw fail(checked.code, `${checked.code}: devryan-edge is missing or not this build's (run node scripts/ensure-edge-native.mjs)`);
   const { host, port } = resolveEdgeListen(options, env);
   const address = await listenAddress(host);
+  const swept = sweepStaleEdgeDirectories();
+  if (swept.length) log.warn?.(`[edge] removed ${swept.length} private director${swept.length === 1 ? 'y' : 'ies'} a killed server or edge left`);
   const dir = createEdgeDirectory();
   const key = randomBytes(32);
   let edge;

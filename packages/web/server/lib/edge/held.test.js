@@ -8,7 +8,9 @@ import { describe, expect, it, vi } from 'vitest';
 import { createEdgeServer, clientIp, isLoopbackPeer, localPort, peerAddress } from '../security/edge-facts.js';
 import { isDirectLocalRequest } from '../security/direct-local-request.js';
 import { edgeRequestSocket, validateEdgeOptions } from './child.js';
-import { createEdgeDirectory, removeEdgeDirectory, resolveEdgeListen, startBehindEdge } from './held.js';
+import { spawnSync } from 'node:child_process';
+import path from 'node:path';
+import { EDGE_OWNER_FILE, createEdgeDirectory, removeEdgeDirectory, resolveEdgeListen, startBehindEdge, sweepStaleEdgeDirectories } from './held.js';
 import { tuneEdgeUpstream } from './native-edge.js';
 import { startServer } from './start-server.js';
 
@@ -71,6 +73,7 @@ describe('startBehindEdge', () => {
       expect(tuned).toHaveLength(1);
       expect(tuned[0].ok).toBe(true);
       expect(tuned[0].sndbuf).toBeGreaterThanOrEqual(1024 * 1024);
+      expect(JSON.parse(fs.readFileSync(path.join(entry.edge.dir, EDGE_OWNER_FILE), 'utf8')).pid).toBe(process.pid);
     } finally { await handle.stop(); }
     expect(entry.stops).toBe(1);
     expect(alive(handle.edgePid)).toBe(false);
@@ -135,6 +138,37 @@ describe('startBehindEdge', () => {
     expect(() => resolveEdgeListen({ port: 70000 }, {})).toThrow('Invalid port');
     const dir = createEdgeDirectory({ tmpdir: `/tmp/${'x'.repeat(120)}` });
     try { expect(dir.startsWith('/tmp/dre-')).toBe(true); } finally { removeEdgeDirectory(dir); }
+  });
+
+  it('a start sweeps the directories a killed owner left, and only those', () => {
+    const parent = fs.mkdtempSync(path.join(os.tmpdir(), 'edge-sweep-'));
+    try {
+      const gone = spawnSync(process.execPath, ['-e', '0']).pid;
+      const now = Date.now();
+      const make = (name, owner, extra) => {
+        const dir = path.join(parent, name);
+        fs.mkdirSync(dir, { mode: 0o700 });
+        if (owner) fs.writeFileSync(path.join(dir, EDGE_OWNER_FILE), JSON.stringify(owner));
+        if (extra) fs.writeFileSync(path.join(dir, extra), '');
+        fs.writeFileSync(path.join(dir, 'c.sock'), '');
+        return dir;
+      };
+      const dead = make('dre-00000001', { pid: gone, startMs: now });
+      const reused = make('dre-00000002', { pid: 4242, startMs: now - 3_600_000 });
+      const live = make('dre-00000003', { pid: 4343, startMs: now });
+      const unknownStart = make('dre-00000004', { pid: 4444, startMs: now - 3_600_000 });
+      const noOwner = make('dre-00000005', null);
+      const foreign = make('dre-00000006', { pid: gone, startMs: now }, 'other');
+      const notOurs = make('other-00000007', { pid: gone, startMs: now });
+      fs.symlinkSync(dead, path.join(parent, 'dre-00000008'));
+      const alive = (pid) => pid !== gone;
+      const startOf = (pid) => (pid === 4444 ? null : now);
+      const real = fs.realpathSync(parent);
+      expect(sweepStaleEdgeDirectories({ parents: [parent, parent], alive, startOf }).sort()).toEqual([dead, reused].map((dir) => real + dir.slice(parent.length)).sort());
+      for (const dir of [live, unknownStart, noOwner, foreign, notOurs]) expect(fs.existsSync(dir)).toBe(true);
+      expect(fs.existsSync(path.join(foreign, 'c.sock'))).toBe(false);
+      expect(fs.lstatSync(path.join(parent, 'dre-00000008')).isSymbolicLink()).toBe(true);
+    } finally { fs.rmSync(parent, { recursive: true, force: true }); }
   });
 
   it('a listener the edge binary cannot tune keeps its buffers, said once by code', () => {
