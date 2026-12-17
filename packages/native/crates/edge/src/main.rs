@@ -1,7 +1,7 @@
 //! The `devryan-edge` command line. See packages/native/DOCUMENTATION.md.
 //!
 //!   devryan-edge serve --listen HOST:PORT --spawn [--secrets-fd N] [child options] -- PROGRAM ARGS...
-//!   devryan-edge serve --listen HOST:PORT --hold --upstream-dir DIR --secrets-fd N
+//!   devryan-edge serve --listen HOST:PORT --hold --upstream-dir DIR --secrets-fd N [--shell]
 //!   devryan-edge watchdog --pgid N --expect TEXT [--grace-ms N]      (internal)
 //!   devryan-edge tune-upstream --fd N                               (internal)
 //!
@@ -14,7 +14,11 @@
 //! `--hold` (Electron): the secrets descriptor carries `{"key":"<base64>"}`;
 //! the server runs in the parent's process. The edge binds, prints its ready
 //! line, and resets every connection until `go` arrives on stdin; `stop` or the
-//! end of stdin stops it.
+//! end of stdin stops it. With `--shell` the edge also connects to Electron's
+//! shell channel `DIR/s.sock` (crates/edge/src/shell.rs) and proves the key
+//! before it reports ready; a channel it cannot open refuses the start. The
+//! secrets may then also carry `browserCdpDiscoveryToken`, held for the rows
+//! that move into the edge (design 35 §1.5) and never printed.
 //!
 //! `tune-upstream`: the server's listening private socket arrives as
 //! descriptor N (3 or higher, shared by the server that listens on it); the
@@ -41,6 +45,7 @@ use serde_json::{Value, json};
 
 use devryan_edge::proxy::Proxy;
 use devryan_edge::request::Limits;
+use devryan_edge::shell::{self, Owners};
 use devryan_edge::supervise::{self, ChildSpec, Supervised};
 use devryan_edge::{crypto, sys, util};
 
@@ -59,7 +64,7 @@ struct Args {
     rest: Vec<String>,
 }
 
-const FLAGS: &[&str] = &["--spawn", "--hold"];
+const FLAGS: &[&str] = &["--spawn", "--hold", "--shell"];
 
 /// The options each command accepts; anything else is refused.
 fn allowed(command: &str) -> &'static [&'static str] {
@@ -68,6 +73,7 @@ fn allowed(command: &str) -> &'static [&'static str] {
             "--listen",
             "--spawn",
             "--hold",
+            "--shell",
             "--upstream-dir",
             "--secrets-fd",
             "--child-cwd",
@@ -215,6 +221,9 @@ fn serve(args: &Args) -> Result<u8, String> {
     if hold && (args.one("--child-cwd").is_some() || args.one("--child-log").is_some() || args.one("--ready-timeout-ms").is_some()) {
         return Err("--child-cwd, --child-log and --ready-timeout-ms are for --spawn".into());
     }
+    if spawn && args.flag("--shell") {
+        return Err("--shell is for --hold: Electron's channel is in the parent's directory".into());
+    }
     if spawn && args.one("--upstream-dir").is_some() {
         return Err("--upstream-dir is for --hold; --spawn creates its own directory".into());
     }
@@ -241,6 +250,12 @@ fn serve(args: &Args) -> Result<u8, String> {
     if hold && !ui_password.is_null() {
         return Err("--hold takes no uiPassword: the server runs in the parent".into());
     }
+    // Handed once at spawn (design 35 §1.5): held for the rows that move into the edge, never printed.
+    let _discovery_token = match secrets.get("browserCdpDiscoveryToken") {
+        None | Some(Value::Null) => None,
+        Some(Value::String(text)) if args.flag("--shell") => Some(text.clone()),
+        Some(_) => return Err("browserCdpDiscoveryToken on --secrets-fd must be a string, and only with --shell".into()),
+    };
     let program = if spawn {
         Some(args.rest.first().ok_or("--spawn needs -- PROGRAM ARGS...")?.clone())
     } else {
@@ -266,6 +281,20 @@ fn serve(args: &Args) -> Result<u8, String> {
     let proxy = Proxy::new(upstream, key.clone(), bound, Limits::default());
     let serving = Arc::clone(&proxy);
     let accept = thread::spawn(move || serving.serve(listener));
+    // Electron's shell channel: every row's owner is still in-process (design 35 §1.5), so the edge
+    // answers Electron's calls with `shell_owner_in_process` and calls nothing itself.
+    let channel = if args.flag("--shell") {
+        match shell::Channel::connect(&dir.join(shell::SOCKET_NAME), &key, Owners::in_process(), shell::HANDSHAKE_TIMEOUT) {
+            Ok(channel) => Some(channel),
+            Err(error) => {
+                proxy.stop();
+                let _ = accept.join();
+                return Err(format!("the shell channel: {error}"));
+            }
+        }
+    } else {
+        None
+    };
     let mut child = None;
     if let Some(program) = program {
         let mut child_secrets = serde_json::to_vec(&json!({ "key": crypto::base64(&key), "uiPassword": ui_password })).map_err(|e| e.to_string())?;
@@ -325,9 +354,18 @@ fn serve(args: &Args) -> Result<u8, String> {
         });
     }
     let mut code = 0u8;
+    let mut shell_reported = false;
     loop {
         if sys::stop_requested() || control_ended.load(Ordering::SeqCst) {
             break;
+        }
+        if let Some(channel) = channel.as_ref()
+            && !shell_reported
+            && let Some(reason) = channel.ended()
+        {
+            // Electron's end went away; its control pipe ends with it, which stops the edge.
+            emit(json!({ "event": "shell-closed", "code": reason.code }));
+            shell_reported = true;
         }
         if let Some(supervised) = child.as_mut()
             && let Some(status) = supervised.try_exit()
@@ -348,6 +386,9 @@ fn serve(args: &Args) -> Result<u8, String> {
     }
     proxy.stop();
     let _ = accept.join();
+    if let Some(channel) = channel.as_ref() {
+        channel.close();
+    }
     // Connections end once their sockets are shut.
     if !proxy.wait_idle(Duration::from_secs(10)) {
         emit(json!({ "event": "connections-still-open" }));

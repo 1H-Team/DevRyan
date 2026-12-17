@@ -9,6 +9,7 @@ pub mod crypto;
 pub mod facts;
 pub mod proxy;
 pub mod request;
+pub mod shell;
 pub mod supervise;
 pub mod sys;
 pub mod util;
