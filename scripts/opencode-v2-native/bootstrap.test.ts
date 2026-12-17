@@ -17,7 +17,7 @@ import { Instructions } from '@opencode/core/instructions/index';
 import { Location } from '@opencode/core/location';
 import { Project } from '@opencode/core/project';
 import { Global } from '@opencode/util/global';
-import { configurationOverrides, DEVRYAN_SCRATCH_ADVICE } from '../../packages/web/server/lib/opencode/runtime-host/configuration.js';
+import { configurationOverrides, configurationOverridesForSnapshot, DEVRYAN_SCRATCH_ADVICE, MANAGED_PLUGIN_REMOVALS } from '../../packages/web/server/lib/opencode/runtime-host/configuration.js';
 import { controllerProcessOverrides } from '../../packages/web/server/lib/opencode/runtime-host/controller-processes.js';
 import { nativeHostAuthorized } from '../../packages/web/server/lib/opencode/runtime-host/bootstrap.js';
 import { runWithHostRefusal } from '../../packages/web/server/lib/opencode/runtime-host/host-refusal.js';
@@ -35,11 +35,32 @@ test('native configuration has no filesystem discovery and preserves explicit fo
     return { entries: yield* config.entries(), roots: yield* config.compatibility(), plugins: yield* plugins.operations() };
   }).pipe(Effect.provide(layer))));
   expect(actual.roots).toEqual({ claude: [], agents: [] });
-  expect(actual.plugins).toEqual([]);
+  // Only core's own opt-outs for the 2.6 defaults DevRyan does not offer; nothing is added.
+  expect(actual.plugins).toEqual(MANAGED_PLUGIN_REMOVALS.map(target => ({ type: 'remove', target })));
   expect(actual.entries).toHaveLength(1);
   expect(Config.latest(actual.entries, 'snapshots')).toBe(false);
   expect(Config.latest(actual.entries, 'warming')).toBe(false);
   expect(Config.latest(actual.entries, 'formatter')).toEqual({ fixture: { command: ['fixture-format', '$FILE'], extensions: ['.txt'] } });
+});
+
+const MANAGED_REMOVALS_2_6 = ['opencode.tool.cross-session', 'opencode.tool.session-interrupt', 'opencode.mcp.skill', 'opencode.tools.mcp-events',
+  'opencode.tool.automation', 'opencode.tool.classify', 'opencode.fork-notice', 'opencode.provider.claude-context-caps'];
+const SUBAGENT_DENY = { action: 'subagent', resource: '*', effect: 'deny' } as const;
+for (const kind of ['document', 'snapshot'] as const) test(`native ${kind} configuration keeps 2.2.6 subagent depth, the general agent's subagent denial and today's tool set`, async () => {
+  const directory = await fs.realpath(os.tmpdir());
+  const input = { agents: { general: { permissions: [{ action: 'read', resource: '*', effect: 'allow' as const }] } }, experimental: { subagent_depth: 5 } };
+  const replacements = kind === 'document' ? configurationOverrides(input)
+    : configurationOverridesForSnapshot({ version: 1, locations: [{ directory, configuration: input }] } as never);
+  const location = Location.node.replace(Layer.succeed(Location.Service, Location.Service.of({ directory } as never)));
+  const layer = LayerNode.compile(LayerNode.group([Config.node, ConfigPluginSource.node]), { replacements: [...replacements, location] });
+  const actual = await Effect.runPromise(Effect.scoped(Effect.gen(function* () {
+    const entries = yield* (yield* Config.Service).entries();
+    return { entries, plugins: yield* (yield* ConfigPluginSource.Service).operations() };
+  }).pipe(Effect.provide(layer))));
+  // The managed values win over any configured value (2.6 defaults: depth 2, `general` may delegate).
+  expect(Config.latest(actual.entries, 'experimental')?.subagent_depth).toBe(1);
+  expect(Config.latest(actual.entries, 'agents')?.general?.permissions).toEqual([{ action: 'read', resource: '*', effect: 'allow' }, SUBAGENT_DENY]);
+  expect(actual.plugins).toEqual(MANAGED_REMOVALS_2_6.map(target => ({ type: 'remove', target })));
 });
 
 test('native configuration never stores an integration document, so the Console library stays off', async () => {
@@ -82,8 +103,10 @@ test('installed OpenCode still emits the global tmp advice the environment overr
   const entry = fileURLToPath(import.meta.resolve('@opencode/core/instructions/builtins'));
   const chunk = /from "(\.\.\/chunks\/[^"]+)"/.exec(await fs.readFile(entry, 'utf8'))?.[1];
   expect(chunk).toBeDefined();
-  expect(await fs.readFile(path.resolve(path.dirname(entry), chunk ?? ''), 'utf8'))
-    .toMatch(/`  Prefer \$\{global\.tmp\} over generic system temporary directories/);
+  // 2.6 renders the sentence through a helper that receives global.tmp.
+  const source = await fs.readFile(path.resolve(path.dirname(entry), chunk ?? ''), 'utf8');
+  expect(source).toMatch(/`  Prefer \$\{path\} over generic system temporary directories/);
+  expect(source).toMatch(/temporary: global\.tmp\b/);
 });
 
 test('native configuration refuses unreviewed discovery, MCP and competing file snapshots', () => {
