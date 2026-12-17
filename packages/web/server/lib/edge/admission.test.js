@@ -116,3 +116,17 @@ test('a greeting that is not the edge\'s is refused', async () => {
     fs.rmdirSync(dir);
   }
 });
+
+test('m5: calls that find the channel lost open one new connection, not one each', async () => {
+  const gate = await startEdgeGate();
+  const sockets = [];
+  const admission = createEdgeAdmission({ dir: gate.dir, key: gate.key }, {
+    connect: (socketPath) => { const socket = net.createConnection(socketPath); sockets.push(socket); return socket; },
+  });
+  try {
+    await admission.state();
+    await new Promise((resolve) => { sockets[0].once('close', resolve); sockets[0].destroy(); });
+    await Promise.all([admission.state(), admission.state(), admission.state()]);
+    expect(sockets).toHaveLength(2);
+  } finally { await admission.dispose(); }
+});

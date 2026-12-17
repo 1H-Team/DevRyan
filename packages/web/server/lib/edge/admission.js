@@ -86,7 +86,10 @@ export function createEdgeAdmission(edge, { connect = (socketPath) => net.create
   const socketPath = path.join(edge.dir, EDGE_GATE_SOCKET);
   let channel = null;
   const current = async () => {
-    if (!channel || (await channel.catch(() => null))?.closed !== false) channel = openChannel(socketPath, edge.key, connect);
+    const seen = channel;
+    if ((await seen?.catch(() => null))?.closed === false) return seen;
+    // Calls that find the same channel closed open one in its place, not one each.
+    if (channel === seen) channel = openChannel(socketPath, edge.key, connect);
     return channel;
   };
   const call = async (op, idle) => (await current()).call(op, idle);
