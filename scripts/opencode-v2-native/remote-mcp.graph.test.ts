@@ -246,7 +246,7 @@ test('actual SDK remote MCP services bind two locations, OAuth refresh and reloa
           changeDuringRemoval=false;
           yield* owned.removeCredentialOwned(first.original,first.location,first.credentials,before[0].id);
           assert.equal(yield* originalCredentials.get(before[0].id),undefined);assert.equal(removalGrants,2);
-          yield* LocationServiceMap.reload().pipe(Effect.provideService(LocationServiceMap.Service,map));
+          yield* map.reload; // 2.6: the map service's own effect (2.2.6: a module function)
           for(const old of captures){
             yield* api.agent.list({location:{directory:old.directory}});
             yield* at(old.directory,Effect.gen(function*(){const plugin=yield* Plugin.Service;yield* plugin.awaitActivation;const mcpt=yield* McpTool.Service;yield* mcpt.flush;closingServices.push(yield* Mcp.Service);reopened.push({directory:old.directory,integration:yield* Integration.Service});}));
