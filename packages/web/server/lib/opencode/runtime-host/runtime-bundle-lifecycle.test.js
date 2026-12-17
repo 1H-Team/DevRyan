@@ -288,6 +288,41 @@ test('write admission refuses unacknowledged requests and blocks migrating reads
   expect(res.status).toBe(503); expect(await res.json()).toEqual({ code: 'bundle_runtime_admission_held' });
 });
 
+// The checkpoint through the edge (package X4c): the lifecycle closes the edge's own gate over e.sock while
+// real writes are in flight through it, finish or are cut, and requests keep arriving at the held edge.
+test('a checkpoint through the edge: writes in flight refuse an upgrade until they finish, cut writes keep it refused, and a rollback holds every later write', async () => {
+  const held = async (gate, method = 'GET', target = '/api/settings') => {
+    const res = await fetch(`http://127.0.0.1:${gate.port}${target}`, { method, ...(method === 'GET' ? {} : { body: '{}' }) });
+    return [res.status, await res.json()];
+  };
+  // A write in flight: the upgrade is refused and the host stays held; once it finishes the gate is settled.
+  const inFlight = await fixture();
+  const write = await inFlight.gate.startWrite('PUT', '/api/config/settings');
+  await expect(inFlight.lifecycle.upgrade({ expectedRevision: 1 })).rejects.toMatchObject({ code: 'bundle_host_requests_unsettled' });
+  expect(await inFlight.gate.isHeld()).toBe(true);
+  expect(inFlight.events).not.toContain('select');
+  await expect(inFlight.gate.admission.assertClosed()).rejects.toMatchObject({ code: 'bundle_host_requests_unsettled' });
+  await write.finish();
+  await inFlight.gate.admission.assertClosed();
+  expect(await held(inFlight.gate, 'POST', '/api/config')).toEqual([503, { code: 'bundle_runtime_admission_held' }]);
+  expect((await inFlight.gate.state()).activeWrites).toBe(0);
+  // Writes in flight, one cut: the upgrade is refused and the cut one leaves the gate uncertain for good.
+  const cut = await fixture();
+  const kept = await cut.gate.startWrite('POST', '/api/config');
+  await cut.gate.cutWrite('DELETE', '/api/config');
+  await expect(cut.lifecycle.upgrade({ expectedRevision: 1 })).rejects.toMatchObject({ code: 'bundle_host_requests_unsettled' });
+  await kept.finish();
+  expect(await cut.gate.state()).toMatchObject({ held: true, activeWrites: 0, uncertainWrite: true });
+  await expect(cut.gate.admission.assertClosed()).rejects.toMatchObject({ code: 'bundle_host_requests_unsettled' });
+  expect(cut.events).not.toContain('select');
+  // Writes that finished before: the rollback checkpoints, and the held edge answers every later write itself.
+  const rolled = await fixture({ rebound: true });
+  await (await rolled.gate.startWrite('POST', '/api/config')).finish();
+  expect(await rolled.lifecycle.rollback({ expectedRevision: 1 })).toMatchObject({ state: 'restart_required', transition: 'rollback', revision: 2 });
+  expect(await held(rolled.gate, 'POST', '/api/config')).toEqual([503, { code: 'bundle_runtime_admission_held' }]);
+  expect(await rolled.gate.state()).toMatchObject({ held: true, activeWrites: 0, uncertainWrite: false });
+});
+
 test('application work fence waits original promises and rejects late restart timers', async () => {
   const fence = createRuntimeBundleWorkFence(); let release;
   const original = fence.run(() => new Promise(resolve => { release = resolve; }));

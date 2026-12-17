@@ -19,14 +19,15 @@ const until = async (done, message) => {
   }
 };
 
-/** `{ admission, port, isHeld(), state(), startWrite(method, target), cutWrite(method, target), stop() }`; `stopEdgeGates()` stops every one left. */
+/** `{ admission, port, isHeld(), state(), startWrite(method, target) -> { finish(), cut() }, cutWrite(method, target), stop() }`; `stopEdgeGates()` stops every one left. */
 export async function startEdgeGate() {
   const checked = edgeEligibility(locateEdgeBinary());
   if (!checked.ok) throw new Error(`${checked.code}: run node scripts/ensure-edge-native.mjs`);
   const dir = createEdgeDirectory();
   const key = randomBytes(32);
   const sockets = new Set();
-  const upstream = net.createServer((socket) => { sockets.add(socket); socket.on('close', () => sockets.delete(socket)); socket.resume(); });
+  const accepted = [];
+  const upstream = net.createServer((socket) => { sockets.add(socket); accepted.push(socket); socket.on('close', () => sockets.delete(socket)); socket.resume(); });
   await new Promise((resolve, reject) => { upstream.once('error', reject); upstream.listen(path.join(dir, 'c.sock'), resolve); });
   let edge;
   try {
@@ -45,14 +46,27 @@ export async function startEdgeGate() {
     port: edge.port,
     isHeld: async () => (await state()).held,
     state,
-    /** Sends a write through the edge, which stays in flight; `cut()` leaves before any response. */
+    /**
+     * Sends a write through the edge, which stays in flight; `cut()` leaves
+     * before any response, `finish()` has the stand-in server answer it whole.
+     */
     async startWrite(method = 'POST', target = '/api/config') {
       const before = (await state()).activeWrites;
+      const connections = accepted.length;
       const client = net.createConnection({ host: '127.0.0.1', port: edge.port });
       await new Promise((resolve, reject) => { client.once('connect', resolve); client.once('error', reject); });
       client.write(`${method} ${target} HTTP/1.1\r\nHost: x\r\nContent-Length: 0\r\n\r\n`);
       await until(async () => (await state()).activeWrites > before, 'the write never reached the gate');
+      await until(async () => accepted.length > connections, 'the write never reached the server');
+      const serverSide = accepted[connections];
       return {
+        async finish() {
+          const answered = new Promise((resolve) => client.once('data', resolve));
+          serverSide.write('HTTP/1.1 200 OK\r\nContent-Length: 2\r\n\r\nok');
+          await answered;
+          await until(async () => (await state()).activeWrites === before, 'the finished write never settled');
+          client.destroy();
+        },
         async cut() {
           client.destroy();
           await until(async () => (await state()).activeWrites === before, 'the cut write never settled');
