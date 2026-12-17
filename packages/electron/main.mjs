@@ -38,6 +38,7 @@ import { createKeepAwakeController } from './keep-awake-controller.mjs';
 import { finishQuitAfterCleanup } from './quit-cleanup.mjs';
 import { createModuleEntryLoader, routeStartupRetry } from './startup-retry.mjs';
 import { startBehindEdge } from '@devryan/web/server/lib/edge/held.js';
+import { createShellRows } from './shell-rows.mjs';
 import { createRuntimeServiceCoordinator, waitForRuntimeServiceOwnerStopped as waitForOwnerStopped } from './runtime-service.mjs';
 import { createRuntimeServiceRegistration } from './runtime-service-registration.mjs';
 import { createRuntimeServiceNativeControl } from './runtime-service-native.mjs';
@@ -674,6 +675,9 @@ const buildLocalUrl = (port) => `http://127.0.0.1:${port}`;
 const resourceRoot = () => isDev ? path.join(__dirname, 'resources') : process.resourcesPath;
 const resolveWebDistDir = () => path.join(resourceRoot(), 'web-dist');
 
+// getIsWindowFocused as a pushed value on the shell channel (design 35 §1.5): the edge reads the last
+// one, so a focus change racing a notification may be read one message late.
+const pushWindowFocus = () => { state.serverHandle?.shell?.push('window.focused', isAnyWindowFocused()); };
 const { maybeShowNativeNotification, focusForegroundWindow, isAnyWindowFocused } = createNativeNotifications({
   BrowserWindow, Notification, app, platform: process.platform,
   getMainWindow: () => state.mainWindow,
@@ -844,7 +848,7 @@ const startLocalServer = async () => {
 
   // The server listens only behind its own held devryan-edge (design X4a §1.4): the edge binds the
   // public port; handle.stop() stops the server, then the edge.
-  const handle = await runStartupPhase('server_listen', () => startBehindEdge(startWebUiServer, {
+  const serverOptions = {
     port: chosenPort,
     host: bindHost,
     attachSignals: false,
@@ -937,7 +941,18 @@ const startLocalServer = async () => {
       };
     },
     getAppMetrics: () => app.getAppMetrics(),
-  }), log);
+  };
+  // The shell channel (design 35 §1.5): the edge connects to s.sock in its private directory and both
+  // ends prove the key. Every row's owner is still in-process, so the server keeps calling the callbacks
+  // above directly; the channel answers the edge with the same ones once X4d moves an owner.
+  const shell = {
+    ...createShellRows(serverOptions, {
+      notifyLeaseClosed: (params) => { state.serverHandle?.shell?.notify('browserLease.closed', params); },
+    }),
+    browserCdpDiscoveryToken: state.browserCdpDiscoveryToken,
+  };
+  const handle = await runStartupPhase('server_listen', () => startBehindEdge(startWebUiServer, serverOptions, { shell }), log);
+  handle.shell?.push('window.focused', isAnyWindowFocused());
 
   const port = handle.getPort();
   const url = buildLocalUrl(port);
@@ -2220,9 +2235,11 @@ const createBrowserWindow = ({ label, restoreGeometry, url }) => {
 
   browserWindow.on('focus', () => {
     state.focusedWindowIds.add(browserWindow.id);
+    pushWindowFocus();
   });
   browserWindow.on('blur', () => {
     state.focusedWindowIds.delete(browserWindow.id);
+    pushWindowFocus();
   });
   browserWindow.on('unresponsive', () => {
     log.warn('[renderer] window became unresponsive', {

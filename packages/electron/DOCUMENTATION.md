@@ -23,6 +23,10 @@ macOS 13 or later; the bundled `Electron.app` declares `LSMinimumSystemVersion`
 - macOS notifications use `UNNotification`, which needs a code-signed app; an
   unsigned app gets the existing `failed` handler.
 
+## The shell channel
+
+`startLocalServer` starts the server behind its held edge with the shell channel (design 35 §1.5, package X4-shell; [lib/edge](../web/server/lib/edge/DOCUMENTATION.md#the-shell-channel)): Electron main listens on `s.sock` in the edge's private directory, the edge connects and both ends prove the key before the edge reports ready, and a channel that cannot open refuses the start. `shell-rows.mjs` (`createShellRows(serverOptions, { notifyLeaseClosed })`) answers each row the edge starts with the very callback the server gets in-process (`checkpoint` is `onRuntimeBundleCheckpoint`, `browserLease.observe` is `openBrowserLeaseObservationStream`, and so on; createBrowserLease's `onClosed` goes back as the `browserLease.closed` notification). The browser CDP discovery token rides on the edge's key pipe. Every window focus and blur pushes `window.focused` (`isAnyWindowFocused()`); the edge reads the last value, so a focus change racing a notification may be read one message late. No owner has moved: the server still calls the callbacks in-process and Electron still calls the handle in-process (`getSessionChangeReadDiagnostics` and `getHostStallDiagnostics` included); the edge answers Electron's calls with `shell_owner_in_process`. `tests/shell-rows.test.mjs` runs every row through the real channel from a scripted edge.
+
 ## Removed Bots and the retired runtime service
 
 Bots were removed: the app has no Bot code, IPC, Docker use or Bot packaging, and
