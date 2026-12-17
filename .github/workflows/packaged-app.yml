@@ -8,8 +8,12 @@ name: Packaged app
 # one-DMG contract, then the app from its packaged layout with the edge, the
 # native ledger and the bundled controller, a loopback-provider session, a
 # restart and clean quits. It publishes nothing, holds no secret and writes no
-# tag or release; its logs are kept for 7 days. scripts/packaged-app-workflow.test.mjs
-# keeps its build steps equal to release.yml's. See docs/RELEASE_PIPELINE.md.
+# tag or release; its report and logs are kept for 7 days. scripts/packaged-app-workflow.test.mjs
+# keeps its build steps equal to release.yml's (checkout without persisted credentials
+# aside). These steps run only on a disposable runner: "Package the app" ends with
+# packages/electron/scripts/verify-runtime-service-package.mjs, which executes the
+# packaged DevRyan binary (its runtime-service status probe), so never run them on a
+# developer's Mac. See docs/RELEASE_PIPELINE.md.
 on:
   workflow_dispatch:
 
@@ -26,6 +30,8 @@ jobs:
     timeout-minutes: 20
     steps:
       - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
       - uses: oven-sh/setup-bun@v2
         with:
           bun-version: '1.4.4'
@@ -67,6 +73,8 @@ jobs:
       APP_DIR: packages/electron/dist/mac-arm64
     steps:
       - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
       - uses: actions/setup-node@v4
         with:
           node-version: '22'
@@ -165,10 +173,13 @@ jobs:
         run: |
           set -euo pipefail
           node scripts/qa/release-final-dmg-smoke.mjs --dmg "$PWD/packages/electron/dist/DevRyan-$VERSION-arm64.dmg" --report "$RUNNER_TEMP/packaged-app-report/report.json" 2>&1 | tee "$RUNNER_TEMP/packaged-app-report/smoke.txt"
+      # The report and the logs only; the smoke's screenshots stay on the runner.
       - uses: actions/upload-artifact@v4
         if: ${{ always() }}
         with:
           name: packaged-app-report
-          path: ${{ runner.temp }}/packaged-app-report/
+          path: |
+            ${{ runner.temp }}/packaged-app-report/report.json
+            ${{ runner.temp }}/packaged-app-report/*.txt
           if-no-files-found: warn
           retention-days: 7
