@@ -82,6 +82,45 @@ async function runScript(create, { tasks = 3 } = {}) {
   return { log, answers, scheduler };
 }
 
+/**
+ * A grouped task that fails resumably, then `acknowledgeResult` `retry_in_place` under result contract v2 with
+ * options that hold a function (`authorize`, as the server passes them), plus `extra`: what it answered, and the
+ * ports the retry reached.
+ */
+async function retryInPlace(create, extra) {
+  const log = [];
+  let taskCounter = 0;
+  let leaseCounter = 0;
+  const scheduler = create({
+    executor: {
+      async start(task, control) {
+        await control.setChildSessionId('ses_child_retry');
+        await control.markAccepted();
+        return { status: 'failed', failureReason: 'harness failure', partial: true, recoverablePreview: 'half', canonicalRefs: [], resumable: true };
+      },
+      async abort() {},
+      async reconcile() { return { state: 'unavailable' }; },
+      async readRecoverableResult() { return { recoverablePreview: '', canonicalRefs: [] }; },
+      retryInPlace(task) { log.push(['retryInPlace', task.label, task.providerId, task.modelId, task.variant ?? null]); return new Promise(() => {}); },
+    },
+    persistence: { async load() { return null; }, async save() {} },
+    now: () => 1_000,
+    createTaskId: () => `dvr_task_${++taskCounter}`,
+    createLeaseToken: () => `dvr_lease_${++leaseCounter}`,
+    logger: { info() {}, warn() {}, error() {} },
+  });
+  await scheduler.initialize();
+  const task = await scheduler.submit(input({ idempotencyKey: 'retry-v2', dispatchGroupId: 'msg_retry_v2' }));
+  await scheduler.waitForTask(task.taskId);
+  const options = {
+    action: 'retry_in_place', idempotencyKey: 'retry-v2-ack', acknowledgementIdentity: 'ab'.repeat(32),
+    authorize: async () => { log.push(['authorize']); }, providerId: 'github-copilot', modelId: 'gpt-4.1', ...extra,
+  };
+  const outcome = await scheduler.acknowledgeResult(task.taskId, options)
+    .then((value) => ['resolved', value?.followUpTask?.status ?? null], (error) => ['rejected', error?.code ?? String(error)]);
+  return { outcome, log };
+}
+
 /** Each subject's effects in their order (a task's, the logger's). */
 const bySubject = (log) => {
   const grouped = {};
@@ -133,6 +172,26 @@ describe('the scheduler on the Rust core', () => {
     expect(after.live).toBeLessThanOrEqual(before.live);
     expect(after.size).toBeLessThanOrEqual(2 * after.live + 64);
     expect(probe.failure()).toBeNull();
+  });
+
+  // X3b-2d review finding 2: the shell answers the core's `own` (`Object.prototype.hasOwnProperty.call`) for options
+  // that cross as the host's object (they hold a function, as the server's `authorize` hook), which the conformance
+  // runs answer through their own host, never through this shell.
+  test('a retry in place under result contract v2 reads the options\' own variant as the JavaScript scheduler does', async () => {
+    const cases = {
+      'no variant': {},
+      'variant undefined': { variant: undefined },
+      'variant high': { variant: 'high' },
+    };
+    for (const create of [createSchedulerCore, (options) => createSchedulerCore(options, { interleave: true })]) {
+      for (const [name, extra] of Object.entries(cases)) {
+        const javascript = await retryInPlace(createManagedTaskScheduler, extra);
+        const rust = await retryInPlace(create, extra);
+        expect({ name, ...rust }).toEqual({ name, ...javascript });
+      }
+    }
+    expect((await retryInPlace(createManagedTaskScheduler, {})).outcome).toEqual(['rejected', 'missing_recovery_model']);
+    expect((await retryInPlace(createManagedTaskScheduler, { variant: 'high' })).outcome[0]).toBe('resolved');
   });
 
   // X3b-2d review finding 1: one promise of the core is one promise of the shell.
