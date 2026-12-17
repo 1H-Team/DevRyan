@@ -4,7 +4,7 @@ import type { Location } from '@opencode/core/location';
 import { Location as NativeLocation } from '@opencode/core/location';
 import type { PluginHooks } from '@opencode/core/plugin/hooks';
 import { Context, Effect, Logger, Option, Schema } from 'effect';
-import { CredentialAuthorizationRef, CredentialMutationReauthorizeRef, CredentialResolutionScopeRef, type WithCredentialMutation, type WithCredentialResolution, type CredentialResolutionBinding, type CredentialMutationBinding } from './credential-mutation-contract.js';
+import { CredentialAuthorizationRef, CredentialMutationReauthorizeRef, CredentialResolutionScopeRef, type WithCredentialMutation, type WithCredentialResolution, type CredentialResolutionBinding, type CredentialMutationBinding, refreshThroughUpdate } from './credential-mutation-contract.js';
 import type { NativeOpenAiSelected } from './native-openai-auth.js';
 import { HostRefusal, refuseHost } from './host-refusal.js';
 import { credentialMutationFingerprint as fingerprint } from './native-credential-mutation-owner.js';
@@ -157,7 +157,7 @@ export function createNativeOpenAi(options: NativeOpenAiOptions) {
       if (operation === 'update' && record.value.type === 'oauth' && requestedValue) return yield* deny('native_openai_resolution_scope_required');
       return yield* mutation(operation, record, requestedValue ?? record.value, request, action);
     });
-    return { ...inner,
+    const decorated: Credential.Interface = { ...inner,
       create: input => {
         const copy = structuredClone(input);
         return copy.integrationID === openaiID ? mutation('create', undefined, copy.value, copy, inner.create(copy)) : inner.create(copy);
@@ -173,7 +173,9 @@ export function createNativeOpenAi(options: NativeOpenAiOptions) {
       }); },
       activate: id => existing('activate', id, { id }, inner.activate(id)),
       remove: id => existing('remove', id, { id }, inner.remove(id)),
+      refresh: refreshThroughUpdate(inner, () => decorated.update),
     };
+    return decorated;
   };
   const closeAcquisition = (acquisition: Acquisition): Effect.Effect<void> => Effect.gen(function* () {
     acquisition.closed = true;

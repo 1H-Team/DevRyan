@@ -7,7 +7,7 @@ import { Context, Effect, Layer, Option } from 'effect';
 import { OperationPermitRef, requestPermit, type OperationPermit } from './native-admission-contract.js';
 import { CredentialAuthorizationRef, CredentialMutationReauthorizeRef, CredentialResolutionScopeRef as Resolution, type CredentialResolutionScope as ResolutionScope, isOwnedProviderIntegration,
   type OwnedProviderIntegration, type CredentialMutationBinding, type CredentialResolutionBinding,
-  type WithCredentialMutation, type WithCredentialResolution } from './credential-mutation-contract.js';
+  type WithCredentialMutation, type WithCredentialResolution, refreshThroughUpdate } from './credential-mutation-contract.js';
 import { credentialMutationFingerprint as fingerprint } from './native-credential-mutation-owner.js';
 import { RegistrationOriginRef, type RegistrationOrigin } from './registration-origin.js';
 import { HostRefusal } from './host-refusal.js';
@@ -153,6 +153,7 @@ export function createControllerProviderCredentials(options: ControllerProviderC
       update: (id, updates) => { const copy = structuredClone(updates); return existing('update', id, { id, updates: copy }, inner.update(id, copy), copy.value); },
       activate: id => existing('activate', id, { id }, inner.activate(id)),
       remove: id => existing('remove', id, { id }, inner.remove(id)),
+      refresh: refreshThroughUpdate(inner, () => decorated.update),
     };
     usageCredentials = decorated;
     return decorated;
