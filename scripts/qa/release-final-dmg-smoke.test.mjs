@@ -7,7 +7,7 @@ import { test } from 'node:test';
 import { parseHelperModelSelection } from '../../packages/shared-runtime/lib/helper-model-selection.js';
 import { listPackagedAgents } from '../../packages/web/server/lib/opencode/packaged-agents.js';
 import packagedAppConfig from '../packaged-app.config.mjs';
-import { SMOKE_CHECKS, TITLE_HELPER_PROMPT, boundedDiagnostic, classifyAppProcesses, createSmokeResponder, gradeFinalDmgSmoke, oneDmgContract, parseListeners,
+import { GRADED_QUIT_ROLES, SMOKE_CHECKS, TITLE_HELPER_PROMPT, edgePassed, ledgerPassed, nativeArtifactsPassed, restartPassed, boundedDiagnostic, classifyAppProcesses, createSmokeResponder, gradeFinalDmgSmoke, oneDmgContract, parseListeners,
   quitsClean, requiredNativeArtifacts, safeFields, smokeAgentFiles, smokeChecklist, smokeSettings, smokeSummary, verifyNativeProvenance } from './release-final-dmg-smoke.mjs';
 import { createRuntimeUiResponder, runtimeUiAgentOverrides, runtimeUiToolPrompt, runtimeUiTuple } from './native-backend-ui-diagnostic.mjs';
 
@@ -103,12 +103,13 @@ test('app processes are those running from the run root, classified by executabl
     `  103   101 ${root}/mount/DevRyan.app/Contents/Resources/app.asar.unpacked/node_modules/@devryan/web/server/lib/edge/native/devryan-edge`,
     `  104   101 ${root}/mount/DevRyan.app/Contents/Resources/app.asar.unpacked/node_modules/@devryan/harness-runtime/lib/native/devryan-ledger`,
     `  105   101 ${root}/home/.local/state/devryan/runtime-bundles/bundles/b/DevRyan-native-controller`,
+    `  106   105 ${root}/home/.local/state/devryan/runtime-bundles/bundles/b/DevRyan-native-writer`,
     '  200     1 /Applications/DevRyan.app/Contents/MacOS/DevRyan',
     `  201     1 ${root}-other/devryan-edge`,
     '  202     1 devryan-ledger',
   ].join('\n');
   const rows = classifyAppProcesses(output, [root]);
-  assert.deepEqual(rows.map(row => [row.pid, row.role]), [[101, 'other'], [102, 'other'], [103, 'edge'], [104, 'ledger'], [105, 'controller']]);
+  assert.deepEqual(rows.map(row => [row.pid, row.role]), [[101, 'main'], [102, 'other'], [103, 'edge'], [104, 'ledger'], [105, 'controller'], [106, 'writer']]);
   assert.ok(rows.every(row => row.executable.startsWith('<root0>/') && !row.executable.includes(root)));
   assert.deepEqual(classifyAppProcesses(output, ['/elsewhere']), []);
 });
@@ -116,11 +117,70 @@ test('app processes are those running from the run root, classified by executabl
 test('a quit is clean only when the app ended every process itself, on every quit of the run', () => {
   assert.equal(quitsClean([{ signalled: [], left: [] }, { signalled: ['other'], left: [] }]), true, 'a Chromium helper still exiting');
   assert.equal(quitsClean([]), false);
-  for (const role of ['edge', 'ledger', 'controller']) {
+  assert.deepEqual([...GRADED_QUIT_ROLES], ['main', 'edge', 'ledger', 'controller', 'writer']);
+  for (const role of [...GRADED_QUIT_ROLES, 'unknown']) {
     assert.equal(quitsClean([{ signalled: [], left: [] }, { signalled: [role], left: [] }]), false, `${role} needed the harness's signal`);
   }
   assert.equal(quitsClean([{ signalled: [], left: ['other'] }]), false, 'a process left running from the run root');
   assert.equal(quitsClean([{ stopFailed: true }]), false);
+});
+
+test('on this tree the edge and the ledger are required, so their checks cannot turn into a skip', () => {
+  // A branch off main without the Rust ledger and edge changes this one assertion (docs/RELEASE_PIPELINE.md, "Packaged-app job").
+  const ids = requiredNativeArtifacts(packagedAppConfig).map(row => row.id);
+  for (const id of ['edge-native-binary', 'ledger-native-binary', 'ledger-core-module']) assert.ok(ids.includes(id), id);
+  const source = readFileSync(new URL('./release-final-dmg-smoke.mjs', import.meta.url), 'utf8');
+  assert.match(source, /edgeRequired = artifacts\.some\(row => row\.id === 'edge-native-binary'\); ledgerRequired = artifacts\.some\(row => row\.id === 'ledger-native-binary'\);/);
+});
+
+test('the native artifacts pass only with every provenance and the native runtime inventory', () => {
+  const artifacts = [{ id: 'a' }, { id: 'b' }];
+  const ok = [{ id: 'a', ok: true }, { id: 'b', ok: true }];
+  assert.equal(nativeArtifactsPassed(artifacts, ok, { ok: true }), true);
+  assert.equal(nativeArtifactsPassed(artifacts, ok, { ok: false }), false, 'the native runtime inventory failed');
+  assert.equal(nativeArtifactsPassed(artifacts, ok, undefined), false);
+  assert.equal(nativeArtifactsPassed(artifacts, [ok[0], { id: 'b', ok: false }], { ok: true }), false);
+  assert.equal(nativeArtifactsPassed(artifacts, [ok[0]], { ok: true }), false);
+  assert.equal(nativeArtifactsPassed(artifacts, [ok[0], { id: 'c', ok: true }], { ok: true }), false);
+});
+
+test('the edge passes only when it owns every listener and the health route answers 200 ok', () => {
+  const edge = { listeners: [{ command: 'devryan-edge', edge: true }], status: 200, body: { status: 'ok' } };
+  assert.equal(edgePassed(edge), true);
+  assert.equal(edgePassed({ ...edge, listeners: [] }), false, 'nothing listens');
+  assert.equal(edgePassed({ ...edge, listeners: [...edge.listeners, { command: 'DevRyan', edge: false }] }), false, 'another process listens too');
+  for (const status of [500, 503, 401, null]) assert.equal(edgePassed({ ...edge, status }), false, String(status));
+  assert.equal(edgePassed({ ...edge, body: { status: 'starting' } }), false);
+});
+
+test('the ledger passes only for a published edit while devryan-ledger ran', () => {
+  assert.equal(ledgerPassed({ required: true, toolRoundTrip: true, ledgers: ['<root0>/devryan-ledger'] }), true);
+  assert.equal(ledgerPassed({ required: true, toolRoundTrip: true, ledgers: [] }), false, 'no ledger process');
+  assert.equal(ledgerPassed({ required: true, toolRoundTrip: false, ledgers: ['x'] }), false, 'no published edit');
+  assert.equal(ledgerPassed({ required: false, toolRoundTrip: false, ledgers: [] }), 'not-required');
+});
+
+test('a restart passes only when ready again with the conversation kept and the edge listening', () => {
+  const restart = { ready: true, composer: true, kept: 'msg_1', expected: 'msg_1', edgeRequired: true, edge: true };
+  assert.equal(restartPassed(restart), true);
+  assert.equal(restartPassed({ ...restart, kept: null }), false, 'the session was not kept');
+  assert.equal(restartPassed({ ...restart, kept: 'msg_2' }), false);
+  assert.equal(restartPassed({ ...restart, kept: undefined, expected: undefined }), false);
+  assert.equal(restartPassed({ ...restart, ready: false }), false);
+  assert.equal(restartPassed({ ...restart, composer: false }), false);
+  assert.equal(restartPassed({ ...restart, edge: false }), false);
+  assert.equal(restartPassed({ ...restart, edgeRequired: false, edge: false }), true);
+});
+
+test('the smoke grades its checks through those predicates and kills what a quit leaves', () => {
+  const source = readFileSync(new URL('./release-final-dmg-smoke.mjs', import.meta.url), 'utf8');
+  for (const call of ['evidence.nativeArtifacts = nativeArtifactsPassed(artifacts, provenance, runtime);',
+    'return { ...observed, ok: edgePassed(observed) };', 'evidence.edge = edgeRequired ? evidence.edgeDetail.ok : \'not-required\';',
+    'evidence.ledger = ledgerPassed({ required: ledgerRequired, toolRoundTrip: evidence.toolRoundTrip, ledgers });',
+    'evidence.restart = restartPassed({ ...again, kept, expected: responseMessageID, edgeRequired, edge: edgeAgain.ok });',
+    'evidence.quit = quitsClean(quits);', "for (const row of left) { try { process.kill(row.pid, 'SIGKILL'); }", "if (owned.child.pid) roles.set(owned.child.pid, 'main');"]) {
+    assert.ok(source.includes(call), call);
+  }
 });
 
 test('listeners are read from lsof field output', () => {
