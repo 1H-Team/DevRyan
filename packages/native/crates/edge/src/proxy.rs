@@ -106,14 +106,18 @@ fn chain_policy<'a>(gate: Arc<Gate>, front: Front, queue: Arc<Queue>, client: Ar
                     Verdict::Answered { close: true }
                 }
                 Admit::Forward(ticket) => {
-                    if let Some(Item::Forward { ticket: Some(ticket), .. }) = queue.push(Item::Forward {
+                    if let Some(Item::Forward { ticket, .. }) = queue.push(Item::Forward {
                         head_request: info.method == b"HEAD",
                         ticket,
                         decorate: None,
                         refused: true,
                     }) {
-                        // The server had already ended this connection: the request never reached it.
-                        ticket.finish();
+                        // The response direction has ended: the request is not
+                        // forwarded, so it never reaches the server (review S2).
+                        if let Some(ticket) = ticket {
+                            ticket.finish();
+                        }
+                        return Verdict::Answered { close: true };
                     }
                     Verdict::Forward
                 }
@@ -123,14 +127,18 @@ fn chain_policy<'a>(gate: Arc<Gate>, front: Front, queue: Arc<Queue>, client: Ar
             Admit::Forward(_) if chain && front == Front::Main && front::is_robots(info) => answer::robots(info),
             Admit::Forward(ticket) => {
                 let decorate = if chain { front::decoration(front, info) } else { None };
-                if let Some(Item::Forward { ticket: Some(ticket), .. }) = queue.push(Item::Forward {
+                if let Some(Item::Forward { ticket, .. }) = queue.push(Item::Forward {
                     head_request: info.method == b"HEAD",
                     ticket,
                     decorate,
                     refused: false,
                 }) {
-                    // The server had already ended this connection: the request never reached it.
-                    ticket.finish();
+                    // The response direction has ended: the request is not
+                    // forwarded, so it never reaches the server (review S2).
+                    if let Some(ticket) = ticket {
+                        ticket.finish();
+                    }
+                    return Verdict::Answered { close: true };
                 }
                 return Verdict::Forward;
             }
@@ -445,6 +453,50 @@ pub fn finish(outcome: io::Result<()>, from: &(impl Endpoint + ?Sized), to: &(im
             // The other side cannot take more: stop both directions.
             to.shut(Shutdown::Both);
             from.shut(Shutdown::Both);
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn info(method: &str) -> Info {
+        Info {
+            method: method.as_bytes().to_vec(),
+            target: b"/api/x".to_vec(),
+            keep_alive: true,
+            expect: Expect::None,
+            host: true,
+            if_none_match: None,
+            if_modified_since: None,
+            cache_control: None,
+            version: (1, 1),
+            refused: false,
+        }
+    }
+
+    /// Review S2: once the response direction has ended, a request is not
+    /// forwarded (its count is finished: it never reaches the server).
+    #[test]
+    fn a_request_the_ended_response_direction_hands_back_is_not_forwarded() {
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let client = Arc::new(TcpStream::connect(listener.local_addr().unwrap()).unwrap());
+        let (upstream, _server) = UnixStream::pair().unwrap();
+        let upstream = Arc::new(upstream);
+        let queue = Arc::new(Queue::default());
+        queue.close();
+        for front in [Front::None, Front::Main, Front::Recovery] {
+            let mut policy = chain_policy(Gate::new(), front, Arc::clone(&queue), Arc::clone(&client), Arc::clone(&upstream));
+            for method in ["POST", "GET"] {
+                assert_eq!(policy(&info(method)), Verdict::Answered { close: true }, "{method}");
+                let refused = Info {
+                    refused: true,
+                    keep_alive: false,
+                    ..info(method)
+                };
+                assert_eq!(policy(&refused), Verdict::Answered { close: true }, "{method}");
+            }
         }
     }
 }

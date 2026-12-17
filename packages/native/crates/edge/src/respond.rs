@@ -128,7 +128,7 @@ impl Queue {
     }
 
     /// Ends the response direction; a refusal already queued is returned.
-    fn close(&self) -> Option<&'static [u8]> {
+    pub(crate) fn close(&self) -> Option<&'static [u8]> {
         let mut queued = self.lock();
         queued.closed = true;
         let items = std::mem::take(&mut queued.items);
