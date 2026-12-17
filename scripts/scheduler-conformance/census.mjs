@@ -93,6 +93,9 @@ export const WAIVER_CLASSES = Object.freeze({
  */
 export const WAIVER_BASELINE = Object.freeze([
   'gap:fake-timers-case',
+  // Package X3b-2b: the quiet run is a Node rule (async_hooks), which only the server recordings (`--sources=server`,
+  // Vitest on Electron's Node) reach; the default sources are recorded on Bun or delivered in driver groups.
+  'place:quiet',
 ]);
 
 /**

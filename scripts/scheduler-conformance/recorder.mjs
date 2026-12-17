@@ -63,7 +63,7 @@
 // recorded) and Date is left alone.
 //
 // Where inputs arrived. Every input that arrives on its own is written with
-// its `place` ("the rest rule" below: rest, drain, during, group, return,
+// its `place` ("the rest rule" below: rest, drain, quiet, during, group, return,
 // with, settle, chain, or busy when the recorder cannot show where it
 // arrived), a promise
 // a port returned with `settled` when it was already settled, a timer.set
@@ -83,7 +83,7 @@
 // without it nothing is written), DEVRYAN_CONFORMANCE_BASE (recorded paths
 // are relative to it; default the repository), DEVRYAN_SCHEDULER_CONFORMANCE_TARGET
 // (the target spec; default target.json beside this file).
-import { AsyncLocalStorage } from 'node:async_hooks';
+import { AsyncLocalStorage, createHook } from 'node:async_hooks';
 import { createHash } from 'node:crypto';
 import { createRequire, register, syncBuiltinESMExports } from 'node:module';
 import { closeSync, mkdirSync, openSync, readFileSync, realpathSync, writeFileSync, writeSync } from 'node:fs';
@@ -364,6 +364,18 @@ const output = (inst, kind, fields) => event(inst, 'out', kind, fields);
 //   full, does not end with the frames that were below the witness (it is not
 //   inside that drain: the drain had ended). `since` is the `at` of the
 //   case's latest event, the event right before it.
+// - `quiet` with `since: <at>` (package X3b-2b, Node only): the case's schedulers
+//   were idle when it arrived. A case is idle after its first construction, at an
+//   input placed `rest`, `drain` or `quiet`, and it stays idle through every run
+//   that arrived while it was and queued no job: a construction, or a member call
+//   that returned at once (no promise, no thenable), whose synchronous run made
+//   no promise still pending when it returned and no other asynchronous resource
+//   ("the quiet run" below). A scheduler's job is queued only by its own jobs or
+//   by an input, so with none queued and nothing written since (no promise of
+//   the case's schedulers changed state, as for `rest`), the next input finds it
+//   idle, whatever microtasks of the test's ran between: the server's own await
+//   chains between its scheduler calls. `since` is the case's latest event, the
+//   event right before it; the replay delivers it as `rest`, at quiescence.
 // - `busy`: nothing above shows it; the scheduler may have had work queued when
 //   it arrived. Doubt is `busy`, never the reverse.
 let activity = 0; // events written, step markers left out (a case's `lastActivity` is this count at its latest event)
@@ -492,7 +504,9 @@ function markRest() {
 function scheduleProbe() {
   if (probePending || written) return;
   probePending = true;
+  ownQueue += 1; // the quiet run (X3b-2b) does not count the recorder's own probe
   apply(realSetImmediate, globalThis, [() => { probePending = false; if (enteredFromEventLoop(false)) markRest(); }]);
+  ownQueue -= 1;
 }
 /** Every promise the case's schedulers may await (a port's pending answer, one met in a value that went in) has the state `statuses` holds for it (`except` aside). */
 const unchangedSince = (statuses, record, except) => {
@@ -549,6 +563,81 @@ function outsideDrain(base) {
   const tail = lines.slice(lines.length - base.length);
   return tail.some((line, index) => line !== base[index]);
 }
+// The quiet run (package X3b-2b), Node only: whether the synchronous run of a construction or a member call queued
+// the scheduler any job. Two things the recorder sees through async_hooks show it.
+// - While the run's own code runs (the scheduler's, and any port of the test's it called), no asynchronous resource is
+//   made but promises and microtasks: no process.nextTick, timer, immediate or other resource, whose callback could
+//   run after the marker below (a tick queued inside a microtask runs after the whole queue). The recorder's own probe
+//   is not counted.
+// - Every job the run queued (a promise reaction, a thenable's adoption, a queueMicrotask callback, whether on a promise
+//   the run made or on one the scheduler made earlier and the run resolved) was queued before the run returned, so it
+//   runs before a marker microtask the recorder queues at the return; and each runs in the async context it was queued
+//   in, which for the scheduler's code is its construction's (`deliver` runs it in `als.run(inst.store)`). A `before`
+//   hook, on from the return until that marker runs, sees each job that runs there with its context: when none of the
+//   case's schedulers' ran (a test job queued from a port the scheduler called counts as theirs), the run queued none,
+//   and since a scheduler's job is queued only by its own jobs or by an input, none was left behind it either.
+// A run is quiet once its marker has run (`watch.done`) with no such job seen (`!watch.ran`).
+let ownQueue = 0; // > 0 while the recorder queues work of its own (its probe), which no run counts
+let quietRun = null; // { other } of the run going on now, or null
+const quietHook = IS_BUN ? null : createHook({
+  init(id, type) {
+    if (quietRun !== null && ownQueue === 0 && type !== 'PROMISE' && type !== 'Microtask') quietRun.other ??= type;
+  },
+});
+/** Runs a construction's or member's code; returns `[result, plain]`, plain when it made no resource but promises and microtasks (never on Bun, nor nested). */
+function quietly(run) {
+  if (quietHook === null || quietRun !== null) {
+    if (quietRun !== null) quietRun.other ??= 'nested-run';
+    return [run(), false];
+  }
+  const state = { other: null };
+  quietRun = state;
+  quietHook.enable();
+  let result;
+  try {
+    result = run();
+  } finally {
+    quietHook.disable();
+    quietRun = null;
+  }
+  return [result, state.other === null];
+}
+const jobWatches = new RealSet(); // the open watches: from a quiet run's return until its marker runs
+const jobHook = IS_BUN ? null : createHook({
+  before() {
+    if (jobWatches.size === 0) return;
+    const owner = als.getStore()?.inst?.case;
+    if (owner === undefined) return;
+    for (const watch of jobWatches) if (watch.record === owner) watch.ran = true;
+  },
+});
+/** Right after a run returned: watches the jobs that run before a marker queued now (see above). */
+function watchJobs(record) {
+  const watch = { record, ran: false, done: false };
+  jobWatches.add(watch);
+  if (jobWatches.size === 1) jobHook.enable();
+  apply(realQueueMicrotask, globalThis, [() => {
+    watch.done = true;
+    jobWatches.delete(watch);
+    if (jobWatches.size === 0) jobHook.disable();
+  }]);
+  return watch;
+}
+/** Every run since the case was last at an idle point has been watched to its marker and queued no job of its schedulers. */
+const quietSettled = (quiet) => quiet.watches.every((watch) => watch.done && !watch.ran);
+/** The case's idle state after a quiet run that arrived with `entry`: a new chain of runs at a placed idle point, else the one it continued. */
+const quietAfter = (record, entry) => ({ activity, statuses: watchedStatuses(record), watches: [...(entry.place === 'rest' || entry.place === 'drain' || entry.place === 'quiet' || record.quiet == null ? [] : record.quiet.watches), watchJobs(record)] });
+const thenable = (value) => value !== null && (typeof value === 'object' || typeof value === 'function') && typeof value.then === 'function';
+/** Whether an input whose event is `entry` arrived with its case's schedulers idle: at a rest point, or still quiet. */
+const idleAtArrival = (record, entry) => entry !== null && (entry.place === 'rest' || entry.place === 'drain' || entry.place === 'quiet'
+  || (record.quiet != null && record.quiet.activity === activity - 1 && entry.during === undefined && unchangedSince(record.quiet.statuses, record, null)));
+/** The state now of every promise a case's schedulers may await (a port's pending answer, one met in a value that went in). */
+function watchedStatuses(record) {
+  const statuses = new RealMap();
+  for (const watched of [outstanding, watchedIn]) for (const [promise, owner] of watched) if (owner === record) statuses.set(promise, peekStatus(promise));
+  return statuses;
+}
+
 // The caller's flow: a stamp per call of a member (or handed function, timer, construction), entered on its return.
 const callerAls = new AsyncLocalStorage();
 let lastSettle = null; // { case, call, activity, chain } of a settlement whose window is open (between its opener and closer microtasks)
@@ -588,6 +677,8 @@ function placeOf(inst, kind, fields, during, except) {
   if (!inst.case.ownMacrotask && (inst.case.lastActivity ?? 0) <= restPoint.activity && unchangedSinceRest(inst.case, except)) return { place: 'rest' };
   if (drainRest !== null && !inst.case.ownMacrotask && inst.case.at >= 1 && (inst.case.lastActivity ?? 0) <= drainRest.activity
     && unchangedSince(drainRest.statuses, inst.case, except) && outsideDrain(drainRest.base)) return { place: 'drain', since: inst.case.at };
+  const quiet = inst.case.quiet;
+  if (quiet && quietSettled(quiet) && !inst.case.ownMacrotask && inst.case.lastActivity === quiet.activity && unchangedSince(quiet.statuses, inst.case, except)) return { place: 'quiet', since: inst.case.at };
   return { place: 'busy' };
 }
 /**
@@ -1392,11 +1483,17 @@ function construct(real, thisArg, args) {
   // Without a persistence the scheduler would keep its own in-memory one; the recorder supplies the same one as a port, so every save crosses.
   if (TARGET.defaultPersistence) supplied.set('persistence', portObject(inst, 'persistence', defaultPersistence()));
   const handed = [optionsPort(inst, options, timers, supplied), ...args.slice(1)];
+  // The quiet run (X3b-2b): the case is idle when its first input is this construction, or as for a member call.
+  const first = record.lastActivity === undefined;
   // The options as the scheduler gets them at construction: functions by name, objects with functions as ports, data inline.
-  input(inst, 'call', { call: 0, member: TARGET.export, args: slot(inst, [optionsView(inst, options), ...args.slice(1)], 'in') });
+  const arrived = input(inst, 'call', { call: 0, member: TARGET.export, args: slot(inst, [optionsView(inst, options), ...args.slice(1)], 'in') });
+  const idle = arrived !== null && (first || idleAtArrival(record, arrived));
   // The construction returns the scheduler's members as inputs; its own return value is that proxy (a port, by name).
+  let quiet = false;
   try {
-    return deliver(inst, 0, () => apply(real, thisArg, handed), null, (scheduler) => members(inst, scheduler));
+    const built = deliver(inst, 0, () => { const [scheduler, queuedNone] = quietly(() => apply(real, thisArg, handed)); quiet = queuedNone; return scheduler; }, null, (scheduler) => members(inst, scheduler));
+    record.quiet = idle && quiet && !record.ownMacrotask ? quietAfter(record, arrived) : null;
+    return built;
   } finally {
     noteReturn(inst, 0);
   }
@@ -1510,9 +1607,16 @@ function members(inst, scheduler) {
         const member = function (...args) {
           const call = (inst.calls += 1);
           const handed = handFromTest(inst, key, call, args);
-          input(inst, 'call', { call, member: key, args: slot(inst, handed, 'in') });
+          // Whether the case's schedulers were idle when it arrived (the quiet construction, X3b-2b): placed at a rest
+          // point, or nothing written since the case was last known idle.
+          const arrived = input(inst, 'call', { call, member: key, args: slot(inst, handed, 'in') });
+          const idle = idleAtArrival(inst.case, arrived);
+          let quiet = false;
           try {
-            return deliver(inst, call, () => apply(value, object, handed), key);
+            const result = deliver(inst, call, () => { const [answer, queuedNone] = quietly(() => apply(value, object, handed)); quiet = queuedNone; return answer; }, key);
+            // A member that returned at once (no promise) and queued no job leaves idle schedulers idle.
+            inst.case.quiet = idle && quiet && !isPromise(result) && !thenable(result) && !inst.case.ownMacrotask ? quietAfter(inst.case, arrived) : null;
+            return result;
           } finally {
             noteReturn(inst, call);
           }

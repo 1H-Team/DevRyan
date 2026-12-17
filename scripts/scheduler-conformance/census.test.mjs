@@ -45,6 +45,7 @@ const realSurface = async () => (realSurfaceMemo ??= await census.productSurface
  * O0i: four toy cases (a drain's end, a port's continuation, a split continuation, a test timer's jobs) add four
  * cases, more submits, echoes, settleAfters, starts, saves and publications, and `place:drain` is an item; the echo
  * queued before an abort and the one in another job of the placement case are `chain` now (judged as before).
+ * X3b-2b: `place:quiet` is an item, never shown here: the toy is recorded on Bun, and the quiet run is Node's.
  */
 const TOY_FINGERPRINT = [
   'member:abortPort=1/1/0/0/0', 'member:arm=0/0/0/0/0', 'member:authorize=1/1/0/0/0', 'member:copy=2/2/0/0/0', 'member:echo=18/13/0/5/0',
@@ -62,7 +63,7 @@ const TOY_FINGERPRINT = [
   'input:in read=42/42/0/0/0', 'input:in clock=13/13/0/0/0', 'input:in draw=12/12/0/0/0', 'input:in env=11/11/0/0/0',
   'input:in step=0/0/0/0/0', 'input:out port=14/14/0/0/0', 'input:out abort=1/1/0/0/0', 'input:out timer.set=8/7/0/1/0',
   'input:out timer.clear=2/2/0/0/0', 'input:out return=42/42/0/0/0', 'input:out throw=1/1/0/0/0', 'input:out settle=26/17/0/9/0',
-  'place:rest=42/42/0/0/0', 'place:drain=1/1/0/0/0', 'place:during=11/11/0/0/0', 'place:group=0/0/0/0/0', 'place:return=13/13/0/0/0',
+  'place:rest=42/42/0/0/0', 'place:drain=1/1/0/0/0', 'place:quiet=0/0/0/0/0', 'place:during=11/11/0/0/0', 'place:group=0/0/0/0/0', 'place:return=13/13/0/0/0',
   'place:with=28/28/0/0/0', 'place:settle=8/6/0/2/0', 'place:chain=12/10/0/2/0',
 ];
 

@@ -256,7 +256,7 @@ export const REPLAYER_PLANTS = Object.freeze([
     purpose: 'a port\'s already-settled promise settled at quiescence instead of at the port\'s return (two schedulers initializing at once then run one after the other)',
     file: 'replay.mjs', edits: [
       { anchor: '      if (want.settled && settled !== undefined && this.expected[settled].outcome === want.settled) {', with: '      if (false) {' },
-      { anchor: "        if (want.place !== 'rest' && want.place !== 'drain') {", with: "        if (want.place !== 'rest' && want.place !== 'drain' && want.place !== 'return') {" },
+      { anchor: "        if (want.place !== 'rest' && want.place !== 'drain' && want.place !== 'quiet') {", with: "        if (want.place !== 'rest' && want.place !== 'drain' && want.place !== 'quiet' && want.place !== 'return') {" },
     ],
   },
   {

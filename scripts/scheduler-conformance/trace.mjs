@@ -68,7 +68,11 @@
 // can show it arrived (recorder.mjs, "the rest rule"): rest (the scheduler had
 // come to rest), drain with `since: <at>` (the scheduler had come to rest at the
 // end of a drain of the microtask queue the test's own code ran, after event
-// `since` of the case, which is the event right before it; package O0i), during
+// `since` of the case, which is the event right before it; package O0i), quiet
+// with `since: <at>` (package X3b-2b, Node only: the case's schedulers were idle,
+// since every run after its last idle point, a construction or a synchronous
+// member call, queued no job, which async_hooks showed the recorder; `since` is
+// the event right before it, and `quietChain` checks the runs), during
 // (a port call was on the stack), group (a step marker's
 // group), return (the settlement of a promise already settled when its port
 // returned), with and `after: <call>` (in the same synchronous run as that
@@ -554,7 +558,7 @@ export function identifierOrder(containers) {
   return result;
 }
 
-export const PLACES = Object.freeze(['rest', 'drain', 'during', 'group', 'return', 'with', 'settle', 'chain', 'busy']);
+export const PLACES = Object.freeze(['rest', 'drain', 'quiet', 'during', 'group', 'return', 'with', 'settle', 'chain', 'busy']);
 /** The anchors of a `chain` mark (none: a settlement's continuation; `return`: a call's return; `port`: a port call). */
 export const CHAIN_ANCHORS = Object.freeze(['return', 'port']);
 /**
@@ -569,13 +573,37 @@ export const isArrivedEvent = (event) => event.dir === 'in' && (ARRIVED_KINDS.ha
 export const caseEvents = (record) => record.constructions.flatMap((construction) => construction.events.map((event) => ({ ...event, c: construction.n }))).sort((a, b) => a.at - b.at);
 
 /**
+ * What a `quiet` mark (package X3b-2b) needs the recording to show: right before the input, a run of member calls
+ * (constructions included), each a call through its own return with no promise returned, with nothing between them,
+ * back to one that arrived with its case idle: the case's first event, or one placed at a rest point (`rest`, `drain`)
+ * or `quiet` itself. What the recording cannot show, that each of those runs queued no job, is the recorder's claim.
+ */
+export function quietChain(list, index) {
+  let at = index;
+  for (;;) {
+    const end = list[at - 1];
+    if (!end || end.dir !== 'out' || end.kind !== 'return' || end.promise === true || !Number.isSafeInteger(end.call)) return false;
+    let start = at - 2;
+    while (start >= 0 && !(list[start].dir === 'in' && list[start].kind === 'call' && list[start].call === end.call && list[start].c === end.c)) start -= 1;
+    if (start < 0) return false;
+    // Inside the run: only what the call itself read, drew, was answered or handed out, never another input or settlement.
+    for (const event of list.slice(start + 1, at - 1)) if (isArrivedEvent(event) || event.kind === 'return' || event.kind === 'throw' || event.kind === 'settle') return false;
+    const call = list[start];
+    if (start === 0 || call.place === 'rest' || call.place === 'drain' || call.place === 'quiet') return true;
+    at = start;
+  }
+}
+
+/**
  * Where the comparison of a recorded case ends, read from the recording alone
  * (never from a replay): the index, in `at` order, of its first arrived input
  * whose place does not fix where it arrived (`busy`, or a mark the recording
  * does not back: `during` with no port, `return` whose port's promise answer
  * is not marked settled that way, `with` or `settle` that does not follow
  * that call's return or settlement, `drain` whose `since` is not the event
- * right before it, `chain` whose call has no settlement (or return, for
+ * right before it, `quiet` whose `since` is not the event right before it or
+ * that no run of synchronous calls back to an idle point precedes
+ * (`quietChain`), `chain` whose call has no settlement (or return, for
  * `anchor: 'return'`; or whose port has not answered, for `anchor: 'port'`)
  * before it, whose generation is out of range (a settlement's own at 0, an
  * answer's in a port's continuation at 2), or whose continuation another input
@@ -608,6 +636,7 @@ export function casePlacement(record, list = caseEvents(record)) {
     const least = event.anchor === 'port' ? (event.kind === 'answer' ? 2 : 1) : (event.kind === 'answer' || event.anchor === 'return' ? 1 : 0);
     const placed = (event.place === 'rest' && event.during === undefined)
       || (event.place === 'drain' && event.during === undefined && Number.isSafeInteger(event.since) && event.since >= 1 && before?.at === event.since)
+      || (event.place === 'quiet' && event.during === undefined && Number.isSafeInteger(event.since) && before?.at === event.since && quietChain(list, index))
       || (event.place === 'during' && event.during !== undefined && event.kind !== 'answer')
       || (event.place === 'group' && event.during === undefined)
       || (event.place === 'return' && event.kind === 'answer' && answers.get(`${event.c}:${event.port}`)?.settled === event.outcome)

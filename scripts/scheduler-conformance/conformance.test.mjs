@@ -14,6 +14,7 @@ import { after, test } from 'node:test';
 import { MANAGED_TASK_ID_PREFIX, MANAGED_WAVE_ID_PREFIX } from '../../packages/orchestration-runtime/codec-primitives.js';
 import { CORPUS_CHECKS, findings, runToyChecks, TOY_CHECKS } from './checks.mjs';
 import { buildMutant, MUTANTS, TOOL_CHECKS } from './mutants.mjs';
+import { runNodeTests } from './node-tests.mjs';
 import { judgeOutput, parityExit, schedulerParity } from './parity.mjs';
 import { createScratch, HARNESS_DIR, judgeRecording, PACKAGE_DIR, recordFiles, REPOSITORY_ROOT } from './record.mjs';
 import { checkProvenance, EXIT, hiddenInputLines, importClosure, loadTarget, readContainer } from './trace.mjs';
@@ -26,6 +27,8 @@ const CORPORA = Object.freeze({
   toy: { files: [toyFile('toy-scheduler.toy.mjs')], env: { DEVRYAN_SCHEDULER_CONFORMANCE_TARGET: TOY_TARGET } },
   fixtures: { files: [toyFile('toy-fixtures.toy.mjs'), toyFile('toy-empty.toy.mjs')], env: { DEVRYAN_SCHEDULER_CONFORMANCE_TARGET: TOY_TARGET } },
   refused: { files: [toyFile('toy-refused.toy.mjs')], env: { DEVRYAN_SCHEDULER_CONFORMANCE_TARGET: path.join(TOY_DIR, 'target-refused.json') } },
+  // The quiet run (package X3b-2b) is Node's: async_hooks shows the asynchronous resources a run made.
+  quiet: { files: [toyFile('toy-quiet.node.toy.mjs')], env: { DEVRYAN_SCHEDULER_CONFORMANCE_TARGET: TOY_TARGET }, runner: runNodeTests },
 });
 const PLANTED_AT_ONCE = 10;
 
@@ -40,6 +43,7 @@ const record = (corpus, options) => recordFiles({ ...CORPORA[corpus], cwd: REPOS
 const toy = record('toy', { runs: 2, workDir: workDir('toy') });
 const fixtures = record('fixtures', { runs: 2, workDir: workDir('fixtures') });
 const refused = record('refused', { runs: 1, workDir: workDir('refused') });
+const quiet = record('quiet', { runs: 2, workDir: workDir('quiet') });
 const parity = schedulerParity({ files: ['./scheduler.admission.test.js'], cwd: PACKAGE_DIR, workDir: workDir('parity'), parallel: 1 });
 /** Runs `jobs` (functions returning promises) at most `limit` at a time, results in order. */
 async function pool(jobs, limit) {
@@ -60,7 +64,7 @@ const planted = pool(MUTANTS.map((mutant) => async () => {
   return { mutant, copy, recordings };
 }), PLANTED_AT_ONCE);
 // A rejection is reported by the test that awaits it, not as an unhandled one first.
-for (const pending of [toy, fixtures, refused, parity, planted]) pending.catch(() => {});
+for (const pending of [toy, fixtures, refused, quiet, parity, planted]) pending.catch(() => {});
 
 guarded('codec vectors: ManagedOrchestrationError and DOMException keep name, message and code, in Node and in Bun', () => {
   assert.deepEqual(checkVectors(), []);
@@ -124,6 +128,17 @@ guarded('refused: hidden reads at an unnamed line, in tail position and in liste
   const judged = judgeRecording(result);
   assert.equal(judged.code, EXIT.fail);
   assert.deepEqual(judged.differences.map((entry) => entry.detail.replace(/^.*:\d+ /, '')), ['spins on Date.now() waiting for time to pass #1: passed without the recorder, failed with it; the recording is no reference']);
+});
+
+guarded('the quiet run\'s toy is recorded twice byte-equal and complete on Electron\'s Node, and its marks hold', async () => {
+  const result = await quiet;
+  const judged = judgeRecording(result);
+  assert.deepEqual({ differences: judged.differences, incomplete: judged.incomplete, unstable: judged.unstable }, { differences: [], incomplete: [], unstable: [] });
+  assert.equal(judged.code, EXIT.pass);
+  const [first, second] = result.recordings;
+  assert.equal(first.containers[0].text, second.containers[0].text);
+  assert.equal(typeof readContainer(first.containers[0].text).header.electron, 'string');
+  assert.equal(CORPUS_CHECKS['quiet-marks']({ quiet: first }), null);
 });
 
 guarded('parity output: the runner\'s own times are left out, a random identifier only when plain runs vary on it, any other line counts', () => {

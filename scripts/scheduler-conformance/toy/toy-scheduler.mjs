@@ -163,6 +163,11 @@ export const createManagedTaskScheduler = (options = {}) => {
       if (route === 'postMessage') { const channel = new MessageChannel(); channel.port1.onmessage = () => { channel.port1.close(); bump(); }; channel.port2.postMessage(0); }
       if (route === 'queueMicrotask') queueMicrotask(bump);
       if (route === 'nextTick') process.nextTick(bump);
+      // Work that changes the toy's state two microtasks later (the quiet run's toy, package X3b-2b): a promise
+      // reaction, a microtask, and a promise resolved with a thenable (its adoption is a job of its own).
+      if (route === 'then2') void Promise.resolve().then(() => undefined).then(bump);
+      if (route === 'microtask2') queueMicrotask(() => { queueMicrotask(bump); });
+      if (route === 'thenable2') void new Promise((resolve) => { resolve({ then(fulfil) { queueMicrotask(() => { bump(); fulfil(); }); } }); });
       return route;
     },
     ownWork() { return ownWork; },

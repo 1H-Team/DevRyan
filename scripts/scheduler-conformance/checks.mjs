@@ -573,7 +573,7 @@ const REFUSED_ERRORS = Object.freeze([
 // The recorder digest covers exactly these files (docs/TESTING.md, Containers): its own two and the shared codec and container.
 const DIGEST_FILES = Object.freeze(['scheduler-conformance/recorder.mjs', 'scheduler-conformance/trace.mjs', 'client-conformance/codec.mjs', 'client-conformance/container.mjs', 'scheduler-conformance/runtime.mjs', 'scheduler-conformance/recorder-hooks.mjs']);
 // The corpus each corpus check reads, when it is not the check's own name.
-export const CORPUS_OF = Object.freeze({ 'recorder-digest': 'toy', 'event-counts': 'toy' });
+export const CORPUS_OF = Object.freeze({ 'recorder-digest': 'toy', 'event-counts': 'toy', 'quiet-marks': 'quiet' });
 
 /** Checks of the fixture recordings, each over the first recording of its corpus (`{ junit, incomplete, ... }`). */
 export const CORPUS_CHECKS = Object.freeze({
@@ -590,6 +590,34 @@ export const CORPUS_CHECKS = Object.freeze({
   'event-counts': ({ toy }) => {
     const wrong = toy.raws.flatMap((raw) => raw.cases.filter((entry) => entry.events !== entry.constructions.reduce((sum, construction) => sum + construction.events.length, 0)).map((entry) => `${raw.file} ${entry.kind} ${entry.ordinal ?? entry.hooks}: says ${entry.events}`));
     return wrong.length ? `case counts that are not what the case holds: ${wrong.slice(0, 3).join('; ')}` : null;
+  },
+  /**
+   * The quiet run (package X3b-2b), toy-quiet.node.toy.mjs on Electron's Node: the probe after microtasks alone is
+   * `quiet` only when every run since the case was idle queued no job, and `busy` after a run that queued a promise
+   * reaction, a microtask, a thenable's adoption or a tick, or after a call that arrived while such work was queued; a
+   * `quiet` mark names the event right before it, and casePlacement compares each case through its probe exactly when
+   * the probe is placed.
+   */
+  'quiet-marks': ({ quiet }) => {
+    const want = {
+      'quiet: the first call after the construction, microtasks later': ['call:createManagedTaskScheduler=rest', 'call:ownWork=quiet'],
+      'quiet: synchronous calls that queued nothing keep the case idle': ['call:createManagedTaskScheduler=rest', 'call:echo=quiet', 'call:echo=with@1', 'call:ownWork=quiet'],
+      ...Object.fromEntries(['then2', 'microtask2', 'thenable2', 'nextTick'].map((route) => [`busy: a call that queued work through ${route}`, ['call:createManagedTaskScheduler=rest', 'call:queueOwn=quiet', 'call:ownWork=busy']])),
+      'busy: a quiet call that arrived while work was queued does not make the case idle': ['call:createManagedTaskScheduler=rest', 'call:queueOwn=quiet', 'call:echo=with@1', 'call:ownWork=busy'],
+    };
+    const cases = allCases(quiet.containers);
+    if (cases.length !== Object.keys(want).length) return `${cases.length} cases, want ${Object.keys(want).length}`;
+    for (const [name, marks] of Object.entries(want)) {
+      const record = byName(cases, name);
+      const list = caseEvents(record);
+      const found = list.filter(arrived).map(placeOf);
+      if (JSON.stringify(found) !== JSON.stringify(marks)) return `${name}: marks ${found.join(' ')}, want ${marks.join(' ')}`;
+      for (const [index, event] of list.entries()) if (event.place === 'quiet' && list[index - 1]?.at !== event.since) return `${name}: a quiet mark at #${index + 1} names event ${event.since}, the event before it is ${list[index - 1]?.at}`;
+      const { busy } = casePlacement(record, list);
+      const firstBusy = list.find((event) => arrived(event) && event.place === 'busy') ?? null;
+      if (busy !== firstBusy) return `${name}: casePlacement stops at ${busy ? placeOf(busy) : 'nothing'}, the first busy input is ${firstBusy ? placeOf(firstBusy) : 'none'}`;
+    }
+    return null;
   },
   /** toy-fixtures and toy-empty: each fixture unrecordable with exactly its flag, and the empty file inconclusive. */
   fixtures: ({ fixtures }) => {

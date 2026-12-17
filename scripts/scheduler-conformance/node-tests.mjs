@@ -37,7 +37,9 @@ export function runNodeTests({ files, cwd, preload = [], env = {}, junitFile, ro
   for (const item of preload) args.push('--import', item);
   args.push('--test-reporter=junit', `--test-reporter-destination=${junitFile}`, file.startsWith('/') || file.startsWith('.') ? file : `./${file}`);
   return new Promise((resolve, reject) => {
-    const { GITHUB_ACTIONS: _hosted, ...inherited } = process.env;
+    // A node:test parent (a self-test that records the quiet toy) sets NODE_TEST_CONTEXT, which would make this
+    // child report to it instead of writing its junit file.
+    const { GITHUB_ACTIONS: _hosted, NODE_TEST_CONTEXT: _parentRunner, ...inherited } = process.env;
     const child = spawnTracked(process.execPath, args, { cwd, env: { ...inherited, TZ: 'UTC', LANG: 'C', LC_ALL: 'C', DEVRYAN_CONFORMANCE_BASE: root, ELECTRON_RUN_AS_NODE: '1', ...env }, stdio: ['ignore', 'pipe', 'pipe'] });
     let output = '';
     child.stdout.on('data', (chunk) => { output += chunk; });

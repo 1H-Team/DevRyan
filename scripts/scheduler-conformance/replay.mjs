@@ -1066,7 +1066,7 @@ class Host {
         if (!isArrived(want) || this.delivered.has(index)) {
           this.stop({ outcome: 'different', check: 'missing', detail: `the candidate is quiescent, and the recording has ${describe(want, want.c)} next`, expected: describe(want, want.c) });
         }
-        if (want.place !== 'rest' && want.place !== 'drain') {
+        if (want.place !== 'rest' && want.place !== 'drain' && want.place !== 'quiet') {
           // An input placed in a settlement's continuation, at a port's return, in a port call or a group is delivered there, by its mechanism.
           this.stop({ outcome: 'different', check: 'missing', detail: `the candidate is quiescent, and the recording has ${describe(want, want.c)} next, placed ${want.place}${want.place === 'settle' ? ` after call ${want.after}` : want.place === 'chain' ? ` at generation ${want.generation} after call ${want.after} of construction ${want.from}` : ''}: the candidate did not reach where it arrived`, expected: describe(want, want.c) });
         }
@@ -1509,7 +1509,7 @@ class ObserveHost extends Host {
         if (this.stopped) break;
         this.through = index - 1;
         if (this.delivered.has(index)) continue;
-        if (event.kind !== 'step' && event.place !== 'rest' && event.place !== 'drain') { this.delivered.add(index); this.skipped += 1; continue; }
+        if (event.kind !== 'step' && event.place !== 'rest' && event.place !== 'drain' && event.place !== 'quiet') { this.delivered.add(index); this.skipped += 1; continue; }
         this.deliverObserved(index);
       }
       if (!this.stopped) await this.drain();

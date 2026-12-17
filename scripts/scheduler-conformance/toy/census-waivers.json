@@ -11,6 +11,7 @@
     { "kind": "member", "name": "ownWork", "class": "shallow", "needs": "placed test", "reason": "its one compared answer comes with nothing between call and answer; its other call lies past a busy input" },
     { "kind": "port", "name": "persistence.putShard", "class": "unreached", "needs": "test", "reason": "the toy checks whether its persistence has it, and no toy test gives one" },
     { "kind": "input", "name": "in step", "class": "unreached", "needs": "none", "reason": "only the scripted driver writes input groups; the toy is recorded from its tests, never driven" },
-    { "kind": "place", "name": "group", "class": "unreached", "needs": "none", "reason": "only the scripted driver places an input in a group; the toy is recorded from its tests, never driven" }
+    { "kind": "place", "name": "group", "class": "unreached", "needs": "none", "reason": "only the scripted driver places an input in a group; the toy is recorded from its tests, never driven" },
+    { "kind": "place", "name": "quiet", "class": "unreached", "needs": "test", "reason": "the quiet run (X3b-2b) is Node's (async_hooks); this toy is recorded on Bun, where no run is quiet. Its own toy is toy-quiet.node.toy.mjs, checked by quiet-marks" }
   ]
 }

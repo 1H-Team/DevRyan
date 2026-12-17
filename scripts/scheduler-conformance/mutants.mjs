@@ -20,7 +20,7 @@ const tool = (name, check, file, replacements) => ({ name, kind: 'tool', check, 
 const ADVANCE = 'advance(inst.case, setAt + effectiveDelay(delay))';
 
 export const MUTANTS = Object.freeze([
-  { name: 'unchanged', kind: 'recorder', replacements: [], check: null, corpora: ['toy', 'fixtures', 'refused'] },
+  { name: 'unchanged', kind: 'recorder', replacements: [], check: null, corpora: ['toy', 'fixtures', 'refused', 'quiet'] },
   // The first build's.
   recorder('option-call-unrecorded', 'option-calls', [["    output(inst, 'port', fields);", "    if (name !== 'publishEvent') output(inst, 'port', fields);"]]),
   recorder('settlement-under-latest-call', 'settlement-call', [["output(inst, 'settle', { call, outcome: 'resolve'", "output(inst, 'settle', { call: inst.calls, outcome: 'resolve'"]]),
@@ -40,8 +40,8 @@ export const MUTANTS = Object.freeze([
   recorder('P02-member-copy-unwrapped', 'identity', [["      if (typeof value !== 'function' || typeof key !== 'string') return value;", "      if (typeof value !== 'function' || typeof key !== 'string' || key === 'copy') return value;"]]),
   recorder('P03-control-markAccepted-unwrapped', 'option-calls', [["      if (typeof value !== 'function' || typeof key !== 'string' || key === 'constructor') return value;", "      if (typeof value !== 'function' || typeof key !== 'string' || key === 'constructor' || key === 'markAccepted') return value;"]]),
   recorder('P04-resolve-under-previous-port', 'golden-events', [["settledAnswer(inst, port, result, 'resolve',", "settledAnswer(inst, Math.max(1, port - 1), result, 'resolve',"]]),
-  recorder('P05-call-after-its-return', 'golden-events', [["          input(inst, 'call', { call, member: key, args: slot(inst, handed, 'in') });\n          try {\n            return deliver(inst, call, () => apply(value, object, handed), key);",
-    "          const swapped = slot(inst, handed, 'in');\n          try {\n            let result; try { result = deliver(inst, call, () => apply(value, object, handed), key); } finally { input(inst, 'call', { call, member: key, args: swapped }); }\n            return result;"]]),
+  recorder('P05-call-after-its-return', 'golden-events', [["          const arrived = input(inst, 'call', { call, member: key, args: slot(inst, handed, 'in') });\n          const idle = idleAtArrival(inst.case, arrived);\n          let quiet = false;\n          try {\n            const result = deliver(",
+    "          const swapped = slot(inst, handed, 'in');\n          const arrived = null;\n          const idle = false;\n          let quiet = false;\n          try {\n            let result; try { result = deliver("], ["quiet = queuedNone; return answer; }, key);\n            // A member", "quiet = queuedNone; return answer; }, key); } finally { input(inst, 'call', { call, member: key, args: swapped }); }\n            // A member"]]),
   recorder('P06-undefined-reads-dropped', 'golden-events', [["        if (!isImplicitKey(key)) input(inst, 'read', { object: name, key: keyField(inst, key), value: slot(inst, value, 'in') });", "        if (!isImplicitKey(key) && value !== undefined) input(inst, 'read', { object: name, key: keyField(inst, key), value: slot(inst, value, 'in') });"]]),
   recorder('P07-option-draws-unrecorded', 'golden-events', [["      input(inst, 'draw', { site: key, source: 'option', value: slot(inst, result, 'in') });\n", '']]),
   recorder('P08-default-draws-unrecorded', 'served-values', [["      input(inst, 'draw', { site, source: 'default', value: slot(inst, value, 'in') });\n", '']]),
@@ -166,6 +166,10 @@ export const MUTANTS = Object.freeze([
   recorder('port-chain-generation-late', 'continuation-marks', [["  apply(realQueueMicrotask, globalThis, [() => { chainOpen(chain, 1); }]);\n  return chain;", "  apply(realQueueMicrotask, globalThis, [() => { chainOpen(chain, 2); }]);\n  return chain;"]]),
   recorder('port-chain-writes-unchecked', 'continuation-marks', [['  if (activity !== chain.startActivity || drain.ran) { chain.done = true; return; }', '  if (drain.ran) { chain.done = true; return; }']]),
   recorder('rest-window-unopened', 'continuation-marks', [['      return restWindow(() => apply(handler, this, args));', '      return apply(handler, this, args);']]),
+  // The quiet run's (package X3b-2b), judged on the Node toy (toy-quiet.node.toy.mjs).
+  recorder('quiet-jobs-unseen', 'quiet-marks', [['    for (const watch of jobWatches) if (watch.record === owner) watch.ran = true;', '    void owner;']], ['quiet']),
+  recorder('quiet-unsettled-accepted', 'quiet-marks', [['  if (quiet && quietSettled(quiet) && ', '  if (quiet && ']], ['quiet']),
+  recorder('quiet-resources-ignored', 'quiet-marks', [["    if (quietRun !== null && ownQueue === 0 && type !== 'PROMISE' && type !== 'Microtask') quietRun.other ??= type;", '    void type;']], ['quiet']),
 ]);
 
 /**
