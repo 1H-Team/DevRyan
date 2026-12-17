@@ -19,7 +19,7 @@ const until = async (done, message) => {
   }
 };
 
-/** `{ admission, port, isHeld(), state(), startWrite(method, target) -> { finish(), cut() }, cutWrite(method, target), stop() }`; `stopEdgeGates()` stops every one left. */
+/** `{ admission, dir, key, port, isHeld(), state(), startWrite(method, target) -> { finish(), cut() }, cutWrite(method, target), stop() }`; `stopEdgeGates()` stops every one left. */
 export async function startEdgeGate() {
   const checked = edgeEligibility(locateEdgeBinary());
   if (!checked.ok) throw new Error(`${checked.code}: run node scripts/ensure-edge-native.mjs`);
@@ -43,6 +43,7 @@ export async function startEdgeGate() {
   const gate = {
     admission,
     dir,
+    key,
     port: edge.port,
     isHeld: async () => (await state()).held,
     state,

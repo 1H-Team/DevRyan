@@ -99,8 +99,17 @@ export function createEdgeAdmission(edge, { connect = (socketPath) => net.create
       // The check belongs to this connection: a connection lost mid-check ends it as not idle.
       const checking = await current();
       if (!await checking.call('beginIdleCheck')) return false;
-      let idle = false;
-      try { idle = Boolean(await isIdle()); } finally { await checking.call('endIdleCheck', idle).then((held) => { idle = idle && held === true; }, () => { idle = false; }); }
+      let idle = false, lost = null;
+      try { idle = Boolean(await isIdle()); } finally {
+        await checking.call('endIdleCheck', idle).then((held) => { idle = idle && held === true; }, (error) => { idle = false; lost = error; });
+      }
+      if (lost) {
+        // The edge may have reserved before the reply was lost: release a
+        // reservation, if one was made (releaseIdle releases nothing else).
+        // If that fails too the gate's state is unknown: fail, never return
+        // false, so the caller does not wait on a gate that may hold for good.
+        await call('releaseIdle').catch(() => { throw lost; });
+      }
       return idle;
     },
     state: async () => call('state'),

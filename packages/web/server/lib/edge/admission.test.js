@@ -29,6 +29,57 @@ test('an idle check that throws ends as not idle, and the gate stays open', asyn
   expect(await gate.state()).toMatchObject({ uncertainWrite: true, held: false });
 });
 
+/** A connection to the gate whose reply to `endIdleCheck` is lost: it ends when that reply arrives (the edge has acted). */
+const losingEndIdleCheckReply = (socketPath) => {
+  const socket = net.createConnection(socketPath);
+  const write = socket.write.bind(socket);
+  let endId = null;
+  socket.write = (line, ...rest) => {
+    const call = JSON.parse(line);
+    if (call.op === 'endIdleCheck') endId = call.id;
+    return write(line, ...rest);
+  };
+  const emit = socket.emit.bind(socket);
+  socket.emit = (event, ...args) => {
+    if (event === 'data' && endId !== null && String(args[0]).includes(`"id":${endId},`)) {
+      socket.destroy();
+      return true;
+    }
+    return emit(event, ...args);
+  };
+  return socket;
+};
+
+test('S4: a lost endIdleCheck reply releases the reservation the edge made, and the gate can be reserved again', async () => {
+  const gate = await startEdgeGate();
+  const admission = createEdgeAdmission({ dir: gate.dir, key: gate.key }, { connect: losingEndIdleCheckReply });
+  try {
+    expect(await admission.reserveIdle(async () => true)).toBe(false);
+    // The edge reserved before the reply was lost; the client released it.
+    expect(await gate.state()).toMatchObject({ held: false, idleReservation: false, checkingIdle: false });
+    expect(await gate.admission.reserveIdle(async () => true)).toBe(true);
+    await gate.admission.releaseIdle();
+  } finally { await admission.dispose(); }
+});
+
+test('S4: when the release fails too, reserveIdle fails instead of returning false', async () => {
+  const gate = await startEdgeGate();
+  let connections = 0;
+  const admission = createEdgeAdmission({ dir: gate.dir, key: gate.key }, {
+    connect: (socketPath) => {
+      connections += 1;
+      if (connections === 1) return losingEndIdleCheckReply(socketPath);
+      return net.createConnection(path.join(gate.dir, 'missing.sock'));
+    },
+  });
+  try {
+    await expect(admission.reserveIdle(async () => true)).rejects.toMatchObject({ code: 'edge_gate_unavailable', status: 503 });
+  } finally {
+    await admission.dispose();
+    await gate.admission.releaseIdle();
+  }
+});
+
 test('a closed gate answers the server routes but forwards health and the lifecycle', async () => {
   const gate = await startEdgeGate();
   await gate.admission.close();
