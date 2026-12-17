@@ -30,10 +30,12 @@
 //! a cancel or credit names the sender's. Anything else from the peer ends the
 //! channel (`shell_protocol`). When the channel ends, for any reason, every
 //! pending call and stream ends with an error at once: no call waits on a
-//! peer that is gone. A failed write does not end it by itself: it refuses
-//! every later write at once, but what the peer sent before it went away is
-//! still read and delivered in order, and the channel ends when the reader
-//! reaches the end of it (a call with a deadline still ends at its deadline).
+//! peer that is gone. A failed write does not end it by itself: it shuts the
+//! write side only and, from then on, every write is refused with its reason
+//! without touching the socket (no write starts after a failed one), but what
+//! the peer sent is still read and delivered in order, and the channel ends
+//! when the reader reaches the end of it (a call with a deadline still ends at
+//! its deadline).
 //!
 //! The owner rule: until a row's owner moves into the edge (X4d), the server
 //! keeps calling Electron's callbacks in-process and Electron keeps calling
@@ -416,16 +418,20 @@ impl Channel {
     /// not end the channel: the pending calls and streams end only when the
     /// reader has delivered everything the peer sent before it went away, so
     /// the error never overtakes an answer or item already on its way.
+    ///
+    /// The failure is recorded and the write side shut down before the
+    /// writer's lock is released, so no write starts after a failed one (none
+    /// can append to a half-written line): every writer that takes the lock
+    /// afterwards, including one already waiting on it, is refused with the
+    /// first failure's reason without touching the socket.
     fn send(&self, value: &Value) -> Result<(), ShellError> {
-        let result = {
-            let mut writer = self.writer.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
-            let failed = self.state.lock().unwrap_or_else(std::sync::PoisonError::into_inner).write_failed.clone();
-            if let Some(failed) = failed {
-                return Err(failed);
-            }
-            write_value(&mut writer, value)
-        };
-        result.map_err(|error| {
+        let mut writer = self.writer.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+        // Lock order: the writer's, then the state's (nothing takes them the other way round).
+        let failed = self.state.lock().unwrap_or_else(std::sync::PoisonError::into_inner).write_failed.clone();
+        if let Some(failed) = failed {
+            return Err(failed);
+        }
+        write_value(&mut writer, value).map_err(|error| {
             let reason = ShellError::new("shell_peer_gone", format!("the shell channel could not be written: {error}"));
             let reason = self
                 .state
@@ -434,8 +440,10 @@ impl Channel {
                 .write_failed
                 .get_or_insert(reason)
                 .clone();
-            // The peer reads no half message as more to come; the read side stays open.
-            let _ = self.shutdown.shutdown(std::net::Shutdown::Write);
+            // Write only, never Both or Read: on macOS SHUT_RD drops the unread
+            // receive buffer while the peer is connected, losing what it sent.
+            // The FIN tells the peer no more is coming, so it closes and the reader reaches its end.
+            let _ = writer.shutdown(std::net::Shutdown::Write);
             reason
         })
     }
@@ -826,5 +834,83 @@ mod tests {
     fn the_table_has_every_row_once() {
         assert_eq!(row_names().len(), ROWS.len());
         assert_eq!(ROWS.len(), 22);
+    }
+
+    const KEY: [u8; 32] = [0x42; 32];
+    const WAIT: Duration = Duration::from_secs(10);
+
+    /// A channel on a socket pair and the scripted shell end (its reader, its writer).
+    fn connected() -> (Arc<Channel>, BufReader<UnixStream>, UnixStream) {
+        let (edge, mut shell) = UnixStream::pair().unwrap();
+        let mut reader = BufReader::new(shell.try_clone().unwrap());
+        let mine = crypto::base64url(&[7u8; 32]);
+        write_value(&mut shell, &json!({ "shell": 1, "nonce": mine })).unwrap();
+        let handshake = thread::spawn(move || Channel::handshake(edge, &KEY, Owners::in_process(), WAIT).unwrap());
+        let hello = read_line(&mut reader, HANDSHAKE_LINE).unwrap().unwrap();
+        let theirs = hello["nonce"].as_str().unwrap().to_owned();
+        write_value(&mut shell, &json!({ "proof": proof(&KEY, "shell", &theirs, &mine) })).unwrap();
+        (handshake.join().unwrap(), reader, shell)
+    }
+
+    /// Makes one write fail while the shell is still connected: the shell
+    /// reads nothing, so a large message times out (a transient local error).
+    fn fail_a_write(channel: &Channel) -> ShellError {
+        channel.writer.lock().unwrap().set_write_timeout(Some(Duration::from_millis(200))).unwrap();
+        let error = channel
+            .notify("desktop.notification", json!({ "text": "x".repeat(4 * 1024 * 1024) }))
+            .unwrap_err();
+        assert_eq!(error.code, "shell_peer_gone");
+        error
+    }
+
+    /// The failed write shuts down only the write side: what the still
+    /// connected shell sends afterwards is read and delivered (Both or Read
+    /// would drop it), and the shell sees the end of the stream (no shutdown
+    /// would leave it waiting).
+    #[test]
+    fn a_failed_write_shuts_down_only_the_write_side() {
+        let (channel, mut reader, mut shell) = connected();
+        let answer = {
+            let channel = Arc::clone(&channel);
+            thread::spawn(move || channel.call("checkpoint", Value::Null, None))
+        };
+        let call = read_line(&mut reader, MAX_LINE).unwrap().unwrap();
+        assert_eq!(call["method"], json!("checkpoint"));
+        fail_a_write(&channel);
+        write_value(&mut shell, &json!({ "id": call["id"], "result": "answered" })).unwrap();
+        assert_eq!(answer.join().unwrap().unwrap(), json!("answered"));
+        assert!(channel.is_open(), "the reader goes on after a failed write");
+        reader.get_ref().set_read_timeout(Some(WAIT)).unwrap();
+        let mut rest = Vec::new();
+        std::io::Read::read_to_end(&mut reader, &mut rest).expect("the shell sees the edge's end of writing");
+        drop((reader, shell));
+        assert!(channel.wait_ended(WAIT));
+        assert_eq!(channel.ended().unwrap().code, "shell_peer_gone");
+    }
+
+    /// After a failed write every later write is refused at once with the
+    /// first failure's reason, without touching the socket: the writer is
+    /// swapped for a fresh socket here, and nothing reaches it.
+    #[test]
+    fn a_write_after_a_failed_one_is_refused_without_touching_the_socket() {
+        let (channel, _reader, _shell) = connected();
+        let first = fail_a_write(&channel);
+        let (fresh, witness) = UnixStream::pair().unwrap();
+        *channel.writer.lock().unwrap() = fresh;
+        let refused = channel.notify("desktop.notification", Value::Null).unwrap_err();
+        assert_eq!((refused.code.as_str(), refused.message.as_str()), (first.code.as_str(), first.message.as_str()));
+        let started = Instant::now();
+        let refused = channel.call("checkpoint", Value::Null, Some(WAIT)).unwrap_err();
+        assert_eq!(refused.code, "shell_peer_gone");
+        assert!(started.elapsed() < WAIT / 2, "refused at once, not at the deadline");
+        witness.set_nonblocking(true).unwrap();
+        let mut byte = [0u8; 1];
+        let read = std::io::Read::read(&mut &witness, &mut byte);
+        assert_eq!(
+            read.unwrap_err().kind(),
+            std::io::ErrorKind::WouldBlock,
+            "nothing was written after the failure"
+        );
+        channel.close();
     }
 }
