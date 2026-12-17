@@ -10,8 +10,9 @@ import { isDirectLocalRequest } from '../security/direct-local-request.js';
 import { edgeRequestSocket, validateEdgeOptions } from './child.js';
 import { spawnSync } from 'node:child_process';
 import path from 'node:path';
-import { EDGE_OWNER_FILE, createEdgeDirectory, removeEdgeDirectory, resolveEdgeListen, startBehindEdge, sweepStaleEdgeDirectories } from './held.js';
-import { tuneEdgeUpstream } from './native-edge.js';
+import { EDGE_OWNER_FILE, createEdgeDirectory, removeEdgeDirectory, resolveEdgeListen, spawnHeldEdge, startBehindEdge, sweepStaleEdgeDirectories } from './held.js';
+import { locateEdgeBinary, tuneEdgeUpstream } from './native-edge.js';
+import { SHELL_ROWS, SHELL_SOCKET } from './shell-channel.js';
 import { startServer } from './start-server.js';
 
 // A stand-in entry: listens the way both entries do behind the edge and records what each request's accessors read.
@@ -93,6 +94,57 @@ describe('startBehindEdge', () => {
     const entry = stubEntry();
     await expect(startBehindEdge(entry.start, { port: 0 }, { locate: () => '/nonexistent/devryan-edge' })).rejects.toMatchObject({ code: 'edge_native_missing' });
     await expect(startBehindEdge(entry.start, { port: 0, edge: {} })).rejects.toMatchObject({ code: 'edge_already_given' });
+    expect(entry.edge).toBeNull();
+  });
+
+  it('opens the shell channel with the real edge: both ends prove the key, every shell call row is refused in-process, a dead edge ends calls', async () => {
+    const entry = stubEntry();
+    const handle = await startBehindEdge(entry.start, { host: '127.0.0.1', port: 0 }, { shell: { handlers: {}, browserCdpDiscoveryToken: 'a'.repeat(64) } });
+    const channel = handle.shell;
+    const socket = path.join(entry.edge.dir, SHELL_SOCKET);
+    try {
+      expect(channel.connected()).toBe(true);
+      expect(fs.statSync(socket).isSocket()).toBe(true);
+      // Focus is pushed; the edge keeps it and answers what comes after it.
+      expect(channel.push('window.focused', true)).toBe(true);
+      channel.notify('browserLease.closed', { leaseId: 'l1', detail: { reason: 'window_closed' } });
+      for (const [name, row] of Object.entries(SHELL_ROWS)) {
+        if (row.kind !== 'call' || row.from !== 'shell') continue;
+        // No owner has moved: the server's handle still answers in-process, the edge refuses at once.
+        await expect(channel.call(name, {})).rejects.toMatchObject({ code: 'shell_owner_in_process' });
+      }
+      expect(await get('127.0.0.1', handle.getPort())).toEqual({ status: 200, body: 'ok' });
+    } catch (error) { await handle.stop(); throw error; }
+    // A dead edge: the channel ends and a call fails at once (the server stops, as without the channel).
+    process.kill(handle.edgePid, 'SIGKILL');
+    await waitFor(() => entry.stops === 1);
+    expect(channel.connected()).toBe(false);
+    await expect(channel.call('quitRisk.status')).rejects.toMatchObject({ code: expect.stringMatching(/^shell_(peer_gone|closed)$/) });
+    expect(fs.existsSync(socket)).toBe(false);
+    expect(fs.existsSync(entry.edge.dir)).toBe(false);
+  });
+
+  it('stops the shell channel with the edge on a clean stop', async () => {
+    const entry = stubEntry();
+    const handle = await startBehindEdge(entry.start, { host: '127.0.0.1', port: 0 }, { shell: {} });
+    const socket = path.join(entry.edge.dir, SHELL_SOCKET);
+    expect(handle.shell.connected()).toBe(true);
+    await handle.stop();
+    expect(handle.shell.connected()).toBe(false);
+    expect(alive(handle.edgePid)).toBe(false);
+    expect(fs.existsSync(socket)).toBe(false);
+    expect(fs.existsSync(entry.edge.dir)).toBe(false);
+  });
+
+  it('refuses the start when the shell channel cannot open or the token is not a string', async () => {
+    const entry = stubEntry();
+    await expect(startBehindEdge(entry.start, { host: '127.0.0.1', port: 0 }, { shell: { browserCdpDiscoveryToken: 7 } })).rejects.toMatchObject({ code: 'shell_token_invalid' });
+    // An edge with --shell and no listener at s.sock refuses to start.
+    const dir = createEdgeDirectory();
+    try {
+      await expect(spawnHeldEdge({ binary: locateEdgeBinary(), listen: '127.0.0.1:0', dir, key: Buffer.alloc(32, 1), shell: true }))
+        .rejects.toThrow(/the shell channel: shell_connect/);
+    } finally { removeEdgeDirectory(dir); }
     expect(entry.edge).toBeNull();
   });
 

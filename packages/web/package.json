@@ -17,6 +17,7 @@
     },
     "./server/lib/agent-browser/install.js": "./server/lib/agent-browser/install.js",
     "./server/lib/edge/held.js": "./server/lib/edge/held.js",
+    "./server/lib/edge/shell-channel.js": "./server/lib/edge/shell-channel.js",
     "./server/lib/edge/start-server.js": "./server/lib/edge/start-server.js",
     "./server/lib/opencode/login-shell-env-filter.js": "./server/lib/opencode/login-shell-env-filter.js",
     "./server/lib/opencode/path-utils.js": "./server/lib/opencode/path-utils.js",

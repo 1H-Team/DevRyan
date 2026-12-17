@@ -26,6 +26,11 @@
 // handle's `recordEdgeExited`, the diagnostic journal) and stops. If the
 // server's process dies, the edge's control pipe reaches its end and the edge
 // exits. The key is never in an environment, a file, a log or argv.
+// With `shell` (Electron), the shell channel (./shell-channel.js, design 35
+// §1.5) listens on `<dir>/s.sock` before the edge starts; the edge gets
+// `--shell`, connects and proves the key before it reports ready, and the
+// browser CDP discovery token rides on the key pipe. The handle carries the
+// channel as `shell`.
 import { execFileSync, spawn } from 'node:child_process';
 import { randomBytes } from 'node:crypto';
 import { lookup } from 'node:dns/promises';
@@ -34,6 +39,7 @@ import net from 'node:net';
 import os from 'node:os';
 import path from 'node:path';
 import { edgeEligibility, locateEdgeBinary, tuneEdgeUpstream } from './native-edge.js';
+import { SHELL_SOCKET, listenShellChannel } from './shell-channel.js';
 
 const DEFAULT_PORT = 3000;
 // macOS refuses Unix socket paths of 104 bytes or more.
@@ -67,7 +73,7 @@ const formatListen = (address, port) => (net.isIPv6(address) ? `[${address}]:${p
 // writes the same file when it creates one (serve --spawn).
 export const EDGE_OWNER_FILE = 'owner';
 const EDGE_DIRECTORY_NAME = /^dre-[0-9a-f]{8}$/;
-const EDGE_DIRECTORY_FILES = ['c.sock', 'k.sock', EDGE_OWNER_FILE];
+const EDGE_DIRECTORY_FILES = ['c.sock', 'k.sock', SHELL_SOCKET, EDGE_OWNER_FILE];
 // A process started within this much of the recorded time is the recorded one (ps reports whole seconds).
 const START_TOLERANCE_MS = 2000;
 
@@ -148,8 +154,8 @@ const exitOf = (child) => new Promise((resolve) => {
  * `{ child, port, listen, exited, go(), stop() }`. Rejects with the edge's
  * refusal (`EADDRINUSE` when the port is taken).
  */
-export async function spawnHeldEdge({ binary, listen, dir, key, env = process.env, spawnProcess = spawn }) {
-  const child = spawnProcess(binary, ['serve', '--listen', listen, '--hold', '--upstream-dir', dir, '--secrets-fd', '3'], {
+export async function spawnHeldEdge({ binary, listen, dir, key, shell = false, secrets = {}, env = process.env, spawnProcess = spawn }) {
+  const child = spawnProcess(binary, ['serve', '--listen', listen, '--hold', '--upstream-dir', dir, '--secrets-fd', '3', ...(shell ? ['--shell'] : [])], {
     stdio: ['pipe', 'pipe', 'pipe', 'pipe'], env, detached: true,
   });
   let stderr = '';
@@ -162,7 +168,7 @@ export async function spawnHeldEdge({ binary, listen, dir, key, env = process.en
   // A write after the edge has gone must not take the server down.
   child.stdin.on('error', () => {});
   child.stdio[3].on('error', () => {});
-  child.stdio[3].end(`${JSON.stringify({ key: key.toString('base64') })}\n`);
+  child.stdio[3].end(`${JSON.stringify({ ...secrets, key: key.toString('base64') })}\n`);
   const exited = exitOf(child);
   const line = await new Promise((resolve, reject) => {
     let buffered = '';
@@ -219,7 +225,7 @@ export async function spawnHeldEdge({ binary, listen, dir, key, env = process.en
  * also stops the edge.
  */
 export async function startBehindEdge(start, options = {}, { env = process.env, locate = locateEdgeBinary, eligibility = edgeEligibility,
-  spawnEdge = spawnHeldEdge, tune = tuneEdgeUpstream, log = console } = {}) {
+  spawnEdge = spawnHeldEdge, tune = tuneEdgeUpstream, log = console, shell = null } = {}) {
   if (options.edge) throw fail('edge_already_given', 'the server starts its own edge; options.edge is set by it');
   const checked = eligibility(locate());
   if (!checked.ok) throw fail(checked.code, `${checked.code}: devryan-edge is missing or not this build's (run node scripts/ensure-edge-native.mjs)`);
@@ -230,9 +236,19 @@ export async function startBehindEdge(start, options = {}, { env = process.env, 
   const dir = createEdgeDirectory();
   const key = randomBytes(32);
   let edge;
+  let channel = null;
   try {
-    edge = await spawnEdge({ binary: checked.binary, listen: formatListen(address, port), dir, key, env });
+    if (shell) {
+      if (typeof shell.browserCdpDiscoveryToken !== 'string' && shell.browserCdpDiscoveryToken != null) throw fail('shell_token_invalid', 'the browser CDP discovery token must be a string');
+      channel = await listenShellChannel({ dir, key, handlers: shell.handlers, notifications: shell.notifications, log });
+    }
+    edge = await spawnEdge({ binary: checked.binary, listen: formatListen(address, port), dir, key, env, shell: Boolean(channel),
+      secrets: channel && shell.browserCdpDiscoveryToken ? { browserCdpDiscoveryToken: shell.browserCdpDiscoveryToken } : {} });
+    // The edge proved the key before its ready line; this end may read that a moment later.
+    if (channel) await channel.waitForPeer();
   } catch (error) {
+    if (edge) await edge.stop();
+    await channel?.close();
     removeEdgeDirectory(dir);
     throw error;
   }
@@ -244,11 +260,12 @@ export async function startBehindEdge(start, options = {}, { env = process.env, 
   const server = { stop: null };
   const stopEdge = async () => {
     stopping = true;
-    try { await edge.stop(); } finally { removeEdgeDirectory(dir); }
+    try { await edge.stop(); } finally { await channel?.close(); removeEdgeDirectory(dir); }
   };
   void edge.exited.then(async ({ code, signal }) => {
     if (stopping) return;
     stopping = true;
+    await channel?.close();
     removeEdgeDirectory(dir);
     const detail = { code, signal };
     gone = detail;
@@ -275,5 +292,6 @@ export async function startBehindEdge(start, options = {}, { env = process.env, 
     try { return await serverStop(...args); } finally { await stopEdge(); }
   };
   handle.edgePid = edge.child.pid;
+  if (channel) handle.shell = channel;
   return handle;
 }
