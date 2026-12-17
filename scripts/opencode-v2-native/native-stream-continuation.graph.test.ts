@@ -138,7 +138,8 @@ const gates = createAdmissionGates({executionActivity:inner=>{nativeExecution=in
   if(FIXTURE.scenario==='denied-tool'){assert.equal(synthetics.length,1);assert.equal(steps.length,3);assert.equal(record.nativeStream.consumed,1);
    assert.equal((await runtime.executionOutcomes({directory,sessionID:session.id,calls:[{messageID:steps[0].data.assistantMessageID,callID:'denied_call'}]}))[0].outcome,'never_started');
    assert.equal(await fs.stat(path.join(directory,'must-never-write.txt')).then(()=>true,()=>false),false);}
-  if(FIXTURE.scenario==='silence'){assert.ok(transportFailures.some(row=>row.reason._tag==='Transport'&&row.reason.code==='Timeout'&&row.reason.operation==='read'));assert.ok(nativeRetryProposals.some(row=>row.retry===true&&row.outputStarted===true));
+  // 2.6 reports a stalled body as a `Timeout` with scope `chunk` (2.2.6: a `Transport` reason with code `Timeout`).
+  if(FIXTURE.scenario==='silence'){assert.ok(transportFailures.some(row=>row.reason._tag==='Timeout'&&row.reason.scope==='chunk'&&row.reason.operation==='read'));assert.ok(nativeRetryProposals.some(row=>row.retry===true&&row.outputStarted===true));
    // The chunk timeout wraps the HTTP middleware from outside; the typed stream error still reports it.
    // The host is the request's target (the fixture serves the OAuth route's URL locally).
    const failed=bodyTimings.filter(row=>row.event==='failed');assert.equal(failed.length,1);

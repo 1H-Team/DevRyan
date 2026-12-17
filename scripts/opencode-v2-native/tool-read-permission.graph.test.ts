@@ -27,7 +27,7 @@ test('native Tool.Called permission rescue binds the real running assistant and 
  import {LocationServiceMap} from '@opencode/core/location-service-map';
  import {Plugin} from '@opencode/core/plugin';
  import {makeGlobalNode} from '@opencode/util/effect/app-node';
- import {createLLMEventPublisher} from '@opencode/core/session/runner/publish-llm-event';
+ import {createStreamEventPublisher} from '@opencode/core/session/runner/publish-stream-event';
  const {OpenCode}=await import(${JSON.stringify(sdk)});
  const {createAdmissionGates}=await import(${JSON.stringify(host+'admission-gates.ts')});
  const {configurationOverrides}=await import(${JSON.stringify(host+'configuration.ts')});
@@ -54,7 +54,7 @@ test('native Tool.Called permission rescue binds the real running assistant and 
   const at=action=>action.pipe(Effect.provide(LocationServiceMap.Service.get({directory})),Effect.provideService(LocationServiceMap.Service,map));
   const tool=yield* at(Effect.gen(function*(){yield* (yield* Plugin.Service).awaitActivation;return (yield* (yield* Tool.Service).list()).find(tool=>tool.id==='read');}));assert.ok(tool);
   const messageID=SessionMessage.ID.create(),callID='call_native_rescue';
-  const publisher=createLLMEventPublisher(bus,{sessionID:session.id,agent:'build',model:{providerID:'opencode',id:'fixture'},providerMetadataKey:'fixture',started:Date.now(),assistantMessageID:messageID});
+  const publisher=createStreamEventPublisher(bus,{sessionID:session.id,agent:'build',model:{providerID:'opencode',id:'fixture'},metadataKey:'fixture',started:Date.now(),assistantMessageID:messageID});
   yield* publisher.publish({type:'tool-call',id:callID,name:'read',input:{path:target}});
   const actual=yield* store.message(messageID);assert.equal(actual.message.type,'assistant');assert.equal(actual.message.time.completed,undefined);
   assert.ok(actual.message.content.some(part=>part.type==='tool'&&part.id===callID&&part.name==='read'&&part.state.status==='running'));
@@ -69,12 +69,12 @@ test('native Tool.Called permission rescue binds the real running assistant and 
   yield* reject(execute(),'native_tool_hook_scope_invalid');
   // A second actual native call remains running when the assistant completes.
   const second=SessionMessage.ID.create(),running='call_after_assistant';
-  const ended=createLLMEventPublisher(bus,{sessionID:session.id,agent:'build',model:{providerID:'opencode',id:'fixture'},providerMetadataKey:'fixture',started:Date.now(),assistantMessageID:second});
+  const ended=createStreamEventPublisher(bus,{sessionID:session.id,agent:'build',model:{providerID:'opencode',id:'fixture'},metadataKey:'fixture',started:Date.now(),assistantMessageID:second});
   yield* ended.publish({type:'tool-call',id:running,name:'read',input:{path:target}});
   yield* ended.failAssistant({type:'aborted',message:'Actual native assistant interrupted'});yield* ended.publishStepFailure();
   assert.notEqual((yield* store.message(second)).message.time.completed,undefined);
   variant={messageID:second,id:running};yield* reject(execute(),'native_tool_hook_scope_invalid');variant={};
-  const liveID=SessionMessage.ID.create();const live=createLLMEventPublisher(bus,{sessionID:session.id,agent:'build',model:{providerID:'opencode',id:'fixture'},providerMetadataKey:'fixture',started:Date.now(),assistantMessageID:liveID});
+  const liveID=SessionMessage.ID.create();const live=createStreamEventPublisher(bus,{sessionID:session.id,agent:'build',model:{providerID:'opencode',id:'fixture'},metadataKey:'fixture',started:Date.now(),assistantMessageID:liveID});
   yield* live.publish({type:'tool-call',id:'call_reload',name:'read',input:{path:target}});
   variant={messageID:liveID,id:'call_reload'};yield* execute();const old=retained;
   yield* LocationServiceMap.reload().pipe(Effect.provideService(LocationServiceMap.Service,map));
