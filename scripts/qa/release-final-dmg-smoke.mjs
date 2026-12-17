@@ -1,5 +1,7 @@
 // Observational rollout: the immutable release DMG on a disposable macOS runner.
 // No paid model requests, source repackaging or access to an installed profile.
+// The packaged-app job (.github/workflows/packaged-app.yml) runs it on the DMG it
+// builds; each check below is graded and logged by name (SMOKE_CHECKS).
 import fs from 'node:fs/promises';
 import path from 'node:path';
 import { createHash } from 'node:crypto';
@@ -14,8 +16,17 @@ import { boundedDiagnostic } from './release-qualification-failure.mjs';
 import { runUnderOpenCodeNode } from './opencode-node.mjs';
 
 const execute = promisify(execFile);
-export function gradeFinalDmgSmoke({ prerequisites, ready, composer, rendererSubmitted, rendererResponse, toolRoundTrip, screenshot, stopped }) {
-  const failures = Object.entries({ prerequisites, ready, composer, rendererSubmitted, rendererResponse, toolRoundTrip, screenshot, stopped }).filter(([, passed]) => passed !== true).map(([name]) => name);
+
+/**
+ * Every graded check, in the order the log names them. A check whose native
+ * process this tree's packaged-app config does not require (a tree without
+ * devryan-edge or devryan-ledger) is recorded as 'not-required' and passes.
+ */
+export const SMOKE_CHECKS = Object.freeze(['prerequisites', 'oneDmg', 'sizeCeilings', 'nativeArtifacts', 'signatures', 'ready', 'composer',
+  'controller', 'edge', 'rendererSubmitted', 'rendererResponse', 'toolRoundTrip', 'ledger', 'screenshot', 'restart', 'quit', 'stopped']);
+const passes = value => value === true || value === 'not-required';
+export function gradeFinalDmgSmoke(evidence) {
+  const failures = SMOKE_CHECKS.filter(name => !passes(evidence?.[name]));
   return { passed: failures.length === 0, failures };
 }
 
@@ -52,6 +63,104 @@ export function finalDmgSmokeLaunch({ mount, home, root, debugPort }, baseEnviro
   const env = qaPackagedAppProfileEnvironment({ home, root }, baseEnvironment);
   return { binary: path.join(mount, 'DevRyan.app/Contents/MacOS/DevRyan'), env,
     args: [`--remote-debugging-port=${debugPort}`, `--user-data-dir=${env.DEVRYAN_ELECTRON_USER_DATA_DIR}`, '--use-mock-keychain'] };
+}
+
+/**
+ * The packaged agent configuration of the private profile, beside its
+ * opencode.json in ~/.config/opencode, where first launch seeds the native
+ * bundle from (native-setup-seed.js): every packaged role, Council's members
+ * included, on the loopback fixture. Without it the packaged Builder keeps its
+ * shipped hosted model and the composer never reaches the fixture (the
+ * failure that retired this smoke from the release workflow).
+ */
+export function smokeAgentFiles(overrides) {
+  const pinned = Object.fromEntries(Object.entries(overrides).map(([name, value]) => [name, { model: value.model, variant: value.variant }]));
+  return { 'devryan-agents.json': JSON.stringify({ preset: 'qa', presets: { qa: pinned }, agents: pinned }),
+    '.devryan/config.json': JSON.stringify({ agentOverrides: overrides }) };
+}
+
+/**
+ * The native artifacts this tree's packaged-app config requires with their
+ * provenance (`<binary>.json`, or `<module>.json` for a `.wasm`), as
+ * `{ id, path, provenance, executable }` with Resources-relative paths.
+ */
+export function requiredNativeArtifacts(config) {
+  const required = new Map(config.required.map(rule => [rule.path, rule.id]));
+  return config.required.filter(rule => !rule.path.endsWith('.json') && required.has(rule.path.replace(/\.wasm$/, '') + '.json'))
+    .map(rule => ({ id: rule.id, path: rule.path, provenance: rule.path.replace(/\.wasm$/, '') + '.json', executable: !rule.path.endsWith('.wasm') }));
+}
+
+/** Each artifact's bytes against its provenance: name, size and SHA-256. */
+export async function verifyNativeProvenance(resourcesRoot, artifacts) {
+  const rows = [];
+  for (const artifact of artifacts) {
+    const row = { id: artifact.id, name: path.posix.basename(artifact.path), ok: false };
+    try {
+      const bytes = await fs.readFile(path.join(resourcesRoot, ...artifact.path.split('/')));
+      const provenance = JSON.parse(await fs.readFile(path.join(resourcesRoot, ...artifact.provenance.split('/')), 'utf8'));
+      row.bytes = bytes.length; row.sha256 = createHash('sha256').update(bytes).digest('hex');
+      const named = provenance?.binary ?? provenance?.module;
+      row.problem = named !== row.name ? 'provenance_names_another_file' : provenance.bytes !== row.bytes ? 'provenance_size_mismatch'
+        : provenance.sha256 !== row.sha256 ? 'provenance_sha256_mismatch' : undefined;
+      row.ok = row.problem === undefined;
+    } catch (error) { row.problem = error?.code === 'ENOENT' ? 'missing' : 'unreadable'; }
+    rows.push(row);
+  }
+  return rows;
+}
+
+// The bundled OpenCode controller is DevRyan-native-controller (scripts/build-native-runtime.mjs).
+const NATIVE_PROCESSES = Object.freeze({ 'devryan-edge': 'edge', 'devryan-ledger': 'ledger', 'DevRyan-native-controller': 'controller' });
+/**
+ * `ps -axo pid=,ppid=,comm=` rows (comm is the executable path, never the
+ * arguments) whose executable lies under one of `roots`: the mounted app and
+ * the run's private profile. Each is classified by its executable name.
+ */
+export function classifyAppProcesses(psOutput, roots) {
+  const rows = [];
+  for (const line of psOutput.split('\n')) {
+    const match = /^\s*(\d+)\s+(\d+)\s+(\/.*\S)\s*$/.exec(line);
+    if (!match) continue;
+    const executable = match[3], root = roots.find(prefix => executable.startsWith(prefix + '/'));
+    if (!root) continue;
+    rows.push({ pid: Number(match[1]), parentPid: Number(match[2]), role: NATIVE_PROCESSES[path.posix.basename(executable)] ?? 'other',
+      executable: `<root${roots.indexOf(root)}>${executable.slice(root.length)}` });
+  }
+  return rows;
+}
+
+/** `lsof -Fpc` output as `[{ pid, command }]`. */
+export function parseListeners(lsofOutput) {
+  const listeners = [];
+  for (const line of lsofOutput.split('\n')) {
+    if (line.startsWith('p')) listeners.push({ pid: Number(line.slice(1)), command: null });
+    else if (line.startsWith('c') && listeners.length) listeners.at(-1).command = line.slice(1);
+  }
+  return listeners.filter(row => Number.isSafeInteger(row.pid));
+}
+
+/**
+ * The one-DMG contract on the build output: the release scope names exactly
+ * one asset, and the output holds exactly that one DMG.
+ */
+export function oneDmgContract(names, expected) {
+  const dmgs = names.filter(name => name.endsWith('.dmg')).sort();
+  return { passed: expected.length === 1 && dmgs.length === 1 && dmgs[0] === expected[0], dmgs, expected: [...expected] };
+}
+
+/**
+ * Every quit of the run (before the restart and at the end) was the app's own:
+ * no descendant needed a signal after the app's quit, and nothing ran from the
+ * run root afterwards. No quit observed is no evidence.
+ */
+export function quitsClean(quits) {
+  return quits.length > 0 && quits.every(row => row.escalations === 0 && Array.isArray(row.left) && row.left.length === 0);
+}
+
+/** One line per graded check for the job log, each by name. */
+export function smokeChecklist(report) {
+  return SMOKE_CHECKS.map(name => `${report?.[name] === 'not-required' ? 'SKIP' : passes(report?.[name]) ? 'PASS' : 'FAIL'} ${name}`
+    + (report?.[name] === 'not-required' ? ': not required by this tree\'s packaged-app config' : ''));
 }
 
 export { boundedDiagnostic };
@@ -93,15 +202,63 @@ async function journalExcerpt(home) {
 
 export async function smokeFinalDmg({ dmg, report, timeoutMs = 120000 }) {
   if (!path.isAbsolute(dmg || '') || !path.isAbsolute(report || '') || !Number.isSafeInteger(timeoutMs) || timeoutMs < 10000 || timeoutMs > 180000) throw new Error('Absolute --dmg and --report paths and a bounded timeout are required');
-  const evidence = { schemaVersion: 1, kind: 'release-final-dmg-smoke', sourceRevision: process.env.GITHUB_SHA ?? null,
+  const evidence = { schemaVersion: 2, kind: 'release-final-dmg-smoke', sourceRevision: process.env.GITHUB_SHA ?? null,
     runID: process.env.GITHUB_RUN_ID ?? null, runAttempt: process.env.GITHUB_RUN_ATTEMPT ?? null,
-    prerequisites: false, ready: false, composer: false, rendererSubmitted: false, rendererResponse: false,
-    toolRoundTrip: false, screenshot: false, stopped: false, phase: 'prerequisites', observational: true };
-  let root, app, cdp, provider, sessionID, home, workspace, evaluate, mounted = false;
+    ...Object.fromEntries(SMOKE_CHECKS.map(name => [name, false])), phase: 'prerequisites', observational: true };
+  let root, app, start, cdp, provider, sessionID, home, workspace, evaluate, port, mounted = false, edgeRequired = false, ledgerRequired = false;
+  const quits = [];
+  const sleep = ms => new Promise(resolve => setTimeout(resolve, ms));
   const capture = async (connection, name) => {
     const shot = await connection.send('Page.captureScreenshot', { format: 'png' }, { timeoutMs: 5000 });
     await fs.mkdir(path.dirname(report), { recursive: true });
     await fs.writeFile(path.join(path.dirname(report), name), Buffer.from(shot.data, 'base64'));
+  };
+  // Processes whose executable lies in the run root: the mounted app and everything its private profile holds.
+  const appProcesses = async () => classifyAppProcesses((await execute('/bin/ps', ['-axo', 'pid=,ppid=,comm='],
+    { env: { ...process.env, LC_ALL: 'C' }, timeout: 5000, maxBuffer: 8 * 1024 * 1024 })).stdout, [root.dir]);
+  // The listener on the app's port must be devryan-edge, and it must answer.
+  const checkEdge = async () => {
+    const processes = await appProcesses(), edges = new Set(processes.filter(row => row.role === 'edge').map(row => row.pid));
+    const listed = await execute('/usr/sbin/lsof', ['-nP', '-a', `-iTCP:${port}`, '-sTCP:LISTEN', '-Fpc'], { timeout: 5000 }).catch(error => ({ stdout: error?.stdout ?? '' }));
+    const listeners = parseListeners(listed.stdout).map(row => ({ command: row.command, edge: edges.has(row.pid) }));
+    const status = await fetch(`http://127.0.0.1:${port}/api/health`, { signal: AbortSignal.timeout(5000) }).then(response => response.status, () => null);
+    return { ok: listeners.length > 0 && listeners.every(row => row.edge) && status !== null, listeners, status };
+  };
+  const waitReady = async deadline => {
+    const { CdpConnection } = await import('./cdp.mjs');
+    let observed = null;
+    while (Date.now() < deadline) {
+      app.check();
+      try {
+        if (!cdp) {
+          const targets = await (await fetch(`http://127.0.0.1:${evidence.debugPort}/json/list`, { signal: AbortSignal.timeout(1000) })).json();
+          const target = targets.find(row => row.type === 'page' && /^http:\/\/127\.0\.0\.1:\d+\//.test(row.url) && row.webSocketDebuggerUrl);
+          if (target) cdp = await CdpConnection.connect(target.webSocketDebuggerUrl);
+        }
+        if (cdp) {
+          observed = await evaluate(cdp, `(async()=>{const r=await fetch('/api/health');const h=await r.json();return {ready:r.ok&&h.isOpenCodeReady===true,
+            composer:[...document.querySelectorAll('[contenteditable="true"],textarea')].some(e=>{const b=e.getBoundingClientRect();return b.width>0&&b.height>0;})};})()`, { timeoutMs: 5000 });
+          if (observed?.ready === true && observed?.composer === true) break;
+        }
+      } catch { cdp?.close(); cdp = null; }
+      await sleep(250);
+    }
+    return { ready: observed?.ready === true, composer: observed?.composer === true };
+  };
+  // A quit is clean when the app's own shutdown ended every process: no
+  // descendant needed a signal and nothing runs from the run root afterwards.
+  const quitApp = async () => {
+    const owned = app; app = null;
+    cdp?.close(); cdp = null;
+    let cleanup;
+    try { cleanup = await owned.stop(); } catch (error) { quits.push({ stopFailed: true }); throw error; }
+    let left = [];
+    for (const deadline = Date.now() + 15000; ;) {
+      left = await appProcesses();
+      if (!left.length || Date.now() >= deadline) break;
+      await sleep(250);
+    }
+    quits.push({ escalations: cleanup.signals.length, left: left.map(row => row.role) });
   };
   try {
     // A local invocation must never register a production app or inspect a user's keychain.
@@ -125,46 +282,74 @@ export async function smokeFinalDmg({ dmg, report, timeoutMs = 120000 }) {
     evidence.phase = 'mount';
     await execute('/usr/bin/hdiutil', ['attach', '-readonly', '-nobrowse', '-mountpoint', mount, dmg], { timeout: 30000 });
     mounted = true;
-    const port = await reservePort(), debugPort = await reservePort();
-    const { createRuntimeUiProvider, createRuntimeUiResponder, runtimeUiConfiguration, runtimeUiToolPrompt, runtimeUiTuple } = await import('./native-backend-ui-diagnostic.mjs');
+    const appPath = path.join(mount, 'DevRyan.app'), resources = path.join(appPath, 'Contents/Resources');
+    const { checkPackagedApp, loadPackagedAppConfig } = await import('../check-packaged-app.mjs');
+    const config = await loadPackagedAppConfig();
+    // The one-DMG contract: the build output holds exactly the release's one asset name for the packaged version.
+    evidence.phase = 'one-dmg';
+    const { releaseAssetNames } = await import('../../packages/electron/release-assets.mjs');
+    const info = JSON.parse((await execute('/usr/bin/plutil', ['-convert', 'json', '-o', '-', path.join(appPath, 'Contents/Info.plist')], { timeout: 10000 })).stdout);
+    evidence.oneDmgDetail = oneDmgContract(await fs.readdir(path.dirname(dmg)), releaseAssetNames('desktop-macos-arm64', info.CFBundleShortVersionString));
+    evidence.oneDmg = evidence.oneDmgDetail.passed;
+    // The shipped bytes against the packaged-app config: forbidden content, required files and the size ceilings.
+    evidence.phase = 'size-ceilings';
+    const packaged = checkPackagedApp({ appPath, config, arch: 'arm64' });
+    evidence.sizes = { sizes: packaged.sizes, ceiling: packaged.ceiling, oversized: packaged.oversized,
+      violations: packaged.violations.map(row => row.id), missing: packaged.missing.map(row => row.id) };
+    evidence.sizeCeilings = packaged.ok;
+    // Every native binary and module the config requires, against its provenance, and the native runtime's inventory.
+    evidence.phase = 'native-artifacts';
+    const artifacts = requiredNativeArtifacts(config);
+    edgeRequired = artifacts.some(row => row.id === 'edge-native-binary'); ledgerRequired = artifacts.some(row => row.id === 'ledger-native-binary');
+    const provenance = await verifyNativeProvenance(resources, artifacts);
+    const { verifySupportedRevertRuntimeArtifacts } = await import('../verify-revert-runtime-artifacts.mjs');
+    const runtime = await verifySupportedRevertRuntimeArtifacts({ directory: path.join(resources, 'revert-runtime') })
+      .then(() => ({ ok: true }), error => ({ ok: false, problem: boundedDiagnostic(error?.message, root.dir) }));
+    evidence.native = { artifacts: provenance, runtime };
+    evidence.nativeArtifacts = provenance.length === artifacts.length && provenance.every(row => row.ok) && runtime.ok;
+    evidence.phase = 'signatures';
+    const signed = [];
+    for (const target of [appPath, ...artifacts.filter(row => row.executable).map(row => path.join(resources, ...row.path.split('/')))]) {
+      const args = target === appPath ? ['--verify', '--deep', '--strict', target] : ['--verify', '--strict', target];
+      signed.push({ target: target === appPath ? 'DevRyan.app --deep' : path.basename(target),
+        ok: await execute('/usr/bin/codesign', args, { timeout: 300000 }).then(() => true, () => false) });
+    }
+    evidence.signatureDetail = signed;
+    evidence.signatures = signed.every(row => row.ok);
+    port = await reservePort(); evidence.debugPort = await reservePort();
+    const { createRuntimeUiProvider, createRuntimeUiResponder, runtimeUiAgentOverrides, runtimeUiConfiguration, runtimeUiToolPrompt, runtimeUiTuple } = await import('./native-backend-ui-diagnostic.mjs');
     provider = await createRuntimeUiProvider({ generation: 2, directory: workspace, packetDelayMs: 0,
       fixtureResponder: createSmokeResponder(createRuntimeUiResponder({ generation: 2, directory: workspace })) });
     const configuration = runtimeUiConfiguration(provider.baseURL);
     const configDirectory = path.join(home, '.config/opencode');
     await fs.mkdir(configDirectory, { recursive: true });
-    // Ordinary imported custom-provider configuration, not a QA runtime hook.
+    // Ordinary imported custom-provider and agent configuration, not a QA runtime hook.
     await fs.writeFile(path.join(configDirectory, 'opencode.json'), JSON.stringify(configuration));
+    for (const [file, bytes] of Object.entries(smokeAgentFiles(runtimeUiAgentOverrides()))) {
+      await fs.mkdir(path.dirname(path.join(configDirectory, file)), { recursive: true });
+      await fs.writeFile(path.join(configDirectory, file), bytes);
+    }
     await fs.mkdir(path.join(workspace, 'src'));
     await fs.writeFile(path.join(workspace, 'src/tasks.mjs'), 'export const tasks = [];\n');
     const data = path.join(home, '.config/devryan');
     await fs.mkdir(data, { recursive: true });
     await fs.writeFile(path.join(data, 'settings.json'), JSON.stringify(smokeSettings({ port, workspace, tuple: runtimeUiTuple })));
-    const launch = finalDmgSmokeLaunch({ mount, home, root: root.dir, debugPort }), { env } = launch;
+    const launch = finalDmgSmokeLaunch({ mount, home, root: root.dir, debugPort: evidence.debugPort }), { env } = launch;
     await execute('/usr/bin/git', ['init', '--quiet', '--initial-branch=main', '--template='], { cwd: workspace, env, timeout: 10000 });
     evidence.phase = 'first-ready';
-    app = startOwnedProcess(launch.binary, launch.args, { cwd: workspace, env });
-    const cdpModule = await import('./cdp.mjs'), { CdpConnection } = cdpModule;
-    evaluate = cdpModule.evaluate;
-    const deadline = Date.now() + timeoutMs;
-    while (Date.now() < deadline) {
-      app.check();
-      try {
-        if (!cdp) {
-          const targets = await (await fetch(`http://127.0.0.1:${debugPort}/json/list`, { signal: AbortSignal.timeout(1000) })).json();
-          const target = targets.find(row => row.type === 'page' && /^http:\/\/127\.0\.0\.1:\d+\//.test(row.url) && row.webSocketDebuggerUrl);
-          if (target) cdp = await CdpConnection.connect(target.webSocketDebuggerUrl);
-        }
-        if (cdp) {
-          const observed = await evaluate(cdp, `(async()=>{const r=await fetch('/api/health');const h=await r.json();return {ready:r.ok&&h.isOpenCodeReady===true,
-            composer:[...document.querySelectorAll('[contenteditable="true"],textarea')].some(e=>{const b=e.getBoundingClientRect();return b.width>0&&b.height>0;})};})()`, { timeoutMs: 5000 });
-          evidence.ready = observed?.ready === true; evidence.composer = observed?.composer === true;
-          if (evidence.ready && evidence.composer) break;
-        }
-      } catch { cdp?.close(); cdp = null; }
-      await new Promise(resolve => setTimeout(resolve, 250));
-    }
+    start = () => startOwnedProcess(launch.binary, launch.args, { cwd: workspace, env });
+    app = start();
+    evaluate = (await import('./cdp.mjs')).evaluate;
+    Object.assign(evidence, await waitReady(Date.now() + timeoutMs));
     if (evidence.ready && evidence.composer) {
       await capture(cdp, 'first-ready.png');
+      // The bundled OpenCode controller started (health reports it ready) and runs from the app's own artifacts.
+      evidence.phase = 'controller';
+      evidence.processes = (await appProcesses()).filter(row => row.role !== 'other').map(({ role, executable }) => ({ role, executable }));
+      evidence.controller = evidence.processes.some(row => row.role === 'controller');
+      evidence.phase = 'edge';
+      evidence.edgeDetail = await checkEdge();
+      evidence.edge = edgeRequired ? evidence.edgeDetail.ok : 'not-required';
       evidence.phase = 'renderer-submit';
       const ui = createQaUiDriver(cdp, { timeoutMs: 60000, checkAlive: () => { app.check(); provider.check(); } });
       // Native input and the shipped Send control exercise React's ordinary
@@ -174,22 +359,28 @@ export async function smokeFinalDmg({ dmg, report, timeoutMs = 120000 }) {
       sessionID = await ui.waitExpression('UI-created session', `new URL(location.href).searchParams.get('session')`);
       evidence.sessionCreated = true;
       evidence.phase = 'tool-round-trip';
+      const completedRow = `(async()=>{const r=await fetch('/api/session/'+encodeURIComponent(${JSON.stringify(sessionID)})+'/message?directory='+encodeURIComponent(${JSON.stringify(workspace)}));
+          if(!r.ok)return false;const rows=await r.json();const parts=rows.flatMap(row=>row.parts??[]);
+          const final=rows.find(row=>row.info?.role==='assistant'&&row.info?.time?.completed&&row.parts?.some(p=>p.type==='text'&&p.text?.includes('DevRyan tools complete.')));
+          return final&&rows.some(row=>row.info?.role==='user'&&row.parts?.some(p=>p.type==='text'&&p.text===${JSON.stringify(runtimeUiToolPrompt)}))
+            && ['read','write'].every(tool=>parts.some(p=>p.type==='tool'&&p.tool===tool&&p.state?.status==='completed'))?final.info.id:null;})()`;
       let responseMessageID = null;
       const toolDeadline = Date.now() + 60000;
       while (Date.now() < toolDeadline) {
         app.check(); provider.check();
-        const completed = await evaluate(cdp, `(async()=>{const r=await fetch('/api/session/'+encodeURIComponent(${JSON.stringify(sessionID)})+'/message?directory='+encodeURIComponent(${JSON.stringify(workspace)}));
-          if(!r.ok)return false;const rows=await r.json();const parts=rows.flatMap(row=>row.parts??[]);
-          const final=rows.find(row=>row.info?.role==='assistant'&&row.info?.time?.completed&&row.parts?.some(p=>p.type==='text'&&p.text?.includes('DevRyan tools complete.')));
-          return final&&rows.some(row=>row.info?.role==='user'&&row.parts?.some(p=>p.type==='text'&&p.text===${JSON.stringify(runtimeUiToolPrompt)}))
-            && ['read','write'].every(tool=>parts.some(p=>p.type==='tool'&&p.tool===tool&&p.state?.status==='completed'))?final.info.id:null;})()`, { timeoutMs: 5000 });
+        const completed = await evaluate(cdp, completedRow, { timeoutMs: 5000 });
         if (completed) {
           evidence.toolRoundTrip = await fs.readFile(path.join(workspace, 'runtime-ui-proof.txt'), 'utf8').catch(() => '') === 'DevRyan actual backend publication\n';
           if (evidence.toolRoundTrip) { responseMessageID = completed; break; }
         }
-        await new Promise(resolve => setTimeout(resolve, 250));
+        await sleep(250);
       }
       if (!evidence.toolRoundTrip) evidence.errorCode = 'fixture_tool_round_trip_incomplete';
+      // The write was published through the native ledger: devryan-ledger ran from the package for this edit.
+      evidence.phase = 'ledger';
+      const ledgers = (await appProcesses()).filter(row => row.role === 'ledger');
+      evidence.ledgerProcesses = ledgers.map(row => row.executable);
+      evidence.ledger = ledgerRequired ? evidence.toolRoundTrip && ledgers.length > 0 : 'not-required';
       if (responseMessageID) {
         evidence.phase = 'renderer-response';
         // The user's prompt contains the final phrase too: require the actual
@@ -200,13 +391,25 @@ export async function smokeFinalDmg({ dmg, report, timeoutMs = 120000 }) {
       evidence.phase = 'screenshot';
       await capture(cdp, 'conversation.png');
       evidence.screenshot = true;
+      if (responseMessageID) {
+        // Quit, start again on the same profile: ready, the conversation kept, the edge listening again.
+        evidence.phase = 'restart';
+        await quitApp();
+        app = start();
+        const again = await waitReady(Date.now() + timeoutMs);
+        const kept = again.ready ? await evaluate(cdp, completedRow, { timeoutMs: 5000 }) : null;
+        const edgeAgain = again.ready ? await checkEdge() : { ok: false };
+        evidence.restartDetail = { ...again, sessionKept: kept === responseMessageID, edge: edgeAgain.ok };
+        evidence.restart = again.ready && again.composer && kept === responseMessageID && (!edgeRequired || edgeAgain.ok);
+        if (evidence.restart) await capture(cdp, 'restarted.png');
+      }
     }
   } catch (error) {
     evidence.errorCode = ['disposable_runner_required', 'gui_console_unavailable'].includes(error.message) ? error.message
       : evidence.phase === 'tool-round-trip' ? 'fixture_tool_round_trip_failed' : `release_dmg_${evidence.phase.replaceAll('-', '_')}_failed`;
     evidence.error = { name: boundedDiagnostic(error?.name), code: boundedDiagnostic(error?.code ?? ''), message: boundedDiagnostic(error?.message, root?.dir) };
   } finally {
-    const failed = !(evidence.ready && evidence.composer && evidence.rendererSubmitted && evidence.rendererResponse && evidence.toolRoundTrip && evidence.screenshot);
+    const failed = !SMOKE_CHECKS.filter(name => !['quit', 'stopped'].includes(name)).every(name => passes(evidence[name]));
     if (cdp && failed) {
       // Bounded evidence from the still-running app: what it showed, the session's
       // turns and tool states, and its diagnostic counters.
@@ -225,7 +428,9 @@ export async function smokeFinalDmg({ dmg, report, timeoutMs = 120000 }) {
     evidence.lastPhase = evidence.phase;
     evidence.phase = 'cleanup';
     const cleanupFailures = [];
-    try { if (app) { await app.stop(); evidence.stopped = true; } } catch (error) { cleanupFailures.push({ step: 'app', message: boundedDiagnostic(error?.message, root?.dir) }); }
+    try { if (app) { await quitApp(); evidence.stopped = true; } } catch (error) { cleanupFailures.push({ step: 'app', message: boundedDiagnostic(error?.message, root?.dir) }); }
+    evidence.quits = quits;
+    evidence.quit = quitsClean(quits);
     if (provider) {
       // close() rethrows a failure the fixture recorded during the run; that is
       // round-trip evidence, not a cleanup failure.
@@ -277,6 +482,7 @@ export async function runFinalDmgSmokeEntry(args, { rerun = runUnderOpenCodeNode
   const rerunCode = rerun(script, args);
   if (rerunCode !== null) return rerunCode;
   const result = await smoke({ dmg: args[1], report: args[3] });
+  for (const line of smokeChecklist(result)) write(`[final-dmg-smoke] ${line}\n`);
   write(JSON.stringify({ passed: result.passed, failures: result.failures }) + '\n');
   return result.passed ? 0 : 1;
 }
