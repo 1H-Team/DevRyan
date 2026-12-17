@@ -13,7 +13,7 @@ import type { LayerNode } from '@opencode/util/effect/layer-node';
 import type { ExecuteOwned, OwnedToolInvocation } from './native-admission-contract.js';
 import { RegistrationOriginRef, type RegistrationOrigin } from './registration-origin.js';
 import { HostRefusal, refuseHost } from './host-refusal.js';
-import { CredentialAuthorizationRef, type WithCredentialMutation } from './credential-mutation-contract.js';
+import { CredentialAuthorizationRef, refreshThroughUpdate, type WithCredentialMutation } from './credential-mutation-contract.js';
 import type { McpElicitationCalls } from './native-mcp-elicitation.js';
 
 export interface RemoteMcpBinding {
@@ -435,7 +435,7 @@ export function createOwnedRemoteMcp(options: OwnedRemoteMcpOptions) {
   });
   const decorateCredential = (inner: Credential.Interface): Credential.Interface => {
     credentialStore=inner;
-    return Credential.Service.of({ ...inner,
+    const decorated: Credential.Interface = Credential.Service.of({ ...inner,
     create: input => Effect.gen(function* () {
       const active = yield* credentialScope(input.integrationID);
       if (!active) return yield* inner.create(input);
@@ -473,7 +473,9 @@ export function createOwnedRemoteMcp(options: OwnedRemoteMcpOptions) {
       return yield* mutate({ ...active, expectedFingerprint: active.expectedFingerprint ?? remoteMcpDigest(info) },
         'remove', { id }, inner.remove(id), id);
     }),
+    refresh: refreshThroughUpdate(inner, () => decorated.update),
   });
+    return decorated;
   };
   const connectionCredentials = (inner: Credential.Interface, integrations: Integration.Interface, catalog: Catalog): Credential.Interface => {
     const grants = new Map<string, { binding: RemoteMcpOAuthBinding; grant: RemoteMcpOAuthGrant }>();
@@ -535,6 +537,9 @@ export function createOwnedRemoteMcp(options: OwnedRemoteMcpOptions) {
       activate: () => denied('native_mcp_credential_scope_required', 'mcp.credential'),
       update: (id, updates) => scoped(id, inner.update(id, updates)),
       remove: id => scoped(id, inner.remove(id)),
+      // 2.6's MCP OAuth refreshes through Credential.refresh: only the selected credential, saved
+      // through this view's scoped update.
+      refresh: (id, input) => scoped(id, refreshThroughUpdate(inner, () => (credentialID, updates) => scoped(credentialID, inner.update(credentialID, updates)))(id, input)),
     });
   };
   const removeCredentialOwned=(inner:Integration.Interface,location:Readonly<Location.Info>,credentials:Credential.Interface,id:Credential.ID)=>Effect.gen(function*(){
