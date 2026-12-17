@@ -22,9 +22,10 @@ for(const compiled of [false,true])test(`pinned API-key Session WebSocket connec
   if(!child.stdout||typeof child.stdout==='number'||!child.stderr||typeof child.stderr==='number')throw Error('Fixture pipes required');
   const [stdout,stderr,code]=await Promise.all([new Response(child.stdout).text(),new Response(child.stderr).text(),child.exited]);
   if(code!==0)throw Error(JSON.stringify({code,stderr}));
+  // 2.6 core passes the 30-minute default idle limit explicitly (2.2.6 left it unset for the pool's own 30-minute default).
   expect(JSON.parse(stdout)).toEqual({apiKeySessionWebSocket:true,proof:[
-   {scenario:'connect',connectTimeoutMs:15000,fallback:'http',bindings:[{idleTimeout:null,modelHttpChunkTimeout:900000}]},
-   {scenario:'default-idle',idleTimeoutMs:1800000,heartbeatReset:false,bindings:[{idleTimeout:null,modelHttpChunkTimeout:900000}]},
+   {scenario:'connect',connectTimeoutMs:15000,fallback:'http',bindings:[{idleTimeout:1800000,modelHttpChunkTimeout:900000}]},
+   {scenario:'default-idle',idleTimeoutMs:1800000,heartbeatReset:false,bindings:[{idleTimeout:1800000,modelHttpChunkTimeout:900000}]},
    {scenario:'configured-idle-reset',idleTimeoutMs:50,heartbeatReset:true,bindings:[{idleTimeout:50,modelHttpChunkTimeout:50}]},
    {scenario:'disabled-idle-stop',idleDisabled:true,stopClosedSocket:true,bindings:[{idleTimeout:false,modelHttpChunkTimeout:false}]},
   ]});
