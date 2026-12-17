@@ -1216,8 +1216,12 @@ yet.
   `node packages/harness-runtime/native/ledger-core/tests/generate-<name>.mjs`;
   `--check` fails unless the file is what this Node writes (the header line
   naming the runtime and its default locale is ignored).
-  `scripts/build-ledger-core.test.mjs` runs that check for all five files, so
-  a Node whose behaviour differs fails the contract test. The tracked JSON set is 3,000 seeded texts plus fixed cases (the
+  `scripts/build-ledger-core.test.mjs` runs that check for all five files
+  under Electron's Node, in a child process (`electronNodeCall` in
+  `scripts/ledger-native/reference-runtime.mjs`, no fallback), never under
+  the Node running the test: Electron's Node is the runtime the ledger's
+  JavaScript ran in and the one the Rust reproduces, so an Electron whose
+  behaviour differs fails the contract test and the system Node's does not. The tracked JSON set is 3,000 seeded texts plus fixed cases (the
   design asked for 50,000; the extended run below runs 500,000).
 - **Extended run and corpus.**
   `node packages/harness-runtime/native/ledger-core/tests/run-extended.mjs`
@@ -1417,7 +1421,8 @@ reference.
   `declarationSource`), so the vectors are today's code. `cargo test`
   (`native/ledger-core/tests/trees.rs`, `keys.rs`, `text.rs`) checks the Rust against them;
   `scripts/build-ledger-core.test.mjs` fails when they are not what today's
-  JavaScript writes (without Git). Regenerate with
+  JavaScript writes under Electron's Node (without Git, in a child process as
+  above). Regenerate with
   `node packages/harness-runtime/native/ledger-core/tests/generate-<trees|keys|text>.mjs`
   (`--check` compares). The extended run (`run-extended.mjs`) adds 20,000
   trees per width checked against `git mktree` with the Rust's own bytes

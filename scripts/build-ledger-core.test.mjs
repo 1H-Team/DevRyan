@@ -13,15 +13,16 @@ import { after, describe, test } from 'node:test';
 import { LEDGER_CORE_ABI_VERSION } from '../packages/harness-runtime/lib/ledger-core.js';
 import { VECTORS_FILE, parseVectors, vectorCases, vectorHeader } from '../packages/harness-runtime/native/ledger-core/tests/generate-vectors.mjs';
 import { LEDGER_DIFF_REFERENCE_COMMIT } from './perf/ledger-diff-reference.mjs';
-import { BASE64_TRACKED, renderBase64 } from '../packages/harness-runtime/native/ledger-core/tests/generate-base64.mjs';
-import { JSON_TRACKED, renderJson } from '../packages/harness-runtime/native/ledger-core/tests/generate-json.mjs';
-import { NUMBERS_TRACKED, renderNumbers } from '../packages/harness-runtime/native/ledger-core/tests/generate-numbers.mjs';
-import { SORT_TRACKED, renderSort } from '../packages/harness-runtime/native/ledger-core/tests/generate-sort.mjs';
-import { STRINGS_TRACKED, renderStrings } from '../packages/harness-runtime/native/ledger-core/tests/generate-strings.mjs';
+import { BASE64_TRACKED } from '../packages/harness-runtime/native/ledger-core/tests/generate-base64.mjs';
+import { JSON_TRACKED } from '../packages/harness-runtime/native/ledger-core/tests/generate-json.mjs';
+import { NUMBERS_TRACKED } from '../packages/harness-runtime/native/ledger-core/tests/generate-numbers.mjs';
+import { SORT_TRACKED } from '../packages/harness-runtime/native/ledger-core/tests/generate-sort.mjs';
+import { STRINGS_TRACKED } from '../packages/harness-runtime/native/ledger-core/tests/generate-strings.mjs';
 import { stripRuntime } from '../packages/harness-runtime/native/ledger-core/tests/vector-tools.mjs';
-import { COMMITS_FILE, COMMITS_TRACKED, TREES_FILE, TREES_TRACKED, renderCommits, renderTrees } from '../packages/harness-runtime/native/ledger-core/tests/generate-trees.mjs';
-import { KEYS_FILE, KEYS_TRACKED, renderKeys } from '../packages/harness-runtime/native/ledger-core/tests/generate-keys.mjs';
-import { TEXT_FILE, TEXT_TRACKED, renderText } from '../packages/harness-runtime/native/ledger-core/tests/generate-text.mjs';
+import { COMMITS_FILE, COMMITS_TRACKED, TREES_FILE, TREES_TRACKED } from '../packages/harness-runtime/native/ledger-core/tests/generate-trees.mjs';
+import { KEYS_FILE, KEYS_TRACKED } from '../packages/harness-runtime/native/ledger-core/tests/generate-keys.mjs';
+import { TEXT_FILE, TEXT_TRACKED } from '../packages/harness-runtime/native/ledger-core/tests/generate-text.mjs';
+import { electronNodeCall } from './ledger-native/reference-runtime.mjs';
 import {
   BUILD_ARGS, BUILD_ENVIRONMENT, CRATE_DIR, CRATE_INPUTS, MODULE_PATH, NON_BUILD_CRATE_FILES, PROVENANCE_PATH, PROVENANCE_SCHEMA_VERSION,
   RUSTFLAG_TEMPLATES, WASM_TARGET, ancestorCargoConfigs, installCommand, ledgerCoreCrateFiles, ledgerCoreSourceDigest, ledgerCoreSources,
@@ -99,13 +100,17 @@ describe('ledger core contract', () => {
     // `node ${CRATE_DIR}/tests/generate-vectors.mjs --check` (by hand) regenerates them from a checkout of that commit.
   });
 
-  // The JavaScript-semantics vectors record what this Node does: a stale file,
-  // or a Node whose JSON, number layout or base64 differs from
-  // the one that wrote them, fails here (the runtime header line is ignored).
-  test('the JavaScript-semantics vectors are what this Node writes', () => {
-    const generators = [['json.tsv', renderJson, JSON_TRACKED, 'generate-json.mjs'], ['numbers.tsv', renderNumbers, NUMBERS_TRACKED, 'generate-numbers.mjs'],
-      ['strings.tsv', renderStrings, STRINGS_TRACKED, 'generate-strings.mjs'], ['sort.tsv', renderSort, SORT_TRACKED, 'generate-sort.mjs'],
-      ['base64.tsv', renderBase64, BASE64_TRACKED, 'generate-base64.mjs']];
+  // The JavaScript-semantics vectors record what Electron's Node does, the
+  // runtime the ledger's JavaScript ran in and the one the Rust reproduces:
+  // each file is rendered there in a child process, never under the Node
+  // running this test (CI's floats; Node 26.15 decodes malformed base64
+  // further). A stale file, or an Electron whose JSON, number layout or base64
+  // differs from the one that wrote them, fails here (the runtime header line
+  // is ignored); a missing Electron binary fails loudly.
+  test('the JavaScript-semantics vectors are what Electron\'s Node writes', () => {
+    const generators = [['json.tsv', 'renderJson', JSON_TRACKED, 'generate-json.mjs'], ['numbers.tsv', 'renderNumbers', NUMBERS_TRACKED, 'generate-numbers.mjs'],
+      ['strings.tsv', 'renderStrings', STRINGS_TRACKED, 'generate-strings.mjs'], ['sort.tsv', 'renderSort', SORT_TRACKED, 'generate-sort.mjs'],
+      ['base64.tsv', 'renderBase64', BASE64_TRACKED, 'generate-base64.mjs']];
     // The files are long: a failure names the first line that differs, not the whole text.
     const sameText = (tracked, rendered, message) => {
       if (tracked === rendered) return;
@@ -115,21 +120,24 @@ describe('ledger core contract', () => {
       assert.fail(`${message}\nfirst difference at line ${line + 1} (${process.platform} ${process.arch}):\n  tracked:  ${JSON.stringify(trackedLines[line] ?? null)}\n  rendered: ${JSON.stringify(renderedLines[line] ?? null)}`);
     };
     for (const [file, render, count, generator] of generators) {
-      sameText(stripRuntime(read(`${CRATE_DIR}/tests/${file}`).toString('utf8')), stripRuntime(render(count)),
-        `${CRATE_DIR}/tests/${file} is not what Node ${process.version} writes: node ${CRATE_DIR}/tests/${generator}`);
+      const { value, runtime } = electronNodeCall(path.join(repositoryRoot, CRATE_DIR, 'tests', generator), render, [count]);
+      sameText(stripRuntime(read(`${CRATE_DIR}/tests/${file}`).toString('utf8')), stripRuntime(value),
+        `${CRATE_DIR}/tests/${file} is not what ${runtime.description} writes: node ${CRATE_DIR}/tests/${generator}`);
     }
   });
 
   // The codec vectors record what today's JavaScript does (trees, commits,
-  // keys and pages, the text engine): a change to that JavaScript, or a Node
+  // keys and pages, the text engine) under Electron's Node, rendered there in
+  // a child process as above: a change to that JavaScript, or an Electron
   // that behaves differently, fails here. Git, the trees' second oracle, is
   // consulted only when the vectors are written (generate-trees.mjs).
-  test('the codec vectors are what today\'s JavaScript writes', async () => {
-    const generators = [[TREES_FILE, () => renderTrees(TREES_TRACKED, { oracle: false }), 'generate-trees.mjs'], [COMMITS_FILE, () => renderCommits(COMMITS_TRACKED), 'generate-trees.mjs'],
-      [KEYS_FILE, () => renderKeys(KEYS_TRACKED), 'generate-keys.mjs'], [TEXT_FILE, () => renderText(TEXT_TRACKED), 'generate-text.mjs']];
-    for (const [file, render, generator] of generators) {
-      assert.equal(stripRuntime(read(`${CRATE_DIR}/tests/${file}`).toString('utf8')), stripRuntime(await render()),
-        `${CRATE_DIR}/tests/${file} is not what today's JavaScript writes under Node ${process.version}: node ${CRATE_DIR}/tests/${generator}`);
+  test('the codec vectors are what today\'s JavaScript writes under Electron\'s Node', () => {
+    const generators = [[TREES_FILE, 'renderTrees', [TREES_TRACKED, { oracle: false }], 'generate-trees.mjs'], [COMMITS_FILE, 'renderCommits', [COMMITS_TRACKED], 'generate-trees.mjs'],
+      [KEYS_FILE, 'renderKeys', [KEYS_TRACKED], 'generate-keys.mjs'], [TEXT_FILE, 'renderText', [TEXT_TRACKED], 'generate-text.mjs']];
+    for (const [file, render, args, generator] of generators) {
+      const { value, runtime } = electronNodeCall(path.join(repositoryRoot, CRATE_DIR, 'tests', generator), render, args);
+      assert.equal(stripRuntime(read(`${CRATE_DIR}/tests/${file}`).toString('utf8')), stripRuntime(value),
+        `${CRATE_DIR}/tests/${file} is not what today's JavaScript writes under ${runtime.description}: node ${CRATE_DIR}/tests/${generator}`);
     }
   });
 });

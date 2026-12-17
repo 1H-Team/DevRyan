@@ -8,6 +8,7 @@ import { spawnSync } from 'node:child_process';
 import { existsSync } from 'node:fs';
 import { createRequire } from 'node:module';
 import process from 'node:process';
+import { pathToFileURL } from 'node:url';
 
 const require = createRequire(import.meta.url);
 
@@ -122,6 +123,29 @@ export function electronNodeRelaunch(script, argv = process.argv.slice(2)) {
   if (runningInElectronNode()) return null;
   const { status, signal } = runInElectronNode(script, argv, { stdio: 'inherit' });
   return status ?? (signal ? 1 : 0);
+}
+
+/** The line electronNodeCall's child ends its output with. */
+export const CALL_LINE = 'devryan-reference-call ';
+
+/**
+ * `await module[name](...args)` computed under Electron's Node in a child
+ * process: for a test that recomputes tracked vectors, whose answers must be
+ * the product runtime's, not those of the Node running the test (CI's Node
+ * floats; Node 26.15's base64 decoder answered differently, 2026-12-17). The
+ * arguments and the answer are JSON values. Throws, naming the runtime, when
+ * the child fails or prints no answer; never falls back to this Node.
+ */
+export function electronNodeCall(moduleFile, name, args = [], { cwd = process.cwd() } = {}) {
+  const runtime = electronNodeRuntime();
+  const source = `const module = await import(${JSON.stringify(pathToFileURL(moduleFile).href)});
+const value = await module[${JSON.stringify(name)}](...${JSON.stringify(args)});
+process.stdout.write(\`\\n${CALL_LINE}\${JSON.stringify(value)}\\n\`);`;
+  const result = spawnSync(runtime.command, ['--input-type=module', '-e', source], { cwd, maxBuffer: 512 * 1024 * 1024, encoding: 'utf8', env: { ...process.env, ...runtime.env } });
+  if (result.error) throw result.error;
+  const line = (result.stdout ?? '').split('\n').findLast((entry) => entry.startsWith(CALL_LINE));
+  if (result.status !== 0 || !line) throw new Error(`${name}() of ${moduleFile} under ${runtime.description} ended ${result.status ?? result.signal} without its answer:\n${String(result.stderr ?? '').slice(-4000)}`);
+  return { value: JSON.parse(line.slice(CALL_LINE.length)), runtime };
 }
 
 /** The line a script run with `--problems-json` ends its output with (electronNodeProblems). */
