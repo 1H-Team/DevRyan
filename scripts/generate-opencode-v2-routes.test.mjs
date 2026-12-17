@@ -29,7 +29,7 @@ const reverseKeys = (value) => {
 
 test('the checked-in table equals a fresh generation from the vendored document', () => {
   const { content, routeCount } = generateOpenCodeV2RoutesModule(sourceBytes());
-  assert.equal(routeCount, 170);
+  assert.equal(routeCount, 217);
   assert.equal(fs.readFileSync(OPENCODE_V2_ROUTES_OUTPUT_PATH, 'utf8'), content);
 });
 
@@ -46,7 +46,7 @@ test('generation is byte-stable across runs and across key order', () => {
 test('operations are sorted, unique and carry location modes from the spec', () => {
   const operations = extractOpenCodeV2Operations(sourceDoc());
   const keys = operations.map((operation) => `${operation.method} ${operation.template}`);
-  assert.equal(new Set(keys).size, 170);
+  assert.equal(new Set(keys).size, 217);
   const sorted = [...operations].sort((left, right) => (left.template === right.template
     ? (left.method < right.method ? -1 : 1)
     : (left.template < right.template ? -1 : 1)));
@@ -94,7 +94,7 @@ test('malformed documents fail instead of producing a smaller table', () => {
 test('CLI --check passes on the checked-in table and rejects unknown arguments', () => {
   const check = spawnSync(process.execPath, [SCRIPT, '--check'], { encoding: 'utf8' });
   assert.equal(check.status, 0, check.stderr);
-  assert.match(check.stdout, /is current \(170 routes\)/);
+  assert.match(check.stdout, /is current \(217 routes\)/);
   const unknown = spawnSync(process.execPath, [SCRIPT, '--force'], { encoding: 'utf8' });
   assert.equal(unknown.status, 2);
   assert.match(unknown.stderr, /Unknown argument/);
