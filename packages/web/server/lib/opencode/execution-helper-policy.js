@@ -1,5 +1,10 @@
 // Pinned native Git discovery and VcsGit.info only; never accept arbitrary -c.
+// OpenCode 2.6's VcsGit prefix (it dropped core.autocrlf and core.symlinks).
 export const nativeVcsGitFlags = Object.freeze([
+  '--no-optional-locks', '-c', 'core.fsmonitor=false', '-c', 'core.longpaths=true', '-c', 'core.quotepath=false',
+]);
+// 2.2.x's prefix, for a retained older reviewed runtime after a refused upgrade.
+export const retainedNativeVcsGitFlags = Object.freeze([
   '--no-optional-locks', '-c', 'core.autocrlf=false', '-c', 'core.fsmonitor=false',
   '-c', 'core.longpaths=true', '-c', 'core.symlinks=true', '-c', 'core.quotepath=false',
 ]);
@@ -20,8 +25,9 @@ const info = new Set([
 export function isReviewedControllerGitArgs(args) {
   if (!Array.isArray(args) || args.some((arg) => typeof arg !== 'string')) return false;
   if (discovery.has(JSON.stringify(args))) return true;
-  if (!nativeVcsGitFlags.every((flag, index) => args[index] === flag)) return false;
-  const body = args.slice(nativeVcsGitFlags.length);
+  const flags = [nativeVcsGitFlags, retainedNativeVcsGitFlags].find(prefix => prefix.every((flag, index) => args[index] === flag));
+  if (!flags) return false;
+  const body = args.slice(flags.length);
   if (info.has(JSON.stringify(body))) return true;
   // VcsGit.defaultBranch reads a remote name returned by `git remote`.
   return body.length === 2 && body[0] === 'symbolic-ref'

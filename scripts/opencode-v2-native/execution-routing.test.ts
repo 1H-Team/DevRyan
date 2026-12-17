@@ -17,7 +17,7 @@ import { createExecutionRouting } from '../../packages/web/server/lib/opencode/r
 import { WorkerInput, WorkerEvent, ExecutionBatch, modelFacingRefusal } from '../../packages/web/server/lib/opencode/runtime-host/worker-protocol.ts';
 import { rebaseWriterInput } from '../../packages/web/server/lib/opencode/runtime-host/writer-worker.ts';
 import type { NativeAdmissionBridge, OwnedToolInvocation, ShellJobRegistration } from '../../packages/web/server/lib/opencode/runtime-host/native-admission-contract.ts';
-import { nativeVcsGitFlags } from '../../packages/web/server/lib/opencode/execution-helper-policy.js';
+import { nativeVcsGitFlags, retainedNativeVcsGitFlags } from '../../packages/web/server/lib/opencode/execution-helper-policy.js';
 import { runWithHostRefusal } from '../../packages/web/server/lib/opencode/runtime-host/host-refusal.ts';
 import fs from 'node:fs/promises';
 import path from 'node:path';
@@ -198,7 +198,11 @@ test('controller VCS info permits only the pinned prefix and required read opera
   }
   const changed = [...nativeVcsGitFlags]; changed[2] = 'core.fsmonitor=arbitrary';
   await expect(Effect.runPromise(helper(ChildProcess.make('git', [...changed, 'remote'], { cwd: '/fixture/project' })))).rejects.toThrow('controller_helper_denied');
-  expect(accepted).toHaveLength(6);
+  // 2.6's VcsGit prefix, and 2.2.x's for a retained runtime; a mix of the two is not a reviewed prefix.
+  expect(nativeVcsGitFlags).toEqual(['--no-optional-locks', '-c', 'core.fsmonitor=false', '-c', 'core.longpaths=true', '-c', 'core.quotepath=false']);
+  await Effect.runPromise(helper(ChildProcess.make('git', [...retainedNativeVcsGitFlags, 'remote'], { cwd: '/fixture/project' })));
+  await expect(Effect.runPromise(helper(ChildProcess.make('git', [...retainedNativeVcsGitFlags.slice(0, 3), ...nativeVcsGitFlags.slice(1), 'remote'], { cwd: '/fixture/project' })))).rejects.toThrow('controller_helper_denied');
+  expect(accepted).toHaveLength(7);
 });
 
 test('helper transport and malformed receipts remain host refusals through native error fallback', async () => {

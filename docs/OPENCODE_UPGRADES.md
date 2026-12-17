@@ -81,6 +81,9 @@ package lanes.
   shadows the decorator for every location consumer. Session and Credential decorate in
   place (`global-decorator-host-context.test.ts`); before that, every configured slash
   command was refused at `inbox.reconcile`.
+- `VcsGit` dropped `core.autocrlf` and `core.symlinks` from its `-c` prefix, so the reviewed
+  helper policy refused every branch read (`vcs provider failed`, no branch in the UI).
+  `execution-helper-policy.js` pins 2.6's prefix and keeps 2.2.x's for a retained runtime.
 - OAuth refreshes save through `Credential.refresh`, whose write is core's own update.
   `refreshThroughUpdate` saves the value once through the outermost decorated update, as
   2.2.6's `Credential.update` did (`credential-refresh-through-update.test.ts`).
