@@ -216,6 +216,7 @@ export function createCanonicaliser(order) {
 // ------------------------------------------------------------------ rule W
 const TIME_KEY = /^(?:time|at|created|updated|completed|started|ended|start|end|timestamp|expires|expiresAt|deadline|since|until|now|w|lastUsed|refreshedAt|mtime|mtimeMs|ctime|ctimeMs|birthtime|birthtimeMs|atime|atimeMs)$|(?:At|Time)$|^time_[a-z_]+$|^[a-z_]+_(?:at|time)$|^(?:entered|finished|exited|began|settled)$/;
 const DURATION_KEY = /(?:Ms|Millis|Duration)$|^(?:duration|elapsed|elapsedMs|durationMs|latency|ttft)$/;
+const SETTING_KEY = /(?:Interval|Timeout|Delay|Min|Max|Limit|Window|Ttl|Budget|Grace|Backoff)[A-Za-z]*Ms$/;
 const EPOCH_LOW = 1_500_000_000_000;
 const EPOCH_HIGH = 4_000_000_000_000;
 const ISO = /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(?:\.\d+)?Z$/;
@@ -228,7 +229,8 @@ export function windowTimes(input, { from, to, span }, key = '', inTime = false)
       if (input > to && input <= to + DAY) return `⟨time +${Math.round((input - to) / 60_000)} min⟩`;
       return input;
     }
-    if (DURATION_KEY.test(key) && input >= 0) return input <= span + 1000 ? '⟨duration⟩' : input;
+    // A configured interval, timeout or limit (`publicationWakeMinIntervalMs`) is a setting, not a measured duration.
+    if (DURATION_KEY.test(key) && !SETTING_KEY.test(key) && input >= 0) return input <= span + 1000 ? '⟨duration⟩' : input;
     return input;
   }
   if (typeof input === 'string' && ISO.test(input)) { const at = Date.parse(input); return at >= from - 1000 && at <= to + 1000 ? '⟨time⟩' : input; }
