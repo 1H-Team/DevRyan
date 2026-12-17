@@ -52,6 +52,25 @@ package lanes.
 
 3. `bun run validate`.
 
+## Seams in 2.2.6 → 2.6.1
+
+- Default-on core plugins that change what DevRyan offers are removed with core's own
+  opt-out (a `-<id>` plugin operation) in `configuration.ts` (`MANAGED_PLUGIN_REMOVALS`):
+  cross-session, session-interrupt, MCP skills and events, automations, classify, the fork
+  notice and the Claude context caps. The managed document pins
+  `experimental.subagent_depth: 1` and denies `subagent` to `general` (2.2.6's behaviour);
+  `bootstrap.test.ts` checks both configuration paths.
+- Statement-only migrations are `{ id, statements }` (2.2.6: an `up` effect); some 2.6
+  migrations still use `up`. Level 8 (`native-bundle-compatibility.js`) is measured by
+  `native-clone-layout.graph.test.ts`, which rebuilds a level 7 database from the installed
+  package's own 2.2.x statements before migrating it in place.
+- `SessionModelTransport` hands each request a socket context; the WebSocket idle limit
+  travels in the prepared `options.webSocket.idleTimeout` (core passes the 30-minute
+  default). A stalled HTTP body is an `AI.Error` `Timeout` with scope `chunk` (2.2.6: a
+  `Transport` reason); a connection failure is `Network`.
+- Protocols and framing have no public subpath; QA scripts import the installed modules by
+  path, like the host's `options.js`.
+
 ## Seams in 2.2.5 → 2.2.6
 
 - `@opencode/*` 2.2.6 depends on `effect` 4.1.0; the root and web `effect` pins moved with it.
