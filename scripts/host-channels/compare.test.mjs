@@ -3,7 +3,7 @@
 // planted harness bug, is reported by its named check.
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
-import { CHECKS, compareRecordings, windowTimes } from './compare.mjs';
+import { CHECKS, compareRecordings, isExplained, windowTimes } from './compare.mjs';
 import { censusOf, staticInventory } from './census.mjs';
 import { PLANTS, runPlants } from './plants.mjs';
 
@@ -25,6 +25,8 @@ function recording(variant, { pollCount = 2, tweak = (records) => records } = {}
     { channel: 'stdio', kind: 'out', lane: 'c1', line: { protocol: 1, id: '1', ok: true } },
     { channel: 'stdio', kind: 'in', lane: 'c1', line: { protocol: 1, id: '2', action: 'wake-owned', sessionID: ses(1), permit: 'p' } },
     { channel: 'stdio', kind: 'out', lane: 'c1', line: { protocol: 1, id: '2', ok: true } },
+    { channel: 'stdio', kind: 'in', lane: 'c1', line: { protocol: 1, id: '3', action: 'wake-owned', sessionID: ses(1), permit: 'q' } },
+    { channel: 'stdio', kind: 'out', lane: 'c1', line: { protocol: 1, id: '3', ok: true } },
     { channel: 'http', kind: 'request', lane: 'h1', controller: 'c1', method: 'POST', path: '/api/session', headers: [['authorization', `Bearer ${token}`]], body: '{"title":"x"}' },
     { channel: 'http', kind: 'response', lane: 'h1', status: 200, headers: [], body: JSON.stringify({ id: ses(1), time: { created: base + 10 } }) },
     ...Array.from({ length: pollCount }, () => [
@@ -61,6 +63,21 @@ test('a changed value is a value difference; a changed row is an SQL difference'
   assert.deepEqual(row.differences.map((difference) => difference.check), ['sql-statements']);
 });
 
+test('what runs concurrently may interleave: commands of other actions, polls that saw another moment (explained), identifiers met in another order', () => {
+  // The open command moves after the wake commands (another stream), and the session poll saw an extra, earlier state.
+  const moved = (records) => {
+    const out = records.filter((record) => record.line?.id !== '1');
+    const at = out.findIndex((record) => record.channel === 'http');
+    out.splice(at, 0, ...records.filter((record) => record.line?.id === '1'));
+    return out;
+  };
+  const result = compareRecordings(recording(1), recording(2, { pollCount: 3, tweak: moved }));
+  assert.deepEqual(result.differences, []);
+  const polled = compareRecordings(recording(1), recording(2, { tweak: (records) => records.map((record) => (record.kind === 'response' && record.lane === 'hp' ? { ...record, body: '[{"x":1}]' } : record)) }));
+  assert.deepEqual(polled.differences.map((difference) => difference.check), ['read-moment']);
+  assert.ok(polled.differences.every(isExplained));
+});
+
 test('times are windowed only inside the process\'s window', () => {
   assert.equal(windowTimes(1_800_000_000_500, { from: 1_800_000_000_000, to: 1_800_000_001_000, span: 1000 }, 'createdAt'), '⟨time⟩');
   assert.equal(windowTimes(1_700_000_000_000, { from: 1_800_000_000_000, to: 1_800_000_001_000, span: 1000 }, 'createdAt'), 1_700_000_000_000);
@@ -82,7 +99,7 @@ test('the census counts per channel against the static inventory', () => {
   assert.equal(inventory.stdioActions.length, 34);
   assert.ok(inventory.eventTypes.handled.length >= 50);
   const census = censusOf([recording(1)], inventory);
-  assert.deepEqual(census.stdio.actions, { open: 1, 'wake-owned': 1 });
+  assert.deepEqual(census.stdio.actions, { open: 1, 'wake-owned': 2 });
   assert.equal(census.stdio.actionsNeverSent.length, 32);
   assert.deepEqual(census.http.routes, { 'GET /api/session/{sessionID}/message': 2, 'POST /api/session': 1 });
   assert.deepEqual(census.events.types, { 'session.status': 1 });

@@ -2,7 +2,7 @@
 // could have, applied to a copy of the second recording (or to how identifiers
 // are paired), and each must be reported by its named check (compare.mjs CHECKS).
 // The recorder runs them on real recordings; compare.test.mjs on small ones.
-import { compareRecordings, identifiersOf } from './compare.mjs';
+import { compareRecordings } from './compare.mjs';
 
 const copy = (recording) => ({ dir: recording.dir, processes: recording.processes.map((process) => ({ ...process, records: process.records.map((record) => ({ ...record })) })) });
 /** The process (index) with the most records matching `test`, or -1. */
@@ -33,18 +33,22 @@ export const PLANTS = Object.freeze([
   },
   {
     id: 'reordered-message', check: 'stream-order',
-    describe: 'two adjacent stdin lines of one controller are recorded in the wrong order',
+    describe: 'two stdin commands of one controller with the same action and session (one ordered stream) are recorded in the wrong order',
     apply(recording) {
       const planted = copy(recording);
+      const streamOf = (record) => `${record.lane} ${record.line?.action} ${record.line?.sessionID ?? '-'}`;
+      const content = (line) => { const { id: _id, ...rest } = line ?? {}; return JSON.stringify(rest); };
       for (const [index, process] of planted.processes.entries()) {
-        const lines = process.records.map((record, at) => ({ record, at })).filter(({ record }) => record.channel === 'stdio' && record.kind === 'in');
-        for (let k = 1; k < lines.length; k += 1) {
-          const [first, second] = [lines[k - 1], lines[k]];
-          if (first.record.lane !== second.record.lane || JSON.stringify(first.record.line) === JSON.stringify(second.record.line)) continue;
-          if (first.record.line?.type === 'boot') continue;
-          process.records[first.at] = { ...second.record, seq: first.record.seq };
-          process.records[second.at] = { ...first.record, seq: second.record.seq };
-          return { recording: planted, where: `process ${index + 1} ${first.record.lane} lines ${first.record.seq} and ${second.record.seq}` };
+        const lines = process.records.map((record, at) => ({ record, at })).filter(({ record }) => record.channel === 'stdio' && record.kind === 'in' && typeof record.line?.action === 'string');
+        const last = new Map();
+        for (const current of lines) {
+          const key = streamOf(current.record);
+          const previous = last.get(key);
+          last.set(key, current);
+          if (!previous || content(previous.record.line) === content(current.record.line)) continue;
+          process.records[previous.at] = { ...current.record, seq: previous.record.seq };
+          process.records[current.at] = { ...previous.record, seq: current.record.seq };
+          return { recording: planted, where: `process ${index + 1} ${key} lines ${previous.record.seq} and ${current.record.seq}` };
         }
       }
       return null;
@@ -53,11 +57,10 @@ export const PLANTS = Object.freeze([
   {
     id: 'stale-pairing', check: 'identifier-pairing',
     describe: 'the comparer pairs identifiers with a table one position stale (the second recording\'s first identifier of a class dropped from the table)',
-    pairing(records, side) {
-      const order = identifiersOf(records);
+    pairing(order, side) {
       if (side !== 'other') return order;
       const stale = new Map(order);
-      for (const kind of ['id', 'uuid', 'instance', 'token']) {
+      for (const kind of [...[...order.keys()].filter((name) => name.startsWith('id ')), 'uuid', 'instance', 'token']) {
         const values = order.get(kind);
         if (values?.length >= 2) { stale.set(kind, [...values.slice(1), values[0]]); break; }
       }
@@ -67,14 +70,17 @@ export const PLANTS = Object.freeze([
   },
   {
     id: 'missing-sql', check: 'sql-statements',
-    describe: 'the tap misses one SQL statement on an OpenCode database (it never sees it, so its count is one less)',
+    describe: 'the tap misses one SQL statement on an OpenCode database (it never sees it, so its count is one less); the statement is one the process runs once, since rule R counts repeated equal reads once',
     apply(recording) {
       const planted = copy(recording);
       const index = busiest(planted, (record) => record.kind === 'sql');
       if (index === -1) return null;
       const process = planted.processes[index];
       const sql = process.records.filter((record) => record.kind === 'sql');
-      const victim = sql[Math.floor(sql.length / 2)];
+      const texts = new Map();
+      for (const record of sql) texts.set(record.sql, (texts.get(record.sql) ?? 0) + 1);
+      const once = sql.filter((record) => texts.get(record.sql) === 1);
+      const victim = once.length ? once[Math.floor(once.length / 2)] : sql[Math.floor(sql.length / 2)];
       process.records = process.records.filter((record) => record !== victim);
       const end = endOf(process);
       if (end) { const at = process.records.indexOf(end); process.records[at] = { ...end, counts: { ...end.counts, writer: end.counts.writer - 1 } }; }

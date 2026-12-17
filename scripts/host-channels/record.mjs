@@ -20,7 +20,8 @@
 // It refuses (exit 64, nothing written) outside the test isolation guard. The run root is
 // <os tmpdir>/devryan-host-channels/run-*, removed on every outcome unless --keep-artifacts or
 // DEVRYAN_KEEP_ARTIFACTS=1. Exit 0: every target run passed, and with two or more runs the
-// first two compared without a difference; 1: a difference or a failed target run; 2: a
+// first two compared without a difference other than an explained one (compare.mjs
+// EXPLAINED_CHECKS, each printed as `EXPLAINED`) and every planted bug was caught; 1: a difference or a failed target run; 2: a
 // recording the comparer could not judge (a channel not armed, an unreadable recording); 64:
 // refused. `--report` writes the comparison and the census as JSON (outside the run root).
 import { spawn } from 'node:child_process';
@@ -31,7 +32,7 @@ import { parseArgs } from 'node:util';
 import { RunRefused, createBackendRun } from '../backend-conformance/run-scratch.mjs';
 import { cloneTree, scratchParent } from '../qa/run-root.mjs';
 import { ISOLATION_ROOT_VARIABLE } from '../test-isolation-check.mjs';
-import { compareRecordings, differenceLine, readRecording } from './compare.mjs';
+import { compareRecordings, differenceLine, isExplained, readRecording } from './compare.mjs';
 import { censusOf, censusLines } from './census.mjs';
 import { runPlants } from './plants.mjs';
 import { TAP_SETUP_VARIABLE } from './tap.mjs';
@@ -97,7 +98,8 @@ export async function main(argv = process.argv.slice(2)) {
     fs.mkdirSync(cacheParent, { recursive: true, mode: 0o700 });
     const runs = [];
     for (let index = 1; index <= options.runs; index += 1) {
-      const artifactRoot = path.join(cacheParent, `${path.basename(run.dir)}-${index}`);
+      // Every run uses the same clone path (made and removed in turn), so the runtime's paths are equal in each recording.
+      const artifactRoot = path.join(cacheParent, `${path.basename(run.dir)}-artifacts`);
       external.push(artifactRoot);
       cloneTree(options.artifactRoot, artifactRoot);
       const outcome = await recordOnce({ run, index, target: options.target, artifactRoot, extra: options.extra, children });
@@ -114,17 +116,19 @@ export async function main(argv = process.argv.slice(2)) {
     let plants = [];
     if (recordings.length >= 2) {
       comparison = compareRecordings(recordings[0], recordings[1]);
-      for (const difference of comparison.differences) process.stdout.write(`DIFFERENCE ${differenceLine(difference)}\n`);
+      const explained = comparison.differences.filter(isExplained);
+      for (const difference of comparison.differences) process.stdout.write(`${isExplained(difference) ? 'EXPLAINED' : 'DIFFERENCE'} ${differenceLine(difference)}\n`);
       for (const problem of comparison.problems) process.stdout.write(`PROBLEM ${problem}\n`);
-      process.stdout.write(`compared: ${comparison.compared} records, ${comparison.differences.length} differences, ${comparison.problems.length} problems\n`);
+      process.stdout.write(`compared: ${comparison.compared} records, ${comparison.differences.length - explained.length} differences, ${explained.length} explained (read-moment), ${comparison.problems.length} problems\n`);
       plants = runPlants(recordings[0], recordings[1], comparison);
       for (const plant of plants) process.stdout.write(`PLANT ${plant.id}: ${!plant.applicable ? 'not applicable (nothing to plant in)' : plant.caught ? `caught by ${plant.check}` : `NOT caught (checks ${plant.checks.join(', ') || 'none'})`}${plant.where ? ` [${plant.where}]` : ''}\n`);
     }
     if (options.report) fs.writeFileSync(options.report, `${JSON.stringify({ target: options.target, runs: runs.map(({ outDir: _outDir, log: _log, ...rest }) => rest), census, comparison, plants }, null, 1)}\n`, { mode: 0o600 });
     const failedRun = runs.some((outcome) => outcome.code !== 0);
     const missedPlant = plants.some((plant) => plant.applicable && !plant.caught);
-    status = failedRun || comparison?.differences.length || missedPlant ? 'failed' : comparison?.problems.length ? 'failed' : 'passed';
-    if (comparison?.problems.length && !failedRun && !comparison.differences.length) return finish(run, status, 2, removeExternal);
+    const unexplained = comparison ? comparison.differences.filter((difference) => !isExplained(difference)).length : 0;
+    status = failedRun || unexplained || missedPlant ? 'failed' : comparison?.problems.length ? 'failed' : 'passed';
+    if (comparison?.problems.length && !failedRun && !unexplained) return finish(run, status, 2, removeExternal);
     return finish(run, status, status === 'passed' ? 0 : 1, removeExternal);
   } catch (error) {
     log(String(error?.stack ?? error));
