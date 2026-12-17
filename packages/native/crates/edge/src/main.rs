@@ -20,6 +20,10 @@
 //! secrets may then also carry `browserCdpDiscoveryToken`, held for the rows
 //! that move into the edge (design 35 §1.5) and never printed.
 //!
+//! The server names its entry, whose front layers the edge then runs
+//! (front.rs): `go recovery` under `--hold`, `"profile":"recovery"` in the
+//! ready line under `--spawn`; with no name it is the main entry.
+//!
 //! `tune-upstream`: the server's listening private socket arrives as
 //! descriptor N (3 or higher, shared by the server that listens on it); the
 //! command sets its send and receive buffers (sys::UPSTREAM_SOCKET_BUFFER),
@@ -43,6 +47,7 @@ use std::time::Duration;
 
 use serde_json::{Value, json};
 
+use devryan_edge::front::Front;
 use devryan_edge::proxy::Proxy;
 use devryan_edge::request::Limits;
 use devryan_edge::shell::{self, Owners};
@@ -323,14 +328,24 @@ fn serve(args: &Args) -> Result<u8, String> {
                 return Err(error);
             }
         };
-        if let Err(error) = supervised.wait_ready(ready_timeout) {
-            let outcome = supervised.stop(grace);
-            proxy.stop();
-            let _ = accept.join();
-            return Err(format!("{error}; child stopped ({outcome})"));
-        }
+        // The ready line names the server's entry: `{"event":"ready","profile":"recovery"}`.
+        let front = supervised.wait_ready(ready_timeout).and_then(|line| {
+            let profile = serde_json::from_str::<Value>(&line)
+                .ok()
+                .and_then(|ready| ready.get("profile").and_then(Value::as_str).map(str::to_owned));
+            Front::named(profile.as_deref()).ok_or_else(|| "the child's ready line names an unknown profile".to_owned())
+        });
+        let front = match front {
+            Ok(front) => front,
+            Err(error) => {
+                let outcome = supervised.stop(grace);
+                proxy.stop();
+                let _ = accept.join();
+                return Err(format!("{error}; child stopped ({outcome})"));
+            }
+        };
         child = Some(supervised);
-        proxy.open();
+        proxy.open_as(front);
     }
     emit(json!({
         "event": "ready",
@@ -342,13 +357,17 @@ fn serve(args: &Args) -> Result<u8, String> {
     }));
     let control_ended = Arc::new(AtomicBool::new(false));
     if hold {
-        // The parent's control channel: `go` opens the edge; `stop` or the end of stdin stops it.
+        // The parent's control channel: `go` or `go <profile>` opens the edge
+        // with that entry's front layers; `stop` or the end of stdin stops it.
         let (opening, ended) = (Arc::clone(&proxy), Arc::clone(&control_ended));
         thread::spawn(move || {
             for line in std::io::stdin().lock().lines() {
                 match line.as_deref().map(str::trim) {
-                    Ok("go") => opening.open(),
                     Ok("stop") | Err(_) => break,
+                    Ok(command) if command == "go" || command.starts_with("go ") => match Front::named(command.strip_prefix("go ").map(str::trim)) {
+                        Some(front) => opening.open_as(front),
+                        None => eprintln!("{}", json!({ "event": "unknown-profile" })),
+                    },
                     Ok(_) => {}
                 }
             }

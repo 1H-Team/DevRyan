@@ -6,7 +6,8 @@
 //! `503`), a raw splice (an upgrade, CONNECT, or a head the edge does not
 //! frame), the edge's refusal (`431`, `408`), or the end of the requests. The
 //! responses are written to the client in that order, each as soon as its
-//! bytes arrive, unchanged. A counted write (gate.rs) finishes when the last
+//! bytes arrive, unchanged but for the front headers a final head gets
+//! (front.rs). A counted write (gate.rs) finishes when the last
 //! byte of its response was written to the client; if the connection ends
 //! first, its ticket is dropped unfinished, which is the `close` of a cut write.
 //!
@@ -21,6 +22,7 @@ use std::net::Shutdown;
 use std::sync::Mutex;
 
 use crate::buffers;
+use crate::front::{self, Decorate};
 use crate::gate::Ticket;
 use crate::proxy::Endpoint;
 
@@ -30,8 +32,13 @@ pub const MAX_HEAD: usize = 256 * 1024;
 /// What one request became, in the order the requests were read.
 #[derive(Debug)]
 pub enum Item {
-    /// Forwarded: frame one response (no body for a HEAD request).
-    Forward { head_request: bool, ticket: Option<Ticket> },
+    /// Forwarded: frame one response (no body for a HEAD request); its final
+    /// head gets the front headers of `decorate` (front.rs).
+    Forward {
+        head_request: bool,
+        ticket: Option<Ticket>,
+        decorate: Option<Decorate>,
+    },
     /// The edge's own answer; `close` ends the connection after it.
     Local { bytes: Vec<u8>, close: bool },
     /// From here the upstream is copied raw (an upgrade, CONNECT, an unframed head).
@@ -181,7 +188,7 @@ impl<F: Endpoint + ?Sized, T: Endpoint + ?Sized> Reader<'_, F, T> {
         crate::proxy::copy(self.from, self.to)
     }
 
-    fn response(&mut self, head_request: bool) -> io::Result<Framed> {
+    fn response(&mut self, head_request: bool, decorate: Option<Decorate>) -> io::Result<Framed> {
         loop {
             // The head: through its empty line.
             let end = loop {
@@ -201,12 +208,20 @@ impl<F: Endpoint + ?Sized, T: Endpoint + ?Sized> Reader<'_, F, T> {
                 }
             };
             let Some(head) = parse_head(&self.carry[..end]) else { return Ok(Framed::Raw) };
-            self.pass(end)?;
             if head.status == 101 {
+                self.pass(end)?;
                 return Ok(Framed::Raw);
             }
             if (100..200).contains(&head.status) {
+                self.pass(end)?;
                 continue;
+            }
+            match decorate.and_then(|decorate| front::decorate(&self.carry[..end], decorate)) {
+                Some(decorated) => {
+                    self.to.write_all_bytes(&decorated)?;
+                    self.carry.drain(..end);
+                }
+                None => self.pass(end)?,
             }
             let body = if head_request || head.status == 204 || head.status == 304 {
                 Body::None
@@ -430,7 +445,11 @@ pub fn responses<F: Endpoint + ?Sized, T: Endpoint + ?Sized>(from: &F, to: &T, q
             }
         };
         match item {
-            Item::Forward { head_request, ticket } => match reader.response(head_request) {
+            Item::Forward {
+                head_request,
+                ticket,
+                decorate,
+            } => match reader.response(head_request, decorate) {
                 Ok(Framed::Complete) => {
                     queue.settle(ticket);
                     if reader.carry.is_empty() {

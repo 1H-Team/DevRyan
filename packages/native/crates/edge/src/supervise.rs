@@ -150,12 +150,12 @@ impl Supervised {
     }
 
     /// Waits for the child's ready line on its descriptor 4, until the child
-    /// exits, a stop signal arrives or `timeout` (if any) passes.
-    pub fn wait_ready(&mut self, timeout: Option<Duration>) -> Result<Duration, String> {
+    /// exits, a stop signal arrives or `timeout` (if any) passes. Returns the line.
+    pub fn wait_ready(&mut self, timeout: Option<Duration>) -> Result<String, String> {
         let started = Instant::now();
         loop {
             match self.ready.recv_timeout(Duration::from_millis(50)) {
-                Ok(_) => return Ok(started.elapsed()),
+                Ok(line) => return Ok(line),
                 Err(mpsc::RecvTimeoutError::Disconnected) => {
                     // The channel closed with no line: report how the child ended.
                     let deadline = Instant::now() + Duration::from_secs(2);

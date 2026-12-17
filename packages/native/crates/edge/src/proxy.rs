@@ -2,7 +2,8 @@
 //! connection to the server's private socket (`<dir>/c.sock`), opened when the
 //! client connects and closed when it closes. The request direction runs
 //! through `request::Requests` (facts header on every head, bodies copied
-//! unchanged, the admission gate decided per request, gate.rs); the response
+//! unchanged, the admission gate decided per request, gate.rs, then the front
+//! layers of the server's entry, front.rs); the response
 //! direction (respond.rs) delivers, in request order, each forwarded
 //! request's response (framed only to find where it ends; its bytes are
 //! written on unchanged, as soon as they arrive) and each answer the edge gave itself. A half-close is passed on
@@ -28,6 +29,7 @@ use std::time::{Duration, Instant};
 use crate::answer;
 use crate::buffers;
 use crate::facts::Connection;
+use crate::front::{self, Front};
 use crate::gate::{self, Admit, Gate};
 use crate::request::{End, Expect, Failure, Info, Limits, Policy, Requests, Verdict};
 use crate::respond::{self, Item, Queue};
@@ -73,36 +75,38 @@ const NODE_METHODS: [&[u8]; 35] = [
     b"UNSUBSCRIBE",
 ];
 
-/// The chain's first layers for one connection: the admission gate, then
-/// forwarding. Each decision queues what the response direction delivers.
-fn chain_policy<'a>(gate: Arc<Gate>, queue: Arc<Queue>, client: Arc<TcpStream>, upstream: Arc<UnixStream>) -> Policy<'a> {
+/// The chain's first layers for one connection: the admission gate, the
+/// front layers of the server's entry (front.rs: the robots answer, the
+/// headers every forwarded response gets), then forwarding. Each decision
+/// queues what the response direction delivers.
+fn chain_policy<'a>(gate: Arc<Gate>, front: Front, queue: Arc<Queue>, client: Arc<TcpStream>, upstream: Arc<UnixStream>) -> Policy<'a> {
     Box::new(move |info: &Info| {
         // Only a request Node hands to Express meets the chain.
-        let chain = NODE_METHODS.contains(&info.method.as_slice()) && info.expect != Expect::Other;
+        let chain = NODE_METHODS.contains(&info.method.as_slice()) && info.expect != Expect::Other && info.host;
         let admit = if chain {
             gate.admit(&info.method, &info.target)
         } else {
             Admit::Forward(None)
         };
-        let (body, etag) = match admit {
+        let bytes = match admit {
+            Admit::Forward(_) if chain && front == Front::Main && front::is_robots(info) => answer::robots(info),
             Admit::Forward(ticket) => {
+                let decorate = if chain { front::decoration(front, info) } else { None };
                 if let Some(Item::Forward { ticket: Some(ticket), .. }) = queue.push(Item::Forward {
                     head_request: info.method == b"HEAD",
                     ticket,
+                    decorate,
                 }) {
                     // The server had already ended this connection: the request never reached it.
                     ticket.finish();
                 }
                 return Verdict::Forward;
             }
-            Admit::Held => (gate::HELD_BODY, gate::HELD_ETAG),
-            Admit::Waiting => (gate::WAITING_BODY, gate::WAITING_ETAG),
+            Admit::Held => answer::express_json(503, "Service Unavailable", gate::HELD_BODY, gate::HELD_ETAG, info),
+            Admit::Waiting => answer::express_json(503, "Service Unavailable", gate::WAITING_BODY, gate::WAITING_ETAG, info),
         };
         let close = !info.keep_alive;
-        let item = Item::Local {
-            bytes: answer::express_json(503, "Service Unavailable", body, etag, info),
-            close,
-        };
+        let item = Item::Local { bytes, close };
         queue.push_to(item, Some((&*client, &*upstream)));
         Verdict::Answered { close }
     })
@@ -171,6 +175,8 @@ pub struct Proxy {
     next: AtomicU64,
     pub accepted: AtomicU64,
     gate: Arc<Gate>,
+    /// The server entry's front layers (`Front` as a byte), set before `open`.
+    front: std::sync::atomic::AtomicU8,
 }
 
 impl Proxy {
@@ -188,6 +194,7 @@ impl Proxy {
             next: AtomicU64::new(1),
             accepted: AtomicU64::new(0),
             gate: Gate::new(),
+            front: std::sync::atomic::AtomicU8::new(Front::None as u8),
         })
     }
 
@@ -196,8 +203,14 @@ impl Proxy {
         Arc::clone(&self.gate)
     }
 
-    /// From now on connections are forwarded instead of reset.
+    /// From now on connections are forwarded instead of reset, with no front layer.
     pub fn open(&self) {
+        self.open.store(true, Ordering::SeqCst);
+    }
+
+    /// From now on connections are forwarded through the front layers of `front`.
+    pub fn open_as(&self, front: Front) {
+        self.front.store(front as u8, Ordering::SeqCst);
         self.open.store(true, Ordering::SeqCst);
     }
 
@@ -316,7 +329,8 @@ impl Proxy {
     }
 
     fn requests(&self, client: &Arc<TcpStream>, upstream: &Arc<UnixStream>, connection: &Connection, queue: &Arc<Queue>) {
-        let policy = chain_policy(Arc::clone(&self.gate), Arc::clone(queue), Arc::clone(client), Arc::clone(upstream));
+        let front = Front::from_u8(self.front.load(Ordering::SeqCst));
+        let policy = chain_policy(Arc::clone(&self.gate), front, Arc::clone(queue), Arc::clone(client), Arc::clone(upstream));
         let (client, upstream) = (&**client, &**upstream);
         let mut writer = upstream;
         let outcome = Requests::new(client, &mut writer, &self.key, connection, self.limits).with_policy(policy).run();

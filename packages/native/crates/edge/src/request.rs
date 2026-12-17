@@ -132,6 +132,15 @@ pub struct Info {
     pub keep_alive: bool,
     /// What Node does with an `Expect` header before any listener runs.
     pub expect: Expect,
+    /// False only for an HTTP/1.1 request with no `Host` header, which Node
+    /// answers `400` itself (`requireHostHeader`) before any listener runs.
+    pub host: bool,
+    /// `If-None-Match`, `If-Modified-Since` and `Cache-Control` as Node gives
+    /// them to Express (repeated values joined with `, `, but only the first
+    /// `If-Modified-Since`): the robots answer's freshness (front.rs).
+    pub if_none_match: Option<Vec<u8>>,
+    pub if_modified_since: Option<Vec<u8>>,
+    pub cache_control: Option<Vec<u8>>,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -471,6 +480,17 @@ impl<'a, S: Source, W: Write> Requests<'a, S, W> {
         let (mut connection_upgrade, mut upgrade) = (false, false);
         let (mut connection_close, mut connection_keep_alive) = (false, false);
         let mut expect: Option<Vec<u8>> = None;
+        let mut host = false;
+        let mut if_none_match: Option<Vec<u8>> = None;
+        let mut if_modified_since: Option<Vec<u8>> = None;
+        let mut cache_control: Option<Vec<u8>> = None;
+        let join = |into: &mut Option<Vec<u8>>, value: &[u8]| match into {
+            None => *into = Some(value.to_vec()),
+            Some(joined) => {
+                joined.extend_from_slice(b", ");
+                joined.extend_from_slice(value);
+            }
+        };
         loop {
             let Some(length) = self.line(&mut started, cap)? else {
                 return Ok(Head::Splice);
@@ -530,6 +550,14 @@ impl<'a, S: Source, W: Write> Requests<'a, S, W> {
                     joined.extend_from_slice(b", ");
                 }
                 joined.extend_from_slice(value);
+            } else if name.eq_ignore_ascii_case(b"host") {
+                host = true;
+            } else if name.eq_ignore_ascii_case(b"if-none-match") {
+                join(&mut if_none_match, value);
+            } else if name.eq_ignore_ascii_case(b"cache-control") {
+                join(&mut cache_control, value);
+            } else if name.eq_ignore_ascii_case(b"if-modified-since") {
+                if_modified_since.get_or_insert_with(|| value.to_vec());
             }
             let forwarded = !(name.len() >= facts::PREFIX.len() && name[..facts::PREFIX.len()].eq_ignore_ascii_case(facts::PREFIX));
             if forwarded {
@@ -573,6 +601,10 @@ impl<'a, S: Source, W: Write> Requests<'a, S, W> {
                 Some(_) => Expect::Other,
                 None => Expect::None,
             },
+            host: host || version != (b'1', b'1'),
+            if_none_match,
+            if_modified_since,
+            cache_control,
         };
         if has_coding {
             // Node refuses a length beside a coding, and a repeated `chunked`;

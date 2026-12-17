@@ -16,14 +16,55 @@ const KEEP_ALIVE: &str = "timeout=5";
 /// `res.status(status).json(body)` from the chain's first layers (before the
 /// indexing, no-store and compression layers), as Node writes it for `info`.
 pub fn express_json(status: u16, reason: &str, body: &[u8], etag: &str, info: &Info) -> Vec<u8> {
+    let length = body.len().to_string();
+    let headers = [
+        ("X-Powered-By", "Express"),
+        ("Content-Type", "application/json; charset=utf-8"),
+        ("Content-Length", length.as_str()),
+        ("ETag", etag),
+    ];
+    express(status, reason, &headers, body, info)
+}
+
+/// The main entry's `GET /robots.txt` (formerly `registerIndexingPolicy`):
+/// `res.setHeader('Cache-Control', 'no-store')`, `res.type('text/plain')` and
+/// `res.send(policy)` after the `X-Robots-Tag` layer; `304` when the request
+/// is fresh (`res.send` then drops the content headers and the body).
+pub fn robots(info: &Info) -> Vec<u8> {
+    let (etag, body) = (crate::front::ROBOTS_ETAG, crate::front::ROBOTS_BODY);
+    if crate::front::robots_fresh(info) {
+        let headers = [
+            ("X-Powered-By", "Express"),
+            ("X-Robots-Tag", "noindex, nofollow"),
+            ("Cache-Control", "no-store"),
+            ("ETag", etag),
+        ];
+        return express(304, "Not Modified", &headers, b"", info);
+    }
+    let length = body.len().to_string();
+    let headers = [
+        ("X-Powered-By", "Express"),
+        ("X-Robots-Tag", "noindex, nofollow"),
+        ("Cache-Control", "no-store"),
+        ("Content-Type", "text/plain; charset=utf-8"),
+        ("Content-Length", length.as_str()),
+        ("ETag", etag),
+    ];
+    express(200, "OK", &headers, body, info)
+}
+
+/// An answer as Node writes Express's: the interim `100 Continue` Node sent
+/// first, the status line, `headers`, then Node's `Date`, `Connection` and
+/// `Keep-Alive`, and the body unless the request is a HEAD.
+fn express(status: u16, reason: &str, headers: &[(&str, &str)], body: &[u8], info: &Info) -> Vec<u8> {
     let mut out = Vec::with_capacity(256 + body.len());
     if info.expect == Expect::Continue {
         out.extend_from_slice(CONTINUE);
     }
     out.extend_from_slice(format!("HTTP/1.1 {status} {reason}\r\n").as_bytes());
-    out.extend_from_slice(b"X-Powered-By: Express\r\n");
-    out.extend_from_slice(b"Content-Type: application/json; charset=utf-8\r\n");
-    out.extend_from_slice(format!("Content-Length: {}\r\nETag: {etag}\r\n", body.len()).as_bytes());
+    for (name, value) in headers {
+        out.extend_from_slice(format!("{name}: {value}\r\n").as_bytes());
+    }
     out.extend_from_slice(format!("Date: {}\r\n", http_date(SystemTime::now())).as_bytes());
     if info.keep_alive {
         out.extend_from_slice(format!("Connection: keep-alive\r\nKeep-Alive: {KEEP_ALIVE}\r\n\r\n").as_bytes());
@@ -80,6 +121,10 @@ mod tests {
             target: b"/x".to_vec(),
             keep_alive,
             expect,
+            host: true,
+            if_none_match: None,
+            if_modified_since: None,
+            cache_control: None,
         };
         let held = |info: &Info| {
             let bytes = express_json(503, "Service Unavailable", crate::gate::HELD_BODY, crate::gate::HELD_ETAG, info);
@@ -97,5 +142,43 @@ mod tests {
             "HTTP/1.1 503 Service Unavailable\r\nX-Powered-By: Express\r\nContent-Type: application/json; charset=utf-8\r\nContent-Length: 40\r\nETag: W/\"28-rEgyCl1aJ15+Ik5OOQLuDP8sBng\"\r\nDate: Thu, 17 Dec 2026 02:26:54 GMT\r\nConnection: keep-alive\r\nKeep-Alive: timeout=5\r\n\r\n"
         );
         assert!(held(&info("POST", true, Expect::Continue)).starts_with("HTTP/1.1 100 Continue\r\n\r\nHTTP/1.1 503 "));
+    }
+
+    #[test]
+    fn robots_answers_are_the_recorded_bytes() {
+        // Recorded from registerIndexingPolicy under Express 5.2.1 and Node 26 (the date replaced).
+        let dated = |bytes: Vec<u8>| {
+            let text = String::from_utf8(bytes).unwrap();
+            let at = text.find("Date: ").unwrap();
+            format!("{}Date: D{}", &text[..at], &text[at + 35..])
+        };
+        let mut get = Info {
+            method: b"GET".to_vec(),
+            target: b"/robots.txt".to_vec(),
+            keep_alive: false,
+            expect: Expect::None,
+            host: true,
+            if_none_match: None,
+            if_modified_since: None,
+            cache_control: None,
+        };
+        assert_eq!(
+            dated(robots(&get)),
+            "HTTP/1.1 200 OK\r\nX-Powered-By: Express\r\nX-Robots-Tag: noindex, nofollow\r\nCache-Control: no-store\r\nContent-Type: text/plain; charset=utf-8\r\nContent-Length: 25\r\nETag: W/\"19-2NTlN/votVlrfMtAaltZ799LfR0\"\r\nDate: D\r\nConnection: close\r\n\r\nUser-agent: *\nDisallow: /"
+        );
+        let head = Info {
+            method: b"HEAD".to_vec(),
+            keep_alive: true,
+            ..get.clone()
+        };
+        assert_eq!(
+            dated(robots(&head)),
+            "HTTP/1.1 200 OK\r\nX-Powered-By: Express\r\nX-Robots-Tag: noindex, nofollow\r\nCache-Control: no-store\r\nContent-Type: text/plain; charset=utf-8\r\nContent-Length: 25\r\nETag: W/\"19-2NTlN/votVlrfMtAaltZ799LfR0\"\r\nDate: D\r\nConnection: keep-alive\r\nKeep-Alive: timeout=5\r\n\r\n"
+        );
+        get.if_none_match = Some(b"*".to_vec());
+        assert_eq!(
+            dated(robots(&get)),
+            "HTTP/1.1 304 Not Modified\r\nX-Powered-By: Express\r\nX-Robots-Tag: noindex, nofollow\r\nCache-Control: no-store\r\nETag: W/\"19-2NTlN/votVlrfMtAaltZ799LfR0\"\r\nDate: D\r\nConnection: close\r\n\r\n"
+        );
     }
 }

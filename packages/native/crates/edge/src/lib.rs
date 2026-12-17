@@ -8,6 +8,7 @@ pub mod answer;
 pub mod buffers;
 pub mod crypto;
 pub mod facts;
+pub mod front;
 pub mod gate;
 pub mod proxy;
 pub mod request;
