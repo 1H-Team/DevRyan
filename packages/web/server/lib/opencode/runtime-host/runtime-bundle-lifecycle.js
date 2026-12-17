@@ -204,7 +204,13 @@ export function createRuntimeBundleLifecycle({ binding, getController, closeAdmi
       try {
         return rebound ? await store.restoreRebind({ expectedRevision: input.expectedRevision })
           : await store.rollback({ targetBundleID, expectedRevision: input.expectedRevision });
-      } finally { await releaseIdle?.(); }
+      } finally {
+        // The outcome is what the store committed: a failed release (the edge
+        // gone, and its reservation with it) is reported, never in its place.
+        await Promise.resolve().then(() => releaseIdle?.()).catch((error) => {
+          console.warn('[runtime-bundle] idle release failed after rollback', error?.code ?? 'unknown');
+        });
+      }
     }),
   };
   if (retainCheckpoint) {

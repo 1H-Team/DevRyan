@@ -528,6 +528,16 @@ test('rollback waits for idle before closing admission and releases the idle hol
   expect(releaseIdle).toHaveBeenCalledTimes(1);
   expect(value.events.indexOf('admission-close')).toBeLessThan(value.events.indexOf('restore-rebind'));
 });
+test('S5: a failed idle release after a committed rollback is reported, not returned in place of the rollback', async () => {
+  const warn = vi.spyOn(console, 'warn').mockImplementation(() => {});
+  try {
+    const releaseIdle = vi.fn(async () => { throw Object.assign(new Error('edge_gate_unavailable'), { code: 'edge_gate_unavailable', status: 503 }); });
+    const value = await fixture({ rebound: true, waitForIdle: async () => releaseIdle });
+    expect(await value.lifecycle.rollback({ expectedRevision: 1 })).toMatchObject({ state: 'restart_required', transition: 'rollback', revision: 2 });
+    expect(releaseIdle).toHaveBeenCalledTimes(1);
+    expect(warn).toHaveBeenCalledWith('[runtime-bundle] idle release failed after rollback', 'edge_gate_unavailable');
+  } finally { warn.mockRestore(); }
+});
 test('idle reservation prevents new writes, reopens on pre-check failure, and never reopens a checkpoint', async () => {
   const gate = await startEdgeGate(); const admission = gate.admission;
   expect(await admission.reserveIdle(async () => false)).toBe(false); expect(await gate.isHeld()).toBe(false);
