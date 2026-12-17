@@ -4,17 +4,18 @@
 // (the direct arm, as a server listened before X4b) and behind its own held devryan-edge
 // (lib/edge/held.js, the product's start path: createEdgeServer on the private socket, the
 // facts verified per request). The parent is the client:
-//   M1  GET /api/session on one keep-alive connection per arm, alternating, ROUNDS each;
+//   M1  GET /api/session on one keep-alive connection per arm, alternating, ROUNDS each (warm),
+//       and COLD times on a new connection each (connect, request and response: cold);
 //   M2  two simultaneous subscriptions (SSE and a WebSocket) per arm to one broadcast: each
 //       event goes to all four at the same instant, and the per-event difference between the
 //       edge's arrival and the direct arm's, matched by id, is the added latency;
 //   M3  a 40 MiB response per arm, alternating, and the edge's RSS idle and with 300 open
-//       connections.
+//       connections, beside the child's (the whole tree behind the public port is both).
 // The handler is a stand-in (fixed JSON, a timer broadcast), so the numbers are the hop's
 // own cost, not the server's. Run it on a quiet machine (HEAVY_EXCLUSIVE=1 through the
 // heavy-slot queue in the refactor program); the load average is reported with the result.
 //
-//   node scripts/perf/edge-hop-benchmark.mjs [--rounds 300] [--events 200] [--json FILE]
+//   node scripts/perf/edge-hop-benchmark.mjs [--rounds 300] [--cold 100] [--events 200] [--json FILE]
 import { execFileSync, fork } from 'node:child_process';
 import { createHash } from 'node:crypto';
 import fs from 'node:fs';
@@ -107,6 +108,18 @@ function keepAliveClient(port) {
   });
 }
 
+/** One request on a connection of its own, timed from before the connect to the response's end. */
+function coldRequest(port, path) {
+  return new Promise((resolve, reject) => {
+    const started = nowMs();
+    http.get({ host: '127.0.0.1', port, path, agent: false, headers: { Connection: 'close' } }, (res) => {
+      let bytes = 0;
+      res.on('data', (chunk) => { bytes += chunk.length; });
+      res.on('end', () => resolve({ ms: nowMs() - started, bytes, status: res.statusCode }));
+    }).on('error', reject);
+  });
+}
+
 function sseSubscriber(port, arrivals) {
   return new Promise((resolve, reject) => {
     http.get({ host: '127.0.0.1', port, path: '/sse', agent: false }, (res) => {
@@ -159,6 +172,7 @@ const rssKiB = (pid) => Number(execFileSync('/bin/ps', ['-o', 'rss=', '-p', Stri
 async function parent() {
   const rounds = Number(option('--rounds', '300'));
   const events = Number(option('--events', '200'));
+  const cold = Number(option('--cold', '100'));
   const server = fork(fileURLToPath(import.meta.url), ['--child'], { stdio: ['ignore', 'inherit', 'inherit', 'ipc'] });
   const messages = [];
   let waiting = null;
@@ -169,7 +183,7 @@ async function parent() {
   });
   const ready = await next('ready');
   const phase = (name) => process.stderr.write(`[edge-hop] ${name}\n`);
-  const result = { loadStart: os.loadavg(), cpus: os.cpus().length, node: process.version, rounds, events };
+  const result = { loadStart: os.loadavg(), cpus: os.cpus().length, node: process.version, rounds, cold, events };
 
   phase('M1');
   // M1: one keep-alive connection per arm, alternating, after a warm-up.
@@ -183,6 +197,14 @@ async function parent() {
   result.M1 = { direct: summary(m1.direct), edge: summary(m1.edge) };
   result.M1.addedMedianMs = +(result.M1.edge.median - result.M1.direct.median).toFixed(4);
   result.M1.addedP95Ms = +(result.M1.edge.p95 - result.M1.direct.p95).toFixed(4);
+  // M1 cold: a new connection per request, arms alternating.
+  const m1Cold = { direct: [], edge: [] };
+  for (let index = 0; index < cold; index += 1) {
+    const order = index % 2 ? [['edge', ready.edge], ['direct', ready.direct]] : [['direct', ready.direct], ['edge', ready.edge]];
+    for (const [arm, port] of order) m1Cold[arm].push((await coldRequest(port, '/api/session')).ms);
+  }
+  result.M1cold = { direct: summary(m1Cold.direct), edge: summary(m1Cold.edge) };
+  result.M1cold.addedMedianMs = +(result.M1cold.edge.median - result.M1cold.direct.median).toFixed(4);
 
   phase('M2');
   // M2: SSE and WebSocket, both arms subscribed at once, events matched by id.
@@ -213,6 +235,7 @@ async function parent() {
   result.M3 = { bigResponse: { direct: summary(m3.direct), edge: summary(m3.edge) } };
   result.M3.bigResponse.ratioMedian = +(result.M3.bigResponse.edge.median / result.M3.bigResponse.direct.median).toFixed(4);
   const idle = rssKiB(ready.edgePid);
+  const childIdle = rssKiB(server.pid);
   // Opened one after another: macOS caps every listen backlog (Node's too) at kern.ipc.somaxconn, 128.
   const held = [];
   for (let index = 0; index < 300; index += 1) {
@@ -223,9 +246,11 @@ async function parent() {
     }));
   }
   const loaded = rssKiB(ready.edgePid);
+  const childLoaded = rssKiB(server.pid);
   for (const socket of held) socket.destroy();
   result.M3.edgeRssMiB = { idle: +(idle / 1024).toFixed(2), with300Connections: +(loaded / 1024).toFixed(2) };
-  result.M4toM6 = 'not measurable at this commit: X4b has no k.sock calls, no linked-in group and no slot (design §4.3 M4-M6 measure packages X4c onward)';
+  result.M3.childRssMiB = { idle: +(childIdle / 1024).toFixed(2), with300Connections: +(childLoaded / 1024).toFixed(2) };
+  result.M4toM6 = 'not measurable: no request calls k.sock, no group is linked into the edge and there is no slot (design §4.3; e.sock carries lifecycle calls only, none per request)';
   result.loadEnd = os.loadavg();
   server.send({ type: 'stop' });
   await next('stopped');
