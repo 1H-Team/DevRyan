@@ -35,7 +35,7 @@ import { SESSION_MUTATION_METHODS, createNativeSessionMutationHost, locateNative
 // JavaScript ledger, so `gitRunner` is refused (TypeError
 // `mutation_host_option_unsupported`) instead of being silently dropped;
 // tests reach Git through the test-hooks build or a PATH shim.
-export { SESSION_MUTATION_METHODS } from './session-mutation-native.js';
+export { SESSION_MUTATION_METHODS, createNativeLedgerOwnerFor } from './session-mutation-native.js';
 
 const UNSUPPORTED_OPTIONS = Object.freeze(['gitRunner']);
 
