@@ -18,7 +18,11 @@ const OWN_STEPS = Object.freeze([
   'Packaged content and size ceilings of the built app (app:check)',
   'Final-DMG smoke (provenance, signatures, one DMG, launch, edge, ledger, controller, session, restart, quit)',
 ]);
-const REPORT_UPLOAD = { name: 'packaged-app-report', path: '${{ runner.temp }}/packaged-app-report/', 'if-no-files-found': 'warn', 'retention-days': 7 };
+const REPORT_UPLOAD = { name: 'packaged-app-report', path: '${{ runner.temp }}/packaged-app-report/report.json\n${{ runner.temp }}/packaged-app-report/*.txt\n',
+  'if-no-files-found': 'warn', 'retention-days': 7 };
+const CHECKOUT = { uses: 'actions/checkout@v4', with: { 'persist-credentials': false } };
+/** The release's steps as this workflow runs them: the checkout leaves no token in .git/config while the app runs. */
+const withoutPersistedCredentials = steps => steps.map(step => step.uses === 'actions/checkout@v4' && step.with === undefined ? CHECKOUT : step);
 
 /** release.yml's electron-package steps as a fresh build runs them: no DMG adoption, no reuse condition, no candidate upload. */
 export function releaseBuildSteps(releaseJob) {
@@ -46,18 +50,24 @@ test('it holds no secret and cannot write: no token, no environment, read-only c
   assert.doesNotMatch(text, /release\.mjs|gh release|git tag|git push|release:tag/);
 });
 
-test('it publishes nothing: no DMG upload, the web assets for a day, the logs for a week', () => {
+test('every checkout leaves no credentials behind', () => {
+  const checkouts = Object.values(workflow.jobs).flatMap(job => job.steps).filter(step => step.uses?.startsWith('actions/checkout@'));
+  assert.equal(checkouts.length, 2);
+  for (const step of checkouts) assert.deepEqual(step, CHECKOUT);
+});
+
+test('it publishes nothing: no DMG upload, the web assets for a day, the report and logs for a week', () => {
   const uploads = Object.values(workflow.jobs).flatMap(job => job.steps).filter(step => step.uses?.startsWith('actions/upload-artifact@'));
   assert.deepEqual(uploads.map(step => step.with.name), ['web-release', 'packaged-app-report']);
   assert.equal(uploads[0].with['retention-days'], 1);
   const report = launch.steps.at(-1);
   assert.equal(report.if, '${{ always() }}', 'the logs are kept when the smoke fails');
   assert.deepEqual(report.with, REPORT_UPLOAD);
-  assert.doesNotMatch(JSON.stringify(uploads), /\.dmg|electron\/dist/);
+  assert.doesNotMatch(JSON.stringify(uploads), /\.dmg|electron\/dist|\.png/);
 });
 
 test('the web job is the release web job, its intermediate artifact kept for a day instead of 14', () => {
-  const expected = structuredClone(release.jobs.web.steps);
+  const expected = withoutPersistedCredentials(structuredClone(release.jobs.web.steps));
   expected.at(-1).with['retention-days'] = 1;
   assert.deepEqual(web.steps, expected);
   assert.equal(web['runs-on'], release.jobs.web['runs-on']);
@@ -66,7 +76,7 @@ test('the web job is the release web job, its intermediate artifact kept for a d
 
 test('the package job runs release.yml\'s electron-package steps unchanged, on the same runner and build environment', () => {
   const steps = launch.steps.slice(0, -1).filter(step => !OWN_STEPS.includes(step.name));
-  assert.deepEqual(steps, releaseBuildSteps(release.jobs['electron-package']));
+  assert.deepEqual(steps, withoutPersistedCredentials(releaseBuildSteps(release.jobs['electron-package'])));
   assert.deepEqual(launch.steps.filter(step => OWN_STEPS.includes(step.name)).map(step => step.name), [...OWN_STEPS]);
   assert.equal(launch['runs-on'], 'macos-26');
   assert.match(release.jobs['electron-package']['runs-on'], /'macos-26'/);
@@ -84,10 +94,17 @@ test('the qualification follows the built DMG: the version from the app, app:che
   assert.ok(index('Bind candidate bytes to this source and run, and write the release manifest') < index(OWN_STEPS[1]));
   assert.ok(index(OWN_STEPS[1]) < index(OWN_STEPS[2]));
   const run = name => launch.steps[index(name)].run;
-  assert.match(run(OWN_STEPS[0]), /require\('\.\/packages\/electron\/package\.json'\)\.version/);
-  assert.match(run(OWN_STEPS[1]), /set -euo pipefail[\s\S]*bun run app:check 2>&1 \| tee /);
-  assert.match(run(OWN_STEPS[2]), /set -euo pipefail\nnode scripts\/qa\/release-final-dmg-smoke\.mjs --dmg "\$PWD\/packages\/electron\/dist\/DevRyan-\$VERSION-arm64\.dmg" --report "\$RUNNER_TEMP\/packaged-app-report\/report\.json" 2>&1 \| tee /);
+  assert.equal(run(OWN_STEPS[0]), 'echo "VERSION=$(node -p "require(\'./packages/electron/package.json\').version")" >> "$GITHUB_ENV"');
+  assert.equal(run(OWN_STEPS[1]), 'set -euo pipefail\nmkdir -p "$RUNNER_TEMP/packaged-app-report"\nbun run app:check 2>&1 | tee "$RUNNER_TEMP/packaged-app-report/app-check.txt"\n');
+  assert.equal(run(OWN_STEPS[2]), 'set -euo pipefail\nnode scripts/qa/release-final-dmg-smoke.mjs --dmg "$PWD/packages/electron/dist/DevRyan-$VERSION-arm64.dmg" --report "$RUNNER_TEMP/packaged-app-report/report.json" 2>&1 | tee "$RUNNER_TEMP/packaged-app-report/smoke.txt"\n');
+  for (const name of OWN_STEPS) assert.equal(Object.keys(launch.steps[index(name)]).sort().join(), 'name,run', name);
   assert.equal(launch.steps[index(OWN_STEPS[2])].if, undefined, 'a failed smoke fails the job');
+});
+
+test('the workflow says its steps run only on a disposable runner, since packaging executes the app', () => {
+  assert.match(text, /These steps run only on a disposable runner: "Package the app" ends with\n# packages\/electron\/scripts\/verify-runtime-service-package\.mjs, which executes the\n# packaged DevRyan binary/);
+  const docs = readFileSync(new URL('../docs/RELEASE_PIPELINE.md', import.meta.url), 'utf8');
+  assert.match(docs, /never run them on a developer's Mac: "Package the app" ends with `verify-runtime-service-package\.mjs`, which executes the packaged binary/);
 });
 
 test('the drift guard drops only adoption, the reuse condition and the candidate uploads', () => {
