@@ -22,12 +22,12 @@ import { GENERATOR as yamlStringifyVectors } from '../packages/native/crates/con
 import { GENERATOR as frontMatterVectors } from '../packages/native/crates/config-text/tests/generate-config-front-matter.mjs';
 import { vectorProblems as routeVectorProblems } from '../packages/native/crates/route-magic-prompts/tests/generate-vectors.mjs';
 import { vectorProblems as sessionFoldersVectorProblems } from '../packages/native/crates/route-session-folders/tests/generate-vectors.mjs';
-import { VECTOR_FILES as schedulerPolicyVectorFiles, renderVectors as renderSchedulerPolicyVectors } from '../packages/native/crates/scheduler-policy/tests/generate-vectors.mjs';
+import { VECTOR_FILES as schedulerPolicyVectorFiles } from '../packages/native/crates/scheduler-policy/tests/generate-vectors.mjs';
 import { PLANTED_BUGS as SCHEDULER_POLICY_PLANTS, plantingProblems as schedulerPolicyPlantingProblems }
   from '../packages/native/crates/scheduler-policy/tests/scheduler-policy-planted-bugs.mjs';
 import { PLANTED_BUGS as SCHEDULER_CORE_PLANTS, PLANT_SCENARIOS as SCHEDULER_CORE_PLANT_SCENARIOS, PLANT_TESTS as SCHEDULER_CORE_PLANT_TESTS, plantingProblems as schedulerCorePlantingProblems }
   from '../packages/native/crates/scheduler-core/tests/scheduler-core-plants.mjs';
-import { electronNodeRuntime } from './ledger-native/reference-runtime.mjs';
+import { electronNodeCall, electronNodeRuntime } from './ledger-native/reference-runtime.mjs';
 
 const read = file => readFileSync(path.join(repositoryRoot, NATIVE_DIR, file), 'utf8');
 const tracked = execFileSync('git', ['ls-files', '--cached', '--others', '--exclude-standard', '--', NATIVE_DIR], { cwd: repositoryRoot, encoding: 'utf8' }).split('\n').filter(Boolean);
@@ -272,15 +272,19 @@ describe('packages/native Cargo workspace', () => {
     assert.deepEqual(plantingProblems(), []);
   });
 
-  test('the scheduler-policy vectors are what packages/orchestration-runtime gives the generator', async () => {
+  test('the scheduler-policy vectors are what packages/orchestration-runtime gives the generator', () => {
     // The crate is held to these files row for row (its cargo test reads
     // them); a change to the JavaScript policy modules fails here, without Rust.
-    const rendered = await renderSchedulerPolicyVectors();
+    // Rendered under Electron's Node in a child process (the policy compares
+    // with localeCompare and decodes with TextDecoder, ICU's and Node's), never
+    // under the Node running this test.
+    const { value, runtime } = electronNodeCall(path.join(repositoryRoot, NATIVE_DIR, 'crates/scheduler-policy/tests/generate-vectors.mjs'), 'renderVectorEntries');
+    const rendered = new Map(value);
     assert.deepEqual([...rendered.keys()], schedulerPolicyVectorFiles);
     for (const [name, text] of rendered) {
       const file = `crates/scheduler-policy/tests/vectors/${name}`;
       assert.ok(tracked.includes(`${NATIVE_DIR}/${file}`), `${file} is tracked`);
-      assert.ok(read(file) === text, `${file} is not what packages/orchestration-runtime gives; if the change is intended, regenerate it with:\n  node ${NATIVE_DIR}/crates/scheduler-policy/tests/generate-vectors.mjs\nand make the crate match (cargo test -p devryan-scheduler-policy).`);
+      assert.ok(read(file) === text, `${file} is not what packages/orchestration-runtime gives under ${runtime.description}; if the change is intended, regenerate it with:\n  node ${NATIVE_DIR}/crates/scheduler-policy/tests/generate-vectors.mjs\nand make the crate match (cargo test -p devryan-scheduler-policy).`);
     }
   });
 

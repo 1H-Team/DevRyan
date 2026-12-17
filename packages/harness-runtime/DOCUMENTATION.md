@@ -1809,7 +1809,8 @@ sources) is excluded from packaging (above).
   generated from the reference by
   `scripts/ledger-native/generate-change-tools-vectors.mjs` (`--check`
   regenerates and compares; `scripts/build-ledger-native.test.mjs` does so
-  without Rust). `DEVRYAN_CONFINED_RECEIPT_AUTHORITY` is read once, when
+  without Rust; both under Electron's Node, the test in a child process
+  through `electronNodeCall`). `DEVRYAN_CONFINED_RECEIPT_AUTHORITY` is read once, when
   the process starts. Summaries, restore and deletion are ported too (plan
   package X2d-3d), so every one of the runtime's 19 methods is served:
   `summarize` (lineage, coverage reasons, the fold of

@@ -25,6 +25,7 @@ import os from 'node:os';
 import path from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 import { CHANGES_REFERENCE_COMMIT, assertLedgerReference } from './ledger-reference.mjs';
+import { electronNodeRelaunch } from './reference-runtime.mjs';
 
 const repositoryRoot = fileURLToPath(new URL('../..', import.meta.url));
 export const CHANGE_TOOLS_VECTORS_FILE = path.join(repositoryRoot, 'packages/harness-runtime/native/ledger/ledger-native/src/change_tools_vectors.rs');
@@ -212,16 +213,26 @@ export function renderChangeToolsVectors(tools, { commit = CHANGES_REFERENCE_COM
   ].join('\n');
 }
 
+/** The tracked file's text: the reference's modules rendered (scripts/build-ledger-native.test.mjs calls this under Electron's Node). */
+export async function renderReferenceChangeToolsVectors() {
+  return renderChangeToolsVectors(await referenceToolsModule());
+}
+
+// Under Electron's Node, the runtime the ledger's JavaScript ran in: started from another Node, it runs itself again there.
 if (process.argv[1] && path.resolve(process.argv[1]) === fileURLToPath(import.meta.url)) {
-  const text = renderChangeToolsVectors(await referenceToolsModule());
-  if (process.argv.includes('--check')) {
-    if (readFileSync(CHANGE_TOOLS_VECTORS_FILE, 'utf8') !== text) {
-      console.error(`${path.relative(repositoryRoot, CHANGE_TOOLS_VECTORS_FILE)} is not what the reference writes; regenerate it with node scripts/ledger-native/generate-change-tools-vectors.mjs`);
-      process.exit(1);
+  const relaunched = electronNodeRelaunch(fileURLToPath(import.meta.url));
+  if (relaunched !== null) process.exitCode = relaunched;
+  else {
+    const text = await renderReferenceChangeToolsVectors();
+    if (process.argv.includes('--check')) {
+      if (readFileSync(CHANGE_TOOLS_VECTORS_FILE, 'utf8') !== text) {
+        console.error(`${path.relative(repositoryRoot, CHANGE_TOOLS_VECTORS_FILE)} is not what the reference writes; regenerate it with node scripts/ledger-native/generate-change-tools-vectors.mjs`);
+        process.exit(1);
+      }
+      console.log('change tools vectors: the file is what the reference writes');
+    } else {
+      writeFileSync(CHANGE_TOOLS_VECTORS_FILE, text);
+      console.log(`wrote ${path.relative(repositoryRoot, CHANGE_TOOLS_VECTORS_FILE)} (${text.split('\n').filter((line) => line.startsWith('{"fn":')).length} vectors)`);
     }
-    console.log('change tools vectors: the file is what the reference writes');
-  } else {
-    writeFileSync(CHANGE_TOOLS_VECTORS_FILE, text);
-    console.log(`wrote ${path.relative(repositoryRoot, CHANGE_TOOLS_VECTORS_FILE)} (${text.split('\n').filter((line) => line.startsWith('{"fn":')).length} vectors)`);
   }
 }

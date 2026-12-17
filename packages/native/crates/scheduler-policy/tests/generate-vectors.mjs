@@ -15,6 +15,7 @@ import { readFileSync, writeFileSync } from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { applyOps, encode, encodeThrow, repeated } from './vector-format.mjs';
+import { electronNodeRelaunch } from '../../../../../scripts/ledger-native/reference-runtime.mjs';
 import * as autoResume from '../../../../orchestration-runtime/auto-resume-policy.js';
 import * as approvedPlan from '../../../../orchestration-runtime/approved-plan.js';
 import * as checkCorrection from '../../../../orchestration-runtime/check-correction.js';
@@ -1579,6 +1580,11 @@ export async function renderVectors() {
   return new Map(files.map(file => [file.name, file.render()]));
 }
 
+/** renderVectors as [name, text] pairs, a JSON value (scripts/check-native.test.mjs calls this under Electron's Node). */
+export async function renderVectorEntries() {
+  return [...await renderVectors()];
+}
+
 export const VECTOR_FILES = Object.freeze(['retry.jsonl', 'primitives.jsonl', 'records.jsonl', 'codec.jsonl', 'persistence.jsonl', 'transitions.jsonl', 'auto-resume.jsonl', 'proof-store.jsonl']);
 
 async function main() {
@@ -1599,4 +1605,9 @@ async function main() {
   if (stale) process.exitCode = 1;
 }
 
-if (process.argv[1] && path.resolve(process.argv[1]) === fileURLToPath(import.meta.url)) await main();
+// Under Electron's Node, the runtime the scheduler's JavaScript runs in (localeCompare, TextDecoder and Buffer
+// are ICU's and Node's): started from another Node, it runs itself again there.
+if (process.argv[1] && path.resolve(process.argv[1]) === fileURLToPath(import.meta.url)) {
+  const relaunched = electronNodeRelaunch(fileURLToPath(import.meta.url));
+  if (relaunched === null) await main(); else process.exitCode = relaunched;
+}
