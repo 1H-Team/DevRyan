@@ -1837,7 +1837,13 @@ sources) is excluded from packaging (above).
   the call and its continuations, `proto::call_clock`); the product build
   ignores both. Since X2d-4 this service is the product's change runtime
   (`createSessionChangeHost`); the JavaScript runtime is no longer
-  constructed in the product (decision OD-8 below).
+  constructed in the product (decision OD-8 below). Its speed and memory
+  against a reference commit's JavaScript runtime, through the product host
+  on Electron's Node: `scripts/perf/change-host-benchmark.mjs --parent
+  <commit>` (a 2,000-operation summary route, diff pages, first and warm
+  captures on several checkouts that finish well inside the capture deadline,
+  and an information-only checkout that reaches it; arms alternated, load
+  recorded; run it alone, `HEAVY_EXCLUSIVE=1` through the heavy-slot queue).
 - **Execution context** (`src/ctx.rs`, `src/stall.rs`, `src/iopool.rs`):
   `runInRemoteExecutionContext` and what the ledger calls of
   `lib/execution-admission.js` (deadline, cancellation, reports, the meter
