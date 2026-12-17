@@ -3,8 +3,8 @@
 //! equality), `lib/sessionTitles.ts` (`isPlaceholderSessionTitle`, `mergeSessionPreservingMeaningfulTitle`) and
 //! `isManagedTaskPlaceholderSession` with `formatManagedTaskDisplayName` of `@devryan/orchestration-runtime`
 //! (`contract.js`). The regular expressions of `lib/sessionTitles` run on the engine's regex engine (`js::regex`,
-//! package C10), their literals copied from the TypeScript. Logic after `packages/native/ported/event-reducer-rs` (its `recency` and `titles`
-//! modules), on this engine's values: lone surrogates are kept, never replaced.
+//! package C10), their literals copied from the TypeScript. Logic after the retired unit port of `sync/event-reducer.ts` (its `recency` and
+//! `titles` modules; git history before W0.4), on this engine's values: lone surrogates are kept, never replaced.
 
 use crate::js::regex::Literal;
 use crate::js::string::{is_space, to_lower_case, trim};

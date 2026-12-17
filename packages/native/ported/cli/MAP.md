@@ -19,7 +19,7 @@ are one crate of `packages/native`'s workspace, `packages/native/crates/cli` (`d
 `devryan`; see `packages/native/DOCUMENTATION.md`). The front door has no router and no switch:
 every argument vector goes to the library, and what it does not answer runs the original through
 this folder's `run.sh`. This folder keeps the recording and how to replay it
-(`scripts/rust-anything/README.md`, "The devryan CLI"). `app-cases/.gitignore` re-includes the pid
+(`scripts/rust-anything/README.md`). `app-cases/.gitignore` re-includes the pid
 records and log files the repository-wide ignore rules would drop; until X7a they had been dropped,
 so the replay had not reached the pid and log paths.
 
