@@ -83,7 +83,12 @@ export async function main(argv = process.argv.slice(2)) {
   try { options = parse(argv); } catch (error) { log(error.message); return 64; }
   const children = new Set();
   const external = [];
-  const removeExternal = () => { for (const target of external.splice(0)) fs.rmSync(target, { recursive: true, force: true }); };
+  const cacheParent = path.join(repository, '.cache', 'host-channels');
+  // The clone parent goes with its last clone, so a run leaves no new scratch in .cache/ (validate checks it).
+  const removeExternal = () => {
+    for (const target of external.splice(0)) fs.rmSync(target, { recursive: true, force: true });
+    try { fs.rmdirSync(cacheParent); } catch (error) { if (error?.code !== 'ENOENT' && error?.code !== 'ENOTEMPTY') throw error; }
+  };
   let run;
   try {
     run = createBackendRun({ owner: 'host-channels', parent: scratchParent(SCRATCH_FAMILY), keepArtifacts: options.keepArtifacts,
@@ -94,7 +99,6 @@ export async function main(argv = process.argv.slice(2)) {
   }
   let status = 'failed';
   try {
-    const cacheParent = path.join(repository, '.cache', 'host-channels');
     fs.mkdirSync(cacheParent, { recursive: true, mode: 0o700 });
     const runs = [];
     for (let index = 1; index <= options.runs; index += 1) {
