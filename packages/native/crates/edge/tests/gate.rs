@@ -178,6 +178,10 @@ fn writes_in_flight_and_cut_writes_keep_the_gate_unsettled() {
         std::thread::sleep(Duration::from_millis(5));
     }
     drop(client);
+    // The edge's request direction must read the client's end before the response
+    // comes back: the two directions are separate threads, and a response written
+    // whole first is finished (as Node finishes one written before it reads the FIN).
+    std::thread::sleep(Duration::from_millis(100));
     setup.release.send(()).unwrap();
     let mut state = Value::Null;
     for _ in 0..200 {
