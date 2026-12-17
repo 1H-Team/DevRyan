@@ -41,6 +41,12 @@
 // queues are FIFO, so the core's jobs and V8's run in the one order a single
 // queue gives them, as the JavaScript scheduler's jobs run among the server's.
 //
+// One promise of the core is one promise here (X3b-2d, `p`): a member that
+// returns the same promise twice (`shutdown`) hands its caller the same
+// promise twice, held weakly by the core's id and released (`release`) once
+// collected, so `s1 === s2` and the caller's reactions on either run in the
+// order it registered them, as with the JavaScript scheduler.
+//
 // No switch and no fallback: a module that is missing, altered or fails to
 // instantiate, a refusal, a trap or a protocol failure throws an Error whose
 // `code` is `scheduler_core_<cause>`; after a failure inside a call the
@@ -255,6 +261,8 @@ export function createSchedulerCore(options = {}, { compiled = undefined, onFail
   const records = new Map(); // id of a host function or object the core calls or reads -> { kind, name?, key?, target, self? }
   const controllers = new WeakMap(); // a core signal -> its AbortController
   const pending = new Map(); // call -> { resolve, reject } of a member's promise
+  const promises = new Map(); // id of a promise of the core (`p`) -> WeakRef of the one promise the shell made for it
+  const resolversOf = new WeakMap(); // a promise the shell made -> its { resolve, reject }
   const portPromises = new Map(); // port -> nothing (the core's port promises, answered by `answer`)
   const releasedFunctions = [];
   const finalized = new FinalizationRegistry((id) => { releasedFunctions.push(id); });
@@ -588,8 +596,8 @@ export function createSchedulerCore(options = {}, { compiled = undefined, onFail
     if (failed) throw failed;
     message.ctx = { $: 'x', id: hold(AsyncLocalStorage.snapshot()), what: 'context' };
     if (releasedFunctions.length) {
-      const ids = releasedFunctions.splice(0).filter((id) => byId.get(id)?.deref() === undefined);
-      for (const id of ids) byId.delete(id);
+      const ids = releasedFunctions.splice(0).filter((id) => byId.get(id)?.deref() === undefined && promises.get(id)?.deref() === undefined);
+      for (const id of ids) { byId.delete(id); promises.delete(id); }
       if (ids.length) exchange({ t: 'release', ids });
     }
     return exchange(message);
@@ -618,14 +626,36 @@ export function createSchedulerCore(options = {}, { compiled = undefined, onFail
     });
   }
 
-  /** A call's result: its value, what it threw, or a promise the core settles (`settle`). */
+  /**
+   * A call's result: its value, what it threw, or a promise the core settles (`settle`). One promise of the core is
+   * one promise here (X3b-2d, `p`): a member that returns the same promise twice (`shutdown`) gives its caller the
+   * same promise twice, so the caller's reactions on either run in the order it registered them, as in JavaScript.
+   */
   function outcome(call, result) {
     if ('throw' in result) throw decode(result.throw);
     if (result.promise === true) {
       // Option B: a promise the core settled before the call returned crosses settled (`settled`, its outcome).
-      if (result.settled === 'resolve') return Promise.resolve(decode(result.value));
-      if (result.settled === 'reject') return Promise.reject(decode(result.value));
-      return new Promise((resolve, reject) => { pending.set(call, { resolve, reject }); });
+      const value = result.settled === undefined ? undefined : decode(result.value);
+      const known = result.p === undefined ? undefined : promises.get(result.p)?.deref();
+      if (known !== undefined) {
+        // Option A observes the promise again for this call (`settle` of this call): it settles the one promise.
+        if (!interleave) pending.set(call, resolversOf.get(known));
+        return known;
+      }
+      let made;
+      if (result.settled === 'resolve') made = Promise.resolve(value);
+      else if (result.settled === 'reject') made = Promise.reject(value);
+      else {
+        let resolvers;
+        made = new Promise((resolve, reject) => { resolvers = { resolve, reject }; });
+        pending.set(call, resolvers);
+        resolversOf.set(made, resolvers);
+      }
+      if (result.p !== undefined) {
+        promises.set(result.p, new WeakRef(made));
+        finalized.register(made, result.p);
+      }
+      return made;
     }
     return decode(result.return);
   }

@@ -244,7 +244,8 @@ fn return_with_pending(queues: &Jobs, result: Value) -> Value {
 }
 
 /// The answer to a delivered call: its value, what it threw, or its promise (observed here, as the
-/// JavaScript candidate observes it, right after the call returns).
+/// JavaScript candidate observes it, right after the call returns). With `release` the promise names its id (`p`,
+/// the same each time the same promise crosses), so the host hands its caller one promise for it (X3b-2d).
 fn outcome(c: i64, call: i64, result: Result<V, V>) -> Value {
     if call == 0 && result.is_ok() {
         return obj(vec![("return", obj(vec![("$", Value::string("s"))]))]);
@@ -253,38 +254,49 @@ fn outcome(c: i64, call: i64, result: Result<V, V>) -> Value {
         Ok(V::Promise(promise)) if wire::interleaved() => {
             // Option B: the host's promise settles in the instant this one does (a watch, no observer job), so the
             // caller's reactions are queued where V8 queues them for the JavaScript scheduler's promise. Settled
-            // already, it crosses settled.
-            let now: Rc<RefCell<Option<Result<V, V>>>> = Rc::new(RefCell::new(None));
-            let early = now.clone();
-            let crossed = Rc::new(std::cell::Cell::new(false));
-            let returned = crossed.clone();
-            promise.watch(move |outcome| {
-                if !returned.get() {
-                    *early.borrow_mut() = Some(outcome);
-                    return;
-                }
-                match outcome {
-                    Ok(value) => host::settled(c, call, false, &value),
-                    Err(reason) => host::settled(c, call, true, &reason),
-                }
-            });
-            crossed.set(true);
-            let settled = now.borrow_mut().take();
-            match settled {
-                None => obj(vec![("promise", Value::Bool(true))]),
-                Some(Ok(value)) => obj(vec![
-                    ("promise", Value::Bool(true)),
-                    ("settled", Value::string("resolve")),
-                    ("value", encode(&value)),
-                ]),
-                Some(Err(reason)) => obj(vec![
-                    ("promise", Value::Bool(true)),
-                    ("settled", Value::string("reject")),
-                    ("value", encode(&reason)),
-                ]),
+            // already, it crosses settled. A promise that crossed before under its id is watched already: the host
+            // holds the one promise it made for it, settled when this one settled.
+            let crossed = wire::cross_promise(&promise);
+            let (id, now, known) = match crossed {
+                Some((id, outcome, known)) => (Some(id), outcome, known),
+                None => (None, Rc::new(RefCell::new(None)), false),
+            };
+            if !known {
+                let early = now.clone();
+                let returned = Rc::new(std::cell::Cell::new(false));
+                let after = returned.clone();
+                promise.watch(move |outcome| {
+                    *early.borrow_mut() = Some(outcome.clone());
+                    if !after.get() {
+                        return;
+                    }
+                    match outcome {
+                        Ok(value) => host::settled(c, call, false, &value),
+                        Err(reason) => host::settled(c, call, true, &reason),
+                    }
+                });
+                returned.set(true);
             }
+            let mut fields = vec![("promise", Value::Bool(true))];
+            if let Some(id) = id {
+                fields.push(("p", Value::Number(id as f64)));
+            }
+            let settled = now.borrow().clone();
+            match settled {
+                None => {}
+                Some(Ok(value)) => {
+                    fields.push(("settled", Value::string("resolve")));
+                    fields.push(("value", encode(&value)));
+                }
+                Some(Err(reason)) => {
+                    fields.push(("settled", Value::string("reject")));
+                    fields.push(("value", encode(&reason)));
+                }
+            }
+            obj(fields)
         }
         Ok(V::Promise(promise)) => {
+            let id = wire::cross_promise(&promise).map(|(id, _, _)| id);
             CALLS.with(|calls| calls.borrow_mut().insert((c, call), promise.clone()));
             let _ = promise.then(
                 move |value| {
@@ -298,7 +310,10 @@ fn outcome(c: i64, call: i64, result: Result<V, V>) -> Value {
                     Ok(Resolution::Value(V::Undef))
                 },
             );
-            obj(vec![("promise", Value::Bool(true))])
+            match id {
+                Some(id) => obj(vec![("promise", Value::Bool(true)), ("p", Value::Number(id as f64))]),
+                None => obj(vec![("promise", Value::Bool(true))]),
+            }
         }
         Ok(value) => obj(vec![("return", encode(&value))]),
         Err(reason) => obj(vec![("throw", encode(&reason))]),

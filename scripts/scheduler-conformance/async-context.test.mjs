@@ -3,8 +3,9 @@
 // reference) and on the Rust core through the product's shell, under option A (each subject's calls in order and
 // store) and option B (`interleave`: the whole order across tasks and the caller too). Plants must fail them: a
 // shell that drops the snapshot it takes per delivery (the second of two concurrent submissions then runs in the
-// first one's store); option B with each step draining the core's whole queue (option A's order again); and option B
-// with one job put back between a promise's settlement on one side and its awaiter on the other (X3b-2d).
+// first one's store); option B with each step draining the core's whole queue (option A's order again); option B
+// with one job put back between a promise's settlement on one side and its awaiter on the other (X3b-2d); and a shell
+// that makes a promise per call of a member that returns one promise twice (the X3b-2d review's finding 1).
 //
 //   node --import=./scripts/test-isolation-preload.mjs --test scripts/scheduler-conformance/async-context.test.mjs
 import assert from 'node:assert/strict';
@@ -84,6 +85,15 @@ test('a job between a member\'s settlement and the shell\'s promise, or between 
   const port = contextProblems(run('core-b', ['--shell', plantedShell('port-lag', PORT_ANSWER_LINE,
     "      Promise.resolve(result).then((value) => value, (reason) => { throw reason; }).then(answer('resolve'), answer('reject'));\n")]), reference, { exact: true });
   assert.ok(port.some((problem) => / across tasks is /.test(problem)), port.join('\n'));
+});
+
+// X3b-2d review finding 1: a shell that makes a promise for each call of a member that returns one promise twice
+// (`shutdown`).
+const KNOWN_PROMISE_LINE = '      const known = result.p === undefined ? undefined : promises.get(result.p)?.deref();\n';
+
+test('a promise per call of a member that returns one promise fails option B', () => {
+  const shared = contextProblems(run('core-b', ['--shell', plantedShell('promise-per-call', KNOWN_PROMISE_LINE, '      const known = undefined;\n')]), reference, { exact: true });
+  assert.ok(shared.some((problem) => /^shared-promise: /.test(problem)), shared.join('\n'));
 });
 
 test('option A\'s order is not the JavaScript scheduler\'s across tasks, and a step that drains the whole queue fails option B', () => {

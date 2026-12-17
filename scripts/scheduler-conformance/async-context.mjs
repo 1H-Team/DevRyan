@@ -217,6 +217,40 @@ export const PROGRAMS = Object.freeze({
     await scheduler.shutdown();
     return seen;
   },
+  /**
+   * A member that hands two calls one pending promise (`shutdown`, scheduler.js 3358, which returns
+   * `shutdownPromise` again; X3b-2d review finding 1): the caller gets the same promise both times, before and after
+   * it settles, and its reactions on either run in the order it registered them. `initialize` called twice returns
+   * two promises (2320 returns `.then(...)`), which the program checks too.
+   */
+  async 'shared-promise'(create) {
+    const store = new AsyncLocalStorage();
+    const { scheduler, seen } = instrumented(create, store);
+    const note = (subject, call) => { seen.push([subject, call, store.getStore() ?? null]); };
+    const first = scheduler.initialize();
+    const second = scheduler.initialize();
+    note('caller', `initialize twice gives one promise: ${first === second}`);
+    second.then(() => note('caller', 'then second initialize'));
+    first.then(() => note('caller', 'then first initialize'));
+    await Promise.all([first, second]);
+    const task = await scheduler.submit(input('S'));
+    await scheduler.waitForTask(task.taskId);
+    const s1 = scheduler.shutdown();
+    const s2 = scheduler.shutdown();
+    note('caller', `shutdown twice gives one promise: ${s1 === s2}`);
+    s2.then(() => note('caller', 'then s2'));
+    s1.then(() => note('caller', 'then s1'));
+    queueMicrotask(() => note('caller', 'microtask after the reactions'));
+    await s1;
+    note('caller', 'shut down');
+    const s3 = scheduler.shutdown();
+    note('caller', `shutdown once settled gives the same promise: ${s3 === s1}`);
+    s3.then(() => note('caller', 'then s3'));
+    s1.then(() => note('caller', 'then s1 again'));
+    await s3;
+    note('caller', 'done');
+    return seen;
+  },
 });
 
 /** What a call must run in, when the program fixes it: a submission's own store (`<label> inner` inside its port). */

@@ -46,6 +46,15 @@
 //! `promise`), and the host's answer to a port runs the awaiters here in the
 //! host's own reaction job (the job layer's `settle_in_place`).
 //!
+//! A promise keeps its identity across too (X3b-2d, when the host asked for
+//! `release`): a member's promise that crosses names its id (`p` beside
+//! `promise`), the same id each time the same promise crosses again (a
+//! `shutdown` called twice returns one promise in JavaScript), so the host
+//! hands its caller the one promise of its own it made for that id. This side
+//! holds the promise under that id until the host releases it (`release`),
+//! and under option B observes it once, at its first crossing; it crosses
+//! settled (`settled`, `value`) whenever it has settled by then.
+//!
 //! The request `own` (X3b-2d) asks whether an object the host handed this
 //! side has an own member (`Object.prototype.hasOwnProperty.call`), answered
 //! with a boolean: a retry in place under result contract v2 checks its
@@ -56,7 +65,7 @@ use std::collections::{HashMap, HashSet};
 use std::io::{BufRead, Write};
 use std::rc::{Rc, Weak};
 
-use devryan_js_layer::jobs::Store;
+use devryan_js_layer::jobs::{Promise, Store};
 use devryan_js_layer::js::{self, JsObject, JsStr, Value};
 
 use crate::value::{Body, HostRef, HostRefData, Obj, ObjData, Opaque, OpaqueData, Props, SymbolName, V};
@@ -124,6 +133,19 @@ thread_local! {
     /// Option B (`interleave`): whether every message counts the jobs queued since the last, and how many.
     static INTERLEAVE: Cell<bool> = const { Cell::new(false) };
     static QUEUED: Cell<usize> = const { Cell::new(0) };
+    /// The member promises that crossed while the host asked for `release`, each under its id until the host
+    /// releases it, with its outcome once this side's watch has seen it (option B).
+    static PROMISES: RefCell<Vec<Crossed>> = const { RefCell::new(Vec::new()) };
+}
+
+/// Where a crossed promise's outcome is written once observed (option B's watch).
+pub type Outcome = Rc<RefCell<Option<Result<V, V>>>>;
+
+/// A member's promise the host holds by id (`p`), and its outcome once observed.
+struct Crossed {
+    id: i64,
+    promise: Promise<V, V>,
+    outcome: Outcome,
 }
 
 /// The host's async context a delivery carried (version 7, `context`), as the job layer's store: the frame of
@@ -172,6 +194,39 @@ pub fn set_interleave(on: bool) {
 /// Whether the host runs this side's jobs among its own (option B, `interleave`).
 pub fn interleaved() -> bool {
     INTERLEAVE.with(Cell::get)
+}
+
+/// A member's promise about to cross, when the host asked for `release` (the product's shell): its id, the slot its
+/// outcome is written to, and whether it crossed before under that id (the host still holds it). `None` when the
+/// host did not ask (the conformance harness): each crossing then stands alone, as in protocol version 6.
+pub fn cross_promise(promise: &Promise<V, V>) -> Option<(i64, Outcome, bool)> {
+    if !RELEASE.with(Cell::get) {
+        return None;
+    }
+    let known = PROMISES.with(|list| {
+        list.borrow()
+            .iter()
+            .find(|crossed| crossed.promise.same(promise))
+            .map(|crossed| (crossed.id, crossed.outcome.clone()))
+    });
+    if let Some((id, outcome)) = known {
+        return Some((id, outcome, true));
+    }
+    let id = next_id();
+    let outcome: Outcome = Rc::new(RefCell::new(None));
+    PROMISES.with(|list| {
+        list.borrow_mut().push(Crossed {
+            id,
+            promise: promise.clone(),
+            outcome: outcome.clone(),
+        })
+    });
+    Some((id, outcome, false))
+}
+
+/// How many member promises the host holds by id (tests of the bound).
+pub fn crossed_promises() -> usize {
+    PROMISES.with(|list| list.borrow().len())
 }
 
 /// Runs `run` (one delivery) in the async context the delivery carries (`ctx`, version 7): what it runs and every
@@ -377,8 +432,8 @@ pub fn live_len() -> usize {
     REGISTRY.with(|registry| registry.borrow().values().filter(|entry| entry.live()).count())
 }
 
-/// The host's `release {ids}`: it no longer holds these functions or signals of the host, so this side forgets
-/// their ids (what it still holds itself lives on).
+/// The host's `release {ids}`: it no longer holds these functions, signals or promises of this side, so this side
+/// forgets their ids (what it still holds itself lives on).
 pub fn release(ids: &[i64]) {
     REGISTRY.with(|registry| {
         let mut registry = registry.borrow_mut();
@@ -386,6 +441,7 @@ pub fn release(ids: &[i64]) {
             registry.remove(id);
         }
     });
+    PROMISES.with(|list| list.borrow_mut().retain(|crossed| !ids.contains(&crossed.id)));
 }
 
 /// An object with an id was changed here (`V::set`): it is written back at the next crossing (`eager`) or `sync`.

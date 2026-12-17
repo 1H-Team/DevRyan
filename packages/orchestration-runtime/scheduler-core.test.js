@@ -135,6 +135,43 @@ describe('the scheduler on the Rust core', () => {
     expect(probe.failure()).toBeNull();
   });
 
+  // X3b-2d review finding 1: one promise of the core is one promise of the shell.
+  test('a member that returns one promise twice gives the caller one promise, and holds no more ids for it', async () => {
+    for (const interleave of [false, true]) {
+      const scheduler = createSchedulerCore({
+        executor: { async start() { return { status: 'completed', recoverablePreview: '', canonicalRefs: [] }; } },
+        persistence: { async load() { return null; }, async save() {} },
+        now: () => 1_000,
+      }, { interleave });
+      const probe = scheduler[Symbol.for('devryan.schedulerCore')];
+      await scheduler.initialize();
+      const flushes = async () => { for (let round = 0; round < 100; round += 1) await scheduler.flush(); };
+      await flushes();
+      Bun.gc(true);
+      await new Promise((resolve) => { setTimeout(resolve, 0); });
+      await scheduler.flush();
+      const before = probe.table();
+      await flushes();
+      await flushes();
+      Bun.gc(true);
+      await new Promise((resolve) => { setTimeout(resolve, 0); });
+      await scheduler.flush();
+      const after = probe.table();
+      expect(after.live).toBeLessThanOrEqual(before.live);
+      const order = [];
+      const first = scheduler.shutdown();
+      const second = scheduler.shutdown();
+      expect(second).toBe(first);
+      second.then(() => order.push('second'));
+      first.then(() => order.push('first'));
+      await first;
+      order.push('awaited');
+      expect(scheduler.shutdown()).toBe(first);
+      expect(order).toEqual(['second', 'first', 'awaited']);
+      expect(probe.failure()).toBeNull();
+    }
+  });
+
   test('a construction the JavaScript refuses throws the same error', () => {
     let javascript;
     try { createManagedTaskScheduler({ executor: {} }); } catch (error) { javascript = error; }

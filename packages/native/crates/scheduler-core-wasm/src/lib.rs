@@ -204,15 +204,16 @@ pub extern "C" fn sc_panic_len() -> usize {
     PANIC.with(|panic| panic.borrow().len())
 }
 
-/// How many ids the core's table holds and how many of them are live (`wire`): the bound's tests read them.
+/// How many ids the core's table holds and how many of them are live (`wire`), the member promises the host holds
+/// by id among them (X3b-2d): the bound's tests read them.
 #[unsafe(no_mangle)]
 pub extern "C" fn sc_table_len() -> usize {
-    wire::registry_len()
+    wire::registry_len() + wire::crossed_promises()
 }
 
 #[unsafe(no_mangle)]
 pub extern "C" fn sc_table_live() -> usize {
-    wire::live_len()
+    wire::live_len() + wire::crossed_promises()
 }
 
 #[cfg(test)]

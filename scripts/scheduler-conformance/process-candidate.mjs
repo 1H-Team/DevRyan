@@ -65,6 +65,13 @@
 //                                                     marks it aborted with that reason and runs its abort listeners
 //                     sync {}                         every object it changed since it last crossed, as it is now
 //   answers:          {r: {return: v} | {throw: v} | {promise: true}, pending}  (pending: jobs are queued)
+//                                                     a promise may also carry (X3b-2d) `settled` and `value`
+//                                                     (interleave: it had settled when the call returned) and,
+//                                                     when the host asked for `release`, `p`: the promise's id,
+//                                                     the same each time the same promise crosses (until the
+//                                                     host releases it), so the host gives its caller one promise
+//                                                     for it; under interleave only its first crossing's call is
+//                                                     settled (`settle`)
 //   from the process: get {c, h, key}                 a member of an object the host handed it (key: a string, or a
 //                                                     symbol tag `y`)
 //                     callHost {c, h, args}           a function the host handed it (a port, an option)
