@@ -32,6 +32,7 @@ use std::any::Any;
 use std::cell::{Cell, RefCell};
 use std::collections::{BTreeMap, HashMap, VecDeque};
 use std::rc::Rc;
+use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, Condvar, Mutex};
 
 use crate::js::{self, Frame, Jobs, Promise, Resolvers};
@@ -122,7 +123,17 @@ pub enum Input {
 pub struct Inbox {
     units: Mutex<VecDeque<Unit>>,
     posted: Condvar,
+    /// How many units are queued, for [`Inbox::wait`]'s spin (written
+    /// under `units`' lock).
+    queued: AtomicUsize,
 }
+
+/// How long the loop spins for a unit before it sleeps on the condition
+/// variable: a short blocking job (one `lstat`) or a child's next event
+/// usually arrives within it, and the loop takes it without a thread
+/// wake-up. Only when a unit comes in depends on it, never which unit or
+/// in what order.
+const INBOX_SPIN: std::time::Duration = std::time::Duration::from_micros(50);
 
 impl Inbox {
     pub fn new() -> Arc<Inbox> {
@@ -130,19 +141,42 @@ impl Inbox {
     }
 
     pub fn post(&self, unit: Unit) {
-        self.units.lock().expect("inbox").push_back(unit);
+        let mut units = self.units.lock().expect("inbox");
+        units.push_back(unit);
+        self.queued.store(units.len(), Ordering::Release);
+        drop(units);
         self.posted.notify_one();
+    }
+
+    /// Spins up to [`INBOX_SPIN`] (never past `deadline`) for a unit.
+    fn spin(&self, deadline: Option<std::time::Instant>) {
+        let now = std::time::Instant::now();
+        let until = deadline.map_or(now + INBOX_SPIN, |d| d.min(now + INBOX_SPIN));
+        while self.queued.load(Ordering::Acquire) == 0 && std::time::Instant::now() < until {
+            for _ in 0..32 {
+                std::hint::spin_loop();
+            }
+        }
     }
 
     /// Waits up to `timeout_ms` (forever when `None`) for a unit; returns
     /// how many are queued.
     fn wait(&self, timeout_ms: Option<i64>) -> usize {
+        let deadline = match timeout_ms {
+            Some(ms) if ms > 0 => Some(
+                std::time::Instant::now()
+                    + std::time::Duration::from_millis(u64::try_from(ms).unwrap_or(0)),
+            ),
+            _ => None,
+        };
+        if !matches!(timeout_ms, Some(ms) if ms <= 0) {
+            self.spin(deadline);
+        }
         let mut units = self.units.lock().expect("inbox");
         match timeout_ms {
             Some(ms) if ms <= 0 => {}
-            Some(ms) => {
-                let deadline = std::time::Instant::now()
-                    + std::time::Duration::from_millis(u64::try_from(ms).unwrap_or(0));
+            Some(_) => {
+                let deadline = deadline.expect("a positive timeout has a deadline");
                 while units.is_empty() {
                     let left = deadline.saturating_duration_since(std::time::Instant::now());
                     if left.is_zero() {
@@ -161,7 +195,10 @@ impl Inbox {
     }
 
     fn pop(&self) -> Option<Unit> {
-        self.units.lock().expect("inbox").pop_front()
+        let mut units = self.units.lock().expect("inbox");
+        let unit = units.pop_front();
+        self.queued.store(units.len(), Ordering::Release);
+        unit
     }
 }
 
@@ -679,7 +716,7 @@ impl BlockingPool {
             let receive = receive.clone();
             std::thread::spawn(move || {
                 loop {
-                    let job = receive.lock().expect("pool queue").recv();
+                    let job = next_pool_job(&receive.lock().expect("pool queue"));
                     match job {
                         Ok(job) => job(),
                         Err(_) => return,
@@ -692,6 +729,30 @@ impl BlockingPool {
 
     fn run(&self, job: Box<dyn FnOnce() + Send>) {
         let _ = self.jobs.send(job);
+    }
+}
+
+/// The pool's next job: the thread that holds the queue spins up to
+/// [`INBOX_SPIN`] for it before it sleeps, so a run of short jobs (one
+/// `lstat` after another) needs no wake-up per job. Which jobs start, and
+/// in what order, is unchanged.
+fn next_pool_job(
+    receive: &std::sync::mpsc::Receiver<Box<dyn FnOnce() + Send>>,
+) -> Result<Box<dyn FnOnce() + Send>, std::sync::mpsc::RecvError> {
+    let until = std::time::Instant::now() + INBOX_SPIN;
+    loop {
+        match receive.try_recv() {
+            Ok(job) => return Ok(job),
+            Err(std::sync::mpsc::TryRecvError::Disconnected) => {
+                return Err(std::sync::mpsc::RecvError);
+            }
+            Err(std::sync::mpsc::TryRecvError::Empty) if std::time::Instant::now() < until => {
+                for _ in 0..32 {
+                    std::hint::spin_loop();
+                }
+            }
+            Err(std::sync::mpsc::TryRecvError::Empty) => return receive.recv(),
+        }
     }
 }
 
