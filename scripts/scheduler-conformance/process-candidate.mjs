@@ -16,7 +16,7 @@
 // in place of the process, and the protocol, the values and every check stay
 // as they are.
 //
-// The protocol (`devryan-scheduler-candidate`, version 6) is one JSON object
+// The protocol (`devryan-scheduler-candidate`, version 7) is one JSON object
 // per line, in both directions. A request carries `t` (to the process) or `q`
 // (from it); its answer is `{ r }`. Either side may make requests of the other
 // while it waits for an answer, so a request is answered only after the
@@ -29,7 +29,13 @@
 //                                                     every message of the process carries `d`, the objects it
 //                                                     changed since they last crossed (what `sync` gives). release
 //                                                     (version 6): every message carries `rel`, the host values
-//                                                     (`x`) it no longer holds
+//                                                     (`x`) it no longer holds. context (version 7): a delivery
+//                                                     (construct, call, invoke, answer, abort, continue-*) may
+//                                                     carry `ctx`, a host value (`x`) standing for the async
+//                                                     context it is made in; the process runs it, and the jobs it
+//                                                     queues, in a frame holding it, and names it (`ctx`, its id)
+//                                                     on every request made there. The product's shell asks for
+//                                                     it (scheduler-core.js); the replayer's Host does not
 //                     release {ids}                   (version 6) functions of the process the host no longer holds
 //                     construct {c, args}             the factory, call 0
 //                     call {c, call, member, args}    a member of construction c's scheduler
@@ -88,6 +94,7 @@
 // Version 6 (package X3b) added `eager`, `release`, `d`, `rel` and the
 // host's `release`; the process holds objects and host values by id only while
 // one side holds them.
+// Version 7 (package X3b-2c) added `context` and `ctx`.
 // Version 2 added the host's `abort`, the tag `G` and the tag `y`; version 3
 // the `hops` of `continue-after` and `continue-now`; version 4 the `y`
 // members of an object; version 5 (package O0i) `continue-now` inside a port
@@ -99,7 +106,7 @@ import { MessageChannel, receiveMessageOnPort, Worker } from 'node:worker_thread
 import { ReplayInputError } from './candidate.mjs';
 
 export const PROTOCOL = 'devryan-scheduler-candidate';
-export const PROTOCOL_VERSION = 6;
+export const PROTOCOL_VERSION = 7;
 const WORKER_URL = new URL('./process-worker.mjs', import.meta.url);
 const DEFAULT_DEADLINE_MS = 60_000;
 const RealProxy = Proxy;

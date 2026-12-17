@@ -1,8 +1,8 @@
 {
   "schemaVersion": 1,
   "module": "scheduler-core.wasm",
-  "sha256": "90a9764917285b793f7b788cc053a0fa49f0400bcab678f2f6257920391c716e",
-  "bytes": 1832129,
+  "sha256": "4ed0cdfabcc424f33d1e552d366ac6a4f1e96467d05641e6b3a6c1faa0621c8b",
+  "bytes": 1835484,
   "abiVersion": 1,
   "target": "wasm32-unknown-unknown",
   "toolchain": {
@@ -25,7 +25,7 @@
   },
   "sources": {
     "crate": "packages/native/crates/scheduler-core-wasm",
-    "digest": "1bfcd6f3569a9c36defc0dc3fbad2e424cb23f8b69c1bd182ed59cf19976d60e",
+    "digest": "bbe246b04d9abcb60f2b2b9e9147b8313e7cff99060ca11bbd5f3564ad276eaf",
     "files": {
       "packages/native/Cargo.toml#build-sections": "6d980b7d77e174f3acb694bf949f9041fe7951d308a4b1303d892c7deff43f7a",
       "packages/native/rust-toolchain.toml": "f3e797d28d4f6d91291d7a0dd8ece02be58d51b9b3ea14920de4554e91d420ac",
@@ -50,10 +50,10 @@
       "packages/native/crates/scheduler-core/src/core/waits.rs": "9952d9f6c7572d06d7fcde853f39e3634141977fbbb2eebc399c556a43133e27",
       "packages/native/crates/scheduler-core/src/core.rs": "0e43c27cdcc69733e02fa29a29d3babb2d06b96d7e9f85d3ceb78bfd17703a92",
       "packages/native/crates/scheduler-core/src/host.rs": "b1347a37a84121bb7d34de36a94b060340a72fdfe814d02601fca7ce85e36d38",
-      "packages/native/crates/scheduler-core/src/lib.rs": "7f99b32c46f75a6d75d5c44016e7e30cf49c92fd564af49d96db4a51d3890cd2",
+      "packages/native/crates/scheduler-core/src/lib.rs": "efdbbb2fb2abd33ff98304ffef048aade74ca133425bd7dcf3d1e074c54a7ee3",
       "packages/native/crates/scheduler-core/src/main.rs": "76dcd1cd5a68ddfaa730ccf970b29b221337684179d60cd43c0d8e35afab9f21",
       "packages/native/crates/scheduler-core/src/value.rs": "a4a99695169c5e81cc238445ebef99efb24af4a8fea0672637b5ab96515713aa",
-      "packages/native/crates/scheduler-core/src/wire.rs": "4006abcb21264b4be8e351d22972c71cffa0a20d9c3a4ff4e03bedd02cb2b023",
+      "packages/native/crates/scheduler-core/src/wire.rs": "68d45301c33cd7660b786d7a7ff46d548b389358a0d1053d2d94aa2b2092dab1",
       "packages/native/crates/scheduler-policy/Cargo.toml": "5fbbc8fae150ed0ed6d6f81a85add394e5fbad6977f6423d80f533d4baccb7f7",
       "packages/native/crates/scheduler-policy/src/auto_resume.rs": "3f579b5514b704d4391772f141b62b15a82ac2be3c713af722a53e5ba51836e4",
       "packages/native/crates/scheduler-policy/src/checks.rs": "00d8f030a46166cd94ca64fe606b431478b0a2b1333f8f1c34b7609506e77638",

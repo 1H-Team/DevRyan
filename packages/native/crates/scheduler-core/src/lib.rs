@@ -79,8 +79,12 @@ pub fn serve(input: Box<dyn BufRead>, output: Box<dyn Write>, refuse_all: bool) 
     }
 }
 
-/// One request of the host, answered.
+/// One request of the host, answered: in the async context it carries (version 7, `ctx`).
 fn dispatch(core: &core::Core, queues: &Jobs, message: &Value, refuse_all: bool) -> Value {
+    wire::in_context(message, || dispatch_in(core, queues, message, refuse_all))
+}
+
+fn dispatch_in(core: &core::Core, queues: &Jobs, message: &Value, refuse_all: bool) -> Value {
     match text(message, "t").as_str() {
         "hello" => {
             if text(message, "protocol") != wire::PROTOCOL || number(message, "version") != wire::PROTOCOL_VERSION {
@@ -95,10 +99,12 @@ fn dispatch(core: &core::Core, queues: &Jobs, message: &Value, refuse_all: bool)
                     _ => wire::fatal("the host names an engine this candidate does not know"),
                 },
             }
-            // Version 6: changed objects at every crossing, and the host values this side dropped.
+            // Version 6: changed objects at every crossing, and the host values this side dropped; version 7: the
+            // async context of each delivery.
             wire::set_options(
                 matches!(get(message, "eager"), Value::Bool(true)),
                 matches!(get(message, "release"), Value::Bool(true)),
+                matches!(get(message, "context"), Value::Bool(true)),
             );
             let members = if refuse_all {
                 Vec::new()

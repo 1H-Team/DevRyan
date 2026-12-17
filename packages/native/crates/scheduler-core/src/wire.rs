@@ -1,4 +1,4 @@
-//! The candidate's protocol (`devryan-scheduler-candidate`, version 6;
+//! The candidate's protocol (`devryan-scheduler-candidate`, version 7;
 //! `scripts/scheduler-conformance/process-candidate.mjs` is its other side and
 //! says what each message means): one JSON object per message, values tagged
 //! under `$`, objects named by ids that both sides keep while either holds the
@@ -24,18 +24,29 @@
 //!   host's `release {ids}` lets this side forget its functions the host no
 //!   longer holds. The objects this side made or took are held weakly by id
 //!   in any case, so the table of ids holds only what one side still holds.
+//!
+//! Version 7 (plan package X3b-2c) adds a third, `context`: every delivery
+//! of the host may carry `ctx`, a host value (`x`) that stands for the async
+//! context (`AsyncLocalStorage.snapshot()`) the delivery was made in. What
+//! the delivery runs, and every job it queues, runs in a frame of the job
+//! layer that holds it ([`CONTEXT`], the job layer's `AsyncContextFrame`), as
+//! V8 carries the context into each job; every request of this side made
+//! there names it (`ctx`, its id), and the host runs what the request does
+//! inside that snapshot. The value is dropped with the last frame that holds
+//! it, so the host hears of it as of any host value (`rel`).
 
 use std::cell::{Cell, RefCell};
 use std::collections::{HashMap, HashSet};
 use std::io::{BufRead, Write};
 use std::rc::{Rc, Weak};
 
+use devryan_js_layer::jobs::Store;
 use devryan_js_layer::js::{self, JsObject, JsStr, Value};
 
 use crate::value::{Body, HostRef, HostRefData, Obj, ObjData, Opaque, OpaqueData, Props, SymbolName, V};
 
 pub const PROTOCOL: &str = "devryan-scheduler-candidate";
-pub const PROTOCOL_VERSION: f64 = 6.0;
+pub const PROTOCOL_VERSION: f64 = 7.0;
 
 /// How this side's messages travel.
 pub trait Backend {
@@ -93,7 +104,12 @@ thread_local! {
     /// What the host asked for in its `hello`.
     static EAGER: Cell<bool> = const { Cell::new(false) };
     static RELEASE: Cell<bool> = const { Cell::new(false) };
+    static CONTEXT_ON: Cell<bool> = const { Cell::new(false) };
 }
+
+/// The host's async context a delivery carried (version 7, `context`), as the job layer's store: the frame of
+/// what runs, and of every job it queues, holds it.
+pub static CONTEXT: Store<V> = Store::new();
 
 struct Io {
     input: Box<dyn BufRead>,
@@ -114,14 +130,43 @@ fn backend() -> Option<Rc<dyn Backend>> {
     BACKEND.with(|slot| slot.borrow().clone())
 }
 
-/// The host's `hello` options (version 6): `eager` changes and `release` of host values.
-pub fn set_options(eager: bool, release: bool) {
+/// The host's `hello` options (version 6): `eager` changes and `release` of host values; (version 7) `context`,
+/// the async context of each delivery.
+pub fn set_options(eager: bool, release: bool, context: bool) {
     EAGER.with(|flag| flag.set(eager));
     RELEASE.with(|flag| flag.set(release));
+    CONTEXT_ON.with(|flag| flag.set(context));
 }
 
-/// Sends a request of this side and returns the host's answer.
+/// Runs `run` (one delivery) in the async context the delivery carries (`ctx`, version 7): what it runs and every
+/// job it queues hold it. A delivery with none runs in the frame current here.
+pub fn in_context<R>(message: &Value, run: impl FnOnce() -> R) -> R {
+    if !CONTEXT_ON.with(Cell::get) {
+        return run();
+    }
+    match get(message, "ctx") {
+        Value::Undefined => run(),
+        tree => match decode(tree) {
+            context @ V::Opaque(_) => CONTEXT.run(context, run),
+            _ => fatal("a delivery whose ctx is no host value"),
+        },
+    }
+}
+
+/// Sends a request of this side and returns the host's answer. Version 7: a request made in a delivery's async
+/// context names it (`ctx`), and the host runs it there.
 pub fn exchange(request: Value) -> Value {
+    let request = match (CONTEXT_ON.with(Cell::get), &request) {
+        (true, Value::Object(object)) => match CONTEXT.get() {
+            Some(V::Opaque(context)) => {
+                let mut object = object.clone();
+                object.set("ctx", Value::Number(context.0.id as f64));
+                Value::Object(object)
+            }
+            _ => request,
+        },
+        _ => request,
+    };
     match backend() {
         Some(backend) => backend.exchange(request),
         None => fatal("no backend is installed"),
@@ -657,7 +702,7 @@ mod tests {
 
     #[test]
     fn a_change_after_crossing_goes_out_with_the_next_message_when_eager() {
-        set_options(true, false);
+        set_options(true, false, false);
         let object = V::object(vec![("status", V::str("queued"))]);
         let crossed = encode(&object);
         let id = number(&crossed, "id");
@@ -672,12 +717,12 @@ mod tests {
         assert_eq!(number(&changed[0], "id"), id);
         // Written back once: the next message carries nothing.
         assert!(matches!(field(&decorate(obj(vec![("r", Value::Null)])), "d"), Value::Undefined));
-        set_options(false, false);
+        set_options(false, false, false);
     }
 
     #[test]
     fn a_change_outlives_the_object_until_it_is_written_back() {
-        set_options(false, false);
+        set_options(false, false, false);
         let object = V::object(vec![("n", V::Num(1.0))]);
         encode(&object);
         object.set("n", V::Num(2.0));
@@ -688,7 +733,7 @@ mod tests {
 
     #[test]
     fn the_id_table_holds_what_is_live_and_at_most_twice_that() {
-        set_options(false, false);
+        set_options(false, false, false);
         let kept: Vec<V> = (0..10).map(|n| V::object(vec![("n", V::Num(n as f64))])).collect();
         for item in &kept {
             encode(item);
@@ -702,9 +747,81 @@ mod tests {
         drop(kept);
     }
 
+    /// Records every request; answers each with null.
+    struct Recording(RefCell<Vec<Value>>);
+
+    impl Backend for Recording {
+        fn exchange(&self, request: Value) -> Value {
+            self.0.borrow_mut().push(request);
+            Value::Null
+        }
+        fn fatal(&self, message: &str) -> ! {
+            panic!("{message}")
+        }
+        fn refuse(&self, detail: &str) -> ! {
+            panic!("{detail}")
+        }
+    }
+
+    /// Version 7: what a delivery runs and the jobs it queues keep its `ctx`, each request made there names it,
+    /// and the host hears the value released once the last frame that holds it is gone.
+    #[test]
+    fn a_delivery_s_context_reaches_its_jobs_and_their_requests_then_is_released() {
+        use devryan_js_layer::jobs;
+        let queues = jobs::Jobs::new(Rc::new(|| {}));
+        jobs::install(queues.clone());
+        let backend = Rc::new(Recording(RefCell::new(Vec::new())));
+        set_backend(backend.clone());
+        set_options(false, true, true);
+        let delivery = |id: f64| {
+            obj(vec![
+                ("t", Value::string("call")),
+                (
+                    "ctx",
+                    obj(vec![("$", Value::string("x")), ("id", Value::Number(id)), ("what", Value::string("context"))]),
+                ),
+            ])
+        };
+        let request = |name: &'static str| {
+            move || {
+                exchange(obj(vec![("q", Value::string(name))]));
+            }
+        };
+        in_context(&delivery(-11.0), || {
+            request("a-now")();
+            jobs::queue_microtask(request("a-job"));
+        });
+        in_context(&delivery(-12.0), || jobs::queue_microtask(request("b-job")));
+        // Outside any delivery's context: no ctx.
+        request("none")();
+        queues.checkpoint();
+        let seen: Vec<(String, Value)> = backend.0.borrow().iter().map(|tree| (text(tree, "q"), get(tree, "ctx").clone())).collect();
+        assert_eq!(
+            seen,
+            vec![
+                ("a-now".to_string(), Value::Number(-11.0)),
+                ("none".to_string(), Value::Undefined),
+                ("a-job".to_string(), Value::Number(-11.0)),
+                ("b-job".to_string(), Value::Number(-12.0)),
+            ]
+        );
+        // The jobs ran and dropped their frames: both values are released.
+        let out = decorate(obj(vec![("r", Value::Null)]));
+        let mut released = field(&out, "rel").as_array().map(<[Value]>::to_vec).unwrap_or_default();
+        released.sort_by(|a, b| match (a, b) {
+            (Value::Number(a), Value::Number(b)) => a.total_cmp(b),
+            _ => std::cmp::Ordering::Equal,
+        });
+        assert_eq!(released, vec![Value::Number(-12.0), Value::Number(-11.0)]);
+        // Without `context` a ctx is not read.
+        set_options(false, false, false);
+        in_context(&delivery(-13.0), request("off"));
+        assert!(matches!(get(backend.0.borrow().last().expect("a request"), "ctx"), Value::Undefined));
+    }
+
     #[test]
     fn a_host_value_dropped_here_is_reported_once_and_taken_back_if_it_crosses_again() {
-        set_options(false, true);
+        set_options(false, true, false);
         let host = obj(vec![("$", Value::string("x")), ("id", Value::Number(-7.0)), ("what", Value::string("Timeout"))]);
         let first = decode(&host);
         let second = decode(&host);
@@ -718,6 +835,6 @@ mod tests {
         drop(again);
         let out = decorate(obj(vec![("r", Value::Null)]));
         assert_eq!(field(&out, "rel").as_array().map(<[Value]>::to_vec), Some(vec![Value::Number(-7.0)]));
-        set_options(false, false);
+        set_options(false, false, false);
     }
 }

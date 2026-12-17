@@ -5,7 +5,7 @@
 // that presents the scheduler's 53 members over it.
 //
 // The channel speaks the candidate protocol (`devryan-scheduler-candidate`,
-// version 6, written out at the head of
+// version 7, written out at the head of
 // scripts/scheduler-conformance/process-candidate.mjs) through the module's
 // one import and its re-entrant export (crates/scheduler-core-wasm): the core
 // asks the host for what it reads and does (option members, clock, draws,
@@ -24,6 +24,15 @@
 // changes are written into the host's live objects at every crossing
 // (`eager`), as a JavaScript scheduler's changes are seen at once.
 //
+// The host's async context crosses too (version 7, `context`): every delivery
+// carries a snapshot of the context it is made in (`AsyncLocalStorage
+// .snapshot()`, held by id until the core drops it), the core runs what the
+// delivery runs and every job it queues in a frame that holds it, as V8 does
+// for the JavaScript scheduler, and each request of the core names the
+// snapshot it was made under, which the shell runs it in. So a port, an option
+// or a timer the core calls sees the caller's `AsyncLocalStorage` stores, not
+// those of whichever delivery happened to queue the drain.
+//
 // No switch and no fallback: a module that is missing, altered or fails to
 // instantiate, a refusal, a trap or a protocol failure throws an Error whose
 // `code` is `scheduler_core_<cause>`; after a failure inside a call the
@@ -33,6 +42,7 @@
 //
 // Never load a native Rust module into this process instead: a fault there
 // would end the process that hosts the server and every session.
+import { AsyncLocalStorage } from 'node:async_hooks';
 import { createHash, randomUUID } from 'node:crypto';
 import { readFileSync } from 'node:fs';
 import { REQUIRED_CHECK_CORRECTION } from './check-correction.js';
@@ -42,7 +52,7 @@ import { ManagedOrchestrationError, USER_STOPPED_RECOVERY } from './scheduler.js
 /** The ABI this loader speaks; the module's `sc_abi_version` must match. */
 export const SCHEDULER_CORE_ABI_VERSION = 1;
 export const SCHEDULER_CORE_PROTOCOL = 'devryan-scheduler-candidate';
-export const SCHEDULER_CORE_PROTOCOL_VERSION = 6;
+export const SCHEDULER_CORE_PROTOCOL_VERSION = 7;
 /** Why the core failed; the thrown error's `code` is `scheduler_core_<cause>`. */
 export const SCHEDULER_CORE_ERROR_CAUSES = Object.freeze([
   'missing', 'provenance', 'hash', 'compile', 'abi', 'instantiate', 'trap', 'fatal', 'refused', 'protocol', 'failed',
@@ -512,7 +522,15 @@ export function createSchedulerCore(options = {}, { compiled = undefined, onFail
     throw schedulerCoreError('protocol', `a hidden read ${kind} the shell does not answer`);
   }
 
+  /** A request of the core, run in the async context its delivery carried (version 7, `ctx`). */
   function onRequest(request) {
+    if (request.ctx === undefined) return answer(request);
+    const run = live(request.ctx);
+    if (typeof run !== 'function') throw schedulerCoreError('protocol', `a request in context ${request.ctx}, which the host no longer holds`);
+    return run(answer, request);
+  }
+
+  function answer(request) {
     switch (request.q) {
       case 'get': return memberOf(request.h, request.key);
       case 'callHost': return callHost(request.h, (request.args ?? []).map(decode));
@@ -544,9 +562,13 @@ export function createSchedulerCore(options = {}, { compiled = undefined, onFail
 
   // ---------------------------------------------------------------- inputs
 
-  /** One delivery; schedules the core's jobs when it queued any. Throws the core's failure. */
+  /**
+   * One delivery, in the async context it is made in (version 7, `ctx`: a snapshot the core holds until its last
+   * frame holding it is gone, `rel`); schedules the core's jobs when it queued any. Throws the core's failure.
+   */
   function deliver(message) {
     if (failed) throw failed;
+    message.ctx = { $: 'x', id: hold(AsyncLocalStorage.snapshot()), what: 'context' };
     if (releasedFunctions.length) {
       const ids = releasedFunctions.splice(0).filter((id) => byId.get(id)?.deref() === undefined);
       for (const id of ids) byId.delete(id);
@@ -598,7 +620,7 @@ export function createSchedulerCore(options = {}, { compiled = undefined, onFail
 
   // ---------------------------------------------------------------- the start
 
-  const hello = exchange({ t: 'hello', protocol: SCHEDULER_CORE_PROTOCOL, version: SCHEDULER_CORE_PROTOCOL_VERSION, engine: 'v8', eager: true, release: true });
+  const hello = exchange({ t: 'hello', protocol: SCHEDULER_CORE_PROTOCOL, version: SCHEDULER_CORE_PROTOCOL_VERSION, engine: 'v8', eager: true, release: true, context: true });
   if (hello?.protocol !== SCHEDULER_CORE_PROTOCOL || hello?.version !== SCHEDULER_CORE_PROTOCOL_VERSION) {
     throw report(schedulerCoreError('protocol', `the module speaks ${JSON.stringify(hello)}`));
   }
