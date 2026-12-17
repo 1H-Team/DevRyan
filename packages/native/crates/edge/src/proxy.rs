@@ -2,8 +2,10 @@
 //! connection to the server's private socket (`<dir>/c.sock`), opened when the
 //! client connects and closed when it closes. The request direction runs
 //! through `request::Requests` (facts header on every head, bodies copied
-//! unchanged); the response direction is a plain copy loop: whatever arrives
-//! is written on, unchanged, as soon as it arrives. A half-close is passed on
+//! unchanged, the admission gate decided per request, gate.rs); the response
+//! direction (respond.rs) delivers, in request order, each forwarded
+//! request's response (framed only to find where it ends; its bytes are
+//! written on unchanged, as soon as they arrive) and each answer the edge gave itself. A half-close is passed on
 //! as a half-close, a reset as a reset, and a refused upstream connection as a
 //! reset of the client's. Until `open` is called (the server is not ready, or
 //! Electron has not said `go`) every connection is reset with no bytes, as a
@@ -23,10 +25,88 @@ use std::sync::{Arc, Mutex};
 use std::thread;
 use std::time::{Duration, Instant};
 
+use crate::answer;
 use crate::buffers;
 use crate::facts::Connection;
-use crate::request::{End, Failure, Limits, Requests};
+use crate::gate::{self, Admit, Gate};
+use crate::request::{End, Expect, Failure, Info, Limits, Policy, Requests, Verdict};
+use crate::respond::{self, Item, Queue};
 use crate::sys;
+
+/// The methods Node's HTTP parser accepts (`http.METHODS`, Node 26); a request
+/// with any other method is answered `400` by Node before the chain runs.
+const NODE_METHODS: [&[u8]; 35] = [
+    b"ACL",
+    b"BIND",
+    b"CHECKOUT",
+    b"CONNECT",
+    b"COPY",
+    b"DELETE",
+    b"GET",
+    b"HEAD",
+    b"LINK",
+    b"LOCK",
+    b"M-SEARCH",
+    b"MERGE",
+    b"MKACTIVITY",
+    b"MKCALENDAR",
+    b"MKCOL",
+    b"MOVE",
+    b"NOTIFY",
+    b"OPTIONS",
+    b"PATCH",
+    b"POST",
+    b"PROPFIND",
+    b"PROPPATCH",
+    b"PURGE",
+    b"PUT",
+    b"QUERY",
+    b"REBIND",
+    b"REPORT",
+    b"SEARCH",
+    b"SOURCE",
+    b"SUBSCRIBE",
+    b"TRACE",
+    b"UNBIND",
+    b"UNLINK",
+    b"UNLOCK",
+    b"UNSUBSCRIBE",
+];
+
+/// The chain's first layers for one connection: the admission gate, then
+/// forwarding. Each decision queues what the response direction delivers.
+fn chain_policy<'a>(gate: Arc<Gate>, queue: Arc<Queue>, client: Arc<TcpStream>, upstream: Arc<UnixStream>) -> Policy<'a> {
+    Box::new(move |info: &Info| {
+        // Only a request Node hands to Express meets the chain.
+        let chain = NODE_METHODS.contains(&info.method.as_slice()) && info.expect != Expect::Other;
+        let admit = if chain {
+            gate.admit(&info.method, &info.target)
+        } else {
+            Admit::Forward(None)
+        };
+        let (body, etag) = match admit {
+            Admit::Forward(ticket) => {
+                if let Some(Item::Forward { ticket: Some(ticket), .. }) = queue.push(Item::Forward {
+                    head_request: info.method == b"HEAD",
+                    ticket,
+                }) {
+                    // The server had already ended this connection: the request never reached it.
+                    ticket.finish();
+                }
+                return Verdict::Forward;
+            }
+            Admit::Held => (gate::HELD_BODY, gate::HELD_ETAG),
+            Admit::Waiting => (gate::WAITING_BODY, gate::WAITING_ETAG),
+        };
+        let close = !info.keep_alive;
+        let item = Item::Local {
+            bytes: answer::express_json(503, "Service Unavailable", body, etag, info),
+            close,
+        };
+        queue.push_to(item, Some((&*client, &*upstream)));
+        Verdict::Answered { close }
+    })
+}
 
 /// A socket both directions share.
 pub trait Endpoint: Send + Sync {
@@ -79,13 +159,6 @@ impl Endpoint for UnixStream {
 /// The open connections, for `stop`: an id and both sockets.
 type Open = Vec<(u64, Arc<TcpStream>, Arc<UnixStream>)>;
 
-/// What the response direction must still deliver when the request direction refused.
-#[derive(Default)]
-struct Answer {
-    pending: Option<&'static [u8]>,
-    responses_done: bool,
-}
-
 pub struct Proxy {
     pub upstream: PathBuf,
     key: Vec<u8>,
@@ -97,6 +170,7 @@ pub struct Proxy {
     connections: Mutex<Open>,
     next: AtomicU64,
     pub accepted: AtomicU64,
+    gate: Arc<Gate>,
 }
 
 impl Proxy {
@@ -113,7 +187,13 @@ impl Proxy {
             connections: Mutex::new(Vec::new()),
             next: AtomicU64::new(1),
             accepted: AtomicU64::new(0),
+            gate: Gate::new(),
         })
+    }
+
+    /// The admission gate every connection decides with (served on `e.sock`).
+    pub fn gate(&self) -> Arc<Gate> {
+        Arc::clone(&self.gate)
     }
 
     /// From now on connections are forwarded instead of reset.
@@ -218,12 +298,15 @@ impl Proxy {
             let _ = client.shutdown(Shutdown::Both);
             let _ = upstream.shutdown(Shutdown::Both);
         }
-        let answer = Arc::new(Mutex::new(Answer::default()));
-        let (client_read, upstream_write, proxy, answer_in) = (Arc::clone(&client), Arc::clone(&upstream), Arc::clone(self), Arc::clone(&answer));
+        let queue = Arc::new(Queue::default());
+        let (client_read, upstream_write, proxy, queue_in) = (Arc::clone(&client), Arc::clone(&upstream), Arc::clone(self), Arc::clone(&queue));
         let outbound = thread::Builder::new()
             .name("edge-c2u".into())
-            .spawn(move || proxy.requests(&client_read, &upstream_write, &connection, &answer_in));
-        responses(&upstream, &client, &answer);
+            .spawn(move || proxy.requests(&client_read, &upstream_write, &connection, &queue_in));
+        if outbound.is_err() {
+            queue.end_requests();
+        }
+        respond::responses(&*upstream, &*client, &queue);
         if let Ok(handle) = outbound {
             let _ = handle.join();
         }
@@ -232,50 +315,41 @@ impl Proxy {
         }
     }
 
-    fn requests(&self, client: &TcpStream, upstream: &UnixStream, connection: &Connection, answer: &Mutex<Answer>) {
+    fn requests(&self, client: &Arc<TcpStream>, upstream: &Arc<UnixStream>, connection: &Connection, queue: &Arc<Queue>) {
+        let policy = chain_policy(Arc::clone(&self.gate), Arc::clone(queue), Arc::clone(client), Arc::clone(upstream));
+        let (client, upstream) = (&**client, &**upstream);
         let mut writer = upstream;
-        let outcome = Requests::new(client, &mut writer, &self.key, connection, self.limits).run();
+        let outcome = Requests::new(client, &mut writer, &self.key, connection, self.limits).with_policy(policy).run();
         match outcome {
-            Ok(End::Closed) => upstream.shut(Shutdown::Write),
-            Ok(End::Splice) => pump(client, upstream),
+            Ok(End::Closed) => {
+                queue.end_requests();
+                upstream.shut(Shutdown::Write);
+            }
+            Ok(End::Splice) => {
+                queue.push(Item::Raw);
+                pump(client, upstream);
+            }
             Ok(End::Refuse(bytes)) => {
-                if let Ok(mut answer) = answer.lock() {
-                    if answer.responses_done {
-                        let _ = client.write_all_bytes(bytes);
-                        client.shut(Shutdown::Write);
-                    } else {
-                        answer.pending = Some(bytes);
-                    }
+                if queue.push(Item::Refuse(bytes)).is_some() {
+                    // The responses have ended already: answer here.
+                    let _ = client.write_all_bytes(bytes);
+                    client.shut(Shutdown::Write);
                 }
                 // The server holds an unfinished head: drop its connection.
                 upstream.shut(Shutdown::Both);
             }
             Err(Failure::Client(error)) if error.kind() == ErrorKind::ConnectionReset => {
+                queue.end_requests();
                 upstream.reset();
                 client.shut(Shutdown::Both);
             }
             Err(Failure::Client(_) | Failure::Upstream(_)) => {
+                queue.end_requests();
                 upstream.shut(Shutdown::Both);
                 client.shut(Shutdown::Both);
             }
         }
     }
-}
-
-/// The response direction: a copy loop that, at the upstream's end, first
-/// delivers an answer the request direction left pending.
-fn responses(from: &UnixStream, to: &TcpStream, answer: &Mutex<Answer>) {
-    let outcome = copy(from, to);
-    if let Ok(mut answer) = answer.lock() {
-        answer.responses_done = true;
-        if let Some(bytes) = answer.pending.take() {
-            let _ = to.write_all_bytes(bytes);
-            to.shut(Shutdown::Both);
-            from.shut(Shutdown::Both);
-            return;
-        }
-    }
-    finish(outcome, from, to);
 }
 
 /// Copies `from` to `to` until `from` ends.
@@ -286,7 +360,7 @@ pub fn pump(from: &(impl Endpoint + ?Sized), to: &(impl Endpoint + ?Sized)) {
 /// Writes on whatever `from` delivers, unchanged and as it arrives, until it
 /// ends (`Ok`) or a read or write fails. Waits holding no buffer and borrows
 /// one (buffers::lease) for each read and its write.
-fn copy(from: &(impl Endpoint + ?Sized), to: &(impl Endpoint + ?Sized)) -> io::Result<()> {
+pub fn copy(from: &(impl Endpoint + ?Sized), to: &(impl Endpoint + ?Sized)) -> io::Result<()> {
     loop {
         from.wait_readable()?;
         let mut buffer = buffers::lease();
@@ -305,7 +379,7 @@ fn copy(from: &(impl Endpoint + ?Sized), to: &(impl Endpoint + ?Sized)) -> io::R
 }
 
 /// An orderly end becomes a half-close of `to`; a reset becomes a reset of `to`.
-fn finish(outcome: io::Result<()>, from: &(impl Endpoint + ?Sized), to: &(impl Endpoint + ?Sized)) {
+pub fn finish(outcome: io::Result<()>, from: &(impl Endpoint + ?Sized), to: &(impl Endpoint + ?Sized)) {
     match outcome {
         Ok(()) => to.shut(Shutdown::Write),
         Err(error) if error.kind() == ErrorKind::ConnectionReset => {

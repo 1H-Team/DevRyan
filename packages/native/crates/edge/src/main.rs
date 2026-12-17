@@ -47,7 +47,7 @@ use devryan_edge::proxy::Proxy;
 use devryan_edge::request::Limits;
 use devryan_edge::shell::{self, Owners};
 use devryan_edge::supervise::{self, ChildSpec, Supervised};
-use devryan_edge::{crypto, sys, util};
+use devryan_edge::{crypto, gate, sys, util};
 
 /// The command refused to run: a bad option or address, or a child that could not start or never got ready.
 const REFUSED: u8 = 2;
@@ -170,7 +170,7 @@ struct PrivateDir(PathBuf);
 
 impl Drop for PrivateDir {
     fn drop(&mut self) {
-        for name in ["c.sock", "k.sock", OWNER_FILE] {
+        for name in ["c.sock", "k.sock", gate::SOCKET, OWNER_FILE] {
             let _ = std::fs::remove_file(self.0.join(name));
         }
         let _ = std::fs::remove_dir(&self.0);
@@ -279,6 +279,8 @@ fn serve(args: &Args) -> Result<u8, String> {
     sys::set_listen_backlog(&listener, sys::NODE_LISTEN_BACKLOG).map_err(|e| format!("listen {listen}: {e}"))?;
     let bound = listener.local_addr().map_err(|e| e.to_string())?;
     let proxy = Proxy::new(upstream, key.clone(), bound, Limits::default());
+    // The lifecycle's channel to the admission gate, there before the server starts.
+    let gate_listener = gate::listen(&dir, proxy.gate(), key.clone())?;
     let serving = Arc::clone(&proxy);
     let accept = thread::spawn(move || serving.serve(listener));
     // Electron's shell channel: every row's owner is still in-process (design 35 §1.5), so the edge
@@ -394,6 +396,7 @@ fn serve(args: &Args) -> Result<u8, String> {
         emit(json!({ "event": "connections-still-open" }));
     }
     let outcome = child.as_mut().map(|c| c.stop(grace));
+    drop(gate_listener);
     drop(owned_dir);
     emit(json!({ "event": "stopped", "child": outcome, "connections": proxy.accepted.load(Ordering::SeqCst) }));
     Ok(code)

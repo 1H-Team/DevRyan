@@ -122,6 +122,40 @@ const READ: usize = 64 * 1024;
 const MAX_CHUNK_EXTENSION: usize = 16 * 1024;
 const MAX_TRAILER_LINE: usize = 64 * 1024;
 
+/// What the chain needs to know of a framed request head.
+#[derive(Debug, Clone)]
+pub struct Info {
+    pub method: Vec<u8>,
+    /// The target as forwarded (after the legacy rewrite).
+    pub target: Vec<u8>,
+    /// Node's `shouldKeepAlive` for this request.
+    pub keep_alive: bool,
+    /// What Node does with an `Expect` header before any listener runs.
+    pub expect: Expect,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Expect {
+    None,
+    /// HTTP/1.1 with `100-continue`: Node writes `100 Continue`, then runs the chain.
+    Continue,
+    /// HTTP/1.1 with any other expectation: Node answers `417` itself; the chain never runs.
+    Other,
+}
+
+/// The chain's decision for a framed request.
+#[derive(Debug, PartialEq, Eq)]
+pub enum Verdict {
+    Forward,
+    /// The edge answered it (the answer is queued by the policy): the head and
+    /// body are not forwarded; `close` ends the connection after the body.
+    Answered {
+        close: bool,
+    },
+}
+
+pub type Policy<'a> = Box<dyn FnMut(&Info) -> Verdict + Send + 'a>;
+
 pub struct Requests<'a, S: Source, W: Write> {
     client: S,
     upstream: W,
@@ -137,6 +171,9 @@ pub struct Requests<'a, S: Source, W: Write> {
     /// While a head is read: where it starts in `out`. Bytes from there are
     /// held (not flushed) until the head is complete.
     hold: Option<usize>,
+    /// While true, body bytes are read and dropped (a request the edge answered).
+    discard: bool,
+    policy: Policy<'a>,
 }
 
 enum Body {
@@ -148,7 +185,7 @@ enum Body {
 enum Head {
     /// The client closed before the first byte of a head.
     Closed,
-    Framed(Body),
+    Framed(Body, Info),
     Splice,
     Refuse(&'static [u8]),
 }
@@ -169,6 +206,15 @@ fn trim(mut value: &[u8]) -> &[u8] {
 
 fn has_token(value: &[u8], token: &[u8]) -> bool {
     value.split(|&byte| byte == b',').any(|part| trim(part).eq_ignore_ascii_case(token))
+}
+
+/// Node's `continueExpression`: `/(?:^|\W)100-continue(?:$|\W)/i`.
+fn expects_continue(value: &[u8]) -> bool {
+    let word = |byte: u8| byte.is_ascii_alphanumeric() || byte == b'_';
+    let needle = b"100-continue";
+    value.windows(needle.len()).enumerate().any(|(at, window)| {
+        window.eq_ignore_ascii_case(needle) && (at == 0 || !word(value[at - 1])) && value.get(at + needle.len()).is_none_or(|&byte| !word(byte))
+    })
 }
 
 /// DevRyan's REST prefix and the legacy alias the edge maps onto it.
@@ -223,7 +269,15 @@ impl<'a, S: Source, W: Write> Requests<'a, S, W> {
             seq: 0,
             deadline_set: false,
             hold: None,
+            discard: false,
+            policy: Box::new(|_| Verdict::Forward),
         }
+    }
+
+    /// Decides each framed request before it is forwarded.
+    pub fn with_policy(mut self, policy: Policy<'a>) -> Self {
+        self.policy = policy;
+        self
     }
 
     /// The upstream writer, for the caller's shutdown.
@@ -235,6 +289,10 @@ impl<'a, S: Source, W: Write> Requests<'a, S, W> {
     /// must be forwarded before any further raw copy. (`run` forwards them
     /// itself; this is empty unless a write failed.)
     pub fn flush(&mut self) -> Result<(), Failure> {
+        if self.discard {
+            self.out.clear();
+            return Ok(());
+        }
         let ready = self.hold.unwrap_or(self.out.len());
         if ready > 0 {
             self.upstream.write_all(&self.out[..ready]).map_err(Failure::Upstream)?;
@@ -302,7 +360,7 @@ impl<'a, S: Source, W: Write> Requests<'a, S, W> {
         loop {
             let head = self.head();
             // Whatever the head became, nothing of it is held any longer.
-            self.hold = None;
+            let mark = self.hold.take();
             let head = match head {
                 Ok(head) => head,
                 Err(Failure::Client(error)) if matches!(error.kind(), ErrorKind::WouldBlock | ErrorKind::TimedOut) => {
@@ -321,7 +379,24 @@ impl<'a, S: Source, W: Write> Requests<'a, S, W> {
                     return Ok(End::Splice);
                 }
                 Head::Refuse(bytes) => return Ok(End::Refuse(bytes)),
-                Head::Framed(body) => {
+                Head::Framed(body, info) => {
+                    let verdict = (self.policy)(&info);
+                    if let Verdict::Answered { close } = verdict {
+                        // Neither the head nor the body reaches the server.
+                        self.out.truncate(mark.unwrap_or(0));
+                        self.flush()?;
+                        self.discard = true;
+                        let ended = self.body(body);
+                        self.flush()?;
+                        self.discard = false;
+                        if let Some(end) = ended? {
+                            return Ok(end);
+                        }
+                        if close {
+                            return Ok(End::Closed);
+                        }
+                        continue;
+                    }
                     if let Some(end) = self.body(body)? {
                         self.flush()?;
                         return Ok(end);
@@ -381,17 +456,21 @@ impl<'a, S: Source, W: Write> Requests<'a, S, W> {
                 return Ok(Head::Splice);
             };
             let target_at = target.as_ptr() as usize - line.as_ptr() as usize;
-            let parts = (method.to_vec(), target.to_vec(), target_at);
+            // `HTTP/d.d` ends the line (request_line checked it).
+            let version = (body[body.len() - 3], body[body.len() - 1]);
+            let parts = (method.to_vec(), target.to_vec(), target_at, version);
             self.hold = Some(self.out.len());
             self.out.extend_from_slice(line);
             self.at += length;
             break parts;
         };
-        let (method, mut target, target_at) = request_line_parts;
+        let (method, mut target, target_at, version) = request_line_parts;
         let mut size = target.len();
         let mut count = 0usize;
         let (mut lengths, mut length_value, mut codings, mut chunked_count, mut has_coding) = (0usize, Vec::new(), Vec::new(), 0usize, false);
         let (mut connection_upgrade, mut upgrade) = (false, false);
+        let (mut connection_close, mut connection_keep_alive) = (false, false);
+        let mut expect: Option<Vec<u8>> = None;
         loop {
             let Some(length) = self.line(&mut started, cap)? else {
                 return Ok(Head::Splice);
@@ -440,8 +519,17 @@ impl<'a, S: Source, W: Write> Requests<'a, S, W> {
                 }
             } else if name.eq_ignore_ascii_case(b"connection") {
                 connection_upgrade |= has_token(value, b"upgrade");
+                connection_close |= has_token(value, b"close");
+                connection_keep_alive |= has_token(value, b"keep-alive");
             } else if name.eq_ignore_ascii_case(b"upgrade") {
                 upgrade = true;
+            } else if name.eq_ignore_ascii_case(b"expect") {
+                // Node joins repeated values with ", ".
+                let joined = expect.get_or_insert_with(Vec::new);
+                if !joined.is_empty() {
+                    joined.extend_from_slice(b", ");
+                }
+                joined.extend_from_slice(value);
             }
             let forwarded = !(name.len() >= facts::PREFIX.len() && name[..facts::PREFIX.len()].eq_ignore_ascii_case(facts::PREFIX));
             if forwarded {
@@ -456,7 +544,6 @@ impl<'a, S: Source, W: Write> Requests<'a, S, W> {
             self.out.splice(at..at + target.len(), canonical.iter().copied());
             target = canonical;
         }
-        self.hold = None;
         // The empty line is still unread; the facts header goes before it.
         self.seq += 1;
         let line = facts::header_line(self.key, self.connection, self.seq, &method, &target);
@@ -470,21 +557,38 @@ impl<'a, S: Source, W: Write> Requests<'a, S, W> {
         if splice {
             return Ok(Head::Splice);
         }
+        let http11 = version.0 == b'1' && version.1 >= b'1';
+        let info = Info {
+            method,
+            target,
+            // Node: HTTP/1.1 and later keep the connection unless it says close; HTTP/1.0 only if it says keep-alive.
+            keep_alive: if version.0 > b'1' || http11 {
+                !connection_close
+            } else {
+                connection_keep_alive && !connection_close
+            },
+            expect: match expect {
+                Some(_) if !(version.0 == b'1' && version.1 == b'1') => Expect::None,
+                Some(value) if expects_continue(&value) => Expect::Continue,
+                Some(_) => Expect::Other,
+                None => Expect::None,
+            },
+        };
         if has_coding {
             // Node refuses a length beside a coding, and a repeated `chunked`;
             // a coding list not ending in `chunked` is read to the close.
             let last_chunked = codings.last().is_some_and(|coding| coding == b"chunked");
             return Ok(if lengths == 0 && chunked_count == 1 && last_chunked {
-                Head::Framed(Body::Chunked)
+                Head::Framed(Body::Chunked, info)
             } else {
                 Head::Splice
             });
         }
         match lengths {
-            0 => Ok(Head::Framed(Body::None)),
+            0 => Ok(Head::Framed(Body::None, info)),
             1 if !length_value.is_empty() && length_value.len() <= 18 && length_value.iter().all(u8::is_ascii_digit) => {
                 let value = length_value.iter().fold(0u64, |acc, digit| acc * 10 + u64::from(digit - b'0'));
-                Ok(Head::Framed(if value == 0 { Body::None } else { Body::Fixed(value) }))
+                Ok(Head::Framed(if value == 0 { Body::None } else { Body::Fixed(value) }, info))
             }
             _ => Ok(Head::Splice),
         }
@@ -612,6 +716,8 @@ impl<'a, S: Source, W: Write> Requests<'a, S, W> {
     }
 
     fn splice(&mut self) -> Result<End, Failure> {
+        // What the edge cannot frame reaches the server, even in a body it answered.
+        self.discard = false;
         self.rest_raw();
         self.flush()?;
         Ok(End::Splice)
