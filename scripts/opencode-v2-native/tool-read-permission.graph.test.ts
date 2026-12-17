@@ -77,7 +77,8 @@ test('native Tool.Called permission rescue binds the real running assistant and 
   const liveID=SessionMessage.ID.create();const live=createStreamEventPublisher(bus,{sessionID:session.id,agent:'build',model:{providerID:'opencode',id:'fixture'},metadataKey:'fixture',started:Date.now(),assistantMessageID:liveID});
   yield* live.publish({type:'tool-call',id:'call_reload',name:'read',input:{path:target}});
   variant={messageID:liveID,id:'call_reload'};yield* execute();const old=retained;
-  yield* LocationServiceMap.reload().pipe(Effect.provideService(LocationServiceMap.Service,map));
+  // 2.6: reload is the map service's own effect (2.2.6: a module function).
+  yield* map.reload;
   yield* reject(old,'native_tool_hook_scope_invalid|native_permission_location_expired');
   assert.ok(requests.some(request=>request.operation==='tool.execute'&&request.messageID===messageID&&request.input.callID===callID));
  }).pipe(Effect.provide(Logger.layer([],{mergeWithExisting:false})))));

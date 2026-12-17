@@ -20,11 +20,12 @@ for(const mode of ['success','io-error','cancel']){
   return yield* Effect.promise(()=>io.promise).pipe(Effect.andThen(mode==='io-error'?Effect.die(original):Effect.sync(()=>{committed=true;})),
    Effect.ensuring(Effect.sync(()=>{mandatoryPending=false;})));
  }):Effect.void};
- const provider=[{type:'step-start'},{type:'tool-input-start',id:'call_fixture',name:'fixture'},
-  {type:'tool-call',id:'call_fixture',name:'fixture',input:{}},{type:'step-finish',index:0,reason:'stop'}];
+ // 2.6 streams end with one terminal `finish` (2.2.6: step-start/step-finish).
+ const provider=[{type:'tool-input-start',id:'call_fixture',name:'fixture'},
+  {type:'tool-call',id:'call_fixture',name:'fixture',input:{}},{type:'finish',reason:'tool-calls',usage:{inputTokens:1,outputTokens:1}}];
  const program=Effect.gen(function*(){const native=yield* SessionStep.make;return yield* native.attempt({
   sessionID:'ses_finalization',assistantMessageID:'msg_finalization',agent:'build',isLocationClosed:()=>false,
-  model:{ref:{providerID:'fixture',id:'model'},model:{route:{},provider:'fixture'},cost:[]},
+  model:{ref:{providerID:'fixture',id:'model'},model:{api:{},provider:'fixture'},cost:[]},
   prepared:{request,options:{},executeTool:()=>Effect.promise(async()=>{toolStarted.release();await tool.promise;toolSettled=true;return {content:[{type:'text',text:'bounded fixture result'}]};})},
   retry:()=>Effect.succeed({retry:false}),recoverContinuation:false,recoverOverflow:Effect.succeed(false),recoverSignature:Effect.succeed(false)});
  }).pipe(Effect.provideService(Bus.Service,bus),Effect.provideService(AI.Service,{stream:()=>Stream.fromIterable(provider).pipe(Stream.ensuring(Effect.sync(()=>modelEnded.release())))}),
