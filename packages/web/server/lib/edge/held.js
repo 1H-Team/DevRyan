@@ -208,7 +208,8 @@ export async function spawnHeldEdge({ binary, listen, dir, key, shell = false, s
   let stopping = null;
   return {
     child, port, listen: event.listen, exited,
-    go: () => { child.stdin.write('go\n'); },
+    // `go recovery` opens the edge with the recovery entry's front layers; `go` with the main entry's.
+    go: (profile) => { child.stdin.write(profile === 'recovery' ? 'go recovery\n' : 'go\n'); },
     stop: () => {
       stopping ??= (async () => {
         try { child.stdin.end('stop\n'); } catch { /* gone */ }
@@ -276,7 +277,7 @@ export async function startBehindEdge(start, options = {}, { env = process.env, 
     try { await server.stop({ exitProcess: options.exitOnShutdown === true }); } catch (error) { log.warn?.('[edge] server stop after the edge exited failed:', error); }
   });
   try {
-    handle = await start({ ...options, edge: { dir, key, publicHost, publicPort: edge.port, listenHost: host, ready: (listening) => { if (listening) tune(listening, { binary: checked.binary, log }); edge.go(); } } });
+    handle = await start({ ...options, edge: { dir, key, publicHost, publicPort: edge.port, listenHost: host, ready: (listening, profile) => { if (listening) tune(listening, { binary: checked.binary, log }); edge.go(profile); } } });
   } catch (error) {
     await stopEdge();
     throw error;

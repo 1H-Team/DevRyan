@@ -23,8 +23,7 @@ export const TOY_VARIANTS = Object.freeze({
   'compression-threshold-8192': () => ({ compression: async ({ app }) => { const compression = await importFromServer('compression'); app.use(compression({ threshold: 8192 })); } }),
   'compression-skip-ignored': () => ({ compression: async ({ app }) => { const compression = await importFromServer('compression'); app.use(compression({ threshold: 1024 })); } }),
   'trust-proxy-off': () => ({ 'trust-proxy': async ({ app }) => { app.set('trust proxy', false); } }),
-  'no-store-skipped': () => ({ 'no-store': null }),
-  'indexing-skipped': () => ({ 'indexing-policy': null }),
+  'x-powered-by-on': () => ({ 'x-powered-by-off': null }),
   'parser-limit-50mb': () => ({ 'base-routes': async (context) => context.original({ ...context, express: withJsonLimit(context.express, '50mb') }) }),
   'tunnel-boundary-skipped': () => ({ 'tunnel-boundary': null }),
   'local-owner-skipped': () => ({ 'local-owner-bootstrap': null }),
@@ -49,6 +48,9 @@ export const GROUPS = Object.freeze({
     edgeReplace: ({ factories }) => ({
       'multi-user-routes': async (context) => {
         await context.original(context);
+        // Headers set before the group's entry, as the product's own front headers were before
+        // devryan-edge took them (X4c): the tap's ownership of a header set, overridden and removed.
+        context.app.use((_req, res, next) => { res.setHeader('X-Toy-Edge', 'before'); res.setHeader('Cache-Control', 'no-store, max-age=0'); next(); });
         context.app.use('/api/toy/factory', factories.createToyFactoryRuntime().middleware);
         context.app.use('/api/toy/unclaimed', unclaimedMiddleware);
         context.app.use('/api/toy/principal', (req, _res, next) => { req.principal = { ...req.principal, scope: 'toy-scope' }; next(); });

@@ -100,15 +100,16 @@ export function readEdgeChild({ env = process.env, read = readDescriptor, writeR
     publicHost,
     publicPort: Number(publicPort),
     listenHost,
-    // The listening server gets the edge's socket buffers (native-edge.js), then the edge hears ready.
-    ready: (server) => { if (server) tuneListener(server); report(); },
+    // The listening server gets the edge's socket buffers (native-edge.js), then the edge hears ready
+    // and which entry's front layers to run (`profile`: 'recovery', or none for the main entry).
+    ready: (server, profile) => { if (server) tuneListener(server); report(profile); },
   });
   if (!report) {
     // Descriptor 4 came through exec, so it is not close-on-exec: moved to one that is before
     // anything is started, or a process the server starts before it reports ready would hold
     // the ready pipe open (libuv on Linux closes only close-on-exec descriptors).
     const fd = reopenCloseOnExec(EDGE_READY_FD);
-    report = () => reportEdgeReady({ fd });
+    report = (profile) => reportEdgeReady({ fd, profile });
   }
   return { edge, uiPassword: typeof secrets.uiPassword === 'string' ? secrets.uiPassword : null };
 }
@@ -129,8 +130,13 @@ export function reopenCloseOnExec(fd, { open = fs.openSync, close = fs.closeSync
   return fd;
 }
 
-/** Tells the edge the server listens: one line on descriptor 4, then closes it. */
-export function reportEdgeReady({ fd = EDGE_READY_FD } = {}) {
-  fs.writeSync(fd, '{"event":"ready"}\n');
+/**
+ * Tells the edge the server listens: one line on descriptor 4, then closes it.
+ * `profile` names the entry whose front layers the edge runs (`'recovery'`);
+ * with none the edge runs the main entry's.
+ */
+export function reportEdgeReady({ fd = EDGE_READY_FD, profile } = {}) {
+  if (profile !== undefined && profile !== 'recovery') throw fail('edge_profile_invalid');
+  fs.writeSync(fd, profile ? `{"event":"ready","profile":"${profile}"}\n` : '{"event":"ready"}\n');
   fs.closeSync(fd);
 }

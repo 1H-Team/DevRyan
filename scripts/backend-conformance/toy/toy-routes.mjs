@@ -54,13 +54,13 @@ export function registerToyRoutes(app, { express, publish, absentDependency }) {
   registerThroughHelper(app, '/api/toy/helper', (_req, res) => { res.json({ route: 'helper' }); });
 
   // ---------- headers
-  // The edge sets Cache-Control (no-store) before the handler; the handler overrides it.
+  // The toy edge sets Cache-Control (no-store) before the handler (toy-groups.mjs); the handler overrides it.
   app.get('/api/toy/override', (_req, res) => { res.setHeader('Cache-Control', 'private, max-age=5'); res.setHeader('X-Toy', 'draft'); res.setHeader('X-Toy', 'set'); res.json({ route: 'override' }); });
   // A dependency the host leaves absent, called at request time (toy table only).
   app.get('/api/toy/absent', (_req, res) => { try { absentDependency(); res.json({ called: true }); } catch (error) { res.status(500).type('text/plain').send(error.message); } });
   // A header the edge appends to after the group (compression adds Accept-Encoding to Vary).
   app.get('/api/toy/vary', (req, res) => { res.setHeader('Vary', 'Origin'); res.json(req.query.large ? { big } : { small: 1 }); });
-  app.get('/api/toy/cookies', (_req, res) => { res.append('Set-Cookie', 'a=1'); res.append('Set-Cookie', 'b=2'); res.removeHeader('X-Robots-Tag'); res.json({ route: 'cookies' }); });
+  app.get('/api/toy/cookies', (_req, res) => { res.append('Set-Cookie', 'a=1'); res.append('Set-Cookie', 'b=2'); res.removeHeader('X-Toy-Edge'); res.json({ route: 'cookies' }); });
   app.get('/api/toy/invalid-header', (_req, res) => { res.setHeader('X-Bad', 'a\nb'); res.json({}); });
   app.get('/api/toy/identity', (req, res) => {
     res.json({ write: res.write.name, end: res.end.name, setHeader: res.setHeader.name, setHeaderLength: res.setHeader.length, push: req.push.name, on: res.on.name, emit: res.emit.name, closeListeners: res.listenerCount('close') });

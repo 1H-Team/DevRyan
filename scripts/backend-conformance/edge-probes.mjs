@@ -33,13 +33,9 @@ const json = (answer) => { try { return JSON.parse(answer.body.toString('utf8'))
  * answers `{ status, headers, body }`.
  */
 export const EDGE_PROBES = Object.freeze([
-  { id: 'no-store', layer: 'no-store', run: async (send) => {
+  { id: 'x-powered-by-off', layer: 'x-powered-by-off', run: async (send) => {
     const answer = await send('GET', '/api/toy/direct');
-    return /\bno-store\b/.test(answer.headers['cache-control'] ?? '') && answer.headers.pragma === 'no-cache' ? [] : [`no-store: an /api answer carries no no-store headers (cache-control ${answer.headers['cache-control']}, pragma ${answer.headers.pragma})`];
-  } },
-  { id: 'indexing-policy', layer: 'indexing-policy', run: async (send) => {
-    const answer = await send('GET', '/api/toy/direct');
-    return answer.headers['x-robots-tag'] ? [] : ['indexing-policy: an answer carries no X-Robots-Tag'];
+    return answer.headers['x-powered-by'] === undefined ? [] : [`x-powered-by-off: an answer carries X-Powered-By (${answer.headers['x-powered-by']}): that header is devryan-edge's`];
   } },
   { id: 'compression-threshold', layer: 'compression', run: async (send) => {
     const problems = [];
@@ -69,8 +65,10 @@ export const EDGE_PROBES = Object.freeze([
     const express = await importFromServer('express');
     const reference = express();
     reference.set('trust proxy', EXPECTED.trustProxy);
-    const expected = Object.fromEntries(Object.entries(reference.settings).filter(([, value]) => typeof value !== 'function'));
-    const actual = json(await send('GET', '/api/toy/settings'));
+    // x-powered-by is the x-powered-by-off probe's, read through the answers.
+    const settings = (all) => Object.fromEntries(Object.entries(all ?? {}).filter(([name, value]) => typeof value !== 'function' && name !== 'x-powered-by'));
+    const expected = settings(reference.settings);
+    const actual = settings(json(await send('GET', '/api/toy/settings')));
     if (JSON.stringify(actual) !== JSON.stringify(expected)) problems.push(`trust-proxy: the composed app's settings are ${JSON.stringify(actual)}, expected ${JSON.stringify(expected)}`);
     return problems;
   } },

@@ -163,7 +163,6 @@ import { createProjectPreviewInstancesRuntime } from './lib/preview/project-inst
 import { createBrowserCdpDiscoveryRuntime } from './lib/browser-cdp/discovery-runtime.js';
 import { createBrowserLeaseRuntime } from './lib/browser-cdp/lease-runtime.js';
 import { createBrowserObservationRuntime } from './lib/browser-cdp/observation-runtime.js';
-import { dynamicNoStoreMiddleware } from './lib/http-cache-policy.js';
 import { createClaudeAgentProviderResetProbe } from './lib/orchestration/provider-reset-probe.js';
 import { createWebManagedOrchestrationRuntime } from './lib/orchestration/runtime.js';
 import { resolveManagedAgentExecution } from './lib/multi-user/managed-agent-defaults.js';
@@ -178,7 +177,6 @@ import { registerDiagnosticsRoutes } from './lib/diagnostics/routes.js';
 import { registerMemoryDebugRoutes } from './lib/debug/memory-routes.js';
 import { createWebEvidenceRuntime } from './lib/evidence/runtime.js';
 import { registerEvidenceRoutes } from './lib/evidence/routes.js';
-import { registerIndexingPolicy } from './lib/indexing-policy.js';
 import { getPublicRuntimePort } from './lib/runtime-port-visibility.js';
 import { configureWorktreeBootstrapRuntime } from './lib/git/service.js';
 import { buildGitGenerationTimingRecord } from './lib/git/generation-diagnostics.js';
@@ -2108,13 +2106,14 @@ async function constructWebHost(options = {}) {
     void validateZenModelAtStartup();
 
     const app = express();
-    // The edge forwards /api/openchamber targets as /api/devryan and holds the
-    // runtime-bundle admission gate (devryan-edge, request.rs and gate.rs).
+    // The edge forwards /api/openchamber targets as /api/devryan, holds the
+    // runtime-bundle admission gate, answers /robots.txt and puts X-Powered-By,
+    // X-Robots-Tag and the no-store headers at the front of every response
+    // (devryan-edge, request.rs, gate.rs and front.rs).
+    app.disable('x-powered-by');
     const serverStartedAt = new Date().toISOString();
     const runtimeInstanceId = crypto.randomUUID();
     app.set('trust proxy', true);
-    registerIndexingPolicy(app);
-    app.use(dynamicNoStoreMiddleware);
     app.use(compression({
       filter: (req, res) => {
         if (shouldSkipCompression(req, res)) return false;

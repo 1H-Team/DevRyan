@@ -119,10 +119,10 @@ export const COMPOSED_VALUES = Object.freeze({
  */
 export const EDGE_STEPS = Object.freeze([
   { id: 'express-app', compose: async () => {} /* the host creates the app with the product's express */ },
+  // X-Powered-By, X-Robots-Tag, the no-store headers and /robots.txt are devryan-edge's (front.rs, X4c).
+  { id: 'x-powered-by-off', compose: async ({ app }) => { app.disable('x-powered-by'); } },
   { id: 'runtime-instance', compose: async ({ state }) => { state.runtimeInstanceId = crypto.randomUUID(); } },
   { id: 'trust-proxy', compose: async ({ app }) => { app.set('trust proxy', true); } },
-  { id: 'indexing-policy', layers: ['lib/indexing-policy.js'], compose: async ({ app }) => (await serverModule('lib/indexing-policy.js')).registerIndexingPolicy(app) },
-  { id: 'no-store', compose: async ({ app }) => app.use((await serverModule('lib/http-cache-policy.js')).dynamicNoStoreMiddleware) },
   { id: 'compression', compose: async ({ app }) => {
     const { createCompressionPolicy } = await serverModule('lib/http-compression-policy.js');
     const { shouldSkipCompression } = createCompressionPolicy({ shouldSkipApiCompression: () => shouldSkipApiCompression() });

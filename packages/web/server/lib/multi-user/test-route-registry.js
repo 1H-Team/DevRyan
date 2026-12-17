@@ -425,7 +425,6 @@ const createHostFixture = () => {
 // cannot silently fall behind.
 export const enumerateServerRoutes = ({ multiUserRuntime, dataDirectory }) => withRouterRecording(async () => {
   const [
-    { registerIndexingPolicy },
     { registerLocalOwnerBootstrap },
     { registerTunnelAccessBoundary },
     { attachSupabaseConnectionBoundary, registerSupabaseConnectionRoutes },
@@ -456,7 +455,6 @@ export const enumerateServerRoutes = ({ multiUserRuntime, dataDirectory }) => wi
     { createServerUtilsRuntime },
     { createStaticRoutesRuntime },
   ] = await Promise.all([
-    import('../indexing-policy.js'),
     import('./local-owner-bootstrap.js'),
     import('../tunnels/access-control.js'),
     import('./connection-routes.js'),
@@ -526,9 +524,8 @@ export const enumerateServerRoutes = ({ multiUserRuntime, dataDirectory }) => wi
   const A = 'application.js';
   const P = 'lib/opencode/startup-pipeline-runtime.js';
   const steps = [
-    // The runtime-bundle admission gate is the edge's (devryan-edge gate.rs, package X4c).
-    ['registerIndexingPolicy(app', () => registerIndexingPolicy(app)],
-    ['app.use(', nothing], // dynamicNoStoreMiddleware
+    // The admission gate, the robots answer and the front headers are the edge's
+    // (devryan-edge gate.rs and front.rs, package X4c).
     ['app.use(', nothing], // compression
     // The server listens only behind its own edge: createEdgeServer(app).
     ['createEdgeServer(app', nothing],

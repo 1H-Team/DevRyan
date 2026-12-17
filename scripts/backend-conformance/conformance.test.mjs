@@ -495,11 +495,11 @@ const syntheticCensus = (extraRoutes = [], extraMounts = []) => ({
   routes: [
     { method: 'GET', path: '/api/toy-group', order: 50, file: GROUP_FILE, line: 1, viaRouter: false },
     { method: 'PUT', path: '/api/toy-group/:id', order: 51, file: GROUP_FILE, line: 2, viaRouter: false },
-    { method: 'GET', path: '/robots.txt', order: 2, file: 'lib/indexing-policy.js', line: 9, viaRouter: false },
+    { method: 'GET', path: '/auth/toy-owner', order: 2, file: 'lib/multi-user/local-owner-bootstrap.js', line: 9, viaRouter: false },
     ...extraRoutes,
   ],
   mounts: [
-    { method: 'USE', path: null, order: 1, file: 'lib/indexing-policy.js', line: 5, viaRouter: false },
+    { method: 'USE', path: null, order: 1, file: 'lib/multi-user/local-owner-bootstrap.js', line: 5, viaRouter: false },
     { method: 'USE', path: null, order: 3, file: SYNTHETIC_OMISSION.file, line: 137, viaRouter: false },
     { method: 'USE', path: '/api', order: 4, file: 'lib/opencode/core-routes.js', line: 700, viaRouter: false },
     ...extraMounts,
@@ -545,11 +545,11 @@ test('the layer-stack check compares the layers that run for the group, in order
   const census = syntheticCensus();
   const host = (entries) => [...entries.map(([file, line, kind, routePath, method = null]) => ({ kind, method, path: routePath, file: path.join(SERVER_ROOT, file), line, group: false, top: true })),
     { kind: 'route', method: 'GET', path: '/api/toy-group', file: path.join(SERVER_ROOT, GROUP_FILE), line: 1, group: true, top: true }];
-  const same = host([['lib/indexing-policy.js', 5, 'use', '/'], ['lib/indexing-policy.js', 9, 'route', '/robots.txt', 'GET'], ['lib/opencode/core-routes.js', 700, 'use', '/api']]);
+  const same = host([['lib/multi-user/local-owner-bootstrap.js', 5, 'use', '/'], ['lib/multi-user/local-owner-bootstrap.js', 9, 'route', '/auth/toy-owner', 'GET'], ['lib/opencode/core-routes.js', 700, 'use', '/api']]);
   assert.deepEqual(await layerStackProblems({ group: SYNTHETIC_GROUP, census, hostRegistrations: same, express }), []);
-  const swapped = host([['lib/opencode/core-routes.js', 700, 'use', '/api'], ['lib/indexing-policy.js', 5, 'use', '/']]);
+  const swapped = host([['lib/opencode/core-routes.js', 700, 'use', '/api'], ['lib/multi-user/local-owner-bootstrap.js', 5, 'use', '/']]);
   assert.match((await layerStackProblems({ group: SYNTHETIC_GROUP, census, hostRegistrations: swapped, express })).join('\n'), /layer stack: layer 1 that runs for the group's requests is lib\/opencode\/core-routes\.js:700/);
-  const missing = host([['lib/indexing-policy.js', 5, 'use', '/']]);
+  const missing = host([['lib/multi-user/local-owner-bootstrap.js', 5, 'use', '/']]);
   assert.match((await layerStackProblems({ group: SYNTHETIC_GROUP, census, hostRegistrations: missing, express })).join('\n'), /layer 2 .* is <none> in the group host and lib\/opencode\/core-routes\.js:700/);
   // A layer inside a mounted router of a composed step: the host must have it too.
   const nestedCensus = { ...census, mounts: [...census.mounts, { method: 'USE', path: '/', order: 4, file: 'lib/opencode/core-routes.js', line: 701, viaRouter: true }] };
@@ -585,8 +585,9 @@ test('the tap records the toy group exactly, and the edge probes find the re-sta
   const probed = await edgeProbeProblems({ port });
   assert.deepEqual(probed.problems, [], 'the re-statement composes what it states');
   assert.equal(probed.probes.length, EDGE_PROBES.length);
-  // 12: the legacy path rewrite and the admission gate moved into devryan-edge (X4c), each with its probe.
-  assert.equal(EDGE_PROBES.length, 12);
+  // 11: the legacy path rewrite, the admission gate, indexing and no-store moved into devryan-edge (X4c), each with
+  // its probe; the child's X-Powered-By off has one.
+  assert.equal(EDGE_PROBES.length, 11);
   seq = (await control('/status')).lastSeq;
   assert.deepEqual(host.output(), ['toy registrar: a log line on stdout before the ready line'], 'a product log line before the ready line is output, not a failed start');
 
@@ -759,9 +760,11 @@ test('the tap records the toy group exactly, and the edge probes find the re-sta
   assert.deepEqual([direct.kind, direct.entered, direct.answeredBy.owner], ['group', true, 'group']);
   assert.equal(decode(direct.response.body), '{"route":"direct"}');
   assert.equal(direct.entry.principal.scope, 'local-admin');
-  assert.deepEqual(direct.entry.edgeHeaders.map(([name]) => name), ['x-powered-by', 'x-robots-tag', 'cache-control', 'pragma', 'expires']);
+  // The product's front headers are devryan-edge's (X4c); the toy edge sets two before the entry (toy-groups.mjs).
+  assert.deepEqual(direct.entry.edgeHeaders.map(([name]) => name), ['x-toy-edge', 'cache-control']);
   for (const name of ['content-type', 'content-length', 'etag']) assert.equal(header(direct, name).owner.owner, 'group', name);
-  for (const name of ['x-powered-by', 'x-robots-tag', 'cache-control', 'pragma', 'expires']) assert.equal(header(direct, name).owner.owner, 'edge', name);
+  for (const name of ['x-toy-edge', 'cache-control']) assert.equal(header(direct, name).owner.owner, 'edge', name);
+  for (const name of ['x-powered-by', 'x-robots-tag', 'pragma', 'expires']) assert.equal(header(direct, name), undefined, `${name} is devryan-edge's`);
   assert.match(owner(direct, 'vary'), /^edge:compression$/);
   assert.match(owner(direct, 'date'), /^node:/);
   assert.ok(direct.response.ops.filter((op) => op.op === 'status').every((op) => op.origin.owner === 'group'), 'the status write is the group\'s, not compression\'s');
@@ -844,8 +847,8 @@ test('the tap records the toy group exactly, and the edge probes find the re-sta
   assert.equal(header(of('varySmall'), 'vary').group.value, 'Origin');
   const cookies = of('cookies');
   assert.deepEqual(header(cookies, 'set-cookie').elements.map((element) => [element.value, element.owner.owner]), [['a=1', 'group'], ['b=2', 'group']]);
-  assert.ok(cookies.response.ops.some((op) => op.op === 'removeHeader' && op.name === 'X-Robots-Tag' && op.origin.owner === 'group'), 'a removed edge header is recorded');
-  assert.deepEqual([header(cookies, 'x-robots-tag').value, header(cookies, 'x-robots-tag').group], [null, { value: null, op: 'removeHeader' }], 'a header the group removed: absent at the end, removed by the group');
+  assert.ok(cookies.response.ops.some((op) => op.op === 'removeHeader' && op.name === 'X-Toy-Edge' && op.origin.owner === 'group'), 'a removed edge header is recorded');
+  assert.deepEqual([header(cookies, 'x-toy-edge').value, header(cookies, 'x-toy-edge').group], [null, { value: null, op: 'removeHeader' }], 'a header the group removed: absent at the end, removed by the group');
   assert.doesNotMatch(decode(of('invalidHeader').response.body) + decode(of('invalidHeader').response.wire), /tap\.mjs/);
   assert.equal(decode(of('chunks').response.body), 'abc', 'every write and the end chunk');
   assert.equal(Buffer.from(of('huge').response.body, 'base64').length, 256 * 1024, 'a body of many TCP writes, whole');
@@ -936,7 +939,7 @@ test('the group host refuses what it cannot host faithfully', DEADLINE, async (t
 test('each edge probe fails on answers that lack its layer, a threshold one byte off included', DEADLINE, async () => {
   const probe = (id) => EDGE_PROBES.find((entry) => entry.id === id);
   const answer = (headers = {}) => ({ status: 200, headers, body: Buffer.from('{}') });
-  const good = { 'cache-control': 'no-store, max-age=0', pragma: 'no-cache', 'x-robots-tag': 'noindex' };
+  const good = { 'content-type': 'application/json' };
   // Compression from `threshold` bytes, skipped for event streams unless `skips` is false.
   const compressing = (threshold, skips = true) => async (_method, url, init = {}) => {
     const size = Number(new URL(url, 'http://127.0.0.1').searchParams.get('n'));
@@ -948,11 +951,8 @@ test('each edge probe fails on answers that lack its layer, a threshold one byte
   assert.deepEqual(await probe('compression-skip').run(compressing(1024)), []);
   assert.notDeepEqual(await probe('compression-skip').run(compressing(1024, false)), [], 'an event stream compressed');
   assert.notDeepEqual(await probe('compression-skip').run(compressing(Infinity)), [], 'nothing compressed at all');
-  assert.deepEqual(await probe('no-store').run(async () => answer(good)), []);
-  assert.notDeepEqual(await probe('no-store').run(async () => answer({ ...good, 'cache-control': 'public, max-age=60' })), [], 'cache-control without no-store');
-  assert.notDeepEqual(await probe('no-store').run(async () => answer({ ...good, pragma: undefined })), [], 'no pragma');
-  assert.deepEqual(await probe('indexing-policy').run(async () => answer(good)), []);
-  assert.notDeepEqual(await probe('indexing-policy').run(async () => answer({ ...good, 'x-robots-tag': undefined })), [], 'no X-Robots-Tag');
+  assert.deepEqual(await probe('x-powered-by-off').run(async () => answer(good)), []);
+  assert.notDeepEqual(await probe('x-powered-by-off').run(async () => answer({ ...good, 'x-powered-by': 'Express' })), [], 'X-Powered-By from the child');
 });
 
 // ------------------------------------------------------------------ the harmlessness judge, on fixed inputs

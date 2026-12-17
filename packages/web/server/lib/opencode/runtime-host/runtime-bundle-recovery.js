@@ -38,8 +38,8 @@ export function createRuntimeBundleRecoveryApplication({ binding = selectedRunti
     const edge = validateEdgeOptions(options.edge);
     if (!edge) throw Object.assign(new Error('edge_required'), { code: 'edge_required' });
     if (!['127.0.0.1', 'localhost', '::1'].includes(edge.listenHost)) throw Object.assign(new Error('bundle_recovery_loopback_required'), { code: 'bundle_recovery_loopback_required' });
+    // The edge puts Cache-Control: no-store at the front of every answer (its recovery profile, front.rs).
     app = express(); app.disable('x-powered-by');
-    app.use((_req, res, next) => { res.set('Cache-Control', 'no-store'); next(); });
     const status = async (_req, res) => res.status(503).json({ ok: false, isOpenCodeReady: false,
       executionRuntime: { state: 'held', code: 'bundle_rollback_reconciliation_required' }, runtimeBundle: await inspect() });
     app.get('/health', status); app.get('/api/health', status);
@@ -55,7 +55,7 @@ export function createRuntimeBundleRecoveryApplication({ binding = selectedRunti
       server.once('error', reject);
       server.listen(edgeRequestSocket(edge), listening);
     });
-    edge.ready?.(server);
+    edge.ready?.(server, 'recovery');
     options.onOpenCodeStartupStatus?.('Runtime recovery is required. Both bundles are retained.');
     if (options.attachSignals !== false) {
       const signal = () => { void stop({ exitProcess: exitOnShutdown || options.exitOnShutdown === true }); };

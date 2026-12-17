@@ -118,6 +118,13 @@ describe('edge child', () => {
       reportEdgeReady({ fd });
       expect(fs.readFileSync(file, 'utf8')).toBe('{"event":"ready"}\n');
       expect(() => fs.fstatSync(fd)).toThrow();
+      // The recovery entry names its profile; an unknown one is refused before anything is written.
+      const recovery = fs.openSync(file, 'w');
+      reportEdgeReady({ fd: recovery, profile: 'recovery' });
+      expect(fs.readFileSync(file, 'utf8')).toBe('{"event":"ready","profile":"recovery"}\n');
+      const other = fs.openSync(file, 'w');
+      try { expect(() => reportEdgeReady({ fd: other, profile: 'main\n' })).toThrow('edge_profile_invalid'); } finally { fs.closeSync(other); }
+      expect(fs.readFileSync(file, 'utf8')).toBe('');
     } finally {
       fs.rmSync(file, { force: true });
       fs.rmdirSync(path.dirname(file));

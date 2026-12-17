@@ -258,7 +258,7 @@ test('each planted re-statement of the edge is caught by its probe, and a missin
   // it must be caught by the auth probes (and is, incidentally, by every probe that needs an /api answer).
   const expected = {
     // The threshold variant composes compression with the package's own filter, so it lacks the server's skip policy too.
-    'compression-threshold-8192': ['compression-threshold', 'compression-skip'], 'compression-skip-ignored': ['compression-skip'], 'trust-proxy-off': ['trust-proxy'], 'no-store-skipped': ['no-store'], 'indexing-skipped': ['indexing-policy'],
+    'compression-threshold-8192': ['compression-threshold', 'compression-skip'], 'compression-skip-ignored': ['compression-skip'], 'trust-proxy-off': ['trust-proxy'], 'x-powered-by-on': ['x-powered-by-off'],
     'parser-limit-50mb': ['body-parser-limit'], 'readiness-unavailable': ['execution-readiness'],
     'tunnel-boundary-skipped': ['tunnel-boundary'], 'local-owner-skipped': ['local-owner-bootstrap'],
   };
@@ -285,8 +285,8 @@ test('each planted re-statement of the edge is caught by its probe, and a missin
   const stackOf = (index) => layerStackProblems({ group: PILOT, census: real, hostRegistrations: compositions[index], values: PILOT.parameterValues });
   const base = await stackOf(0);
   if (base.length) t.diagnostic(`layer stack of the toy host against the census:\n${base.join('\n')}`);
-  const skipped = await stackOf(1 + Object.keys(TOY_VARIANTS).indexOf('indexing-skipped'));
-  assert.ok(newProblems(skipped, base).some((problem) => /layer stack: .*lib\/indexing-policy\.js/.test(problem)), JSON.stringify(skipped));
+  const skipped = await stackOf(1 + Object.keys(TOY_VARIANTS).indexOf('local-owner-skipped'));
+  assert.ok(newProblems(skipped, base).some((problem) => /layer stack: .*lib\/multi-user\/local-owner-bootstrap\.js/.test(problem)), JSON.stringify(skipped));
   pass();
 });
 

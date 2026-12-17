@@ -16,18 +16,18 @@ import { SHELL_ROWS, SHELL_SOCKET } from './shell-channel.js';
 import { startServer } from './start-server.js';
 
 // A stand-in entry: listens the way both entries do behind the edge and records what each request's accessors read.
-const stubEntry = ({ seen = [] } = {}) => {
+const stubEntry = ({ seen = [], profile, respond = (_req, res) => res.end('ok') } = {}) => {
   const state = { seen, stops: 0, server: null, edge: null, recorded: [] };
   state.start = async (options) => {
     const edge = validateEdgeOptions(options.edge);
     state.edge = edge;
     const server = createEdgeServer((req, res) => {
-      seen.push({ peer: peerAddress(req), loopback: isLoopbackPeer(req), direct: isDirectLocalRequest(req), ip: clientIp(req), port: localPort(req) });
-      res.end('ok');
+      seen.push({ peer: peerAddress(req), loopback: isLoopbackPeer(req), direct: isDirectLocalRequest(req), ip: clientIp(req), port: localPort(req), url: req.url });
+      respond(req, res);
     }, { key: edge.key });
     state.server = server;
     await new Promise((resolve) => server.listen(edgeRequestSocket(edge), resolve));
-    edge.ready(server);
+    edge.ready(server, profile);
     return {
       getPort: () => edge.publicPort,
       recordEdgeExited: (detail) => state.recorded.push(detail),
@@ -36,6 +36,17 @@ const stubEntry = ({ seen = [] } = {}) => {
   };
   return state;
 };
+
+/** One request on a raw connection: the response's bytes up to the server's close. */
+const rawExchange = (port, request) => new Promise((resolve, reject) => {
+  const socket = net.connect(port, '127.0.0.1');
+  let out = '';
+  socket.setEncoding('latin1');
+  socket.on('data', (chunk) => { out += chunk; });
+  socket.on('end', () => resolve(out.replace(/\r\nDate: [^\r]*/, '')));
+  socket.on('error', reject);
+  socket.write(request);
+});
 
 const get = (host, port, path = '/', { localAddress, headers } = {}) => new Promise((resolve, reject) => {
   const req = http.get({ host, port, path, localAddress, headers, agent: false }, (res) => {
@@ -57,6 +68,28 @@ const waitFor = async (check, ms = 10_000) => {
 };
 
 describe('startBehindEdge', () => {
+  it('opens the edge with the front layers of the entry the server names', async () => {
+    // A route as Express answers it, with its own Content-Type and length (no X-Powered-By: the child has it off).
+    const respond = (_req, res) => { res.setHeader('Content-Type', 'text/plain'); res.setHeader('Content-Length', '2'); res.end('ok'); };
+    const main = stubEntry({ respond });
+    let handle = await startBehindEdge(main.start, { host: '127.0.0.1', port: 0 });
+    try {
+      const port = handle.getPort();
+      expect(await rawExchange(port, 'GET /api/x HTTP/1.1\r\nHost: x\r\nConnection: close\r\n\r\n')).toBe(
+        'HTTP/1.1 200 OK\r\nX-Powered-By: Express\r\nX-Robots-Tag: noindex, nofollow\r\nCache-Control: no-store, max-age=0\r\nPragma: no-cache\r\nExpires: 0\r\nContent-Type: text/plain\r\nContent-Length: 2\r\nConnection: close\r\n\r\nok');
+      const robots = await rawExchange(port, 'GET /robots.txt HTTP/1.1\r\nHost: x\r\nConnection: close\r\n\r\n');
+      expect(robots).toMatch(/^HTTP\/1\.1 200 OK\r\nX-Powered-By: Express\r\nX-Robots-Tag: noindex, nofollow\r\nCache-Control: no-store\r\n[^]*\r\n\r\nUser-agent: \*\nDisallow: \/$/);
+      expect(main.seen.map((seen) => seen.url)).toEqual(['/api/x']);
+    } finally { await handle.stop(); }
+    const recovery = stubEntry({ respond, profile: 'recovery' });
+    handle = await startBehindEdge(recovery.start, { host: '127.0.0.1', port: 0 });
+    try {
+      expect(await rawExchange(handle.getPort(), 'GET /robots.txt HTTP/1.1\r\nHost: x\r\nConnection: close\r\n\r\n')).toBe(
+        'HTTP/1.1 200 OK\r\nCache-Control: no-store\r\nContent-Type: text/plain\r\nContent-Length: 2\r\nConnection: close\r\n\r\nok');
+      expect(recovery.seen.map((seen) => seen.url)).toEqual(['/robots.txt']);
+    } finally { await handle.stop(); }
+  });
+
   it('starts the server behind a held edge on port 0 and stops both, leaving no directory', async () => {
     const entry = stubEntry();
     const tuned = [];

@@ -73,7 +73,7 @@ const CLASSES = [
     name: 'unauthenticated or self-authenticating, outside /api',
     expect: OUTSIDE,
     rules: [
-      'GET /robots.txt',
+      // GET /robots.txt is the edge's (devryan-edge front.rs).
       'GET /manifest.webmanifest',
       'GET /health',
       // Handler authorizes the SSH-managed shutdown token.

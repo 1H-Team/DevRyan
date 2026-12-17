@@ -24,8 +24,9 @@
 // Principal classes: the group's paths are off /api, where the edge attaches no principal (scenario.mjs PRINCIPALS
 // `public-local`, `public-remote`: a loopback request and a forwarded one; the tunnel and authentication boundaries
 // guard /api only). The managed classes and the local administrator cross routes under /api only (the census), so the
-// group's requests under /api (passed on to the tail) are the local administrator's. /robots.txt is the edge's
-// (lib/indexing-policy.js answers it before any group).
+// group's requests under /api (passed on to the tail) are the local administrator's. In the product /robots.txt is
+// devryan-edge's (front.rs answers it before the server); the group host composes no front layer, so the robots
+// step checks the group's own serving of dist/robots.txt.
 import crypto from 'node:crypto';
 import fs from 'node:fs';
 import path from 'node:path';
@@ -405,8 +406,8 @@ function staticSteps() {
   const steps = [];
   const open = [];
   const add = (id, target, options = {}) => { steps.push(step.exchange(id, get(target, options))); if (options.tail) open.push([id, TAIL_WAIVER]); if (options.edge) open.push([id, EDGE_WAIVER]); };
-  // The edge answers /robots.txt (lib/indexing-policy.js), before any group: the dist folder's file is never served.
-  add('txt', '/robots.txt', { edge: true });
+  // In the product devryan-edge answers /robots.txt before the server (front.rs, X4c); here the group serves dist's file.
+  add('txt', '/robots.txt');
   for (const [id, target] of [['root', '/'], ['index', '/index.html'], ['sw', '/sw.js'], ['sw-query', '/sw.js?v=1'], ['asset-js', '/assets/app.js'], ['asset-css', '/assets/app.css'], ['asset-svg', '/assets/logo.svg'],
     ['asset-woff2', '/assets/font.woff2'], ['asset-map', '/assets/app.js.map'], ['asset-wasm', '/assets/data.wasm'], ['favicon', '/favicon.ico'], ['png', '/pwa-192.png'], ['jpeg', '/photo.jpeg'],
     ['webmanifest', '/site.webmanifest'], ['json', '/data.json'], ['htm', '/page.htm'], ['xml', '/feed.xml'], ['no-extension', '/README'], ['unknown-extension', '/file.unknownext'], ['double-extension', '/archive.tar.gz'],
