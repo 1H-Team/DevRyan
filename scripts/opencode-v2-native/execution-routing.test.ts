@@ -266,7 +266,7 @@ test('native read maps a shell view path to the project file it mirrors before a
       const inner = yield* Permission.Service;
       return { ...inner, assert: (input: Permission.AssertInput) => { asserted.push(input.action); return Effect.void; } };
     })).pipe(Layer.provide(layer))));
-    const layer = LayerNode.compile(FileAccess.node, { replacements: [...routing.overrides, permission,
+    const layer = LayerNode.compile(FileAccess.node, { replacements: [isolatedGlobal(project), ...routing.overrides, permission,
       Location.node.replace(Layer.succeed(Location.Service, location))] });
     const authorize = (target: string) => Effect.runPromise(routing.executeOwned({ ...invocation('read'), location, input: { path: target },
       executeNative: () => Effect.gen(function* () {
@@ -299,7 +299,7 @@ test('explicit native instruction loading cannot import symlinked or unreviewed 
     // impossible even when ReadTool catches the refusal defect. 2.6 hands the
     // read target to `discover`, which walks up to the working directory.
     const location = Schema.decodeUnknownSync(Location.Info)({ directory: project, project: { id: 'global', directory: project, canonical: project } });
-    const layer = LayerNode.compile(LayerNode.group([SessionInstructions.node, Environment.node]), { replacements: [...routing.overrides, Location.node.replace(Layer.succeed(Location.Service, location))] });
+    const layer = LayerNode.compile(LayerNode.group([SessionInstructions.node, Environment.node]), { replacements: [isolatedGlobal(project), ...routing.overrides, Location.node.replace(Layer.succeed(Location.Service, location))] });
     const discover = (file: string) => Effect.runPromise(Effect.gen(function* () {
       const instructions = yield* SessionInstructions.Service, environment = yield* Environment.Service;
       yield* instructions.discover({ sessionID: context.sessionID, isDirectory: false, names: ['AGENTS.md'],
@@ -331,7 +331,7 @@ test('actual Environment serves only verified skill files through the current di
     rpc: async method => { calls.push(method); return method.endsWith('direct-admit') ? { token: 'fixture', generation: 1 } : {}; } });
   try {
     const location = Schema.decodeUnknownSync(Location.Info)({ directory: project, project: { id: 'global', directory: project, canonical: project } });
-    const layer = LayerNode.compile(Environment.node, { replacements: [...routing.overrides, Location.node.replace(Layer.succeed(Location.Service, location))] });
+    const layer = LayerNode.compile(Environment.node, { replacements: [isolatedGlobal(project), ...routing.overrides, Location.node.replace(Layer.succeed(Location.Service, location))] });
     const run = (target: string, options: { list?: boolean; tool?: string; range?: { offset: number; length: number } } = {}) => {
       const call = { ...invocation(options.tool ?? 'read'), location, input: { path: target }, executeNative: () => Effect.gen(function* () {
         const environment = yield* Environment.Service;
@@ -375,7 +375,7 @@ for (const truncated of [false, true]) test(`native grep keeps stderr separate a
   } });
   try {
     const location = Schema.decodeUnknownSync(Location.Info)({ directory: project, project: { id: 'global', directory: project, canonical: project } });
-    const layer = LayerNode.compile(Environment.node, { replacements: [...routing.overrides, Location.node.replace(Layer.succeed(Location.Service, location))] });
+    const layer = LayerNode.compile(Environment.node, { replacements: [isolatedGlobal(project), ...routing.overrides, Location.node.replace(Layer.succeed(Location.Service, location))] });
     const call = { ...invocation('grep'), location, input: { pattern: 'commit' }, executeNative: () => Effect.scoped(Effect.gen(function* () {
       const environment = yield* Environment.Service;
       const child = yield* environment.spawner.spawn(ChildProcess.make('/fixture/rg', ['--json', '--', 'commit', '.'], { cwd: project }));
@@ -488,7 +488,7 @@ test('the actual native ripgrep consumer accepts a bounded match without end or 
   } });
   try {
     const location = Schema.decodeUnknownSync(Location.Info)({ directory: project, project: { id: 'global', directory: project, canonical: project } });
-    const layer = LayerNode.compile(LayerNode.group([Ripgrep.node, Environment.node]), { replacements: [...routing.overrides, Location.node.replace(Layer.succeed(Location.Service, location))] });
+    const layer = LayerNode.compile(LayerNode.group([Ripgrep.node, Environment.node]), { replacements: [isolatedGlobal(project), ...routing.overrides, Location.node.replace(Layer.succeed(Location.Service, location))] });
     const call = { ...invocation('grep'), location, input: { pattern: 'needle' }, executeNative: () => Effect.gen(function* () {
       const service = yield* Ripgrep.Service;
       const matches = yield* service.grep({ environment: yield* Environment.Service, cwd: project, pattern: 'needle', limit: 200 });
@@ -514,7 +514,7 @@ test('a failed native read stream reports its own failure, not a generic executi
   } });
   try {
     const location = Schema.decodeUnknownSync(Location.Info)({ directory: project, project: { id: 'global', directory: project, canonical: project } });
-    const layer = LayerNode.compile(LayerNode.group([Ripgrep.node, Environment.node]), { replacements: [...routing.overrides, Location.node.replace(Layer.succeed(Location.Service, location))] });
+    const layer = LayerNode.compile(LayerNode.group([Ripgrep.node, Environment.node]), { replacements: [isolatedGlobal(project), ...routing.overrides, Location.node.replace(Layer.succeed(Location.Service, location))] });
     const call = { ...invocation('grep'), location, input: { pattern: 'needle' }, executeNative: () => Effect.gen(function* () {
       return { output: yield* (yield* Ripgrep.Service).grep({ environment: yield* Environment.Service, cwd: project, pattern: 'needle', limit: 200 }), content: 'unreachable' };
     }).pipe(Effect.provide(layer), Effect.mapError(error => new Tool.Error({ message: `${String(error)} ${String(Reflect.get(error, 'cause') ?? '')}` }))) };
