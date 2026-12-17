@@ -101,7 +101,10 @@ async function retryInPlace(create, extra) {
       async abort() {},
       async reconcile() { return { state: 'unavailable' }; },
       async readRecoverableResult() { return { recoverablePreview: '', canonicalRefs: [] }; },
-      retryInPlace(task) { log.push(['retryInPlace', task.label, task.providerId, task.modelId, task.variant ?? null]); return new Promise(() => {}); },
+      async retryInPlace(task) {
+        log.push(['retryInPlace', task.label, task.providerId, task.modelId, task.variant ?? null]);
+        return { status: 'completed', recoverablePreview: 'retried', canonicalRefs: [] };
+      },
     },
     persistence: { async load() { return null; }, async save() {} },
     now: () => 1_000,
@@ -109,15 +112,31 @@ async function retryInPlace(create, extra) {
     createLeaseToken: () => `dvr_lease_${++leaseCounter}`,
     logger: { info() {}, warn() {}, error() {} },
   });
+  // The scheduler at rest before each input (a macrotask between them), every task settled and saved before the end,
+  // so the census judges the case to its end (no input while the scheduler's jobs are queued).
+  const rest = () => new Promise((resolve) => { setTimeout(resolve, 0); });
   await scheduler.initialize();
+  await rest();
   const task = await scheduler.submit(input({ idempotencyKey: 'retry-v2', dispatchGroupId: 'msg_retry_v2' }));
+  await rest();
   await scheduler.waitForTask(task.taskId);
+  await rest();
+  await scheduler.flush();
+  await rest();
   const options = {
     action: 'retry_in_place', idempotencyKey: 'retry-v2-ack', acknowledgementIdentity: 'ab'.repeat(32),
     authorize: async () => { log.push(['authorize']); }, providerId: 'github-copilot', modelId: 'gpt-4.1', ...extra,
   };
+  let followUp = null;
   const outcome = await scheduler.acknowledgeResult(task.taskId, options)
-    .then((value) => ['resolved', value?.followUpTask?.status ?? null], (error) => ['rejected', error?.code ?? String(error)]);
+    .then((value) => { followUp = value?.followUpTask?.taskId ?? null; return ['resolved', value?.followUpTask?.status ?? null]; },
+      (error) => ['rejected', error?.code ?? String(error)]);
+  await rest();
+  if (followUp) await scheduler.waitForTask(followUp);
+  await rest();
+  await scheduler.flush();
+  await rest();
+  await scheduler.shutdown();
   return { outcome, log };
 }
 
@@ -183,11 +202,15 @@ describe('the scheduler on the Rust core', () => {
       'variant undefined': { variant: undefined },
       'variant high': { variant: 'high' },
     };
-    for (const create of [createSchedulerCore, (options) => createSchedulerCore(options, { interleave: true })]) {
+    for (const interleave of [false, true]) {
       for (const [name, extra] of Object.entries(cases)) {
         const javascript = await retryInPlace(createManagedTaskScheduler, extra);
-        const rust = await retryInPlace(create, extra);
-        expect({ name, ...rust }).toEqual({ name, ...javascript });
+        const rust = await retryInPlace((options) => createSchedulerCore(options, { interleave }), extra);
+        // The follow-up's status when the caller's reaction reads it depends on where the core's jobs run among the
+        // caller's: option B runs them where the JavaScript scheduler's run, option A after (OD-X3-2), so only
+        // option B is held to it.
+        if (!interleave) for (const answer of [javascript, rust]) answer.outcome = answer.outcome.slice(0, answer.outcome[0] === 'resolved' ? 1 : 2);
+        expect({ name, interleave, ...rust }).toEqual({ name, interleave, ...javascript });
       }
     }
     expect((await retryInPlace(createManagedTaskScheduler, {})).outcome).toEqual(['rejected', 'missing_recovery_model']);
