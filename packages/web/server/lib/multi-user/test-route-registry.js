@@ -526,7 +526,7 @@ export const enumerateServerRoutes = ({ multiUserRuntime, dataDirectory }) => wi
   const A = 'application.js';
   const P = 'lib/opencode/startup-pipeline-runtime.js';
   const steps = [
-    ['app.use(', nothing], // bundleAdmission.middleware
+    // The runtime-bundle admission gate is the edge's (devryan-edge gate.rs, package X4c).
     ['registerIndexingPolicy(app', () => registerIndexingPolicy(app)],
     ['app.use(', nothing], // dynamicNoStoreMiddleware
     ['app.use(', nothing], // compression

@@ -2,7 +2,7 @@ import { selectedRuntimeBundle, getRuntimeHome } from './lib/opencode/runtime-ho
 import { loadNativeRuntimeBundle, createNativeRuntimeOwner, createRuntimeBundleVerifier } from './lib/opencode/runtime-host/native-runtime-owner.js';
 import { startupUpgradeFailureOver } from './lib/opencode/runtime-host/bundle-startup-upgrade-status.js';
 import { startupNotices } from './lib/opencode/runtime-host/startup-notices.js';
-import { createRuntimeBundleLifecycle, createRuntimeBundleAdmissionGate, createRuntimeBundleWorkFence, registerRuntimeBundleLifecycleRoutes } from './lib/opencode/runtime-host/runtime-bundle-lifecycle.js';
+import { createRuntimeBundleLifecycle, createRuntimeBundleWorkFence, registerRuntimeBundleLifecycleRoutes } from './lib/opencode/runtime-host/runtime-bundle-lifecycle.js';
 import { createNativeAuthorization } from './lib/opencode/runtime-host/native-authorization.js';
 import { writeOpenCodeRuntimeSelection } from './lib/opencode/runtime-selection.js';
 import { createNativeRevertConversation } from './lib/opencode/session-revert-coordinator.js';
@@ -19,6 +19,7 @@ import { spawn } from 'child_process';
 import fs from 'fs';
 import { createEdgeServer, reportEdgeRefusal } from './lib/security/edge-facts.js';
 import { validateEdgeOptions } from './lib/edge/child.js';
+import { createEdgeAdmission } from './lib/edge/admission.js';
 import net from 'net';
 import { fileURLToPath } from 'url';
 import os from 'os';
@@ -1916,7 +1917,19 @@ async function constructWebHost(options = {}) {
   const gracefulShutdown = (...args) => gracefulShutdownRuntime.gracefulShutdown(...args);
 
   async function main(options = {}) {
-    const bundleAdmission = createRuntimeBundleAdmissionGate();
+    // The admission gate is the edge's (lib/edge/admission.js); edgeOptions is set below, before any lifecycle call.
+    let bundleAdmissionClient = null;
+    const bundleAdmission = {
+      call: (op, ...args) => {
+        if (!edgeOptions) throw Object.assign(new Error('edge_required'), { code: 'edge_required', status: 503 });
+        bundleAdmissionClient ??= createEdgeAdmission(edgeOptions);
+        return bundleAdmissionClient[op](...args);
+      },
+      reserveIdle: (isIdle) => bundleAdmission.call('reserveIdle', isIdle),
+      releaseIdle: () => bundleAdmission.call('releaseIdle'),
+      close: () => bundleAdmission.call('close'),
+      assertClosed: () => bundleAdmission.call('assertClosed'),
+    };
     let agentRuntimeWarmup;
     const requestHostRestart = typeof options.onRestartHost === 'function' ? options.onRestartHost
       : process.env.DEVRYAN_SUPERVISED_RESTART === '1'
@@ -1938,7 +1951,7 @@ async function constructWebHost(options = {}) {
       },
       getController: () => nativeRuntime.checkpointController(),
       closeAdmission: async () => {
-        bundleAdmission.close();
+        await bundleAdmission.close();
         await options.onRuntimeBundleCheckpoint?.();
         configApplyCoordinator.dispose();
         await bundleWork.holdForCheckpoint();
@@ -1948,7 +1961,7 @@ async function constructWebHost(options = {}) {
         harnessRuntime.beginDrain();
         await nativeRuntime.closeAdmissionForCheckpoint();
       },
-      assertAdmissionClosed: async () => { bundleAdmission.assertClosed(); await nativeRuntime.assertCheckpointAdmissionClosed(); },
+      assertAdmissionClosed: async () => { await bundleAdmission.assertClosed(); await nativeRuntime.assertCheckpointAdmissionClosed(); },
       stopProducers: async () => {
         openCodeWatcherRuntime.stop();
         sessionRuntime.dispose();
@@ -2000,7 +2013,7 @@ async function constructWebHost(options = {}) {
         if (projection.active || projection.queued) throw Object.assign(new Error('bundle_activity_projection_unsettled'), { code: 'bundle_activity_projection_unsettled', status: 503 });
         await multiUserRuntime?.authController?.dispose();
         await harnessRuntime.drain();
-        bundleAdmission.assertClosed();
+        await bundleAdmission.assertClosed();
       },
       requestRecomposition: requestHostRestart,
     });
@@ -2095,8 +2108,8 @@ async function constructWebHost(options = {}) {
     void validateZenModelAtStartup();
 
     const app = express();
-    // The edge forwards /api/openchamber targets as /api/devryan (devryan-edge, request.rs).
-    app.use(bundleAdmission.middleware);
+    // The edge forwards /api/openchamber targets as /api/devryan and holds the
+    // runtime-bundle admission gate (devryan-edge, request.rs and gate.rs).
     const serverStartedAt = new Date().toISOString();
     const runtimeInstanceId = crypto.randomUUID();
     app.set('trust proxy', true);

@@ -204,7 +204,7 @@ export function createRuntimeBundleLifecycle({ binding, getController, closeAdmi
       try {
         return rebound ? await store.restoreRebind({ expectedRevision: input.expectedRevision })
           : await store.rollback({ targetBundleID, expectedRevision: input.expectedRevision });
-      } finally { releaseIdle?.(); }
+      } finally { await releaseIdle?.(); }
     }),
   };
   if (retainCheckpoint) {
@@ -269,48 +269,9 @@ export function registerRuntimeBundleLifecycleRoutes(app, { lifecycle, isAdminis
   });
 }
 
-/** Application writes stop before any owner checkpoint. A disconnected write
- * has no completion ACK; keep that uncertainty until a fresh host composition. */
-export function createRuntimeBundleAdmissionGate() {
-  let held = false, idleReservation = false, checkingIdle = false, activeWrites = 0, uncertainWrite = false;
-  return {
-    middleware(req, res, next) {
-      const lifecycle = /^\/api\/runtime\/bundle(?:\/|$)/.test(req.path);
-      if (held && !lifecycle && !['/health', '/api/health'].includes(req.path)) {
-        return res.status(503).json({ code: 'bundle_runtime_admission_held' });
-      }
-      if (!lifecycle && !['GET', 'HEAD', 'OPTIONS'].includes(req.method)) {
-        if (checkingIdle) return res.status(503).json({ code: 'bundle_runtime_waiting_for_idle' });
-        activeWrites++;
-        let finished = false;
-        res.once('finish', () => { if (!finished) { finished = true; activeWrites--; } });
-        res.once('close', () => {
-          if (!finished) { finished = true; activeWrites--; uncertainWrite = true; }
-        });
-      }
-      next();
-    },
-    async reserveIdle(isIdle) {
-      if (held || checkingIdle || activeWrites || uncertainWrite) return false;
-      checkingIdle = true;
-      try {
-        if (!await isIdle() || activeWrites || uncertainWrite) return false;
-        held = true; idleReservation = true;
-        return true;
-      } finally { checkingIdle = false; }
-    },
-    releaseIdle() { if (idleReservation) { held = false; idleReservation = false; } },
-    close() {
-      idleReservation = false;
-      held = true;
-      if (activeWrites || uncertainWrite) throw fail('bundle_host_requests_unsettled');
-    },
-    assertClosed() {
-      if (!held || activeWrites || uncertainWrite) throw fail('bundle_host_requests_unsettled');
-    },
-    isHeld: () => held,
-  };
-}
+// The admission gate (application writes stop before any owner checkpoint) is
+// the edge's since package X4c: packages/native/crates/edge/src/gate.rs, with
+// the lifecycle's calls in lib/edge/admission.js.
 
 /** Original application promises remain owned after their HTTP caller returns.
  * A hold prevents delayed timers from creating replacement runtime work. */

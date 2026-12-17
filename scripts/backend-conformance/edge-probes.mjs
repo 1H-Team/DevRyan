@@ -74,12 +74,6 @@ export const EDGE_PROBES = Object.freeze([
     if (JSON.stringify(actual) !== JSON.stringify(expected)) problems.push(`trust-proxy: the composed app's settings are ${JSON.stringify(actual)}, expected ${JSON.stringify(expected)}`);
     return problems;
   } },
-  { id: 'bundle-admission', layer: 'bundle-admission', run: async (send) => {
-    // The admission gate counts write requests until they finish: one more 'finish' listener on a POST than on a GET.
-    const read = json(await send('GET', '/api/toy/listeners'));
-    const write = json(await send('POST', '/api/toy/listeners', { headers: { 'content-type': 'application/json' }, body: '{}' }));
-    return write && read && write.finish > read.finish ? [] : [`bundle-admission: a write request carries no more finish listeners than a read (${JSON.stringify(read)} / ${JSON.stringify(write)})`];
-  } },
   { id: 'body-parser-limit', layer: 'base-routes', run: async (send) => {
     const problems = [];
     const small = await send('POST', '/api/preview/toy-json', { headers: { 'content-type': 'application/json' }, body: '{"a":1}' });

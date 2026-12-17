@@ -73,7 +73,8 @@ const formatListen = (address, port) => (net.isIPv6(address) ? `[${address}]:${p
 // writes the same file when it creates one (serve --spawn).
 export const EDGE_OWNER_FILE = 'owner';
 const EDGE_DIRECTORY_NAME = /^dre-[0-9a-f]{8}$/;
-const EDGE_DIRECTORY_FILES = ['c.sock', 'k.sock', SHELL_SOCKET, EDGE_OWNER_FILE];
+// c.sock: the server's request socket; e.sock: the edge's admission gate (admission.js); s.sock: the shell channel; k.sock: reserved.
+const EDGE_DIRECTORY_FILES = ['c.sock', 'e.sock', 'k.sock', SHELL_SOCKET, EDGE_OWNER_FILE];
 // A process started within this much of the recorded time is the recorded one (ps reports whole seconds).
 const START_TOLERANCE_MS = 2000;
 

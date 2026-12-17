@@ -259,7 +259,7 @@ test('each planted re-statement of the edge is caught by its probe, and a missin
   const expected = {
     // The threshold variant composes compression with the package's own filter, so it lacks the server's skip policy too.
     'compression-threshold-8192': ['compression-threshold', 'compression-skip'], 'compression-skip-ignored': ['compression-skip'], 'trust-proxy-off': ['trust-proxy'], 'no-store-skipped': ['no-store'], 'indexing-skipped': ['indexing-policy'],
-    'admission-skipped': ['bundle-admission'], 'parser-limit-50mb': ['body-parser-limit'], 'readiness-unavailable': ['execution-readiness'],
+    'parser-limit-50mb': ['body-parser-limit'], 'readiness-unavailable': ['execution-readiness'],
     'tunnel-boundary-skipped': ['tunnel-boundary'], 'local-owner-skipped': ['local-owner-bootstrap'],
   };
   const atLeast = { 'ui-password-planted': ['ui-auth', 'principal'] };

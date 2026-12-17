@@ -205,7 +205,8 @@ describe('startBehindEdge', () => {
         fs.writeFileSync(path.join(dir, 'c.sock'), '');
         return dir;
       };
-      const dead = make('dre-00000001', { pid: gone, startMs: now });
+      // The edge's gate socket (e.sock, package X4c) is one of the exact names removed.
+      const dead = make('dre-00000001', { pid: gone, startMs: now }, 'e.sock');
       const reused = make('dre-00000002', { pid: 4242, startMs: now - 3_600_000 });
       const live = make('dre-00000003', { pid: 4343, startMs: now });
       const unknownStart = make('dre-00000004', { pid: 4444, startMs: now - 3_600_000 });
