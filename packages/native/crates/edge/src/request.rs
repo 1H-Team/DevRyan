@@ -447,7 +447,9 @@ impl<'a, S: Source, W: Write> Requests<'a, S, W> {
                             return Ok(end);
                         }
                         if close {
-                            return Ok(End::Closed);
+                            // The client has not ended: the answer is queued with its
+                            // close, after the responses before it (review S1).
+                            return Ok(End::Answered);
                         }
                         continue;
                     }
@@ -1164,5 +1166,28 @@ mod tests {
         let upgrade = format!("POST /x HTTP/1.1\r\n{H}Connection: Upgrade\r\nUpgrade: foo\r\nContent-Length: 0\r\n\r\n");
         assert_eq!(decided(upgrade.as_bytes(), true), None);
         assert_eq!(decided(upgrade.as_bytes(), false), Some((false, true)));
+    }
+    /// Review S1: an answer that closes the connection ends the request
+    /// direction as answered, not as the client's end: the caller neither
+    /// marks the client ended nor half-closes the upstream, so the responses
+    /// before the answer are delivered and their writes settle.
+    #[test]
+    fn an_answer_that_closes_ends_as_answered_not_as_the_clients_end() {
+        let connection = connection();
+        for input in [
+            &b"GET /a HTTP/1.1\r\nHost: x\r\nConnection: close\r\n\r\nGET /b HTTP/1.1\r\nHost: x\r\n\r\n"[..],
+            b"POST /a HTTP/1.0\r\nContent-Length: 3\r\n\r\nabc",
+            b"POST /a HTTP/1.1\r\nHost: x\r\nTransfer-Encoding: gzip\r\n\r\nabc",
+        ] {
+            let mut upstream = Vec::new();
+            let mut client = Script(vec![input.to_vec()].into());
+            let policy: Policy<'_> = Box::new(|info: &Info| Verdict::Answered { close: !info.keep_alive });
+            let end = Requests::new(&mut client, &mut upstream, KEY, &connection, Limits::default())
+                .with_policy(policy)
+                .run()
+                .unwrap();
+            assert_eq!(end, End::Answered, "{}", String::from_utf8_lossy(input));
+            assert!(upstream.is_empty(), "nothing reaches the server");
+        }
     }
 }

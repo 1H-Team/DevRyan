@@ -437,3 +437,38 @@ fn counted_writes_settle_only_on_whole_responses_in_every_framing() {
     let state = settled_state(&mut lifecycle);
     assert_eq!(state["uncertainWrite"], true, "a response cut short is a cut write ({state})");
 }
+
+/// Review S1: an edge answer that closes the connection (here the held 503 to
+/// a `Connection: close` request) is delivered after the response of a write
+/// in flight before it, and the write settles: the client has not ended, and
+/// the upstream is not half-closed under it. (Whether the edge reads the second
+/// request before the release is up to scheduling, so this checks delivery;
+/// `request.rs` `an_answer_that_closes_ends_as_answered_not_as_the_clients_end`
+/// fails without the fix.)
+#[test]
+fn a_held_close_answer_after_a_write_in_flight_keeps_the_write() {
+    let setup = setup();
+    let mut lifecycle = Lifecycle::connect(&setup);
+    let mut client = TcpStream::connect(setup.edge.address).unwrap();
+    client.set_read_timeout(Some(Duration::from_secs(10))).unwrap();
+    client.write_all(b"POST /slow HTTP/1.1\r\nHost: x\r\nContent-Length: 0\r\n\r\n").unwrap();
+    while setup.seen.lock().unwrap().is_empty() {
+        std::thread::sleep(Duration::from_millis(5));
+    }
+    // The gate holds (close answers unsettled while the write runs, and holds).
+    assert_eq!(lifecycle.call("close")["code"], "bundle_host_requests_unsettled");
+    client.write_all(b"GET /api/x HTTP/1.1\r\nHost: x\r\nConnection: close\r\n\r\n").unwrap();
+    assert_eq!(lifecycle.call("state")["value"]["activeWrites"], 1);
+    setup.release.send(()).unwrap();
+    let mut out = Vec::new();
+    let _ = client.read_to_end(&mut out);
+    let out = String::from_utf8_lossy(&out);
+    assert!(out.starts_with("HTTP/1.1 200 OK\r\nContent-Length: 10\r\n\r\nPOST /slow"), "{out}");
+    assert!(
+        without_date(&out).ends_with("Connection: close\r\n\r\n{\"code\":\"bundle_runtime_admission_held\"}"),
+        "{out}"
+    );
+    let state = settled_state(&mut lifecycle);
+    assert_eq!(state["uncertainWrite"], false, "the write's response was delivered whole ({state})");
+    assert_eq!(*setup.seen.lock().unwrap(), ["POST /slow"]);
+}
