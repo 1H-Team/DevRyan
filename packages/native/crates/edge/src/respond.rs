@@ -95,7 +95,9 @@ impl Queue {
         }
         if let (Item::Local { bytes, close }, true, Some((client, upstream))) = (&item, queued.idle && queued.items.is_empty(), ends) {
             if client.write_all_bytes(bytes).is_err() || *close {
-                client.shut(Shutdown::Both);
+                // Half-close, as the queued path does: a body still arriving
+                // is left unread rather than answered with a reset (review m2).
+                client.shut(Shutdown::Write);
                 upstream.shut(Shutdown::Both);
             }
             return None;
