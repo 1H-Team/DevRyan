@@ -234,7 +234,9 @@ export function createNativeSlimRuntime(options:NativeSlimRuntimeOptions){
    const origin=yield* RegistrationOriginRef;
    const attempt=domain==='session'&&name==='retry'?yield* currentNativeAttemptIdentity:null;
    const context=yield* Effect.context();let active=true;let activeSignal:AbortSignal|undefined;
-   const capturedEvent=domain==='tool'?structuredClone(event):event;
+   // 2.6 adds the live tool definition (`info`, with its schemas and executor) to tool hook
+   // events; it is not data and cannot be cloned. The captured event keeps 2.2.6's fields.
+   const capturedEvent=domain==='tool'?structuredClone(Object.fromEntries(Object.entries(event).filter(([key])=>key!=='info'))):event;
    const assertToolRead=domain==='tool'&&name==='execute.before'&&hookOwners?async(target:string)=>{
     if(!active)throw new Error('native_slim_hook_authority_settled');activeSignal?.throwIfAborted();
     await Effect.runPromiseWith(context)(hookOwners.assertToolRead(capturedEvent,target));
