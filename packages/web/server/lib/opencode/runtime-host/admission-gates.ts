@@ -182,8 +182,12 @@ export function createAdmissionGates(options: AdmissionGateOptions) {
     ready(request.operation, request.sessionID).pipe(Effect.andThen(checked(() => bridge.recheck(permit, request), request.operation, request.sessionID)));
   const operation = <A, E, R>(request: OperationRequest, action: Effect.Effect<A, E, R>): Effect.Effect<A, E, R> =>
     Effect.gen(function* () {
+      // 2.6 says where a drain picks up (2.2.6: force): a forced fresh drain is a resume, an unforced
+      // one a wake, and a continued turn (`resume(..., { continued: true })`) a resume.
+      const at = request.operation === 'runner.drain' && record(request.input) && record(request.input.at) ? request.input.at : undefined;
       const transfer = request.operation === 'runner.drain' && record(request.input)
-        ? (request.input.force === true ? resumeAdmissions : request.input.force === false ? wakeAdmissions : undefined)?.get(request.sessionID ?? '') : undefined;
+        ? (at === undefined || at._tag === 'Fresh' && at.forced === false ? wakeAdmissions
+          : at._tag === 'Fresh' && at.forced === true || at._tag === 'Continue' ? resumeAdmissions : undefined)?.get(request.sessionID ?? '') : undefined;
       yield* ready(request.operation, request.sessionID);
       const inherited = (yield* OperationPermitRef) ?? requestPermit();
       const permit = yield* checked(() => bridge.authorize({ ...request, ...(inherited ? { existingPermit: inherited } : {}) }), request.operation, request.sessionID)
@@ -714,7 +718,10 @@ export function createAdmissionGates(options: AdmissionGateOptions) {
     })).pipe(Layer.provide(layer)))),
     SessionRunnerLLM.node.replace(SessionRunnerLLM.node.mapLayer((layer) => Layer.effect(SessionRunner.Service, Effect.gen(function* () {
       const inner = yield* SessionRunner.Service;
-      return SessionRunner.Service.of({ drain: (input) => mutate('runner.drain', input.sessionID, input, inner.drain(input).pipe(
+      // 2.6's drain input carries the coordinator's interruption and stopReason callbacks; the
+      // admission request carries only its data.
+      return SessionRunner.Service.of({ drain: (input) => mutate('runner.drain', input.sessionID,
+        { sessionID: input.sessionID, ...input.at ? { at: input.at } : {}, ...input.promotable ? { promotable: input.promotable } : {} }, inner.drain(input).pipe(
         Effect.catchDefect(error=>{
           if(!(error instanceof HostRefusal)||error.code!=='native_queued_input_blocked')return Effect.die(error);
           return Effect.gen(function*(){
