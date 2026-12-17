@@ -38,7 +38,7 @@ import { Tool as ToolSchema } from '@opencode/schema/tool';
 import { Agent } from '@opencode/schema/agent';
 import type { Config as ConfigSchema } from '@opencode/schema/config';
 import { LayerNode } from '@opencode/util/effect/layer-node';
-import { makeGlobalNode, makeLocationNode } from '@opencode/util/effect/app-node';
+import { makeLocationNode } from '@opencode/util/effect/app-node';
 import { createCommandDerivation,type ReviewedCommandBehavior } from './command-derivation.js';
 import { HostRefusal, refuseHost } from './host-refusal.js';
 import { RegistrationOriginRef, provideRegistrationOrigin, type RegistrationOrigin } from './registration-origin.js';
@@ -640,16 +640,20 @@ export function createAdmissionGates(options: AdmissionGateOptions) {
         }));
         return guarded;
     })) })),
-    Session.node.replace(makeGlobalNode({ service: Session.Service,
-      // Capture the final Bus, including primary/Cursor/observation decorators,
-      // without replacing its sole publication authority.
-      deps: [LayerNode.group([Session.node.mapLayer(layer => layer), Bus.node])],
-      layer: Layer.effect(Session.Service, Effect.gen(function* () {
-        const inner = yield* Session.Service, bus = yield* Bus.Service;
-        notificationBus = bus;
-        yield* Effect.addFinalizer(() => Effect.sync(() => { if (notificationBus === bus) notificationBus = undefined; }));
-        return decorateSession(inner);
-      })) })),
+    // Decorated in place: 2.6 builds its global host from every global node the graph reaches
+    // (LayerNode.tagged), and location graphs (plugin contexts among them) borrow Session from that
+    // host. A separate undecorated copy of Session.node would be reached too and, built later,
+    // shadow this decorator there.
+    Session.node.replace(Session.node.mapLayer(layer => Layer.effect(Session.Service, Effect.gen(function* () {
+      const inner = yield* Session.Service;
+      // 2.6's Session depends on Bus directly, so this is the final Bus, including the
+      // primary/Cursor/observation decorators, without replacing its sole publication authority.
+      const bus = Context.getOption(yield* Effect.context(), Bus.Service);
+      if (Option.isNone(bus)) return yield* refuseHost(new HostRefusal('native_session_bus_required', 503, 'session.notify'));
+      notificationBus = bus.value;
+      yield* Effect.addFinalizer(() => Effect.sync(() => { if (notificationBus === bus.value) notificationBus = undefined; }));
+      return decorateSession(inner);
+    })).pipe(Layer.provide(layer)))),
     SessionExecution.node.replace(SessionExecution.node.mapLayer((layer) => Layer.effect(SessionExecution.Service, Effect.gen(function* () {
       executionScope = yield* Scope.Scope;
       return decorateExecution(yield* SessionExecution.Service);
