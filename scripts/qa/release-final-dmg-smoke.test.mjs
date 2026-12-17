@@ -1,19 +1,130 @@
 import assert from 'node:assert/strict';
-import { readFileSync } from 'node:fs';
+import { createHash } from 'node:crypto';
+import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import os from 'node:os';
+import path from 'node:path';
 import { test } from 'node:test';
 import { parseHelperModelSelection } from '../../packages/shared-runtime/lib/helper-model-selection.js';
-import { TITLE_HELPER_PROMPT, boundedDiagnostic, createSmokeResponder, gradeFinalDmgSmoke, safeFields, smokeSettings, smokeSummary } from './release-final-dmg-smoke.mjs';
-import { createRuntimeUiResponder, runtimeUiToolPrompt, runtimeUiTuple } from './native-backend-ui-diagnostic.mjs';
+import { listPackagedAgents } from '../../packages/web/server/lib/opencode/packaged-agents.js';
+import packagedAppConfig from '../packaged-app.config.mjs';
+import { SMOKE_CHECKS, TITLE_HELPER_PROMPT, boundedDiagnostic, classifyAppProcesses, createSmokeResponder, gradeFinalDmgSmoke, oneDmgContract, parseListeners,
+  quitsClean, requiredNativeArtifacts, safeFields, smokeAgentFiles, smokeChecklist, smokeSettings, smokeSummary, verifyNativeProvenance } from './release-final-dmg-smoke.mjs';
+import { createRuntimeUiResponder, runtimeUiAgentOverrides, runtimeUiToolPrompt, runtimeUiTuple } from './native-backend-ui-diagnostic.mjs';
 
-test('a qualified immutable DMG smoke requires prerequisites, ready UI, screenshot and physical shutdown', () => {
-  const complete = { prerequisites: true, ready: true, composer: true, rendererSubmitted: true, rendererResponse: true, toolRoundTrip: true, screenshot: true, stopped: true };
+const complete = Object.freeze({ prerequisites: true, oneDmg: true, sizeCeilings: true, nativeArtifacts: true, signatures: true, ready: true, composer: true,
+  controller: true, edge: true, rendererSubmitted: true, rendererResponse: true, toolRoundTrip: true, ledger: true, screenshot: true, restart: true, quit: true, stopped: true });
+
+test('a qualified immutable DMG smoke requires every named check, the packaged layout, restart and a clean quit among them', () => {
+  assert.deepEqual(Object.keys(complete), [...SMOKE_CHECKS]);
   assert.deepEqual(gradeFinalDmgSmoke(complete), { passed: true, failures: [] });
-  for (const key of Object.keys(complete)) assert.deepEqual(gradeFinalDmgSmoke({ ...complete, [key]: false }), { passed: false, failures: [key] });
+  for (const key of SMOKE_CHECKS) {
+    assert.deepEqual(gradeFinalDmgSmoke({ ...complete, [key]: false }), { passed: false, failures: [key] });
+    assert.deepEqual(gradeFinalDmgSmoke({ ...complete, [key]: undefined }), { passed: false, failures: [key] });
+    assert.deepEqual(gradeFinalDmgSmoke({ ...complete, [key]: 'yes' }), { passed: false, failures: [key] });
+  }
+  // A tree whose config requires no devryan-edge or devryan-ledger (main) records those as not required.
+  assert.deepEqual(gradeFinalDmgSmoke({ ...complete, edge: 'not-required', ledger: 'not-required' }), { passed: true, failures: [] });
 });
 
 test('backend completion alone cannot qualify a renderer smoke', () => {
-  const backendOnly = { prerequisites: true, ready: true, composer: true, toolRoundTrip: true, screenshot: true, stopped: true };
+  const backendOnly = { ...complete, rendererSubmitted: false, rendererResponse: false };
   assert.deepEqual(gradeFinalDmgSmoke(backendOnly), { passed: false, failures: ['rendererSubmitted', 'rendererResponse'] });
+});
+
+test('the job log names every check, and a check this tree does not require as skipped', () => {
+  const lines = smokeChecklist({ ...complete, restart: false, edge: 'not-required' });
+  assert.equal(lines.length, SMOKE_CHECKS.length);
+  assert.equal(lines.find(line => line.endsWith(' restart')), 'FAIL restart');
+  assert.match(lines.find(line => line.includes(' edge')), /^SKIP edge: not required/);
+  assert.equal(lines.find(line => line.endsWith(' quit')), 'PASS quit');
+  assert.ok(smokeChecklist(null).every(line => line.startsWith('FAIL ')));
+});
+
+test('the private profile pins every packaged role to the loopback fixture, beside its opencode.json', () => {
+  const files = smokeAgentFiles(runtimeUiAgentOverrides());
+  const model = `${runtimeUiTuple.providerID}/${runtimeUiTuple.modelID}`;
+  const { agents } = JSON.parse(files['devryan-agents.json']);
+  const { agentOverrides } = JSON.parse(files['.devryan/config.json']);
+  for (const name of ['build', 'builder', ...listPackagedAgents().map(agent => agent.name)]) {
+    assert.deepEqual(agents[name], { model, variant: runtimeUiTuple.variant }, name);
+    assert.equal(agentOverrides[name].model, model, name);
+  }
+  assert.ok(agentOverrides.council.councillors.length > 0 && agentOverrides.council.councillors.every(row => row.model === model));
+  // First launch seeds the native bundle from ~/.config/opencode (native-setup-seed.js): the smoke writes both files there.
+  const source = readFileSync(new URL('./release-final-dmg-smoke.mjs', import.meta.url), 'utf8');
+  assert.match(source, /for \(const \[file, bytes\] of Object\.entries\(smokeAgentFiles\(runtimeUiAgentOverrides\(\)\)\)\) \{\n\s+await fs\.mkdir\(path\.dirname\(path\.join\(configDirectory, file\)\)/);
+  const seed = readFileSync(new URL('../../packages/web/server/lib/opencode/runtime-host/native-setup-seed.js', import.meta.url), 'utf8');
+  for (const name of Object.keys(files)) assert.ok(seed.includes(`'${name}'`), name);
+});
+
+test('the native artifacts checked are the config\'s required binaries and modules with their provenance', () => {
+  assert.deepEqual(requiredNativeArtifacts(packagedAppConfig).map(row => [row.id, row.provenance.split('/').at(-1), row.executable]), [
+    ['ledger-core-module', 'ledger-core.json', false], ['ledger-native-binary', 'devryan-ledger.json', true], ['edge-native-binary', 'devryan-edge.json', true]]);
+  assert.deepEqual(requiredNativeArtifacts({ required: [{ id: 'a', path: 'x/a' }] }), [], 'a binary without required provenance is not a provenance pair');
+});
+
+test('provenance must name the file and match its size and SHA-256', async () => {
+  const root = mkdtempSync(path.join(os.tmpdir(), 'devryan-dmg-smoke-test-'));
+  try {
+    const write = (name, bytes, provenance) => {
+      mkdirSync(path.join(root, 'lib'), { recursive: true });
+      if (bytes !== null) writeFileSync(path.join(root, 'lib', name), bytes);
+      writeFileSync(path.join(root, 'lib', `${name.replace(/\.wasm$/, '')}.json`), JSON.stringify(provenance));
+      return { id: name, path: `lib/${name}`, provenance: `lib/${name.replace(/\.wasm$/, '')}.json` };
+    };
+    const sha = bytes => createHash('sha256').update(bytes).digest('hex');
+    const rows = await verifyNativeProvenance(root, [
+      write('devryan-edge', 'edge', { binary: 'devryan-edge', bytes: 4, sha256: sha('edge') }),
+      write('core.wasm', 'wasm', { module: 'core.wasm', bytes: 4, sha256: sha('wasm') }),
+      write('devryan-ledger', 'ledger', { binary: 'devryan-ledger', bytes: 6, sha256: sha('signed ledger') }),
+      write('short', 'short', { binary: 'short', bytes: 4, sha256: sha('short') }),
+      write('renamed', 'renamed', { binary: 'other', bytes: 7, sha256: sha('renamed') }),
+      write('absent', null, { binary: 'absent', bytes: 1, sha256: sha('a') }),
+    ]);
+    assert.deepEqual(rows.map(row => [row.id, row.ok, row.problem]), [['devryan-edge', true, undefined], ['core.wasm', true, undefined],
+      ['devryan-ledger', false, 'provenance_sha256_mismatch'], ['short', false, 'provenance_size_mismatch'],
+      ['renamed', false, 'provenance_names_another_file'], ['absent', false, 'missing']]);
+  } finally { rmSync(root, { recursive: true, force: true }); }
+});
+
+test('app processes are those running from the run root, classified by executable name', () => {
+  const root = '/private/var/folders/x/T/devryan-release-dmg-smoke/run-1';
+  const output = [
+    `  101     1 ${root}/mount/DevRyan.app/Contents/MacOS/DevRyan`,
+    `  102   101 ${root}/mount/DevRyan.app/Contents/Frameworks/DevRyan Helper (Renderer).app/Contents/MacOS/DevRyan Helper (Renderer)`,
+    `  103   101 ${root}/mount/DevRyan.app/Contents/Resources/app.asar.unpacked/node_modules/@devryan/web/server/lib/edge/native/devryan-edge`,
+    `  104   101 ${root}/mount/DevRyan.app/Contents/Resources/app.asar.unpacked/node_modules/@devryan/harness-runtime/lib/native/devryan-ledger`,
+    `  105   101 ${root}/home/.local/state/devryan/runtime-bundles/bundles/b/DevRyan-native-controller`,
+    '  200     1 /Applications/DevRyan.app/Contents/MacOS/DevRyan',
+    `  201     1 ${root}-other/devryan-edge`,
+    '  202     1 devryan-ledger',
+  ].join('\n');
+  const rows = classifyAppProcesses(output, [root]);
+  assert.deepEqual(rows.map(row => [row.pid, row.role]), [[101, 'other'], [102, 'other'], [103, 'edge'], [104, 'ledger'], [105, 'controller']]);
+  assert.ok(rows.every(row => row.executable.startsWith('<root0>/') && !row.executable.includes(root)));
+  assert.deepEqual(classifyAppProcesses(output, ['/elsewhere']), []);
+});
+
+test('a quit is clean only when the app ended every process itself, on every quit of the run', () => {
+  assert.equal(quitsClean([{ escalations: 0, left: [] }, { escalations: 0, left: [] }]), true);
+  assert.equal(quitsClean([]), false);
+  assert.equal(quitsClean([{ escalations: 0, left: [] }, { escalations: 2, left: [] }]), false, 'a descendant the harness had to signal');
+  assert.equal(quitsClean([{ escalations: 0, left: ['ledger'] }]), false, 'a process left running from the run root');
+  assert.equal(quitsClean([{ stopFailed: true }]), false);
+});
+
+test('listeners are read from lsof field output', () => {
+  assert.deepEqual(parseListeners('p103\ncdevryan-edge\nf7\np9\ncother\n'), [{ pid: 103, command: 'devryan-edge' }, { pid: 9, command: 'other' }]);
+  assert.deepEqual(parseListeners(''), []);
+});
+
+test('the build output holds exactly the release scope\'s one DMG', () => {
+  const expected = ['DevRyan-2.0.13-arm64.dmg'];
+  assert.equal(oneDmgContract(['DevRyan-2.0.13-arm64.dmg', 'DevRyan-2.0.13-arm64.dmg.blockmap', 'mac-arm64', 'builder-debug.yml'], expected).passed, true);
+  assert.equal(oneDmgContract(['DevRyan-2.0.13-arm64.dmg', 'DevRyan-2.0.13-x64.dmg'], expected).passed, false);
+  assert.equal(oneDmgContract(['DevRyan-2.0.12-arm64.dmg'], expected).passed, false);
+  assert.equal(oneDmgContract([], expected).passed, false);
+  assert.equal(oneDmgContract(['a.dmg'], ['a.dmg', 'b.dmg']).passed, false, 'a scope of two assets is not the one-DMG contract');
 });
 
 test('the private profile registers the workspace and pins the helper to the loopback fixture', () => {
