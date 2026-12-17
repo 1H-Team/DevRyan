@@ -82,9 +82,14 @@ export function createHeldSourceCredentials({grant,sourceBinding,credentialProce
         if(captured.sha256!==verifiedSha256)throw fail('qa_held_source_changed');
         const candidate=freeze(structuredClone(binding)),launch=candidate.descriptor.launch,ownerID=candidate.descriptor.bundleID;
         sameBinding(candidate);const options=await preparedSource.checkpointOptions({ownerID,generation:2,launch});
+        // The options hold a share of a devryan-ledger process; this bootstrap
+        // opened them, so it releases them on success and failure alike.
+        if(typeof options?.release!=='function')throw fail('qa_held_source_candidate_invalid');
+        let result;
+        try{
         if(options.neverStarted!==true)throw fail('qa_held_source_candidate_not_never_started');
         const checkpoint=createRuntimeBundleCheckpoint({...options,ownerID,generation:2,launch});
-        return checkpoint({kind:'bundle',bundleID:ownerID},async(_stamp,{assertHeld})=>{
+        result=await checkpoint({kind:'bundle',bundleID:ownerID},async(_stamp,{assertHeld})=>{
           const check=async()=>{await assertSourceHeld();await assertHeld();sameBinding(candidate);await assertHeld();await assertSourceHeld();};
           await check();const baseline=await capture(candidate,check);
           rowsFor(baseline,candidate,['anthropic'],cellTimeoutMs);
@@ -105,6 +110,13 @@ export function createHeldSourceCredentials({grant,sourceBinding,credentialProce
           }
           await check();return freeze({status:'ready',credentials});
         });
+        }catch(failure){
+          // A release failure is reported with, never instead of, the bootstrap's own failure.
+          try{await options.release();}
+          catch(error){throw Object.assign(new AggregateError([failure,error],`${failure?.message??failure}; releasing the checkpoint also failed`,{cause:failure}),{code:failure?.code});}
+          throw failure;
+        }
+        await options.release();return result;
       });
     },
     createLeakProbe:()=>{

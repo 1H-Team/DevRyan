@@ -8,11 +8,12 @@ import { execFile } from 'node:child_process';
 import { promisify } from 'node:util';
 import { fileURLToPath } from 'node:url';
 import { parseQaNativeSnapshotOutput, verifyQaNativeInput, projectQaNativeSnapshot, assertQaNativeSelection, assertQaNativeCredentialAdmission, prepareQaNativeProfile, validateQaNativeSourceLaunch, createQaNativeLaunchEnvironment,
-  createQaNativeInputVerifier, archiveQaNativeControllerLog, qaNativeRequiredProviders } from './native-profile-preparation.mjs';
+  createQaNativeInputVerifier, archiveQaNativeControllerLog, qaNativeRequiredProviders, withQaNativeSource } from './native-profile-preparation.mjs';
 import { prepareQaMatrixLiveProfile } from './matrix-runner.mjs';
 import { translateNativeConfiguration } from '../../packages/web/server/lib/opencode/runtime-host/native-configuration-data.js';
 import { createDiagnosticSanitizer } from '../../packages/harness-runtime/lib/sanitizer.js';
 import { createRunRoot, scratchParent } from './run-root.mjs';
+import { createSessionMutationHost } from '../../packages/harness-runtime/lib/session-mutation-host.js';
 
 test('native input manifest covers every copied file and rejects changed, missing, additional and symlinked state', async () => {
   const root = await fs.realpath(await fs.mkdtemp(path.resolve('.cache/qa/qa-native-input-')));
@@ -105,6 +106,60 @@ test('preparation failure still checks source immutability and refuses symlink p
         prepareSource: () => assert.fail('Source owner was reached') } }), { code: 'qa_native_input_path_invalid' });
     assert.deepEqual(await fs.readdir(outside), []);
   } finally { await fs.rm(root, { recursive: true, force: true }); }
+});
+
+test('a failed preparation closes its source, so the devryan-ledger share the source holds does not outlive it', async () => {
+  // The factory's source holds a session mutation host per checkpoint, each a
+  // share of a devryan-ledger child that lives until the source closes it. The
+  // checkpoint itself needs compiled artifacts (the bundle store verifies them
+  // first), so this source starts its ledger as it is prepared.
+  const root = await fs.realpath(await fs.mkdtemp(path.resolve('.cache/qa/qa-native-close-')));
+  const ledger = await fs.realpath(await fs.mkdtemp(path.join(os.tmpdir(), 'devryan-qa-native-close-')));
+  const sourceHome = path.join(root, 'source'), artifactRoot = path.join(root, 'artifacts'), workspace = path.join(root, 'workspace'), runtimeRoot = path.join(root, 'runtime');
+  for (const directory of [sourceHome, artifactRoot, workspace]) await fs.mkdir(directory);
+  const bytes = 'saved'; await fs.writeFile(path.join(sourceHome, 'saved'), bytes);
+  const preparedInput = { sourceHome, artifactRoot, files: [{ path: 'saved', sha256: createHash('sha256').update(bytes).digest('hex') }] };
+  const host = createSessionMutationHost({ directory: ledger });
+  let closes = 0;
+  const prepareSource = async () => {
+    await host.drain(); assert.equal((await host.workerStatus()).running, true, 'the source holds a running devryan-ledger');
+    const launch = { opencodeDatabasePath: path.join(runtimeRoot, 'source.db'), webDataDirectory: path.join(runtimeRoot, 'data'),
+      webConfigDirectory: path.join(runtimeRoot, 'web'), opencodeConfigDirectory: path.join(runtimeRoot, 'config'), global: { home: path.join(runtimeRoot, 'home') } };
+    for (const directory of [launch.webDataDirectory, launch.webConfigDirectory, launch.opencodeConfigDirectory, launch.global.home]) await fs.mkdir(directory);
+    await fs.writeFile(launch.opencodeDatabasePath, 'not a database');
+    // Uncompiled artifacts: the bundle store refuses them after the source exists.
+    const nativeArtifacts = Object.fromEntries(['controllerBinary', 'writerBinary', 'artifactManifestPath'].map(key => [key, path.join(artifactRoot, key)]));
+    for (const file of Object.values(nativeArtifacts)) await fs.writeFile(file, '');
+    return { launch, nativeArtifacts, projectMap: [{ sourceDirectory: workspace, targetDirectory: workspace, mode: 'identity' }],
+      checkpointOptions: () => assert.fail('A checkpoint was reached'), runMigration: () => assert.fail('Migration was reached'),
+      close: async () => { closes += 1; await host.close(); } };
+  };
+  try {
+    await assert.rejects(prepareQaNativeProfile({ runtimeRoot, workspace, cell: {},
+      nativePreparation: { preparedInput, prepareSource, bootstrapCredentials: () => assert.fail('Credential acquisition was reached') } }), { code: 'bundle_artifact_manifest_changed' });
+    assert.equal(closes, 1);
+    assert.equal((await host.workerStatus()).running, false, 'the devryan-ledger ended with the preparation');
+  } finally {
+    await host.close();
+    await fs.rm(root, { recursive: true, force: true }); await fs.rm(ledger, { recursive: true, force: true });
+  }
+});
+
+test('a source used for one bundle is closed on success and failure, a close failure reported with the action failure', async () => {
+  let closes = 0, failClose = false;
+  const closeFailure = new Error('close failed');
+  const source = { close: async () => { closes += 1; if (failClose) throw closeFailure; } };
+  assert.equal(await withQaNativeSource(source, async value => { assert.equal(value, source); return 'bundle'; }), 'bundle');
+  assert.equal(closes, 1);
+  const actionFailure = Object.assign(new Error('bundle failed'), { code: 'bundle_failed' });
+  await assert.rejects(withQaNativeSource(source, async () => { throw actionFailure; }), error => error === actionFailure);
+  assert.equal(closes, 2);
+  failClose = true;
+  await assert.rejects(withQaNativeSource(source, async () => 'bundle'), error => error === closeFailure);
+  await assert.rejects(withQaNativeSource(source, async () => { throw actionFailure; }),
+    error => error instanceof AggregateError && error.code === 'bundle_failed' && error.errors[0] === actionFailure && error.errors[1] === closeFailure);
+  assert.equal(closes, 4);
+  await assert.rejects(withQaNativeSource({}, () => assert.fail('An unclosable source was used')), { code: 'qa_native_checkpoint_prerequisite' });
 });
 
 test('the offline source home must exist canonically inside the private runtime', async () => {

@@ -29,7 +29,7 @@ Call it again with the other email to switch roles. `POST /auth/logout` (with th
 Only one DevRyan runtime may own a selected bundle. Never stop or reuse the user's running app or data.
 
 - Fixture QA: `bun run qa` starts its own server on a private data directory (see [QA.md](QA.md)).
-- Live checks: build the current source (`bun run build` plus the native artifact build), then start a private profile through `scripts/qa/native-profile-factory.mjs` and `scripts/qa/native-profile-preparation.mjs`. Setting only `DEVRYAN_DATA_DIR` is not enough: native bundle selection also uses the state root, and provider owners have their own configuration.
+- Live checks: build the current source (`bun run build` plus the native artifact build), then start a private profile through `scripts/qa/native-profile-factory.mjs` and `scripts/qa/native-profile-preparation.mjs`. Setting only `DEVRYAN_DATA_DIR` is not enough: native bundle selection also uses the state root, and provider owners have their own configuration. Each checkpoint host of a prepared source holds a `devryan-ledger` share, so every flow closes the source when its bundle is made (`prepareQaNativeProfile`, `withQaNativeSource`) and a held-source bootstrap releases the checkpoint it opened (its options' `release`): no ledger outlives the flow that started it.
 - Credential-free check of the profile factory:
 
 ```bash

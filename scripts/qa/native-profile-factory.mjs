@@ -80,13 +80,28 @@ export async function createQaNativePreparationFactory({ preparedInput, mirror, 
     // The actual host/store drain supplies the checkpoint; no fabricated stamp.
     // Each checkpoint host holds a share of a devryan-ledger process until its runtime closes.
     const checkpointHosts = new Set();
+    // Drains and closes one checkpoint host, once: a host already closed is skipped.
+    const closeHost = async host => {
+      if (!checkpointHosts.delete(host)) return [];
+      const failures = [];
+      try { await host.runtime.drain(); } catch (error) { failures.push(error); }
+      try { await host.runtime.close(); } catch (error) { failures.push(error); }
+      return failures;
+    };
+    // `release` closes this checkpoint's host: a caller that asks for options
+    // for one checkpoint (held-source-credentials) releases it when that
+    // checkpoint is done; `close` below releases whatever is left.
     const checkpointOptions = async ({ launch: capturedLaunch, generation }) => {
       const client = createOpenCodeClient({ getRuntime: () => ({ generation, ready: false }) });
       const host = createSessionExecutionHost({ dataDirectory: capturedLaunch.webDataDirectory, openCodeClient: client,
         getLauncher: () => artifacts.launcher, buildOpenCodeUrl: () => { throw fail('qa_native_source_never_started'); }, getOpenCodeAuthHeaders: () => ({}) });
       checkpointHosts.add(host);
+      const release = async () => {
+        const failures = await closeHost(host);
+        if (failures.length) throw new AggregateError(failures, 'Closing the checkpoint host failed');
+      };
       return { neverStarted: true, closeAdmission: () => host.runtime.drain(), getController: () => null,
-        stopProducers: () => host.runtime.drain(), executionHost: host, drainStores: () => host.runtime.drain() };
+        stopProducers: () => host.runtime.drain(), executionHost: host, drainStores: () => host.runtime.drain(), release };
     };
     const runMigration = request => runNativeMigrationProcess({ binary: artifacts.controller, request, cwd: runtimeRoot,
       environment: createQaHostLaunchEnvironment({ HOME: path.join(request.isolatedRoot, 'home'), XDG_CONFIG_HOME: path.join(request.isolatedRoot, 'config'),
@@ -99,11 +114,7 @@ export async function createQaNativePreparationFactory({ preparedInput, mirror, 
     // prepared source; the caller calls it when it is done with the source.
     const close = async () => {
       const failures = [];
-      for (const host of [...checkpointHosts]) {
-        checkpointHosts.delete(host);
-        try { await host.runtime.drain(); } catch (error) { failures.push(error); }
-        try { await host.runtime.close(); } catch (error) { failures.push(error); }
-      }
+      for (const host of [...checkpointHosts]) failures.push(...await closeHost(host));
       if (failures.length) throw new AggregateError(failures, 'Closing the checkpoint hosts failed');
     };
     return { launch, nativeArtifacts, projectMap: [{ sourceDirectory: workspace, targetDirectory: workspace, mode: 'identity' }], checkpointOptions, runMigration, close };

@@ -10,7 +10,7 @@ import {fileURLToPath,pathToFileURL} from 'node:url';
 import {createHash} from 'node:crypto';
 import {qaRepository,qaCache,qaHash,readQaPinnedFile,assertQaPrivateDirectory} from './live-setup-mirror.mjs';
 import {createQaNativePreparationFactory} from './native-profile-factory.mjs';
-import {createQaNativeInputVerifier,prepareQaNativeBundle,createQaNativeLaunchEnvironment,readQaNativeSelectionView,qaNativeRequiredProviders} from './native-profile-preparation.mjs';
+import {createQaNativeInputVerifier,prepareQaNativeBundle,withQaNativeSource,createQaNativeLaunchEnvironment,readQaNativeSelectionView,qaNativeRequiredProviders} from './native-profile-preparation.mjs';
 import {createQaHostLaunchEnvironment} from './launch-environment.mjs';
 import {loadQaMatrixConfig,expandQaMatrix} from './matrix-config.mjs';
 import {captureQaSourceIdentity,captureQaArtifactIdentity} from './artifact-evidence.mjs';
@@ -109,14 +109,16 @@ export async function prepareLiveCredentialSession(options){
     for(const directory of [runtimeRoot,workspace])await fs.mkdir(directory,{mode:0o700});await initOwnedGit(workspace,root,workspace);
     const factory=await createQaNativePreparationFactory({preparedInput:input.verifier.input,mirror:input.mirror.mirror,bootstrapCredentials:async()=>{throw fail('qa_live_source_unverified');}});
     const preparedSource=await factory.prepareSource({runtimeRoot,workspace,sourceHome:input.verifier.input.sourceHome,artifactRoot:options.artifactRoot});
+    // The source's checkpoint hosts hold devryan-ledger shares; nothing after the bundle uses them.
+    ({binding}=await withQaNativeSource(preparedSource,async source=>{
     // Attended Claude QA ran Meridian's access-only login; claude-agent needs its own attended flow.
     if(qaNativeRequiredProviders(input.mirror.savedGraph).includes('anthropic'))throw fail('qa_live_anthropic_retired');
-    const source=preparedSource;
     const preferences=path.join(source.launch.webConfigDirectory,'settings.json');let settings={};
     try{settings=JSON.parse(await readQaPinnedFile(preferences));}catch(error){if(error.code!=='ENOENT')throw error;}
     settings.projects=[{id:createProjectIdFromPath(workspace),path:workspace,name:'Independent QA'}];
     await fs.writeFile(path.join(source.launch.webDataDirectory,'settings.json'),JSON.stringify(settings)+'\n',{flag:'wx',mode:0o600});
-    ({binding}=await prepareQaNativeBundle({runtimeRoot,source,bundleID:'qa-login-source'}));
+    return prepareQaNativeBundle({runtimeRoot,source,bundleID:'qa-login-source'});
+    }));
     await fs.writeFile(path.join(binding.descriptor.launch.global.home,'.devryan-qa-home'),'DevRyan isolated native QA\n',{flag:'wx',mode:0o600});
     await initOwnedGit(binding.descriptor.launch.global.home,root,binding.descriptor.launch.global.home);
     await fs.writeFile(stateFile,JSON.stringify({schema:1,binding,sourceIdentity:Object.fromEntries(Object.entries(identities).filter(([key])=>key!=='matrixSha256'))})+'\n',{flag:'wx',mode:0o600});

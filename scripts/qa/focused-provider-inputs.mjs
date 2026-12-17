@@ -3,7 +3,7 @@ import fs from 'node:fs/promises';
 import path from 'node:path';
 import { pathToFileURL } from 'node:url';
 import { createQaNativePreparationFactory } from './native-profile-factory.mjs';
-import { prepareQaNativeBundle, readQaNativeSelectionView, createQaNativeLaunchEnvironment, qaNativeRequiredProviders, verifyQaNativeInput } from './native-profile-preparation.mjs';
+import { prepareQaNativeBundle, withQaNativeSource, readQaNativeSelectionView, createQaNativeLaunchEnvironment, qaNativeRequiredProviders, verifyQaNativeInput } from './native-profile-preparation.mjs';
 import { runtimeUiAgentOverrides } from './native-backend-ui-diagnostic.mjs';
 import { translateNativeConfiguration } from '../../packages/web/server/lib/opencode/runtime-host/native-configuration-data.js';
 import { defaultNativeRegistrations } from '../../packages/web/server/lib/opencode/runtime-host/native-default-bundle.js';
@@ -57,8 +57,8 @@ export async function prepareFocusedProviderInputs({ artifactRoot, outputRoot, p
     try {
       const factory = await createQaNativePreparationFactory({ preparedInput, mirror, bootstrapCredentials: async () => { throw fail('qa_focused_no_credentials'); } });
       const source = await factory.prepareSource({ runtimeRoot, workspace, sourceHome, artifactRoot });
-      check();
-      const { binding } = await prepareQaNativeBundle({ runtimeRoot, source });
+      // The source's checkpoint hosts hold devryan-ledger shares; nothing after the bundle uses them.
+      const { binding } = await withQaNativeSource(source, () => { check(); return prepareQaNativeBundle({ runtimeRoot, source }); });
       check();
       await fs.writeFile(path.join(binding.descriptor.launch.global.home, '.devryan-qa-home'), 'DevRyan focused graph probe\n', { flag: 'wx', mode: 0o600 });
       const view = await readQaNativeSelectionView(binding, createQaNativeLaunchEnvironment({ binding, runtimeRoot }), workspace);
