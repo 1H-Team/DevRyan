@@ -799,3 +799,30 @@ node scripts/test-isolation-guard.mjs node scripts/backend-conformance/conforman
 node scripts/test-isolation-guard.mjs node scripts/backend-conformance/composition-drift.mjs --group=evidence
 node scripts/test-isolation-guard.mjs node scripts/backend-conformance/rust-plants.mjs --group=evidence
 ```
+
+## Host-channel recordings
+
+`scripts/host-channels/` records what the web server and the OpenCode host say to each other, so that a replacement of either side can be judged against today's traffic (research file 38, step H1). It changes nothing in the product: the tap is a Node preload (`tap.mjs`) that is inert unless a setup file is named (the `DEVRYAN_HOST_CHANNEL_TAP` variable, or `?setup=<file>` on the preload's URL, which forked children inherit through their `execArgv` when their environment is rebuilt), and it refuses, printing one line and recording nothing, when the setup names no live test isolation root (`DEVRYAN_TEST_ISOLATION_ROOT` and its marker), when `HOME` is or contains a real home or data root, or when the output folder is not a private 0700 folder. Armed, it observes without changing a byte the product sends or receives:
+
+- **stdio** (channels A, A′, B, B′): every `DevRyan-native-controller` the process spawns, its launch mode, each stdin line (the boot record, each command action) and each stdout line (`bound`, replies, Claude frames), and its exit.
+- **http** (C): every request to the controller's bound origin and its answer, through undici's diagnostics channels.
+- **events** (D): each event stream (`/api/event`, `/api/global/event`), parsed into its events.
+- **bridge** (E): each host-to-server call on the bridge port the boot record names (`POST /rpc`, `{ method, params }`), with its answer, through the HTTP server's diagnostics channels.
+- **writer** (F and the file contracts): each `DevRyan-native-writer` call (mode, frames, exit) and each other program the confined launcher runs; every SQL statement on an `opencode.db` (node:sqlite and better-sqlite3), with its parameters and rows; and the bundle's contract files (descriptor, prepared, host operations, migration and clone sources, reviewed config, control selection and rebind intent, the managed-process state), by size and digest, when the controller starts and exits.
+
+Each tapped process writes `tap-<pid>.ndjson` in the output folder: a header naming the channels it armed, one record per observation and, on exit, an end line counting the records per channel.
+
+```sh
+HEAVY_EXCLUSIVE=1 heavy.sh node scripts/test-isolation-guard.mjs node scripts/host-channels/record.mjs --target=package [--runs=2] [--artifact-root=<dir>] [--report=<file>] [--keep-artifacts]   # the package lanes, recorded twice and compared
+HEAVY_EXCLUSIVE=1 heavy.sh node scripts/test-isolation-guard.mjs node scripts/host-channels/record.mjs --target=live --runs=1 [--report=<file>]   # one live session on an isolated host with the loopback provider
+node --import=./scripts/test-isolation-preload.mjs --test scripts/host-channels/tap.test.mjs   # off: nothing patched; refused: nothing written; armed: every channel recorded, the product sees the same bytes
+node --import=./scripts/test-isolation-preload.mjs --test scripts/host-channels/compare.test.mjs   # the comparer's rules, the census, and the planted harness bugs (in memory)
+```
+
+The recorder clones the built runtime into `.cache/host-channels/` per run (removed after the run), runs the package acceptance (`verify-opencode-v2-package.mjs`) or the live session (`live-session.mjs`: an isolated QA profile, the server started in process, a local owner session, the loopback model `devryan-smoke/smoke-write` answering a tool prompt and a reply) under the tap, then prints the census and compares the first two recordings. It exits 0 when they agree and every planted harness bug is caught, 1 on a difference or a missed plant, 2 when a run failed, and 64 when refused.
+
+**The comparison** (`compare.mjs`). Processes are paired in start order and their records split into streams: each controller's stdio, each writer process, HTTP exchanges, bridge calls and event streams per controller and session, SQL statements per database, file snapshots and helpers. Streams are compared record by record, exactly, after three rules: identifiers paired by position (UUIDs, OpenCode identifiers, temporary folder names, loopback ports, and the values at token, pid and instance keys, each class written `⟨class k⟩` by order of first appearance), times by window (epoch times at time keys inside the process's window, and durations no longer than it has run) and repeated reads (consecutive equal records of a stream counted once, their number kept apart). Every difference names its check: `processes`, `channel-armed`, `tap-integrity`, `streams`, `stream-length`, `stream-order`, `identifier-pairing`, `sql-statements` or `value`.
+
+**Planted harness bugs** (`plants.mjs`). Each recording comparison also runs four plants against its own data, each of which must add differences of its named check: a dropped channel (`channel-armed`), a reordered stdin message (`stream-order`), a stale identifier pairing (`identifier-pairing`) and a missing SQL statement (`sql-statements`).
+
+**The census** (`census.mjs`) counts what the recordings used per channel against the static inventory read from the sources at census time: the protocol's command actions (`native-process-protocol.js`), the route table and its classes (`route-policy.js`), the projector's event types (`projection/events.js`) and the method names in the controller sources (`runtime-host/*.ts`). It lists what was never used and what was used but is not in the inventory.
