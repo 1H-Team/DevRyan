@@ -58,9 +58,17 @@ test('the private profile pins every packaged role to the loopback fixture, besi
 });
 
 test('the native artifacts checked are the config\'s required binaries and modules with their provenance', () => {
-  assert.deepEqual(requiredNativeArtifacts(packagedAppConfig).map(row => [row.id, row.provenance.split('/').at(-1), row.executable]), [
-    ['ledger-core-module', 'ledger-core.json', false], ['ledger-native-binary', 'devryan-ledger.json', true], ['edge-native-binary', 'devryan-edge.json', true]]);
-  assert.deepEqual(requiredNativeArtifacts({ required: [{ id: 'a', path: 'x/a' }] }), [], 'a binary without required provenance is not a provenance pair');
+  const config = { required: [{ id: 'core-module', path: 'lib/core.wasm' }, { id: 'core-provenance', path: 'lib/core.json' },
+    { id: 'tool-binary', path: 'bin/tool' }, { id: 'tool-provenance', path: 'bin/tool.json' }, { id: 'loose', path: 'bin/loose' }] };
+  assert.deepEqual(requiredNativeArtifacts(config), [
+    { id: 'core-module', path: 'lib/core.wasm', provenance: 'lib/core.json', executable: false },
+    { id: 'tool-binary', path: 'bin/tool', provenance: 'bin/tool.json', executable: true }], 'a file without required provenance is not a pair');
+  assert.deepEqual(requiredNativeArtifacts({}), []);
+  // This tree's config: every required provenance belongs to exactly one checked artifact.
+  const artifacts = requiredNativeArtifacts(packagedAppConfig);
+  for (const rule of (packagedAppConfig.required ?? []).filter(row => row.path.endsWith('.json'))) {
+    assert.equal(artifacts.filter(row => row.provenance === rule.path).length, 1, rule.id);
+  }
 });
 
 test('provenance must name the file and match its size and SHA-256', async () => {

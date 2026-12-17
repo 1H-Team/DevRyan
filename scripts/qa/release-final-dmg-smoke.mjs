@@ -84,8 +84,9 @@ export function smokeAgentFiles(overrides) {
  * `{ id, path, provenance, executable }` with Resources-relative paths.
  */
 export function requiredNativeArtifacts(config) {
-  const required = new Map(config.required.map(rule => [rule.path, rule.id]));
-  return config.required.filter(rule => !rule.path.endsWith('.json') && required.has(rule.path.replace(/\.wasm$/, '') + '.json'))
+  // A tree without required files (main before the Rust ledger) has none.
+  const rules = config.required ?? [], required = new Map(rules.map(rule => [rule.path, rule.id]));
+  return rules.filter(rule => !rule.path.endsWith('.json') && required.has(rule.path.replace(/\.wasm$/, '') + '.json'))
     .map(rule => ({ id: rule.id, path: rule.path, provenance: rule.path.replace(/\.wasm$/, '') + '.json', executable: !rule.path.endsWith('.wasm') }));
 }
 
@@ -294,7 +295,7 @@ export async function smokeFinalDmg({ dmg, report, timeoutMs = 120000 }) {
     evidence.phase = 'size-ceilings';
     const packaged = checkPackagedApp({ appPath, config, arch: 'arm64' });
     evidence.sizes = { sizes: packaged.sizes, ceiling: packaged.ceiling, oversized: packaged.oversized,
-      violations: packaged.violations.map(row => row.id), missing: packaged.missing.map(row => row.id) };
+      violations: packaged.violations.map(row => row.id), missing: (packaged.missing ?? []).map(row => row.id) };
     evidence.sizeCeilings = packaged.ok;
     // Every native binary and module the config requires, against its provenance, and the native runtime's inventory.
     evidence.phase = 'native-artifacts';

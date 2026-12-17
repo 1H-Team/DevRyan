@@ -95,6 +95,6 @@ test('the drift guard drops only adoption, the reuse condition and the candidate
   const kept = releaseBuildSteps(job);
   assert.equal(kept.length, job.steps.length - 3);
   assert.ok(!kept.some(step => step.name === 'Adopt the DMG already built at this source'));
-  assert.ok(kept.some(step => step.name === 'Build devryan-ledger'));
+  assert.ok(kept.some(step => step.name === 'Package the app'));
   assert.throws(() => releaseBuildSteps({ steps: [{ name: 'x', if: '${{ always() }}', run: 'true' }] }), /unexpected condition/);
 });
