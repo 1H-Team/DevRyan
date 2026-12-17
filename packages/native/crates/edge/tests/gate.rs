@@ -17,7 +17,8 @@ use serde_json::{Value, json};
 
 /// An upstream that answers each request with its method and target; a
 /// request to `/slow` (or `/slow-refused`) waits for a token on `release`
-/// first; a target ending in `-refused` gets Node's own 400 and the close;
+/// first; `/after-end` is answered once the edge has ended the request
+/// direction; a target ending in `-refused` gets Node's own 400 and the close;
 /// a HEAD request, `/s304`, `/s204`, `/chunked` and `/interim` get those
 /// framings (a HEAD and a 304 with a `Content-Length` and no body), `/cut` a
 /// body cut short by the close; `Connection: close` closes after the answer.
@@ -29,6 +30,12 @@ fn upstream(seen: Arc<Mutex<Vec<String>>>, release: Arc<Mutex<Receiver<()>>>) ->
             seen.lock().unwrap().push(format!("{} {}", head.method, head.target));
             if head.target == "/slow" || head.target == "/slow-refused" {
                 let _ = release.lock().unwrap().recv_timeout(Duration::from_secs(20));
+            }
+            if head.target == "/after-end" {
+                // Answers only once the edge has ended the request direction:
+                // the edge marks the client's end before it half-closes here.
+                let mut rest = [0u8; 64];
+                while matches!(s.read(&mut rest), Ok(count) if count > 0) {}
             }
             let scripted: Option<&[u8]> = match (head.method.as_str(), head.target.as_str()) {
                 ("HEAD", _) => Some(b"HTTP/1.1 200 OK\r\nContent-Length: 5\r\n\r\n"),
@@ -204,7 +211,8 @@ fn writes_in_flight_and_cut_writes_keep_the_gate_unsettled() {
     let count = client.read(&mut buffer).unwrap();
     assert!(String::from_utf8_lossy(&buffer[..count]).starts_with("HTTP/1.1 200 OK"));
     // The response was written whole: the write finished.
-    std::thread::sleep(Duration::from_millis(50));
+    let state = settled_state(&mut lifecycle);
+    assert_eq!(state["uncertainWrite"], false, "{state}");
     assert_eq!(lifecycle.call("assertClosed")["ok"], true);
     drop(client);
 
@@ -212,24 +220,15 @@ fn writes_in_flight_and_cut_writes_keep_the_gate_unsettled() {
     let setup = setup_again();
     let mut lifecycle = Lifecycle::connect(&setup);
     let mut client = TcpStream::connect(setup.edge.address).unwrap();
-    client.write_all(b"DELETE /slow HTTP/1.1\r\nHost: x\r\n\r\n").unwrap();
+    client.write_all(b"DELETE /after-end HTTP/1.1\r\nHost: x\r\n\r\n").unwrap();
     while setup.seen.lock().unwrap().is_empty() {
         std::thread::sleep(Duration::from_millis(5));
     }
+    // The upstream answers only after the edge has read the client's end (the
+    // two directions are separate threads, and a response written whole before
+    // that is finished, as Node finishes one written before it reads the FIN).
     drop(client);
-    // The edge's request direction must read the client's end before the response
-    // comes back: the two directions are separate threads, and a response written
-    // whole first is finished (as Node finishes one written before it reads the FIN).
-    std::thread::sleep(Duration::from_millis(100));
-    setup.release.send(()).unwrap();
-    let mut state = Value::Null;
-    for _ in 0..200 {
-        state = lifecycle.call("state")["value"].clone();
-        if state["activeWrites"] == 0 {
-            break;
-        }
-        std::thread::sleep(Duration::from_millis(10));
-    }
+    let state = settled_state(&mut lifecycle);
     assert_eq!(state["uncertainWrite"], true, "{state}");
     assert_eq!(lifecycle.call("close")["code"], "bundle_host_requests_unsettled");
 }
