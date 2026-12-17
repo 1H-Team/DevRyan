@@ -1724,8 +1724,9 @@ scoped OpenCode read before retrying (`quota/native-credentials.js`).
 
 ### Background compaction (opt-in)
 
-`DEVRYAN_BACKGROUND_COMPACTION=1` adds `experimental.background_compaction: true`
-(OpenCode 2.1.4) to the same `experimental` block. OpenCode then prepares a
+The translation always writes `compaction.background`: `false` by default, `true`
+with `DEVRYAN_BACKGROUND_COMPACTION=1`. OpenCode 2.6 moved the switch there from
+`experimental.background_compaction` and turned it on by default. OpenCode then prepares a
 summary in the background as a session nears its compaction threshold, so the
 automatic compaction does not wait for the summary call. It stays off by default
 for three reasons:

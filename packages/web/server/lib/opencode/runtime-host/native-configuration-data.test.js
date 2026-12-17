@@ -73,10 +73,10 @@ it('rejects malformed or conflicting provider definitions instead of silently dr
 });
 it('maps exact saved compaction budgets to the actual pinned native schema',()=>{
  const legacy={compaction:{auto:false,prune:false,preserve_recent_tokens:17000,reserved:9000}};
- const translated=translateNativeConfiguration({legacy,agents:{}}).compaction;
- expect(Schema.encodeSync(ConfigCompaction.Info)(Schema.decodeUnknownSync(ConfigCompaction.Info)(translated,{onExcessProperty:'error'}))).toEqual({auto:false,keep:{tokens:17000},buffer:9000});
+ const translated=translateNativeConfiguration({legacy,agents:{},environment:{}}).compaction;
+ expect(Schema.encodeSync(ConfigCompaction.Info)(Schema.decodeUnknownSync(ConfigCompaction.Info)(translated,{onExcessProperty:'error'}))).toEqual({auto:false,keep:{tokens:17000},buffer:9000,background:false});
  expect(legacy.compaction).toEqual({auto:false,prune:false,preserve_recent_tokens:17000,reserved:9000});
- expect(translateNativeConfiguration({legacy:{compaction:{keep:{tokens:0},buffer:0}},agents:{}}).compaction).toEqual({keep:{tokens:0},buffer:0});
+ expect(translateNativeConfiguration({legacy:{compaction:{keep:{tokens:0},buffer:0}},agents:{},environment:{}}).compaction).toEqual({keep:{tokens:0},buffer:0,background:false});
  expect(()=>translateNativeConfiguration({legacy:{compaction:{reserved:1,buffer:2}},agents:{}})).toThrow('native_compaction_shapes_conflict');
  expect(()=>translateNativeConfiguration({legacy:{compaction:{keep:{tokens:-1}}},agents:{}})).toThrow();
  for(const buffer of [-1,1.5,Infinity,NaN]) {
@@ -171,12 +171,18 @@ it('enables background compaction only through DEVRYAN_BACKGROUND_COMPACTION=1, 
  for(const value of [undefined,'0','true','']) {
    const configuration=translateNativeConfiguration({legacy:{},agents:{},environment:{DEVRYAN_BACKGROUND_COMPACTION:value}});
    expect(configuration.experimental).toEqual({location_idle_timeout:NATIVE_LOCATION_IDLE_TIMEOUT});
+   // 2.6 defaults compaction.background to on, so off is written explicitly.
+   expect(configuration.compaction).toEqual({background:false});
+   expect(Schema.decodeUnknownSync(NativeConfigSchema.Info)(configuration,{onExcessProperty:'error'}).compaction?.background).toBe(false);
  }
  const enabled=translateNativeConfiguration({legacy:{},agents:{},environment:{DEVRYAN_BACKGROUND_COMPACTION:'1'}});
- expect(enabled.experimental).toEqual({location_idle_timeout:NATIVE_LOCATION_IDLE_TIMEOUT,background_compaction:true});
+ expect(enabled.experimental).toEqual({location_idle_timeout:NATIVE_LOCATION_IDLE_TIMEOUT});
+ expect(enabled.compaction).toEqual({background:true});
  const info=Schema.decodeUnknownSync(NativeConfigSchema.Info)(enabled,{onExcessProperty:'error'});
- expect(info.experimental?.background_compaction).toBe(true);
+ expect(info.compaction?.background).toBe(true);
  expect(info.experimental?.todo).toBeUndefined();
+ const kept=translateNativeConfiguration({legacy:{compaction:{auto:false,reserved:9000}},agents:{},environment:{}});
+ expect(kept.compaction).toEqual({auto:false,buffer:9000,background:false});
 });
 
 it('carries packaged specialist step caps into native agent info, decoded by the native schema',()=>{
