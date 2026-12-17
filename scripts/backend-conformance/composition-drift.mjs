@@ -46,7 +46,6 @@ export const APPLICATION_TABLE = Object.freeze({
   roots: Object.freeze(['app', 'server', 'expressApp', 'multiUserRuntime', 'tunnelAuthController', 'bootstrapRuntime', 'uiAuthController']),
   entries: Object.freeze([
     entry("composed", "express-app", "0ba021d569ddf3ab", "const app = express();", ["express"], "the host creates its app with the product's express"),
-    entry("composed", "legacy-path", "cecc4cfbe7ec768d", "app.use(legacyApiPathRewrite);", ["legacyApiPathRewrite"], "composed as is"),
     entry("composed", "bundle-admission", "1d6f08e0e59eadb6", "app.use(bundleAdmission.middleware);", ["bundleAdmission"], "composed: a fresh admission gate, as the server creates it"),
     entry("composed", "runtime-instance", "214e06add2f269aa", "const runtimeInstanceId = crypto.randomUUID();", [], "the host draws its own instance id the same way"),
     entry("composed", "trust-proxy", "c117ba93e7ea3ac6", "app.set('trust proxy', true);", [], "composed as is"),
@@ -130,7 +129,6 @@ export const APPLICATION_TABLE = Object.freeze({
     hasTunnelBoundaryAuthorization: def(["7f12dafa506a9f5e"], [], "imported from the module the host imports", "import { createTunnelAccessControl as createTunnelAuth, registerTunnel"),
     createEdgeServer: def(["998248749686a1f9"], [], "the edge facts gate (X4b); the host never reaches it: it composes the plain server", "import { createEdgeServer, reportEdgeRefusal } from './lib/security/edge-facts.js';"),
     edgeOptions: def(["5ada3b23bcf05e71"], [], "the edge start option; the server refuses to start without it (edge_required), and the host composes without it", "let edgeOptions = null;"),
-    legacyApiPathRewrite: def(["209cd3a1c5535222"], [], "imported from the module the host imports", "import { legacyApiPathRewrite } from './lib/legacy-api-path.js';"),
     path: def(["3fc2db591253a5d5"], [], "node:path", "import path from 'path';"),
     registerIndexingPolicy: def(["b2d71807c5c9959f"], [], "imported from the module the host imports", "import { registerIndexingPolicy } from './lib/indexing-policy.js';"),
     registerLocalOwnerBootstrap: def(["900a3ae798dc044d"], [], "imported from the module the host imports", "import { registerLocalOwnerBootstrap } from './lib/multi-user/local-ow"),

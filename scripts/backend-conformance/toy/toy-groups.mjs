@@ -25,7 +25,6 @@ export const TOY_VARIANTS = Object.freeze({
   'trust-proxy-off': () => ({ 'trust-proxy': async ({ app }) => { app.set('trust proxy', false); } }),
   'no-store-skipped': () => ({ 'no-store': null }),
   'indexing-skipped': () => ({ 'indexing-policy': null }),
-  'legacy-path-skipped': () => ({ 'legacy-path': null }),
   'admission-skipped': () => ({ 'bundle-admission': null }),
   'parser-limit-50mb': () => ({ 'base-routes': async (context) => context.original({ ...context, express: withJsonLimit(context.express, '50mb') }) }),
   'tunnel-boundary-skipped': () => ({ 'tunnel-boundary': null }),

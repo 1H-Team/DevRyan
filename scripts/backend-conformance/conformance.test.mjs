@@ -585,7 +585,8 @@ test('the tap records the toy group exactly, and the edge probes find the re-sta
   const probed = await edgeProbeProblems({ port });
   assert.deepEqual(probed.problems, [], 'the re-statement composes what it states');
   assert.equal(probed.probes.length, EDGE_PROBES.length);
-  assert.equal(EDGE_PROBES.length, 14);
+  // 13: the legacy path rewrite moved into devryan-edge (X4c), with its probe.
+  assert.equal(EDGE_PROBES.length, 13);
   seq = (await control('/status')).lastSeq;
   assert.deepEqual(host.output(), ['toy registrar: a log line on stdout before the ready line'], 'a product log line before the ready line is output, not a failed start');
 

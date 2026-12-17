@@ -74,10 +74,6 @@ export const EDGE_PROBES = Object.freeze([
     if (JSON.stringify(actual) !== JSON.stringify(expected)) problems.push(`trust-proxy: the composed app's settings are ${JSON.stringify(actual)}, expected ${JSON.stringify(expected)}`);
     return problems;
   } },
-  { id: 'legacy-path', layer: 'legacy-path', run: async (send) => {
-    const body = json(await send('GET', '/api/openchamber/toy-alias'));
-    return body?.originalUrl === '/api/devryan/toy-alias' ? [] : [`legacy-path: /api/openchamber/toy-alias did not reach the group as /api/devryan/toy-alias (${JSON.stringify(body)})`];
-  } },
   { id: 'bundle-admission', layer: 'bundle-admission', run: async (send) => {
     // The admission gate counts write requests until they finish: one more 'finish' listener on a POST than on a GET.
     const read = json(await send('GET', '/api/toy/listeners'));

@@ -119,7 +119,6 @@ export const COMPOSED_VALUES = Object.freeze({
  */
 export const EDGE_STEPS = Object.freeze([
   { id: 'express-app', compose: async () => {} /* the host creates the app with the product's express */ },
-  { id: 'legacy-path', compose: async ({ app }) => app.use((await serverModule('lib/legacy-api-path.js')).legacyApiPathRewrite) },
   { id: 'bundle-admission', compose: async ({ app, state }) => {
     state.bundleAdmission = (await serverModule('lib/opencode/runtime-host/runtime-bundle-lifecycle.js')).createRuntimeBundleAdmissionGate();
     app.use(state.bundleAdmission.middleware);

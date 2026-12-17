@@ -5,6 +5,13 @@
 //! their framing (a length or chunked) only to find where the next head
 //! starts. Nothing is re-encoded.
 //!
+//! The edge holds each head until it is complete, so it can still change the
+//! target: a request that is neither an upgrade nor CONNECT and whose target
+//! starts with the legacy prefix `/api/openchamber` (exactly, or followed by
+//! `/` or `?`) is forwarded as `/api/devryan` plus the rest, and signed as
+//! that. This is the chain's first layer (formerly `legacy-api-path.js`, in
+//! front of Express only, so an upgrade keeps its target).
+//!
 //! What the edge cannot frame without doubt (a malformed request line or
 //! header line, folding, a framing that Node refuses or reads to the close) is
 //! never guessed at: from there the connection is copied raw, and no later head
@@ -127,6 +134,9 @@ pub struct Requests<'a, S: Source, W: Write> {
     out: Vec<u8>,
     seq: u64,
     deadline_set: bool,
+    /// While a head is read: where it starts in `out`. Bytes from there are
+    /// held (not flushed) until the head is complete.
+    hold: Option<usize>,
 }
 
 enum Body {
@@ -159,6 +169,24 @@ fn trim(mut value: &[u8]) -> &[u8] {
 
 fn has_token(value: &[u8], token: &[u8]) -> bool {
     value.split(|&byte| byte == b',').any(|part| trim(part).eq_ignore_ascii_case(token))
+}
+
+/// DevRyan's REST prefix and the legacy alias the edge maps onto it.
+pub const API_PREFIX: &[u8] = b"/api/devryan";
+pub const LEGACY_API_PREFIX: &[u8] = b"/api/openchamber";
+
+/// The canonical form of a legacy target (`/api/openchamber`, exactly or
+/// followed by `/` or `?`, becomes `/api/devryan` plus the rest); `None` for
+/// any other target, which is forwarded unchanged.
+pub fn canonical_target(target: &[u8]) -> Option<Vec<u8>> {
+    let rest = target.strip_prefix(LEGACY_API_PREFIX)?;
+    if !matches!(rest.first(), None | Some(b'/' | b'?')) {
+        return None;
+    }
+    let mut canonical = Vec::with_capacity(API_PREFIX.len() + rest.len());
+    canonical.extend_from_slice(API_PREFIX);
+    canonical.extend_from_slice(rest);
+    Some(canonical)
 }
 
 /// `METHOD SP+ TARGET SP+ HTTP/d.d`, as llhttp reads it; `None` when it is not one.
@@ -194,6 +222,7 @@ impl<'a, S: Source, W: Write> Requests<'a, S, W> {
             out: Vec::new(),
             seq: 0,
             deadline_set: false,
+            hold: None,
         }
     }
 
@@ -206,9 +235,13 @@ impl<'a, S: Source, W: Write> Requests<'a, S, W> {
     /// must be forwarded before any further raw copy. (`run` forwards them
     /// itself; this is empty unless a write failed.)
     pub fn flush(&mut self) -> Result<(), Failure> {
-        if !self.out.is_empty() {
-            self.upstream.write_all(&self.out).map_err(Failure::Upstream)?;
-            self.out.clear();
+        let ready = self.hold.unwrap_or(self.out.len());
+        if ready > 0 {
+            self.upstream.write_all(&self.out[..ready]).map_err(Failure::Upstream)?;
+            self.out.drain(..ready);
+            if self.hold.is_some() {
+                self.hold = Some(0);
+            }
         }
         Ok(())
     }
@@ -267,7 +300,10 @@ impl<'a, S: Source, W: Write> Requests<'a, S, W> {
     /// splice, or the edge must answer. Returns with everything read forwarded.
     pub fn run(&mut self) -> Result<End, Failure> {
         loop {
-            let head = match self.head() {
+            let head = self.head();
+            // Whatever the head became, nothing of it is held any longer.
+            self.hold = None;
+            let head = match head {
                 Ok(head) => head,
                 Err(Failure::Client(error)) if matches!(error.kind(), ErrorKind::WouldBlock | ErrorKind::TimedOut) => {
                     return Ok(End::Refuse(REQUEST_TIMEOUT));
@@ -324,7 +360,7 @@ impl<'a, S: Source, W: Write> Requests<'a, S, W> {
         // A line longer than this would overflow the limit once complete.
         let cap = self.limits.header_bytes + 8 * 1024;
         // The request line, after any empty lines llhttp skips.
-        let (method, target) = loop {
+        let request_line_parts = loop {
             let Some(length) = self.line(&mut started, cap)? else {
                 if self.at == self.buffer.len() && started.is_none() {
                     return Ok(Head::Closed);
@@ -344,11 +380,14 @@ impl<'a, S: Source, W: Write> Requests<'a, S, W> {
             let Some((method, target)) = request_line(body) else {
                 return Ok(Head::Splice);
             };
-            let parts = (method.to_vec(), target.to_vec());
+            let target_at = target.as_ptr() as usize - line.as_ptr() as usize;
+            let parts = (method.to_vec(), target.to_vec(), target_at);
+            self.hold = Some(self.out.len());
             self.out.extend_from_slice(line);
             self.at += length;
             break parts;
         };
+        let (method, mut target, target_at) = request_line_parts;
         let mut size = target.len();
         let mut count = 0usize;
         let (mut lengths, mut length_value, mut codings, mut chunked_count, mut has_coding) = (0usize, Vec::new(), Vec::new(), 0usize, false);
@@ -411,6 +450,13 @@ impl<'a, S: Source, W: Write> Requests<'a, S, W> {
             }
             self.at += length;
         }
+        let splice = method == b"CONNECT" || (connection_upgrade && upgrade);
+        if !splice && let Some(canonical) = canonical_target(&target) {
+            let at = self.hold.unwrap_or(0) + target_at;
+            self.out.splice(at..at + target.len(), canonical.iter().copied());
+            target = canonical;
+        }
+        self.hold = None;
         // The empty line is still unread; the facts header goes before it.
         self.seq += 1;
         let line = facts::header_line(self.key, self.connection, self.seq, &method, &target);
@@ -421,7 +467,7 @@ impl<'a, S: Source, W: Write> Requests<'a, S, W> {
             self.client.set_read_deadline(None).map_err(Failure::Client)?;
             self.deadline_set = false;
         }
-        if method == b"CONNECT" || (connection_upgrade && upgrade) {
+        if splice {
             return Ok(Head::Splice);
         }
         if has_coding {
@@ -744,6 +790,49 @@ mod tests {
         assert_eq!(end, End::Closed);
         let (_, end) = run(&[&head(1001)]);
         assert_eq!(end, End::Refuse(HEADERS_TOO_LARGE));
+    }
+
+    #[test]
+    fn legacy_targets_are_forwarded_and_signed_as_canonical() {
+        // The cases of legacy-api-path.js's own test and its recorded port (packages/native/ported/web-server/legacy-api-path-rs).
+        for (target, expected) in [
+            ("/api/openchamber/tunnel/status?x=1", "/api/devryan/tunnel/status?x=1"),
+            ("/api/openchamber?x=1", "/api/devryan?x=1"),
+            ("/api/openchamber", "/api/devryan"),
+            ("/api/openchamber//", "/api/devryan//"),
+            ("/api/openchamberx/a", "/api/openchamberx/a"),
+            ("/api/devryan/a", "/api/devryan/a"),
+            ("/api/session", "/api/session"),
+            ("/API/openchamber", "/API/openchamber"),
+            ("http://x/api/openchamber/a", "http://x/api/openchamber/a"),
+        ] {
+            let input = format!("GET {target} HTTP/1.1\r\nHost: x\r\n\r\nPOST {target} HTTP/1.1\r\nContent-Length: 2\r\n\r\nhi");
+            let (upstream, end) = run(&[input.as_bytes()]);
+            assert_eq!(end, End::Closed);
+            assert_eq!(
+                String::from_utf8(upstream).unwrap(),
+                format!(
+                    "GET {expected} HTTP/1.1\r\nHost: x\r\n{}\r\nPOST {expected} HTTP/1.1\r\nContent-Length: 2\r\n{}\r\nhi",
+                    facts(1, "GET", expected),
+                    facts(2, "POST", expected)
+                ),
+                "{target}"
+            );
+        }
+    }
+
+    #[test]
+    fn upgrades_and_connect_keep_a_legacy_target() {
+        // Express never sees an upgrade, so the rewrite never applied to one.
+        let input = b"GET /api/openchamber/ws HTTP/1.1\r\nConnection: Upgrade\r\nUpgrade: websocket\r\n\r\n";
+        let (upstream, end) = run(&[input]);
+        assert_eq!(end, End::Splice);
+        assert!(upstream.starts_with(b"GET /api/openchamber/ws HTTP/1.1\r\n"));
+        let line = facts(1, "GET", "/api/openchamber/ws");
+        assert!(String::from_utf8(upstream).unwrap().contains(&line));
+        // A request line split across reads is held, then rewritten whole.
+        let (upstream, _) = run(&[b"GET /api/open", b"chamber/a HTTP/1.1\r\n", b"Host: x\r\n\r\n"]);
+        assert!(upstream.starts_with(b"GET /api/devryan/a HTTP/1.1\r\nHost: x\r\n"));
     }
 
     #[test]

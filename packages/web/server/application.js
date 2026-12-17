@@ -116,7 +116,6 @@ import { createSessionRuntime } from './lib/opencode/session-runtime.js';
 import { createOpenCodeWatcherRuntime } from './lib/opencode/watcher.js';
 import { createTurnTimingRuntime, registerTurnTimingRoutes } from './lib/opencode/turn-timing.js';
 import { createNativeProviderTiming, formatNativeProviderFailure, probeProviderHost } from './lib/opencode/runtime-host/native-provider-timing.js';
-import { legacyApiPathRewrite } from './lib/legacy-api-path.js';
 import { createAgentRuntimeWarmup, registerAgentRuntimeWarmupRoute } from './lib/opencode/agent-runtime-warmup.js';
 import { createProjectPrewarmRuntime } from './lib/opencode/project-prewarm-runtime.js';
 import { createXaiToolCatalogRuntime } from './lib/opencode/xai-tool-catalog-runtime.js';
@@ -2096,8 +2095,7 @@ async function constructWebHost(options = {}) {
     void validateZenModelAtStartup();
 
     const app = express();
-    // First: the /api/devryan alias becomes /api/devryan before any guard.
-    app.use(legacyApiPathRewrite);
+    // The edge forwards /api/openchamber targets as /api/devryan (devryan-edge, request.rs).
     app.use(bundleAdmission.middleware);
     const serverStartedAt = new Date().toISOString();
     const runtimeInstanceId = crypto.randomUUID();

@@ -750,7 +750,7 @@ discard them when the call ends: measured on 2026-09-30 at 10 to 20 seconds and
 
 ## Public exports (devryan-routes.js)
 - `registerDevRyanRoutes(app, dependencies)`: registers DevRyan endpoints:
-  - DevRyan's own routes live under `/api/devryan`; `lib/legacy-api-path.js` rewrites the accepted `/api/openchamber` alias (`req.url` and `req.originalUrl`) as the first middleware of every composition, before any guard.
+  - DevRyan's own routes live under `/api/devryan`; the edge (`devryan-edge`, `crates/edge/src/request.rs`) forwards the accepted `/api/openchamber` alias as `/api/devryan` for every request that is not an upgrade, so both entries and every guard only see the canonical path.
   - `GET /api/devryan/update-check`
   - `POST /api/devryan/update-install`
   - `GET /api/devryan/models-metadata`

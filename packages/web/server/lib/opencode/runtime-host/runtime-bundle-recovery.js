@@ -3,7 +3,6 @@ import {resumeRuntimeBundle} from './runtime-bundle-resume.js';
 import { selectedRuntimeBundle } from './runtime-bundle-binding.js';
 import { parseServeCliOptions } from '../cli-options.js';
 import { runCliEntryIfMain } from '../cli-entry-runtime.js';
-import { legacyApiPathRewrite } from '../../legacy-api-path.js';
 import { createEdgeServer, reportEdgeRefusal } from '../../security/edge-facts.js';
 import { edgeRequestSocket, validateEdgeOptions } from '../../edge/child.js';
 
@@ -39,7 +38,7 @@ export function createRuntimeBundleRecoveryApplication({ binding = selectedRunti
     const edge = validateEdgeOptions(options.edge);
     if (!edge) throw Object.assign(new Error('edge_required'), { code: 'edge_required' });
     if (!['127.0.0.1', 'localhost', '::1'].includes(edge.listenHost)) throw Object.assign(new Error('bundle_recovery_loopback_required'), { code: 'bundle_recovery_loopback_required' });
-    app = express(); app.disable('x-powered-by'); app.use(legacyApiPathRewrite);
+    app = express(); app.disable('x-powered-by');
     app.use((_req, res, next) => { res.set('Cache-Control', 'no-store'); next(); });
     const status = async (_req, res) => res.status(503).json({ ok: false, isOpenCodeReady: false,
       executionRuntime: { state: 'held', code: 'bundle_rollback_reconciliation_required' }, runtimeBundle: await inspect() });

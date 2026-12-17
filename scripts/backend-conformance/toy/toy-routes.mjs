@@ -92,7 +92,6 @@ export function registerToyRoutes(app, { express, publish, absentDependency }) {
   app.get('/api/toy/abandoned', async (_req, res) => { res.setHeader('Content-Type', 'text/plain'); res.write('part'); await gate('abandoned'); res.end('rest'); });
 
   // ---------- edge probes (edge-probes.mjs)
-  app.get('/api/devryan/toy-alias', (req, res) => { res.json({ originalUrl: req.originalUrl, url: req.url }); });
   app.all('/api/toy/listeners', (_req, res) => { res.json({ finish: res.listenerCount('finish'), close: res.listenerCount('close') }); });
   app.post('/api/preview/toy-json', (req, res) => { res.json({ parsedByEdge: req.body !== undefined, keys: req.body && typeof req.body === 'object' ? Object.keys(req.body).length : null }); });
   app.post('/api/session/:id/message', (_req, res) => { res.json({ route: 'session-message' }); });

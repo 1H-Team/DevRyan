@@ -526,7 +526,6 @@ export const enumerateServerRoutes = ({ multiUserRuntime, dataDirectory }) => wi
   const A = 'application.js';
   const P = 'lib/opencode/startup-pipeline-runtime.js';
   const steps = [
-    ['app.use(', nothing], // legacyApiPathRewrite
     ['app.use(', nothing], // bundleAdmission.middleware
     ['registerIndexingPolicy(app', () => registerIndexingPolicy(app)],
     ['app.use(', nothing], // dynamicNoStoreMiddleware

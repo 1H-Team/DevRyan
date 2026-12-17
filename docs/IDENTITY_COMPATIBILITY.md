@@ -13,7 +13,7 @@ provenance record is intentional and must not be removed by a bulk replacement.
 | `DEVRYAN_*` | `OPENCHAMBER_*` | Shared-runtime environment helpers adopt unset aliases. Launchers targeting an older child may set both; the canonical value wins. |
 | `@devryan/*` workspace packages | Old installed package/profile paths | Package manifests and lockfile use DevRyan. |
 | `devryan` CLI | `openchamber` | Both bins remain shipped; new help and replay commands use DevRyan. |
-| `/api/devryan/*` | `/api/openchamber/*` | First middleware rewrites aliases before admission, auth, multi-user and tunnel policy. |
+| `/api/devryan/*` | `/api/openchamber/*` | The edge (`devryan-edge`) forwards an alias target as `/api/devryan/*`, signed as that, before admission, auth, multi-user and tunnel policy (upgrades keep their target, as they did in front of Express). |
 | `devryan:*` synthetic events | `openchamber:*` journal/wire records | New emitters use DevRyan. Shared-runtime canonicalizes old reader inputs. `event-dialect.js` rewrites only the leading serialized type: current UI requests `events=devryan`; no-query cached clients retain the legacy wire spelling. Properties and event ordering are unchanged. |
 | `x-devryan-message-id`, `X-DevRyan-Warning`, `x-devryan-ui-session` | `x-openchamber-*` | Readers/preview stripping accept both; compatibility warning headers may be returned under both names. |
 | `__DEVRYAN_*__`, `__devryan*`, `devryan:*` desktop events | Old globals and desktop event spellings | Main/preload expose compatibility aliases for older remote UIs. |
