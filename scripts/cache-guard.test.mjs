@@ -31,6 +31,9 @@ function repository(t) {
   put('package.json', '{}\n');
   put('packages/web/server/index.js', 'export {};\n');
   put('packages/agents-core/src/index.ts', 'export {};\n');
+  // Tracked neighbours of the native binaries' output paths, as in the repository.
+  put('packages/harness-runtime/lib/native/ledger-core.wasm');
+  put('packages/web/server/lib/edge/edge-facts.js', 'export {};\n');
   for (const name of ['electron', 'native', 'ui']) put(`packages/${name}/package.json`, '{}\n');
   const git = (...args) => assert.equal(spawnSync('git', args, { cwd: root, encoding: 'utf8' }).status, 0, `git ${args.join(' ')}`);
   git('init', '-q');
@@ -132,6 +135,10 @@ test('outputs, kept caches, family folders, dependencies, .claude, droppings and
   put('packages/electron/dist-bundle/main.mjs');
   put('packages/web/node_modules/.vite/deps/x.js');
   put('packages/native/target/debug/build.log');
+  put('packages/harness-runtime/lib/native/devryan-ledger');
+  put('packages/harness-runtime/lib/native/devryan-ledger.json', '{}');
+  put('packages/web/server/lib/edge/native/devryan-edge');
+  put('packages/web/server/lib/edge/native/devryan-edge.json', '{}');
   put('.cache/typecheck/ui.tsbuildinfo');
   for (const family of ['v2-validation', 'qa', 'perf']) fs.mkdirSync(path.join(root, '.cache', family), { recursive: true });
   put('.claude/worktrees/new-agent/.git', 'gitdir: elsewhere\n');
@@ -145,6 +152,16 @@ test('outputs, kept caches, family folders, dependencies, .claude, droppings and
   const withoutTracked = snapshotRepository(root);
   assert.equal(spawnSync('git', ['checkout', '--', 'package.json'], { cwd: root }).status, 0);
   assert.equal(scratchGrowthFailure(root, withoutTracked), null);
+});
+
+test('a native binary is allowed by its own path: another new file beside it is still scratch', (t) => {
+  const { root, put } = repository(t);
+  const before = snapshotRepository(root);
+  put('packages/harness-runtime/lib/native/devryan-ledger');
+  put('packages/harness-runtime/lib/native/stray.bin');
+  const failure = scratchGrowthFailure(root, before);
+  assert.match(failure, /- packages\/harness-runtime\/lib\/native\/stray\.bin \(/);
+  assert.doesNotMatch(failure, /devryan-ledger/);
 });
 
 test('the walk never follows a symbolic link: new content in a linked folder is not entered, a new link is reported', (t) => {
