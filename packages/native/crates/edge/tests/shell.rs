@@ -418,6 +418,66 @@ fn planted_a_dead_peer_mid_stream_ends_the_stream_with_an_error() {
     assert!(stream.next(Some(WAIT)).is_none());
 }
 
+/// The edge's write fails (the peer closed) while its reader still has
+/// messages the peer wrote before closing: they reach the stream and the
+/// pending call, in order, and only then the error. Deterministic: the reader
+/// is held behind the writer's lock by a write the peer stopped reading,
+/// until the peer has written everything and closed.
+#[test]
+fn planted_a_failed_write_does_not_overtake_what_the_peer_already_sent() {
+    let (_dir, channel, mut peer) = pair(Owners::in_process());
+    let (blocked_sender, blocked) = mpsc::channel::<()>();
+    let producer = thread::spawn(move || {
+        let open = peer.recv();
+        peer.send(json!({ "id": open["id"], "result": {} }));
+        let call = peer.recv();
+        assert_eq!(call["method"], json!("checkpoint"));
+        peer.send(json!({ "id": open["id"], "item": 0 }));
+        // Read until the large notification has started: its writer holds the
+        // writer's lock and blocks, because the peer reads nothing more.
+        blocked.recv_timeout(WAIT).unwrap();
+        let mut seen = Vec::new();
+        let mut chunk = [0u8; 256];
+        while !String::from_utf8_lossy(&seen).contains("desktop.notification") {
+            let read = std::io::Read::read(&mut peer.reader, &mut chunk).unwrap();
+            assert!(read > 0 && seen.len() < 64 * 1024, "the notification never started");
+            seen.extend_from_slice(&chunk[..read]);
+        }
+        // A call the edge refuses: its reader blocks on the writer's lock to answer it.
+        peer.send(json!({ "id": 1, "method": "quitRisk.status", "params": null }));
+        // Written before the peer closes; the reader has not reached them.
+        for n in 1..3 {
+            peer.send(json!({ "id": open["id"], "item": n }));
+        }
+        peer.send(json!({ "id": call["id"], "result": "answered" }));
+        // Closing makes the blocked write fail.
+        peer.close();
+    });
+    let mut stream = channel.stream("browserLease.observe", Value::Null, None).unwrap();
+    let answer = spawn_call(&channel, "checkpoint", Value::Null, None);
+    let mut items = vec![stream.next(Some(WAIT)).expect("item 0").unwrap()];
+    let writing = {
+        let channel = Arc::clone(&channel);
+        thread::spawn(move || channel.notify("desktop.notification", json!({ "text": "x".repeat(4 * 1024 * 1024) })))
+    };
+    blocked_sender.send(()).unwrap();
+    assert_eq!(writing.join().unwrap().unwrap_err().code, "shell_peer_gone");
+    let error = loop {
+        match stream.next(Some(WAIT)).expect("an error, not a clean end") {
+            Ok(item) => items.push(item),
+            Err(error) => break error,
+        }
+    };
+    producer.join().unwrap();
+    assert_eq!(items, [json!(0), json!(1), json!(2)]);
+    assert_eq!(error.code, "shell_peer_gone");
+    assert_eq!(answer.recv_timeout(WAIT).expect("no hang").unwrap(), json!("answered"));
+    assert!(channel.wait_ended(WAIT));
+    assert_eq!(channel.ended().unwrap().code, "shell_peer_gone");
+    // Later calls fail at once with the reason the channel ended.
+    assert_eq!(channel.call("checkpoint", Value::Null, None).unwrap_err().code, "shell_peer_gone");
+}
+
 #[test]
 fn an_incoming_call_the_shell_cancels_is_not_answered() {
     let (started_sender, started) = mpsc::channel();

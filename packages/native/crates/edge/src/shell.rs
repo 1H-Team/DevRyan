@@ -30,7 +30,10 @@
 //! a cancel or credit names the sender's. Anything else from the peer ends the
 //! channel (`shell_protocol`). When the channel ends, for any reason, every
 //! pending call and stream ends with an error at once: no call waits on a
-//! peer that is gone.
+//! peer that is gone. A failed write does not end it by itself: it refuses
+//! every later write at once, but what the peer sent before it went away is
+//! still read and delivered in order, and the channel ends when the reader
+//! reaches the end of it (a call with a deadline still ends at its deadline).
 //!
 //! The owner rule: until a row's owner moves into the edge (X4d), the server
 //! keeps calling Electron's callbacks in-process and Electron keeps calling
@@ -237,6 +240,9 @@ enum Delivery {
 struct State {
     open: bool,
     ended: Option<ShellError>,
+    /// Set by the first failed write: every later write is refused with it,
+    /// while the reader goes on to the end of what the peer sent.
+    write_failed: Option<ShellError>,
     pending: HashMap<u64, Sender<Delivery>>,
     incoming: HashMap<u64, Incoming>,
 }
@@ -338,6 +344,7 @@ impl Channel {
             state: Mutex::new(State {
                 open: true,
                 ended: None,
+                write_failed: None,
                 pending: HashMap::new(),
                 incoming: HashMap::new(),
             }),
@@ -405,14 +412,30 @@ impl Channel {
         self.ended.notify_all();
     }
 
+    /// Writes one message. A failed write refuses every later one but does
+    /// not end the channel: the pending calls and streams end only when the
+    /// reader has delivered everything the peer sent before it went away, so
+    /// the error never overtakes an answer or item already on its way.
     fn send(&self, value: &Value) -> Result<(), ShellError> {
         let result = {
             let mut writer = self.writer.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+            let failed = self.state.lock().unwrap_or_else(std::sync::PoisonError::into_inner).write_failed.clone();
+            if let Some(failed) = failed {
+                return Err(failed);
+            }
             write_value(&mut writer, value)
         };
         result.map_err(|error| {
             let reason = ShellError::new("shell_peer_gone", format!("the shell channel could not be written: {error}"));
-            self.end(reason.clone());
+            let reason = self
+                .state
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner)
+                .write_failed
+                .get_or_insert(reason)
+                .clone();
+            // The peer reads no half message as more to come; the read side stays open.
+            let _ = self.shutdown.shutdown(std::net::Shutdown::Write);
             reason
         })
     }
