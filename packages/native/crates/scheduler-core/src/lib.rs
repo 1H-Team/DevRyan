@@ -106,6 +106,8 @@ fn dispatch_in(core: &core::Core, queues: &Jobs, message: &Value, refuse_all: bo
                 matches!(get(message, "release"), Value::Bool(true)),
                 matches!(get(message, "context"), Value::Bool(true)),
             );
+            // Version 7, option B: the host runs this side's jobs one by one among its own.
+            wire::set_interleave(matches!(get(message, "interleave"), Value::Bool(true)));
             let members = if refuse_all {
                 Vec::new()
             } else {
@@ -203,6 +205,10 @@ fn dispatch_in(core: &core::Core, queues: &Jobs, message: &Value, refuse_all: bo
         "run" => {
             jobs::checkpoint();
             obj(vec![("r", Value::Null)])
+        }
+        "step" => {
+            // Option B (version 7, `interleave`): the oldest job alone, in the host job queued when it was queued.
+            obj(vec![("r", Value::Bool(jobs::run_next()))])
         }
         "sync" => obj(vec![("r", wire::sync_list())]),
         _ => wire::fatal("an unknown request"),

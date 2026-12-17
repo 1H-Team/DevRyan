@@ -33,6 +33,14 @@
 // or a timer the core calls sees the caller's `AsyncLocalStorage` stores, not
 // those of whichever delivery happened to queue the drain.
 //
+// Option B of decision OD-X3-2 (`interleave`, version 7; built, not yet used
+// by the product): instead of draining the core's jobs in one microtask, the
+// shell queues one V8 microtask for each job the core queues, at the moment it
+// is queued (every message of the core counts the jobs queued since the last,
+// `qj`), and each of those runs exactly the core's oldest job (`step`). Both
+// queues are FIFO, so the core's jobs and V8's run in the one order a single
+// queue gives them, as the JavaScript scheduler's jobs run among the server's.
+//
 // No switch and no fallback: a module that is missing, altered or fails to
 // instantiate, a refusal, a trap or a protocol failure throws an Error whose
 // `code` is `scheduler_core_<cause>`; after a failure inside a call the
@@ -239,7 +247,7 @@ const isSignal = (value) => value !== null && typeof value === 'object' && Objec
  * supplies them. `onFailure(error)` hears the core's failure once (a refusal, a trap, a protocol failure); the
  * scheduler then throws that failure from every member.
  */
-export function createSchedulerCore(options = {}, { compiled = undefined, onFailure = undefined } = {}) {
+export function createSchedulerCore(options = {}, { compiled = undefined, onFailure = undefined, interleave = false } = {}) {
   const C = 1; // one construction per instance
   const byId = new Map(); // id -> WeakRef of a value either side made (an object, a function of the core, a signal)
   const held = new Map(); // id -> a value of the host the core holds (a stand-in, an opaque value), until `rel`
@@ -270,6 +278,8 @@ export function createSchedulerCore(options = {}, { compiled = undefined, onFail
   const channel = openSchedulerCoreChannel({ compiled: compiled ?? loadSchedulerCoreModule(), onMessage: (message) => {
     // Version 6: the host values the core dropped, then the objects it changed (written into the live ones).
     if (Array.isArray(message.rel)) for (const id of message.rel) { held.delete(id); records.delete(id); }
+    // Option B (version 7, `interleave`): a microtask for each job the core queued since its last message, now.
+    if (interleave && Number.isSafeInteger(message.qj) && message.qj > 0) for (let job = 0; job < message.qj; job += 1) queueMicrotask(step);
     if (Array.isArray(message.d)) for (const wire of message.d) if (live(wire.id) !== undefined) decode(wire);
   } });
 
@@ -580,8 +590,14 @@ export function createSchedulerCore(options = {}, { compiled = undefined, onFail
   function exchange(message) {
     let answer;
     try { answer = channel.exchange(message, onRequest); } catch (error) { throw report(error); }
-    if (answer.pending) schedule();
+    if (answer.pending && !interleave) schedule();
     return answer.r;
+  }
+
+  /** Option B: the core's oldest job, alone, in the V8 microtask queued when the core queued it. */
+  function step() {
+    if (failed) return;
+    try { exchange({ t: 'step' }); } catch { /* reported once; every member throws it from now on */ }
   }
 
   function schedule() {
@@ -620,7 +636,7 @@ export function createSchedulerCore(options = {}, { compiled = undefined, onFail
 
   // ---------------------------------------------------------------- the start
 
-  const hello = exchange({ t: 'hello', protocol: SCHEDULER_CORE_PROTOCOL, version: SCHEDULER_CORE_PROTOCOL_VERSION, engine: 'v8', eager: true, release: true, context: true });
+  const hello = exchange({ t: 'hello', protocol: SCHEDULER_CORE_PROTOCOL, version: SCHEDULER_CORE_PROTOCOL_VERSION, engine: 'v8', eager: true, release: true, context: true, ...(interleave ? { interleave: true } : {}) });
   if (hello?.protocol !== SCHEDULER_CORE_PROTOCOL || hello?.version !== SCHEDULER_CORE_PROTOCOL_VERSION) {
     throw report(schedulerCoreError('protocol', `the module speaks ${JSON.stringify(hello)}`));
   }

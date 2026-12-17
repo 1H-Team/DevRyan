@@ -1866,6 +1866,12 @@ sources) is excluded from packaging (above).
     `then`, `catch`, `finally`, `Promise.all`, `allSettled`,
     `race`, `resolve`, `reject`, `new Promise`, `queueMicrotask` and
     `process.nextTick` follow the specification's and Node's steps.
+    Two additive hooks, never set by the ledger, let another job queue
+    run these microtasks among its own (the scheduler core's option B,
+    package X3b-2c): `on_queue` hears every microtask job as it is queued,
+    and `run_next` runs the oldest one alone (inside a job it runs
+    nothing; once both queues are empty it reports the rejections nothing
+    handled, as a checkpoint does). Ticks still run only at a checkpoint.
   - *Unhandled rejections.* As the worker: reported, not fatal. A rejection
     nothing handled by the end of a checkpoint's ticks and microtasks is
     reported (`observe onDiagnostic {phase: 'ledger_worker', state:

@@ -34,6 +34,12 @@
 //! there names it (`ctx`, its id), and the host runs what the request does
 //! inside that snapshot. The value is dropped with the last frame that holds
 //! it, so the host hears of it as of any host value (`rel`).
+//!
+//! Version 7 also adds `interleave`, option B of decision OD-X3-2: every
+//! message of this side carries `qj`, how many jobs this side queued since
+//! its last message (the job layer's `on_queue`), so the host queues one job
+//! of its own for each at that point of its own queue, and runs this side's
+//! oldest job in it (`step`, the job layer's `run_next`).
 
 use std::cell::{Cell, RefCell};
 use std::collections::{HashMap, HashSet};
@@ -105,6 +111,9 @@ thread_local! {
     static EAGER: Cell<bool> = const { Cell::new(false) };
     static RELEASE: Cell<bool> = const { Cell::new(false) };
     static CONTEXT_ON: Cell<bool> = const { Cell::new(false) };
+    /// Option B (`interleave`): whether every message counts the jobs queued since the last, and how many.
+    static INTERLEAVE: Cell<bool> = const { Cell::new(false) };
+    static QUEUED: Cell<usize> = const { Cell::new(0) };
 }
 
 /// The host's async context a delivery carried (version 7, `context`), as the job layer's store: the frame of
@@ -136,6 +145,18 @@ pub fn set_options(eager: bool, release: bool, context: bool) {
     EAGER.with(|flag| flag.set(eager));
     RELEASE.with(|flag| flag.set(release));
     CONTEXT_ON.with(|flag| flag.set(context));
+}
+
+/// Option B (version 7, `interleave`): the job layer tells this side of every job it queues, and every message of
+/// this side carries how many since the last (`qj`).
+pub fn set_interleave(on: bool) {
+    INTERLEAVE.with(|flag| flag.set(on));
+    QUEUED.with(|queued| queued.set(0));
+    if on {
+        devryan_js_layer::jobs::on_queue(Some(std::rc::Rc::new(|count| QUEUED.with(|queued| queued.set(queued.get() + count)))));
+    } else {
+        devryan_js_layer::jobs::on_queue(None);
+    }
 }
 
 /// Runs `run` (one delivery) in the async context the delivery carries (`ctx`, version 7): what it runs and every
@@ -217,7 +238,8 @@ pub fn write(tree: &Value) {
 pub fn decorate(tree: Value) -> Value {
     let eager = EAGER.with(Cell::get);
     let release = RELEASE.with(Cell::get);
-    if !eager && !release {
+    let interleave = INTERLEAVE.with(Cell::get);
+    if !eager && !release && !interleave {
         return tree;
     }
     let mut object = match &tree {
@@ -234,6 +256,12 @@ pub fn decorate(tree: Value) -> Value {
         let released = RELEASED.with(|list| std::mem::take(&mut *list.borrow_mut()));
         if !released.is_empty() {
             object.set("rel", Value::Array(released.into_iter().map(|id| Value::Number(id as f64)).collect()));
+        }
+    }
+    if interleave {
+        let queued = QUEUED.with(|queued| queued.replace(0));
+        if queued > 0 {
+            object.set("qj", Value::Number(queued as f64));
         }
     }
     Value::Object(object)
@@ -817,6 +845,34 @@ mod tests {
         set_options(false, false, false);
         in_context(&delivery(-13.0), request("off"));
         assert!(matches!(get(backend.0.borrow().last().expect("a request"), "ctx"), Value::Undefined));
+    }
+
+    /// Option B: each message counts the jobs queued since the last (`qj`), and `step` runs them one at a time.
+    #[test]
+    fn under_interleave_every_message_counts_the_jobs_queued_since_the_last() {
+        use devryan_js_layer::jobs;
+        let queues = jobs::Jobs::new(Rc::new(|| {}));
+        jobs::install(queues.clone());
+        set_options(false, false, false);
+        set_interleave(true);
+        let ran = Rc::new(RefCell::new(Vec::new()));
+        for name in ["one", "two"] {
+            let ran = ran.clone();
+            jobs::queue_microtask(move || ran.borrow_mut().push(name));
+        }
+        let out = decorate(obj(vec![("r", Value::Null)]));
+        assert_eq!(field(&out, "qj"), &Value::Number(2.0));
+        assert!(
+            matches!(field(&decorate(obj(vec![("r", Value::Null)])), "qj"), Value::Undefined),
+            "counted once"
+        );
+        assert!(jobs::run_next());
+        assert_eq!(*ran.borrow(), ["one"]);
+        assert!(jobs::run_next() && !jobs::run_next());
+        set_interleave(false);
+        jobs::queue_microtask(|| {});
+        assert!(matches!(field(&decorate(obj(vec![("r", Value::Null)])), "qj"), Value::Undefined), "off");
+        queues.checkpoint();
     }
 
     #[test]

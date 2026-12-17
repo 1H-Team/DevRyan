@@ -5,17 +5,20 @@
 // submission's `authorize` awaited), so a second, concurrent submission must never see the first one's.
 //
 // Arms: `js`, the JavaScript scheduler (the reference: V8 carries the context into every job); `core`, the Rust core
-// in this process through the product's shell (scheduler-core.js, or `--shell <file>`: a planted copy). The programs
-// are judged under Electron's Node, the runtime the server runs in (async-context.test.mjs runs this file there).
+// in this process through the product's shell (scheduler-core.js, or `--shell <file>`: a planted copy), its jobs
+// drained in one microtask after the deliveries that queued them (decision OD-X3-2, option A); `core-b`, the same
+// under option B (`interleave`: one V8 microtask per job of the core, queued when the core queues it), where the
+// order across tasks must be the JavaScript scheduler's too. The programs are judged under Electron's Node, the
+// runtime the server runs in (async-context.test.mjs runs this file there).
 //
-//   node scripts/scheduler-conformance/async-context.mjs --arm js|core [--shell <file>]
+//   node scripts/scheduler-conformance/async-context.mjs --arm js|core|core-b [--shell <file>]
 // prints one JSON line: { arm, programs: { <name>: [[subject, call, store], ...] } }.
 import { AsyncLocalStorage } from 'node:async_hooks';
 import path from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 
 const PACKAGE_DIR = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '../../packages/orchestration-runtime');
-export const ARMS = Object.freeze(['js', 'core']);
+export const ARMS = Object.freeze(['js', 'core', 'core-b']);
 
 const input = (label, overrides = {}) => ({
   idempotencyKey: `context-${label}`,
@@ -112,6 +115,26 @@ export const PROGRAMS = Object.freeze({
     await scheduler.shutdown();
     return seen;
   },
+  /**
+   * The server's own microtasks among the scheduler's: the caller chains reactions on each member's promise and
+   * queues microtasks of its own while tasks launch, settle and are waited for, so the order across tasks and the
+   * caller is what one queue gives (option B holds it; option A runs the core's whole drain first).
+   */
+  async 'host-jobs-among-the-scheduler-s'(create) {
+    const store = new AsyncLocalStorage();
+    const { scheduler, seen } = instrumented(create, store);
+    const note = (subject, call) => { seen.push([subject, call, store.getStore() ?? null]); };
+    await scheduler.initialize();
+    // Each chain is its own subject (its own order holds under either option); `between` is the caller's.
+    const chain = (label, promise) => promise.then((task) => { note(`caller ${label}`, 'then'); queueMicrotask(() => note(`caller ${label}`, 'microtask')); return task; })
+      .then((task) => { note(`caller ${label}`, 'then then'); return task; });
+    const tasks = await Promise.all(['F', 'G', 'H'].map((label) => chain(label, scheduler.submit(input(label)))));
+    queueMicrotask(() => note('caller', 'between'));
+    await Promise.all(tasks.map((task) => chain(`wait ${task.label}`, scheduler.waitForTask(task.taskId))));
+    await chain('flush', scheduler.flush());
+    await scheduler.shutdown();
+    return seen;
+  },
 });
 
 /** What a call must run in, when the program fixes it: a submission's own store (`<label> inner` inside its port). */
@@ -120,12 +143,12 @@ const FIXED = /^(authorize|authorize after await|authorize after inner|resolveEx
 
 /**
  * The problems of an arm's run against the reference's (`js`): every call the programs fix ran in its submission's
- * own store, and each subject (a submission, the persistence, the logger) saw the same calls, in the same order, in
- * the same stores, as in the reference. The order across subjects is not compared: under the job model the shell
- * runs today (decision OD-X3-2, option A) the server's reactions land after the core's whole drain, a legal
- * schedule other than the JavaScript scheduler's; option B's test holds that order too.
+ * own store, and each subject (a submission, the persistence, the logger, the caller) saw the same calls, in the same
+ * order, in the same stores, as in the reference. With `exact` (option B) the whole order across subjects is
+ * compared too; without it (option A, the shell's job model today, decision OD-X3-2) it is not: the server's
+ * reactions land after the core's whole drain, a legal schedule other than the JavaScript scheduler's.
  */
-export function contextProblems(result, reference) {
+export function contextProblems(result, reference, { exact = false } = {}) {
   const problems = [];
   const bySubject = (seen) => {
     const grouped = new Map();
@@ -149,6 +172,13 @@ export function contextProblems(result, reference) {
         break;
       }
     }
+    if (!exact) continue;
+    const all = reference.programs[name] ?? [];
+    for (let index = 0; index < Math.max(seen.length, all.length); index += 1) {
+      if (JSON.stringify(seen[index]) === JSON.stringify(all[index])) continue;
+      problems.push(`${name}: call ${index} across tasks is ${JSON.stringify(seen[index] ?? null)} where the JavaScript scheduler's is ${JSON.stringify(all[index] ?? null)}`);
+      break;
+    }
   }
   return problems;
 }
@@ -156,10 +186,11 @@ export function contextProblems(result, reference) {
 /** The scheduler factory of an arm (`shell`: the shell module to load for `core`). */
 export async function factoryOf(arm, { shell } = {}) {
   if (arm === 'js') return (await import(pathToFileURL(path.join(PACKAGE_DIR, 'scheduler.js')).href)).createManagedTaskScheduler;
-  if (arm === 'core') {
+  if (arm === 'core' || arm === 'core-b') {
     const href = shell ? pathToFileURL(path.resolve(shell)).href : pathToFileURL(path.join(PACKAGE_DIR, 'scheduler-core.js')).href;
     const { createSchedulerCore } = await import(href);
-    return (options) => createSchedulerCore(options);
+    const interleave = arm === 'core-b';
+    return (options) => createSchedulerCore(options, { interleave });
   }
   throw new Error(`async-context: no arm ${arm} (${ARMS.join(', ')})`);
 }

@@ -34,7 +34,7 @@ const input = (overrides = {}) => ({
  * One script, run against a factory: what each port saw, and what the members answered once every task settled.
  * The clock is fixed: under the job model X3b-1 runs (decision OD-X3-2, option A) the server's reactions land after
  * the core's drain, a legal schedule other than the JavaScript scheduler's, so effects across tasks may interleave
- * differently; each task's own effects and the end state may not.
+ * differently; each task's own effects and the end state may not. Under option B (`interleave`) they may not either.
  */
 async function runScript(create, { tasks = 3 } = {}) {
   const log = [];
@@ -105,6 +105,14 @@ describe('the scheduler on the Rust core', () => {
     const javascript = await runScript(createManagedTaskScheduler);
     const rust = await runScript(createSchedulerCore);
     expect(masked(bySubject(rust.log))).toEqual(masked(bySubject(javascript.log)));
+    expect(masked(rust.answers)).toEqual(masked(javascript.answers));
+    expect(rust.scheduler[Symbol.for('devryan.schedulerCore')].failure()).toBeNull();
+  });
+
+  test('under option B (interleave) answers it with the JavaScript scheduler\'s order of effects across tasks too', async () => {
+    const javascript = await runScript(createManagedTaskScheduler);
+    const rust = await runScript((options) => createSchedulerCore(options, { interleave: true }));
+    expect(masked(rust.log)).toEqual(masked(javascript.log));
     expect(masked(rust.answers)).toEqual(masked(javascript.answers));
     expect(rust.scheduler[Symbol.for('devryan.schedulerCore')].failure()).toBeNull();
   });

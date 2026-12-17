@@ -36,12 +36,18 @@
 //                                                     queues, in a frame holding it, and names it (`ctx`, its id)
 //                                                     on every request made there. The product's shell asks for
 //                                                     it (scheduler-core.js); the replayer's Host does not
+//                                                     interleave (version 7, option B of decision OD-X3-2):
+//                                                     every message of the process carries `qj`, how many jobs
+//                                                     it queued since its last message; the host queues one
+//                                                     microtask of its own for each and sends `step` in it
 //                     release {ids}                   (version 6) functions of the process the host no longer holds
 //                     construct {c, args}             the factory, call 0
 //                     call {c, call, member, args}    a member of construction c's scheduler
 //                     invoke {c, call, fn, args}      a function it handed out (control, callback, timer)
 //                     answer {c, port, outcome, value}  a port's promise settles
 //                     run {}                          its jobs run (one microtask of this thread)
+//                     step {}                         (version 7, interleave) its oldest job runs alone; r: whether
+//                                                     one did
 //                     continue-after {c, call, hops?}  register the host's reaction to call's settlement, right
 //                                                     after the process's own observer (Host.returnedPromise); the
 //                                                     job it queues waits `hops` more jobs of the process, each queued
@@ -94,7 +100,7 @@
 // Version 6 (package X3b) added `eager`, `release`, `d`, `rel` and the
 // host's `release`; the process holds objects and host values by id only while
 // one side holds them.
-// Version 7 (package X3b-2c) added `context` and `ctx`.
+// Version 7 (package X3b-2c) added `context` and `ctx`, `interleave`, `qj` and `step`.
 // Version 2 added the host's `abort`, the tag `G` and the tag `y`; version 3
 // the `hops` of `continue-after` and `continue-now`; version 4 the `y`
 // members of an object; version 5 (package O0i) `continue-now` inside a port

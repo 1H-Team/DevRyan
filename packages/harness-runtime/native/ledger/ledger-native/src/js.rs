@@ -31,6 +31,13 @@
 //!   tick, timer and immediate when it is queued and restored when it runs;
 //!   [`Store::run`] sets one key for what runs inside it, [`snapshot`] and
 //!   [`run_in_frame`] are `AsyncLocalStorage.snapshot()` and its call.
+//! - Two additive hooks let another job queue run this one's microtasks
+//!   among its own (the scheduler core's option B, decision OD-X3-2):
+//!   [`on_queue`] hears every microtask job as it is queued, and
+//!   [`run_next`] runs the oldest one alone. A host that queues one job of
+//!   its own for each job it hears of, and runs `run_next` in it, runs both
+//!   queues in the one order a single FIFO queue gives them. Neither is set
+//!   unless a host asks; the ledger never does.
 //! - Depth: an async function started when the loop thread's stack budget
 //!   is spent returns a promise rejected with a `RangeError` ("Maximum call
 //!   stack size exceeded", JavaScript's catchable failure) instead of
@@ -217,6 +224,8 @@ pub struct Jobs {
     /// Called before each job: the process ends itself here once stdin has
     /// closed.
     halt: Rc<dyn Fn()>,
+    /// Hears how many microtask jobs were just queued ([`on_queue`]).
+    queued: RefCell<Option<QueueHook>>,
     next_promise: Cell<u64>,
     draining: Cell<bool>,
     /// How many checkpoints have ended: everything a unit of work runs, its
@@ -234,6 +243,7 @@ impl Jobs {
             hook: RefCell::new(None),
             frame: RefCell::new(Frame::default()),
             halt,
+            queued: RefCell::new(None),
             next_promise: Cell::new(0),
             draining: Cell::new(false),
             epoch: Cell::new(0),
@@ -314,7 +324,42 @@ impl Jobs {
     pub fn idle(&self) -> bool {
         self.micro.borrow().is_empty() && self.ticks.borrow().is_empty()
     }
+
+    /// Tells the [`on_queue`] hook that `count` microtask jobs were just
+    /// queued, in queue order.
+    fn note_queued(&self, count: usize) {
+        if count == 0 {
+            return;
+        }
+        let hook = self.queued.borrow().clone();
+        if let Some(hook) = hook {
+            hook(count);
+        }
+    }
+
+    /// See [`run_next`].
+    fn run_next(&self) -> bool {
+        if self.draining.replace(true) {
+            return false;
+        }
+        let next = self.micro.borrow_mut().pop_front();
+        let ran = match next {
+            Some((frame, job)) => {
+                self.run(frame, job);
+                true
+            }
+            None => false,
+        };
+        if self.idle() && self.rejection_to_warn.replace(false) {
+            self.process_rejections();
+        }
+        self.draining.set(false);
+        ran
+    }
 }
+
+/// What [`on_queue`] calls: how many microtask jobs were just queued.
+pub type QueueHook = Rc<dyn Fn(usize)>;
 
 type ErrorMaker = Rc<dyn Fn(&str, &str) -> Rc<dyn Any>>;
 type Outcomes<T, E> = Rc<RefCell<Vec<Option<Result<T, E>>>>>;
@@ -454,6 +499,24 @@ pub fn queue_microtask(job: impl FnOnce() + 'static) {
     jobs.micro
         .borrow_mut()
         .push_back((frame, Job::Call(Box::new(job))));
+    jobs.note_queued(1);
+}
+
+/// The first hook of option B: `hook` hears, as they are queued, how many
+/// microtask jobs were queued (a promise's reactions, an await, a
+/// `queueMicrotask`), in queue order; `None` takes it off. Ticks are not
+/// counted: they still run at a [`checkpoint`].
+pub fn on_queue(hook: Option<QueueHook>) {
+    *jobs().queued.borrow_mut() = hook;
+}
+
+/// The second hook of option B: runs the oldest queued microtask job alone
+/// and returns whether there was one. Once it leaves both queues empty, the
+/// rejections nothing handled are reported, as a checkpoint reports them
+/// when its queues are empty. Inside a job it runs nothing (as a checkpoint
+/// does nothing there) and returns false.
+pub fn run_next() -> bool {
+    jobs().run_next()
 }
 
 /// `process.nextTick(job)`.
@@ -799,6 +862,7 @@ impl<T: Clone + 'static, E: Clone + 'static> Promise<T, E> {
     fn queue_reactions(reactions: Reactions<T, E>, outcome: Result<T, E>) {
         let jobs = jobs();
         let mut micro = jobs.micro.borrow_mut();
+        let before = micro.len();
         match reactions {
             Reactions::None => {}
             Reactions::One((frame, reaction)) => micro.push_back((frame, reaction.job(outcome))),
@@ -815,6 +879,9 @@ impl<T: Clone + 'static, E: Clone + 'static> Promise<T, E> {
                 }
             }
         }
+        let queued = micro.len() - before;
+        drop(micro);
+        jobs.note_queued(queued);
     }
 
     /// PerformPromiseThen without a derived promise: `reaction` runs in a
@@ -849,6 +916,7 @@ impl<T: Clone + 'static, E: Clone + 'static> Promise<T, E> {
             jobs.micro
                 .borrow_mut()
                 .push_back((frame, reaction.job(outcome)));
+            jobs.note_queued(1);
         }
     }
 
@@ -1280,6 +1348,7 @@ impl<T: Clone + 'static, E: Clone + 'static> Future for AwaitValue<T, E> {
             jobs.micro
                 .borrow_mut()
                 .push_back((frame, Job::Resume(task)));
+            jobs.note_queued(1);
             return Poll::Pending;
         }
         // `Unpin`: the value is moved out of the future.
@@ -1498,6 +1567,58 @@ mod tests {
         assert_eq!(live_tasks(), 100_000);
         drop((head, settle, waiting));
         assert_eq!(live_tasks(), 0);
+    }
+
+    /// Option B's hooks: every microtask job is heard as it is queued, in
+    /// queue order (a reaction to a settled promise, an await of a value,
+    /// `queueMicrotask`, a settlement's reactions), and `run_next` runs only
+    /// the oldest; a host queue that mirrors each one runs both in one order.
+    #[test]
+    fn option_b_hears_each_job_as_it_is_queued_and_runs_the_oldest_alone() {
+        let (event_loop, _) = test_loop();
+        let heard = Rc::new(Cell::new(0usize));
+        let counter = heard.clone();
+        on_queue(Some(Rc::new(move |count| {
+            counter.set(counter.get() + count)
+        })));
+        let order = Rc::new(RefCell::new(Vec::new()));
+        let (head, settle) = Promise::<u32, W>::with_resolvers();
+        for name in ["first", "second"] {
+            let order = order.clone();
+            let _ = head.then_ok(move |value| {
+                order.borrow_mut().push(format!("{name} {value}"));
+                Ok(Resolution::Value(()))
+            });
+        }
+        assert_eq!(
+            heard.get(),
+            0,
+            "reactions to a pending promise queue nothing"
+        );
+        let early = order.clone();
+        queue_microtask(move || early.borrow_mut().push("queued".to_string()));
+        assert_eq!(heard.get(), 1);
+        settle.fulfill(7);
+        assert_eq!(heard.get(), 3, "both reactions, as the promise settles");
+        let task = order.clone();
+        let _ = async_fn::<(), W>(async move {
+            await_value::<u32, W>(1).await?;
+            task.borrow_mut().push("resumed".to_string());
+            Ok(Resolution::Value(()))
+        });
+        assert_eq!(heard.get(), 4, "the await of a value");
+        assert!(run_next());
+        assert_eq!(*order.borrow(), ["queued"], "the oldest job alone");
+        assert!(run_next() && run_next() && run_next());
+        assert_eq!(
+            *order.borrow(),
+            ["queued", "first 7", "second 7", "resumed"]
+        );
+        assert!(!run_next(), "nothing left");
+        on_queue(None);
+        queue_microtask(|| {});
+        assert_eq!(heard.get(), 4, "taken off");
+        event_loop.checkpoint();
     }
 
     /// The same chain settled: one job per link, iteratively.
