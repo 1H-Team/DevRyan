@@ -14,7 +14,8 @@
 //! `shutdown`, `_destroy` → `closeSocketHandle`). `pipeline` into a child's
 //! stdin is [`pipeline`].
 //!
-//! The handle, by threads (the design's section 3.3):
+//! The handle, by threads (the design's section 3.3; each helper thread's
+//! body runs on a pooled thread, [`helper_thread`]):
 //! - **Reads:** one reader thread per readable socket, a blocking `read(2)`
 //!   of up to 64 KiB at a time into one buffer of its own, each result
 //!   copied out at its exact length and delivered as a unit of its own on
@@ -79,29 +80,110 @@ pub fn live_threads() -> usize {
 
 /// Starts a helper thread counted by [`live_threads`]; a panic in it is
 /// carried to the loop by `post_panic` (so no source is left open).
+///
+/// The body runs on a thread of a pool that grows as needed: a body never
+/// waits for a thread (one that finds no idle thread gets a new one, as
+/// before), and a thread that finished its body waits up to
+/// [`HELPER_IDLE`] for the next one before it exits, so a run of short
+/// child processes (one Git command after another) does not create three
+/// threads for each. Which thread runs a body changes nothing a body or
+/// the loop sees: the count, the bodies and their posts are the same.
 pub(crate) fn helper_thread(
     name: &str,
     body: impl FnOnce() + Send + 'static,
     post_panic: impl FnOnce(String) + Send + 'static,
 ) {
     LIVE_THREADS.fetch_add(1, Ordering::SeqCst);
+    let job: HelperJob = Box::new(move || {
+        let outcome = std::panic::catch_unwind(std::panic::AssertUnwindSafe(body));
+        if let Err(panic) = outcome {
+            let message = panic
+                .downcast_ref::<&str>()
+                .map(|text| (*text).to_owned())
+                .or_else(|| panic.downcast_ref::<String>().cloned())
+                .unwrap_or_else(|| String::from("a panic without a message"));
+            post_panic(message);
+        }
+        LIVE_THREADS.fetch_sub(1, Ordering::SeqCst);
+    });
+    let pool = HELPERS.get_or_init(HelperPool::default);
+    let job = {
+        let mut state = pool
+            .state
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        if state.idle > state.jobs.len() {
+            state.jobs.push_back(job);
+            pool.ready.notify_one();
+            return;
+        }
+        job
+    };
     let started = std::thread::Builder::new()
         .name(name.to_owned())
-        .spawn(move || {
-            let outcome = std::panic::catch_unwind(std::panic::AssertUnwindSafe(body));
-            if let Err(panic) = outcome {
-                let message = panic
-                    .downcast_ref::<&str>()
-                    .map(|text| (*text).to_owned())
-                    .or_else(|| panic.downcast_ref::<String>().cloned())
-                    .unwrap_or_else(|| String::from("a panic without a message"));
-                post_panic(message);
-            }
-            LIVE_THREADS.fetch_sub(1, Ordering::SeqCst);
-        });
+        .spawn(move || helper_worker(job));
     if started.is_err() {
         LIVE_THREADS.fetch_sub(1, Ordering::SeqCst);
         panic!("a child process's helper thread could not be started");
+    }
+}
+
+/// A helper thread's body, boxed for the pool.
+type HelperJob = Box<dyn FnOnce() + Send + 'static>;
+
+/// How long an idle helper thread waits for another body before it exits.
+const HELPER_IDLE: std::time::Duration = std::time::Duration::from_secs(5);
+
+/// The idle helper threads and the bodies handed to them.
+#[derive(Default)]
+struct HelperPool {
+    state: Mutex<HelperState>,
+    ready: Condvar,
+}
+
+#[derive(Default)]
+struct HelperState {
+    /// Bodies given to an idle thread and not yet taken.
+    jobs: VecDeque<HelperJob>,
+    /// Threads waiting for a body.
+    idle: usize,
+}
+
+static HELPERS: std::sync::OnceLock<HelperPool> = std::sync::OnceLock::new();
+
+/// A helper thread: its first body, then each body given to it while idle,
+/// until it has waited [`HELPER_IDLE`] for none.
+fn helper_worker(first: HelperJob) {
+    first();
+    let pool = HELPERS.get_or_init(HelperPool::default);
+    let mut state = pool
+        .state
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner);
+    loop {
+        state.idle += 1;
+        let deadline = std::time::Instant::now() + HELPER_IDLE;
+        while state.jobs.is_empty() {
+            let now = std::time::Instant::now();
+            if now >= deadline {
+                break;
+            }
+            state = pool
+                .ready
+                .wait_timeout(state, deadline - now)
+                .unwrap_or_else(std::sync::PoisonError::into_inner)
+                .0;
+        }
+        state.idle -= 1;
+        let Some(job) = state.jobs.pop_front() else {
+            return;
+        };
+        drop(state);
+        job();
+        state = pool
+            .state
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
     }
 }
 
@@ -1391,9 +1473,89 @@ impl PipeWatch {
 
 #[cfg(test)]
 mod tests {
-    use std::sync::{Arc, Mutex};
+    use std::sync::{Arc, Condvar, Mutex};
 
     use super::*;
+
+    /// Helper bodies run on pooled threads: a body that blocks never holds
+    /// up another (the pool grows), a panic is posted, every body is
+    /// counted while it runs, and a run of short bodies reuses idle threads.
+    #[test]
+    fn helper_bodies_never_wait_for_a_thread_and_reuse_idle_ones() {
+        let timeout = std::time::Duration::from_secs(10);
+        let (sent, received) = std::sync::mpsc::channel::<String>();
+        let gate = Arc::new((Mutex::new(false), Condvar::new()));
+        {
+            let (gate, sent) = (gate.clone(), sent.clone());
+            helper_thread(
+                "test-blocked",
+                move || {
+                    let (lock, ready) = &*gate;
+                    let mut open = lock.lock().expect("gate");
+                    while !*open {
+                        open = ready.wait(open).expect("gate");
+                    }
+                    sent.send(String::from("blocked")).expect("send");
+                },
+                |_| {},
+            );
+        }
+        {
+            let sent = sent.clone();
+            helper_thread(
+                "test-free",
+                move || sent.send(String::from("free")).expect("send"),
+                |_| {},
+            );
+        }
+        assert_eq!(
+            received.recv_timeout(timeout).expect("the free body ran"),
+            "free"
+        );
+        {
+            let (lock, ready) = &*gate;
+            *lock.lock().expect("gate") = true;
+            ready.notify_all();
+        }
+        assert_eq!(
+            received
+                .recv_timeout(timeout)
+                .expect("the blocked body ran"),
+            "blocked"
+        );
+        {
+            let sent = sent.clone();
+            helper_thread(
+                "test-panic",
+                || panic!("helper body panicked"),
+                move |message| sent.send(message).expect("send"),
+            );
+        }
+        assert_eq!(
+            received
+                .recv_timeout(timeout)
+                .expect("the panic was posted"),
+            "helper body panicked"
+        );
+        let mut threads = std::collections::HashSet::new();
+        for _ in 0..20 {
+            let sent = sent.clone();
+            helper_thread(
+                "test-short",
+                move || {
+                    sent.send(format!("{:?}", std::thread::current().id()))
+                        .expect("send")
+                },
+                |_| {},
+            );
+            threads.insert(received.recv_timeout(timeout).expect("the short body ran"));
+            std::thread::sleep(std::time::Duration::from_millis(5));
+        }
+        assert!(
+            threads.len() < 20,
+            "every short body had a thread of its own"
+        );
+    }
 
     /// A stdin whose child is gone (its socket ready, the peer closed):
     /// the exit waiter lets the writer's next attempt post first, so a
