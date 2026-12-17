@@ -631,6 +631,11 @@ impl EventLoop {
         let id = self.next_blocking.get() + 1;
         self.next_blocking.set(id);
         let frame = js::current_frame();
+        // A metadata call with no other pool work outstanding: nothing it
+        // could overtake, so the loop thread makes the call itself and
+        // queues its result like a pool thread would (a unit of its own,
+        // never this checkpoint), without two thread hops.
+        let inline = INLINE_WHEN_IDLE.with(Cell::get) && self.blocking.borrow().is_empty();
         self.blocking.borrow_mut().insert(
             id,
             Box::new(move |result| {
@@ -638,6 +643,10 @@ impl EventLoop {
                 js::with_frame(frame, move || deliver(value));
             }),
         );
+        if inline {
+            self.inbox.post(Unit::Done(id, guarded(work)));
+            return;
+        }
         let inbox = self.inbox.clone();
         self.pool
             .borrow_mut()
@@ -922,6 +931,26 @@ pub fn blocking<T: Clone + Send + 'static, E: Clone + 'static>(
     current().blocking(work)
 }
 
+thread_local! {
+    /// Set by [`inline_when_idle`] while a metadata call is submitted.
+    static INLINE_WHEN_IDLE: Cell<bool> = const { Cell::new(false) };
+}
+
+/// Starts `start`'s pool work (one short metadata system call, such as
+/// `lstat`) on the loop thread itself when no other pool work is
+/// outstanding (submitted and not yet delivered). Its result is still
+/// queued and delivered in a unit of its own, in submission order: with
+/// nothing outstanding there is no other completion it could pass, so
+/// which unit settles what, and in what order, is unchanged; only the two
+/// thread hops (to a pool thread and back) are saved. With work
+/// outstanding it goes to the pool as before.
+pub fn inline_when_idle<R>(start: impl FnOnce() -> R) -> R {
+    let before = INLINE_WHEN_IDLE.with(|flag| flag.replace(true));
+    let result = start();
+    INLINE_WHEN_IDLE.with(|flag| flag.set(before));
+    result
+}
+
 /// Runs `work` on the four-thread pool; `deliver` gets its result in a unit
 /// of its own on this loop (never in the checkpoint that submitted it), in
 /// the frame current at the submission. `work` runs on another thread and
@@ -1179,6 +1208,52 @@ mod tests {
             event_loop.poll_phase(Some(1_000), &mut input);
         }
         assert_eq!(*log.borrow(), ["got 42"].map(String::from));
+    }
+
+    #[test]
+    fn an_idle_metadata_call_runs_on_the_loop_thread_and_still_settles_in_a_later_unit_in_order() {
+        let (event_loop, _) = test_loop();
+        let (log, push) = logger();
+        let here = std::thread::current().id();
+        // Nothing outstanding: made on this thread, delivered as a unit.
+        let first_push = push.clone();
+        inline_when_idle(|| {
+            submit(
+                move || std::thread::current().id(),
+                move |thread| first_push(&format!("first on loop thread {}", thread == here)),
+            );
+        });
+        assert!(
+            log.borrow().is_empty(),
+            "never settled in the checkpoint that started it"
+        );
+        // The first is outstanding until delivered: the next goes to the pool.
+        let second_push = push.clone();
+        inline_when_idle(|| {
+            submit(
+                move || std::thread::current().id(),
+                move |thread| second_push(&format!("second on loop thread {}", thread == here)),
+            );
+        });
+        assert!(log.borrow().is_empty());
+        let mut input = |_: Input| {};
+        while log.borrow().len() < 2 {
+            event_loop.poll_phase(Some(1_000), &mut input);
+        }
+        assert_eq!(
+            *log.borrow(),
+            ["first on loop thread true", "second on loop thread false"].map(String::from)
+        );
+        // Without the hint, work always goes to the pool.
+        let third_push = push.clone();
+        submit(
+            move || std::thread::current().id(),
+            move |thread| third_push(&format!("third on loop thread {}", thread == here)),
+        );
+        while log.borrow().len() < 3 {
+            event_loop.poll_phase(Some(1_000), &mut input);
+        }
+        assert_eq!(log.borrow()[2], "third on loop thread false");
     }
 
     #[test]
