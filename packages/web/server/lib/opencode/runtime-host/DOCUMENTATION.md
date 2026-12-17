@@ -779,9 +779,17 @@ the lightweight retry-decorator tests do not substitute for that graph.
 
 The private `native.stream-continuation` owner binds the exact controller,
 configuration, permit, cancellation generation, physical attempt, original
-objective and canonical failed predecessor. The pinned OpenCode 2.2.6
-Synthetic event supplies its committed event ID, sequence, derived user ID and
-payload fingerprint. The durable pending reservation becomes consumed before
+objective and canonical failed predecessor. The Synthetic event ("The previous
+response was interrupted. Continue from where you left off without repeating
+completed content.") supplies its committed event ID, sequence, derived user ID
+and payload fingerprint. OpenCode 2.2.6 published that Synthetic itself; 2.6
+retries a started stream with a fresh assistant and publishes none, so the
+continuation publishes the same Synthetic once, through the bus wrapper
+(`PublishingBus`, provided only to `primaryStepOverride`'s publication callback),
+when core publishes `session.retry.scheduled` for the reserved failed assistant.
+That event follows the failed step's settlement and precedes core's history
+reload, so the successor request carries the instruction exactly as before. A
+schedule naming another assistant, or no bus, fences the continuation. The durable pending reservation becomes consumed before
 successor preparation/send; Step adoption consumes its proof once. There are
 at most two continuations per original objective. Plain Retry reserves nothing,
 and a third Continue is refused before a physical request. New human input,
@@ -797,8 +805,9 @@ pending reservation, while uncertain failures retain the fence and enter
 `needs_attention` with `provider_stream_interrupted`.
 
 The transport wrapper mirrors the pinned publisher's per-physical-request
-provider-error fence. After `provider-error` or a `step-finish` with
-`content-filter`, later text, reasoning and tool start events cannot mark that
+provider-error fence. After `provider-error` or the terminal `finish` event
+with `content-filter` (2.2.6: `step-finish`; 2.6's publisher settles a step
+only on `finish`), later text, reasoning and tool start events cannot mark that
 attempt as output-started. Source and compiled graph traces feed all five
 setter events through the actual native publisher after each refusal; ordinary
 pre-output Retry and the two-continuation capacity gate retain their own traces.
@@ -938,6 +947,31 @@ them. The legacy 1.05M/256k context pin (`normalizeOpenAIModels` with
 `pinContext`) remains for the v1 plugin only; `DEVRYAN_CODEX_CONTEXT_PIN=1`
 restores it on the native path. Under native ceiling math that pin compacted at
 234.6k, not the intended 256k, and it overrode the plan's input cap.
+
+OpenCode 2.6 saves every OAuth refresh (Integration resolution, MCP OAuth, identity,
+provider plugins) through `Credential.refresh`, which writes with core's own
+update, past every decorator; 2.2.6 saved through `Credential.update`.
+`refreshThroughUpdate` (`credential-mutation-contract.ts`) keeps core's
+per-credential lock and stale check and saves the refreshed value once through the
+outermost decorated update (the provider decorator in the composed chain; OpenAI's
+when it stands alone); core then finds the row changed, returns the stored value
+and logs `credential refresh discarded` instead of writing again. A refused update
+fails the refresh with nothing saved. Test: `credential-refresh-through-update.test.ts`.
+
+### Decorators in OpenCode 2.6's global host
+
+2.6 builds the global host from every global node the graph reaches
+(`LayerNode.tagged`), and each location graph (plugin contexts, Integration,
+Command) borrows global services from that host by key (`compileChild`). A
+replacement that lists its own undecorated copy (`X.node.mapLayer(layer => layer)`)
+as a dependency therefore exposes that copy as a second root, which is built later
+and shadows the decorator in the host context. Session is decorated in place
+(`Session.node.mapLayer`, Bus read from the node's own dependencies), and the
+Credential copy decorates in place while the outer node only seeds setup
+credentials through the original store. Without this, every configured slash
+command was refused (`native_permit_operation_mismatch`: the plugin context's
+`session.prompt` skipped the derived prompt) and plugin and location Session and
+Credential calls skipped their gates. Test: `global-decorator-host-context.test.ts`.
 
 Provider credential resolution reads its selected snapshot inside the serialized
 mutation queue. Concurrent requests may advance only through a refresh committed

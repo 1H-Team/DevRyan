@@ -70,6 +70,20 @@ package lanes.
   `Transport` reason); a connection failure is `Network`.
 - Protocols and framing have no public subpath; QA scripts import the installed modules by
   path, like the host's `options.js`.
+- A stream that fails after output is retried with a fresh assistant and no Synthetic
+  (2.2.6 published "The previous response was interrupted..."). The stream continuation
+  publishes that Synthetic itself on `session.retry.scheduled` for the reserved assistant, so
+  the continuation and its owner keep 2.2.6's behaviour; a step settles, and the
+  content-filter fence closes, on the terminal `finish` event (2.2.6: `step-finish`).
+- The global host is built from every global node the graph reaches (`LayerNode.tagged`)
+  and location graphs borrow from it (`compileChild`). A decorator of a global node must
+  not list its own undecorated copy as a dependency: the copy becomes a later root and
+  shadows the decorator for every location consumer. Session and Credential decorate in
+  place (`global-decorator-host-context.test.ts`); before that, every configured slash
+  command was refused at `inbox.reconcile`.
+- OAuth refreshes save through `Credential.refresh`, whose write is core's own update.
+  `refreshThroughUpdate` saves the value once through the outermost decorated update, as
+  2.2.6's `Credential.update` did (`credential-refresh-through-update.test.ts`).
 
 ## Seams in 2.2.5 → 2.2.6
 
