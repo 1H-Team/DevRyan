@@ -40,6 +40,11 @@
 //! its last message (the job layer's `on_queue`), so the host queues one job
 //! of its own for each at that point of its own queue, and runs this side's
 //! oldest job in it (`step`, the job layer's `run_next`).
+//! A settlement crosses with no job of its own there (X3b-2d): a member's
+//! promise settles the host's in the same instant (a `Promise::watch`; one
+//! settled when the call returns crosses settled, `settled` beside
+//! `promise`), and the host's answer to a port runs the awaiters here in the
+//! host's own reaction job (the job layer's `settle_in_place`).
 
 use std::cell::{Cell, RefCell};
 use std::collections::{HashMap, HashSet};
@@ -157,6 +162,11 @@ pub fn set_interleave(on: bool) {
     } else {
         devryan_js_layer::jobs::on_queue(None);
     }
+}
+
+/// Whether the host runs this side's jobs among its own (option B, `interleave`).
+pub fn interleaved() -> bool {
+    INTERLEAVE.with(Cell::get)
 }
 
 /// Runs `run` (one delivery) in the async context the delivery carries (`ctx`, version 7): what it runs and every

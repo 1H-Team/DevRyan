@@ -613,7 +613,12 @@ export function createSchedulerCore(options = {}, { compiled = undefined, onFail
   /** A call's result: its value, what it threw, or a promise the core settles (`settle`). */
   function outcome(call, result) {
     if ('throw' in result) throw decode(result.throw);
-    if (result.promise === true) return new Promise((resolve, reject) => { pending.set(call, { resolve, reject }); });
+    if (result.promise === true) {
+      // Option B: a promise the core settled before the call returned crosses settled (`settled`, its outcome).
+      if (result.settled === 'resolve') return Promise.resolve(decode(result.value));
+      if (result.settled === 'reject') return Promise.reject(decode(result.value));
+      return new Promise((resolve, reject) => { pending.set(call, { resolve, reject }); });
+    }
     return decode(result.return);
   }
 

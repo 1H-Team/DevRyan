@@ -1882,7 +1882,11 @@ sources) is excluded from packaging (above).
     package X3b-2c): `on_queue` hears every microtask job as it is queued,
     and `run_next` runs the oldest one alone (inside a job it runs
     nothing; once both queues are empty it reports the rejections nothing
-    handled, as a checkpoint does). Ticks still run only at a checkpoint.
+    handled, as a checkpoint does). Two more (X3b-2d) carry a settlement
+    across with no job of its own: `Promise::watch` runs at the
+    settlement, in its place among the promise's reactions, and
+    `settle_in_place` runs, in the host's job that settles a promise, the
+    reactions that settlement queues (what they queue is heard as usual). Ticks still run only at a checkpoint.
   - *Unhandled rejections.* As the worker: reported, not fatal. A rejection
     nothing handled by the end of a checkpoint's ticks and microtasks is
     reported (`observe onDiagnostic {phase: 'ledger_worker', state:

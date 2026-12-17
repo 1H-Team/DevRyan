@@ -37,7 +37,13 @@
 //!   [`run_next`] runs the oldest one alone. A host that queues one job of
 //!   its own for each job it hears of, and runs `run_next` in it, runs both
 //!   queues in the one order a single FIFO queue gives them. Neither is set
-//!   unless a host asks; the ledger never does.
+//!   unless a host asks; the ledger never does. Two more carry a settlement
+//!   across to the other queue with no job of their own (X3b-2d): a
+//!   [`Promise::watch`] hears its promise settle at that moment, in its
+//!   place among the promise's reactions (those before it queued and heard
+//!   first), and [`settle_in_place`] runs, in the
+//!   host's job that settles a promise, the reactions the settlement queues.
+//!   The ledger uses neither.
 //! - Depth: an async function started when the loop thread's stack budget
 //!   is spent returns a promise rejected with a `RangeError` ("Maximum call
 //!   stack size exceeded", JavaScript's catchable failure) instead of
@@ -175,6 +181,33 @@ trait Runnable {
 /// A promise reaction: given the outcome, the job that runs it.
 trait Reaction<T, E> {
     fn job(self: Rc<Self>, outcome: Result<T, E>) -> Job;
+    /// A watch ([`Promise::watch`]): it runs when the promise settles, not
+    /// as a job.
+    fn immediate(&self) -> bool {
+        false
+    }
+}
+
+/// A watch: a reaction that runs at the settlement itself ([`Promise::watch`]).
+struct Watch<F, T, E>(Closure<F, T, E>);
+
+impl<F: FnOnce(Result<T, E>) + 'static, T: 'static, E: 'static> Reaction<T, E> for Watch<F, T, E> {
+    fn job(self: Rc<Self>, outcome: Result<T, E>) -> Job {
+        self.0.outcome.set(Some(outcome));
+        Job::React(self)
+    }
+
+    fn immediate(&self) -> bool {
+        true
+    }
+}
+
+impl<F: FnOnce(Result<T, E>) + 'static, T: 'static, E: 'static> Runnable for Watch<F, T, E> {
+    fn run(self: Rc<Self>) {
+        let call = self.0.call.take().expect("a watch runs once");
+        let outcome = self.0.outcome.take().expect("a watch runs settled");
+        call(outcome);
+    }
 }
 
 /// A reaction made of a closure (PerformPromiseThen's handlers).
@@ -335,6 +368,27 @@ impl Jobs {
         if let Some(hook) = hook {
             hook(count);
         }
+    }
+
+    /// See [`settle_in_place`].
+    fn settle_in_place(&self, settle: impl FnOnce()) {
+        if self.draining.get() {
+            settle();
+            return;
+        }
+        let before = self.micro.borrow().len();
+        let hook = self.queued.borrow_mut().take();
+        settle();
+        *self.queued.borrow_mut() = hook;
+        let settled: Vec<(Frame, Job)> = self.micro.borrow_mut().drain(before..).collect();
+        self.draining.set(true);
+        for (frame, job) in settled {
+            self.run(frame, job);
+        }
+        if self.idle() && self.rejection_to_warn.replace(false) {
+            self.process_rejections();
+        }
+        self.draining.set(false);
     }
 
     /// See [`run_next`].
@@ -517,6 +571,17 @@ pub fn on_queue(hook: Option<QueueHook>) {
 /// does nothing there) and returns false.
 pub fn run_next() -> bool {
     jobs().run_next()
+}
+
+/// The third hook of option B (X3b-2d): `settle` settles a promise from a
+/// host's job that is itself the reaction the settlement answers (the host's
+/// reaction to its own promise), and the reactions that settlement queues
+/// here run now, in that job, oldest first, unheard by [`on_queue`]: as
+/// V8 runs an `await` of the host's promise in the job of its reaction, with
+/// no job between. What they queue is heard as usual. Inside a job it only
+/// settles (the reactions stay queued and heard).
+pub fn settle_in_place(settle: impl FnOnce()) {
+    jobs().settle_in_place(settle);
 }
 
 /// `process.nextTick(job)`.
@@ -858,14 +923,27 @@ impl<T: Clone + 'static, E: Clone + 'static> Promise<T, E> {
     }
 
     /// Queues each reaction's job with its own copy of the outcome; the
-    /// last one takes the outcome itself.
+    /// last one takes the outcome itself. A watch ([`Promise::watch`]) runs
+    /// in its place among them: the jobs queued before it are heard first.
     fn queue_reactions(reactions: Reactions<T, E>, outcome: Result<T, E>) {
         let jobs = jobs();
-        let mut micro = jobs.micro.borrow_mut();
-        let before = micro.len();
+        let mut queued = 0;
+        let mut queue = |frame: Frame, reaction: Rc<dyn Reaction<T, E>>, outcome: Result<T, E>| {
+            let immediate = reaction.immediate();
+            let job = reaction.job(outcome);
+            if !immediate {
+                jobs.micro.borrow_mut().push_back((frame, job));
+                queued += 1;
+                return;
+            }
+            jobs.note_queued(std::mem::take(&mut queued));
+            if let Job::React(watch) = job {
+                watch.run();
+            }
+        };
         match reactions {
             Reactions::None => {}
-            Reactions::One((frame, reaction)) => micro.push_back((frame, reaction.job(outcome))),
+            Reactions::One((frame, reaction)) => queue(frame, reaction, outcome),
             Reactions::Many(all) => {
                 let mut outcome = Some(outcome);
                 let last = all.len().saturating_sub(1);
@@ -875,12 +953,10 @@ impl<T: Clone + 'static, E: Clone + 'static> Promise<T, E> {
                     } else {
                         outcome.clone().expect("the outcome")
                     };
-                    micro.push_back((frame, reaction.job(outcome)));
+                    queue(frame, reaction, outcome);
                 }
             }
         }
-        let queued = micro.len() - before;
-        drop(micro);
         jobs.note_queued(queued);
     }
 
@@ -913,11 +989,32 @@ impl<T: Clone + 'static, E: Clone + 'static> Promise<T, E> {
                 .retain(|pending| pending.id != id);
         }
         if let Some((frame, outcome, reaction)) = settled {
+            if reaction.immediate() {
+                if let Job::React(watch) = reaction.job(outcome) {
+                    watch.run();
+                }
+                return;
+            }
             jobs.micro
                 .borrow_mut()
                 .push_back((frame, reaction.job(outcome)));
             jobs.note_queued(1);
         }
+    }
+
+    /// Hears the promise settle (X3b-2d, option B): `watch` runs at the
+    /// settlement itself, in its place among the promise's reactions (the
+    /// jobs of those registered before it queued and heard, [`on_queue`],
+    /// those after it not yet), or at once when it has settled; never as a
+    /// job. Like
+    /// a reaction it handles a rejection. It is how a host promise that
+    /// stands for this one settles in the same instant, so the host's own
+    /// reactions to it are queued where V8 would queue them.
+    pub fn watch(&self, watch: impl FnOnce(Result<T, E>) + 'static) {
+        self.react_with(Rc::new(Watch(Closure {
+            call: Cell::new(Some(watch)),
+            outcome: Cell::new(None),
+        })));
     }
 
     /// `promise.then(onFulfilled, onRejected)`.
@@ -1618,6 +1715,88 @@ mod tests {
         on_queue(None);
         queue_microtask(|| {});
         assert_eq!(heard.get(), 4, "taken off");
+        event_loop.checkpoint();
+    }
+
+    /// X3b-2d: a watch runs at the settlement in its place among the
+    /// promise's reactions (the jobs before it heard first, those after it
+    /// not yet), at once on a settled promise, and never as a job; and
+    /// `settle_in_place` runs the reactions a settlement queues in the
+    /// caller's job, unheard, while what they queue is heard.
+    #[test]
+    fn a_watch_runs_in_its_place_and_settle_in_place_runs_the_awaiters_now() {
+        let (event_loop, _) = test_loop();
+        let heard = Rc::new(Cell::new(0usize));
+        let counter = heard.clone();
+        on_queue(Some(Rc::new(move |count| {
+            counter.set(counter.get() + count)
+        })));
+        let order = Rc::new(RefCell::new(Vec::new()));
+        let (head, settle) = Promise::<u32, W>::with_resolvers();
+        let before = order.clone();
+        let _ = head.then_ok(move |value| {
+            before.borrow_mut().push(format!("before {value}"));
+            Ok(Resolution::Value(()))
+        });
+        let (watched, seen) = (order.clone(), heard.clone());
+        head.watch(move |outcome| {
+            let heard_then = seen.get();
+            watched
+                .borrow_mut()
+                .push(format!("watch {:?} heard {heard_then}", outcome.ok()));
+        });
+        let after = order.clone();
+        let _ = head.then_ok(move |value| {
+            after.borrow_mut().push(format!("after {value}"));
+            Ok(Resolution::Value(()))
+        });
+        settle.fulfill(3);
+        assert_eq!(
+            *order.borrow(),
+            ["watch Some(3) heard 1"],
+            "in its place, not a job"
+        );
+        assert_eq!(heard.get(), 2);
+        let late = order.clone();
+        head.watch(move |_| late.borrow_mut().push("late watch".to_string()));
+        assert_eq!(
+            heard.get(),
+            2,
+            "a watch of a settled promise runs at once, queuing nothing"
+        );
+        assert!(run_next() && run_next() && !run_next());
+        assert_eq!(
+            *order.borrow(),
+            ["watch Some(3) heard 1", "late watch", "before 3", "after 3"]
+        );
+
+        order.borrow_mut().clear();
+        let (port, answer) = Promise::<u32, W>::with_resolvers();
+        let awaiter = order.clone();
+        let _ = async_fn::<(), W>(async move {
+            let value = port.await?;
+            awaiter.borrow_mut().push(format!("resumed {value}"));
+            queue_microtask({
+                let next = awaiter.clone();
+                move || next.borrow_mut().push("queued by the awaiter".to_string())
+            });
+            Ok(Resolution::Value(()))
+        });
+        let heard_before = heard.get();
+        settle_in_place(move || answer.fulfill(9));
+        assert_eq!(
+            *order.borrow(),
+            ["resumed 9"],
+            "the awaiter ran in the caller's job"
+        );
+        assert_eq!(
+            heard.get(),
+            heard_before + 1,
+            "only what the awaiter queued is heard"
+        );
+        assert!(run_next() && !run_next());
+        assert_eq!(*order.borrow(), ["resumed 9", "queued by the awaiter"]);
+        on_queue(None);
         event_loop.checkpoint();
     }
 

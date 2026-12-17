@@ -250,6 +250,40 @@ fn outcome(c: i64, call: i64, result: Result<V, V>) -> Value {
         return obj(vec![("return", obj(vec![("$", Value::string("s"))]))]);
     }
     match result {
+        Ok(V::Promise(promise)) if wire::interleaved() => {
+            // Option B: the host's promise settles in the instant this one does (a watch, no observer job), so the
+            // caller's reactions are queued where V8 queues them for the JavaScript scheduler's promise. Settled
+            // already, it crosses settled.
+            let now: Rc<RefCell<Option<Result<V, V>>>> = Rc::new(RefCell::new(None));
+            let early = now.clone();
+            let crossed = Rc::new(std::cell::Cell::new(false));
+            let returned = crossed.clone();
+            promise.watch(move |outcome| {
+                if !returned.get() {
+                    *early.borrow_mut() = Some(outcome);
+                    return;
+                }
+                match outcome {
+                    Ok(value) => host::settled(c, call, false, &value),
+                    Err(reason) => host::settled(c, call, true, &reason),
+                }
+            });
+            crossed.set(true);
+            let settled = now.borrow_mut().take();
+            match settled {
+                None => obj(vec![("promise", Value::Bool(true))]),
+                Some(Ok(value)) => obj(vec![
+                    ("promise", Value::Bool(true)),
+                    ("settled", Value::string("resolve")),
+                    ("value", encode(&value)),
+                ]),
+                Some(Err(reason)) => obj(vec![
+                    ("promise", Value::Bool(true)),
+                    ("settled", Value::string("reject")),
+                    ("value", encode(&reason)),
+                ]),
+            }
+        }
         Ok(V::Promise(promise)) => {
             CALLS.with(|calls| calls.borrow_mut().insert((c, call), promise.clone()));
             let _ = promise.then(

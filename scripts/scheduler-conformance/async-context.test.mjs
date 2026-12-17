@@ -1,9 +1,10 @@
 // The host's async context and the job order across the scheduler core's boundary (plan package X3b-2c, protocol
 // version 7): the job-order programs of async-context.mjs under Electron's Node, on the JavaScript scheduler (the
 // reference) and on the Rust core through the product's shell, under option A (each subject's calls in order and
-// store) and option B (`interleave`: the whole order across tasks and the caller too). Two plants must fail them: a
+// store) and option B (`interleave`: the whole order across tasks and the caller too). Plants must fail them: a
 // shell that drops the snapshot it takes per delivery (the second of two concurrent submissions then runs in the
-// first one's store), and option B with each step draining the core's whole queue (option A's order again).
+// first one's store); option B with each step draining the core's whole queue (option A's order again); and option B
+// with one job put back between a promise's settlement on one side and its awaiter on the other (X3b-2d).
 //
 //   node --import=./scripts/test-isolation-preload.mjs --test scripts/scheduler-conformance/async-context.test.mjs
 import assert from 'node:assert/strict';
@@ -52,25 +53,43 @@ test('the reference runs each submission\'s calls in its own store', () => {
   assert.deepEqual(contextProblems(reference, reference), []);
 });
 
+// Finding (X3b-2d), option A only: where the caller chains `then` links on one member and `Promise.all` over all of
+// them, option A (the core's whole queue drained in one V8 job) reorders the caller's own reactions, not only its
+// order against the core's. Option B has no such difference (below); the cutover takes option B (OD-X3-2).
+const OPTION_A_CALLER_ORDER = 'promise-all-over-members: caller\'s call 3 is ["all submitted",null] where the JavaScript scheduler\'s is ["then L then then",null]';
+
 test('the core in process runs every port, option and control call in the store the JavaScript scheduler does', () => {
-  assert.deepEqual(contextProblems(run('core'), reference), []);
+  assert.deepEqual(contextProblems(run('core'), reference), [OPTION_A_CALLER_ORDER]);
+  assert.deepEqual(contextProblems(run('core-b'), reference), []);
 });
 
-// Finding (X3b-2c, open for X3b-3): under option B a promise settled across the boundary reaches its awaiter one job
-// later than in JavaScript, both ways: a member's promise through the core's settlement observer and then the
-// shell's promise; a port's promise through the shell's answer reaction and then the core's await. Where the caller
-// chains reactions on the scheduler's promises, the core's own work therefore runs earlier relative to the caller's.
-// The first difference it makes is pinned here, exactly; the cutover needs it gone (OD-X3-2's condition).
-const SETTLEMENT_LAG = 'host-jobs-among-the-scheduler-s: call 24 across tasks is ["persistence","save",null] where the JavaScript scheduler\'s is ["caller G","microtask",null]';
+// Under option B a promise settled across the boundary reaches its awaiter in the job the JavaScript scheduler's
+// would (X3b-2d; X3b-2c pinned the one-job lag here): a member's promise settles the shell's in the same instant (a
+// watch in the core, no observer job), and a port's answer runs the core's awaiters in the shell's own reaction job
+// (`settle_in_place`). The programs that chain on members (`then` chains, `await` in the caller, `Promise.all` over
+// members, a member awaited inside a port call) must equal the JavaScript scheduler call for call, with no expected
+// difference (OD-X3-2's condition for the cutover).
+test('under option B the core runs them in the JavaScript scheduler\'s order across tasks and the caller as well', () => {
+  assert.deepEqual(contextProblems(run('core-b'), reference, { exact: true }), []);
+});
 
-test('under option B the core runs them in the JavaScript scheduler\'s order across tasks and the caller as well, but for the settlement lag', () => {
-  assert.deepEqual(contextProblems(run('core-b'), reference, { exact: true }), [SETTLEMENT_LAG]);
+// Each plant brings the extra job back in one direction; each must fail the exact order.
+const MEMBER_SETTLE_LINE = "        if (request.outcome === 'reject') entry.reject(value); else entry.resolve(value);\n";
+const PORT_ANSWER_LINE = "      Promise.resolve(result).then(answer('resolve'), answer('reject'));\n";
+
+test('a job between a member\'s settlement and the shell\'s promise, or between a port\'s and the core\'s await, fails option B', () => {
+  const member = contextProblems(run('core-b', ['--shell', plantedShell('member-lag', MEMBER_SETTLE_LINE,
+    `        queueMicrotask(() => { if (request.outcome === 'reject') entry.reject(value); else entry.resolve(value); });\n`)]), reference, { exact: true });
+  assert.ok(member.some((problem) => / across tasks is /.test(problem)), member.join('\n'));
+  const port = contextProblems(run('core-b', ['--shell', plantedShell('port-lag', PORT_ANSWER_LINE,
+    "      Promise.resolve(result).then((value) => value, (reason) => { throw reason; }).then(answer('resolve'), answer('reject'));\n")]), reference, { exact: true });
+  assert.ok(port.some((problem) => / across tasks is /.test(problem)), port.join('\n'));
 });
 
 test('option A\'s order is not the JavaScript scheduler\'s across tasks, and a step that drains the whole queue fails option B', () => {
   assert.ok(contextProblems(run('core'), reference, { exact: true }).length > 0, 'option A differs across tasks (OD-X3-2\'s condition)');
   const problems = contextProblems(run('core-b', ['--shell', plantedShell('step-drains', STEP_LINE, STEP_LINE.replace("t: 'step'", "t: 'run'"))]), reference, { exact: true });
-  assert.ok(problems.some((problem) => / across tasks is /.test(problem) && problem !== SETTLEMENT_LAG), problems.join('\n'));
+  assert.ok(problems.some((problem) => / across tasks is /.test(problem)), problems.join('\n'));
 });
 
 test('a shell that drops the snapshot per delivery fails the programs', () => {

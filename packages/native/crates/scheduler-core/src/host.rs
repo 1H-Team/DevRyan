@@ -129,17 +129,23 @@ pub fn call(c: i64, function: &HostRef, args: &[V]) -> Result<V, V> {
     }
     let port = port as i64;
     let (promise, resolvers) = Promise::<V, V>::with_resolvers();
-    // The candidate's own observer of the port's promise: it writes the answer's settlement.
-    let _ = promise.then(
-        move |_| {
-            answered(c, port, "resolve");
-            Ok(devryan_js_layer::jobs::Resolution::Value(V::Undef))
-        },
-        move |_| {
-            answered(c, port, "reject");
-            Ok(devryan_js_layer::jobs::Resolution::Value(V::Undef))
-        },
-    );
+    if wire::interleaved() {
+        // Option B: no observer job. The watch handles a rejection as the observer did (the shell's reaction
+        // handles the host's promise), and the host's answer runs the awaiter in its own job (`settle_port`).
+        promise.watch(|_| {});
+    } else {
+        // The candidate's own observer of the port's promise: it writes the answer's settlement.
+        let _ = promise.then(
+            move |_| {
+                answered(c, port, "resolve");
+                Ok(devryan_js_layer::jobs::Resolution::Value(V::Undef))
+            },
+            move |_| {
+                answered(c, port, "reject");
+                Ok(devryan_js_layer::jobs::Resolution::Value(V::Undef))
+            },
+        );
+    }
     let settle = get(&answer, "settle");
     if matches!(settle, Value::Object(_)) {
         let value = decode(get(settle, "value"));
@@ -159,7 +165,14 @@ pub fn settle_port(c: i64, port: i64, reject: bool, value: V) {
     let Some(resolvers) = PORTS.with(|ports| ports.borrow_mut().remove(&(c, port))) else {
         wire::fatal("an answer to a port with no promise pending");
     };
-    if reject { resolvers.reject(value) } else { resolvers.fulfill(value) }
+    let settle = move || if reject { resolvers.reject(value) } else { resolvers.fulfill(value) };
+    if wire::interleaved() {
+        // Option B: the host's answer is its reaction to the port's promise, the job in which V8 resumes the
+        // JavaScript scheduler's await of it; what the settlement queues here runs in it.
+        devryan_js_layer::jobs::settle_in_place(settle);
+    } else {
+        settle();
+    }
 }
 
 fn answered(c: i64, port: i64, outcome: &str) {

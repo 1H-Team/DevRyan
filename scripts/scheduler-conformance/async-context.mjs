@@ -36,8 +36,11 @@ const input = (label, overrides = {}) => ({
   ...overrides,
 });
 
-/** A scheduler on `create` whose every port records the store it runs in; `seen` is the record. */
-function instrumented(create, store) {
+/**
+ * A scheduler on `create` whose every port records the store it runs in; `seen` is the record. `during(task, note)`,
+ * when given, runs inside `executor.start` before it returns (a port that awaits a member, for one).
+ */
+function instrumented(create, store, { during = undefined } = {}) {
   const seen = [];
   const note = (subject, call) => { seen.push([subject, call, store.getStore() ?? null]); };
   let taskCounter = 0;
@@ -52,6 +55,7 @@ function instrumented(create, store) {
         note(task.label, 'executor.start after setChildSessionId');
         await control.markAccepted();
         note(task.label, 'executor.start after markAccepted');
+        if (during) await during(task, note);
         return { status: 'completed', recoverablePreview: `Finished ${task.label}`, canonicalRefs: [] };
       },
       async abort(task) { note(task.label, 'executor.abort'); },
@@ -132,6 +136,84 @@ export const PROGRAMS = Object.freeze({
     queueMicrotask(() => note('caller', 'between'));
     await Promise.all(tasks.map((task) => chain(`wait ${task.label}`, scheduler.waitForTask(task.taskId))));
     await chain('flush', scheduler.flush());
+    await scheduler.shutdown();
+    return seen;
+  },
+  /**
+   * The caller awaits each member in turn and queues microtasks of its own around the awaits: each member's
+   * settlement must reach the caller's `await` in the job the JavaScript scheduler's would.
+   */
+  async 'caller-awaits-members'(create) {
+    const store = new AsyncLocalStorage();
+    const { scheduler, seen } = instrumented(create, store);
+    const note = (subject, call) => { seen.push([subject, call, store.getStore() ?? null]); };
+    await scheduler.initialize();
+    note('caller', 'initialized');
+    const tasks = [];
+    for (const label of ['I', 'J']) {
+      queueMicrotask(() => note('caller', `microtask before ${label}`));
+      const task = await scheduler.submit(input(label));
+      note('caller', `submitted ${label}`);
+      queueMicrotask(() => note('caller', `microtask after ${label}`));
+      tasks.push(task);
+    }
+    for (const task of tasks) {
+      queueMicrotask(() => note('caller', `microtask before wait ${task.label}`));
+      await scheduler.waitForTask(task.taskId);
+      note('caller', `waited ${task.label}`);
+    }
+    await scheduler.flush();
+    note('caller', 'flushed');
+    await scheduler.shutdown();
+    return seen;
+  },
+  /**
+   * `Promise.all` over members' promises, and `then` chains of two and three links on each, against microtasks the
+   * caller queues between them.
+   */
+  async 'promise-all-over-members'(create) {
+    const store = new AsyncLocalStorage();
+    const { scheduler, seen } = instrumented(create, store);
+    const note = (subject, call) => { seen.push([subject, call, store.getStore() ?? null]); };
+    await scheduler.initialize();
+    const submitted = ['K', 'L', 'M'].map((label) => scheduler.submit(input(label)));
+    submitted[1].then(() => note('caller', 'then L')).then(() => note('caller', 'then L then')).then(() => note('caller', 'then L then then'));
+    queueMicrotask(() => note('caller', 'microtask after submits'));
+    const tasks = await Promise.all(submitted);
+    note('caller', 'all submitted');
+    const waits = tasks.map((task) => scheduler.waitForTask(task.taskId));
+    waits[0].then(() => { note('caller', 'then wait K'); queueMicrotask(() => note('caller', 'microtask in then wait K')); });
+    await Promise.all(waits);
+    note('caller', 'all waited');
+    await Promise.all([scheduler.flush(), Promise.resolve().then(() => note('caller', 'beside flush'))]);
+    await scheduler.shutdown();
+    return seen;
+  },
+  /**
+   * A port that awaits a member: the second task's `executor.start` waits for the first task, so a member's
+   * settlement reaches an await inside a port call, which the core is waiting on in turn.
+   */
+  async 'member-awaited-inside-a-port'(create) {
+    const store = new AsyncLocalStorage();
+    const ids = new Map(); // label -> taskId
+    // `during` runs only once the scheduler exists (inside a port call), so it reads `made` then.
+    const made = instrumented(create, store, { during: async (task, note) => {
+      if (task.label !== 'O') return;
+      queueMicrotask(() => note('O', 'microtask before waiting for N'));
+      await made.scheduler.waitForTask(ids.get('N'));
+      note('O', 'executor.start after waiting for N');
+    } });
+    const { scheduler, seen } = made;
+    const note = (subject, call) => { seen.push([subject, call, store.getStore() ?? null]); };
+    await scheduler.initialize();
+    const tasks = [];
+    for (const label of ['N', 'O']) {
+      const task = await scheduler.submit(input(label));
+      ids.set(label, task.taskId);
+      tasks.push(task);
+    }
+    queueMicrotask(() => note('caller', 'microtask after submits'));
+    await Promise.all(tasks.map((task) => scheduler.waitForTask(task.taskId).then(() => note('caller', `waited ${task.label}`))));
     await scheduler.shutdown();
     return seen;
   },
