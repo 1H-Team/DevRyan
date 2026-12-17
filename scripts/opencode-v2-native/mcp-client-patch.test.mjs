@@ -8,7 +8,8 @@ import { repositoryRoot } from './artifacts.mjs';
 
 // The copy of @modelcontextprotocol/client that @opencode/core (and so the native
 // bundle) resolves, loaded through its ESM entry as Bun.build does. The root
-// `patchedDependencies` entry ports OpenCode's patches/@modelcontextprotocol%2Fclient@2.3.1.patch.
+// `patchedDependencies` entry carries the 2.3.1 patch's three hunks onto 2.4.0, the version
+// OpenCode 2.6.1 resolves (patches/@modelcontextprotocol%2Fclient@2.4.0.patch).
 const core = await fs.realpath(path.join(repositoryRoot, 'node_modules/@opencode/core'));
 const commonEntry = createRequire(path.join(core, 'package.json')).resolve('@modelcontextprotocol/client');
 const packageRoot = path.dirname(path.dirname(commonEntry));
@@ -30,9 +31,9 @@ const unionTool = {
 };
 const plainTool = { name: 'ping', inputSchema: { type: 'object' } };
 
-test('the native runtime resolves @modelcontextprotocol/client 2.3.1', () => {
+test('the native runtime resolves @modelcontextprotocol/client 2.4.0', () => {
   assert.equal(manifest.name, '@modelcontextprotocol/client');
-  assert.equal(manifest.version, '2.3.1');
+  assert.equal(manifest.version, '2.4.0');
 });
 
 test('an anyOf tool output schema keeps the whole MCP tool list', async () => {

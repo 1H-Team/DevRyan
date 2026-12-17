@@ -286,6 +286,9 @@
       },
     },
   },
+  "patchedDependencies": {
+    "@modelcontextprotocol/client@2.4.0": "patches/@modelcontextprotocol%2Fclient@2.4.0.patch",
+  },
   "overrides": {
     "@codemirror/language": "6.12.2",
     "@codemirror/state": "6.7.1",

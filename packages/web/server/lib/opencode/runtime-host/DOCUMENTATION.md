@@ -1805,7 +1805,9 @@ store copy that `@opencode/core` resolves, which is the copy
 acceptance source. Do not reintroduce `patch-package`: it scans the same
 directory and rejects Bun's patch file names.
 
-- `@modelcontextprotocol/client@2.3.1`: a tool `outputSchema` only needs to be
+- `@modelcontextprotocol/client@2.4.0` (OpenCode 2.6.1's version; the same three
+  hunks as the upstream 2.3.1 patch, carried onto 2.4.0's file names by DevRyan
+  because 2.4.0 still has all three behaviours): a tool `outputSchema` only needs to be
   an object (`looseObject`), so a server whose tool declares a union (`anyOf`)
   output schema keeps its whole tool list instead of failing `tools/list`;
   OAuth discovery no longer copies the server URL query into well-known URLs;
