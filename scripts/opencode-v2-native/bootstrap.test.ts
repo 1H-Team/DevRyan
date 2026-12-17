@@ -15,6 +15,7 @@ import { AbsolutePath } from '@opencode/core/schema';
 import { InstructionBuiltIns } from '@opencode/core/instructions/builtins';
 import { Instructions } from '@opencode/core/instructions/index';
 import { Location } from '@opencode/core/location';
+import { PersistentPty } from '@opencode/core/persistent-pty';
 import { Project } from '@opencode/core/project';
 import { Global } from '@opencode/util/global';
 import { configurationOverrides, configurationOverridesForSnapshot, DEVRYAN_SCRATCH_ADVICE, MANAGED_PLUGIN_REMOVALS } from '../../packages/web/server/lib/opencode/runtime-host/configuration.js';
@@ -127,6 +128,25 @@ test('controller process execution fails before a subprocess can be started', as
   expect(result.ok).toBe(false);
   if (result.ok) throw new Error('Unowned process was admitted');
   expect(result.refusal.code).toBe('owned_execution_required');
+});
+
+test('2.6 shell pipes fall back to the supervised spawner and the PTY daemon is never reached', async () => {
+  // Core starts a detached opencode-pty daemon from its PersistentPty layer; the
+  // replacement means that layer is never built in the controller.
+  const layer = LayerNode.compile(PersistentPty.node, { replacements: controllerProcessOverrides() });
+  const actual = await Effect.runPromise(Effect.scoped(Effect.gen(function* () {
+    const pty = yield* PersistentPty.Service;
+    const pipe = yield* Effect.flip(pty.createPipe({} as never));
+    return { pipe: pipe._tag, pipes: yield* pty.listPipes(), handoff: pty.handoffPrepared() };
+  }).pipe(Effect.provide(layer))));
+  // UnavailableError is the only failure core answers by spawning through AppProcess.
+  expect(actual).toEqual({ pipe: 'PersistentPty.UnavailableError', pipes: [], handoff: false });
+  const created = await runWithHostRefusal(() => Effect.runPromise(Effect.gen(function* () {
+    return yield* (yield* PersistentPty.Service).create({} as never, {} as never);
+  }).pipe(Effect.provide(layer))));
+  expect(created.ok).toBe(false);
+  if (created.ok) throw new Error('A persistent PTY was admitted');
+  expect(created.refusal.code).toBe('owned_execution_required');
 });
 
 test('private native HTTP accepts only the exact bearer token', () => {
