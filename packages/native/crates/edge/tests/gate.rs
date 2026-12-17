@@ -18,7 +18,9 @@ use serde_json::{Value, json};
 /// An upstream that answers each request with its method and target; a
 /// request to `/slow` (or `/slow-refused`) waits for a token on `release`
 /// first; a target ending in `-refused` gets Node's own 400 and the close;
-/// `Connection: close` closes after the answer.
+/// a HEAD request, `/s304`, `/s204`, `/chunked` and `/interim` get those
+/// framings (a HEAD and a 304 with a `Content-Length` and no body), `/cut` a
+/// body cut short by the close; `Connection: close` closes after the answer.
 fn upstream(seen: Arc<Mutex<Vec<String>>>, release: Arc<Mutex<Receiver<()>>>) -> Upstream {
     Upstream::start(Arc::new(move |stream: Conn| {
         let mut s = Logged::new(stream);
@@ -27,6 +29,25 @@ fn upstream(seen: Arc<Mutex<Vec<String>>>, release: Arc<Mutex<Receiver<()>>>) ->
             seen.lock().unwrap().push(format!("{} {}", head.method, head.target));
             if head.target == "/slow" || head.target == "/slow-refused" {
                 let _ = release.lock().unwrap().recv_timeout(Duration::from_secs(20));
+            }
+            let scripted: Option<&[u8]> = match (head.method.as_str(), head.target.as_str()) {
+                ("HEAD", _) => Some(b"HTTP/1.1 200 OK\r\nContent-Length: 5\r\n\r\n"),
+                (_, "/s304") => Some(b"HTTP/1.1 304 Not Modified\r\nContent-Length: 5\r\n\r\n"),
+                (_, "/s204") => Some(b"HTTP/1.1 204 No Content\r\n\r\n"),
+                (_, "/chunked") => Some(b"HTTP/1.1 200 OK\r\nTransfer-Encoding: chunked\r\n\r\n3\r\nabc\r\n0\r\nT: 1\r\n\r\n"),
+                (_, "/interim") => Some(b"HTTP/1.1 102 Processing\r\n\r\nHTTP/1.1 200 OK\r\nContent-Length: 2\r\n\r\nok"),
+                (_, "/cut") => {
+                    // A response cut short: the server dies mid-body.
+                    let _ = s.write_all(b"HTTP/1.1 200 OK\r\nContent-Length: 10\r\n\r\nabc");
+                    return;
+                }
+                _ => None,
+            };
+            if let Some(response) = scripted {
+                if s.write_all(response).is_err() {
+                    return;
+                }
+                continue;
             }
             if head.target.ends_with("-refused") {
                 // What Node writes for a framing it refuses: its own 400, then the close.
@@ -372,4 +393,48 @@ fn framings_node_refuses_are_decided_by_the_gate_too() {
     assert!(out.starts_with("HTTP/1.1 200 OK"), "{out}");
     let state = settled_state(&mut lifecycle);
     assert_eq!(state["uncertainWrite"], true, "{state}");
+}
+
+/// Review S3: counted writes settle only on a response written whole, read with
+/// Node's framing: a 304 and a HEAD answer carry no body whatever their length
+/// says, a 204 none, a chunked body ends after its trailers, an interim head is
+/// not the answer. Misread, a later head is copied raw (no front headers) and
+/// the writes after it are cut. A body cut short by the close is a cut write.
+#[test]
+fn counted_writes_settle_only_on_whole_responses_in_every_framing() {
+    const MAIN: &str = "X-Powered-By: Express\r\nX-Robots-Tag: noindex, nofollow\r\n";
+    let setup = setup();
+    setup.edge.proxy.open_as(devryan_edge::front::Front::Main);
+    let mut lifecycle = Lifecycle::connect(&setup);
+    let out = exchange(
+        setup.edge.address,
+        b"POST /s304 HTTP/1.1\r\nHost: x\r\nContent-Length: 0\r\n\r\n\
+          HEAD /head HTTP/1.1\r\nHost: x\r\n\r\n\
+          PUT /s204 HTTP/1.1\r\nHost: x\r\nContent-Length: 0\r\n\r\n\
+          PATCH /chunked HTTP/1.1\r\nHost: x\r\nContent-Length: 0\r\n\r\n\
+          DELETE /interim HTTP/1.1\r\nHost: x\r\n\r\n\
+          POST /next HTTP/1.1\r\nHost: x\r\nContent-Length: 0\r\nConnection: close\r\n\r\n",
+    );
+    assert_eq!(
+        out,
+        format!(
+            "HTTP/1.1 304 Not Modified\r\n{MAIN}Content-Length: 5\r\n\r\n\
+             HTTP/1.1 200 OK\r\n{MAIN}Content-Length: 5\r\n\r\n\
+             HTTP/1.1 204 No Content\r\n{MAIN}\r\n\
+             HTTP/1.1 200 OK\r\n{MAIN}Transfer-Encoding: chunked\r\n\r\n3\r\nabc\r\n0\r\nT: 1\r\n\r\n\
+             HTTP/1.1 102 Processing\r\n\r\nHTTP/1.1 200 OK\r\n{MAIN}Content-Length: 2\r\n\r\nok\
+             HTTP/1.1 200 OK\r\n{MAIN}Content-Length: 10\r\n\r\nPOST /next"
+        )
+    );
+    let state = settled_state(&mut lifecycle);
+    assert_eq!(state["uncertainWrite"], false, "every write was answered whole ({state})");
+    assert_eq!(lifecycle.call("close")["ok"], true);
+
+    let setup = setup_again();
+    setup.edge.proxy.open_as(devryan_edge::front::Front::Main);
+    let mut lifecycle = Lifecycle::connect(&setup);
+    let out = exchange(setup.edge.address, b"POST /cut HTTP/1.1\r\nHost: x\r\nContent-Length: 0\r\n\r\n");
+    assert_eq!(out, format!("HTTP/1.1 200 OK\r\n{MAIN}Content-Length: 10\r\n\r\nabc"));
+    let state = settled_state(&mut lifecycle);
+    assert_eq!(state["uncertainWrite"], true, "a response cut short is a cut write ({state})");
 }
