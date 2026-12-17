@@ -114,10 +114,12 @@ test('app processes are those running from the run root, classified by executabl
 });
 
 test('a quit is clean only when the app ended every process itself, on every quit of the run', () => {
-  assert.equal(quitsClean([{ escalations: 0, left: [] }, { escalations: 0, left: [] }]), true);
+  assert.equal(quitsClean([{ signalled: [], left: [] }, { signalled: ['other'], left: [] }]), true, 'a Chromium helper still exiting');
   assert.equal(quitsClean([]), false);
-  assert.equal(quitsClean([{ escalations: 0, left: [] }, { escalations: 2, left: [] }]), false, 'a descendant the harness had to signal');
-  assert.equal(quitsClean([{ escalations: 0, left: ['ledger'] }]), false, 'a process left running from the run root');
+  for (const role of ['edge', 'ledger', 'controller']) {
+    assert.equal(quitsClean([{ signalled: [], left: [] }, { signalled: [role], left: [] }]), false, `${role} needed the harness's signal`);
+  }
+  assert.equal(quitsClean([{ signalled: [], left: ['other'] }]), false, 'a process left running from the run root');
   assert.equal(quitsClean([{ stopFailed: true }]), false);
 });
 

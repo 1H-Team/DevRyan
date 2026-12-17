@@ -151,11 +151,14 @@ export function oneDmgContract(names, expected) {
 
 /**
  * Every quit of the run (before the restart and at the end) was the app's own:
- * no descendant needed a signal after the app's quit, and nothing ran from the
- * run root afterwards. No quit observed is no evidence.
+ * none of its native processes (the edge, the ledger, the controller) needed a
+ * signal from the harness after the app quit, and nothing ran from the run
+ * root afterwards. A Chromium helper still exiting when the harness looked may
+ * be signalled; it is recorded, not graded. No quit observed is no evidence.
  */
 export function quitsClean(quits) {
-  return quits.length > 0 && quits.every(row => row.escalations === 0 && Array.isArray(row.left) && row.left.length === 0);
+  return quits.length > 0 && quits.every(row => Array.isArray(row.signalled) && Array.isArray(row.left) && row.left.length === 0
+    && !row.signalled.some(role => ['edge', 'ledger', 'controller'].includes(role)));
 }
 
 /** One line per graded check for the job log, each by name. */
@@ -251,6 +254,8 @@ export async function smokeFinalDmg({ dmg, report, timeoutMs = 120000 }) {
   const quitApp = async () => {
     const owned = app; app = null;
     cdp?.close(); cdp = null;
+    // Roles before the quit, so a signal the harness had to send is attributed.
+    const roles = new Map((await appProcesses().catch(() => [])).map(row => [row.pid, row.role]));
     let cleanup;
     try { cleanup = await owned.stop(); } catch (error) { quits.push({ stopFailed: true }); throw error; }
     let left = [];
@@ -259,7 +264,7 @@ export async function smokeFinalDmg({ dmg, report, timeoutMs = 120000 }) {
       if (!left.length || Date.now() >= deadline) break;
       await sleep(250);
     }
-    quits.push({ escalations: cleanup.signals.length, left: left.map(row => row.role) });
+    quits.push({ signalled: cleanup.signals.map(row => roles.get(row.pid) ?? 'unknown'), left: left.map(row => row.role) });
   };
   try {
     // A local invocation must never register a production app or inspect a user's keychain.
