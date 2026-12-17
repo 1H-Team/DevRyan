@@ -438,6 +438,27 @@ fn an_incoming_call_the_shell_cancels_is_not_answered() {
 }
 
 #[test]
+fn closing_never_waits_on_a_write_a_peer_that_stopped_reading_blocks() {
+    let (_dir, channel, peer) = pair(Owners::in_process());
+    // The peer reads nothing: a large enough notification fills the socket's buffers and blocks its writer.
+    let writing = {
+        let channel = Arc::clone(&channel);
+        thread::spawn(move || channel.notify("desktop.notification", json!({ "text": "x".repeat(4 * 1024 * 1024) })))
+    };
+    thread::sleep(Duration::from_millis(200));
+    let (closed, done) = mpsc::channel();
+    let closing = Arc::clone(&channel);
+    thread::spawn(move || {
+        closing.close();
+        let _ = closed.send(());
+    });
+    done.recv_timeout(Duration::from_secs(2)).expect("close waited on the blocked write");
+    assert!(writing.join().unwrap().is_err());
+    assert_eq!(channel.ended().unwrap().code, "shell_closed");
+    drop(peer);
+}
+
+#[test]
 fn a_protocol_violation_ends_the_channel_and_its_pending_calls() {
     let (_dir, channel, mut peer) = pair(Owners::in_process());
     let answer = spawn_call(&channel, "checkpoint", Value::Null, None);

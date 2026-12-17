@@ -249,6 +249,9 @@ struct Incoming {
 /// One authenticated channel to Electron.
 pub struct Channel {
     writer: Mutex<UnixStream>,
+    /// Shuts the socket down without the writer's lock, so ending the channel
+    /// never waits on a write blocked by a peer that stopped reading.
+    shutdown: UnixStream,
     state: Mutex<State>,
     ended: Condvar,
     next_id: AtomicU64,
@@ -328,8 +331,10 @@ impl Channel {
             return Err(ShellError::new("shell_proof_invalid", "the shell did not prove the key"));
         }
         stream.set_read_timeout(None).map_err(failed)?;
+        let shutdown = stream.try_clone().map_err(failed)?;
         let channel = Arc::new(Self {
             writer: Mutex::new(stream),
+            shutdown,
             state: Mutex::new(State {
                 open: true,
                 ended: None,
@@ -396,9 +401,7 @@ impl Channel {
         for sender in pending.into_values() {
             let _ = sender.send(Delivery::Error(reason.clone()));
         }
-        if let Ok(writer) = self.writer.lock() {
-            let _ = writer.shutdown(std::net::Shutdown::Both);
-        }
+        let _ = self.shutdown.shutdown(std::net::Shutdown::Both);
         self.ended.notify_all();
     }
 
