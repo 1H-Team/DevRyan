@@ -5,7 +5,8 @@
 // shell that drops the snapshot it takes per delivery (the second of two concurrent submissions then runs in the
 // first one's store); option B with each step draining the core's whole queue (option A's order again); option B
 // with one job put back between a promise's settlement on one side and its awaiter on the other (X3b-2d); and a shell
-// that makes a promise per call of a member that returns one promise twice (the X3b-2d review's finding 1).
+// that makes a promise per call of a member that returns one promise twice, or puts a job before a promise settled
+// when the call returned (the X3b-2d review's findings 1 and 3).
 //
 //   node --import=./scripts/test-isolation-preload.mjs --test scripts/scheduler-conformance/async-context.test.mjs
 import assert from 'node:assert/strict';
@@ -58,9 +59,12 @@ test('the reference runs each submission\'s calls in its own store', () => {
 // them, option A (the core's whole queue drained in one V8 job) reorders the caller's own reactions, not only its
 // order against the core's. Option B has no such difference (below); the cutover takes option B (OD-X3-2).
 const OPTION_A_CALLER_ORDER = 'promise-all-over-members: caller\'s call 3 is ["all submitted",null] where the JavaScript scheduler\'s is ["then L then then",null]';
+// The same finding for a promise the scheduler settled before the call returned (a second `initialize`): option A
+// observes it in the core's drain, after the caller's first microtask link; option B hands it over settled.
+const OPTION_A_SETTLED_AT_RETURN = 'settled-at-return: caller\'s call 1 is ["n1",null] where the JavaScript scheduler\'s is ["initialize again",null]';
 
 test('the core in process runs every port, option and control call in the store the JavaScript scheduler does', () => {
-  assert.deepEqual(contextProblems(run('core'), reference), [OPTION_A_CALLER_ORDER]);
+  assert.deepEqual(contextProblems(run('core'), reference), [OPTION_A_CALLER_ORDER, OPTION_A_SETTLED_AT_RETURN]);
   assert.deepEqual(contextProblems(run('core-b'), reference), []);
 });
 
@@ -87,13 +91,17 @@ test('a job between a member\'s settlement and the shell\'s promise, or between 
   assert.ok(port.some((problem) => / across tasks is /.test(problem)), port.join('\n'));
 });
 
-// X3b-2d review finding 1: a shell that makes a promise for each call of a member that returns one promise twice
-// (`shutdown`).
+// X3b-2d review findings 1 and 3: a shell that makes a promise for each call of a member that returns one promise
+// twice (`shutdown`), and one that puts a job before a promise the core settled before the call returned.
 const KNOWN_PROMISE_LINE = '      const known = result.p === undefined ? undefined : promises.get(result.p)?.deref();\n';
+const SETTLED_RESOLVE_LINE = "      if (result.settled === 'resolve') made = Promise.resolve(value);\n";
 
-test('a promise per call of a member that returns one promise fails option B', () => {
+test('a promise per call of a member that returns one promise, or a job before one settled at return, fails option B', () => {
   const shared = contextProblems(run('core-b', ['--shell', plantedShell('promise-per-call', KNOWN_PROMISE_LINE, '      const known = undefined;\n')]), reference, { exact: true });
   assert.ok(shared.some((problem) => /^shared-promise: /.test(problem)), shared.join('\n'));
+  const settled = contextProblems(run('core-b', ['--shell', plantedShell('settled-lag', SETTLED_RESOLVE_LINE,
+    "      if (result.settled === 'resolve') made = Promise.resolve().then(() => value);\n")]), reference, { exact: true });
+  assert.ok(settled.some((problem) => /^settled-at-return: call \d+ across tasks is /.test(problem)), settled.join('\n'));
 });
 
 test('option A\'s order is not the JavaScript scheduler\'s across tasks, and a step that drains the whole queue fails option B', () => {

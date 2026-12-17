@@ -251,6 +251,24 @@ export const PROGRAMS = Object.freeze({
     note('caller', 'done');
     return seen;
   },
+  /**
+   * A promise the scheduler settled before the call returned (a second `initialize` returns `Promise.resolve()`,
+   * scheduler.js 2319; X3b-2d review finding 3), among microtask chains the caller queued before and after it.
+   */
+  async 'settled-at-return'(create) {
+    const store = new AsyncLocalStorage();
+    const { scheduler, seen } = instrumented(create, store);
+    const note = (subject, call) => { seen.push([subject, call, store.getStore() ?? null]); };
+    await scheduler.initialize();
+    Promise.resolve().then(() => note('caller', 'm1')).then(() => note('caller', 'm2')).then(() => note('caller', 'm3'));
+    scheduler.initialize().then(() => note('caller', 'initialize again'));
+    scheduler.flush().then(() => note('caller', 'flush'));
+    Promise.resolve().then(() => note('caller', 'n1')).then(() => note('caller', 'n2'));
+    await new Promise((resolve) => { setTimeout(resolve, 5); });
+    await scheduler.shutdown();
+    note('caller', 'done');
+    return seen;
+  },
 });
 
 /** What a call must run in, when the program fixes it: a submission's own store (`<label> inner` inside its port). */
