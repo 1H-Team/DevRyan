@@ -18,6 +18,7 @@ import { Global } from '@opencode/util/global';
 import path from 'node:path';
 import os from 'node:os';
 import fs from 'node:fs/promises';
+import { mkdtempSync, realpathSync } from 'node:fs';
 import { createSessionMutationRuntime } from '../../packages/harness-runtime/lib/session-mutations.js';
 import type { SessionMutationRuntime } from '../../packages/harness-runtime/lib/session-mutations.js';
 import { createRemoteNativeAdmissionBridge } from '../../packages/web/server/lib/opencode/runtime-host/native-admission-bridge.js';
@@ -34,6 +35,9 @@ import { createNativePlanDenialOwner } from '../../packages/web/server/lib/openc
 const scratchRoots: string[] = [];
 afterAll(() => Promise.all(scratchRoots.map(root => fs.rm(root, { recursive: true, force: true }))));
 const scratch = async (name: string) => { const root = await fs.realpath(await fs.mkdtemp(path.join(os.tmpdir(), `devryan-${name}-`))); scratchRoots.push(root); return root; };
+// 2.6's Tool and Job graphs reach Global; its default creates OpenCode's directories under the real HOME.
+const isolatedGlobal = () => { const root = realpathSync(mkdtempSync(path.join(os.tmpdir(), 'devryan-gates-global-'))); scratchRoots.push(root);
+  return Global.node.replace(Global.layerWith({ home: root, data: root, cache: root, config: root, state: root, tmp: root, bin: root, log: root, repos: root })); };
 
 const origin = { kind: 'plugin', id: 'fixture.reviewed', manifestDigest: 'a'.repeat(64), capabilities: ['read'] } as const;
 const invocation: Parameters<Tool.Snapshot['execute']>[0] = { sessionID: Schema.decodeUnknownSync(SessionSchema.ID)('ses_fixture'),
@@ -158,7 +162,7 @@ function fixture(overrides: Partial<Pick<NativeAdmissionBridge, 'authorize' | 'r
   const location = Schema.decodeUnknownSync(Location.Info)({ directory: '/fixture/project',
     project: { id: 'global', directory: '/fixture/project', canonical: '/fixture/project' } });
   const layer = LayerNode.compile(LayerNode.group([Tool.node, PluginHooks.node]), {
-    replacements: [Tool.node.replace(Layer.succeed(Tool.Service, competing)), Image.node.replace(Layer.succeed(Image.Service, image)),
+    replacements: [isolatedGlobal(), Tool.node.replace(Layer.succeed(Tool.Service, competing)), Image.node.replace(Layer.succeed(Image.Service, image)),
       Model.node.replace(Layer.succeed(Model.Service, models)), Location.node.replace(Layer.succeed(Location.Service, location)), ...gates.overrides],
   });
   return { gates, layer, bridge, requests, dispatched, location, unguarded: () => unguarded };
@@ -214,7 +218,7 @@ test('missing Job cancellation remains a native no-op, while actual and later jo
   const kv: KV.Interface = { get: () => Effect.succeed(undefined),
     set: () => Effect.sync(() => { writes++; }), remove: () => Effect.sync(() => { writes++; }),
     scan: () => Effect.succeed({ entries: [] }) };
-  const layer = LayerNode.compile(Job.node, { replacements: [KV.node.replace(Layer.succeed(KV.Service, kv)), ...f.gates.overrides] });
+  const layer = LayerNode.compile(Job.node, { replacements: [isolatedGlobal(), KV.node.replace(Layer.succeed(KV.Service, kv)), ...f.gates.overrides] });
   await Effect.runPromise(Effect.scoped(Effect.gen(function* () {
     const jobs = yield* Job.Service;
     expect(yield* jobs.cancel(invocation.sessionID)).toBeUndefined();
