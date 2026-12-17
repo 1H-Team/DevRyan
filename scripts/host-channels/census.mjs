@@ -33,7 +33,12 @@ export function staticInventory() {
   const setOf = (name) => { const body = new RegExp(`const ${name} = new Set\\(\\[([\\s\\S]*?)\\]\\)`).exec(events)?.[1] ?? ''; return [...body.matchAll(/'([a-z][\w.-]*)'/g)].map((match) => match[1]); };
   const hostSources = fs.readdirSync(path.join(server, 'runtime-host')).filter((name) => name.endsWith('.ts') && !name.endsWith('.d.ts') && !name.includes('.test.'));
   const methods = new Set();
-  for (const name of hostSources) for (const match of read(`runtime-host/${name}`).matchAll(/'((?:native|execution\.native|integration|openai|provider|credential)\.[a-zA-Z0-9.-]*[a-zA-Z0-9-])'/g)) methods.add(match[1]);
+  for (const name of hostSources) {
+    const text = read(`runtime-host/${name}`);
+    for (const match of text.matchAll(/'((?:native|execution\.native|integration|openai|provider|credential)\.[a-zA-Z0-9.-]*[a-zA-Z0-9-])'/g)) methods.add(match[1]);
+    // A name composed in a template (`execution.native.${action}`) is a prefix: every method under it is in the sources.
+    for (const match of text.matchAll(/`((?:native|execution\.native|integration|openai|provider|credential)\.(?:[a-zA-Z0-9-]+\.)*)\$\{/g)) methods.add(match[1]);
+  }
   const routes = listOpenCodeV2KnownRoutes().map((route) => ({ method: route.method, template: route.template, class: getOpenCodeV2RouteClass(route.method, route.template) }));
   return {
     stdioActions: [...new Set(actions)].sort(),
@@ -67,12 +72,13 @@ export function censusOf(recordings, inventory = staticInventory()) {
             const line = record.line ?? {};
             if (line.type === 'boot') for (const key of Object.keys(line)) count(stdio.bootKeys, key);
             else if (typeof line.action === 'string') count(stdio.actions, line.action);
+            else if (line.action && typeof line.action === 'object') count(stdio.actions, `(one-shot ${typeof line.action.type === 'string' ? line.action.type : typeof line.action.kind === 'string' ? line.action.kind : 'input'})`);
             else if (typeof line.type === 'string') count(stdio.claude, `request:${line.type}`);
             else count(stdio.actions, '(unknown frame)');
           } else if (record.kind === 'out') {
             const line = record.line ?? {};
             const kind = line.type === 'bound' ? 'bound' : line.id === 'boot' ? 'boot-failure' : line.protocol === 1 && 'id' in line ? (line.ok === false ? 'reply:error' : 'reply:ok')
-              : typeof line.type === 'string' ? `claude:${line.type}` : '(other)';
+              : typeof line.type === 'string' ? `claude:${line.type}` : line.result !== undefined || line.receipt !== undefined ? 'one-shot result' : '(other)';
             if (kind.startsWith('claude:')) count(stdio.claude, kind); else count(stdio.outKinds, kind);
           }
         } else if (record.channel === 'http' && record.kind === 'request') {
@@ -112,7 +118,7 @@ export function censusOf(recordings, inventory = staticInventory()) {
     processes,
     stdio: { modes: sorted(stdio.modes), bootKeys: sorted(stdio.bootKeys), actions: sorted(stdio.actions), outKinds: sorted(stdio.outKinds), claude: sorted(stdio.claude),
       actionsUsed: stdio.actions.size, actionsKnown: inventory.stdioActions.length, actionsNeverSent: inventory.stdioActions.filter((action) => !stdio.actions.has(action)),
-      actionsNotInProtocol: [...stdio.actions.keys()].filter((action) => !inventory.stdioActions.includes(action)) },
+      actionsNotInProtocol: [...stdio.actions.keys()].filter((action) => !inventory.stdioActions.includes(action) && !action.startsWith('(one-shot ')) },
     http: { routes: sorted(http.routes), classes: sorted(http.classes), unmatched: sorted(http.unmatched), routesUsed: usedRoutes.size, permittedRoutes: permitted.length,
       permittedNeverCalled: permitted.map((route) => `${route.method} ${route.template}`).filter((key) => !usedRoutes.has(key)).sort(),
       deniedCalled: inventory.routes.filter((route) => route.class === 'deny' && usedRoutes.has(`${route.method} ${route.template}`)).map((route) => `${route.method} ${route.template}`) },
