@@ -1277,6 +1277,131 @@ const DEFINED = [
       await d.step(d.call('shutdown'));
     },
   },
+  {
+    name: 'server-step-budget-during-save',
+    purpose: 'The Designer step budget read while a save is in flight (X3b-2d; the server reads it through the control on every step of a designer\'s primary prompt, runtime.js): a step is recorded and committed, a second step\'s save is held, and control.readPrimaryStepBudget then reads the committed state (one step), not the uncommitted one (scheduler.js:1304); once the save resolves it reads two',
+    config: { ports: { 'persistence.save': { mode: (entry) => (entry.index === 7 ? 'hold' : 'auto') } } },
+    async run(d) {
+      await boot(d, this.config);
+      await d.step(d.call('submit', taskInput('designed', { agent: 'designer' })));
+      const [start] = starts(d);
+      const { taskId, leaseToken } = start.args[0];
+      const base = { taskId, leaseToken, sessionId: 'ses_child_designer', directory: '/workspace' };
+      await d.step(d.control(start, 'setChildSessionId', 'ses_child_designer'));
+      await d.step(d.call('acceptPrimaryPrompt', { ...base, createdAt: d.time, userMessageId: 'msg_user_1' }));
+      await d.step(d.call('recordPrimaryStep', { ...base, createdAt: d.time, userMessageId: 'msg_user_1', messageId: 'msg_step_1' }));
+      await d.step(d.call('recordPrimaryStep', { ...base, createdAt: d.time, userMessageId: 'msg_user_1', messageId: 'msg_step_2' }));
+      const [held] = d.pending('persistence.save');
+      if (!held || held.index !== 7) throw new Error('server-step-budget-during-save: the second step\'s save (save 7) was not pending');
+      await d.step(d.control(start, 'readPrimaryStepBudget'));
+      await d.step(d.answer(held, undefined));
+      await d.step(d.control(start, 'readPrimaryStepBudget'));
+    },
+  },
+  {
+    name: 'server-second-stop',
+    purpose: 'A second user stop of one running child (X3b-2d; runtime.js:1817-1823 records one per Stop the user presses, each with its own request and time): the first is recorded pending with its expiry timer; a later one replaces it (its timer cleared, a new one armed); one stamped earlier than the stop it finds is answered without a write (scheduler.js:4152); the stop then expires: uncertain, and the child interrupted',
+    async run(d) {
+      await boot(d);
+      await d.step(d.call('submit', taskInput('stopped-twice')));
+      await acceptAll(d, starts(d), () => 'ses_stop_child');
+      await d.step(d.call('recordOperatorStop', { sessionId: 'ses_stop_child', directory: '/workspace', requestedAt: d.time, requestId: 'stop_first' }));
+      await d.advance(1_000);
+      await d.step(d.call('recordOperatorStop', { sessionId: 'ses_stop_child', directory: '/workspace', requestedAt: d.time, requestId: 'stop_second' }));
+      await d.step(d.call('recordOperatorStop', { sessionId: 'ses_stop_child', directory: '/workspace', requestedAt: d.time - 500, requestId: 'stop_late' }));
+      await d.advance(5_000);
+      await d.step(d.call('shutdown'));
+    },
+  },
+  {
+    name: 'server-malformed-acknowledgements',
+    purpose: 'Acknowledgement bodies the result route forwards as they came (X3b-2d; runtime.js:1494-1516 passes action, idempotencyKey, acknowledgementIdentity and a truthy providerId or modelId through unchecked): an identity that is no 64-digit lowercase hex (invalid_result_action), one of another type, an unknown action (invalid_result_action), a missing and a blank idempotencyKey (missing_idempotency_key), and a retry_in_place whose providerId and then modelId is a number (the TypeError of `?.trim()`); the failed result is then retried in place properly',
+    async run(d) {
+      await boot(d);
+      const submitted = await d.step(d.call('submit', taskInput('malformed', { dispatchGroupId: 'msg_malformed_01' })));
+      await acceptAll(d);
+      await d.step(d.answer(starts(d)[0], { status: 'failed', failureReason: 'harness failure', partial: true, recoverablePreview: 'half', canonicalRefs: [], resumable: true }));
+      const source = submitted.value?.taskId;
+      await d.step(d.call('acknowledgeResult', source, { action: 'collect', idempotencyKey: 'bad-identity', acknowledgementIdentity: 'A'.repeat(64) }));
+      await d.step(d.call('acknowledgeResult', source, { action: 'collect', idempotencyKey: 'number-identity', acknowledgementIdentity: 7 }));
+      await d.step(d.call('acknowledgeResult', source, { action: 'reopen', idempotencyKey: 'bad-action' }));
+      await d.step(d.call('acknowledgeResult', source, { action: 'collect' }));
+      await d.step(d.call('acknowledgeResult', source, { action: 'collect', idempotencyKey: '  ' }));
+      await d.step(d.call('acknowledgeResult', source, { action: 'retry_in_place', idempotencyKey: 'number-provider', providerId: 5, modelId: 'gpt-4.1', variant: null }));
+      await d.step(d.call('acknowledgeResult', source, { action: 'retry_in_place', idempotencyKey: 'number-model', providerId: 'github-copilot', modelId: true, variant: null }));
+      await d.step(d.call('acknowledgeResult', source, { action: 'retry_in_place', idempotencyKey: 'recover-1', providerId: 'github-copilot', modelId: 'gpt-4.1', variant: null }));
+    },
+  },
+  {
+    name: 'server-retry-in-place-v2',
+    purpose: 'A retry in place under result contract v2 (X3b-2d; runtime.js:1494-1516 passes `acknowledgementIdentity` and the review\'s `authorize` hook, so the options cross as the host\'s object): `Object.prototype.hasOwnProperty.call(actionOptions, \'variant\')` reads the host\'s own member (scheduler.js:3572), first without a variant (missing_recovery_model) and then with one, which starts the retry in place',
+    async run(d) {
+      await boot(d);
+      const submitted = await d.step(d.call('submit', taskInput('contract-v2', { dispatchGroupId: 'msg_contract_v2' })));
+      await acceptAll(d);
+      await d.step(d.answer(starts(d)[0], { status: 'failed', failureReason: 'harness failure', partial: true, recoverablePreview: 'half', canonicalRefs: [], resumable: true }));
+      const source = submitted.value?.taskId;
+      const identity = 'ab'.repeat(32);
+      const authorize = d.hook('authorize', { mode: 'auto', answer: () => undefined });
+      await d.step(d.call('acknowledgeResult', source, { action: 'retry_in_place', idempotencyKey: 'v2-no-variant', acknowledgementIdentity: identity, authorize, providerId: 'github-copilot', modelId: 'gpt-4.1' }));
+      await d.step(d.call('acknowledgeResult', source, { action: 'retry_in_place', idempotencyKey: 'v2-recover', acknowledgementIdentity: identity, authorize, providerId: 'github-copilot', modelId: 'gpt-4.1', variant: null }));
+    },
+  },
+  {
+    name: 'server-abort-rejects',
+    purpose: 'A cancel whose provider abort rejects (X3b-2d; the server\'s executor.abort rejects when the provider\'s abort request fails): the rejection\'s message becomes the cleanup failure (scheduler.js:2672-2673), the warning names it, and the task still settles (interrupted, as a cancel settles a running task); a second task\'s abort rejects with a value that is no Error (String of it)',
+    config: { ports: { 'executor.abort': { mode: 'auto', answer: (entry) => ({ $reject: entry.index === 1 ? Object.assign(new Error('harness: abort refused'), { code: 'harness_abort_refused' }) : 'harness: abort refused as text' }) } } },
+    async run(d) {
+      await boot(d, this.config);
+      const first = await d.step(d.call('submit', taskInput('abort-refused')));
+      await acceptAll(d);
+      await d.step(d.call('cancelTask', first.value?.taskId));
+      const second = await d.step(d.call('submit', taskInput('abort-refused-text')));
+      await acceptAll(d, starts(d).slice(-1), () => 'ses_child_text');
+      await d.step(d.call('cancelTask', second.value?.taskId));
+      await d.step(d.call('shutdown'));
+    },
+  },
+  {
+    name: 'server-auto-resume-hooks-throw',
+    purpose: 'Auto-resume hooks that throw (X3b-2d; the server\'s resolveOwnerKey, resolveBackupExecution and resolveProviderReset read the session store and the provider catalog, runtime.js, and can fail): a result parked on a usage limit; the owner key falls back to \'\' with a warning and is not kept (scheduler.js:755-760), each hook answers null with a warning (:771-776), and the attempt at the reset still goes to the host, which retries in place',
+    async run(d) {
+      const resetAt = d.time + 30 * MINUTE;
+      const fail = (what) => () => { throw new Error(`harness: ${what} failed`); };
+      await boot(d, { options: { autoResume: {
+        resolveOwnerKey: fail('owner key'), resolveBackupExecution: fail('backup execution'),
+        resolveProviderReset: fail('provider reset'), attempt: () => undefined,
+      } }, ports: { 'autoResume.attempt': { mode: 'hold' }, 'executor.retryInPlace': { mode: 'hold' }, 'executor.resume': { mode: 'hold' } } });
+      await d.step(d.call('submit', taskInput('parked-hooks', { dispatchGroupId: 'msg_parent', providerId: 'anthropic', modelId: 'claude-opus' })));
+      await acceptAll(d);
+      await d.step(d.answer(starts(d)[0], { status: 'failed', failureReason: LIMIT, partial: true, recoverablePreview: 'partial work', canonicalRefs: [], resumable: true, providerResetAt: resetAt }));
+      await d.advance(31 * MINUTE, { until: () => d.pending('autoResume.attempt').length > 0 });
+      for (const attempt of d.pending('autoResume.attempt')) {
+        const params = attempt.args[0];
+        const ack = await d.step(d.call('acknowledgeResult', params.taskId, { action: params.action, idempotencyKey: params.idempotencyKey, providerId: params.providerId, modelId: params.modelId, variant: params.variant, autoResumeGeneration: params.autoResumeGeneration }));
+        const followUp = ack.state === 'resolved' ? ack.value?.followUpTask?.taskId ?? null : null;
+        await d.step(d.answer(attempt, ack.state === 'resolved' ? { outcome: 'started', followUpTaskId: followUp } : { outcome: 'rejected', code: String(ack.error?.code ?? 'error'), message: 'harness: acknowledge refused' }));
+      }
+      await d.step(d.call('shutdown'));
+    },
+  },
+  {
+    name: 'server-handoff-queued-and-cancelling',
+    purpose: 'An orchestrator-to-builder handoff (X3b-2d; the mode switch route, runtime.js confirmAgentHandoff) over a grouped task whose user cancel is still running (its abort held) and a grouped task queued on its prerequisites: the handoff joins the running cancellation (scheduler.js:2731-2741), aborts the queued task under the lock (:2762-2775), and the pump skips grouped queued work while the handoff holds (:2041-2044)',
+    config: { ports: { 'executor.abort': { mode: 'hold' } } },
+    async run(d) {
+      await boot(d, this.config);
+      const running = await d.step(d.call('submit', taskInput('handoff-running', { dispatchGroupId: 'msg_handoff_01' })));
+      await acceptAll(d);
+      await d.step(d.call('submit', taskInput('handoff-queued', { dispatchGroupId: 'msg_handoff_01', taskPrerequisites: PREREQUISITE })));
+      await d.step(d.call('cancelTask', running.value?.taskId));
+      await d.step(d.call('confirmAgentHandoff', { ...HANDOFF, idempotencyKey: 'switch-queued' }), d.call('submit', taskInput('handoff-late', { dispatchGroupId: null })));
+      await d.step(...d.pending('executor.abort').map((entry) => d.answer(entry, { aborted: true })));
+      await d.step(...starts(d).slice(0, 1).map((entry) => d.answer(entry, { status: 'aborted' })));
+      await d.advance(1_000);
+      await d.step(d.call('shutdown'));
+    },
+  },
 ];
 const HANDOFF = Object.freeze({ rootSessionId: 'ses_root', fromMode: 'orchestrator', toMode: 'builder' });
 // handoff-clear: the held task's prerequisites verify from this call on, and this save (its admission in the pump
@@ -2264,6 +2389,83 @@ const FACTS = {
     timers: { '300000 at +0 cleared +0': 13, '60000 at +0 cleared +0': 2, '5000 at +0 cleared +0': 2 },
     outcomes: ['initialize resolved', 'submit resolved starting', 'control.setChildSessionId resolved true', 'control.markAccepted resolved true', 'cancelTask resolved aborted x2', 'submit resolved starting', 'control.setChildSessionId resolved true', 'control.markAccepted resolved true', 'recordOperatorStop resolved <object>', 'cancelTask rejected operator_stop_pending', 'cancelTask rejected task_not_found', 'shutdown resolved'],
     final: { aborted: 'user-stop', running: 'pending-stop' },
+  },
+  'server-step-budget-during-save': {
+    steps: 16,
+    clock: ['+0 1-16'],
+    groups: [],
+    ports: { 'persistence.load': '1', 'persistence.save': '2 4-5 7 9 11 13', publishEvent: '5-6 8 10 12 15', 'executor.start': '6' },
+    answers: { 'persistence.load': '2', 'persistence.save': '3 5-6 8 10 12 15' },
+    launches: ['designed @6 after 3'],
+    timers: { '300000 at +0 cleared +0': 7, '60000 at +0 live': 1 },
+    outcomes: ['initialize resolved', 'submit resolved starting', 'control.setChildSessionId resolved true', 'acceptPrimaryPrompt resolved true', 'recordPrimaryStep resolved <object> x2', 'control.readPrimaryStepBudget resolved <object> x2'],
+    final: { starting: 'designed' },
+  },
+  'server-second-stop': {
+    steps: 21,
+    clock: ['+0 1-12', '+1000 13-15', '+6000 16-21'],
+    groups: [],
+    ports: { 'persistence.load': '1', 'persistence.save': '2 4-5 7 9 11 13 16-17 19', publishEvent: '5-6 8 10 12 14 17-18', 'executor.start': '6', 'executor.shutdown': '20' },
+    answers: { 'persistence.load': '2', 'persistence.save': '3 5-6 8 10 12 14 17-18 20', 'executor.shutdown': '21' },
+    launches: ['stopped-twice @6 after 3'],
+    timers: { '300000 at +0 cleared +0': 6, '60000 at +0 cleared +0': 1, '5000 at +0 cleared +1000': 1, '300000 at +1000 cleared +1000': 1, '5000 at +1000 fired +6000': 1, '300000 at +6000 cleared +6000': 3 },
+    outcomes: ['initialize resolved', 'submit resolved starting', 'control.setChildSessionId resolved true', 'control.markAccepted resolved true', 'recordOperatorStop resolved <object> x3', 'shutdown resolved'],
+    final: { interrupted: 'stopped-twice' },
+  },
+  'server-malformed-acknowledgements': {
+    steps: 22,
+    clock: ['+0 1-22'],
+    groups: [],
+    ports: { 'persistence.load': '1', 'persistence.save': '2 4-5 7 9 11 20-21', publishEvent: '5-6 8 10 12 21x2 22', 'executor.start': '6', 'executor.retryInPlace': '22' },
+    answers: { 'persistence.load': '2', 'persistence.save': '3 5-6 8 10 12 21-22', 'executor.start': '11' },
+    launches: ['malformed @6 after 3', 'retryInPlace malformed @22 after 8'],
+    timers: { '300000 at +0 cleared +0': 8, '60000 at +0 cleared +0': 1, '60000 at +0 live': 1 },
+    outcomes: ['initialize resolved', 'submit resolved starting', 'control.setChildSessionId resolved true', 'control.markAccepted resolved true', 'acknowledgeResult rejected invalid_result_action x3', 'acknowledgeResult rejected missing_idempotency_key x2', 'acknowledgeResult rejected TypeError x2', 'acknowledgeResult resolved <object>'],
+    final: { failed: 'malformed', starting: 'malformed' },
+  },
+  'server-retry-in-place-v2': {
+    steps: 19,
+    clock: ['+0 1-19'],
+    groups: [],
+    ports: { 'persistence.load': '1', 'persistence.save': '2 4-5 7 9 11 17-18', publishEvent: '5-6 8 10 12 18x2 19', 'executor.start': '6', authorize: '14-16', 'executor.retryInPlace': '19' },
+    answers: { 'persistence.load': '2', 'persistence.save': '3 5-6 8 10 12 18-19', 'executor.start': '11', authorize: '15-17' },
+    launches: ['contract-v2 @6 after 3', 'retryInPlace contract-v2 @19 after 8'],
+    timers: { '300000 at +0 cleared +0': 8, '60000 at +0 cleared +0': 1, '60000 at +0 live': 1 },
+    outcomes: ['initialize resolved', 'submit resolved starting', 'control.setChildSessionId resolved true', 'control.markAccepted resolved true', 'acknowledgeResult rejected missing_recovery_model', 'acknowledgeResult resolved <object>'],
+    final: { failed: 'contract-v2', starting: 'contract-v2' },
+  },
+  'server-abort-rejects': {
+    steps: 28,
+    clock: ['+0 1-28'],
+    groups: [],
+    ports: { 'persistence.load': '1', 'persistence.save': '2 4-5 7 9 13 15-16 18 20 24 26', publishEvent: '5-6 8 10 14 16-17 19 21 25', 'executor.start': '6 17', 'executor.getLastRecoverableResult': '11 22', 'executor.abort': '11 22', 'executor.readRecoverableResult': '12 23', 'logger.warn': '13 24', 'executor.shutdown': '27' },
+    answers: { 'persistence.load': '2', 'persistence.save': '3 5-6 8 10 14 16-17 19 21 25 27', 'executor.abort': 'rejected 12 23', 'executor.readRecoverableResult': '13 24', 'executor.shutdown': '28' },
+    launches: ['abort-refused @6 after 3', 'abort-refused-text @17 after 8'],
+    timers: { '300000 at +0 cleared +0': 12, '60000 at +0 cleared +0': 2, '5000 at +0 cleared +0': 2 },
+    outcomes: ['initialize resolved', 'submit resolved starting', 'control.setChildSessionId resolved true', 'control.markAccepted resolved true', 'cancelTask resolved interrupted', 'submit resolved starting', 'control.setChildSessionId resolved true', 'control.markAccepted resolved true', 'cancelTask resolved interrupted', 'shutdown resolved'],
+    final: { interrupted: 'abort-refused, abort-refused-text' },
+  },
+  'server-auto-resume-hooks-throw': {
+    steps: 27,
+    clock: ['+0 1-13', '+1 14-18', '+1815000 19-27'],
+    groups: [],
+    ports: { 'persistence.load': '1', 'persistence.save': '2 4-5 7 9 11-12 17 19 21-22 25', publishEvent: '5-6 8 10 12-13 18 20 22x2 23', 'executor.start': '6', 'autoResume.resolveOwnerKey': '14', 'logger.warn': '15-17', 'autoResume.resolveBackupExecution': '15', 'autoResume.resolveProviderReset': '16', 'autoResume.attempt': '20', 'executor.retryInPlace': '23', 'executor.shutdown': '26' },
+    answers: { 'persistence.load': '2', 'persistence.save': '3 5-6 8 10 12-13 18 20 22-23 26', 'executor.start': '11', 'autoResume.resolveOwnerKey': 'rejected 15', 'autoResume.resolveBackupExecution': 'rejected 16', 'autoResume.resolveProviderReset': 'rejected 17', 'autoResume.attempt': '24', 'executor.shutdown': '27' },
+    launches: ['parked-hooks @6 after 3', 'retryInPlace parked-hooks @23 after 11'],
+    timers: { '300000 at +0 cleared +0': 7, '60000 at +0 cleared +0': 1, '0 at +0 fired +1': 1, '300000 at +1 cleared +1': 1, '1814999 at +1 fired +1815000': 1, '300000 at +1815000 cleared +1815000': 4, '60000 at +1815000 cleared +1815000': 1 },
+    outcomes: ['initialize resolved', 'submit resolved starting', 'control.setChildSessionId resolved true', 'control.markAccepted resolved true', 'acknowledgeResult resolved <object>', 'shutdown resolved'],
+    final: { failed: 'parked-hooks', starting: 'parked-hooks' },
+  },
+  'server-handoff-queued-and-cancelling': {
+    steps: 27,
+    clock: ['+0 1-24', '+1000 25-27'],
+    groups: ['15: call confirmAgentHandoff, call submit'],
+    ports: { 'persistence.load': '1', 'persistence.save': '2 4-5 7 9 11-12 15-16 19-22 25', publishEvent: '5-6 8 10 12-13 16-17 20-23', 'executor.start': '6 17', 'executor.getLastRecoverableResult': '14', 'executor.abort': '14', 'executor.readRecoverableResult': '18', 'executor.shutdown': '26' },
+    answers: { 'persistence.load': '2', 'persistence.save': '3 5-6 8 10 12-13 16-17 20-23 26', 'executor.abort': '18', 'executor.readRecoverableResult': '19', 'executor.start': '24', 'executor.shutdown': '27' },
+    launches: ['handoff-running @6 after 3', 'handoff-late @17 after 9'],
+    timers: { '300000 at +0 cleared +0': 13, '60000 at +0 cleared +0': 1, '1000 at +0 cleared +0': 1, '5000 at +0 cleared +0': 1, '60000 at +0 cleared +1000': 1, '300000 at +1000 cleared +1000': 1 },
+    outcomes: ['initialize resolved', 'submit resolved starting', 'control.setChildSessionId resolved true', 'control.markAccepted resolved true', 'submit resolved queued', 'cancelTask resolved aborted', 'confirmAgentHandoff resolved <object>', 'submit resolved starting', 'shutdown resolved'],
+    final: { aborted: 'handoff-queued, handoff-running', starting: 'handoff-late' },
   },
 };
 

@@ -485,6 +485,13 @@ export function createSchedulerCore(options = {}, { compiled = undefined, onFail
   };
   const cancelTimeout = (handle) => clearOf(handle);
 
+  /** `Object.prototype.hasOwnProperty.call(object, key)` of an object the host handed the core (X3b-2d, `own`). */
+  function ownMemberOf(id, wireKey) {
+    const record = records.get(id);
+    if (!record || (record.kind !== 'options' && record.kind !== 'port-object')) throw schedulerCoreError('protocol', `an own-member check of ${id}, which is no object the host handed the core`);
+    return Object.prototype.hasOwnProperty.call(record.kind === 'options' ? options : record.target, memberKey(wireKey));
+  }
+
   function memberOf(id, wireKey) {
     const record = records.get(id);
     if (!record) throw schedulerCoreError('protocol', `a member of ${id}, which is no object the host handed the core`);
@@ -543,6 +550,7 @@ export function createSchedulerCore(options = {}, { compiled = undefined, onFail
   function answer(request) {
     switch (request.q) {
       case 'get': return memberOf(request.h, request.key);
+      case 'own': return encode(ownMemberOf(request.h, request.key));
       case 'callHost': return callHost(request.h, (request.args ?? []).map(decode));
       case 'ask': return encode(ask(request.kind, request.fields ?? {}));
       case 'settle': {

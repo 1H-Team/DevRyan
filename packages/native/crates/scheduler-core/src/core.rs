@@ -180,6 +180,16 @@ fn engine() -> Engine {
     ENGINE.with(Cell::get)
 }
 
+/// The TypeError of calling `callee` (the source text of the call's callee) when it is no function, in the words of
+/// the engine the recording was made on (V8's `<callee> is not a function`; JavaScriptCore adds where it was).
+fn not_a_function(callee: &str) -> V {
+    let message = match engine() {
+        Engine::V8 => format!("{callee} is not a function"),
+        Engine::JavaScriptCore => format!("{callee} is not a function. (In '{callee}()', '{callee}' is undefined)"),
+    };
+    V::error("TypeError", message, Props::new())
+}
+
 /// The engine-dependent sites: every place the two engines order jobs differently goes here, and only
 /// here, by name (the list in packages/native/DOCUMENTATION.md is this one).
 pub const ENGINE_DEPENDENT_SITES: &[&str] = &[
@@ -754,6 +764,15 @@ impl Sched {
             V::Host(reference) if &*reference.kind == "port-object" || &*reference.kind == "options" => host::get_member(self.c, reference, key),
             V::Host(_) => refuse("a member of a host function"),
             other => other.get(key),
+        }
+    }
+
+    /// `Object.prototype.hasOwnProperty.call(holder, key)` of an object (the host's, or one that crossed).
+    fn has_own(&self, holder: &V, key: &str) -> bool {
+        match holder {
+            V::Host(reference) if &*reference.kind == "port-object" || &*reference.kind == "options" => host::has_own_member(self.c, reference, key),
+            V::Obj(_) => holder.entries().iter().any(|(name, _)| *name == key),
+            _ => refuse("an own-member check of a value that is no object"),
         }
     }
 
@@ -2346,9 +2365,17 @@ impl Sched {
                             ("leaseToken", task.get("leaseToken")),
                         ])
                     };
+                    // `task.operatorStop?.requestedAt > requestedAt` (scheduler.js:4152): a stop stamped earlier than the
+                    // one it finds is answered without a write; a later one replaces it (its expiry re-armed below).
                     let earlier = task.get("operatorStop").get_opt("requestedAt");
-                    if !earlier.is_nullish() {
-                        refuse("a stop recorded over an earlier stop (no recorded case reaches it)");
+                    let later = match (&earlier, &requested) {
+                        (V::Undef, _) => false,
+                        (V::Num(a), V::Num(b)) => a > b,
+                        (V::Str(a), V::Str(b)) => a.units() > b.units(),
+                        _ => refuse("a stop's requestedAt compared across types (the server stamps numbers)"),
+                    };
+                    if later {
+                        return done(answer(&task));
                     }
                     let stop = V::object(vec![
                         ("requestedAt", requested.clone()),

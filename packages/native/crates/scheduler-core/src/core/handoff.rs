@@ -186,8 +186,14 @@ impl Sched {
     fn cancel_task_for_agent_handoff(self: &Rc<Self>, id: JsStr) -> P {
         let s = self.clone();
         async_fn(async move {
-            if s.cancellation_promises.borrow().has(&id) {
-                refuse("a handoff joining a cancellation already running (no recorded case reaches it)");
+            let existing = s.cancellation_promises.borrow().get(&id);
+            if let Some(existing) = existing {
+                // scheduler.js:2731-2741: the handoff joins the running cancellation.
+                let cancelled = existing.await?; // await scheduler.js:2733
+                if cancelled.get("status").is_str("interrupted") {
+                    return Err(s.error("handoff_abort_unconfirmed", format!("managed task {id} abort could not be confirmed")));
+                }
+                return done(cancelled);
             }
             let owner_slot: Rc<RefCell<Option<Rc<CancelOwner>>>> = Rc::new(RefCell::new(None));
             let cancellation = s.handoff_cancellation(id.clone(), owner_slot.clone());
@@ -227,16 +233,40 @@ impl Sched {
             });
             let task = s.run_exclusive(operation)?.await?; // await scheduler.js:2744
             if task.is_nullish() {
-                refuse("the task_not_found error of a handoff cancellation (no recorded case reaches it)");
+                return Err(s.error("task_not_found", format!("managed task {id} was not found")));
             }
             let interrupted_live = task.get("status").is_str("interrupted") && s.active_launches.borrow().has(&id);
             if is_terminal(&task) && !interrupted_live {
                 return done(clone_task(&task));
             }
-            if task.get("status").is_str("queued") {
-                refuse("a handoff cancelling a queued task (no recorded case reaches it)");
-            }
             let owner = owner_slot.borrow().clone().expect("an owner for a live task");
+            if task.get("status").is_str("queued") {
+                // scheduler.js:2762-2775: a queued task settles aborted under the lock.
+                let (inner, key, lease) = (s.clone(), id.clone(), owner.lease.clone());
+                let operation: Op = Box::new(move || {
+                    Ok(async_fn(async move {
+                        let previous = inner.tasks.borrow().get(&key);
+                        let Some(previous) = previous else { return done(V::Undef) };
+                        if !previous.get("status").is_str("queued") || !previous.get("leaseToken").same(&lease) {
+                            return done(V::Undef);
+                        }
+                        let next = super::with(
+                            &previous,
+                            vec![
+                                ("status", V::str("aborted")),
+                                ("finishedAt", V::Num(inner.now()?)),
+                                ("failureReason", V::str("Stopped during orchestrator-to-builder handoff")),
+                                ("waitingReason", V::Null),
+                            ],
+                        );
+                        inner.commit_terminal_task_locked(previous, next, false, V::Null).await?; // await scheduler.js:2773
+                        done(V::Undef)
+                    }))
+                });
+                s.run_exclusive(operation)?.await?; // await scheduler.js:2763
+                let current = s.tasks.borrow().get(&id).unwrap_or(V::Undef);
+                return done(clone_task(&current));
+            }
             let fallback = s.last_recovery(&task)?;
             let signal = new_signal();
             let abort = s.member(&s.executor, "abort");
@@ -290,10 +320,6 @@ impl Sched {
 
     /// Whether a grouped queued task is held by its root's handoff lock (scheduler.js:2041-2044).
     pub(super) fn handoff_holds(&self, task: &V) -> bool {
-        let held = !matches!(task.get("dispatchGroupId"), V::Null) && self.handoff_locks.borrow().has(&js_str(&task.get("rootSessionId")));
-        if held {
-            refuse("a grouped queued task the pump skips while its root's handoff holds (no recorded case reaches it)");
-        }
-        held
+        !matches!(task.get("dispatchGroupId"), V::Null) && self.handoff_locks.borrow().has(&js_str(&task.get("rootSessionId")))
     }
 }

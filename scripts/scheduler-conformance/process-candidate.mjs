@@ -405,6 +405,7 @@ export function createProcessCandidate({ host, names, rawOf, clock, sites = null
     const c = request.c;
     switch (request.q) {
       case 'get': return encode(memberOf(c, request.h, request.key));
+      case 'own': return encode(ownMemberOf(c, request.h, request.key));
       case 'callHost': return callHost(c, request.h, (request.args ?? []).map((item) => decode(item, c)));
       case 'ask': return encode(host.ask(c, request.kind, request.fields));
       case 'settle': {
@@ -450,6 +451,15 @@ export function createProcessCandidate({ host, names, rawOf, clock, sites = null
   }
 
   /** A member of an object the host handed the process: the options (each a read the host answers) or a port object. */
+  /** An own-member check of a stand-in (X3b-2d, `own`): the recording's `own` read of it. */
+  function ownMemberOf(c, handle, wireKey) {
+    const record = standIns.get(handle);
+    if (!record) throw new CandidateProcessError(`an own-member check of ${handle}, which is no stand-in of the host`);
+    if (record.kind !== 'options' && record.kind !== 'port-object') return refuse(`an own-member check of a ${record.kind}`);
+    const found = host.ask(c, 'read', { object: record.kind === 'options' ? 'options' : record.name, op: 'own', key: memberKey(wireKey) });
+    return found.found === true;
+  }
+
   function memberOf(c, handle, wireKey) {
     const record = standIns.get(handle);
     if (!record) throw new CandidateProcessError(`a member of ${handle}, which is no stand-in of the host`);

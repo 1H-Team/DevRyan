@@ -306,7 +306,8 @@ impl Sched {
                             js_str(&V::Num(s.abort_timeout_ms))
                         )));
                     } else if outcome.get("error").truthy() {
-                        refuse("an abort that rejected (no recorded case reaches it)");
+                        // `outcome.error instanceof Error ? outcome.error.message : String(outcome.error)` (scheduler.js:2675)
+                        abort_failure = Some(error_message(&outcome.get("error")));
                     } else {
                         abort_result = outcome.get("value");
                     }

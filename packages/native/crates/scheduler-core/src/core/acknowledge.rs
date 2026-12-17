@@ -61,14 +61,14 @@ impl Sched {
                 _ => false,
             };
             if !valid_identity {
-                refuse("the invalid_result_action error (no recorded case reaches it)");
+                return Err(s.error("invalid_result_action", "result acknowledgement identity is invalid".into()));
             }
             if !is_one(&action, &ACTIONS) {
-                refuse("the invalid_result_action error (no recorded case reaches it)");
+                return Err(s.error("invalid_result_action", "result action is invalid".into()));
             }
             // `typeof actionOptions.idempotencyKey !== 'string' || !actionOptions.idempotencyKey.trim()`: two reads.
             if !matches!(read("idempotencyKey"), V::Str(_)) || !non_blank(&read("idempotencyKey")) {
-                refuse("the missing_idempotency_key error (no recorded case reaches it)");
+                return Err(s.error("missing_idempotency_key", "result action idempotencyKey is required".into()));
             }
             // `Number.isSafeInteger(actionOptions.autoResumeGeneration) ? actionOptions.autoResumeGeneration : null`
             let generation = if is_safe_integer(&read("autoResumeGeneration")) {
@@ -276,17 +276,14 @@ impl Sched {
             if action.is_str("retry_in_place") {
                 // `!sourceTask.childSessionId || !actionOptions.providerId?.trim() || !actionOptions.modelId?.trim()
                 //  || !Object.prototype.hasOwnProperty.call(actionOptions, 'variant')`, each read only when the one before passed.
+                // `value?.trim()` of a value with no `trim` method throws the TypeError of the call.
                 let trimmed = |name: &str| match s.member(&options, name) {
-                    V::Str(text) => !js_trim(&text).is_empty(),
-                    V::Undef | V::Null => false,
-                    _ => refuse("a recovery model member that is no string (`trim` is not a function)"),
+                    V::Str(text) => Ok(!js_trim(&text).is_empty()),
+                    V::Undef | V::Null => Ok(false),
+                    V::Num(_) | V::Bool(_) => Err(super::not_a_function(&format!("actionOptions.{name}?.trim"))),
+                    _ => refuse("a recovery model member that is no string, number or boolean (its `trim` would be read)"),
                 };
-                let missing = !source.get("childSessionId").truthy() || !trimmed("providerId") || !trimmed("modelId") || {
-                    if matches!(options, V::Host(_)) {
-                        refuse("an own-member check of the host's options (hasOwnProperty; the protocol has no such read)");
-                    }
-                    !options.entries().iter().any(|(name, _)| *name == "variant")
-                };
+                let missing = !source.get("childSessionId").truthy() || !trimmed("providerId")? || !trimmed("modelId")? || !s.has_own(&options, "variant");
                 if missing {
                     return Err(s.error(
                         "missing_recovery_model",

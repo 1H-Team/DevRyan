@@ -10,7 +10,7 @@ use std::rc::Rc;
 use devryan_js_layer::jobs::{Resolution, async_fn};
 use devryan_js_layer::js::{JsStr, number_to_string};
 
-use super::{Op, P, Sched, done, is_terminal, js_max, js_str, num, refuse, with};
+use super::{Op, P, Sched, done, is_terminal, js_max, js_str, num, with};
 use crate::value::V;
 
 /// `DESIGNER_PRIMARY_STEP_WARNING`, `DESIGNER_PRIMARY_STEP_EMERGENCY` (designer-step-budget.js:1-2).
@@ -70,10 +70,17 @@ impl Sched {
     pub(super) fn read_primary_step_budget(self: &Rc<Self>, id: JsStr, lease: V) -> P {
         let s = self.clone();
         async_fn(async move {
-            if s.uncommitted_read.get() {
-                refuse("readPrimaryStepBudget during an uncommitted read (no recorded case reaches it)");
-            }
-            let task = s.tasks.borrow().get(&id);
+            let task = if s.uncommitted_read.get() {
+                let wanted = V::Str(id.clone());
+                s.committed_read_state
+                    .borrow()
+                    .get("tasks")
+                    .items()
+                    .into_iter()
+                    .find(|task| task.get("taskId").same(&wanted))
+            } else {
+                s.tasks.borrow().get(&id)
+            };
             let Some(task) = task else { return done(V::Null) };
             if !task.get("leaseToken").same(&lease) || is_terminal(&task) {
                 return done(V::Null);

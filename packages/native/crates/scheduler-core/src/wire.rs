@@ -45,6 +45,11 @@
 //! settled when the call returns crosses settled, `settled` beside
 //! `promise`), and the host's answer to a port runs the awaiters here in the
 //! host's own reaction job (the job layer's `settle_in_place`).
+//!
+//! The request `own` (X3b-2d) asks whether an object the host handed this
+//! side has an own member (`Object.prototype.hasOwnProperty.call`), answered
+//! with a boolean: a retry in place under result contract v2 checks its
+//! options' `variant` so.
 
 use std::cell::{Cell, RefCell};
 use std::collections::{HashMap, HashSet};

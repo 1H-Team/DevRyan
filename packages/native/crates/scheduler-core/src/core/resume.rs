@@ -165,7 +165,14 @@ impl Sched {
                         V::str("")
                     }
                 }
-                Err(_) => refuse("a failed resolveOwnerKey (logger.warn), which no recorded case reaches yet"),
+                Err(error) => {
+                    // scheduler.js:755-760: warned, '' answered and not kept.
+                    s.warn(
+                        "[ManagedOrchestration] Failed to resolve auto-resume owner key",
+                        V::object(vec![("rootSessionId", root.clone()), ("error", V::Str(error_message(&error)))]),
+                    )?;
+                    return done(V::str(""));
+                }
             };
             s.resume.owner_keys.borrow_mut().insert(key, owner.clone());
             done(owner)
@@ -186,7 +193,14 @@ impl Sched {
             };
             match answer {
                 Ok(value) => done(if value.is_nullish() { V::Null } else { value }),
-                Err(_) => refuse("a failed auto-resume hook (logger.warn), which no recorded case reaches yet"),
+                Err(error) => {
+                    // scheduler.js:771-776
+                    s.warn(
+                        &format!("[ManagedOrchestration] Auto-resume {name} failed"),
+                        V::object(vec![("error", V::Str(error_message(&error)))]),
+                    )?;
+                    done(V::Null)
+                }
             }
         })
     }

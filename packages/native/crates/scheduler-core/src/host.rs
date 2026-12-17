@@ -95,6 +95,21 @@ pub fn get_member(c: i64, holder: &HostRef, key: &str) -> V {
     decode(&answer)
 }
 
+/// Whether an object the host handed this process has an own member `key`
+/// (`Object.prototype.hasOwnProperty.call(holder, key)`; X3b-2d, the request `own`).
+pub fn has_own_member(c: i64, holder: &HostRef, key: &str) -> bool {
+    let answer = request(obj(vec![
+        ("q", Value::string("own")),
+        c_field(c),
+        ("h", Value::Number(holder.id as f64)),
+        ("key", Value::string(key)),
+    ]));
+    match decode(&answer) {
+        V::Bool(found) => found,
+        _ => wire::fatal("an answer to an own-member check that is no boolean"),
+    }
+}
+
 /// A member keyed by a symbol of the scheduler's own module, named by its description (the tag `y`, as the
 /// recording names it).
 pub fn get_member_symbol(c: i64, holder: &HostRef, description: &str) -> V {
