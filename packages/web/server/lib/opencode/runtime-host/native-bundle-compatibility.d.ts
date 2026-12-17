@@ -14,5 +14,6 @@ export const REVIEWED_NATIVE_BLOB_STORE_FRESH_CLONE_LAYOUT:Readonly<NativeCloneL
 export const REVIEWED_NATIVE_SCHEDULE_FRESH_CLONE_LAYOUT:Readonly<NativeCloneLayout>;
 export const REVIEWED_NATIVE_SESSION_PART_FRESH_CLONE_LAYOUT:Readonly<NativeCloneLayout>;
 export const REVIEWED_NATIVE_JOB_FRESH_CLONE_LAYOUT:Readonly<NativeCloneLayout>;
+export const REVIEWED_NATIVE_AUTOMATION_FRESH_CLONE_LAYOUT:Readonly<NativeCloneLayout>;
 export function inspectNativeCloneLayout(databasePath:string):NativeCloneLayout;
 export function verifyNativeCloneCompatibility(options:{left:NativeCloneManifest;right:NativeCloneManifest;databasePath:string}):void;

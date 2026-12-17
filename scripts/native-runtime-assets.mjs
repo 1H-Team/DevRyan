@@ -2,6 +2,7 @@ import {createHash} from 'node:crypto';
 import fs from 'node:fs/promises';
 import path from 'node:path';
 import {isBuiltin} from 'node:module';
+import {fileURLToPath} from 'node:url';
 import {REVIEWED_AST_ASSET_SHA256} from '../packages/web/server/lib/opencode/runtime-host/reviewed-ast-asset.js';
 import {rewriteReviewedBrowser} from '../packages/web/server/lib/opencode/runtime-host/reviewed-browser-transform.js';
 import {rewriteReviewedImagegen,rewriteReviewedImagegenDebug} from '../packages/web/server/lib/opencode/runtime-host/reviewed-imagegen-transform.js';
@@ -177,7 +178,7 @@ export async function prepareReviewedNativeInputs(repository,{target='darwin-arm
   {path:path.relative(repository,stylePath),sha256:hash(styleOriginal),outputSha256:hash(styleContents),reason:'embed-exact-original-dom-stylesheet',steps:[{id:'sealed-jsdom-stylesheet',originalSHA256:hash(styleLoader),outputSHA256:hash(styleReplacement)}]}];
  transforms.push({path:path.relative(repository,jsoncMain),sha256:hash(await fs.readFile(jsoncMain)),outputSha256:hash(await fs.readFile(jsonc.modulePath)),reason:'pinned-jsonc-original-esm-module-resolution'},
   {path:path.relative(repository,xhrPath),sha256:hash(xhrOriginal),outputSha256:hash(xhrContents),reason:'compiled-dom-sync-xhr-lazy-original-worker-resolver'});
- return {inputFiles,resolutions,workspaceResolutions,rewrites:new Map([[imagegenPath,imagegen.contents],[imagegenDebugPath,imagegenDebug],[jsdomPath,jsdomContents],[stylePath,styleContents],[xhrPath,xhrContents],[documentPath,document.contents],[browserPath,browser.contents]]),virtualModules:new Map(),transforms,
+ return {inputFiles,resolutions,workspaceResolutions,rewrites:new Map([[imagegenPath,imagegen.contents],[imagegenDebugPath,imagegenDebug],[jsdomPath,jsdomContents],[stylePath,styleContents],[xhrPath,xhrContents],[documentPath,document.contents],[browserPath,browser.contents]]),virtualModules:new Map([[ABSENT_XXHASH_MODULE,ABSENT_XXHASH_SOURCE]]),transforms,
   provenance:manifest.inputs.map(({id,version,sourceKind,sourceLocation,license})=>({id,version,sourceKind,sourceLocation,license})),
   ast:{source:astPath,path:REVIEWED_AST_FILENAME,sha256:REVIEWED_AST_ASSET_SHA256}};
 }
@@ -194,8 +195,27 @@ export function rewriteEffectNodeWs(source) {
  return 'export { CLOSED, CLOSING, CONNECTING, OPEN, createWebSocketStream, extension, Receiver, Sender, Server, subprotocol, WebSocket, WebSocketServer } from "ws";\n';
 }
 
+/** OpenCode 2.6's server imports the `@effect/platform-node` barrel, which re-exports
+ * NodeRedis, so `@redis/client` enters the linked graph. Its `digest()` helper imports the
+ * optional peer `@node-rs/xxhash` lazily and reports its absence; DevRyan installs no such
+ * package and never uses Redis. The reviewed graph resolves that one import, from the pinned
+ * source only, to a module that fails the way a missing package does. */
+export const REDIS_DIGEST_SOURCE_SHA256='a04fc03ab1778527ba4b65bdfa5750ac9b9b6686fc572011cf07c244cbf3251b';
+export const ABSENT_XXHASH_MODULE='devryan:reviewed-absent-node-rs-xxhash';
+export const ABSENT_XXHASH_SOURCE='throw Object.assign(new Error("Cannot find package \'@node-rs/xxhash\'"),{code:"ERR_MODULE_NOT_FOUND"});\n';
+const isRedisDigestSource=file=>/@redis[\\/]client[\\/]dist[\\/]lib[\\/]utils[\\/]digest\.js$/.test(file);
+async function absentOptionalPeer(event,transforms){
+ if(event.path!=='@node-rs/xxhash'||!isRedisDigestSource(event.importer))return undefined;
+ const source=await fs.readFile(event.importer);
+ if(hash(source)!==REDIS_DIGEST_SOURCE_SHA256)throw new Error('Pinned Redis digest source changed');
+ const relative=path.relative(path.resolve(path.dirname(fileURLToPath(import.meta.url)),'..'),await fs.realpath(event.importer));
+ if(transforms&&!transforms.some(row=>row.path===relative))transforms.push({path:relative,sha256:REDIS_DIGEST_SOURCE_SHA256,
+  outputSha256:REDIS_DIGEST_SOURCE_SHA256,reason:'captured-optional-xxhash-absent',steps:[{id:'sealed-redis-optional-xxhash',outputSHA256:hash(ABSENT_XXHASH_SOURCE)}]});
+ return {path:ABSENT_XXHASH_MODULE,namespace:'devryan-reviewed'};
+}
+
 /** Resolves only explicit modules and exact reviewed rewrite paths. */
-export function reviewedNativeInputPlugin({rewrites,virtualModules,inputFiles,resolutions,workspaceResolutions}) {
+export function reviewedNativeInputPlugin({rewrites,virtualModules,inputFiles,resolutions,workspaceResolutions,transforms}) {
  return {name:'devryan-reviewed-static-inputs',setup(builder){
   // Workspace lock resolution must not substitute a different package for the captured nested closure.
   builder.onResolve({filter:/^[^./]/},async event=>{
@@ -204,6 +224,7 @@ export function reviewedNativeInputPlugin({rewrites,virtualModules,inputFiles,re
     return {path:event.path,namespace:'devryan-reviewed'};
    }
    if(isBuiltin(event.path)||event.path.startsWith('bun:'))return {path:event.path,external:true};
+   const absent=await absentOptionalPeer(event,transforms);if(absent)return absent;
    const importer=path.resolve(event.importer);
    const captured=['jsdom-30.1.1/node_modules','imagegen-0.1.12'].some(part=>importer.includes(path.sep+path.join('reviewed-inputs',part)+path.sep));
    if(captured){
