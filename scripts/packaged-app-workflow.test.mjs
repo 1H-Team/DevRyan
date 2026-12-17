@@ -34,9 +34,27 @@ export function releaseBuildSteps(releaseJob) {
     });
 }
 
-test('the job starts only by hand and never on a push, pull request, tag or schedule', () => {
-  assert.deepEqual(Object.keys(workflow.on), ['workflow_dispatch']);
-  assert.equal(workflow.on.workflow_dispatch, null, 'no inputs: the ref is the only choice');
+/** The workflow's triggers are exactly a dispatch without inputs and a push of packaged-run/** branches. */
+export function triggerProblems(on) {
+  const problems = [];
+  if (JSON.stringify(Object.keys(on ?? {}).sort()) !== JSON.stringify(['push', 'workflow_dispatch'])) problems.push(`triggers ${Object.keys(on ?? {}).join(', ')}`);
+  if (on?.workflow_dispatch !== null) problems.push('workflow_dispatch takes no inputs');
+  if (JSON.stringify(on?.push) !== JSON.stringify({ branches: ['packaged-run/**'] })) problems.push(`push ${JSON.stringify(on?.push)} is not packaged-run/** branches only`);
+  return problems;
+}
+
+test('the job starts only by hand: a dispatch, or a deliberate push of a packaged-run/<name> branch', () => {
+  assert.deepEqual(triggerProblems(workflow.on), []);
+  // Planted wider triggers fail.
+  for (const push of [{ branches: ['**'] }, { branches: ['packaged-run/**', 'main'] }, { branches: ['packaged-run/**'], tags: ['v*'] },
+    { branches: ['packaged-run*'] }, {}, null]) assert.notDeepEqual(triggerProblems({ ...workflow.on, push }), [], JSON.stringify(push));
+  assert.notDeepEqual(triggerProblems({ ...workflow.on, pull_request: null }), []);
+  assert.notDeepEqual(triggerProblems({ ...workflow.on, workflow_dispatch: { inputs: { ref: {} } } }), []);
+  assert.notDeepEqual(triggerProblems({ push: workflow.on.push }), []);
+  assert.match(workflow.concurrency.group, /github\.ref/);
+  // CI runs on main pushes and pull requests only, so a packaged-run push starts no CI run beside this one.
+  const ci = parse(read('ci.yml'));
+  assert.deepEqual(ci.on.push, { branches: ['main'] });
   assert.deepEqual(Object.keys(release.on).sort(), ['push', 'workflow_dispatch'], 'the release workflow is unchanged by this job');
 });
 

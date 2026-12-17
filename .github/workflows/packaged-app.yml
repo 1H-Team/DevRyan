@@ -1,6 +1,7 @@
 name: Packaged app
 
-# Started by hand only (owner decision 2026-12-17): packaged builds are launched
+# Started by hand only, by workflow_dispatch or a deliberate push of a packaged-run/<name>
+# branch (owner decision 2026-12-17): packaged builds are launched
 # on a disposable macOS runner, never on a developer's Mac. It builds the DMG
 # with the release workflow's own web and electron-package steps (no reuse, no
 # upload of the DMG), then mounts it and runs scripts/qa/release-final-dmg-smoke.mjs:
@@ -16,6 +17,12 @@ name: Packaged app
 # developer's Mac. See docs/RELEASE_PIPELINE.md.
 on:
   workflow_dispatch:
+  # GitHub dispatches a workflow only from the default branch, so until this file is on
+  # main a run is started by pushing a packaged-run/<name> branch at the commit to test;
+  # the branch is deleted after the run. No tags, no other branch, no pull request.
+  push:
+    branches:
+      - 'packaged-run/**'
 
 permissions:
   contents: read
