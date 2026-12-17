@@ -73,6 +73,8 @@ export class ChangeServiceProcess {
   async onMessage(message) {
     switch (message.type) {
       case 'ready': this.methods = message.methods; this.protocol = message.protocol; this.onReady(); return;
+      // The product transport's arm (changes-process.mjs `--native=`): the pid of the ledger child its runtime runs in, which is the pid the store records (design file 36, OD-8).
+      case 'service-pid': (this.servicePids ??= []).push(message.pid); return;
       case 'result': {
         const entry = this.pending.get(message.id);
         if (!entry) return;
@@ -149,11 +151,11 @@ export const recordedCalls = (recording) => recording.entries.flatMap((entry, in
  */
 export async function replayChanges({ stage, recording, scenario, env, libDir, command, args, crash, onBefore }) {
   const options = decodeValue(recording.options);
-  const pids = [];
+  const services = [];
   let service = null;
   const startService = async () => {
     service = await ChangeServiceProcess.start({ stage, env, libDir, command, args, scenario, streams: recording.streams });
-    pids.push(service.pid);
+    services.push(service);
     const opened = await service.call(0, OPEN_METHOD, [options], recording.entries.find((entry) => entry.kind !== 'fx')?.clock ?? 0);
     if (!opened.ok) throw new Error(`changes.open failed: ${JSON.stringify(opened.error)}`);
     return service;
@@ -179,5 +181,8 @@ export async function replayChanges({ stage, recording, scenario, env, libDir, c
     }
   }
   await service.close();
+  // A generation's service process is the process the runtime runs in: the
+  // arm's own, or the ledger child it reported (each child its own generation).
+  const pids = services.flatMap((entry) => entry.servicePids ?? [entry.pid]);
   return { calls, pids, crashed, methods, protocol: service.protocol, unknown: service.unknown ?? [], orphans: service.orphans ?? [] };
 }

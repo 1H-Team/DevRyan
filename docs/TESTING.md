@@ -288,7 +288,7 @@ Two longer runs stay outside the gate. The extended run, `node scripts/build-led
 
 ### Change-runtime mode
 
-`--service=changes` checks the session change runtime (`packages/harness-runtime/lib/session-changes.js` and its private modules) the same way, before it is ported (plan package X2d-1, design file 36 §3). The JavaScript is the frozen reference `CHANGES_REFERENCE_COMMIT` in `scripts/ledger-native/ledger-reference.mjs`, checked out like the ledger's (`changesReference()`, reused by child processes through `CHANGES_REFERENCE_ROOT`).
+`--service=changes` checks the session change runtime (`packages/harness-runtime/lib/session-changes.js` and its private modules) the same way, before it is ported (plan package X2d-1, design file 36 §3). The JavaScript is the frozen reference `CHANGES_REFERENCE_COMMIT` in `scripts/ledger-native/ledger-reference.mjs`, checked out like the ledger's (`changesReference()`, reused by child processes through `CHANGES_REFERENCE_ROOT`). `--product-host=<test-hooks devryan-ledger>` (plan package X2d-4) replays on the product transport instead of on the service binary alone: the JavaScript process arm (`changes-process.mjs --native=`) builds each runtime with `createNativeSessionChangeService` of the working tree on a ledger owner of that build (`--runtime=ledger`, both services, a launcher with the provenance the owner checks), as the change host does; the only test addition is each call line's `clock`, which the test-hooks build honours. The store records the ledger child's pid as `ownerPID` (design file 36, OD-8), so the arm reports each child's pid and the comparer names it the generation's service process.
 
 | Command | Use |
 | --- | --- |

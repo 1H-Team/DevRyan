@@ -58,9 +58,11 @@ export const runtimeMethods = (lib) => Object.entries(lib.runtime.createSessionC
  * A change service over `lib`. `open(options, observe)` builds the runtime;
  * `observe(observer, args)` answers a constructor callback the options name
  * (`options.observers[name] === true`). `invoke(method, args, { id, clock })`
- * resolves `{ failed, result | failure, steps }`.
+ * resolves `{ failed, result | failure, steps }`. `create(settings)` builds
+ * the runtime instead of `lib`'s `createSessionChangeRuntime` (the product
+ * transport's arm, changes-process.mjs `--native=`).
  */
-export function createChangeService(lib) {
+export function createChangeService(lib, { create } = {}) {
   installCallClock();
   const methods = runtimeMethods(lib);
   let runtime = null;
@@ -72,7 +74,7 @@ export function createChangeService(lib) {
       const settings = { directory: options.directory };
       for (const name of CHANGE_OPTIONS) if (options[name] !== undefined) settings[name] = options[name];
       for (const name of CHANGE_OBSERVERS) if (options.observers?.[name] === true) settings[name] = (...args) => observe(name, args);
-      runtime = lib.runtime.createSessionChangeRuntime(settings);
+      runtime = (create ?? lib.runtime.createSessionChangeRuntime)(settings);
     },
     async invoke(method, args, { id, clock }) {
       return calls.run({ id, clock }, async () => {

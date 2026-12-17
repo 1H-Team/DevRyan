@@ -17,11 +17,12 @@ import { decodeValue } from './dual-run-codec.mjs';
 import { freshStage, parkStage } from './dual-run.mjs';
 import { armEnvironment, shimEnvironment } from './dual-run-runner.mjs';
 import { CHECKS, compareCalls, compareRuns, createDifferences, gitCensus, snapshotRun } from './changes-compare.mjs';
-import { ChangeServiceProcess, recordedCalls, replayChanges } from './changes-replay.mjs';
+import { CHANGES_PROCESS, ChangeServiceProcess, recordedCalls, replayChanges } from './changes-replay.mjs';
 import { CHANGE_SCENARIOS, CRASH_POINTS, STORE, applyFx, changeOptions, changeScenario } from './changes-scenarios.mjs';
 import { CHANGE_OBSERVERS, OPEN_METHOD } from './changes-service.mjs';
 import { PORTED_METHODS, runChangeSegments } from './changes-segments.mjs';
 import { changesReferenceLib } from '../ledger-native/ledger-reference.mjs';
+import { provisionLedger } from '../ledger-native/host-fixture.mjs';
 
 const here = path.dirname(fileURLToPath(import.meta.url));
 const RECORDER = path.join(here, 'changes-recorder.mjs');
@@ -405,11 +406,28 @@ export async function runChangesMode({ workspace, scenarios: names, suites = ['s
     counts: { passed: rows.filter((row) => row.outcome === 'passed').length, failed, inconclusive, waived: rows.filter((row) => row.outcome === 'waived').length } };
 }
 
+/**
+ * The product transport's arm (`--product-host=<test-hooks devryan-ledger>`,
+ * plan package X2d-4): the JavaScript process arm (changes-process.mjs) on
+ * the working tree's lib with `--native=`, so each call goes through
+ * `createNativeSessionChangeService` on a ledger owner, as the change host
+ * makes them, to the ledger process (`--runtime=ledger`: both services,
+ * as the product starts it; a launcher with the provenance the owner checks).
+ */
+export async function productHostArm(workspace, binary) {
+  const launcher = await provisionLedger({ dir: path.join(workspace.dir, 'product-ledger'), binary: path.resolve(binary), args: ['--runtime=ledger'] });
+  const productLib = path.resolve(here, '../../packages/harness-runtime/lib');
+  return { name: `product-host:${path.basename(binary)}`, args: [CHANGES_PROCESS, productLib, `--native=${launcher}`] };
+}
+
 /** `dual-run-harness.mjs --service=changes`: prints the rows, census and coverage; exit 0 only when everything passed and nothing is uncovered. */
 export async function changesMain({ workspace, option, log = (line) => console.log(line) }) {
+  if (option('implementation') && option('product-host')) throw new TypeError('--implementation and --product-host name two arms; give one');
+  const implementation = option('product-host') ? await productHostArm(workspace, option('product-host'))
+    : option('implementation') ? { name: path.basename(option('implementation')), command: path.resolve(option('implementation')), args: ['--runtime=changes'] } : undefined;
   const report = await runChangesMode({ workspace, log, scenarios: option('scenario')?.split(','), suites: option('suite')?.split(','),
     plants: option('plant')?.split(','), crashPoints: option('crash')?.split(','), cuts: option('cuts')?.split(',').map(Number),
-    implementation: option('implementation') ? { name: path.basename(option('implementation')), command: path.resolve(option('implementation')), args: ['--runtime=changes'] } : undefined });
+    implementation });
   const { total } = report.census;
   log(`census: calls ${JSON.stringify(total.calls)}`);
   log(`census: refused ${JSON.stringify(total.refused)}`);

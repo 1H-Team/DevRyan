@@ -3,7 +3,15 @@
 // process of its own. It defines the protocol a native change service
 // implements (design file 36 §2; docs/TESTING.md, "Change-runtime mode").
 //
-//   node changes-process.mjs <lib directory>
+//   node changes-process.mjs <lib directory> [--native=<devryan-ledger>]
+//
+// With `--native=` (the harness's `--product-host=`; plan package X2d-4) the
+// runtime is the product's: `<lib directory>` is the working tree's lib and
+// each `changes.open` builds `createNativeSessionChangeService` on a ledger
+// owner of that binary (test-hooks build, provenance beside it), exactly as
+// the change host builds it, so every call crosses the product transport to
+// the ledger process. The only addition is the test-hooks build's per-call
+// clock: each `call` line the owner writes carries the harness call's clock.
 //
 // stdout: one line per service -> host message, `ready` first:
 //   ready {methods: ['changes.open', 'changes.<method>', ...], protocol: 2}
@@ -20,16 +28,58 @@
 // input is an input stream, errors cross as encodeWireError. A call before
 // `changes.open` fails with `session_changes_unavailable` (503). The process
 // exits when stdin closes.
+import childProcess from 'node:child_process';
+import { syncBuiltinESMExports } from 'node:module';
 import path from 'node:path';
+import { pathToFileURL } from 'node:url';
 import { decodeLine, encodeLine, lineReader } from './dual-run-codec.mjs';
 import { CHANGE_PREFIX, OPEN_METHOD, createChangeService, currentCall, loadChangeLib } from './changes-service.mjs';
 
-const lib = await loadChangeLib(path.resolve(process.argv[2] ?? ''));
-const service = createChangeService(lib);
+const libDir = path.resolve(process.argv[2] ?? '');
+const nativeBinary = process.argv.slice(3).find((arg) => arg.startsWith('--native='))?.slice('--native='.length);
+const lib = await loadChangeLib(libDir);
+let create, closeNative = async () => {};
+// Ledger child pids spawned before the protocol's `send` exists wait here.
+let reportServicePid = (pid) => { (reportServicePid.early ??= []).push(pid); };
+if (nativeBinary) {
+  const binary = path.resolve(nativeBinary);
+  // The clock: the owner writes each call line in its caller's context (a
+  // call that waits for the process resumes in it), so the line gets the
+  // harness call's clock there. Nothing else in the line changes.
+  const spawnReal = childProcess.spawn;
+  childProcess.spawn = function spawnWithClock(command, ...rest) {
+    const child = spawnReal.call(this, command, ...rest);
+    if (command !== binary) return child;
+    // The pid the runtime records as `ownerPID`: the harness names it the generation's service process.
+    reportServicePid(child.pid);
+    const write = child.stdin.write.bind(child.stdin);
+    child.stdin.write = (chunk, ...args) => {
+      const text = String(chunk), clock = currentCall()?.clock;
+      if (clock === undefined || !text.startsWith('{"type":"call"')) return write(chunk, ...args);
+      const message = JSON.parse(text);
+      return write(`${JSON.stringify({ ...message, clock })}\n`, ...args);
+    };
+    return child;
+  };
+  syncBuiltinESMExports();
+  const load = (name) => import(pathToFileURL(path.join(libDir, name)).href);
+  const [{ createNativeSessionChangeService }, { privateNativeLedgerOwner }] = await Promise.all([load('session-change-native.js'), load('session-mutation-native.js')]);
+  // The owner the change host makes when it is given none: the mutation storage beside the stage's.
+  const owner = privateNativeLedgerOwner({ binary, source: 'test' }, path.join(process.cwd(), 'native-mutations'));
+  const services = [];
+  create = (settings) => { const runtime = createNativeSessionChangeService(settings, { owner }); services.push(runtime); return runtime; };
+  closeNative = () => Promise.all(services.map((runtime) => runtime.close()));
+}
+const service = createChangeService(lib, { create });
 const writeProtocol = process.stdout.write.bind(process.stdout);
 for (const name of ['log', 'info', 'debug']) console[name] = (...args) => console.error(...args);
 process.stdout.write = (chunk, ...rest) => process.stderr.write(chunk, ...rest);
 const send = (message) => writeProtocol(encodeLine(message));
+{
+  const early = reportServicePid.early ?? [];
+  reportServicePid = (pid) => send({ type: 'service-pid', pid });
+  for (const pid of early) reportServicePid(pid);
+}
 
 let nextCallback = 1;
 const callbacks = new Map(), streams = new Map();
@@ -100,5 +150,5 @@ process.stdin.on('data', lineReader((line) => {
     default: console.error(`changes-process: unknown message ${message?.type}`);
   }
 }));
-process.stdin.on('end', () => process.exit(0));
+process.stdin.on('end', () => { void closeNative().finally(() => process.exit(0)); });
 send({ type: 'ready', protocol: 2, methods: [OPEN_METHOD, ...service.methods.map((name) => `${CHANGE_PREFIX}${name}`)] });

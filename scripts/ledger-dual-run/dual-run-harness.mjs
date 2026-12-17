@@ -5,11 +5,16 @@
 //       [--suite=scenarios,cross-read,aged,mutants,crash,contention] [--allow-inconclusive=<scenario>,...] [--json=<file>] [--keep-artifacts]
 //       [--record=host-native-hooks:<path>]
 //   node scripts/ledger-dual-run/dual-run-harness.mjs --service=changes [--scenario=S1,...] [--suite=scenarios,crash,contention,plants,segments]
-//       [--crash=C1,...] [--plant=<id>,...] [--cuts=0,3,...] [--implementation=<service binary>] [--json=<file>] [--keep-artifacts]
+//       [--crash=C1,...] [--plant=<id>,...] [--cuts=0,3,...] [--implementation=<service binary> | --product-host=<test-hooks devryan-ledger>]
+//       [--json=<file>] [--keep-artifacts]
 //
 // `--service=changes` runs the session change runtime's mode instead
 // (changes-harness.mjs, plan package X2d-1): exit 0 when every row passed and
-// every method, observer and crash point was exercised, else 1. The
+// every method, observer and crash point was exercised, else 1.
+// `--product-host=` replays on the product transport instead of the
+// service binary alone: the change runtime as the change host builds it
+// (createNativeSessionChangeService on a ledger owner) in front of that
+// build (plan package X2d-4; changes-process.mjs `--native=`). The
 // `segments` suite (asked for by name; plan package X2d-3a) is the change
 // mode's segment replay (changes-segments.mjs): arm A writes up to each cut,
 // the implementation replays the read path's calls after it.
