@@ -110,8 +110,12 @@ export async function verifyNativeProvenance(resourcesRoot, artifacts) {
   return rows;
 }
 
-// The bundled OpenCode controller is DevRyan-native-controller (scripts/build-native-runtime.mjs).
-const NATIVE_PROCESSES = Object.freeze({ 'devryan-edge': 'edge', 'devryan-ledger': 'ledger', 'DevRyan-native-controller': 'controller' });
+// The app's main process is the bundle executable DevRyan; the bundled OpenCode controller and its writer are
+// DevRyan-native-controller and DevRyan-native-writer (scripts/build-native-runtime.mjs).
+const NATIVE_PROCESSES = Object.freeze({ DevRyan: 'main', 'devryan-edge': 'edge', 'devryan-ledger': 'ledger',
+  'DevRyan-native-controller': 'controller', 'DevRyan-native-writer': 'writer' });
+/** The roles a quit must end by itself; a Chromium helper still exiting is recorded, not graded. */
+export const GRADED_QUIT_ROLES = Object.freeze(['main', 'edge', 'ledger', 'controller', 'writer']);
 /**
  * `ps -axo pid=,ppid=,comm=` rows (comm is the executable path, never the
  * arguments) whose executable lies under one of `roots`: the mounted app and
@@ -151,14 +155,37 @@ export function oneDmgContract(names, expected) {
 
 /**
  * Every quit of the run (before the restart and at the end) was the app's own:
- * none of its native processes (the edge, the ledger, the controller) needed a
- * signal from the harness after the app quit, and nothing ran from the run
- * root afterwards. A Chromium helper still exiting when the harness looked may
- * be signalled; it is recorded, not graded. No quit observed is no evidence.
+ * neither the main process nor its native processes (GRADED_QUIT_ROLES) needed
+ * a signal from the harness after the SIGINT the app handles as Quit, and
+ * nothing ran from the run root afterwards (what did is killed and recorded).
+ * A Chromium helper still exiting when the harness looked may be signalled; it
+ * is recorded, not graded. No quit observed is no evidence.
  */
 export function quitsClean(quits) {
   return quits.length > 0 && quits.every(row => Array.isArray(row.signalled) && Array.isArray(row.left) && row.left.length === 0
-    && !row.signalled.some(role => ['edge', 'ledger', 'controller'].includes(role)));
+    && !row.signalled.some(role => GRADED_QUIT_ROLES.includes(role) || role === 'unknown'));
+}
+
+/** Every required native artifact matched its provenance and the native runtime's inventory verified. */
+export function nativeArtifactsPassed(artifacts, provenance, runtime) {
+  return provenance.length === artifacts.length && artifacts.every(artifact => provenance.some(row => row.id === artifact.id && row.ok === true))
+    && runtime?.ok === true;
+}
+
+/** devryan-edge owns every listener on the app's port, and the health route answers 200 with status ok through it. */
+export function edgePassed({ listeners, status, body }) {
+  return Array.isArray(listeners) && listeners.length > 0 && listeners.every(row => row.edge === true) && status === 200 && body?.status === 'ok';
+}
+
+/** The edit was published (the tool round trip) while devryan-ledger ran from the run root. */
+export function ledgerPassed({ required, toolRoundTrip, ledgers }) {
+  if (!required) return 'not-required';
+  return toolRoundTrip === true && Array.isArray(ledgers) && ledgers.length > 0;
+}
+
+/** After the restart: ready, the composer shown, the same completed assistant row, and the edge listening again. */
+export function restartPassed({ ready, composer, kept, expected, edgeRequired, edge }) {
+  return ready === true && composer === true && typeof expected === 'string' && kept === expected && (!edgeRequired || edge === true);
 }
 
 /** One line per graded check for the job log, each by name. */
@@ -225,8 +252,10 @@ export async function smokeFinalDmg({ dmg, report, timeoutMs = 120000 }) {
     const processes = await appProcesses(), edges = new Set(processes.filter(row => row.role === 'edge').map(row => row.pid));
     const listed = await execute('/usr/sbin/lsof', ['-nP', '-a', `-iTCP:${port}`, '-sTCP:LISTEN', '-Fpc'], { timeout: 5000 }).catch(error => ({ stdout: error?.stdout ?? '' }));
     const listeners = parseListeners(listed.stdout).map(row => ({ command: row.command, edge: edges.has(row.pid) }));
-    const status = await fetch(`http://127.0.0.1:${port}/api/health`, { signal: AbortSignal.timeout(5000) }).then(response => response.status, () => null);
-    return { ok: listeners.length > 0 && listeners.every(row => row.edge) && status !== null, listeners, status };
+    const answer = await fetch(`http://127.0.0.1:${port}/api/health`, { signal: AbortSignal.timeout(5000) })
+      .then(async response => ({ status: response.status, body: await response.json().catch(() => null) }), () => ({ status: null, body: null }));
+    const observed = { listeners, status: answer.status, body: safeFields(answer.body, 1) };
+    return { ...observed, ok: edgePassed(observed) };
   };
   const waitReady = async deadline => {
     const { CdpConnection } = await import('./cdp.mjs');
@@ -256,6 +285,7 @@ export async function smokeFinalDmg({ dmg, report, timeoutMs = 120000 }) {
     cdp?.close(); cdp = null;
     // Roles before the quit, so a signal the harness had to send is attributed.
     const roles = new Map((await appProcesses().catch(() => [])).map(row => [row.pid, row.role]));
+    if (owned.child.pid) roles.set(owned.child.pid, 'main');
     let cleanup;
     try { cleanup = await owned.stop(); } catch (error) { quits.push({ stopFailed: true }); throw error; }
     let left = [];
@@ -264,7 +294,10 @@ export async function smokeFinalDmg({ dmg, report, timeoutMs = 120000 }) {
       if (!left.length || Date.now() >= deadline) break;
       await sleep(250);
     }
-    quits.push({ signalled: cleanup.signals.map(row => roles.get(row.pid) ?? 'unknown'), left: left.map(row => row.role) });
+    // Whatever still runs from the run root is killed here, and recorded: the quit is not clean.
+    for (const row of left) { try { process.kill(row.pid, 'SIGKILL'); } catch { /* already gone */ } }
+    quits.push({ signalled: cleanup.signals.map(row => roles.get(row.pid) ?? 'unknown'), left: left.map(row => row.role),
+      killed: left.map(row => row.role), exitCode: cleanup.exitCode, exitSignal: cleanup.exitSignal });
   };
   try {
     // A local invocation must never register a production app or inspect a user's keychain.
@@ -312,7 +345,7 @@ export async function smokeFinalDmg({ dmg, report, timeoutMs = 120000 }) {
     const runtime = await verifySupportedRevertRuntimeArtifacts({ directory: path.join(resources, 'revert-runtime') })
       .then(() => ({ ok: true }), error => ({ ok: false, problem: boundedDiagnostic(error?.message, root.dir) }));
     evidence.native = { artifacts: provenance, runtime };
-    evidence.nativeArtifacts = provenance.length === artifacts.length && provenance.every(row => row.ok) && runtime.ok;
+    evidence.nativeArtifacts = nativeArtifactsPassed(artifacts, provenance, runtime);
     evidence.phase = 'signatures';
     const signed = [];
     for (const target of [appPath, ...artifacts.filter(row => row.executable).map(row => path.join(resources, ...row.path.split('/')))]) {
@@ -386,7 +419,7 @@ export async function smokeFinalDmg({ dmg, report, timeoutMs = 120000 }) {
       evidence.phase = 'ledger';
       const ledgers = (await appProcesses()).filter(row => row.role === 'ledger');
       evidence.ledgerProcesses = ledgers.map(row => row.executable);
-      evidence.ledger = ledgerRequired ? evidence.toolRoundTrip && ledgers.length > 0 : 'not-required';
+      evidence.ledger = ledgerPassed({ required: ledgerRequired, toolRoundTrip: evidence.toolRoundTrip, ledgers });
       if (responseMessageID) {
         evidence.phase = 'renderer-response';
         // The user's prompt contains the final phrase too: require the actual
@@ -406,7 +439,7 @@ export async function smokeFinalDmg({ dmg, report, timeoutMs = 120000 }) {
         const kept = again.ready ? await evaluate(cdp, completedRow, { timeoutMs: 5000 }) : null;
         const edgeAgain = again.ready ? await checkEdge() : { ok: false };
         evidence.restartDetail = { ...again, sessionKept: kept === responseMessageID, edge: edgeAgain.ok };
-        evidence.restart = again.ready && again.composer && kept === responseMessageID && (!edgeRequired || edgeAgain.ok);
+        evidence.restart = restartPassed({ ...again, kept, expected: responseMessageID, edgeRequired, edge: edgeAgain.ok });
         if (evidence.restart) await capture(cdp, 'restarted.png');
       }
     }
