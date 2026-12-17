@@ -21,7 +21,7 @@ for(const controllerComposition of [false,true])test((controllerComposition?'con
     const source = `
       import { Effect, Fiber, Layer, Logger } from 'effect';
       import { Global } from '@opencode/util/global';
-      import { Tool } from '@opencode/core/tool';
+      import { Tool } from '@opencode/core/tool'; import {PermissionPolicy} from '@opencode/core/permission/policy';
       import { Plugin } from '@opencode/core/plugin';
       import { Command } from '@opencode/core/command';
       import { PluginHooks } from '@opencode/core/plugin/hooks';
@@ -210,7 +210,7 @@ for(const controllerComposition of [false,true])test((controllerComposition?'con
           for(let index=0;index<2;index++){
             if(index) yield* tools.reload();
             const catalog=yield* tools.list();lists.push(catalog.map(tool=>tool.id));
-            const view=yield* tools.snapshot([{action:'*',resource:'*',effect:'allow'}]);
+            const view=yield* tools.snapshot(PermissionPolicy.fromRules([{action:'*',resource:'*',effect:'allow'}]));
             yield* view.execute({sessionID:contextSession.id,messageID:'msg_fixture',agent:'builder',call:{type:'tool-call',id:'call_'+index,name:'ast_grep_search',input:{pattern:'x',lang:'javascript'}}}).pipe(Effect.provideService(OperationPermitRef,{token:'f'.repeat(64),revision:0,sessionID:contextSession.id}));
           }
           rows.push({directory,agents:agents.data.map(agent=>({id:agent.id,model:agent.model,system:agent.system})),lists,calls});

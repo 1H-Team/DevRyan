@@ -1,4 +1,5 @@
 import { randomUUID, createHash } from 'node:crypto';
+import fs from 'node:fs';
 import path from 'node:path';
 import { Environment } from '@opencode/core/environment/index';
 import { Shell } from '@opencode/core/shell';
@@ -314,11 +315,32 @@ export function createExecutionRouting(options: { readonly rpc: ExecutionRpc; re
   // ReadTool discovers nested AGENTS.md itself, bypassing InstructionDiscovery
   // and Environment.files. Never delegate explicit loading to FSUtil: even an
   // in-root file has no reviewed instruction-asset authority until stage D.
+  // 2.6 hands the read target to `discover`, which walks up itself; the host
+  // walks the same directories (target up to, not into, the working or project
+  // directory) and refuses any instruction file it finds there.
+  const instructionCandidates = (input: Parameters<SessionInstructions.Interface['discover']>[0], directory: string) => {
+    if (input.target.externalDirectory !== undefined || !input.names.length) return [];
+    const resolved = path.resolve(input.target.absolute), stops = [path.resolve(input.workingDirectory.absolute), path.resolve(directory)];
+    const excluded = (dir: string) => stops.some(stop => stop === dir || stop.startsWith(dir.endsWith(path.sep) ? dir : dir + path.sep));
+    const found: string[] = [];
+    for (let current = input.isDirectory ? resolved : path.dirname(resolved); !excluded(current);) {
+      for (const name of input.names) {
+        const candidate = path.join(current, name);
+        if (candidate === resolved) continue;
+        try { fs.lstatSync(candidate); found.push(candidate); } catch { /* absent */ }
+      }
+      const parent = path.dirname(current);
+      if (parent === current) break;
+      current = parent;
+    }
+    return found;
+  };
   const instructions = SessionInstructions.node.replace(Layer.succeed(SessionInstructions.Service,
-    SessionInstructions.Service.of({ load: (input) => Effect.gen(function* () {
-      if (!input.paths.length) return;
+    SessionInstructions.Service.of({ discover: (input) => Effect.gen(function* () {
       const directory = (yield* TrustedToolInvocationRef)?.location.directory ?? options.directory;
-      yield* Effect.forEach(input.paths, target => authorizeRead(target, directory), { discard: true });
+      const paths = instructionCandidates(input, directory);
+      if (!paths.length) return;
+      yield* Effect.forEach(paths, target => authorizeRead(target, directory), { discard: true });
       return yield* refuseHost(new HostRefusal('native_instruction_asset_authority_required', 403,
         'session.instructions.load', input.sessionID));
     }) })));

@@ -35,10 +35,10 @@ async function fixture(run:(input:{directory:string;jobs:Job.Interface;adapter:R
     const project=yield* (yield* Project.Service).resolve(AbsolutePath.make(directory));
     const rootID=SessionSchema.ID.make('ses_managed_root'),childID=SessionSchema.ID.make('ses_managed_child');
     for(const sessionID of [rootID,childID])yield* bus.publish(SessionEvent.Created,Schema.decodeUnknownSync(SessionEvent.Created.data)({sessionID,
-      projectID:project.id,location:{directory},slug:'managed-job',version:'2.2.6',agent:'fixer',model:{providerID:'fixture',id:'saved'},...(sessionID===childID?{parentID:rootID}:{})}));
+      projectID:project.id,location:{directory},slug:'managed-job',version:'2.6.1',agent:'fixer',model:{providerID:'fixture',id:'saved'},...(sessionID===childID?{parentID:rootID}:{})}));
     const coordinator=yield* SessionRunCoordinator.make<SessionSchema.ID,never,'user'>({started:()=>Effect.sync(()=>{starts++;}),
       drain:id=>Effect.gen(function*(){drains++;started.resolve();if(hold){yield* Effect.promise(()=>finish.promise);return;}
-        yield* SessionInbox.promote(database.db,bus,id,'input');}),
+        yield* inbox.promote(id,'input');}),
       settled:(_id,exit)=>Exit.isFailure(exit)?Effect.sync(()=>cancelSettled.resolve()).pipe(
         Effect.andThen(Effect.suspend(()=>cleanupHeld?Effect.promise(()=>cleanup.promise):Effect.void))):Effect.void});
     const execution={active:coordinator.active,isActive:coordinator.isActive,resume:coordinator.run,

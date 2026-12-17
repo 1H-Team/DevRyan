@@ -2,8 +2,8 @@ import {NativeHelperContextRef} from './native-helper-context.js';
 import fs from 'node:fs/promises';
 import path from 'node:path';
 import {Cause,Context,Effect,Exit,Layer,Option,Scope,Schema} from 'effect';
-import {ai,LLMClient,Message,type LLMClientService} from '@opencode/ai/effect';
-import {llmClient} from '@opencode/core/effect/app-node-platform';
+import {ai,AI,Message,type AIService} from '@opencode/ai/effect';
+import {aiClient} from '@opencode/core/effect/app-node-platform';
 import {Location} from '@opencode/core/location';
 import {LocationServiceMap} from '@opencode/core/location-service-map';
 import {LocationActivity} from '@opencode/core/location-activity';
@@ -26,7 +26,7 @@ import type {ReviewedWebfetchOwners,ReviewedWebfetchContext,ReviewedWebfetchCach
 import {nativeWebfetchBinaryDirectory} from './native-read-paths.js';
 import jsdom from '../../../../runtime/reviewed-inputs/jsdom-30.1.1/node_modules/jsdom/lib/api.js';
 
-type LLMClientShape=Context.Service.Shape<typeof LLMClientService>;
+type LLMClientShape=Context.Service.Shape<typeof AIService>;
 
 export type ControllerWebfetchSecondary=Parameters<ReviewedWebfetchOwners['secondary']>[0];
 export interface ControllerWebfetchOriginals {
@@ -67,8 +67,8 @@ export function createControllerWebfetch(options:ControllerWebfetchOptions){
    yield* Effect.addFinalizer(()=>Effect.sync(()=>{captured.active=false;if(nativeLocations===captured)nativeLocations=undefined;})).pipe(Scope.provide(scope));
    return output;
   })))),
-  llmClient.replace(llmClient.mapLayer(layer=>Layer.effect(LLMClient.Service,Effect.gen(function*(){
-   const value=yield* LLMClient.Service;
+  aiClient.replace(aiClient.mapLayer(layer=>Layer.effect(AI.Service,Effect.gen(function*(){
+   const value=yield* AI.Service;
    return yield* captureLlmClient(value);
   })).pipe(Layer.provide(layer)))),
   SessionContext.node.replace(SessionContext.node.mapLayer(layer=>Layer.fromBuild((memo,scope)=>Effect.gen(function*(){
@@ -120,12 +120,13 @@ export function createControllerWebfetch(options:ControllerWebfetchOptions){
      const selected=yield* entry.selection.select(SessionSchema.ID.make(frozen.sessionID));
      if(selected.session.location.directory!==invocation.location.directory||selected.session.location.workspaceID!==invocation.location.workspaceID||selected.session.projectID!==invocation.location.project.id)return yield* Effect.die(refuse('native_webfetch_secondary_scope_invalid'));
      const requested=Model.Ref.make({providerID:Provider.ID.make(frozen.model.providerID),id:Model.ID.make(frozen.model.modelID),...(frozen.model.variant?{variant:Model.VariantID.make(frozen.model.variant)}:{})});
-     const model=yield* entry.selection.resolveModel({...selected.session,model:requested});
+     const model=yield* entry.selection.resolveModel({...selected.session,model:requested},{kind:'generate',agent:selected.agent.id});
      if(model.ref.providerID!==requested.providerID||model.ref.id!==requested.id||requested.variant!==undefined&&model.ref.variant!==requested.variant)return yield* Effect.die(refuse('native_webfetch_secondary_model_conflict'));
-     const history=yield* SessionHistory.preview(entry.database.db,selected.session.id,selected.instructions,model.ref);
-     const transcript=SessionModelRequest.baseTranscript({agent:selected.agent.info,model,tools:selected.tools,initial:history.initial,messages:history.messages});
+     const history=yield* SessionHistory.preview(entry.database.db,selected.session.id,selected.instructions,model);
+     const transcript=SessionModelRequest.baseTranscript({agent:selected.agent.info,model,tools:selected.tools,initial:history.initial,messages:history.messages,
+      attachmentPaths:yield* entry.selection.attachmentPaths(history.messages)});
      const prepared=yield* entry.selection.request.generate({session:selected.session,agent:selected.agent.id,model,tools:selected.tools,system:transcript.system,messages:[...transcript.messages,...history.instructionUpdate?[Message.system(history.instructionUpdate)]:[],Message.user(frozen.prompt)]});
-     yield* Effect.promise(check);const response=yield* llm.value.generate(prepared.request,prepared.options);yield* Effect.promise(check);return response.text;
+     yield* Effect.promise(check);const response=yield* llm.value.generate(prepared.request,prepared.options);yield* Effect.promise(check);return Message.text(response.message);
     });
     const text=await Effect.runPromiseWith(entry.context)(options.withSecondary(invocation,frozen,execute),{signal:request.signal});
     request.signal.throwIfAborted();await check();return text;
@@ -150,7 +151,7 @@ export function createControllerWebfetch(options:ControllerWebfetchOptions){
    // scope that owned provider credentials (Zen, xAI, OpenAI) require. A bare
    // ModelResolver read skips that scope and the provider refuses the request.
    const unavailable=()=>Effect.die(refuse('native_helper_model_unavailable'));
-   const model=yield* entry.selection.resolveModel(session).pipe(
+   const model=yield* entry.selection.resolveModel(session,{kind:'generate',agent:agent.id}).pipe(
     Effect.catchTag('SessionRunnerModel.ModelUnavailableError',unavailable),
     Effect.catchTag('SessionRunnerModel.ModelNotSelectedError',unavailable));
    if(model.ref.providerID!==ref.providerID||model.ref.id!==ref.id||model.ref.variant!==ref.variant)return yield* Effect.die(refuse('native_helper_model_changed'));
@@ -161,8 +162,9 @@ export function createControllerWebfetch(options:ControllerWebfetchOptions){
    if(users.length!==1||users[0]?.content.length!==1||users[0].content[0]?.type!=='text'||users[0].content[0].text!==frozen.prompt)return yield* Effect.die(refuse('native_helper_prompt_changed'));
    const request=ai.request({...prepared.request,maxTokens:Math.min(frozen.maxOutputTokens,model.limit.output)});
    yield* Effect.promise(check);const response=yield* llm.value.generate(request,prepared.options).pipe(Effect.provideService(NativeHelperContextRef,session));yield* Effect.promise(check);
-   if(Buffer.byteLength(response.text)>262144)return yield* Effect.die(refuse('native_helper_output_invalid'));
-   return {text:response.text};
+   const text=Message.text(response.message);
+   if(Buffer.byteLength(text)>262144)return yield* Effect.die(refuse('native_helper_output_invalid'));
+   return {text};
   });
   return execute.pipe(Effect.provide(entry.context),Effect.provideService(OperationPermitRef,permit));
  };

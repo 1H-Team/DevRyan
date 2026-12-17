@@ -59,7 +59,6 @@ export function createControllerCursorCredentials(options:{
     });
     return {...inner,connection:{...inner.connection,
       key:input=>input.integrationID==='cursor-acp'?scoped(inner.connection.key(input)):inner.connection.key(input),
-      update:(id,updates)=>existing(id,inner.connection.update(id,updates)),
       activate:id=>existing(id,inner.connection.activate(id)),remove:id=>existing(id,inner.connection.remove(id)),
     }};
   };

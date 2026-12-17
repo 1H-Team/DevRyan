@@ -1,5 +1,5 @@
 import { expect, test } from 'bun:test';
-import { Effect, Schema } from 'effect';
+import { Effect, Schema, Stream } from 'effect';
 import { Mcp } from '@opencode/core/mcp/index';
 import { Mcp as McpSchema } from '@opencode/schema/mcp';
 import { Location } from '@opencode/core/location';
@@ -29,10 +29,15 @@ function native() {
     tools: () => Effect.succeed(tools), awaitStartup: () => Effect.void, reload: () => Effect.void,
     transform: () => Effect.succeed({ dispose: Effect.void }), add: () => Effect.void,
     remove: () => Effect.void, attach: () => Effect.void, connect: () => Effect.sync(() => { connected++; }), disconnect: () => Effect.void,
-    callTool: input => Effect.sync(() => { called++; return { server: Mcp.ServerName.make(input.server), tool: input.name, content: [], isError: false }; }),
+    callTool: input => Effect.sync(() => { called++; return { content: [], blocks: [], isError: false }; }),
     instructions: () => Effect.succeed([]), prompts: () => Effect.succeed([]), prompt: () => Effect.succeed(undefined),
     resourceCatalog: () => Effect.succeed({ resources: [], templates: [] }),
     resources: () => Effect.succeed({ resources: [], templates: [] }), readResource: () => Effect.succeed(undefined),
+    // 2.6 experimental MCP skills and events: this fake server offers neither.
+    skills: () => Effect.succeed([]), readSkill: () => Effect.die(new Error('unexpected MCP skill read')),
+    getSkill: () => Effect.die(new Error('unexpected MCP skill read')), events: () => Effect.succeed(undefined),
+    follow: () => Stream.die(new Error('unexpected MCP event follow')), subscribe: () => Effect.die(new Error('unexpected MCP event subscription')),
+    unsubscribe: () => Effect.die(new Error('unexpected MCP event subscription')), subscriptions: () => Effect.succeed([]),
   };
   return { service, called: () => called, connected: () => connected, setTools: (value: Mcp.Tool[]) => { tools = value; } };
 }

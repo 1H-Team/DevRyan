@@ -18,7 +18,7 @@ const resolvePinnedJsonc=async resolved=>{
  return {modulePath,packagePath,packageBytes};
 };
 export const NATIVE_ASSET_SOURCE_SHA=Object.freeze({pty:'5902fc8958dfa8b535a1c048af6f6a9140656d06d642dbbfb32a70136364a86c',photon:'d60656705f0d59baa79e36b0381eb023f1864eeb57e92956cf21dcd9fb8f879f'});
-export const NATIVE_WINDOWS_PTY_SOURCE_SHA256='419c42c9700f6fb97d440ba9c4c8a53a8fb6fb018b80968272b8bee40ce3ff8f';
+export const NATIVE_WINDOWS_PTY_SOURCE_SHA256='de09f06dfb42eda5e2bf7ca473049dae2311775405260ad7703720b1d1f71548';
 /** Windows has no approved persistent PTY. Refuse before resolving a command,
  * creating an installation directory, or reading an environment override. */
 export function rewriteUnavailableNativePty(source) {
@@ -29,8 +29,8 @@ export function rewriteUnavailableNativePty(source) {
 export function rewriteNativeAsset(kind,source,{assetPath,assetSha256}={}) {
  if(!Object.hasOwn(NATIVE_ASSET_SOURCE_SHA,kind)||hash(source)!==NATIVE_ASSET_SOURCE_SHA[kind]) throw new Error('Pinned native asset resolver changed');
  if(kind==='pty') {
-  if(typeof assetPath!=='string'||!assetPath.startsWith('/')||!/^a274eedcbaed5e38da8f9ed5c2db4a67ee361f03dc54841e18579e57437b114d$/.test(assetSha256)) throw new Error('Pinned native PTY asset changed');
-  return `import embedded from ${JSON.stringify(assetPath)} with {type:'file'};\nconst pty_binding_default={path:embedded,version:'0.4.0',sha256:${JSON.stringify(assetSha256)}};\nexport {pty_binding_default};\n`;
+  if(typeof assetPath!=='string'||!assetPath.startsWith('/')||!/^b1d093db7b4673a33c2e4e1c4887ea6559c86111033522ffec53620a2452ee09$/.test(assetSha256)) throw new Error('Pinned native PTY asset changed');
+  return `import embedded from ${JSON.stringify(assetPath)} with {type:'file'};\nconst pty_binding_default={path:embedded,version:'0.6.1',sha256:${JSON.stringify(assetSha256)}};\nexport {pty_binding_default};\n`;
  }
  const original="const path = require('path').join(__dirname, 'photon_rs_bg.wasm');";
  const text=Buffer.from(source).toString('utf8');
@@ -40,13 +40,13 @@ export function rewriteNativeAsset(kind,source,{assetPath,assetSha256}={}) {
 
 /** OpenCode 2.0.26 removed the default external-directory ask from Agent.Info.default.
  * Restore the 2.0.24 rule at its original position so later agent rules still win. */
-export const NATIVE_AGENT_DEFAULTS_SOURCE_SHA256='77b986c1ef47ac2417157b6bd93881bf73655476765f9c43c560c81aac7731a0';
+export const NATIVE_AGENT_DEFAULTS_SOURCE_SHA256='6c3a4606350a77c603b4f26413c9f11f0275b6be5296d88e92f447e191e951fa';
 export function rewriteNativeAgentDefaults(source) {
  const text=Buffer.from(source).toString('utf8'),anchor='            { action: "*", resource: "*", effect: "allow" },\n';
  if(hash(source)!==NATIVE_AGENT_DEFAULTS_SOURCE_SHA256||text.split(anchor).length!==2) throw new Error('Pinned native agent defaults changed');
  return text.replace(anchor,anchor+'            { action: "external_directory", resource: "*", effect: "ask" },\n');
 }
-export const NATIVE_PHOTON_WORKER_SOURCE_SHA256='518d8a47bbb10c06bfc80a3e4d9611652d7827f8f004f5bdccdfef37d1683903';
+export const NATIVE_PHOTON_WORKER_SOURCE_SHA256='5ae28d11670d8734ac90c5423ce4308b8302991826fc3aeb37df68b3b16e2a9d';
 /** 2.2.0 resizes images in a worker thread that loads Photon outside the sealed
  * WASM resolver, from a file a compiled bundle does not contain. Keep the reviewed
  * main-thread Photon path, which never logs its worker fallback to stdout. */

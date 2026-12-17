@@ -23,11 +23,11 @@ const environmentInstructions = InstructionBuiltIns.node.replace(InstructionBuil
     return InstructionBuiltIns.Service.of({ load: () => inner.load().pipe(Effect.map(rewriteEnvironmentInstructions)) });
   })).pipe(Layer.provide(layer))));
 
-// An integration connection (2.2.6: the OpenCode Console) may contribute a remote
-// config document. Without this hook core treats every document as accepted and
-// injects the Console library's instructions and downloads its skills, which are
-// not reviewed. Keeping the hook and never storing the document leaves both off.
-const refuseIntegrationDocument: NonNullable<Config.Interface['integration']> = () => Effect.void;
+// An integration connection (the OpenCode Console) may contribute a remote config
+// document. Core applies whatever this hook accepts: the Console library's
+// instructions, skills, watches and artifacts, none of them reviewed. 2.6 asks
+// for a decision; `Cleared` stores nothing and leaves all of them off.
+const refuseIntegrationDocument: NonNullable<Config.Interface['integration']> = () => Effect.succeed({ _tag: 'Cleared' } as const);
 
 /** Configuration is an explicit document, never a search of HOME or ancestors. */
 export function configurationOverrides(input: unknown): LayerNode.Replacements {

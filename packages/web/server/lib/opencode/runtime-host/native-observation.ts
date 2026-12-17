@@ -4,10 +4,12 @@ import { Cause, Context, Effect, Layer, Option, Schema, Stream, type Scope, type
 import { SessionModelRequest } from '@opencode/core/session/model-request';
 import { Location } from '@opencode/core/location';
 import { PluginHooks } from '@opencode/core/plugin/hooks';
-import type { WebSocketChannelExchange } from '@opencode/ai/route';
 // 2.2.0 no longer exports these through a subpath. Import the exact SDK module by
 // path; Bun resolves it to the same module instance @opencode/ai/effect loads.
-import { DEFAULT_HTTP_TIMEOUT_MS, mergeProviderOptions, timeoutConfig } from '../../../../../../node_modules/@opencode/ai/dist/schema/options.js';
+import { DEFAULT_HTTP_TIMEOUT_MS, mergeNativeOptions, timeoutConfig } from '../../../../../../node_modules/@opencode/ai/dist/schema/options.js';
+// 2.6 carries the WebSocket pool in the prepared request's context; its executor key is not a public export.
+import { WebSocketPool } from '../../../../../../node_modules/@opencode/ai/dist/route/transport/websocket-pool.js';
+import type { WebSocketChannelExecutor } from '../../../../../../node_modules/@opencode/ai/dist/route/transport/websocket-channel.js';
 import { SessionCompaction } from '@opencode/core/session/compaction';
 import { SessionMessage } from '@opencode/schema/session-message';
 import { registerNativeCompactionObservation, type NativeCompactionBudget } from './native-compaction-observation.js';
@@ -20,10 +22,10 @@ import { isNativeCursorIngress } from './native-cursor-ingress.js';
 import { HostRefusal } from './host-refusal.js';
 import {createNativeFinalizationQueue,drainNativeFinalizationQueue,registerNativeFinalizationObservation} from './native-finalization-observation.js';
 import {createNativeStreamContinuation} from './native-stream-continuation.js';
-import type {LLMClientService,LLMRequest} from '@opencode/ai/effect';
+import type {AIService,LLMRequest} from '@opencode/ai/effect';
 import {nativeRequestHeaderDeadline} from './native-provider-deadlines.js';
 
-type LLMClientShape=Context.Service.Shape<typeof LLMClientService>;
+type LLMClientShape=Context.Service.Shape<typeof AIService>;
 
 export interface NativeAttemptIdentity {
   readonly traceID: string;
@@ -181,10 +183,11 @@ export const nativeProviderRequestID=(headers:unknown):string|null=>{
 export function projectNativeProviderFailure(input:{readonly error:unknown;readonly state:NativeTransportState;readonly now:number;
   readonly providerID:string;readonly modelID:string}):{readonly transport:'http'|'ws';readonly failure:NativeProviderFailure}|null {
   const reason=record(input.error)&&input.error._tag==='AI.Error'&&record(input.error.reason)?input.error.reason:undefined;
-  if(!reason||reason._tag!=='Transport'&&reason._tag!=='Timeout')return null;
+  // 2.6 names a connection failure `Network` (2.2.6: `Transport`).
+  if(!reason||reason._tag!=='Network'&&reason._tag!=='Timeout')return null;
   const http=record(reason.http)?reason.http:undefined;
-  // Headers arrived when the error names a read or carries the response context.
-  const read=reason._tag==='Transport'?reason.operation==='read':Boolean(http);
+  // Headers arrived when the error names a read, a chunk deadline or carries the response context.
+  const read=reason._tag==='Network'?reason.operation==='read':reason.scope==='chunk'||reason.operation==='read'||Boolean(http);
   const code=reason._tag==='Timeout'?'Timeout':typeof reason.code==='string'&&SAFE_CODE.test(reason.code)?reason.code:nativeProviderFailureCode(reason.cause);
   const url=typeof reason.url==='string'?reason.url:typeof http?.url==='string'?http.url:input.state.url;
   const startedAt=input.state.startedAt??input.state.preparedAt;
@@ -196,11 +199,11 @@ export function projectNativeProviderFailure(input:{readonly error:unknown;reado
 
 /** Apply the per-request header deadline policy (`native-provider-deadlines.js`) to a prepared request. */
 export function withNativeHeaderDeadline<Request extends LLMRequest>(request:Request):Request {
-  const timeout=timeoutConfig(request.timeout);
+  const timeout=timeoutConfig(request.http?.timeout);
   const headerTimeout=nativeRequestHeaderDeadline(request.model.provider,
-    timeout.headers??timeoutConfig(request.model.options?.timeout).headers,DEFAULT_HTTP_TIMEOUT_MS);
+    timeout.headers??timeoutConfig(request.model.options?.http?.timeout).headers,DEFAULT_HTTP_TIMEOUT_MS);
   // Core merges request timeouts over the model's per phase, so only `headers` changes.
-  return headerTimeout===undefined?request:{...request,timeout:{...timeout,headers:headerTimeout}};
+  return headerTimeout===undefined?request:{...request,http:{...request.http,timeout:{...timeout,headers:headerTimeout}}};
 }
 
 export function createNativeObservation(options:{readonly controllerInstanceID:string;readonly configurationDigest:string;readonly rpc:ExecutionRpc;
@@ -304,8 +307,8 @@ export function createNativeObservation(options:{readonly controllerInstanceID:s
       // Reuse the exact SDK merger/precedence used by LLMClient (route options
       // are already merged into the model's). Hook-only options omit model/route
       // defaults and cannot prove effective selection.
-      yield* Effect.sync(()=>({...materialized,hookOptions:projectNativeReasoningOptions(source),options:projectNativeReasoningOptions(mergeProviderOptions(
-        prepared.request.model.options?.providerOptions,prepared.request.providerOptions))})).pipe(
+      yield* Effect.sync(()=>({...materialized,hookOptions:projectNativeReasoningOptions(source),options:projectNativeReasoningOptions(mergeNativeOptions(
+        prepared.request.model.options?.native,prepared.request.native))})).pipe(
           Effect.flatMap(emit),Effect.catchCause(()=>Effect.logWarning('native_observation_unavailable',{stage:'model-prepared'})));
       let ordinal=0;
       const preparation:Preparation={observed:materialized,nextOrdinal:()=>++ordinal};
@@ -328,7 +331,6 @@ export function createNativeObservation(options:{readonly controllerInstanceID:s
           }));
         return prepared.options.http?prepared.options.http(request,send):send(request);
       };
-      const webSocket=prepared.options.webSocket;
       // Only the first frames are inspected; `response.created` opens a stream.
       const markFrames=()=>{let seen=0,created=false;return (frame:string)=>{
         state.lastByteAt=Date.now();
@@ -336,12 +338,23 @@ export function createNativeObservation(options:{readonly controllerInstanceID:s
         if(seen<8){if(seen++===0)timing(observed,'ws','first-byte',null);
           if(!created&&frame.includes('"response.created"')){created=true;timing(observed,'ws','response-created',null);}}
         return frame;};};
-      return {...prepared,options:{...prepared.options,http,...webSocket?{webSocket:{execute:(exchange:WebSocketChannelExchange)=>
-        Effect.suspend(()=>{Object.assign(state,{startedAt:Date.now(),lastByteAt:undefined,url:undefined,providerRequestID:null});return webSocket.execute(exchange);}).pipe(Effect.provideService(PreparationRef,preparation),Effect.map(execution=>({
+      const observeExecutor=(executor:WebSocketChannelExecutor):WebSocketChannelExecutor=>({execute:exchange=>
+        Effect.suspend(()=>{Object.assign(state,{startedAt:Date.now(),lastByteAt:undefined,url:undefined,providerRequestID:null});return executor.execute(exchange);}).pipe(Effect.provideService(PreparationRef,preparation),Effect.map(execution=>({
           get http(){return execution.http;},
           frames:execution.frames.pipe(Stream.map(markFrames()),Stream.provideService(PreparationRef,preparation)),
           complete:execution.complete.pipe(Effect.provideService(PreparationRef,preparation)),
-        })))}}:{}}};
+        })))});
+      // The call reaches its socket through the pool the prepared context carries;
+      // observe the executor that pool hands this request, keeping the pool's reuse.
+      const socketSource:WebSocketPool.Source|undefined=prepared.options.webSocket&&prepared.context
+        ?Option.getOrUndefined(Context.getOption(prepared.context,WebSocketPool.Service)):undefined;
+      const isPool=(value:WebSocketPool.Source):value is WebSocketPool.Pool=>WebSocketPool.executorKey in value;
+      const pool:WebSocketPool.Pool|undefined=socketSource&&{
+        close:session=>isPool(socketSource)?socketSource.close(session):Effect.void,
+        closeAll:isPool(socketSource)?socketSource.closeAll:Effect.void,
+        [WebSocketPool.executorKey]:socket=>observeExecutor(WebSocketPool.executor(socketSource,socket)),
+      };
+      return {...prepared,options:{...prepared.options,http},...pool&&prepared.context?{context:Context.add(prepared.context,WebSocketPool.Service,pool)}:{}};
     });
     return SessionModelRequest.Service.of({primary:input=>prepare('primary',input,inner.primary(input)),title:input=>prepare('title',input,inner.title(input)),
       compaction:input=>prepare('compaction',input,inner.compaction(input)),generate:input=>prepare('generate',input,inner.generate(input))});

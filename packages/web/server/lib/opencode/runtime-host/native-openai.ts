@@ -306,7 +306,6 @@ export function createNativeOpenAi(options: NativeOpenAiOptions) {
       connection: { ...inner.connection, key: input => input.integrationID === openaiID
         ? live(inner.connection.key(input).pipe(Effect.provideService(NativeLocation.Service,acquisition.location))) : inner.connection.key(input),
       activate: id => connectionMutation(id,inner.connection.activate(id)),
-      update: (id,updates) => connectionMutation(id,inner.connection.update(id,updates)),
       remove: id => connectionMutation(id,inner.connection.remove(id)), active: id => id === openaiID ? live(inner.connection.active(id)) : inner.connection.active(id), resolve }, oauth: { ...inner.oauth,
       connect: input => input.integrationID !== openaiID ? inner.oauth.connect(input) : Effect.gen(function* () {
         requireCurrent(acquisition);

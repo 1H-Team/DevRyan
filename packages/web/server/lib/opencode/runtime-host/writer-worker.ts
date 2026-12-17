@@ -125,6 +125,8 @@ async function run() {
     // Native edit asks only to add a file-content hint to a missed match; the
     // worker owns no read policy, so the miss is reported without one.
     allows: () => Effect.succeed(false),
+    // Display attribution of nested calls only; the worker shows no permission rows.
+    nested: () => Effect.void,
     assert: (input) => Effect.gen(function* () {
       // Restore the controller's session/call identity. The worker's private
       // session exists only to acquire native registrations and owns no policy.
@@ -179,6 +181,8 @@ async function run() {
     // The controller already decoded and ran its generic before hooks. Invoke
     // the native registration directly so hooks and permission run exactly once.
     yield* leaf.execute(input, { ...request.context,
+      // A writer leaf never calls other tools; the worker owns no registry policy to run one.
+      tool: { call: () => Effect.fail(new Tool.Error({ message: 'native_writer_nested_tool_unavailable' })) },
       progress: (update) => Effect.promise(() => emit({ type: 'progress', update })) }).pipe(
       Effect.matchEffect({
         onSuccess: (result) => Effect.promise(() => emit({ type: 'result', ok: true, result })),

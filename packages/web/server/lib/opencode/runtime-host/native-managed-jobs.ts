@@ -20,7 +20,7 @@ export type NativeManagedJobPhase = 'prepare'|'activate'|'cancelSegment'|'cancel
 export interface NativeManagedJobReceipt extends NativeManagedJobIdentity { readonly status:Job.Status|'absent' }
 interface Services {
   readonly jobs:Job.Interface; readonly store:SessionStore.Interface;
-  readonly inbox:Pick<ContextInbox,'list'|'cancel'>; readonly execution:SessionExecution.Interface; readonly scope:Scope.Scope;
+  readonly inbox:Pick<ContextInbox,'list'|'cancel'|'serialized'>; readonly execution:SessionExecution.Interface; readonly scope:Scope.Scope;
 }
 type ContextInbox = import('effect').Context.Service.Shape<typeof SessionInbox.Service>;
 type Waiter = Fiber.Fiber<void, unknown> | null;
@@ -109,7 +109,7 @@ export function createNativeManagedJobs(options:{
       if(!current||current.status!=='running')return receipt(input,current?.status??'absent');
       if(!entry.activated){
         const id=SessionSchema.ID.make(input.sessionID),messageID=SessionMessage.ID.make(input.messageID);
-        const waiter=yield* SessionInbox.serialized(id,Effect.gen(function*(){
+        const waiter=yield* inbox.serialized(id,Effect.gen(function*(){
           // Lock contention must not preserve a task grant revoked while waiting.
           yield* options.recheck('activate',input,permit);
           const message=yield* store.message(messageID),queued=(yield* inbox.list(id)).find(item=>item.id===messageID);

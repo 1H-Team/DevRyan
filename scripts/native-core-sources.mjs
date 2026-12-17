@@ -7,7 +7,7 @@ import path from 'node:path';
 export const NATIVE_CORE_SOURCE_SIGNATURES = Object.freeze({
   pty: 'import { binaryPath } from "@opencode/pty";',
   compaction: 'Effect.fn("SessionCompaction.compact")',
-  finalization: 'if (llmFailure && llmError && retry?.retry && record.outputStarted',
+  finalization: 'if (llmError && retry?.retry && tools.interactions.length === 0 && !tools.interrupted)',
 });
 // Loaded through a literal dynamic import, so it keeps its own module path.
 export const NATIVE_PHOTON_WORKER_SOURCE = 'dist/image/photon.js';

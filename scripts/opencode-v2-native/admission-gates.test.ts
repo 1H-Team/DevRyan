@@ -1,6 +1,7 @@
 import type {ReviewedSkill} from '../../packages/web/server/lib/opencode/runtime-host/reviewed-skills.js';
 import { afterAll, expect, test } from 'bun:test';
-import { Cause, Effect, Layer, Schema } from 'effect';
+import { Cause, Context, Effect, Layer, Schema } from 'effect';
+import { PermissionPolicy } from '@opencode/core/permission/policy';
 import { Tool } from '@opencode/core/tool';
 import { Model } from '@opencode/core/model';
 import { Image } from '@opencode/core/image';
@@ -149,6 +150,7 @@ function fixture(overrides: Partial<Pick<NativeAdmissionBridge, 'authorize' | 'r
   const competing = Tool.Service.of({ list: () => Effect.succeed([]), reload: () => Effect.void,
     transform: () => Effect.succeed({ dispose: Effect.void }),
     snapshot: () => Effect.succeed({ definitions: [], execute: () => Effect.sync(() => { unguarded++; return { content: [] }; }) }),
+    codeModeTools: () => Effect.die(new Error('unexpected Code Mode tools')), discard: () => Effect.void,
     check: () => Effect.die(new Error('unexpected Code Mode check')) });
   const models: Model.Interface = { get: () => Effect.succeed(undefined), all: () => Effect.succeed([]),
     available: () => Effect.succeed([]), default: () => Effect.succeed(undefined), small: () => Effect.succeed(undefined),
@@ -167,6 +169,8 @@ test('committed native inbox verification releases its lock before synchronous r
   const permit = { token: 'b'.repeat(64), sessionID: invocation.sessionID, revision: 7 };
   const phases: string[] = [];
   let refused = false;
+  // 2.6 keeps the per-session lock on the SessionInbox service instance.
+  let lock: Context.Service.Shape<typeof SessionInbox.Service> | undefined;
   Object.assign(f.bridge, { verifyAccepted: async (actual: typeof permit, value: unknown) => {
     expect(actual).toBe(permit);
     expect(value).toBeObject();
@@ -176,7 +180,8 @@ test('committed native inbox verification releases its lock before synchronous r
       // This runs in a separate fiber, just as the owned Node callback returns
       // through the controller's private bridge. The real pinned mutex must be
       // available before any continuation can acquire it.
-      await Effect.runPromise(SessionInbox.serialized(invocation.sessionID,
+      if (!lock) throw new Error('Inbox not acquired');
+      await Effect.runPromise(lock.serialized(invocation.sessionID,
         Effect.sync(() => { phases.push('reconciled'); })).pipe(Effect.timeout('1 second')));
       if (refused) throw new HostRefusal('native_permit_invalid', 403, 'inbox.verify', invocation.sessionID);
     }
@@ -187,7 +192,7 @@ test('committed native inbox verification releases its lock before synchronous r
       bin: home, log: home, repos: home })), ...f.gates.overrides,
   ] });
   await Effect.runPromise(Effect.scoped(Effect.gen(function* () {
-    const inbox = yield* SessionInbox.Service;
+    const inbox = yield* SessionInbox.Service; lock = inbox;
     const request = { id: SessionMessage.ID.make('msg_committed_lock'), sessionID: invocation.sessionID,
       item: { type: 'synthetic' as const, delivery: 'steer' as const, payload: { text: 'owned completion' } } };
     const accepted = yield* inbox.admit(request).pipe(Effect.provideService(OperationPermitRef, permit));
@@ -254,7 +259,7 @@ test('permission-filtered registered Plan writers reach the original negative ad
     await Effect.runPromise(Effect.scoped(Effect.gen(function* () {
       const tools = yield* Tool.Service;
       const registered = yield* provideRegistrationOrigin(origin, registration(tools, 'write'));
-      const snapshot = yield* tools.snapshot([{ action: '*', resource: '*', effect: 'deny' }]);
+      const snapshot = yield* tools.snapshot(PermissionPolicy.fromRules([{ action: '*', resource: '*', effect: 'deny' }]));
       expect(snapshot.definitions).toEqual([]);
       const denied = yield* Effect.exit(snapshot.execute(request));
       expect(denied._tag).toBe('Failure'); expect(f.dispatched).toEqual([]);
