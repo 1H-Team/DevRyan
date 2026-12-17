@@ -5,9 +5,9 @@ use std::process::{Command, ExitCode, ExitStatus};
 
 const ROOT: &str = match option_env!("RUST_ANYTHING_REPO") {
     Some(root) => root,
-    // The recording's runner: packages/native/ported/cli/run.sh (the original under the test
+    // The recording's runner: tests/recording/run.sh (the original under the test
     // isolation guard). Until X4 nothing else runs the original.
-    None => concat!(env!("CARGO_MANIFEST_DIR"), "/../../ported/cli"),
+    None => concat!(env!("CARGO_MANIFEST_DIR"), "/tests/recording"),
 };
 const RUN: &[&str] = &["./run.sh"];
 const FALLBACK_LOG: &str = "RUST_ANYTHING_FALLBACK_LOG";

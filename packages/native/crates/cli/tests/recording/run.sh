@@ -6,7 +6,7 @@
 # (that starts the server), is refused with exit 97. seed.sh copies a case's ./home fixture into the
 # private home first. setup-scratch.sh writes a copy with absolute paths.
 HERE=$(cd "$(dirname "$0")" && pwd)
-WT=$(cd "$HERE/../../../.." && pwd)
+WT=$(cd "$HERE/../../../../../.." && pwd)
 ALLOWED="$HERE/allowed.txt"
 if [ ! -f "$WT/scripts/test-isolation-guard.mjs" ] || [ ! -f "$ALLOWED" ]; then echo "run.sh: refused: guard or allowed.txt not found" >&2; exit 97; fi
 if [ "$#" -eq 0 ]; then echo "run.sh: refused: no arguments starts the server" >&2; exit 97; fi
