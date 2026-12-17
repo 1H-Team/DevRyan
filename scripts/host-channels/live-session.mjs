@@ -51,7 +51,8 @@ try {
   child = fork(path.join(repository, 'scripts/host-channels/live-server.mjs'), [], { cwd: repository, env, stdio: ['ignore', 'inherit', 'inherit', 'ipc'] });
   const answer = await new Promise((resolve, reject) => {
     const timer = setTimeout(() => reject(new Error('the live session did not finish within 300 s')), 300_000);
-    child.once('message', (message) => { clearTimeout(timer); resolve(message); });
+    // Only the tagged answer: the server also reports its own startup (`devryan:ready`) to a parent over IPC.
+    child.on('message', (message) => { if (message?.type === 'live-session-answer') { clearTimeout(timer); resolve(message.answer); } });
     child.once('exit', (code, signal) => { clearTimeout(timer); reject(new Error(`the live server exited (${code ?? signal}) before answering`)); });
     child.send({ type: 'live-session', workspace, toolPrompt: profile.toolPrompt });
   });

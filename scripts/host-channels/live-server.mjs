@@ -37,9 +37,11 @@ try {
   const settle = async (text) => {
     const messageID = createV2MessageId();
     await api(`/api/session/${session.id}/prompt_async?${query}`, { messageID, agent: 'builder', variant: 'high', model, parts: [{ type: 'text', text }] });
-    const rows = await waitFor(() => api(`/api/session/${session.id}/message?${query}`),
+    await waitFor(() => api(`/api/session/${session.id}/message?${query}`),
       (list) => list.some((row) => row.info.role === 'assistant' && row.info.parentID === messageID && row.info.time?.completed), 'the prompt did not settle');
     await waitFor(() => api(`/api/session/status?${query}`), (status) => !status[session.id] || status[session.id].type === 'idle', 'the session stayed busy');
+    // Read again once idle: the first completed assistant may be only the turn's first step (a tool call).
+    const rows = await api(`/api/session/${session.id}/message?${query}`);
     const reply = rows.filter((row) => row.info.role === 'assistant' && row.info.parentID === messageID);
     return { messageID, assistants: reply.length, errors: reply.filter((row) => row.info.error).map((row) => row.info.error?.name ?? 'error'),
       text: reply.flatMap((row) => row.parts).filter((part) => part.type === 'text').map((part) => part.text).join(''),
@@ -55,4 +57,6 @@ try {
 } finally {
   try { await server?.stop?.({ exitProcess: false }); } catch (error) { answer = { ...answer, status: 'failed', stopError: String(error?.message ?? error) }; }
 }
-process.send(answer, () => process.exit(answer.status === 'passed' ? 0 : 1));
+// Tagged: the server itself sends its startup `devryan:ready` over the same IPC channel.
+process.stderr.write(`[live-server] ${JSON.stringify(answer).slice(0, 4000)}\n`);
+process.send({ type: 'live-session-answer', answer }, () => process.exit(answer.status === 'passed' ? 0 : 1));
