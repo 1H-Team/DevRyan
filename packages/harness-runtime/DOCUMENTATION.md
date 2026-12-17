@@ -1213,8 +1213,11 @@ yet.
   by an `end <rows>` row so that a truncated file fails, and the matching
   `native/ledger-core/tests/*.rs` checks the Rust against it in `cargo test`.
   Regenerate with
-  `node packages/harness-runtime/native/ledger-core/tests/generate-<name>.mjs`;
-  `--check` fails unless the file is what this Node writes (the header line
+  `node packages/harness-runtime/native/ledger-core/tests/generate-<name>.mjs`
+  (every generator, `json-corpus.mjs` and `run-extended.mjs` run themselves
+  again under Electron's Node when started from another, `underElectronNode`
+  in `vector-tools.mjs`, so what they write never depends on the system Node);
+  `--check` fails unless the file is what that Node writes (the header line
   naming the runtime and its default locale is ignored).
   `scripts/build-ledger-core.test.mjs` runs that check for all five files
   under Electron's Node, in a child process (`electronNodeCall` in

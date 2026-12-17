@@ -5,6 +5,7 @@
 // Every generator renders its file from a seed, so the tracked file is
 // reproducible, and has the same command line:
 //   node <generator>                          write the tracked file beside it
+//                                             (every mode runs under Electron's Node: underElectronNode)
 //   node <generator> --check                  fail unless the tracked file is current
 //   node <generator> --extended <dir> [--count N]
 //                                             write a larger set (same file name) into <dir>,
@@ -13,6 +14,7 @@
 import { mkdirSync, readFileSync, writeFileSync } from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
+import { electronNodeRelaunch } from '../../../../../scripts/ledger-native/reference-runtime.mjs';
 
 export const TESTS_DIR = path.dirname(fileURLToPath(import.meta.url));
 
@@ -104,6 +106,20 @@ export function runGenerator({ file, render, trackedCount, argv = process.argv.s
 
 /** The file without its runtime header line, which records who generated it. */
 export const stripRuntime = (text) => text.split('\n').filter((line) => !line.startsWith('# Node ') && !line.startsWith('// Node ')).join('\n');
+
+/**
+ * For a generator started directly: true when this process is Electron's
+ * Node, the runtime the ledger's JavaScript ran in and the Rust reproduces,
+ * so the generator goes on; otherwise it runs again there with the same
+ * arguments (no fallback: a missing Electron binary throws), the exit code is
+ * set, and false is returned. The vectors never depend on the system Node.
+ */
+export function underElectronNode(url) {
+  const status = electronNodeRelaunch(fileURLToPath(url));
+  if (status === null) return true;
+  process.exitCode = status;
+  return false;
+}
 
 /** True when the module at `url` is the script node was started with. */
 export const isMain = (url) => Boolean(process.argv[1]) && fileURLToPath(url) === path.resolve(process.argv[1]);

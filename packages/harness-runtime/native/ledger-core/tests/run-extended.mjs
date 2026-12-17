@@ -1,7 +1,7 @@
 #!/usr/bin/env node
 // The extended run of the JavaScript-semantics tests: much larger seeded
 // vector sets than the tracked ones, plus the record corpus, generated under
-// this Node into a scratch directory under the OS temp dir, then
+// Electron's Node (it runs itself again there) into a scratch directory under the OS temp dir, then
 // `cargo test --release` with LEDGER_CORE_EXTENDED_DIR pointing at it. The
 // scratch is removed on success, failure and interruption unless
 // --keep-artifacts (or DEVRYAN_KEEP_ARTIFACTS=1).
@@ -32,6 +32,7 @@ import { renderStrings } from './generate-strings.mjs';
 import { renderCommits, renderTrees } from './generate-trees.mjs';
 import { renderKeys } from './generate-keys.mjs';
 import { renderText } from './generate-text.mjs';
+import { underElectronNode } from './vector-tools.mjs';
 
 export const EXTENDED_COUNTS = Object.freeze({ 'json.tsv': [renderJson, 500_000], 'numbers.tsv': [renderNumbers, 1_000_000],
   'base64.tsv': [renderBase64, 200_000], 'strings.tsv': [renderStrings, 50_000], 'sort.tsv': [renderSort, 20_000],
@@ -85,4 +86,7 @@ async function main(argv) {
   }
 }
 
-try { await main(process.argv.slice(2)); } catch (error) { console.error(error instanceof Error ? error.message : error); process.exitCode = 1; }
+// Under Electron's Node, as the tracked vectors (underElectronNode); its corpus child is started from the same binary.
+if (underElectronNode(import.meta.url)) {
+  try { await main(process.argv.slice(2)); } catch (error) { console.error(error instanceof Error ? error.message : error); process.exitCode = 1; }
+}

@@ -18,7 +18,7 @@ import { execFileSync } from 'node:child_process';
 import { mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import path from 'node:path';
 import { nestingDepth } from './generate-json.mjs';
-import { b64, isMain, vectorDocument } from './vector-tools.mjs';
+import { b64, isMain, vectorDocument, underElectronNode } from './vector-tools.mjs';
 
 /** Node's answer for one record's bytes. */
 export function recordRow(name, bytes) {
@@ -99,7 +99,7 @@ async function main(argv) {
   return records;
 }
 
-if (isMain(import.meta.url)) {
+if (isMain(import.meta.url) && underElectronNode(import.meta.url)) {
   main(process.argv.slice(2)).catch((error) => { console.error(error); process.exitCode = 1; });
 }
 export { main as writeCorpus };
