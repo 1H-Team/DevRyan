@@ -16,7 +16,12 @@
 //! header line, folding, a framing that Node refuses or reads to the close) is
 //! never guessed at: from there the connection is copied raw, and no later head
 //! on it gets facts, so the server answers a malformed head exactly as it does
-//! today and refuses anything after it (no facts, no handler). The edge itself
+//! today and refuses anything after it (no facts, no handler). A head that
+//! carries facts still meets the chain's policy before the copy goes raw
+//! (`Body::Raw`): Node hands a coding that is not `chunked` to the server's
+//! listeners (it reads that body to the close), and the framings Node refuses
+//! (`Info::refused`) are decided too, so that no head with facts reaches the
+//! server unseen by the admission gate. The edge itself
 //! answers only the two cases the server can no longer see: a head over Node's
 //! header-size limit (the server's limit is raised by the facts header's size)
 //! and a head that stalls past Node's headers timeout.
@@ -34,6 +39,7 @@ use crate::sys;
 /// Node's answers, byte for byte (`_http_server.js` `socketOnError` defaults).
 pub const HEADERS_TOO_LARGE: &[u8] = b"HTTP/1.1 431 Request Header Fields Too Large\r\nConnection: close\r\n\r\n";
 pub const REQUEST_TIMEOUT: &[u8] = b"HTTP/1.1 408 Request Timeout\r\nConnection: close\r\n\r\n";
+pub const BAD_REQUEST: &[u8] = b"HTTP/1.1 400 Bad Request\r\nConnection: close\r\n\r\n";
 
 /// Node's limits for a request head.
 #[derive(Clone, Copy, Debug)]
@@ -100,6 +106,10 @@ impl Source for &TcpStream {
 pub enum End {
     /// The client closed between requests, or mid-message (what it sent is forwarded).
     Closed,
+    /// The edge answered and the answer ends the connection: the response
+    /// direction delivers it after every earlier response, then closes both
+    /// sides. The client has not ended, and the upstream is not ended early.
+    Answered,
     /// From here the connection is a byte splice: an upgrade or CONNECT was
     /// forwarded, or something the edge does not frame. Every byte read so far
     /// has been forwarded.
@@ -141,6 +151,23 @@ pub struct Info {
     pub if_none_match: Option<Vec<u8>>,
     pub if_modified_since: Option<Vec<u8>>,
     pub cache_control: Option<Vec<u8>>,
+    /// The HTTP version (major, minor). Node hands only 0.9, 1.0, 1.1 and 2.0
+    /// to its listeners and refuses the rest with `400` (Node 26.13 and
+    /// Electron 44's Node 24.22, measured). (A request line with no version,
+    /// which Node reads as 0.9, is never framed: it reaches the server raw,
+    /// with no facts, and the server refuses it.)
+    pub version: (u8, u8),
+    /// Node refuses this framing with its own `400` before any listener runs
+    /// (a length beside a coding, two lengths, a length Node cannot read, a
+    /// coding list with `chunked` repeated or not last; measured as above).
+    pub refused: bool,
+}
+
+impl Info {
+    /// Node hands a request of this version to its listeners.
+    pub fn version_heard(&self) -> bool {
+        matches!(self.version, (0, 9) | (1, 0) | (1, 1) | (2, 0))
+    }
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -182,6 +209,10 @@ pub struct Requests<'a, S: Source, W: Write> {
     hold: Option<usize>,
     /// While true, body bytes are read and dropped (a request the edge answered).
     discard: bool,
+    /// The server has `upgrade` listeners (the main entry): an upgrade is
+    /// theirs, not the chain's, and the connection is spliced after its head.
+    /// Without them (the recovery entry) Node hands it to Express like any request.
+    upgrades: bool,
     policy: Policy<'a>,
 }
 
@@ -189,6 +220,9 @@ enum Body {
     None,
     Fixed(u64),
     Chunked,
+    /// Not framed by the edge: after the head (and the policy's decision) the
+    /// connection is copied raw. Node reads such a body to the close, or refuses it.
+    Raw,
 }
 
 enum Head {
@@ -279,6 +313,7 @@ impl<'a, S: Source, W: Write> Requests<'a, S, W> {
             deadline_set: false,
             hold: None,
             discard: false,
+            upgrades: true,
             policy: Box::new(|_| Verdict::Forward),
         }
     }
@@ -286,6 +321,12 @@ impl<'a, S: Source, W: Write> Requests<'a, S, W> {
     /// Decides each framed request before it is forwarded.
     pub fn with_policy(mut self, policy: Policy<'a>) -> Self {
         self.policy = policy;
+        self
+    }
+
+    /// Whether the server has `upgrade` listeners (by default it has).
+    pub fn with_upgrades(mut self, upgrades: bool) -> Self {
+        self.upgrades = upgrades;
         self
     }
 
@@ -394,6 +435,10 @@ impl<'a, S: Source, W: Write> Requests<'a, S, W> {
                         // Neither the head nor the body reaches the server.
                         self.out.truncate(mark.unwrap_or(0));
                         self.flush()?;
+                        if matches!(body, Body::Raw) {
+                            // A body the edge does not frame is not read: the answer ends the connection.
+                            return Ok(End::Answered);
+                        }
                         self.discard = true;
                         let ended = self.body(body);
                         self.flush()?;
@@ -566,7 +611,7 @@ impl<'a, S: Source, W: Write> Requests<'a, S, W> {
             }
             self.at += length;
         }
-        let splice = method == b"CONNECT" || (connection_upgrade && upgrade);
+        let splice = method == b"CONNECT" || (self.upgrades && connection_upgrade && upgrade);
         if !splice && let Some(canonical) = canonical_target(&target) {
             let at = self.hold.unwrap_or(0) + target_at;
             self.out.splice(at..at + target.len(), canonical.iter().copied());
@@ -605,24 +650,47 @@ impl<'a, S: Source, W: Write> Requests<'a, S, W> {
             if_none_match,
             if_modified_since,
             cache_control,
+            version: (version.0 - b'0', version.1 - b'0'),
+            refused: false,
+        };
+        let refused = |info: Info| {
+            Ok(Head::Framed(
+                Body::Raw,
+                Info {
+                    refused: true,
+                    keep_alive: false,
+                    ..info
+                },
+            ))
         };
         if has_coding {
-            // Node refuses a length beside a coding, and a repeated `chunked`;
-            // a coding list not ending in `chunked` is read to the close.
+            // Node refuses a length beside a coding, an empty coding, and
+            // `chunked` repeated or not last; a list without `chunked` reaches
+            // the listeners and its body is read to the close.
             let last_chunked = codings.last().is_some_and(|coding| coding == b"chunked");
-            return Ok(if lengths == 0 && chunked_count == 1 && last_chunked {
-                Head::Framed(Body::Chunked, info)
-            } else {
-                Head::Splice
-            });
+            if lengths == 0 && chunked_count == 1 && last_chunked {
+                return Ok(Head::Framed(Body::Chunked, info));
+            }
+            if lengths == 0 && chunked_count == 0 && !codings.iter().any(Vec::is_empty) {
+                // Read to the close: an answer to it cannot keep the connection.
+                return Ok(Head::Framed(Body::Raw, Info { keep_alive: false, ..info }));
+            }
+            return refused(info);
         }
         match lengths {
             0 => Ok(Head::Framed(Body::None, info)),
-            1 if !length_value.is_empty() && length_value.len() <= 18 && length_value.iter().all(u8::is_ascii_digit) => {
-                let value = length_value.iter().fold(0u64, |acc, digit| acc * 10 + u64::from(digit - b'0'));
-                Ok(Head::Framed(if value == 0 { Body::None } else { Body::Fixed(value) }, info))
+            // Node reads any run of digits up to 2^64 - 1, leading zeros included.
+            1 if !length_value.is_empty() && length_value.iter().all(u8::is_ascii_digit) => {
+                match length_value
+                    .iter()
+                    .try_fold(0u64, |acc, digit| acc.checked_mul(10)?.checked_add(u64::from(digit - b'0')))
+                {
+                    Some(0) => Ok(Head::Framed(Body::None, info)),
+                    Some(value) => Ok(Head::Framed(Body::Fixed(value), info)),
+                    None => refused(info),
+                }
             }
-            _ => Ok(Head::Splice),
+            _ => refused(info),
         }
     }
 
@@ -646,6 +714,7 @@ impl<'a, S: Source, W: Write> Requests<'a, S, W> {
                 Ok(None)
             }
             Body::Chunked => self.chunked(),
+            Body::Raw => Ok(Some(self.splice()?)),
         }
     }
 
@@ -807,7 +876,7 @@ mod tests {
                 End::Splice => upstream.extend(client.0.drain(..).flatten()),
                 // The caller drops the upstream connection: what it got does not matter.
                 End::Refuse(_) => upstream.clear(),
-                End::Closed => {}
+                End::Closed | End::Answered => {}
             }
             results.push((upstream, end));
         }
@@ -981,5 +1050,119 @@ mod tests {
         let (upstream, end) = run(&[b"POST / HTTP/1.1\r\nContent-Length: 10\r\n\r\nabc"]);
         assert!(upstream.ends_with(b"\r\n\r\nabc"));
         assert_eq!(end, End::Closed);
+    }
+    /// What the chain's policy sees of one request: `None` when the head never
+    /// reaches it (copied raw with no facts: the server refuses it for that).
+    fn decided(input: &[u8], upgrades: bool) -> Option<(bool, bool)> {
+        let connection = connection();
+        let mut upstream = Vec::new();
+        let mut client = Script(vec![input.to_vec()].into());
+        let seen = std::sync::Arc::new(std::sync::Mutex::new(Vec::new()));
+        let record = std::sync::Arc::clone(&seen);
+        let policy: Policy<'_> = Box::new(move |info: &Info| {
+            record.lock().unwrap().push((info.refused, info.version_heard()));
+            Verdict::Forward
+        });
+        let _ = Requests::new(&mut client, &mut upstream, KEY, &connection, Limits::default())
+            .with_upgrades(upgrades)
+            .with_policy(policy)
+            .run();
+        let seen = seen.lock().unwrap();
+        assert!(seen.len() <= 1);
+        seen.first().copied()
+    }
+
+    /// Review M1, pinned: which heads Node hands to its listeners, measured on
+    /// Node 26.13 and on Electron 44's Node 24.22 (the same answer in both,
+    /// with and without an `upgrade` listener; probe script in the X4c report),
+    /// and what the edge does with each. Every head Node hands on meets the
+    /// policy as a request Node accepts; every head that carries facts and
+    /// that Node refuses meets it marked refused; the rest never meet it and
+    /// reach the server raw, with no facts, so the server refuses them.
+    #[test]
+    fn every_head_node_hands_to_its_listeners_meets_the_policy() {
+        const H: &str = "Host: x\r\n";
+        // Node: request listener.
+        let accepted = [
+            format!("POST /x HTTP/1.1\r\n{H}Transfer-Encoding: gzip\r\n\r\nabc"),
+            format!("POST /x HTTP/1.1\r\n{H}Transfer-Encoding: identity\r\n\r\nabc"),
+            format!("POST /x HTTP/1.1\r\n{H}Transfer-Encoding: gzip, chunked\r\n\r\n0\r\n\r\n"),
+            "POST /x HTTP/1.0\r\nTransfer-Encoding: gzip\r\n\r\nabc".to_owned(),
+            format!("GET /x HTTP/1.1\r\n{H}Transfer-Encoding: gzip\r\n\r\n"),
+            format!("DELETE /x HTTP/1.1\r\n{H}Transfer-Encoding: gzip\r\n\r\n"),
+            format!("POST /x HTTP/1.1\r\n{H}Transfer-Encoding: chunked \r\n\r\n0\r\n\r\n"),
+            format!("POST /x HTTP/1.1\r\n{H}Transfer-Encoding: chunked;q=1\r\n\r\n0\r\n\r\n"),
+            format!("POST /x HTTP/1.1\r\n{H}Content-Length: 1000000000000000000\r\n\r\n"),
+            format!("POST /x HTTP/1.1\r\n{H}Content-Length: 18446744073709551615\r\n\r\n"),
+            format!("POST /x HTTP/1.1\r\n{H}Content-Length: 0000000000000000000003\r\n\r\nabc"),
+            format!("GET /x HTTP/1.1\r\n{H}Foo: a\tb\r\n\r\n"),
+            format!("GET /x HTTP/1.1\r\n{H}Foo: a\u{ff}b\r\n\r\n"),
+            format!("GET  /x HTTP/1.1\r\n{H}\r\n"),
+            format!("GET /x HTTP/2.0\r\n{H}\r\n"),
+            format!("GET /x HTTP/0.9\r\n{H}\r\n"),
+            format!("QUERY /x HTTP/1.1\r\n{H}Content-Length: 0\r\n\r\n"),
+        ];
+        for input in &accepted {
+            // (`\u{ff}` is written as UTF-8: two bytes over 0x7f, as Node takes them.)
+            assert_eq!(decided(input.as_bytes(), true), Some((false, true)), "{input:?}");
+        }
+        // Node: refused with its own 400, after a head the edge signs.
+        let refused = [
+            format!("POST /x HTTP/1.1\r\n{H}Transfer-Encoding: chunked, gzip\r\n\r\nabc"),
+            format!("POST /x HTTP/1.1\r\n{H}Transfer-Encoding: chunked\r\nTransfer-Encoding: gzip\r\n\r\nabc"),
+            format!("POST /x HTTP/1.1\r\n{H}Transfer-Encoding: chunked, chunked\r\n\r\n0\r\n\r\n"),
+            format!("POST /x HTTP/1.1\r\n{H}Transfer-Encoding: x, chunked, y\r\n\r\nabc"),
+            format!("POST /x HTTP/1.1\r\n{H}Transfer-Encoding: \r\n\r\n"),
+            format!("POST /x HTTP/1.1\r\n{H}Transfer-Encoding: chunked\r\nContent-Length: 3\r\n\r\n0\r\n\r\n"),
+            format!("POST /x HTTP/1.1\r\n{H}Transfer-Encoding: gzip\r\nContent-Length: 3\r\n\r\nabc"),
+            format!("POST /x HTTP/1.1\r\n{H}Content-Length: 3\r\nContent-Length: 3\r\n\r\nabc"),
+            format!("POST /x HTTP/1.1\r\n{H}Content-Length: 3, 3\r\n\r\nabc"),
+            format!("POST /x HTTP/1.1\r\n{H}Content-Length: abc\r\n\r\n"),
+            format!("POST /x HTTP/1.1\r\n{H}Content-Length: -1\r\n\r\n"),
+            format!("POST /x HTTP/1.1\r\n{H}Content-Length: \r\n\r\n"),
+            format!("POST /x HTTP/1.1\r\n{H}Content-Length: +3\r\n\r\nabc"),
+            format!("POST /x HTTP/1.1\r\n{H}Content-Length: 18446744073709551616\r\n\r\n"),
+        ];
+        for input in &refused {
+            assert_eq!(decided(input.as_bytes(), true), Some((true, true)), "{input}");
+        }
+        // Node: refused with its own 400; a version Node does not hand on meets the policy as not heard.
+        assert_eq!(decided(format!("GET /x HTTP/1.2\r\n{H}\r\n").as_bytes(), true), Some((false, false)));
+        // Node: refused with its own 400; the edge copies them raw from their first byte, with no facts.
+        let raw = [
+            format!("GET /x HTTP/1.1\n{H}\r\n"),
+            "GET /x HTTP/1.1\r\nHost: x\n\r\n".to_owned(),
+            "GET /x HTTP/1.1\r\nHost: x\rFoo: y\r\n\r\n".to_owned(),
+            format!("GET /x HTTP/1.1\r\n{H}Foo: a\r\n b\r\n\r\n"),
+            format!("GET /x HTTP/1.1\r\n{H}Foo\r\n\r\n"),
+            format!("GET /x HTTP/1.1\r\n{H}: y\r\n\r\n"),
+            format!("GET /x HTTP/1.1\r\n{H}Fo o: y\r\n\r\n"),
+            format!("GET /x HTTP/1.1\r\n{H}Foo : y\r\n\r\n"),
+            format!("GET /x HTTP/1.1\r\n{H}Fo@o: y\r\n\r\n"),
+            format!("GET /x HTTP/1.1\r\n{H}Foo: a\u{1}b\r\n\r\n"),
+            format!("GET /x HTTP/1.1\r\n{H}Foo: a\u{7f}b\r\n\r\n"),
+            format!("GET /x HTTP/1.1\r\n{H}Foo: a\u{0}b\r\n\r\n"),
+            format!("get /x HTTP/1.1\r\n{H}\r\n"),
+            format!("GET\t/x HTTP/1.1\r\n{H}\r\n"),
+            format!("GET /x\u{1}y HTTP/1.1\r\n{H}\r\n"),
+            format!("GET /x HTTP/1.1 \r\n{H}\r\n"),
+            format!("GET /x \r\n{H}\r\n"),
+            format!("POST /x HTTP/1.1\r\n{H}"),
+            // Node reads these as HTTP/0.9 and hands them on; the edge cannot
+            // sign them, so the server refuses them (no facts): never unseen.
+            format!("GET /x\r\n{H}\r\n"),
+            format!("DELETE /x\r\n{H}\r\n"),
+        ];
+        for input in &raw {
+            let (upstream, end) = run(&[input.as_bytes()]);
+            assert!(!upstream.windows(20).any(|w| w == b"X-DevRyan-Edge-Facts"), "{input:?}");
+            assert_eq!(end, End::Splice, "{input:?}");
+            assert_eq!(decided(input.as_bytes(), true), None, "{input:?}");
+        }
+        // Upgrades go to the server's upgrade listeners when it has them (the
+        // main entry), never to Express; without them they are requests.
+        let upgrade = format!("POST /x HTTP/1.1\r\n{H}Connection: Upgrade\r\nUpgrade: foo\r\nContent-Length: 0\r\n\r\n");
+        assert_eq!(decided(upgrade.as_bytes(), true), None);
+        assert_eq!(decided(upgrade.as_bytes(), false), Some((false, true)));
     }
 }

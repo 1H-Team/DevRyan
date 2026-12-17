@@ -82,6 +82,16 @@ pub fn decoration(front: Front, info: &Info) -> Option<Decorate> {
     }
 }
 
+/// Node's own error answer, written raw by `_http_server.js` (`socketOnError`,
+/// `requireHostHeader`, before any listener or for a request it aborts): a
+/// status line and `Connection: close` alone, no `Date`. A response any
+/// listener writes carries `Date`.
+pub fn is_node_error_head(head: &[u8]) -> bool {
+    let Some(body) = head.strip_suffix(b"\r\n\r\n") else { return false };
+    let mut lines = body.split(|&byte| byte == b'\n').map(|line| line.strip_suffix(b"\r").unwrap_or(line));
+    lines.next().is_some() && lines.next() == Some(b"Connection: close".as_slice()) && lines.next().is_none()
+}
+
 /// `head` (status line through the empty line, CRLF lines as Node writes
 /// them) with the front headers in their slots; `None` when it stays as it is.
 pub fn decorate(head: &[u8], decorate: Decorate) -> Option<Vec<u8>> {
@@ -89,8 +99,7 @@ pub fn decorate(head: &[u8], decorate: Decorate) -> Option<Vec<u8>> {
     let mut lines = body.split(|&byte| byte == b'\n').map(|line| line.strip_suffix(b"\r").unwrap_or(line));
     let status = lines.next()?;
     let headers: Vec<&[u8]> = lines.collect();
-    // Node's own error answer (clientError, requireHostHeader before Express).
-    if headers.len() == 1 && headers[0] == b"Connection: close" {
+    if is_node_error_head(head) {
         return None;
     }
     let slots: &[(&[u8], &[u8])] = match decorate {
@@ -221,6 +230,8 @@ mod tests {
             if_none_match: None,
             if_modified_since: None,
             cache_control: None,
+            version: (1, 1),
+            refused: false,
         }
     }
 

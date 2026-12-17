@@ -125,6 +125,8 @@ mod tests {
             if_none_match: None,
             if_modified_since: None,
             cache_control: None,
+            version: (1, 1),
+            refused: false,
         };
         let held = |info: &Info| {
             let bytes = express_json(503, "Service Unavailable", crate::gate::HELD_BODY, crate::gate::HELD_ETAG, info);
@@ -161,6 +163,8 @@ mod tests {
             if_none_match: None,
             if_modified_since: None,
             cache_control: None,
+            version: (1, 1),
+            refused: false,
         };
         assert_eq!(
             dated(robots(&get)),

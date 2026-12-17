@@ -16,15 +16,22 @@ use common::*;
 use serde_json::{Value, json};
 
 /// An upstream that answers each request with its method and target; a
-/// request to `/slow` waits for a token on `release` first; `Connection: close` closes after the answer.
+/// request to `/slow` (or `/slow-refused`) waits for a token on `release`
+/// first; a target ending in `-refused` gets Node's own 400 and the close;
+/// `Connection: close` closes after the answer.
 fn upstream(seen: Arc<Mutex<Vec<String>>>, release: Arc<Mutex<Receiver<()>>>) -> Upstream {
     Upstream::start(Arc::new(move |stream: Conn| {
         let mut s = Logged::new(stream);
         let mut pending = Vec::new();
         while let Some((head, _)) = read_request(&mut s, &mut pending) {
             seen.lock().unwrap().push(format!("{} {}", head.method, head.target));
-            if head.target == "/slow" {
+            if head.target == "/slow" || head.target == "/slow-refused" {
                 let _ = release.lock().unwrap().recv_timeout(Duration::from_secs(20));
+            }
+            if head.target.ends_with("-refused") {
+                // What Node writes for a framing it refuses: its own 400, then the close.
+                let _ = s.write_all(b"HTTP/1.1 400 Bad Request\r\nConnection: close\r\n\r\n");
+                return;
             }
             let body = format!("{} {}", head.method, head.target);
             let response = format!("HTTP/1.1 200 OK\r\nContent-Length: {}\r\n\r\n{body}", body.len());
@@ -101,6 +108,17 @@ fn exchange(address: SocketAddr, request: &[u8]) -> String {
     let mut client = TcpStream::connect(address).unwrap();
     client.set_read_timeout(Some(Duration::from_secs(10))).unwrap();
     client.write_all(request).unwrap();
+    let mut out = Vec::new();
+    let _ = client.read_to_end(&mut out);
+    String::from_utf8_lossy(&out).into_owned()
+}
+
+/// `exchange`, half-closing after the request: a body the edge copies raw ends with the client's side.
+fn exchange_then_end(address: SocketAddr, request: &[u8]) -> String {
+    let mut client = TcpStream::connect(address).unwrap();
+    client.set_read_timeout(Some(Duration::from_secs(10))).unwrap();
+    client.write_all(request).unwrap();
+    client.shutdown(std::net::Shutdown::Write).unwrap();
     let mut out = Vec::new();
     let _ = client.read_to_end(&mut out);
     String::from_utf8_lossy(&out).into_owned()
@@ -246,4 +264,112 @@ fn calls_without_the_key_or_out_of_order_are_refused() {
     assert_eq!(lifecycle.call("state")["ok"], true);
     lifecycle.id -= 1;
     assert_eq!(lifecycle.call("state")["code"], "edge_gate_refused");
+}
+
+/// The gate's state once `activeWrites` is back to 0 (or after two seconds).
+fn settled_state(lifecycle: &mut Lifecycle) -> Value {
+    let mut state = Value::Null;
+    for _ in 0..200 {
+        state = lifecycle.call("state")["value"].clone();
+        if state["activeWrites"] == 0 {
+            break;
+        }
+        std::thread::sleep(Duration::from_millis(10));
+    }
+    state
+}
+
+/// Review M1: Node 26.13 and Electron 44's Node 24.22 hand a request whose
+/// coding list has no `chunked` to the server's listeners (and read its body
+/// to the close). It meets the gate: held, it gets the held 503 and the close.
+#[test]
+fn a_coded_body_write_meets_the_held_gate() {
+    let setup = setup();
+    let mut lifecycle = Lifecycle::connect(&setup);
+    assert_eq!(lifecycle.call("close")["ok"], true);
+    for request in [
+        &b"DELETE /api/x HTTP/1.1\r\nHost: x\r\nTransfer-Encoding: gzip\r\n\r\n"[..],
+        b"GET /api/x HTTP/1.1\r\nHost: x\r\nTransfer-Encoding: chunked;q=1\r\n\r\nGET /api/y HTTP/1.1\r\nHost: x\r\n\r\n",
+    ] {
+        let out = exchange(setup.edge.address, request);
+        assert_eq!(
+            without_date(&out),
+            without_date(&format!("{HELD}\r\nConnection: close\r\n\r\n{{\"code\":\"bundle_runtime_admission_held\"}}")),
+            "{}",
+            String::from_utf8_lossy(request)
+        );
+    }
+    assert!(setup.seen.lock().unwrap().is_empty(), "nothing reached the server");
+    assert_eq!(lifecycle.call("assertClosed")["ok"], true);
+}
+
+/// Review M1: such a write is counted while it runs, so the gate cannot close
+/// over it; its response written whole finishes it.
+#[test]
+fn a_coded_body_write_is_counted() {
+    let setup = setup();
+    let mut lifecycle = Lifecycle::connect(&setup);
+    let mut client = TcpStream::connect(setup.edge.address).unwrap();
+    client.set_read_timeout(Some(Duration::from_secs(10))).unwrap();
+    client.write_all(b"POST /slow HTTP/1.1\r\nHost: x\r\nTransfer-Encoding: gzip\r\n\r\n").unwrap();
+    while setup.seen.lock().unwrap().is_empty() {
+        std::thread::sleep(Duration::from_millis(5));
+    }
+    assert_eq!(lifecycle.call("state")["value"]["activeWrites"], 1);
+    assert_eq!(lifecycle.call("close")["code"], "bundle_host_requests_unsettled");
+    setup.release.send(()).unwrap();
+    let mut buffer = [0u8; 64];
+    let count = client.read(&mut buffer).unwrap();
+    assert!(String::from_utf8_lossy(&buffer[..count]).starts_with("HTTP/1.1 200 OK"));
+    let state = settled_state(&mut lifecycle);
+    assert_eq!(state["uncertainWrite"], false, "{state}");
+    assert_eq!(lifecycle.call("assertClosed")["ok"], true);
+}
+
+/// A framing Node refuses (two lengths, a length beside a coding, `chunked`
+/// not last): held, the edge refuses it with Node's own bytes and nothing
+/// reaches the server; open, a write is counted until Node's refusal comes
+/// back, and any other answer (a listener ran it) leaves the gate uncertain.
+#[test]
+fn framings_node_refuses_are_decided_by_the_gate_too() {
+    let setup = setup();
+    let mut lifecycle = Lifecycle::connect(&setup);
+    assert_eq!(lifecycle.call("close")["ok"], true);
+    for request in [
+        &b"POST /api/x HTTP/1.1\r\nHost: x\r\nContent-Length: 1\r\nContent-Length: 1\r\n\r\na"[..],
+        b"POST /api/x HTTP/1.1\r\nHost: x\r\nContent-Length: 1\r\nTransfer-Encoding: chunked\r\n\r\n0\r\n\r\n",
+        b"GET /api/x HTTP/1.1\r\nHost: x\r\nTransfer-Encoding: chunked, gzip\r\n\r\n",
+    ] {
+        assert_eq!(exchange(setup.edge.address, request), "HTTP/1.1 400 Bad Request\r\nConnection: close\r\n\r\n");
+    }
+    assert!(setup.seen.lock().unwrap().is_empty(), "nothing reached the server");
+    assert_eq!(lifecycle.call("assertClosed")["ok"], true);
+
+    // Open: counted until Node refuses it.
+    let setup = setup_again();
+    let mut lifecycle = Lifecycle::connect(&setup);
+    let mut client = TcpStream::connect(setup.edge.address).unwrap();
+    client.set_read_timeout(Some(Duration::from_secs(10))).unwrap();
+    client
+        .write_all(b"PUT /slow-refused HTTP/1.1\r\nHost: x\r\nContent-Length: 1\r\nContent-Length: 2\r\n\r\nab")
+        .unwrap();
+    while setup.seen.lock().unwrap().is_empty() {
+        std::thread::sleep(Duration::from_millis(5));
+    }
+    assert_eq!(lifecycle.call("state")["value"]["activeWrites"], 1);
+    setup.release.send(()).unwrap();
+    let mut out = Vec::new();
+    let _ = client.read_to_end(&mut out);
+    assert_eq!(out, b"HTTP/1.1 400 Bad Request\r\nConnection: close\r\n\r\n");
+    let state = settled_state(&mut lifecycle);
+    assert_eq!(state["uncertainWrite"], false, "Node refused it: it never ran ({state})");
+
+    // A listener answered a framing Node should have refused: uncertain.
+    let out = exchange_then_end(
+        setup.edge.address,
+        b"PUT /api/x HTTP/1.1\r\nHost: x\r\nContent-Length: 1\r\nContent-Length: 2\r\n\r\nab",
+    );
+    assert!(out.starts_with("HTTP/1.1 200 OK"), "{out}");
+    let state = settled_state(&mut lifecycle);
+    assert_eq!(state["uncertainWrite"], true, "{state}");
 }

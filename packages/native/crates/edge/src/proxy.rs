@@ -31,7 +31,7 @@ use crate::buffers;
 use crate::facts::Connection;
 use crate::front::{self, Front};
 use crate::gate::{self, Admit, Gate};
-use crate::request::{End, Expect, Failure, Info, Limits, Policy, Requests, Verdict};
+use crate::request::{self, End, Expect, Failure, Info, Limits, Policy, Requests, Verdict};
 use crate::respond::{self, Item, Queue};
 use crate::sys;
 
@@ -82,12 +82,43 @@ const NODE_METHODS: [&[u8]; 35] = [
 fn chain_policy<'a>(gate: Arc<Gate>, front: Front, queue: Arc<Queue>, client: Arc<TcpStream>, upstream: Arc<UnixStream>) -> Policy<'a> {
     Box::new(move |info: &Info| {
         // Only a request Node hands to Express meets the chain.
-        let chain = NODE_METHODS.contains(&info.method.as_slice()) && info.expect != Expect::Other && info.host;
+        let chain = NODE_METHODS.contains(&info.method.as_slice()) && info.expect != Expect::Other && info.host && info.version_heard();
         let admit = if chain {
             gate.admit(&info.method, &info.target)
         } else {
             Admit::Forward(None)
         };
+        if info.refused {
+            // Node refuses this framing with its own 400 before any listener
+            // (request.rs, `Info::refused`). The gate still decides: while it
+            // holds the request, or waits for idle and this is a write, the
+            // edge refuses it with the same bytes (after the responses before
+            // it), so it never reaches the server; otherwise a write is
+            // counted until Node's refusal comes back (any other answer
+            // leaves the gate uncertain).
+            return match admit {
+                Admit::Held | Admit::Waiting => {
+                    let item = Item::Local {
+                        bytes: request::BAD_REQUEST.to_vec(),
+                        close: true,
+                    };
+                    queue.push_to(item, Some((&*client, &*upstream)));
+                    Verdict::Answered { close: true }
+                }
+                Admit::Forward(ticket) => {
+                    if let Some(Item::Forward { ticket: Some(ticket), .. }) = queue.push(Item::Forward {
+                        head_request: info.method == b"HEAD",
+                        ticket,
+                        decorate: None,
+                        refused: true,
+                    }) {
+                        // The server had already ended this connection: the request never reached it.
+                        ticket.finish();
+                    }
+                    Verdict::Forward
+                }
+            };
+        }
         let bytes = match admit {
             Admit::Forward(_) if chain && front == Front::Main && front::is_robots(info) => answer::robots(info),
             Admit::Forward(ticket) => {
@@ -96,6 +127,7 @@ fn chain_policy<'a>(gate: Arc<Gate>, front: Front, queue: Arc<Queue>, client: Ar
                     head_request: info.method == b"HEAD",
                     ticket,
                     decorate,
+                    refused: false,
                 }) {
                     // The server had already ended this connection: the request never reached it.
                     ticket.finish();
@@ -333,12 +365,18 @@ impl Proxy {
         let policy = chain_policy(Arc::clone(&self.gate), front, Arc::clone(queue), Arc::clone(client), Arc::clone(upstream));
         let (client, upstream) = (&**client, &**upstream);
         let mut writer = upstream;
-        let outcome = Requests::new(client, &mut writer, &self.key, connection, self.limits).with_policy(policy).run();
+        let outcome = Requests::new(client, &mut writer, &self.key, connection, self.limits)
+            .with_upgrades(front != Front::Recovery)
+            .with_policy(policy)
+            .run();
         match outcome {
             Ok(End::Closed) => {
                 queue.end_requests();
                 upstream.shut(Shutdown::Write);
             }
+            // The answer is queued with its close: the response direction
+            // delivers it after the earlier responses and then ends both sides.
+            Ok(End::Answered) => {}
             Ok(End::Splice) => {
                 queue.push(Item::Raw);
                 pump(client, upstream);

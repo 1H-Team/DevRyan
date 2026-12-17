@@ -57,6 +57,17 @@ fn exchange(address: SocketAddr, request: &[u8]) -> String {
     String::from_utf8_lossy(&out).into_owned()
 }
 
+/// `exchange`, half-closing after the request: a body the edge copies raw ends with the client's side.
+fn exchange_then_end(address: SocketAddr, request: &[u8]) -> String {
+    let mut client = TcpStream::connect(address).unwrap();
+    client.set_read_timeout(Some(Duration::from_secs(10))).unwrap();
+    client.write_all(request).unwrap();
+    client.shutdown(std::net::Shutdown::Write).unwrap();
+    let mut out = Vec::new();
+    let _ = client.read_to_end(&mut out);
+    String::from_utf8_lossy(&out).into_owned()
+}
+
 fn without_date(text: &str) -> String {
     text.split("\r\n").filter(|line| !line.starts_with("Date: ")).collect::<Vec<_>>().join("\r\n")
 }
@@ -147,4 +158,34 @@ fn the_recovery_entry_sets_only_its_cache_control_and_answers_no_robots() {
          HTTP/1.1 200 OK\r\ncache-control: no-cache\r\nContent-Type: text/event-stream\r\nExpires: 1\r\nContent-Length: 2\r\n\r\nok"
     );
     assert_eq!(*seen.lock().unwrap(), ["GET /robots.txt", "GET /api/own"]);
+}
+
+/// Review M1: a request Node hands to the listeners with a body it reads to
+/// the close (a coding list without `chunked`) meets the chain: its response
+/// gets the front headers, and the robots answer applies.
+#[test]
+fn a_coded_body_request_gets_the_front_layers() {
+    let (edge, _upstream, seen) = edge_as(Front::Main);
+    let out = exchange_then_end(edge.address, b"GET /api/x HTTP/1.1\r\nHost: x\r\nTransfer-Encoding: gzip\r\n\r\n");
+    assert_eq!(
+        without_date(&out),
+        format!("HTTP/1.1 200 OK\r\n{MAIN}{NO_STORE}Content-Length: 10\r\n\r\nGET /api/x")
+    );
+    let out = exchange_then_end(edge.address, b"GET /robots.txt HTTP/1.1\r\nHost: x\r\nTransfer-Encoding: gzip\r\n\r\n");
+    assert!(out.starts_with(ROBOTS), "{out}");
+    assert!(out.contains("Connection: close\r\n\r\nUser-agent"), "{out}");
+    assert_eq!(*seen.lock().unwrap(), ["GET /api/x"]);
+}
+
+/// Review m3: the recovery entry has no `upgrade` listener, so Node hands an
+/// upgrade-shaped request to Express: it gets the entry's Cache-Control.
+#[test]
+fn the_recovery_entry_frames_upgrade_shaped_requests() {
+    let (edge, _upstream, seen) = edge_as(Front::Recovery);
+    let out = exchange(
+        edge.address,
+        b"GET /api/x HTTP/1.1\r\nHost: x\r\nConnection: Upgrade, close\r\nUpgrade: websocket\r\n\r\n",
+    );
+    assert_eq!(out, "HTTP/1.1 200 OK\r\nCache-Control: no-store\r\nContent-Length: 10\r\n\r\nGET /api/x");
+    assert_eq!(*seen.lock().unwrap(), ["GET /api/x"]);
 }

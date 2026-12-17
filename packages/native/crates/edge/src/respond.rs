@@ -38,6 +38,10 @@ pub enum Item {
         head_request: bool,
         ticket: Option<Ticket>,
         decorate: Option<Decorate>,
+        /// Node refuses this request's framing before any listener
+        /// (`request::Info::refused`): its ticket finishes only on Node's own
+        /// refusal; any other answer means a listener ran, and it is cut.
+        refused: bool,
     },
     /// The edge's own answer; `close` ends the connection after it.
     Local { bytes: Vec<u8>, close: bool },
@@ -146,6 +150,10 @@ enum Framed {
     Ended,
     /// Not framed: the caller copies the rest raw.
     Raw,
+    /// Node's own error answer (`front::is_node_error_head`) came instead of
+    /// a response, written on; the caller copies the rest raw. Node refused
+    /// the request before any listener, or aborted the one in flight.
+    NodeError,
 }
 
 struct Reader<'a, F: Endpoint + ?Sized, T: Endpoint + ?Sized> {
@@ -215,6 +223,10 @@ impl<F: Endpoint + ?Sized, T: Endpoint + ?Sized> Reader<'_, F, T> {
             if (100..200).contains(&head.status) {
                 self.pass(end)?;
                 continue;
+            }
+            if front::is_node_error_head(&self.carry[..end]) {
+                self.pass(end)?;
+                return Ok(Framed::NodeError);
             }
             match decorate.and_then(|decorate| front::decorate(&self.carry[..end], decorate)) {
                 Some(decorated) => {
@@ -449,7 +461,22 @@ pub fn responses<F: Endpoint + ?Sized, T: Endpoint + ?Sized>(from: &F, to: &T, q
                 head_request,
                 ticket,
                 decorate,
+                refused,
             } => match reader.response(head_request, decorate) {
+                // A request Node should have refused got another answer: a
+                // listener ran it, so its write is cut (the ticket drops).
+                Ok(Framed::Complete | Framed::CompleteAtClose) if refused => {
+                    drop(ticket);
+                    break reader.raw();
+                }
+                Ok(Framed::NodeError) => {
+                    if refused && let Some(ticket) = ticket {
+                        // Refused before any listener: it never ran.
+                        ticket.finish();
+                    }
+                    // Otherwise Node aborted a request it had handed on: cut.
+                    break reader.raw();
+                }
                 Ok(Framed::Complete) => {
                     queue.settle(ticket);
                     if reader.carry.is_empty() {
