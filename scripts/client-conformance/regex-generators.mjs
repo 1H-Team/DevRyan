@@ -398,11 +398,11 @@ function runChild(name, command, args, { input, output, env = {} }) {
   });
 }
 
-/** The arms' commands: V8 (Electron's Node, or this Node where Electron is absent) and JavaScriptCore (Bun). */
+/** The arms' commands: V8 (Electron's Node; a missing Electron binary throws, the system Node is never used) and JavaScriptCore (Bun). */
 export async function regexRuntimes() {
-  const { referenceRuntime } = await import(pathToFileURL(path.join(ROOT, 'scripts', 'ledger-native', 'reference-runtime.mjs')).href);
-  const v8 = referenceRuntime();
-  return { v8: { command: v8.command, env: { ...v8.env }, description: v8.description, electron: v8.electron, label: v8.electron ? `V8 (Electron ${v8.versions.electron}'s Node v${v8.versions.node})` : `V8 (this Node v${v8.versions.node}: Electron is absent)` }, jsc: { command: 'bun', env: {}, description: 'Bun (JavaScriptCore)' } };
+  const { electronNodeRuntime } = await import(pathToFileURL(path.join(ROOT, 'scripts', 'ledger-native', 'reference-runtime.mjs')).href);
+  const v8 = electronNodeRuntime();
+  return { v8: { command: v8.command, env: { ...v8.env }, description: v8.description, electron: v8.electron, label: `V8 (Electron ${v8.versions.electron}'s Node v${v8.versions.node})` }, jsc: { command: 'bun', env: {}, description: 'Bun (JavaScriptCore)' } };
 }
 
 /** Answers `requests` with one arm: a JavaScript runtime running `--arm`, or the Rust runner. */

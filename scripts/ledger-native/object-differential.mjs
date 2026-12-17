@@ -40,10 +40,10 @@ import { fileURLToPath } from 'node:url';
 import { EXTENDED_VARIABLE, LEDGER_PROBE_VARIABLE, buildLedgerBinaries } from '../build-ledger-native.mjs';
 import { keepArtifactsRequested, scratchParent } from '../qa/run-root.mjs';
 import { LEDGER_REFERENCE_VARIABLE, ledgerReference } from './ledger-reference.mjs';
-import { referenceRuntime } from './reference-runtime.mjs';
+import { electronNodeRuntime } from './reference-runtime.mjs';
 
 const here = path.dirname(fileURLToPath(import.meta.url));
-const reference = referenceRuntime();
+const reference = electronNodeRuntime();
 const extended = process.env[EXTENDED_VARIABLE] === '1';
 const STEP_MS = 60_000;
 const UUID = /[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}/g;
@@ -52,7 +52,7 @@ let probe = process.env[LEDGER_PROBE_VARIABLE];
 let dispose = () => {};
 let scratch, baseEnv;
 const arms = [];
-const where = () => `[${process.platform} ${process.arch}, ${reference.electron ? `Electron ${reference.versions.electron}` : 'system Node'}]`;
+const where = () => `[${process.platform} ${process.arch}, Electron ${reference.versions.electron}]`;
 const raw = (value) => { const text = JSON.stringify(value); return text.length > 6000 ? `${text.slice(0, 6000)}…` : text; };
 
 /** One arm's server: one JSON line per request, one per answer, each within its deadline. */

@@ -1,9 +1,9 @@
 // The JavaScript reference runtime of the native ledger's differential
 // tests: the Node inside Electron, which runs the ledger in the product,
 // started as plain Node (ELECTRON_RUN_AS_NODE=1). The binary is the one the
-// installed `electron` package names for this platform; only where that
-// binary is absent does the reference fall back to the Node running this
-// script, and the description printed with the run says which one it is.
+// installed `electron` package names for this platform. There is no
+// fallback: a missing binary, or one that does not start as Node, throws
+// (electronNodeRuntime), so nothing is ever judged under the system Node.
 import { spawnSync } from 'node:child_process';
 import { existsSync } from 'node:fs';
 import { createRequire } from 'node:module';
@@ -42,36 +42,13 @@ export function ensureElectronBinary({ resolve = electronBinary, log = (line) =>
   return result;
 }
 
-let cached;
-
-/**
- * `{ command, env, electron, versions, description }`: how to start the
- * reference, the environment it needs (merge it over the child's), and what
- * it is. Resolved once per process.
- */
-export function referenceRuntime() {
-  if (cached) return cached;
-  const { binary, reason } = electronBinary();
-  if (binary) {
-    const env = { ELECTRON_RUN_AS_NODE: '1' };
-    const probe = spawnSync(binary, ['-e', 'process.stdout.write(JSON.stringify(process.versions))'], { encoding: 'utf8', env: { ...process.env, ...env } });
-    if (probe.status === 0) {
-      const versions = JSON.parse(probe.stdout);
-      cached = Object.freeze({ command: binary, env: Object.freeze(env), electron: true, versions,
-        description: `Electron ${versions.electron}'s Node v${versions.node} (libuv ${versions.uv}), ${binary}` });
-      return cached;
-    }
-    return fallback(`Electron's binary did not start as Node (exit ${probe.status ?? probe.signal}): ${probe.stderr.trim()}`);
-  }
-  return fallback(reason);
-}
-
 let strict;
 
 /**
  * The server JavaScript's reference runtime, with no fallback: Electron's
  * Node, the runtime the product's server runs in (`{ command, env, versions,
- * description }` as above, `electron: true`). Every route group's reference
+ * description, electron: true }`: how to start it, the environment it needs
+ * merged over the child's, and what it is). Every route group's reference
  * (its vector generators and their recomputations, the backend harness's
  * group host and JavaScript candidate) runs here. Throws, naming what is
  * missing, when the installed `electron` package has no binary or it does not
@@ -161,10 +138,4 @@ export function electronNodeProblems(script) {
   const line = stdout.split('\n').findLast((entry) => entry.startsWith(PROBLEMS_LINE));
   if (status !== 0 || !line) throw new Error(`${script} --problems-json under ${electronNodeRuntime().description} ended ${status ?? signal} without its problems:\n${stderr.slice(-4000)}`);
   return JSON.parse(line.slice(PROBLEMS_LINE.length));
-}
-
-function fallback(reason) {
-  cached = Object.freeze({ command: process.execPath, env: Object.freeze({}), electron: false, versions: process.versions,
-    description: `this Node v${process.versions.node} (libuv ${process.versions.uv}), ${process.execPath}, because ${reason}` });
-  return cached;
 }

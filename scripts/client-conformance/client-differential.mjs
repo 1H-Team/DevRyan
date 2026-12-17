@@ -228,10 +228,10 @@ export async function bundleFamilies(families, dir) {
   return bundles;
 }
 
-/** The arms' commands: V8 (Electron's Node, or this Node) and JavaScriptCore (Bun). */
+/** The arms' commands: V8 (Electron's Node; a missing Electron binary throws, the system Node is never used) and JavaScriptCore (Bun). */
 export async function armRuntimes() {
-  const { referenceRuntime } = await import(pathToFileURL(path.join(ROOT, 'scripts', 'ledger-native', 'reference-runtime.mjs')).href);
-  const v8 = referenceRuntime();
+  const { electronNodeRuntime } = await import(pathToFileURL(path.join(ROOT, 'scripts', 'ledger-native', 'reference-runtime.mjs')).href);
+  const v8 = electronNodeRuntime();
   return {
     v8: { command: v8.command, env: { ...v8.env }, description: v8.description },
     jsc: { command: 'bun', env: {}, description: 'Bun (JavaScriptCore)' },

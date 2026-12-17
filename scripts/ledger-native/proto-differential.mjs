@@ -34,13 +34,13 @@ import { SESSION_CHANGE_METHODS } from '../../packages/harness-runtime/lib/sessi
 import { normalizeMessage, progressPrecedesResults, runTranscript, shapeOf } from './proto-driver.mjs';
 import { PRODUCT_TRANSCRIPTS, STUB_TRANSCRIPTS, VIRTUAL_TRANSCRIPTS } from './proto-transcripts.mjs';
 import { referenceLib } from './ledger-reference.mjs';
-import { referenceRuntime } from './reference-runtime.mjs';
+import { electronNodeRuntime } from './reference-runtime.mjs';
 
 const here = path.dirname(fileURLToPath(import.meta.url));
 const repositoryRoot = path.resolve(here, '../..');
 // The JavaScript worker every JavaScript arm runs: the frozen ledger reference's (ledger-reference.mjs).
 const libDirectory = referenceLib();
-const reference = referenceRuntime();
+const reference = electronNodeRuntime();
 console.log(`JavaScript reference runtime: ${reference.description}`);
 
 const parent = scratchParent('ledger-native');

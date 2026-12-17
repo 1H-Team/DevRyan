@@ -39,11 +39,11 @@ import { fileURLToPath } from 'node:url';
 
 import { EXTENDED_VARIABLE, LEDGER_PROBE_VARIABLE, buildLedgerBinaries } from '../build-ledger-native.mjs';
 import { keepArtifactsRequested, scratchParent } from '../qa/run-root.mjs';
-import { referenceRuntime } from './reference-runtime.mjs';
+import { electronNodeRuntime } from './reference-runtime.mjs';
 import { EXIT_CODES, FAKE_GITS, SETTINGS, STDERR_CLASSES, SWITCHES, generateScript } from './store-spec.mjs';
 
 const here = path.dirname(fileURLToPath(import.meta.url));
-const reference = referenceRuntime();
+const reference = electronNodeRuntime();
 const extended = process.env[EXTENDED_VARIABLE] === '1';
 const SCRIPTS_PER_SETTING = extended ? 12 : 1;
 /** The settings sha256 runs in the gate (sha1 runs every one); the extended run gives sha256 every one too. */

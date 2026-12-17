@@ -23,11 +23,11 @@ import { fileURLToPath } from 'node:url';
 import { LEDGER_PROBE_VARIABLE, buildLedgerBinaries } from '../build-ledger-native.mjs';
 import { decodeLine, encodeLine } from '../ledger-dual-run/dual-run-codec.mjs';
 import { NOT_RESTATED, SCENARIOS } from './ctx-scenarios.mjs';
-import { referenceRuntime } from './reference-runtime.mjs';
+import { electronNodeRuntime } from './reference-runtime.mjs';
 
 const here = path.dirname(fileURLToPath(import.meta.url));
 const lib = path.resolve(here, '../../packages/harness-runtime/lib');
-const reference = referenceRuntime();
+const reference = electronNodeRuntime();
 /** How long one arm may take for every scenario (generous: CI and loaded machines). */
 const DEADLINE_MS = 300_000;
 console.log(`JavaScript reference runtime: ${reference.description}`);

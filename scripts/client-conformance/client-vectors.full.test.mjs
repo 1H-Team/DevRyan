@@ -19,8 +19,8 @@ test('the tracked client-engine vectors are still what the TypeScript answers un
   const ran = spawnSync(process.execPath, [path.join(REPOSITORY_ROOT, 'scripts', 'client-conformance', 'client-vectors.mjs'), '--check'], { cwd: REPOSITORY_ROOT, encoding: 'utf8', timeout: 14 * 60 * 1000, maxBuffer: 16 * 1024 * 1024 });
   const said = `${ran.stdout ?? ''}${ran.stderr ?? ''}`.trim().split('\n').filter((line) => /client vectors/.test(line)).join('\n');
   t.diagnostic(ran.status === 0 ? said : `INFORMATIONAL, not a failure (GD11): ${said || `client-vectors.mjs --check exited ${ran.status ?? ran.signal}`}`);
-  const { referenceRuntime } = await import(path.join(REPOSITORY_ROOT, 'scripts', 'ledger-native', 'reference-runtime.mjs'));
-  const runtime = referenceRuntime();
-  const sort = spawnSync(runtime.command, [path.join(REPOSITORY_ROOT, 'packages', 'native', 'crates', 'client-engine', 'tests', 'generate-sort-vectors.mjs'), '--check', `--engine-label=V8 (${runtime.electron ? "Electron's Node" : 'this Node'})`], { cwd: REPOSITORY_ROOT, encoding: 'utf8', env: { ...process.env, ...runtime.env }, timeout: 5 * 60 * 1000 });
+  const { electronNodeRuntime } = await import(path.join(REPOSITORY_ROOT, 'scripts', 'ledger-native', 'reference-runtime.mjs'));
+  const runtime = electronNodeRuntime();
+  const sort = spawnSync(runtime.command, [path.join(REPOSITORY_ROOT, 'packages', 'native', 'crates', 'client-engine', 'tests', 'generate-sort-vectors.mjs'), '--check', "--engine-label=V8 (Electron's Node)"], { cwd: REPOSITORY_ROOT, encoding: 'utf8', env: { ...process.env, ...runtime.env }, timeout: 5 * 60 * 1000 });
   t.diagnostic(`${sort.status === 0 ? '' : 'INFORMATIONAL, not a failure: '}${(sort.stdout ?? '').trim()}`);
 });

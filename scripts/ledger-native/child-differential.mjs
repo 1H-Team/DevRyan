@@ -61,10 +61,10 @@ import { EXTENDED_VARIABLE, LEDGER_PROBE_VARIABLE, buildLedgerBinaries } from '.
 import { keepArtifactsRequested, scratchParent } from '../qa/run-root.mjs';
 import { AHEAD_BOUND, CASES, EXTENDED_CASES } from './child-spec.mjs';
 import { FIXED_PROGRAMS, generatePrograms, prepareDir, withEnv } from './child-programs.mjs';
-import { referenceRuntime } from './reference-runtime.mjs';
+import { electronNodeRuntime } from './reference-runtime.mjs';
 
 const here = path.dirname(fileURLToPath(import.meta.url));
-const reference = referenceRuntime();
+const reference = electronNodeRuntime();
 const extended = process.env[EXTENDED_VARIABLE] === '1';
 const SEEDS = extended ? [7, 19, 31, 43, 61] : [7];
 const PER_SEED = extended ? 200 : 40;

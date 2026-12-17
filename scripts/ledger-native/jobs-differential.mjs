@@ -37,10 +37,10 @@ import { fileURLToPath } from 'node:url';
 
 import { EXTENDED_VARIABLE, LEDGER_PROBE_VARIABLE, buildLedgerBinaries } from '../build-ledger-native.mjs';
 import { FIXED_PROGRAMS, generatePrograms } from './jobs-programs.mjs';
-import { referenceRuntime } from './reference-runtime.mjs';
+import { electronNodeRuntime } from './reference-runtime.mjs';
 
 const here = path.dirname(fileURLToPath(import.meta.url));
-const reference = referenceRuntime();
+const reference = electronNodeRuntime();
 /** How long one arm may take for one batch of programs (generous: CI and loaded machines). */
 const DEADLINE_MS = 300_000;
 /** A run past its deadline fails, naming the first program it did not answer. */
@@ -91,7 +91,7 @@ function differences(programs, expected, actual, normalize = (trace) => trace) {
 }
 
 describe('the job layer against JavaScript (V8, Node\'s task queue, timers and immediates)', () => {
-  test(`each hand-written program gives the reference trace (${reference.electron ? 'Electron\'s Node' : 'this Node'})`, () => {
+  test('each hand-written program gives the reference trace (Electron\'s Node)', () => {
     const programs = FIXED_PROGRAMS.map((entry) => entry.program);
     const expected = javascript(reference.command, reference.env, programs);
     const actual = rust(programs);

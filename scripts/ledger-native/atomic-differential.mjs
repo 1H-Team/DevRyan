@@ -28,12 +28,12 @@ import { LOCK_FORMAT } from '../ledger-dual-run/dual-run-compare.mjs';
 import { scratchParent } from '../qa/run-root.mjs';
 import { snapshotTree } from './atomic-js-arm.mjs';
 import { SCENARIOS, normalize, runJavaScript, runRust, scenarioRoot } from './atomic-spec.mjs';
-import { referenceRuntime } from './reference-runtime.mjs';
+import { electronNodeRuntime } from './reference-runtime.mjs';
 
 const here = path.dirname(fileURLToPath(import.meta.url));
 const WORKER = path.join(here, 'atomic-js-worker.mjs');
 const INTERPOSER = path.join(here, 'trace-interpose.c');
-const reference = referenceRuntime();
+const reference = electronNodeRuntime();
 console.log(`JavaScript reference runtime: ${reference.description}`);
 
 let probe = process.env[PROBE_VARIABLE];

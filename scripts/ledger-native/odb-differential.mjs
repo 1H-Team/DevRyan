@@ -35,11 +35,11 @@ import { buildProbe, EXTENDED_VARIABLE, ODB_PROBE_VARIABLE } from '../build-ledg
 import { scratchParent } from '../qa/run-root.mjs';
 import { compareRepository, runProbe } from './odb-oracle.mjs';
 import { LAYOUTS, REF_STYLES, buildRepository, generateObjects, gitEnvironment, gitVersion, hashOf, objectId, refsOf, runGit, serializeTree, updateRefs, writeObjects, writeRawLoose } from './odb-repos.mjs';
-import { referenceRuntime } from './reference-runtime.mjs';
+import { electronNodeRuntime } from './reference-runtime.mjs';
 
 const here = path.dirname(fileURLToPath(import.meta.url));
 const ARM = path.join(here, 'odb-js-arm.mjs');
-const reference = referenceRuntime();
+const reference = electronNodeRuntime();
 console.log(`JavaScript reference runtime: ${reference.description}`);
 
 let probe = process.env[ODB_PROBE_VARIABLE];

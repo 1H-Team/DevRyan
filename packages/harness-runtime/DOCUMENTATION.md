@@ -1537,8 +1537,10 @@ host").
   - **The JavaScript reference** is the Node inside Electron, the ledger's
     runtime: the binary the installed `electron` package names, started with
     `ELECTRON_RUN_AS_NODE=1` (`scripts/ledger-native/reference-runtime.mjs`).
-    Only where that binary is absent does the JavaScript run on the Node that
-    runs the tests. The run prints which runtime it used and its libuv.
+    There is no fallback (`electronNodeRuntime`): a missing binary, or one
+    that does not start as Node, fails the run; the system Node appears only
+    as the deliberate second arm of the fs, child and jobs differentials. The
+    run prints the runtime it used and its libuv.
   - **Inputs.** `scripts/ledger-native/inputs.mjs` lists what reruns the
     verify: the workspace, ledger-core's crate, `lib/atomic-file.js` and every
     local module the build script and the differential tests load (the
