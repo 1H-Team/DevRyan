@@ -1003,7 +1003,7 @@ mod tests {
 
     #[test]
     fn legacy_targets_are_forwarded_and_signed_as_canonical() {
-        // The cases of legacy-api-path.js's own test and its recorded port (packages/native/ported/web-server/legacy-api-path-rs).
+        // The cases of legacy-api-path.js's own test and its recorded port (retired with packages/native/ported).
         for (target, expected) in [
             ("/api/openchamber/tunnel/status?x=1", "/api/devryan/tunnel/status?x=1"),
             ("/api/openchamber?x=1", "/api/devryan?x=1"),
