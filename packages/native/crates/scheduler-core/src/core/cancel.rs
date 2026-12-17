@@ -146,8 +146,11 @@ impl Sched {
     pub(super) fn cancel_single_task(self: &Rc<Self>, id: JsStr, options: CancelOptions) -> P {
         let s = self.clone();
         async_fn(async move {
-            if s.cancellation_promises.borrow().has(&id) {
-                refuse("a second cancel while the first still runs (no recorded case reaches it)");
+            // scheduler.js:2606-2607: a second cancel while the first still runs takes its outcome.
+            let existing = s.cancellation_promises.borrow().get(&id);
+            if let Some(existing) = existing {
+                let outcome = existing.await?; // await scheduler.js:2607
+                return done(outcome);
             }
             let owner: Rc<RefCell<Option<Rc<CancelOwner>>>> = Rc::new(RefCell::new(None));
             let cancellation = s.cancellation(id.clone(), options, owner.clone());
@@ -177,7 +180,7 @@ impl Sched {
                     let timed = matches!(opts.expected_timeout_at, V::Undef) || current.get("timeoutAt").same(&opts.expected_timeout_at);
                     if !is_terminal(&current) && timed {
                         if contract::has_pending_operator_stop(&tree(&current)) && !opts.termination_intent.is_str("user_stopped") && !opts.native_settled {
-                            refuse("the operator_stop_pending error (no recorded case reaches it)");
+                            return Err(inner.error("operator_stop_pending", "The stop request outcome is not confirmed".to_string()));
                         }
                         let owner = Rc::new(CancelOwner {
                             lease: current.get("leaseToken"),
@@ -187,7 +190,28 @@ impl Sched {
                         inner.cancellation_owners.borrow_mut().set(key.clone(), owner.clone());
                         *slot.borrow_mut() = Some(owner);
                         if opts.termination_intent.is_str("user_stopped") {
-                            refuse("a user stop through cancel (its operator stop record and hidden draw)");
+                            // scheduler.js:2623-2625: `{ ...current, terminationIntent, operatorStop: { requestedAt:
+                            // now(), requestId: createRandomId('stop_'), leaseToken, state: 'accepted' } }`, in that
+                            // order: the clock, then the draw at its site, its hyphens removed (scheduler.js:133-137).
+                            let requested = V::Num(inner.now()?);
+                            let drawn = crate::host::ask(
+                                inner.c,
+                                "draw",
+                                vec![
+                                    ("site", devryan_js_layer::js::Value::string("cancelSingleTask")),
+                                    ("source", devryan_js_layer::js::Value::string("hidden")),
+                                ],
+                            );
+                            let V::Str(uuid) = drawn else { refuse("a hidden draw that is no string") };
+                            let stop = V::object(vec![
+                                ("requestedAt", requested),
+                                ("requestId", V::Str(JsStr::from(format!("stop_{}", uuid.to_string().replace('-', ""))))),
+                                ("leaseToken", current.get("leaseToken")),
+                                ("state", V::str("accepted")),
+                            ]);
+                            let next = super::with(&current, vec![("terminationIntent", opts.termination_intent.clone()), ("operatorStop", stop)]);
+                            inner.commit_task_update_locked(current, next.clone(), true).await?; // await scheduler.js:2625
+                            return done(next);
                         }
                     }
                     done(current)
@@ -195,7 +219,7 @@ impl Sched {
             });
             let task = s.run_exclusive(operation)?.await?; // await scheduler.js:2614
             if task.is_nullish() {
-                refuse("the task_not_found error (no recorded case reaches it)");
+                return Err(s.error("task_not_found", format!("managed task {id} was not found")));
             }
             if !matches!(options.expected_timeout_at, V::Undef) && !task.get("timeoutAt").same(&options.expected_timeout_at) {
                 return done(clone_task(&task));

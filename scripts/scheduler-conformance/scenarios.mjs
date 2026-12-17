@@ -1259,6 +1259,24 @@ const DEFINED = [
       await d.step(d.call('shutdown'));
     },
   },
+  {
+    name: 'server-user-stop',
+    purpose: 'A user stop as the server\'s stop route makes one (X3b-2c: routes.js:109-117, runtime.js:1408-1412): cancelTask with terminationIntent user_stopped on a running task, twice in one group; the first records an accepted operator stop under the lock (requestedAt the clock, then requestId a hidden draw at cancelSingleTask) and aborts, the second takes the first one\'s outcome; a parent\'s cancel of a task with a pending operator stop is refused (operator_stop_pending); a cancel of a task that does not exist (task_not_found)',
+    async run(d) {
+      await boot(d);
+      const stopped = await d.step(d.call('submit', taskInput('user-stop')));
+      await acceptAll(d);
+      const taskId = stopped.value?.taskId;
+      await d.step(d.call('cancelTask', taskId, { terminationIntent: 'user_stopped' }), d.call('cancelTask', taskId, { terminationIntent: 'user_stopped' }));
+      await d.step(...starts(d).map((entry) => d.answer(entry, { status: 'aborted' })));
+      const pending = await d.step(d.call('submit', taskInput('pending-stop')));
+      await acceptAll(d, starts(d), () => 'ses_stop_child');
+      await d.step(d.call('recordOperatorStop', { sessionId: 'ses_stop_child', directory: '/workspace', requestedAt: d.time, requestId: 'stop_harness_1' }));
+      await d.step(d.call('cancelTask', pending.value?.taskId));
+      await d.step(d.call('cancelTask', 'dvr_task_missing'));
+      await d.step(d.call('shutdown'));
+    },
+  },
 ];
 const HANDOFF = Object.freeze({ rootSessionId: 'ses_root', fromMode: 'orchestrator', toMode: 'builder' });
 // handoff-clear: the held task's prerequisites verify from this call on, and this save (its admission in the pump
@@ -2235,6 +2253,17 @@ const FACTS = {
     timers: { '300000 at +0 cleared +0': 10, '60000 at +0 cleared +0': 3 },
     outcomes: ['initialize resolved', 'submit resolved starting', 'control.setChildSessionId resolved true', 'control.markAccepted resolved true', 'submit resolved running', 'submit resolved starting x2', 'submit rejected MANAGED_READ_ONLY_AGENT_UNSUPPORTED', 'shutdown resolved'],
     final: { running: 'planned', starting: 'other, plan-mode' },
+  },
+  'server-user-stop': {
+    steps: 30,
+    clock: ['+0 1-30'],
+    groups: ['11: call cancelTask x2'],
+    ports: { 'persistence.load': '1', 'persistence.save': '2 4-5 7 9 11 14 17-18 20 22 24 28', publishEvent: '5-6 8 10 12 15 18-19 21 23 25', 'executor.start': '6 19', 'executor.getLastRecoverableResult': '12', 'executor.abort': '12', 'executor.readRecoverableResult': '13', 'executor.shutdown': '29' },
+    answers: { 'persistence.load': '2', 'persistence.save': '3 5-6 8 10 12 15 18-19 21 23 25 29', 'executor.abort': '13', 'executor.readRecoverableResult': '14', 'executor.start': '16', 'executor.shutdown': '30' },
+    launches: ['user-stop @6 after 3', 'pending-stop @19 after 9'],
+    timers: { '300000 at +0 cleared +0': 13, '60000 at +0 cleared +0': 2, '5000 at +0 cleared +0': 2 },
+    outcomes: ['initialize resolved', 'submit resolved starting', 'control.setChildSessionId resolved true', 'control.markAccepted resolved true', 'cancelTask resolved aborted x2', 'submit resolved starting', 'control.setChildSessionId resolved true', 'control.markAccepted resolved true', 'recordOperatorStop resolved <object>', 'cancelTask rejected operator_stop_pending', 'cancelTask rejected task_not_found', 'shutdown resolved'],
+    final: { aborted: 'user-stop', running: 'pending-stop' },
   },
 };
 
