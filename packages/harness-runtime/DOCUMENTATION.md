@@ -3405,8 +3405,12 @@ plan section 0c): the host of `lib/session-mutation-host.js` runs the ledger in 
   the previous construction's unreleased mutation share
   (`ledger_owner_service_taken`) or another storage
   (`ledger_owner_conflict`). The change host releases its share at its
-  `drain`; the mutation host keeps its share for the process's life, as
-  before. Decision OD-8 (X2d-4, owner to know): the change runtime's
+  `drain`; the mutation host does not release its own, and the
+  composition's graceful shutdown closes the whole owner (`owner.close()`,
+  every share, the child ended) once the change and execution hosts have
+  drained, so a restarted construction's child is the only one on the data
+  root and its first load interrupts the first child's pending captures
+  (OD-8). Decision OD-8 (X2d-4, owner to know): the change runtime's
   pending captures are owned by the child's pid (`ownerPID`), so a child
   restart while the server lives interrupts captures in flight
   (`capture_interrupted` at the next load), which only a server restart

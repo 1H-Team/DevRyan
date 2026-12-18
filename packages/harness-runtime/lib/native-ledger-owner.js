@@ -51,7 +51,9 @@
 // carries that storage when no mutation share supplies one). Each attach is a share;
 // a share's release fails that share's calls in flight and detaches it, and
 // the child ends after the last share is released (the registry then
-// forgets the owner). One share per service.
+// forgets the owner). One share per service. `close()` releases every
+// share at once (a composition's shutdown, so an in-process restart of the
+// web host never leaves the previous construction's child running).
 //
 // Streams. Result streams (`{__devryanStream: n}` in a result, receipt
 // bytes) are pulled from the process that returned them: `pull {stream}`,
@@ -454,10 +456,32 @@ export function createNativeLedgerOwner({ location, methods, storage }) {
     endpoint.write(line);
   });
 
+  // Closes the owner for good: no process starts again, every call in flight fails, and the child ends.
+  let stopped = null;
+  const stop = () => (stopped ??= (async () => {
+    closed = true;
+    owner.onClosed?.();
+    closing.abort();
+    const current = live, pending = starting;
+    live = null;
+    fail();
+    await Promise.all([current?.stop(), pending]);
+  })());
+
   const owner = {
     /** The process's pid while one runs (diagnostics and tests). */
     get pid() { return live?.pid ?? null; },
     get closed() { return closed; },
+    /**
+     * Releases every share and ends the child: a composition's shutdown
+     * (a web host stop before an in-process restart), so the next
+     * construction's child is the only one on the data root and finds this
+     * child's pending captures owned by a dead pid. Idempotent.
+     */
+    async close() {
+      await Promise.all([...shares].map((share) => share.release()));
+      await stop();
+    },
     attach(service) {
       if (closed) throw Object.assign(new TypeError('The native ledger owner is closed'), { code: 'ledger_owner_closed' });
       if ([...shares].some((share) => share.service.name === service.name)) {
@@ -525,13 +549,7 @@ export function createNativeLedgerOwner({ location, methods, storage }) {
           fail(undefined, share);
           shares.delete(share);
           if (shares.size) return;
-          closed = true;
-          owner.onClosed?.();
-          closing.abort();
-          const current = live, pending = starting;
-          live = null;
-          fail();
-          await Promise.all([current?.stop(), pending]);
+          await stop();
         },
       };
       shares.add(share);

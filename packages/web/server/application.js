@@ -1582,7 +1582,9 @@ async function constructWebHost(options = {}) {
   // runtime and session change runtime (shared fate, decision OD-1). The
   // owner is given the ledger's storage, so whichever host calls first starts
   // the child. It belongs to this construction, not to the process: a later
-  // construction in the same process (a web host restart) gets its own.
+  // construction in the same process (a web host restart) gets its own, and
+  // graceful shutdown closes this one (`closeSessionLedger`), so the two
+  // children never overlap and this one's pending captures end interrupted.
   const ledgerOwner = createNativeLedgerOwnerFor(path.join(DEVRYAN_DATA_DIR, 'harness', 'session-mutations'));
   const sessionChangeHost = createSessionChangeHost({
     ledgerOwner,
@@ -1888,6 +1890,7 @@ async function constructWebHost(options = {}) {
     getBrowserLeaseRuntime: () => browserLeaseRuntime,
     getCursorSdkRuntime: () => cursorSdkRuntime,
     getSessionExecutionHost: () => sessionExecutionHost,
+    closeSessionLedger: () => ledgerOwner.close(),
     closeNativeRuntime: nativeBundle ? () => nativeRuntime.close() : undefined,
     closeFeatureRoutes: () => featureRoutesRuntime.close(),
     getSessionTitleRuntime: () => standardSessionTitleRuntime,

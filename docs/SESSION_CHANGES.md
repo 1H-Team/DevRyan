@@ -32,6 +32,14 @@ the child changes (decision OD-8):
   (cause `worker_exit`); the next call starts a new child, which opens the
   service again, and its first load marks every pending capture of the dead
   child `capture_interrupted`. Before X2d-4 only a server restart did that.
+- An in-process web host restart (Electron's Startup Retry, the background
+  runtime handoff fallback) is the same case: graceful shutdown closes the
+  construction's owner (`closeSessionLedger`, both hosts' shares) after the
+  change and execution hosts drained, so the first child has exited before the
+  next construction starts its own, one child per data root, and that child's
+  first load marks the first child's pending captures `capture_interrupted`, as
+  the JavaScript runtime's second construction did. Left running, the first
+  child's live pid would have kept them `capture_pending` for the server's life.
 - The change lock (`locks/<h>.lock`) is held under the child's pid, so a dead
   child's lock is reclaimed under the cross-process rules.
 - `DEVRYAN_CONFINED_RECEIPT_AUTHORITY` and the store's reader switches are read

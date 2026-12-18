@@ -4,6 +4,7 @@ import os from 'node:os';
 import path from 'node:path';
 import { execFileSync } from 'node:child_process';
 import { changeRuntimes } from '../test/change-runtimes.js';
+import { createSessionMutationHost } from './session-mutation-host.js';
 import { withExecutionSummary } from './execution-admission.js';
 import { finishFixtureMutation, fixtureRestoreOwner, restoreFixtureChanges } from '../test/session-change-fixture.js';
 import { changeKey, readLedgerStore } from '../test/ledger-store-reader.js';
@@ -14,6 +15,7 @@ const test = (name, run) => bunTest(name, run, 60_000);
 
 // The runtime is the product's: devryan-ledger's change service (X2d-4).
 const runtimes = changeRuntimes();
+const processAlive = (pid) => { try { process.kill(pid, 0); return true; } catch (error) { return error.code === 'EPERM'; } };
 
 describe('session changes', () => {
   let base, directory, storage, runtime, n;
@@ -176,6 +178,25 @@ describe('session changes', () => {
     runtime = await runtimes.restart(runtime, { directory: path.join(base, 'storage') });
     const result = await summary();
     expect(result.files).toEqual([]); expect(result.reasons).toContain('capture_interrupted');
+  });
+
+  test('an in-process host restart ends the first construction\'s ledger child, so its pending captures end interrupted', async () => {
+    // The product's composition: one owner for the mutation host and the change host.
+    const owner = runtime.owner;
+    const mutations = createSessionMutationHost({ directory: `${storage}.ledger`, ledgerOwner: owner });
+    await runtime.begin(input()); await write('a.txt', 'interrupted\n');
+    // The change host's drain releases its share only; the mutation host still holds the child.
+    await runtime.drain(); await runtime.close();
+    const pid = owner.pid;
+    expect(processAlive(pid)).toBe(true);
+    // Graceful shutdown closes the construction's owner, as a web host stop does before Startup Retry.
+    await owner.close();
+    expect(owner.closed).toBe(true); expect(owner.pid).toBeNull(); expect(processAlive(pid)).toBe(false);
+    await expect(mutations.activeLeases({ directory })).rejects.toMatchObject({ code: 'mutation_runtime_unavailable' });
+    runtime = runtimes.create({ directory: storage });
+    const result = await summary();
+    expect(result.files).toEqual([]); expect(result.reasons).toContain('capture_interrupted');
+    expect(result.reasons).not.toContain('capture_pending');
   });
 
   test('another writer between same-session edits preserves the recorded edit segments', async () => {
