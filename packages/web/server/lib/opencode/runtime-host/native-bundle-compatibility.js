@@ -22,8 +22,9 @@ export const REVIEWED_NATIVE_CLONE_RELEASES = Object.freeze({
   '2.2.2': '2ef46d1ab669b5a185bd59de9a92ad1587953ecf4ca930bf3027730b7ee891fb',
   '2.2.5': '24c76a7a479dc5bdd317d83bbfe2a5758bdb62daf4674aaa033969c6cb26f6a0',
   '2.2.6': '652fbcf684e89077b17cc0b7bdf2ecc314dc5fc2acb4e0d2720673f892d29330',
-  // 2.6.1: measured by `bun scripts/build-native-runtime.mjs` on 2026-12-17 (inputs.coreDigest).
-  '2.6.1': 'fb351ef78b5fbdf3368518537b26a9a8ff85faaebd36cb1cc8adf210c3f5b646',
+  // 2.6.1: measured by `bun scripts/build-native-runtime.mjs` on 2026-12-18 (inputs.coreDigest),
+  // with the MCP client 2.4.0 patch applied (2026-12-17's digest was the unpatched graph; 2.6.1 is unreleased).
+  '2.6.1': '141092bd5cf37846b50f0e76dba60fe1384f8118f7159450ac2249b3eec93dd9',
 });
 // The later 2.0.26 build adds observation transforms without changing database layout.
 // The later 2.2.5 build bundles the claude-agent provider's Agent SDK instead of a
