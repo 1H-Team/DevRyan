@@ -160,14 +160,32 @@ export function runnerDrainTransfer(input: unknown): 'wake' | 'resume' | undefin
   return undefined;
 }
 
+/**
+ * The deferred admissions owned wake and resume paths register, keyed by the same kind
+ * `runnerDrainTransfer` returns, and the one a `runner.drain` request hands over. Registration
+ * names its kind; the drain call site only asks for the request's admission, so the mapping
+ * lives in one tested place.
+ */
+export function createRunnerDrainAdmissions<T>() {
+  const admissions: Record<'wake' | 'resume', Map<string, T>> = { wake: new Map(), resume: new Map() };
+  return {
+    of: (kind: 'wake' | 'resume'): Map<string, T> => admissions[kind],
+    forRequest: (request: Pick<OperationRequest, 'operation' | 'sessionID' | 'input'>): T | undefined => {
+      const kind = request.operation === 'runner.drain' ? runnerDrainTransfer(request.input) : undefined;
+      return kind ? admissions[kind].get(request.sessionID ?? '') : undefined;
+    },
+  };
+}
+
 /** These decorators are host graph nodes, never removable plugin hooks. */
 export function createAdmissionGates(options: AdmissionGateOptions) {
   let startupClosed = true;
   let permanentlyClosed = false;
   let execution: SessionExecution.Interface | undefined;
   let executionScope: Scope.Scope | undefined;
-  const resumeAdmissions = new Map<string, Deferred.Deferred<void, unknown>>();
-  const wakeAdmissions = new Map<string, Deferred.Deferred<void, unknown>>();
+  const drainAdmissions = createRunnerDrainAdmissions<Deferred.Deferred<void, unknown>>();
+  const resumeAdmissions = drainAdmissions.of('resume');
+  const wakeAdmissions = drainAdmissions.of('wake');
   let jobs: Job.Interface | undefined;
   let sessions: Session.Interface | undefined;
   let store: SessionStore.Interface | undefined;
@@ -195,8 +213,7 @@ export function createAdmissionGates(options: AdmissionGateOptions) {
     ready(request.operation, request.sessionID).pipe(Effect.andThen(checked(() => bridge.recheck(permit, request), request.operation, request.sessionID)));
   const operation = <A, E, R>(request: OperationRequest, action: Effect.Effect<A, E, R>): Effect.Effect<A, E, R> =>
     Effect.gen(function* () {
-      const kind = request.operation === 'runner.drain' ? runnerDrainTransfer(request.input) : undefined;
-      const transfer = (kind === 'wake' ? wakeAdmissions : kind === 'resume' ? resumeAdmissions : undefined)?.get(request.sessionID ?? '');
+      const transfer = drainAdmissions.forRequest(request);
       yield* ready(request.operation, request.sessionID);
       const inherited = (yield* OperationPermitRef) ?? requestPermit();
       const permit = yield* checked(() => bridge.authorize({ ...request, ...(inherited ? { existingPermit: inherited } : {}) }), request.operation, request.sessionID)

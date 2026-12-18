@@ -22,7 +22,7 @@ import { mkdtempSync, realpathSync } from 'node:fs';
 import { createSessionMutationRuntime } from '../../packages/harness-runtime/lib/session-mutations.js';
 import type { SessionMutationRuntime } from '../../packages/harness-runtime/lib/session-mutations.js';
 import { createRemoteNativeAdmissionBridge } from '../../packages/web/server/lib/opencode/runtime-host/native-admission-bridge.js';
-import { createAdmissionGates, createChildThroughSession, observeDeferredNativeWake, observeOwnedShellNotification, observeOwnedPrimaryInput, runnerDrainTransfer } from '../../packages/web/server/lib/opencode/runtime-host/admission-gates.js';
+import { createAdmissionGates, createChildThroughSession, observeDeferredNativeWake, observeOwnedShellNotification, observeOwnedPrimaryInput, runnerDrainTransfer, createRunnerDrainAdmissions } from '../../packages/web/server/lib/opencode/runtime-host/admission-gates.js';
 import { SessionExecution } from '@opencode/core/session/execution';
 import { SessionInbox } from '@opencode/core/session/inbox';
 import { SessionStore } from '@opencode/core/session/store';
@@ -149,6 +149,29 @@ test('runner.drain hands an unforced fresh drain to the wake admission and a for
   // `forced` unset (2.2.6: `force` unset) and a between-turns position transfer nothing.
   for (const at of [{ _tag: 'Fresh' }, { _tag: 'BetweenTurns' }]) expect(runnerDrainTransfer({ sessionID, at })).toBeUndefined();
   expect(runnerDrainTransfer(undefined)).toBeUndefined();
+});
+// The gate's drain call site asks this owner for the request's admission. A wake registered by the
+// deferred-wake or queued-primary path is handed only to an unforced fresh drain of its session; a
+// resume registered by the shell or promoted-primary path only to a forced or continued drain.
+test('runner.drain call site hands each registered admission only to its own drain kind and session', () => {
+  const sessionID = 'ses_fixture', drain = (at?: unknown, session = sessionID) =>
+    ({ operation: 'runner.drain', sessionID: session, input: { sessionID: session, ...(at ? { at } : {}) } });
+  const admissions = createRunnerDrainAdmissions<string>();
+  admissions.of('wake').set(sessionID, 'wake-admission');
+  expect(admissions.forRequest(drain({ _tag: 'Fresh', forced: false }))).toBe('wake-admission');
+  expect(admissions.forRequest(drain())).toBe('wake-admission');
+  expect(admissions.forRequest(drain({ _tag: 'Fresh', forced: true }))).toBeUndefined();
+  expect(admissions.forRequest(drain({ _tag: 'Continue', step: 1 }))).toBeUndefined();
+  admissions.of('wake').delete(sessionID);
+  admissions.of('resume').set(sessionID, 'resume-admission');
+  expect(admissions.forRequest(drain({ _tag: 'Fresh', forced: true }))).toBe('resume-admission');
+  expect(admissions.forRequest(drain({ _tag: 'Continue', step: 1 }))).toBe('resume-admission');
+  expect(admissions.forRequest(drain({ _tag: 'Fresh', forced: false }))).toBeUndefined();
+  expect(admissions.forRequest(drain())).toBeUndefined();
+  // Another session, another operation and a between-turns drain take nothing.
+  expect(admissions.forRequest(drain({ _tag: 'Continue', step: 1 }, 'ses_other'))).toBeUndefined();
+  expect(admissions.forRequest({ operation: 'execution.resume', sessionID, input: { sessionID, at: { _tag: 'Continue', step: 1 } } })).toBeUndefined();
+  expect(admissions.forRequest(drain({ _tag: 'BetweenTurns' }))).toBeUndefined();
 });
 function fixture(overrides: Partial<Pick<NativeAdmissionBridge, 'authorize' | 'release'>> = {}, skills:readonly ReviewedSkill[]=[]) {
   const requests: OperationRequest[] = [], dispatched: unknown[] = [];
