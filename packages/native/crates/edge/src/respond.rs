@@ -163,7 +163,13 @@ struct Reader<'a, F: Endpoint + ?Sized, T: Endpoint + ?Sized> {
     to: &'a T,
     /// Upstream bytes read and not yet written: the start of what comes next.
     carry: Vec<u8>,
+    /// A response head not yet written: it goes out with the body bytes
+    /// already read, in one write (`pass`), as a raw copy would send them.
+    pending: Vec<u8>,
 }
+
+/// The most body bytes a held head is written together with.
+const COALESCE: usize = 64 * 1024;
 
 impl<F: Endpoint + ?Sized, T: Endpoint + ?Sized> Reader<'_, F, T> {
     /// Reads more upstream bytes into `carry`; `Ok(0)` at its end.
@@ -182,8 +188,22 @@ impl<F: Endpoint + ?Sized, T: Endpoint + ?Sized> Reader<'_, F, T> {
         }
     }
 
-    /// Writes the first `count` carried bytes on.
+    /// Writes a held head and the first `count` carried bytes on (one write
+    /// when the head is held and they are few).
     fn pass(&mut self, count: usize) -> io::Result<()> {
+        if !self.pending.is_empty() {
+            if count <= COALESCE {
+                self.pending.extend_from_slice(&self.carry[..count]);
+                let written = self.to.write_all_bytes(&self.pending);
+                self.pending.clear();
+                written?;
+                self.carry.drain(..count);
+                return Ok(());
+            }
+            let written = self.to.write_all_bytes(&self.pending);
+            self.pending.clear();
+            written?;
+        }
         if count > 0 {
             self.to.write_all_bytes(&self.carry[..count])?;
             self.carry.drain(..count);
@@ -230,20 +250,23 @@ impl<F: Endpoint + ?Sized, T: Endpoint + ?Sized> Reader<'_, F, T> {
                 self.pass(end)?;
                 return Ok(Framed::NodeError);
             }
+            // The head is held: the first `pass` below writes it with the body
+            // bytes already read, before the edge waits on the upstream again.
             match decorate.and_then(|decorate| front::decorate(&self.carry[..end], decorate)) {
-                Some(decorated) => {
-                    self.to.write_all_bytes(&decorated)?;
-                    self.carry.drain(..end);
-                }
-                None => self.pass(end)?,
+                Some(decorated) => self.pending = decorated,
+                None => self.pending.extend_from_slice(&self.carry[..end]),
             }
+            self.carry.drain(..end);
             let body = if head_request || head.status == 204 || head.status == 304 {
                 Body::None
             } else {
                 head.body
             };
             return match body {
-                Body::None => Ok(Framed::Complete),
+                Body::None => {
+                    self.pass(0)?;
+                    Ok(Framed::Complete)
+                }
                 Body::Fixed(length) => self.fixed(length),
                 Body::Chunked => self.chunked(),
                 Body::Close => {
@@ -440,7 +463,12 @@ impl Chunks {
 
 /// The response direction: delivers each queued item's response in order.
 pub fn responses<F: Endpoint + ?Sized, T: Endpoint + ?Sized>(from: &F, to: &T, queue: &Queue) {
-    let mut reader = Reader { from, to, carry: Vec::new() };
+    let mut reader = Reader {
+        from,
+        to,
+        carry: Vec::new(),
+        pending: Vec::new(),
+    };
     let outcome: io::Result<()> = loop {
         let item = match queue.next() {
             Some(item) => item,
@@ -484,6 +512,7 @@ pub fn responses<F: Endpoint + ?Sized, T: Endpoint + ?Sized>(from: &F, to: &T, q
                     if reader.carry.is_empty() {
                         // Between responses a connection holds no buffer.
                         reader.carry = Vec::new();
+                        reader.pending = Vec::new();
                     }
                 }
                 Ok(Framed::CompleteAtClose) => {
@@ -569,6 +598,88 @@ mod tests {
     fn malformed_chunks_are_not_guessed_at() {
         for body in [&b"x\r\n"[..], b"5\nhello\r\n", b"1\r\nab\r\n", b"0\r\nT\n"] {
             assert!(matches!(Chunks::default().feed(body), Scanned::Malformed), "{}", String::from_utf8_lossy(body));
+        }
+    }
+    /// Upstream reads in the given pieces; `waits` counts how often the reader waited for more.
+    struct Pieces(Mutex<(VecDeque<Vec<u8>>, usize)>);
+    impl Endpoint for Pieces {
+        fn wait_readable(&self) -> io::Result<()> {
+            self.0.lock().unwrap().1 += 1;
+            Ok(())
+        }
+        fn read_some(&self, buffer: &mut [u8]) -> io::Result<usize> {
+            let piece = self.0.lock().unwrap().0.pop_front().unwrap_or_default();
+            buffer[..piece.len()].copy_from_slice(&piece);
+            Ok(piece.len())
+        }
+        fn write_all_bytes(&self, _: &[u8]) -> io::Result<()> {
+            Ok(())
+        }
+        fn shut(&self, _: Shutdown) {}
+        fn reset(&self) {}
+    }
+    /// Records each write; `waits_before` is the upstream's wait count at each write.
+    struct Writes<'a>(Mutex<Vec<(Vec<u8>, usize)>>, &'a Pieces);
+    impl Endpoint for Writes<'_> {
+        fn wait_readable(&self) -> io::Result<()> {
+            Ok(())
+        }
+        fn read_some(&self, _: &mut [u8]) -> io::Result<usize> {
+            Ok(0)
+        }
+        fn write_all_bytes(&self, bytes: &[u8]) -> io::Result<()> {
+            let waits = self.1.0.lock().unwrap().1;
+            self.0.lock().unwrap().push((bytes.to_vec(), waits));
+            Ok(())
+        }
+        fn shut(&self, _: Shutdown) {}
+        fn reset(&self) {}
+    }
+
+    #[test]
+    fn a_head_goes_out_with_the_body_already_read_and_never_waits_for_more() {
+        let head = b"HTTP/1.1 200 OK\r\nContent-Length: 5\r\n\r\n";
+        let decorated = front::decorate(head, Decorate::Main { no_store: false }).unwrap();
+        for (decorate, expected_head) in [(None, head.to_vec()), (Some(Decorate::Main { no_store: false }), decorated)] {
+            // Head and body in one read: one write, the same bytes.
+            let from = Pieces(Mutex::new(([[&head[..], b"hello"].concat()].into(), 0)));
+            let to = Writes(Mutex::new(Vec::new()), &from);
+            let mut reader = Reader {
+                from: &from,
+                to: &to,
+                carry: Vec::new(),
+                pending: Vec::new(),
+            };
+            assert!(matches!(reader.response(false, decorate).unwrap(), Framed::Complete));
+            let writes = to.0.lock().unwrap().clone();
+            assert_eq!(
+                writes.iter().map(|(bytes, _)| bytes.clone()).collect::<Vec<_>>(),
+                vec![[&expected_head[..], b"hello"].concat()]
+            );
+            // The body comes later: the head is written before the reader waits for it.
+            let from = Pieces(Mutex::new(([head.to_vec(), b"hel".to_vec(), b"lo".to_vec()].into(), 0)));
+            let to = Writes(Mutex::new(Vec::new()), &from);
+            let mut reader = Reader {
+                from: &from,
+                to: &to,
+                carry: Vec::new(),
+                pending: Vec::new(),
+            };
+            assert!(matches!(reader.response(false, decorate).unwrap(), Framed::Complete));
+            let writes = to.0.lock().unwrap().clone();
+            assert_eq!(writes, vec![(expected_head.clone(), 1), (b"hel".to_vec(), 2), (b"lo".to_vec(), 3)]);
+            // A HEAD response (no body) is written at once too.
+            let from = Pieces(Mutex::new(([[&head[..], b"HTTP/1.1"].concat()].into(), 0)));
+            let to = Writes(Mutex::new(Vec::new()), &from);
+            let mut reader = Reader {
+                from: &from,
+                to: &to,
+                carry: Vec::new(),
+                pending: Vec::new(),
+            };
+            assert!(matches!(reader.response(true, decorate).unwrap(), Framed::Complete));
+            assert_eq!(to.0.lock().unwrap().clone(), vec![(expected_head.clone(), 1)]);
+            assert_eq!(reader.carry, b"HTTP/1.1");
         }
     }
 }
