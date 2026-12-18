@@ -9,6 +9,15 @@ export interface NativeCloneManifest {
  readonly compiledContracts:readonly string[];
 }
 export const REVIEWED_NATIVE_CLONE_RELEASES:Readonly<Record<string,string>>;
+export interface NativePatchedPackagePin {
+ readonly name:string;
+ readonly version:string;
+ /** Repository-relative package root of the files below. */
+ readonly root:string;
+ readonly files:readonly string[];
+ readonly treeSha256:string;
+}
+export const REVIEWED_NATIVE_PATCHED_PACKAGES:Readonly<Record<string,readonly NativePatchedPackagePin[]>>;
 export const REVIEWED_NATIVE_PROJECT_ARCHIVE_FRESH_CLONE_LAYOUT:Readonly<NativeCloneLayout>;
 export const REVIEWED_NATIVE_BLOB_STORE_FRESH_CLONE_LAYOUT:Readonly<NativeCloneLayout>;
 export const REVIEWED_NATIVE_SCHEDULE_FRESH_CLONE_LAYOUT:Readonly<NativeCloneLayout>;

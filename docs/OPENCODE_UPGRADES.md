@@ -42,7 +42,12 @@ package lanes.
 ## 3. Build and qualify
 
 1. `bun scripts/build-native-runtime.mjs` builds `packages/web/runtime/darwin-arm64`.
-   Record its `inputs.coreDigest` in `REVIEWED_NATIVE_CLONE_RELEASES`.
+   Record its `inputs.coreDigest` in `REVIEWED_NATIVE_CLONE_RELEASES`. The digest covers only
+   `@opencode/core`'s loaded files. A dependency DevRyan patches (`patchedDependencies`; for 2.6.1
+   `@modelcontextprotocol/client` 2.4.0) is pinned beside it in `REVIEWED_NATIVE_PATCHED_PACKAGES`:
+   its loaded files and the build's `inputs.resolvedPackages[].treeSha256`. The production build
+   refuses another tree (`native_patched_package_unreviewed`), and
+   `scripts/opencode-v2-native/mcp-client-patch.test.mjs` recomputes it from the installed files.
 2. `bun run --cwd packages/web type-check`, then the native host graph suite,
    which catches most behavior changes:
 

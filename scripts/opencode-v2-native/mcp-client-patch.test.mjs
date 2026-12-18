@@ -4,7 +4,10 @@ import path from 'node:path';
 import { createRequire } from 'node:module';
 import { test } from 'node:test';
 import { pathToFileURL } from 'node:url';
+import { createHash } from 'node:crypto';
 import { repositoryRoot } from './artifacts.mjs';
+import { REVIEWED_NATIVE_PATCHED_PACKAGES } from '../../packages/web/server/lib/opencode/runtime-host/native-bundle-compatibility.js';
+import { TARGET_OPENCODE_VERSION } from '../../packages/web/server/lib/opencode/version-policy.js';
 
 // The copy of @modelcontextprotocol/client that @opencode/core (and so the native
 // bundle) resolves, loaded through its ESM entry as Bun.build does. The root
@@ -34,6 +37,18 @@ const plainTool = { name: 'ping', inputSchema: { type: 'object' } };
 test('the native runtime resolves @modelcontextprotocol/client 2.4.0', () => {
   assert.equal(manifest.name, '@modelcontextprotocol/client');
   assert.equal(manifest.version, '2.4.0');
+});
+
+// The same tree hash the native build records (`inputs.resolvedPackages[].treeSha256`) and its
+// production gate checks: it changes if the patch stops applying or the installed files change.
+test('the installed patched client matches the reviewed tree pinned beside the core digest', async () => {
+  const [pin] = REVIEWED_NATIVE_PATCHED_PACKAGES[TARGET_OPENCODE_VERSION];
+  assert.equal(pin.name, manifest.name); assert.equal(pin.version, manifest.version);
+  assert.equal(await fs.realpath(path.join(repositoryRoot, pin.root)), await fs.realpath(packageRoot));
+  const files = (await Promise.all(pin.files.map(async file => ({ path: `${pin.root}/${file}`,
+    sha256: createHash('sha256').update(await fs.readFile(path.join(repositoryRoot, pin.root, file))).digest('hex') }))))
+    .sort((a, b) => a.path.localeCompare(b.path));
+  assert.equal(createHash('sha256').update(JSON.stringify(files)).digest('hex'), pin.treeSha256);
 });
 
 test('an anyOf tool output schema keeps the whole MCP tool list', async () => {

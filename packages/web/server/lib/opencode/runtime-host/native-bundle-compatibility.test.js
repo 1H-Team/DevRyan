@@ -5,7 +5,7 @@ import path from 'node:path';
 import { resolveSqliteDriver } from '../sqlite-driver.js';
 import { assertReviewedNativeCoreDigest, inspectNativeCloneLayout, isReviewedNativeClonePair, REVIEWED_NATIVE_CLONE_RELEASES, REVIEWED_NATIVE_CLONE_LAYOUT,
   REVIEWED_NATIVE_FRESH_CLONE_LAYOUT, REVIEWED_NATIVE_CLONE_MIGRATION_LEVEL, REVIEWED_NATIVE_CLONE_REBUILDS, REVIEWED_NATIVE_PROJECT_ARCHIVE_CLONE_LAYOUT,
-  REVIEWED_NATIVE_PROJECT_ARCHIVE_FRESH_CLONE_LAYOUT, REVIEWED_NATIVE_BLOB_STORE_FRESH_CLONE_LAYOUT, REVIEWED_NATIVE_SCHEDULE_FRESH_CLONE_LAYOUT, REVIEWED_NATIVE_SESSION_PART_FRESH_CLONE_LAYOUT, REVIEWED_NATIVE_JOB_FRESH_CLONE_LAYOUT, REVIEWED_NATIVE_AUTOMATION_FRESH_CLONE_LAYOUT, reviewedNativeCloneSourceLayout, verifyNativeCloneCompatibility } from './native-bundle-compatibility.js';
+  REVIEWED_NATIVE_PROJECT_ARCHIVE_FRESH_CLONE_LAYOUT, REVIEWED_NATIVE_BLOB_STORE_FRESH_CLONE_LAYOUT, REVIEWED_NATIVE_SCHEDULE_FRESH_CLONE_LAYOUT, REVIEWED_NATIVE_SESSION_PART_FRESH_CLONE_LAYOUT, REVIEWED_NATIVE_JOB_FRESH_CLONE_LAYOUT, REVIEWED_NATIVE_AUTOMATION_FRESH_CLONE_LAYOUT, REVIEWED_NATIVE_PATCHED_PACKAGES, reviewedNativeCloneSourceLayout, verifyNativeCloneCompatibility } from './native-bundle-compatibility.js';
 
 const manifest = version => ({ opencodeVersion: version, inputs: { coreDigest: REVIEWED_NATIVE_CLONE_RELEASES[version] },
   compiledContracts: ['devryan-v2-clone/1', 'devryan.bundle.credentials/2', 'devryan.bundle.credential-owners/2'] });
@@ -179,7 +179,16 @@ test('reviewed rebuilds at the same version require the exact source layout and 
 test('a production build must carry the reviewed core graph of the host pin', async () => {
   const { TARGET_OPENCODE_VERSION } = await import('../version-policy.js');
   expect(Object.hasOwn(REVIEWED_NATIVE_CLONE_RELEASES, TARGET_OPENCODE_VERSION)).toBe(true);
-  expect(() => assertReviewedNativeCoreDigest(manifest(TARGET_OPENCODE_VERSION))).not.toThrow();
+  // The patched MCP client is outside core's digest; the build must also carry its pinned tree.
+  const pins = REVIEWED_NATIVE_PATCHED_PACKAGES[TARGET_OPENCODE_VERSION];
+  expect(pins?.map(pin => pin.name)).toEqual(['@modelcontextprotocol/client']);
+  const built = (packages) => ({ ...manifest(TARGET_OPENCODE_VERSION), inputs: { ...manifest(TARGET_OPENCODE_VERSION).inputs, resolvedPackages: packages } });
+  const reviewedPackages = pins.map(({ name, version, treeSha256 }) => ({ name, version, treeSha256 }));
+  expect(() => assertReviewedNativeCoreDigest(built(reviewedPackages))).not.toThrow();
+  for (const build of [manifest(TARGET_OPENCODE_VERSION), built([]), built(reviewedPackages.map(row => ({ ...row, treeSha256: 'b'.repeat(64) }))),
+    built(reviewedPackages.map(row => ({ ...row, version: '2.3.1' })))]) {
+    expect(() => assertReviewedNativeCoreDigest(build)).toThrow(expect.objectContaining({ code: 'native_patched_package_unreviewed' }));
+  }
   expect(() => assertReviewedNativeCoreDigest({ ...manifest('2.0.26'), inputs: { coreDigest: REVIEWED_NATIVE_CLONE_REBUILDS['2.0.26'] } }, '2.0.26')).not.toThrow();
   for (const build of [manifest('2.0.30'), { ...manifest(TARGET_OPENCODE_VERSION), inputs: { coreDigest: 'a'.repeat(64) } },
     { ...manifest(TARGET_OPENCODE_VERSION), inputs: {} }, undefined]) {
