@@ -23,9 +23,11 @@ for(const rejected of ['reserve','bind','missing-permit'])test(`${rejected} ${re
  expect(bind._tag).toBe('Failure');
 });
 
-// 2.6 retries a started stream with a fresh assistant and publishes no Synthetic; the host
-// publishes 2.2.6's Synthetic once, when core schedules the reserved retry, through the bus wrapper.
-for(const variant of ['reserved','other-assistant','no-bus','unreserved'])test(`retry schedule after output: ${variant}`,async()=>{
+// 2.6 retries a started stream with a fresh assistant and publishes no Synthetic. The host arms the
+// reservation when core schedules the retry (start of the wait) and publishes 2.2.6's Synthetic once,
+// through the captured bus wrapper, when core reloads history after the wait. A Stop during the wait
+// (`session.execution.interrupted`) leaves none.
+for(const variant of ['reserved','other-assistant','no-bus','unreserved','interrupted-in-wait'])test(`retry schedule after output: ${variant}`,async()=>{
  const owner=createNativeStreamContinuation({controllerInstanceID:'fixture',configurationDigest:'d'.repeat(64),rpc:async()=>true});
  const scope={sessionID:'ses_fixture',directory:'/fixture',requestID:'request',execution:{agent:'build',providerID:'fixture',modelID:'model',variant:'default'},
   attempt:{identity:{traceID:'a'.repeat(32),spanID:'b'.repeat(16)},outputStarted:true,outputEventID:'evt_output',assistantMessageID:'msg_assistant'}};
@@ -35,15 +37,28 @@ for(const variant of ['reserved','other-assistant','no-bus','unreserved'])test(`
   await Effect.runPromise(owner.decorate(scope,prepared).retry(event).pipe(Effect.provideService(OperationPermitRef,permit)));
   expect(event.decision.retry).toBe(true);
  }
- const publishedSynthetics=[];
- const bus={publish:(definition,data)=>Effect.sync(()=>{publishedSynthetics.push({type:definition.type,data});})};
+ const log=[];
+ const bus={publish:(definition,data)=>Effect.sync(()=>{log.push({type:definition.type,data});})};
+ const context=owner.decorateSessionContext({load:selection=>Effect.sync(()=>{log.push({type:'load',sessionID:selection.session.id});return 'loaded';})});
+ const load=()=>Effect.runPromise(context.load({session:{id:'ses_fixture'}}).pipe(Effect.provideService(OperationPermitRef,permit)));
  const schedule={id:'evt_retry',created:1,type:'session.retry.scheduled',durable:{aggregateID:'ses_fixture',seq:2,version:1},location:{directory:'/fixture'},data:{sessionID:'ses_fixture',assistantMessageID:variant==='other-assistant'?'msg_other':'msg_assistant',attempt:1,at:1,error:{type:'unknown',message:'interrupted'}}};
- const observe=()=>Effect.runPromise(Effect.exit(owner.observePublished(schedule).pipe(Effect.provideService(OperationPermitRef,permit),
+ const observe=event=>Effect.runPromise(Effect.exit(owner.observePublished(event).pipe(Effect.provideService(OperationPermitRef,permit),
   Effect.provideService(PublishingBus,variant==='no-bus'?undefined:bus))));
- const first=await observe();
- if(variant==='other-assistant'||variant==='no-bus'){expect(first._tag).toBe('Failure');expect(publishedSynthetics).toEqual([]);return;}
+ // A reload before any schedule (the first step, a tool continuation) publishes nothing.
+ expect(await load()).toBe('loaded');
+ const first=await observe(schedule);
+ if(variant==='other-assistant'||variant==='no-bus'){expect(first._tag).toBe('Failure');await load();expect(log.filter(row=>row.type!=='load')).toEqual([]);return;}
  expect(first._tag).toBe('Success');
- // A second schedule (core never sends one for the same reservation) publishes nothing more.
- expect((await observe())._tag).toBe('Success');
- expect(publishedSynthetics).toEqual(variant==='reserved'?[{type:'session.synthetic',data:{sessionID:'ses_fixture',text:interrupted}}]:[]);
+ // The schedule itself publishes nothing: the wait has only started.
+ expect(log.filter(row=>row.type!=='load')).toEqual([]);
+ if(variant==='interrupted-in-wait'){
+  expect((await observe({id:'evt_interrupted',type:'session.execution.interrupted',data:{sessionID:'ses_fixture'}}))._tag).toBe('Success');
+  await load();expect(log.filter(row=>row.type!=='load')).toEqual([]);return;
+ }
+ // A second schedule (core never sends one for the same reservation) arms nothing more.
+ expect((await observe(schedule))._tag).toBe('Success');
+ await load();await load();
+ const synthetic={type:'session.synthetic',data:{sessionID:'ses_fixture',text:interrupted}};
+ expect(log).toEqual(variant==='reserved'?[{type:'load',sessionID:'ses_fixture'},synthetic,{type:'load',sessionID:'ses_fixture'},{type:'load',sessionID:'ses_fixture'}]
+  :[{type:'load',sessionID:'ses_fixture'},{type:'load',sessionID:'ses_fixture'},{type:'load',sessionID:'ses_fixture'}]);
 });

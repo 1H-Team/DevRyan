@@ -13,7 +13,7 @@ const reviewedBuildPlugins=()=>reviewedBuildPluginsPromise??=Promise.all([create
  prepareReviewedNativeInputs(repository).then(reviewedNativeInputPlugin)]);
 // Every scenario runs one shared program; the compiled executable of that same
 // program is proven on the success path and the tool-denial path.
-const cases:Array<{scenario:string;slim:boolean;compiled:boolean;setter?:string}>=[...['continue','exhausted','plain-retry','stop-publication','missing-attempt'].map(scenario=>({scenario,slim:false,compiled:false})),{scenario:'continue',slim:true,compiled:false},{scenario:'exhausted',slim:true,compiled:false},{scenario:'continue',slim:false,compiled:true},{scenario:'silence',slim:false,compiled:false},{scenario:'denied-tool',slim:false,compiled:false},{scenario:'denied-tool',slim:false,compiled:true},...['text-start','reasoning-start','tool-input-start','tool-input-error','tool-call'].map(setter=>({scenario:'setter-'+setter,slim:false,compiled:process.env.DEVRYAN_NATIVE_STREAM_COMPILED_SETTERS==='1',setter})),// 2.2.6 has no provider-error stream event: a provider failure ends the stream,
+const cases:Array<{scenario:string;slim:boolean;compiled:boolean;setter?:string}>=[...['continue','exhausted','plain-retry','stop-publication','stop-retry-wait','missing-attempt'].map(scenario=>({scenario,slim:false,compiled:false})),{scenario:'continue',slim:true,compiled:false},{scenario:'exhausted',slim:true,compiled:false},{scenario:'continue',slim:false,compiled:true},{scenario:'silence',slim:false,compiled:false},{scenario:'denied-tool',slim:false,compiled:false},{scenario:'denied-tool',slim:false,compiled:true},...['text-start','reasoning-start','tool-input-start','tool-input-error','tool-call'].map(setter=>({scenario:'setter-'+setter,slim:false,compiled:process.env.DEVRYAN_NATIVE_STREAM_COMPILED_SETTERS==='1',setter})),// 2.2.6 has no provider-error stream event: a provider failure ends the stream,
 // so a content filter is the one late failure that can precede more output.
 {scenario:'late-content-filter',slim:false,compiled:false}];
 type FixtureConfig={scenario:string;slim:boolean;setter?:string};
@@ -37,7 +37,7 @@ import {primaryStepOverride} from ${JSON.stringify(path.join(repository,'package
 const FIXTURE=JSON.parse(process.env.DEVRYAN_STREAM_FIXTURE);
 `+source;
   replace('let initialPairReleased=false;','let initialPairReleased=true;');
-  replace('let nativeURL, ready = false, handler, map,',`let primaryRuntime,realPrimaryStep,streamOwner,nativeStore,nativeExecution,slimOwner,slimContext;const published=[],streamTransitions=[],bodyTimings=[],transportFailures=[],nativeRetryProposals=[],outputFlags=[];const streamRefusals=[];let primaryRequests=0;let nativeURL, ready = false, handler, map,`);
+  replace('let nativeURL, ready = false, handler, map,',`let primaryRuntime,realPrimaryStep,streamOwner,nativeStore,nativeExecution,slimOwner,slimContext;const published=[],streamTransitions=[],bodyTimings=[],transportFailures=[],nativeRetryProposals=[],outputFlags=[];const streamRefusals=[];let primaryRequests=0,stopInWait;let nativeURL, ready = false, handler, map,`);
   replace('const options = { database:',"const options = { app:{name:'DevRyan native stream graph',version:'2.1.4',channel:'fixture'},database:");
   replace('let result, primaryFailure;','let result, primaryFailure, client;');
   replace('  const client = createOpenCodeClient(', '  client = createOpenCodeClient(');
@@ -82,11 +82,11 @@ const actualSlim=!FIXTURE.slim?undefined:createControllerSlim({snapshot,origin:s
 const gates = createAdmissionGates({...(FIXTURE.slim?{sessionHooks:(inner,location,owners)=>actualSlim.decorateHooks(inner,location,owners)}:{}),`);
    replace('plugins: [{plugin:compatibility.plugin,origin:compatibilityOrigin}]','plugins: [{plugin:compatibility.plugin,origin:compatibilityOrigin},...(FIXTURE.slim?[{plugin:actualSlim.plugin,origin:slimOrigin}]:[])]');
   }
-  replace('const gates = createAdmissionGates({',`const webfetchScope=createControllerWebfetch({tmpDirectory:globals.tmp,originals:helperOriginals,withSecondary:()=>Effect.die(Error('Unexpected stream fixture secondary'))});
+  replace('const gates = createAdmissionGates({',`const webfetchScope=createControllerWebfetch({decorateSessionContext:inner=>observation.decorateSessionContext(inner),tmpDirectory:globals.tmp,originals:helperOriginals,withSecondary:()=>Effect.die(Error('Unexpected stream fixture secondary'))});
 const observation=createNativeObservation({controllerInstanceID:controller.instanceID,configurationDigest:snapshot.digest,rpc,streamContinuation:true,decorateLlmClient:webfetchScope.captureLlmClient,
    ...(FIXTURE.scenario==='silence'?{decorateModelRequests:inner=>Effect.succeed({...inner,primary:input=>inner.primary(input).pipe(Effect.map(prepared=>({...prepared,request:{...prepared.request,http:{...prepared.request.http,timeout:{...timeoutConfig(prepared.request.http?.timeout),chunk:250}}}})))})}:{})});
 const gates = createAdmissionGates({executionActivity:inner=>{nativeExecution=inner;return inner;},captureSessionStore:inner=>{nativeStore=inner;return Effect.succeed(inner);},`);
-  replace('...factory.overrides,...compatibility.overrides,',`...factory.overrides,...compatibility.overrides,...webfetchScope.overrides,...observation.overrides,primaryStepOverride(rpc,undefined,(event,disposition)=>Effect.sync(()=>published.push(event)).pipe(Effect.andThen(observation.observePublished(event,disposition))),undefined,undefined,undefined,undefined,events=>gates.controls.prepareQueuedPublication(events),event=>gates.controls.assertQueuedPublication(event),sessionID=>gates.controls.interruptStoppedHandoff(sessionID)),`);
+  replace('...factory.overrides,...compatibility.overrides,',`...factory.overrides,...compatibility.overrides,...webfetchScope.overrides,...observation.overrides,primaryStepOverride(rpc,undefined,(event,disposition)=>Effect.sync(()=>{published.push(event);if(FIXTURE.scenario==='stop-retry-wait'&&event.type==='session.retry.scheduled'&&!stopInWait)stopInWait=primaryRuntime.control(event.data.sessionID,'stop').then(()=>true,error=>error);}).pipe(Effect.andThen(observation.observePublished(event,disposition))),undefined,undefined,undefined,undefined,events=>gates.controls.prepareQueuedPublication(events),event=>gates.controls.assertQueuedPublication(event),sessionID=>gates.controls.interruptStoppedHandoff(sessionID)),`);
   replace("      if(kind==='title'){initialPairReleased=true;releaseInitialPair();}",`      if(kind==='title'){initialPairReleased=true;releaseInitialPair();}
       if(kind==='primary')primaryRequests++;
       if(kind==='primary'&&FIXTURE.scenario==='denied-tool'&&primaryRequests===1){
@@ -100,7 +100,7 @@ const gates = createAdmissionGates({executionActivity:inner=>{nativeExecution=in
 
       if(kind==='primary'&&FIXTURE.scenario==='plain-retry'&&primaryRequests===1){response.writeHead(503,{'content-type':'application/json'});response.end(JSON.stringify({error:{message:'Fixture unavailable',type:'server_error'}}));return;}`);
   replace("      response.end(events.map(value => `data: ${JSON.stringify(value)}\\n\\n`).join('')); return;",`      if(kind==='primary'&&FIXTURE.scenario==='silence'&&primaryRequests===1){response.write(events.slice(0,3).map(value=>'data: '+JSON.stringify(value)+'\\n\\n').join(''));return;}
-      if(kind==='primary'&&(FIXTURE.scenario.startsWith('late-')||Boolean(FIXTURE.setter)||FIXTURE.scenario==='missing-attempt'||FIXTURE.scenario==='exhausted'||FIXTURE.scenario==='stop-publication'||FIXTURE.scenario==='continue'&&primaryRequests===1||FIXTURE.scenario==='denied-tool'&&primaryRequests===2)){
+      if(kind==='primary'&&(FIXTURE.scenario.startsWith('late-')||Boolean(FIXTURE.setter)||FIXTURE.scenario==='missing-attempt'||FIXTURE.scenario==='exhausted'||FIXTURE.scenario==='stop-publication'||FIXTURE.scenario==='stop-retry-wait'||FIXTURE.scenario==='continue'&&primaryRequests===1||FIXTURE.scenario==='denied-tool'&&primaryRequests===2)){
        response.end(events.slice(0,3).map(value=>'data: '+JSON.stringify(value)+'\\n\\n').join(''));return;
       }
       response.end(events.map(value=>'data: '+JSON.stringify(value)+'\\n\\n').join(''));return;`);
@@ -122,7 +122,7 @@ const gates = createAdmissionGates({executionActivity:inner=>{nativeExecution=in
    if(FIXTURE.scenario.startsWith('late-'))done=primaryRequests===1&&assistants.some(row=>row.info.time.completed&&row.info.error)&&await Effect.runPromise(nativeExecution.isActive(session.id))===false;
    else if(Boolean(FIXTURE.setter)&&!['text-start','reasoning-start'].includes(FIXTURE.setter??''))done=streamRefusals.some(row=>row.action==='reserve')&&await Effect.runPromise(nativeExecution.isActive(session.id))===false;
    else if(Boolean(FIXTURE.setter))done=record?.state==='needs_attention'&&await Effect.runPromise(nativeExecution.isActive(session.id))===false;
-   else if(['exhausted','stop-publication'].includes(FIXTURE.scenario))done=record?.state===(FIXTURE.scenario==='exhausted'?'needs_attention':'cancelled')&&await Effect.runPromise(nativeExecution.isActive(session.id))===false;
+   else if(['exhausted','stop-publication','stop-retry-wait'].includes(FIXTURE.scenario))done=record?.state===(FIXTURE.scenario==='exhausted'?'needs_attention':'cancelled')&&await Effect.runPromise(nativeExecution.isActive(session.id))===false;
    else if(FIXTURE.scenario==='missing-attempt')done=primaryRequests===2&&assistants.some(row=>row.info.time.completed&&row.info.error)&&await Effect.runPromise(nativeExecution.isActive(session.id))===false;
    else done=assistants.some(row=>row.info.time.completed&&!row.info.error)&&await Effect.runPromise(nativeExecution.isActive(session.id))===false;
    if(done)break;await new Promise(resolve=>setTimeout(resolve,20));
@@ -131,7 +131,7 @@ const gates = createAdmissionGates({executionActivity:inner=>{nativeExecution=in
    deniedOutcomes:(FIXTURE.scenario==='denied-tool'?await runtime.executionOutcomes({directory,sessionID:session.id,calls:[{messageID:published.find(row=>row.type==='session.step.started'&&row.data.sessionID===session.id).data.assistantMessageID,callID:'denied_call'}]}):[]),
    outputFlags,transitions:streamTransitions.map(row=>({action:row.action,answer:row.answer,consumed:row.record?.nativeStream?.consumed,pending:Boolean(row.record?.nativeStream?.pending),committed:Boolean(row.record?.nativeStream?.committed)})),bodyTimings}));
   assert.equal(done,true,'Actual pinned native runner did not settle');
-  assert.equal(primaryRequests,FIXTURE.scenario.startsWith('late-')?1:FIXTURE.setter?(['text-start','reasoning-start'].includes(FIXTURE.setter)?3:1):['exhausted','denied-tool'].includes(FIXTURE.scenario)?3:FIXTURE.scenario==='stop-publication'?1:2);
+  assert.equal(primaryRequests,FIXTURE.scenario.startsWith('late-')?1:FIXTURE.setter?(['text-start','reasoning-start'].includes(FIXTURE.setter)?3:1):['exhausted','denied-tool'].includes(FIXTURE.scenario)?3:['stop-publication','stop-retry-wait'].includes(FIXTURE.scenario)?1:2);
   const synthetics=published.filter(row=>row.type==='session.synthetic'&&row.data.sessionID===session.id),steps=published.filter(row=>row.type==='session.step.started'&&row.data.sessionID===session.id);
   assert.equal(record.anchorID,steps.length?(await client.sessions.message(session.id,steps[0].data.assistantMessageID,{directory})).info.parentID:record.anchorID);
   if(['continue','silence'].includes(FIXTURE.scenario)){assert.equal(synthetics.length,1);assert.equal(steps.length,2);assert.equal(record.nativeStream.consumed,1);assert.equal(record.nativeStream.pending,undefined);assert.equal(record.nativeStream.committed,undefined);assert.equal(record.activeUserID,SessionMessage.ID.fromEvent(synthetics[0].id));}
@@ -152,6 +152,16 @@ const gates = createAdmissionGates({executionActivity:inner=>{nativeExecution=in
   if(FIXTURE.scenario==='plain-retry'){assert.equal(synthetics.length,0);assert.equal(record.nativeStream,undefined);assert.equal(streamTransitions.some(row=>row.action==='reserve'),false);}
   if(FIXTURE.scenario==='missing-attempt'){assert.equal(primaryRequests,2,'Lost post-output attempt must veto the third physical send');assert.equal(synthetics.length,1);assert.equal(steps.length,2);assert.equal(record.nativeStream.consumed,1);assert.equal(streamTransitions.filter(row=>row.action==='reserve').length,1);}
   if(FIXTURE.scenario==='stop-publication'){assert.equal(record.nativeStream.consumed,0);assert.equal(record.nativeStream.pending,undefined);assert.equal(streamTransitions.some(row=>row.action==='prepare'&&row.record?.nativeStream?.consumed),false);}
+  // 2.2.6 published the Synthetic after the retry wait: a Stop during the wait leaves history at the
+  // failed partial assistant, no continuation instruction, and no pending reservation.
+  if(FIXTURE.scenario==='stop-retry-wait'){assert.equal(await stopInWait,true,'Stop during the retry wait must succeed');
+   assert.equal(published.filter(row=>row.type==='session.retry.scheduled'&&row.data.sessionID===session.id).length,1);
+   assert.equal(synthetics.length,0,'No continuation Synthetic may survive a Stop during the retry wait');
+   const history=await client.sessions.messages(session.id,{limit:100},{directory});
+   assert.equal(JSON.stringify(history).includes('The previous response was interrupted'),false);
+   assert.equal(history.records.at(-1)?.info.role,'assistant');
+   assert.equal(record.state,'cancelled');assert.equal(record.nativeStream.consumed,0);assert.equal(record.nativeStream.pending,undefined);
+   assert.equal(streamTransitions.some(row=>row.action==='bind'||row.action==='prepare'&&row.record?.nativeStream?.consumed),false);}
   if(FIXTURE.scenario.startsWith('late-')){assert.equal(synthetics.length,0);assert.equal(record.nativeStream,undefined);assert.equal(streamTransitions.some(row=>row.action==='reserve'),false);
    assert.equal(published.some(row=>['session.text.started','session.reasoning.started','session.tool.input.started'].includes(row.type)),false);
    assert.deepEqual(outputFlags,[{outputStarted:false,attemptOutputStarted:false}]);}
@@ -168,7 +178,8 @@ const gates = createAdmissionGates({executionActivity:inner=>{nativeExecution=in
   const entry=path.join(root,'fixture.mjs');await fs.writeFile(entry,source);return entry;
 };
 // One combined transformation; the inserted code branches on the scenario read at runtime, and is
-// inert for the continue/exhausted/plain-retry/stop-publication/denied-tool scenarios.
+// inert for the continue/exhausted/plain-retry/stop-publication/denied-tool scenarios
+// (stop-retry-wait lengthens the retry wait so its Stop lands inside it).
 const rawSetterPlugin:Bun.BunPlugin={name:'fixture-model-qualification',setup(builder){
  builder.onLoad({filter:/native-stream-continuation\.ts$/},async event=>{
   const contents=await fs.readFile(event.path,'utf8'),before='return inner.stream(request,streamOptions).pipe(',retry='if(!event.decision.retry)return;',
@@ -183,7 +194,8 @@ const __rawSetter=__F.setter==='text-start'?{type:'text-start',id:'empty-start'}
   // Empty starts and implicit tool starts are delivered at the model fixture seam.
   // The pinned native publisher, Step, retry and Bus services are unmodified.
   const delivery=`return (stream=>__F.scenario==='silence'?stream.pipe(Stream.tapError(error=>Effect.promise(()=>options.rpc('fixture.transport-error',{reason:error.reason})))):__F.scenario?.startsWith('late-')?stream.pipe(Stream.flatMap(event=>event.type==='text-start'?Stream.fromIterable(__lateEvents):['text-delta','text-end'].includes(event.type)?Stream.empty:Stream.succeed(event))):__F.setter?stream.pipe(Stream.flatMap(event=>event.type==='text-start'?Stream.succeed(__rawSetter):['text-delta','text-end'].includes(event.type)?Stream.empty:Stream.succeed(event))):stream)(inner.stream(request,streamOptions)).pipe(`;
-  const retryObservation=`if(__F.scenario==='missing-attempt'&&event.decision.retry&&scope.outputStarted&&++qualificationRetries===2)scope.attempt=undefined;
+  const retryObservation=`if(__F.scenario==='stop-retry-wait'&&event.decision.retry)event.decision={...event.decision,delay:60_000};
+   if(__F.scenario==='missing-attempt'&&event.decision.retry&&scope.outputStarted&&++qualificationRetries===2)scope.attempt=undefined;
    if(__F.scenario==='silence')yield* Effect.promise(()=>options.rpc('fixture.native-retry',{retry:event.decision.retry,outputStarted:scope.attempt?.outputStarted===true}));
    `+retry;
   const lateFinalizer=`(__F.scenario?.startsWith('late-')?Stream.ensuring(Effect.promise(()=>options.rpc('fixture.output-flags',{outputStarted:scope?.outputStarted===true,attemptOutputStarted:scope?.attempt?.outputStarted===true}))):(stream=>stream)),`+finalizer;
@@ -215,6 +227,6 @@ for(const {scenario,slim,compiled,setter} of cases.filter((_, index) => testCase
   if(!child.stdout||typeof child.stdout==='number'||!child.stderr||typeof child.stderr==='number')throw Error('Owned pipes required');
   const [stdout,stderr,code]=await Promise.all([new Response(child.stdout).text(),new Response(child.stderr).text(),child.exited]);
   if(code!==0){const errors=await fs.readFile(path.join(root,'rpc-errors.jsonl'),'utf8').catch(()=>'');const proof=await fs.readFile(path.join(root,'stream-proof.json'),'utf8').catch(()=>'');throw Error(JSON.stringify({code,stderr,errors,proof,root}));}
-  expect(JSON.parse(stdout)).toMatchObject({scenario,primaryRequests:scenario.startsWith('late-')?1:setter?(['text-start','reasoning-start'].includes(setter)?3:1):['exhausted','denied-tool'].includes(scenario)?3:scenario==='stop-publication'?1:2});
+  expect(JSON.parse(stdout)).toMatchObject({scenario,primaryRequests:scenario.startsWith('late-')?1:setter?(['text-start','reasoning-start'].includes(setter)?3:1):['exhausted','denied-tool'].includes(scenario)?3:['stop-publication','stop-retry-wait'].includes(scenario)?1:2});
  }finally{if(child&&child.exitCode===null){child.kill();await child.exited;}await fs.rm(root,{recursive:true,force:true});}
 },300_000);

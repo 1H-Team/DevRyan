@@ -40,6 +40,9 @@ export interface ControllerWebfetchOptions {
   * actual provider settlement through interruption. */
  readonly withSecondary:(invocation:OwnedToolInvocation,request:ControllerWebfetchSecondary,execute:Effect.Effect<string,unknown>)=>Effect.Effect<string,unknown>;
  readonly fetch?:ReviewedWebfetchOwners['fetch'];
+ /** The graph has one SessionContext replacement (this one, last-wins); other owners decorate the
+  * service through it. The stream continuation publishes its Synthetic after the retry wait here. */
+ readonly decorateSessionContext?:(inner:SessionContext.Interface)=>SessionContext.Interface;
 }
 const locationKey=(location:Readonly<Location.Info>)=>JSON.stringify([location.directory,location.workspaceID??null,location.project.id]);
 const refuse=(code:string)=>new Error(code);
@@ -84,7 +87,7 @@ export function createControllerWebfetch(options:ControllerWebfetchOptions){
    if(entries.has(key))return yield* Effect.die(refuse('native_webfetch_location_duplicate'));
    entries.set(key,entry);
    yield* Effect.addFinalizer(()=>Effect.sync(()=>{entry.active=false;if(entries.get(key)===entry)entries.delete(key);})).pipe(Scope.provide(scope));
-   return output;
+   return options.decorateSessionContext?Context.add(output,SessionContext.Service,options.decorateSessionContext(selection)):output;
   }))))
  ];
  const ownersFor=async(invocation:OwnedToolInvocation,toolContext:ReviewedWebfetchContext):Promise<OwnedSlimWebfetchOwners>=>{

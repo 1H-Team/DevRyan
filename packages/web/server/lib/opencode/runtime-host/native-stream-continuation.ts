@@ -5,6 +5,8 @@ import {AI,GenerationOptions,type AIService,type LLMRequest} from '@opencode/ai/
 import {aiClient} from '@opencode/core/effect/app-node-platform';
 import {SessionMessage} from '@opencode/schema/session-message';
 import type {SessionModelRequest} from '@opencode/core/session/model-request';
+import type {SessionContext} from '@opencode/core/session/context';
+import type {Bus} from '@opencode/core/bus';
 import {OperationPermitRef,PublishingBus,type OperationPermit} from './native-admission-contract.js';
 import {currentNativeAttemptIdentity,type NativeAttemptIdentity} from './native-observation.js';
 import {HostRefusal,refuseHost} from './host-refusal.js';
@@ -18,7 +20,7 @@ const outputStarts=new Set(['text-start','reasoning-start','tool-input-start','t
 const committedStarts=new Set(['session.text.started','session.reasoning.started','session.tool.input.started']);
 const interruptedText='The previous response was interrupted. Continue from where you left off without repeating completed content.';
 interface Attempt {readonly identity:NativeAttemptIdentity;outputStarted:boolean;outputEventID?:string;assistantMessageID?:string}
-interface PreparedScope {readonly sessionID:string;readonly directory:string;readonly requestID:string;readonly execution:{agent:string;providerID:string;modelID:string;variant:string};attempt?:Attempt;outputStarted?:boolean;reserved?:boolean;synthetic?:boolean;continuation?:boolean;permit?:OperationPermit;units?:number;progressAt?:number}
+interface PreparedScope {readonly sessionID:string;readonly directory:string;readonly requestID:string;readonly execution:{agent:string;providerID:string;modelID:string;variant:string};attempt?:Attempt;outputStarted?:boolean;reserved?:boolean;scheduled?:Bus.Interface;synthetic?:boolean;continuation?:boolean;permit?:OperationPermit;units?:number;progressAt?:number}
 
 /** Constructor-private request/attempt state. Journal and UI observations never feed this gate. */
 export function createNativeStreamContinuation(options:{controllerInstanceID:string;configurationDigest:string;rpc:ExecutionRpc;
@@ -104,19 +106,18 @@ export function createNativeStreamContinuation(options:{controllerInstanceID:str
    pending.delete(data.sessionID);return;
   }
   // 2.6 retries a started stream with a fresh assistant and no Synthetic (2.2.6 published
-  // `interruptedText`). The reserved retry's schedule is published after the failed step has
-  // settled and before core reloads history, so publishing the same Synthetic here keeps
-  // today's continuation: the model is told to continue, and the owner binds it below.
+  // `interruptedText` after the retry wait). `retry.scheduled` is published at the start of the
+  // wait; it only arms the reservation here. The Synthetic is published when core reloads history
+  // after the wait (`decorateSessionContext`), so a Stop during the wait leaves none, as on 2.2.6.
   if(event.type==='session.retry.scheduled'&&'sessionID' in data&&typeof data.sessionID==='string'){
    const scope=pending.get(data.sessionID);
-   if(!scope?.reserved||scope.synthetic)return;
+   if(!scope?.reserved||scope.scheduled||scope.synthetic)return;
    const scheduled=Schema.decodeUnknownSync(Schema.toType(SessionEvent.RetryScheduled))(event);
    if(scheduled.data.assistantMessageID!==scope.attempt?.assistantMessageID)
     return yield* refuseHost(new HostRefusal('native_stream_continuation_fenced',409,'primary.continue',scope.sessionID));
    const bus=yield* PublishingBus;
    if(!bus)return yield* refuseHost(new HostRefusal('native_stream_continuation_fenced',409,'primary.continue',scope.sessionID));
-   scope.synthetic=true;
-   yield* bus.publish(SessionEvent.Synthetic,{sessionID:scheduled.data.sessionID,text:interruptedText});
+   scope.scheduled=bus;
    return;
   }
   if(committedStarts.has(String(event.type))){
@@ -141,5 +142,16 @@ export function createNativeStreamContinuation(options:{controllerInstanceID:str
    fingerprint:createHash('sha256').update(synthetic.data.text).digest('hex')}))!==true)
    return yield* refuseHost(new HostRefusal('provider_stream_interrupted',409,'primary.continue',scope.sessionID));
  });
- return {override,beforePrepare,decorate,observePublished,progress};
+ // Core's runner reloads history through SessionContext.load after the retry wait and before the
+ // successor's request is prepared: the first point after the wait. Publishing there puts the
+ // Synthetic into the successor's history, and the owner binds it through observePublished.
+ const decorateSessionContext=(inner:SessionContext.Interface):SessionContext.Interface=>({...inner,load:selection=>Effect.gen(function*(){
+  const scope=pending.get(selection.session.id),bus=scope?.scheduled;
+  if(scope?.reserved&&bus&&!scope.synthetic){
+   scope.synthetic=true;
+   yield* bus.publish(SessionEvent.Synthetic,{sessionID:selection.session.id,text:interruptedText});
+  }
+  return yield* inner.load(selection);
+ })});
+ return {override,beforePrepare,decorate,observePublished,progress,decorateSessionContext};
 }

@@ -784,12 +784,17 @@ response was interrupted. Continue from where you left off without repeating
 completed content.") supplies its committed event ID, sequence, derived user ID
 and payload fingerprint. OpenCode 2.2.6 published that Synthetic itself; 2.6
 retries a started stream with a fresh assistant and publishes none, so the
-continuation publishes the same Synthetic once, through the bus wrapper
-(`PublishingBus`, provided only to `primaryStepOverride`'s publication callback),
-when core publishes `session.retry.scheduled` for the reserved failed assistant.
-That event follows the failed step's settlement and precedes core's history
-reload, so the successor request carries the instruction exactly as before. A
-schedule naming another assistant, or no bus, fences the continuation. The durable pending reservation becomes consumed before
+continuation publishes the same Synthetic once, at the same point 2.2.6 did:
+after the retry wait. Core publishes `session.retry.scheduled` at the start of
+the wait; for the reserved failed assistant that only arms the reservation and
+captures the bus wrapper (`PublishingBus`, provided only to
+`primaryStepOverride`'s publication callback). The Synthetic is published when
+core's runner next reloads history (`SessionContext.load`, decorated through
+`decorateSessionContext`, which `controller-webfetch.ts`'s single SessionContext
+replacement applies), so the successor request carries the instruction. A Stop
+during the wait interrupts the runner before that reload and leaves no Synthetic
+(graph scenario `stop-retry-wait`). A schedule naming another assistant, or no
+bus, fences the continuation. The durable pending reservation becomes consumed before
 successor preparation/send; Step adoption consumes its proof once. There are
 at most two continuations per original objective. Plain Retry reserves nothing,
 and a third Continue is refused before a physical request. New human input,

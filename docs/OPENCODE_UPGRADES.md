@@ -72,8 +72,10 @@ package lanes.
   path, like the host's `options.js`.
 - A stream that fails after output is retried with a fresh assistant and no Synthetic
   (2.2.6 published "The previous response was interrupted..."). The stream continuation
-  publishes that Synthetic itself on `session.retry.scheduled` for the reserved assistant, so
-  the continuation and its owner keep 2.2.6's behaviour; a step settles, and the
+  publishes that Synthetic itself after the retry wait, as 2.2.6 did: `session.retry.scheduled`
+  (published at the start of the wait) arms the reservation, and the Synthetic is published
+  at core's next history reload (`SessionContext.load`), so a Stop during the wait leaves
+  none and the continuation and its owner keep 2.2.6's behaviour; a step settles, and the
   content-filter fence closes, on the terminal `finish` event (2.2.6: `step-finish`).
 - The global host is built from every global node the graph reaches (`LayerNode.tagged`)
   and location graphs borrow from it (`compileChild`). A decorator of a global node must

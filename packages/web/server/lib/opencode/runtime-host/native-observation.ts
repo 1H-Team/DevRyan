@@ -2,6 +2,7 @@ import { createHash, randomUUID } from 'node:crypto';
 import zlib from 'node:zlib';
 import { Cause, Context, Effect, Layer, Option, Schema, Stream, type Scope, type Tracer } from 'effect';
 import { SessionModelRequest } from '@opencode/core/session/model-request';
+import type { SessionContext } from '@opencode/core/session/context';
 import { Location } from '@opencode/core/location';
 import { PluginHooks } from '@opencode/core/plugin/hooks';
 // 2.2.0 no longer exports these through a subpath. Import the exact SDK module by
@@ -436,5 +437,7 @@ export function createNativeObservation(options:{readonly controllerInstanceID:s
   }).pipe(Effect.catchCause(()=>Effect.logWarning('native_observation_unavailable',{stage:'committed-event'})));
   return {overrides:[requests,compactions,...continuation?[continuation.override]:[]],
     observePublished:(event:unknown,disposition?:PrimaryStepPublication)=>(continuation?continuation.observePublished(event):Effect.void)
-      .pipe(Effect.andThen(observePublished(event,disposition))),decorateHooks};
+      .pipe(Effect.andThen(observePublished(event,disposition))),decorateHooks,
+    /** The continuation's post-retry-wait seam; the single SessionContext replacement applies it. */
+    decorateSessionContext:(inner:SessionContext.Interface)=>continuation?continuation.decorateSessionContext(inner):inner};
 }
