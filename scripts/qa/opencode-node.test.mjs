@@ -1,7 +1,7 @@
 import { expect, test } from 'bun:test';
 import fs from 'node:fs';
 import path from 'node:path';
-import { parsesExplicitResourceManagement, runUnderOpenCodeNode } from './opencode-node.mjs';
+import { electronNodeCommand, parsesExplicitResourceManagement, runUnderOpenCodeNode } from './opencode-node.mjs';
 
 const repository = path.resolve(import.meta.dirname, '../..');
 // A declaration Node 22's V8 cannot parse (OpenCode 2.6: @opencode/util/dist/flock.js).
@@ -66,4 +66,8 @@ test('the final-DMG smoke reaches OpenCode 2.6 and so re-runs itself under Elect
   const entry = path.join(repository, 'scripts/qa/release-final-dmg-smoke.mjs');
   expect(unparseableOnNode22(entry).some(file => file.endsWith('@opencode/util/dist/flock.js'))).toBe(true);
   expect(reachedFiles(entry)).toContain(path.join(repository, 'scripts/qa/opencode-node.mjs'));
+});
+
+test('Electron Node runs with asar support off, so a packaged app.asar stays a file', () => {
+  expect(electronNodeCommand({ load: () => '/fixture/Electron' })).toEqual({ command: '/fixture/Electron', env: { ELECTRON_RUN_AS_NODE: '1', ELECTRON_NO_ASAR: '1' } });
 });

@@ -11,14 +11,18 @@ export function parsesExplicitResourceManagement() {
   try { new Function('return async () => { await using resource = null; };'); return true; } catch { return false; }
 }
 
-/** The installed `electron` package's binary, run as Node (`ELECTRON_RUN_AS_NODE=1`). */
+/**
+ * The installed `electron` package's binary, run as Node (`ELECTRON_RUN_AS_NODE=1`) with asar
+ * support off (`ELECTRON_NO_ASAR=1`): otherwise Electron's `fs` reads every `.asar` file as a
+ * directory, and checks that measure or read a packaged app's archive break.
+ */
 export function electronNodeCommand({ load = createRequire(import.meta.url) } = {}) {
   let binary;
   try { binary = load('electron'); } catch (error) {
     throw new Error(`OpenCode 2.6 needs explicit resource management, which Node ${process.versions.node} cannot parse, and Electron's Node is unavailable (${error instanceof Error ? error.message : String(error)}). Run \`bun install\` so the electron package has its binary.`);
   }
   if (typeof binary !== 'string' || !binary) throw new Error('The electron package did not name its binary');
-  return { command: binary, env: { ELECTRON_RUN_AS_NODE: '1' } };
+  return { command: binary, env: { ELECTRON_RUN_AS_NODE: '1', ELECTRON_NO_ASAR: '1' } };
 }
 
 /**

@@ -99,7 +99,8 @@ package lanes.
   24.22 and Node 24+ can. `release.yml` runs its QA steps on setup-node 22: none of them, nor
   the standalone server, loads it (`scripts/qa/opencode-node.test.mjs` walks their import
   graphs). A QA entry that does (`release-final-dmg-smoke.mjs`, through the native profile
-  factory's `DatabaseMigration`) re-runs itself under Electron's Node (`scripts/qa/opencode-node.mjs`).
+  factory's `DatabaseMigration`) re-runs itself under Electron's Node (`scripts/qa/opencode-node.mjs`) with `ELECTRON_NO_ASAR=1`, so the
+  packaged `app.asar` stays a file to `fs`; QA launch environments drop both Electron Node flags before starting the app.
 
 ## Seams in 2.2.5 → 2.2.6
 
