@@ -95,7 +95,8 @@ export function prepareScriptTestEnvironment(root = repositoryRoot, environment 
   const env = { ...isolation.env, TMPDIR: temporary };
   delete env.DEVRYAN_MUTATION_TEST_SHARD;
   delete env.DEVRYAN_STREAM_TEST_SHARD;
-  return { env, root: isolation.root, cleanup: () => { rmSync(temporary, { recursive: true, force: true }); isolation.cleanup(); } };
+  // cleanup returns what appeared in the real data folders during the run (createTestIsolation); a caller fails the run on any.
+  return { env, root: isolation.root, cleanup: () => { rmSync(temporary, { recursive: true, force: true }); return isolation.cleanup(); } };
 }
 
 export async function runScriptTests(root = repositoryRoot) {
@@ -105,13 +106,15 @@ export async function runScriptTests(root = repositoryRoot) {
     return 0;
   }
   const { env, cleanup } = prepareScriptTestEnvironment(root);
+  let status = 1;
   try {
     const outcome = await runTestUnits(units.map((unit) => ({ ...unit, env })), { concurrency: testConcurrency(), label: 'test:scripts', cwd: root, cleanup });
     summarizeTestUnits(outcome, { label: 'test:scripts' });
-    return outcome.passed ? 0 : 1;
+    status = outcome.passed ? 0 : 1;
   } finally {
-    cleanup();
+    if (cleanup().length > 0) status = 1;
   }
+  return status;
 }
 
 if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) {

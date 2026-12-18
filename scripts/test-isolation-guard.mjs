@@ -24,7 +24,7 @@
 // is already isolated) and removes the root afterwards. Package `test` scripts
 // use it, so `bun run --cwd packages/<name> test` is isolated on its own.
 import { spawn, spawnSync } from 'node:child_process';
-import { chmodSync, existsSync, mkdirSync, writeFileSync } from 'node:fs';
+import { chmodSync, existsSync, mkdirSync, readdirSync, writeFileSync } from 'node:fs';
 import { createRequire } from 'node:module';
 import os from 'node:os';
 import path from 'node:path';
@@ -142,17 +142,69 @@ export function isolatedEnvironment({ root, home, realHome }, environment = proc
 }
 
 /**
+ * The real data folders a run must leave as it found them, per real home:
+ * OpenCode's data folder. The web Vitest write guard refuses writes there from
+ * inside a test process; this check also sees a write from any process a run
+ * starts (a child given an environment without HOME, a server, a tool).
+ */
+export function watchedRealData(home) {
+  return [path.join(home, '.local', 'share', 'opencode')];
+}
+
+const listDirectory = (directory) => { try { return readdirSync(directory, { withFileTypes: true }); } catch { return []; } };
+
+/**
+ * The entries of the watched real data folders, two levels deep (so
+ * `worktree/<project>` is one), as absolute paths. Only lists: nothing there
+ * is read, created or changed.
+ */
+export function realDataEntries(realHomes) {
+  const entries = new Set();
+  for (const home of realHomes) {
+    for (const root of watchedRealData(home)) {
+      for (const first of listDirectory(root)) {
+        const firstPath = path.join(root, first.name);
+        entries.add(firstPath);
+        if (first.isDirectory()) for (const second of listDirectory(firstPath)) entries.add(path.join(firstPath, second.name));
+      }
+    }
+  }
+  return entries;
+}
+
+/** Entries of `after` missing from `before`, sorted: what appeared in the real data folders during a run. */
+export function newRealDataEntries(before, after) {
+  return [...after].filter((entry) => !before.has(entry)).sort();
+}
+
+/** The message a run that created real data entries ends with. */
+export function realDataLeakMessage(entries) {
+  return [
+    'Test isolation: these entries appeared in the real OpenCode data folder during this test run:',
+    ...entries.map((entry) => `  ${entry}`),
+    'A test (or a process it started) wrote outside its private root, so the run fails.',
+    'Find the test with node scripts/test-isolation-guard.mjs <runner> <file>, one file at a time.',
+    'They are left in place: they belong to the real home, so remove them yourself once you have checked them.',
+  ].join('\n');
+}
+
+/**
  * One private root per run: `<os tmp>/devryan-test/run-*` with `home/` (HOME,
  * XDG folders, `.gitconfig`, OpenCode's ripgrep) and the marker the in-process
  * check reads. An already isolated `environment` is reused as is (`owned:
  * false`), so a runner started by another runner shares its root.
  * `cleanup(status)` removes an owned root (kept with --keep-artifacts or
  * DEVRYAN_KEEP_ARTIFACTS=1); an exit hook removes it if nothing else did.
+ * An owned root also lists the real data folders (`watchedRealData`) when it is
+ * made; `cleanup` lists them again and returns the entries that appeared in the
+ * meantime (printing them), and runners fail a run for which it returns any.
+ * Another process writing there during the run (a leaking run of another
+ * checkout, the installed app) fails it too: the folder is not this run's.
  */
 export function createTestIsolation({ environment = process.env, parent = scratchParent('test') } = {}) {
   const existing = readIsolationMarker(environment);
   if (existing && isolationProblems({ env: environment, home: environment.HOME }).length === 0) {
-    return { root: existing.root, env: { ...environment }, owned: false, cleanup: () => {} };
+    return { root: existing.root, env: { ...environment }, owned: false, cleanup: () => [] };
   }
   const realHomes = [...new Set([environment.HOME, os.homedir(), os.userInfo().homedir].filter((home) => typeof home === 'string' && path.isAbsolute(home)))];
   const run = createRunRoot({ parent, owner: 'test-isolation', signals: 'exit', env: environment });
@@ -169,13 +221,17 @@ export function createTestIsolation({ environment = process.env, parent = scratc
   }
   writeFileSync(path.join(root, ISOLATION_MARKER), `${JSON.stringify({ schemaVersion: 1, root, realHomes }, null, 2)}\n`, { mode: 0o600 });
   const env = isolatedEnvironment({ root, home, realHome: realHomes[0] ?? home }, environment);
+  const realDataBefore = realDataEntries(realHomes);
   let finished = false;
   return {
     root, env, owned: true,
     cleanup: (status = 'passed') => {
-      if (finished) return;
+      if (finished) return [];
       finished = true;
-      run.finish(status);
+      const leaked = newRealDataEntries(realDataBefore, realDataEntries(realHomes));
+      run.finish(leaked.length > 0 && status === 'passed' ? 'failed' : status);
+      if (leaked.length > 0) process.stderr.write(`\n${realDataLeakMessage(leaked)}\n\n`);
+      return leaked;
     },
   };
 }
@@ -203,7 +259,9 @@ export function isolateCurrentProcess() {
     process.on(signal, handlers[signal]);
   }
   // Ahead of the run root's own exit hook, which can only assume a failure.
-  process.prependOnceListener('exit', (code) => isolation.cleanup(code === 0 ? 'passed' : 'failed'));
+  process.prependOnceListener('exit', (code) => {
+    if (isolation.cleanup(code === 0 ? 'passed' : 'failed').length > 0 && code === 0) process.exitCode = 1;
+  });
   return isolation;
 }
 
@@ -278,7 +336,7 @@ export function withTestIsolationSync(callback, { environment = process.env } = 
   } finally {
     if (status === 130) interrupted ??= 'SIGINT';
     if (status === 143) interrupted ??= 'SIGTERM';
-    isolation.cleanup(interrupted ? 'interrupted' : status === 0 ? 'passed' : 'failed');
+    if (isolation.cleanup(interrupted ? 'interrupted' : status === 0 ? 'passed' : 'failed').length > 0 && status === 0) status = 1;
     setTimeout(() => { process.off('SIGINT', onSignal); process.off('SIGTERM', onSignal); }, 50).unref();
   }
   return interrupted ? (interrupted === 'SIGINT' ? 130 : 143) : status;
@@ -303,8 +361,8 @@ export async function runIsolated(command, args, { environment = process.env, cw
   });
   process.off('SIGINT', forward);
   process.off('SIGTERM', forward);
-  isolation.cleanup(code === 0 ? 'passed' : code === 130 || code === 143 ? 'interrupted' : 'failed');
-  return code;
+  const leaked = isolation.cleanup(code === 0 ? 'passed' : code === 130 || code === 143 ? 'interrupted' : 'failed');
+  return leaked.length > 0 && code === 0 ? 1 : code;
 }
 
 if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) {

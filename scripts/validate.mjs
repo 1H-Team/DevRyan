@@ -677,6 +677,7 @@ async function runCommands(commands) {
   }
   if (tests.length === 0) { report(); return 0; }
   const { env, cleanup } = prepareScriptTestEnvironment(workspaceRoot);
+  let status = 1;
   try {
     const units = testUnitsForPlan(tests, { scriptEnvironment: env }).flatMap((unit) => {
       if (!overlap || !unit.name.startsWith('scripts:node')) return [unit];
@@ -691,10 +692,11 @@ async function runCommands(commands) {
     recordTestTimings(outcome, units, { label: `validate:${mode}` });
     timings.push({ label: `tests (${tests.map((item) => item.label).join(', ')})`, status: outcome.passed ? 0 : 1, durationMs: outcome.wallMs });
     report();
-    return outcome.passed && buildStatus === 0 ? 0 : 1;
+    status = outcome.passed && buildStatus === 0 ? 0 : 1;
   } finally {
-    cleanup();
+    if (cleanup().length > 0) status = 1;
   }
+  return status;
 }
 
 const isDirectExecution = Boolean(

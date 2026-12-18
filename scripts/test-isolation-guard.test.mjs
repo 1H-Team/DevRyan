@@ -9,7 +9,7 @@ import { fileURLToPath } from 'node:url';
 
 import {
   ISOLATION_MARKER, ISOLATION_ROOT_VARIABLE, NODE_ISOLATION_ARGS, REFUSAL_HEADLINE,
-  createTestIsolation, isolationProblems, readIsolationMarker, singleFileCommands, spawnStatus, withTestIsolationSync,
+  createTestIsolation, isolationProblems, readIsolationMarker, runIsolated, singleFileCommands, spawnStatus, withTestIsolationSync,
 } from './test-isolation-guard.mjs';
 
 const repositoryRoot = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
@@ -115,6 +115,36 @@ describe('test isolation environment', () => {
         return spawnStatus(spawnSync('/bin/sh', ['-c', 'kill -INT $$'], { env })); }, { environment: shellEnvironment(home) });
       assert.equal(interrupted, 130);
       assert.ok(!existsSync(seen));
+    } finally { cleanup(); }
+  });
+
+  test('a run fails when an entry appears in the real OpenCode data folder, from the test process or a child of it', async () => {
+    const { directory, home, cleanup } = scratch();
+    try {
+      // A stand-in home with OpenCode data already in it: what was there before a run is never reported.
+      const worktrees = path.join(home, '.local', 'share', 'opencode', 'worktree');
+      mkdirSync(path.join(worktrees, 'existing'), { recursive: true });
+      // Only the stand-in home's entries are asserted: the account's own home is listed too, and another process may write there.
+      const planted = (leaked) => leaked.filter((entry) => inside(entry, home));
+      const plant = (name) => path.join(worktrees, name);
+
+      const isolation = createTestIsolation({ environment: shellEnvironment(home), parent: path.join(directory, 'runs') });
+      mkdirSync(plant('0123456789abcdef0123456789abcdef01234567'));
+      assert.deepEqual(planted(isolation.cleanup('passed')), [plant('0123456789abcdef0123456789abcdef01234567')]);
+      assert.equal(existsSync(isolation.root), false, 'the private root is still removed');
+      assert.deepEqual(isolation.cleanup('passed'), [], 'a second cleanup reports nothing');
+
+      // The guard as a command: a passing child that writes there (by an absolute path, as one started without HOME would) fails the run.
+      const child = (name) => ['-e', `require('node:fs').mkdirSync(${JSON.stringify(plant(name))})`];
+      assert.equal(await runIsolated(process.execPath, child('child-plant'), { environment: shellEnvironment(home) }), 1);
+      assert.ok(existsSync(plant('child-plant')), 'the entry is left in place for its owner');
+      // A child that fails keeps its own status; one that writes nothing passes.
+      assert.equal(await runIsolated(process.execPath, ['-e', 'process.exit(3)'], { environment: shellEnvironment(home) }), 3);
+      assert.equal(await runIsolated(process.execPath, ['-e', ''], { environment: shellEnvironment(home) }), 0);
+
+      // The synchronous runners (scripts/test-ui.mjs, scripts/test-electron.mjs) fail the same way.
+      assert.equal(withTestIsolationSync(() => { mkdirSync(plant('sync-plant')); return 0; }, { environment: shellEnvironment(home) }), 1);
+      assert.deepEqual(readdirSync(worktrees).sort(), ['0123456789abcdef0123456789abcdef01234567', 'child-plant', 'existing', 'sync-plant']);
     } finally { cleanup(); }
   });
 

@@ -69,6 +69,6 @@ if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) 
         { concurrency: testConcurrency(), label: 'test:startup', cwd: root, cleanup });
       summarizeTestUnits(outcome, { label: 'test:startup' });
       process.exitCode = outcome.passed ? 0 : 1;
-    } finally { cleanup(); }
+    } finally { if (cleanup().length > 0) process.exitCode = 1; }
   }
 }

@@ -11,8 +11,13 @@ export interface TestIsolation {
   readonly root: string;
   readonly env: Record<string, string>;
   readonly owned: boolean;
-  cleanup(status?: 'passed' | 'failed' | 'interrupted'): void;
+  /** Removes an owned root; returns the entries that appeared in the real data folders since it was made (empty when not owned). */
+  cleanup(status?: 'passed' | 'failed' | 'interrupted'): string[];
 }
+export function watchedRealData(home: string): string[];
+export function realDataEntries(realHomes: readonly string[]): Set<string>;
+export function newRealDataEntries(before: ReadonlySet<string>, after: ReadonlySet<string>): string[];
+export function realDataLeakMessage(entries: readonly string[]): string;
 export function realDataRoots(home: string): string[];
 export function readIsolationMarker(environment?: TestEnvironment): IsolationMarker | null;
 export function isolatedEnvironment(options: { root: string; home: string; realHome: string }, environment?: TestEnvironment): Record<string, string>;
