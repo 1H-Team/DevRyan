@@ -5,7 +5,7 @@ import { pathToFileURL } from 'node:url';
 import { createHash } from 'node:crypto';
 import { execFile } from 'node:child_process';
 import { promisify } from 'node:util';
-import { Effect, Schema } from 'effect';
+import { Schema } from 'effect';
 import initialMigration from '@opencode/core/database/migration/20260127222353_familiar_lady_ursula';
 import * as SessionV1 from '@opencode/schema/v1/session';
 import { resolveSqliteDriver } from '../../packages/web/server/lib/opencode/sqlite-driver.js';
