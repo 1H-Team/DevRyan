@@ -425,6 +425,32 @@ fn upstream_closing_early() {
     assert!(out.ends_with(b"partial"));
 }
 
+/// A response the edge cannot frame (a chunked body whose first chunk size is
+/// not hex) arrives with its head in the same read. The edge holds the head to
+/// write it with the body (`8c0149bb1`), then falls back to a raw copy: the
+/// held head must go out first, so the client gets the same bytes as directly.
+#[test]
+fn a_response_the_edge_cannot_frame_keeps_its_held_head() {
+    let out = transparent(
+        1,
+        |mut s| {
+            let mut pending = Vec::new();
+            read_request(&mut s, &mut pending);
+            s.write_all(b"HTTP/1.1 200 OK\r\nTransfer-Encoding: chunked\r\n\r\nzz\r\nnot a chunk").unwrap();
+            let log = s.log.clone();
+            drop(s);
+            log
+        },
+        |address| {
+            let mut stream = connect(address);
+            stream.write_all(b"GET /unframed HTTP/1.1\r\nHost: x\r\n\r\n").unwrap();
+            read_all(&mut stream, 4096, Duration::ZERO)
+        },
+    );
+    assert!(out.starts_with(b"HTTP/1.1 200 OK\r\n"), "{}", String::from_utf8_lossy(&out));
+    assert!(out.ends_with(b"zz\r\nnot a chunk"));
+}
+
 #[test]
 fn upstream_refusing_connections() {
     // A socket path nothing listens on.
