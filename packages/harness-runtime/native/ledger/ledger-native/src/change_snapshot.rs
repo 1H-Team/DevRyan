@@ -615,6 +615,9 @@ pub(crate) fn capture_snapshot(ctx: &Ctx, repo: &Repo, paths: W, deadline: f64) 
         if host::now() >= deadline {
             return Err(failure("capture_timeout"));
         }
+        // Whether this checkout's metadata calls may run on the loop thread
+        // (a local file system), judged off the loop and unobservable.
+        host::judge_root(&repo.directory);
         let cache = StatCache::new(&repo);
         let mut args: Vec<String> = [
             "--literal-pathspecs",

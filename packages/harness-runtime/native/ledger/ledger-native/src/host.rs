@@ -344,6 +344,20 @@ pub struct EventLoop {
     /// The open long-lived sources: each delivery runs in the frame the
     /// source was opened in.
     sources: RefCell<HashMap<u64, (Frame, SourceHandler)>>,
+    /// Checkout roots and whether each one's file system was judged local
+    /// ([`judge_root`]): only a metadata call under a local root may run on
+    /// the loop thread ([`inline_when_idle`]).
+    roots: RefCell<HashMap<String, Arc<RootJudgment>>>,
+    /// How a root is judged (on a pool thread): `statfs` in the product.
+    judge: Cell<fn(&str) -> bool>,
+}
+
+/// A checkout root's judgment: written by the pool thread that judged it,
+/// read by the loop at each metadata call under it.
+#[derive(Default)]
+struct RootJudgment {
+    local: std::sync::atomic::AtomicBool,
+    judging: std::sync::atomic::AtomicBool,
 }
 
 impl EventLoop {
@@ -361,6 +375,8 @@ impl EventLoop {
             next_blocking: Cell::new(0),
             pool: RefCell::new(None),
             sources: RefCell::new(HashMap::new()),
+            roots: RefCell::new(HashMap::new()),
+            judge: Cell::new(ledger_io::fs::local_filesystem),
         })
     }
 
@@ -937,18 +953,69 @@ thread_local! {
 }
 
 /// Starts `start`'s pool work (one short metadata system call, such as
-/// `lstat`) on the loop thread itself when no other pool work is
+/// `lstat`) on the loop thread itself when its path lies under a
+/// checkout root judged local ([`judge_root`]) and no other pool work is
 /// outstanding (submitted and not yet delivered). Its result is still
 /// queued and delivered in a unit of its own, in submission order: with
 /// nothing outstanding there is no other completion it could pass, so
 /// which unit settles what, and in what order, is unchanged; only the two
-/// thread hops (to a pool thread and back) are saved. With work
-/// outstanding it goes to the pool as before.
-pub fn inline_when_idle<R>(start: impl FnOnce() -> R) -> R {
+/// thread hops (to a pool thread and back) are saved. Otherwise it goes to
+/// the pool as before: a path under no judged root, or under a root on a
+/// network or FUSE file system, whose call could hang the whole loop (the
+/// stdin protocol, every mutation call and timer) rather than one pool
+/// thread. A mount inside a local root is not told apart (that would take
+/// the call that could hang).
+/// `local` is [`under_local_root`] of the call's path.
+pub fn inline_when_idle<R>(local: bool, start: impl FnOnce() -> R) -> R {
+    if !local {
+        return start();
+    }
     let before = INLINE_WHEN_IDLE.with(|flag| flag.replace(true));
     let result = start();
     INLINE_WHEN_IDLE.with(|flag| flag.set(before));
     result
+}
+
+/// Whether the longest judged root that holds `path` was judged local.
+pub fn under_local_root(path: &str) -> bool {
+    let event_loop = current();
+    let roots = event_loop.roots.borrow();
+    roots
+        .iter()
+        .filter(|(root, _)| {
+            path.strip_prefix(root.as_str())
+                .is_some_and(|rest| rest.is_empty() || rest.starts_with('/') || root.ends_with('/'))
+        })
+        .max_by_key(|(root, _)| root.len())
+        .is_some_and(|(_, judgment)| judgment.local.load(Ordering::Acquire))
+}
+
+/// Judges once per capture whether `root` (a checkout root) lies on a
+/// local file system, on a pool thread (the call can block on a hung
+/// mount) and without a unit for this loop: nothing a script can observe.
+/// Until the first judgment lands, calls under `root` go to the pool; a
+/// later judgment replaces the earlier one when it lands. One judgment per
+/// root is in flight at a time.
+pub fn judge_root(root: &str) {
+    let event_loop = current();
+    let judgment = event_loop
+        .roots
+        .borrow_mut()
+        .entry(root.to_owned())
+        .or_default()
+        .clone();
+    if judgment.judging.swap(true, Ordering::AcqRel) {
+        return;
+    }
+    let (root, judge) = (root.to_owned(), event_loop.judge.get());
+    event_loop
+        .pool
+        .borrow_mut()
+        .get_or_insert_with(BlockingPool::new)
+        .run(Box::new(move || {
+            judgment.local.store(judge(&root), Ordering::Release);
+            judgment.judging.store(false, Ordering::Release);
+        }));
 }
 
 /// Runs `work` on the four-thread pool; `deliver` gets its result in a unit
@@ -1217,7 +1284,7 @@ mod tests {
         let here = std::thread::current().id();
         // Nothing outstanding: made on this thread, delivered as a unit.
         let first_push = push.clone();
-        inline_when_idle(|| {
+        inline_when_idle(true, || {
             submit(
                 move || std::thread::current().id(),
                 move |thread| first_push(&format!("first on loop thread {}", thread == here)),
@@ -1229,7 +1296,7 @@ mod tests {
         );
         // The first is outstanding until delivered: the next goes to the pool.
         let second_push = push.clone();
-        inline_when_idle(|| {
+        inline_when_idle(true, || {
             submit(
                 move || std::thread::current().id(),
                 move |thread| second_push(&format!("second on loop thread {}", thread == here)),
@@ -1254,6 +1321,54 @@ mod tests {
             event_loop.poll_phase(Some(1_000), &mut input);
         }
         assert_eq!(log.borrow()[2], "third on loop thread false");
+    }
+
+    #[test]
+    fn a_metadata_call_runs_on_the_loop_thread_only_under_a_root_judged_local() {
+        let (event_loop, _) = test_loop();
+        // The file system's answer, injected: `/local` is local, anything else is not.
+        event_loop.judge.set(|root| root == "/local");
+        let here = std::thread::current().id();
+        let on_loop_thread = |path: &str| {
+            let mut input = |_: Input| {};
+            let thread = Rc::new(Cell::new(None));
+            let seen = thread.clone();
+            inline_when_idle(under_local_root(path), || {
+                submit(
+                    move || std::thread::current().id(),
+                    move |id| seen.set(Some(id)),
+                );
+            });
+            while thread.get().is_none() {
+                event_loop.poll_phase(Some(1_000), &mut input);
+            }
+            thread.get() == Some(here)
+        };
+        // Unjudged roots: the pool.
+        assert!(!on_loop_thread("/local/a.txt"));
+        judge_root("/local");
+        judge_root("/remote");
+        let judged = |root: &str| {
+            !event_loop.roots.borrow()[root]
+                .judging
+                .load(Ordering::Acquire)
+        };
+        while !judged("/local") || !judged("/remote") {
+            std::thread::yield_now();
+        }
+        assert!(on_loop_thread("/local/a.txt"));
+        assert!(on_loop_thread("/local"));
+        // A network or FUSE root, a path under no root, a sibling with the same prefix: the pool.
+        assert!(!on_loop_thread("/remote/a.txt"));
+        assert!(!on_loop_thread("/elsewhere/a.txt"));
+        assert!(!on_loop_thread("/localother/a.txt"));
+        // The longest judged root decides: a non-local root inside a local one.
+        judge_root("/local/mount");
+        while !judged("/local/mount") {
+            std::thread::yield_now();
+        }
+        assert!(!on_loop_thread("/local/mount/a.txt"));
+        assert!(on_loop_thread("/local/a.txt"));
     }
 
     #[test]

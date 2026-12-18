@@ -541,7 +541,8 @@ pub fn lstat(path: &str, bigint: bool) -> Promise<Stats, W> {
     let path = path.to_owned();
     checked!([("path", &path)], || {
         faulted("lstat", path, move |path, _| {
-            crate::host::inline_when_idle(|| {
+            let local = crate::host::under_local_root(&path);
+            crate::host::inline_when_idle(local, || {
                 io(move || lio::lstat(&path).map(|raw| Stats { raw, bigint }))
             })
         })
@@ -560,7 +561,8 @@ pub fn lstat_into<T: Clone + 'static>(
     let path = path.to_owned();
     checked!([("path", &path)], || {
         faulted("lstat", path, move |path, _| {
-            crate::host::inline_when_idle(|| {
+            let local = crate::host::under_local_root(&path);
+            crate::host::inline_when_idle(local, || {
                 io_with(
                     move || lio::lstat(&path),
                     move |raw| Ok(into(Stats { raw, bigint })),

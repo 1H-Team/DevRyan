@@ -2067,7 +2067,18 @@ sources) is excluded from packaging (above).
     thread, and only the loop thread settles a promise. A request's
     callback runs in its unit, in the async context frame the request was
     made in, as a libuv request's does (a stream's listeners run in the
-    frame of the `on('data')` call).
+    frame of the `on('data')` call). One exception saves two thread hops
+    (X2d-4b): an `lstat` with no other pool work outstanding runs on the
+    loop thread itself, its result still queued as a unit of its own, so
+    which unit settles what is unchanged. Only under a checkout root judged
+    local (X2d-4 review S2): each capture judges its root once, by
+    `statfs(2)` on a pool thread and without a unit (`MNT_LOCAL` on macOS;
+    on Linux ext2/3/4, XFS, Btrfs, F2FS, ZFS, tmpfs, ramfs or overlayfs),
+    and the longest judged root holding a path decides. A path under no
+    judged root, or under a network or FUSE root, stays on the pool, where a
+    hung mount blocks one pool thread instead of the stdin protocol, every
+    mutation call, the timers and the stall clock. A mount inside a local
+    root is not told apart (that would take the call that can hang).
 
     Errors are Node's objects (`node::error_value`; `node::code_of(e)` is
     `cause.code`): a libuv error is an `Error` with `errno` (negative),

@@ -839,6 +839,56 @@ pub fn statfs(path: &str) -> Result<StatFs> {
     })
 }
 
+/// Whether `path` lies on a local file system, from `statfs(2)`: on macOS
+/// the mount's `MNT_LOCAL` flag; on Linux a file system type known to be
+/// local (a block device or memory: ext2/3/4, XFS, Btrfs, F2FS, ZFS, tmpfs,
+/// ramfs, overlayfs). Anything else, and a failed call, is not local: a
+/// network or FUSE mount (NFS, SMB, sshfs, a cloud-drive provider) can block
+/// a metadata call indefinitely. This call can block too, so it belongs on
+/// a pool thread, never on the event loop.
+pub fn local_filesystem(path: &str) -> bool {
+    let Ok(c) = c_path(path) else {
+        return false;
+    };
+    // SAFETY: `libc::statfs` is plain old data; zero is a valid value.
+    let mut raw: libc::statfs = unsafe { std::mem::zeroed() };
+    // SAFETY: a NUL-terminated path and a writable `struct statfs`.
+    let result = retry(|| (unsafe { libc::statfs(c.as_ptr(), &mut raw) }) as isize);
+    result >= 0 && statfs_local(&raw)
+}
+
+#[cfg(target_os = "macos")]
+fn statfs_local(raw: &libc::statfs) -> bool {
+    raw.f_flags & (libc::MNT_LOCAL as u32) != 0
+}
+
+#[cfg(target_os = "linux")]
+fn statfs_local(raw: &libc::statfs) -> bool {
+    // `f_type` is a signed word of the platform's width; the magic numbers are 32-bit.
+    local_filesystem_kind(raw.f_type as u64 as u32)
+}
+
+#[cfg(not(any(target_os = "macos", target_os = "linux")))]
+fn statfs_local(_raw: &libc::statfs) -> bool {
+    false
+}
+
+/// Linux `statfs` `f_type` magic numbers of local file systems
+/// (`linux/magic.h`); every other type is judged not local.
+pub fn local_filesystem_kind(kind: u32) -> bool {
+    matches!(
+        kind,
+        0xEF53 // ext2, ext3, ext4
+            | 0x5846_5342 // XFS
+            | 0x9123_683E // Btrfs
+            | 0xF2F5_2010 // F2FS
+            | 0x2FC1_2FC1 // ZFS
+            | 0x0102_1994 // tmpfs
+            | 0x8584_58F6 // ramfs
+            | 0x794C_7630 // overlayfs
+    )
+}
+
 /// `fs.promises.readFile(path)`: open `'r'`, read to the end, close. A read
 /// error closes first and reports the read's error.
 pub fn read_file(path: &str) -> Result<Vec<u8>> {
@@ -2137,6 +2187,34 @@ mod tests {
         let dir = std::env::temp_dir().join(format!("ledger-io-{name}-{hex}"));
         std::fs::create_dir_all(&dir).unwrap();
         dir.to_string_lossy().into_owned()
+    }
+
+    #[test]
+    fn a_temporary_directory_is_local_and_a_missing_path_is_not() {
+        let dir = scratch("local");
+        assert!(local_filesystem(&dir));
+        assert!(!local_filesystem(&format!("{dir}/missing/deeper")));
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn only_known_local_linux_file_system_types_are_local() {
+        for local in [0xEF53, 0x5846_5342, 0x9123_683E, 0x0102_1994, 0x794C_7630] {
+            assert!(local_filesystem_kind(local), "{local:#x}");
+        }
+        // NFS, SMB, SMB2, CIFS, FUSE, 9p, Ceph, an unknown type.
+        for other in [
+            0x6969,
+            0x517B,
+            0xFE53_4D42,
+            0xFF53_4D42,
+            0x6573_5546,
+            0x0102_1997,
+            0x00C3_6400,
+            0,
+        ] {
+            assert!(!local_filesystem_kind(other), "{other:#x}");
+        }
     }
 
     #[test]
