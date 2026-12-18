@@ -6,7 +6,7 @@ import { randomUUID, createHash } from 'node:crypto';
 import { git } from '../../../../../harness-runtime/lib/session-changes-git.js';
 import { openChangeStore, changeKey } from '../../../../../harness-runtime/lib/session-changes-store.js';
 import { isRebootRecoveredLease, rebootRecoveryHash } from '../../../../../harness-runtime/lib/session-reboot-recovery.js';
-import { createSessionMutationRuntime } from '../../../../../harness-runtime/lib/session-mutations.js';
+import { ledgerHosts } from '../../../../../harness-runtime/test/ledger-hosts.js';
 import { withCrossProcessFileLock } from '../../../../../harness-runtime/lib/atomic-file.js';
 import { beginNativeBundleRebootRecovery, finishNativeBundleRebootRecoveryAtStartup } from './native-bundle-reboot-recovery.js';
 import { assertSelectedBundleLeasesSettled, readBundleLeaseInventory, recoverAbandonedControlLeases } from './native-bundle-lease-recovery.js';
@@ -14,9 +14,12 @@ import { execFile } from 'node:child_process';
 import { promisify } from 'node:util';
 import { inspectBundleHarness } from './bundle-harness-integrity.js';
 
+// The product's ledger: the session mutation host and its devryan-ledger process, closed after each test.
+const ledgers = ledgerHosts();
+
 const roots = [], oldBoot = '10000000-0000-4000-8000-000000000001', newBoot = '20000000-0000-4000-8000-000000000002';
 const hash = bytes => createHash('sha256').update(bytes).digest('hex');
-afterEach(async () => { await Promise.all(roots.splice(0).map(root => fs.rm(root, { recursive: true, force: true }))); });
+afterEach(async () => { await ledgers.close(); await Promise.all(roots.splice(0).map(root => fs.rm(root, { recursive: true, force: true }))); });
 
 async function fixture() {
   const root = await fs.realpath(await fs.mkdtemp(path.join(os.tmpdir(), 'devryan-reboot-recovery-'))); roots.push(root);
@@ -112,6 +115,19 @@ test('invalid receipts are never reboot proof; genuine receipts use ordinary rec
   expect(calls).toEqual([f.lease]);
 });
 
+test('the recovery store is drained, then closed, also when a recovery call fails', async () => {
+  // The default store is the session mutation host: its ledger process ends with the recovery.
+  const f = await fixture(), receiptFile = path.join(path.dirname(f.lease.viewDirectory), 'termination.json');
+  await fs.writeFile(receiptFile, JSON.stringify({ terminated: true, confined: true, cancelled: true, exitCode: 137 }), { mode: 0o600 });
+  const order = [];
+  const runtime = { activeLeases: async () => [f.lease], pendingCleanup: async () => [],
+    cancelLease: async () => { order.push('cancelLease'); throw Object.assign(Error('fixture'), { code: 'fixture_cancel_failed' }); },
+    drain: async () => { order.push('drain'); }, close: async () => { order.push('close'); } };
+  expect(await recoverAbandonedControlLeases({ ...f.options, launch: f.launch, createRuntime: () => runtime }))
+    .toEqual({ status: 'failed', code: 'fixture_cancel_failed' });
+  expect(order).toEqual(['cancelLease', 'drain', 'close']);
+});
+
 test('a relocated old recovery does not prevent a later independent fence', async () => {
   const f = await fixture(); await beginNativeBundleRebootRecovery(f.options); await f.finish();
   const db = await f.open(), old = await db.get(f.key);
@@ -128,7 +144,7 @@ test('a genuine reserved/prepared/claimed process retains its pin and supports c
   const f = await fixture(), initial = await f.open(); initial.remove(f.key); await initial.commit();
   const project = f.lease.directory; await git(project, ['init', '--quiet']); await fs.writeFile(path.join(project, 'input.txt'), 'project unchanged');
   const storage = path.join(f.launch.webDataDirectory, 'harness', 'session-mutations');
-  const runtime = createSessionMutationRuntime({ directory: storage });
+  const runtime = ledgers.create({ directory: storage });
   const reserved = await runtime.reserve({ directory: project, sessionID: 'real-session', userMessageID: 'real-user', messageID: 'real-message',
     callID: 'real-call', ownerID: randomUUID() });
   const prepared = await runtime.prepare(reserved);
@@ -199,11 +215,28 @@ test('a ledger and view beyond the former inventory caps still prepare, with the
 // so only the count is exercised here (the listing bound is covered above).
 test('an inventory beyond the former 32768-record cap streams every record', async () => {
   const storeOptions = { listingLimitBytes: 64 * 1024 ** 2 };
-  const f = await fixture(), db = await f.open();
-  for (let index = 0; index < 34000; index++) db.set(`files/${String(index).padStart(6, '0')}.json`, { index });
-  await db.commit();
+  const f = await fixture(), gitDirectory = path.join(f.ledgerRoot, 'git'), run = (args, options) => git(f.ledgerRoot, ['--git-dir', gitDirectory, ...args], options);
+  // What this proves is the reading side. Writing 34000 records through the store makes 34000 durable loose
+  // objects, about 50 s of CPU (two thirds of it system time) that timed out the case at load averages over 50,
+  // so the records go in as one pack: the store's own write of the first sets the bytes the others must have.
+  const value = index => ({ index }), key = index => `files/${String(index).padStart(6, '0')}.json`;
+  const db = await f.open(); db.set(key(0), value(0)); await db.commit();
+  const listing = async tree => (await run(['ls-tree', '-z', tree], { limit: 64 * 1024 ** 2 })).toString().split('\0').filter(Boolean);
+  const root = (await run(['rev-parse', 'refs/devryan/state^{tree}'])).toString().trim(), [stored] = await listing(`${root}:files`);
+  expect((await run(['cat-file', 'blob', stored.split(/\s/)[2]])).toString()).toBe(JSON.stringify(value(0)));
+  const marks = path.join(f.root, 'marks');
+  await run(['fast-import', '--quiet', `--export-marks=${marks}`], { input: Array.from({ length: 34000 }, (_, index) => {
+    const data = JSON.stringify(value(index));
+    return `blob\nmark :${index + 1}\ndata ${Buffer.byteLength(data)}\n${data}\n`;
+  }).join('') });
+  const oids = new Map((await fs.readFile(marks, 'utf8')).trim().split('\n').map(line => line.slice(1).split(' ')).map(([mark, oid]) => [Number(mark) - 1, oid]));
+  const files = (await run(['mktree', '-z'], { input: Array.from(oids, ([index, oid]) => `100644 blob ${oid}\t${key(index).slice('files/'.length)}\0`).join('') })).toString().trim();
+  const entries = (await listing(root)).filter(entry => !entry.endsWith('\tfiles')).concat(`040000 tree ${files}\tfiles`);
+  const next = (await run(['mktree', '-z'], { input: entries.map(entry => `${entry}\0`).join('') })).toString().trim();
+  await run(['update-ref', 'refs/devryan/state', next, root]);
   const rows = []; for await (const { key, value } of (await f.open(storeOptions)).records()) rows.push({ key, value });
   expect(rows.length).toBeGreaterThan(32768);
+  expect(rows.filter(row => row.key.startsWith('files/'))).toEqual(Array.from({ length: 34000 }, (_, index) => ({ key: key(index), value: value(index) })));
   const ledgers = await readBundleLeaseInventory(f.launch, { allRecords: true, storeOptions });
   expect(ledgers.inventorySha256).toBe(rebootRecoveryHash([{ root: f.ledgerRoot, directory: f.lease.directory, records: rows }]));
 }, 120000);
@@ -225,7 +258,7 @@ test('cold recovery cancels an aged receiptless process lease as never started; 
   const project = f.lease.directory; await git(project, ['init', '--quiet']); await fs.writeFile(path.join(project, 'input.txt'), 'project unchanged');
   const storage = path.join(f.launch.webDataDirectory, 'harness', 'session-mutations');
   const seed = async (callID) => {
-    const runtime = createSessionMutationRuntime({ directory: storage });
+    const runtime = ledgers.create({ directory: storage });
     const reserved = await runtime.reserve({ directory: project, sessionID: 'real-session', userMessageID: 'real-user', messageID: 'real-message', callID, ownerID: randomUUID() });
     const lease = await runtime.claimLease({ directory: project, token: (await runtime.prepare(reserved)).token, kind: 'process' });
     await runtime.drain(); return { lease, key: `leases/${changeKey(lease.token)}.json` };

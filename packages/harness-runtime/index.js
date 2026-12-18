@@ -19,8 +19,8 @@ export * from './lib/session-id.js';
 export * from './lib/session-changes.js';
 export * from './lib/session-changes-host.js';
 export * from './lib/session-changes-tools.js';
-export { createSessionMutationRuntime } from './lib/session-mutations.js';
-export { createSessionMutationHost, sessionMutationWorkerEnabled } from './lib/session-mutation-host.js';
+// createNativeLedgerOwnerFor: the composition's one ledger process for both hosts (X2d-4).
+export { createNativeLedgerOwnerFor, createSessionMutationHost } from './lib/session-mutation-host.js';
 export { createSessionRevertCoordinator } from './lib/session-revert-coordinator.js';
 export * from './lib/worktree-bootstrap.js';
 export * from './lib/task-context.js';

@@ -1,5 +1,4 @@
 import { selectedRuntimeBundle, getRuntimeHome } from './lib/opencode/runtime-host/runtime-bundle-binding.js';
-import {createNativePrivatePersistence} from './lib/opencode/runtime-host/native-private-persistence.js';
 import { loadNativeRuntimeBundle, createNativeRuntimeOwner, createRuntimeBundleVerifier } from './lib/opencode/runtime-host/native-runtime-owner.js';
 import { startupUpgradeFailureOver } from './lib/opencode/runtime-host/bundle-startup-upgrade-status.js';
 import { startupNotices } from './lib/opencode/runtime-host/startup-notices.js';
@@ -16,9 +15,10 @@ import { beginSessionCreationTrace, isSessionCreateRequest } from './lib/opencod
 import express from 'express';
 import compression from 'compression';
 import path from 'path';
-import { spawn, spawnSync } from 'child_process';
+import { spawn } from 'child_process';
 import fs from 'fs';
-import http from 'http';
+import { createEdgeServer, reportEdgeRefusal } from './lib/security/edge-facts.js';
+import { validateEdgeOptions } from './lib/edge/child.js';
 import net from 'net';
 import { fileURLToPath } from 'url';
 import os from 'os';
@@ -34,7 +34,6 @@ import { normalizeManagedRemoteTunnelToken } from './lib/tunnels/managed-token.j
 import { createTunnelProviderRegistry } from './lib/tunnels/registry.js';
 import { createCloudflareTunnelProvider } from './lib/tunnels/providers/cloudflare.js';
 import { createRequestSecurityRuntime } from './lib/security/request-security.js';
-import { registerRuntimeServiceRoutes } from './lib/runtime-service/routes.js';
 import {
   getUnauthenticatedLanErrorMessage,
   isNetworkExposedBindHost,
@@ -170,7 +169,7 @@ import { createWebManagedOrchestrationRuntime } from './lib/orchestration/runtim
 import { resolveManagedAgentExecution } from './lib/multi-user/managed-agent-defaults.js';
 import { registerManagedOrchestrationRoutes, captureRequiredCheckUserAuthority, authorizeObjectiveRead } from './lib/orchestration/routes.js';
 import { createWebHarnessRuntime, createManagedOperatorStopPreparation } from './lib/harness/runtime.js';
-import { createSessionChangeHost } from '@devryan/harness-runtime';
+import { createNativeLedgerOwnerFor, createSessionChangeHost } from '@devryan/harness-runtime';
 import { createSessionActivityGate } from './lib/opencode/session-activity-gate.js';
 import { createSessionRetention, registerSessionRetentionRoutes } from './lib/opencode/session-retention.js';
 import { createWebPrimaryRecoveryRuntime } from './lib/harness/provider-recovery.js';
@@ -189,8 +188,7 @@ import { createProxyMiddleware, responseInterceptor } from 'http-proxy-middlewar
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
 const bundleWork = createRuntimeBundleWorkFence();
-const privatePersistence = selectedRuntimeBundle ? await createNativePrivatePersistence(selectedRuntimeBundle) : {};
-const verifySelectedRuntimeBundle = selectedRuntimeBundle ? createRuntimeBundleVerifier(selectedRuntimeBundle, privatePersistence) : null;
+const verifySelectedRuntimeBundle = selectedRuntimeBundle ? createRuntimeBundleVerifier(selectedRuntimeBundle) : null;
 // Boot verifies once, before any setup, and passes the result to loadNativeRuntimeBundle.
 // No await separates the two, so a second ledger scan would see the same state.
 const bootVerifiedRuntimeBundle = verifySelectedRuntimeBundle ? await verifySelectedRuntimeBundle().catch(error => { throw startupUpgradeFailureOver(error); }) : undefined;
@@ -374,15 +372,11 @@ async function constructWebHost(options = {}) {
 
   let notificationTemplateRuntime = null;
 
-  const createTimeoutSignal = (...args) => notificationTemplateRuntime.createTimeoutSignal(...args);
-  const formatProjectLabel = (...args) => notificationTemplateRuntime.formatProjectLabel(...args);
   const resolveNotificationTemplate = (...args) => notificationTemplateRuntime.resolveNotificationTemplate(...args);
   const shouldApplyResolvedTemplateMessage = (...args) => notificationTemplateRuntime.shouldApplyResolvedTemplateMessage(...args);
   const fetchFreeZenModels = (...args) => notificationTemplateRuntime.fetchFreeZenModels(...args);
   const resolveZenModel = (...args) => notificationTemplateRuntime.resolveZenModel(...args);
-  const resolveZenModelNonBlocking = (...args) => notificationTemplateRuntime.resolveZenModelNonBlocking(...args);
   const validateZenModelAtStartup = (...args) => notificationTemplateRuntime.validateZenModelAtStartup(...args);
-  const extractTextFromParts = (...args) => notificationTemplateRuntime.extractTextFromParts(...args);
   const extractLastMessageText = (...args) => notificationTemplateRuntime.extractLastMessageText(...args);
   const fetchSessionMessages = (...args) => notificationTemplateRuntime.fetchSessionMessages(...args);
   const fetchLastAssistantMessageText = (...args) => notificationTemplateRuntime.fetchLastAssistantMessageText(...args);
@@ -403,7 +397,6 @@ async function constructWebHost(options = {}) {
     dataDirectory: DEVRYAN_DATA_DIR,
   });
   const harnessRuntime = createWebHarnessRuntime({
-    ...privatePersistence,
     dataDirectory: DEVRYAN_DATA_DIR,
     runtime: process.env.DEVRYAN_RUNTIME || 'web',
     logger: console,
@@ -533,7 +526,6 @@ async function constructWebHost(options = {}) {
   const removePushSubscription = (...args) => pushRuntime.removePushSubscription(...args);
   const sendPushToAllUiSessions = (...args) => pushRuntime.sendPushToAllUiSessions(...args);
   const updateUiVisibility = (...args) => pushRuntime.updateUiVisibility(...args);
-  const isAnyUiVisible = (...args) => pushRuntime.isAnyUiVisible(...args);
   const isUiVisible = (...args) => pushRuntime.isUiVisible(...args);
   const ensurePushInitialized = (...args) => pushRuntime.ensurePushInitialized(...args);
   const setPushInitialized = (...args) => pushRuntime.setPushInitialized(...args);
@@ -767,7 +759,6 @@ async function constructWebHost(options = {}) {
     projectsDirPath: DEVRYAN_PROJECTS_CONFIG_DIR,
   });
   evidenceRuntime = createWebEvidenceRuntime({
-    ...privatePersistence,
     evidenceDirectory: harnessRuntime.paths.evidenceDir,
     projectConfigRuntime,
     getSessionActivity: (sessionID) => sessionRuntime.getSessionActivitySnapshot()[sessionID] ?? null,
@@ -780,6 +771,8 @@ async function constructWebHost(options = {}) {
   // Non-HMR state (safe to reset on reload)
   let healthCheckInterval = null;
   let server = null;
+  // The edge's start option when the server listens behind the Rust edge.
+  let edgeOptions = null;
   let expressApp = null;
   let currentRestartPromise = null;
   let isRestartingOpenCode = false;
@@ -876,11 +869,10 @@ async function constructWebHost(options = {}) {
     openCodeEpoch += 1;
   };
 
+  // Only the configured host decides anything; the parsed port and hostname
+  // feed nothing (the native runtime picks its own port).
   const {
-    configuredOpenCodePort: ENV_CONFIGURED_OPENCODE_PORT,
     configuredOpenCodeHost: ENV_CONFIGURED_OPENCODE_HOST,
-    effectivePort: ENV_EFFECTIVE_PORT,
-    configuredOpenCodeHostname: ENV_CONFIGURED_OPENCODE_HOSTNAME,
   } = resolveOpenCodeEnvConfig({
     env: process.env,
     logger: console,
@@ -907,15 +899,6 @@ async function constructWebHost(options = {}) {
     const argv1 = typeof process.argv?.[1] === 'string' ? process.argv[1] : '';
     return /openchamber-server/i.test(argv0) || /openchamber-server/i.test(argv1);
   })();
-  const ENV_CONFIGURED_OPENCODE_WSL_DISTRO =
-    typeof process.env.OPENCODE_WSL_DISTRO === 'string' && process.env.OPENCODE_WSL_DISTRO.trim().length > 0
-      ? process.env.OPENCODE_WSL_DISTRO.trim()
-      : (
-        typeof process.env.DEVRYAN_OPENCODE_WSL_DISTRO === 'string' &&
-        process.env.DEVRYAN_OPENCODE_WSL_DISTRO.trim().length > 0
-          ? process.env.DEVRYAN_OPENCODE_WSL_DISTRO.trim()
-          : null
-      );
 
   const openCodeAuthStateRuntime = createOpenCodeAuthStateRuntime({
     crypto,
@@ -934,7 +917,6 @@ async function constructWebHost(options = {}) {
 
   const getOpenCodeAuthHeaders = (...args) => nativeBundle ? nativeRuntime?.getAuthHeaders() ?? {} : openCodeAuthStateRuntime.getOpenCodeAuthHeaders(...args);
   const isOpenCodeConnectionSecure = (...args) => openCodeAuthStateRuntime.isOpenCodeConnectionSecure(...args);
-  const ensureLocalOpenCodeServerPassword = (...args) => openCodeAuthStateRuntime.ensureLocalOpenCodeServerPassword(...args);
 
   const openCodeNetworkState = {};
   Object.defineProperties(openCodeNetworkState, {
@@ -955,7 +937,6 @@ async function constructWebHost(options = {}) {
     getOpenCodeAuthHeaders,
   });
 
-  const waitForReady = (...args) => openCodeNetworkRuntime.waitForReady(...args);
   const normalizeApiPrefix = (...args) => openCodeNetworkRuntime.normalizeApiPrefix(...args);
   const setDetectedOpenCodeApiPrefix = (...args) => openCodeNetworkRuntime.setDetectedOpenCodeApiPrefix(...args);
   const buildOpenCodeUrl = (...args) => openCodeNetworkRuntime.buildOpenCodeUrl(...args);
@@ -1080,36 +1061,16 @@ async function constructWebHost(options = {}) {
   }
 
   let cachedLoginShellEnvSnapshot;
-  let resolvedOpencodeBinary = null;
-  let resolvedOpencodeBinarySource = null;
-  let resolvedNodeBinary = null;
-  let resolvedBunBinary = null;
   let resolvedGitBinary = null;
-  let useWslForOpencode = false;
-  let resolvedWslBinary = null;
-  let resolvedWslOpencodePath = null;
-  let resolvedWslDistro = null;
 
   const openCodeEnvState = {};
   Object.defineProperties(openCodeEnvState, {
     cachedLoginShellEnvSnapshot: { get: () => cachedLoginShellEnvSnapshot, set: (value) => { cachedLoginShellEnvSnapshot = value; } },
-    resolvedOpencodeBinary: { get: () => resolvedOpencodeBinary, set: (value) => { resolvedOpencodeBinary = value; } },
-    resolvedOpencodeBinarySource: { get: () => resolvedOpencodeBinarySource, set: (value) => { resolvedOpencodeBinarySource = value; } },
-    resolvedNodeBinary: { get: () => resolvedNodeBinary, set: (value) => { resolvedNodeBinary = value; } },
-    resolvedBunBinary: { get: () => resolvedBunBinary, set: (value) => { resolvedBunBinary = value; } },
     resolvedGitBinary: { get: () => resolvedGitBinary, set: (value) => { resolvedGitBinary = value; } },
-    useWslForOpencode: { get: () => useWslForOpencode, set: (value) => { useWslForOpencode = value; } },
-    resolvedWslBinary: { get: () => resolvedWslBinary, set: (value) => { resolvedWslBinary = value; } },
-    resolvedWslOpencodePath: { get: () => resolvedWslOpencodePath, set: (value) => { resolvedWslOpencodePath = value; } },
-    resolvedWslDistro: { get: () => resolvedWslDistro, set: (value) => { resolvedWslDistro = value; } },
   });
 
   const openCodeEnvRuntime = createOpenCodeEnvRuntime({
-    homeDirectory: getRuntimeHome(),
     state: openCodeEnvState,
-    normalizeDirectoryPath,
-    readSettingsFromDiskMigrated,
-    ENV_CONFIGURED_OPENCODE_WSL_DISTRO,
   });
 
   const applyLoginShellEnvSnapshot = (...args) => openCodeEnvRuntime.applyLoginShellEnvSnapshot(...args);
@@ -1296,7 +1257,6 @@ async function constructWebHost(options = {}) {
   const setOpenCodePort = (...args) => serverUtilsRuntime.setOpenCodePort(...args);
   const waitForOpenCodePort = (...args) => serverUtilsRuntime.waitForOpenCodePort(...args);
   const buildAugmentedPath = (...args) => serverUtilsRuntime.buildAugmentedPath(...args);
-  const buildManagedOpenCodePath = (...args) => serverUtilsRuntime.buildManagedOpenCodePath(...args);
   const parseSseDataPayload = (...args) => serverUtilsRuntime.parseSseDataPayload(...args);
   const staticRoutesRuntime = createStaticRoutesRuntime({
     openCodeClient,
@@ -1306,8 +1266,6 @@ async function constructWebHost(options = {}) {
     __dirname,
     express,
     resolveProjectDirectory,
-    buildOpenCodeUrl,
-    getOpenCodeAuthHeaders,
     readSettingsFromDiskMigrated,
     normalizePwaAppName,
     normalizePwaOrientation,
@@ -1409,10 +1367,6 @@ async function constructWebHost(options = {}) {
     isShuttingDown: { get: () => isShuttingDown, set: (value) => { isShuttingDown = value; } },
     healthCheckInterval: { get: () => healthCheckInterval, set: (value) => { healthCheckInterval = value; } },
     expressApp: { get: () => expressApp, set: (value) => { expressApp = value; } },
-    useWslForOpencode: { get: () => useWslForOpencode, set: (value) => { useWslForOpencode = value; } },
-    resolvedWslBinary: { get: () => resolvedWslBinary, set: (value) => { resolvedWslBinary = value; } },
-    resolvedWslOpencodePath: { get: () => resolvedWslOpencodePath, set: (value) => { resolvedWslOpencodePath = value; } },
-    resolvedWslDistro: { get: () => resolvedWslDistro, set: (value) => { resolvedWslDistro = value; } },
   });
 
   const openAiOAuthCoordinator = createOpenAiOAuthCoordinator({
@@ -1451,29 +1405,19 @@ async function constructWebHost(options = {}) {
   });
 
   const openCodeLifecycleRuntime = createOpenCodeLifecycleRuntime({
-    getManagedOAuthEnvironment: () => openAiOAuthBridge.environment(),
     state: openCodeLifecycleState,
     env: {
-      ENV_CONFIGURED_OPENCODE_PORT,
       ENV_CONFIGURED_OPENCODE_HOST,
-      ENV_EFFECTIVE_PORT,
-      ENV_CONFIGURED_OPENCODE_HOSTNAME,
       ENV_SKIP_OPENCODE_START,
     },
     syncToHmrState,
     syncFromHmrState,
     getOpenCodeAuthHeaders,
     buildOpenCodeUrl,
-    waitForReady,
-    normalizeApiPrefix,
-    ensureLocalOpenCodeServerPassword,
     setOpenCodePort,
     setDetectedOpenCodeApiPrefix,
     setupProxy: (...args) => setupProxy(...args),
     ensureOpenCodeApiPrefix,
-    buildAugmentedPath,
-    buildManagedOpenCodePath,
-    getManagedOpenCodeShellEnvSnapshot: getLoginShellEnvSnapshot,
     getNativeRuntime: () => nativeRuntime,
     getRuntimeBundle: () => selectedRuntimeBundle ? { descriptor: selectedRuntimeBundle.descriptor, version: nativeBundle.artifacts.manifest.opencodeVersion, verify: verifySelectedRuntimeBundle } : null,
     getActiveSessionCount,
@@ -1491,18 +1435,6 @@ async function constructWebHost(options = {}) {
     sanitizeProjects,
     sanitizeHiddenSkills,
     discoverSkills,
-    getManagedOrchestrationEnvironment: async () => {
-      if (!managedOrchestrationRuntime) {
-        throw new Error('Managed orchestration runtime was not prepared before OpenCode startup');
-      }
-      return { ...await managedOrchestrationRuntime.prepareBridge(),
-        ...capturedExecutionEnvironment };
-    },
-    getManagedBrowserEnvironment: async () => (
-      typeof managedBrowserEnvironmentProvider === 'function'
-        ? await managedBrowserEnvironmentProvider()
-        : {}
-    ),
     pauseManagedBrowserLeases: async (reason) => (
       browserLeaseRuntime && typeof browserLeaseRuntime.pauseForReset === 'function'
         ? await browserLeaseRuntime.pauseForReset(reason)
@@ -1527,14 +1459,6 @@ async function constructWebHost(options = {}) {
       sessionRuntime.resetAllSessionActivityToIdle();
       if (!bundleWork.isHeld()) void projectPrewarmRuntime?.run('opencode-restart');
     },
-    onManagedProcessExit: ({ pid, code, signal, uptimeMs, expected, stderrTail }) => {
-      harnessRuntime.record({ type: 'lifecycle', event: 'opencode_process_exit',
-        payload: { pid, code, signal, uptimeMs, expected, stderrTail } });
-      if (!expected) {
-        console.error(`[OpenCode] Managed server exited unexpectedly (pid ${pid}, ${signal ? `signal ${signal}` : `code ${code}`}, uptime ${uptimeMs}ms)`,
-          harnessRuntime.sanitizer?.sanitizeText?.(stderrTail) ?? '');
-      }
-    },
     onStartupStatus: (text) => onOpenCodeStartupStatus?.(text),
     assertExecutionReady: executionReadiness.assertReady,
   });
@@ -1550,7 +1474,6 @@ async function constructWebHost(options = {}) {
     if(!nativeRuntime?.isReady()||!nativeRuntime.getConfigurationSnapshot()?.locations.some(location=>location.directory===directory))throw Object.assign(new Error('native_runtime_not_ready'),{code:'native_runtime_not_ready',statusCode:503});
   };
   const waitForOpenCodeReady = (...args) => openCodeLifecycleRuntime.waitForOpenCodeReady(...args);
-  const waitForAgentPresence = (...args) => openCodeLifecycleRuntime.waitForAgentPresence(...args);
   const commandDeadlineRuntime = createWebCommandDeadlineRuntime({
     openCodeClient,
     store: harnessRuntime.commandDeadlineStore,
@@ -1576,7 +1499,6 @@ async function constructWebHost(options = {}) {
   });
   harnessRuntime.setCommandDeadlineRuntime(commandDeadlineRuntime);
   const primaryRecoveryRuntime = createWebPrimaryRecoveryRuntime({
-    ...privatePersistence,
     openCodeClient,
     ...(nativeBundle?{isNativeFallbackError:error=>nativeBundle.reviewedConfiguration?.isReviewedSlimFailoverError(error)===true,
       dispatchNativeRecovery:(record,prompt)=>nativeRuntime.dispatchNativeRecovery(record,prompt)}:{}),
@@ -1628,15 +1550,14 @@ async function constructWebHost(options = {}) {
   const harnessFingerprintReader = createHarnessRunFingerprintReader({
     openCodeClient,
     getDuplicateProviderRoute: createDuplicateProviderRouteResolver({ openAiUsesOAuth: () => openAiOAuthCoordinator.usesOAuth() }),
-    getRuntimeBinary: () => useWslForOpencode || executionReadiness.state === 'required_unavailable' ? null : capturedExecutions
-      ? capturedExecutionEnvironment.DEVRYAN_OPENCODE_ARTIFACT : resolvedOpencodeBinary,
+    getRuntimeBinary: () => executionReadiness.state === 'required_unavailable' ? null : capturedExecutions
+      ? capturedExecutionEnvironment.DEVRYAN_OPENCODE_ARTIFACT : null,
     isManaged: () => !(isExternalOpenCode || ENV_SKIP_OPENCODE_START || ENV_CONFIGURED_OPENCODE_HOST),
     buildOpenCodeUrl, getOpenCodeAuthHeaders, fetchImpl: fetch,
     getAgentSource: (agent, directory) => getAgentSources(agent, directory).md,
     recordDiagnostic: (entry) => harnessRuntime.record(entry),
   });
   const harnessTaskContext = createHarnessTaskContextHost({
-    ...privatePersistence,
     openCodeClient,
     dataDirectory: DEVRYAN_DATA_DIR, buildOpenCodeUrl, getOpenCodeAuthHeaders,
     readPrimaryRecord: (sessionID) => primaryRecoveryRuntime.readRecord(sessionID),
@@ -1657,8 +1578,16 @@ async function constructWebHost(options = {}) {
     publishEvent: emitSyntheticOpenCodeEvent,
   });
   harnessRuntime.setTaskContextRuntime(harnessTaskContext);
+  // One devryan-ledger child serves this construction's session mutation
+  // runtime and session change runtime (shared fate, decision OD-1). The
+  // owner is given the ledger's storage, so whichever host calls first starts
+  // the child. It belongs to this construction, not to the process: a later
+  // construction in the same process (a web host restart) gets its own, and
+  // graceful shutdown closes this one (`closeSessionLedger`), so the two
+  // children never overlap and this one's pending captures end interrupted.
+  const ledgerOwner = createNativeLedgerOwnerFor(path.join(DEVRYAN_DATA_DIR, 'harness', 'session-mutations'));
   const sessionChangeHost = createSessionChangeHost({
-    ...privatePersistence,
+    ledgerOwner,
     openCodeClient,
     previewOwned: input => sessionExecutionHost.runtime.previewFileRestore(input),
     restoreOwned: input => sessionExecutionHost.coordinator.restoreFiles(input),
@@ -1671,15 +1600,13 @@ async function constructWebHost(options = {}) {
       }
     },
     publishEvent: emitSyntheticOpenCodeEvent,
-    buildOpenCodeUrl: (pathname) => buildOpenCodeUrl(pathname, ''),
-    getOpenCodeAuthHeaders,
     reconcileExecutionReceipts: (input) => cursorSdkRuntime.reconcileSessionChanges(input),
     executionOutcomes: (input) => sessionExecutionHost.runtime.executionOutcomes(input),
     activeExecutionCalls: (input) => sessionExecutionHost.activeExecutionCalls(input),
   });
   harnessRuntime.setSessionChangeHost(sessionChangeHost);
   const sessionExecutionHost = createSessionExecutionHost({
-    ...privatePersistence, assertExecutionReady: executionReadiness.assertReady, dataDirectory: DEVRYAN_DATA_DIR, activityGate: sessionActivityGate,
+    assertExecutionReady: executionReadiness.assertReady, dataDirectory: DEVRYAN_DATA_DIR, activityGate: sessionActivityGate, ledgerOwner,
     openCodeClient, onShellJobBound: (input) => registerCommandDeadline(input),
     getLauncher: () => nativeBundle?.artifacts.launcher ?? executionArtifacts().launcher, buildOpenCodeUrl, getOpenCodeAuthHeaders,
     ...(nativeBundle ? { nativeExecution: {
@@ -1735,9 +1662,10 @@ async function constructWebHost(options = {}) {
     } } : {}),
     recordReceipt: (input) => sessionChangeHost.recordReceipt(input),
     recordReceipts: (inputs) => sessionChangeHost.recordReceipts(inputs),
-    // Uncaptured change evidence lets Revert adopt conversations that ran while
-    // the companion was unavailable (compare-and-swap, never overwriting).
-    legacyChanges: { history: (input) => sessionChangeHost.legacyHistory(input), blob: (input) => sessionChangeHost.legacyBlob(input) },
+    // Revert of a conversation the ledger never captured is refused
+    // (mutation_history_unavailable), and recovery stops at an unfinished
+    // adoption record a v1 release left (session-revert-coordinator.js).
+    legacyConversations: true,
     stopCursor: (input) => cursorSdkRuntime.abortAndWait(input.sessionID),
     // QA baselines set this to 0 so every dispatch's phase summary is journaled.
     admissionSummaryMinMs: /^\d{1,6}$/.test(process.env.DEVRYAN_EXECUTION_SUMMARY_MIN_MS ?? '')
@@ -1759,7 +1687,7 @@ async function constructWebHost(options = {}) {
     throw new Error('Selected runtime bundles require their owned controller');
   }
   if (nativeBundle) {
-    nativeRuntime = createNativeRuntimeOwner({ privatePersistence, bundle: nativeBundle, openCodeClient, admission: openCodeAdmission,
+    nativeRuntime = createNativeRuntimeOwner({ bundle: nativeBundle, openCodeClient, admission: openCodeAdmission,
       childAttempt: childAttemptFor,
       onPresentationProgress: input => sessionRuntime.updateSessionPresentation(input),
       onPresentationOwnerRetired: ownerID => sessionRuntime.clearSessionPresentationOwner(ownerID),
@@ -1767,7 +1695,11 @@ async function constructWebHost(options = {}) {
       clientDependencies: openCodeClientDeps,
       getManagedBrowserEnvironment: async () => managedBrowserEnvironmentProvider?.(),
       getBrowserLeaseRuntime: () => browserLeaseRuntime,
-      getWebBaseURL: () => { const address=server?.address();if(!address||typeof address==='string')throw new Error('native_interview_web_owner_required');return `http://127.0.0.1:${address.port}`; },
+      getWebBaseURL: () => {
+        if (!edgeOptions) throw new Error('native_interview_web_owner_required');
+        const host = ['0.0.0.0', '::', '127.0.0.1'].includes(edgeOptions.publicHost) ? '127.0.0.1' : edgeOptions.publicHost.includes(':') ? `[${edgeOptions.publicHost}]` : edgeOptions.publicHost;
+        return `http://${host}:${edgeOptions.publicPort}`;
+      },
       emitIntegrationEvent: event => broadcastGlobalUiEvent({type:'devryan:integration',properties:{...event,eventID:crypto.randomUUID()}},{directory:event.directory}),
       cursorRuntime:cursorSdkRuntime,
       executionHost: sessionExecutionHost, primaryRuntime: primaryRecoveryRuntime, taskContext: harnessTaskContext,
@@ -1931,8 +1863,6 @@ async function constructWebHost(options = {}) {
     });
   });
 
-  const fetchAgentsSnapshot = (...args) => serverUtilsRuntime.fetchAgentsSnapshot(...args);
-  const fetchProvidersSnapshot = (...args) => serverUtilsRuntime.fetchProvidersSnapshot(...args);
   const setupProxy = (...args) => serverUtilsRuntime.setupProxy(...args);
   const gracefulShutdownRuntime = createGracefulShutdownRuntime({
     process,
@@ -1960,11 +1890,11 @@ async function constructWebHost(options = {}) {
     getBrowserLeaseRuntime: () => browserLeaseRuntime,
     getCursorSdkRuntime: () => cursorSdkRuntime,
     getSessionExecutionHost: () => sessionExecutionHost,
+    closeSessionLedger: () => ledgerOwner.close(),
     closeNativeRuntime: nativeBundle ? () => nativeRuntime.close() : undefined,
     closeFeatureRoutes: () => featureRoutesRuntime.close(),
     getSessionTitleRuntime: () => standardSessionTitleRuntime,
     shouldSkipOpenCodeStop: () => ENV_SKIP_OPENCODE_START || isExternalOpenCode,
-    getOpenCodePort: () => openCodePort,
     getOpenCodeProcess: () => openCodeProcess,
     setOpenCodeProcess: (value) => {
       openCodeProcess = value;
@@ -1992,7 +1922,7 @@ async function constructWebHost(options = {}) {
     const requestHostRestart = typeof options.onRestartHost === 'function' ? options.onRestartHost
       : process.env.DEVRYAN_SUPERVISED_RESTART === '1'
         ? async () => { await gracefulShutdown({ exitProcess: false }); process.exit(1); } : undefined;
-    const runtimeBundleLifecycle = createRuntimeBundleLifecycle({ privatePersistence, binding: selectedRuntimeBundle,
+    const runtimeBundleLifecycle = createRuntimeBundleLifecycle({ binding: selectedRuntimeBundle,
       retainCheckpoint: options.retainRuntimeBundleCheckpoint,
       // Rollback waits until no session, scheduled task or managed launch is active.
       waitForIdle: async () => {
@@ -2095,12 +2025,13 @@ async function constructWebHost(options = {}) {
       ? options.getManagedBrowserEnvironment
       : null;
     const harnessInitialization = harnessRuntime.initialize();
-    const port = Number.isFinite(options.port) && options.port >= 0 ? Math.trunc(options.port) : DEFAULT_PORT;
-    const host = typeof options.host === 'string' && options.host.length > 0 ? options.host : undefined;
-    const effectiveBindHost = host
-      || (typeof process.env.DEVRYAN_HOST === 'string' && process.env.DEVRYAN_HOST.trim().length > 0
-        ? process.env.DEVRYAN_HOST.trim()
-        : '127.0.0.1');
+    // The server listens only behind its own edge (lib/edge/held.js resolves the public host
+    // and port and starts it), never on TCP; the exposure policy reads the host the edge listens on.
+    edgeOptions = validateEdgeOptions(options.edge);
+    if (!edgeOptions) throw Object.assign(new Error('edge_required'), { code: 'edge_required' });
+    const port = edgeOptions.publicPort;
+    const host = edgeOptions.listenHost;
+    const effectiveBindHost = host;
     const configuredUiPassword = typeof options.uiPassword === 'string'
       ? options.uiPassword
       : (typeof process.env.DEVRYAN_UI_PASSWORD === 'string' ? process.env.DEVRYAN_UI_PASSWORD : null);
@@ -2181,7 +2112,7 @@ async function constructWebHost(options = {}) {
       threshold: 1024,
     }));
     expressApp = app;
-    server = http.createServer(app);
+    server = createEdgeServer(app, { key: edgeOptions.key, onRefused: reportEdgeRefusal({ record: (entry) => harnessRuntime.record(entry) }) });
 
     reportStartupPhase('identity', 'Loading local access policy…');
     const multiUserRuntimePromise = createMultiUserRuntime({
@@ -2321,11 +2252,11 @@ async function constructWebHost(options = {}) {
           opencodeLaunchArgs: [],
           opencodeLaunchWrapperType: null,
           opencodeViaWsl: false,
-          opencodeWslBinary: resolvedWslBinary || null,
-          opencodeWslPath: resolvedWslOpencodePath || null,
-          opencodeWslDistro: resolvedWslDistro || null,
-          nodeBinaryResolved: resolvedNodeBinary || null,
-          bunBinaryResolved: resolvedBunBinary || null,
+          opencodeWslBinary: null,
+          opencodeWslPath: null,
+          opencodeWslDistro: null,
+          nodeBinaryResolved: null,
+          bunBinaryResolved: null,
           desktopNotifyEnabled: ENV_DESKTOP_NOTIFY,
           planModeExperimentalEnabled: PLAN_MODE_EXPERIMENT_ENABLED,
           multiUserControlPlane: multiUserRuntime.getControlPlaneStatus?.() ?? {
@@ -2340,7 +2271,6 @@ async function constructWebHost(options = {}) {
       tunnelAuthController,
       readSettingsFromDiskMigrated,
       normalizeTunnelSessionTtlMs,
-      getRuntimeReady: () => Boolean(openCodePort && isOpenCodeReady && !isRestartingOpenCode),
       resolveZenModel,
       sayTTSCapability,
       ensurePushInitialized,
@@ -2371,22 +2301,6 @@ async function constructWebHost(options = {}) {
       registerPrivateCapabilityRoutes: (privateApp) => {
         browserCdpDiscoveryRuntime.attach(privateApp);
         browserLeaseRuntime.attach(privateApp);
-        if (options.runtimeServiceController) {
-          registerRuntimeServiceRoutes(privateApp, {
-            controller: options.runtimeServiceController,
-            onLocalOwnerBootstrap: async (res) => {
-              if (!multiUserRuntime.connection.enabled) {
-                await multiUserRuntime.connection.bootstrapLocalOwner();
-                multiUserRuntime.connection.setOwnerCookie(res, await multiUserRuntime.connection.issueLocalOwnerSession());
-              }
-            },
-            server,
-            onDesktopHostLease: options.onDesktopHostLease,
-            onDesktopHostRelease: options.onDesktopHostRelease,
-            onDisableRuntimeService: options.onDisableRuntimeService,
-            onPrepareRuntimeServiceUpdate: options.onPrepareRuntimeServiceUpdate,
-          });
-        }
         registerSupabaseConnectionRoutes(privateApp, {
           runtime: multiUserRuntime,
           preserveLocalContext: async (principal) => {
@@ -2498,8 +2412,6 @@ async function constructWebHost(options = {}) {
       return execution;
     };
     managedOrchestrationRuntime = createWebManagedOrchestrationRuntime({
-      windowsLedgerOwner: privatePersistence.windowsLedgerOwner,
-      windowsLauncher: privatePersistence.windowsLauncher,
       openCodeClient,
       onRequiredCheckReceipt: ({ task, receipt }) => {
         harnessRuntime.record({ type: 'lifecycle', event: 'required_check_observed', sessionID: task.rootSessionId,
@@ -2818,8 +2730,6 @@ async function constructWebHost(options = {}) {
         openCodeWorkingDirectory = directory;
         syncToHmrState();
       },
-      restartOpenCode,
-      waitForOpenCodeReady,
       isExternalOpenCode: () => isExternalOpenCode || ENV_SKIP_OPENCODE_START,
       getPackagedAgentPrompts: () => openCodeLifecycleRuntime.getPackagedAgentPrompts(),
       restorePackagedAgentPrompt: (input) => openCodeLifecycleRuntime.restorePackagedAgentPrompt(input),
@@ -2829,10 +2739,7 @@ async function constructWebHost(options = {}) {
       getDevRyanEventClients: () => uiDevRyanEventClients,
       writeSseEvent,
       emitSyntheticOpenCodeEvent,
-      broadcastGlobalUiEvent,
-      resolveZenModel,
       xaiToolCatalogRuntime,
-      resolveZenModelNonBlocking,
       generateHelperText: request => nativeRuntime.generateHelperText(request),
       resolveHelperSelection: request => nativeRuntime.resolveHelperSelection(request),
       cursorTextRuntime: cursorSdkRuntime,
@@ -2949,6 +2856,7 @@ async function constructWebHost(options = {}) {
       TUNNEL_MODE_MANAGED_REMOTE,
       host,
       port,
+      edge: edgeOptions,
       startupTunnelRequest,
       onTunnelReady,
       tunnelRuntimeContext,
@@ -3028,6 +2936,11 @@ async function constructWebHost(options = {}) {
       isOpenCodeStartupDeferred: () => !deferredOpenCodeStartupComplete,
       isReady: () => isOpenCodeReady,
       restartOpenCode: () => restartOpenCode(),
+      // The server's held edge (lib/edge/held.js) exited on its own: journaled before the server stops.
+      recordEdgeExited: (detail = {}) => {
+        harnessRuntime.record({ type: 'lifecycle', event: 'edge_exited', sessionID: null,
+          payload: { code: Number.isInteger(detail.code) ? detail.code : null, signal: typeof detail.signal === 'string' ? detail.signal : null } });
+      },
       stop: (shutdownOptions = {}) => {
         return gracefulShutdown({ exitProcess: shutdownOptions.exitProcess ?? false });
       }

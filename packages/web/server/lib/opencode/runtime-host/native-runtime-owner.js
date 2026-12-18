@@ -7,7 +7,6 @@ import {hasNativeManagedSubagentJobs} from './native-managed-job-contract.js';
 import {nativeManagedJobInput} from './native-managed-job-input.js';
 import { startStartupTiming, timeStartupPhase } from '../startup-timing.js';
 import { artifactDiagnostic } from '@devryan/shared-runtime/startup-diagnostics.js';
-import {captureNativeSetupCredentialSeed} from './native-setup-credential-ack.js';
 import {nativeBundleFileOperations} from './native-bundle-file-operations.js';
 import {createNativeHelperOwner} from './native-helper-owner.js';
 import fs from 'node:fs/promises';
@@ -106,9 +105,9 @@ export const collectionContinuationDiagnostic = (input, locations) => {
 };
 
 /** Every launch rechecks the frozen selection and the complete bundle. */
-export function createRuntimeBundleVerifier(binding, privatePersistence={}) {
+export function createRuntimeBundleVerifier(binding) {
   const store = createRuntimeBundleStore({ controlRoot: binding.controlRoot,
-    allowRecoveredInputStartup:true, ...privatePersistence,
+    allowRecoveredInputStartup:true,
     withQuiescedSource: async () => { throw fail('runtime_bundle_checkpoint_required'); },
     runMigration: async () => { throw fail('runtime_bundle_migration_not_requested'); } });
   return async () => {
@@ -209,7 +208,7 @@ export function createNativeRuntimeOwner(options) {
       || hash(await fs.readFile(descriptor.preparedManifestPath)) !== selectedPreparedManifestSha256) throw fail('native_clone_evidence_invalid');
   };
   const cursorRecovery=createNativeCursorRecovery({directory:path.join(descriptor.launch.webDataDirectory,'harness','native-cursor'),
-    ownerID:descriptor.bundleID,sourceOwnerID:descriptor.sourceBundleID,runtime:executionHost.runtime,...options.privatePersistence});
+    ownerID:descriptor.bundleID,sourceOwnerID:descriptor.sourceBundleID,runtime:executionHost.runtime});
   let child, starting, primaryStep,streamContinuation, stopping = false, stopped = false, phase = 'closed', checkpointHeld = false;
   let recoveredInputs;
   let settledController;
@@ -653,7 +652,7 @@ export function createNativeRuntimeOwner(options) {
             const [session,source,parent]=await Promise.all([input.sessionID,input.sourceSessionID,input.parentID].map(id=>openCodeClient.sessions.get(id,{directory:input.directory})));
             return authorization.authorizeRelatedSessionRead({session,source,parent});
           },
-          parseAttachment:createNativeDocumentParser({launcher:artifacts.launcher,command:artifacts.writer,windowsOwner:options.privatePersistence?.windowsLedgerOwner,
+          parseAttachment:createNativeDocumentParser({launcher:artifacts.launcher,command:artifacts.writer,
             storage:path.join(descriptor.launch.global.state,'document-parser'),deniedReadDirectories:options.supervisedController?.deniedReadDirectories??[]})});
         documents=createNativeDocumentRuntime({admissionOwner:nativeOwner,documentOwner,reviewedConfiguration:bundle.reviewedConfiguration,
           readUserAttachments,locations:configurationSnapshot.locations,origin:{kind:'plugin',...documentOrigin}});
@@ -758,9 +757,8 @@ export function createNativeRuntimeOwner(options) {
         if (!record(model) || model.id !== id || model.variants !== undefined && !record(model.variants)) throw fail('native_cursor_catalog_invalid');
         return { id, variants: Object.keys(model.variants ?? {}) };
       }) } : undefined;
-      const setupCredentialSeed=process.platform==='win32'?await captureNativeSetupCredentialSeed(path.join(globals.config,'native-setup-credentials.json'),options.privatePersistence?.windowsOwner):undefined;
       hostOperations=await loadRegisteredHostOperations({file:path.join(bundle.controlRoot,'host-operations.json'),directories:bundle.locations.map(location=>location.directory)});
-      const boot = { ...(setupCredentialSeed?{setupCredentialSeed:setupCredentialSeed.expected}:{}),protocol: 1, type: 'boot', bundleID: descriptor.bundleID, instanceID, buildId: artifacts.manifest.buildId,
+      const boot = { protocol: 1, type: 'boot', bundleID: descriptor.bundleID, instanceID, buildId: artifacts.manifest.buildId,
         hostOperations:hostOperations.catalog(),
         manifestSha256: artifacts.manifestSha256, databasePath: descriptor.launch.opencodeDatabasePath, globals,
         directory: bundle.locations[0].directory, locations: bundle.locations,
@@ -832,7 +830,6 @@ export function createNativeRuntimeOwner(options) {
       });
       try {
         startupDiagnostic('bound', undefined, child.startupDiagnostics);
-        await setupCredentialSeed?.settle(child.bound.setupCredentialSeed);
         await options.onBound?.(child);
         if (!child.bound.catalog.asserted) {
           const missing = child.bound.catalog.missing;

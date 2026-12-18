@@ -26,14 +26,14 @@ import { fileURLToPath, pathToFileURL } from 'node:url';
 import { createRunRoot, scratchParent } from '../qa/run-root.mjs';
 import { initGitRepository } from '../test-git-template.mjs';
 import { benchmarkIdentity, createReplayFixture } from './mutation-ancestry-replay.mjs';
+import { referenceLib } from '../ledger-native/ledger-reference.mjs';
 
-const repositoryRoot = fileURLToPath(new URL('../../', import.meta.url));
 const HOT = 'AppointmentDetailView.test.tsx', OTHER = 'other.ts';
 const CALL_KINDS = ['admitMs', 'finishDirectMs', 'beginMs', 'finishMs', 'cleanupMs'];
 const GATED_KINDS = ['admitMs', 'finishDirectMs', 'cleanupMs'];
 
 export function parseCompactionLoadArgs(argv) {
-  const options = { runtime: path.join(repositoryRoot, 'packages/harness-runtime/lib'), edits: 70, blocks: 40, seed: 0, baselineCalls: 10,
+  const options = { runtime: null, edits: 70, blocks: 40, seed: 0, baselineCalls: 10,
     label: null, out: null, maxP99Ms: 250, maxLatenessMs: 250, keep: false };
   for (let index = 0; index < argv.length; index += 1) {
     const flag = argv[index];
@@ -63,6 +63,8 @@ export function parseCompactionLoadArgs(argv) {
   for (const [name, bound] of [['--max-p99-ms', options.maxP99Ms], ['--max-lateness-ms', options.maxLatenessMs]]) {
     if (!Number.isFinite(bound) || bound <= 0) throw new Error(`${name} must be a positive number`);
   }
+  // The JavaScript ledger is the frozen reference's (scripts/ledger-native/ledger-reference.mjs) unless --runtime names another lib.
+  options.runtime ??= referenceLib();
   return options;
 }
 

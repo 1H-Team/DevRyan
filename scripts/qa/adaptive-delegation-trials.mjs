@@ -18,7 +18,7 @@ import { fileURLToPath, pathToFileURL } from 'node:url';
 import { comparePairedReports } from '../agent-evals/paired.mjs';
 import { captureFixtureManifest } from '../agent-evals/fixture.mjs';
 import { createQaNativePreparationFactory } from './native-profile-factory.mjs';
-import { createQaNativeLaunchEnvironment, prepareQaNativeBundle, readQaNativeSelectionView } from './native-profile-preparation.mjs';
+import { createQaNativeLaunchEnvironment, prepareQaNativeBundle, readQaNativeSelectionView, withQaNativeSource } from './native-profile-preparation.mjs';
 import { createQaHostLaunchEnvironment } from './launch-environment.mjs';
 import { cloneTree, createRunRoot, keepArtifactsRequested, scratchParent } from './run-root.mjs';
 import { isQaLiveSetupFile, parseQaSavedGraph, prepareLiveSetupMirror, projectQaLiveSetupFile, qaCache, qaHash, readQaPinnedFile } from './live-setup-mirror.mjs';
@@ -291,7 +291,9 @@ async function prepareArmBundle({ preparedInput, mirror, runScope, runtimeRoot, 
   const factory = await createQaNativePreparationFactory({ preparedInput, mirror, bootstrapCredentials: credentialFree, runScope });
   await fs.mkdir(runtimeRoot, { mode: 0o700 });
   const source = await factory.prepareSource({ runtimeRoot, workspace, sourceHome: preparedInput.sourceHome, artifactRoot: preparedInput.artifactRoot });
-  const { binding, store } = await prepareQaNativeBundle({ runtimeRoot, source, runScope });
+  // The source's checkpoint hosts hold devryan-ledger shares. The caller only
+  // verifies the returned store, which takes no checkpoint.
+  const { binding, store } = await withQaNativeSource(source, () => prepareQaNativeBundle({ runtimeRoot, source, runScope }));
   await fs.writeFile(path.join(binding.descriptor.launch.global.home, '.devryan-qa-home'), 'DevRyan isolated native QA\n', { flag: 'wx', mode: 0o600 });
   await fs.writeFile(path.join(runtimeRoot, 'credentials.env.json'), '{}\n', { flag: 'wx', mode: 0o600 });
   const env = createQaNativeLaunchEnvironment({ binding, runtimeRoot });

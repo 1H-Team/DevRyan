@@ -85,6 +85,7 @@ export function planFullTests(root = repositoryRoot, { scriptEnvironment, suites
 
 export async function runFullTests(root = repositoryRoot, { concurrency = testConcurrency(), suites } = {}) {
   const { env, cleanup } = prepareScriptTestEnvironment(root);
+  let status = 1;
   try {
     // Loaded lazily: test-ci-lanes imports this module.
     const { localTestUnits } = await import('./test-ci-lanes.mjs');
@@ -92,10 +93,11 @@ export async function runFullTests(root = repositoryRoot, { concurrency = testCo
     const outcome = await runTestUnits(units, { concurrency, label: 'test:full', cwd: root, cleanup });
     summarizeTestUnits(outcome, { label: 'test:full', limit: 20 });
     recordTestTimings(outcome, units, { label: 'test:full' });
-    return outcome.passed ? 0 : 1;
+    status = outcome.passed ? 0 : 1;
   } finally {
-    cleanup();
+    if (cleanup().length > 0) status = 1;
   }
+  return status;
 }
 
 if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) {
@@ -104,5 +106,7 @@ if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) 
     if (!arg.startsWith('--suite=')) throw new Error(`Unknown argument: ${arg} (use --suite=<key,...>)`);
     return arg.slice('--suite='.length).split(',').filter(Boolean);
   }).flat();
-  process.exitCode = await runFullTests(repositoryRoot, { suites: suites.length ? suites : undefined });
+  // No top-level await: runFullTests loads test-ci-lanes.mjs, which imports this
+  // module, and that import cannot settle while this module is still evaluating.
+  runFullTests(repositoryRoot, { suites: suites.length ? suites : undefined }).then((code) => { process.exitCode = code; });
 }

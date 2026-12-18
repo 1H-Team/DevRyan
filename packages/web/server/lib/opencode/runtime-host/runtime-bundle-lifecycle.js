@@ -30,7 +30,7 @@ export function createRuntimeBundleLifecycle({ binding, getController, closeAdmi
   stopProducers, drainStores, executionHost, afterExit, beforeControllerStop, requestRecomposition,
   artifactDirectory = executionArtifacts().directory, verifyArtifacts = verifyNativeRuntimeArtifacts,
   credentialProcess = runNativeBundleCredentialProcess, storeFactory = createRuntimeBundleStore,
-  retainArtifacts = retainNativeArtifacts, verifyCompatibility = verifyNativeCloneCompatibility, retainCheckpoint, privatePersistence={}, neverStarted = false,
+  retainArtifacts = retainNativeArtifacts, verifyCompatibility = verifyNativeCloneCompatibility, retainCheckpoint, neverStarted = false,
   waitForIdle }) {
   if (retainCheckpoint !== undefined && typeof retainCheckpoint !== 'function') throw fail('bundle_checkpoint_grant_invalid');
   // Permanent for this process: the application admission gate never reopens
@@ -67,7 +67,7 @@ export function createRuntimeBundleLifecycle({ binding, getController, closeAdmi
     return { source: left, proof: { status: 'compatible', binding: { protocol: cloneContract, sourceBundleID: source.bundleID,
       sourceManifestSha256: source.launch.artifactManifestSha256, targetManifestSha256: artifacts.artifactManifestSha256 } } };
   };
-  const store = storeFactory({ ...privatePersistence, controlRoot: binding.controlRoot, allowRecoveredInputStartup: true,
+  const store = storeFactory({ controlRoot: binding.controlRoot, allowRecoveredInputStartup: true,
     withQuiescedSource: withCheckpoint,
     runMigration: async () => { throw fail('bundle_migration_generation_invalid'); },
     verifyArtifacts: async ({ launch,purpose }) => verifyLaunch(launch,purpose),
@@ -146,7 +146,7 @@ export function createRuntimeBundleLifecycle({ binding, getController, closeAdmi
     return transition;
   };
   const applyCandidate = async (input, current, candidate) => {
-      const retained = await timeStartupPhase('bundle_artifact_retention', () => retainArtifacts({ ...privatePersistence, controlRoot: binding.controlRoot, ...candidate, verifyArtifacts }));
+      const retained = await timeStartupPhase('bundle_artifact_retention', () => retainArtifacts({ controlRoot: binding.controlRoot, ...candidate, verifyArtifacts }));
       const inputRoot = path.join(binding.controlRoot, 'upgrade-inputs', retained.manifestSha256);
       await fs.mkdir(inputRoot, { recursive: true, mode: 0o700 });
       if (await fs.realpath(inputRoot) !== inputRoot) throw fail('bundle_path_invalid');
@@ -161,7 +161,7 @@ export function createRuntimeBundleLifecycle({ binding, getController, closeAdmi
       const sameCore = original.manifest.opencodeVersion === retained.manifest.opencodeVersion
         && original.manifest.inputs.coreDigest === retained.manifest.inputs.coreDigest;
       // An unchanged core keeps its data in place; only the launch artifacts change.
-      if (sameCore && !privatePersistence.windowsOwner) {
+      if (sameCore) {
         const selection = await timeStartupPhase('bundle_artifact_rebind', () => store.rebindArtifacts({ bundleID: current.descriptor.bundleID,
           expectedRevision: input.expectedRevision, launchArtifacts }));
         return { selection, mode: 'rebind' };

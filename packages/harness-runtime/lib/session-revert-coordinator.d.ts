@@ -1,4 +1,3 @@
-import type {WindowsPrivateFileOwner} from './windows-private-files.js';
 import type { MutationFile, MutationTarget, SessionMutationRuntime } from './session-mutations.js';
 
 export interface MutationSession {
@@ -31,8 +30,6 @@ export interface SessionRevertCoordinator {
 }
 export function createSessionRevertCoordinator(options: {
   directory: string;
-  windowsOwner?:WindowsPrivateFileOwner;
-  windowsLauncher?:string;
   runtime: SessionMutationRuntime;
   conversation: {
     capabilities(input: { directory: string }): Promise<{ conversationOnlyRevert?: number }>;
@@ -46,12 +43,10 @@ export function createSessionRevertCoordinator(options: {
     children?(input: MutationSessionReference): Promise<Array<{ id: string }>>;
     message?(input: MutationSessionReference & { messageID: string }): Promise<{ info: { id: string; role: string; time: { created: number } } }>;
   };
-  /** Uncaptured change evidence for conversations that ran without the companion. */
-  legacy?: {
-    history(input: { directory: string; sessionIDs: string[]; since: number }): Promise<Array<{ path: string;
-      current: { mode: string; oid: string } | null; previous: { mode: string; oid: string } | null }>>;
-    blob(input: { directory: string; oid: string }): Promise<Uint8Array>;
-  };
+  /** Conversations that ran without the ledger: their Revert is refused with
+   * `mutation_history_unavailable`, and `recover` refuses while an adoption
+   * record a v1 release wrote is unfinished. */
+  legacy?: boolean;
   executions: {
     isConfined(input: { directory: string }): Promise<boolean>;
     cancelAndWait(input: MutationTerminationRequest): Promise<MutationTerminationReceipt>;

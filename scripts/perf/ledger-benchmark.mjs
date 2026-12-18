@@ -45,12 +45,13 @@ import { fileURLToPath, pathToFileURL } from 'node:url';
 import { promisify } from 'node:util';
 import { startOwnedProcess } from '../qa/process.mjs';
 import { createRunRoot, scratchParent } from '../qa/run-root.mjs';
+import { referenceLib } from '../ledger-native/ledger-reference.mjs';
 
 const execute = promisify(execFile);
 const repositoryRoot = fileURLToPath(new URL('../../', import.meta.url));
 
 export function parseLedgerBenchmarkArgs(argv) {
-  const options = { repo: repositoryRoot, runtime: path.join(repositoryRoot, 'packages/harness-runtime/lib'),
+  const options = { repo: repositoryRoot, runtime: null,
     iterations: 3, warmCalls: 3, prewarm: false, out: null, keep: false, profile: false, timeoutMs: 300_000,
     fixtureFiles: null, parallel: 1, restamp: false, seedCalls: 0, sameSession: false, deferredCleanup: false };
   for (let index = 0; index < argv.length; index += 1) {
@@ -91,6 +92,8 @@ export function parseLedgerBenchmarkArgs(argv) {
     if (!Number.isSafeInteger(count) || count < 1 || count > 50) throw new Error(`${name} must be an integer from 1 to 50`);
   }
   if (!Number.isSafeInteger(options.timeoutMs) || options.timeoutMs < 1000 || options.timeoutMs > 900_000) throw new Error('--timeout-ms must be an integer from 1000 to 900000');
+  // The JavaScript ledger is the frozen reference's (scripts/ledger-native/ledger-reference.mjs) unless --runtime names another lib.
+  options.runtime ??= referenceLib();
   return options;
 }
 

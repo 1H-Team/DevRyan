@@ -169,6 +169,9 @@ export function gradeHeldRecovery({ hops, held, selectionUnchanged, selectedRevi
   return { passed: failures.length === 0, failures };
 }
 
+// The in-process start helper; releases before X4b have none and start the entry directly.
+const START_HELPER = 'packages/web/server/lib/edge/start-server.js';
+
 // Runs inside one release's source tree. Importing server/index.js performs
 // that release's own provisioning or cold startup upgrade, exactly as at launch.
 const HOP_CHILD = `
@@ -189,7 +192,9 @@ try {
     const descriptor = JSON.parse(readFileSync(path.join(request.controlRoot, 'bundles', selection.selectedBundleID, 'descriptor.json'), 'utf8'));
     result.selected = { bundleID: selection.selectedBundleID, revision: selection.revision, artifactManifestSha256: descriptor.launch.artifactManifestSha256 };
   }
-  server = await application.startWebUiServer({ host: '127.0.0.1', port: 0, attachSignals: false });
+  // A tree with the start helper (X4b onward) starts through it, so the edge is in front.
+  const start = request.startModule ? (await import(request.startModule)).startServer : application.startWebUiServer;
+  server = await start({ host: '127.0.0.1', port: 0, attachSignals: false });
   if (request.expectHeld) {
     // The recovery composition never becomes ready; inspect it instead of waiting.
     const get = async route => {
@@ -277,6 +282,7 @@ async function runHop({ release, source, artifacts, layout, activity, expectHeld
     GIT_CONFIG_GLOBAL: '/dev/null', GIT_CONFIG_NOSYSTEM: '1', GIT_TERMINAL_PROMPT: '0', GIT_CEILING_DIRECTORIES: layout.root };
   const request = { release, workspace: layout.workspace, controlRoot: layout.controlRoot, resultPath, activity, expectHeld, readyTimeoutMs: timeoutMs - 30000,
     serverModule: pathToFileURL(path.join(source, 'packages/web/server/index.js')).href,
+    startModule: existsSync(path.join(source, START_HELPER)) ? pathToFileURL(path.join(source, START_HELPER)).href : null,
     statusModule: releaseHopAdapter(release).statusModule ? pathToFileURL(path.join(source, 'packages/web/server/lib/opencode/runtime-host/bundle-startup-upgrade-status.js')).href : null };
   const started = performance.now();
   const child = startOwnedProcess(process.execPath, ['--input-type=module', '-e', HOP_CHILD, JSON.stringify(request)], { cwd: layout.workspace, env });

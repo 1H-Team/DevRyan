@@ -124,3 +124,31 @@ describe('describeSessionFailure', () => {
     expect(sessionFailureRetryAt({ code: 'provider_rate_limited', retryAt: -5 }, at)).toBeUndefined();
   });
 });
+
+describe('describeSessionFailure characterization (CT1)', () => {
+  test('a MessageAbortedError is a cancellation', () => {
+    expect(describeSessionFailure({ name: 'MessageAbortedError', message: 'payload_too_large' }).code).toBe('session_cancelled');
+  });
+
+  test('a known execution code is described as a local execution failure', () => {
+    const result = describeSessionFailure({ message: 'payload_too_large' });
+    expect(result.code).toBe('local_execution_failed');
+    expect(result.message).toBe('This request exceeds the execution input limit. Reduce attached context or start a new task. (payload_too_large)');
+  });
+
+  test('the free tier rejection matches whatever its case', () => {
+    expect(describeSessionFailure({ message: 'The Free Tier Can Only Be Used from OpenCode' }).code).toBe('provider_free_limit');
+  });
+
+  test('a timeout named only by the error name is a session timeout', () => {
+    expect(describeSessionFailure({ name: 'TimeoutError', message: 'request ended' }).code).toBe('session_timeout');
+  });
+
+  test('status 403 is an authentication failure', () => {
+    expect(describeSessionFailure({ message: 'forbidden', data: { statusCode: 403 } }).code).toBe('provider_auth_failed');
+  });
+
+  test('a bare 401 without auth wording is no authentication failure', () => {
+    expect(describeSessionFailure({ message: 'HTTP 401 returned' }).code).toBe('session_failed');
+  });
+});

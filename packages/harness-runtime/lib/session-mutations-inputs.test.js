@@ -1,13 +1,14 @@
-import { afterEach, expect, spyOn, test as bunTest } from 'bun:test';
+import { afterEach, expect, test as bunTest } from 'bun:test';
 import { spawnSync } from 'node:child_process';
 import fs from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
 import { git } from './session-changes-git.js';
-import { createSessionMutationRuntime } from './session-mutations.js';
-import { openChangeStore, changeKey } from './session-changes-store.js';
+import { openChangeStore } from './session-changes-store.js';
+import { changeKey, readLedgerStore } from '../test/ledger-store-reader.js';
 import { prepareSessionExecution, removeExecutionSocketDirectory, sessionExecutionProfile } from './session-execution.js';
 import { writableInputDirectories } from './execution-inputs.js';
+import { cleanupRoots as closeLedgers, createLedger } from '../test/session-mutations-fixture.js';
 
 const withoutSpawnLibrary = ({ DYLD_INSERT_LIBRARIES: _spawnLibrary, ...environment }) => environment;
 
@@ -16,14 +17,14 @@ const withoutSpawnLibrary = ({ DYLD_INSERT_LIBRARIES: _spawnLibrary, ...environm
 // macOS ignored output folders are written through to the project.
 const roots = [];
 const test = (name, body) => bunTest(name, body, 120_000);
-afterEach(async () => { await Promise.all(roots.splice(0).map((root) => fs.rm(root, { recursive: true, force: true }))); });
+afterEach(async () => { await closeLedgers(); await Promise.all(roots.splice(0).map((root) => fs.rm(root, { recursive: true, force: true }))); });
 
-async function fixture() {
+async function fixture(_options = {}, { ledger = createLedger } = {}) {
   const root = await fs.mkdtemp(path.join(os.tmpdir(), 'devryan-inputs-')); roots.push(root);
   const directory = path.join(root, 'project'), storage = path.join(root, 'private');
   await fs.mkdir(directory); await git(directory, ['init', '--quiet']);
   const diagnostics = [];
-  const runtime = createSessionMutationRuntime({ directory: storage, onDiagnostic: (record) => diagnostics.push(record) });
+  const runtime = ledger({ directory: storage, onDiagnostic: (record) => diagnostics.push(record) });
   const put = async (name, text) => {
     await fs.mkdir(path.dirname(path.join(directory, name)), { recursive: true });
     await fs.writeFile(path.join(directory, name), text);
@@ -42,7 +43,7 @@ async function fixture() {
   };
   const ledgerPaths = async () => {
     const ledger = path.join(storage, changeKey(await fs.realpath(directory)));
-    const db = await openChangeStore(ledger, path.join(ledger, 'git'));
+    const db = await readLedgerStore(ledger);
     const paths = [];
     for await (const { value } of db.entries('files')) if (value.published && !value.published.deleted) paths.push(value.published.path);
     return paths.sort();
@@ -311,38 +312,6 @@ test('an ignored folder a call creates in its view is published like any output'
   const result = await f.finish(lease);
   expect(result.files).toEqual([{ path: 'coverage/report.txt', status: 'added' }]);
   expect(await f.read('coverage/report.txt')).toBe('covered');
-});
-
-test('a real call never settles for a dirty warm pass that started after its reservation', async () => {
-  const f = await fixture();
-  await f.put('hot', 'original'); await f.put('stable', 'stable');
-  const target = await fs.realpath(path.join(f.directory, 'hot'));
-  const lease = await f.runtime.reserve({ directory: f.directory, sessionID: 's', userMessageID: 'p', messageID: 'p-assistant', callID: 'c' });
-  // Change the file after the warm pass inspected it, at its install re-check,
-  // so the reserved call starts preparing while that dirty advisory pass is
-  // still in flight. Foreground preparation supersedes it and observes anew.
-  const original = fs.lstat.bind(fs); let inspected = false, preparing = null;
-  const changing = spyOn(fs, 'lstat').mockImplementation(async (file, options) => {
-    if (file === target && !preparing) {
-      if (new Error().stack.includes('inspectMutationFile')) inspected = true;
-      else if (inspected) {
-        await fs.writeFile(target, 'changed during warm'); preparing = f.runtime.prepare(lease);
-        void preparing.catch(() => {}); // Drained below, including after a warm/assertion failure.
-      }
-    }
-    return original(file, options);
-  });
-  try {
-    expect(await f.runtime.warm({ directory: f.directory })).toEqual({ skipped: 'foreground' });
-    expect(preparing).not.toBeNull();
-    const ready = await preparing;
-    expect(await fs.readFile(path.join(ready.viewDirectory, 'hot'), 'utf8')).toBe('changed during warm');
-    expect(await fs.readFile(path.join(ready.viewDirectory, 'stable'), 'utf8')).toBe('stable');
-    expect(await f.runtime.warm({ directory: f.directory })).toEqual({ skipped: 'already-built' });
-  } finally {
-    changing.mockRestore();
-    await Promise.allSettled([preparing]);
-  }
 });
 
 test('warm enforces the eligible file budget, the byte budget, and skips without a listing', async () => {

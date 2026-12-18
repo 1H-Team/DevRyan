@@ -1,8 +1,11 @@
-// Worker thread that owns the session mutation ledger for its host process
-// (session-mutation-host.js). Ledger work (reconciliation and view walks,
-// hashing, ledger transactions and their Git processes) then never runs on the
-// host's event loop, which in Electron also serves UI IPC and SSE. One worker
-// owns every lock of the process, so the in-process lock queue stays exact.
+// Worker thread that owns the JavaScript session mutation ledger for its host:
+// the seam protocol devryan-ledger reproduces. Since plan package X2b the
+// product's host (session-mutation-host.js) starts devryan-ledger instead and
+// never this worker; it stays as the reference the native ledger is judged
+// against (the dual-run harness's reference host and replay arms, the stdio
+// process of scripts/ledger-dual-run/ledger-process.mjs, the native
+// differentials) until X2c pins that reference to a commit. One worker owns
+// every lock of its host, so the in-process lock queue stays exact.
 import { AsyncLocalStorage } from 'node:async_hooks';
 import { parentPort, workerData } from 'node:worker_threads';
 import { runInRemoteExecutionContext } from './execution-admission.js';

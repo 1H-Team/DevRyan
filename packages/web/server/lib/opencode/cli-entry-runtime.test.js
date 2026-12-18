@@ -6,6 +6,7 @@ const createDependencies = ({ devMode }) => {
   const calls = {
     exitOnShutdown: [],
     startOptions: [],
+    held: 0,
   };
   const currentFilename = '/repo/server/index.js';
   const process = {
@@ -29,6 +30,11 @@ const createDependencies = ({ devMode }) => {
       startServer: async (options) => {
         calls.startOptions.push(options);
       },
+      // The real helper spawns devryan-edge; the entry must go through it.
+      startHeld: async (start, options) => {
+        calls.held += 1;
+        return start(options);
+      },
     },
   };
 };
@@ -41,6 +47,7 @@ describe('runCliEntryIfMain', () => {
 
     expect(calls.exitOnShutdown).toEqual([true]);
     expect(calls.startOptions).toHaveLength(1);
+    expect(calls.held).toBe(1);
     expect(calls.startOptions[0]).toMatchObject({
       attachSignals: true,
       exitOnShutdown: true,

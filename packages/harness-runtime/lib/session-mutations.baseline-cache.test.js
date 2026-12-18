@@ -8,7 +8,12 @@ import path from 'node:path';
 import { changeKey, openChangeStore } from './session-changes-store.js';
 import { createSessionMutationRuntime, preparedBaselineUsage } from './session-mutations.js';
 import { withExecutionTiming } from './execution-admission.js';
-import { cleanupRoots, fixture, ledgerState, manyFiles, test, withEnv } from '../test/session-mutations-fixture.js';
+import { cleanupRoots, fixture as sharedFixture, ledgerState, manyFiles, test, withEnv } from '../test/session-mutations-fixture.js';
+import { javascriptLedger } from '../test/javascript-ledger.js';
+
+// An internal test of the JavaScript ledger (X0 §1.3): it stays on that ledger
+// until X2c deletes it; docs/LEDGER_X2C_DELETION.md gives each assertion's fate.
+const fixture = (options = {}) => sharedFixture(options, { ledger: javascriptLedger });
 
 afterEach(cleanupRoots);
 

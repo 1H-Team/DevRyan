@@ -9,10 +9,10 @@ const input=JSON.parse(bytes);
 // Inspect without binding; the web entrypoint's launcher binds before composition.
 const binding=(await import('../../packages/web/server/lib/opencode/runtime-host/runtime-bundle-binding.js')).readRuntimeBundleBinding(process.env,{allowHeldInspection:true});
 assert.equal(binding?.admission,'held');assert.equal(binding.selection.revision,input.expectedRevision);assert.equal(binding.descriptor.bundleID,input.candidateBundleID);
-const {startWebUiServer}=await import('../../packages/web/server/index.js');
+const {startServer}=await import('../../packages/web/server/lib/edge/start-server.js');
 let server,result;
 try{
- server=await startWebUiServer({host:'127.0.0.1',port:0,attachSignals:false});
+ server=await startServer({host:'127.0.0.1',port:0,attachSignals:false});
  assert.equal(server.isReady(),false);assert.equal(server.getOpenCodePort(),null);assert.equal(server.getManagedOrchestrationDiagnostics(),null);
  assert.deepEqual(server.getBrowserLeaseDiagnostics(),{activeLeases:0});assert.equal(await server.issueLocalOwnerSession(),null);
  const quit=await server.getQuitRiskStatus();assert.equal(quit.tunnel.active,false);assert.equal(quit.scheduledTasksVerified,true);

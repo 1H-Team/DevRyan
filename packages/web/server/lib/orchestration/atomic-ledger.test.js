@@ -7,8 +7,6 @@ import { fileURLToPath } from 'node:url';
 
 import {
   MANAGED_NATIVE_JOB_PROOF_DIRECTORY,
-  MANAGED_NATIVE_JOB_PROOF_SHARDS,
-  MANAGED_NATIVE_JOB_PROOF_SHARD_MAX_BYTES,
   MANAGED_NATIVE_JOB_TOMBSTONE_PROMPT,
   createManagedTaskRecord,
   createManagedTaskResultEnvelope,
@@ -69,79 +67,6 @@ afterEach(async () => {
   await Promise.all(temporaryDirectories.splice(0).map((directory) => (
     fs.rm(directory, { recursive: true, force: true })
   )));
-});
-
-const windowsFixture = () => {
-  const records = new Map(), writes = [], state = { active: true, closed: 0 }, controller = new AbortController();
-  const files = { maxBytes: 64 * 1024 * 1024, ensureDirectory: async () => {},
-    read: async file => { const value = records.get(file); if (!value) throw Object.assign(new Error('missing'), { code: 'ENOENT' }); return value; },
-    write: async (file, bytes, { expected } = {}) => {
-      expect(expected).toBe(records.get(file) ?? null); writes.push({ file, bytes: Buffer.from(bytes), expected });
-      records.set(file, { identity: { fileId: String(writes.length) }, bytes: Buffer.from(bytes) });
-    },
-    quarantine: async (file, previous) => { expect(previous).toBe(records.get(file)); records.delete(file); return `${file}.native-backup`; },
-  };
-  const keeper = { signal: controller.signal, assert: () => { if (!state.active) throw Object.assign(new Error('lost'), { code: 'execution_owner_lost' }); },
-    close: async () => { state.closed++; state.active = false; } };
-  const create = (options = {}) => createAtomicManagedOrchestrationLedger({ platform: 'win32', dataDirectory: '/fixture/private',
-    windowsLedgerOwner: files, windowsLauncher: 'constructor-only', createWindowsKeeper: async () => keeper, logger: { warn: () => {} },
-    fs: new Proxy({}, { get: () => () => { throw new Error('Node filesystem fallback'); } }), ...options });
-  return { records, writes, state, files, keeper, create };
-};
-
-describe('Windows native managed ledger constructor', () => {
-  it('uses kernel ownership and exact native CAS without Node filesystem, PID probes or heartbeat recovery', async () => {
-    const fixture = windowsFixture(), ledger = fixture.create({ isProcessAlive: () => { throw new Error('PID fallback'); } });
-    await ledger.acquireOwnership(); await ledger.save(snapshot([queuedTask(1)]));
-    expect(await ledger.load()).toEqual(snapshot([queuedTask(1)])); expect(fixture.writes).toHaveLength(1);
-    expect(await ledger.releaseOwnership()).toBe(true); expect(fixture.state.closed).toBe(1);
-    await expect(ledger.save(snapshot())).rejects.toMatchObject({ code: 'managed_orchestration_owner_conflict' });
-  });
-  it('compacts a ledger larger than 16 MiB and keeps its first exact native backup', async () => {
-    const fixture = windowsFixture(), ledger = fixture.create(); await ledger.acquireOwnership();
-    const old = Buffer.from(JSON.stringify(snapshot(Array.from({ length: 68 }, (_, index) => ({ ...queuedTask(index + 1), prompt: 'x'.repeat(256 * 1024) })))));
-    fixture.records.set(ledger.filePath, { identity: { fileId: 'legacy64-bound' }, bytes: old });
-    expect((await ledger.load()).tasks).toHaveLength(68);
-    await ledger.save(snapshot());
-    const backup = fixture.records.get(ledger.filePath + '.before-compaction'); expect(backup.bytes.equals(old)).toBe(true);
-    await ledger.save(snapshot([queuedTask(2)])); expect(fixture.records.get(ledger.filePath + '.before-compaction')).toBe(backup);
-    await ledger.releaseOwnership();
-  });
-  it('quarantines only the exact malformed snapshot captured by the retained owner', async () => {
-    const fixture = windowsFixture(), ledger = fixture.create(); await ledger.acquireOwnership();
-    fixture.records.set(ledger.filePath, { identity: { fileId: 'corrupt' }, bytes: Buffer.from('{broken') });
-    expect(await ledger.load()).toBeNull(); expect(fixture.records.has(ledger.filePath)).toBe(false);
-    expect(ledger.getDiagnostics().quarantinedPath).toBe(`${ledger.filePath}.native-backup`);
-    await ledger.releaseOwnership();
-  });
-  it('lost keepers fence the old instance before writes and after in-flight publication', async () => {
-    const fixture = windowsFixture(), ledger = fixture.create(); await ledger.acquireOwnership();
-    const write = fixture.files.write; fixture.files.write = async (...args) => { await write(...args); fixture.state.active = false; };
-    await expect(ledger.save(snapshot())).rejects.toMatchObject({ code: 'managed_orchestration_ownership_lost' });
-    expect(ledger.getDiagnostics().writeCount).toBe(0);
-    await expect(ledger.save(snapshot())).rejects.toMatchObject({ code: 'managed_orchestration_ownership_lost' });
-    expect(fixture.writes).toHaveLength(1);
-    await expect(ledger.releaseOwnership()).rejects.toMatchObject({ code: 'managed_orchestration_ownership_lost' });
-    expect(fixture.state.closed).toBe(1);
-  });
-  it('drains admitted native writes before releasing the keeper and rejects new writes during release', async () => {
-    const fixture = windowsFixture(), ledger = fixture.create(); await ledger.acquireOwnership();
-    let releaseWrite, started; const writing = new Promise(resolve => { started = resolve; });
-    const waiting = new Promise(resolve => { releaseWrite = resolve; }), write = fixture.files.write;
-    fixture.files.write = async (...args) => { started(); await waiting; await write(...args); };
-    const save = ledger.save(snapshot()); await writing; const release = ledger.releaseOwnership();
-    await expect(ledger.save(snapshot([queuedTask(2)]))).rejects.toMatchObject({ code: 'managed_orchestration_owner_conflict' });
-    expect(fixture.state.closed).toBe(0); releaseWrite(); await save; expect(await release).toBe(true); expect(fixture.state.closed).toBe(1);
-  });
-  it('refuses missing, ordinary16MiB or oversized constructor owners and unknown kernel lock settlement', async () => {
-    const fixture = windowsFixture();
-    for (const windowsLedgerOwner of [undefined, { ...fixture.files, maxBytes: 16 * 1024 * 1024 }]) {
-      expect(() => fixture.create({ windowsLedgerOwner })).toThrow('managed_orchestration_windows_authority_unavailable');
-    }
-    expect(() => fixture.create({ maxReadBytes: 64 * 1024 * 1024 + 1 })).toThrow('managed_orchestration_windows_authority_unavailable');
-    const ledger = fixture.create({ createWindowsKeeper: async () => { throw Object.assign(new Error('uncertain'), { code: 'execution_owner_termination_unconfirmed' }); } });
-    await expect(ledger.acquireOwnership()).rejects.toMatchObject({ code: 'execution_owner_termination_unconfirmed' }); expect(fixture.writes).toHaveLength(0);
-  });
 });
 
 describe('atomic managed orchestration ledger', () => {
@@ -615,20 +540,8 @@ const goldenRoundTripPosix = async (bytes) => {
   } finally { await ledger.releaseOwnership(); }
 };
 
-const goldenRoundTripWindows = async (bytes) => {
-  const fixture = windowsFixture(), ledger = fixture.create();
-  await ledger.acquireOwnership();
-  try {
-    fixture.records.set(ledger.filePath, { identity: { fileId: '0' }, bytes: Buffer.from(bytes) });
-    const loaded = await ledger.load();
-    expect(ledger.getDiagnostics().quarantinedPath).toBeNull();
-    await ledger.save(loaded);
-    return fixture.records.get(ledger.filePath).bytes.toString('utf8');
-  } finally { await ledger.releaseOwnership(); }
-};
-
 describe('golden ledger fixtures through the atomic ledger', () => {
-  const writers = [['POSIX', goldenRoundTripPosix], ['Windows', goldenRoundTripWindows]];
+  const writers = [['POSIX', goldenRoundTripPosix]];
 
   it.each(writers)('%s: a current ledger saves byte-identical', async (_name, roundTrip) => {
     const current = await goldenFixture('ledger-current.json');
@@ -740,37 +653,5 @@ describe('native job proof shards beside the ledger', () => {
       expect(dispositions.map(row => row.envelopeID).sort()).toEqual(entries.map(entry => entry.envelope.envelopeId).sort());
       expect(scheduler.getTask(entries[7].task.taskId)).toMatchObject({ leaseToken: entries[7].task.leaseToken, prompt: MANAGED_NATIVE_JOB_TOMBSTONE_PROMPT });
     });
-  });
-});
-
-describe('Windows native proof shards', () => {
-  it('reads every fixed shard and writes and deletes through the retained owner with exact native CAS', async () => {
-    const fixture = windowsFixture(), ledger = fixture.create(), deletions = [];
-    fixture.files.delete = async (file, { expected } = {}) => { expect(expected).toBe(fixture.records.get(file)); deletions.push(file); fixture.records.delete(file); };
-    const reads = [], read = fixture.files.read;
-    fixture.files.read = async file => { reads.push(file); return read(file); };
-    await ledger.acquireOwnership();
-    expect(await ledger.loadNativeJobProofShards()).toEqual([]);
-    expect(reads).toEqual(MANAGED_NATIVE_JOB_PROOF_SHARDS.map(shard => path.join('/fixture/private/orchestration', MANAGED_NATIVE_JOB_PROOF_DIRECTORY, `${shard}.json`)));
-    const file = path.join('/fixture/private/orchestration', MANAGED_NATIVE_JOB_PROOF_DIRECTORY, '0a.json');
-    await ledger.putNativeJobProofShard('0a', '{"shard":"0a"}\n');
-    await ledger.putNativeJobProofShard('0a', '{"shard":"0a","next":true}\n');
-    expect(fixture.writes.map(row => [row.file, row.bytes.toString('utf8')])).toEqual([[file, '{"shard":"0a"}\n'], [file, '{"shard":"0a","next":true}\n']]);
-    expect(await ledger.loadNativeJobProofShards()).toEqual([{ shard: '0a', value: { shard: '0a', next: true } }]);
-    await ledger.removeNativeJobProofShard('0a'); await ledger.removeNativeJobProofShard('0a');
-    expect(deletions).toEqual([file]);
-    fixture.records.set(file, { identity: { fileId: 'oversized' }, bytes: Buffer.alloc(MANAGED_NATIVE_JOB_PROOF_SHARD_MAX_BYTES + 1, 32) });
-    await expect(ledger.loadNativeJobProofShards()).rejects.toMatchObject({ code: 'native_job_proof_shard_unreadable' });
-    expect(fixture.records.has(file)).toBe(true);
-    fixture.state.active = false;
-    await expect(ledger.putNativeJobProofShard('0b', '{}')).rejects.toMatchObject({ code: 'managed_orchestration_ownership_lost' });
-  });
-  it('refuses a proof bound beyond the native owner and a delete without native authority', async () => {
-    const fixture = windowsFixture();
-    expect(() => fixture.create({ maxProofShardReadBytes: 64 * 1024 * 1024 + 1 })).toThrow('managed_orchestration_windows_authority_unavailable');
-    const ledger = fixture.create(); await ledger.acquireOwnership();
-    await ledger.putNativeJobProofShard('00', '{}');
-    await expect(ledger.removeNativeJobProofShard('00')).rejects.toMatchObject({ code: 'managed_orchestration_windows_authority_unavailable' });
-    await ledger.releaseOwnership();
   });
 });

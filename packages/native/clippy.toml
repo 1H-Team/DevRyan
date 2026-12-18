@@ -1,0 +1,3 @@
+# `js::Str` keeps a narrow string's bytes until it is first read as UTF-16 (interior mutability of its storage only):
+# its hash and equality are its units, which never change, so it is a sound map key.
+ignore-interior-mutability = ["devryan_client_engine::js::value::Str"]

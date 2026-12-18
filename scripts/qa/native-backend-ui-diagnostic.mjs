@@ -13,7 +13,7 @@ import { createRuntimeBundleCheckpoint } from '../../packages/web/server/lib/ope
 import { readRuntimeBundleBinding } from '../../packages/web/server/lib/opencode/runtime-host/runtime-bundle-binding.js';
 import { translateNativeConfiguration, nativeProviderConfigurations } from '../../packages/web/server/lib/opencode/runtime-host/native-configuration-data.js';
 import { listPackagedAgents } from '../../packages/web/server/lib/opencode/packaged-agents.js';
-import { openChangeStore, changeKey } from '../../packages/harness-runtime/lib/session-changes-store.js';
+import { openLedgerReader, changeKey } from '../../packages/harness-runtime/lib/ledger-plumbing-reader.js';
 import { readSessionExecutionReceipt } from '../../packages/harness-runtime/lib/session-execution.js';
 import { TARGET_OPENCODE_VERSION } from '../../packages/web/server/lib/opencode/version-policy.js';
 import { parseHelperModelSelection } from '../../packages/shared-runtime/lib/helper-model-selection.js';
@@ -130,7 +130,7 @@ export async function createRuntimeUiProvider({ generation, directory, packetDel
       response.writeHead(200, { 'content-type': 'text/event-stream', 'cache-control': 'no-store' });
       const cut = truncateFixtureReply?.(JSON.parse(Buffer.concat(chunks).toString('utf8')), output) === true;
       for (const packet of output.split('\n\n').filter(Boolean)) {
-        if (cut && (packet.includes('\"finish_reason\":\"stop\"') || packet === 'data: [DONE]')) continue;
+        if (cut && (packet.includes('"finish_reason":"stop"') || packet === 'data: [DONE]')) continue;
         if (controller.signal.aborted) break;
         response.write(packet + '\n\n');
         if (packetDelayMs) await pause(packetDelayMs);
@@ -160,7 +160,7 @@ export async function readRuntimeUiLease({ storage, directory, sessionID, callID
     const stat = await fs.lstat(target).catch(() => null);
     if (!stat?.isDirectory() || stat.isSymbolicLink() || await fs.realpath(target) !== target) throw fail('qa_runtime_fixture_ledger_missing');
   }
-  const db = await openChangeStore(root, gitDir);
+  const db = await openLedgerReader(root, gitDir);
   const meta = await db.get('meta.json');
   if (!db.exists || meta?.version !== 1 || meta.directory !== directory) throw fail('qa_runtime_fixture_ledger_invalid');
   if (await db.get('materialization.json') !== null) throw fail('qa_runtime_fixture_materialization_pending');
@@ -229,6 +229,9 @@ export async function prepareRuntimeUiProfile({ cell, runtimeRoot, workspace, ta
     || !inside(path.join(repository, '.cache'), artifactRoot) || await fs.realpath(artifactRoot) !== artifactRoot) throw fail('qa_runtime_fixture_path_invalid');
   await fs.mkdir(runtimeRoot, { recursive: true, mode: 0o700 });
   const provider = await createRuntimeUiProvider({ generation: targetGeneration, directory: workspace, fixtureResponder, packetDelayMs, truncateFixtureReply });
+  // The prepared source's checkpoint hosts hold devryan-ledger shares; closing it ends them.
+  let source = null;
+  const closeAll = async () => { try { await source?.close?.(); } finally { await provider.close(); } };
   try {
     const sourceHome = path.join(runtimeRoot, 'mirror'); await fs.mkdir(sourceHome);
     const legacy = runtimeUiConfiguration(provider.baseURL, { modelContext }), native = runtimeUiNativeConfiguration(legacy, catalogProviders);
@@ -259,7 +262,7 @@ export async function prepareRuntimeUiProfile({ cell, runtimeRoot, workspace, ta
     const factory = await createQaNativePreparationFactory({ preparedInput, runScope,
       mirror: { reviewedNativeFile: 'reviewed-native.json', reviewedPluginFile: 'reviewed-plugins.json', opencodeConfigDirectory: 'opencode', webConfigDirectory: 'web' },
       bootstrapCredentials: async () => { throw fail('qa_runtime_fixture_accounts_forbidden'); } });
-    const source = await factory.prepareSource({ runtimeRoot, workspace, sourceHome, artifactRoot });
+    source = await factory.prepareSource({ runtimeRoot, workspace, sourceHome, artifactRoot });
     const emptyStartupSource = startupUpgrade && manifest.opencodeVersion !== TARGET_OPENCODE_VERSION;
     if (emptyStartupSource) {
       // Production first installs import an empty.db, rather than the factory's
@@ -303,10 +306,10 @@ export async function prepareRuntimeUiProfile({ cell, runtimeRoot, workspace, ta
       toolPrompt: runtimeUiToolPrompt, verifyInputs: verifier.verifyInputs,
       verifyToolPublication: async input => { provider.check(); return assertRuntimeUiPublication({ ...input, directory: workspace,
         leaseForCall: scope => readRuntimeUiLease({ ...scope, storage, runScope }) }); },
-      close: () => provider.close(),
+      close: closeAll,
       evidence: { transport: 'runtime-fixture', generation: targetGeneration, credentialsCopied: false, personalSetup: false, legacyOpenAiBrowser,
         inputDigest: verifier.inputDigest, sourceHome, modelSelection: runtimeUiTuple, providerRequests: provider.observations,
         nativeBundle: { bundleID: selected.bundleID, revision: binding.selection.revision },
         excludedAcceptance: ['saved-user-graph', 'paid-provider', 'reasoning-policy', 'native-compaction', 'managed-task-ui'] } };
-  } catch (error) { try { await provider.close(); } catch (cleanup) { throw new AggregateError([error, cleanup], 'Synthetic preparation and cleanup failed'); } throw error; }
+  } catch (error) { try { await closeAll(); } catch (cleanup) { throw new AggregateError([error, cleanup], 'Synthetic preparation and cleanup failed'); } throw error; }
 }

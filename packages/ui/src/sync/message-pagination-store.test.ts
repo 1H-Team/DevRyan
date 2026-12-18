@@ -98,3 +98,51 @@ describe("shared session message pagination", () => {
     expect(getSessionMessagePaginationStoreForTest().getState().byKey.size).toBe(1)
   })
 })
+
+// Characterization (CT1), written to be recordable: no beforeEach hook (its
+// expression body is a proper tail call with no frame, and its reset moves the
+// module state outside the case), each test resets in its own body, and only
+// synchronous exports are called (runSessionMessageLoad's task would be a test
+// function until the port map declares it).
+describe("message pagination store characterization (CT1)", () => {
+  test("an unknown session reads the frozen default", () => {
+    resetSessionMessagePaginationStoreForTest()
+    expect(getSessionMessagePagination("/repo/a", "s1")).toBe(DEFAULT_SESSION_MESSAGE_PAGINATION)
+    expect(Object.isFrozen(DEFAULT_SESSION_MESSAGE_PAGINATION)).toBe(true)
+  })
+
+  test("directories are trimmed, use slashes and drop trailing slashes in the key", () => {
+    resetSessionMessagePaginationStoreForTest()
+    const written = setSessionMessagePagination("  C:\\repo\\a\\\\ ", "s1", { initialized: true })
+    expect(getSessionMessagePagination("C:/repo/a", "s1")).toBe(written)
+    expect(getSessionMessagePagination("/", "s1")).toBe(DEFAULT_SESSION_MESSAGE_PAGINATION)
+    const root = setSessionMessagePagination("///", "s1", { cursor: "r" })
+    expect(getSessionMessagePagination("/", "s1")).toBe(root)
+  })
+
+  test("a patch that changes nothing returns the current value and writes nothing", () => {
+    resetSessionMessagePaginationStoreForTest()
+    const before = getSessionMessagePaginationStoreForTest().getState()
+    expect(setSessionMessagePagination("/repo/a", "s1", { limit: 200 })).toBe(DEFAULT_SESSION_MESSAGE_PAGINATION)
+    expect(getSessionMessagePaginationStoreForTest().getState()).toBe(before)
+  })
+
+  test("clearing sessions skips empty ids and keeps the state when nothing is stored", () => {
+    resetSessionMessagePaginationStoreForTest()
+    setSessionMessagePagination("/repo/a", "s1", { loading: true })
+    const before = getSessionMessagePaginationStoreForTest().getState()
+    clearSessionMessagePagination("/repo/a", ["", "unknown"])
+    expect(getSessionMessagePaginationStoreForTest().getState()).toBe(before)
+    clearSessionMessagePagination("/repo/a", ["s1"])
+    expect(getSessionMessagePagination("/repo/a", "s1")).toBe(DEFAULT_SESSION_MESSAGE_PAGINATION)
+  })
+
+  test("clearing a directory keeps a directory that only shares its prefix", () => {
+    resetSessionMessagePaginationStoreForTest()
+    setSessionMessagePagination("/repo/a", "s1", { cursor: "a" })
+    const sibling = setSessionMessagePagination("/repo/ab", "s1", { cursor: "ab" })
+    clearSessionMessagePaginationDirectory("/repo/a/")
+    expect(getSessionMessagePagination("/repo/a", "s1")).toBe(DEFAULT_SESSION_MESSAGE_PAGINATION)
+    expect(getSessionMessagePagination("/repo/ab", "s1")).toBe(sibling)
+  })
+})

@@ -34,3 +34,24 @@ test("stream batches copy the map once, notify once, preserve old snapshots and 
   expect(store.getState().message).toBe(initial.message)
   manager.disposeAll()
 })
+
+test("message.updated copies the part map when completing an assistant normalizes its stored parts", async () => {
+  const { changedPartMessages } = await import("./part-change-hints")
+  const { createStore } = await import("zustand/vanilla")
+  const { INITIAL_STATE } = await import("./types")
+  type State = import("./types").State
+  const diagnosticSuffix = '\nSkipped malformed tool call "edit": Invalid arguments for tool "edit": missing required: old_string.'
+  const assistant = { id: "m", sessionID: "s", role: "assistant", time: { created: 1 }, parentID: "u", modelID: "x", providerID: "y", mode: "build", agent: "build", path: { cwd: "/", root: "/" }, cost: 0, tokens: { input: 0, output: 0, reasoning: 0, cache: { read: 0, write: 0 } } } as const
+  const stored = { id: "p", messageID: "m", sessionID: "s", type: "text", text: `before${diagnosticSuffix}` } as const
+  const store = createStore<State>(() => ({ ...INITIAL_STATE, message: { s: [assistant] }, part: { m: [stored] }, session_status: { s: { type: "idle" } } }) as State)
+  const previous = store.getState()
+  const event = { id: "done", type: "message.updated", properties: { sessionID: "s", info: { ...assistant, finish: "stop", time: { created: 1, completed: 2 } } } } as unknown as Event
+  const draft = createEventDraft(previous, event)
+  expect(applyDirectoryEvent(draft, event)).toBe(true)
+  store.setState(draft)
+  // The normalized parts are a new member of a new map; the published state keeps its own.
+  expect(store.getState().part).not.toBe(previous.part)
+  expect(previous.part.m?.[0]).toBe(stored)
+  expect(store.getState().part.m?.[0]).toMatchObject({ text: "before" })
+  expect([...changedPartMessages(store.getState(), previous)]).toEqual(["m"])
+})

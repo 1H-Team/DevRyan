@@ -164,3 +164,18 @@ export function sessionChangeReceipt(part) {
   }
   return merged.size ? { files: [...merged.values()], complete: part.state.status === 'completed', tool: normalizeSessionChangeTool(part.tool) } : null;
 }
+
+/** The events the runtime's `observe` acts on: a tool part that reached
+ * `completed` or `error`, and `session.deleted` (whatever else the event
+ * carries). Every other event returns without effect, so the host does not
+ * forward it (X2d-0, OD-7). Kept equal to the runtime's `observe`
+ * (session-changes.js; `changes.observe` in devryan-ledger). */
+export const sessionChangeObserves = (event) => {
+  const part = event?.properties?.part;
+  return part?.type === 'tool' && ['completed', 'error'].includes(part.state?.status) || event?.type === 'session.deleted';
+};
+
+/** Whether a summary's Undo/Redo can be proven by its owner (the host's
+ * restore eligibility; the runtime's `previewRestore` uses the same rule). */
+export const isSessionChangeProofEligible = summary => summary.coverage === 'complete' && summary.fileCount > 0
+  && summary.restoreReasons.every(reason => ['segmented_changes', 'restore_evidence_unavailable'].includes(reason));

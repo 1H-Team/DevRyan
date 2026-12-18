@@ -1,6 +1,7 @@
 import React from 'react';
 import { afterEach, describe, expect, mock, test } from 'bun:test';
 import { renderToStaticMarkup } from 'react-dom/server';
+import type { StoreApi } from 'zustand';
 import {
   createManagedTaskRecord,
   createManagedTaskResultEnvelope,
@@ -56,7 +57,7 @@ mock.module('@/components/ui/checkbox', () => ({
 // connected row would never see seeded state. Swap the hook for a static
 // selector over a real store instance; `getState()` and friends stay real.
 const storeModule = { ...(await import('@/stores/useManagedOrchestrationStore')) };
-const store = storeModule.createManagedOrchestrationStore({
+const makeStore = () => storeModule.createManagedOrchestrationStore({
   api: {
     async handoff() { throw new Error('not implemented'); },
     async getSnapshot() { return { available: true, bridgeReady: true, recoveryWarning: null, tasks: [], resultEnvelopes: [] }; },
@@ -66,6 +67,17 @@ const store = storeModule.createManagedOrchestrationStore({
     async setAutoResume() { throw new Error('not implemented'); },
   },
 });
+// Each test makes the store it uses on its first touch, and the hooks only drop it (C26): a store made while the file
+// loads, or in a hook, is no object the recorded case made, so a replay of that test alone could not reach it.
+type ManagedStore = ReturnType<typeof makeStore>;
+let currentStore: ManagedStore | null = null;
+const current = () => (currentStore ??= makeStore());
+const store: StoreApi<ReturnType<ManagedStore['getState']>> = {
+  getState: () => current().getState(),
+  getInitialState: () => current().getInitialState(),
+  setState: ((...args: Parameters<ManagedStore['setState']>) => current().setState(...args)) as ManagedStore['setState'],
+  subscribe: (listener) => current().subscribe(listener),
+};
 mock.module('@/stores/useManagedOrchestrationStore', () => ({
   ...storeModule,
   useManagedOrchestrationStore: Object.assign(
@@ -340,7 +352,7 @@ test('an unavailable backup keeps a clear manual recovery action', () => {
 
 afterEach(() => {
   latestCheckboxChange = null;
-  store.getState().reset();
+  currentStore = null;
 });
 
 describe('ManagedTaskRow', () => {

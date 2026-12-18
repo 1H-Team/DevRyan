@@ -1,0 +1,45 @@
+# The product's Cargo workspace (packages/native/DOCUMENTATION.md). Nothing here
+# ships in the app; packaging excludes the whole folder.
+[workspace]
+resolver = "3"
+members = ["crates/cli", "crates/client-engine", "crates/client-engine-runner", "crates/client-engine-wasm", "crates/config-text", "crates/edge", "crates/js-layer", "crates/plans-store", "crates/route-common", "crates/route-evidence", "crates/route-global-agents-md", "crates/route-image-assets", "crates/route-magic-prompts", "crates/route-plans", "crates/route-project-icons", "crates/route-pwa-static", "crates/route-session-folders", "crates/route-themes", "crates/scheduler-core", "crates/scheduler-core-wasm", "crates/scheduler-policy"]
+
+[workspace.package]
+edition = "2024"
+rust-version = "1.99"
+license = "MIT"
+publish = false
+
+# Every third-party crate is pinned to an exact version and named, with its
+# purpose and licence, in DOCUMENTATION.md; deny.toml checks the licences.
+[workspace.dependencies]
+brotli-decompressor = { version = "=5.0.0", default-features = false }
+devryan-config-text = { path = "crates/config-text", version = "=0.1.0" }
+# The workspace's own crates, by path (no version: nothing is published).
+devryan-client-engine = { path = "crates/client-engine" }
+devryan-client-engine-runner = { path = "crates/client-engine-runner" }
+httparse = { version = "=1.10.1", default-features = false, features = ["std"] }
+libc = { version = "=0.2.191", default-features = false, features = ["std"] }
+serde_json = { version = "=1.0.157", default-features = false, features = ["std"] }
+devryan-route-common = { path = "crates/route-common", version = "=0.1.0" }
+# This workspace's own crates (path dependencies, no version).
+devryan-js-layer = { path = "crates/js-layer" }
+devryan-plans-store = { path = "crates/plans-store" }
+devryan-route-image-assets = { path = "crates/route-image-assets" }
+devryan-route-plans = { path = "crates/route-plans" }
+devryan-route-project-icons = { path = "crates/route-project-icons" }
+devryan-route-pwa-static = { path = "crates/route-pwa-static" }
+devryan-scheduler-core = { path = "crates/scheduler-core" }
+devryan-scheduler-policy = { path = "crates/scheduler-policy" }
+
+[workspace.lints.rust]
+unsafe_op_in_unsafe_fn = "deny"
+
+[workspace.lints.clippy]
+dbg_macro = "deny"
+todo = "deny"
+
+[profile.release]
+debug = false
+# No strip step: the minimal toolchain profile has no rust-objcopy runtime.
+strip = "none"

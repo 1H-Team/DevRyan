@@ -1,6 +1,6 @@
 import { beforeEach, describe, expect, test } from "bun:test"
 import { getSafeStorage } from "@/stores/utils/safeStorage"
-import { appendNotification, markSessionViewed, markSessionsViewed, reconcileSessionFailureNotifications, useNotificationStore } from "./notification-store"
+import { appendNotification, markSessionCompletionsViewed, markSessionViewed, markSessionsViewed, reconcileSessionFailureNotifications, useNotificationStore, type Notification } from "./notification-store"
 
 const COMPLETION_NOTIFICATION_STORAGE_KEY = "devryan:notification-completions:v1"
 
@@ -413,3 +413,45 @@ test('coalesces the same classified cause and attempt while preserving distinct 
   store.append({ ...base, messageId: 'msg_attempt_2', error: { code: 'provider_transport_failed' } });
   expect(useNotificationStore.getState().list.filter(notice => notice.session === 'ses_coalesce')).toHaveLength(3);
 });
+
+describe("notification-store characterization (CT1)", () => {
+  beforeEach(() => {
+    resetNotificationStore()
+    getSafeStorage().removeItem(COMPLETION_NOTIFICATION_STORAGE_KEY)
+  })
+
+  test("a notification two days old is kept: notifications expire after 30 days", () => {
+    const time = Date.now() - 2 * 24 * 60 * 60 * 1000
+    appendNotification({ type: "turn-complete", directory: "/repo", session: "ses_old", time, viewed: false })
+    expect(useNotificationStore.getState().list.map((notification) => notification.time)).toEqual([time])
+  })
+
+  test("the newest 500 notifications are kept", () => {
+    const now = Date.now()
+    const seeded: Notification[] = Array.from({ length: 500 }, (_, index) => ({
+      type: "question",
+      directory: "/repo",
+      session: `ses_${index}`,
+      time: now - 1_000 + index,
+      viewed: true,
+    }))
+    useNotificationStore.setState({ list: seeded })
+    appendNotification({ type: "question", directory: "/repo", session: "ses_new", time: now, viewed: true })
+    const list = useNotificationStore.getState().list
+    expect(list).toHaveLength(500)
+    expect(list[0]?.session).toBe("ses_1")
+    expect(list[499]?.session).toBe("ses_new")
+  })
+
+  test("marking completions viewed leaves the session's errors unread", () => {
+    const now = Date.now()
+    appendNotification({ type: "turn-complete", directory: "/repo", session: "ses_1", time: now, viewed: false })
+    appendNotification({ type: "error", directory: "/repo", session: "ses_1", time: now + 1, viewed: false })
+    markSessionCompletionsViewed("ses_1")
+    const list = useNotificationStore.getState().list
+    expect(list.map((notification) => [notification.type, notification.viewed])).toEqual([
+      ["turn-complete", true],
+      ["error", false],
+    ])
+  })
+})

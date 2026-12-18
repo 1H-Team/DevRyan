@@ -84,7 +84,6 @@ export async function recoverStoppedBundleManagedTasks({ controlRoot, launch, lo
 }
 
 export async function recoverSelectedBundleTasksAtStartup({ controlRoot, log = console }) {
-  if (process.platform === 'win32') return { status: 'skipped' };
   try {
     const binding = readRuntimeBundleBinding({ DEVRYAN_RUNTIME_BUNDLE_ROOT: controlRoot }, { allowHeldInspection: true });
     if (binding.admission === 'held' || binding.selection.reconciliationRequired) return { status: 'held' };

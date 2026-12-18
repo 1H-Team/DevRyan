@@ -54,6 +54,7 @@ export const createStartupPipelineRuntime = (dependencies) => {
       port,
       startupTunnelRequest,
       onTunnelReady,
+      edge = null,
       tunnelRuntimeContext,
       attachSignals,
       multiUserRuntime,
@@ -138,6 +139,7 @@ export const createStartupPipelineRuntime = (dependencies) => {
       bindHost,
       startupTunnelRequest,
       onTunnelReady,
+      edge,
     });
     tunnelRuntimeContext.setActivePort(startupResult.activePort);
 

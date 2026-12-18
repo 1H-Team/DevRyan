@@ -1,0 +1,5 @@
+# The recorded fixtures hold pid records (`*.pid`, one of them a folder), `logs/` folders and `*.log`
+# files, which the repository-wide rules ignore; without them a replay never reaches the pid and log paths.
+!*.pid
+!logs/
+!*.log

@@ -1,6 +1,52 @@
-import { expect, test } from 'bun:test';
-import { applyMutationText, decodeMutationRunRows, encodeMutationRunRows, initialMutationRuns, minimizeMutationAncestry, mutationDiff, mutationText,
-  visibleMutationRuns } from './session-mutation-text.js';
+import { expect, test as bunTest } from 'bun:test';
+import { applyMutationText, decodeMutationRunRows, encodeMutationRunRows, initialMutationRuns, minimizeMutationAncestry, mutationDiff,
+  mutationDiffPaths, mutationText, visibleMutationRuns } from './session-mutation-text.js';
+
+// mutationDiff has one path: the Rust core, behind the early exits. The path
+// counters prove the core answered: a case that diffs must reach it at least
+// once. Cases that never diff a pair past the early exits (codecs,
+// compaction) are named here and must not reach it.
+const NO_RUST_DIFF = new Set([
+  'format 2 rows store run metadata once and decode to the same runs as format 1 rows',
+  'compaction keeps partially overlapping ranges and drops a range covered by several',
+  'compaction refuses cyclic or malformed ancestry',
+]);
+async function counted(action) {
+  const start = mutationDiffPaths();
+  await action();
+  const end = mutationDiffPaths();
+  return Object.fromEntries(Object.keys(end).map((key) => [key, end[key] - start[key]]));
+}
+bunTest('a budget the core does not take, or a text that is not a byte string, is refused with a stable code', async () => {
+  // No product caller passes a budget other than the default; the JavaScript
+  // diff accepted any number, the core takes safe integers only. A refusal
+  // throws before any early exit, so equal texts are refused too.
+  const used = await counted(() => {
+    for (const budget of [10.5, 3.25, Number.NaN, Infinity, -Infinity, 2 ** 53, -(2 ** 53), '10', null, 10n]) {
+      for (const [before, after] of [['abcdef', 'abXdef'], ['same', 'same'], ['a\0', 'b']]) {
+        expect(() => mutationDiff(before, after, { budget })).toThrow(expect.objectContaining({ code: 'ledger_core_budget', status: 500 }));
+      }
+    }
+    // A code unit above 0xff: not a latin1 byte string.
+    for (const [before, after] of [['abĀ', 'ab'], ['ab', '\u{1f600}']]) {
+      expect(() => mutationDiff(before, after)).toThrow(expect.objectContaining({ code: 'ledger_core_input' }));
+    }
+  });
+  expect(used).toEqual({ rust: 0, early: 0 });
+  // The edges a product caller can pass still answer.
+  for (const budget of [undefined, 0, -1, Number.MAX_SAFE_INTEGER, Number.MIN_SAFE_INTEGER]) {
+    expect(mutationDiff('abcdef', 'abXdef', budget === undefined ? undefined : { budget }))
+      .toEqual([{ kind: 'equal', text: 'ab' }, { kind: 'delete', text: 'c' }, { kind: 'insert', text: 'X' }, { kind: 'equal', text: 'def' }]);
+  }
+});
+
+const test = (name, action, timeout) => {
+  bunTest(name, async () => {
+    const used = await counted(action);
+    if (NO_RUST_DIFF.has(name)) expect(used.rust).toBe(0);
+    else expect(used.rust).toBeGreaterThan(0);
+  }, timeout);
+};
 
 const sequentialCases = [
   ['ac', ['abc', 'aXbc'], [[0, 'aXc']]],

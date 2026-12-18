@@ -1,4 +1,8 @@
+import { EventEmitter } from 'node:events';
+import fs from 'node:fs';
 import http from 'node:http';
+import os from 'node:os';
+import path from 'node:path';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 
 import { createServerStartupRuntime } from './server-startup-runtime.js';
@@ -55,9 +59,14 @@ describe('server startup runtime', () => {
       TUNNEL_MODE_MANAGED_REMOTE: 'managed-remote',
     });
 
+    // The server listens only on the edge's private socket.
+    const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'dre-'));
+    await expect(runtime.startListeningAndMaybeTunnel({ port: 0, bindHost: '127.0.0.1' })).rejects.toMatchObject({ code: 'edge_required' });
+    expect(server.listening).toBe(false);
     await runtime.startListeningAndMaybeTunnel({
       port: 0,
       bindHost: '127.0.0.1',
+      edge: { dir, publicPort: 3000 },
       startupTunnelRequest: {
         provider: 'cloudflare',
         mode: 'managed-remote',
@@ -72,6 +81,53 @@ describe('server startup runtime', () => {
     expect(order).toEqual(['bootstrap-start', 'bootstrap-ready', 'tunnel-start']);
     expect(issueBootstrapToken).not.toHaveBeenCalled();
     expect(onTunnelReady).toHaveBeenCalledWith('https://app.example.com', null);
+    await new Promise((resolve) => server.close(resolve));
+    fs.rmSync(path.join(dir, 'c.sock'), { force: true });
+    fs.rmdirSync(dir);
+  });
+
+  it('behind the edge listens on the private socket, reports ready before bootstrap and takes the public port', async () => {
+    const order = [];
+    const listened = [];
+    const server = new EventEmitter();
+    server.listen = (...args) => {
+      listened.push(args.slice(0, -1));
+      setImmediate(args.at(-1));
+    };
+    server.address = () => { throw new Error('the private socket has no port'); };
+    const processLike = new EventEmitter();
+    processLike.env = {};
+    processLike.send = message => order.push(['send', message.port]);
+    const runtime = createServerStartupRuntime({
+      process: processLike,
+      crypto: { randomUUID: () => 'id' },
+      server,
+      normalizeTunnelBootstrapTtlMs: value => value,
+      readSettingsFromDiskMigrated: async () => ({}),
+      tunnelAuthController: {},
+      startTunnelWithNormalizedRequest: async () => ({}),
+      gracefulShutdown: async () => {},
+      getSignalsAttached: () => false,
+      setSignalsAttached: () => {},
+      syncToHmrState: () => {},
+      TUNNEL_MODE_QUICK: 'quick',
+      TUNNEL_MODE_MANAGED_LOCAL: 'managed-local',
+      TUNNEL_MODE_MANAGED_REMOTE: 'managed-remote',
+      bootstrapOpenCodeAtStartup: async () => { order.push(['bootstrap']); },
+    });
+    const log = vi.spyOn(console, 'log').mockImplementation(() => {});
+    try {
+      const result = await runtime.startListeningAndMaybeTunnel({
+        port: 0,
+        bindHost: '0.0.0.0',
+        edge: { dir: '/tmp/dre-0123abcd', publicPort: 4100, ready: () => order.push(['ready']) },
+      });
+      expect(result.activePort).toBe(4100);
+    } finally {
+      log.mockRestore();
+    }
+    expect(listened).toEqual([['/tmp/dre-0123abcd/c.sock']]);
+    expect(order).toEqual([['ready'], ['send', 4100], ['bootstrap']]);
   });
 
   it('attaches signal and error listeners once per process across host constructions', () => {

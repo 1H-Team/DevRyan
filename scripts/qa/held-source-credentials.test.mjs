@@ -1,6 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import fs from 'node:fs/promises';
+import os from 'node:os';
 import path from 'node:path';
 import {createHash} from 'node:crypto';
 import {readRuntimeBundleBinding} from '../../packages/web/server/lib/opencode/runtime-host/runtime-bundle-binding.js';
@@ -8,11 +9,12 @@ import {nativeBundleCredentialFingerprint as hash,NATIVE_BUNDLE_CREDENTIAL_CONTR
 import {credentialMutationFingerprint} from '../../packages/web/server/lib/opencode/runtime-host/native-credential-mutation-owner.js';
 import {createHeldSourceCredentials} from './held-source-credentials.mjs';
 import {createCredentialLeakProbe} from './credential-leak-probe.mjs';
+import {createSessionMutationHost} from '../../packages/harness-runtime/lib/session-mutation-host.js';
 
 // Constructor contracts only. Real compiled projection/host startup is exercised
 // by live-credential-rehearsal; these dummy files never confer native admission.
 async function fixture(t){
-  const root=await fs.mkdtemp(path.resolve('.cache/held-source-'));t.after(()=>fs.rm(root,{recursive:true,force:true}));
+  const root=await fs.mkdtemp(path.resolve('.cache/qa/held-source-'));t.after(()=>fs.rm(root,{recursive:true,force:true}));
   const workspace=path.join(root,'workspace');await fs.mkdir(workspace);
   const bindingFor=async id=>{
     const controlRoot=path.join(root,id),bundleRoot=path.join(controlRoot,'bundles',id);await fs.mkdir(bundleRoot,{recursive:true,mode:0o700});
@@ -45,7 +47,7 @@ async function fixture(t){
     if(action.binding.expectedTargetSha256!==hash(snapshots.get('candidate')))throw Object.assign(new Error('CAS changed'),{code:'bundle_credential_baseline_changed'});
     snapshots.set('candidate',structuredClone(action.source));await assertHeld();return {protocol,status:'projected',...action.binding,appliedSha256:hash(action.source)};
   };
-  const options={neverStarted:true,closeAdmission:async()=>calls.push(['candidate','close-admission']),getController:()=>null,stopProducers:async()=>{},executionHost:{drain:async()=>{}},drainStores:async()=>{}};
+  const options={neverStarted:true,closeAdmission:async()=>calls.push(['candidate','close-admission']),getController:()=>null,stopProducers:async()=>{},executionHost:{drain:async()=>{}},drainStores:async()=>{},release:async()=>{}};
   const owner=createHeldSourceCredentials({grant,sourceBinding:source,credentialProcess});
   return {root,source,candidate,calls,row,canary,snapshots,owner,grant,credentialProcess,options,
     preparedSource:{checkpointOptions:async()=>options},race:()=>{mutateBeforeProject=true;},setEscaped:fn=>{escaped=fn;},getEscaped:()=>escaped};
@@ -78,6 +80,28 @@ test('a candidate must be never-started and escaped held authority expires after
   await owner.bootstrap(input);await assert.rejects(f.getEscaped()());
   await owner.bootstrap(input);await assert.rejects(f.getEscaped()());
 });
+test('each bootstrap releases the checkpoint it opened, so its devryan-ledger ends on success and failure',async t=>{
+  // The factory's checkpoint options hold a session mutation host: a share of
+  // a devryan-ledger child that the checkpoint's drain starts.
+  const f=await fixture(t),ledgers=await fs.realpath(await fs.mkdtemp(path.join(os.tmpdir(),'devryan-qa-held-close-')));
+  const hosts=[],running=[];
+  t.after(async()=>{for(const host of hosts)await host.close();await fs.rm(ledgers,{recursive:true,force:true});});
+  const preparedSource={checkpointOptions:async()=>{
+    const host=createSessionMutationHost({directory:await fs.mkdtemp(path.join(ledgers,'host-'))});hosts.push(host);
+    const drain=async()=>{await host.drain();running.push((await host.workerStatus()).running);};
+    return {...f.options,closeAdmission:drain,stopProducers:drain,executionHost:{drain},drainStores:drain,release:()=>host.close()};
+  }};
+  await f.owner.verify({requiredProviders:['xai'],timeoutMs:1000});
+  const input={binding:f.candidate,requiredProviders:['xai'],preparedSource,cellTimeoutMs:1000};
+  f.race();await assert.rejects(f.owner.bootstrap(input),{code:'bundle_credential_baseline_changed'});
+  assert.equal(hosts.length,1);assert.equal(running.includes(true),true,'the checkpoint started a devryan-ledger');
+  assert.equal((await hosts[0].workerStatus()).running,false,'the failed bootstrap ended its devryan-ledger');
+  const fresh=await fixture(t);await fresh.owner.verify({requiredProviders:['xai'],timeoutMs:1000});running.length=0;
+  assert.equal((await fresh.owner.bootstrap({...input,binding:fresh.candidate})).status,'ready');
+  assert.equal(hosts.length,2);assert.equal(running.includes(true),true);
+  assert.equal((await hosts[1].workerStatus()).running,false,'the bootstrap ended its devryan-ledger');
+  await assert.rejects(f.owner.bootstrap({...input,preparedSource:{checkpointOptions:async()=>({...f.options,release:undefined})}}),{code:'qa_held_source_candidate_invalid'});
+});
 test('dedicated Claude enrollment and insufficient OAuth lifetime refuse the default access-only lane',async t=>{
   const f=await fixture(t);f.snapshots.get('source').claudeLifecycle={protocol:'devryan.claude-lifecycle/1',revision:1,accounts:[],unresolved:[]};
   await assert.rejects(f.owner.verify({requiredProviders:['xai'],timeoutMs:1000}),{code:'qa_held_source_claude_enrollment_present'});
@@ -85,7 +109,7 @@ test('dedicated Claude enrollment and insufficient OAuth lifetime refuse the def
   await assert.rejects(f.owner.verify({requiredProviders:['xai'],timeoutMs:1000}),{code:'qa_native_credential_expiry'});
 });
 test('keyed leakage windows detect raw, encoded and unaligned fragments across chunk boundaries with counts only',async t=>{
-  const root=await fs.mkdtemp(path.resolve('.cache/leak-probe-'));t.after(()=>fs.rm(root,{recursive:true,force:true}));
+  const root=await fs.mkdtemp(path.resolve('.cache/qa/leak-probe-'));t.after(()=>fs.rm(root,{recursive:true,force:true}));
   const value='secret-canary-+/=?'+ 'Q'.repeat(40),probe=createCredentialLeakProbe();probe.record(value);
   const file=path.join(root,'evidence.json');await fs.writeFile(file,JSON.stringify({safe:'admission only'}));
   assert.deepEqual(await probe.scan(root),{files:1,bytes:(await fs.stat(file)).size,hits:0});

@@ -1,0 +1,30 @@
+[package]
+name = "devryan-route-pwa-static"
+version = "0.1.0"
+description = "The pwa-static route group (the PWA manifest, express.static over the dist folder and the index fallback) as a standalone candidate for the backend conformance harness (tests only; nothing calls it)"
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+publish.workspace = true
+
+[[bin]]
+name = "devryan-route-pwa-static"
+path = "src/main.rs"
+
+[lib]
+path = "src/lib.rs"
+
+[features]
+# Test-only: `--plant <id>` switches on one planted behaviour change (src/plant.rs and the shared crate's), so the
+# harness can be shown to catch it. A build without the feature has no such option.
+plants = ["devryan-route-common/plants"]
+
+[dependencies]
+devryan-config-text.workspace = true
+devryan-js-layer.workspace = true
+devryan-route-common.workspace = true
+devryan-route-image-assets.workspace = true
+devryan-route-plans.workspace = true
+
+[lints]
+workspace = true

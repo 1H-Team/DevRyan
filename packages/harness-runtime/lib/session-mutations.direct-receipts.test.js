@@ -1,21 +1,20 @@
-import { afterEach, describe, expect, spyOn } from 'bun:test';
+import { afterEach, describe, expect } from 'bun:test';
 import { createHash, randomUUID } from 'node:crypto';
 import fs from 'node:fs/promises';
-import os from 'node:os';
 import path from 'node:path';
-import { git } from './session-changes-git.js';
-import { createSessionMutationRuntime } from './session-mutations.js';
-import { createSessionChangeRuntime } from './session-changes.js';
-import { openChangeStore, changeKey } from './session-changes-store.js';
+import './session-changes-git.js';
+import './session-changes.js';
+import { changeKey, readLedgerStore } from '../test/ledger-store-reader.js';
+import { openChangeStore } from './session-changes-store.js';
 import { withExecutionAdmission } from './execution-admission.js';
 import { withCrossProcessFileLock } from './atomic-file.js';
-import { cleanupRoots, fixture, ledgerState, manyFiles, roots, SMALL_BATCHES, test, withEnv } from '../test/session-mutations-fixture.js';
+import { cleanupRoots, createLedger, fixture, ledgerState, test, withEnv } from '../test/session-mutations-fixture.js';
 
 afterEach(cleanupRoots);
 describe('baseline content references', () => {
   const documents = async (f) => {
     const root = path.join(f.storage, changeKey(await fs.realpath(f.directory)));
-    const db = await openChangeStore(root, path.join(root, 'git')), byPath = {};
+    const db = await readLedgerStore(root), byPath = {};
     for await (const { value } of db.entries('files')) {
       if (!value.published) continue;
       const pages = [];
@@ -58,10 +57,13 @@ describe('baseline content references', () => {
 
     const fresh = await fixture(); await fresh.write('large.txt', large); await fresh.write('empty.txt', '');
     await fresh.finish(await fresh.begin('s', 'p1', 'c1'));
-    const { db, byPath } = await documents(fresh);
+    const { byPath } = await documents(fresh);
     expect(byPath['large.txt'].pages).toEqual([{ key: '0000000000.json', page: { baseline: sha(large), size: Buffer.byteLength(large) } }]);
     expect(byPath['empty.txt'].pages).toEqual([]);
-    // A host predating references reads runs as arrays and fails closed.
+    // A host predating references reads runs as arrays and fails closed: its
+    // store reader (session-changes-store.js, which stays until X2d) is the reader here.
+    const freshRoot = path.join(fresh.storage, changeKey(await fs.realpath(fresh.directory)));
+    const db = await openChangeStore(freshRoot, path.join(freshRoot, 'git'));
     await expect((async () => { for await (const _ of db.list(`runs/${byPath['large.txt'].id}`)); })())
       .rejects.toMatchObject({ code: 'invalid_change_record' });
     // Edited documents keep granular inline runs, fenced because they replaced text.
@@ -70,65 +72,6 @@ describe('baseline content references', () => {
     expect(editedPages[0]).toEqual({ key: '0000000000.json', page: FENCE });
   }, 600_000);
 
-  test('maintenance compacts inline baselines in place; pinned leases and concurrent edits stay exact', async () => {
-    const f = await fixture({ maintenance: { looseObjects: 1_000_000, packs: 1_000, commits: 1_000_000 } });
-    await manyFiles(f, 40); await f.write('large.txt', large);
-    const { pinned, before } = await withEnv({ DEVRYAN_LEDGER_BASELINE_REFS: '0' }, async () => {
-      const first = await f.begin('s', 'p1', 'c1');
-      await fs.writeFile(path.join(first.viewDirectory, 'd1/e1/f1.txt'), 'edited\n');
-      await f.finish(first);
-      // Prepared before compaction: its pinned snapshot holds inline pages.
-      return { pinned: await f.begin('s', 'p2', 'c2'), before: await ledgerState(f) };
-    });
-    const inline = await documents(f);
-    expect(inline.byPath['large.txt'].pages.map(({ page }) => page.length)).toEqual([3]);
-    // With references off, no document stores a baseline marker.
-    expect(Object.values(inline.byPath).some(({ pages }) => pages.some(({ page }) => !Array.isArray(page) && page.baseline !== undefined))).toBe(false);
-
-    // A writer lands while candidates are read outside the lock: its document
-    // must keep the writer's runs, and the pass must not claim completion.
-    const lstat = fs.lstat.bind(fs);
-    let concurrent = null;
-    const probe = spyOn(fs, 'lstat').mockImplementation(async (file, ...rest) => {
-      if (!concurrent && String(file).includes(`${path.sep}objects${path.sep}`)) {
-        concurrent = (async () => {
-          const lease = await f.begin('t', 'q1', 'd1');
-          await fs.writeFile(path.join(lease.viewDirectory, 'large.txt'), large.replace('middle', 'concurrent'));
-          return f.finish(lease);
-        })();
-        await concurrent;
-      }
-      return lstat(file, ...rest);
-    });
-    try { await f.runtime.maintainLedger({ directory: f.directory }); }
-    finally { probe.mockRestore(); }
-    expect((await concurrent).files).toEqual([{ path: 'large.txt', status: 'modified' }]);
-    const stamp = path.join(inline.root, 'baseline-refs');
-    await expect(fs.access(stamp)).rejects.toMatchObject({ code: 'ENOENT' });
-    const compacted = await documents(f);
-    expect(granular(compacted.byPath['large.txt'].pages)).toBe(true);
-    expect(granular(compacted.byPath['d1/e1/f1.txt'].pages)).toBe(true);
-    expect(compacted.byPath['d0/e0/f0.txt'].pages).toEqual([{ key: '0000000000.json',
-      page: { baseline: sha('line 0\n'), size: 7 } }]);
-    expect(await f.read('large.txt')).toBe(large.replace('middle', 'concurrent'));
-    const after = await ledgerState(f);
-    expect(after['large.txt'].revisions).toBe(before['large.txt'].revisions + 1);
-    expect({ ...after, 'large.txt': before['large.txt'] }).toEqual(before);
-    // Nothing left to convert: the next pass completes.
-    await f.runtime.maintainLedger({ directory: f.directory });
-    await fs.access(stamp);
-
-    // The lease prepared from inline pages publishes onto compacted state.
-    await fs.writeFile(path.join(pinned.viewDirectory, 'd0/e0/f0.txt'), 'line 0\nadded\n');
-    expect((await f.finish(pinned)).files).toEqual([{ path: 'd0/e0/f0.txt', status: 'modified' }]);
-    expect(await f.read('large.txt')).toBe(large.replace('middle', 'concurrent'));
-    await f.revert('t', 'q1');
-    expect(await f.read('large.txt')).toBe(large);
-    await f.revert('s', 'p2');
-    expect(await f.read('d0/e0/f0.txt')).toBe('line 0\n');
-    await f.revert('s', 'p1');
-    expect(await f.read('d1/e1/f1.txt')).toBe('line 1\nline 1\n');
-  }, 600_000);
 });
 
 describe('direct receipts for native read-only tools', () => {
@@ -185,11 +128,11 @@ describe('direct receipts for native read-only tools', () => {
     expect(results.map(row => row.status)).toEqual(['fulfilled', 'rejected', 'fulfilled', 'fulfilled']);
     expect(results[1].reason.code).toBe('execution_reverted');
     expect(timings.filter(row => row.operation === 'finishDirect' && row.wrote)).toHaveLength(1);
-    const restarted = createSessionMutationRuntime({ directory: f.storage });
+    const restarted = createLedger({ directory: f.storage });
     for (const item of good) expect((await restarted.executionOutcomes({ directory: f.directory, sessionID: 's',
       calls: [{ messageID: item.messageID, callID: item.callID }] }))[0].outcome).toBe('finished');
     const root = path.join(f.storage, changeKey(await fs.realpath(f.directory)));
-    const db = await openChangeStore(root, path.join(root, 'git'));
+    const db = await readLedgerStore(root);
     expect(await db.get(`prompts/${changeKey('s\0failed-new-prompt')}.json`)).toBeNull();
     expect((await db.get('meta.json')).sequence).toBe(4);
   });
@@ -251,24 +194,6 @@ describe('direct receipts for native read-only tools', () => {
       calls: [{ messageID: 'm', callID: 'c', tool: 'glob' }, { messageID: 'm', callID: 'd' }] })).map(row => row.outcome)).toEqual(['uncertain', 'uncertain']);
   });
 
-  test('a failed shared commit acknowledges no call and all original tokens remain retryable', async () => {
-    const f = await fixture(); await f.runtime.registerPrompt(scope(f, 'seed'));
-    const inputs = ['c1', 'c2'].map(call => ({ ...scope(f, call), token: randomUUID(), generation: 0, executionFingerprint: digest }));
-    const write = fs.writeFile.bind(fs), blocked = spyOn(fs, 'writeFile').mockImplementation(async (file, ...args) => {
-      // Ledger metadata writes: index staging, or a direct tree commit's loose objects.
-    if (/\.metadata-index\.blobs|[/\\]tmp_obj_/.test(String(file))) throw new Error('fixture commit unavailable');
-      return write(file, ...args);
-    });
-    try {
-      const failed = await Promise.allSettled(inputs.map(input => f.runtime.finishDirect(input)));
-      expect(failed.every(row => row.status === 'rejected' && row.reason.message === 'fixture commit unavailable')).toBe(true);
-    } finally { blocked.mockRestore(); }
-    for (const input of inputs) expect(await outcome(f, input.callID)).toBe('uncertain');
-    const results = await Promise.all(inputs.map(input => f.runtime.finishDirect(input)));
-    expect(results).toHaveLength(2);
-    for (const input of inputs) expect(await outcome(f, input.callID)).toBe('finished');
-  });
-
   test('one caller cancellation cannot cancel another finish or acknowledge its own receipt', async () => {
     const f = await fixture(); await f.runtime.registerPrompt(scope(f, 'seed'));
     const controller = new AbortController();
@@ -316,7 +241,7 @@ describe('direct receipts for native read-only tools', () => {
 
     // Admitted, then the process died before finishing: no record at all.
     await f.runtime.admitDirect(scope(f, 'c3', 'p3'));
-    const restarted = createSessionMutationRuntime({ directory: f.storage });
+    const restarted = createLedger({ directory: f.storage });
     expect((await restarted.executionOutcomes({ directory: f.directory, sessionID: 's',
       calls: [{ messageID: 'p3-assistant', callID: 'c3' }] }))[0].outcome).toBe('uncertain');
   });

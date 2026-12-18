@@ -1,0 +1,2924 @@
+{
+ "zones": [
+  [
+   "UTC",
+   true
+  ],
+  [
+   "utc",
+   true
+  ],
+  [
+   "Utc",
+   true
+  ],
+  [
+   "Etc/UTC",
+   true
+  ],
+  [
+   "GMT",
+   true
+  ],
+  [
+   "US/Pacific",
+   true
+  ],
+  [
+   "us/pacific",
+   true
+  ],
+  [
+   "US/PACIFIC",
+   true
+  ],
+  [
+   "America/New_York",
+   true
+  ],
+  [
+   "america/new_york",
+   true
+  ],
+  [
+   "Asia/Calcutta",
+   true
+  ],
+  [
+   "Asia/Kolkata",
+   true
+  ],
+  [
+   "Europe/Kyiv",
+   true
+  ],
+  [
+   "Pacific/Kanton",
+   true
+  ],
+  [
+   "America/Ciudad_Juarez",
+   true
+  ],
+  [
+   "EST",
+   true
+  ],
+  [
+   "EST5EDT",
+   true
+  ],
+  [
+   "PST8PDT",
+   true
+  ],
+  [
+   "CET",
+   true
+  ],
+  [
+   "ROC",
+   true
+  ],
+  [
+   "UCT",
+   true
+  ],
+  [
+   "Zulu",
+   true
+  ],
+  [
+   "IST",
+   true
+  ],
+  [
+   "PST",
+   true
+  ],
+  [
+   "SystemV/AST4",
+   true
+  ],
+  [
+   "US/Pacific-New",
+   true
+  ],
+  [
+   "America/Argentina/ComodRivadavia",
+   true
+  ],
+  [
+   "Etc/GMT+5",
+   true
+  ],
+  [
+   "Etc/GMT-14",
+   true
+  ],
+  [
+   "Etc/GMT+13",
+   false
+  ],
+  [
+   "Etc/GMT+14",
+   false
+  ],
+  [
+   "GMT0",
+   true
+  ],
+  [
+   "GMT+0",
+   true
+  ],
+  [
+   "Mars/Phobos",
+   false
+  ],
+  [
+   "Etc/Unknown",
+   false
+  ],
+  [
+   "Factory",
+   true
+  ],
+  [
+   "local",
+   false
+  ],
+  [
+   "system",
+   false
+  ],
+  [
+   " UTC",
+   false
+  ],
+  [
+   "UTC ",
+   false
+  ],
+  [
+   "",
+   false
+  ],
+  [
+   "Europe/",
+   false
+  ],
+  [
+   "/UTC",
+   false
+  ],
+  [
+   "America//New_York",
+   false
+  ],
+  [
+   "Ameriça/New_York",
+   false
+  ],
+  [
+   "+05:00",
+   true
+  ],
+  [
+   "+0500",
+   true
+  ],
+  [
+   "+05",
+   true
+  ],
+  [
+   "-00:00",
+   true
+  ],
+  [
+   "+00:00",
+   true
+  ],
+  [
+   "+5",
+   false
+  ],
+  [
+   "+05:3",
+   false
+  ],
+  [
+   "+24:00",
+   false
+  ],
+  [
+   "+23:59",
+   true
+  ],
+  [
+   "-23:59",
+   true
+  ],
+  [
+   "+05:30:00",
+   false
+  ],
+  [
+   "+05:60",
+   false
+  ],
+  [
+   "−05:00",
+   true
+  ],
+  [
+   "−05",
+   true
+  ],
+  [
+   "-05",
+   true
+  ],
+  [
+   "-0559",
+   true
+  ],
+  [
+   "+055",
+   false
+  ],
+  [
+   "05:00",
+   false
+  ],
+  [
+   "Z",
+   false
+  ],
+  [
+   "z",
+   false
+  ],
+  [
+   "+05:00Z",
+   false
+  ],
+  [
+   "GMT+5",
+   false
+  ],
+  [
+   "UTC+5",
+   false
+  ],
+  [
+   "utc+05:00",
+   false
+  ],
+  [
+   "Etc/GMT+5:30",
+   false
+  ],
+  [
+   "Asia/Riyadh87",
+   false
+  ],
+  [
+   "Mideast/Riyadh89",
+   false
+  ]
+ ],
+ "dates": [
+  [
+   "2026-01-01",
+   true
+  ],
+  [
+   "2026-02-28",
+   true
+  ],
+  [
+   "2026-02-29",
+   false
+  ],
+  [
+   "2028-02-29",
+   true
+  ],
+  [
+   "2100-02-29",
+   false
+  ],
+  [
+   "2000-02-29",
+   true
+  ],
+  [
+   "1900-02-29",
+   false
+  ],
+  [
+   "2026-04-31",
+   false
+  ],
+  [
+   "2026-04-30",
+   true
+  ],
+  [
+   "2026-13-01",
+   false
+  ],
+  [
+   "2026-00-10",
+   false
+  ],
+  [
+   "2026-12-00",
+   false
+  ],
+  [
+   "2026-12-31",
+   true
+  ],
+  [
+   "2026-12-32",
+   false
+  ],
+  [
+   "0000-01-01",
+   true
+  ],
+  [
+   "0001-01-01",
+   true
+  ],
+  [
+   "9999-12-31",
+   true
+  ],
+  [
+   "1970-01-01",
+   true
+  ],
+  [
+   "1969-12-31",
+   true
+  ],
+  [
+   "0099-06-15",
+   true
+  ],
+  [
+   "1582-10-10",
+   true
+  ],
+  [
+   "2026-06-15",
+   true
+  ]
+ ],
+ "crons": [
+  [
+   "* * * * *",
+   "UTC",
+   true
+  ],
+  [
+   "* * * * *",
+   "America/New_York",
+   true
+  ],
+  [
+   "* * * * *",
+   "+05:30",
+   true
+  ],
+  [
+   "* * * * *",
+   "Asia/Kolkata",
+   true
+  ],
+  [
+   "0 0 * * *",
+   "UTC",
+   true
+  ],
+  [
+   "0 0 * * *",
+   "America/New_York",
+   true
+  ],
+  [
+   "0 0 * * *",
+   "+05:30",
+   true
+  ],
+  [
+   "0 0 * * *",
+   "Asia/Kolkata",
+   true
+  ],
+  [
+   "*/5 * * * *",
+   "UTC",
+   true
+  ],
+  [
+   "*/5 * * * *",
+   "America/New_York",
+   true
+  ],
+  [
+   "*/5 * * * *",
+   "+05:30",
+   true
+  ],
+  [
+   "*/5 * * * *",
+   "Asia/Kolkata",
+   true
+  ],
+  [
+   "0 9 * * 1-5",
+   "UTC",
+   true
+  ],
+  [
+   "0 9 * * 1-5",
+   "America/New_York",
+   true
+  ],
+  [
+   "0 9 * * 1-5",
+   "+05:30",
+   true
+  ],
+  [
+   "0 9 * * 1-5",
+   "Asia/Kolkata",
+   true
+  ],
+  [
+   "0 0 1 1 *",
+   "UTC",
+   true
+  ],
+  [
+   "0 0 1 1 *",
+   "America/New_York",
+   true
+  ],
+  [
+   "0 0 1 1 *",
+   "+05:30",
+   true
+  ],
+  [
+   "0 0 1 1 *",
+   "Asia/Kolkata",
+   true
+  ],
+  [
+   "0 0 29 2 *",
+   "UTC",
+   true
+  ],
+  [
+   "0 0 29 2 *",
+   "America/New_York",
+   true
+  ],
+  [
+   "0 0 29 2 *",
+   "+05:30",
+   true
+  ],
+  [
+   "0 0 29 2 *",
+   "Asia/Kolkata",
+   true
+  ],
+  [
+   "0 0 30 2 *",
+   "UTC",
+   false
+  ],
+  [
+   "0 0 30 2 *",
+   "America/New_York",
+   false
+  ],
+  [
+   "0 0 30 2 *",
+   "+05:30",
+   false
+  ],
+  [
+   "0 0 30 2 *",
+   "Asia/Kolkata",
+   false
+  ],
+  [
+   "0 0 31 4 *",
+   "UTC",
+   false
+  ],
+  [
+   "0 0 31 4 *",
+   "America/New_York",
+   false
+  ],
+  [
+   "0 0 31 4 *",
+   "+05:30",
+   false
+  ],
+  [
+   "0 0 31 4 *",
+   "Asia/Kolkata",
+   false
+  ],
+  [
+   "0 0 31 2,4 *",
+   "UTC",
+   false
+  ],
+  [
+   "0 0 31 2,4 *",
+   "America/New_York",
+   false
+  ],
+  [
+   "0 0 31 2,4 *",
+   "+05:30",
+   false
+  ],
+  [
+   "0 0 31 2,4 *",
+   "Asia/Kolkata",
+   false
+  ],
+  [
+   "0 0 L * *",
+   "UTC",
+   true
+  ],
+  [
+   "0 0 L * *",
+   "America/New_York",
+   true
+  ],
+  [
+   "0 0 L * *",
+   "+05:30",
+   true
+  ],
+  [
+   "0 0 L * *",
+   "Asia/Kolkata",
+   true
+  ],
+  [
+   "0 0 L 2 *",
+   "UTC",
+   true
+  ],
+  [
+   "0 0 L 2 *",
+   "America/New_York",
+   true
+  ],
+  [
+   "0 0 L 2 *",
+   "+05:30",
+   true
+  ],
+  [
+   "0 0 L 2 *",
+   "Asia/Kolkata",
+   true
+  ],
+  [
+   "0 0 * * 5L",
+   "UTC",
+   true
+  ],
+  [
+   "0 0 * * 5L",
+   "America/New_York",
+   true
+  ],
+  [
+   "0 0 * * 5L",
+   "+05:30",
+   true
+  ],
+  [
+   "0 0 * * 5L",
+   "Asia/Kolkata",
+   true
+  ],
+  [
+   "0 0 * * L",
+   "UTC",
+   false
+  ],
+  [
+   "0 0 * * L",
+   "America/New_York",
+   false
+  ],
+  [
+   "0 0 * * L",
+   "+05:30",
+   false
+  ],
+  [
+   "0 0 * * L",
+   "Asia/Kolkata",
+   false
+  ],
+  [
+   "0 0 * * 5#2",
+   "UTC",
+   true
+  ],
+  [
+   "0 0 * * 5#2",
+   "America/New_York",
+   true
+  ],
+  [
+   "0 0 * * 5#2",
+   "+05:30",
+   true
+  ],
+  [
+   "0 0 * * 5#2",
+   "Asia/Kolkata",
+   true
+  ],
+  [
+   "0 0 * * 5#6",
+   "UTC",
+   false
+  ],
+  [
+   "0 0 * * 5#6",
+   "America/New_York",
+   false
+  ],
+  [
+   "0 0 * * 5#6",
+   "+05:30",
+   false
+  ],
+  [
+   "0 0 * * 5#6",
+   "Asia/Kolkata",
+   false
+  ],
+  [
+   "0 0 * * 5#1,2",
+   "UTC",
+   false
+  ],
+  [
+   "0 0 * * 5#1,2",
+   "America/New_York",
+   false
+  ],
+  [
+   "0 0 * * 5#1,2",
+   "+05:30",
+   false
+  ],
+  [
+   "0 0 * * 5#1,2",
+   "Asia/Kolkata",
+   false
+  ],
+  [
+   "0 0 * * 1-5#2",
+   "UTC",
+   false
+  ],
+  [
+   "0 0 * * 1-5#2",
+   "America/New_York",
+   false
+  ],
+  [
+   "0 0 * * 1-5#2",
+   "+05:30",
+   false
+  ],
+  [
+   "0 0 * * 1-5#2",
+   "Asia/Kolkata",
+   false
+  ],
+  [
+   "0 0 * * 5/2#2",
+   "UTC",
+   false
+  ],
+  [
+   "0 0 * * 5/2#2",
+   "America/New_York",
+   false
+  ],
+  [
+   "0 0 * * 5/2#2",
+   "+05:30",
+   false
+  ],
+  [
+   "0 0 * * 5/2#2",
+   "Asia/Kolkata",
+   false
+  ],
+  [
+   "0 0 * * 5#2#3",
+   "UTC",
+   false
+  ],
+  [
+   "0 0 * * 5#2#3",
+   "America/New_York",
+   false
+  ],
+  [
+   "0 0 * * 5#2#3",
+   "+05:30",
+   false
+  ],
+  [
+   "0 0 * * 5#2#3",
+   "Asia/Kolkata",
+   false
+  ],
+  [
+   "* * * * * *",
+   "UTC",
+   true
+  ],
+  [
+   "* * * * * *",
+   "America/New_York",
+   true
+  ],
+  [
+   "* * * * * *",
+   "+05:30",
+   true
+  ],
+  [
+   "* * * * * *",
+   "Asia/Kolkata",
+   true
+  ],
+  [
+   "0 0 0 * * *",
+   "UTC",
+   true
+  ],
+  [
+   "0 0 0 * * *",
+   "America/New_York",
+   true
+  ],
+  [
+   "0 0 0 * * *",
+   "+05:30",
+   true
+  ],
+  [
+   "0 0 0 * * *",
+   "Asia/Kolkata",
+   true
+  ],
+  [
+   "59 59 23 31 12 *",
+   "UTC",
+   true
+  ],
+  [
+   "59 59 23 31 12 *",
+   "America/New_York",
+   true
+  ],
+  [
+   "59 59 23 31 12 *",
+   "+05:30",
+   true
+  ],
+  [
+   "59 59 23 31 12 *",
+   "Asia/Kolkata",
+   true
+  ],
+  [
+   "* * * * * * *",
+   "UTC",
+   false
+  ],
+  [
+   "* * * * * * *",
+   "America/New_York",
+   false
+  ],
+  [
+   "* * * * * * *",
+   "+05:30",
+   false
+  ],
+  [
+   "* * * * * * *",
+   "Asia/Kolkata",
+   false
+  ],
+  [
+   "",
+   "UTC",
+   true
+  ],
+  [
+   "",
+   "America/New_York",
+   true
+  ],
+  [
+   "",
+   "+05:30",
+   true
+  ],
+  [
+   "",
+   "Asia/Kolkata",
+   true
+  ],
+  [
+   " ",
+   "UTC",
+   true
+  ],
+  [
+   " ",
+   "America/New_York",
+   true
+  ],
+  [
+   " ",
+   "+05:30",
+   true
+  ],
+  [
+   " ",
+   "Asia/Kolkata",
+   true
+  ],
+  [
+   "@daily",
+   "UTC",
+   true
+  ],
+  [
+   "@daily",
+   "America/New_York",
+   true
+  ],
+  [
+   "@daily",
+   "+05:30",
+   true
+  ],
+  [
+   "@daily",
+   "Asia/Kolkata",
+   true
+  ],
+  [
+   "@hourly",
+   "UTC",
+   true
+  ],
+  [
+   "@hourly",
+   "America/New_York",
+   true
+  ],
+  [
+   "@hourly",
+   "+05:30",
+   true
+  ],
+  [
+   "@hourly",
+   "Asia/Kolkata",
+   true
+  ],
+  [
+   "@weekly",
+   "UTC",
+   true
+  ],
+  [
+   "@weekly",
+   "America/New_York",
+   true
+  ],
+  [
+   "@weekly",
+   "+05:30",
+   true
+  ],
+  [
+   "@weekly",
+   "Asia/Kolkata",
+   true
+  ],
+  [
+   "@monthly",
+   "UTC",
+   true
+  ],
+  [
+   "@monthly",
+   "America/New_York",
+   true
+  ],
+  [
+   "@monthly",
+   "+05:30",
+   true
+  ],
+  [
+   "@monthly",
+   "Asia/Kolkata",
+   true
+  ],
+  [
+   "@yearly",
+   "UTC",
+   true
+  ],
+  [
+   "@yearly",
+   "America/New_York",
+   true
+  ],
+  [
+   "@yearly",
+   "+05:30",
+   true
+  ],
+  [
+   "@yearly",
+   "Asia/Kolkata",
+   true
+  ],
+  [
+   "@annually",
+   "UTC",
+   false
+  ],
+  [
+   "@annually",
+   "America/New_York",
+   false
+  ],
+  [
+   "@annually",
+   "+05:30",
+   false
+  ],
+  [
+   "@annually",
+   "Asia/Kolkata",
+   false
+  ],
+  [
+   "@reboot",
+   "UTC",
+   false
+  ],
+  [
+   "@reboot",
+   "America/New_York",
+   false
+  ],
+  [
+   "@reboot",
+   "+05:30",
+   false
+  ],
+  [
+   "@reboot",
+   "Asia/Kolkata",
+   false
+  ],
+  [
+   "constructor",
+   "UTC",
+   false
+  ],
+  [
+   "constructor",
+   "America/New_York",
+   false
+  ],
+  [
+   "constructor",
+   "+05:30",
+   false
+  ],
+  [
+   "constructor",
+   "Asia/Kolkata",
+   false
+  ],
+  [
+   "__proto__",
+   "UTC",
+   false
+  ],
+  [
+   "__proto__",
+   "America/New_York",
+   false
+  ],
+  [
+   "__proto__",
+   "+05:30",
+   false
+  ],
+  [
+   "__proto__",
+   "Asia/Kolkata",
+   false
+  ],
+  [
+   "toString",
+   "UTC",
+   false
+  ],
+  [
+   "toString",
+   "America/New_York",
+   false
+  ],
+  [
+   "toString",
+   "+05:30",
+   false
+  ],
+  [
+   "toString",
+   "Asia/Kolkata",
+   false
+  ],
+  [
+   "hasOwnProperty",
+   "UTC",
+   false
+  ],
+  [
+   "hasOwnProperty",
+   "America/New_York",
+   false
+  ],
+  [
+   "hasOwnProperty",
+   "+05:30",
+   false
+  ],
+  [
+   "hasOwnProperty",
+   "Asia/Kolkata",
+   false
+  ],
+  [
+   "60 * * * *",
+   "UTC",
+   false
+  ],
+  [
+   "60 * * * *",
+   "America/New_York",
+   false
+  ],
+  [
+   "60 * * * *",
+   "+05:30",
+   false
+  ],
+  [
+   "60 * * * *",
+   "Asia/Kolkata",
+   false
+  ],
+  [
+   "* 24 * * *",
+   "UTC",
+   false
+  ],
+  [
+   "* 24 * * *",
+   "America/New_York",
+   false
+  ],
+  [
+   "* 24 * * *",
+   "+05:30",
+   false
+  ],
+  [
+   "* 24 * * *",
+   "Asia/Kolkata",
+   false
+  ],
+  [
+   "* * 32 * *",
+   "UTC",
+   false
+  ],
+  [
+   "* * 32 * *",
+   "America/New_York",
+   false
+  ],
+  [
+   "* * 32 * *",
+   "+05:30",
+   false
+  ],
+  [
+   "* * 32 * *",
+   "Asia/Kolkata",
+   false
+  ],
+  [
+   "* * 0 * *",
+   "UTC",
+   false
+  ],
+  [
+   "* * 0 * *",
+   "America/New_York",
+   false
+  ],
+  [
+   "* * 0 * *",
+   "+05:30",
+   false
+  ],
+  [
+   "* * 0 * *",
+   "Asia/Kolkata",
+   false
+  ],
+  [
+   "* * * 13 *",
+   "UTC",
+   false
+  ],
+  [
+   "* * * 13 *",
+   "America/New_York",
+   false
+  ],
+  [
+   "* * * 13 *",
+   "+05:30",
+   false
+  ],
+  [
+   "* * * 13 *",
+   "Asia/Kolkata",
+   false
+  ],
+  [
+   "* * * 0 *",
+   "UTC",
+   false
+  ],
+  [
+   "* * * 0 *",
+   "America/New_York",
+   false
+  ],
+  [
+   "* * * 0 *",
+   "+05:30",
+   false
+  ],
+  [
+   "* * * 0 *",
+   "Asia/Kolkata",
+   false
+  ],
+  [
+   "* * * * 8",
+   "UTC",
+   false
+  ],
+  [
+   "* * * * 8",
+   "America/New_York",
+   false
+  ],
+  [
+   "* * * * 8",
+   "+05:30",
+   false
+  ],
+  [
+   "* * * * 8",
+   "Asia/Kolkata",
+   false
+  ],
+  [
+   "* * * * 7",
+   "UTC",
+   true
+  ],
+  [
+   "* * * * 7",
+   "America/New_York",
+   true
+  ],
+  [
+   "* * * * 7",
+   "+05:30",
+   true
+  ],
+  [
+   "* * * * 7",
+   "Asia/Kolkata",
+   true
+  ],
+  [
+   "* * * * 0-7",
+   "UTC",
+   true
+  ],
+  [
+   "* * * * 0-7",
+   "America/New_York",
+   true
+  ],
+  [
+   "* * * * 0-7",
+   "+05:30",
+   true
+  ],
+  [
+   "* * * * 0-7",
+   "Asia/Kolkata",
+   true
+  ],
+  [
+   "* * * jan-mar *",
+   "UTC",
+   true
+  ],
+  [
+   "* * * jan-mar *",
+   "America/New_York",
+   true
+  ],
+  [
+   "* * * jan-mar *",
+   "+05:30",
+   true
+  ],
+  [
+   "* * * jan-mar *",
+   "Asia/Kolkata",
+   true
+  ],
+  [
+   "* * * JAN *",
+   "UTC",
+   true
+  ],
+  [
+   "* * * JAN *",
+   "America/New_York",
+   true
+  ],
+  [
+   "* * * JAN *",
+   "+05:30",
+   true
+  ],
+  [
+   "* * * JAN *",
+   "Asia/Kolkata",
+   true
+  ],
+  [
+   "* * * jan,feb *",
+   "UTC",
+   true
+  ],
+  [
+   "* * * jan,feb *",
+   "America/New_York",
+   true
+  ],
+  [
+   "* * * jan,feb *",
+   "+05:30",
+   true
+  ],
+  [
+   "* * * jan,feb *",
+   "Asia/Kolkata",
+   true
+  ],
+  [
+   "* * * * mon-fri",
+   "UTC",
+   true
+  ],
+  [
+   "* * * * mon-fri",
+   "America/New_York",
+   true
+  ],
+  [
+   "* * * * mon-fri",
+   "+05:30",
+   true
+  ],
+  [
+   "* * * * mon-fri",
+   "Asia/Kolkata",
+   true
+  ],
+  [
+   "* * * * MON",
+   "UTC",
+   true
+  ],
+  [
+   "* * * * MON",
+   "America/New_York",
+   true
+  ],
+  [
+   "* * * * MON",
+   "+05:30",
+   true
+  ],
+  [
+   "* * * * MON",
+   "Asia/Kolkata",
+   true
+  ],
+  [
+   "* * * janu *",
+   "UTC",
+   false
+  ],
+  [
+   "* * * janu *",
+   "America/New_York",
+   false
+  ],
+  [
+   "* * * janu *",
+   "+05:30",
+   false
+  ],
+  [
+   "* * * janu *",
+   "Asia/Kolkata",
+   false
+  ],
+  [
+   "* * * * sun-sat",
+   "UTC",
+   true
+  ],
+  [
+   "* * * * sun-sat",
+   "America/New_York",
+   true
+  ],
+  [
+   "* * * * sun-sat",
+   "+05:30",
+   true
+  ],
+  [
+   "* * * * sun-sat",
+   "Asia/Kolkata",
+   true
+  ],
+  [
+   "* * * * sat-sun",
+   "UTC",
+   false
+  ],
+  [
+   "* * * * sat-sun",
+   "America/New_York",
+   false
+  ],
+  [
+   "* * * * sat-sun",
+   "+05:30",
+   false
+  ],
+  [
+   "* * * * sat-sun",
+   "Asia/Kolkata",
+   false
+  ],
+  [
+   "*/0 * * * *",
+   "UTC",
+   false
+  ],
+  [
+   "*/0 * * * *",
+   "America/New_York",
+   false
+  ],
+  [
+   "*/0 * * * *",
+   "+05:30",
+   false
+  ],
+  [
+   "*/0 * * * *",
+   "Asia/Kolkata",
+   false
+  ],
+  [
+   "*/60 * * * *",
+   "UTC",
+   true
+  ],
+  [
+   "*/60 * * * *",
+   "America/New_York",
+   true
+  ],
+  [
+   "*/60 * * * *",
+   "+05:30",
+   true
+  ],
+  [
+   "*/60 * * * *",
+   "Asia/Kolkata",
+   true
+  ],
+  [
+   "/5 * * * *",
+   "UTC",
+   false
+  ],
+  [
+   "/5 * * * *",
+   "America/New_York",
+   false
+  ],
+  [
+   "/5 * * * *",
+   "+05:30",
+   false
+  ],
+  [
+   "/5 * * * *",
+   "Asia/Kolkata",
+   false
+  ],
+  [
+   "5/ * * * *",
+   "UTC",
+   false
+  ],
+  [
+   "5/ * * * *",
+   "America/New_York",
+   false
+  ],
+  [
+   "5/ * * * *",
+   "+05:30",
+   false
+  ],
+  [
+   "5/ * * * *",
+   "Asia/Kolkata",
+   false
+  ],
+  [
+   "5/15 * * * *",
+   "UTC",
+   true
+  ],
+  [
+   "5/15 * * * *",
+   "America/New_York",
+   true
+  ],
+  [
+   "5/15 * * * *",
+   "+05:30",
+   true
+  ],
+  [
+   "5/15 * * * *",
+   "Asia/Kolkata",
+   true
+  ],
+  [
+   "5-10/2 * * * *",
+   "UTC",
+   true
+  ],
+  [
+   "5-10/2 * * * *",
+   "America/New_York",
+   true
+  ],
+  [
+   "5-10/2 * * * *",
+   "+05:30",
+   true
+  ],
+  [
+   "5-10/2 * * * *",
+   "Asia/Kolkata",
+   true
+  ],
+  [
+   "1-2-3 * * * *",
+   "UTC",
+   true
+  ],
+  [
+   "1-2-3 * * * *",
+   "America/New_York",
+   true
+  ],
+  [
+   "1-2-3 * * * *",
+   "+05:30",
+   true
+  ],
+  [
+   "1-2-3 * * * *",
+   "Asia/Kolkata",
+   true
+  ],
+  [
+   "10-5 * * * *",
+   "UTC",
+   false
+  ],
+  [
+   "10-5 * * * *",
+   "America/New_York",
+   false
+  ],
+  [
+   "10-5 * * * *",
+   "+05:30",
+   false
+  ],
+  [
+   "10-5 * * * *",
+   "Asia/Kolkata",
+   false
+  ],
+  [
+   "5- * * * *",
+   "UTC",
+   false
+  ],
+  [
+   "5- * * * *",
+   "America/New_York",
+   false
+  ],
+  [
+   "5- * * * *",
+   "+05:30",
+   false
+  ],
+  [
+   "5- * * * *",
+   "Asia/Kolkata",
+   false
+  ],
+  [
+   "-5 * * * *",
+   "UTC",
+   false
+  ],
+  [
+   "-5 * * * *",
+   "America/New_York",
+   false
+  ],
+  [
+   "-5 * * * *",
+   "+05:30",
+   false
+  ],
+  [
+   "-5 * * * *",
+   "Asia/Kolkata",
+   false
+  ],
+  [
+   "- * * * *",
+   "UTC",
+   false
+  ],
+  [
+   "- * * * *",
+   "America/New_York",
+   false
+  ],
+  [
+   "- * * * *",
+   "+05:30",
+   false
+  ],
+  [
+   "- * * * *",
+   "Asia/Kolkata",
+   false
+  ],
+  [
+   "1,,2 * * * *",
+   "UTC",
+   false
+  ],
+  [
+   "1,,2 * * * *",
+   "America/New_York",
+   false
+  ],
+  [
+   "1,,2 * * * *",
+   "+05:30",
+   false
+  ],
+  [
+   "1,,2 * * * *",
+   "Asia/Kolkata",
+   false
+  ],
+  [
+   ",1 * * * *",
+   "UTC",
+   false
+  ],
+  [
+   ",1 * * * *",
+   "America/New_York",
+   false
+  ],
+  [
+   ",1 * * * *",
+   "+05:30",
+   false
+  ],
+  [
+   ",1 * * * *",
+   "Asia/Kolkata",
+   false
+  ],
+  [
+   "1, * * * *",
+   "UTC",
+   false
+  ],
+  [
+   "1, * * * *",
+   "America/New_York",
+   false
+  ],
+  [
+   "1, * * * *",
+   "+05:30",
+   false
+  ],
+  [
+   "1, * * * *",
+   "Asia/Kolkata",
+   false
+  ],
+  [
+   "** * * * *",
+   "UTC",
+   false
+  ],
+  [
+   "** * * * *",
+   "America/New_York",
+   false
+  ],
+  [
+   "** * * * *",
+   "+05:30",
+   false
+  ],
+  [
+   "** * * * *",
+   "Asia/Kolkata",
+   false
+  ],
+  [
+   "*-5 * * * *",
+   "UTC",
+   true
+  ],
+  [
+   "*-5 * * * *",
+   "America/New_York",
+   true
+  ],
+  [
+   "*-5 * * * *",
+   "+05:30",
+   true
+  ],
+  [
+   "*-5 * * * *",
+   "Asia/Kolkata",
+   true
+  ],
+  [
+   "? * * * *",
+   "UTC",
+   false
+  ],
+  [
+   "? * * * *",
+   "America/New_York",
+   false
+  ],
+  [
+   "? * * * *",
+   "+05:30",
+   false
+  ],
+  [
+   "? * * * *",
+   "Asia/Kolkata",
+   false
+  ],
+  [
+   "* * ? * *",
+   "UTC",
+   true
+  ],
+  [
+   "* * ? * *",
+   "America/New_York",
+   true
+  ],
+  [
+   "* * ? * *",
+   "+05:30",
+   true
+  ],
+  [
+   "* * ? * *",
+   "Asia/Kolkata",
+   true
+  ],
+  [
+   "* * * * ?",
+   "UTC",
+   true
+  ],
+  [
+   "* * * * ?",
+   "America/New_York",
+   true
+  ],
+  [
+   "* * * * ?",
+   "+05:30",
+   true
+  ],
+  [
+   "* * * * ?",
+   "Asia/Kolkata",
+   true
+  ],
+  [
+   "* * ?? * *",
+   "UTC",
+   false
+  ],
+  [
+   "* * ?? * *",
+   "America/New_York",
+   false
+  ],
+  [
+   "* * ?? * *",
+   "+05:30",
+   false
+  ],
+  [
+   "* * ?? * *",
+   "Asia/Kolkata",
+   false
+  ],
+  [
+   "0x10 * * * *",
+   "UTC",
+   false
+  ],
+  [
+   "0x10 * * * *",
+   "America/New_York",
+   false
+  ],
+  [
+   "0x10 * * * *",
+   "+05:30",
+   false
+  ],
+  [
+   "0x10 * * * *",
+   "Asia/Kolkata",
+   false
+  ],
+  [
+   "1e1 * * * *",
+   "UTC",
+   false
+  ],
+  [
+   "1e1 * * * *",
+   "America/New_York",
+   false
+  ],
+  [
+   "1e1 * * * *",
+   "+05:30",
+   false
+  ],
+  [
+   "1e1 * * * *",
+   "Asia/Kolkata",
+   false
+  ],
+  [
+   "+5 * * * *",
+   "UTC",
+   false
+  ],
+  [
+   "+5 * * * *",
+   "America/New_York",
+   false
+  ],
+  [
+   "+5 * * * *",
+   "+05:30",
+   false
+  ],
+  [
+   "+5 * * * *",
+   "Asia/Kolkata",
+   false
+  ],
+  [
+   "5 5 5 5 5",
+   "UTC",
+   true
+  ],
+  [
+   "5 5 5 5 5",
+   "America/New_York",
+   true
+  ],
+  [
+   "5 5 5 5 5",
+   "+05:30",
+   true
+  ],
+  [
+   "5 5 5 5 5",
+   "Asia/Kolkata",
+   true
+  ],
+  [
+   "0 0 15 * 5",
+   "UTC",
+   true
+  ],
+  [
+   "0 0 15 * 5",
+   "America/New_York",
+   true
+  ],
+  [
+   "0 0 15 * 5",
+   "+05:30",
+   true
+  ],
+  [
+   "0 0 15 * 5",
+   "Asia/Kolkata",
+   true
+  ],
+  [
+   "0 0 1-31/2 2 *",
+   "UTC",
+   true
+  ],
+  [
+   "0 0 1-31/2 2 *",
+   "America/New_York",
+   true
+  ],
+  [
+   "0 0 1-31/2 2 *",
+   "+05:30",
+   true
+  ],
+  [
+   "0 0 1-31/2 2 *",
+   "Asia/Kolkata",
+   true
+  ],
+  [
+   "0 0 * * 0,7",
+   "UTC",
+   true
+  ],
+  [
+   "0 0 * * 0,7",
+   "America/New_York",
+   true
+  ],
+  [
+   "0 0 * * 0,7",
+   "+05:30",
+   true
+  ],
+  [
+   "0 0 * * 0,7",
+   "Asia/Kolkata",
+   true
+  ],
+  [
+   "0 0 31 * *",
+   "UTC",
+   true
+  ],
+  [
+   "0 0 31 * *",
+   "America/New_York",
+   true
+  ],
+  [
+   "0 0 31 * *",
+   "+05:30",
+   true
+  ],
+  [
+   "0 0 31 * *",
+   "Asia/Kolkata",
+   true
+  ],
+  [
+   "0 0 31 1,3 *",
+   "UTC",
+   true
+  ],
+  [
+   "0 0 31 1,3 *",
+   "America/New_York",
+   true
+  ],
+  [
+   "0 0 31 1,3 *",
+   "+05:30",
+   true
+  ],
+  [
+   "0 0 31 1,3 *",
+   "Asia/Kolkata",
+   true
+  ],
+  [
+   "0 0 30,31 2 *",
+   "UTC",
+   false
+  ],
+  [
+   "0 0 30,31 2 *",
+   "America/New_York",
+   false
+  ],
+  [
+   "0 0 30,31 2 *",
+   "+05:30",
+   false
+  ],
+  [
+   "0 0 30,31 2 *",
+   "Asia/Kolkata",
+   false
+  ],
+  [
+   "0 0 1,31 2 *",
+   "UTC",
+   true
+  ],
+  [
+   "0 0 1,31 2 *",
+   "America/New_York",
+   true
+  ],
+  [
+   "0 0 1,31 2 *",
+   "+05:30",
+   true
+  ],
+  [
+   "0 0 1,31 2 *",
+   "Asia/Kolkata",
+   true
+  ],
+  [
+   "0 0 L,1 2 *",
+   "UTC",
+   true
+  ],
+  [
+   "0 0 L,1 2 *",
+   "America/New_York",
+   true
+  ],
+  [
+   "0 0 L,1 2 *",
+   "+05:30",
+   true
+  ],
+  [
+   "0 0 L,1 2 *",
+   "Asia/Kolkata",
+   true
+  ],
+  [
+   "0 0 15L * *",
+   "UTC",
+   true
+  ],
+  [
+   "0 0 15L * *",
+   "America/New_York",
+   true
+  ],
+  [
+   "0 0 15L * *",
+   "+05:30",
+   true
+  ],
+  [
+   "0 0 15L * *",
+   "Asia/Kolkata",
+   true
+  ],
+  [
+   "0 0 * * 7L",
+   "UTC",
+   true
+  ],
+  [
+   "0 0 * * 7L",
+   "America/New_York",
+   true
+  ],
+  [
+   "0 0 * * 7L",
+   "+05:30",
+   true
+  ],
+  [
+   "0 0 * * 7L",
+   "Asia/Kolkata",
+   true
+  ],
+  [
+   "0 0 * * 0L",
+   "UTC",
+   true
+  ],
+  [
+   "0 0 * * 0L",
+   "America/New_York",
+   true
+  ],
+  [
+   "0 0 * * 0L",
+   "+05:30",
+   true
+  ],
+  [
+   "0 0 * * 0L",
+   "Asia/Kolkata",
+   true
+  ],
+  [
+   "0 0 * * L5",
+   "UTC",
+   false
+  ],
+  [
+   "0 0 * * L5",
+   "America/New_York",
+   false
+  ],
+  [
+   "0 0 * * L5",
+   "+05:30",
+   false
+  ],
+  [
+   "0 0 * * L5",
+   "Asia/Kolkata",
+   false
+  ],
+  [
+   "0 0 * * 5L,L",
+   "UTC",
+   false
+  ],
+  [
+   "0 0 * * 5L,L",
+   "America/New_York",
+   false
+  ],
+  [
+   "0 0 * * 5L,L",
+   "+05:30",
+   false
+  ],
+  [
+   "0 0 * * 5L,L",
+   "Asia/Kolkata",
+   false
+  ],
+  [
+   "0 0 * * 6#5",
+   "UTC",
+   true
+  ],
+  [
+   "0 0 * * 6#5",
+   "America/New_York",
+   true
+  ],
+  [
+   "0 0 * * 6#5",
+   "+05:30",
+   true
+  ],
+  [
+   "0 0 * * 6#5",
+   "Asia/Kolkata",
+   true
+  ],
+  [
+   "0 0 * * 0#5",
+   "UTC",
+   true
+  ],
+  [
+   "0 0 * * 0#5",
+   "America/New_York",
+   true
+  ],
+  [
+   "0 0 * * 0#5",
+   "+05:30",
+   true
+  ],
+  [
+   "0 0 * * 0#5",
+   "Asia/Kolkata",
+   true
+  ],
+  [
+   "0 0 29 2 1",
+   "UTC",
+   true
+  ],
+  [
+   "0 0 29 2 1",
+   "America/New_York",
+   true
+  ],
+  [
+   "0 0 29 2 1",
+   "+05:30",
+   true
+  ],
+  [
+   "0 0 29 2 1",
+   "Asia/Kolkata",
+   true
+  ],
+  [
+   "0 0 31 6 *",
+   "UTC",
+   false
+  ],
+  [
+   "0 0 31 6 *",
+   "America/New_York",
+   false
+  ],
+  [
+   "0 0 31 6 *",
+   "+05:30",
+   false
+  ],
+  [
+   "0 0 31 6 *",
+   "Asia/Kolkata",
+   false
+  ],
+  [
+   "0 0 31 11 *",
+   "UTC",
+   false
+  ],
+  [
+   "0 0 31 11 *",
+   "America/New_York",
+   false
+  ],
+  [
+   "0 0 31 11 *",
+   "+05:30",
+   false
+  ],
+  [
+   "0 0 31 11 *",
+   "Asia/Kolkata",
+   false
+  ],
+  [
+   "0 0 1 1 * extra",
+   "UTC",
+   false
+  ],
+  [
+   "0 0 1 1 * extra",
+   "America/New_York",
+   false
+  ],
+  [
+   "0 0 1 1 * extra",
+   "+05:30",
+   false
+  ],
+  [
+   "0 0 1 1 * extra",
+   "Asia/Kolkata",
+   false
+  ],
+  [
+   "0\t0 * * *",
+   "UTC",
+   true
+  ],
+  [
+   "0\t0 * * *",
+   "America/New_York",
+   true
+  ],
+  [
+   "0\t0 * * *",
+   "+05:30",
+   true
+  ],
+  [
+   "0\t0 * * *",
+   "Asia/Kolkata",
+   true
+  ],
+  [
+   "0 0 * * *\n",
+   "UTC",
+   true
+  ],
+  [
+   "0 0 * * *\n",
+   "America/New_York",
+   true
+  ],
+  [
+   "0 0 * * *\n",
+   "+05:30",
+   true
+  ],
+  [
+   "0 0 * * *\n",
+   "Asia/Kolkata",
+   true
+  ],
+  [
+   "00 00 * * *",
+   "UTC",
+   true
+  ],
+  [
+   "00 00 * * *",
+   "America/New_York",
+   true
+  ],
+  [
+   "00 00 * * *",
+   "+05:30",
+   true
+  ],
+  [
+   "00 00 * * *",
+   "Asia/Kolkata",
+   true
+  ],
+  [
+   "007 * * * *",
+   "UTC",
+   true
+  ],
+  [
+   "007 * * * *",
+   "America/New_York",
+   true
+  ],
+  [
+   "007 * * * *",
+   "+05:30",
+   true
+  ],
+  [
+   "007 * * * *",
+   "Asia/Kolkata",
+   true
+  ],
+  [
+   "5-5 * * * *",
+   "UTC",
+   true
+  ],
+  [
+   "5-5 * * * *",
+   "America/New_York",
+   true
+  ],
+  [
+   "5-5 * * * *",
+   "+05:30",
+   true
+  ],
+  [
+   "5-5 * * * *",
+   "Asia/Kolkata",
+   true
+  ],
+  [
+   "59-0 * * * *",
+   "UTC",
+   false
+  ],
+  [
+   "59-0 * * * *",
+   "America/New_York",
+   false
+  ],
+  [
+   "59-0 * * * *",
+   "+05:30",
+   false
+  ],
+  [
+   "59-0 * * * *",
+   "Asia/Kolkata",
+   false
+  ],
+  [
+   "0-59/61 * * * *",
+   "UTC",
+   true
+  ],
+  [
+   "0-59/61 * * * *",
+   "America/New_York",
+   true
+  ],
+  [
+   "0-59/61 * * * *",
+   "+05:30",
+   true
+  ],
+  [
+   "0-59/61 * * * *",
+   "Asia/Kolkata",
+   true
+  ],
+  [
+   "0-59/59 * * * *",
+   "UTC",
+   true
+  ],
+  [
+   "0-59/59 * * * *",
+   "America/New_York",
+   true
+  ],
+  [
+   "0-59/59 * * * *",
+   "+05:30",
+   true
+  ],
+  [
+   "0-59/59 * * * *",
+   "Asia/Kolkata",
+   true
+  ],
+  [
+   "* * * * 1/2",
+   "UTC",
+   true
+  ],
+  [
+   "* * * * 1/2",
+   "America/New_York",
+   true
+  ],
+  [
+   "* * * * 1/2",
+   "+05:30",
+   true
+  ],
+  [
+   "* * * * 1/2",
+   "Asia/Kolkata",
+   true
+  ],
+  [
+   "* * * 2/5 *",
+   "UTC",
+   true
+  ],
+  [
+   "* * * 2/5 *",
+   "America/New_York",
+   true
+  ],
+  [
+   "* * * 2/5 *",
+   "+05:30",
+   true
+  ],
+  [
+   "* * * 2/5 *",
+   "Asia/Kolkata",
+   true
+  ],
+  [
+   "* * L/2 * *",
+   "UTC",
+   true
+  ],
+  [
+   "* * L/2 * *",
+   "America/New_York",
+   true
+  ],
+  [
+   "* * L/2 * *",
+   "+05:30",
+   true
+  ],
+  [
+   "* * L/2 * *",
+   "Asia/Kolkata",
+   true
+  ],
+  [
+   "* * 1L * *",
+   "UTC",
+   true
+  ],
+  [
+   "* * 1L * *",
+   "America/New_York",
+   true
+  ],
+  [
+   "* * 1L * *",
+   "+05:30",
+   true
+  ],
+  [
+   "* * 1L * *",
+   "Asia/Kolkata",
+   true
+  ],
+  [
+   "L * * * *",
+   "UTC",
+   false
+  ],
+  [
+   "L * * * *",
+   "America/New_York",
+   false
+  ],
+  [
+   "L * * * *",
+   "+05:30",
+   false
+  ],
+  [
+   "L * * * *",
+   "Asia/Kolkata",
+   false
+  ],
+  [
+   "* L * * *",
+   "UTC",
+   false
+  ],
+  [
+   "* L * * *",
+   "America/New_York",
+   false
+  ],
+  [
+   "* L * * *",
+   "+05:30",
+   false
+  ],
+  [
+   "* L * * *",
+   "Asia/Kolkata",
+   false
+  ],
+  [
+   "# * * * *",
+   "UTC",
+   false
+  ],
+  [
+   "# * * * *",
+   "America/New_York",
+   false
+  ],
+  [
+   "# * * * *",
+   "+05:30",
+   false
+  ],
+  [
+   "# * * * *",
+   "Asia/Kolkata",
+   false
+  ],
+  [
+   "* * * * #",
+   "UTC",
+   false
+  ],
+  [
+   "* * * * #",
+   "America/New_York",
+   false
+  ],
+  [
+   "* * * * #",
+   "+05:30",
+   false
+  ],
+  [
+   "* * * * #",
+   "Asia/Kolkata",
+   false
+  ],
+  [
+   "* * * * 1#",
+   "UTC",
+   false
+  ],
+  [
+   "* * * * 1#",
+   "America/New_York",
+   false
+  ],
+  [
+   "* * * * 1#",
+   "+05:30",
+   false
+  ],
+  [
+   "* * * * 1#",
+   "Asia/Kolkata",
+   false
+  ],
+  [
+   "* * * * #1",
+   "UTC",
+   false
+  ],
+  [
+   "* * * * #1",
+   "America/New_York",
+   false
+  ],
+  [
+   "* * * * #1",
+   "+05:30",
+   false
+  ],
+  [
+   "* * * * #1",
+   "Asia/Kolkata",
+   false
+  ],
+  [
+   "a * * * *",
+   "UTC",
+   false
+  ],
+  [
+   "a * * * *",
+   "America/New_York",
+   false
+  ],
+  [
+   "a * * * *",
+   "+05:30",
+   false
+  ],
+  [
+   "a * * * *",
+   "Asia/Kolkata",
+   false
+  ],
+  [
+   "* * * * MONDAY",
+   "UTC",
+   false
+  ],
+  [
+   "* * * * MONDAY",
+   "America/New_York",
+   false
+  ],
+  [
+   "* * * * MONDAY",
+   "+05:30",
+   false
+  ],
+  [
+   "* * * * MONDAY",
+   "Asia/Kolkata",
+   false
+  ],
+  [
+   "* * * * mon,tue,wed",
+   "UTC",
+   true
+  ],
+  [
+   "* * * * mon,tue,wed",
+   "America/New_York",
+   true
+  ],
+  [
+   "* * * * mon,tue,wed",
+   "+05:30",
+   true
+  ],
+  [
+   "* * * * mon,tue,wed",
+   "Asia/Kolkata",
+   true
+  ],
+  [
+   "* * * * 1-7",
+   "UTC",
+   true
+  ],
+  [
+   "* * * * 1-7",
+   "America/New_York",
+   true
+  ],
+  [
+   "* * * * 1-7",
+   "+05:30",
+   true
+  ],
+  [
+   "* * * * 1-7",
+   "Asia/Kolkata",
+   true
+  ],
+  [
+   "0 0 * * 5#5",
+   "UTC",
+   true
+  ],
+  [
+   "0 0 * * 5#5",
+   "America/New_York",
+   true
+  ],
+  [
+   "0 0 * * 5#5",
+   "+05:30",
+   true
+  ],
+  [
+   "0 0 * * 5#5",
+   "Asia/Kolkata",
+   true
+  ],
+  [
+   "0 12 * * 2#5",
+   "UTC",
+   true
+  ],
+  [
+   "0 12 * * 2#5",
+   "America/New_York",
+   true
+  ],
+  [
+   "0 12 * * 2#5",
+   "+05:30",
+   true
+  ],
+  [
+   "0 12 * * 2#5",
+   "Asia/Kolkata",
+   true
+  ],
+  [
+   "0 0 31 12 *",
+   "UTC",
+   true
+  ],
+  [
+   "0 0 31 12 *",
+   "America/New_York",
+   true
+  ],
+  [
+   "0 0 31 12 *",
+   "+05:30",
+   true
+  ],
+  [
+   "0 0 31 12 *",
+   "Asia/Kolkata",
+   true
+  ],
+  [
+   "0 0 30 4,6,9,11 *",
+   "UTC",
+   true
+  ],
+  [
+   "0 0 30 4,6,9,11 *",
+   "America/New_York",
+   true
+  ],
+  [
+   "0 0 30 4,6,9,11 *",
+   "+05:30",
+   true
+  ],
+  [
+   "0 0 30 4,6,9,11 *",
+   "Asia/Kolkata",
+   true
+  ],
+  [
+   "0 0 31 4,6,9,11 *",
+   "UTC",
+   false
+  ],
+  [
+   "0 0 31 4,6,9,11 *",
+   "America/New_York",
+   false
+  ],
+  [
+   "0 0 31 4,6,9,11 *",
+   "+05:30",
+   false
+  ],
+  [
+   "0 0 31 4,6,9,11 *",
+   "Asia/Kolkata",
+   false
+  ],
+  [
+   "30 4 1,15 * 5",
+   "UTC",
+   true
+  ],
+  [
+   "30 4 1,15 * 5",
+   "America/New_York",
+   true
+  ],
+  [
+   "30 4 1,15 * 5",
+   "+05:30",
+   true
+  ],
+  [
+   "30 4 1,15 * 5",
+   "Asia/Kolkata",
+   true
+  ],
+  [
+   "0 0 1 * 1#1",
+   "UTC",
+   true
+  ],
+  [
+   "0 0 1 * 1#1",
+   "America/New_York",
+   true
+  ],
+  [
+   "0 0 1 * 1#1",
+   "+05:30",
+   true
+  ],
+  [
+   "0 0 1 * 1#1",
+   "Asia/Kolkata",
+   true
+  ],
+  [
+   "0 0 * 2 2#5",
+   "UTC",
+   true
+  ],
+  [
+   "0 0 * 2 2#5",
+   "America/New_York",
+   true
+  ],
+  [
+   "0 0 * 2 2#5",
+   "+05:30",
+   true
+  ],
+  [
+   "0 0 * 2 2#5",
+   "Asia/Kolkata",
+   true
+  ],
+  [
+   "0 0 29 2 *",
+   "UTC",
+   true
+  ],
+  [
+   "0 0 29 2 *",
+   "America/New_York",
+   true
+  ],
+  [
+   "0 0 29 2 *",
+   "+05:30",
+   true
+  ],
+  [
+   "0 0 29 2 *",
+   "Asia/Kolkata",
+   true
+  ]
+ ]
+}

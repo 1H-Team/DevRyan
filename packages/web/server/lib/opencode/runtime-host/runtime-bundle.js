@@ -1,6 +1,4 @@
 import {nativeBundleFileOperations} from './native-bundle-file-operations.js';
-import {runNativeHarnessRelocationProcess} from './native-harness-relocation.js';
-import {isWindowsPrivateControlName} from '../../../../../harness-runtime/lib/windows-private-files.js';
 import {relocateNativeSetupProfiles} from './native-setup-profiles.js';
 import fs from 'node:fs/promises';
 import { createReadStream } from 'node:fs';
@@ -93,10 +91,10 @@ const descriptor = (controlRoot,id,value) => {
     && file !== path.join(root,'global',key,)) throw fail('bundle_descriptor_path_mismatch');
   return value;
 };
-export async function readRuntimeBundleDescriptor(controlRoot,bundleID,options={}) {
+export async function readRuntimeBundleDescriptor(controlRoot,bundleID) {
   absolute(controlRoot);
   if (!validID(bundleID)) throw fail('bundle_id_invalid');
-  return descriptor(controlRoot,bundleID,await readBundleJSONOwned(path.join(controlRoot,'bundles',bundleID,'descriptor.json'),options));
+  return descriptor(controlRoot,bundleID,await readBundleJSONOwned(path.join(controlRoot,'bundles',bundleID,'descriptor.json')));
 }
 const sqlite = file => {
   const raw = resolveSqliteDriver().open(file,{readonly:true});
@@ -134,25 +132,17 @@ const derivedLedgerPath = relative => /^harness\/session-mutations\/[a-f0-9]{64}
 /** `derivedLinks(relative)` names trees whose links are not data. Those, and
  * sockets or FIFOs anywhere below the root, are left behind and reported
  * through `onSkip`; every other link still refuses. */
-const copyTreeOwned = async (source,target,{ignore=false,relative='',windowsOwner,derivedLinks,onSkip}={}) => {
-  const operations=nativeBundleFileOperations({windowsOwner});
+const copyTreeOwned = async (source,target,{ignore=false,relative='',derivedLinks,onSkip}={}) => {
   const stat = await fs.lstat(source);
-  if (relative && !operations.windows && (stat.isSocket() || stat.isFIFO() || stat.isSymbolicLink() && derivedLinks?.(relative))) {
+  if (relative && (stat.isSocket() || stat.isFIFO() || stat.isSymbolicLink() && derivedLinks?.(relative))) {
     onSkip?.(relative); return;
   }
   if (stat.isSymbolicLink()) throw fail('bundle_symlink_source');
   if(await fs.realpath(source)!==source)throw fail('bundle_symlink_source');
   if (ignore && ignored(relative)) return;
-  if(operations.windows){
-    await operations.ensureDirectory(path.dirname(target));
-    if(stat.isDirectory()){const exclusions=ignore?'runtime-bundle':'none';return windowsOwner.copyTree(source,target,await windowsOwner.tree(source,{exclusions}),{exclusions});}
-    if(!stat.isFile())throw fail('bundle_special_file_source');
-    const original=await windowsOwner.largeFile(source);
-    return windowsOwner.streamFile(source,target,{expectedSha256:original.token.split(':')[2],expectedSize:original.size});
-  }
   if (stat.isDirectory()) {
     await fs.mkdir(target,{recursive:true,mode:0o700});
-    for (const name of (await fs.readdir(source)).sort()) await copyTreeOwned(path.join(source,name),path.join(target,name),{ignore,windowsOwner,derivedLinks,onSkip,relative:relative ? relative+'/'+name:name});
+    for (const name of (await fs.readdir(source)).sort()) await copyTreeOwned(path.join(source,name),path.join(target,name),{ignore,derivedLinks,onSkip,relative:relative ? relative+'/'+name:name});
   } else if (stat.isFile()) { await fs.mkdir(path.dirname(target),{recursive:true,mode:0o700}); await fs.copyFile(source,target,fs.constants.COPYFILE_FICLONE); await fs.chmod(target,stat.mode & 0o777); }
   else throw fail('bundle_special_file_source');
 };
@@ -160,8 +150,8 @@ const copyTreeOwned = async (source,target,{ignore=false,relative='',windowsOwne
 // would import unrelated credentials and application state into the runtime.
 // Claude Code keeps its own login in the user's home; claude-agent runs it there.
 const homeSkillRoots = [['.agents','skills'],['.opencode','skill'],['.opencode','skills']];
-const copyHomeSkillsOwned = async (sourceHome,targetHome,options={}) => {
-  const operations=nativeBundleFileOperations(options),copyTree=(source,target)=>copyTreeOwned(source,target,options);
+const copyHomeSkillsOwned = async (sourceHome,targetHome) => {
+  const operations=nativeBundleFileOperations(),copyTree=(source,target)=>copyTreeOwned(source,target);
   const homeStat=await fs.lstat(sourceHome);
   if (homeStat.isSymbolicLink() || !homeStat.isDirectory() || await fs.realpath(sourceHome)!==sourceHome) throw fail('bundle_symlink_source');
   for (const segments of homeSkillRoots) {
@@ -193,12 +183,10 @@ const copyHomeSkillsOwned = async (sourceHome,targetHome,options={}) => {
     const target=path.join(targetHome,'.config','meridian','profiles.json');await operations.writeFresh(target,JSON.stringify(relocated)+'\n');
   }
 };
-const treeManifestOwned = async (root,options={}) => {
-  if(options.windowsOwner)await options.windowsOwner.tree(root);
+const treeManifestOwned = async root => {
   const files = [];
   const walk = async (directory,relative='') => {
     for (const entry of (await fs.readdir(directory,{withFileTypes:true})).sort((a,b) => a.name.localeCompare(b.name))) {
-      if(options.windowsOwner&&isWindowsPrivateControlName(entry.name))continue;
       const file = path.join(directory,entry.name), name = relative ? relative+'/'+entry.name:entry.name;
       if (entry.isDirectory()) await walk(file,name);
       else if (entry.isFile()) files.push({path:name,file});
@@ -206,7 +194,6 @@ const treeManifestOwned = async (root,options={}) => {
     }
   };
   await walk(root);
-  if(options.windowsOwner){const rows=[];for(const {path:name,file} of files)rows.push({path:name,sha256:(await options.windowsOwner.largeFile(file)).token.split(':')[2]});return rows;}
   return mapBounded(files,async ({path:name,file})=>({path:name,sha256:await fileHashOwned(file)}));
 };
 // Since schema 2 the per-file rows live in sidecars (see `saveBundleRows`): the
@@ -224,19 +211,15 @@ const unsealed = rows => rows.filter(row => row.path !== 'prepared.json' && row.
 // checkpoints or truncates it.
 const durable = (rows,root,launch) => { const shm=path.relative(root,launch.opencodeDatabasePath)+'-shm';
   return rows.filter(row => !(isRecord(row) && row.path === shm)); };
-const verifyTreeOwned = async (root,rows,options={}) => {
+const verifyTreeOwned = async (root,rows) => {
   if (!Array.isArray(rows)) throw fail('bundle_manifest_invalid');
   for (const row of rows) if (!isRecord(row) || typeof row.path !== 'string' || row.path.split('/').some(part => !part || part === '..')
     || !validHash(row.sha256)) throw fail('bundle_snapshot_changed');
-  if (options.windowsOwner) {
-    for (const row of rows) if ((await options.windowsOwner.largeFile(path.join(root,row.path))).token.split(':')[2] !== row.sha256) throw fail('bundle_snapshot_changed');
-    return;
-  }
   const digests = await mapBounded(rows, row => fileHashOwned(path.join(root,row.path)));
   if (digests.some((digest,index) => digest !== rows[index].sha256)) throw fail('bundle_snapshot_changed');
 };
-const reviewedDocuments = async (value,maps,options={}) => {
-  const configuration=await readBundleJSONOwned(value.reviewedNativeConfigPath,options), plugins=await readBundleJSONOwned(value.reviewedPluginManifestPath,options);
+const reviewedDocuments = async (value,maps) => {
+  const configuration=await readBundleJSONOwned(value.reviewedNativeConfigPath), plugins=await readBundleJSONOwned(value.reviewedPluginManifestPath);
   const strings = rows => Array.isArray(rows) && rows.every(row => typeof row==='string' && row.length>0);
   if (!isRecord(configuration) || configuration.schema!==1 || !isRecord(configuration.configuration)
     || !isRecord(configuration.catalogRequirements) || !Array.isArray(configuration.locations) || !configuration.locations.length) throw fail('bundle_reviewed_config_invalid');
@@ -362,21 +345,19 @@ export async function recoverRuntimeBundleRebind({controlRoot}){
 /** Offline copied bundles and one atomic selector. Admission remains host-owned. */
 export function createRuntimeBundleStore(options) {
   const controlRoot = absolute(options.controlRoot), now = options.now ?? Date.now;
-  const operations=nativeBundleFileOperations(options);
-  const copyTree=(source,target,copyOptions={})=>copyTreeOwned(source,target,{...copyOptions,windowsOwner:options.windowsOwner});
-  const copyHomeSkills=(source,target)=>copyHomeSkillsOwned(source,target,options);
-  const treeManifest=root=>treeManifestOwned(root,options);
-  const verifyTree=(root,rows)=>verifyTreeOwned(root,rows,options);
+  const operations=nativeBundleFileOperations();
+  const copyTree=(source,target,copyOptions={})=>copyTreeOwned(source,target,copyOptions);
+  const copyHomeSkills=(source,target)=>copyHomeSkillsOwned(source,target);
+  const treeManifest=root=>treeManifestOwned(root);
+  const verifyTree=(root,rows)=>verifyTreeOwned(root,rows);
   const createCandidate=async root=>{
     await operations.ensureDirectory(path.dirname(root));
-    if(!operations.windows)return fs.mkdir(root,{mode:0o700});
-    return options.windowsOwner.createDirectory(root);
+    return fs.mkdir(root,{mode:0o700});
   };
-  const documentOptions={...options,windowsOwner:options.windowsLedgerOwner??options.windowsOwner};
-  const readBundleJSON=file=>readBundleJSONOwned(file,documentOptions);
-  const saveBundleJSON=(file,value)=>saveBundleJSONOwned(file,value,documentOptions);
-  const saveRows=(file,rows)=>saveBundleRows(file,rows,documentOptions);
-  const readRows=(file,reference)=>readBundleRows(file,reference,documentOptions);
+  const readBundleJSON=file=>readBundleJSONOwned(file);
+  const saveBundleJSON=(file,value)=>saveBundleJSONOwned(file,value);
+  const saveRows=(file,rows)=>saveBundleRows(file,rows);
+  const readRows=(file,reference)=>readBundleRows(file,reference);
   const copiedRows=(root,draft)=>draft.schema===1?draft.copiedFiles:readRows(path.join(root,...COPIED_ROWS),draft.copiedFiles);
   /** The bundle tree is still exactly its sealed prepared rows (both schemas). */
   const assertPreparedTree=async(root,manifest,launch,code)=>{
@@ -400,19 +381,14 @@ export function createRuntimeBundleStore(options) {
     recordStartupMeasure('bundle_copy',{files:copiedFiles.count});
     await saveBundleJSON(path.join(root,'sources','preparation.json'),{...record,schema:2,copiedFiles});
   };
-  const fileHash=file=>operations.windows&&containsPath(controlRoot,file)?options.windowsOwner.largeFile(file).then(value=>value.token.split(':')[2]):fileHashOwned(file);
-  const inspectHarness=async(directory,input,artifacts)=>{const result=await inspectBundleHarnessOwned(directory,input,artifacts);recordStartupFindings('bundle_verifier',result?.findings);return result;};
+  const fileHash=file=>fileHashOwned(file);
+  const inspectHarness=async(directory,input)=>{const result=await inspectBundleHarness(directory,input);recordStartupFindings('bundle_verifier',result?.findings);return result;};
   const verifyManagedJobs = async (value, targetManifest) => {
     const db = sqlite(value.opencodeDatabasePath);
-    try { await verifyBundleManagedJobs({ db, webDataDirectory: value.webDataDirectory, targetManifest,
-      windowsOwner: documentOptions.windowsOwner }); } finally { db.raw.close(); }
+    try { await verifyBundleManagedJobs({ db, webDataDirectory: value.webDataDirectory, targetManifest }); } finally { db.raw.close(); }
   };
-  const inspectBundleHarnessOwned=(directory,input,artifacts)=>inspectBundleHarness(directory,{...input,windowsOwner:options.windowsOwner,windowsLedgerOwner:options.windowsLedgerOwner,
-    runWindowsInspection:request=>runNativeHarnessRelocationProcess({binary:artifacts.controllerBinary,controlRoot,windowsOwner:options.windowsOwner,
-      request:{protocol:'devryan-native-harness-relocation/1',requestID:'harness_'+sha256(canonicalJSON({directory,...request})).slice(0,32),webDataDirectory:directory,...request},
-      beforeSpawn:()=>verifyArtifacts({generation:2,launch:artifacts})})});
-  const readDescriptor=id=>readRuntimeBundleDescriptor(controlRoot,id,documentOptions);
-  const lock=(file,action)=>withCrossProcessFileLock(file,action,{windowsLauncher:options.windowsLauncher});
+  const readDescriptor=id=>readRuntimeBundleDescriptor(controlRoot,id);
+  const lock=(file,action)=>withCrossProcessFileLock(file,action);
   if (typeof options.withQuiescedSource !== 'function' || typeof options.runMigration !== 'function') throw new TypeError('owned bundle callbacks required');
   // Only the constructing host may replace verification for deterministic fixtures.
   // Bundle input, selected descriptors and RPC metadata never choose this policy.
@@ -444,7 +420,7 @@ export function createRuntimeBundleStore(options) {
       ...(value.generation===2 ? ['sources/migration.json','sources/migration.json.source.json','sources/migration.json.verification.json']:[])];
     if (required.some(file=>!manifest.immutableFiles.some(row=>row.path===file))) throw fail('bundle_manifest_invalid');
     await verifyTree(root,manifest.immutableFiles);
-    await reviewedDocuments(value.launch,value.generation===2?value.projectMap:undefined,documentOptions);
+    await reviewedDocuments(value.launch,value.generation===2?value.projectMap:undefined);
     const expectedArtifacts=[value.launch.controllerBinary,value.launch.writerBinary,value.launch.artifactManifestPath].filter(Boolean).sort();
     if (!Array.isArray(manifest.artifactFiles) || canonicalJSON(manifest.artifactFiles.map(row=>row.path).sort())!==canonicalJSON(expectedArtifacts)
       || manifest.artifactFiles.find(row=>row.path===value.launch.artifactManifestPath)?.sha256!==value.launch.artifactManifestSha256) throw fail('bundle_manifest_invalid');
@@ -455,7 +431,7 @@ export function createRuntimeBundleStore(options) {
     const db = sqlite(value.launch.opencodeDatabasePath);
     try {
       await verifyBundleManagedJobs({ db, webDataDirectory: value.launch.webDataDirectory,
-        targetManifest: verifiedArtifacts?.manifest ?? {}, windowsOwner: documentOptions.windowsOwner });
+        targetManifest: verifiedArtifacts?.manifest ?? {} });
       const baseline=await readBundleJSON(path.join(root,'sources','baseline.json'));
       if (!isRecord(baseline) || !isRecord(baseline.harness) || !Array.isArray(baseline.harness.refs)) throw fail('bundle_manifest_invalid');
       const preservedRefs={checkpointID:value.checkpoint.checkpointID,refs:baseline.harness.refs};
@@ -499,7 +475,7 @@ export function createRuntimeBundleStore(options) {
         });
         await inspectHarness(value.launch.webDataDirectory,{projectMap:value.projectMap,preservedRefs,
           sessionIDs:graph.sessionIDs,messageIDs:graph.nativeMessageIDs,verifiedContinuations,nativeUsers,
-          verifiedCancellations:verifiedNativeUserCancellations(db),archivedSessionIDs:archivedSessions(db)},value.launch);
+          verifiedCancellations:verifiedNativeUserCancellations(db),archivedSessionIDs:archivedSessions(db)});
         if (phase==='resume') assertBundlePendingInput(db,verifiedContinuations,setAside);
       }
     } finally { db.raw.close(); }
@@ -521,7 +497,7 @@ export function createRuntimeBundleStore(options) {
     const dataFiles=await saveRows(path.join(root,PREPARED_ROWS),files.filter(row=>!immutablePath(row.path)));
     await saveBundleJSON(value.preparedManifestPath,{schema:2,bundleID:value.bundleID,checkpointID:value.checkpoint.checkpointID,
       descriptorSha256:await fileHash(path.join(root,'descriptor.json')),
-      artifactFiles:await Promise.all([artifacts.controllerBinary,artifacts.writerBinary,artifacts.artifactManifestPath].filter(Boolean).map(async file=>({path:absolute(file),sha256:options.windowsOwner?(await options.windowsOwner.largeFile(file)).token.split(':')[2]:await fileHashOwned(file)}))),
+      artifactFiles:await Promise.all([artifacts.controllerBinary,artifacts.writerBinary,artifacts.artifactManifestPath].filter(Boolean).map(async file=>({path:absolute(file),sha256:await fileHashOwned(file)}))),
       immutableFiles:files.filter(row=>immutablePath(row.path)),dataFiles});
     await verify({bundleID:value.bundleID,phase:'prepared'}); return value;
   };
@@ -562,7 +538,7 @@ export function createRuntimeBundleStore(options) {
       const db=sqlite(source.launch.opencodeDatabasePath);let harness;
       try{
         const sessionIDs=db.all('SELECT id FROM session_v2').map(row=>row.id),messageIDs=db.all('SELECT id FROM session_message').map(row=>row.id);
-        harness=await inspectHarness(source.launch.webDataDirectory,{sessionIDs,messageIDs,archivedSessionIDs:archivedSessions(db)},source.launch);
+        harness=await inspectHarness(source.launch.webDataDirectory,{sessionIDs,messageIDs,archivedSessionIDs:archivedSessions(db)});
         const setAside=undeliverableInboxIDs(db);
         await timeStartupPhase('bundle_database_checkpoint',()=>operations.withSqliteOutput(path.join(root,'opencode','opencode.db'),file=>{
           db.backup(file);dropUndeliverableInbox(file,setAside);}));
@@ -577,7 +553,6 @@ export function createRuntimeBundleStore(options) {
         for(const [key,directory] of Object.entries(source.launch.global))if(key!=='config')await copyTree(directory,globals[key],
           {ignore:true,onSkip:skipped(`global/${key}`),...['cache','tmp','log'].includes(key)?{derivedLinks:()=>true}:{}});
       });
-      let copiedHomeToken=operations.windows?await options.windowsOwner.tree(globals.home):undefined;
       // Relocate only the existing typed account profile paths, never arbitrary JSON strings.
       const profiles=path.join(source.launch.global.home,'.config','meridian','profiles.json');
       try{
@@ -585,12 +560,7 @@ export function createRuntimeBundleStore(options) {
         const relocated=await relocateNativeSetupProfiles({profiles:rows,sourceHome:source.launch.global.home,targetHome:globals.home,controlRoot,claudeLifecycle:credentials.snapshot.claudeLifecycle,
           copyAccount:async(account,destination)=>{
             if(!containsPath(source.launch.global.home,account))throw fail('bundle_symlink_source');
-            if(operations.windows){
-              if(await options.windowsOwner.tree(globals.home)!==copiedHomeToken)throw fail('bundle_snapshot_changed');
-              const exists=await fs.lstat(destination).then(()=>true,error=>{if(error.code==='ENOENT')return false;throw error;});
-              if(exists){if(destination!==path.join(globals.home,path.relative(source.launch.global.home,account)))throw fail('bundle_candidate_exists');return;}
-            }
-            await copyTree(account,destination);if(operations.windows)copiedHomeToken=await options.windowsOwner.tree(globals.home);
+            await copyTree(account,destination);
           }});
         await saveBundleJSON(path.join(globals.home,'.config','meridian','profiles.json'),relocated);
       }catch(error){if(error.code!=='ENOENT')throw error;}
@@ -602,7 +572,7 @@ export function createRuntimeBundleStore(options) {
         sourceCredentialSha256:credentials.sha256,sourceHostOwners:hostOwnerBaseline,
         sourceDescriptorSha256:await fileHash(path.join(controlRoot,'bundles',source.bundleID,'descriptor.json')),
         sourcePreparedManifestSha256:await fileHash(source.preparedManifestPath),migrationOrigin:{bundleID:migrationOrigin.bundleID,databasePath:migrationOrigin.databasePath}});
-      await reviewedDocuments(artifacts,input.projectMap,documentOptions);
+      await reviewedDocuments(artifacts,input.projectMap);
       await copyTree(artifacts.reviewedNativeConfigPath,path.join(root,'config','reviewed-native.json'));
       await copyTree(artifacts.reviewedPluginManifestPath,path.join(root,'config','reviewed-plugins.json'));
       const value={schema:1,bundleID:input.bundleID,generation:2,sourceBundleID:source.bundleID,createdAt:now(),checkpoint:sourceCheckpoint,
@@ -610,7 +580,7 @@ export function createRuntimeBundleStore(options) {
           webConfigDirectory:path.join(root,'config','devryan'),opencodeConfigDirectory:globals.config,global:globals,
           reviewedNativeConfigPath:path.join(root,'config','reviewed-native.json'),reviewedPluginManifestPath:path.join(root,'config','reviewed-plugins.json')},
         projectMap:source.projectMap,preparedManifestPath:path.join(root,'prepared.json'),migrationReceiptPath:path.join(root,'sources','migration.json')};
-      await inspectHarness(value.launch.webDataDirectory,{projectMap:value.projectMap,relocate:true,sourceWebDataDirectory:source.launch.webDataDirectory,checkpointID:sourceCheckpoint.checkpointID},value.launch);
+      await inspectHarness(value.launch.webDataDirectory,{projectMap:value.projectMap,relocate:true,sourceWebDataDirectory:source.launch.webDataDirectory,checkpointID:sourceCheckpoint.checkpointID});
       await savePreparation(root,{inputSha256,sourceBundleID:source.bundleID,descriptor:value},await treeManifest(root));
       return finishPreparation(value,artifacts);
     });
@@ -657,7 +627,7 @@ export function createRuntimeBundleStore(options) {
       let inventory,harness;
       try {
         inventory = captureMigrationInventory(sourceDB);
-        harness=await inspectHarness(sourceLaunch.webDataDirectory,{sessionIDs:inventory.sessions.map(row => row.id),messageIDs:inventory.messages.map(row => row.id)},artifacts);
+        harness=await inspectHarness(sourceLaunch.webDataDirectory,{sessionIDs:inventory.sessions.map(row => row.id),messageIDs:inventory.messages.map(row => row.id)});
         await operations.withSqliteOutput(path.join(root,'opencode','opencode.db'),file=>sourceDB.backup(file));
       } finally { sourceDB.raw.close(); }
       await copyTree(sourceLaunch.webDataDirectory,path.join(root,'web-data'),{ignore:true});
@@ -665,7 +635,7 @@ export function createRuntimeBundleStore(options) {
       await copyTree(sourceLaunch.opencodeConfigDirectory,path.join(root,'config','opencode'));
       await operations.ensureDirectory(path.join(root,'sources'));
       await saveBundleJSON(path.join(root,'sources','baseline.json'),{schema:1,checkpoint:sourceCheckpoint,inventory,harness});
-      await reviewedDocuments(artifacts,input.generation===2?input.projectMap:undefined,documentOptions);
+      await reviewedDocuments(artifacts,input.generation===2?input.projectMap:undefined);
       await copyTree(absolute(artifacts.reviewedNativeConfigPath),path.join(root,'config','reviewed-native.json'));
       await copyTree(absolute(artifacts.reviewedPluginManifestPath),path.join(root,'config','reviewed-plugins.json'));
       const globals = Object.fromEntries(['home','data','state','cache','tmp','bin','log','repos'].map(key =>
@@ -681,17 +651,17 @@ export function createRuntimeBundleStore(options) {
         projectMap:input.projectMap,preparedManifestPath:path.join(root,'prepared.json')};
       await inspectHarness(value.launch.webDataDirectory,{projectMap:input.generation===2 ? input.projectMap:
         input.projectMap.map(row=>({...row,targetDirectory:row.sourceDirectory,mode:'identity'})),
-        sourceWebDataDirectory:sourceLaunch.webDataDirectory,relocate:true,checkpointID:sourceCheckpoint.checkpointID},value.launch);
+        sourceWebDataDirectory:sourceLaunch.webDataDirectory,relocate:true,checkpointID:sourceCheckpoint.checkpointID});
       let request;
       if (input.generation === 2) {
         let auxiliary = input.auxiliary;
         if (!isRecord(auxiliary) || !['absent','copy'].includes(auxiliary.kind)) throw fail('bundle_auxiliary_invalid');
         if (auxiliary.kind === 'copy') {
           const source = sqlite(absolute(auxiliary.databasePath));
-          try { assertNoPendingMigration(source); await operations.withSqliteOutput(path.join(root,operations.windows?'auxiliary':'sources','opencode-next.db'),file=>source.backup(file)); }
+          try { assertNoPendingMigration(source); await operations.withSqliteOutput(path.join(root,'sources','opencode-next.db'),file=>source.backup(file)); }
           finally { source.raw.close(); }
           if (await fileHash(auxiliary.databasePath) !== auxiliary.sha256) throw fail('bundle_auxiliary_changed');
-          auxiliary={kind:'copy',databasePath:path.join(root,operations.windows?'auxiliary':'sources','opencode-next.db'),sha256:await fileHash(path.join(root,operations.windows?'auxiliary':'sources','opencode-next.db'))};
+          auxiliary={kind:'copy',databasePath:path.join(root,'sources','opencode-next.db'),sha256:await fileHash(path.join(root,'sources','opencode-next.db'))};
         }
         value.migrationReceiptPath=path.join(root,'sources','migration.json');
         request={protocol:'devryan-native-migration/1',requestID:`import_${input.bundleID}`,bundleID:input.bundleID,
@@ -778,9 +748,9 @@ export function createRuntimeBundleStore(options) {
     await assertHeld();
     const next={schema:1,revision:expectedRevision+1,selectedBundleID:candidate.bundleID,previousBundleID:intent.targetBundleID,
       transition:'activate',reconciliationRequired:false,preparedManifestSha256:intent.candidatePreparedSha256};
-    await saveRollbackIntent(controlRoot,{...intent,state:'resuming',resumeRevision:next.revision},options);
+    await saveRollbackIntent(controlRoot,{...intent,state:'resuming',resumeRevision:next.revision});
     await saveBundleJSON(path.join(controlRoot,'selection.json'),next);
-    await saveRollbackIntent(controlRoot,{...intent,state:'resumed',resumeRevision:next.revision},options);
+    await saveRollbackIntent(controlRoot,{...intent,state:'resumed',resumeRevision:next.revision});
     return next;
   });
   };
@@ -834,7 +804,7 @@ export function createRuntimeBundleStore(options) {
       await scope.assertHeld();
       await lock(path.join(controlRoot,'selection.lock'),async()=>{
         if((await readSelected()).selection.revision!==expectedRevision)throw fail('bundle_selection_revision_conflict');
-        await saveRollbackIntent(controlRoot,intent,options);
+        await saveRollbackIntent(controlRoot,intent);
       });
       let result;
       if(credentialBinding){
@@ -849,13 +819,12 @@ export function createRuntimeBundleStore(options) {
         ||result.credentialReceipt.status!=='projected'||result.credentialReceipt.appliedSha256!==credentialBinding.sourceSha256
         ||Object.entries(credentialBinding).some(([key,value])=>result.credentialReceipt[key]!==value)))throw fail('bundle_credential_projection_unverified');
       await scope?.assertHeld?.();
-      if(result.status==='reconciled')await saveRollbackIntent(controlRoot,{...intent,state:'completed',completion:result.credentialReceipt},options);
+      if(result.status==='reconciled')await saveRollbackIntent(controlRoot,{...intent,state:'completed',completion:result.credentialReceipt});
       const selected=await switchSelection({bundleID:targetBundleID,expectedRevision},'rollback',result.status!=='reconciled',candidate.bundleID);
       return {selection:selected,admission:'held',reason:result.status==='blocked' ? result.reason:null};
     });
   };
   const assertRebindable = async current => {
-    if (operations.windows) throw fail('bundle_rebind_unsupported');
     if (rollbackIntentUnresolved(readRollbackIntentSync(controlRoot), current.selection)) throw fail('bundle_recovery_resume_required');
     if (current.selection.reconciliationRequired) throw fail('bundle_rollback_reconciliation_required');
     if (['pending', 'restoring'].includes((await readRebindIntent(controlRoot))?.state)) throw fail('bundle_rebind_recovery_required');
@@ -881,7 +850,7 @@ export function createRuntimeBundleStore(options) {
       sourceManifestSha256: source.launch.artifactManifestSha256, targetManifestSha256: artifacts.artifactManifestSha256 };
     const compatible = await options.verifyV2Compatibility?.({ source, artifacts });
     if (!isRecord(compatible) || compatible.status !== 'compatible' || canonicalJSON(compatible.binding) !== canonicalJSON(compatibility)) throw fail('bundle_v2_upgrade_compatibility_required');
-    await reviewedDocuments(artifacts, source.projectMap, documentOptions);
+    await reviewedDocuments(artifacts, source.projectMap);
     const plugins = await readOwnedBytes(absolute(artifacts.reviewedPluginManifestPath));
     return options.withQuiescedSource({ kind: 'bundle', bundleID }, async (proof, scope) => {
       checkpoint(source.launch, 2, proof);

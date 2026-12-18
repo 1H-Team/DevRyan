@@ -24,13 +24,14 @@ import os from 'node:os';
 import path from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 import { promisify } from 'node:util';
+import { referenceLib } from '../ledger-native/ledger-reference.mjs';
 
 const execute = promisify(execFile);
 const repositoryRoot = fileURLToPath(new URL('../../', import.meta.url));
 const CHUNK = 32_768;
 
 export function parseMutationAncestryArgs(argv) {
-  const options = { runtime: path.join(repositoryRoot, 'packages/harness-runtime/lib'), edits: 70, blocks: 40, seed: 0,
+  const options = { runtime: null, edits: 70, blocks: 40, seed: 0,
     label: null, out: null, maxApplyMs: null, maxPagesMiB: null };
   for (let index = 0; index < argv.length; index += 1) {
     const flag = argv[index];
@@ -55,6 +56,8 @@ export function parseMutationAncestryArgs(argv) {
   for (const [name, bound] of [['--max-apply-ms', options.maxApplyMs], ['--max-pages-mib', options.maxPagesMiB]]) {
     if (bound !== null && (!Number.isFinite(bound) || bound <= 0)) throw new Error(`${name} must be a positive number`);
   }
+  // The JavaScript ledger is the frozen reference's (scripts/ledger-native/ledger-reference.mjs) unless --runtime names another lib.
+  options.runtime ??= referenceLib();
   return options;
 }
 

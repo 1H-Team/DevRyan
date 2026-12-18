@@ -1,3 +1,4 @@
+import { peerAddress } from '../security/edge-facts.js';
 // Discovery endpoint for the in-app browser CDP bridge.
 //
 // The Electron main process owns the bridge; this runtime is the read-only
@@ -50,7 +51,7 @@ export const createBrowserCdpDiscoveryRuntime = ({ getBridgeStatus, getDiscovery
 
     // Use the real peer address, never proxy-supplied headers: the app sets
     // `trust proxy`, which makes req.ip spoofable.
-    const remoteAddress = req.socket?.remoteAddress;
+    const remoteAddress = peerAddress(req);
     if (!isLoopbackSocketAddress(remoteAddress)) {
       return res.status(404).json({ state: 'unavailable' });
     }

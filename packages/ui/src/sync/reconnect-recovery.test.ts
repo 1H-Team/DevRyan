@@ -18,6 +18,7 @@ import {
   mergeRecoveredSessionStatuses,
   shouldConfirmLongRunningTool,
   shouldRecoverStaleActiveSession,
+  toAuthoritativeSessionStatus,
   unwrapSdkResult,
 } from "./reconnect-recovery"
 import { INITIAL_STATE, type State } from "./types"
@@ -685,5 +686,95 @@ describe("getReconnectCandidateSessionIds", () => {
     expect(getActiveSessionRecoveryCooldownMs(1)).toBe(30_000)
     expect(getActiveSessionRecoveryCooldownMs(2)).toBe(60_000)
     expect(getActiveSessionRecoveryCooldownMs(20)).toBe(60_000)
+  })
+})
+
+describe("reconnect recovery characterization (CT1)", () => {
+  const busyState = (parts: Part[], assistant: Message = { ...createAssistantMessage("assistant-1", "active"), parentID: "user-1" } as Message) => createState({
+    session: [createSession("active")],
+    session_status: { active: { type: "busy" } as SessionStatus },
+    message: { active: [assistant] },
+    part: { "assistant-1": parts },
+  })
+
+  test("a completed assistant is no stall candidate", () => {
+    const state = busyState(
+      [createPendingToolPart("tool-1", "assistant-1")],
+      { ...createAssistantMessage("assistant-1", "active", 5), parentID: "user-1" } as Message,
+    )
+    expect(getPendingToolInputStallFingerprint({ state, sessionID: "active" })).toBeNull()
+  })
+
+  test("a pending tool part that already has input is no stall candidate", () => {
+    const state = busyState([createPendingToolPart("tool-1", "assistant-1", {
+      state: { status: "pending", input: { command: "ls" }, raw: "" },
+    })])
+    expect(getPendingToolInputStallFingerprint({ state, sessionID: "active" })).toBeNull()
+  })
+
+  test("an inference shell needs a step-start first part", () => {
+    const state = busyState([
+      { id: "text-0", messageID: "assistant-1", sessionID: "active", type: "text", text: "" } as Part,
+      { id: "reasoning-1", messageID: "assistant-1", sessionID: "active", type: "reasoning", text: "" } as unknown as Part,
+    ])
+    expect(getProviderInferenceStallFingerprint({ state, sessionID: "active" })).toBeNull()
+  })
+
+  test("long-running tool statuses ignore case and separators and include executing", () => {
+    expect(getLongRunningToolFingerprint({ state: busyState([createRunningToolPart("tool-1", "assistant-1", "bash", "In_Progress")]), sessionID: "active" })?.partID).toBe("tool-1")
+    expect(getLongRunningToolFingerprint({ state: busyState([createRunningToolPart("tool-1", "assistant-1", "bash", "executing")]), sessionID: "active" })?.partID).toBe("tool-1")
+  })
+
+  test("tool-input fingerprints that differ only in the tool are not the same", () => {
+    const fingerprint = {
+      kind: "tool-input" as const,
+      sessionID: "active",
+      assistantMessageID: "assistant-1",
+      anchorUserMessageID: "user-1",
+      partID: "tool-1",
+      callID: "call-1",
+      tool: "read",
+    }
+    expect(haveSameProviderStallFingerprint(fingerprint, { ...fingerprint, tool: "write" })).toBe(false)
+  })
+
+  test("a viewed session the directory store does not know is no candidate", () => {
+    const ids = getReconnectCandidateSessionIds(
+      { session: [], session_status: {}, message: {}, part: {} },
+      { directory: "/repo", viewedSession: { directory: "/repo", sessionId: "unknown" } },
+    )
+    expect(ids).toEqual([])
+  })
+
+  test("a candidate without a captured baseline is not eligible", () => {
+    expect(filterUnchangedSessionStatusCandidates({
+      current: {},
+      candidateSessionIds: ["uncaptured"],
+      baseline: new Map(),
+    })).toEqual([])
+  })
+
+  test("a negative retry attempt is no authoritative status", () => {
+    expect(toAuthoritativeSessionStatus({ type: "retry", attempt: -1, message: "again", next: 1 })).toBeUndefined()
+  })
+
+  test("a changed retry of the same type replaces the current status", () => {
+    const current = { slow: { type: "retry", attempt: 1, message: "again", next: 10 } as SessionStatus }
+    const merged = mergeAuthoritativeSessionStatuses({
+      current,
+      candidateSessionIds: ["slow"],
+      authoritative: { slow: { type: "retry", attempt: 2, message: "again", next: 20 } },
+    })
+    expect(merged).not.toBe(current)
+    expect(merged.slow).toEqual({ type: "retry", attempt: 2, message: "again", next: 20 })
+  })
+
+  test("the caller's stale threshold replaces the default", () => {
+    expect(shouldRecoverStaleActiveSession({
+      status: { type: "busy" } as SessionStatus,
+      now: 10_000,
+      lastStatusEventAt: 0,
+      staleMs: 5_000,
+    })).toBe(true)
   })
 })

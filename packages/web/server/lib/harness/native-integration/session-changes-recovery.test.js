@@ -3,21 +3,25 @@ import fs from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
 import { execFileSync } from 'node:child_process';
-import { createSessionChangeRuntime } from '../../../../../harness-runtime/lib/session-changes.js';
+import { changeRuntimes } from '../../../../../harness-runtime/test/change-runtimes.js';
 import { createSessionChangeHost } from '../../../../../harness-runtime/lib/session-changes-host.js';
-import { openChangeStore, changeKey } from '../../../../../harness-runtime/lib/session-changes-store.js';
+// A writer of the store (session-changes-store.js, still the server's startup reader) plants legacy state.
+import { openChangeStore } from '../../../../../harness-runtime/lib/session-changes-store.js';
+import { changeKey } from '../../../../../harness-runtime/test/ledger-store-reader.js';
 import { createNativeConsumerFixture } from '../../opencode/test-native-consumer-client.js';
 
 const test = (name, run) => bunTest(name, run, 60_000);
+// The runtime is the product's: devryan-ledger's change service (X2d-4).
+const runtimes = changeRuntimes();
 let base, directory, storage, runtime, events;
 beforeEach(async () => {
   base = await fs.realpath(await fs.mkdtemp(path.join(os.tmpdir(), 'devryan-change-recovery-')));
   directory = path.join(base, 'repo'); storage = path.join(base, 'capture');
   await fs.mkdir(directory); execFileSync('git', ['init', '-q'], { cwd: directory });
   events = [];
-  runtime = createSessionChangeRuntime({ directory: storage, onChange: (event) => events.push(event) });
+  runtime = runtimes.create({ directory: storage, onChange: (event) => events.push(event) });
 });
-afterEach(async () => { await runtime.drain(); await fs.rm(base, { recursive: true, force: true }); }, 30_000);
+afterEach(async () => { await runtime.drain(); await runtimes.close(); await fs.rm(base, { recursive: true, force: true }); }, 30_000);
 const scope = (callID, sessionID = 'ses_root') => ({ directory, sessionID, userMessageID: 'user_1', messageID: `msg_${callID}`, callID });
 const receipt = (callID, sessionID) => ({ ...scope(callID, sessionID), files: [{ path: `${callID}.txt`, before: null, after: `${callID}\n` }] });
 const summary = (rootSessionID = 'ses_root') => runtime.summarize({ directory, rootSessionID });
@@ -27,7 +31,7 @@ test('late receipts repair only their missing hook, including after restart', as
   await runtime.finish(scope('one')); await runtime.finish(scope('two'));
   await runtime.recordReceipt(receipt('one'));
   expect(await summary()).toMatchObject({ fileCount: 1, coverage: 'partial', reasons: ['missing_capture'], reconciliationState: 'settled' });
-  runtime = createSessionChangeRuntime({ directory: storage });
+  runtime = await runtimes.restart(runtime, { directory: storage });
   await runtime.recordReceipt(receipt('two'));
   expect(await summary()).toMatchObject({ fileCount: 2, coverage: 'complete', reasons: [], reconciliationState: 'settled' });
 });
@@ -82,6 +86,8 @@ test('metadata receipts never conflict with the confined receipt for the same ca
 test('the confined receipt authority kill switch compares metadata receipts as before', async () => {
   process.env.DEVRYAN_CONFINED_RECEIPT_AUTHORITY = '0';
   try {
+    // devryan-ledger reads the switch when it starts: a runtime started with it set.
+    runtime = await runtimes.restart(runtime, { directory: storage });
     await runtime.recordReceipt({ ...scope('legacy'), source: 'confined-execution', files: [{ path: 'legacy.txt', before: 'p\n', after: 'q\n' }] });
     await runtime.recordReceipt({ ...scope('legacy'), source: 'opencode',
       files: [{ path: 'legacy.txt', patch: '--- a/legacy.txt\n+++ b/legacy.txt\n@@ -1 +1 @@\n-p\n+q\n' }] });
@@ -200,7 +206,7 @@ test('native interruption preserves exact edits while missing execution results 
   const start = { ...scope('task'), phase: 'tool', tool: 'task', state: 'running' };
   await runtime.recordExecution(start);
   await runtime.recordExecution({ ...start, callID: 'nested', parentCallID: 'task', tool: 'write' });
-  runtime = createSessionChangeRuntime({ directory: storage });
+  runtime = await runtimes.restart(runtime, { directory: storage });
   await runtime.recordExecution({ directory, sessionID: 'ses_root', phase: 'interrupted' });
   expect(await summary()).toMatchObject({ coverage: 'partial', reconciliationState: 'settled', reasons: ['capture_interrupted'] });
 });
@@ -209,7 +215,7 @@ test('a replayed final marker repairs an interrupted task but never hides unsupp
   const identity = { ...scope('task'), phase: 'tool', tool: 'task' };
   await runtime.recordExecution({ ...identity, state: 'running' });
   await runtime.recordExecution({ ...identity, state: 'completed' });
-  runtime = createSessionChangeRuntime({ directory: storage });
+  runtime = await runtimes.restart(runtime, { directory: storage });
   await runtime.recordExecution({ directory, sessionID: 'ses_root', phase: 'interrupted' });
   expect((await summary()).reasons).toEqual(['capture_interrupted']);
   await runtime.recordExecution({ ...identity, phase: 'run-settled' });

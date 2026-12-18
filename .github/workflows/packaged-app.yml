@@ -1,0 +1,192 @@
+name: Packaged app
+
+# Started by hand only, by workflow_dispatch or a deliberate push of a packaged-run/<name>
+# branch (owner decision 2026-12-17): packaged builds are launched
+# on a disposable macOS runner, never on a developer's Mac. It builds the DMG
+# with the release workflow's own web and electron-package steps (no reuse, no
+# upload of the DMG), then mounts it and runs scripts/qa/release-final-dmg-smoke.mjs:
+# native artifacts against their provenance, signatures, size ceilings and the
+# one-DMG contract, then the app from its packaged layout with the edge, the
+# native ledger and the bundled controller, a loopback-provider session, a
+# restart and clean quits. It publishes nothing, holds no secret and writes no
+# tag or release; its report and logs are kept for 7 days. scripts/packaged-app-workflow.test.mjs
+# keeps its build steps equal to release.yml's (checkout without persisted credentials
+# aside). These steps run only on a disposable runner: "Package the app" ends with
+# packages/electron/scripts/verify-runtime-service-package.mjs, which executes the
+# packaged DevRyan binary (its runtime-service status probe), so never run them on a
+# developer's Mac. See docs/RELEASE_PIPELINE.md.
+on:
+  workflow_dispatch:
+  # GitHub dispatches a workflow only from the default branch, so until this file is on
+  # main a run is started by pushing a packaged-run/<name> branch at the commit to test;
+  # the branch is deleted after the run. No tags, no other branch, no pull request.
+  push:
+    branches:
+      - 'packaged-run/**'
+
+permissions:
+  contents: read
+
+concurrency:
+  group: packaged-app-${{ github.ref }}
+  cancel-in-progress: false
+
+jobs:
+  web:
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: oven-sh/setup-bun@v2
+        with:
+          bun-version: '1.4.4'
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+      - name: Install dependencies
+        env:
+          DEVRYAN_SKIP_INSTALL_PREPARE: '1'
+        run: bun install --frozen-lockfile
+      # CI checks types independently; this run builds its own release artifact.
+      - name: Build web assets and check bundle budgets
+        env:
+          VITE_ENABLE_REACT_SCAN: 'false'
+        run: bun run build:web && bun run bundle:check
+      - name: Describe web artifact
+        env:
+          RELEASE_OPERATION: web-describe
+        run: |
+          mkdir -p artifacts
+          cp -R packages/web/dist artifacts/web
+          node scripts/release-ci.mjs
+      - uses: actions/upload-artifact@v4
+        with:
+          name: web-release
+          overwrite: true
+          path: artifacts/
+          include-hidden-files: true
+          if-no-files-found: error
+          retention-days: 1
+
+  package-and-launch:
+    needs: web
+    runs-on: macos-26
+    # The release's 35-minute package budget plus the smoke's mount, checks, two launches and cleanup.
+    timeout-minutes: 60
+    env:
+      ELECTRON_BUILDER_ARCH: arm64
+      APP_DIR: packages/electron/dist/mac-arm64
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+      - name: Read the packaged version
+        run: echo "VERSION=$(node -p "require('./packages/electron/package.json').version")" >> "$GITHUB_ENV"
+      - uses: oven-sh/setup-bun@v2
+        with:
+          bun-version: '1.4.4'
+      - name: Install target dependencies
+        # Web assets come from the web job and native inputs are built below.
+        env:
+          DEVRYAN_SKIP_INSTALL_PREPARE: '1'
+        run: bun install --frozen-lockfile --cpu '*' --os darwin
+      # The product host runs the ledger in devryan-ledger, with no fallback
+      # (plan package X2b): its release build and provenance, written to
+      # packages/harness-runtime/lib/native/ where electron-builder packs them
+      # unpacked; the afterPack hook signs it and rewrites its provenance, and
+      # the packaged-app check requires both files.
+      - name: Build devryan-ledger
+        run: |
+          # The download fails now and then on a hosted runner: three tries.
+          install_rust() {
+            rustup toolchain install 1.99.1 --profile minimal --component rustfmt,clippy --target wasm32-unknown-unknown
+          }
+          install_rust || { sleep 20; install_rust; } || { sleep 60; install_rust; }
+          node scripts/build-ledger-native.mjs --package
+          # Every server start runs behind devryan-edge (X4b): its release build and provenance,
+          # written to packages/web/server/lib/edge/native/, signed and rewritten by the afterPack hook.
+          node scripts/ensure-edge-native.mjs --package
+      - name: Build and verify native v2 runtime
+        timeout-minutes: 20
+        run: bun scripts/build-native-runtime.mjs
+      - name: Prepare native helpers
+        working-directory: packages/electron
+        run: bun run build:native-helpers
+      - name: Bundle main process
+        run: bun run build:electron
+      - name: Rebuild native bindings
+        working-directory: packages/electron
+        run: bun run rebuild:native
+      - uses: actions/download-artifact@v4
+        with:
+          name: web-release
+          path: web-artifact
+      - name: Stage web assets
+        env:
+          RELEASE_OPERATION: web-stage
+          RELEASE_ARTIFACT_DIR: web-artifact
+          RELEASE_WEB_TARGET: electron
+        run: node scripts/release-ci.mjs
+      - name: Package the app
+        working-directory: packages/electron
+        env:
+          CSC_IDENTITY_AUTO_DISCOVERY: 'false'
+        run: node scripts/package-prepared.mjs --mac --arm64 --publish=never -c.mac.identity=null -c.mac.notarize=false -c.dmg.sign=false
+      - name: Check Cursor SDK native artifacts
+        run: |
+          set -euo pipefail
+          APP_PATH=$(find "$APP_DIR" -maxdepth 2 -name "*.app" -print -quit)
+          test -n "$APP_PATH" || { echo "Error: .app not found under $APP_DIR"; ls -la packages/electron/dist/; exit 1; }
+          CURSOR="$APP_PATH/Contents/Resources/app.asar.unpacked/node_modules/@cursor/sdk-darwin-arm64"
+          for file in "$CURSOR/bin/rg" "$CURSOR/bin/cursorsandbox"; do
+            test -x "$file" || { echo "Error: executable Cursor SDK artifact missing: $file"; exit 1; }
+          done
+          for file in "$CURSOR/vendor/tree-sitter/binding.node" "$CURSOR/vendor/tree-sitter-bash/binding.node"; do
+            test -f "$file" || { echo "Error: Cursor SDK native binding missing: $file"; exit 1; }
+          done
+      - name: Check packaged orchestration config
+        run: |
+          set -euo pipefail
+          APP_PATH=$(find "$APP_DIR" -maxdepth 2 -name "*.app" -print -quit)
+          EXTRACT_ROOT="$RUNNER_TEMP/devryan-electron-asar"
+          rm -rf "$EXTRACT_ROOT"
+          ASAR_CLI=$(find node_modules/.bun -path '*/@electron+asar@*/node_modules/@electron/asar/bin/asar.js' -print -quit)
+          test -n "$ASAR_CLI" || { echo "Error: installed Electron asar CLI not found in the Bun dependency tree."; exit 1; }
+          node "$ASAR_CLI" extract "$APP_PATH/Contents/Resources/app.asar" "$EXTRACT_ROOT"
+          ARTIFACT_ROOT="$EXTRACT_ROOT/node_modules/@devryan/web/server/default-config"
+          node scripts/verify-default-config-artifact.mjs --source packages/web/server/default-config --artifact-root "$ARTIFACT_ROOT"
+          node scripts/smoke-packaged-orchestration-config.mjs --config-root "$ARTIFACT_ROOT"
+      - name: Check macOS usage descriptions
+        run: |
+          set -euo pipefail
+          APP_PATH=$(find "$APP_DIR" -maxdepth 2 -name "*.app" -print -quit)
+          for key in NSAppleEventsUsageDescription NSDesktopFolderUsageDescription NSDocumentsFolderUsageDescription NSDownloadsFolderUsageDescription; do
+            value=$(/usr/libexec/PlistBuddy -c "Print :$key" "$APP_PATH/Contents/Info.plist" 2>/dev/null || true)
+            test -n "$value" || { echo "Error: required Info.plist usage description missing: $key"; exit 1; }
+          done
+      - name: Bind candidate bytes to this source and run, and write the release manifest
+        run: node scripts/release-candidate.mjs packages/electron/dist
+      - name: Packaged content and size ceilings of the built app (app:check)
+        run: |
+          set -euo pipefail
+          mkdir -p "$RUNNER_TEMP/packaged-app-report"
+          bun run app:check 2>&1 | tee "$RUNNER_TEMP/packaged-app-report/app-check.txt"
+      - name: Final-DMG smoke (provenance, signatures, one DMG, launch, edge, ledger, controller, session, restart, quit)
+        run: |
+          set -euo pipefail
+          node scripts/qa/release-final-dmg-smoke.mjs --dmg "$PWD/packages/electron/dist/DevRyan-$VERSION-arm64.dmg" --report "$RUNNER_TEMP/packaged-app-report/report.json" 2>&1 | tee "$RUNNER_TEMP/packaged-app-report/smoke.txt"
+      # The report and the logs only; the smoke's screenshots stay on the runner.
+      - uses: actions/upload-artifact@v4
+        if: ${{ always() }}
+        with:
+          name: packaged-app-report
+          path: |
+            ${{ runner.temp }}/packaged-app-report/report.json
+            ${{ runner.temp }}/packaged-app-report/*.txt
+          if-no-files-found: warn
+          retention-days: 7

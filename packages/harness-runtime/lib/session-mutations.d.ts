@@ -1,4 +1,3 @@
-import type {WindowsPrivateFileOwner} from './windows-private-files.js';
 import type {RebootRecoveryProof} from './session-reboot-recovery.js';
 export interface NativeRemovalMember { id: string; parentID: string | null; directory: string; generation: number }
 export interface NativeRemovalDisposition { sessionID: string; inboxIDs: string[]; pendingIDs: string[] }
@@ -184,8 +183,6 @@ export interface SessionMutationRuntime {
 }
 export function createSessionMutationRuntime(options: {
   directory: string;
-  windowsOwner?:WindowsPrivateFileOwner;
-  windowsLauncher?:string;
   /** Ledger store Git I/O (default: the package's own runners). Tests count processes and commits through it. */
   gitRunner?: {
     git(cwd: string, args: string[], options?: Record<string, unknown>): Promise<Buffer>;

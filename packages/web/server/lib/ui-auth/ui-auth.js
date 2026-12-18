@@ -1,3 +1,4 @@
+import { clientIp } from '../security/edge-facts.js';
 import crypto from 'crypto';
 import fs from 'fs';
 import path from 'path';
@@ -31,7 +32,7 @@ const getClientIp = (req) => {
     return ip;
   }
 
-  const ip = req.ip || req.connection?.remoteAddress;
+  const ip = clientIp(req);
   if (ip) {
     if (ip.startsWith('::ffff:')) {
       return ip.substring(7);
@@ -147,7 +148,6 @@ const recordFailedAttempt = async (req) => {
   await acquireRateLimitLock(key);
 
   const now = Date.now();
-  const { maxAttempts } = getRateLimitConfig(key);
   const record = loginRateLimiter.get(key);
 
   if (!record || now - record.lastAttempt > RATE_LIMIT_WINDOW_MS) {
@@ -198,13 +198,6 @@ const startRateLimitCleanup = () => {
     if (rateLimitCleanupTimer && typeof rateLimitCleanupTimer.unref === 'function') {
       rateLimitCleanupTimer.unref();
     }
-  }
-};
-
-const stopRateLimitCleanup = () => {
-  if (rateLimitCleanupTimer) {
-    clearInterval(rateLimitCleanupTimer);
-    rateLimitCleanupTimer = null;
   }
 };
 

@@ -67,8 +67,8 @@ import {createNativeSlimOwner} from ${JSON.stringify(path.join(host,'native-slim
 import {createNativeSlimContextOwner} from ${JSON.stringify(path.join(host,'native-slim-context-owner.js'))};
 import * as originals from ${JSON.stringify(path.join(repository,'packages/agents-core/src/devryan/index.ts'))};
 `+source;
-   replace('const runtime = createSessionMutationRuntime(',`if(FIXTURE.slim)for(const row of snapshot.locations)row.compatibility.slim={mergedConfig:{autoUpdate:false,companion:{enabled:false},backgroundJobs:{orchestratorWake:{enabled:false}},webfetch:{enabled:false}},nativeRuntime:{runtimeChains:{},fallback:{enabled:false}}};
-const runtime = createSessionMutationRuntime(`);
+   replace('const runtime = withNamedLedger(',`if(FIXTURE.slim)for(const row of snapshot.locations)row.compatibility.slim={mergedConfig:{autoUpdate:false,companion:{enabled:false},backgroundJobs:{orchestratorWake:{enabled:false}},webfetch:{enabled:false}},nativeRuntime:{runtimeChains:{},fallback:{enabled:false}}};
+const runtime = withNamedLedger(`);
    replace("  if(method==='native.provider-timing'){",`  if(method==='native.slim.hook')return slimOwner.hook(input,context);
   if(method==='native.slim.path')return slimOwner.path(input,context);
   if(method==='native.slim.context')return input.action==='retry'?slimContext.retry(input,context):slimContext.transformMessages(input,context);

@@ -333,3 +333,63 @@ describe("detectPlanCompletedCandidate", () => {
     })).toBeNull()
   })
 })
+
+describe("detectPlanCompletedCandidate characterization (CT1)", () => {
+  const persisted = (planUserText: string) => buildState({
+    message: {
+      [SESSION_ID]: [
+        userMessage("msg_plan_user", 1),
+        assistantMessage("msg_plan_assistant", 2, 3),
+        userMessage("msg_impl_user", 4),
+        assistantMessage("msg_impl_assistant", 5, 6),
+      ],
+    },
+    part: {
+      msg_plan_user: [textPart("msg_plan_user", planUserText)],
+      msg_plan_assistant: [textPart("msg_plan_assistant", "<!--plan-->\n# Plan\n\nDo the work.")],
+      msg_impl_assistant: [textPart("msg_impl_assistant", "Implemented.")],
+    },
+  })
+
+  test("a persisted plan whose implementation key was not recorded does not complete", () => {
+    expect(detectPlanCompletedCandidate({
+      sessionID: SESSION_ID,
+      state: persisted("User has requested to enter plan mode."),
+      planEntry: null,
+      isRecordedPlanModeUserMessage: (messageId) => messageId === "msg_plan_user",
+      implementedPlanRequests: new Set([`${SESSION_ID}:msg_other_assistant:plan:0`]),
+    })).toBeNull()
+  })
+
+  test("a persisted plan whose turn was not plan mode does not complete", () => {
+    expect(detectPlanCompletedCandidate({
+      sessionID: SESSION_ID,
+      state: persisted("Please tidy the build script."),
+      planEntry: null,
+      isRecordedPlanModeUserMessage: () => false,
+      implementedPlanRequests: new Set([`${SESSION_ID}:msg_plan_assistant:plan:0`]),
+    })).toBeNull()
+  })
+
+  test("a later user message after the implementation's completed assistant holds completion", () => {
+    const state = buildState({
+      message: {
+        [SESSION_ID]: [
+          userMessage("msg_plan_user", 1),
+          assistantMessage("msg_plan_assistant", 2, 3),
+          userMessage("msg_impl_user", 4),
+          assistantMessage("msg_impl_assistant", 5, 6),
+          userMessage("msg_next_user", 7),
+        ],
+      },
+      part: {
+        msg_impl_assistant: [textPart("msg_impl_assistant", "Implemented.")],
+      },
+    })
+    expect(detectPlanCompletedCandidate({
+      sessionID: SESSION_ID,
+      state,
+      planEntry: { state: "implementing", sourceMessageId: "msg_plan_assistant", implementationMessageId: "msg_impl_user" },
+    })).toBeNull()
+  })
+})

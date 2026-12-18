@@ -1,6 +1,6 @@
 import React, { act } from 'react';
 import { afterEach, beforeEach, describe, expect, mock, spyOn, test } from 'bun:test';
-import { useStore } from 'zustand';
+import { useStore, type StoreApi } from 'zustand';
 import { createManagedTaskRecord, toManagedTaskEvent, type ManagedTaskRecord } from '@devryan/orchestration-runtime';
 import { I18nProvider } from '@/lib/i18n';
 import { resolveDisplaySessionTitle } from '@/lib/sessionTitles';
@@ -20,7 +20,7 @@ mock.module('@/sync/sync-context', () => ({
 }));
 mock.module('@/components/ui/ProviderLogo', () => ({ ProviderLogo: () => null }));
 const storeModule = { ...(await import('@/stores/useManagedOrchestrationStore')) };
-const store = storeModule.createManagedOrchestrationStore({ api: {
+const makeStore = () => storeModule.createManagedOrchestrationStore({ api: {
   async handoff() { throw new Error('not used'); },
   async getSnapshot() { return { available: true, bridgeReady: true, recoveryWarning: null, tasks: [], resultEnvelopes: [] }; },
   async getTask() { throw new Error('not used'); },
@@ -28,6 +28,17 @@ const store = storeModule.createManagedOrchestrationStore({ api: {
   async acknowledgeTask() { throw new Error('not used'); },
   async setAutoResume() { throw new Error('not used'); },
 } });
+// Each test makes the store it uses on its first touch, and the hooks only drop it (C26): a store made while the file
+// loads, or in a hook, is no object the recorded case made, so a replay of that test alone could not reach it.
+type ManagedStore = ReturnType<typeof makeStore>;
+let currentStore: ManagedStore | null = null;
+const current = () => (currentStore ??= makeStore());
+const store: StoreApi<ReturnType<ManagedStore['getState']>> = {
+  getState: () => current().getState(),
+  getInitialState: () => current().getInitialState(),
+  setState: ((...args: Parameters<ManagedStore['setState']>) => current().setState(...args)) as ManagedStore['setState'],
+  subscribe: (listener) => current().subscribe(listener),
+};
 mock.module('@/stores/useManagedOrchestrationStore', () => ({
   ...storeModule,
   useManagedOrchestrationStore: Object.assign(
@@ -58,12 +69,12 @@ const pending: PendingManagedTaskDispatch = { partId: 'part_start', dispatchCall
 
 // The shared fixture starts with a default child title; every test owns an empty one.
 beforeEach(() => {
-  store.getState().reset();
+  currentStore = null;
   managedTitleFixture.setState({ session: [] });
   resyncCalls = 0;
 });
 afterEach(() => {
-  store.getState().reset();
+  currentStore = null;
   managedTitleFixture.setState({ session: [] });
   resyncCalls = 0;
 });

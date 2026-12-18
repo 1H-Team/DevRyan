@@ -4,8 +4,6 @@ import { RELEASE_SCOPES, releaseAssetDownloadUrl, releaseAssetName, releaseAsset
 
 test('names every installable platform with DevRyan branding', () => {
   assert.equal(releaseAssetName('macos-arm64', '2.0.2'), 'DevRyan-2.0.2-arm64.dmg');
-  assert.equal(releaseAssetName('win-x64', '2.0.2'), 'DevRyan-2.0.2-win-x64.exe');
-  assert.equal(releaseAssetName('win-arm64', '2.0.2'), 'DevRyan-2.0.2-win-arm64.exe');
   assert.equal(releaseAssetName('web', '2.0.2'), 'DevRyan-web-2.0.2.tgz');
 });
 
@@ -17,6 +15,8 @@ test('scopes are exact lists', () => {
 
 test('refuses unknown platforms, scopes and non x.y.z versions', () => {
   assert.throws(() => releaseAssetName('linux-x64', '2.0.2'), /platform/);
+  assert.throws(() => releaseAssetName('win-x64', '2.0.2'), /platform/);
+  assert.throws(() => releaseAssetName('win-arm64', '2.0.2'), /platform/);
   assert.throws(() => releaseAssetName('toString', '2.0.2'), /platform/);
   assert.throws(() => releaseAssetNames('everything', '2.0.2'), /scope/);
   assert.throws(() => releaseAssetNames('full', '2.0.2'), /scope/);

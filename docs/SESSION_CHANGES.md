@@ -15,6 +15,52 @@ pending captures even when a failed or cancelled command bypasses the after hook
 Before-capture receipts must settle within 30 seconds, before the plugin
 transport timeout; a late snapshot is unavailable even if execution proceeds.
 
+The change runtime itself runs in the native ledger process, `devryan-ledger`,
+as its change service (`changes.*` on protocol 2; plan package X2d-4), with no
+switch, no JavaScript runtime and no fallback. Each web host construction makes
+one ledger process owner (`createNativeLedgerOwnerFor`) and gives it to both
+the session mutation host and the session change host, so one child serves
+both (shared fate, decision OD-1). A fatal failure of that child (a refused
+binary, a failed start or handshake, three exits in 10 minutes) is journaled
+once (`ledger_native`, `fatal: true`) and every change call then fails with
+`session_changes_unavailable` (503, decision OD-5), as every mutation call fails
+with `mutation_runtime_unavailable`, until the server restarts. What moving into
+the child changes (decision OD-8):
+
+- A pending capture is owned by the child's pid (`ownerPID`), not the server's.
+  An exit of the child while the server lives fails the change calls in flight
+  (cause `worker_exit`); the next call starts a new child, which opens the
+  service again, and its first load marks every pending capture of the dead
+  child `capture_interrupted`. Before X2d-4 only a server restart did that.
+- An in-process web host restart (Electron's Startup Retry, the background
+  runtime handoff fallback) is the same case: graceful shutdown closes the
+  construction's owner (`closeSessionLedger`, both hosts' shares) after the
+  change and execution hosts drained, so the first child has exited before the
+  next construction starts its own, one child per data root, and that child's
+  first load marks the first child's pending captures `capture_interrupted`, as
+  the JavaScript runtime's second construction did. Left running, the first
+  child's live pid would have kept them `capture_pending` for the server's life.
+- The change lock (`locks/<h>.lock`) is held under the child's pid, so a dead
+  child's lock is reclaimed under the cross-process rules.
+- Liveness is judged by the pid alone, for a pending capture's `ownerPID` and
+  for the change lock's `pid`. The child's pid changes at every child restart,
+  so each restart opens a window in which an unrelated process reusing a dead
+  child's pid keeps that child's captures `capture_pending` and its lock held
+  until the lock wait times out. Pairing the pid with the process's start time
+  changes the bytes of every pending record and lock (owner decision, X2d-4
+  review S4; not changed).
+- Git children the child started are not in a process group it ends, and a
+  crash (a panic aborts at once) or a kill leaves them running, `collect`'s
+  `git gc --prune=now` among them. The next child, started at the next call,
+  reclaims the dead child's lock at once, so an orphaned `gc` can overlap its
+  writes of loose objects. A server crash had the same exposure before X2d-4,
+  but with a restart of seconds (X2d-4 review M3; documented, not changed).
+- `DEVRYAN_CONFINED_RECEIPT_AUTHORITY` and the store's reader switches are read
+  when the child starts, not per call.
+- The runtime's observers (`onDiagnostic`, `onChange`, `previewOwned`,
+  `restoreOwned`) are calls back to the server over the child's pipe; the
+  runtime still awaits each, under the project's change lock for the first two.
+
 Snapshots use a private bare Git repository and disposable private indexes under
 `<data-root>/harness/session-changes/`. They enumerate tracked and non-ignored
 untracked files, preserve raw bytes/modes/symlinks, and bypass clean filters.
@@ -180,12 +226,16 @@ revision. It requires current exact revision, settled complete coverage, verifie
 runtime sessions or pending capture. It restores only the same verified
 operation set used by the summary. Segmented changes remain reviewable with
 restore disabled. Full receipts require original raw snapshot evidence or trusted
-internal blob/mode attestations for restoration. Every expected current file is checked before
-any write and again immediately before its write. Restore rejects changed bytes,
-modes, unsupported ancestors and ambiguous state. Writes are atomic per file;
-a post-write verification precedes persistence. On failure it rolls back only
-bytes still matching this transaction, reporting rollback failure explicitly
-instead of overwriting a concurrent writer. Independent files are preserved.
+internal blob/mode attestations for restoration. The files are restored only by
+the mutation ledger: the change runtime asks it for a proof (`previewOwned`),
+then hands it the summary's exact calls and that proof (`restoreOwned`, the
+coordinator's `restoreFiles`), and records the new generation afterwards; the
+ledger checks every file and refuses changed bytes (`working_tree_changed`).
+A runtime built without `restoreOwned` has no Undo (`mutation_runtime_unsupported`;
+its own file-writing restore path, unreached by the product since v2.0.0, was
+deleted in X2d-0). If the generation commit fails after the ledger restored the
+files, the error reaches the caller and nothing records the partial state
+(research file 36, D9). Independent files are preserved.
 Successful Undo/Redo advances the summary generation and invalidates UI data.
 
 Card Undo is file-only. With verified concurrent execution, card Undo/Redo
@@ -228,8 +278,10 @@ retained original capture evidence may recover restore availability. Missing she
 from the current checkout.
 
 Production capture has no fixed snapshot-byte, path-count, operation-count,
-session-registration, or cumulative storage-admission ceiling. Explicit runtime
-options can impose operator/test limits; they are not enabled by the host.
+session-registration, or cumulative storage-admission ceiling. The runtime's
+test-only quota options (`maxBytes`, `maxOperations`, `maxCaptureBytes`) were
+deleted in X2d-0; `storage_limit` and `capture_limit` now come only from
+migrated V1 records.
 Disk failures (`storage_unavailable`), command/capture deadlines (`capture_timeout`),
 and interrupted captures remain distinct. A call whose confined command is still
 running (a background shell such as a dev server) is `background_running`, not
@@ -263,9 +315,7 @@ Deleting a child retains its verified contribution under the parent. Permanent
 root deletion clears owned descendants and collects private objects; deleting
 the last owned session removes the private repository and migrated legacy record.
 Interrupted captures remain explicit until matching retained execution evidence
-repairs them after restart. Large-file
-Undo/Redo hashes working files and streams stored bytes into per-file atomic
-replacements, retaining conflict verification and conditional rollback.
+repairs them after restart.
 
 ## Verification
 
@@ -276,14 +326,20 @@ interleaving segments and revision isolation.
 shell-only and partial writes, staged/dirty baselines, untracked and ignored
 files, raw CRLF/filters, symlinks, binaries, renames, net-zero changes, descendant
 retention, independent and overlapping writers, revision expiration, restart
-and conflict-safe Undo/Redo. The web-host integration tests under
+and Undo/Redo through the owned path (a test owner, `fixtureRestoreOwner` in
+`packages/harness-runtime/test/session-change-fixture.js`, stands in for the
+mutation ledger and writes the summary's recorded trees). The web-host integration tests under
 `packages/web/server/lib/harness/native-integration/` include
 `session-changes-host.test.js`, which checks the shared
-HTTP/plugin contract and history pagination. Plugin tests check tool coverage;
+HTTP/plugin contract and history pagination, and `session-changes-observe.test.js`,
+which feeds every OpenCode event type (both SDK generations) and DevRyan's own
+events to the host and to a bare runtime and shows that the host forwards to
+`observe` exactly the events the runtime acts on. Plugin tests check tool coverage;
 card/store tests check presentation and asynchronous isolation.
 `session-changes-scale.test.js` crosses the old snapshot, path, storage, operation
 and registration limits; verifies scoped capture, UTF-8 pagination, receipt repair,
-metadata transaction failure, collection, and streaming large-file restore.
+metadata transaction failure after an owned restore, collection, and large-file
+Undo/Redo with bounded buffers.
 `session-changes-recovery.test.js` covers call-scoped and legacy repair, monotonic
 completion and mode evidence, deleted intermediate descendants, canonical hook
 lookup, delayed ingestion, native stream gaps, replayed settlement and stale

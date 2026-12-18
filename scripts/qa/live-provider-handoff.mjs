@@ -7,7 +7,7 @@ import { fileURLToPath, pathToFileURL } from 'node:url';
 import { createHash, randomUUID } from 'node:crypto';
 import { userInfo } from 'node:os';
 import { createQaNativePreparationFactory } from './native-profile-factory.mjs';
-import { prepareQaNativeBundle, createQaNativeLaunchEnvironment } from './native-profile-preparation.mjs';
+import { prepareQaNativeBundle, createQaNativeLaunchEnvironment, withQaNativeSource } from './native-profile-preparation.mjs';
 import { createQaHostLaunchEnvironment } from './launch-environment.mjs';
 import { createLiveOwnerLink, waitLiveOwnerAttendance, settleLiveOwnerChild } from './live-credential-owner.mjs';
 import { assertQaPrivateDirectory, readQaPinnedFile } from './live-setup-mirror.mjs';
@@ -234,8 +234,11 @@ export async function prepareProviderHandoff({ artifactRoot, root }) {
     reviewedPluginFile: 'reviewed-plugins.json', opencodeConfigDirectory: 'opencode', webConfigDirectory: 'web' },
   bootstrapCredentials: async () => { throw fail('qa_handoff_snapshot_not_authorized'); } });
   const source = await factory.prepareSource({ runtimeRoot, workspace, sourceHome: mirror, artifactRoot });
-  await fs.writeFile(path.join(source.launch.webDataDirectory, 'settings.json'), JSON.stringify(settings) + '\n', { flag: 'wx', mode: 0o600 });
-  const { binding } = await prepareQaNativeBundle({ runtimeRoot, source, bundleID: 'independent-signin' });
+  // The source's checkpoint hosts hold devryan-ledger shares; nothing after the bundle uses them.
+  const { binding } = await withQaNativeSource(source, async () => {
+    await fs.writeFile(path.join(source.launch.webDataDirectory, 'settings.json'), JSON.stringify(settings) + '\n', { flag: 'wx', mode: 0o600 });
+    return prepareQaNativeBundle({ runtimeRoot, source, bundleID: 'independent-signin' });
+  });
   await fs.writeFile(path.join(binding.descriptor.launch.global.home, '.devryan-qa-home'), 'Independent attended provider sign-in\n', { flag: 'wx', mode: 0o600 });
   const gitTemplate = path.join(root, 'git-template'); await fs.mkdir(gitTemplate, { mode: 0o700 });
   for (const directory of [workspace, binding.descriptor.launch.global.home]) await promisify(execFile)('/usr/bin/git',
@@ -335,11 +338,11 @@ async function runChild(stateFile, target, qualificationReport) {
     if (pending && process.env.DEVRYAN_EXECUTION_ARTIFACTS !== pending.targetArtifactRoot) throw fail('qa_handoff_environment_invalid');
     await import('./isolated-home.mjs');
     check();
-    const { startWebUiServer } = await import('../../packages/web/server/index.js');
+    const { startServer } = await import('../../packages/web/server/lib/edge/start-server.js');
     check();
     const ownedExerciseSessions = new Set(), ownedExerciseDirectories = new Set([state.workspace]);
     const safeSessionID = value => typeof value === 'string' && /^[a-zA-Z0-9][a-zA-Z0-9_-]{0,159}$/.test(value);
-    handle = await startWebUiServer({ host: '127.0.0.1', port: 0, attachSignals: false, exitOnShutdown: false,
+    handle = await startServer({ host: '127.0.0.1', port: 0, attachSignals: false, exitOnShutdown: false,
       nativeClaudeSecurityHome: userInfo().homedir,
       retainRuntimeBundleCheckpoint: value => { if (++checkpointCount !== 1 || !Object.isFrozen(value)
         || Object.keys(value).some(key => !['ownerID', 'controlRoot', 'withHeldCheckpoint'].includes(key))
