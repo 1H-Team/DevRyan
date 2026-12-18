@@ -20,7 +20,8 @@ import { privateNativeLedgerOwner } from '../lib/session-mutation-native.js';
  * that host's process, as the product's two hosts do; without one it has a
  * process of its own, whose mutation storage is `<directory>.ledger` beside
  * the change storage. `restart` closes `runtime` and creates another;
- * `close` closes every open runtime.
+ * `close` closes every open runtime; `settle(runtime, cleanup)` is a
+ * test's teardown.
  */
 export function changeRuntimes() {
   const open = new Set();
@@ -32,9 +33,21 @@ export function changeRuntimes() {
     open.add(runtime);
     return runtime;
   };
+  const close = async () => { await Promise.all([...open].map((runtime) => runtime.close())); };
   return {
     create,
     restart: async (runtime, options, shared) => { await runtime?.close(); return create(options, shared); },
-    close: async () => { await Promise.all([...open].map((runtime) => runtime.close())); },
+    close,
+    /**
+     * A test's teardown on every path: drains `runtime` unless it is already
+     * closed (a test that failed between closing it and making another),
+     * closes every open runtime, then runs `cleanup` (the scratch removal)
+     * whatever failed before it.
+     */
+    settle: async (runtime, cleanup) => {
+      try { if (runtime && open.has(runtime)) await runtime.drain(); } finally {
+        try { await close(); } finally { await cleanup?.(); }
+      }
+    },
   };
 }

@@ -32,7 +32,8 @@ beforeEach(async () => {
   git('init', '-q'); await fs.writeFile(path.join(directory, 'a.txt'), 'base\n');
   runtime = runtimes.create({ ...fixtureRestoreOwner(storage), directory: storage }); count = 0;
 });
-afterEach(async () => { await runtime.drain(); await runtimes.close(); await fs.rm(base, { recursive: true, force: true }); }, 30_000);
+// On every path, a runtime the test already closed included (AGENTS.md: scratch is removed on failure too).
+afterEach(() => runtimes.settle(runtime, async () => { await fs.rm(base, { recursive: true, force: true }); }), 30_000);
 
 test('a scoped edit ignores unrelated checkout size and does not snapshot other files', async () => {
   const huge = await fs.open(path.join(directory, 'large.bin'), 'w'); await huge.truncate(128 * 1024 * 1024); await huge.close();

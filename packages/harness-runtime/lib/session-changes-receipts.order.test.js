@@ -30,9 +30,10 @@ beforeEach(async () => {
   runtimes = [];
 });
 afterEach(async () => {
-  for (const runtime of runtimes) await runtime.drain();
-  await changeHosts.close();
-  await fs.rm(base, { recursive: true, force: true });
+  // The scratch is removed on every path (AGENTS.md), a failed drain included.
+  try { for (const runtime of runtimes) await runtime.drain(); } finally {
+    try { await changeHosts.close(); } finally { await fs.rm(base, { recursive: true, force: true }); }
+  }
 }, 30_000);
 
 const imported = (text, replacements = {}) => text.replace(/from '\.\/([^']+)'/g, (_, file) =>

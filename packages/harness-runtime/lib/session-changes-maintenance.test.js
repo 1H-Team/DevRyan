@@ -27,7 +27,8 @@ beforeEach(async () => {
   for (let index = 0; index < 4; index++) await fs.writeFile(path.join(directory, `f${index}.txt`), 'base\n');
   count = 0;
 });
-afterEach(async () => { await runtime?.drain(); await runtimes.close(); runtime = undefined; await fs.rm(base, { recursive: true, force: true }); }, 30_000);
+// On every path, a runtime the test already closed included (AGENTS.md: scratch is removed on failure too).
+afterEach(() => runtimes.settle(runtime, async () => { runtime = undefined; await fs.rm(base, { recursive: true, force: true }); }), 30_000);
 
 test('loose objects trigger collection between the every-N runs', async () => {
   // Control: only the operation count triggers, so loose objects accumulate.

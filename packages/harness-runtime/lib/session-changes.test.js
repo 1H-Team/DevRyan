@@ -33,7 +33,8 @@ describe('session changes', () => {
     await write('a.txt', 'base\n'); command('add', '.'); command('commit', '-qm', 'base');
     runtime = runtimes.create({ ...fixtureRestoreOwner(storage), directory: storage }); n = 0;
   }, 30_000);
-  afterEach(async () => { await runtime.drain(); await runtimes.close(); await fs.rm(base, { recursive: true, force: true }); }, 30_000);
+  // On every path, a runtime the test already closed included (AGENTS.md: scratch is removed on failure too).
+  afterEach(() => runtimes.settle(runtime, async () => { await fs.rm(base, { recursive: true, force: true }); }), 30_000);
   test('reports its project queue wait and transaction only to an active execution summary', async () => {
     await runtime.recordReceipt({ ...input(), source: 'confined-execution', files: [] });
     const records = [];
@@ -184,19 +185,21 @@ describe('session changes', () => {
     // The product's composition: one owner for the mutation host and the change host.
     const owner = runtime.owner;
     const mutations = createSessionMutationHost({ directory: `${storage}.ledger`, ledgerOwner: owner });
-    await runtime.begin(input()); await write('a.txt', 'interrupted\n');
-    // The change host's drain releases its share only; the mutation host still holds the child.
-    await runtime.drain(); await runtime.close();
-    const pid = owner.pid;
-    expect(processAlive(pid)).toBe(true);
-    // Graceful shutdown closes the construction's owner, as a web host stop does before Startup Retry.
-    await owner.close();
-    expect(owner.closed).toBe(true); expect(owner.pid).toBeNull(); expect(processAlive(pid)).toBe(false);
-    await expect(mutations.activeLeases({ directory })).rejects.toMatchObject({ code: 'mutation_runtime_unavailable' });
-    runtime = runtimes.create({ directory: storage });
-    const result = await summary();
-    expect(result.files).toEqual([]); expect(result.reasons).toContain('capture_interrupted');
-    expect(result.reasons).not.toContain('capture_pending');
+    try {
+      await runtime.begin(input()); await write('a.txt', 'interrupted\n');
+      // The change host's drain releases its share only; the mutation host still holds the child.
+      await runtime.drain(); await runtime.close();
+      const pid = owner.pid;
+      expect(processAlive(pid)).toBe(true);
+      // Graceful shutdown closes the construction's owner, as a web host stop does before Startup Retry.
+      await owner.close();
+      expect(owner.closed).toBe(true); expect(owner.pid).toBeNull(); expect(processAlive(pid)).toBe(false);
+      await expect(mutations.activeLeases({ directory })).rejects.toMatchObject({ code: 'mutation_runtime_unavailable' });
+      runtime = runtimes.create({ directory: storage });
+      const result = await summary();
+      expect(result.files).toEqual([]); expect(result.reasons).toContain('capture_interrupted');
+      expect(result.reasons).not.toContain('capture_pending');
+    } finally { await mutations.close(); await owner.close(); }
   });
 
   test('another writer between same-session edits preserves the recorded edit segments', async () => {

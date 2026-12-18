@@ -25,7 +25,8 @@ beforeEach(async () => {
   execFileSync('git', ['init', '-q'], { cwd: directory }); await write('a.txt', 'base\n');
   runtime = runtimes.create({ ...fixtureRestoreOwner(storage), directory: storage }); count = 0;
 });
-afterEach(async () => { await runtime.drain(); await runtimes.close(); await fs.rm(base, { recursive: true, force: true }); }, 30_000);
+// On every path, a runtime the test already closed included (AGENTS.md: scratch is removed on failure too).
+afterEach(() => runtimes.settle(runtime, async () => { await fs.rm(base, { recursive: true, force: true }); }), 30_000);
 
 test('exact receipts recover concurrent file edits without claiming an external writer', async () => {
   const a = input('a', { source: 'opencode', tool: 'edit' }), b = input('b', { source: 'cursor', tool: 'write' });
