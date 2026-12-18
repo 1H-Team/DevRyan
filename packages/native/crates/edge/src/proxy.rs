@@ -476,6 +476,37 @@ mod tests {
         }
     }
 
+    /// Review S1, the proxy side: an edge answer that closes the connection
+    /// (here `/robots.txt` with `Connection: close`) ends the request direction
+    /// as answered. The upstream is not half-closed then: Node would read that
+    /// as the client's end and abort a write still in flight before the answer.
+    #[test]
+    fn an_answer_that_closes_does_not_half_close_the_upstream() {
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let mut peer = TcpStream::connect(listener.local_addr().unwrap()).unwrap();
+        let (client, _) = listener.accept().unwrap();
+        let (upstream, server) = UnixStream::pair().unwrap();
+        let connection = Connection {
+            peer: client.peer_addr().unwrap(),
+            local: client.local_addr().unwrap(),
+            listen: client.local_addr().unwrap(),
+            id: 1,
+        };
+        let proxy = Proxy::new(PathBuf::new(), b"key".to_vec(), connection.listen, Limits::default());
+        proxy.open_as(Front::Main);
+        peer.write_all(b"GET /robots.txt HTTP/1.1\r\nHost: x\r\nConnection: close\r\n\r\n").unwrap();
+        let queue = Arc::new(Queue::default());
+        let (client, upstream) = (Arc::new(client), Arc::new(upstream));
+        proxy.requests(&client, &upstream, &connection, &queue);
+        // `requests` has returned: a half-close would already be readable as the end.
+        server.set_nonblocking(true).unwrap();
+        let mut buffer = [0u8; 16];
+        match (&server).read(&mut buffer) {
+            Err(error) if error.kind() == ErrorKind::WouldBlock => {}
+            other => panic!("the upstream saw {other:?}, not an open, silent connection"),
+        }
+    }
+
     /// Review S2: once the response direction has ended, a request is not
     /// forwarded (its count is finished: it never reaches the server).
     #[test]
