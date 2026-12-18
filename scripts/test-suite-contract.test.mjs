@@ -620,6 +620,19 @@ describe('test isolation contract', () => {
         if (!names.has(name)) names.set(name, file);
       }
     }
+    // The session mutation ledger is devryan-ledger (X2c deleted its JavaScript): the variables its Rust reads
+    // reach it through the host's environment, so they are product reads too.
+    const rustAccess = /(?:env_is|env|var|var_os)\(\s*"((?:DEVRYAN|OPENCHAMBER|OPENCODE)_[A-Z0-9_]+)"/g;
+    const ledgerSources = spawnSync('git', ['ls-files', '-z', '--', 'packages/harness-runtime/native/ledger'], { cwd: repositoryRoot, encoding: 'utf8' }).stdout.split('\0')
+      // seams.rs is compiled into the test-hooks build only (the product's is seams_off.rs).
+      .filter((file) => file.endsWith('.rs') && !file.includes('/tests/') && !file.endsWith('/seams.rs'));
+    assert.ok(ledgerSources.length > 20, `found ${ledgerSources.length} ledger sources`);
+    for (const file of ledgerSources) {
+      for (const match of readFileSync(path.join(repositoryRoot, file), 'utf8').matchAll(rustAccess)) {
+        const name = match[1].replace(/^OPENCHAMBER_/, 'DEVRYAN_');
+        if (!names.has(name)) names.set(name, file);
+      }
+    }
     assert.ok(names.size > 150, `found ${names.size} variable names`);
     for (const required of ['OPENCODE_DB', 'DEVRYAN_EXECUTION_ARTIFACTS', 'DEVRYAN_SESSION_TMP', 'OPENCODE_BINARY', 'DEVRYAN_LEDGER_NATIVE_PATH',
       'DEVRYAN_SERVER_URL', 'OPENCODE_PORT', 'OPENCODE_SERVER_PASSWORD', 'SSH_AUTH_SOCK']) assert.equal(isStrippedVariable(required), true, required);
