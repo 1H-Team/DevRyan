@@ -1,0 +1,69 @@
+import { expect, test } from 'bun:test';
+import fs from 'node:fs';
+import path from 'node:path';
+import { parsesExplicitResourceManagement, runUnderOpenCodeNode } from './opencode-node.mjs';
+
+const repository = path.resolve(import.meta.dirname, '../..');
+// A declaration Node 22's V8 cannot parse (OpenCode 2.6: @opencode/util/dist/flock.js).
+const resourceDeclaration = /^\s*(?:await\s+)?using\s+[A-Za-z_$][\w$]*\s*=/m;
+const importPattern = /(?:(?:^|[\s;])(?:import|export)\s*(?:[^'"`;]*?\sfrom\s*)?|import\(\s*)['"]([^'"]+)['"]/g;
+
+/** Static and literal dynamic imports from `entry` (comments removed), resolved as the runtime would. */
+function reachedFiles(entry) {
+  const seen = new Set([entry]), queue = [entry];
+  while (queue.length) {
+    const file = queue.shift();
+    const source = fs.readFileSync(file, 'utf8').replace(/\/\*[\s\S]*?\*\//g, '').replace(/^\s*\/\/.*$/gm, '');
+    for (const [, specifier] of source.matchAll(importPattern)) {
+      if (/^(node|bun):/.test(specifier)) continue;
+      let resolved;
+      try { resolved = fs.realpathSync(Bun.resolveSync(specifier, path.dirname(file))); } catch { continue; }
+      if (seen.has(resolved) || !/\.(?:[cm]?js|ts)$/.test(resolved)) continue;
+      seen.add(resolved); queue.push(resolved);
+    }
+  }
+  return [...seen];
+}
+const unparseableOnNode22 = entry => reachedFiles(entry).filter(file => file.includes(`${path.sep}node_modules${path.sep}`)
+  && resourceDeclaration.test(fs.readFileSync(file, 'utf8'))).map(file => path.relative(repository, file));
+
+// Every `node scripts/...` step of the workflows (release.yml pins setup-node 22), plus the
+// standalone server, which the CLI and the release upgrade lanes' candidate hop run under plain Node.
+const nodeEntries = () => {
+  const entries = new Set(['packages/web/server/index.js']);
+  for (const workflow of ['release.yml', 'ci.yml']) {
+    const text = fs.readFileSync(path.join(repository, '.github/workflows', workflow), 'utf8');
+    for (const [, script] of text.matchAll(/\bnode (scripts\/[^\s"']+\.m?js)/g)) {
+      entries.add(fs.existsSync(path.join(repository, script)) ? script : path.join('packages/electron', script));
+    }
+  }
+  return [...entries].sort();
+};
+
+test('the engine running this suite parses explicit resource management', () => {
+  expect(parsesExplicitResourceManagement()).toBe(true);
+});
+
+test('under a Node that cannot parse OpenCode 2.6 the entry re-runs under Electron Node, never another Node', () => {
+  const calls = [];
+  const spawn = (command, args, options) => { calls.push({ command, args, runAsNode: options.env.ELECTRON_RUN_AS_NODE, stdio: options.stdio }); return { status: 3 }; };
+  const command = () => ({ command: '/fixture/Electron', env: { ELECTRON_RUN_AS_NODE: '1' } });
+  expect(runUnderOpenCodeNode('/fixture/entry.mjs', ['--flag'], { parses: true, command, spawn })).toBeNull();
+  expect(calls).toEqual([]);
+  expect(runUnderOpenCodeNode('/fixture/entry.mjs', ['--flag'], { parses: false, command, spawn })).toBe(3);
+  expect(calls).toEqual([{ command: '/fixture/Electron', args: ['/fixture/entry.mjs', '--flag'], runAsNode: '1', stdio: 'inherit' }]);
+  expect(() => runUnderOpenCodeNode('/fixture/entry.mjs', [], { parses: false, spawn, command: () => { throw new Error('electron missing'); } })).toThrow('electron missing');
+});
+
+test('no workflow Node step and not the standalone server loads code Node 22 cannot parse', () => {
+  const entries = nodeEntries();
+  expect(entries).toContain('scripts/qa/release-visual-qa.mjs');
+  const reached = Object.fromEntries(entries.map(entry => [entry, unparseableOnNode22(path.join(repository, entry))]).filter(([, files]) => files.length));
+  expect(reached).toEqual({});
+});
+
+test('the final-DMG smoke reaches OpenCode 2.6 and so re-runs itself under Electron Node', () => {
+  const entry = path.join(repository, 'scripts/qa/release-final-dmg-smoke.mjs');
+  expect(unparseableOnNode22(entry).some(file => file.endsWith('@opencode/util/dist/flock.js'))).toBe(true);
+  expect(reachedFiles(entry)).toContain(path.join(repository, 'scripts/qa/opencode-node.mjs'));
+});

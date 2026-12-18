@@ -94,6 +94,12 @@ package lanes.
 - OAuth refreshes save through `Credential.refresh`, whose write is core's own update.
   `refreshThroughUpdate` saves the value once through the outermost decorated update, as
   2.2.6's `Credential.update` did (`credential-refresh-through-update.test.ts`).
+- `@opencode/util` 2.6.1's `flock.js` (loaded by `@opencode/util/global`, which most core
+  modules import) uses `await using`, which Node 22 cannot parse; Bun, Electron 44's Node
+  24.22 and Node 24+ can. `release.yml` runs its QA steps on setup-node 22: none of them, nor
+  the standalone server, loads it (`scripts/qa/opencode-node.test.mjs` walks their import
+  graphs). A QA entry that does (`release-final-dmg-smoke.mjs`, through the native profile
+  factory's `DatabaseMigration`) re-runs itself under Electron's Node (`scripts/qa/opencode-node.mjs`).
 
 ## Seams in 2.2.5 → 2.2.6
 

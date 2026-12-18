@@ -11,6 +11,7 @@ import { reservePort, startOwnedProcess } from './process.mjs';
 import { qaPackagedAppEnvironment } from './launch-environment.mjs';
 import { createQaUiDriver } from './ui-driver.mjs';
 import { boundedDiagnostic } from './release-qualification-failure.mjs';
+import { runUnderOpenCodeNode } from './opencode-node.mjs';
 
 const execute = promisify(execFile);
 export function gradeFinalDmgSmoke({ prerequisites, ready, composer, rendererSubmitted, rendererResponse, toolRoundTrip, screenshot, stopped }) {
@@ -268,7 +269,12 @@ if (process.argv[1] && path.resolve(process.argv[1]) === fileURLToPath(import.me
 } else if (process.argv[1] && path.resolve(process.argv[1]) === fileURLToPath(import.meta.url)) {
   const args = process.argv.slice(2);
   if (args.length !== 4 || args[0] !== '--dmg' || args[2] !== '--report') throw new Error('Usage: release-final-dmg-smoke.mjs --dmg <absolute DMG> --report <absolute JSON>');
-  const result = await smokeFinalDmg({ dmg: args[1], report: args[3] });
-  process.stdout.write(JSON.stringify({ passed: result.passed, failures: result.failures }) + '\n');
-  process.exitCode = result.passed ? 0 : 1;
+  // The diagnostic it loads imports OpenCode 2.6, which a Node 22 runner cannot parse.
+  const rerun = runUnderOpenCodeNode(fileURLToPath(import.meta.url), args);
+  if (rerun !== null) process.exitCode = rerun;
+  else {
+    const result = await smokeFinalDmg({ dmg: args[1], report: args[3] });
+    process.stdout.write(JSON.stringify({ passed: result.passed, failures: result.failures }) + '\n');
+    process.exitCode = result.passed ? 0 : 1;
+  }
 }
