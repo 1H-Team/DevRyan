@@ -636,6 +636,41 @@ mod tests {
         fn reset(&self) {}
     }
 
+    /// Records how it was shut.
+    struct Shuts(Mutex<Vec<Shutdown>>);
+    impl Endpoint for Shuts {
+        fn wait_readable(&self) -> io::Result<()> {
+            Ok(())
+        }
+        fn read_some(&self, _: &mut [u8]) -> io::Result<usize> {
+            Ok(0)
+        }
+        fn write_all_bytes(&self, _: &[u8]) -> io::Result<()> {
+            Ok(())
+        }
+        fn shut(&self, how: Shutdown) {
+            self.0.lock().unwrap().push(how);
+        }
+        fn reset(&self) {}
+    }
+
+    /// Review m2: a close answer written while the response direction is idle
+    /// half-closes the client, as the queued path does, so a request body still
+    /// arriving is left unread instead of turning the answer into a reset.
+    #[test]
+    fn an_idle_time_close_answer_half_closes_the_client() {
+        let queue = Queue::default();
+        assert!(queue.next().is_none(), "the response direction is idle");
+        let (client, upstream) = (Shuts(Mutex::new(Vec::new())), Shuts(Mutex::new(Vec::new())));
+        let item = Item::Local {
+            bytes: b"HTTP/1.1 503 Service Unavailable\r\nContent-Length: 0\r\n\r\n".to_vec(),
+            close: true,
+        };
+        assert!(queue.push_to(item, Some((&client, &upstream))).is_none());
+        assert_eq!(*client.0.lock().unwrap(), vec![Shutdown::Write]);
+        assert_eq!(*upstream.0.lock().unwrap(), vec![Shutdown::Both]);
+    }
+
     #[test]
     fn a_head_goes_out_with_the_body_already_read_and_never_waits_for_more() {
         let head = b"HTTP/1.1 200 OK\r\nContent-Length: 5\r\n\r\n";
