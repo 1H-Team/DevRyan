@@ -331,6 +331,10 @@ function affectedTests(files) {
     if (isOrchestrationTestRelevant(file)) tests.add('orchestration');
     if (file.startsWith('packages/shared-runtime/')) tests.add('shared');
     if (isHarnessTestRelevant(file)) tests.add('harness');
+    if (file.startsWith('packages/agents-core/')) tests.add('agentsCore');
+    // A dependency change in the root manifest or the lockfile (beyond a version bump, which
+    // never reaches here) can change any package's behaviour, so every package suite runs.
+    if (file === 'package.json' || file === 'bun.lock') Object.keys(packages).forEach((name) => tests.add(name));
     // A package manifest or nested lockfile change re-runs that package's tests.
     if (/(?:^|\/)(?:package\.json|package-lock\.json)$/.test(file)) {
       const name = packageForFile(file);

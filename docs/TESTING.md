@@ -14,7 +14,7 @@
 
 - oxlint on changed files;
 - type-check of changed packages and their dependents (everything when root `package.json`, `bun.lock`, `.oxlintrc.json`, `tsconfig.json`, `vite-theme-plugin.ts` or `.opencode/opencode.json` change);
-- tests of changed packages and their dependents;
+- tests of changed packages and their dependents (every package's when root `package.json` or `bun.lock` change, since a dependency upgrade can change any of them);
 - `test:scripts` when `scripts/`, `.github/` or `.opencode/agents|plugins` change;
 - `docs:validate` when Markdown changes;
 - import boundaries and the browser graph when package code changes (every importer when a package manifest, `scripts/import-boundaries.json` or a checker changes);
