@@ -159,7 +159,7 @@ const gates = createAdmissionGates({executionActivity:inner=>{nativeExecution=in
    assert.equal(synthetics.length,0,'No continuation Synthetic may survive a Stop during the retry wait');
    const history=await client.sessions.messages(session.id,{limit:100},{directory});
    assert.equal(JSON.stringify(history).includes('The previous response was interrupted'),false);
-   assert.equal(history.records.at(-1)?.info.role,'assistant');
+   assert.equal(history.records.filter(row=>row.info.role==='user').length,1,'Only the original objective is a user message');
    assert.equal(record.state,'cancelled');assert.equal(record.nativeStream.consumed,0);assert.equal(record.nativeStream.pending,undefined);
    assert.equal(streamTransitions.some(row=>row.action==='bind'||row.action==='prepare'&&row.record?.nativeStream?.consumed),false);}
   if(FIXTURE.scenario.startsWith('late-')){assert.equal(synthetics.length,0);assert.equal(record.nativeStream,undefined);assert.equal(streamTransitions.some(row=>row.action==='reserve'),false);
