@@ -15,10 +15,15 @@ export const changeKey = (value) => createHash('sha256').update(value).digest('h
 
 const STATE_REF = 'refs/devryan/state';
 
-/** Git's stdout as a Buffer; rejects with stderr on a non-zero exit. */
+/**
+ * Git's stdout as a Buffer; rejects with stderr on a non-zero exit. A command
+ * without `input` gets no stdin pipe at all, so nothing is written to a Git that
+ * may already have exited; with `input`, a broken pipe (Git exited before
+ * reading it all) is left to the exit code, which `close` reports.
+ */
 function gitBytes(cwd, args, input) {
   return new Promise((resolve, reject) => {
-    const child = spawn('git', args, { cwd, stdio: ['pipe', 'pipe', 'pipe'] });
+    const child = spawn('git', args, { cwd, stdio: [input === undefined ? 'ignore' : 'pipe', 'pipe', 'pipe'] });
     const out = [], err = [];
     child.stdout.on('data', (chunk) => out.push(chunk));
     child.stderr.on('data', (chunk) => err.push(chunk));
@@ -27,7 +32,9 @@ function gitBytes(cwd, args, input) {
       if (code === 0) resolve(Buffer.concat(out));
       else reject(new Error(`git ${args.join(' ')} exited ${code}: ${Buffer.concat(err).toString().trim()}`));
     });
-    child.stdin.end(input ?? '');
+    if (input === undefined) return;
+    child.stdin.on('error', (error) => { if (error.code !== 'EPIPE') reject(error); });
+    child.stdin.end(input);
   });
 }
 
