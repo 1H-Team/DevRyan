@@ -125,10 +125,12 @@ test('a quit is clean only when the app ended every process itself, on every qui
   assert.equal(quitsClean([{ stopFailed: true }]), false);
 });
 
-test('on this tree the edge and the ledger are required, so their checks cannot turn into a skip', () => {
-  // A branch off main without the Rust ledger and edge changes this one assertion (docs/RELEASE_PIPELINE.md, "Packaged-app job").
+test('on this tree (main, before the Rust ledger and edge) the edge and the ledger are not required, so their checks are recorded as skipped', () => {
+  // The program branch requires all three and pins that instead (docs/RELEASE_PIPELINE.md, "Packaged-app job").
+  assert.equal(packagedAppConfig.required, undefined, 'this tree\'s packaged-app config requires no native files');
   const ids = requiredNativeArtifacts(packagedAppConfig).map(row => row.id);
-  for (const id of ['edge-native-binary', 'ledger-native-binary', 'ledger-core-module']) assert.ok(ids.includes(id), id);
+  for (const id of ['edge-native-binary', 'ledger-native-binary', 'ledger-core-module']) assert.ok(!ids.includes(id), id);
+  assert.equal(ledgerPassed({ required: ids.includes('ledger-native-binary'), toolRoundTrip: true, ledgers: [] }), 'not-required');
   const source = readFileSync(new URL('./release-final-dmg-smoke.mjs', import.meta.url), 'utf8');
   assert.match(source, /edgeRequired = artifacts\.some\(row => row\.id === 'edge-native-binary'\); ledgerRequired = artifacts\.some\(row => row\.id === 'ledger-native-binary'\);/);
 });

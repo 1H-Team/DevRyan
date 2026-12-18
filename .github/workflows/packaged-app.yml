@@ -6,9 +6,10 @@ name: Packaged app
 # with the release workflow's own web and electron-package steps (no reuse, no
 # upload of the DMG), then mounts it and runs scripts/qa/release-final-dmg-smoke.mjs:
 # native artifacts against their provenance, signatures, size ceilings and the
-# one-DMG contract, then the app from its packaged layout with the edge, the
-# native ledger and the bundled controller, a loopback-provider session, a
-# restart and clean quits. It publishes nothing, holds no secret and writes no
+# one-DMG contract, then the app from its packaged layout with the bundled
+# controller, a loopback-provider session, a restart and clean quits. This tree
+# packages no devryan-edge or devryan-ledger (release.yml builds neither), so the
+# smoke records those two checks as not-required. It publishes nothing, holds no secret and writes no
 # tag or release; its report and logs are kept for 7 days. scripts/packaged-app-workflow.test.mjs
 # keeps its build steps equal to release.yml's (checkout without persisted credentials
 # aside). These steps run only on a disposable runner: "Package the app" ends with
@@ -95,22 +96,6 @@ jobs:
         env:
           DEVRYAN_SKIP_INSTALL_PREPARE: '1'
         run: bun install --frozen-lockfile --cpu '*' --os darwin
-      # The product host runs the ledger in devryan-ledger, with no fallback
-      # (plan package X2b): its release build and provenance, written to
-      # packages/harness-runtime/lib/native/ where electron-builder packs them
-      # unpacked; the afterPack hook signs it and rewrites its provenance, and
-      # the packaged-app check requires both files.
-      - name: Build devryan-ledger
-        run: |
-          # The download fails now and then on a hosted runner: three tries.
-          install_rust() {
-            rustup toolchain install 1.99.1 --profile minimal --component rustfmt,clippy --target wasm32-unknown-unknown
-          }
-          install_rust || { sleep 20; install_rust; } || { sleep 60; install_rust; }
-          node scripts/build-ledger-native.mjs --package
-          # Every server start runs behind devryan-edge (X4b): its release build and provenance,
-          # written to packages/web/server/lib/edge/native/, signed and rewritten by the afterPack hook.
-          node scripts/ensure-edge-native.mjs --package
       - name: Build and verify native v2 runtime
         timeout-minutes: 20
         run: bun scripts/build-native-runtime.mjs
