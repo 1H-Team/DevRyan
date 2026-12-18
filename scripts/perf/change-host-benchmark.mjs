@@ -43,6 +43,7 @@
 //     [--checkouts 4] [--paths 5000] [--capture-warm 3] [--info-paths 50000] [--info-warm 1]
 //     [--phases summary,capture,info] [--out <report.json>]
 //     [--arms js,native] [--marks]   (one arm, phase marks on stderr: for a profiler attached from outside)
+//     [--dry-run]   (print the parsed options and exit 0 before any work)
 import { execFileSync, spawn } from 'node:child_process';
 import fs from 'node:fs';
 import os from 'node:os';
@@ -197,9 +198,19 @@ const infoPaths = Number(option('info-paths', '50000')), infoWarm = Number(optio
 const phases = option('phases', 'summary,capture,info').split(',');
 const arms = option('arms', 'js,native').split(',');
 const out = option('out');
-const { referenceRuntime } = await import(pathToFileURL(path.join(repo, 'scripts/ledger-native/reference-runtime.mjs')).href);
+const { electronNodeRuntime } = await import(pathToFileURL(path.join(repo, 'scripts/ledger-native/reference-runtime.mjs')).href);
 const { createRunRoot, scratchParent } = await import(pathToFileURL(path.join(repo, 'scripts/qa/run-root.mjs')).href);
-const reference = referenceRuntime();
+// A function this bench takes from another module and that is gone is
+// undefined here, not an import error; name it before any work.
+const missing = Object.entries({ electronNodeRuntime, createRunRoot, scratchParent }).filter(([, value]) => typeof value !== 'function').map(([name]) => name);
+if (missing.length) { console.error(`change-host-benchmark: missing import ${missing.join(', ')}`); process.exit(2); }
+// `--dry-run`: the parsed options and the checked imports, then exit before
+// any run root, checkout or process (the bench's load test).
+if (process.argv.includes('--dry-run')) {
+  process.stdout.write(`${JSON.stringify({ parent: parentRef, rounds, routeWarm, checkouts: checkoutCount, paths, captureWarm, infoPaths, infoWarm, phases, arms, out: out ?? null })}\n`);
+  process.exit(0);
+}
+const reference = electronNodeRuntime();
 let current = null;
 const run = createRunRoot({ parent: scratchParent('perf'), prefix: 'change-host-', owner: 'change-host-benchmark', onInterrupt: () => current?.kill('SIGKILL') });
 const scratch = run.dir;
