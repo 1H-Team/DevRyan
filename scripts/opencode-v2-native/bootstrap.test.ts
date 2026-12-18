@@ -63,6 +63,21 @@ for (const kind of ['document', 'snapshot'] as const) test(`native ${kind} confi
   expect(Config.latest(actual.entries, 'agents')?.general?.permissions).toEqual([{ action: 'read', resource: '*', effect: 'allow' }, SUBAGENT_DENY]);
   expect(actual.plugins).toEqual(MANAGED_REMOVALS_2_6.map(target => ({ type: 'remove', target })));
 });
+// 2.6's default is background compaction on (2.2.6: off); only an explicit opt-in keeps it.
+for (const kind of ['document', 'snapshot'] as const) test(`native ${kind} configuration keeps 2.2.6's background compaction off unless opted in`, async () => {
+  const directory = await fs.realpath(os.tmpdir());
+  const background = async (input: Record<string, unknown>) => {
+    const replacements = kind === 'document' ? configurationOverrides(input)
+      : configurationOverridesForSnapshot({ version: 1, locations: [{ directory, configuration: input }] } as never);
+    const location = Location.node.replace(Layer.succeed(Location.Service, Location.Service.of({ directory } as never)));
+    const layer = LayerNode.compile(Config.node, { replacements: [...replacements, location] });
+    const entries = await Effect.runPromise(Effect.scoped(Effect.gen(function* () { return yield* (yield* Config.Service).entries(); }).pipe(Effect.provide(layer))));
+    return Config.latest(entries, 'compaction')?.background;
+  };
+  expect(await background({})).toBe(false);
+  expect(await background({ compaction: { auto: true } })).toBe(false);
+  expect(await background({ compaction: { background: true } })).toBe(true);
+});
 
 test('native configuration never stores an integration document, so the Console library stays off', async () => {
   const layer = LayerNode.compile(Config.node, { replacements: configurationOverrides({}) });

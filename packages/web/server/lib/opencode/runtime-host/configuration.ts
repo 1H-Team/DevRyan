@@ -55,6 +55,9 @@ export function managedConfigurationInfo(info: ConfigSchema.Info): ConfigSchema.
   return new ConfigSchema.Info({ ...info,
     experimental: { ...info.experimental, subagent_depth: SUBAGENT_DEPTH },
     agents: { ...info.agents, general: { ...general, permissions: [...general?.permissions ?? [], GENERAL_SUBAGENT_DENY] } },
+    // 2.6 turns background compaction on by default (2.2.6: off). Off unless the configuration turns it on
+    // (the translated snapshot writes `DEVRYAN_BACKGROUND_COMPACTION=1` as true), on every configuration path.
+    compaction: { ...info.compaction, background: info.compaction?.background === true },
   });
 }
 
