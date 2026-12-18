@@ -42,6 +42,19 @@ the child changes (decision OD-8):
   child's live pid would have kept them `capture_pending` for the server's life.
 - The change lock (`locks/<h>.lock`) is held under the child's pid, so a dead
   child's lock is reclaimed under the cross-process rules.
+- Liveness is judged by the pid alone, for a pending capture's `ownerPID` and
+  for the change lock's `pid`. The child's pid changes at every child restart,
+  so each restart opens a window in which an unrelated process reusing a dead
+  child's pid keeps that child's captures `capture_pending` and its lock held
+  until the lock wait times out. Pairing the pid with the process's start time
+  changes the bytes of every pending record and lock (owner decision, X2d-4
+  review S4; not changed).
+- Git children the child started are not in a process group it ends, and a
+  crash (a panic aborts at once) or a kill leaves them running, `collect`'s
+  `git gc --prune=now` among them. The next child, started at the next call,
+  reclaims the dead child's lock at once, so an orphaned `gc` can overlap its
+  writes of loose objects. A server crash had the same exposure before X2d-4,
+  but with a restart of seconds (X2d-4 review M3; documented, not changed).
 - `DEVRYAN_CONFINED_RECEIPT_AUTHORITY` and the store's reader switches are read
   when the child starts, not per call.
 - The runtime's observers (`onDiagnostic`, `onChange`, `previewOwned`,
