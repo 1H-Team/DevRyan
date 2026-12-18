@@ -32,7 +32,7 @@ export const cleanupRoots = async () => {
 };
 // Small batches so tests cross install-batch boundaries with ~150 files (a few commits each), not thousands.
 export const SMALL_BATCHES = Object.freeze({ install: 32, initialInstall: 64 });
-/** `ledger` makes the runtime: the product's host by default (test/javascript-ledger.js for the X2c blockers). */
+/** `ledger` makes the runtime: the product's host by default. */
 export async function fixture(options = {}, { ledger = createLedger } = {}) {
   const root = await fs.mkdtemp(path.join(os.tmpdir(), 'devryan-mutations-')); roots.push(root);
   const directory = path.join(root, 'project'), storage = path.join(root, 'private');

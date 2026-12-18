@@ -1,5 +1,5 @@
 import type {NativeCursorScope} from './native-cursor-owner.js';
-import type {SessionMutationRuntime,MutationLease} from '../../../../../harness-runtime/lib/session-mutations.js';
+import type {SessionMutationRuntime,MutationLease} from '../../../../../harness-runtime/lib/session-mutation-host.js';
 export interface NativeCursorRecovery {
  readonly stage:(input:{readonly scope:NativeCursorScope;readonly revision:number})=>Promise<void>;
  readonly starting:(scope:NativeCursorScope)=>Promise<void>;

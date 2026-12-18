@@ -32,7 +32,7 @@ function repository(t) {
   put('packages/web/server/index.js', 'export {};\n');
   put('packages/agents-core/src/index.ts', 'export {};\n');
   // Tracked neighbours of the native binaries' output paths, as in the repository.
-  put('packages/harness-runtime/lib/native/ledger-core.wasm');
+  put('packages/harness-runtime/lib/session-mutation-host.js', 'export {};\n');
   put('packages/web/server/lib/edge/edge-facts.js', 'export {};\n');
   for (const name of ['electron', 'native', 'ui']) put(`packages/${name}/package.json`, '{}\n');
   const git = (...args) => assert.equal(spawnSync('git', args, { cwd: root, encoding: 'utf8' }).status, 0, `git ${args.join(' ')}`);

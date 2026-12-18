@@ -1,4 +1,4 @@
-import type { SessionMutationRuntime } from '../../../../../harness-runtime/lib/session-mutations.js';
+import type { SessionMutationRuntime } from '../../../../../harness-runtime/lib/session-mutation-host.js';
 import type { NativeAdmissionOwnerOptions } from './native-admission-owner.js';
 
 /** The refusal for a tool Plan mode cannot run, with guidance for the model. */

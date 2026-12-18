@@ -341,7 +341,7 @@ describe('maintenance validation selection', () => {
     for (const file of fullOnly) assert.ok(scheduledFull.includes(file), file);
   });
 
-  test('needs Rust only for a change to the ledger core crate, its build script or its tracked module', () => {
+  test('needs Rust only for a change to the ledger core crate or its check script', () => {
     const plan = files => buildPlan('fast', files);
     const labels = files => plan(files).commands.map(c => c.label);
     const ledgerCore = { label: 'ledger-core', executable: 'node', args: ['scripts/build-ledger-core.mjs', '--verify'] };
@@ -349,7 +349,7 @@ describe('maintenance validation selection', () => {
     for (const file of ['packages/harness-runtime/native/ledger-core/src/diff.rs', 'packages/harness-runtime/native/ledger-core/src/unnamed-module.rs',
       'packages/harness-runtime/native/ledger-core/Cargo.lock',
       'packages/harness-runtime/native/ledger-core/rust-toolchain.toml', 'packages/harness-runtime/native/ledger-core/tests/vectors.tsv',
-      'scripts/build-ledger-core.mjs', 'packages/harness-runtime/lib/native/ledger-core.wasm', 'packages/harness-runtime/lib/native/ledger-core.json']) {
+      'scripts/build-ledger-core.mjs']) {
       const selected = plan([file]);
       assert.deepEqual(selected.commands.filter(c => c.label === 'ledger-core').map(({ label, executable, args }) => ({ label, executable, args })), [ledgerCore], file);
       // The contract test, which needs no Rust, runs with it.
@@ -361,12 +361,9 @@ describe('maintenance validation selection', () => {
     assert.ok(!documentation.commands.some(c => c.label === 'native'));
     // The toolchain pin is also checked against CI and the docs.
     assert.ok(plan(['packages/harness-runtime/native/ledger-core/rust-toolchain.toml']).commands.find(c => c.label === 'test:scripts').tests.includes('scripts/toolchain-pins.test.mjs'));
-    // The loader tests execute the tracked module.
-    assert.ok(labels(['packages/harness-runtime/lib/native/ledger-core.wasm']).includes('test:harness'));
     assert.ok(!labels(['packages/harness-runtime/native/ledger-core/src/diff.rs']).includes('test:harness'));
-    for (const file of ['packages/harness-runtime/lib/ledger-core.js', 'packages/harness-runtime/lib/session-mutation-text.js', 'scripts/validate.mjs',
+    for (const file of ['packages/harness-runtime/lib/session-mutation-host.js', 'scripts/validate.mjs',
       'packages/web/server/index.js', '.github/workflows/ci.yml', 'docs/TESTING.md']) assert.ok(!labels([file]).includes('ledger-core'), file);
-    assert.ok(labels(['packages/harness-runtime/lib/ledger-core.js']).includes('test:harness'));
   });
 
   test('runs the native ledger verify for its workspace, its tests, the ledger core and the JavaScript lock it mirrors', () => {
@@ -380,7 +377,7 @@ describe('maintenance validation selection', () => {
     }
     // A new workspace file that no source names still reaches the Rust-free contract test.
     assert.ok(plan(['packages/harness-runtime/native/ledger/ledger-io/src/unnamed.rs']).commands.find(c => c.label === 'test:scripts')?.tests.includes('scripts/build-ledger-native.test.mjs'));
-    for (const file of ['packages/harness-runtime/lib/session-mutation-text.js', 'packages/harness-runtime/lib/ledger-core.js', 'scripts/validate.mjs', 'docs/TESTING.md']) {
+    for (const file of ['packages/harness-runtime/lib/session-revert-coordinator.js', 'scripts/validate.mjs', 'docs/TESTING.md']) {
       assert.ok(!plan([file]).commands.some(c => c.label === 'ledger-native'), file);
     }
   });

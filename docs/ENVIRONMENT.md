@@ -110,10 +110,10 @@ read per call. Each is on by default; `0` restores the previous behaviour.
 | `DEVRYAN_EXECUTION_IDLE_MS` | `execution-idle-watchdog.js` | Idle limit of that watchdog. | 600000 · integer ≥ 60000 | limit |
 | `DEVRYAN_EXECUTION_IO_CAP` | `execution-io-pool.js` | Concurrency of execution file I/O, read per use. | 8 · 1–64 | limit |
 | `DEVRYAN_WORKER_LSP_DOWNLOAD` | `session-execution.js` | `1` lets workers download language servers again (otherwise they get `OPENCODE_DISABLE_LSP_DOWNLOAD=true`). | off · `1` | opt-in switch |
-| `DEVRYAN_LEDGER_FAST_INGEST` | `session-mutations.js` | A ledger build installs rows in first-build-sized batches (the initial build, and re-stamps of unchanged content) instead of the normal install batch. | on · `0` | kill switch |
-| `DEVRYAN_LEDGER_ANCESTOR_MEMO` | `session-mutations.js` | During a ledger walk, each listed directory is checked for symlinks once per pass instead of once per file below it (advisory; the install re-stamps every changed file). | on · `0` | kill switch |
-| `DEVRYAN_LEDGER_RECORD_CACHE` | `session-mutations.js` | Keeps parsed ledger records keyed by the immutable subtree identity they were read from, so an unchanged ledger is not re-read on every transaction; also lets active paths come from the committed file index. | on · `0` re-reads every time | kill switch |
-| `DEVRYAN_LEDGER_SNAPSHOT_REUSE` | `session-mutations.js` | Read-only callers share the committed file index's winners instead of reading the active paths again. Off whenever `DEVRYAN_LEDGER_RECORD_CACHE=0`. | on · `0` | kill switch |
+| `DEVRYAN_LEDGER_FAST_INGEST` | `../native/ledger` (`devryan-ledger`) | A ledger build installs rows in first-build-sized batches (the initial build, and re-stamps of unchanged content) instead of the normal install batch. | on · `0` | kill switch |
+| `DEVRYAN_LEDGER_ANCESTOR_MEMO` | `../native/ledger` (`devryan-ledger`) | During a ledger walk, each listed directory is checked for symlinks once per pass instead of once per file below it (advisory; the install re-stamps every changed file). | on · `0` | kill switch |
+| `DEVRYAN_LEDGER_RECORD_CACHE` | `../native/ledger` (`devryan-ledger`) | Keeps parsed ledger records keyed by the immutable subtree identity they were read from, so an unchanged ledger is not re-read on every transaction; also lets active paths come from the committed file index. | on · `0` re-reads every time | kill switch |
+| `DEVRYAN_LEDGER_SNAPSHOT_REUSE` | `../native/ledger` (`devryan-ledger`) | Read-only callers share the committed file index's winners instead of reading the active paths again. Off whenever `DEVRYAN_LEDGER_RECORD_CACHE=0`. | on · `0` | kill switch |
 
 `DEVRYAN_LEDGER_SOURCE_DIGEST` is read when the native ledger process is compiled, not when it runs:
 `build_identity` in `packages/harness-runtime/native/ledger/ledger-native/src/proto.rs` compiles its value into

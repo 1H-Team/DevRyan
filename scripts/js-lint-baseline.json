@@ -16,7 +16,6 @@
     {"file":"packages/harness-runtime/lib/provider-recovery.test.js","rule":"no-unexpected-multiline","count":1},
     {"file":"packages/harness-runtime/lib/provider-recovery.test.js","rule":"prefer-const","count":4},
     {"file":"packages/harness-runtime/lib/registered-host-operations.js","rule":"prefer-const","count":1},
-    {"file":"packages/harness-runtime/lib/session-mutation-text.test.js","rule":"no-unused-vars","count":2},
     {"file":"packages/harness-runtime/lib/session-mutations.complexity-guard.test.js","rule":"prefer-const","count":1},
     {"file":"packages/harness-runtime/lib/session-mutations.concurrency-receipts.test.js","rule":"prefer-const","count":1},
     {"file":"packages/native/crates/config-text/tests/generate-config-yaml-parse.mjs","rule":"no-unused-vars","count":1},

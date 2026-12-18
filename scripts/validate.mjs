@@ -91,14 +91,12 @@ const isWebTypeCheckedScript = (file) => file.startsWith('scripts/opencode-v2-na
 const docsOnlyExtensions = new Set(['.md', '.mdx', '.txt']);
 
 // The Rust ledger core (packages/harness-runtime/DOCUMENTATION.md, "Rust ledger
-// core"): its crate, build script and tracked module. Only these need Rust: a
-// change runs `--verify` (fmt, clippy, cargo test and a byte-for-byte rebuild;
-// without the pinned toolchain it fails with the command that installs it) and
-// the scripts suite's contract test, which needs no Rust. The tracked module
-// also runs the harness suite, whose loader tests execute it.
+// core"): its crate and check script. Only these need Rust: a change runs
+// `--verify` (fmt, clippy and cargo test; without the pinned toolchain it fails
+// with the command that installs it) and the scripts suite's contract test,
+// which needs no Rust.
 const ledgerCoreCrate = 'packages/harness-runtime/native/ledger-core/';
-const ledgerCoreModule = new Set(['packages/harness-runtime/lib/native/ledger-core.wasm', 'packages/harness-runtime/lib/native/ledger-core.json']);
-const isLedgerCoreInput = (file) => file.startsWith(ledgerCoreCrate) || file === 'scripts/build-ledger-core.mjs' || ledgerCoreModule.has(file);
+const isLedgerCoreInput = (file) => file.startsWith(ledgerCoreCrate) || file === 'scripts/build-ledger-core.mjs';
 const ledgerCoreCommands = (files) => files.some(isLedgerCoreInput)
   ? [{ label: 'ledger-core', executable: 'node', args: ['scripts/build-ledger-core.mjs', '--verify'] }] : [];
 // The native ledger's Rust workspace (packages/harness-runtime/DOCUMENTATION.md,
@@ -466,7 +464,7 @@ function affectedTests(files) {
     if (isCursorTestRelevant(file)) tests.add('cursor');
     if (isOrchestrationTestRelevant(file)) tests.add('orchestration');
     if (file.startsWith('packages/shared-runtime/')) tests.add('shared');
-    if (isHarnessTestRelevant(file) || ledgerCoreModule.has(file)) tests.add('harness');
+    if (isHarnessTestRelevant(file)) tests.add('harness');
     if (isLedgerCoreInput(file) || isLedgerNativeInput(file)) tests.add('scripts');
     if (isNativeInput(file)) tests.add('scripts');
     if (file.startsWith(packages.agentsCore.prefix)) tests.add('agentsCore');

@@ -1,4 +1,4 @@
-import type { MutationLease, SessionMutationRuntime } from '../../../../../harness-runtime/lib/session-mutations.js';
+import type { MutationLease, SessionMutationRuntime } from '../../../../../harness-runtime/lib/session-mutation-host.js';
 import type { OperationPermit, OperationRequest, ShellJobRegistration } from './native-admission-contract.js';
 import type { ManagedTaskRecord } from '../../../../../orchestration-runtime/index.js';
 import type {NativePrimaryContinuationPrompt,NativePromptSelectionReceipt,PrimaryRecoveryExecutionRecord} from '@devryan/harness-runtime';

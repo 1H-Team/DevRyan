@@ -1,5 +1,6 @@
-# The ledger's text diff, built to WebAssembly for lib/ledger-core.js.
-# No dependencies of any kind. Rebuild with `node scripts/build-ledger-core.mjs`
+# The ledger core: devryan-ledger's codecs and text engine (it links this
+# crate; packages/native compiles src/js by path). No dependencies of any
+# kind. Check with `node scripts/build-ledger-core.mjs --verify`
 # (packages/harness-runtime/DOCUMENTATION.md, "Rust ledger core").
 [package]
 name = "ledger-core"
@@ -8,8 +9,6 @@ edition = "2024"
 publish = false
 
 [lib]
-# cdylib: the WebAssembly module; rlib: lets `cargo test` link the integration tests.
-crate-type = ["cdylib", "rlib"]
 path = "src/lib.rs"
 
 # Needs a record corpus (LEDGER_CORE_CORPUS), so a plain `cargo test` leaves

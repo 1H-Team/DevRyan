@@ -1,6 +1,16 @@
 # Deleting the JavaScript ledger (X2c)
 
-The session mutation ledger runs in `devryan-ledger` behind `createSessionMutationHost` (X2b, X2w). This file is what plan package X2c deletes, what stays, and what blocks it, as prepared by X2c-prep. Nothing here is deleted yet.
+The session mutation ledger runs in `devryan-ledger` behind `createSessionMutationHost` (X2b, X2w). This file is what plan package X2c deletes, what stays, and what blocks it, as prepared by X2c-prep, and (below) what X2c did.
+
+## Done in X2c (2026-12-18)
+
+X2c deleted the files listed under "Files X2c deletes", `test/javascript-ledger.js` with them, moved the types to `session-mutation-host.d.ts` and the barrel to it, and removed the WebAssembly half of the ledger core (the crate's export layer, its `cdylib` build, the module, its provenance and loader). The deleted files were byte-identical at `LEDGER_REFERENCE_COMMIT` and at the deletion's parent, so the frozen reference needed no new pin. The fates below held, with these changes:
+- The hand-written sequences of `session-mutation-text.test.js` are `hand` rows of `text.tsv` (`generate-text.mjs` `handCases`, replayed by `packages/harness-runtime/native/ledger-core/tests/text.rs`), each with the test's own expectations asserted at generation.
+- Every "to re-express at the seam" case is in `lib/session-mutations.preparation-switches.test.js`, on the host: verified object identities across a restart (and a corrupted object refused), the persistent verification kill switch, a cancelled fast preparation, restamp batches (`DEVRYAN_LEDGER_RESTAMP_BATCH`), the ancestry compaction kill switch (rows decoded with the reference's codec), a lease ref that no longer names the view tree, and the read-only shell. "Synchronous walks build the same views" stays dropped, covered by the dual run.
+- `session-mutations.revert-restore`'s "guarded negative cancellation rechecks queued authority" runs on the host and asserts the copied error (`message`, `code`) and that the guard ran twice; the identity check (`toBe(cause)`) pinned the inline path, which no longer exists.
+- `object-durability.test.js` imported `session-mutation-files.js`, which this list missed. Its "known content is hashed without another copy, sync or link" case is dropped (the object differential's system-call traces cover it); its pending-directory case marks the directory with `markObjectDirectoryPending` instead.
+- `scripts/build-ledger-core.mjs` stays as the crate's check (`--verify`: fmt, clippy, `cargo test`), with its CI step, its `validate` entry and its `test-select` line: the crate's own tests are the only gate on it outside `devryan-ledger`'s build. The rebuild check, `--check` and the provenance tests went.
+- `scripts/cache-guard.mjs` lets the folders above an output appear with it: `lib/native` held only tracked WebAssembly files and the gitignored binary, and now has no tracked file.
 
 ## The frozen reference
 
@@ -45,7 +55,7 @@ In `packages/harness-runtime/lib`:
 The fate of each test's assertions is given below.
 
 Also deleted:
-- `packages/harness-runtime/test/javascript-ledger.js`, after its blockers are gone (below).
+- `javascript-ledger.js` in `packages/harness-runtime/test/`, after its blockers are gone (below).
 - The WebAssembly half of `scripts/build-ledger-core.mjs`, its `--verify` rebuild check, the CI step `ci.yml:46-60`, `validate.mjs:99-103` (`isLedgerCoreInput`) and `test-select.mjs:60`. The crate stays, because the native ledger and `packages/native` compile it by path. `CRATE_DIR` and the toolchain helpers that `check-native.test.mjs` and `toolchain-pins.test.mjs` import stay or move.
 
 These stay until X2d:
@@ -68,7 +78,7 @@ Product type imports (`import type`) move to `session-mutation-host.d.ts`:
 - `scripts/opencode-v2-native/admission-gates.test.ts:21`.
 
 Test imports, the X2c blockers:
-- `packages/harness-runtime/test/javascript-ledger.js`;
+- `javascript-ledger.js` in `packages/harness-runtime/test/`;
 - the internal tests above.
 
 Configuration that names the files:

@@ -20,7 +20,8 @@ conversation Revert/Redo report a partial outcome with the conflicting paths.
 
 ## Execution and persistence
 
-`packages/harness-runtime/lib/session-mutations.js` owns immutable file versions,
+The native ledger `devryan-ledger` (`packages/harness-runtime/native/ledger`,
+behind `packages/harness-runtime/lib/session-mutation-host.js`) owns immutable file versions,
 execution bases, operation identities, publication order and projection. Git
 subdirectories share one canonical worktree ledger; separate worktrees remain
 separate. Non-Git projects use their canonical directory. Git metadata and

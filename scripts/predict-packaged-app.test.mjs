@@ -259,7 +259,7 @@ describe('predicted packaged app for the installed tree', () => {
     assert.ok(prediction.counts.packed > 1000 && prediction.counts.unpacked > 100, 'the dependency tree was collected');
     assert.ok(prediction.checkedPaths.includes('app.asar/package.json'));
     assert.ok(prediction.checkedPaths.some((checkedPath) => checkedPath.startsWith('app.asar.unpacked/node_modules/@devryan/web/server/')));
-    // The ledger core's module and provenance are selected, unpacked beside the loader.
+    // The native binaries and their provenance are selected, unpacked beside their hosts.
     assert.deepEqual(verdict.missing, []);
     for (const rule of packagedAppConfig.required) assert.ok(prediction.checkedPaths.includes(rule.path), rule.path);
   });
@@ -267,25 +267,25 @@ describe('predicted packaged app for the installed tree', () => {
 
 describe('predicted packaged app required files', () => {
   it('fails a selection without a required file, and names it', () => {
-    const [module, provenance, ledger, ledgerProvenance, edge, edgeProvenance] = packagedAppConfig.required;
+    const [ledger, ledgerProvenance, edge, edgeProvenance] = packagedAppConfig.required;
     assert.deepEqual([ledger.id, ledgerProvenance.id, edge.id, edgeProvenance.id], ['ledger-native-binary', 'ledger-native-provenance', 'edge-native-binary', 'edge-native-provenance']);
-    const others = [ledger.path, ledgerProvenance.path, edge.path, edgeProvenance.path];
     const prediction = (checkedPaths) => ({ checkedPaths, target: { platform: 'darwin', arch: 'arm64' }, sizes: { resourcesBytes: 1, asarBytes: 1, unpackedBytes: 1 } });
     const real = config({ required: packagedAppConfig.required });
-    const missing = checkPrediction(prediction(['app.asar/package.json', provenance.path, ...others]), real);
+    const missing = checkPrediction(prediction(['app.asar/package.json', ledgerProvenance.path, edge.path, edgeProvenance.path]), real);
     assert.equal(missing.ok, false);
-    assert.deepEqual(missing.missing, [{ id: module.id, path: module.path }]);
+    assert.deepEqual(missing.missing, [{ id: ledger.id, path: ledger.path }]);
     // Without devryan-ledger (no --package before the prediction): both of its files are named.
-    assert.deepEqual(checkPrediction(prediction([module.path, provenance.path, edge.path, edgeProvenance.path]), real).missing,
+    assert.deepEqual(checkPrediction(prediction([edge.path, edgeProvenance.path]), real).missing,
       [{ id: ledger.id, path: ledger.path }, { id: ledgerProvenance.id, path: ledgerProvenance.path }]);
     // Without devryan-edge (no ensure-edge-native --package before the prediction): both of its files are named.
-    assert.deepEqual(checkPrediction(prediction([module.path, provenance.path, ledger.path, ledgerProvenance.path]), real).missing,
+    assert.deepEqual(checkPrediction(prediction([ledger.path, ledgerProvenance.path]), real).missing,
       [{ id: edge.id, path: edge.path }, { id: edgeProvenance.id, path: edgeProvenance.path }]);
     assert.match(formatPredictionReport({ ...prediction([]), builderVersion: 'x', elapsedMs: 0, lowerBound: { resourcesBytes: [], asarBytes: [], unpackedBytes: [] },
       counts: { packed: 0, unpacked: 0, fileSets: 0, resources: 0 }, untracked: { files: 0, bytes: 0 }, droppedForeignPlatform: [] }, missing),
-    /\[ledger-core-module\] required file would not be packaged: app\.asar\.unpacked\/node_modules\/@devryan\/harness-runtime\/lib\/native\/ledger-core\.wasm/);
+    /\[ledger-native-binary\] required file would not be packaged: app\.asar\.unpacked\/node_modules\/@devryan\/harness-runtime\/lib\/native\/devryan-ledger/);
     // Packed inside app.asar instead of unpacked: still missing.
-    assert.equal(checkPrediction(prediction([`app.asar/${module.path.slice('app.asar.unpacked/'.length)}`, provenance.path, ...others]), real).ok, false);
-    assert.equal(checkPrediction(prediction([module.path, provenance.path, ...others]), real).ok, true);
+    const others = [ledgerProvenance.path, edge.path, edgeProvenance.path];
+    assert.equal(checkPrediction(prediction([`app.asar/${ledger.path.slice('app.asar.unpacked/'.length)}`, ...others]), real).ok, false);
+    assert.equal(checkPrediction(prediction([ledger.path, ...others]), real).ok, true);
   });
 });

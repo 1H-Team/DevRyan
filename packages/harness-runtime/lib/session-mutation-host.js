@@ -1,7 +1,9 @@
 import { SESSION_MUTATION_METHODS, createNativeSessionMutationHost, locateNativeLedger } from './session-mutation-native.js';
 
-// The session mutation runtime behind its host: the same methods, results and
-// errors as createSessionMutationRuntime, with ledger work out of the host's
+// The session mutation runtime behind its host: the methods, results and
+// errors of the JavaScript ledger it replaced (createSessionMutationRuntime,
+// deleted by X2c; the frozen reference, scripts/ledger-native/ledger-reference.mjs,
+// keeps it for the differential checks), with ledger work out of the host's
 // process. The host always starts the native ledger process `devryan-ledger`
 // (session-mutation-native.js), under Node and Bun, in development, tests and
 // the product alike: a supervised child with no switch, no inline JavaScript

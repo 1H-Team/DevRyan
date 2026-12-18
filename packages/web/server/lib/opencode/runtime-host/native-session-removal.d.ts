@@ -1,6 +1,6 @@
 import type {NativeAdmissionOwner} from './native-admission-owner.js';
 import type {OperationPermit} from './native-admission-contract.js';
-import type {SessionMutationRuntime,NativeRemovalIntent} from '../../../../../harness-runtime/lib/session-mutations.js';
+import type {SessionMutationRuntime,NativeRemovalIntent} from '../../../../../harness-runtime/lib/session-mutation-host.js';
 export interface NativeRemovalIdentity {id:string;parentID:string|null;directory:string}
 export interface NativeRemovalState {sessionID:string;exists:boolean;active:boolean;claimed:boolean;inboxIDs:string[];pendingIDs:string[]}
 export interface NativeRemovalSnapshot {members:NativeRemovalIdentity[];states:NativeRemovalState[]}
