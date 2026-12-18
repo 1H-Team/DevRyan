@@ -447,6 +447,23 @@ describe('maintenance validation selection', () => {
     }
   });
 
+  test('runs agents-core tests and their web dependent for an agents-core source change', () => {
+    const labels = buildPlan('fast', ['packages/agents-core/src/v2/delegation.ts']).commands.map(c => c.label);
+    assert.ok(labels.includes('test:agentsCore'));
+    assert.ok(labels.includes('test:web'));
+  });
+
+  test('runs every package suite when the root manifest or the lockfile changes a dependency', () => {
+    const suites = ['agentsCore', 'cursor', 'desktop', 'electron', 'harness', 'orchestration', 'shared', 'ui', 'web'];
+    for (const file of ['package.json', 'bun.lock']) {
+      const labels = buildPlan('fast', [file], { versionOnly: new Set() }).commands.map(c => c.label);
+      for (const suite of suites) assert.ok(labels.includes(`test:${suite}`), `${file}: test:${suite}`);
+    }
+    // A version-only bump still checks versions instead of running every package.
+    const bump = buildPlan('fast', ['package.json', 'bun.lock'], { versionOnly: new Set(['package.json', 'bun.lock']) }).commands.map(c => c.label);
+    assert.ok(!bump.includes('test:web'));
+  });
+
   test('includes shared-runtime behavior and its web dependent', () => {
     const labels = buildPlan('fast', ['packages/shared-runtime/safe-archive.js']).commands.map(c => c.label);
     assert.ok(labels.includes('test:shared'));
