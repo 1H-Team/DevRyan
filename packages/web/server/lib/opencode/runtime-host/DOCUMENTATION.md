@@ -793,7 +793,11 @@ core's runner next reloads history (`SessionContext.load`, decorated through
 `decorateSessionContext`, which `controller-webfetch.ts`'s single SessionContext
 replacement applies), so the successor request carries the instruction. A Stop
 during the wait interrupts the runner before that reload and leaves no Synthetic
-(graph scenario `stop-retry-wait`). A schedule naming another assistant, or no
+(graph scenario `stop-retry-wait`). Before publishing, the host asks the owner
+to `confirm` the reservation (live, unbound, same request) with the permit the
+reserved step ran under; a Stop whose session abort failed has still cancelled
+the record, so the confirm is refused, the pending entry is cleared and nothing
+is published when the wait runs out (`stop-retry-wait-no-abort`). A schedule naming another assistant, or no
 bus, fences the continuation. The durable pending reservation becomes consumed before
 successor preparation/send; Step adoption consumes its proof once. There are
 at most two continuations per original objective. Plain Retry reserves nothing,
@@ -802,7 +806,7 @@ unsettled execution/tools/requests, changed selection or missing proof fail
 closed. An `active` managed barrier permits continuation while children run if
 requests are explicitly unblocked; acknowledgement and unknown barriers and
 unsettled tools still fence both reservation and successor adoption. A refused
-`reserve` RPC declines retry without a defect; `prepare`, `send` and `bind`
+`reserve` or `confirm` RPC publishes nothing, without a defect; `prepare`, `send` and `bind`
 failures remain fatal after reservation. `native_stream_continuation_refused`
 records a bounded action and reason. Lost publication or Step proofs expire on the existing progress
 timeout; exact successor transport I/O can refresh liveness. Stop releases a

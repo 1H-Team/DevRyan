@@ -204,3 +204,21 @@ test('native-stream adoption fences acknowledgement, unknown barriers and unsett
   await expect(f.controller.adoptOwnedNativeContinuation({sessionID:'ses_test',instanceID:'fixture',userMessageID:'msg_synthetic',assistantMessageID:'msg_next',execution,nativeAttempt:attempt,nativePermitSha256:permitSha256})).rejects.toMatchObject({code:'native_stream_continuation_fenced'});
  }
 });
+
+test('after the retry wait, confirm holds only a live unbound reservation; a Stop that cancelled the record refuses it',async()=>{
+ const f=await fixture();
+ await expect(f.transition('confirm')).rejects.toMatchObject({code:'native_stream_continuation_fenced'});
+ await reserve(f);
+ expect(await f.transition('confirm')).toBe(true);
+ await expect(f.transition('confirm',{requestID:'request-other'})).rejects.toMatchObject({code:'native_stream_continuation_fenced'});
+ expect((await f.controller.readRecord('ses_test')).nativeStream.pending).toBeDefined();
+ // Stop cancels the record even when the session abort fails: the reservation is gone.
+ await f.controller.control('ses_test','stop');
+ await expect(f.transition('confirm')).rejects.toMatchObject({code:'native_stream_continuation_fenced'});
+ expect(f.incidents).toContainEqual(expect.objectContaining({event:'native_stream_continuation_refused',action:'confirm'}));
+});
+
+test('confirm refuses a reservation whose Synthetic is already bound',async()=>{
+ const f=await fixture();await reserve(f);synthetic(f);await bind(f);
+ await expect(f.transition('confirm')).rejects.toMatchObject({code:'native_stream_continuation_fenced'});
+});

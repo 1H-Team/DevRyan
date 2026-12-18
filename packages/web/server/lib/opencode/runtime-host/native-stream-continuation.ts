@@ -142,6 +142,16 @@ export function createNativeStreamContinuation(options:{controllerInstanceID:str
    fingerprint:createHash('sha256').update(synthetic.data.text).digest('hex')}))!==true)
    return yield* refuseHost(new HostRefusal('provider_stream_interrupted',409,'primary.continue',scope.sessionID));
  });
+ // The owner confirms the reservation is still live after the wait, with the permit the reserved step
+ // ran under. A Stop that cancelled the record cleared it, even when the session abort failed and the
+ // runner's wait ran out; any refusal or transport failure counts as not live.
+ const confirm=(scope:PreparedScope)=>{
+  const permit=scope.permit;
+  if(!permit)return Effect.succeed(false);
+  return Effect.tryPromise({try:signal=>options.rpc('native.stream-continuation',{action:'confirm',controllerInstanceID:options.controllerInstanceID,
+   configurationDigest:options.configurationDigest,permit,sessionID:scope.sessionID,requestID:scope.requestID,execution:scope.execution},{signal}),
+   catch:()=>false as const}).pipe(Effect.map(result=>result===true),Effect.catch(()=>Effect.succeed(false)));
+ };
  // Core's runner reloads history through SessionContext.load after the retry wait and before the
  // successor's request is prepared: the first point after the wait. Publishing there puts the
  // Synthetic into the successor's history, and the owner binds it through observePublished.
@@ -149,7 +159,9 @@ export function createNativeStreamContinuation(options:{controllerInstanceID:str
   const scope=pending.get(selection.session.id),bus=scope?.scheduled;
   if(scope?.reserved&&bus&&!scope.synthetic){
    scope.synthetic=true;
-   yield* bus.publish(SessionEvent.Synthetic,{sessionID:selection.session.id,text:interruptedText});
+   if(!(yield* confirm(scope))){
+    if(pending.get(selection.session.id)===scope)pending.delete(selection.session.id);
+   }else yield* bus.publish(SessionEvent.Synthetic,{sessionID:selection.session.id,text:interruptedText});
   }
   return yield* inner.load(selection);
  })});

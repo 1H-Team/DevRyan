@@ -5,7 +5,7 @@ const object=value=>value!==null&&typeof value==='object'&&!Array.isArray(value)
 const id=value=>typeof value==='string'&&/^[A-Za-z0-9_:/.-]{1,256}$/.test(value);
 const hash=value=>typeof value==='string'&&/^[a-f0-9]{64}$/.test(value);
 const keys=['action','controllerInstanceID','configurationDigest','permit','sessionID','requestID','execution'];
-const extra={prepare:[],send:['attempt'],progress:['attempt','observedUnits'],reserve:['attempt','outputEventID','assistantMessageID','fingerprint'],bind:['eventID','eventSeq','userMessageID','fingerprint']};
+const extra={prepare:[],send:['attempt'],progress:['attempt','observedUnits'],reserve:['attempt','outputEventID','assistantMessageID','fingerprint'],confirm:[],bind:['eventID','eventSeq','userMessageID','fingerprint']};
 
 /** Private constructor RPC, isolated from diagnostic observations and public plugin actions. */
 export function createNativeStreamContinuationOwner(options){

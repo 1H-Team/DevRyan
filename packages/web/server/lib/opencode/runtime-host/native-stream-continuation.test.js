@@ -26,10 +26,17 @@ for(const rejected of ['reserve','bind','missing-permit'])test(`${rejected} ${re
 // 2.6 retries a started stream with a fresh assistant and publishes no Synthetic. The host arms the
 // reservation when core schedules the retry (start of the wait) and publishes 2.2.6's Synthetic once,
 // through the captured bus wrapper, when core reloads history after the wait. A Stop during the wait
-// (`session.execution.interrupted`) leaves none.
-for(const variant of ['reserved','other-assistant','no-bus','unreserved','interrupted-in-wait'])test(`retry schedule after output: ${variant}`,async()=>{
- const owner=createNativeStreamContinuation({controllerInstanceID:'fixture',configurationDigest:'d'.repeat(64),rpc:async()=>true});
- const scope={sessionID:'ses_fixture',directory:'/fixture',requestID:'request',execution:{agent:'build',providerID:'fixture',modelID:'model',variant:'default'},
+// (`session.execution.interrupted`) leaves none. Before publishing, the owner must confirm the
+// reservation is still live: a Stop that cancelled the record while its session abort failed
+// (`cancelled-abort-failed`: no interrupted event, the wait runs out) leaves none either.
+for(const variant of ['reserved','other-assistant','no-bus','unreserved','interrupted-in-wait','cancelled-abort-failed'])test(`retry schedule after output: ${variant}`,async()=>{
+ const actions=[];
+ const owner=createNativeStreamContinuation({controllerInstanceID:'fixture',configurationDigest:'d'.repeat(64),rpc:async(_method,payload)=>{
+  actions.push(payload.action);
+  if(payload.action==='confirm'){expect(payload.permit).toBe(permit);if(variant==='cancelled-abort-failed')throw Error('native_stream_continuation_fenced');}
+  return true;
+ }});
+ const scope={sessionID:'ses_fixture',directory:'/fixture',requestID:'request',permit,execution:{agent:'build',providerID:'fixture',modelID:'model',variant:'default'},
   attempt:{identity:{traceID:'a'.repeat(32),spanID:'b'.repeat(16)},outputStarted:true,outputEventID:'evt_output',assistantMessageID:'msg_assistant'}};
  const prepared={request:{messages:[],tools:[],toolChoice:undefined,generation:undefined,providerOptions:undefined},retry:event=>Effect.sync(()=>{event.decision={retry:true};})};
  if(variant!=='unreserved'){
@@ -58,6 +65,14 @@ for(const variant of ['reserved','other-assistant','no-bus','unreserved','interr
  // A second schedule (core never sends one for the same reservation) arms nothing more.
  expect((await observe(schedule))._tag).toBe('Success');
  await load();await load();
+ if(variant==='cancelled-abort-failed'){
+  expect(log.filter(row=>row.type!=='load')).toEqual([]);
+  expect(actions.filter(action=>action==='confirm')).toEqual(['confirm']);
+  // The pending entry is gone: a later schedule for the same session arms nothing.
+  expect((await observe(schedule))._tag).toBe('Success');await load();
+  expect(log.filter(row=>row.type!=='load')).toEqual([]);
+  return;
+ }
  const synthetic={type:'session.synthetic',data:{sessionID:'ses_fixture',text:interrupted}};
  expect(log).toEqual(variant==='reserved'?[{type:'load',sessionID:'ses_fixture'},synthetic,{type:'load',sessionID:'ses_fixture'},{type:'load',sessionID:'ses_fixture'}]
   :[{type:'load',sessionID:'ses_fixture'},{type:'load',sessionID:'ses_fixture'},{type:'load',sessionID:'ses_fixture'}]);

@@ -439,6 +439,12 @@ export function createPrimaryRecoveryController(options) {
           outputEventID:input.outputEventID,fingerprint:input.fingerprint,reservedAt:now(),
           toolPolicySha256:crypto.createHash('sha256').update(JSON.stringify(r.tools)).digest('hex')}}};
       }
+      // After 2.6's retry wait and before the host publishes the Synthetic: the reservation must
+      // still be live. A Stop clears it (and a cancelled record is terminal), so nothing is published.
+      if(input.action==='confirm'){
+        if(!exact(reservation)||reservation.requestID!==input.requestID||reservation.eventID)throw fence('record_mismatch');
+        return r;
+      }
       if(input.action==='bind'){
         if(!exact(reservation)||reservation.requestID!==input.requestID||input.userMessageID!==input.eventID?.replace(/^evt_/,'msg_'))throw fence('record_mismatch');
         const {observation}=await inspect(input.userMessageID);
@@ -456,7 +462,7 @@ export function createPrimaryRecoveryController(options) {
       throw fence('invalid_action');
     },async()=>{await authorizeCurrent();});
     }catch(error){
-      if(reason)diagnostic('native_stream_continuation_refused',refusedRecord,{action:['prepare','send','progress','reserve','bind'].includes(input.action)?input.action:'invalid_action',reason});
+      if(reason)diagnostic('native_stream_continuation_refused',refusedRecord,{action:['prepare','send','progress','reserve','confirm','bind'].includes(input.action)?input.action:'invalid_action',reason});
       throw error;
     }
     if(result&&input.action!=='progress')diagnostic('native_stream_continuation',result,{action:input.action});
