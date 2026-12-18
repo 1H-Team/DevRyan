@@ -49,8 +49,10 @@ const RefreshSaving = Context.Reference<boolean>('DevRyan/CredentialRefreshSavin
  * 2.6's Credential.refresh (Integration, MCP OAuth, identity and provider plugins) saves through core's own
  * update, past every decorator; 2.2.6 saved through Credential.update. The outermost decorator using this keeps
  * core's per-credential lock and stale check and saves the refreshed value through its decorated update once:
- * core then finds the row changed and returns the stored value without writing again. Decorators inside it pass
- * the refresh through. A refused update fails the refresh before anything is saved.
+ * core then finds the row changed and returns the stored value without writing again (it logs "credential refresh
+ * discarded", reason changed_meanwhile: expected on every refresh saved here). If the provider returns the same
+ * tokens (only `expires` changes) core sees no change and writes that same value again past the decorators.
+ * Decorators inside it pass the refresh through. A refused update fails the refresh before anything is saved.
  */
 export const refreshThroughUpdate = (inner: Credential.Interface, update: () => Credential.Interface['update']): Credential.Interface['refresh'] =>
   (id, input) => Effect.gen(function* () {

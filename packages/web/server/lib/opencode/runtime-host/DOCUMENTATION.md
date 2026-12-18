@@ -960,8 +960,16 @@ update, past every decorator; 2.2.6 saved through `Credential.update`.
 per-credential lock and stale check and saves the refreshed value once through the
 outermost decorated update (the provider decorator in the composed chain; OpenAI's
 when it stands alone); core then finds the row changed, returns the stored value
-and logs `credential refresh discarded` instead of writing again. A refused update
-fails the refresh with nothing saved. Test: `credential-refresh-through-update.test.ts`.
+and logs `credential refresh discarded` (`reason: changed_meanwhile`) instead of
+writing again. That warning therefore accompanies every refresh DevRyan saves and
+does not mean a refresh was lost; core logs it inside its own refresh, so the host
+cannot reword it. One case still writes past the decorators: when the provider
+returns the same access and refresh tokens (only `expires` changes), core finds the
+tokens unchanged and saves the same value again with its own update. The value is
+the one the gate has just saved, so nothing ungated is stored, but that second
+write is not seen by the gates; the decorated update cannot absorb it without
+changing core. A refused update fails the refresh with nothing saved. Test:
+`credential-refresh-through-update.test.ts`.
 
 ### Decorators in OpenCode 2.6's global host
 
