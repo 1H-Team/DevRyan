@@ -1,6 +1,9 @@
 import { expect, test } from 'bun:test';
 import fs from 'node:fs';
+import os from 'node:os';
 import path from 'node:path';
+import { spawnSync } from 'node:child_process';
+import { pathToFileURL } from 'node:url';
 import { electronNodeCommand, parsesExplicitResourceManagement, runUnderOpenCodeNode } from './opencode-node.mjs';
 
 const repository = path.resolve(import.meta.dirname, '../..');
@@ -70,4 +73,28 @@ test('the final-DMG smoke reaches OpenCode 2.6 and so re-runs itself under Elect
 
 test('Electron Node runs with asar support off, so a packaged app.asar stays a file', () => {
   expect(electronNodeCommand({ load: () => '/fixture/Electron' })).toEqual({ command: '/fixture/Electron', env: { ELECTRON_RUN_AS_NODE: '1', ELECTRON_NO_ASAR: '1' } });
+});
+
+// Regression for P2 run 2: under Electron's Node with asar support on, `fs` treats a real `.asar`
+// as a directory and the packaged-app size check's `readAsarHeader` fails (ENOENT). The helper's
+// own environment keeps it a file. The archive is written in the temp dir the way @electron/asar
+// does; only the dev electron binary runs, as Node, never a packaged app.
+test('readAsarHeader reads a real asar under the helper Electron Node environment and fails with asar support on', () => {
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), 'devryan-electron-asar-'));
+  try {
+    const header = { files: { 'main.mjs': { size: 2, offset: '0' } } };
+    const json = Buffer.from(JSON.stringify(header), 'utf8'), padded = Math.ceil(json.length / 4) * 4, prefix = Buffer.alloc(16);
+    prefix.writeUInt32LE(4, 0); prefix.writeUInt32LE(padded + 8, 4); prefix.writeUInt32LE(padded + 4, 8); prefix.writeUInt32LE(json.length, 12);
+    const archive = path.join(root, 'app.asar');
+    fs.writeFileSync(archive, Buffer.concat([prefix, json, Buffer.alloc(padded - json.length), Buffer.from('{}')]));
+    const check = pathToFileURL(path.join(repository, 'scripts', 'check-packaged-app.mjs')).href;
+    const probe = `import(${JSON.stringify(check)}).then(m=>{console.log(JSON.stringify(m.readAsarHeader(process.argv[1])));}).catch(e=>{console.error(e.code??e.message);process.exit(2);})`;
+    const runtime = electronNodeCommand();
+    const run = env => spawnSync(runtime.command, ['-e', probe, archive], { encoding: 'utf8', env: { PATH: process.env.PATH ?? '', HOME: root, ...env } });
+    const helper = run(runtime.env);
+    expect({ status: helper.status, stderr: helper.stderr.trim() }).toEqual({ status: 0, stderr: '' });
+    expect(JSON.parse(helper.stdout)).toEqual(header);
+    const asarOn = run({ ELECTRON_RUN_AS_NODE: '1' });
+    expect(asarOn.status).toBe(2);
+  } finally { fs.rmSync(root, { recursive: true, force: true }); }
 });
