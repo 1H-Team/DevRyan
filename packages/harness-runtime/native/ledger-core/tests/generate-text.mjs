@@ -41,6 +41,9 @@
 //           decoded (fnv `decoded`), edited (`steps` as for a history),
 //           minimized, encoded and saved as for a history (`back` is
 //           `invalid` where the rows written cannot be decoded again)
+//   hand <JSON>     the sequences of the JavaScript's own text test (deleted
+//           by X2c), as a history: steps may name an earlier `base` state,
+//           texts may be named (namedText), `bounds` caps the ancestry
 import { createHash } from 'node:crypto';
 import { isUtf8 } from 'node:buffer';
 import { readFileSync } from 'node:fs';
@@ -369,6 +372,168 @@ async function largeCase(d, index) {
   return JSON.stringify({ id, input: rows, fill: fill ?? 0, decoded, steps, clock, slice, m: await traced(runs, clock, slice), ...await rowsAndSave(d, runs, id) });
 }
 
+// ---- Hand-written sequences: the cases of the JavaScript's own text test
+// (lib/session-mutation-text.test.js, deleted by X2c), with its expectations
+// checked here against the reference. A `hand` row is a history whose
+// initial runs are `text` (one run of id `base`) or the format 2 rows
+// `input`, and whose steps may name `base`, the state (0 the initial runs,
+// k the runs after step k) whose visible runs under `off` the edit was made
+// from; a stale base when it is not the latest. A text given as an object is
+// one tests/text.rs writes too (namedText): { lines, upper7, five } or
+// { fixture: [v5, v6] }. `bounds` caps the runs' ancestry entries.
+const FIXTURE_WORDS = ['patient', 'booking', 'professional', 'calendar', 'export', 'status', 'details', 'card', 'row', 'filter'];
+export function namedText(spec) {
+  if (typeof spec === 'string') return spec;
+  if (spec.fixture) {
+    const pick = (version, line) => FIXTURE_WORDS[(version * 7 + line * 3) % FIXTURE_WORDS.length];
+    const block = (index, version) => `\n  it('${pick(version, 1)} view ${index}.${version}', () => {\n${Array.from({ length: 12 + (version % 4) }, (_, line) =>
+      `    const ${pick(version + line, line)}${line} = screen.getByTestId('${pick(version, line)}-${line}-${(version * 13 + line) % 97}');\n`
+      + `    expect(${pick(version + line, line)}${line}).toHaveTextContent(/${pick(version + 1, line)} ${(version + line) % 11}/i);`).join('\n')}\n  });\n`;
+    const versions = Array.from({ length: 40 }, (_, index) => (index === 5 ? spec.fixture[0] : index === 6 ? spec.fixture[1] : 0));
+    return `describe('fixture', () => {${versions.map((version, index) => block(index, version)).join('')}});\n`;
+  }
+  let text = Array.from({ length: spec.lines }, (_, index) => `line ${index}\n`).join('');
+  if (spec.upper7) text = text.replace(/line (\d*7)\n/g, 'LINE $1\n');
+  if (spec.five) text = text.replace('line 5\n', 'FIVE\n');
+  return text;
+}
+const bytesOf = (value) => (typeof value === 'string' ? value : Buffer.from(value).toString('latin1'));
+const wire = (spec) => (typeof spec === 'string' ? b64(spec) : spec);
+const lcg = (seed) => () => (seed = (Math.imul(seed, 1664525) + 1013904223) >>> 0);
+
+async function handCase(d, index, { name, text = '', input, steps, views = [], expect: expected = [], bounds, check }) {
+  const id = `hand${index}`;
+  const states = [input ? decodeMutationRunRows(input) : initialMutationRuns(bytesOf(namedText(text)), 'base')];
+  let runs = states[0];
+  const written = steps.map(({ op, after, base, off = [], budget = MUTATION_HUNK_WORK_BUDGET, undoes }) => {
+    const inactive = new Set(off), from = base === undefined ? runs : states[base], prior = mutationText(runs);
+    runs = applyMutationText(runs, visibleMutationRuns(from, inactive), bytesOf(namedText(after)), op, { hunkBudget: budget });
+    states.push(runs);
+    if (mutationText(runs, inactive) !== bytesOf(namedText(after)) && base === undefined && !off.length) throw new Error(`hand case ${name}: ${op} does not give its text`);
+    if (undoes && mutationText(runs, new Set([op])) !== prior) throw new Error(`hand case ${name}: undoing ${op} does not give the text before it`);
+    return { op, off, after: wire(after), ...(base === undefined ? {} : { base }), budget, f: fnv(runsJson(runs)), v: fnv(b64(mutationText(runs, inactive))) };
+  });
+  for (const [off, text] of expected) {
+    const actual = mutationText(runs, new Set(off)), wanted = bytesOf(namedText(text));
+    if (actual !== wanted) throw new Error(`hand case ${name}: under ${JSON.stringify(off)} the reference gives ${JSON.stringify(actual)}, the test expected ${JSON.stringify(wanted)}`);
+  }
+  if (bounds) {
+    const total = runs.reduce((sum, run) => sum + run.replaces.length, 0), largest = Math.max(...runs.map((run) => run.replaces.length));
+    if (total >= bounds.total || largest >= bounds.largest) throw new Error(`hand case ${name}: ancestry ${total} entries, largest ${largest}, past ${JSON.stringify(bounds)}`);
+  }
+  check?.(states);
+  const shown = [...views, ...expected.map(([off]) => off)].map((off) => ({ off, v: fnv(b64(mutationText(runs, new Set(off)))) }));
+  const clock = (TEXT_SEED + 0x4000 + index) >>> 0, slice = d.pick([0, 1, 25]);
+  return JSON.stringify({ id, name, ...(input ? { input } : { text: wire(text) }), steps: written, views: shown, ...(bounds ? { bounds } : {}),
+    clock, slice, m: await traced(runs, clock, slice), ...await rowsAndSave(d, runs, id) });
+}
+
+const SEQUENTIAL = [
+  ['ac', ['abc', 'aXbc'], [[0, 'aXc']]],
+  ['abc', ['aBc', 'aXBc'], [[0, 'aXbc']]],
+  ['abc', ['aBc', 'aBXc'], [[0, 'abXc']]],
+  ['ab', ['aB', 'aBX'], [[0, 'abX']]],
+  ['ab', ['aB', 'aQ', 'aQX'], [[1, 'aBX'], [0, 'aQX']]],
+  ['ab', ['aB', 'aBX', 'aBXY'], [[0, 'abXY']]],
+  ['abc', ['ac', 'aXc'], [[0, 'aXbc']]],
+  ['ad', ['abd', 'abcd', 'aXbcd'], [[0, 'aXcd'], [1, 'aXbd']]],
+  ['abc', ['aBc', 'aQc', 'aXQc'], [[1, 'aXBc'], [0, 'aXQc']]],
+  ['abc', ['ac', 'aC'], [[0, 'abC']]],
+  ['ac', ['abc', 'aYc', 'aXYc'], [[1, 'aXbc']]],
+  ['ac', ['abc', 'aYc', 'aYXc'], [[1, 'abXc']]],
+  ['abc', ['ab', 'abX'], [[0, 'abXc']]],
+  ['l1\nl2\n', ['l1\nL2\n', 'l1\nL2\nl3\n'], [[0, 'l1\nl2\nl3\n']]],
+  ['', ['abc', 'Xabc', 'XabYc'], [[2, 'Xabc'], [1, 'abYc']]],
+];
+// Each step's own undo gives the text before it, and the last edit is the text.
+const sequential = (name, before, edits, undos = []) => ({ name, text: before, steps: edits.map((after, index) => ({ op: `op-${index}`, after, undoes: true })),
+  expect: [[[], edits.at(-1)], ...undos.map(([index, text]) => [[`op-${index}`], text])] });
+const LEGACY = [
+  { id: 'base', start: 0, text: 'a', owner: null, deletedBy: [], replaces: [] },
+  { id: 'a:0', start: 0, text: 'b', owner: 'a', deletedBy: ['b'], replaces: [] },
+  { id: 'b:0', start: 0, text: 'Y', owner: 'b', deletedBy: [], replaces: [{ id: 'a:0', start: 0, length: 1 }] },
+  { id: 'base', start: 1, text: 'c', owner: null, deletedBy: [], replaces: [] },
+];
+const runCount = (states) => states.at(-1).length;
+function handCases() {
+  const cases = SEQUENTIAL.map(([before, edits, undos], index) => sequential(`sequential ${index}`, before, edits, undos));
+  cases.push({ name: 'stale concurrent inserts keep publication order at a shared base position', text: 'ac',
+    steps: [{ op: 'a', after: 'abc', base: 0 }, { op: 'b', after: 'aXc', base: 0 }], expect: [[[], 'abXc'], [['a'], 'aXc'], [['b'], 'abc']] });
+  for (const [after, undone] of [['aXYc', 'aXbc'], ['aYXc', 'abXc']]) {
+    cases.push({ name: `legacy replacement layout: ${after}`, input: encodeMutationRunRows(LEGACY),
+      steps: [{ op: 'c', after }], expect: [[[], after], [['b'], undone], [['c'], 'aYc']] });
+  }
+  cases.push({ name: 'boundary inserts after coalesced replacements', text: 'abc def ghi',
+    steps: [{ op: 'a', after: 'aBc dEf ghi', budget: 1 }, { op: 'b', after: 'aBc dEXf ghi' }], expect: [[[], 'aBc dEXf ghi'], [['b'], 'aBc dEf ghi'], [['a'], 'abc deXf ghi']] });
+  for (const [label, before, edits, undone] of [
+    ['CRLF', 'a\r\nc', ['a\r\nbc', 'a\r\nXbc'], 'a\r\nXc'],
+    ['UTF-8', Buffer.from('éc'), [Buffer.from('é😀c'), Buffer.from('é🀄😀c')], Buffer.from('é🀄c')],
+    ['binary', Buffer.from([0, 255, 97]), [Buffer.from([0, 255, 98]), Buffer.from([0, 254, 98])], Buffer.from([0, 254, 98])],
+  ]) {
+    const each = sequential(`sequential boundary edits preserve ${label}`, bytesOf(before), edits.map(bytesOf));
+    each.expect.push([['op-0'], bytesOf(undone)]);
+    cases.push(each);
+  }
+  cases.push({ name: 'selective undo preserves another session on the same line', text: 'a = 1; b = 2;\r\n',
+    steps: [{ op: 'a', after: 'a = 3; b = 2;\r\n', base: 0 }, { op: 'b', after: 'a = 3; b = 4;\r\n' }], expect: [[['a'], 'a = 1; b = 4;\r\n'], [[], 'a = 3; b = 4;\r\n']] });
+  cases.push({ name: 'a surviving replacement suppresses its ancestors', text: 'x = 1',
+    steps: [{ op: 'a', after: 'x = 2', base: 0 }, { op: 'b', after: 'x = 3' }], expect: [[['a'], 'x = 3'], [['b'], 'x = 2'], [['a', 'b'], 'x = 1']] });
+  cases.push({ name: 'late publication from an old view cannot resurrect a reverted operation', text: 'a = 1; b = 2;',
+    steps: [{ op: 'a', after: 'a = 3; b = 2;', base: 0 }, { op: 'b', after: 'a = 3; b = 4;', base: 1 }], expect: [[['a'], 'a = 1; b = 4;']] });
+  cases.push({ name: 'identical text at different positions retains its execution-base identity', text: 'same\nsame\nsame\n',
+    steps: [{ op: 'a', after: 'same\nA\nsame\n', base: 0 }, { op: 'b', after: 'same\nsame\nB\n', base: 0 }], expect: [[[], 'same\nA\nB\n'], [['a'], 'same\nsame\nB\n']] });
+  cases.push({ name: 'a deletion is not undone while another session still owns it', text: 'abc',
+    steps: [{ op: 'a', after: 'ac', base: 0 }, { op: 'b', after: 'ac', base: 0 }], expect: [[['a'], 'ac'], [['a', 'b'], 'abc']] });
+  const large = { lines: 4000 }, edited = { lines: 4000, upper7: true };
+  cases.push({ name: 'a large-to-small replacement', text: large, steps: [{ op: 'a', after: 'short\n' }], expect: [[[], 'short\n'], [['a'], large]] });
+  let granular = 0;
+  cases.push({ name: 'granular hunks over a large text', text: large, steps: [{ op: 'b', after: edited }], expect: [[[], edited], [['b'], large]],
+    check: (states) => { granular = runCount(states); } });
+  cases.push({ name: 'coalesced hunks keep text and undo exact, and a later edit inside them survives undo', text: large,
+    steps: [{ op: 'b', after: edited, budget: 1 }, { op: 'c', after: { ...edited, five: true } }], expect: [[['c'], edited], [['b', 'c'], large]],
+    check: (states) => {
+      if (!(runCount(states.slice(0, 2)) < granular)) throw new Error('coalesced hunks made no fewer runs than granular ones');
+      if (!mutationText(states[2], new Set(['b'])).includes('FIVE\n')) throw new Error('a later edit inside a coalesced span did not survive undo');
+    } });
+  const versions = [0, 0], fixture = [];
+  for (let edit = 1; edit <= 70; edit += 1) { versions[edit % 3 === 0 ? 1 : 0] += 1; fixture.push({ op: `op${edit}`, after: { fixture: [...versions] } }); }
+  // The stored-closure algorithm reached 1.84M entries (largest 2,941) here.
+  cases.push({ name: 'ancestry stays bounded across 70 overlapping rewrites of one large file', text: { fixture: [0, 0] }, steps: fixture,
+    expect: [[[], { fixture: versions }]], bounds: { total: 250_000, largest: 2_000 } });
+  // Seeded: small edits, each step's own undo gives the text before it.
+  const next = lcg(29183);
+  for (let sequence = 0; sequence < 20; sequence++) {
+    let text = 'abc\ndef\n';
+    const steps = [];
+    for (let index = 0; index < 30; index++) {
+      const offset = next() % (text.length + 1), removed = next() % (Math.min(3, text.length - offset) + 1);
+      const inserted = Array.from({ length: next() % 4 }, () => 'abXY\n'[next() % 5]).join('');
+      const after = text.slice(0, offset) + inserted + text.slice(offset + removed);
+      steps.push({ op: `op-${index}`, after, undoes: true });
+      text = after;
+    }
+    cases.push({ name: `bounded seeded sequential edits ${sequence}`, text: 'abc\ndef\n', steps, expect: [[[], text]] });
+  }
+  // Seeded: views prepared from any earlier state under any undo set (stale bases).
+  const stale = lcg(7331), pieces = ['a', 'b', 'X', '\n', 'line '];
+  for (let sequence = 0; sequence < 24; sequence++) {
+    const initial = 'line one\nline two\nline three\n', states = [initialMutationRuns(initial, 'base')], operations = [], steps = [];
+    for (let index = 0; index < 24; index++) {
+      const base = stale() % states.length, off = operations.filter(() => stale() % 4 === 0);
+      const text = mutationText(states[base], new Set(off));
+      const offset = stale() % (text.length + 1), removed = stale() % (Math.min(6, text.length - offset) + 1);
+      const inserted = Array.from({ length: stale() % 6 }, () => pieces[stale() % pieces.length]).join('');
+      const after = text.slice(0, offset) + inserted + text.slice(offset + removed), op = `op-${index}`;
+      states.push(applyMutationText(states.at(-1), visibleMutationRuns(states[base], new Set(off)), after, op));
+      steps.push({ op, after, base, off });
+      operations.push(op);
+    }
+    const views = [[], ...operations.map((id) => [id]), ...Array.from({ length: 12 }, () => operations.filter(() => stale() % 3 === 0))];
+    cases.push({ name: `stale bases ${sequence}`, text: initial, steps, views });
+  }
+  return cases;
+}
+
 export async function renderText(count) {
   const d = drawer(random(TEXT_SEED));
   const rows = [];
@@ -383,7 +548,8 @@ export async function renderText(count) {
   for (const bytes of BYTES_VALUES) rows.push(await documentCase(d, [[{ ...SAMPLE_RUN(), bytes }]]));
   for (const { pages, texts } of FIXED_DOCUMENTS) rows.push(await documentCase(d, pages, texts));
   for (let index = 0; index < LARGE.length; index += 1) rows.push(`large\t${await largeCase(d, index)}`);
-  return vectorDocument(['# Generated by generate-text.mjs; do not edit. Rows: history, long, ancestry, decode, document, large (see the generator).'], rows);
+  for (const [index, each] of handCases().entries()) rows.push(`hand\t${await handCase(d, index, each)}`);
+  return vectorDocument(['# Generated by generate-text.mjs; do not edit. Rows: history, long, ancestry, decode, document, large, hand (see the generator).'], rows);
 }
 
 if (isMain(import.meta.url) && underElectronNode(import.meta.url)) {
