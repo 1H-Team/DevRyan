@@ -98,7 +98,10 @@ export async function startNativeController(boot:NativeProcessBoot,identity:{cor
     return Effect.promise(()=>rpc('native.recovered-input.settled',{sessionID,instanceID:boot.instanceID})).pipe(Effect.asVoid);
   };
   const slimOrigin=origins.find(row=>row.id==='devryan.slim');
+  // `observation` is created below; the layer is built after startup returns, so the reference
+  // is bound by then (and throws, failing closed, if it ever is not).
   const webfetch=createControllerWebfetch({tmpDirectory:boot.globals.tmp,originals:slimOriginals,
+    decorateSessionContext:inner=>observation.decorateSessionContext(inner),
     withSecondary:(invocation,request,execute)=>Effect.acquireUseRelease(
       Effect.promise(()=>rpc('native.slim.secondary.begin',{permit:invocation.existingPermit,directory:invocation.location.directory,
         sessionID:request.sessionID,messageID:invocation.nativeContext.messageID,callID:invocation.nativeContext.id,model:request.model,prompt:request.prompt}))

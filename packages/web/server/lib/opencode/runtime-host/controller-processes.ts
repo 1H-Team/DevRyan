@@ -49,10 +49,16 @@ export function controllerProcessOverrides({ helper }: { readonly helper?: Contr
     list: () => Effect.succeed([]), get: denied, create: denied, update: denied,
     remove: denied, write: denied, attach: denied,
   };
+  // 2.6 runs shell commands through the PTY daemon's pipes when it can. An
+  // UnavailableError (and only that) makes core spawn through AppProcess instead,
+  // which is the supervised helper; no daemon is ever started here.
+  const daemonWithheld = () => Effect.fail(new PersistentPty.UnavailableError({ message: 'DevRyan owns shell processes' }));
   const persistentPty: PersistentPty.Interface = {
-    list: denied, get: denied, create: denied, write: denied, resize: denied,
+    list: denied, get: denied, create: denied, resize: denied,
     control: denied, input: denied, snapshot: denied, read: denied, rename: denied, remove: denied,
-    shutdown: () => Effect.void, handoff: denied, attach: denied,
+    shutdown: () => Effect.void, handoff: denied, handoffPrepared: () => false, attach: denied,
+    createPipe: daemonWithheld, listPipes: () => Effect.succeed([]),
+    waitPipe: denied, signalPipe: denied, setPipeMetadata: denied, terminatePipe: denied,
   };
   return [
     AppProcess.node.replace(Layer.succeed(AppProcess.Service, processService)),

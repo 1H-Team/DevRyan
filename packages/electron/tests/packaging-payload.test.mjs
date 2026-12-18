@@ -149,6 +149,15 @@ test('Claude uses the installed CLI and keeps only the server SDK entrypoints', 
   }
 });
 
+test('OpenCode 2.6 machine transport stays out of every target', () => {
+  const kept = 'node_modules/@opencode/core/package.json';
+  const files = [kept, 'node_modules/@number0/iroh/index.js', 'node_modules/@number0/iroh/package.json',
+    ...['darwin-arm64', 'darwin-x64', 'win32-x64-msvc'].map(target => `node_modules/@number0/iroh-${target}/iroh.${target}.node`)];
+  for (const [os, arch] of [['mac', 'arm64'], ['mac', 'x64'], ['win', 'x64']]) {
+    assert.deepEqual(packedFor(os, arch, files), [kept]);
+  }
+});
+
 test('afterPack checks packaged content before signing', () => {
   const source = fs.readFileSync(new URL('../scripts/adhoc-sign-macos-app.mjs', import.meta.url), 'utf8');
   assert.equal(build.afterPack, './scripts/adhoc-sign-macos-app.mjs');

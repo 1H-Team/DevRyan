@@ -1158,8 +1158,13 @@ const startupUpgradeFixture=async(name,{launcher=false}={})=>{
  const baseline=readRuntimeBundleBinding({DEVRYAN_RUNTIME_BUNDLE_ROOT:controlRoot});
  const database=resolveSqliteDriver().open(baseline.descriptor.launch.opencodeDatabasePath);
  try{database.exec("ALTER TABLE project DROP COLUMN time_archived; DELETE FROM migration WHERE id IN ('20261007190000_azure_cli_external_credential','20261010180456_project_time_archived')");
-  // Undo 2.2.5's job table, 2.2.2's session_part table and time_busy column, 2.2.1's schedule table, 2.2.0's blob store and its session_pending drop (reviewed 2.0.32 DDL).
-  database.exec(`DROP TABLE job; DROP TABLE session_part; ALTER TABLE session_v2 DROP COLUMN time_busy; DROP TABLE schedule; DROP TABLE blob_ref; DROP TABLE blob;
+  // Undo 2.6.1's 19 migrations (its new tables, the inbox wake column and the session parent index change; its schedule drop leaves nothing to undo below 2.2.1).
+  database.exec(`DROP TABLE session_asset; DROP TABLE blob_ref_v2; DROP TABLE blob_v2; DROP TABLE codemode_repl_blob_ref; DROP TABLE codemode_repl_blob;
+   DROP TABLE codemode_repl_session; DROP TABLE artifact; DROP TABLE automation; DROP TABLE env_secret; DROP TABLE machine; DROP TABLE space;
+   ALTER TABLE session_inbox DROP COLUMN wake_on_restart; DROP INDEX session_v2_parent_time_updated_idx; CREATE INDEX \`session_v2_parent_idx\` ON \`session_v2\` (\`parent_id\`);
+   DELETE FROM migration WHERE id IN ('20261116043204_automation','20261116181958_automation_event_position','20261116213417_automation_active_index','20261119211416_machine','20261120004954_machine-key','20261123115523_space','20261125001949_artifact','20261125002931_artifact-provider','20261130201611_blob_catalog','20261201211559_inbox_wake_on_restart','20261202041631_blob_hash','20261202051500_blob_hash_cleanup','20261203211648_session_parent_time_updated','20261206024613_codemode_repl','20261206082423_codemode_repl_metadata','20261209143635_add_env_secret','20261209191917_session_media_blobs','20261210063519_automation_timeout','20261211112203_session_asset');`);
+  // Undo 2.2.5's job table, 2.2.2's session_part table and time_busy column, 2.2.0's blob store and its session_pending drop (reviewed 2.0.32 DDL).
+  database.exec(`DROP TABLE job; DROP TABLE session_part; ALTER TABLE session_v2 DROP COLUMN time_busy; DROP TABLE blob_ref; DROP TABLE blob;
    CREATE TABLE \`session_pending\` (\`id\` text PRIMARY KEY, \`session_id\` text NOT NULL, \`type\` text NOT NULL, \`data\` text NOT NULL, \`delivery\` text,
     \`admitted_seq\` integer NOT NULL, \`time_created\` integer NOT NULL,
     CONSTRAINT \`fk_session_pending_session_id_session_v2_id_fk\` FOREIGN KEY (\`session_id\`) REFERENCES \`session_v2\`(\`id\`) ON DELETE CASCADE);

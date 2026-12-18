@@ -48,7 +48,8 @@ export const createQaIsolatedRuntimeEnvironment = ({ runtime, runtimeRoot, home,
   const env = createQaHostLaunchEnvironment({}, { DEVRYAN_DATA_DIR: data, DEVRYAN_ELECTRON_USER_DATA_DIR: profile,
     DEVRYAN_DIST_DIR: distDirectory, DEVRYAN_PORT: String(port), ...overrides,
     DEVRYAN_ELECTRON_DEV: '1', NO_PROXY: 'localhost,127.0.0.1', no_proxy: 'localhost,127.0.0.1' }, baseEnvironment);
-  delete env.ELECTRON_RUN_AS_NODE;
+  // The QA entry may itself run under Electron's Node (opencode-node.mjs); the app never inherits that.
+  delete env.ELECTRON_RUN_AS_NODE; delete env.ELECTRON_NO_ASAR;
   Object.assign(env, { DEVRYAN_QA_HOME: home, DEVRYAN_QA_RUNTIME_ROOT: runtimeRoot, DEVRYAN_QA_RUNTIME: runtime });
   for (const key of Object.keys(env)) if (/TOKEN|SECRET|PASSWORD|API_KEY/.test(key)) delete env[key];
   Object.assign(env, { HOME: home, OPENCODE_TEST_HOME: home, XDG_CONFIG_HOME: path.join(home, '.config'),

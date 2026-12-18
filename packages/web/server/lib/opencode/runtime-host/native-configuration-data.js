@@ -246,13 +246,15 @@ export function translateNativeConfiguration({ legacy, agents, commands = {}, en
   }));
   // OpenCode keeps an idle location (and the MCP servers it started) loaded for
   // 60 minutes. Running sessions and background jobs still keep it loaded.
-  // `DEVRYAN_BACKGROUND_COMPACTION=1` opts into OpenCode 2.1.4's background
+  // `DEVRYAN_BACKGROUND_COMPACTION=1` opts into OpenCode's background
   // compaction: a summary is prepared as a session nears its threshold, so the
   // automatic compaction does not wait for it. Off by default: an unused summary
   // still costs tokens, the precompute request is not journaled as a compaction,
-  // and Stop does not cancel one already running. Native todo stays off because
-  // DevRyan registers its own `todowrite`/`todoread`.
-  configuration.experimental = { location_idle_timeout: NATIVE_LOCATION_IDLE_TIMEOUT,
-    ...(environment?.DEVRYAN_BACKGROUND_COMPACTION === '1' ? { background_compaction: true } : {}) };
+  // and Stop does not cancel one already running. OpenCode 2.6 moved the switch
+  // to `compaction.background` and turned it on by default (2.2.6:
+  // `experimental.background_compaction`, off), so it is always written.
+  // Native todo stays off because DevRyan registers its own `todowrite`/`todoread`.
+  configuration.compaction = { ...configuration.compaction, background: environment?.DEVRYAN_BACKGROUND_COMPACTION === '1' };
+  configuration.experimental = { location_idle_timeout: NATIVE_LOCATION_IDLE_TIMEOUT };
   return { ...configuration, snapshots: false, warming: false, update: 'disable', share: 'disabled', plugins: [] };
 }

@@ -1,7 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import * as OpenAI from '@opencode/ai/providers/openai';
-import * as OpenAIResponses from '@opencode/ai/protocols/openai-responses';
+import { OpenAIResponses } from '../../node_modules/@opencode/ai/dist/protocols/openai-responses.js';
 import { Effect } from 'effect';
 import { inspectProviderResponse, toolScenarioRequest, toolScenarios } from './provider-access-smoke.mjs';
 

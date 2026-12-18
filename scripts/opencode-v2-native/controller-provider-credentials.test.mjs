@@ -10,6 +10,8 @@ import {Location} from '@opencode/core/location';
 import {OpencodePlugin} from '@opencode/core/plugin/provider/opencode';
 import {Bus} from '@opencode/core/bus';
 import {Config} from '@opencode/core/config';
+import {Flag} from '@opencode/core/flag';
+import {ProviderRefresh} from '@opencode/core/plugin/provider/refresh';
 import {InstructionDiscovery} from '@opencode/core/instruction-discovery';
 import {SharedCache} from '@opencode/core/shared-cache';
 import {Skill} from '@opencode/core/skill';
@@ -18,7 +20,7 @@ import {FetchHttpClient} from 'effect/http';
 import {XAIPlugin} from '@opencode/core/plugin/provider/xai';
 import {Global} from '@opencode/util/global';
 import {LayerNode} from '@opencode/util/effect/layer-node';
-import {Cause,Effect,Fiber,Layer,Schema,Semaphore} from 'effect';
+import {Cause,Effect,Fiber,Layer,Schema,Semaphore,Stream} from 'effect';
 import {createControllerIntegrations} from '../../packages/web/server/lib/opencode/runtime-host/controller-integrations.js';
 import {createNativeIntegrationOwner} from '../../packages/web/server/lib/opencode/runtime-host/native-integration-owner.js';
 import {createControllerProviderCredentials} from '../../packages/web/server/lib/opencode/runtime-host/controller-provider-credentials.ts';
@@ -64,6 +66,8 @@ async function fixture(action,{fetchResponse,reauthorize,beforeRead,beforeResolu
     ownsDelegatedIntegration:()=>false});
   const layer=LayerNode.compile(LayerNode.group([Credential.node,Integration.node,PluginHooks.node,Bus.configured({persist:false}),Voice.node]),{replacements:[
     Global.node.replace(Global.layerWith({home:root,data:root,state:root,config:root,tmp:root,cache:root,bin:root,log:root,repos:root})),
+    // 2.6 binds the location as a graph node (Location.node is unbound until a location provides it).
+    Location.node.replace(Layer.succeed(Location.Service,location)),
     Credential.node.replace(Credential.node.mapLayer(original=>Layer.effect(Credential.Service,Effect.gen(function*(){
       raw=yield* Credential.Service;const store=raw;return adapter.decorateCredential({...store,get:id=>Effect.gen(function*(){const result=yield* store.get(id);reads++;yield* Effect.promise(async()=>{await beforeRead?.(reads);});return result;})});
     })).pipe(Layer.provide(original)))),
@@ -298,11 +302,13 @@ test('original OpenCode builtin can activate with a key while Console OAuth rema
     const emptyTransform=callback=>Effect.sync(()=>callback({get:()=>undefined,provider:{get:()=>undefined}}));
     yield* OpencodePlugin.effect({app:{name:'DevRyan',version:'2.0.20',channel:'test'},
       integration,provider:{transform:emptyTransform},model:{transform:emptyTransform},websearch:{transform:emptyTransform},
-      mcp:{transform:emptyTransform},session:{hook:(name,callback,options)=>hooks.register('session',name,callback,options)}})
+      mcp:{transform:emptyTransform},tool:{transform:emptyTransform},experimental:{artifact:{transform:emptyTransform}},event:{subscribe:()=>Stream.empty},session:{hook:(name,callback,options)=>hooks.register('session',name,callback,options)}})
       // 2.2.0 reads the location config for the Console integration document; 2.2.6
-      // also feeds the Console library to instruction discovery and skills.
-      .pipe(Effect.provide(Layer.mergeAll(Config.testLayer(),InstructionDiscovery.layer({project:false,global:false}),
+      // also feeds the Console library to instruction discovery and skills; 2.6 reads its flags.
+      .pipe(Effect.provide(Layer.mergeAll(Config.testLayer(),Flag.testLayer(),InstructionDiscovery.layer({project:false,global:false}),
         Layer.succeed(SharedCache.Service,SharedCache.Service.of({get:input=>input.load})),
+        // 2.6 registers a Console config reload; nothing here asks for one.
+        Layer.succeed(ProviderRefresh.Service,ProviderRefresh.Service.of({register:()=>Effect.void,request:()=>Effect.void})),
         Layer.succeed(Skill.Service,Skill.Service.of({transform:()=>Effect.void,reload:()=>Effect.void,get:()=>Effect.succeed(undefined),files:()=>Effect.succeed(undefined),list:()=>Effect.succeed([])})))));
     const methods=(yield* integration.get(id('opencode'))).methods;
     expect(methods.some(method=>method.type==='key')).toBe(true);

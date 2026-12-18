@@ -1,5 +1,5 @@
 import {DateTime,Effect} from 'effect';
-import {SessionInbox} from '@opencode/core/session/inbox';
+import type {SessionInbox} from '@opencode/core/session/inbox';
 import {SessionSchema} from '@opencode/core/session/schema';
 import type {SessionStore} from '@opencode/core/session/store';
 import type {SessionExecution} from '@opencode/core/session/execution';
@@ -9,7 +9,7 @@ import {HostRefusal,refuseHost} from './host-refusal.js';
 import type {OperationPermit} from './native-admission-contract.js';
 export interface NativeRetentionMember {readonly id:string;readonly parentID:string|null;readonly directory:string;readonly time:{readonly created:number;readonly updated:number;readonly archived?:number};readonly metadata?:Readonly<Record<string,unknown>>;readonly share?:unknown}
 export interface QuietRetentionDependencies {
- readonly store:SessionStore.Interface;readonly database:Database.Interface;readonly execution:Pick<SessionExecution.Interface,'isActive'>;readonly session:Pick<Session.Interface,'setMetadata'|'archive'>;
+ readonly store:SessionStore.Interface;readonly inbox:Pick<SessionInbox.Interface,'serialized'>;readonly database:Database.Interface;readonly execution:Pick<SessionExecution.Interface,'isActive'>;readonly session:Pick<Session.Interface,'setMetadata'|'archive'>;
  /** DEVRYAN_NATIVE_ARCHIVE (read on each use); '0' keeps the metadata-only legacy archive. */
  readonly environment?:Readonly<Record<string,string|undefined>>;
  readonly authorize:(permit:OperationPermit,members:readonly NativeRetentionMember[],acquire:boolean)=>Promise<void>;
@@ -49,7 +49,7 @@ export function quietNativeRetention(deps:QuietRetentionDependencies, input:{rea
    }
    return {held:true as const,archived:input.at!==undefined,members};
   })).pipe(Effect.orDie);
-  let serialized=work;for(const id of initial.map(row=>row.id).sort().reverse())serialized=SessionInbox.serialized(SessionSchema.ID.make(id),serialized);
+  let serialized=work;for(const id of initial.map(row=>row.id).sort().reverse())serialized=deps.inbox.serialized(SessionSchema.ID.make(id),serialized);
   return yield* serialized;
  });
 }

@@ -1,4 +1,5 @@
-import { Context, type Effect } from 'effect';
+import { Context, Effect } from 'effect';
+import type { Credential } from '@opencode/core/credential';
 import type { OperationPermit } from './native-admission-contract.js';
 import { isCatalogProviderIntegration } from './native-provider-integrations.js';
 
@@ -42,3 +43,20 @@ export type WithCredentialMutation = <A, E, R>(binding: CredentialMutationBindin
   action: Effect.Effect<A, E, R>) => Effect.Effect<A, E, R>;
 export type WithCredentialResolution = <A, E, R>(binding: CredentialResolutionBinding,
   reauthorize: Effect.Effect<void>, action: Effect.Effect<A, E, R>) => Effect.Effect<A, E, R>;
+
+const RefreshSaving = Context.Reference<boolean>('DevRyan/CredentialRefreshSaving', { defaultValue: () => false });
+/**
+ * 2.6's Credential.refresh (Integration, MCP OAuth, identity and provider plugins) saves through core's own
+ * update, past every decorator; 2.2.6 saved through Credential.update. The outermost decorator using this keeps
+ * core's per-credential lock and stale check and saves the refreshed value through its decorated update once:
+ * core then finds the row changed and returns the stored value without writing again (it logs "credential refresh
+ * discarded", reason changed_meanwhile: expected on every refresh saved here). If the provider returns the same
+ * tokens (only `expires` changes) core sees no change and writes that same value again past the decorators.
+ * Decorators inside it pass the refresh through. A refused update fails the refresh before anything is saved.
+ */
+export const refreshThroughUpdate = (inner: Credential.Interface, update: () => Credential.Interface['update']): Credential.Interface['refresh'] =>
+  (id, input) => Effect.gen(function* () {
+    if (yield* RefreshSaving) return yield* inner.refresh(id, input);
+    return yield* inner.refresh(id, { stale: input.stale,
+      refresh: current => input.refresh(current).pipe(Effect.tap(value => update()(id, { value }))) }).pipe(Effect.provideService(RefreshSaving, true));
+  });

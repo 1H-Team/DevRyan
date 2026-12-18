@@ -1,6 +1,7 @@
 import { createHash } from 'node:crypto';
 import { expect, test } from 'bun:test';
 import { Location } from '@opencode/core/location';
+import { AbsolutePath } from '@opencode/schema/schema';
 import { Shell } from '@opencode/core/shell';
 import { Effect, Fiber, Layer, Schema, Stream } from 'effect';
 import { Tool } from '@opencode/core/tool';
@@ -9,12 +10,14 @@ import { Environment } from '@opencode/core/environment/index';
 import { Ripgrep } from '@opencode/core/ripgrep';
 import { LayerNode } from '@opencode/util/effect/layer-node';
 import { ChildProcess } from 'effect/process';
-import { createControllerHelper } from '../../packages/web/server/lib/opencode/runtime-host/controller-processes.ts';
+import { createControllerHelper, controllerProcessOverrides } from '../../packages/web/server/lib/opencode/runtime-host/controller-processes.ts';
+import { Global } from '@opencode/util/global';
+const isolatedGlobal = (root: string) => Global.node.replace(Global.layerWith({ home: root, data: root, cache: root, config: root, state: root, tmp: root, bin: root, log: root, repos: root }));
 import { createExecutionRouting } from '../../packages/web/server/lib/opencode/runtime-host/execution-routing.ts';
 import { WorkerInput, WorkerEvent, ExecutionBatch, modelFacingRefusal } from '../../packages/web/server/lib/opencode/runtime-host/worker-protocol.ts';
 import { rebaseWriterInput } from '../../packages/web/server/lib/opencode/runtime-host/writer-worker.ts';
 import type { NativeAdmissionBridge, OwnedToolInvocation, ShellJobRegistration } from '../../packages/web/server/lib/opencode/runtime-host/native-admission-contract.ts';
-import { nativeVcsGitFlags } from '../../packages/web/server/lib/opencode/execution-helper-policy.js';
+import { nativeVcsGitFlags, retainedNativeVcsGitFlags } from '../../packages/web/server/lib/opencode/execution-helper-policy.js';
 import { runWithHostRefusal } from '../../packages/web/server/lib/opencode/runtime-host/host-refusal.ts';
 import fs from 'node:fs/promises';
 import path from 'node:path';
@@ -37,7 +40,7 @@ const context = Schema.decodeUnknownSync(WorkerInput)({ protocol: 1, tool: 'writ
   context: { sessionID: 'ses_fixture', agent: 'build', messageID: 'msg_fixture', id: 'call_fixture' } }).context;
 const invocation = (toolID = 'write'): OwnedToolInvocation => ({ toolID,
   provenance: { kind: 'native', id: `opencode.tool.${toolID}`, manifestDigest: 'fixture', capabilities: ['write'] },
-  input: { path: 'one.txt', content: 'written' }, location: Schema.decodeUnknownSync(Location.Info)({ directory: '/fixture/project', project: {id:'global',directory:'/fixture/project',canonical:'/fixture/project'} }), nativeContext: { ...context, progress: () => Effect.void },
+  input: { path: 'one.txt', content: 'written' }, location: Schema.decodeUnknownSync(Location.Info)({ directory: '/fixture/project', project: {id:'global',directory:'/fixture/project',canonical:'/fixture/project'} }), nativeContext: { tool:{call:()=>Effect.die('unexpected nested tool call')}, ...context, progress: () => Effect.void },
   existingPermit: { token: 'fixture', revision: 0, sessionID: context.sessionID }, recheckPermit: () => Effect.void,
   nativePermissionAssert: () => Effect.void, executeNative: () => Effect.die(new Error('controller writer must not run')) });
 
@@ -196,7 +199,11 @@ test('controller VCS info permits only the pinned prefix and required read opera
   }
   const changed = [...nativeVcsGitFlags]; changed[2] = 'core.fsmonitor=arbitrary';
   await expect(Effect.runPromise(helper(ChildProcess.make('git', [...changed, 'remote'], { cwd: '/fixture/project' })))).rejects.toThrow('controller_helper_denied');
-  expect(accepted).toHaveLength(6);
+  // 2.6's VcsGit prefix, and 2.2.x's for a retained runtime; a mix of the two is not a reviewed prefix.
+  expect(nativeVcsGitFlags).toEqual(['--no-optional-locks', '-c', 'core.fsmonitor=false', '-c', 'core.longpaths=true', '-c', 'core.quotepath=false']);
+  await Effect.runPromise(helper(ChildProcess.make('git', [...retainedNativeVcsGitFlags, 'remote'], { cwd: '/fixture/project' })));
+  await expect(Effect.runPromise(helper(ChildProcess.make('git', [...retainedNativeVcsGitFlags.slice(0, 3), ...nativeVcsGitFlags.slice(1), 'remote'], { cwd: '/fixture/project' })))).rejects.toThrow('controller_helper_denied');
+  expect(accepted).toHaveLength(7);
 });
 
 test('helper transport and malformed receipts remain host refusals through native error fallback', async () => {
@@ -264,7 +271,7 @@ test('native read maps a shell view path to the project file it mirrors before a
       const inner = yield* Permission.Service;
       return { ...inner, assert: (input: Permission.AssertInput) => { asserted.push(input.action); return Effect.void; } };
     })).pipe(Layer.provide(layer))));
-    const layer = LayerNode.compile(FileAccess.node, { replacements: [...routing.overrides, permission,
+    const layer = LayerNode.compile(FileAccess.node, { replacements: [isolatedGlobal(project), ...routing.overrides, permission,
       Location.node.replace(Layer.succeed(Location.Service, location))] });
     const authorize = (target: string) => Effect.runPromise(routing.executeOwned({ ...invocation('read'), location, input: { path: target },
       executeNative: () => Effect.gen(function* () {
@@ -283,29 +290,35 @@ test('native read maps a shell view path to the project file it mirrors before a
 test('explicit native instruction loading cannot import symlinked or unreviewed AGENTS files', async () => {
   const root = await fs.realpath(await fs.mkdtemp(path.join(os.tmpdir(), 'devryan-instruction-guard-')));
   const project = path.join(root, 'project'), external = path.join(root, 'external');
-  await Promise.all([fs.mkdir(path.join(project, 'nested'), { recursive: true }), fs.mkdir(external)]);
+  await Promise.all([fs.mkdir(path.join(project, 'nested'), { recursive: true }), fs.mkdir(path.join(project, 'inner'), { recursive: true }), fs.mkdir(external)]);
   const routing = createExecutionRouting({ directory: project, bridge, rpc: async () => { throw new Error('instruction load must not invoke execution'); } });
   try {
-    const outsideInstructions = path.join(external, 'AGENTS.md'), insideInstructions = path.join(project, 'AGENTS.md');
+    const outsideInstructions = path.join(external, 'AGENTS.md'), insideInstructions = path.join(project, 'inner', 'AGENTS.md');
     const symlink = path.join(project, 'nested', 'AGENTS.md');
     await fs.writeFile(outsideInstructions, 'unreviewed external instruction');
     await fs.writeFile(insideInstructions, 'unreviewed project instruction');
+    await fs.writeFile(path.join(project, 'AGENTS.md'), 'location instruction, owned by the reviewed configuration');
     await fs.symlink(outsideInstructions, symlink);
     // Compile the real replacement rather than testing only its path helper.
     // No Bus/Store/FSUtil dependency exists, so importing/publishing bytes is
-    // impossible even when ReadTool catches the refusal defect.
-    const layer = LayerNode.compile(SessionInstructions.node, { replacements: routing.overrides });
-    const load = (paths: string[]) => Effect.runPromise(Effect.gen(function* () {
-      const instructions = yield* SessionInstructions.Service;
-      yield* instructions.load({ sessionID: context.sessionID, paths });
+    // impossible even when ReadTool catches the refusal defect. 2.6 hands the
+    // read target to `discover`, which walks up to the working directory.
+    const location = Schema.decodeUnknownSync(Location.Info)({ directory: project, project: { id: 'global', directory: project, canonical: project } });
+    const layer = LayerNode.compile(LayerNode.group([SessionInstructions.node, Environment.node]), { replacements: [isolatedGlobal(project), ...routing.overrides, Location.node.replace(Layer.succeed(Location.Service, location))] });
+    const discover = (file: string) => Effect.runPromise(Effect.gen(function* () {
+      const instructions = yield* SessionInstructions.Service, environment = yield* Environment.Service;
+      yield* instructions.discover({ sessionID: context.sessionID, isDirectory: false, names: ['AGENTS.md'],
+        target: { absolute: AbsolutePath.make(file), resource: path.relative(project, file), environment },
+        workingDirectory: { absolute: project, environment } });
     }).pipe(Effect.provide(layer)));
-    for (const [target, code] of [[symlink, 'native_read_root_denied'], [insideInstructions, 'native_instruction_asset_authority_required']]) {
-      const result = await runWithHostRefusal(() => load([target]).catch(() => undefined));
+    for (const [target, code] of [[path.join(project, 'nested', 'file.txt'), 'native_read_root_denied'], [path.join(project, 'inner', 'file.txt'), 'native_instruction_asset_authority_required']]) {
+      const result = await runWithHostRefusal(() => discover(target).catch(() => undefined));
       expect(result.ok).toBe(false);
       if (result.ok) throw new Error('Unreviewed instructions were accepted');
       expect(result.refusal.code).toBe(code);
     }
-    await load([]);
+    // Nothing between the target and the working directory: nothing to refuse.
+    await discover(path.join(project, 'file.txt'));
   } finally { await routing.close(); await fs.rm(root, { recursive: true, force: true }); }
 });
 
@@ -323,7 +336,7 @@ test('actual Environment serves only verified skill files through the current di
     rpc: async method => { calls.push(method); return method.endsWith('direct-admit') ? { token: 'fixture', generation: 1 } : {}; } });
   try {
     const location = Schema.decodeUnknownSync(Location.Info)({ directory: project, project: { id: 'global', directory: project, canonical: project } });
-    const layer = LayerNode.compile(Environment.node, { replacements: [...routing.overrides, Location.node.replace(Layer.succeed(Location.Service, location))] });
+    const layer = LayerNode.compile(Environment.node, { replacements: [isolatedGlobal(project), ...routing.overrides, Location.node.replace(Layer.succeed(Location.Service, location))] });
     const run = (target: string, options: { list?: boolean; tool?: string; range?: { offset: number; length: number } } = {}) => {
       const call = { ...invocation(options.tool ?? 'read'), location, input: { path: target }, executeNative: () => Effect.gen(function* () {
         const environment = yield* Environment.Service;
@@ -367,7 +380,7 @@ for (const truncated of [false, true]) test(`native grep keeps stderr separate a
   } });
   try {
     const location = Schema.decodeUnknownSync(Location.Info)({ directory: project, project: { id: 'global', directory: project, canonical: project } });
-    const layer = LayerNode.compile(Environment.node, { replacements: [...routing.overrides, Location.node.replace(Layer.succeed(Location.Service, location))] });
+    const layer = LayerNode.compile(Environment.node, { replacements: [isolatedGlobal(project), ...routing.overrides, Location.node.replace(Layer.succeed(Location.Service, location))] });
     const call = { ...invocation('grep'), location, input: { pattern: 'commit' }, executeNative: () => Effect.scoped(Effect.gen(function* () {
       const environment = yield* Environment.Service;
       const child = yield* environment.spawner.spawn(ChildProcess.make('/fixture/rg', ['--json', '--', 'commit', '.'], { cwd: project }));
@@ -480,10 +493,10 @@ test('the actual native ripgrep consumer accepts a bounded match without end or 
   } });
   try {
     const location = Schema.decodeUnknownSync(Location.Info)({ directory: project, project: { id: 'global', directory: project, canonical: project } });
-    const layer = LayerNode.compile(Ripgrep.node, { replacements: [...routing.overrides, Location.node.replace(Layer.succeed(Location.Service, location))] });
+    const layer = LayerNode.compile(LayerNode.group([Ripgrep.node, Environment.node]), { replacements: [isolatedGlobal(project), ...routing.overrides, Location.node.replace(Layer.succeed(Location.Service, location))] });
     const call = { ...invocation('grep'), location, input: { pattern: 'needle' }, executeNative: () => Effect.gen(function* () {
       const service = yield* Ripgrep.Service;
-      const matches = yield* service.grep({ cwd: project, pattern: 'needle', limit: 200 });
+      const matches = yield* service.grep({ environment: yield* Environment.Service, cwd: project, pattern: 'needle', limit: 200 });
       return { output: matches, content: 'Matched needle' };
     }).pipe(Effect.provide(layer), Effect.mapError(error => new Tool.Error({ message: String(error) }))) };
     const result = await Effect.runPromise(routing.executeOwned(call));
@@ -506,9 +519,9 @@ test('a failed native read stream reports its own failure, not a generic executi
   } });
   try {
     const location = Schema.decodeUnknownSync(Location.Info)({ directory: project, project: { id: 'global', directory: project, canonical: project } });
-    const layer = LayerNode.compile(Ripgrep.node, { replacements: [...routing.overrides, Location.node.replace(Layer.succeed(Location.Service, location))] });
+    const layer = LayerNode.compile(LayerNode.group([Ripgrep.node, Environment.node]), { replacements: [isolatedGlobal(project), ...routing.overrides, Location.node.replace(Layer.succeed(Location.Service, location))] });
     const call = { ...invocation('grep'), location, input: { pattern: 'needle' }, executeNative: () => Effect.gen(function* () {
-      return { output: yield* (yield* Ripgrep.Service).grep({ cwd: project, pattern: 'needle', limit: 200 }), content: 'unreachable' };
+      return { output: yield* (yield* Ripgrep.Service).grep({ environment: yield* Environment.Service, cwd: project, pattern: 'needle', limit: 200 }), content: 'unreachable' };
     }).pipe(Effect.provide(layer), Effect.mapError(error => new Tool.Error({ message: `${String(error)} ${String(Reflect.get(error, 'cause') ?? '')}` }))) };
     const error = await Effect.runPromise(Effect.flip(routing.executeOwned(call)));
     expect(error.message).toContain('native_search_truncation_invalid');
@@ -566,7 +579,10 @@ if (process.env.DEVRYAN_SHELL_FIXTURE === '1') for (const scenario of [
   } });
   try {
     const location = Schema.decodeUnknownSync(Location.Info)({ directory: project, project: { id: 'global', directory: project, canonical: project } });
-    const layer = LayerNode.compile(Shell.node, { replacements: [...routing.overrides, Location.node.replace(Layer.succeed(Location.Service, location))] });
+    // As in the controller: the PTY daemon is withheld (2.6 then spawns through
+    // the owned spawner) and shell output stays under this test's own Global.
+    const layer = LayerNode.compile(Shell.node, { replacements: [...routing.overrides, ...controllerProcessOverrides(), isolatedGlobal(project),
+      Location.node.replace(Layer.succeed(Location.Service, location))] });
     const call = { ...invocation('shell'), location, input: { command: 'fixture', ...(scenario.timeout ? { timeout: scenario.timeout } : {}) },
       executeNative: () => Effect.gen(function* () {
         const shell = yield* Shell.Service;
@@ -645,7 +661,10 @@ if (process.env.DEVRYAN_SHELL_FIXTURE === '1') test('real native shell retains h
   } });
   try {
     const location = Schema.decodeUnknownSync(Location.Info)({ directory: project, project: { id: 'global', directory: project, canonical: project } });
-    const layer = LayerNode.compile(Shell.node, { replacements: [...routing.overrides, Location.node.replace(Layer.succeed(Location.Service, location))] });
+    // As in the controller: the PTY daemon is withheld (2.6 then spawns through
+    // the owned spawner) and shell output stays under this test's own Global.
+    const layer = LayerNode.compile(Shell.node, { replacements: [...routing.overrides, ...controllerProcessOverrides(), isolatedGlobal(project),
+      Location.node.replace(Layer.succeed(Location.Service, location))] });
     const call = { ...invocation('shell'), location, input: { command: 'curl http://localhost:8090' },
       executeNative: () => Effect.gen(function* () {
         const shell = yield* Shell.Service;

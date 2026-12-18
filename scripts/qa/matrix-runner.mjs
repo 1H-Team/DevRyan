@@ -360,7 +360,7 @@ export async function runQaMatrixCell(cell, { nativePreparation, sourceHome, pre
     const wireFacade=profile.startFacade?await profile.startFacade(`http://127.0.0.1:${port}`):null;
     if(wireFacade&&cell.runtime==='electron')delete env.DEVRYAN_SERVER_URL;
     if(wireFacade)evidence.wireFacade={...wireFacade.evidence,electronHostMode:cell.runtime==='electron'?'remote-loopback-facade':'web-facade'};
-    delete env.ELECTRON_RUN_AS_NODE;
+    delete env.ELECTRON_RUN_AS_NODE; delete env.ELECTRON_NO_ASAR;
     const flags = [`--remote-debugging-port=${debugPort}`, `--user-data-dir=${profile.env.DEVRYAN_ELECTRON_USER_DATA_DIR}`, '--disable-renderer-backgrounding', '--disable-backgrounding-occluded-windows', '--disable-background-timer-throttling'];
     if (inspectorPort) flags.push(`--inspect=127.0.0.1:${inspectorPort}`);
     if (cell.runtime === 'electron') start(packaged.binary, flags, env);

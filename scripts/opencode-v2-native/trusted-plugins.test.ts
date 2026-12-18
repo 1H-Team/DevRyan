@@ -18,7 +18,7 @@ test('real SDK plugin activation seals each host location before native snapshot
     const source = `
       import { Cause, Context, Effect, Layer, Logger, Option, Schema } from 'effect';
       import { Global } from '@opencode/util/global';
-      import { Tool } from '@opencode/core/tool';
+      import { Tool } from '@opencode/core/tool'; import {PermissionPolicy} from '@opencode/core/permission/policy';
       import { Plugin } from '@opencode/core/plugin';
       import { Permission } from '@opencode/core/permission';
       const { OpenCode } = await import(${JSON.stringify(new URL('../../packages/web/node_modules/@opencode/sdk/dist/effect/index.js', import.meta.url).href)});
@@ -70,7 +70,7 @@ test('real SDK plugin activation seals each host location before native snapshot
           if(!capturedTools || !capturedPlugins) throw new Error('SDK registration graph unavailable');
           yield* capturedPlugins.awaitActivation;
           const tools = capturedTools;
-          const snapshot = yield* tools.snapshot([{action:'*',resource:'*',effect:'allow'}]);
+          const snapshot = yield* tools.snapshot(PermissionPolicy.fromRules([{action:'*',resource:'*',effect:'allow'}]));
           const permissionSession = yield* sdk.sessions.create({location:{directory},permissions:[
             {action:'read',resource:'*',effect:'allow'},{action:'write',resource:'*',effect:'deny'}]});
           const invocation = {sessionID:permissionSession.id,messageID:'msg_fixture',agent:'orchestrator',
@@ -83,7 +83,7 @@ test('real SDK plugin activation seals each host location before native snapshot
           const permissionError = Cause.squash(deniedPermission.cause)._tag;
           yield* tools.transform(editor=>editor.add({name:'unreviewed',description:'unreviewed',input:Schema.Struct({}),
             execute:()=>Effect.die(new Error('unreviewed executor ran'))}));
-          const next = yield* tools.snapshot([{action:'*',resource:'*',effect:'allow'}]);
+          const next = yield* tools.snapshot(PermissionPolicy.fromRules([{action:'*',resource:'*',effect:'allow'}]));
           const absent = yield* Effect.exit(next.execute({...invocation,call:{...invocation.call,name:'unreviewed',input:{}}}));
           output.push({directory,nativeLocation,observed,result,unreviewed:unreviewed.refusal.code,permissionError,
             absent:{kind:absent._tag,message:absent._tag==='Failure'?Cause.squash(absent.cause).message:undefined}});

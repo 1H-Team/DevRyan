@@ -54,11 +54,15 @@ test('native Copilot catalog keeps picker priority and original utility fallback
   const rows=[row('gpt-4o-mini',false,['/responses']),row('claude-route',true,['/v1/messages']),row('embedding-forbidden',true,['/responses'])];
   const priority=nativeCopilotModelsFromAccount(rows,[]);
   expect(priority.map(model=>String(model.id))).toEqual(['auto','claude-route']);
-  expect(priority[1].package).toBe('aisdk:@ai-sdk/anthropic');
-  expect(priority[1].settings).toEqual({baseURL:'https://api.githubcopilot.com/v1',endpoint:'messages'});
+  // 2.6 names the endpoint by package: messages, responses or chat; no npm install is needed.
+  expect(priority[0].package).toBe('@opencode/ai/providers/openai-compatible');
+  expect(priority[1].package).toBe('@opencode/ai/providers/anthropic');
+  expect(priority[1].settings).toEqual({baseURL:'https://api.githubcopilot.com/v1'});
   const fallback=nativeCopilotModelsFromAccount(rows.map(row=>({...row,model_picker_enabled:false})),[]);
   expect(fallback.map(model=>String(model.id))).toEqual(['auto','gpt-4o-mini']);
-  expect(fallback[1].settings?.endpoint).toBe('responses');
+  expect(fallback[1].package).toBe('@opencode/ai/providers/openai-compatible-responses');
+  expect(fallback[1].settings).toEqual({baseURL:'https://api.githubcopilot.com'});
+  for(const model of [...priority,...fallback])expect(model.package?.startsWith('aisdk:')).toBe(false);
 });
 
 test('decoded optional fields and unchanged native rows preserve exact references',()=>{

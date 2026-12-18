@@ -1,10 +1,18 @@
 import { expect, test } from 'bun:test';
-import { Effect, Schema } from 'effect';
+import { Effect, Schema, Stream } from 'effect';
 import { Mcp } from '@opencode/core/mcp/index';
 import { Mcp as McpSchema } from '@opencode/schema/mcp';
 import { Location } from '@opencode/core/location';
 import { createOwnedRemoteMcp, remoteMcpConfigurationDigest, type OwnedRemoteMcpOptions } from '../../packages/web/server/lib/opencode/runtime-host/remote-mcp.js';
 import { runWithHostRefusal } from '../../packages/web/server/lib/opencode/runtime-host/host-refusal.js';
+import fs from 'node:fs/promises';
+import os from 'node:os';
+import path from 'node:path';
+import { LayerNode } from '@opencode/util/effect/layer-node';
+import { Global } from '@opencode/util/global';
+import { Credential } from '@opencode/core/credential';
+import { Integration } from '@opencode/core/integration';
+import type { CredentialMutationBinding } from '../../packages/web/server/lib/opencode/runtime-host/credential-mutation-contract.js';
 
 const directory = '/fixture/remote-mcp';
 const location = Schema.decodeUnknownSync(Location.Info)({ directory,
@@ -29,10 +37,15 @@ function native() {
     tools: () => Effect.succeed(tools), awaitStartup: () => Effect.void, reload: () => Effect.void,
     transform: () => Effect.succeed({ dispose: Effect.void }), add: () => Effect.void,
     remove: () => Effect.void, attach: () => Effect.void, connect: () => Effect.sync(() => { connected++; }), disconnect: () => Effect.void,
-    callTool: input => Effect.sync(() => { called++; return { server: Mcp.ServerName.make(input.server), tool: input.name, content: [], isError: false }; }),
+    callTool: input => Effect.sync(() => { called++; return { content: [], blocks: [], isError: false }; }),
     instructions: () => Effect.succeed([]), prompts: () => Effect.succeed([]), prompt: () => Effect.succeed(undefined),
     resourceCatalog: () => Effect.succeed({ resources: [], templates: [] }),
     resources: () => Effect.succeed({ resources: [], templates: [] }), readResource: () => Effect.succeed(undefined),
+    // 2.6 experimental MCP skills and events: this fake server offers neither.
+    skills: () => Effect.succeed([]), readSkill: () => Effect.die(new Error('unexpected MCP skill read')),
+    getSkill: () => Effect.die(new Error('unexpected MCP skill read')), events: () => Effect.succeed(undefined),
+    follow: () => Stream.die(new Error('unexpected MCP event follow')), subscribe: () => Effect.die(new Error('unexpected MCP event subscription')),
+    unsubscribe: () => Effect.die(new Error('unexpected MCP event subscription')), subscriptions: () => Effect.succeed([]),
   };
   return { service, called: () => called, connected: () => connected, setTools: (value: Mcp.Tool[]) => { tools = value; } };
 }
@@ -194,4 +207,44 @@ test('sealed configuration transform rechecks acquisition after asynchronous reg
   await expect(pending).rejects.toThrow('native_mcp_registration_expired');
   await expect(Effect.runPromise(Effect.scoped(provideRegistrationOrigin(approved, decorated.transform(() => {})))))
     .rejects.toThrow('native_mcp_registration_expired');
+});
+
+// 2.6's MCP OAuth refreshes through Credential.refresh. The connection view must route it through its
+// scoped update (the selected credential, inside the MCP mutation gate), never through core's own save.
+test('an MCP OAuth refresh through the connection view saves only the selected credential, through the MCP gate', async () => {
+  const root = await fs.realpath(await fs.mkdtemp(path.join(os.tmpdir(), 'devryan-mcp-refresh-')));
+  const mutations: CredentialMutationBinding[] = [];
+  const owner = createOwnedRemoteMcp({ ...options(), withCredentialMutation: (binding, action) => Effect.suspend(() => { mutations.push(binding); return action; }) });
+  const integrationID = Integration.ID.make('mcp_reviewed'), methodID = Integration.MethodID.make('mcp-oauth');
+  const info = Schema.decodeUnknownSync(Integration.Info)({ id: integrationID, name: 'reviewed', metadata: { source: 'mcp' },
+    methods: [{ id: methodID, type: 'oauth', label: 'OAuth' }], connections: [] });
+  const oauth = (access: string, expires: number) => Schema.decodeUnknownSync(Credential.OAuth)({ type: 'oauth', methodID, access, refresh: access + '-refresh', expires });
+  const stale = (current: Credential.OAuth, now: number) => current.expires !== 0 && current.expires <= now;
+  const layer = LayerNode.compile(LayerNode.group([Credential.node, Integration.node]), { replacements: [Global.node.replace(Global.layerWith({
+    home: root, data: root, cache: root, config: root, state: root, tmp: root, bin: root, log: root, repos: root }))] });
+  try {
+    await Effect.runPromise(Effect.scoped(Effect.gen(function* () {
+      const raw = yield* Credential.Service, real = yield* Integration.Service;
+      const integrations: Integration.Interface = { ...real, get: id => Effect.succeed(id === integrationID ? info : undefined) };
+      const unselected = yield* raw.create({ integrationID, value: oauth('unselected', 1) });
+      const selected = yield* raw.create({ integrationID, value: oauth('selected', 1) });
+      const view = yield* owner.acquireConnectionCredentials(location, owner.decorateCredential(raw), integrations);
+      expect((yield* view.list(integrationID)).map(row => row.id)).toEqual([selected.id]);
+      let refreshed = 0;
+      const refresh = (access: string) => ({ stale, refresh: () => Effect.sync(() => { refreshed++; return oauth(access, Date.now() + 3_600_000); }) });
+      // Not the selected credential: refused before core's refresh runs, nothing saved.
+      const refused = yield* Effect.exit(view.refresh(unselected.id, refresh('forged')));
+      expect(refused._tag).toBe('Failure');
+      expect(String(refused._tag === 'Failure' ? refused.cause : '')).toContain('native_mcp_selected_credential_required');
+      expect(refreshed).toBe(0);
+      expect(mutations).toEqual([]);
+      expect((yield* raw.get(unselected.id))?.value).toMatchObject({ access: 'unselected' });
+      // The selected credential: saved once, through the MCP mutation gate, as its own update.
+      expect(yield* view.refresh(selected.id, refresh('rotated'))).toMatchObject({ access: 'rotated' });
+      expect(refreshed).toBe(1);
+      expect(mutations).toHaveLength(1);
+      expect(mutations[0]).toMatchObject({ kind: 'mcp', operation: 'update', credentialID: selected.id, integrationID, methodID, directory });
+      expect((yield* raw.get(selected.id))?.value).toMatchObject({ access: 'rotated' });
+    }).pipe(Effect.provide(layer))));
+  } finally { await fs.rm(root, { recursive: true, force: true }); }
 });

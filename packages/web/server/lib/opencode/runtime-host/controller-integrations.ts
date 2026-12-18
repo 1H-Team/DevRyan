@@ -80,6 +80,7 @@ export function createControllerIntegrations(options:ControllerIntegrationsOptio
   const acquisitions=new Map<string,Acquisition>(),retained=new Set<Acquisition>();
   const CapturedAcquisition=Context.Reference<Acquisition|undefined>('DevRyan/IntegrationCredentialAcquisition',{defaultValue:()=>undefined});
   let composedCredentials:Credential.Interface|undefined;
+  let decoratedCredentials:{readonly raw:Credential.Interface;readonly decorated:Credential.Interface}|undefined;
   let closed=false;
   const assertAcquisition=(acquisition:Acquisition)=>{
     if(closed||acquisition.closed||acquisitions.get(acquisition.directory)!==acquisition)return refuse('native_integration_acquisition_expired');
@@ -197,11 +198,20 @@ export function createControllerIntegrations(options:ControllerIntegrationsOptio
   const overrides=[...mcp.overrides,...provider.overrides,
     Credential.node.replace(LayerNode.make({service:Credential.Service,tag:Credential.node.tag,
       // Keep the original dependency wiring; KV is not a dependency of Credential itself.
-      deps:[Credential.node.mapLayer(original=>original),Database.node,KV.node],
+      // 2.6 builds its global host from every global node the graph reaches (LayerNode.tagged), and
+      // location graphs borrow Credential from that host. This copy of Credential.node is reached
+      // too, so it decorates in place: an undecorated copy, built later, would shadow the decoration.
+      deps:[Credential.node.mapLayer(original=>Layer.effect(Credential.Service,Effect.gen(function*(){
+        const raw=yield* Credential.Service;
+        const decorated=provider.decorateCredential(mcp.decorateCredential(openai.decorateCredential(cursor.decorateCredential(decorateClaudeAgentCredential(raw)))));
+        decoratedCredentials={raw,decorated};return decorated;
+      })).pipe(Layer.provide(original))),Database.node,KV.node],
       layer:Layer.effect(Credential.Service,Effect.gen(function*(){
-      const inner=yield* Credential.Service;
-      if(options.bootstrapCredentials)yield* options.bootstrapCredentials().pipe(Effect.orDie);
-      composedCredentials=provider.decorateCredential(mcp.decorateCredential(openai.decorateCredential(cursor.decorateCredential(decorateClaudeAgentCredential(inner)))));return composedCredentials;
+      const decorated=yield* Credential.Service,pair=decoratedCredentials;
+      if(!pair||pair.decorated!==decorated)return refuse('native_integration_credentials_required');
+      // Setup seeding still writes through the original store before any consumer is built.
+      if(options.bootstrapCredentials)yield* options.bootstrapCredentials().pipe(Effect.provideService(Credential.Service,pair.raw),Effect.orDie);
+      composedCredentials=decorated;return decorated;
     }))})),
     Integration.node.replace(Integration.node.mapLayer(original=>Layer.effect(Integration.Service,Effect.gen(function*(){
       const inner=yield* Integration.Service;

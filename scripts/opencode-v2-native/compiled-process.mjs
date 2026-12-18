@@ -10,7 +10,7 @@ export function assertCompiledAssetReply(reply, buildId) {
   assert.deepEqual(reply.parser, { bash: true, powershell: true });
   assert.deepEqual(reply.photon, { width: 1, height: 1, mime: 'image/png' });
   assert.deepEqual(reply.ffi, { loaded: true });
-  assert.equal(reply.pty.sha256, 'a274eedcbaed5e38da8f9ed5c2db4a67ee361f03dc54841e18579e57437b114d');
+  assert.equal(reply.pty.sha256, 'b1d093db7b4673a33c2e4e1c4887ea6559c86111033522ffec53620a2452ee09');
   assert.equal(reply.pty.executable, true); assert.ok(Number.isSafeInteger(reply.pty.size) && reply.pty.size > 0);
 }
 

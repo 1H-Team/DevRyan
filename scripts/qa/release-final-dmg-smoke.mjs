@@ -13,6 +13,7 @@ import { reservePort, startOwnedProcess } from './process.mjs';
 import { qaPackagedAppProfileEnvironment } from './launch-environment.mjs';
 import { createQaUiDriver } from './ui-driver.mjs';
 import { boundedDiagnostic } from './release-qualification-failure.mjs';
+import { runUnderOpenCodeNode } from './opencode-node.mjs';
 
 const execute = promisify(execFile);
 
@@ -510,16 +511,26 @@ export function smokeSummary(report, { gated = false } = {}) {
     : { level: 'warning', text: `Final-DMG smoke is quarantined as a tracked defect (docs/RELEASE_PIPELINE.md, "Final-DMG smoke"); it failed: ${reason}. Publication is not blocked.` };
 }
 
+/**
+ * The command-line entry: its exit code. The diagnostic it loads imports OpenCode 2.6, which a
+ * Node 22 runner cannot parse, so it re-runs under Electron's Node and exits with that run's code.
+ */
+export async function runFinalDmgSmokeEntry(args, { rerun = runUnderOpenCodeNode, smoke = smokeFinalDmg,
+  write = text => process.stdout.write(text), script = fileURLToPath(import.meta.url) } = {}) {
+  if (args.length !== 4 || args[0] !== '--dmg' || args[2] !== '--report') throw new Error('Usage: release-final-dmg-smoke.mjs --dmg <absolute DMG> --report <absolute JSON>');
+  const rerunCode = rerun(script, args);
+  if (rerunCode !== null) return rerunCode;
+  const result = await smoke({ dmg: args[1], report: args[3] });
+  for (const line of smokeChecklist(result)) write(`[final-dmg-smoke] ${line}\n`);
+  write(JSON.stringify({ passed: result.passed, failures: result.failures }) + '\n');
+  return result.passed ? 0 : 1;
+}
+
 if (process.argv[1] && path.resolve(process.argv[1]) === fileURLToPath(import.meta.url) && process.argv[2] === '--summary') {
   const report = await fs.readFile(process.argv[3] ?? '', 'utf8').then(JSON.parse, () => null);
   const { level, text } = smokeSummary(report, { gated: process.env.DEVRYAN_FINAL_DMG_SMOKE_GATE === 'qualified-3-runs' });
   console.log(`::${level}::${text}`);
   if (process.env.GITHUB_STEP_SUMMARY) await fs.appendFile(process.env.GITHUB_STEP_SUMMARY, `### Final-DMG smoke\n\n${text}\n`);
 } else if (process.argv[1] && path.resolve(process.argv[1]) === fileURLToPath(import.meta.url)) {
-  const args = process.argv.slice(2);
-  if (args.length !== 4 || args[0] !== '--dmg' || args[2] !== '--report') throw new Error('Usage: release-final-dmg-smoke.mjs --dmg <absolute DMG> --report <absolute JSON>');
-  const result = await smokeFinalDmg({ dmg: args[1], report: args[3] });
-  for (const line of smokeChecklist(result)) process.stdout.write(`[final-dmg-smoke] ${line}\n`);
-  process.stdout.write(JSON.stringify({ passed: result.passed, failures: result.failures }) + '\n');
-  process.exitCode = result.passed ? 0 : 1;
+  process.exitCode = await runFinalDmgSmokeEntry(process.argv.slice(2));
 }

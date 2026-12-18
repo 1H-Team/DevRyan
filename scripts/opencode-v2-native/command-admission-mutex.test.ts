@@ -1,5 +1,5 @@
 import {expect,test} from 'bun:test';
-import {Effect,Schema} from 'effect';
+import {Context,Effect,Schema} from 'effect';
 import fs from 'node:fs/promises';
 import path from 'node:path';
 import os from 'node:os';
@@ -35,6 +35,8 @@ test('actual native promotion waits for sealed command primary reservation and c
  await primary.initialize();
  const entered=deferred(),release=deferred(),promotionStarted=deferred();let promoted=false;
  let store:SessionStore.Interface|undefined;
+ // 2.6 keeps the per-session lock on the SessionInbox service instance.
+ let lock:Context.Service.Shape<typeof SessionInbox.Service>|undefined;
  const sessionID=SessionSchema.ID.make('ses_command_mutex'),messageID=SessionMessage.ID.make('msg_commandmutex');
  const definition={template:'Reviewed $ARGUMENTS',agent:'orchestrator',model:{providerID:'fixture',model:'saved'}};
  const owner=createNativeAdmissionOwner({runtime,directory,ownerID:'fixture',reviewedConfiguration:{commands:{reviewed:definition},agents:{orchestrator:{mode:'primary'}}},
@@ -47,13 +49,13 @@ test('actual native promotion waits for sealed command primary reservation and c
  const rpc=(method:string,input:unknown)=>owner.handleRpc(`native.admission.${method}`,input);
  const bridge:NativeAdmissionBridge={awaitReady:async()=>{},authorize:async()=>{throw Error('Explicit permit required');},recheck:async(permit,request)=>{await rpc('recheck',{permit,request});},
   release:async()=>{},sealPrompt:async()=>({}),verifyAccepted:async(permit,accepted)=>{await rpc('verifyAccepted',{permit,accepted});
-   if(accepted&&typeof accepted==='object'&&'phase'in accepted&&accepted.phase==='committed')await Effect.runPromise(SessionInbox.serialized(sessionID,Effect.void));},
+   if(accepted&&typeof accepted==='object'&&'phase'in accepted&&accepted.phase==='committed'){if(!lock)throw Error('Inbox not acquired');await Effect.runPromise(lock.serialized(sessionID,Effect.void));}},
   registerShellJob:async()=>{},sealSynthetic:async()=>({}),deferContinuation:async()=>{},hold:async()=>{},releaseHold:async()=>{},isHeld:async()=>false};
  const gates=createAdmissionGates({bridge,nativePlugins:new Map(),executeOwned:()=>Effect.die('No tool execution')});await gates.controls.openStartup();
  const layer=LayerNode.compile(LayerNode.group([SessionInbox.node,SessionStore.node,SessionProjector.node,Bus.node,Database.node,Project.node]),{replacements:[
   Global.node.replace(Global.layerWith({home:root,data:root,cache:root,config:root,state:root,tmp:root,bin:root,log:root,repos:root})),...gates.overrides]});
  try{await Effect.runPromise(Effect.scoped(Effect.gen(function*(){
-  const bus=yield* Bus.Service,database=yield* Database.Service,inbox=yield* SessionInbox.Service;store=yield* SessionStore.Service;
+  const bus=yield* Bus.Service,database=yield* Database.Service,inbox=yield* SessionInbox.Service;lock=inbox;store=yield* SessionStore.Service;
   const project=yield* (yield* Project.Service).resolve(AbsolutePath.make(directory));
   const created=Schema.decodeUnknownSync(SessionEvent.Created.data)({sessionID,projectID:project.id,location:{directory},slug:'command-mutex',agent:'orchestrator',model:{providerID:'fixture',id:'saved'},version:'2.0.20'});
   yield* bus.publish(SessionEvent.Created,created);
@@ -66,7 +68,7 @@ test('actual native promotion waits for sealed command primary reservation and c
     item:{type:'user' as const,delivery:'steer' as const,payload:Schema.decodeUnknownSync(SessionInbox.UserPayload)({text:'Reviewed original',metadata})}};
    const admitted=Effect.runPromise(inbox.admit(request).pipe(Effect.provideService(OperationPermitRef,permit))).then(value=>({value,error:undefined}),error=>({value:undefined,error}));
    await entered.promise;
-   const promotion=Effect.runPromise(Effect.sync(()=>promotionStarted.resolve()).pipe(Effect.andThen(SessionInbox.promote(database.db,bus,request.sessionID,'input')),
+   const promotion=Effect.runPromise(Effect.sync(()=>promotionStarted.resolve()).pipe(Effect.andThen(inbox.promote(request.sessionID,'input')),
     Effect.tap(()=>Effect.sync(()=>{promoted=true;})))).then(value=>({value,error:undefined}),error=>({value:undefined,error}));
    await promotionStarted.promise;await new Promise(done=>setTimeout(done,10));
    expect(promoted).toBe(false);expect(await primary.readRecord(sessionID)).toBeNull();

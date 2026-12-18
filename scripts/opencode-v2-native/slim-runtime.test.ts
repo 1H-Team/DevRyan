@@ -21,11 +21,13 @@ for(const controllerComposition of [false,true])test((controllerComposition?'con
     const source = `
       import { Effect, Fiber, Layer, Logger } from 'effect';
       import { Global } from '@opencode/util/global';
-      import { Tool } from '@opencode/core/tool';
+      import { Tool } from '@opencode/core/tool'; import {PermissionPolicy} from '@opencode/core/permission/policy';
       import { Plugin } from '@opencode/core/plugin';
       import { Command } from '@opencode/core/command';
       import { PluginHooks } from '@opencode/core/plugin/hooks';
       import { Message } from '@opencode/ai/effect';
+      import { SessionHookMessage } from '@opencode/core/session/hook-message';
+      import { isDeepStrictEqual } from 'node:util';
       const { OpenCode } = await import(${JSON.stringify(sdk)});
       const { default: packagePlugin, bindReviewedSlimConfiguration,bindReviewedSlimHost,createWebfetchTool,ast_grep_search,ast_grep_replace,createDeepworkCommandHook,createLoopCommandHook,createReflectCommandHook } = await import(${JSON.stringify(slim)});
       const { createNativeSlimRuntime:createRuntime,currentNativeSlimHookAuthority } = await import(${JSON.stringify(`${host}native-slim-runtime.ts`)});
@@ -137,7 +139,9 @@ for(const controllerComposition of [false,true])test((controllerComposition?'con
            const actualResultEvent={...contextEvent,system:[],messages:[contextEvent.messages[0],{...toolResult,content:[...toolResult.content,...secondResult.content]}]};
            const resultContext=yield* capturedHooks.trigger('session','context',actualResultEvent).pipe(Effect.provideService(OperationPermitRef,{token:'f'.repeat(64),revision:0,sessionID:contextSession.id}));
            const restored=resultContext.messages[1];
-           if(restored.role!=='tool'||Object.hasOwn(restored,'id')||restored.content.length!==2||restored.content[0]!==toolResult.content[0]||restored.content[1]!==secondResult.content[0]||Object.hasOwn(restored,'devryanContextKey'))throw new Error('native_tool_result_identity_or_content_lost');
+           // 2.6's PluginHooks.trigger rewrites parts that own a native key into their hook form after each
+           // callback (2.2.6 returned the same objects), so compare with core's hook form of the originals.
+           if(restored.role!=='tool'||Object.hasOwn(restored,'id')||restored.content.length!==2||!isDeepStrictEqual(restored.content,SessionHookMessage.toHook({...toolResult,content:[...toolResult.content,...secondResult.content]}).content)||Object.hasOwn(restored,'devryanContextKey'))throw new Error('native_tool_result_identity_or_content_lost');
            for(const mode of ['order','key','identity','placeholder','missing']){
             projectionTamper=mode;
             const denied=yield* capturedHooks.trigger('session','context',{...actualResultEvent,messages:[contextEvent.messages[0],{...toolResult,content:[...toolResult.content,...secondResult.content]}]}).pipe(Effect.provideService(OperationPermitRef,{token:'f'.repeat(64),revision:0,sessionID:contextSession.id}),Effect.exit);
@@ -210,7 +214,7 @@ for(const controllerComposition of [false,true])test((controllerComposition?'con
           for(let index=0;index<2;index++){
             if(index) yield* tools.reload();
             const catalog=yield* tools.list();lists.push(catalog.map(tool=>tool.id));
-            const view=yield* tools.snapshot([{action:'*',resource:'*',effect:'allow'}]);
+            const view=yield* tools.snapshot(PermissionPolicy.fromRules([{action:'*',resource:'*',effect:'allow'}]));
             yield* view.execute({sessionID:contextSession.id,messageID:'msg_fixture',agent:'builder',call:{type:'tool-call',id:'call_'+index,name:'ast_grep_search',input:{pattern:'x',lang:'javascript'}}}).pipe(Effect.provideService(OperationPermitRef,{token:'f'.repeat(64),revision:0,sessionID:contextSession.id}));
           }
           rows.push({directory,agents:agents.data.map(agent=>({id:agent.id,model:agent.model,system:agent.system})),lists,calls});

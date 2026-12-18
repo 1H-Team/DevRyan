@@ -38,7 +38,7 @@ export const OPENCODE_V2_DURABLE_EVENT_VERSIONS = new Map([
   ['session.tool.input.ended', 1], ['session.tool.called', 1], ['session.tool.success', 2], ['session.tool.failed', 2],
   ['session.retry.scheduled', 1], ['session.compaction.started', 1], ['session.compaction.ended', 1],
   ['session.compaction.failed', 1], ['session.revert.staged', 1], ['session.revert.cleared', 1],
-  ['session.revert.committed', 1], ['worktree.resolved', 1],
+  ['session.revert.committed', 1], ['session.step.first-token', 1], ['session.tool.durable', 1], ['worktree.resolved', 1],
 ]);
 
 /**

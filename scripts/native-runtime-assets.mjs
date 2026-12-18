@@ -2,6 +2,7 @@ import {createHash} from 'node:crypto';
 import fs from 'node:fs/promises';
 import path from 'node:path';
 import {isBuiltin} from 'node:module';
+import {fileURLToPath} from 'node:url';
 import {REVIEWED_AST_ASSET_SHA256} from '../packages/web/server/lib/opencode/runtime-host/reviewed-ast-asset.js';
 import {rewriteReviewedBrowser} from '../packages/web/server/lib/opencode/runtime-host/reviewed-browser-transform.js';
 import {rewriteReviewedImagegen,rewriteReviewedImagegenDebug} from '../packages/web/server/lib/opencode/runtime-host/reviewed-imagegen-transform.js';
@@ -22,8 +23,8 @@ export const NATIVE_ASSET_SOURCE_SHA=Object.freeze({pty:'5902fc8958dfa8b535a1c04
 export function rewriteNativeAsset(kind,source,{assetPath,assetSha256}={}) {
  if(!Object.hasOwn(NATIVE_ASSET_SOURCE_SHA,kind)||hash(source)!==NATIVE_ASSET_SOURCE_SHA[kind]) throw new Error('Pinned native asset resolver changed');
  if(kind==='pty') {
-  if(typeof assetPath!=='string'||!assetPath.startsWith('/')||!/^a274eedcbaed5e38da8f9ed5c2db4a67ee361f03dc54841e18579e57437b114d$/.test(assetSha256)) throw new Error('Pinned native PTY asset changed');
-  return `import embedded from ${JSON.stringify(assetPath)} with {type:'file'};\nconst pty_binding_default={path:embedded,version:'0.4.0',sha256:${JSON.stringify(assetSha256)}};\nexport {pty_binding_default};\n`;
+  if(typeof assetPath!=='string'||!assetPath.startsWith('/')||!/^b1d093db7b4673a33c2e4e1c4887ea6559c86111033522ffec53620a2452ee09$/.test(assetSha256)) throw new Error('Pinned native PTY asset changed');
+  return `import embedded from ${JSON.stringify(assetPath)} with {type:'file'};\nconst pty_binding_default={path:embedded,version:'0.6.1',sha256:${JSON.stringify(assetSha256)}};\nexport {pty_binding_default};\n`;
  }
  const original="const path = require('path').join(__dirname, 'photon_rs_bg.wasm');";
  const text=Buffer.from(source).toString('utf8');
@@ -33,13 +34,13 @@ export function rewriteNativeAsset(kind,source,{assetPath,assetSha256}={}) {
 
 /** OpenCode 2.0.26 removed the default external-directory ask from Agent.Info.default.
  * Restore the 2.0.24 rule at its original position so later agent rules still win. */
-export const NATIVE_AGENT_DEFAULTS_SOURCE_SHA256='77b986c1ef47ac2417157b6bd93881bf73655476765f9c43c560c81aac7731a0';
+export const NATIVE_AGENT_DEFAULTS_SOURCE_SHA256='6c3a4606350a77c603b4f26413c9f11f0275b6be5296d88e92f447e191e951fa';
 export function rewriteNativeAgentDefaults(source) {
  const text=Buffer.from(source).toString('utf8'),anchor='            { action: "*", resource: "*", effect: "allow" },\n';
  if(hash(source)!==NATIVE_AGENT_DEFAULTS_SOURCE_SHA256||text.split(anchor).length!==2) throw new Error('Pinned native agent defaults changed');
  return text.replace(anchor,anchor+'            { action: "external_directory", resource: "*", effect: "ask" },\n');
 }
-export const NATIVE_PHOTON_WORKER_SOURCE_SHA256='518d8a47bbb10c06bfc80a3e4d9611652d7827f8f004f5bdccdfef37d1683903';
+export const NATIVE_PHOTON_WORKER_SOURCE_SHA256='5ae28d11670d8734ac90c5423ce4308b8302991826fc3aeb37df68b3b16e2a9d';
 /** 2.2.0 resizes images in a worker thread that loads Photon outside the sealed
  * WASM resolver, from a file a compiled bundle does not contain. Keep the reviewed
  * main-thread Photon path, which never logs its worker fallback to stdout. */
@@ -171,7 +172,7 @@ export async function prepareReviewedNativeInputs(repository) {
   {path:path.relative(repository,stylePath),sha256:hash(styleOriginal),outputSha256:hash(styleContents),reason:'embed-exact-original-dom-stylesheet',steps:[{id:'sealed-jsdom-stylesheet',originalSHA256:hash(styleLoader),outputSHA256:hash(styleReplacement)}]}];
  transforms.push({path:path.relative(repository,jsoncMain),sha256:hash(await fs.readFile(jsoncMain)),outputSha256:hash(await fs.readFile(jsonc.modulePath)),reason:'pinned-jsonc-original-esm-module-resolution'},
   {path:path.relative(repository,xhrPath),sha256:hash(xhrOriginal),outputSha256:hash(xhrContents),reason:'compiled-dom-sync-xhr-lazy-original-worker-resolver'});
- return {inputFiles,resolutions,workspaceResolutions,rewrites:new Map([[imagegenPath,imagegen.contents],[imagegenDebugPath,imagegenDebug],[jsdomPath,jsdomContents],[stylePath,styleContents],[xhrPath,xhrContents],[documentPath,document.contents],[browserPath,browser.contents]]),virtualModules:new Map(),transforms,
+ return {inputFiles,resolutions,workspaceResolutions,rewrites:new Map([[imagegenPath,imagegen.contents],[imagegenDebugPath,imagegenDebug],[jsdomPath,jsdomContents],[stylePath,styleContents],[xhrPath,xhrContents],[documentPath,document.contents],[browserPath,browser.contents]]),virtualModules:new Map([[ABSENT_XXHASH_MODULE,ABSENT_XXHASH_SOURCE]]),transforms,
   provenance:manifest.inputs.map(({id,version,sourceKind,sourceLocation,license})=>({id,version,sourceKind,sourceLocation,license})),
   ast:{source:astPath,path:REVIEWED_AST_FILENAME,sha256:REVIEWED_AST_ASSET_SHA256}};
 }
@@ -188,8 +189,27 @@ export function rewriteEffectNodeWs(source) {
  return 'export { CLOSED, CLOSING, CONNECTING, OPEN, createWebSocketStream, extension, Receiver, Sender, Server, subprotocol, WebSocket, WebSocketServer } from "ws";\n';
 }
 
+/** OpenCode 2.6's server imports the `@effect/platform-node` barrel, which re-exports
+ * NodeRedis, so `@redis/client` enters the linked graph. Its `digest()` helper imports the
+ * optional peer `@node-rs/xxhash` lazily and reports its absence; DevRyan installs no such
+ * package and never uses Redis. The reviewed graph resolves that one import, from the pinned
+ * source only, to a module that fails the way a missing package does. */
+export const REDIS_DIGEST_SOURCE_SHA256='a04fc03ab1778527ba4b65bdfa5750ac9b9b6686fc572011cf07c244cbf3251b';
+export const ABSENT_XXHASH_MODULE='devryan:reviewed-absent-node-rs-xxhash';
+export const ABSENT_XXHASH_SOURCE='throw Object.assign(new Error("Cannot find package \'@node-rs/xxhash\'"),{code:"ERR_MODULE_NOT_FOUND"});\n';
+const isRedisDigestSource=file=>/@redis[\\/]client[\\/]dist[\\/]lib[\\/]utils[\\/]digest\.js$/.test(file);
+async function absentOptionalPeer(event,transforms){
+ if(event.path!=='@node-rs/xxhash'||!isRedisDigestSource(event.importer))return undefined;
+ const source=await fs.readFile(event.importer);
+ if(hash(source)!==REDIS_DIGEST_SOURCE_SHA256)throw new Error('Pinned Redis digest source changed');
+ const relative=path.relative(path.resolve(path.dirname(fileURLToPath(import.meta.url)),'..'),await fs.realpath(event.importer));
+ if(transforms&&!transforms.some(row=>row.path===relative))transforms.push({path:relative,sha256:REDIS_DIGEST_SOURCE_SHA256,
+  outputSha256:REDIS_DIGEST_SOURCE_SHA256,reason:'captured-optional-xxhash-absent',steps:[{id:'sealed-redis-optional-xxhash',outputSHA256:hash(ABSENT_XXHASH_SOURCE)}]});
+ return {path:ABSENT_XXHASH_MODULE,namespace:'devryan-reviewed'};
+}
+
 /** Resolves only explicit modules and exact reviewed rewrite paths. */
-export function reviewedNativeInputPlugin({rewrites,virtualModules,inputFiles,resolutions,workspaceResolutions}) {
+export function reviewedNativeInputPlugin({rewrites,virtualModules,inputFiles,resolutions,workspaceResolutions,transforms}) {
  return {name:'devryan-reviewed-static-inputs',setup(builder){
   // Workspace lock resolution must not substitute a different package for the captured nested closure.
   builder.onResolve({filter:/^[^./]/},async event=>{
@@ -198,6 +218,7 @@ export function reviewedNativeInputPlugin({rewrites,virtualModules,inputFiles,re
     return {path:event.path,namespace:'devryan-reviewed'};
    }
    if(isBuiltin(event.path)||event.path.startsWith('bun:'))return {path:event.path,external:true};
+   const absent=await absentOptionalPeer(event,transforms);if(absent)return absent;
    const importer=path.resolve(event.importer);
    const captured=['jsdom-30.1.1/node_modules','imagegen-0.1.12'].some(part=>importer.includes(path.sep+path.join('reviewed-inputs',part)+path.sep));
    if(captured){

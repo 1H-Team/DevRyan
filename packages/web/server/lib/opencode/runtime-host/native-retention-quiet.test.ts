@@ -28,7 +28,7 @@ test('original native transaction/Inbox protect quiet archive and reject queued,
   for(const sessionID of [rootID,childID])yield* bus.publish(SessionEvent.Created,Schema.decodeUnknownSync(SessionEvent.Created.data)({sessionID,projectID:project.id,location:{directory},slug:'quiet',version:'2.0.20',...(sessionID===childID?{parentID:rootID}:{})}));
   let authorized=0,active=false;
   const permit={token:'a'.repeat(64),sessionID:rootID,revision:0};
-  const dependencies={store,database,execution:{isActive:()=>Effect.sync(()=>active)},session:{setMetadata:(input:typeof SessionEvent.MetadataUpdated.data.Type)=>bus.publish(SessionEvent.MetadataUpdated,input),
+  const dependencies={store,inbox,database,execution:{isActive:()=>Effect.sync(()=>active)},session:{setMetadata:(input:typeof SessionEvent.MetadataUpdated.data.Type)=>bus.publish(SessionEvent.MetadataUpdated,input),
    archive:(sessionID:SessionSchema.ID)=>bus.publish(SessionEvent.Archived,{sessionID})},authorize:async()=>{authorized++;},environment:{}};
   const messageID=SessionMessage.ID.make('msg_quiet_input');
   yield* inbox.admit({sessionID:childID,id:messageID,item:{type:'user',delivery:'queue',payload:Schema.decodeUnknownSync(SessionInbox.UserPayload)({text:'accepted work'})}});

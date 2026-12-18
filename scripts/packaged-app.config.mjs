@@ -24,6 +24,9 @@ export default {
     // npm's lifecycle runner (@opencode/util → @npmcli/arborist) depends on node-gyp,
     // but the app never builds addons and gyp's Python cannot read inside app.asar.
     { id: 'build-tool', pattern: /\/node_modules\/node-gyp\// },
+    // OpenCode 2.6's machine transport (@number0/iroh, a 12 MB native) is required
+    // lazily by core's machine pairing only, which the DevRyan host never starts.
+    { id: 'machine-transport', pattern: /\/node_modules\/@number0\// },
     { id: 'linux-prebuild', pattern: /\/prebuilds\/linux-/ },
     // A function rule gets the app's arch. build.files keeps only the target's own
     // platform packages and prebuilds; Windows ones stay for the Windows preview.

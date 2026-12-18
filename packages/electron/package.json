@@ -1,6 +1,6 @@
 {
   "name": "@devryan/electron",
-  "version": "2.0.13",
+  "version": "2.0.14",
   "private": true,
   "description": "Electron desktop runtime for DevRyan",
   "author": "DevRyan",
@@ -68,6 +68,7 @@
       "!**/node_modules/@anthropic-ai/claude-agent-sdk-*{,/**}",
       "!**/node_modules/@anthropic-ai/claude-agent-sdk/{bridge.mjs,browser-sdk.js}",
       "!**/node_modules/node-gyp{,/**}",
+      "!**/node_modules/@number0{,/**}",
       "!**/*.map",
       "!**/*.{test,spec}.*",
       "!**/__tests__{,/**}",

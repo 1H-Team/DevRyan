@@ -22,6 +22,10 @@ export const REVIEWED_NATIVE_CLONE_RELEASES = Object.freeze({
   '2.2.2': '2ef46d1ab669b5a185bd59de9a92ad1587953ecf4ca930bf3027730b7ee891fb',
   '2.2.5': '24c76a7a479dc5bdd317d83bbfe2a5758bdb62daf4674aaa033969c6cb26f6a0',
   '2.2.6': '652fbcf684e89077b17cc0b7bdf2ecc314dc5fc2acb4e0d2720673f892d29330',
+  // 2.6.1: measured by `bun scripts/build-native-runtime.mjs` on 2026-12-18 (inputs.coreDigest). It covers
+  // @opencode/core's loaded files only, not the patched MCP client (outside core's root; pinned in
+  // REVIEWED_NATIVE_PATCHED_PACKAGES). It changed from 2026-12-17's with host import changes, not the patch.
+  '2.6.1': '141092bd5cf37846b50f0e76dba60fe1384f8118f7159450ac2249b3eec93dd9',
 });
 // The later 2.0.26 build adds observation transforms without changing database layout.
 // The later 2.2.5 build bundles the claude-agent provider's Agent SDK instead of a
@@ -29,6 +33,16 @@ export const REVIEWED_NATIVE_CLONE_RELEASES = Object.freeze({
 export const REVIEWED_NATIVE_CLONE_REBUILDS = Object.freeze({
   '2.0.26': '287c56936f4c31fdff506e655a599a7ef277e384c144c1548ec48ba9e918b464',
   '2.2.5': '48e3baf48abd53eb322b0fa82b7931abe11a67a23d015e01c8857768630d6f39',
+});
+// A patched dependency outside @opencode/core's root is not in `inputs.coreDigest`. Its loaded tree
+// (`inputs.resolvedPackages[].treeSha256`: the bundle's files of that package, as built) is pinned here
+// beside the digest, so a build where the patch stopped applying, or a changed graph, is refused.
+// 2.6.1: @modelcontextprotocol/client 2.4.0 with patches/@modelcontextprotocol%2Fclient@2.4.0.patch applied.
+export const REVIEWED_NATIVE_PATCHED_PACKAGES = Object.freeze({
+  '2.6.1': Object.freeze([Object.freeze({ name: '@modelcontextprotocol/client', version: '2.4.0',
+    root: 'node_modules/.bun/@modelcontextprotocol+client@2.4.0/node_modules/@modelcontextprotocol/client',
+    files: Object.freeze(["dist/ajvProvider-BIwGVY6G.mjs", "dist/chunk-DYPzFuB5.mjs", "dist/dialects-BAIiebX0.mjs", "dist/ext/skills/index.mjs", "dist/index.mjs", "dist/public-CvV4ZHkX.mjs", "dist/shimsNode.mjs", "dist/src-CeKsbNLO.mjs"]),
+    treeSha256: '9a0dcab1124eaef1fbf7f1289a847fd395a6af12eef9a73fec276958a0d26de8' })]),
 });
 const reviewedGraph = manifest => manifest.inputs?.coreDigest === REVIEWED_NATIVE_CLONE_RELEASES[manifest.opencodeVersion]
   || Object.hasOwn(REVIEWED_NATIVE_CLONE_REBUILDS, manifest.opencodeVersion)
@@ -41,11 +55,17 @@ export function assertReviewedNativeCoreDigest(manifest, target = TARGET_OPENCOD
   if (manifest?.opencodeVersion !== target || !reviewedGraph(manifest)) throw Object.assign(
     new Error(`Native build OpenCode ${manifest?.opencodeVersion} core digest ${digest} is not the reviewed graph for ${target}`),
     { code: 'native_core_digest_unreviewed', detail: { opencodeVersion: manifest?.opencodeVersion ?? null, target, coreDigest: digest ?? null } });
+  for (const pinned of REVIEWED_NATIVE_PATCHED_PACKAGES[target] ?? []) {
+    const built = manifest.inputs?.resolvedPackages?.find?.(row => row?.name === pinned.name && row?.version === pinned.version);
+    if (built?.treeSha256 !== pinned.treeSha256) throw Object.assign(
+      new Error(`Native build ${pinned.name}@${pinned.version} tree ${built?.treeSha256} is not the reviewed patched tree for ${target}`),
+      { code: 'native_patched_package_unreviewed', detail: { target, name: pinned.name, version: pinned.version, treeSha256: built?.treeSha256 ?? null } });
+  }
 }
 // 2.0.26 adds the data-only migration 20261007190000_azure_cli_external_credential,
 // whose `external` credential values older releases cannot decode. The DDL layout
 // is unchanged, so a clone never moves a database to a lower migration level.
-export const REVIEWED_NATIVE_CLONE_MIGRATION_LEVEL = Object.freeze({ '2.0.20': 0, '2.0.24': 0, '2.0.26': 1, '2.0.30': 2, '2.0.32': 2, '2.1.0': 3, '2.1.2': 3, '2.1.3': 3, '2.1.4': 3, '2.2.0': 4, '2.2.1': 5, '2.2.2': 6, '2.2.5': 7, '2.2.6': 7 });
+export const REVIEWED_NATIVE_CLONE_MIGRATION_LEVEL = Object.freeze({ '2.0.20': 0, '2.0.24': 0, '2.0.26': 1, '2.0.30': 2, '2.0.32': 2, '2.1.0': 3, '2.1.2': 3, '2.1.3': 3, '2.1.4': 3, '2.2.0': 4, '2.2.1': 5, '2.2.2': 6, '2.2.5': 7, '2.2.6': 7, '2.6.1': 8 });
 // 2.0.30 adds project.time_archived; its migrated database cannot clone backwards.
 // 2.1.0 writes native compaction windows and drops required legacy message fields.
 // Its logical level 3 prevents clones into older readers despite identical DDL.
@@ -58,6 +78,10 @@ export const REVIEWED_NATIVE_CLONE_MIGRATION_LEVEL = Object.freeze({ '2.0.20': 0
 // 2.2.5 adds the job table and moves background-job markers out of kv (level 7);
 // its databases cannot clone into 2.2.2.
 // 2.2.6 adds no migration and stays at level 7.
+// 2.6.1 adds 19 migrations (level 8): automation replaces and drops the schedule
+// table, blob_v2/blob_ref_v2 with content hashes, machine, space, artifact,
+// codemode REPL, env_secret and session_asset tables, and session index changes;
+// its databases cannot clone into 2.2.x readers.
 // A layout is the database's structure (`inspectNativeCloneLayout`), not its DDL
 // text: a database created by an earlier release and migrated in place stores
 // `ALTER TABLE … ADD` text with the column last, a fresh one has it inside
@@ -125,6 +149,14 @@ export const REVIEWED_NATIVE_JOB_FRESH_CLONE_LAYOUT = Object.freeze({
   migrationsSha256: null,
   userVersion: 0,
 });
+// A level 8 (2.6.1) database. A 2.6.1 controller's fresh database and the retained
+// 2.0.32 schema it migrates in place share this structure; a level 7 database
+// migrated in place reaches it too (native-clone-layout.graph.test.ts).
+export const REVIEWED_NATIVE_AUTOMATION_FRESH_CLONE_LAYOUT = Object.freeze({
+  structureSha256: '3cf6cdc56469eb4f103c944765a23745e12570f7419204460e20e751554820d6',
+  migrationsSha256: null,
+  userVersion: 0,
+});
 const REVIEWED_SOURCE_LAYOUTS = Object.freeze({
   0: Object.freeze({ legacy: REVIEWED_NATIVE_CLONE_LAYOUT, 'fresh-install': REVIEWED_NATIVE_FRESH_CLONE_LAYOUT }),
   1: Object.freeze({ legacy: REVIEWED_NATIVE_CLONE_LAYOUT, 'fresh-install': REVIEWED_NATIVE_FRESH_CLONE_LAYOUT }),
@@ -134,6 +166,7 @@ const REVIEWED_SOURCE_LAYOUTS = Object.freeze({
   5: Object.freeze({ 'fresh-install': REVIEWED_NATIVE_SCHEDULE_FRESH_CLONE_LAYOUT }),
   6: Object.freeze({ 'fresh-install': REVIEWED_NATIVE_SESSION_PART_FRESH_CLONE_LAYOUT }),
   7: Object.freeze({ 'fresh-install': REVIEWED_NATIVE_JOB_FRESH_CLONE_LAYOUT }),
+  8: Object.freeze({ 'fresh-install': REVIEWED_NATIVE_AUTOMATION_FRESH_CLONE_LAYOUT }),
 });
 /** The reviewed `kind` ('legacy' | 'fresh-install') layout a source release's database has. */
 export const reviewedNativeCloneSourceLayout = (version, kind) => Object.hasOwn(REVIEWED_NATIVE_CLONE_MIGRATION_LEVEL, version)

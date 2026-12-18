@@ -7,7 +7,7 @@ import { test } from 'node:test';
 import { parseHelperModelSelection } from '../../packages/shared-runtime/lib/helper-model-selection.js';
 import { listPackagedAgents } from '../../packages/web/server/lib/opencode/packaged-agents.js';
 import packagedAppConfig from '../packaged-app.config.mjs';
-import { GRADED_QUIT_ROLES, SMOKE_CHECKS, TITLE_HELPER_PROMPT, edgePassed, ledgerPassed, nativeArtifactsPassed, restartPassed, boundedDiagnostic, classifyAppProcesses, createSmokeResponder, gradeFinalDmgSmoke, oneDmgContract, parseListeners,
+import { GRADED_QUIT_ROLES, SMOKE_CHECKS, TITLE_HELPER_PROMPT, edgePassed, ledgerPassed, nativeArtifactsPassed, restartPassed, boundedDiagnostic, classifyAppProcesses, runFinalDmgSmokeEntry, createSmokeResponder, gradeFinalDmgSmoke, oneDmgContract, parseListeners,
   quitsClean, requiredNativeArtifacts, safeFields, smokeAgentFiles, smokeChecklist, smokeSettings, smokeSummary, verifyNativeProvenance } from './release-final-dmg-smoke.mjs';
 import { createRuntimeUiResponder, runtimeUiAgentOverrides, runtimeUiToolPrompt, runtimeUiTuple } from './native-backend-ui-diagnostic.mjs';
 
@@ -237,6 +237,24 @@ test('a failing smoke is a quarantined warning until the gate is set, then a blo
   assert.equal(smokeSummary(failed, { gated: true }).level, 'error');
   assert.match(smokeSummary(null).text, /failed: no report/);
   assert.deepEqual(smokeSummary({ passed: true, dmgSha256: 'abc' }), { level: 'notice', text: 'Final-DMG smoke passed for sha256:abc.' });
+});
+
+test('the entry exits with the Electron Node re-run code and only smokes in-process when this Node parses OpenCode 2.6', async () => {
+  const args = ['--dmg', '/fixture/DevRyan.dmg', '--report', '/fixture/report.json'];
+  const calls = [], written = [];
+  const smoke = async input => { calls.push(input); return { passed: calls.length === 1, failures: calls.length === 1 ? [] : ['fixture'] }; };
+  for (const code of [0, 3, 1]) {
+    assert.equal(await runFinalDmgSmokeEntry(args, { script: '/fixture/smoke.mjs', smoke, write: text => written.push(text),
+      rerun: (script, forwarded) => { assert.equal(script, '/fixture/smoke.mjs'); assert.deepEqual(forwarded, args); return code; } }), code);
+  }
+  assert.deepEqual(calls, []); assert.deepEqual(written, []);
+  const inProcess = { script: '/fixture/smoke.mjs', smoke, write: text => written.push(text), rerun: () => null };
+  assert.equal(await runFinalDmgSmokeEntry(args, inProcess), 0);
+  assert.equal(await runFinalDmgSmokeEntry(args, inProcess), 1);
+  assert.deepEqual(calls, [{ dmg: args[1], report: args[3] }, { dmg: args[1], report: args[3] }]);
+  assert.deepEqual(written.filter(text => text.startsWith('{')).map(text => JSON.parse(text).passed), [true, false]);
+  assert.equal(written.filter(text => text.startsWith('[final-dmg-smoke] ')).length, 2 * SMOKE_CHECKS.length);
+  await assert.rejects(runFinalDmgSmokeEntry(['--dmg', args[1]], inProcess), /Usage/);
 });
 
 test('the mounted app launches on the private profile, never the runner account or its Application Support', async () => {

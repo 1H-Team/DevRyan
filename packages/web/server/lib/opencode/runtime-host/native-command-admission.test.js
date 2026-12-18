@@ -175,3 +175,30 @@ test('queued command callback rejection retains prior primary and exact cancella
   },'queue');}finally{f.owner.dispose();}
  }
 });
+
+test('a command prompt is admitted only under its own permit and derivation',async()=>{
+ const f=fixture();
+ const messageID='msg_command',delivery='steer';
+ const input={id:messageID,sessionID:f.session.id,text:'Reviewed original',delivery};
+ try{await f.owner.withWebOperation({operation:'commands.execute',method:'POST',path:`/api/session/${f.session.id}/command`,directory:f.session.directory,body:{name:'reviewed',text:'original',delivery}},async()=>{
+  const permit=JSON.parse(f.owner.requestHeaders()['x-devryan-native-permit']);
+  const definition={template:'Reviewed $ARGUMENTS',agent:'orchestrator',model:{providerID:'fixture',model:'saved'}};
+  const begin=()=>f.rpc('beginCommand',{permit,sessionID:f.session.id,name:'reviewed',definition,model:{providerID:'fixture',id:'saved'},invocation:{sessionID:f.session.id,prompt:{text:'original'},delivery}});
+  // A prompt that never passed the derived session.prompt (2.6.1's shadowed Session) cannot reach the inbox.
+  await expect(f.rpc('recheck',{permit,request:{operation:'inbox.reconcile',sessionID:f.session.id,messageID,input}})).rejects.toMatchObject({code:'native_permit_operation_mismatch'});
+  const derivation=await begin();
+  await expect(f.rpc('recheck',{permit,request:{operation:'inbox.reconcile',sessionID:f.session.id,messageID,input}})).rejects.toMatchObject({code:'native_permit_operation_mismatch'});
+  await expect(f.rpc('recheck',{permit,request:{operation:'inbox.admit',sessionID:f.session.id,messageID}})).rejects.toMatchObject({code:'native_permit_operation_mismatch'});
+  // A forged or missing derivation, or a forged permit, cannot stand in for the reviewed one.
+  await expect(f.rpc('authorize',{operation:'session.prompt',sessionID:f.session.id,existingPermit:permit,derivation:'f'.repeat(64),input})).rejects.toMatchObject({code:'native_command_derivation_required'});
+  await expect(f.rpc('authorize',{operation:'session.prompt',sessionID:f.session.id,existingPermit:permit,input})).rejects.toMatchObject({code:'native_command_derivation_required'});
+  await expect(f.rpc('recheck',{permit:{...permit,token:'e'.repeat(64)},request:{operation:'inbox.reconcile',sessionID:f.session.id,messageID,input}})).rejects.toMatchObject({code:'native_permit_invalid'});
+  // A second derivation under the same permit is refused; the first stays the only authority.
+  await expect(begin()).rejects.toMatchObject({code:'native_command_derivation_required'});
+  // The derived prompt admits exactly that message under the same permit, and nothing else.
+  await f.rpc('authorize',{operation:'session.prompt',sessionID:f.session.id,existingPermit:permit,derivation,input});
+  await f.rpc('recheck',{permit,request:{operation:'inbox.reconcile',sessionID:f.session.id,messageID,input}});
+  await expect(f.rpc('recheck',{permit,request:{operation:'inbox.reconcile',sessionID:f.session.id,messageID:'msg_other',input:{...input,id:'msg_other'}}})).rejects.toMatchObject({code:'native_permit_lineage_mismatch'});
+  await expect(f.rpc('recheck',{permit,request:{operation:'session.remove',sessionID:f.session.id}})).rejects.toMatchObject({code:'native_permit_operation_mismatch'});
+ });}finally{f.owner.dispose();}
+});

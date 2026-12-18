@@ -8,7 +8,7 @@ const hostile = {
   OPENAI_API_KEY: 'synthetic', ANTHROPIC_AUTH_TOKEN: 'synthetic', XAI_API_KEY: 'synthetic',
   OPENCODE_AUTH_CONTENT: 'synthetic', OPENCODE_HOST: 'http://outside.invalid',
   CLAUDE_CONFIG_DIR: '/synthetic/personal/claude', MERIDIAN_CLAUDE_PATH: '/synthetic/executable',
-  NODE_OPTIONS: '--import=/synthetic/preload', ELECTRON_RUN_AS_NODE: '1', HTTP_PROXY: 'http://outside.invalid',
+  NODE_OPTIONS: '--import=/synthetic/preload', ELECTRON_RUN_AS_NODE: '1', ELECTRON_NO_ASAR: '1', HTTP_PROXY: 'http://outside.invalid',
   GIT_CONFIG_GLOBAL: '/synthetic/personal/git', DEVRYAN_EXECUTION_WORKER: '1', UNKNOWN_SETTING: 'synthetic',
 };
 
@@ -40,7 +40,10 @@ test('isolated runtime environment owns the private home and carries fixture fla
     profile: '/synthetic/root/profile', distDirectory: '/synthetic/dist', port: 4567 };
   const native = createQaIsolatedRuntimeEnvironment(layout, hostile);
   for (const name of ['OPENCODE_HOST', 'OPENCODE_SKIP_START', 'DEVRYAN_SKIP_OPENCODE_START', 'OPENAI_API_KEY', 'ANTHROPIC_AUTH_TOKEN',
-    'ELECTRON_RUN_AS_NODE', 'NODE_OPTIONS', 'CLAUDE_CONFIG_DIR', 'DEVRYAN_EXECUTION_WORKER']) assert.equal(native[name], undefined, name);
+    'ELECTRON_RUN_AS_NODE', 'ELECTRON_NO_ASAR', 'NODE_OPTIONS', 'CLAUDE_CONFIG_DIR', 'DEVRYAN_EXECUTION_WORKER']) assert.equal(native[name], undefined, name);
+  // A QA entry re-run under Electron's Node passes neither flag on, even through overrides.
+  const rerun = createQaIsolatedRuntimeEnvironment({ ...layout, overrides: { ELECTRON_RUN_AS_NODE: '1', ELECTRON_NO_ASAR: '1' } }, hostile);
+  assert.equal(rerun.ELECTRON_RUN_AS_NODE, undefined); assert.equal(rerun.ELECTRON_NO_ASAR, undefined);
   assert.deepEqual({ HOME: native.HOME, XDG_STATE_HOME: native.XDG_STATE_HOME, OPENCODE_CONFIG_DIR: native.OPENCODE_CONFIG_DIR,
     DEVRYAN_DATA_DIR: native.DEVRYAN_DATA_DIR, DEVRYAN_PORT: native.DEVRYAN_PORT, DEVRYAN_QA_RUNTIME: native.DEVRYAN_QA_RUNTIME,
     DEVRYAN_QA_RUNTIME_ROOT: native.DEVRYAN_QA_RUNTIME_ROOT, DEVRYAN_QA_HOME: native.DEVRYAN_QA_HOME },
@@ -52,6 +55,12 @@ test('isolated runtime environment owns the private home and carries fixture fla
   assert.equal(fixture.OPENCODE_HOST, 'http://127.0.0.1:1');
   assert.equal(fixture.OPENCODE_SKIP_START, 'true');
   assert.equal(fixture.FIXTURE_TOKEN, 'synthetic', 'fixture runtime variables are applied after the secret-name filter');
+});
+
+test('a packaged app launched from a QA entry re-run under Electron Node inherits neither Electron Node flag', async () => {
+  const { qaPackagedAppEnvironment } = await import('./launch-environment.mjs');
+  const environment = qaPackagedAppEnvironment({ home: '/synthetic/root/home', root: '/synthetic/root' }, hostile);
+  assert.equal(environment.ELECTRON_RUN_AS_NODE, undefined); assert.equal(environment.ELECTRON_NO_ASAR, undefined);
 });
 
 test('a packaged app profile keeps HOME, XDG, temp and the Electron profile inside the run root', async () => {

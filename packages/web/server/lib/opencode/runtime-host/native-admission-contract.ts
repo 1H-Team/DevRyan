@@ -5,6 +5,7 @@ import type { Tool as ToolSchema } from '@opencode/schema/tool';
 import type { RegistrationOrigin } from './registration-origin.js';
 import type { Permission } from '@opencode/core/permission';
 import type { Location } from '@opencode/core/location';
+import type { Bus } from '@opencode/core/bus';
 import { HostRefusal } from './host-refusal.js';
 
 /** Tokens are private bridge handles, never native metadata or caller fingerprints. */
@@ -62,6 +63,11 @@ export interface NativeAdmissionBridge {
 }
 export const OperationPermitRef = Context.Reference<OperationPermit | undefined>(
   'DevRyan/OperationPermit', { defaultValue: () => undefined },
+);
+/** The decorated bus, provided only to the bus constructor's own publication callback, so an
+ * observer publishes a follow-up event through the same wrapper (never a second bus). */
+export const PublishingBus = Context.Reference<Bus.Interface | undefined>(
+  'DevRyan/PublishingBus', { defaultValue: () => undefined },
 );
 export type NativeExecutor = ToolSchema.Info['execute'];
 export interface OwnedToolInvocation {

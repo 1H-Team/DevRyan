@@ -41,19 +41,19 @@ test('native checkpoint history replays only the exact provider/model and preser
   const native={messages:Schema.encodeSync(SessionHistory.NativeWindow)([Message.assistant('Provider replacement window')])};
   yield* bus.publish(SessionEvent.Compaction.Started,{sessionID,reason:'manual'});
   yield* bus.publish(SessionEvent.Compaction.Ended,Schema.decodeUnknownSync(SessionEvent.Compaction.Ended.data)({sessionID,reason:'manual',model:{providerID:'owned',id:'fixture-a'},text:'',native}));
-  const exact=yield* SessionHistory.load(database.db,sessionID,source);
+  const exact=yield* SessionHistory.load(database.db,sessionID,{ref:source});
   expect(exact).toHaveLength(1);expect(SessionHistory.isNativeCompaction(exact[0])).toBe(true);
   if(exact[0].type!=='compaction'||exact[0].status!=='completed'||!exact[0].native)throw Error('Actual native checkpoint missing');
   expect(Schema.decodeUnknownSync(SessionHistory.NativeWindow)(exact[0].native.messages)).toEqual([Message.assistant('Provider replacement window')]);
   const original=yield* SessionHistory.load(database.db,sessionID,'local');
   expect(original.map(row=>row.id)).toEqual([userID]);expect(original[0]).toMatchObject({type:'user',text:'Exact original objective'});
   for(const target of variants.slice(1)){
-   expect((yield* SessionHistory.load(database.db,sessionID,target)).find(SessionHistory.isNativeCompaction)).toBeUndefined();
-   expect(yield* SessionHistory.load(database.db,sessionID,target)).toEqual(original);
+   expect((yield* SessionHistory.load(database.db,sessionID,{ref:target})).find(SessionHistory.isNativeCompaction)).toBeUndefined();
+   expect(yield* SessionHistory.load(database.db,sessionID,{ref:target})).toEqual(original);
   }
   // Returning to the exact configured model can replay its original
   // native window; reading another route never mutates or destroys that proof.
-  expect(yield* SessionHistory.load(database.db,sessionID,variants[0])).toEqual(exact);
+  expect(yield* SessionHistory.load(database.db,sessionID,{ref:variants[0]})).toEqual(exact);
   expect(yield* SessionHistory.load(database.db,sessionID,'latest')).toEqual(exact);
  })).pipe(Effect.provide(layer)));}finally{await fs.rm(root,{recursive:true,force:true});}
 });

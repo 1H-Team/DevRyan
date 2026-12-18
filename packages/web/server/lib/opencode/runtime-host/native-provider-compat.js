@@ -1,6 +1,7 @@
 import { isDeepStrictEqual } from 'node:util';
 import { Model } from '@opencode/core/model';
 import { Provider } from '@opencode/core/provider';
+import { CopilotModels } from '@opencode/core/github-copilot/models';
 import { Result, Schema } from 'effect';
 import { nativeCatalogSchemaPaths } from './native-catalog-diagnostics.js';
 
@@ -65,9 +66,14 @@ export function nativeCopilotModelsFromAccount(rows, existing) {
   return Object.entries(selected).map(([id, model]) => {
     const previous = source.find(candidate => candidate.id === id);
     const defaults = previous ?? Model.Info.default(Schema.decodeUnknownSync(Provider.ID)('github-copilot'), Schema.decodeUnknownSync(Model.ID)(id));
+    // OpenCode 2.6 serves Copilot through its own packages, one per endpoint (2.2.6 bundled
+    // aisdk:@ai-sdk/github-copilot, which 2.6 would try to install from npm). The base URL already
+    // carries the messages route's /v1, so the route is taken from the endpoint alone.
+    const advertised = model.api?.endpoint ?? (model.api?.npm === '@ai-sdk/anthropic' ? 'messages' : undefined);
+    const route = CopilotModels.routeFor(model.api?.id ?? id, advertised === 'messages' || advertised === 'responses' || advertised === 'chat' ? advertised : undefined, '');
     return Schema.decodeUnknownSync(Schema.toType(Model.Info))({ ...defaults, id, modelID: model.api?.id ?? id,
-      providerID: 'github-copilot', name: model.name ?? id, package: model.api?.npm ? `aisdk:${model.api.npm}` : defaults.package,
-      settings: { ...defaults.settings, ...model.options, ...(model.api?.url ? { baseURL: model.api.url } : {}), ...(model.api?.endpoint ? { endpoint: model.api.endpoint } : {}) },
+      providerID: 'github-copilot', name: model.name ?? id, package: route.package,
+      settings: { ...defaults.settings, ...model.options, ...(model.api?.url ? { baseURL: model.api.url } : {}) },
       variants: Object.entries(model.variants ?? {}).map(([variantID, settings]) => ({ id: variantID, settings })),
       limit: model.limit, capabilities: { ...defaults.capabilities, tools: model.capabilities?.toolcall ?? true,
         input: model.capabilities?.input ? Object.entries(model.capabilities.input).filter(([, enabled]) => enabled).map(([kind]) => kind) : defaults.capabilities.input,

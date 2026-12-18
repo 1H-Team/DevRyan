@@ -14,7 +14,7 @@ test('pinned finalization seam wraps original post-model mandatory IO only after
  assert.ok(result.contents.indexOf(marker)>result.contents.indexOf('Fiber.awaitAll(toolRuns.map'));
  assert.ok(result.contents.indexOf(marker)>result.contents.indexOf('const record = publisher.record();'));
  assert.match(result.contents,/Boolean\(record.finish && !record.failure && !interrupted && !llmError && !recorded.providerFailed\)/);
- const body=result.contents.slice(result.contents.indexOf(marker),result.contents.indexOf('      if (llmFailure && llmError && retry?.retry && record.outputStarted'));
+ const body=result.contents.slice(result.contents.indexOf(marker),result.contents.indexOf('      if (llmError && retry?.retry && tools.interactions.length === 0 && !tools.interrupted)'));
  assert.match(body,/const snapshot = yield\* snapshots.capture\(\);/);assert.match(body,/yield\* bus.publish\(SessionEvent2.Step.Ended/);
  assert.ok(body.indexOf('nativeFinalizationProgress')>body.indexOf('snapshots.capture()'));
  assert.equal(result.contents.match(/yield\* bus.publish\(SessionEvent2.Step.Ended/g).length,1);

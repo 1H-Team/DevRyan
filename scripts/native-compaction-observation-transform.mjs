@@ -1,12 +1,13 @@
 import {createHash} from 'node:crypto';
 import path from 'node:path';
-export const NATIVE_COMPACTION_SOURCE_SHA256='a9e1200e440a2815bb824c5ddf5f5aed8d22fc80cf0f825aa1894079f4b78feb';
+export const NATIVE_COMPACTION_SOURCE_SHA256='03aa84a6ebf9bb432206d7224fb3d95e56a10344877bf070658806710c0bdbee';
 const hash=value=>createHash('sha256').update(value).digest('hex');
 const anchor='    const budget = trigger.reason === "overflow" ? Math.min(model.cap, Math.floor(total(trigger.estimate ?? estimatePrompt2(context)) * SHRINK_STEPS[0])) : model.cap;\n';
 // 2.2.0 keeps the selected model's ceiling inside selectModel; the evidence
-// recomputes it with the same pure calculateCeiling from that selected model.
+// recomputes it with the same pure calculateCeiling from that selected model
+// (bundled as calculateCeiling2 since 2.6.0).
 // It records the prompt estimate native used: the trigger's own when supplied.
-const ceiling='calculateCeiling(model.context.model.limit, settings.buffer)';
+const ceiling='calculateCeiling2(model.context.model.limit, settings.buffer)';
 const estimate='(trigger.estimate ?? estimatePrompt2(context))';
 const inserted=`    try { observeNativeCompactionBudget(trigger, {
       auto: settings.auto, buffer: settings.buffer ?? null, keep: settings.keep,

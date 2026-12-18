@@ -79,7 +79,8 @@ export async function createMigrationFixture({ root, conversations = true }) {
   try {
     // The actual public migration executes every statement against SQLite.
     // The old journal records only the migration genuinely applied here.
-    await Effect.runPromise(initialMigration.up({ run: sql => Effect.sync(() => db.exec(sql)) }));
+    // 2.6 ships statement-only migrations as `{ id, statements }` (2.2.6: an `up` effect).
+    for (const statement of initialMigration.statements) db.exec(statement);
     db.exec('CREATE TABLE __drizzle_migrations (id INTEGER PRIMARY KEY, hash TEXT NOT NULL, created_at INTEGER NOT NULL, name TEXT NOT NULL)');
     db.prepare('INSERT INTO __drizzle_migrations VALUES (1, ?, ?, ?)').run('fixture-executed-public-ddl',
       Date.UTC(2026, 0, 27, 22, 23, 53), initialMigration.id);

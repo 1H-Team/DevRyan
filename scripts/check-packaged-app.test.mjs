@@ -133,6 +133,7 @@ describe('packaged app check', () => {
         zod: { files: { __tests__: { files: { 'helper.js': file(1) } }, 'index.spec.js': file(1) } },
         'better-sqlite3': { files: { deps: { files: { 'sqlite3.c': file(1) } }, build: { files: { Release: { files: { obj: { files: { 'sqlite3.o': file(1) } } } } } } } },
         'node-gyp': { files: { bin: { files: { 'node-gyp.js': file(1) } } } },
+        '@number0': { files: { iroh: { files: { 'index.js': file(1) } } } },
       } } } },
       resources: {
         'app.asar.unpacked/node_modules/@devryan/web/server/app.test.js': '',
@@ -148,6 +149,7 @@ describe('packaged app check', () => {
         'app.asar.unpacked/node_modules/@devryan/web/target/aarch64-apple-darwin/debug/x': '',
         'app.asar.unpacked/node_modules/some-crate/Cargo.toml': '',
         'app.asar.unpacked/node_modules/some-crate/rust-toolchain.toml': '',
+        'app.asar.unpacked/node_modules/@number0/iroh-darwin-arm64/iroh.darwin-arm64.node': '',
       },
     });
     const report = checkPackagedApp({ appPath, config: config() });
@@ -162,6 +164,7 @@ describe('packaged app check', () => {
       'typescript-source': ['app.asar/node_modules/effect/src/index.ts', 'app.asar/node_modules/effect/src/types.d.mts'],
       'native-build-leftover': ['app.asar/node_modules/better-sqlite3/build/Release/obj/sqlite3.o', 'app.asar/node_modules/better-sqlite3/deps/sqlite3.c'],
       'build-tool': ['app.asar/node_modules/node-gyp/bin/node-gyp.js'],
+      'machine-transport': ['app.asar.unpacked/node_modules/@number0/iroh-darwin-arm64/iroh.darwin-arm64.node', 'app.asar/node_modules/@number0/iroh/index.js'],
       'linux-prebuild': ['app.asar.unpacked/node_modules/tree-sitter-bash/prebuilds/linux-x64/tree-sitter-bash.node'],
       'shell-source-tree': ['app.asar/resources/web-dist/index.html'],
       'duplicate-web-dist': ['app.asar.unpacked/node_modules/@devryan/web/dist/index.html'],
@@ -284,7 +287,7 @@ describe('packaged app config', () => {
       assert.ok(shipped.ceiling[key] < shipped.baseline[key], key);
     }
     assert.deepEqual(shipped.forbidden.map((rule) => rule.id).sort(),
-      ['build-tool', 'duplicate-native-runtime', 'duplicate-web-dist', 'foreign-native', 'linux-prebuild', 'native-build-leftover', 'rust-build-leftover', 'rust-source', 'shell-source-tree', 'source-map', 'test-file', 'typescript-source']);
+      ['build-tool', 'duplicate-native-runtime', 'duplicate-web-dist', 'foreign-native', 'linux-prebuild', 'machine-transport', 'native-build-leftover', 'rust-build-leftover', 'rust-source', 'shell-source-tree', 'source-map', 'test-file', 'typescript-source']);
     assert.deepEqual(shipped.required.map((rule) => rule.id), ['ledger-core-module', 'ledger-core-provenance', 'ledger-native-binary', 'ledger-native-provenance',
       'edge-native-binary', 'edge-native-provenance']);
   });

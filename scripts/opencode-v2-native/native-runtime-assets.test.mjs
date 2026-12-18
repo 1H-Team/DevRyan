@@ -1,6 +1,6 @@
 import {test} from 'bun:test';import assert from 'node:assert/strict';import fs from 'node:fs/promises';import {createRequire} from 'node:module';import {createHash} from 'node:crypto';import path from 'node:path';
 import os from 'node:os';
-import {rewriteNativeAsset,rewriteNativeAgentDefaults,NATIVE_AGENT_DEFAULTS_SOURCE_SHA256,NATIVE_ASSET_SOURCE_SHA,prepareReviewedNativeInputs,REVIEWED_AST_FILENAME} from '../native-runtime-assets.mjs';
+import {rewriteNativeAsset,rewriteNativeAgentDefaults,NATIVE_AGENT_DEFAULTS_SOURCE_SHA256,NATIVE_ASSET_SOURCE_SHA,prepareReviewedNativeInputs,REVIEWED_AST_FILENAME,reviewedNativeInputPlugin,ABSENT_XXHASH_MODULE,REDIS_DIGEST_SOURCE_SHA256} from '../native-runtime-assets.mjs';
 import {execFileSync} from 'node:child_process';
 import {findNativeCoreSources} from '../native-core-sources.mjs';
 const repository=path.resolve(import.meta.dirname,'../..'),core=await fs.realpath(path.join(repository,'node_modules/@opencode/core'));
@@ -36,7 +36,7 @@ test('asset rewrites require exact pinned sources and embed only reviewed native
  const assetPath=path.join(path.dirname(require.resolve('@opencode/pty-darwin-arm64/package.json')),'bin/opencode-pty');
  const assetSha256=hash(await fs.readFile(assetPath));
  const transformed=rewriteNativeAsset('pty',pty,{assetPath,assetSha256});
- assert.match(transformed,/with \{type:'file'\}/);assert.match(transformed,/version:'0.4.0'/);assert.doesNotMatch(transformed,/binaryPath|createRequire/);
+ assert.match(transformed,/with \{type:'file'\}/);assert.match(transformed,/version:'0.6.1'/);assert.doesNotMatch(transformed,/binaryPath|createRequire/);
  const photon=await fs.readFile(require.resolve('@silvia-odwyer/photon-node'));
  const rewritten=rewriteNativeAsset('photon',photon);
  assert.match(rewritten,/globalThis.__OPENCODE_PHOTON_WASM_PATH/);assert.doesNotMatch(rewritten,/join\(__dirname, 'photon_rs_bg.wasm'\)/);
@@ -71,7 +71,8 @@ test('reviewed original closure and exact constructor transforms are inventoried
  // Match repository-relative paths: the checkout itself may sit under such a name (.claude/worktrees).
  assert.equal([...reviewed.inputFiles.keys()].some(file=>file.startsWith(path.join(root,'claude-'))||/meridian/i.test(path.relative(repository,file))),false);
  assert.equal([...reviewed.rewrites.keys()].some(file=>/claude|meridian/i.test(path.relative(repository,file))),false);
- assert.deepEqual([...reviewed.virtualModules.keys()],[]);
+ // The only virtual module is 2.6's absent optional Redis peer (tested below).
+ assert.deepEqual([...reviewed.virtualModules.keys()],[ABSENT_XXHASH_MODULE]);
  assert.equal(reviewed.transforms.some(item=>/claude|meridian/i.test(String(item.path))||/claude|meridian|libsql/i.test(item.reason)),false);
  for(const retired of ['claudeAssets','claudeCredentials'])assert.equal(Object.hasOwn(reviewed,retired),false);
  assert.equal(reviewed.ast.path,REVIEWED_AST_FILENAME);
@@ -96,4 +97,20 @@ test('reviewed original closure and exact constructor transforms are inventoried
  assert.equal([...reviewed.inputFiles].every(([file])=>file.startsWith(root+path.sep)||file===jsoncPackage||file===path.join(repository,'bun.lock')||workspaceManifest.has(file)
   ||file.startsWith(path.join(repository,'node_modules/.bun')+path.sep)&&path.basename(file)==='package.json'
   ||file===path.join(repository,'packages/web/server/default-config/plugins/devryan-document-reader.mjs')||file===path.join(repository,'packages/web/server/default-config/plugins/devryan-document-reader.d.mts')||file===path.join(repository,'packages/web/server/default-config/plugins/devryan-browser.mjs')||file===path.join(repository,'packages/web/server/default-config/plugins/devryan-browser.d.mts')),true);
+});
+test('only the pinned Redis digest helper resolves its optional xxhash peer to an absent module',async()=>{
+ const transforms=[],resolvers=[];
+ reviewedNativeInputPlugin({rewrites:new Map(),virtualModules:new Map(),inputFiles:new Map(),resolutions:new Map(),workspaceResolutions:new Map(),transforms})
+  .setup({onResolve:(options,callback)=>resolvers.push(callback),onLoad:()=>{}});
+ const redis=createRequire(createRequire(createRequire(path.join(core,'package.json')).resolve('@effect/platform-node/package.json')).resolve('redis/package.json'));
+ const digest=await fs.realpath(path.join(path.dirname(redis.resolve('@redis/client/package.json')),'dist/lib/utils/digest.js'));
+ assert.equal(hash(await fs.readFile(digest)),REDIS_DIGEST_SOURCE_SHA256);
+ for(let n=0;n<2;n++)assert.deepEqual(await resolvers[0]({path:'@node-rs/xxhash',importer:digest}),{path:ABSENT_XXHASH_MODULE,namespace:'devryan-reviewed'});
+ assert.deepEqual(transforms.map(row=>[row.path,row.reason]),[[path.relative(repository,digest),'captured-optional-xxhash-absent']]);
+ // Any other importer goes through ordinary resolution, which still fails for a package nobody installed.
+ await assert.rejects(async()=>resolvers[0]({path:'@node-rs/xxhash',importer:path.join(repository,'package.json')}));
+ const copy=path.join(await fs.mkdtemp(path.join(os.tmpdir(),'devryan-redis-digest-')),'@redis/client/dist/lib/utils/digest.js');
+ try{await fs.mkdir(path.dirname(copy),{recursive:true});await fs.writeFile(copy,'changed');
+  await assert.rejects(resolvers[0]({path:'@node-rs/xxhash',importer:copy}),/Pinned Redis digest source changed/);}
+ finally{await fs.rm(path.dirname(path.dirname(path.dirname(path.dirname(path.dirname(copy))))),{recursive:true,force:true});}
 });

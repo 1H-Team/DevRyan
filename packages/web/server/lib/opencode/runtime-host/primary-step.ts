@@ -3,7 +3,7 @@ import { Bus } from '@opencode/core/bus';
 import { SessionEvent } from '@opencode/schema/session-event';
 import type { LayerNode } from '@opencode/util/effect/layer-node';
 import { Effect, Exit, Layer, Schema, type Scope } from 'effect';
-import { OperationPermitRef } from './native-admission-contract.js';
+import { OperationPermitRef, PublishingBus } from './native-admission-contract.js';
 import { HostRefusal, refuseHost } from './host-refusal.js';
 import type { ExecutionRpc } from './worker-protocol.js';
 import {RecoveredCancellationWitnesses,type RecoveredCancellationWitness} from './native-input-cancellation-receipt.js';
@@ -70,8 +70,9 @@ export function primaryStepOverride(rpc: ExecutionRpc,
           return Effect.succeed(undefined);
         }));
     });
+    const notify=(event:unknown,disposition?:PrimaryStepPublication)=>onPublished?onPublished(event,disposition).pipe(Effect.provideService(PublishingBus,decorated)):Effect.void;
     const published=(event:unknown,isStep:boolean)=> (isStep?observe(event):Effect.succeed(undefined)).pipe(
-      Effect.flatMap(disposition=>onPublished?onPublished(event,disposition):Effect.void));
+      Effect.flatMap(disposition=>notify(event,disposition)));
     const prepare=(events:readonly {readonly type:string;readonly data:unknown}[])=>Effect.gen(function*(){
       const queued=prepareQueued?yield* prepareQueued(events):[];
       const cancelled=beforePublish?yield* beforePublish(events):[];
@@ -82,7 +83,7 @@ export function primaryStepOverride(rpc: ExecutionRpc,
         published(event,definition.type === SessionEvent.Step.Started.type))),
       publishAll: events => prepare(events.map(([definition,data])=>({type:definition.type,data}))).pipe(Effect.flatMap(witnesses=>inner.publishAll(events).pipe(Effect.provideService(RecoveredCancellationWitnesses,witnesses.cancelled),Effect.provideService(QueuedInputWitnesses,witnesses.queued))),Effect.tap(published =>
         Effect.forEach(published,event=>(typeof event==='object'&&event!==null&&'type' in event&&event.type===SessionEvent.Step.Started.type?observe(event):Effect.succeed(undefined)).pipe(
-          Effect.flatMap(disposition=>onPublished?onPublished(event,disposition):Effect.void)), { discard: true }))),
+          Effect.flatMap(disposition=>notify(event,disposition))), { discard: true }))),
     });
     if (captureBus) yield* captureBus(decorated);
     return decorated;

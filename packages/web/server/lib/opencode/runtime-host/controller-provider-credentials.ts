@@ -7,7 +7,7 @@ import { Context, Effect, Layer, Option } from 'effect';
 import { OperationPermitRef, requestPermit, type OperationPermit } from './native-admission-contract.js';
 import { CredentialAuthorizationRef, CredentialMutationReauthorizeRef, CredentialResolutionScopeRef as Resolution, type CredentialResolutionScope as ResolutionScope, isOwnedProviderIntegration,
   type OwnedProviderIntegration, type CredentialMutationBinding, type CredentialResolutionBinding,
-  type WithCredentialMutation, type WithCredentialResolution } from './credential-mutation-contract.js';
+  type WithCredentialMutation, type WithCredentialResolution, refreshThroughUpdate } from './credential-mutation-contract.js';
 import { credentialMutationFingerprint as fingerprint } from './native-credential-mutation-owner.js';
 import { RegistrationOriginRef, type RegistrationOrigin } from './registration-origin.js';
 import { HostRefusal } from './host-refusal.js';
@@ -77,16 +77,22 @@ export function createControllerProviderCredentials(options: ControllerProviderC
   const validateValue = (integrationID: OwnedProviderIntegration, value: Credential.Value) => {
     if (value.type === 'oauth' && (!oauthAdmitted(integrationID, value.methodID) || integrationID === 'xai' && !value.refresh)) refuse('native_provider_method_unsupported');
   };
-  const decorateSessionRunnerModel = (inner: SessionRunnerModel.Interface, location: Location.Interface): SessionRunnerModel.Interface => ({
-    resolve: (session, available) => Effect.gen(function* () {
+  const decorateSessionRunnerModel = (inner: SessionRunnerModel.Interface, location: Location.Interface): SessionRunnerModel.Interface => {
+    // 2.6 splits model selection (`select`, which may read an integration's
+    // authorization) from resolution; both run under the same session scope.
+    const within = <A, E>(session: Parameters<SessionRunnerModel.Interface['resolve']>[0], action: Effect.Effect<A, E>) => Effect.gen(function* () {
       if (session.location.directory !== location.directory || session.location.workspaceID !== location.workspaceID) return refuse('native_provider_resolution_location_invalid');
       const permit = (yield* OperationPermitRef) ?? requestPermit();
-      if (!permit || permit.sessionID !== session.id) return yield* inner.resolve(session, available);
+      if (!permit || permit.sessionID !== session.id) return yield* action;
       const scope: ResolutionScope = { sessionID: session.id, directory: location.directory, permit, active: true };
-      return yield* inner.resolve(session, available).pipe(Effect.provideService(Resolution, scope),
+      return yield* action.pipe(Effect.provideService(Resolution, scope),
         Effect.ensuring(Effect.sync(() => { scope.active = false; })));
-    }),
-  });
+    });
+    return {
+      select: (session, available) => within(session, inner.select(session, available)),
+      resolve: (session, available, request) => within(session, inner.resolve(session, available, request)),
+    };
+  };
   const overrides = [SessionRunnerModel.node.replace(SessionRunnerModel.node.mapLayer(original => Layer.effect(SessionRunnerModel.Service, Effect.gen(function* () {
     const inner = yield* SessionRunnerModel.Service;
     const location = Option.getOrUndefined(Context.getOption(yield* Effect.context<never>(), Location.Service));
@@ -147,6 +153,7 @@ export function createControllerProviderCredentials(options: ControllerProviderC
       update: (id, updates) => { const copy = structuredClone(updates); return existing('update', id, { id, updates: copy }, inner.update(id, copy), copy.value); },
       activate: id => existing('activate', id, { id }, inner.activate(id)),
       remove: id => existing('remove', id, { id }, inner.remove(id)),
+      refresh: refreshThroughUpdate(inner, () => decorated.update),
     };
     usageCredentials = decorated;
     return decorated;
@@ -293,7 +300,6 @@ export function createControllerProviderCredentials(options: ControllerProviderC
     return { ...inner, transform, connection: { ...inner.connection, resolve,
       key: input => isOwnedProviderIntegration(input.integrationID) ? scoped(inner.connection.key(input)) : inner.connection.key(input),
       activate: id => existingMutation(id, inner.connection.activate(id)),
-      update: (id, updates) => existingMutation(id, inner.connection.update(id, updates)),
       remove: id => existingMutation(id, inner.connection.remove(id)),
     }, oauth: { ...inner.oauth,
       connect: input => !isOwnedProviderIntegration(input.integrationID) ? inner.oauth.connect(input) : Effect.gen(function* () {

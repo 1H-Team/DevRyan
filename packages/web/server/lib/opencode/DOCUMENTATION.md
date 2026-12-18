@@ -1055,7 +1055,7 @@ variants; a saved user override of a disabled model stays authoritative and show
 as unavailable. Its V1 import probes live session directories to assign
 projects; migration mode gives it a no-op file system and a refusing Project
 service, so the reviewed project map remains the only owner.
-`experimental.background_compaction` stays off: 2.1.4 forks the background
+Background compaction stays off (`compaction.background: false`, written explicitly because OpenCode 2.6 turns it on by default; 2.2.6: `experimental.background_compaction`): OpenCode forks the background
 summary into the location scope, also when a turn ends, and DevRyan's
 compaction context hook and provider attempts require the turn's live permit,
 so a turn-end summary is refused (`native_permit_invalid`) before any request

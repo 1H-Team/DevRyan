@@ -1,20 +1,20 @@
 {
   "schema": 1,
   "sourceURL": "https://models.opencode.ai/api.json",
-  "retrievedUTC": "2026-11-10T10:55:51.802Z",
+  "retrievedUTC": "2026-12-18T11:45:23.715Z",
   "httpStatus": 200,
-  "sha256": "be56fd1044d968d6627e26da78331bea0663863b67e36b490b534d39eb39d4df",
-  "byteSize": 5989196,
-  "providerCount": 235,
+  "sha256": "e4c36a07bd108b17de4170ccbe90d2af1bb5493854515323a92a7955f97a1a89",
+  "byteSize": 7069060,
+  "providerCount": 330,
   "selectedModel": {
     "providerID": "openai",
     "modelID": "gpt-6.1-sol",
-    "sha256": "79562e8a0c549555f4525b75e650d7394638c375c501753a89cbc19a792a78e1"
+    "sha256": "2d931250594538d57de2d495f56e75ec4cf1719a006501e2cb12df4d8afca593"
   },
   "previousEvidence": {
     "path": "DevRyan-model-catalog.json (previous)",
-    "sha256": "3ef6abc242c7316549ef03b659b40372c92365ce7ef8fdf1fb415e6afafe05c5",
-    "selectedRowSha256": "79562e8a0c549555f4525b75e650d7394638c375c501753a89cbc19a792a78e1"
+    "sha256": "66ff6b1aea346b8be530b99a77447a02daa16ebdc67e3e069a958e059b478159",
+    "selectedRowSha256": "2d931250594538d57de2d495f56e75ec4cf1719a006501e2cb12df4d8afca593"
   },
   "sameResponse": false,
   "sameSelectedRow": true,

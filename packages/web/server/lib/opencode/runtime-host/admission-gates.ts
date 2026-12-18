@@ -8,9 +8,11 @@ import { SessionEvent } from '@opencode/schema/session-event';
 import { runControllerEffect } from './controller-effects.js';
 import { Cause, Context, Deferred, Effect, Exit, Fiber, Layer, Option, Scope, Schema } from 'effect';
 import { Command } from '@opencode/core/command';
+import { Config } from '@opencode/core/config';
 import type { make as makeClaudeAgentPlugin } from '@opencode/core/plugin/provider/claude-agent/index';
 import { Location } from '@opencode/core/location';
 import { Permission } from '@opencode/core/permission';
+import { PermissionPolicy } from '@opencode/core/permission/policy';
 import { PermissionSaved } from '@opencode/core/permission/saved';
 import { Form } from '@opencode/core/form';
 import { Job } from '@opencode/core/job';
@@ -36,7 +38,7 @@ import { Tool as ToolSchema } from '@opencode/schema/tool';
 import { Agent } from '@opencode/schema/agent';
 import type { Config as ConfigSchema } from '@opencode/schema/config';
 import { LayerNode } from '@opencode/util/effect/layer-node';
-import { makeGlobalNode, makeLocationNode } from '@opencode/util/effect/app-node';
+import { makeLocationNode } from '@opencode/util/effect/app-node';
 import { createCommandDerivation,type ReviewedCommandBehavior } from './command-derivation.js';
 import { HostRefusal, refuseHost } from './host-refusal.js';
 import { RegistrationOriginRef, provideRegistrationOrigin, type RegistrationOrigin } from './registration-origin.js';
@@ -145,14 +147,45 @@ export async function createChildThroughSession(service: Pick<Session.Interface,
   return child;
 }
 
+/**
+ * Which deferred admission a `runner.drain` hands over. 2.6 says where a drain picks up (2.2.6:
+ * `force`): an unforced fresh drain (or none named) is a wake, a forced fresh drain and a continued
+ * turn (`resume(..., { continued: true })`) are a resume; anything else transfers nothing.
+ */
+export function runnerDrainTransfer(input: unknown): 'wake' | 'resume' | undefined {
+  if (!record(input)) return undefined;
+  const at = record(input.at) ? input.at : undefined;
+  if (at === undefined || at._tag === 'Fresh' && at.forced === false) return 'wake';
+  if (at._tag === 'Fresh' && at.forced === true || at._tag === 'Continue') return 'resume';
+  return undefined;
+}
+
+/**
+ * The deferred admissions owned wake and resume paths register, keyed by the same kind
+ * `runnerDrainTransfer` returns, and the one a `runner.drain` request hands over. Registration
+ * names its kind; the drain call site only asks for the request's admission, so the mapping
+ * lives in one tested place.
+ */
+export function createRunnerDrainAdmissions<T>() {
+  const admissions: Record<'wake' | 'resume', Map<string, T>> = { wake: new Map(), resume: new Map() };
+  return {
+    of: (kind: 'wake' | 'resume'): Map<string, T> => admissions[kind],
+    forRequest: (request: Pick<OperationRequest, 'operation' | 'sessionID' | 'input'>): T | undefined => {
+      const kind = request.operation === 'runner.drain' ? runnerDrainTransfer(request.input) : undefined;
+      return kind ? admissions[kind].get(request.sessionID ?? '') : undefined;
+    },
+  };
+}
+
 /** These decorators are host graph nodes, never removable plugin hooks. */
 export function createAdmissionGates(options: AdmissionGateOptions) {
   let startupClosed = true;
   let permanentlyClosed = false;
   let execution: SessionExecution.Interface | undefined;
   let executionScope: Scope.Scope | undefined;
-  const resumeAdmissions = new Map<string, Deferred.Deferred<void, unknown>>();
-  const wakeAdmissions = new Map<string, Deferred.Deferred<void, unknown>>();
+  const drainAdmissions = createRunnerDrainAdmissions<Deferred.Deferred<void, unknown>>();
+  const resumeAdmissions = drainAdmissions.of('resume');
+  const wakeAdmissions = drainAdmissions.of('wake');
   let jobs: Job.Interface | undefined;
   let sessions: Session.Interface | undefined;
   let store: SessionStore.Interface | undefined;
@@ -161,6 +194,9 @@ export function createAdmissionGates(options: AdmissionGateOptions) {
   let notificationBus: Bus.Interface | undefined;
   let removalDatabase: Database.Interface | undefined;
   const startupWaiters = new Set<() => void>();
+  // 2.6 moved the per-session inbox lock onto the SessionInbox service (one global node).
+  const serializedInbox = <A, E, R>(sessionID: SessionSchema.ID, effect: Effect.Effect<A, E, R>): Effect.Effect<A, E, R> =>
+    inbox ? inbox.serialized(sessionID, effect) : refuseHost(new HostRefusal('native_session_unavailable', 503, 'inbox.serialized', sessionID));
   const bridge = options.bridge;
   const queuedDependencies=()=>{
     if(!store||!removalDatabase||!execution||!inbox)throw new HostRefusal('native_queued_input_blocked',409,'queued.input.publish');
@@ -177,8 +213,7 @@ export function createAdmissionGates(options: AdmissionGateOptions) {
     ready(request.operation, request.sessionID).pipe(Effect.andThen(checked(() => bridge.recheck(permit, request), request.operation, request.sessionID)));
   const operation = <A, E, R>(request: OperationRequest, action: Effect.Effect<A, E, R>): Effect.Effect<A, E, R> =>
     Effect.gen(function* () {
-      const transfer = request.operation === 'runner.drain' && record(request.input)
-        ? (request.input.force === true ? resumeAdmissions : request.input.force === false ? wakeAdmissions : undefined)?.get(request.sessionID ?? '') : undefined;
+      const transfer = drainAdmissions.forRequest(request);
       yield* ready(request.operation, request.sessionID);
       const inherited = (yield* OperationPermitRef) ?? requestPermit();
       const permit = yield* checked(() => bridge.authorize({ ...request, ...(inherited ? { existingPermit: inherited } : {}) }), request.operation, request.sessionID)
@@ -356,13 +391,13 @@ export function createAdmissionGates(options: AdmissionGateOptions) {
         return yield* inner.transform((value) => callback(editor(value, provenance, permission, location)));
       }), reload: inner.reload,
       list: () => inner.list().pipe(Effect.map((tools) => tools.map(copy))),
-      snapshot: (permissions) => Effect.gen(function* () {
+      snapshot: (permissions, snapshotOptions) => Effect.gen(function* () {
         yield* requireCurrent();
         const tools = yield* inner.list();
         if (tools.some((tool) => !sealed.has(tool.execute) || tool.options?.codemode !== false)) {
           return yield* refuseHost(new HostRefusal('native_tool_registry_unsealed', 403, 'tool.snapshot'));
         }
-        const snapshot = yield* inner.snapshot([...(permissions ?? []), { action: 'execute', resource: '*', effect: 'deny' }]);
+        const snapshot = yield* inner.snapshot(PermissionPolicy.override(permissions ?? PermissionPolicy.empty, [{ action: 'execute', resource: '*', effect: 'deny' }]), snapshotOptions);
         return { definitions: snapshot.definitions.filter((definition) => definition.name !== 'execute'),
           execute: (input) => {
             if (input.call.name === 'execute') return Effect.fail(new Tool.Error({ message: 'DevRyan Code Mode is disabled' }));
@@ -372,6 +407,9 @@ export function createAdmissionGates(options: AdmissionGateOptions) {
             return admission ? admission(input).pipe(Effect.andThen(() => snapshot.execute(input))) : snapshot.execute(input);
           } } satisfies Tool.Snapshot;
       }),
+      // Resolves Code Mode tool paths and restart's saved-run cleanup; Code Mode is disabled, so only cleanup reaches core.
+      codeModeTools: () => refuseHost(new HostRefusal('native_code_mode_disabled', 403, 'tool.codeModeTools')),
+      discard: inner.discard,
       // Runs a Code Mode program (native schedule checks); Code Mode is disabled.
       check: () => refuseHost(new HostRefusal('native_code_mode_disabled', 403, 'tool.check')),
     });
@@ -467,7 +505,7 @@ export function createAdmissionGates(options: AdmissionGateOptions) {
       return accepted;
     }),
     admit: (input) => Effect.gen(function* () {
-      const { permit, accepted } = yield* SessionInbox.serialized(input.sessionID, Effect.gen(function* () {
+      const { permit, accepted } = yield* inner.serialized(input.sessionID, Effect.gen(function* () {
         const permit = yield* permitFor({ operation: 'inbox.admit', sessionID: input.sessionID, messageID: input.id, input });
         yield* checked(() => bridge.verifyAccepted(permit, { item: input, phase: 'preflight' }), 'inbox.seal', input.sessionID);
         const accepted=yield* inner.admit(input).pipe(Effect.catchDefect(error=>{
@@ -632,16 +670,20 @@ export function createAdmissionGates(options: AdmissionGateOptions) {
         }));
         return guarded;
     })) })),
-    Session.node.replace(makeGlobalNode({ service: Session.Service,
-      // Capture the final Bus, including primary/Cursor/observation decorators,
-      // without replacing its sole publication authority.
-      deps: [LayerNode.group([Session.node.mapLayer(layer => layer), Bus.node])],
-      layer: Layer.effect(Session.Service, Effect.gen(function* () {
-        const inner = yield* Session.Service, bus = yield* Bus.Service;
-        notificationBus = bus;
-        yield* Effect.addFinalizer(() => Effect.sync(() => { if (notificationBus === bus) notificationBus = undefined; }));
-        return decorateSession(inner);
-      })) })),
+    // Decorated in place: 2.6 builds its global host from every global node the graph reaches
+    // (LayerNode.tagged), and location graphs (plugin contexts among them) borrow Session from that
+    // host. A separate undecorated copy of Session.node would be reached too and, built later,
+    // shadow this decorator there.
+    Session.node.replace(Session.node.mapLayer(layer => Layer.effect(Session.Service, Effect.gen(function* () {
+      const inner = yield* Session.Service;
+      // 2.6's Session depends on Bus directly, so this is the final Bus, including the
+      // primary/Cursor/observation decorators, without replacing its sole publication authority.
+      const bus = Context.getOption(yield* Effect.context(), Bus.Service);
+      if (Option.isNone(bus)) return yield* refuseHost(new HostRefusal('native_session_bus_required', 503, 'session.notify'));
+      notificationBus = bus.value;
+      yield* Effect.addFinalizer(() => Effect.sync(() => { if (notificationBus === bus.value) notificationBus = undefined; }));
+      return decorateSession(inner);
+    })).pipe(Layer.provide(layer)))),
     SessionExecution.node.replace(SessionExecution.node.mapLayer((layer) => Layer.effect(SessionExecution.Service, Effect.gen(function* () {
       executionScope = yield* Scope.Scope;
       return decorateExecution(yield* SessionExecution.Service);
@@ -686,13 +728,15 @@ export function createAdmissionGates(options: AdmissionGateOptions) {
       if(location) pluginCatalogs.set(location.directory,inner);
       // Core provides its internal plugins' services at list time; the rebuilt claude-agent needs the same bus.
       const bus = Context.getOption(ambient, Bus.Service);
+      // 2.6's claude-agent also reads its location's Config.
+      const config = Context.getOption(ambient, Config.Service);
       return Plugin.Service.of({ ...inner, activate: (plugins, failures) => inner.activate(plugins.map((plugin) => {
         if (plugin.source?.type !== 'builtin' || plugin.revision !== 'internal') return plugin;
         // Core's own IO would spawn `claude` inside this confined controller, without its keychain login.
         const replacement = plugin.id === CLAUDE_AGENT_PLUGIN_ID ? options.claudeAgentPlugin : undefined;
-        if (plugin.id === CLAUDE_AGENT_PLUGIN_ID && (!replacement || Option.isNone(bus))) return { ...plugin, effect: () => Effect.void };
-        const effect: typeof plugin.effect = replacement && Option.isSome(bus)
-          ? (host) => replacement.effect(host).pipe(Effect.provideService(Bus.Service, bus.value)) : plugin.effect;
+        if (plugin.id === CLAUDE_AGENT_PLUGIN_ID && (!replacement || Option.isNone(bus) || Option.isNone(config))) return { ...plugin, effect: () => Effect.void };
+        const effect: typeof plugin.effect = replacement && Option.isSome(bus) && Option.isSome(config)
+          ? (host) => replacement.effect(host).pipe(Effect.provideService(Bus.Service, bus.value), Effect.provideService(Config.Service, config.value)) : plugin.effect;
         const provenance = options.nativePlugins.get(plugin.id);
         return { ...plugin, effect: (context) => provenance ? provideRegistrationOrigin(provenance, effect(helperPluginContext(context)))
           : refuseHost(new HostRefusal('native_plugin_unreviewed', 403, 'plugin.activate')) };
@@ -700,7 +744,10 @@ export function createAdmissionGates(options: AdmissionGateOptions) {
     })).pipe(Layer.provide(layer)))),
     SessionRunnerLLM.node.replace(SessionRunnerLLM.node.mapLayer((layer) => Layer.effect(SessionRunner.Service, Effect.gen(function* () {
       const inner = yield* SessionRunner.Service;
-      return SessionRunner.Service.of({ drain: (input) => mutate('runner.drain', input.sessionID, input, inner.drain(input).pipe(
+      // 2.6's drain input carries the coordinator's interruption and stopReason callbacks; the
+      // admission request carries only its data.
+      return SessionRunner.Service.of({ drain: (input) => mutate('runner.drain', input.sessionID,
+        { sessionID: input.sessionID, ...input.at ? { at: input.at } : {}, ...input.promotable ? { promotable: input.promotable } : {} }, inner.drain(input).pipe(
         Effect.catchDefect(error=>{
           if(!(error instanceof HostRefusal)||error.code!=='native_queued_input_blocked')return Effect.die(error);
           return Effect.gen(function*(){
@@ -733,7 +780,8 @@ export function createAdmissionGates(options: AdmissionGateOptions) {
           ? session : { ...session, permissions: rules };
       }), claim: (id) => mutate('store.claim', id, undefined, inner.claim(id)),
         countResume: (id) => mutate('store.countResume', id, undefined, inner.countResume(id)),
-        releaseChildClaims: (ids) => mutate('store.releaseChildClaims', undefined, ids, inner.releaseChildClaims(ids)) });
+        // 2.6 replaced releaseChildClaims(recoverable) with an orphan-only sweep at the same restart step.
+        releaseOrphanedChildClaims: () => mutate('store.releaseChildClaims', undefined, undefined, inner.releaseOrphanedChildClaims()) });
     })).pipe(Layer.provide(layer)))),
     SessionRestart.node.replace(SessionRestart.node.mapLayer((layer) => Layer.effect(SessionRestart.Service, Effect.gen(function* () {
       const inner = yield* SessionRestart.Service;
@@ -832,8 +880,8 @@ export function createAdmissionGates(options: AdmissionGateOptions) {
     retentionOwned:async(input:{readonly sessionID:string;readonly permit:OperationPermit;readonly at?:number})=>{
       const request={operation:input.at===undefined?'retention.acquire':'retention.archive',sessionID:input.sessionID,...(input.at===undefined?{}:{input:{at:input.at}})};
       return withRemovalPermit(request,input.permit,async()=>{
-        if(!store||!removalDatabase||!execution||!removalSession||!bridge.retention)throw new HostRefusal('native_retention_unavailable',503,request.operation,input.sessionID);
-        return runControllerEffect(quietNativeRetention({store,database:removalDatabase,execution,session:removalSession,authorize:bridge.retention},input));
+        if(!store||!inbox||!removalDatabase||!execution||!removalSession||!bridge.retention)throw new HostRefusal('native_retention_unavailable',503,request.operation,input.sessionID);
+        return runControllerEffect(quietNativeRetention({store,inbox,database:removalDatabase,execution,session:removalSession,authorize:bridge.retention},input));
       });
     },
     observeRecoveredPublication:(events:readonly {readonly type:string;readonly data:unknown}[])=>Effect.gen(function*(){
@@ -872,7 +920,7 @@ export function createAdmissionGates(options: AdmissionGateOptions) {
     releaseRemovalClaimOwned: async ({sessionID,permit}:{readonly sessionID:string;readonly permit:OperationPermit})=>withRemovalPermit({operation:'removal.release-claim',sessionID},permit,async()=>{
       if(!store) throw new HostRefusal('native_session_unavailable',503,'removal.release-claim',sessionID);
       const nativeID=SessionSchema.ID.make(sessionID),ownedStore=store;
-      return runControllerEffect(SessionInbox.serialized(nativeID,Effect.gen(function*(){
+      return runControllerEffect(serializedInbox(nativeID,Effect.gen(function*(){
         const before=yield* checked(()=>removalObservation(sessionID),'removal.release-claim',sessionID);
         if(before.active) return yield* refuseHost(new HostRefusal('native_removal_settlement_uncertain',409,'removal.release-claim',sessionID));
         if(!before.claimed) return {released:false as const,sessionID};
@@ -886,7 +934,7 @@ export function createAdmissionGates(options: AdmissionGateOptions) {
     removeLeafOwned: async ({intentID,sessionID,permit}:{readonly intentID:string;readonly sessionID:string;readonly permit:OperationPermit})=>withRemovalPermit({operation:'removal.delete',sessionID,input:{intentID}},permit,async()=>{
       if(!store || !removalSession) throw new HostRefusal('native_session_unavailable',503,'removal.delete',sessionID);
       const nativeID=SessionSchema.ID.make(sessionID),inner=removalSession,ownedStore=store;
-      return runControllerEffect(SessionInbox.serialized(nativeID,Effect.gen(function*(){
+      return runControllerEffect(serializedInbox(nativeID,Effect.gen(function*(){
         const before=yield* checked(()=>removalObservation(sessionID),'removal.delete',sessionID);
         if(before.active || before.claimed) return yield* refuseHost(new HostRefusal('native_removal_settlement_uncertain',409,'removal.delete',sessionID));
         if((yield* ownedStore.list({parentID:nativeID})).length) return yield* refuseHost(new HostRefusal('native_removal_tree_changed',409,'removal.delete',sessionID));
@@ -1010,7 +1058,7 @@ export function createAdmissionGates(options: AdmissionGateOptions) {
       let admission: Deferred.Deferred<void, unknown> | undefined;
       let monitor: Fiber.Fiber<void> | undefined;
       try {
-        const result = await runControllerEffect(operation(request, SessionInbox.serialized(nativeID, Effect.gen(function* () {
+        const result = await runControllerEffect(operation(request, serializedInbox(nativeID, Effect.gen(function* () {
           // Remote authorization precedes the final local inbox observation.
           // Native runner admission signals before it needs this inbox lock.
           const observation = yield* observeDeferredNativeWake(ownedInbox, ownedExecution, nativeID);
@@ -1046,7 +1094,7 @@ export function createAdmissionGates(options: AdmissionGateOptions) {
       let transfers: typeof wakeAdmissions | undefined;
       let monitor: Fiber.Fiber<void> | undefined;
       try {
-        const result = await runControllerEffect(operation(request, SessionInbox.serialized(nativeID, Effect.gen(function* () {
+        const result = await runControllerEffect(operation(request, serializedInbox(nativeID, Effect.gen(function* () {
           // Lock acquisition can outlive admission. Recheck the original
           // grant first, then observe locally with no remote await before
           // native scheduling under this same input coordinator lock.
@@ -1087,7 +1135,7 @@ export function createAdmissionGates(options: AdmissionGateOptions) {
         ownedExecution = execution, ownedScope = executionScope;
       let admission: Deferred.Deferred<void, unknown> | undefined;
       try {
-        const result = await runControllerEffect(operation(request, SessionInbox.serialized(nativeID, Effect.gen(function* () {
+        const result = await runControllerEffect(operation(request, serializedInbox(nativeID, Effect.gen(function* () {
           // All remote permission awaits precede this final local observation.
           const observation = yield* Effect.tryPromise(() => observeOwnedShellNotification(ownedStore, ownedInbox, { sessionID, messageID }));
           if (observation.kind !== 'pending') return observation;
