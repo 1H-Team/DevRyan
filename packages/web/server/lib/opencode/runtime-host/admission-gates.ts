@@ -147,6 +147,19 @@ export async function createChildThroughSession(service: Pick<Session.Interface,
   return child;
 }
 
+/**
+ * Which deferred admission a `runner.drain` hands over. 2.6 says where a drain picks up (2.2.6:
+ * `force`): an unforced fresh drain (or none named) is a wake, a forced fresh drain and a continued
+ * turn (`resume(..., { continued: true })`) are a resume; anything else transfers nothing.
+ */
+export function runnerDrainTransfer(input: unknown): 'wake' | 'resume' | undefined {
+  if (!record(input)) return undefined;
+  const at = record(input.at) ? input.at : undefined;
+  if (at === undefined || at._tag === 'Fresh' && at.forced === false) return 'wake';
+  if (at._tag === 'Fresh' && at.forced === true || at._tag === 'Continue') return 'resume';
+  return undefined;
+}
+
 /** These decorators are host graph nodes, never removable plugin hooks. */
 export function createAdmissionGates(options: AdmissionGateOptions) {
   let startupClosed = true;
@@ -182,12 +195,8 @@ export function createAdmissionGates(options: AdmissionGateOptions) {
     ready(request.operation, request.sessionID).pipe(Effect.andThen(checked(() => bridge.recheck(permit, request), request.operation, request.sessionID)));
   const operation = <A, E, R>(request: OperationRequest, action: Effect.Effect<A, E, R>): Effect.Effect<A, E, R> =>
     Effect.gen(function* () {
-      // 2.6 says where a drain picks up (2.2.6: force): a forced fresh drain is a resume, an unforced
-      // one a wake, and a continued turn (`resume(..., { continued: true })`) a resume.
-      const at = request.operation === 'runner.drain' && record(request.input) && record(request.input.at) ? request.input.at : undefined;
-      const transfer = request.operation === 'runner.drain' && record(request.input)
-        ? (at === undefined || at._tag === 'Fresh' && at.forced === false ? wakeAdmissions
-          : at._tag === 'Fresh' && at.forced === true || at._tag === 'Continue' ? resumeAdmissions : undefined)?.get(request.sessionID ?? '') : undefined;
+      const kind = request.operation === 'runner.drain' ? runnerDrainTransfer(request.input) : undefined;
+      const transfer = (kind === 'wake' ? wakeAdmissions : kind === 'resume' ? resumeAdmissions : undefined)?.get(request.sessionID ?? '');
       yield* ready(request.operation, request.sessionID);
       const inherited = (yield* OperationPermitRef) ?? requestPermit();
       const permit = yield* checked(() => bridge.authorize({ ...request, ...(inherited ? { existingPermit: inherited } : {}) }), request.operation, request.sessionID)

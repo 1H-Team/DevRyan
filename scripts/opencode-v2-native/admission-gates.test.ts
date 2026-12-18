@@ -22,7 +22,7 @@ import { mkdtempSync, realpathSync } from 'node:fs';
 import { createSessionMutationRuntime } from '../../packages/harness-runtime/lib/session-mutations.js';
 import type { SessionMutationRuntime } from '../../packages/harness-runtime/lib/session-mutations.js';
 import { createRemoteNativeAdmissionBridge } from '../../packages/web/server/lib/opencode/runtime-host/native-admission-bridge.js';
-import { createAdmissionGates, createChildThroughSession, observeDeferredNativeWake, observeOwnedShellNotification, observeOwnedPrimaryInput } from '../../packages/web/server/lib/opencode/runtime-host/admission-gates.js';
+import { createAdmissionGates, createChildThroughSession, observeDeferredNativeWake, observeOwnedShellNotification, observeOwnedPrimaryInput, runnerDrainTransfer } from '../../packages/web/server/lib/opencode/runtime-host/admission-gates.js';
 import { SessionExecution } from '@opencode/core/session/execution';
 import { SessionInbox } from '@opencode/core/session/inbox';
 import { SessionStore } from '@opencode/core/session/store';
@@ -137,6 +137,18 @@ test('deferred wake uses current native inbox/activity and never resurrects cons
   // intentionally not consulted and cannot turn wake into a forced resume.
   pending = [];
   expect(await observe()).toBe('idle');
+});
+// 2.6's runner.drain says where it picks up (`at`; 2.2.6: `force`). A swapped mapping makes the
+// owned primary/shell reconciliation wait 30 s for an admission that never fires.
+test('runner.drain hands an unforced fresh drain to the wake admission and a forced or continued one to the resume admission', () => {
+  const sessionID = 'ses_fixture';
+  expect(runnerDrainTransfer({ sessionID, at: { _tag: 'Fresh', forced: false }, promotable: true })).toBe('wake');
+  expect(runnerDrainTransfer({ sessionID, promotable: true })).toBe('wake');
+  expect(runnerDrainTransfer({ sessionID, at: { _tag: 'Fresh', forced: true }, promotable: true })).toBe('resume');
+  expect(runnerDrainTransfer({ sessionID, at: { _tag: 'Continue', step: 1 }, promotable: false })).toBe('resume');
+  // `forced` unset (2.2.6: `force` unset) and a between-turns position transfer nothing.
+  for (const at of [{ _tag: 'Fresh' }, { _tag: 'BetweenTurns' }]) expect(runnerDrainTransfer({ sessionID, at })).toBeUndefined();
+  expect(runnerDrainTransfer(undefined)).toBeUndefined();
 });
 function fixture(overrides: Partial<Pick<NativeAdmissionBridge, 'authorize' | 'release'>> = {}, skills:readonly ReviewedSkill[]=[]) {
   const requests: OperationRequest[] = [], dispatched: unknown[] = [];
