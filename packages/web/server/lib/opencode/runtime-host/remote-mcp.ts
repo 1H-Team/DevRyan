@@ -13,7 +13,7 @@ import type { LayerNode } from '@opencode/util/effect/layer-node';
 import type { ExecuteOwned, OwnedToolInvocation } from './native-admission-contract.js';
 import { RegistrationOriginRef, type RegistrationOrigin } from './registration-origin.js';
 import { HostRefusal, refuseHost } from './host-refusal.js';
-import { CredentialAuthorizationRef, type WithCredentialMutation } from './credential-mutation-contract.js';
+import { CredentialAuthorizationRef, refreshThroughUpdate, type WithCredentialMutation } from './credential-mutation-contract.js';
 import type { McpElicitationCalls } from './native-mcp-elicitation.js';
 
 export interface RemoteMcpBinding {
@@ -259,13 +259,7 @@ export function createOwnedRemoteMcp(options: OwnedRemoteMcpOptions) {
     const credentials = Option.getOrUndefined(Context.getOption(context, Credential.Service));
     const integrations = Option.getOrUndefined(Context.getOption(context, Integration.Service));
     if (!location || !credentials || !integrations) return yield* denied('native_mcp_location_required', 'mcp.acquire');
-    const catalog = newCatalog(location);
-    const previous = catalogs.get(location.directory);
-    if (previous) yield* closeCatalog(previous);
-    catalogs.set(location.directory, catalog);
-    integrationAcquisitions.set(integrations, catalog.acquisitionID);
-    yield* Effect.addFinalizer(() => closeCatalog(catalog));
-    const scopedCredentials = connectionCredentials(credentials, integrations, catalog);
+    const { catalog, credentials: scopedCredentials } = yield* acquireConnection(location, credentials, integrations);
     const original = layer.pipe(Layer.provide(Layer.succeedContext(Context.add(context, Credential.Service, scopedCredentials))));
     return Layer.effect(Mcp.Service, Effect.gen(function* () {
       const inner = yield* Mcp.Service;
@@ -435,7 +429,7 @@ export function createOwnedRemoteMcp(options: OwnedRemoteMcpOptions) {
   });
   const decorateCredential = (inner: Credential.Interface): Credential.Interface => {
     credentialStore=inner;
-    return Credential.Service.of({ ...inner,
+    const decorated: Credential.Interface = Credential.Service.of({ ...inner,
     create: input => Effect.gen(function* () {
       const active = yield* credentialScope(input.integrationID);
       if (!active) return yield* inner.create(input);
@@ -473,7 +467,9 @@ export function createOwnedRemoteMcp(options: OwnedRemoteMcpOptions) {
       return yield* mutate({ ...active, expectedFingerprint: active.expectedFingerprint ?? remoteMcpDigest(info) },
         'remove', { id }, inner.remove(id), id);
     }),
+    refresh: refreshThroughUpdate(inner, () => decorated.update),
   });
+    return decorated;
   };
   const connectionCredentials = (inner: Credential.Interface, integrations: Integration.Interface, catalog: Catalog): Credential.Interface => {
     const grants = new Map<string, { binding: RemoteMcpOAuthBinding; grant: RemoteMcpOAuthGrant }>();
@@ -535,8 +531,21 @@ export function createOwnedRemoteMcp(options: OwnedRemoteMcpOptions) {
       activate: () => denied('native_mcp_credential_scope_required', 'mcp.credential'),
       update: (id, updates) => scoped(id, inner.update(id, updates)),
       remove: id => scoped(id, inner.remove(id)),
+      // 2.6's MCP OAuth refreshes through Credential.refresh: only the selected credential, saved
+      // through this view's scoped update.
+      refresh: (id, input) => scoped(id, refreshThroughUpdate(inner, () => (credentialID, updates) => scoped(credentialID, inner.update(credentialID, updates)))(id, input)),
     });
   };
+  /** Opens a location's catalog for the scope and returns the Credential view the native MCP client gets. */
+  const acquireConnection = (location: Readonly<Location.Info>, credentials: Credential.Interface, integrations: Integration.Interface) => Effect.gen(function* () {
+    const catalog = newCatalog(location);
+    const previous = catalogs.get(location.directory);
+    if (previous) yield* closeCatalog(previous);
+    catalogs.set(location.directory, catalog);
+    integrationAcquisitions.set(integrations, catalog.acquisitionID);
+    yield* Effect.addFinalizer(() => closeCatalog(catalog));
+    return { catalog, credentials: connectionCredentials(credentials, integrations, catalog) };
+  });
   const removeCredentialOwned=(inner:Integration.Interface,location:Readonly<Location.Info>,credentials:Credential.Interface,id:Credential.ID)=>Effect.gen(function*(){
     if(!options.captureRemovalGrant)return yield* denied('native_mcp_credential_scope_required','mcp.credential');
     const service=originalIntegrations.get(inner),acquisitionID=service&&integrationAcquisitions.get(service);
@@ -552,6 +561,9 @@ export function createOwnedRemoteMcp(options: OwnedRemoteMcpOptions) {
   });
   return { overrides: [Mcp.node.replace(mcpNode), McpTool.node.replace(toolNode)] satisfies LayerNode.Replacements,
     executeOwned, decorateMcp, decorateIntegration, decorateCredential,
+    /** The scoped Credential view `Mcp.node` hands the native client (its own unit test drives it). */
+    acquireConnectionCredentials: (location: Readonly<Location.Info>, credentials: Credential.Interface, integrations: Integration.Interface) =>
+      acquireConnection(location, credentials, integrations).pipe(Effect.map(value => value.credentials)),
     ownsCredentialIntegration: (id: string) => ownedIntegrationIDs.has(Integration.ID.make(id)),
     removeCredentialOwned,
     closeLocation: (directory: string) => Effect.suspend(() => {

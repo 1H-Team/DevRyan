@@ -42,7 +42,12 @@ package lanes.
 ## 3. Build and qualify
 
 1. `bun scripts/build-native-runtime.mjs` builds `packages/web/runtime/darwin-arm64`.
-   Record its `inputs.coreDigest` in `REVIEWED_NATIVE_CLONE_RELEASES`.
+   Record its `inputs.coreDigest` in `REVIEWED_NATIVE_CLONE_RELEASES`. The digest covers only
+   `@opencode/core`'s loaded files. A dependency DevRyan patches (`patchedDependencies`; for 2.6.1
+   `@modelcontextprotocol/client` 2.4.0) is pinned beside it in `REVIEWED_NATIVE_PATCHED_PACKAGES`:
+   its loaded files and the build's `inputs.resolvedPackages[].treeSha256`. The production build
+   refuses another tree (`native_patched_package_unreviewed`), and
+   `scripts/opencode-v2-native/mcp-client-patch.test.mjs` recomputes it from the installed files.
 2. `bun run --cwd packages/web type-check`, then the native host graph suite,
    which catches most behavior changes:
 
@@ -51,6 +56,51 @@ package lanes.
    ```
 
 3. `bun run validate`.
+
+## Seams in 2.2.6 → 2.6.1
+
+- Default-on core plugins that change what DevRyan offers are removed with core's own
+  opt-out (a `-<id>` plugin operation) in `configuration.ts` (`MANAGED_PLUGIN_REMOVALS`):
+  cross-session, session-interrupt, MCP skills and events, automations, classify, the fork
+  notice and the Claude context caps. The managed document pins
+  `experimental.subagent_depth: 1` and denies `subagent` to `general` (2.2.6's behaviour);
+  `bootstrap.test.ts` checks both configuration paths.
+- Statement-only migrations are `{ id, statements }` (2.2.6: an `up` effect); some 2.6
+  migrations still use `up`. Level 8 (`native-bundle-compatibility.js`) is measured by
+  `native-clone-layout.graph.test.ts`, which rebuilds a level 7 database from the installed
+  package's own 2.2.x statements before migrating it in place.
+- `SessionModelTransport` hands each request a socket context; the WebSocket idle limit
+  travels in the prepared `options.webSocket.idleTimeout` (core passes the 30-minute
+  default). A stalled HTTP body is an `AI.Error` `Timeout` with scope `chunk` (2.2.6: a
+  `Transport` reason); a connection failure is `Network`.
+- Protocols and framing have no public subpath; QA scripts import the installed modules by
+  path, like the host's `options.js`.
+- A stream that fails after output is retried with a fresh assistant and no Synthetic
+  (2.2.6 published "The previous response was interrupted..."). The stream continuation
+  publishes that Synthetic itself after the retry wait, as 2.2.6 did: `session.retry.scheduled`
+  (published at the start of the wait) arms the reservation, and the Synthetic is published
+  at core's next history reload (`SessionContext.load`), so a Stop during the wait leaves
+  none and the continuation and its owner keep 2.2.6's behaviour; a step settles, and the
+  content-filter fence closes, on the terminal `finish` event (2.2.6: `step-finish`).
+- The global host is built from every global node the graph reaches (`LayerNode.tagged`)
+  and location graphs borrow from it (`compileChild`). A decorator of a global node must
+  not list its own undecorated copy as a dependency: the copy becomes a later root and
+  shadows the decorator for every location consumer. Session and Credential decorate in
+  place (`global-decorator-host-context.test.ts`); before that, every configured slash
+  command was refused at `inbox.reconcile`.
+- `VcsGit` dropped `core.autocrlf` and `core.symlinks` from its `-c` prefix, so the reviewed
+  helper policy refused every branch read (`vcs provider failed`, no branch in the UI).
+  `execution-helper-policy.js` pins 2.6's prefix and keeps 2.2.x's for a retained runtime.
+- OAuth refreshes save through `Credential.refresh`, whose write is core's own update.
+  `refreshThroughUpdate` saves the value once through the outermost decorated update, as
+  2.2.6's `Credential.update` did (`credential-refresh-through-update.test.ts`).
+- `@opencode/util` 2.6.1's `flock.js` (loaded by `@opencode/util/global`, which most core
+  modules import) uses `await using`, which Node 22 cannot parse; Bun, Electron 44's Node
+  24.22 and Node 24+ can. `release.yml` runs its QA steps on setup-node 22: none of them, nor
+  the standalone server, loads it (`scripts/qa/opencode-node.test.mjs` walks their import
+  graphs). A QA entry that does (`release-final-dmg-smoke.mjs`, through the native profile
+  factory's `DatabaseMigration`) re-runs itself under Electron's Node (`scripts/qa/opencode-node.mjs`) with `ELECTRON_NO_ASAR=1`, so the
+  packaged `app.asar` stays a file to `fs`; QA launch environments drop both Electron Node flags before starting the app.
 
 ## Seams in 2.2.5 → 2.2.6
 

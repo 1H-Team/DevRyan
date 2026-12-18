@@ -5,6 +5,7 @@ import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { Effect } from 'effect';
 import initialMigration from '@opencode/core/database/migration/20260127222353_familiar_lady_ursula';
+import { DatabaseMigration } from '@opencode/core/database/migration';
 import { resolveSqliteDriver } from '../../packages/web/server/lib/opencode/sqlite-driver.js';
 import { verifyNativeRuntimeArtifacts } from '../../packages/web/server/lib/opencode/runtime-host/native-artifacts.js';
 import { runNativeMigrationProcess } from '../../packages/web/server/lib/opencode/runtime-host/native-migration-process.js';
@@ -69,7 +70,8 @@ export async function createQaNativePreparationFactory({ preparedInput, mirror, 
     const opencodeDatabasePath = path.join(sourceRoot, 'opencode-devryan.db'); await fs.writeFile(opencodeDatabasePath, '', { mode: 0o600 });
     const db = resolveSqliteDriver().open(opencodeDatabasePath), statements = [];
     try {
-      await Effect.runPromise(initialMigration.up({ run: sql => Effect.sync(() => { statements.push(sql); db.exec(sql); }) }));
+      // Core's own runner: 2.6 migrations list `statements` (2.2.6: an `up` effect).
+      await Effect.runPromise(DatabaseMigration.execute(initialMigration, { run: sql => Effect.sync(() => { statements.push(sql); db.exec(sql); }) }));
       db.exec('CREATE TABLE __drizzle_migrations (id INTEGER PRIMARY KEY, hash TEXT NOT NULL, created_at INTEGER NOT NULL, name TEXT NOT NULL)');
       db.prepare('INSERT INTO __drizzle_migrations VALUES (1,?,?,?)').run(hash(JSON.stringify(statements)), Date.UTC(2026, 0, 27, 22, 23, 53), initialMigration.id);
     } finally { db.close(); }

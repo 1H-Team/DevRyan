@@ -779,9 +779,26 @@ the lightweight retry-decorator tests do not substitute for that graph.
 
 The private `native.stream-continuation` owner binds the exact controller,
 configuration, permit, cancellation generation, physical attempt, original
-objective and canonical failed predecessor. The pinned OpenCode 2.2.6
-Synthetic event supplies its committed event ID, sequence, derived user ID and
-payload fingerprint. The durable pending reservation becomes consumed before
+objective and canonical failed predecessor. The Synthetic event ("The previous
+response was interrupted. Continue from where you left off without repeating
+completed content.") supplies its committed event ID, sequence, derived user ID
+and payload fingerprint. OpenCode 2.2.6 published that Synthetic itself; 2.6
+retries a started stream with a fresh assistant and publishes none, so the
+continuation publishes the same Synthetic once, at the same point 2.2.6 did:
+after the retry wait. Core publishes `session.retry.scheduled` at the start of
+the wait; for the reserved failed assistant that only arms the reservation and
+captures the bus wrapper (`PublishingBus`, provided only to
+`primaryStepOverride`'s publication callback). The Synthetic is published when
+core's runner next reloads history (`SessionContext.load`, decorated through
+`decorateSessionContext`, which `controller-webfetch.ts`'s single SessionContext
+replacement applies), so the successor request carries the instruction. A Stop
+during the wait interrupts the runner before that reload and leaves no Synthetic
+(graph scenario `stop-retry-wait`). Before publishing, the host asks the owner
+to `confirm` the reservation (live, unbound, same request) with the permit the
+reserved step ran under; a Stop whose session abort failed has still cancelled
+the record, so the confirm is refused, the pending entry is cleared and nothing
+is published when the wait runs out (`stop-retry-wait-no-abort`). A schedule naming another assistant, or no
+bus, fences the continuation. The durable pending reservation becomes consumed before
 successor preparation/send; Step adoption consumes its proof once. There are
 at most two continuations per original objective. Plain Retry reserves nothing,
 and a third Continue is refused before a physical request. New human input,
@@ -789,7 +806,7 @@ unsettled execution/tools/requests, changed selection or missing proof fail
 closed. An `active` managed barrier permits continuation while children run if
 requests are explicitly unblocked; acknowledgement and unknown barriers and
 unsettled tools still fence both reservation and successor adoption. A refused
-`reserve` RPC declines retry without a defect; `prepare`, `send` and `bind`
+`reserve` or `confirm` RPC publishes nothing, without a defect; `prepare`, `send` and `bind`
 failures remain fatal after reservation. `native_stream_continuation_refused`
 records a bounded action and reason. Lost publication or Step proofs expire on the existing progress
 timeout; exact successor transport I/O can refresh liveness. Stop releases a
@@ -797,8 +814,9 @@ pending reservation, while uncertain failures retain the fence and enter
 `needs_attention` with `provider_stream_interrupted`.
 
 The transport wrapper mirrors the pinned publisher's per-physical-request
-provider-error fence. After `provider-error` or a `step-finish` with
-`content-filter`, later text, reasoning and tool start events cannot mark that
+provider-error fence. After `provider-error` or the terminal `finish` event
+with `content-filter` (2.2.6: `step-finish`; 2.6's publisher settles a step
+only on `finish`), later text, reasoning and tool start events cannot mark that
 attempt as output-started. Source and compiled graph traces feed all five
 setter events through the actual native publisher after each refusal; ordinary
 pre-output Retry and the two-continuation capacity gate retain their own traces.
@@ -938,6 +956,39 @@ them. The legacy 1.05M/256k context pin (`normalizeOpenAIModels` with
 `pinContext`) remains for the v1 plugin only; `DEVRYAN_CODEX_CONTEXT_PIN=1`
 restores it on the native path. Under native ceiling math that pin compacted at
 234.6k, not the intended 256k, and it overrode the plan's input cap.
+
+OpenCode 2.6 saves every OAuth refresh (Integration resolution, MCP OAuth, identity,
+provider plugins) through `Credential.refresh`, which writes with core's own
+update, past every decorator; 2.2.6 saved through `Credential.update`.
+`refreshThroughUpdate` (`credential-mutation-contract.ts`) keeps core's
+per-credential lock and stale check and saves the refreshed value once through the
+outermost decorated update (the provider decorator in the composed chain; OpenAI's
+when it stands alone); core then finds the row changed, returns the stored value
+and logs `credential refresh discarded` (`reason: changed_meanwhile`) instead of
+writing again. That warning therefore accompanies every refresh DevRyan saves and
+does not mean a refresh was lost; core logs it inside its own refresh, so the host
+cannot reword it. One case still writes past the decorators: when the provider
+returns the same access and refresh tokens (only `expires` changes), core finds the
+tokens unchanged and saves the same value again with its own update. The value is
+the one the gate has just saved, so nothing ungated is stored, but that second
+write is not seen by the gates; the decorated update cannot absorb it without
+changing core. A refused update fails the refresh with nothing saved. Test:
+`credential-refresh-through-update.test.ts`.
+
+### Decorators in OpenCode 2.6's global host
+
+2.6 builds the global host from every global node the graph reaches
+(`LayerNode.tagged`), and each location graph (plugin contexts, Integration,
+Command) borrows global services from that host by key (`compileChild`). A
+replacement that lists its own undecorated copy (`X.node.mapLayer(layer => layer)`)
+as a dependency therefore exposes that copy as a second root, which is built later
+and shadows the decorator in the host context. Session is decorated in place
+(`Session.node.mapLayer`, Bus read from the node's own dependencies), and the
+Credential copy decorates in place while the outer node only seeds setup
+credentials through the original store. Without this, every configured slash
+command was refused (`native_permit_operation_mismatch`: the plugin context's
+`session.prompt` skipped the derived prompt) and plugin and location Session and
+Credential calls skipped their gates. Test: `global-decorator-host-context.test.ts`.
 
 Provider credential resolution reads its selected snapshot inside the serialized
 mutation queue. Concurrent requests may advance only through a refresh committed
@@ -1690,8 +1741,9 @@ scoped OpenCode read before retrying (`quota/native-credentials.js`).
 
 ### Background compaction (opt-in)
 
-`DEVRYAN_BACKGROUND_COMPACTION=1` adds `experimental.background_compaction: true`
-(OpenCode 2.1.4) to the same `experimental` block. OpenCode then prepares a
+The translation always writes `compaction.background`: `false` by default, `true`
+with `DEVRYAN_BACKGROUND_COMPACTION=1`. OpenCode 2.6 moved the switch there from
+`experimental.background_compaction` and turned it on by default. OpenCode then prepares a
 summary in the background as a session nears its compaction threshold, so the
 automatic compaction does not wait for the summary call. It stays off by default
 for three reasons:
@@ -1770,7 +1822,9 @@ store copy that `@opencode/core` resolves, which is the copy
 acceptance source. Do not reintroduce `patch-package`: it scans the same
 directory and rejects Bun's patch file names.
 
-- `@modelcontextprotocol/client@2.3.1`: a tool `outputSchema` only needs to be
+- `@modelcontextprotocol/client@2.4.0` (OpenCode 2.6.1's version; the same three
+  hunks as the upstream 2.3.1 patch, carried onto 2.4.0's file names by DevRyan
+  because 2.4.0 still has all three behaviours): a tool `outputSchema` only needs to be
   an object (`looseObject`), so a server whose tool declares a union (`anyOf`)
   output schema keeps its whole tool list instead of failing `tools/list`;
   OAuth discovery no longer copies the server URL query into well-known URLs;

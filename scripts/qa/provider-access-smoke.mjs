@@ -2,12 +2,13 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { Cause, Effect, Schema, Stream } from 'effect';
-import { ai, Message, ToolCallPart, ToolChoice, ToolDefinition } from '@opencode/ai/effect';
+import { ai, Message, ToolCallPart, ToolDefinition } from '@opencode/ai/effect';
 import * as OpenAI from '@opencode/ai/providers/openai';
 import * as XAI from '@opencode/ai/providers/xai';
-import * as OpenAIResponses from '@opencode/ai/protocols/openai-responses';
-import { XAIResponses } from '@opencode/ai/protocols';
-import { Framing } from '@opencode/ai/route';
+// 2.6 exports no protocol or framing subpath; import the exact modules the installed SDK loads.
+import { OpenAIResponses } from '../../node_modules/@opencode/ai/dist/protocols/openai-responses.js';
+import { XAIResponses } from '../../node_modules/@opencode/ai/dist/protocols/xai-responses.js';
+import { Framing } from '../../node_modules/@opencode/ai/dist/route/framing.js';
 import { providerErrorDetails, isSafeErrorType } from '../../packages/shared-runtime/lib/provider-error-details.js';
 
 const repository = fileURLToPath(new URL('../../', import.meta.url));
@@ -28,8 +29,8 @@ export const toolScenarios = [
   { id: 'tool-result', toolChoice: 'auto', messages: [Message.user('Call lookup_code for ticket A1, then reply exactly OK.'),
     Message.assistant([lookupCall]), Message.tool({ id: lookupCall.id, name: lookup.name, result: 'code 4721' })] },
 ];
-export const toolScenarioRequest = (provider, scenario) => ai.request({ model: provider.api.responses(provider.model), system: [],
-  messages: scenario.messages, tools: [lookup], toolChoice: ToolChoice.make(scenario.toolChoice) });
+export const toolScenarioRequest = (provider, scenario) => ai.request({ model: provider.api.model(provider.model), system: [],
+  messages: scenario.messages, tools: [lookup], toolChoice: scenario.toolChoice });
 
 export async function inspectProviderResponse(response, provider, request) {
   const output = { status: response.status, quotaHeadersPresent: quotaHeaders.filter(name => response.headers.has(name)) };
@@ -78,7 +79,7 @@ export async function inspectProviderResponse(response, provider, request) {
   if (!response.ok) return { ...output, outcome: 'provider-refused', ...providerErrorDetails(data.toString('utf8')) };
   stage = 'sse-framing';
   const frames = await Effect.runPromise(Stream.runCollect(Framing.sse.frame(Stream.fromIterable([data]))));
-  let state = provider.protocol.stream.initial(request ?? ai.request({ model: provider.api.responses(provider.model), system: [], messages: [], tools: [] }));
+  let state = provider.protocol.stream.initial(request ?? ai.request({ model: provider.api.model(provider.model), system: [], messages: [], tools: [] }));
   let finished = false, answer = '', quotaEventSeen = false, lookupCalled = false;
   for (const frame of frames) {
     stage = 'native-event-decode';
@@ -102,7 +103,8 @@ export async function inspectProviderResponse(response, provider, request) {
     for (const item of events) {
       if (item.type === 'text-delta') answer += item.text ?? item.delta ?? '';
       if (item.type === 'tool-call' && item.name === lookup.name) lookupCalled = true;
-      if (item.type === 'step-finish' && ['stop', 'tool-calls'].includes(item.reason?.normalized)) finished = true;
+      // 2.6 protocols end with `finish` and a plain-string reason (2.2.6: `step-finish` with `reason.normalized`).
+      if (item.type === 'finish' && ['stop', 'tool-calls'].includes(item.reason)) finished = true;
     }
   }
   return { ...output, outcome: finished ? 'completed' : 'incomplete', nativeParserAccepted: true,

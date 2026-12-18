@@ -1,6 +1,8 @@
 import {expect,test} from 'vitest';
 import {Cause} from 'effect';
-import {AIError,HttpContext,RateLimitError,TimeoutError,TransportError} from '@opencode/ai/effect';
+import {AIError,HttpContext} from '@opencode/ai/effect';
+// 2.6 reason classes: Transport -> Network, TimeoutError -> Timeout, RateLimitError -> RateLimit.
+const TransportError=AIError.Network,TimeoutError=AIError.Timeout,RateLimitError=AIError.RateLimit;
 import {ai} from '@opencode/ai/effect';
 import {model as compatibleModel} from '@opencode/ai/providers/openai-compatible';
 import {nativeProviderFailureCode,nativeProviderFailureTarget,projectNativeProviderFailure,withNativeHeaderDeadline} from './native-observation.js';
@@ -59,15 +61,15 @@ test('targets keep only the hostname and port',()=>{
 test('requests left on the core header default get the DevRyan header deadline; configured waits are kept',()=>{
  const zen=compatibleModel('deepseek-v4.1-flash',{baseURL:'http://127.0.0.1:1/v1',provider:'opencode'});
  const unset=ai.request({model:zen,prompt:'hi'});
- expect(withNativeHeaderDeadline(unset).timeout).toEqual({total:undefined,headers:45_000});
- const coreDefault=ai.request({model:zen,prompt:'hi',timeout:{headers:300_000,chunk:900_000}});
- expect(withNativeHeaderDeadline(coreDefault).timeout).toEqual({headers:45_000,chunk:900_000});
+ expect(withNativeHeaderDeadline(unset).http?.timeout).toEqual({total:undefined,headers:45_000});
+ const coreDefault=ai.request({model:zen,prompt:'hi',http:{timeout:{headers:300_000,chunk:900_000}}});
+ expect(withNativeHeaderDeadline(coreDefault).http?.timeout).toEqual({headers:45_000,chunk:900_000});
  // A bare number is the whole-request limit; the header phase is still unset.
- const total=ai.request({model:zen,prompt:'hi',timeout:600_000});
- expect(withNativeHeaderDeadline(total).timeout).toEqual({total:600_000,headers:45_000});
- const configured=ai.request({model:zen,prompt:'hi',timeout:{headers:60_000}});
+ const total=ai.request({model:zen,prompt:'hi',http:{timeout:600_000}});
+ expect(withNativeHeaderDeadline(total).http?.timeout).toEqual({total:600_000,headers:45_000});
+ const configured=ai.request({model:zen,prompt:'hi',http:{timeout:{headers:60_000}}});
  expect(withNativeHeaderDeadline(configured)).toBe(configured);
- const disabled=ai.request({model:zen,prompt:'hi',timeout:{headers:false}});
+ const disabled=ai.request({model:zen,prompt:'hi',http:{timeout:{headers:false}}});
  expect(withNativeHeaderDeadline(disabled)).toBe(disabled);
 });
 
@@ -77,5 +79,5 @@ test('the claude-agent route keeps Claude Code\'s own timeouts and gets no heade
  expect(withNativeHeaderDeadline(request)).toBe(request);
  // The retired Meridian `anthropic` route is no longer exempt.
  const anthropic=ai.request({model:compatibleModel('claude-opus-5-5',{baseURL:'http://127.0.0.1:3456/v1',provider:'anthropic'}),prompt:'hi'});
- expect(withNativeHeaderDeadline(anthropic).timeout).toMatchObject({headers:45_000});
+ expect(withNativeHeaderDeadline(anthropic).http?.timeout).toMatchObject({headers:45_000});
 });

@@ -4,6 +4,9 @@ All notable changes to this project will be documented in this file.
 
 ## [Unreleased]
 
+- Upgrade the bundled native OpenCode host to 2.6.1, keeping 2.2.6's defaults: no cross-session tools, session interrupts, automations, MCP skills, classification or fork notices, and subagents nest one level deep.
+- Report provider connection failures again under OpenCode 2.6's renamed failure reason.
+
 ## [2.0.13] - 2026-11-10
 
 - Upgrade the bundled native OpenCode host to 2.2.6.

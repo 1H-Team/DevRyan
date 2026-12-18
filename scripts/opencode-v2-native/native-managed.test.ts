@@ -11,7 +11,7 @@ const councilOrigin={...origin,id:'devryan.council'};
 const context=Schema.decodeUnknownSync(WorkerInput)({protocol:1,tool:'write',input:{},directory:'/fixture/view',projectDirectory:'/fixture/view',logicalDirectory:'/fixture/project',logicalProjectDirectory:'/fixture/project',scratchDirectory:'/fixture/scratch',config:{},context:{sessionID:'ses_root',agent:'orchestrator',messageID:'msg_assistant',id:'call_managed'}}).context;
 const invocation=(toolID:string,input:unknown):OwnedToolInvocation=>({toolID,input,provenance:toolID==='council_session'?councilOrigin:origin,
   location:Schema.decodeUnknownSync(Location.Info)({directory:'/reviewed/project',project:{id:'global',directory:'/reviewed/project',canonical:'/reviewed/project'}}),
-  nativeContext:{...context,progress:()=>Effect.void},
+  nativeContext:{ tool:{call:()=>Effect.die('unexpected nested tool call')},...context,progress:()=>Effect.void},
   existingPermit:{token:'private',revision:1,sessionID:'ses_root'},recheckPermit:()=>Effect.void,nativePermissionAssert:()=>Effect.void,
   executeNative:()=>Effect.die(new Error('must remain host-owned'))});
 
@@ -130,7 +130,7 @@ test('real SDK activates managed and Council registrations with reviewed per-loc
     import {Effect,Layer,Logger} from 'effect';
     import {Global} from '@opencode/util/global';
     import {Plugin} from '@opencode/core/plugin';
-    import {Tool} from '@opencode/core/tool';
+    import {Tool} from '@opencode/core/tool'; import {PermissionPolicy} from '@opencode/core/permission/policy';
     const {OpenCode}=await import(${JSON.stringify(new URL('../../packages/web/node_modules/@opencode/sdk/dist/effect/index.js',import.meta.url).href)});
     const {trustedPluginOverride}=await import(${JSON.stringify(`${host}trusted-plugins.ts`)});
     const {createAdmissionGates}=await import(${JSON.stringify(`${host}admission-gates.ts`)});
@@ -150,9 +150,9 @@ test('real SDK activates managed and Council registrations with reviewed per-loc
       const sdk=yield* OpenCode.create({database:{path:':memory:'},config:{project:false},models:{fetch:false,snapshot:false},fs:{filewatcher:false,fff:false},events:{persist:false}},
         {overrides:[...configurationOverrides({}),Global.node.replace(Global.layerWith({home:scratch,data:scratch+'/data',cache:scratch+'/cache',config:scratch+'/config',state:scratch+'/state',tmp:scratch+'/tmp',bin:scratch+'/bin',log:scratch+'/log',repos:scratch+'/repos'})),trustedPluginOverride({plugins:reviewed,additionalOrigins:[],nativePlugins:new Map()}),...gates.overrides,capture]});
       yield* sdk.agent.list({location:{directory}});yield* plugins.awaitActivation;
-      const snapshot=yield* tools.snapshot([{action:'*',resource:'*',effect:'allow'}]);
-      const childSnapshot=yield* tools.snapshot([{action:'*',resource:'*',effect:'allow'},
-        ...['todoread','todowrite'].map(action=>({action,resource:'*',effect:'deny' as const}))]);
+      const snapshot=yield* tools.snapshot(PermissionPolicy.fromRules([{action:'*',resource:'*',effect:'allow'}]));
+      const childSnapshot=yield* tools.snapshot(PermissionPolicy.fromRules([{action:'*',resource:'*',effect:'allow'},
+        ...['todoread','todowrite'].map(action=>({action,resource:'*',effect:'deny' as const}))]));
       if(!['todoread','todowrite'].every(name=>snapshot.definitions.some(tool=>tool.name===name))
         ||childSnapshot.definitions.some(tool=>['todoread','todowrite'].includes(tool.name)))throw Error('Managed TODO permission action drift');
       const session=yield* sdk.sessions.create({location:{directory}});

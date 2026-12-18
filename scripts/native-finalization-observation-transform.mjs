@@ -1,9 +1,10 @@
 import {createHash} from 'node:crypto';
 import path from 'node:path';
-export const NATIVE_FINALIZATION_SOURCE_SHA256='53b6f0e9a9ca1f70b3b5bd6d9c48eeabf7409006786d633bf7e835a0eb5ba582';
+export const NATIVE_FINALIZATION_SOURCE_SHA256='10c088d7358c1927cb7f22168e59e1bb3abb0bf8f10d05c2ff79b49930407de5';
 const hash=value=>createHash('sha256').update(value).digest('hex');
 const start='      if (record.finish || record.failure) {\n';
-const end='      if (llmFailure && llmError && retry?.retry && record.outputStarted';
+// 2.6.0 retries a started stream with a fresh assistant instead of continuing it.
+const end='      if (llmError && retry?.retry && tools.interactions.length === 0 && !tools.interrupted)';
 const commit='            files\n          });\n';
 /** Observation only: the pinned runner still owns every native decision/write. */
 export function rewriteNativeFinalizationObservation(source,helperSpecifier){

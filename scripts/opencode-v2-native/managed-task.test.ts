@@ -15,7 +15,7 @@ test('managed tool dispatch seals native call identity and refuses spoofed regis
   const origin = { kind: 'plugin' as const, id: 'devryan.managed-task', manifestDigest: 'a'.repeat(64), capabilities: ['managed-task'] as const };
   const call: OwnedToolInvocation = { toolID: 'devryan_task', provenance: origin,
     input: { action: 'start', agent: 'fixer', prompt: 'Inspect the regression' },
-    location: Schema.decodeUnknownSync(Location.Info)({ directory: '/project', project: {id:'global',directory:'/project',canonical:'/project'} }), nativeContext: { sessionID: Session.ID.make('ses_root'), messageID: SessionMessage.ID.make('msg_assistant'),
+    location: Schema.decodeUnknownSync(Location.Info)({ directory: '/project', project: {id:'global',directory:'/project',canonical:'/project'} }), nativeContext: { tool:{call:()=>Effect.die('unexpected nested tool call')}, sessionID: Session.ID.make('ses_root'), messageID: SessionMessage.ID.make('msg_assistant'),
       agent: Agent.ID.make('orchestrator'), id: Tool.CallID.make('call_1'), progress: () => Effect.void },
     existingPermit: { token: 'b'.repeat(64), sessionID: 'ses_root', revision: 1 },
     recheckPermit: () => Effect.void, nativePermissionAssert: () => Effect.void,

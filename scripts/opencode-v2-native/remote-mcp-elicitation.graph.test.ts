@@ -22,7 +22,7 @@ test('actual SDK native questions and MCP elicitation are answered and cancelled
       import { once } from 'node:events';
       import { Effect, Layer, Logger, Schema, Stream, Context, Fiber } from 'effect';
       import { Global } from '@opencode/util/global';
-      import { Tool } from '@opencode/core/tool';
+      import { Tool } from '@opencode/core/tool'; import {PermissionPolicy} from '@opencode/core/permission/policy';
       import { Bus } from '@opencode/core/bus';
       import { Form } from '@opencode/core/form';
       import { SessionEvent } from '@opencode/schema/session-event';
@@ -155,7 +155,7 @@ test('actual SDK native questions and MCP elicitation are answered and cancelled
             assert.ok(shell.description.includes('mapped private project $PWD'));
             assert.ok(shell.description.includes('$TMPDIR')&&shell.description.includes('$DEVRYAN_SESSION_TMP'));
             assert.ok(shell.description.includes('Fail fast'));
-            return {view:yield* tools.snapshot([{action:'*',resource:'*',effect:'allow'}]),forms:yield* Form.Service};
+            return {view:yield* tools.snapshot(PermissionPolicy.fromRules([{action:'*',resource:'*',effect:'allow'}])),forms:yield* Form.Service};
           }));
           assert.ok(capabilities?.elicitation,'the native client advertises elicitation');
           let turn=0;

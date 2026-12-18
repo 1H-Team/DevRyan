@@ -50,3 +50,18 @@ test('an asynchronously rejected refusal observer cannot change the native fence
     execution: { agent: 'build', providerID: 'fixture', modelID: 'model', variant: 'default' } }), { code: 'native_stream_continuation_fenced' });
   await Promise.resolve();
 });
+
+test('the post-wait confirm carries no extra fields and reaches the record owner', async () => {
+  const input = { action: 'confirm', controllerInstanceID: 'current', configurationDigest: 'a'.repeat(64),
+    permit: { token: 'owned' }, sessionID: 'ses_owned', requestID: 'request',
+    execution: { agent: 'build', providerID: 'fixture', modelID: 'model', variant: 'default' } };
+  const actions = [];
+  const owner = createNativeStreamContinuationOwner({ instanceID: 'current', configurationDigest: input.configurationDigest, isCurrent: () => true,
+    openCodeClient: { sessions: { get: async id => ({ id, directory: '/owned' }) } },
+    admissionOwner: { withProviderAttempt: async (_value, action) => action(async () => {}) },
+    primaryRuntime: { helloNative: async () => {}, nativeStreamContinuation: async value => { actions.push(value.action); return true; } },
+  });
+  assert.equal(await owner(input), true); assert.deepEqual(actions, ['confirm']);
+  await assert.rejects(owner({ ...input, eventID: 'evt_extra' }), { code: 'native_stream_continuation_fenced' });
+  assert.deepEqual(actions, ['confirm']);
+});

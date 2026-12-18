@@ -2,7 +2,7 @@ import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import { test } from 'node:test';
 import { parseHelperModelSelection } from '../../packages/shared-runtime/lib/helper-model-selection.js';
-import { TITLE_HELPER_PROMPT, boundedDiagnostic, createSmokeResponder, gradeFinalDmgSmoke, safeFields, smokeSettings, smokeSummary } from './release-final-dmg-smoke.mjs';
+import { TITLE_HELPER_PROMPT, boundedDiagnostic, runFinalDmgSmokeEntry, createSmokeResponder, gradeFinalDmgSmoke, safeFields, smokeSettings, smokeSummary } from './release-final-dmg-smoke.mjs';
 import { createRuntimeUiResponder, runtimeUiToolPrompt, runtimeUiTuple } from './native-backend-ui-diagnostic.mjs';
 
 test('a qualified immutable DMG smoke requires prerequisites, ready UI, screenshot and physical shutdown', () => {
@@ -56,4 +56,21 @@ test('a failing smoke is a quarantined warning until the gate is set, then a blo
   assert.equal(smokeSummary(failed, { gated: true }).level, 'error');
   assert.match(smokeSummary(null).text, /failed: no report/);
   assert.deepEqual(smokeSummary({ passed: true, dmgSha256: 'abc' }), { level: 'notice', text: 'Final-DMG smoke passed for sha256:abc.' });
+});
+
+test('the entry exits with the Electron Node re-run code and only smokes in-process when this Node parses OpenCode 2.6', async () => {
+  const args = ['--dmg', '/fixture/DevRyan.dmg', '--report', '/fixture/report.json'];
+  const calls = [], written = [];
+  const smoke = async input => { calls.push(input); return { passed: calls.length === 1, failures: calls.length === 1 ? [] : ['fixture'] }; };
+  for (const code of [0, 3, 1]) {
+    assert.equal(await runFinalDmgSmokeEntry(args, { script: '/fixture/smoke.mjs', smoke, write: text => written.push(text),
+      rerun: (script, forwarded) => { assert.equal(script, '/fixture/smoke.mjs'); assert.deepEqual(forwarded, args); return code; } }), code);
+  }
+  assert.deepEqual(calls, []); assert.deepEqual(written, []);
+  const inProcess = { script: '/fixture/smoke.mjs', smoke, write: text => written.push(text), rerun: () => null };
+  assert.equal(await runFinalDmgSmokeEntry(args, inProcess), 0);
+  assert.equal(await runFinalDmgSmokeEntry(args, inProcess), 1);
+  assert.deepEqual(calls, [{ dmg: args[1], report: args[3] }, { dmg: args[1], report: args[3] }]);
+  assert.deepEqual(written.map(text => JSON.parse(text).passed), [true, false]);
+  await assert.rejects(runFinalDmgSmokeEntry(['--dmg', args[1]], inProcess), /Usage/);
 });

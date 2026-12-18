@@ -79,11 +79,14 @@ const gates = createAdmissionGates({executionActivity:inner=>{nativeExecution=in
       assert.deepEqual(stopReply,{status:200,body:true});await Effect.runPromise(nativeExecution.awaitIdle(session.id));
     }else await gates.controls.holdAndStop(session.id);
     assert.equal(await Effect.runPromise(nativeExecution.isActive(session.id)),false);if(${JSON.stringify(boundary)}==='physical'){const abortDeadline=Date.now()+2000;while(!physicalAborted&&Date.now()<abortDeadline)await new Promise(resolve=>setTimeout(resolve,10));assert.equal(physicalAborted,true,'Stop must close the actual held HTTP transport');}
-    const evidence=new SqliteDatabase(options.database.path,{readonly:true});let idle,assistant,claim;try{claim=evidence.query('SELECT time_suspended FROM session_v2 WHERE id=?').get(session.id)?.time_suspended;idle=evidence.query('SELECT idle_outcome FROM session_v2 WHERE id=?').get(session.id)?.idle_outcome;assistant=JSON.parse(evidence.query("SELECT data FROM session_message WHERE session_id=? AND type='assistant' ORDER BY seq DESC LIMIT 1").get(session.id).data);}finally{evidence.close();}
+    const evidence=new SqliteDatabase(options.database.path,{readonly:true});let idle,assistant,claim,idleMessage;try{claim=evidence.query('SELECT time_suspended FROM session_v2 WHERE id=?').get(session.id)?.time_suspended;idle=evidence.query('SELECT idle_outcome FROM session_v2 WHERE id=?').get(session.id)?.idle_outcome;assistant=JSON.parse(evidence.query("SELECT data FROM session_message WHERE session_id=? AND type='assistant' ORDER BY seq DESC LIMIT 1").get(session.id).data);idleMessage=JSON.parse(evidence.query("SELECT data FROM session_message WHERE session_id=? AND type='idle' ORDER BY seq DESC LIMIT 1").get(session.id)?.data??'null');}finally{evidence.close();}
     const records=await client.sessions.messages(session.id,{}, {directory});
     await fs.writeFile(path.join(root,'stop-result.json'),JSON.stringify({idle,physicalRequests:physicalKinds.filter(kind=>kind==='primary').length,primaryHandoffs:primarySteps.length,assistant:[{completed:Number.isFinite(assistant.time.completed),error:assistant.error?.type??null}],events:published.map(event=>event.type)}));
     if(${JSON.stringify(boundary)}==='missing-callback'){
-      assert.equal(idle,'failed');assert.equal(assistant.time.completed,undefined);assert.equal(assistant.error,undefined);
+      assert.equal(idle,'failed');
+      // 2.6 settles the open assistant with the failed idle's own error (2.2.6 left it open); Stop's
+      // interrupted cleanup never ran, so neither the idle outcome nor the error is Stop's.
+      assert.ok(Number.isFinite(assistant.time.completed));assert.equal(assistant.finish,'error');assert.ok(idleMessage?.error);assert.deepEqual(assistant.error,idleMessage.error);assert.notEqual(assistant.error.type,'aborted');
       result={missingCallbackRefused:true};
     }else{
     assert.equal(claim,null,'User Stop must release the original native claim');

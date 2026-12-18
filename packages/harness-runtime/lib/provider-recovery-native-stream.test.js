@@ -22,7 +22,7 @@ async function fixture(){
  const controller=createPrimaryRecoveryController({directory:path.join(directory,'provider-recovery'),now:()=>time,mode:'observe',recordIncident:incident=>incidents.push(incident),isManaged:()=>true,authorize:async()=>authorized,observeTurn:async()=>structuredClone(state),
   abortSession:async()=>{},promptSession:async()=>{throw Error('Legacy recovery must never dispatch');},pollMs:1_000_000,progressTimeoutMs:false});
  await controller.initialize();cleanup.push(()=>controller.drain());
- await controller.plugin({action:'hello',instanceID:'fixture',policyVersion:1,version:'2.2.6'},undefined,undefined,{authorize:async()=>{},isCurrent:()=>true});
+ await controller.plugin({action:'hello',instanceID:'fixture',policyVersion:1,version:'2.6.1'},undefined,undefined,{authorize:async()=>{},isCurrent:()=>true});
  await controller.admit({sessionID:'ses_test',directory:'/project',primary:true,executionGeneration:2,body:{messageID:'msg_original',agent:execution.agent,
   model:{providerID:execution.providerID,modelID:execution.modelID},variant:execution.variant,tools:{read:true}}});
  await controller.plugin({action:'step',sessionID:'ses_test',instanceID:'fixture',userMessageID:'msg_original',assistantMessageID:'msg_first',execution,nativeAttempt:attempt,nativePermitSha256:permitSha256});
@@ -203,4 +203,22 @@ test('native-stream adoption fences acknowledgement, unknown barriers and unsett
   else f.state.managedBarrierState=change;
   await expect(f.controller.adoptOwnedNativeContinuation({sessionID:'ses_test',instanceID:'fixture',userMessageID:'msg_synthetic',assistantMessageID:'msg_next',execution,nativeAttempt:attempt,nativePermitSha256:permitSha256})).rejects.toMatchObject({code:'native_stream_continuation_fenced'});
  }
+});
+
+test('after the retry wait, confirm holds only a live unbound reservation; a Stop that cancelled the record refuses it',async()=>{
+ const f=await fixture();
+ await expect(f.transition('confirm')).rejects.toMatchObject({code:'native_stream_continuation_fenced'});
+ await reserve(f);
+ expect(await f.transition('confirm')).toBe(true);
+ await expect(f.transition('confirm',{requestID:'request-other'})).rejects.toMatchObject({code:'native_stream_continuation_fenced'});
+ expect((await f.controller.readRecord('ses_test')).nativeStream.pending).toBeDefined();
+ // Stop cancels the record even when the session abort fails: the reservation is gone.
+ await f.controller.control('ses_test','stop');
+ await expect(f.transition('confirm')).rejects.toMatchObject({code:'native_stream_continuation_fenced'});
+ expect(f.incidents).toContainEqual(expect.objectContaining({event:'native_stream_continuation_refused',action:'confirm'}));
+});
+
+test('confirm refuses a reservation whose Synthetic is already bound',async()=>{
+ const f=await fixture();await reserve(f);synthetic(f);await bind(f);
+ await expect(f.transition('confirm')).rejects.toMatchObject({code:'native_stream_continuation_fenced'});
 });

@@ -17,7 +17,7 @@ test('native qualification pins actual Cursor producers and paid QA exercise inp
     'scripts/journal.mjs', 'packages/web/server/lib/git/routes.js', 'packages/web/server/lib/git/zen-text.js',
     'packages/web/server/default-config/agents/explorer.md',
     'packages/web/server/default-config/user-profile/devryan-agents.jsonc',
-    'patches/@modelcontextprotocol%2Fclient@2.3.1.patch']) {
+    'patches/@modelcontextprotocol%2Fclient@2.4.0.patch']) {
     assert.match(proof.sources[file] ?? '', /^[a-f0-9]{64}$/, `Missing qualification source: ${file}`);
   }
 });

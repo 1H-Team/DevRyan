@@ -116,13 +116,68 @@ export const OPENCODE_V2_ROUTE_CLASSES = Object.freeze({
   // Brokers the server's stored OpenAI/xAI keys into a realtime session.
   'GET /api/experimental/voice/models': D,
   'POST /api/experimental/voice/session': D,
-  // Durable session wake-ups that prompt sessions outside DevRyan's run admission.
-  'GET /api/experimental/schedule': D,
-  'POST /api/experimental/schedule': D,
-  'GET /api/experimental/schedule/{scheduleID}': D,
-  'DELETE /api/experimental/schedule/{scheduleID}': D,
-  'POST /api/experimental/schedule/{scheduleID}/pause': D,
-  'POST /api/experimental/schedule/{scheduleID}/resume': D,
+  // 2.6.0 automations (they replaced 2.2's schedules): durable runs of prompts,
+  // Code Mode and shell outside DevRyan's run admission.
+  'GET /api/experimental/automation': D,
+  'POST /api/experimental/automation': D,
+  'GET /api/experimental/automation/{automationID}': D,
+  'PATCH /api/experimental/automation/{automationID}': D,
+  'DELETE /api/experimental/automation/{automationID}': D,
+  'POST /api/experimental/automation/{automationID}/pause': D,
+  'POST /api/experimental/automation/{automationID}/resume': D,
+  'POST /api/experimental/automation/{automationID}/run': D,
+  // Blob store; DevRyan keeps media inline and reads no blob rows.
+  'GET /api/experimental/blob': D,
+  'POST /api/experimental/blob': D,
+  'GET /api/experimental/blob/{blobID}': D,
+  'PATCH /api/experimental/blob/{blobID}': D,
+  'DELETE /api/experimental/blob/{blobID}': D,
+  'GET /api/experimental/blob/{blobID}/content': D,
+  // Stateless media generation outside any session, permit or journal.
+  'POST /api/experimental/generate/speech': D,
+  'POST /api/experimental/generate/transcription': D,
+  'POST /api/experimental/generate/video': D,
+  'GET /api/experimental/generate/video/{id}': D,
+  // Remote machines, the browser tunnel, push devices and sync spaces reach
+  // other hosts and devices; DevRyan has no review of that egress.
+  'GET /api/experimental/browser/tunnel': D,
+  'GET /api/experimental/machine': D,
+  'POST /api/experimental/machine': D,
+  'GET /api/experimental/machine/file/list': D,
+  'GET /api/experimental/machine/file/read': D,
+  'POST /api/experimental/machine/file/ticket': D,
+  'GET /api/experimental/machine/link': D,
+  'DELETE /api/experimental/machine/{name}': D,
+  'POST /api/experimental/machine/{name}/update': D,
+  'GET /api/experimental/push': D,
+  'PUT /api/experimental/push/settings': D,
+  'PUT /api/experimental/push/device/{deviceID}': D,
+  'PATCH /api/experimental/push/device/{deviceID}': D,
+  'DELETE /api/experimental/push/device/{deviceID}': D,
+  'PUT /api/experimental/push/device/{deviceID}/session/{sessionID}': D,
+  'DELETE /api/experimental/push/device/{deviceID}/session/{sessionID}': D,
+  'PUT /api/experimental/push/session/{sessionID}': D,
+  'DELETE /api/experimental/push/session/{sessionID}': D,
+  'POST /api/experimental/space/reset': D,
+  'POST /api/experimental/space/subscribe': D,
+  'POST /api/experimental/space/sync': D,
+  'POST /api/experimental/space/unsubscribe': D,
+  'POST /api/experimental/space/write': D,
+  // Environment secrets are stored by core in plain SQLite; DevRyan keeps credentials itself.
+  'GET /api/experimental/secret': D,
+  'PUT /api/experimental/secret': D,
+  'DELETE /api/experimental/secret': D,
+  // MCP app calls bypass the session's tool permits.
+  'POST /api/experimental/mcp/{server}/app/call': D,
+  'POST /api/experimental/mcp/{server}/app/resource': D,
+  // Unreviewed reads: feature flags, scratch locations, session assets, raw
+  // context and skill files. DevRyan needs none of them.
+  'GET /api/experimental/flag': D,
+  'POST /api/experimental/location/scratch': D,
+  'GET /api/experimental/session/{sessionID}/asset': D,
+  'GET /api/experimental/session/{sessionID}/context/raw': D,
+  'GET /api/experimental/session/{sessionID}/context/usage': D,
+  'GET /api/experimental/skill/{skillID}/file/*': D,
   // Publishes session files to an external artifact provider; DevRyan keeps
   // `experimental.artifacts` off and has no review of the provider egress.
   'GET /api/experimental/artifacts': D,
@@ -135,6 +190,8 @@ export const OPENCODE_V2_ROUTE_CLASSES = Object.freeze({
   // Lists core's background jobs across sessions; DevRyan reads its own managed
   // jobs through the host, so the cross-session listing stays closed.
   'GET /api/experimental/job': D,
+  // Cancels any background job by ID, across sessions.
+  'POST /api/experimental/job/{id}/cancel': D,
 
   // Events.
   'GET /api/event': S,

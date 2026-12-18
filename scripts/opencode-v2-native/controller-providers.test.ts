@@ -13,11 +13,12 @@ import {createControllerProviders} from '../../packages/web/server/lib/opencode/
 const directory='/owned/provider-policy';
 const location=Schema.decodeUnknownSync(Location.Info)({directory,project:{id:'global',directory,canonical:directory}});
 const agent=Schema.decodeUnknownSync(Agent.ID)('build');
-const model=OpenAI.responses('gpt-5-fixture');
+const model=OpenAI.model('gpt-5-fixture');
 const input:SessionModelRequest.Input={get session():SessionSchema.Info{throw Error('OpenAI transport policy must not read session data');},agent,
  model:SessionRunnerModel.resolved(model,{capabilities:{tools:true,input:['text'],output:['text']},cost:[],limit:{context:32768,input:16384,output:4096}}),system:[],messages:[]};
 const event={sessionID:Schema.decodeUnknownSync(SessionSchema.ID)('ses_policy'),agent,model:Schema.decodeUnknownSync(Model.Ref)({providerID:'openai',id:'gpt-5-fixture'}),system:[],messages:[],options:{},tools:{}};
-const webSocket={execute:()=>Effect.die('Physical socket must not execute during preparation')};
+// 2.6 names only the socket session here; the pool in the prepared context owns execution.
+const webSocket={session:'ses_policy'};
 const prepared={event,request:ai.request({model,system:[],messages:[],tools:[]}),options:{webSocket,http:(request,handler)=>handler(request)},
  retry:()=>Effect.void,executeTool:()=>Effect.die('Tools must not execute during preparation')} satisfies SessionModelRequest.Prepared<typeof event>;
 const inner:SessionModelRequest.Interface={primary:()=>Effect.succeed(prepared),title:()=>Effect.succeed(prepared),compaction:()=>Effect.succeed(prepared),generate:()=>Effect.succeed(prepared)};

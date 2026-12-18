@@ -1,15 +1,16 @@
 import assert from 'node:assert/strict';
 import {Effect,Fiber,Layer,Logger,Stream,Exit,Cause} from 'effect';
 import {TestClock} from 'effect/testing';
-import {FetchHttpClient} from 'effect/http';
 import {Socket} from 'effect/socket';
-import {LLMClient,RequestExecutor} from '@opencode/ai/route';
+import {AI} from '@opencode/ai/effect';
 import {SessionModelTransport} from '@opencode/core/session/model-transport';
 import {SessionModelRequest} from '@opencode/core/session/model-request';
 import {ModelResolver} from '@opencode/core/model-resolver';
 import {Model} from '@opencode/core/model';
 import {Provider} from '@opencode/core/provider';
 import {Integration} from '@opencode/core/integration';
+import {Identity} from '@opencode/core/identity';
+import {App} from '@opencode/core/app';
 import {AISDK} from '@opencode/core/aisdk';
 import {Npm} from '@opencode/util/npm';
 import {PluginHooks} from '@opencode/core/plugin/hooks';
@@ -40,42 +41,45 @@ const resolveModel=chunkTimeout=>Effect.gen(function*(){
 }).pipe(Effect.provide(ModelResolver.layer.pipe(Layer.provide(Layer.mergeAll(
  Layer.succeed(Provider.Service,{get:()=>Effect.succeed({settings:{baseURL:url,apiKey:fixtureKey,transport:'websocket',...(chunkTimeout===undefined?{}:{chunkTimeout})}})}),
  Layer.succeed(Model.Service,{}),Layer.succeed(Integration.Service,{connection:{active:()=>Effect.succeed(undefined)}}),
+ Layer.succeed(Identity.Service,{headers:headers=>Effect.succeed(headers)}),
  Layer.succeed(AISDK.Service,{}),Layer.succeed(Npm.Service,{})
 )))));
 const waitFor=async predicate=>{const deadline=Date.now()+5000;while(!predicate()){if(Date.now()>=deadline)throw Error('Fixture physical event did not arrive');await new Promise(resolve=>setTimeout(resolve,1));}};
-const clientLayer=LLMClient.layer.pipe(Layer.provide(RequestExecutor.layer.pipe(Layer.provide(FetchHttpClient.layer))));
+const clientLayer=AI.layerFetch;
 
 try{
  for(const scenario of ['connect','default-idle','configured-idle-reset','disabled-idle-stop']){
   stall=scenario==='connect';received=0;const bindings=[],beforeClosed=closed,firstRequest=requests.length;
   const model=await Effect.runPromise(resolveModel(scenario==='configured-idle-reset'?50:scenario==='disabled-idle-stop'?false:undefined));
   assert.equal(model.chunkTimeout,scenario==='configured-idle-reset'?50:scenario==='disabled-idle-stop'?false:undefined);
-  assert.equal(model.model.options?.timeout?.chunk,scenario==='configured-idle-reset'?50:scenario==='disabled-idle-stop'?false:900000);
+  assert.equal(model.model.options?.http?.timeout?.chunk,scenario==='configured-idle-reset'?50:scenario==='disabled-idle-stop'?false:900000);
   const rawTransport=SessionModelTransport.layer.pipe(Layer.provide(Layer.succeed(Socket.WebSocketConstructor,(target,options)=>{
    assert.ok(target.startsWith(`ws://127.0.0.1:${server.port}/`));
    const socket=new WebSocket(target,options);clients.add(socket);return socket;
   })));
+  // 2.6: the transport returns the request's socket context; the idle limit travels in the prepared options.
   const transportLayer=Layer.effect(SessionModelTransport.Service,Effect.gen(function*(){
    const inner=yield* SessionModelTransport.Service;
-   return {...inner,bind:(id,interceptor,idleTimeout)=>{
-    bindings.push({idleTimeout:idleTimeout??null});return inner.bind(id,interceptor,idleTimeout);
+   return {...inner,context:interceptor=>{
+    bindings.push({intercepted:interceptor!==undefined});return inner.context(interceptor);
    }};
   })).pipe(Layer.provide(rawTransport));
   const sessionID=`ses_websocket_${scenario.replaceAll('-','_')}`;
   const requestLayer=SessionModelRequest.layer.pipe(Layer.provide(Layer.mergeAll(
-   transportLayer,
+   transportLayer,App.layer({name:'devryan-fixture'}),
    Layer.succeed(PluginHooks.Service,{has:()=>Effect.succeed(false),trigger:(_domain,name,event)=>Effect.sync(()=>{
     if(name==='experimental.ws.receive')received++;
     return event;
    })})
   )));
   const program=Effect.scoped(Effect.gen(function*(){
-   const transport=yield* SessionModelTransport.Service,prepare=yield* SessionModelRequest.Service,llm=yield* LLMClient.Service;
+   const transport=yield* SessionModelTransport.Service,prepare=yield* SessionModelRequest.Service,llm=yield* AI.Service;
    const prepared=yield* prepare.primary({session:{id:sessionID,projectID:'global',location:{directory:'/fixture'}},agent:'build',model,system:[],messages:[],webSocket:'session'});
    assert.ok(prepared.options.webSocket,'The real SessionModelRequest must select its session WebSocket');
-   assert.equal(bindings[0].idleTimeout,model.chunkTimeout??null);
-   bindings[0].modelHttpChunkTimeout=model.model.options?.timeout?.chunk;
-   const fiber=yield* llm.stream(prepared.request,prepared.options).pipe(Stream.runCollect,Effect.forkScoped);
+   assert.deepEqual(bindings,[{intercepted:true}]);
+   assert.equal(prepared.options.webSocket.session,sessionID);
+   bindings[0]={idleTimeout:prepared.options.webSocket.idleTimeout,modelHttpChunkTimeout:model.model.options?.http?.timeout?.chunk};
+   const fiber=yield* llm.stream(prepared.request,prepared.options).pipe(Stream.provideContext(prepared.context),Stream.runCollect,Effect.forkScoped);
    yield* Effect.promise(()=>waitFor(()=>requests.length>firstRequest));
    if(scenario==='connect'){
     yield* TestClock.adjust(14999);assert.equal(fiber.pollUnsafe(),undefined);assert.equal(requests.length-firstRequest,1);

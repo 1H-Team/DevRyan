@@ -22,7 +22,7 @@ test('pinned Slim native setup preserves two location catalogs across tool reloa
     const source = `
       import { Effect, Layer, Logger } from 'effect';
       import { Global } from '@opencode/util/global';
-      import { Tool } from '@opencode/core/tool';
+      import { Tool } from '@opencode/core/tool'; import {PermissionPolicy} from '@opencode/core/permission/policy';
       import { Plugin } from '@opencode/core/plugin';
       import { Command } from '@opencode/core/command';
       const { OpenCode } = await import(${JSON.stringify(sdk)});
@@ -84,7 +84,7 @@ test('pinned Slim native setup preserves two location catalogs across tool reloa
           for(let index=0;index<2;index++){
             if(index) yield* tools.reload();
             const catalog=yield* tools.list();lists.push(catalog.map(tool=>tool.id));
-            const view=yield* tools.snapshot([{action:'*',resource:'*',effect:'allow'}]);
+            const view=yield* tools.snapshot(PermissionPolicy.fromRules([{action:'*',resource:'*',effect:'allow'}]));
             yield* view.execute({sessionID:'ses_fixture',messageID:'msg_fixture',agent:'builder',call:{type:'tool-call',id:'call_'+index,name:'ast_grep_search',input:{pattern:'x',lang:'javascript'}}});
           }
           rows.push({directory,agents:agents.data.map(agent=>({id:agent.id,model:agent.model,system:agent.system})),lists,calls});

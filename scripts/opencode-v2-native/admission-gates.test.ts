@@ -1,6 +1,7 @@
 import type {ReviewedSkill} from '../../packages/web/server/lib/opencode/runtime-host/reviewed-skills.js';
 import { afterAll, expect, test } from 'bun:test';
-import { Cause, Effect, Layer, Schema } from 'effect';
+import { Cause, Context, Effect, Layer, Schema } from 'effect';
+import { PermissionPolicy } from '@opencode/core/permission/policy';
 import { Tool } from '@opencode/core/tool';
 import { Model } from '@opencode/core/model';
 import { Image } from '@opencode/core/image';
@@ -17,10 +18,11 @@ import { Global } from '@opencode/util/global';
 import path from 'node:path';
 import os from 'node:os';
 import fs from 'node:fs/promises';
+import { mkdtempSync, realpathSync } from 'node:fs';
 import { createSessionMutationRuntime } from '../../packages/harness-runtime/lib/session-mutations.js';
 import type { SessionMutationRuntime } from '../../packages/harness-runtime/lib/session-mutations.js';
 import { createRemoteNativeAdmissionBridge } from '../../packages/web/server/lib/opencode/runtime-host/native-admission-bridge.js';
-import { createAdmissionGates, createChildThroughSession, observeDeferredNativeWake, observeOwnedShellNotification, observeOwnedPrimaryInput } from '../../packages/web/server/lib/opencode/runtime-host/admission-gates.js';
+import { createAdmissionGates, createChildThroughSession, observeDeferredNativeWake, observeOwnedShellNotification, observeOwnedPrimaryInput, runnerDrainTransfer, createRunnerDrainAdmissions } from '../../packages/web/server/lib/opencode/runtime-host/admission-gates.js';
 import { SessionExecution } from '@opencode/core/session/execution';
 import { SessionInbox } from '@opencode/core/session/inbox';
 import { SessionStore } from '@opencode/core/session/store';
@@ -33,6 +35,9 @@ import { createNativePlanDenialOwner } from '../../packages/web/server/lib/openc
 const scratchRoots: string[] = [];
 afterAll(() => Promise.all(scratchRoots.map(root => fs.rm(root, { recursive: true, force: true }))));
 const scratch = async (name: string) => { const root = await fs.realpath(await fs.mkdtemp(path.join(os.tmpdir(), `devryan-${name}-`))); scratchRoots.push(root); return root; };
+// 2.6's Tool and Job graphs reach Global; its default creates OpenCode's directories under the real HOME.
+const isolatedGlobal = () => { const root = realpathSync(mkdtempSync(path.join(os.tmpdir(), 'devryan-gates-global-'))); scratchRoots.push(root);
+  return Global.node.replace(Global.layerWith({ home: root, data: root, cache: root, config: root, state: root, tmp: root, bin: root, log: root, repos: root })); };
 
 const origin = { kind: 'plugin', id: 'fixture.reviewed', manifestDigest: 'a'.repeat(64), capabilities: ['read'] } as const;
 const invocation: Parameters<Tool.Snapshot['execute']>[0] = { sessionID: Schema.decodeUnknownSync(SessionSchema.ID)('ses_fixture'),
@@ -133,6 +138,41 @@ test('deferred wake uses current native inbox/activity and never resurrects cons
   pending = [];
   expect(await observe()).toBe('idle');
 });
+// 2.6's runner.drain says where it picks up (`at`; 2.2.6: `force`). A swapped mapping makes the
+// owned primary/shell reconciliation wait 30 s for an admission that never fires.
+test('runner.drain hands an unforced fresh drain to the wake admission and a forced or continued one to the resume admission', () => {
+  const sessionID = 'ses_fixture';
+  expect(runnerDrainTransfer({ sessionID, at: { _tag: 'Fresh', forced: false }, promotable: true })).toBe('wake');
+  expect(runnerDrainTransfer({ sessionID, promotable: true })).toBe('wake');
+  expect(runnerDrainTransfer({ sessionID, at: { _tag: 'Fresh', forced: true }, promotable: true })).toBe('resume');
+  expect(runnerDrainTransfer({ sessionID, at: { _tag: 'Continue', step: 1 }, promotable: false })).toBe('resume');
+  // `forced` unset (2.2.6: `force` unset) and a between-turns position transfer nothing.
+  for (const at of [{ _tag: 'Fresh' }, { _tag: 'BetweenTurns' }]) expect(runnerDrainTransfer({ sessionID, at })).toBeUndefined();
+  expect(runnerDrainTransfer(undefined)).toBeUndefined();
+});
+// The gate's drain call site asks this owner for the request's admission. A wake registered by the
+// deferred-wake or queued-primary path is handed only to an unforced fresh drain of its session; a
+// resume registered by the shell or promoted-primary path only to a forced or continued drain.
+test('runner.drain call site hands each registered admission only to its own drain kind and session', () => {
+  const sessionID = 'ses_fixture', drain = (at?: unknown, session = sessionID) =>
+    ({ operation: 'runner.drain', sessionID: session, input: { sessionID: session, ...(at ? { at } : {}) } });
+  const admissions = createRunnerDrainAdmissions<string>();
+  admissions.of('wake').set(sessionID, 'wake-admission');
+  expect(admissions.forRequest(drain({ _tag: 'Fresh', forced: false }))).toBe('wake-admission');
+  expect(admissions.forRequest(drain())).toBe('wake-admission');
+  expect(admissions.forRequest(drain({ _tag: 'Fresh', forced: true }))).toBeUndefined();
+  expect(admissions.forRequest(drain({ _tag: 'Continue', step: 1 }))).toBeUndefined();
+  admissions.of('wake').delete(sessionID);
+  admissions.of('resume').set(sessionID, 'resume-admission');
+  expect(admissions.forRequest(drain({ _tag: 'Fresh', forced: true }))).toBe('resume-admission');
+  expect(admissions.forRequest(drain({ _tag: 'Continue', step: 1 }))).toBe('resume-admission');
+  expect(admissions.forRequest(drain({ _tag: 'Fresh', forced: false }))).toBeUndefined();
+  expect(admissions.forRequest(drain())).toBeUndefined();
+  // Another session, another operation and a between-turns drain take nothing.
+  expect(admissions.forRequest(drain({ _tag: 'Continue', step: 1 }, 'ses_other'))).toBeUndefined();
+  expect(admissions.forRequest({ operation: 'execution.resume', sessionID, input: { sessionID, at: { _tag: 'Continue', step: 1 } } })).toBeUndefined();
+  expect(admissions.forRequest(drain({ _tag: 'BetweenTurns' }))).toBeUndefined();
+});
 function fixture(overrides: Partial<Pick<NativeAdmissionBridge, 'authorize' | 'release'>> = {}, skills:readonly ReviewedSkill[]=[]) {
   const requests: OperationRequest[] = [], dispatched: unknown[] = [];
   let unguarded = 0;
@@ -149,6 +189,7 @@ function fixture(overrides: Partial<Pick<NativeAdmissionBridge, 'authorize' | 'r
   const competing = Tool.Service.of({ list: () => Effect.succeed([]), reload: () => Effect.void,
     transform: () => Effect.succeed({ dispose: Effect.void }),
     snapshot: () => Effect.succeed({ definitions: [], execute: () => Effect.sync(() => { unguarded++; return { content: [] }; }) }),
+    codeModeTools: () => Effect.die(new Error('unexpected Code Mode tools')), discard: () => Effect.void,
     check: () => Effect.die(new Error('unexpected Code Mode check')) });
   const models: Model.Interface = { get: () => Effect.succeed(undefined), all: () => Effect.succeed([]),
     available: () => Effect.succeed([]), default: () => Effect.succeed(undefined), small: () => Effect.succeed(undefined),
@@ -156,7 +197,7 @@ function fixture(overrides: Partial<Pick<NativeAdmissionBridge, 'authorize' | 'r
   const location = Schema.decodeUnknownSync(Location.Info)({ directory: '/fixture/project',
     project: { id: 'global', directory: '/fixture/project', canonical: '/fixture/project' } });
   const layer = LayerNode.compile(LayerNode.group([Tool.node, PluginHooks.node]), {
-    replacements: [Tool.node.replace(Layer.succeed(Tool.Service, competing)), Image.node.replace(Layer.succeed(Image.Service, image)),
+    replacements: [isolatedGlobal(), Tool.node.replace(Layer.succeed(Tool.Service, competing)), Image.node.replace(Layer.succeed(Image.Service, image)),
       Model.node.replace(Layer.succeed(Model.Service, models)), Location.node.replace(Layer.succeed(Location.Service, location)), ...gates.overrides],
   });
   return { gates, layer, bridge, requests, dispatched, location, unguarded: () => unguarded };
@@ -167,6 +208,8 @@ test('committed native inbox verification releases its lock before synchronous r
   const permit = { token: 'b'.repeat(64), sessionID: invocation.sessionID, revision: 7 };
   const phases: string[] = [];
   let refused = false;
+  // 2.6 keeps the per-session lock on the SessionInbox service instance.
+  let lock: Context.Service.Shape<typeof SessionInbox.Service> | undefined;
   Object.assign(f.bridge, { verifyAccepted: async (actual: typeof permit, value: unknown) => {
     expect(actual).toBe(permit);
     expect(value).toBeObject();
@@ -176,7 +219,8 @@ test('committed native inbox verification releases its lock before synchronous r
       // This runs in a separate fiber, just as the owned Node callback returns
       // through the controller's private bridge. The real pinned mutex must be
       // available before any continuation can acquire it.
-      await Effect.runPromise(SessionInbox.serialized(invocation.sessionID,
+      if (!lock) throw new Error('Inbox not acquired');
+      await Effect.runPromise(lock.serialized(invocation.sessionID,
         Effect.sync(() => { phases.push('reconciled'); })).pipe(Effect.timeout('1 second')));
       if (refused) throw new HostRefusal('native_permit_invalid', 403, 'inbox.verify', invocation.sessionID);
     }
@@ -187,7 +231,7 @@ test('committed native inbox verification releases its lock before synchronous r
       bin: home, log: home, repos: home })), ...f.gates.overrides,
   ] });
   await Effect.runPromise(Effect.scoped(Effect.gen(function* () {
-    const inbox = yield* SessionInbox.Service;
+    const inbox = yield* SessionInbox.Service; lock = inbox;
     const request = { id: SessionMessage.ID.make('msg_committed_lock'), sessionID: invocation.sessionID,
       item: { type: 'synthetic' as const, delivery: 'steer' as const, payload: { text: 'owned completion' } } };
     const accepted = yield* inbox.admit(request).pipe(Effect.provideService(OperationPermitRef, permit));
@@ -209,7 +253,7 @@ test('missing Job cancellation remains a native no-op, while actual and later jo
   const kv: KV.Interface = { get: () => Effect.succeed(undefined),
     set: () => Effect.sync(() => { writes++; }), remove: () => Effect.sync(() => { writes++; }),
     scan: () => Effect.succeed({ entries: [] }) };
-  const layer = LayerNode.compile(Job.node, { replacements: [KV.node.replace(Layer.succeed(KV.Service, kv)), ...f.gates.overrides] });
+  const layer = LayerNode.compile(Job.node, { replacements: [isolatedGlobal(), KV.node.replace(Layer.succeed(KV.Service, kv)), ...f.gates.overrides] });
   await Effect.runPromise(Effect.scoped(Effect.gen(function* () {
     const jobs = yield* Job.Service;
     expect(yield* jobs.cancel(invocation.sessionID)).toBeUndefined();
@@ -254,7 +298,7 @@ test('permission-filtered registered Plan writers reach the original negative ad
     await Effect.runPromise(Effect.scoped(Effect.gen(function* () {
       const tools = yield* Tool.Service;
       const registered = yield* provideRegistrationOrigin(origin, registration(tools, 'write'));
-      const snapshot = yield* tools.snapshot([{ action: '*', resource: '*', effect: 'deny' }]);
+      const snapshot = yield* tools.snapshot(PermissionPolicy.fromRules([{ action: '*', resource: '*', effect: 'deny' }]));
       expect(snapshot.definitions).toEqual([]);
       const denied = yield* Effect.exit(snapshot.execute(request));
       expect(denied._tag).toBe('Failure'); expect(f.dispatched).toEqual([]);

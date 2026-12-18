@@ -82,8 +82,20 @@ const C3_RULES = [
   [DENY, /^GET \/api\/experimental\/usage\/limits$/],
   [DENY, /^GET \/api\/experimental\/voice\/models$/],
   [DENY, /^POST \/api\/experimental\/voice\/session$/],
-  // deny: durable session schedules
-  [DENY, /^\w+ \/api\/experimental\/schedule(\/|$)/],
+  // deny: durable automations (2.2's schedules)
+  [DENY, /^\w+ \/api\/experimental\/automation(\/|$)/],
+  // deny: blobs, media generation, machines, tunnels, push, spaces, secrets, MCP apps
+  [DENY, /^\w+ \/api\/experimental\/blob(\/|$)/],
+  [DENY, /^\w+ \/api\/experimental\/generate\/(speech|transcription|video)(\/|$)/],
+  [DENY, /^\w+ \/api\/experimental\/(machine|push|space)(\/|$)/],
+  [DENY, /^GET \/api\/experimental\/browser\/tunnel$/],
+  [DENY, /^\w+ \/api\/experimental\/secret$/],
+  [DENY, /^POST \/api\/experimental\/mcp\/\{server\}\/app\//],
+  [DENY, /^GET \/api\/experimental\/flag$/],
+  [DENY, /^POST \/api\/experimental\/location\/scratch$/],
+  [DENY, /^GET \/api\/experimental\/session\/\{sessionID\}\/(asset|context\/(raw|usage))$/],
+  [DENY, /^GET \/api\/experimental\/skill\/\{skillID\}\/file\//],
+  [DENY, /^POST \/api\/experimental\/job\/\{id\}\/cancel$/],
   // deny: external artifact publishing
   [DENY, /^\w+ \/api\/experimental\/artifacts(\/|$)/],
   // deny: cross-session background job listing
@@ -115,6 +127,11 @@ const PARAM_VALUES = {
   requestID: 'per_test1',
   ptyID: 'pty_test1',
   scheduleID: 'sch_test1',
+  automationID: 'aut_test1',
+  blobID: 'blob_0123456789abABCDEFGHIJKLMN',
+  deviceID: 'dev_test1',
+  skillID: 'skl_test1',
+  name: 'machine-test',
   artifactID: 'art_test1',
   key: 'entry.key',
   hash: 'a'.repeat(64),
@@ -123,6 +140,7 @@ const PARAM_VALUES = {
 const concreteParam = (parameter) => {
   if (PARAM_VALUES[parameter.name]) return PARAM_VALUES[parameter.name];
   if (parameter.name === 'id' && parameter.pattern === '^sh_') return 'sh_test1';
+  if (parameter.name === 'id' && parameter.pattern?.startsWith('^video_')) return 'video_0123456789abABCDEFGHIJKLMN';
   return `${parameter.name}-1`;
 };
 
@@ -140,13 +158,13 @@ const BODY_FOR = {
 };
 
 describe('route table coverage', () => {
-  it('knows the 170 OpenAPI operations of 2.2.6 plus GET /openapi.json', () => {
-    expect(OPENCODE_V2_ROUTES_VERSION).toBe('2.2.6');
-    expect(OPENCODE_V2_ROUTES).toHaveLength(170);
+  it('knows the 217 OpenAPI operations of 2.6.1 plus GET /openapi.json', () => {
+    expect(OPENCODE_V2_ROUTES_VERSION).toBe('2.6.1');
+    expect(OPENCODE_V2_ROUTES).toHaveLength(217);
     expect(OPENCODE_V2_EXTRA_ROUTES.map(keyOf)).toEqual(['GET /openapi.json']);
     const known = listOpenCodeV2KnownRoutes().map(keyOf);
-    expect(known).toHaveLength(171);
-    expect(new Set(known).size).toBe(171);
+    expect(known).toHaveLength(218);
+    expect(new Set(known).size).toBe(218);
   });
 
   it('classifies every known route explicitly with a valid class and nothing else', () => {
@@ -506,7 +524,7 @@ describe('location binding', () => {
 
 describe('diffLiveSpec', () => {
   it('reports no drift for the vendored document, as an object or as text', () => {
-    expect(diffLiveSpec(vendoredDoc())).toMatchObject({ ok: true, version: '2.2.6', error: null, added: [], removed: [], changed: [] });
+    expect(diffLiveSpec(vendoredDoc())).toMatchObject({ ok: true, version: '2.6.1', error: null, added: [], removed: [], changed: [] });
     expect(diffLiveSpec(VENDORED_TEXT).ok).toBe(true);
   });
 

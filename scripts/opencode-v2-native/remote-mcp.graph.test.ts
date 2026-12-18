@@ -22,7 +22,7 @@ test('actual SDK remote MCP services bind two locations, OAuth refresh and reloa
       import { once } from 'node:events';
       import { Effect, Layer, Logger, Schema, Cause, Stream, Context } from 'effect';
       import { Global } from '@opencode/util/global';
-      import { Tool } from '@opencode/core/tool';
+      import { Tool } from '@opencode/core/tool'; import {PermissionPolicy} from '@opencode/core/permission/policy';
       import { Bus } from '@opencode/core/bus';
       import { SessionEvent } from '@opencode/schema/session-event';
       import { SessionStore } from '@opencode/core/session/store';
@@ -201,7 +201,7 @@ test('actual SDK remote MCP services bind two locations, OAuth refresh and reloa
               assert.deepEqual((yield* mcp.servers()).map(row=>row.name),beforeNames);
               assert.equal((yield* tools.list()).filter(tool=>tool.id==='plain_lookup').length,1);
               duplicateConfig=false;
-              const view=yield* tools.snapshot([{action:'*',resource:'*',effect:'allow'}]);
+              const view=yield* tools.snapshot(PermissionPolicy.fromRules([{action:'*',resource:'*',effect:'allow'}]));
               const index=captures.length,userMessageID='msg_user'+index,assistantMessageID='msg_assistant'+index,callID='call_'+index;
               const model={providerID:'openai',id:'fixture',variant:'xhigh'};
               const runner=yield* Effect.promise(()=>bridge.authorize({operation:'runner.drain',sessionID:session.id}));
@@ -246,7 +246,7 @@ test('actual SDK remote MCP services bind two locations, OAuth refresh and reloa
           changeDuringRemoval=false;
           yield* owned.removeCredentialOwned(first.original,first.location,first.credentials,before[0].id);
           assert.equal(yield* originalCredentials.get(before[0].id),undefined);assert.equal(removalGrants,2);
-          yield* LocationServiceMap.reload().pipe(Effect.provideService(LocationServiceMap.Service,map));
+          yield* map.reload; // 2.6: the map service's own effect (2.2.6: a module function)
           for(const old of captures){
             yield* api.agent.list({location:{directory:old.directory}});
             yield* at(old.directory,Effect.gen(function*(){const plugin=yield* Plugin.Service;yield* plugin.awaitActivation;const mcpt=yield* McpTool.Service;yield* mcpt.flush;closingServices.push(yield* Mcp.Service);reopened.push({directory:old.directory,integration:yield* Integration.Service});}));

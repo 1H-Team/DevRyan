@@ -20,14 +20,46 @@ export const rewriteEnvironmentInstructions = (sources: Instructions.List): Inst
 const environmentInstructions = InstructionBuiltIns.node.replace(InstructionBuiltIns.node.mapLayer(layer => Layer.effect(InstructionBuiltIns.Service,
   Effect.gen(function* () {
     const inner = yield* InstructionBuiltIns.Service;
-    return InstructionBuiltIns.Service.of({ load: () => inner.load().pipe(Effect.map(rewriteEnvironmentInstructions)) });
+    return InstructionBuiltIns.Service.of({ load: input => inner.load(input).pipe(Effect.map(rewriteEnvironmentInstructions)) });
   })).pipe(Layer.provide(layer))));
 
-// An integration connection (2.2.6: the OpenCode Console) may contribute a remote
-// config document. Without this hook core treats every document as accepted and
-// injects the Console library's instructions and downloads its skills, which are
-// not reviewed. Keeping the hook and never storing the document leaves both off.
-const refuseIntegrationDocument: NonNullable<Config.Interface['integration']> = () => Effect.void;
+// An integration connection (the OpenCode Console) may contribute a remote config
+// document. Core applies whatever this hook accepts: the Console library's
+// instructions, skills, watches and artifacts, none of them reviewed. 2.6 asks
+// for a decision; `Cleared` stores nothing and leaves all of them off.
+const refuseIntegrationDocument: NonNullable<Config.Interface['integration']> = () => Effect.succeed({ _tag: 'Cleared' } as const);
+
+// 2.6 core plugins that are on by default and change what DevRyan offers today.
+// Removed through core's own opt-out (a `-<id>` plugin operation); everything
+// else stays as configured. See docs/OPENCODE_UPGRADES.md (2.6 defaults).
+export const MANAGED_PLUGIN_REMOVALS: readonly string[] = Object.freeze([
+  'opencode.tool.cross-session', // sessions creating and prompting other sessions
+  'opencode.tool.session-interrupt', // interrupting any session by ID
+  'opencode.mcp.skill', // MCP servers' skills offered as skills
+  'opencode.tools.mcp-events', // MCP event subscriptions as tools
+  'opencode.tool.automation', // unattended automations without a time limit
+  'opencode.tool.classify',
+  'opencode.fork-notice', // a synthetic notice written into forked sessions
+  'opencode.provider.claude-context-caps', // Claude context capped at 432k
+]);
+const managedPluginSource = makeLocationNode({ service: ConfigPluginSource.Service, deps: [],
+  layer: Layer.succeed(ConfigPluginSource.Service, ConfigPluginSource.Service.of({
+    operations: () => Effect.succeed(MANAGED_PLUGIN_REMOVALS.map(target => ({ type: 'remove' as const, target }))),
+    changes: () => Stream.never,
+  })) });
+// 2.2.6's subagent behaviour: one level of nesting, and `general` starts no subagents.
+const SUBAGENT_DEPTH = 1;
+const GENERAL_SUBAGENT_DENY = { action: 'subagent', resource: '*', effect: 'deny' } as const;
+export function managedConfigurationInfo(info: ConfigSchema.Info): ConfigSchema.Info {
+  const general = info.agents?.general;
+  return new ConfigSchema.Info({ ...info,
+    experimental: { ...info.experimental, subagent_depth: SUBAGENT_DEPTH },
+    agents: { ...info.agents, general: { ...general, permissions: [...general?.permissions ?? [], GENERAL_SUBAGENT_DENY] } },
+    // 2.6 turns background compaction on by default (2.2.6: off). Off unless the configuration turns it on
+    // (the translated snapshot writes `DEVRYAN_BACKGROUND_COMPACTION=1` as true), on every configuration path.
+    compaction: { ...info.compaction, background: info.compaction?.background === true },
+  });
+}
 
 /** Configuration is an explicit document, never a search of HOME or ancestors. */
 export function configurationOverrides(input: unknown): LayerNode.Replacements {
@@ -41,9 +73,9 @@ export function configurationOverrides(input: unknown): LayerNode.Replacements {
   if (Object.keys(info.mcp?.servers ?? {}).length) throw new Error('Native MCP requires an owned host adapter');
   if (info.snapshots === true) throw new Error('DevRyan owns file snapshots');
   if (info.warming !== undefined && info.warming !== false) throw new Error('Native warming is not qualified');
-  const document = new ConfigSchema.Document({ type: 'document', info: new ConfigSchema.Info({
+  const document = new ConfigSchema.Document({ type: 'document', info: managedConfigurationInfo(new ConfigSchema.Info({
     ...info, snapshots: false, warming: false, update: 'disable', share: 'disabled', plugins: [],
-  }) });
+  })) });
   const service: Config.Interface = {
     entries: () => Effect.succeed([document]),
     compatibility: () => Effect.succeed({ claude: [], agents: [] }),
@@ -52,7 +84,7 @@ export function configurationOverrides(input: unknown): LayerNode.Replacements {
   };
   return [
     Config.node.replace(Layer.succeed(Config.Service, service)),
-    ConfigPluginSource.node.replace(ConfigPluginSource.empty),
+    ConfigPluginSource.node.replace(managedPluginSource),
     InstructionDiscovery.node.replace(InstructionDiscovery.configured({ project: false, global: false })),
     environmentInstructions,
   ];
@@ -72,13 +104,13 @@ export function configurationOverridesForSnapshot(snapshot: NativeConfigurationS
     const location = yield* Location.Service;
     const selected = locations.find(value => value.directory === location.directory);
     if (!selected) return yield* Effect.die(new Error('native_configuration_location_unreviewed'));
-    const document = new ConfigSchema.Document({ type: 'document', info: selected.configuration });
+    const document = new ConfigSchema.Document({ type: 'document', info: managedConfigurationInfo(selected.configuration) });
     const configuration: Config.Interface = { entries: () => Effect.succeed([document]),
       compatibility: () => Effect.succeed({ claude: [], agents: [] }), changes: () => Stream.empty,
       integration: refuseIntegrationDocument };
     return configuration;
   }));
   const provider = makeLocationNode({ service: Config.Service, layer: service, deps: [Location.node] });
-  return [Config.node.replace(provider), ConfigPluginSource.node.replace(ConfigPluginSource.empty),
+  return [Config.node.replace(provider), ConfigPluginSource.node.replace(managedPluginSource),
     InstructionDiscovery.node.replace(InstructionDiscovery.configured({ project: false, global: false })), environmentInstructions];
 }

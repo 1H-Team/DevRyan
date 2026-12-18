@@ -1,5 +1,5 @@
 import { expect, test } from 'bun:test';
-import { ai, Auth, CacheHint, Message, SystemPart } from '@opencode/ai/effect';
+import { ai, CacheHint, Message, SystemPart } from '@opencode/ai/effect';
 import * as Anthropic from '@opencode/ai/providers/anthropic';
 import * as OpenAI from '@opencode/ai/providers/openai';
 import { compileRequest } from '@opencode/ai/testing';
@@ -84,12 +84,8 @@ const history = () => [
   Message.assistant('Reading the parser first.'),
   Message.user('Continue with the fix.'),
 ];
-const anthropic = Anthropic.configure({ auth: Auth.none }).model(
-  'claude-fixture',
-);
-const openai = OpenAI.configure({ auth: Auth.none }).responses(
-  'gpt-5-fixture',
-);
+const anthropic = Anthropic.model('claude-fixture', { apiKey: false });
+const openai = OpenAI.model('gpt-5-fixture', { apiKey: false });
 
 async function requestPair(
   preserveSystemCache: boolean,
@@ -192,18 +188,27 @@ test('a compaction request keeps the normal request system and tools bytes and p
 
   const openaiNormal = await wire(openai, normal);
   const openaiCompaction = await wire(openai, compaction, summary);
-  for (const [normalBody, compactionBody, systemKey, messagesKey] of [
-    [anthropicNormal, anthropicCompaction, 'system', 'messages'],
-    [openaiNormal, openaiCompaction, 'instructions', 'input'],
+  // OpenAI Responses (2.6) sends the system as the leading `developer` input item, not `instructions`.
+  const openaiSystem = (body: Record<string, unknown>) => {
+    const input = Array.isArray(body.input) ? body.input : [];
+    const first: unknown = input[0];
+    expect(first).toMatchObject({ type: 'message', role: 'developer' });
+    return first;
+  };
+  expect(openaiNormal.instructions).toBeUndefined();
+  // The whole normal input (system, then history) is the compaction request's byte-identical prefix.
+  const normalInput = Array.isArray(openaiNormal.input) ? openaiNormal.input : [];
+  const compactionInput = Array.isArray(openaiCompaction.input) ? openaiCompaction.input : [];
+  expect(JSON.stringify(compactionInput.slice(0, normalInput.length))).toBe(JSON.stringify(normalInput));
+  for (const [normalBody, compactionBody, systemOf, messagesKey] of [
+    [anthropicNormal, anthropicCompaction, (body: Record<string, unknown>) => body.system, 'messages'],
+    [openaiNormal, openaiCompaction, openaiSystem, 'input'],
   ] as const) {
-    for (const key of ['tools', systemKey]) {
-      expect(JSON.stringify(compactionBody[key])).toBe(
-        JSON.stringify(normalBody[key]),
-      );
-    }
-    expect(JSON.stringify(compactionBody[systemKey])).not.toContain(
-      'devryan-compaction-anchor',
-    );
+    expect(JSON.stringify(compactionBody.tools)).toBe(JSON.stringify(normalBody.tools));
+    const system = JSON.stringify(systemOf(compactionBody));
+    expect(system).toContain('You are the builder agent.');
+    expect(system).toBe(JSON.stringify(systemOf(normalBody)));
+    expect(system).not.toContain('devryan-compaction-anchor');
     const sent = JSON.stringify(compactionBody[messagesKey]);
     expect(sent.indexOf('devryan-compaction-anchor')).toBeGreaterThan(
       sent.lastIndexOf('Continue with the fix.'),

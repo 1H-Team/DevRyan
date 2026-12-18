@@ -119,7 +119,7 @@ test('actual native permission reads translate persisted skill aliases only insi
           const finalSaved=yield* saved.list({projectID:capture.location.project.id});
           old.push({...capture,sessionID:denied.id,allowedID:allowed.id,rememberedID:remembered.id,before:finalSaved,rules,allowRules});
         }
-        yield* LocationServiceMap.reload().pipe(Effect.provideService(LocationServiceMap.Service,map));
+        yield* map.reload; // 2.6: the map service's own effect (2.2.6: a module function)
         for(let i=0;i<old.length;i++){
           const previous=old[i],directory=directories[i],id=skills[i][0].id;
           const stale=yield* Effect.exit(previous.permission.ask({sessionID:previous.sessionID,action:'skill',resources:[id]}));
