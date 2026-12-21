@@ -392,6 +392,20 @@ test('persistent bounded provider reports preserve a concurrent sibling and subs
   } finally { await context.cleanup(); }
 }, 10_000);
 
+test('persistent worker that stopped reading after overflow gets no new prompt while a sibling runs', async () => {
+  const context = await setup('persistent', 8_000);
+  try {
+    await send(context.runtime, context.directory, 'cancel', 'ses_held');
+    await readAssistant(context.runtime, row => row.parts.some(part => part.text === exact), 'ses_held');
+    await send(context.runtime, context.directory, 'overflow');
+    expect((await readAssistant(context.runtime)).info.finish).toBe('error');
+    await send(context.runtime, context.directory, 'running-tool', 'ses_next');
+    expect((await readAssistant(context.runtime, row => row.info.finish, 'ses_next')).info.finish).toBe('stop');
+    const held = (await context.runtime.getSessionMessages('ses_held')).find(row => row.info.role === 'assistant');
+    expect(held.info.finish).toBeUndefined();
+  } finally { await context.cleanup(); }
+}, 10_000);
+
 const waitForPresentation = async (predicate) => {
   for (let attempt = 0; attempt < 600; attempt++) {
     if (predicate()) return;

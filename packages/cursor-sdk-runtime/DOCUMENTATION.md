@@ -6,6 +6,13 @@ use the same transcript mapping. `node-worker.mjs` runs one isolated request;
 A replacement persistent worker may start before the old one's `close` event;
 each worker settles only its own readiness and the requests sent to it, and a
 cancel goes only to the worker that has the request, never to a new one.
+A worker whose output failed, or that stops reading commands, writes
+`{"type":"closing"}` past its failed writer. The host then sends new requests to a
+new worker, never resends one already written, and keeps reading the old worker
+until its runs settle. A malformed protocol line fails every run of that worker
+and ends it. `dispose()` ends every worker still running, closing ones included,
+and a prompt or title still waiting for a worker then fails instead of falling
+back to the one-shot worker.
 The public runtime declarations live in `index.d.ts`. New plan prompts publish
 `metadata.devryanPlanMode`; transcript readers also accept the legacy
 `openchamberPlanMode` flag.

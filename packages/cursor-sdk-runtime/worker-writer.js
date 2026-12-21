@@ -2,9 +2,9 @@ const failed = code => Object.assign(new Error(`Cursor worker output failed (${c
 
 /** Callback producers cannot await writes. Retain their bounded in-flight I/O
  * and original failure until the terminal producer explicitly drains it. */
-export function createCursorWorkerWriter(stdout) {
+export function createCursorWorkerWriter(stdout, { onFailure } = {}) {
   const pending = new Set(); let bytes = 0, failure;
-  const observe = error => { failure ??= error; };
+  const observe = error => { if (failure) return; failure = error; onFailure?.(); };
   stdout.on('error', observe);
   return {
     write(event) {

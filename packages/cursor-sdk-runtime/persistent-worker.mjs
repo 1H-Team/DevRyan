@@ -124,7 +124,21 @@ const stableJson = (value) => {
 
 const isMissingCursorAgentError = (error) => /Agent .* not found/i.test(error instanceof Error ? error.message : String(error || ''));
 
-const output = createCursorWorkerWriter(process.stdout);
+// The host must stop choosing this worker before it stops reading. The line
+// bypasses the failed writer; if stdout itself is gone, the host sees its end.
+let closingAnnounced = false;
+const announceClosing = () => {
+  if (closingAnnounced) return;
+  closingAnnounced = true;
+  process.stdout.write('{"type":"closing"}\n');
+};
+const output = createCursorWorkerWriter(process.stdout, {
+  onFailure: () => {
+    announceClosing();
+    // Otherwise the next run to settle closes the input.
+    if (activeRuns.size === 0) failOutput();
+  },
+});
 const writeEvent = event => output.write(event);
 
 const writeRequestEvent = (requestID, event) => {
@@ -469,7 +483,7 @@ const handlePrompt = async (command) => {
       agentCache.markInactive(activeAgentCacheKey);
     }
     activeRuns.delete(requestID);
-    if (output.failed) { process.exitCode = 1; lines.close(); process.stdin.destroy(); agentCache.clear(); }
+    if (output.failed) failOutput();
   }
 };
 
@@ -518,7 +532,7 @@ const handleWarm = async (command) => {
   }
 };
 
-const failOutput = () => { process.exitCode = 1; lines.close(); process.stdin.destroy(); agentCache.clear(); };
+const failOutput = () => { announceClosing(); process.exitCode = 1; lines.close(); process.stdin.destroy(); agentCache.clear(); };
 const lines = createInterface({ input: process.stdin, crlfDelay: Infinity });
 for await (const line of lines) {
   if (!trimString(line)) continue;
@@ -535,7 +549,7 @@ for await (const line of lines) {
   if (command?.type === 'prompt') {
     void handlePrompt(command).catch(failOutput);
   } else if (command?.type === 'prepare') {
-    void handlePrepare(command).catch(failOutput);
+    void handlePrepare(command).then(() => { if (output.failed) failOutput(); }, failOutput);
   } else if (command?.type === 'title') {
     void handleTitle(command).catch(failOutput);
   } else if (command?.type === 'cancel') {
