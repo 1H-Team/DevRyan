@@ -89,6 +89,17 @@ describe('gen-2 browser facade', () => {
       (config) => config.lsp, { key: { command: ['l'], env: { LEVEL: '1' }, initialization: { maxTokens: 8 } }, off: { disabled: true } }],
     ['formatter environment', { formatter: { token: { command: ['f'], environment: { LEVEL: '1', API_TOKEN: 'fake-secret' } } } },
       (config) => config.formatter, { token: { command: ['f'], environment: { LEVEL: '1' } } }],
+    ['names that hold a secret word', {
+      providers: { p: {
+        settings: { secretKey: 'fake-a', accessKey: 'fake-b', encryptionKey: 'fake-c', apiKeys: ['fake-d'], tokens: { a: 'fake-e' }, promptCacheKey: 'chat', thinking: { budgetTokens: 16 } },
+        headers: { 'Ocp-Apim-Subscription-Key': 'fake-f', 'X-Region': 'eu' },
+      } },
+      mcp: { servers: { s: { type: 'local', command: ['s'], environment: {
+        STRIPE_SECRET_KEY: 'fake-g', SUPABASE_SERVICE_ROLE_KEY: 'fake-h', SSH_PASSPHRASE: 'fake-i',
+        DATABASE_URL: 'postgres://user:fake-j@db.example.test/app', DB_HOST: 'localhost',
+      } } } },
+    }, (config) => [config.provider.p.options, config.mcp.s.environment],
+    [{ promptCacheKey: 'chat', thinking: { budgetTokens: 16 }, headers: { 'X-Region': 'eu' } }, { DB_HOST: 'localhost' }]],
   ])('serves the config without a secret in %s', async (_name, info, select, expected) => {
     const openCodeClient = createOpenCodeClient({
       getRuntime: () => ({ generation: 2, baseUrl: 'http://127.0.0.1:12345' }),

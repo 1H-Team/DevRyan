@@ -17,8 +17,8 @@
 //   config     Config.Entry[] (low -> high) deep-merged, then v1 key names.
 //   others     commands, skills, MCP status map, path, project, vcs.
 //
-// Credentials never pass through: credential-like keys (apiKey, tokens,
-// secrets, Authorization) are dropped from every settings/options/headers/
+// Credentials never pass through: keys named like a credential (apiKey, tokens,
+// secrets, Authorization) and URLs with a password are dropped from every settings/options/headers/
 // environment map, because v2 returns provider settings with raw keys and the
 // browser reads these views. Everything here is pure.
 // ---------------------------------------------------------------------------
@@ -37,10 +37,35 @@ const isFiniteNumber = (value) => typeof value === 'number' && Number.isFinite(v
 
 const listOf = (value) => (Array.isArray(value) ? value.filter(isRecord) : []);
 
-// Matches keys such as key, apiKey, api_key, x-api-key, token, accessToken,
-// secret, client_secret, password, passwd, authorization, proxy-authorization,
-// cookie, set-cookie, credentials, secretAccessKey and private_key.
-const SECRET_KEY_PATTERN = /^(?:key|.*api[-_]?key|.*token|.*secret|.*passw(?:or)?d|.*authorization|(?:set-)?cookie|credentials?|.*(?:secret[-_]?access|private)[-_]?key)$/i;
+// Names are matched on their words (`STRIPE_SECRET_KEY` -> "stripe secret
+// key"), because a list of whole names always misses the next one. A name with
+// a secret word is a credential unless it is one of the harmless phrases or
+// describes the credential instead of holding it (token_type, SSH_KEY_PATH).
+const SECRET_WORDS = /\b(?:keys?|tokens|\w*(?:token|(?:secret|passw(?:or)?d|passphrase|(?:api|access|private|secret)key)s?|authorization)|passcodes?|pwd|cookies?|credentials?|jwt|bearer|dsn|connection ?string)\b/;
+const HARMLESS_PHRASES = /\b(?:(?:cache|public|primary|foreign|sort|partition|idempotency) keys?|(?:key|token) ids?|(?:max|min|budget|input|output|reasoning|thinking|completion|prompt|context|cached?|total)(?: \w+)* tokens)\b/g;
+const DESCRIBES_SECRET = / (?:name|type|mode|method|file|path|dir|url|uri|endpoint|env|var|limit|budget|count|ttl|timeout|expiry)$/;
+const ACRONYM_KEY = /(?:api|access|private|secret)key$/i;
+const AUTH_STRING = /\bauth(?: header)?$/;
+// A URL with a password, or any user info in an http(s) URL.
+const URL_WITH_CREDENTIALS = /^(?:[a-z][\w+.-]*:\/\/[^\s/?#@]*:[^\s/?#@]+@|https?:\/\/[^\s/?#@]+@)/i;
+
+/** The lower-case words of a camelCase, snake_case, dashed or acronym name. */
+const wordsOf = (name) => name
+  .replace(/([a-z0-9])([A-Z])/g, '$1 $2')
+  .replace(/([A-Z])([A-Z][a-z])/g, '$1 $2')
+  .replace(/[^A-Za-z0-9]+/g, ' ')
+  .trim()
+  .toLowerCase();
+
+/** True when a settings/options/headers/environment entry holds a credential. */
+const isCredential = (name, value) => {
+  if (typeof value === 'boolean') return false;
+  if (typeof value === 'string' && URL_WITH_CREDENTIALS.test(value)) return true;
+  const words = wordsOf(name);
+  if (typeof value === 'string' && AUTH_STRING.test(words)) return true;
+  if (DESCRIBES_SECRET.test(words)) return false;
+  return ACRONYM_KEY.test(name) || SECRET_WORDS.test(words.replace(HARMLESS_PHRASES, ' '));
+};
 
 /** Redacts the records nested in a map entry; other values pass through. */
 const redactNested = (entry) => {
@@ -51,7 +76,7 @@ const redactNested = (entry) => {
 };
 
 /**
- * Drops credential-like keys from a settings/options/headers map, recursively
+ * Drops credentials (see isCredential) from a settings/options/headers map, recursively
  * for nested records and arrays. Returns the same reference when nothing is
  * dropped.
  * @param {unknown} value
@@ -63,7 +88,7 @@ export const redactCredentials = (value) => {
   /** @type {Record<string, unknown>} */
   const result = {};
   for (const [key, entry] of Object.entries(value)) {
-    if (SECRET_KEY_PATTERN.test(key)) {
+    if (isCredential(key, entry)) {
       changed = true;
       continue;
     }
