@@ -187,7 +187,7 @@ export const FORMS = Object.freeze([
   { id: 'json-plus-type', what: 'an application/*+json type', applies: (route) => route.reads.includes('body'), has: (obs) => /^application\/[^/]*\+json$/.test(contentType(obs)?.type ?? '') },
   { id: 'not-json-type', what: 'a body of a type no shared parser reads (text/plain)', applies: (route) => route.reads.includes('body'), has: (obs) => obs.body.length > 0 && contentType(obs) !== null && !isJsonType(contentType(obs).type) && contentType(obs).type !== 'application/x-www-form-urlencoded' },
   { id: 'no-content-type', what: 'a body with no Content-Type', applies: (route) => route.reads.includes('body'), has: (obs) => obs.body.length > 0 && contentType(obs) === null },
-  { id: 'urlencoded', what: 'an application/x-www-form-urlencoded body (the shared parser reads it, extended)', applies: (route) => route.reads.includes('body'), has: (obs) => contentType(obs)?.type === 'application/x-www-form-urlencoded' },
+  { id: 'urlencoded', what: 'an application/x-www-form-urlencoded body (no shared parser reads it: the body stays unread)', applies: (route) => route.reads.includes('body'), has: (obs) => contentType(obs)?.type === 'application/x-www-form-urlencoded' },
   { id: 'encoding-gzip', what: 'a gzip request body (the parser inflates it)', applies: (route) => route.reads.includes('body'), has: (obs) => encodingOf(obs) === 'gzip' },
   { id: 'encoding-deflate', what: 'a deflate request body (the parser inflates it)', applies: (route) => route.reads.includes('body'), has: (obs) => encodingOf(obs) === 'deflate' },
   { id: 'encoding-brotli', what: 'a brotli request body (the parser decompresses it)', applies: (route) => route.reads.includes('body'), has: (obs) => encodingOf(obs) === 'br' },

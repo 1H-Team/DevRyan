@@ -23,7 +23,7 @@
 //   - Express itself, as the server resolves it (the group's handlers are Express handlers); with
 //     `x-powered-by` off (that header is the edge's, never the group's).
 //   - The product's request decoding (registerCommonRequestMiddleware: the shared JSON parser with the
-//     path's limit and the URL-encoded parser). The protocol gives a candidate the raw body; turning it
+//     path's limit). The protocol gives a candidate the raw body; turning it
 //     into req.body as the group receives it is part of what any candidate must do.
 //   - The envelope (design §6): `principal` becomes req.principal and, with `assignment`, the
 //     request-context store (the product's runWithRequestPrincipal), around the group's handlers. The

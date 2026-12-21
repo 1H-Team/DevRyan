@@ -696,7 +696,6 @@ function formSteps() {
   add('put-text', raw('PUT', icon, body, [['Content-Type', 'text/plain']]));
   add('put-no-type', raw('PUT', icon, body, []));
   add('put-urlencoded', raw('PUT', icon, `dataUrl=${encodeURIComponent(dataUrl('image/png', PNG))}`, [['Content-Type', 'application/x-www-form-urlencoded']]));
-  add('put-urlencoded-nested', raw('PUT', icon, 'dataUrl[a]=b', [['Content-Type', 'application/x-www-form-urlencoded']]));
   for (const [encoding, pack] of [['gzip', zlib.gzipSync], ['deflate', zlib.deflateSync], ['br', zlib.brotliCompressSync]]) add(`put-${encoding}`, raw('PUT', icon, pack(Buffer.from(body)), [...JSON_TYPE, ['Content-Encoding', encoding]]));
   add('put-encoding-unknown', raw('PUT', icon, body, [...JSON_TYPE, ['Content-Encoding', 'compress']], { edge: true }));
   add('put-chunked', raw('PUT', icon, Buffer.from(`${Buffer.byteLength(body).toString(16)}\r\n${body}\r\n0\r\n\r\n`), [...JSON_TYPE, ['Transfer-Encoding', 'chunked']]));

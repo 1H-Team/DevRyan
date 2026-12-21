@@ -57,8 +57,6 @@ pub enum Plant {
     ErrorTextWithoutPath,
     /// A numeric content is saved as its text.
     NumberAsString,
-    /// A URL-encoded body's content is ignored.
-    FormIgnored,
     /// GET answers exists before content.
     KeyOrder,
     /// PUT answers the saved text (lone surrogates replaced) instead of the submitted one.
@@ -100,7 +98,6 @@ pub const ALL: &[(&str, Plant)] = &[
     ("error-status-400", Plant::ErrorStatus400),
     ("error-text-without-path", Plant::ErrorTextWithoutPath),
     ("number-as-string", Plant::NumberAsString),
-    ("form-ignored", Plant::FormIgnored),
     ("key-order", Plant::KeyOrder),
     ("echo-saved", Plant::EchoSaved),
     ("compare-bytes", Plant::CompareBytes),

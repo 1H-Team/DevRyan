@@ -83,9 +83,14 @@ fn written(done: Option<value::Transcoded>, limit: usize) -> Option<Document> {
     })
 }
 
+/// A planted change counts the document's size otherwise, so it is written whole.
+fn counts_otherwise() -> bool {
+    plant::on(Plant::LimitInUtf16Units) || plant::on(Plant::RvLimitIgnoresNewlines)
+}
+
 /// The one pass is taken unless a planted change of the document's size is on.
 fn one_pass_allowed() -> bool {
-    !plant::on(Plant::Indent4) && !plant::on(Plant::LimitInUtf16Units)
+    !plant::on(Plant::Indent4) && !counts_otherwise()
 }
 
 impl JsonReader for DocumentReader {
@@ -137,7 +142,6 @@ fn plant_variant() {
         duplicate_last_place: plant::on(Plant::DuplicateKeyLastPlace),
         proto_dropped: plant::on(Plant::ProtoDropped),
         negative_zero_kept: plant::on(Plant::NegativeZeroKept),
-        form_holes_kept: plant::on(Plant::FormHolesKept),
         depth_limit: None,
     };
     value::plant_variant(variant);
@@ -293,10 +297,9 @@ impl SessionFolders {
             Body::Json(Document::Written { out, over, .. }) => return self.save(method, headers, out, over, ticket),
             Body::Json(Document::Value(document @ V::Obj(_))) => document,
             Body::Json(_) => return refuse(400),
-            Body::Form(form) => value::from_form(&form),
         };
         let gap = if plant::on(Plant::Indent4) { 4 } else { 2 };
-        let stop = if plant::on(Plant::LimitInUtf16Units) { usize::MAX } else { MAX_BODY_BYTES };
+        let stop = if counts_otherwise() { usize::MAX } else { MAX_BODY_BYTES };
         let serialized = value::stringify(&document, gap, stop);
         drop(document);
         self.save(method, headers, serialized, false, ticket)

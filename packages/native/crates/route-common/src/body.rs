@@ -3,16 +3,16 @@
 //! the group's handlers run, for a request the candidate is given the raw body
 //! of: the shared JSON parser (body-parser 2.2.2 `json`, with the limit the
 //! path's prefix chooses, or none at all for an unlisted `/api` path, which is
-//! case-sensitive), then the extended URL-encoded parser (50 MB). Each reads
-//! the body only when it has one (Transfer-Encoding or a numeric
-//! Content-Length) and its type matches (type-is 2.0.1 over content-type
-//! 1.0.5's parse), checks the charset (`utf-*` for JSON; UTF-8 or ISO-8859-1
-//! for forms), inflates `deflate`, `gzip` and `br`, holds the limit, decodes
-//! the charset as iconv-lite 0.7.2 does (dropping a leading byte-order mark),
-//! and parses (an empty body is `{}`; JSON must start with `{` or `[`).
+//! case-sensitive), and no other parser: a body of any other type, a
+//! URL-encoded form included, stays unread. The parser reads the body only when
+//! it has one (Transfer-Encoding or a numeric Content-Length) and its type
+//! matches (type-is 2.0.1 over content-type 1.0.5's parse), checks the charset
+//! (`utf-*`), inflates `deflate`, `gzip` and `br`, holds the limit, decodes the
+//! charset as iconv-lite 0.7.2 does (dropping a leading byte-order mark), and
+//! parses (an empty body is `{}`; the text must start with `{` or `[`).
 //!
 //! A refusal is what the edge answers in the reference (the error handler
-//! after these parsers: 400, 413 or 415); the harness never sends such a
+//! after the parser: 400, 413 or 415); the harness never sends such a
 //! request to a candidate, so its text is not Express's.
 
 use devryan_config_text::js;
@@ -20,7 +20,7 @@ use devryan_config_text::value::{Graph, Val};
 
 use crate::http::Headers;
 use crate::plant::{self, Plant};
-use crate::{inflate, json, qs};
+use crate::{inflate, json};
 
 /// `req.body` as a group's handlers see it: `J` is what the group reads of a JSON value (its [`JsonReader`]).
 #[derive(Debug)]
@@ -29,8 +29,6 @@ pub enum Body<J = Option<Vec<u16>>> {
     Unparsed,
     /// The JSON parser's value, as the group's reader takes it.
     Json(J),
-    /// The URL-encoded parser's object.
-    Form(qs::Q),
 }
 
 /// What a group reads of the JSON parser's value, made from the body's text without the edge's own errors:
@@ -441,7 +439,7 @@ fn detect_utf32(bytes: &[u8]) -> bool {
     bmp_be - invalid_be <= bmp_le - invalid_le
 }
 
-/// iconv-lite 0.7.2 `decode(bytes, charset)` for the charsets the parsers let through; None where iconv-lite has
+/// iconv-lite 0.7.2 `decode(bytes, charset)` for the charsets the JSON parser lets through; None where iconv-lite has
 /// no such encoding (the parser answers 415). UTF-7 and UTF-7-IMAP are not reproduced: refused as unknown.
 pub fn decode_charset(bytes: &[u8], charset: &str) -> Option<Vec<u16>> {
     Some(match canonical(charset).as_str() {
@@ -452,27 +450,20 @@ pub fn decode_charset(bytes: &[u8], charset: &str) -> Option<Vec<u16>> {
         "utf32le" | "ucs4le" => strip_bom(utf32(bytes, true)),
         "utf32be" | "ucs4be" => strip_bom(utf32(bytes, false)),
         "utf32" | "ucs4" => strip_bom(utf32(bytes, detect_utf32(bytes))),
-        "iso88591" | "latin1" | "l1" | "csisolatin1" | "isoir100" | "cp819" | "ibm819" => bytes.iter().map(|byte| u16::from(*byte)).collect(),
         _ => return None,
     })
 }
 
-/// Which parser reads a body, and its charset (lower case, the default given).
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub enum Reader {
-    Json(String),
-    Form(String),
-}
-
-/// What the product's request decoding does with a request, decided from its head alone (as the parsers decide).
+/// What the product's request decoding does with a request, decided from its head alone (as the parser decides).
 #[derive(Debug, PartialEq, Eq)]
 pub enum Plan {
     /// No parser reads the body: the group's handlers run at once, the body unread.
     Unread,
     /// The edge refuses before reading the body.
     Refuse(Refusal),
-    /// A parser reads the body (to `limit` after decoding), then the handlers run.
-    Read { limit: usize, encoding: Encoding, reader: Reader },
+    /// The JSON parser reads the body (to `limit` after decoding, in `charset`: lower case, the default given),
+    /// then the handlers run.
+    Read { limit: usize, encoding: Encoding, charset: String },
 }
 
 /// body-parser's `json({ limit })` on this head: None when it does not read the body (no body, another type).
@@ -488,32 +479,7 @@ pub fn json_plan(headers: &Headers, limit: usize) -> Option<Plan> {
         }));
     }
     Some(match encoding_of(headers) {
-        Ok(encoding) => Plan::Read {
-            limit,
-            encoding,
-            reader: Reader::Json(charset),
-        },
-        Err(refusal) => Plan::Refuse(refusal),
-    })
-}
-
-fn form_plan(headers: &Headers) -> Option<Plan> {
-    if !has_body(headers) || !type_is(headers, "application/x-www-form-urlencoded") {
-        return None;
-    }
-    let charset = charset(headers).filter(|value| !value.is_empty()).unwrap_or_else(|| "utf-8".to_owned());
-    if charset != "utf-8" && charset != "iso-8859-1" {
-        return Some(Plan::Refuse(Refusal {
-            status: 415,
-            message: format!("unsupported charset \"{}\"", charset.to_uppercase()),
-        }));
-    }
-    Some(match encoding_of(headers) {
-        Ok(encoding) => Plan::Read {
-            limit: 50 * MB,
-            encoding,
-            reader: Reader::Form(charset),
-        },
+        Ok(encoding) => Plan::Read { limit, encoding, charset },
         Err(refusal) => Plan::Refuse(refusal),
     })
 }
@@ -530,11 +496,6 @@ pub fn plan(headers: &Headers, pathname: &str) -> Plan {
         if let Some(plan) = json_plan(headers, limit) {
             return plan;
         }
-    }
-    if !is_openai_oauth_path(pathname)
-        && let Some(plan) = form_plan(headers)
-    {
-        return plan;
     }
     Plan::Unread
 }
@@ -584,32 +545,14 @@ fn json_text(graph: &Graph, value: &Val) -> Option<Vec<u16>> {
     }
 }
 
-fn parse_form<J>(content: &[u8], charset: &str) -> Result<Body<J>, Refusal> {
-    let text = decode_charset(content, charset).unwrap_or_default();
-    if text.is_empty() {
-        return Ok(Body::Form(qs::Q::Obj(crate::props::Props::new(), None)));
-    }
-    let Some(count) = qs::parameter_count(&text) else {
-        return refuse(413, "too many parameters");
-    };
-    match qs::parse(&text, charset == "iso-8859-1", count.max(100)) {
-        Ok(object) => Ok(Body::Form(object)),
-        Err(_) => refuse(400, "The input exceeded the depth"),
-    }
-}
-
 /// `req.body` once the parser has the content (or the edge's refusal), the JSON value read by `R`.
-pub fn parse_with<R: JsonReader>(reader: &Reader, content: Content) -> Result<Body<R::Value>, Refusal> {
-    let content = content?;
-    match reader {
-        Reader::Json(charset) => parse_json::<R>(&content, charset),
-        Reader::Form(charset) => parse_form(&content, charset),
-    }
+pub fn parse_with<R: JsonReader>(charset: &str, content: Content) -> Result<Body<R::Value>, Refusal> {
+    parse_json::<R>(&content?, charset)
 }
 
 /// [`parse_with`] for the first group's reader.
-pub fn parse(reader: &Reader, content: Content) -> Result<Body, Refusal> {
-    parse_with::<TopLevelText>(reader, content)
+pub fn parse(charset: &str, content: Content) -> Result<Body, Refusal> {
+    parse_with::<TopLevelText>(charset, content)
 }
 
 /// `req.body` after the product's request decoding of a whole body in memory, or the edge's refusal (the
@@ -618,13 +561,13 @@ pub fn decode_with<R: JsonReader>(headers: &Headers, raw: &[u8], pathname: &str)
     match plan(headers, pathname) {
         Plan::Unread => Ok(Body::Unparsed),
         Plan::Refuse(refusal) => Err(refusal),
-        Plan::Read { limit, encoding, reader } => {
+        Plan::Read { limit, encoding, charset } => {
             let content = if encoding == Encoding::Identity {
                 identity_content(raw.to_vec(), raw.len() > limit)
             } else {
                 content_of(inflate_content(encoding, raw, limit)).unwrap_or_else(|| refuse(400, "unexpected end of file"))
             };
-            parse_with::<R>(&reader, content)
+            parse_with::<R>(&charset, content)
         }
     }
 }
@@ -639,7 +582,6 @@ pub fn text_field(body: &Body) -> Option<Vec<u16>> {
     match body {
         Body::Unparsed => None,
         Body::Json(text) => text.clone(),
-        Body::Form(object) => qs::text_of(object),
     }
 }
 
@@ -679,7 +621,6 @@ mod tests {
         assert_eq!(decode_charset(b"\xef\xbb\xbf{}", "utf-8").unwrap(), units("{}"));
         assert_eq!(decode_charset(b"\xff\xfe{\x00}\x00", "utf-16").unwrap(), units("{}"));
         assert_eq!(decode_charset(b"\x00{\x00}", "UTF-16"), Some(units("{}")));
-        assert_eq!(decode_charset(b"\xef\xbb\xbf", "iso-8859-1").unwrap().len(), 3);
         assert_eq!(decode_charset(b"{}", "utf-7"), None);
         assert_eq!(canonical("UTF-8:1234"), "utf8");
     }
@@ -697,7 +638,10 @@ mod tests {
         let plain = Headers::from_pairs(&[("content-type", "text/plain"), ("content-length", "12")]);
         assert!(matches!(decode(&plain, b"{\"text\":\"a\"}", "/api/magic-prompts/x").unwrap(), Body::Unparsed));
         let form = Headers::from_pairs(&[("content-type", "application/x-www-form-urlencoded"), ("content-length", "6")]);
-        assert_eq!(text_field(&decode(&form, b"text=a", "/api/Magic-Prompts/x").unwrap()), Some(units("a")));
+        for path in ["/api/magic-prompts/x", "/api/Magic-Prompts/x", "/elsewhere"] {
+            assert_eq!(plan(&form, path), Plan::Unread);
+            assert!(matches!(decode(&form, b"text=a", path).unwrap(), Body::Unparsed));
+        }
         let latin1 = Headers::from_pairs(&[("content-type", "application/json; charset=latin1"), ("content-length", "2")]);
         assert_eq!(decode(&latin1, b"{}", "/api/magic-prompts/x").unwrap_err().status, 415);
     }

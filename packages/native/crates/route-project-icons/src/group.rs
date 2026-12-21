@@ -16,12 +16,11 @@
 //! reproduced, not fixed. A request waits for its turn (its ticket) before that read and gives the turn back after
 //! it. Anything else goes to what the server composes after the group (never sent to a candidate by the harness).
 
-use devryan_js_layer::js::{JsObject, JsStr, Value};
+use devryan_js_layer::js::{JsStr, Value};
 use devryan_route_common::answer;
 use devryan_route_common::body::{self, Body, Plan};
 use devryan_route_common::http::{Headers, Response, pathname};
 use devryan_route_common::order::Ticket;
-use devryan_route_common::qs::Q;
 use devryan_route_common::server::Exchange;
 use devryan_route_plans::jsv::{self, get, object, s};
 use devryan_route_plans::routes::JsonValue;
@@ -81,27 +80,11 @@ fn route(path: &str) -> Option<(Route, &str)> {
     (!id.is_empty()).then_some((route, *id))
 }
 
-/// The URL-encoded parser's object as a JavaScript value (qs's `compact` drops the holes).
-fn form_value(form: &Q) -> Value {
-    match form {
-        Q::Str(text) => Value::String(JsStr::from_units(text.clone())),
-        Q::Arr(items) => Value::Array(items.iter().flatten().map(form_value).collect()),
-        Q::Obj(props, _) => {
-            let mut object = JsObject::new();
-            for (key, value) in props.entries() {
-                object.insert(JsStr::from_units(key), form_value(value));
-            }
-            Value::Object(object)
-        }
-    }
-}
-
 /// `req.body`.
 fn request_body(body: Body<JsonValue>) -> Value {
     match body {
         Body::Unparsed => Value::Undefined,
         Body::Json(JsonValue(value)) => value,
-        Body::Form(form) => form_value(&form),
     }
 }
 

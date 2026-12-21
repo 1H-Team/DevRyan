@@ -23,7 +23,6 @@ use devryan_route_common::body::{self, Body, JsonReader};
 use devryan_route_common::http::{Headers, Response, pathname};
 use devryan_route_common::json::Thrown as ParseThrown;
 use devryan_route_common::order::Ticket;
-use devryan_route_common::qs::Q;
 use devryan_route_common::server::{self, Exchange};
 
 use crate::client::{self, Stubs, Thrown};
@@ -58,27 +57,11 @@ impl std::fmt::Debug for JsonValue {
     }
 }
 
-/// The URL-encoded parser's object as a JavaScript value (qs's `compact` drops the holes).
-fn form_value(form: &Q) -> Value {
-    match form {
-        Q::Str(text) => Value::String(JsStr::from_units(text.clone())),
-        Q::Arr(items) => Value::Array(items.iter().flatten().map(form_value).collect()),
-        Q::Obj(props, _) => {
-            let mut object = JsObject::new();
-            for (key, value) in props.entries() {
-                object.insert(JsStr::from_units(key), form_value(value));
-            }
-            Value::Object(object)
-        }
-    }
-}
-
 /// `req.body`.
 fn request_body(body: Body<JsonValue>) -> Value {
     match body {
         Body::Unparsed => Value::Undefined,
         Body::Json(JsonValue(value)) => value,
-        Body::Form(form) => form_value(&form),
     }
 }
 

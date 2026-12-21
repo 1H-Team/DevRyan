@@ -34,7 +34,6 @@ use devryan_route_common::fsjs;
 use devryan_route_common::http::{Headers, Response, pathname};
 use devryan_route_common::json::{self, Thrown};
 use devryan_route_common::order::Ticket;
-use devryan_route_common::qs::Q;
 use devryan_route_common::server::{self, Exchange, Group};
 use devryan_route_common::text::{self, JsText};
 
@@ -86,12 +85,6 @@ fn submitted(body: Body<Option<JsText>>) -> Option<JsText> {
     match body {
         Body::Unparsed => None,
         Body::Json(content) => content,
-        Body::Form(_) if plant::on(Plant::FormIgnored) => None,
-        Body::Form(Q::Obj(props, _)) => match props.get(&js::units("content")) {
-            Some(Q::Str(text)) => Some(JsText::from_units(text.clone())),
-            _ => None,
-        },
-        Body::Form(_) => None,
     }
 }
 

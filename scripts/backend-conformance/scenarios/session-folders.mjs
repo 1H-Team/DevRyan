@@ -66,9 +66,6 @@ export const READS_AND_WRITES = defineScenario({
     step.exchange('get-values-in-order', get()),
     // An array over the limit is refused for its type first (400), as the handler checks the type before the size.
     step.exchange('post-array-over-limit', post(jsonBody([v.text('text.array-over-limit', 'z'.repeat(LIMIT))]))),
-    // A form over the limit by its indentation and newlines: the URL-encoded parser's object, pretty-printed one byte over.
-    step.exchange('post-form-over-limit', post(rawBody(`pad=${v.text('text.form-over-limit', 'w'.repeat(LIMIT + 1 - 15))}`), 'local-admin', [['Content-Type', 'application/x-www-form-urlencoded']])),
-    step.exchange('post-form-at-limit', post(rawBody(`pad=${v.text('text.form-at-limit', 'v'.repeat(LIMIT - 15))}`), 'local-admin', [['Content-Type', 'application/x-www-form-urlencoded']])),
     step.exchange('post-non-utf8', post(rawBody(`{"bytes":"${v.text('text.non-utf8', '\xff\xfe\xc3(')}"}`, 'latin1'))),
     step.exchange('get-non-utf8', get()),
     step.exchange('post-unicode', post(jsonBody({ [v.text('text.key-unicode', 'clé ✓')]: v.text('text.unicode', 'ünïcødé 😀 中文') }))),
@@ -304,12 +301,12 @@ export const TEMPORARY_FILES = defineScenario({
  * What Express and the shared body parser give the group, and a port must give itself: the GET route's routing
  * and conditional forms and HEAD; the POST route's routing forms (the shared JSON parser chooses its limit by the
  * path as written: `/api/Session-Folders` is left unparsed, `/API/SESSION-FOLDERS` is parsed), charsets, a BOM,
- * an `application/*+json` type, compressed bodies (gzip of two members, deflate, brotli), forms (the extended
- * parser's objects, arrays, overflow and depth), the body limits, and the methods and spellings the tail answers.
+ * an `application/*+json` type, compressed bodies (gzip of two members, deflate, brotli), a form (which no parser
+ * reads), the body limits, and the methods and spellings the tail answers.
  */
 export const REQUEST_FORMS = defineScenario({
   id: 'session-folders.request-forms', group: 'session-folders',
-  description: 'routing, conditional and body forms of both routes, forms of the extended URL-encoded parser, compressed bodies, the limits, and what the tail answers',
+  description: 'routing, conditional and body forms of both routes, a URL-encoded form nothing reads, compressed bodies, the limits, and what the tail answers',
   principals,
   fixture: (root, v) => { fs.writeFileSync(path.join(root, FILE), stored(documentOf(v, 'seeded'))); },
   steps: (v) => {
@@ -356,20 +353,10 @@ export const REQUEST_FORMS = defineScenario({
       step.exchange('post-unknown-encoding', { ...typed('application/json', doc('compress'), [['Content-Encoding', 'compress']]), edge: true }),
       // The shared parser's 50 MB: one byte over is refused by the edge after reading it all.
       step.exchange('post-over-parser-limit', { ...typed('application/json', Buffer.alloc(50 * 1024 * 1024 + 1, 0x20)), edge: true }),
-      // Forms: the extended parser (qs) builds the object the group stores.
+      // A form: no parser reads it, whatever the path's spelling, so the group refuses it and the document stays.
       step.exchange('post-form', form(`version=1&${v.text('text.form-key', 'name')}=${encodeURIComponent(v.text('text.form-value', 'a form & more'))}&list[]=a&list[]=b&nested[x][y]=z&plus=a+b`)),
       step.exchange('get-after-form', get()),
-      step.exchange('post-form-shapes', form('a=1&a=2&b[1]=x&b[0]=y&c[2]=sparse&d[x]=1&d=2&e[]=&f[%5B%5D]=bracket&__proto__=p&g[__proto__]=q&h[toString]=t&9=nine&i%5Bj%5D=encoded')),
-      step.exchange('get-after-form-shapes', get()),
-      step.exchange('post-form-overflow', form(Array.from({ length: 102 }, (_, index) => `big[${index}]=${index}`).join('&'))),
-      step.exchange('post-form-depth-32', form(`${'k'}${'[k]'.repeat(32)}=deep`)),
-      step.exchange('post-form-depth-33', { ...form(`${'k'}${'[k]'.repeat(33)}=deeper`), edge: true }),
-      step.exchange('post-form-latin1', typed('application/x-www-form-urlencoded; charset=iso-8859-1', Buffer.from(`t=${'%E9'}&r=caf\xe9`, 'latin1'))),
       step.exchange('post-form-unparsed-path', typed('application/x-www-form-urlencoded', `version=${v.text('text.form-unparsed', '2')}`, [], '/api/Session-Folders')),
-      step.exchange('post-form-empty', form('')),
-      // body-parser's parameter limit: 1 000 parameters are parsed (and stored); 1 001 the edge refuses (413).
-      step.exchange('post-form-1000-params', form(Array.from({ length: 1000 }, (_, index) => `p${index}=${index % 7}`).join('&'))),
-      step.exchange('post-form-1001-params', { ...form(Array.from({ length: 1001 }, (_, index) => `p${index}=${index % 7}`).join('&')), edge: true }),
       // A chunked body with chunk extensions (Node's parser reads past them).
       step.exchange('post-chunked-extension', post(rawBody(chunked([[doc('chunked').slice(0, 9), ';name=value'], [doc('chunked').slice(9), ';x']], ';last')), 'local-admin', [['Content-Type', 'application/json'], ['Transfer-Encoding', 'chunked']])),
       step.exchange('get-after-forms', get()),
@@ -387,7 +374,7 @@ export const REQUEST_FORMS = defineScenario({
     ];
   },
   waivers: Object.fromEntries([
-    ...['get-malformed-body', 'post-charset-latin1', 'post-unknown-encoding', 'post-over-parser-limit', 'post-form-depth-33', 'post-form-1001-params'].map((id) => [id, EDGE_WAIVER]),
+    ...['get-malformed-body', 'post-charset-latin1', 'post-unknown-encoding', 'post-over-parser-limit'].map((id) => [id, EDGE_WAIVER]),
     ...['put-collection', 'delete-collection', 'options-collection', 'patch-collection', 'get-literal-encoded', 'post-literal-encoded', 'get-empty-segment', 'post-empty-segment', 'get-sub-path'].map((id) => [id, TAIL_WAIVER]),
   ]),
 });
@@ -451,7 +438,7 @@ export const CENSUS_WAIVERS = Object.freeze({
   [`${HANDLERS}>persist>run>fsPromises.rm(tmp, { force: true }).cat…~b9e28563(callback):function fsPromises.rm(tmp, { force: true }).cat…~b9e28563(callback)`]: { reason: 'unreachable: rm with force resolves when the temporary file is missing, and the folder that let the save create it lets it be removed' },
   [`${HANDLERS}>GET /api/session-folders handler>fsPromises.readFile(filePath, 'utf8').c…~18c50510(callback):decides error (operand 1 of && chain error && error.code === 'ENOENT')`]: { reason: 'unreachable: readFile rejects with an Error object, never a falsy value' },
   [`${HANDLERS}>GET /api/session-folders handler:false error instanceof Error : 'Failed to read session folde…~25e63910`]: { reason: ERRORS_ARE_ERRORS },
-  [`${HANDLERS}>POST /api/session-folders handler:decides typeof body !== 'object' (operand 2 of || chain !body || typeof body !== 'object' || Array.isArra…~0ffdcddc)`]: { reason: 'unreachable: the shared JSON parser is strict (an object or an array) and the URL-encoded parser builds an object, so a truthy body is always an object' },
+  [`${HANDLERS}>POST /api/session-folders handler:decides typeof body !== 'object' (operand 2 of || chain !body || typeof body !== 'object' || Array.isArra…~0ffdcddc)`]: { reason: 'unreachable: the shared JSON parser is strict (an object or an array) and nothing else reads a body, so a truthy body is always an object' },
   [`${HANDLERS}>POST /api/session-folders handler:false error instanceof Error : 'Failed to write session fold…~1813c7ae`]: { reason: ERRORS_ARE_ERRORS },
 });
 

@@ -10,7 +10,7 @@
 //                 an answer is written `<root>`, a temporary file's name `<tmp>`. JSON documents of every shape the
 //                 two parsing paths treat apart (index-like, repeated, escaped and `"01"`-like keys, odd and long
 //                 numbers, ties of two shortest spellings, escapes, lone surrogates, ill-formed bytes, nesting),
-//                 forms (qs's shapes, 1 000 and 1 001 parameters), charsets, compressed bodies, files GET reads.
+//                 forms (which no parser reads), charsets, compressed bodies, files GET reads.
 //   cleanup.tsv   harness-runtime's stale-file cleanup with a given clock: files, folders and links named like
 //                 temporary files with mtimes at a day before the clock exactly and a millisecond either side (and
 //                 further off), and what is left; mtimes as the file system keeps them (nanoseconds read back), so
@@ -128,13 +128,6 @@ function drawRequestInputs(count) {
     const text = form ? Buffer.from(drawForm(r)) : drawJson(r);
     const encoding = r.pick(ENCODINGS);
     rows.push([state, b64(Buffer.from('POST')), b64(Buffer.from(r.pick(PATHS))), type === '-' ? '-' : b64(Buffer.from(type)), encoding === '-' ? '-' : b64(Buffer.from(encoding)), b64(encode(encoding, charsetBytes(type, text)))]);
-  }
-  // body-parser's parameter limit: 1 000 parameters are parsed, 1 001 refused (413), plain and compressed.
-  for (const count of [1000, 1001]) {
-    for (const encoding of ['-', 'gzip']) {
-      const text = Buffer.from(Array.from({ length: count }, (_, i) => `p${i}=${i % 7}`).join('&'));
-      rows.push(['-', b64(Buffer.from('POST')), b64(Buffer.from('/api/session-folders')), b64(Buffer.from('application/x-www-form-urlencoded')), encoding === '-' ? '-' : b64(Buffer.from(encoding)), b64(encode(encoding, text))]);
-    }
   }
   return rows;
 }

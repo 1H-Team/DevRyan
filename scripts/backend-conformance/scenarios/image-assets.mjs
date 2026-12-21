@@ -374,9 +374,7 @@ function formSteps() {
   add('json-plus-type', raw(text, [['Content-Type', 'application/merge-patch+json']]));
   add('not-json-type', raw(text, [['Content-Type', 'text/plain']]));
   add('no-content-type', raw(text, []));
-  add('urlencoded', raw('messageId=msg_a1&sources%5B%5D=a.png&sources%5B%5D=b.jpg', [['Content-Type', 'application/x-www-form-urlencoded']]), { read: 1 });
-  add('urlencoded-indexed', raw('messageId=msg_a1&sources[1]=b.jpg&sources[0]=a.png', [['Content-Type', 'application/x-www-form-urlencoded']]), { read: 1 });
-  add('urlencoded-letter-case', raw('messageId=msg_a1&sources[]=a.png', [['Content-Type', 'application/x-www-form-urlencoded']], `/API/DEVRYAN/SESSIONS/${SESSION}/IMAGE-ASSETS/PREPARE`), { read: 1 });
+  add('urlencoded', raw('messageId=msg_a1&sources%5B%5D=a.png&sources%5B%5D=b.jpg', [['Content-Type', 'application/x-www-form-urlencoded']]));
   add('body-at-route-limit', raw(JSON.stringify({ ...BODY, pad: 'p'.repeat(64 * 1024 - text.length - 9) })), { read: 1 });
   add('letter-case-over-route-limit', raw(JSON.stringify({ ...BODY, pad: 'p'.repeat(64 * 1024) }), JSON_TYPE, `/API/DEVRYAN/SESSIONS/${SESSION}/IMAGE-ASSETS/PREPARE`), { read: 1 });
   add('conditional-on-write', raw(text, [...JSON_TYPE, ['If-None-Match', 'W/"harness-stale"']]), { read: 1 });

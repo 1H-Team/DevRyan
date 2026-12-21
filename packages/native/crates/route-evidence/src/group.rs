@@ -22,7 +22,6 @@ use devryan_route_common::answer;
 use devryan_route_common::body::{self, Body, Plan};
 use devryan_route_common::http::{Headers, Response, pathname};
 use devryan_route_common::order::Ticket;
-use devryan_route_common::qs::Q;
 use devryan_route_common::server::Exchange;
 use devryan_route_plans::jsv::{self, get};
 use devryan_route_plans::routes::JsonValue;
@@ -88,27 +87,11 @@ fn route(path: &str) -> Option<(Route, &str)> {
     Some(found)
 }
 
-/// The URL-encoded parser's object as a JavaScript value (qs's `compact` drops the holes).
-fn form_value(form: &Q) -> Value {
-    match form {
-        Q::Str(text) => Value::String(JsStr::from_units(text.clone())),
-        Q::Arr(items) => Value::Array(items.iter().flatten().map(form_value).collect()),
-        Q::Obj(props, _) => {
-            let mut object = JsObject::new();
-            for (key, value) in props.entries() {
-                object.insert(JsStr::from_units(key), form_value(value));
-            }
-            Value::Object(object)
-        }
-    }
-}
-
 /// `req.body`.
 fn request_body(body: Body<JsonValue>) -> Value {
     match body {
         Body::Unparsed => Value::Undefined,
         Body::Json(JsonValue(value)) => value,
-        Body::Form(form) => form_value(&form),
     }
 }
 

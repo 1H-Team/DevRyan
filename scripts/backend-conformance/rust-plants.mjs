@@ -146,7 +146,6 @@ export const SESSION_FOLDERS_PLANTS = Object.freeze([
   { id: 'rust-error-text', scenario: SF_FS, step: 'post-directory', component: 'body', rule: 'bytes' },
   { id: 'read-errors-as-empty', scenario: SF_FS, step: 'get-directory', component: 'body', rule: 'bytes' },
   { id: 'depth-limit-100', scenario: SF_FS, step: 'get-deep-ok', component: 'body', rule: 'bytes' },
-  { id: 'form-holes-kept', scenario: SF_RF, step: 'post-form-shapes', component: `${DOC}.bytes`, rule: 'bytes' },
   { id: 'empty-json-refused', scenario: SF_RW, step: 'post-empty-json', component: 'status', rule: 'bytes' },
   // The independent review's 42 plants (BH7 fix round 1), each with the row that catches it now, or why none can and
   // what holds it instead (VECTORS: tests/vectors.rs of the crate, run with the plants feature and ROUTE_PLANT).
@@ -166,7 +165,7 @@ export const SESSION_FOLDERS_PLANTS = Object.freeze([
   { id: 'rv-get-raw-bytes', scenario: SF_RW, step: 'get-after-post', component: 'headers.etag', rule: 'etag' },
   { id: 'rv-post-accepts-array', scenario: SF_RW, step: 'post-array', component: 'status', rule: 'bytes' },
   { id: 'rv-size-before-type', scenario: SF_RW, step: 'post-array-over-limit', component: 'status', rule: 'bytes' },
-  { id: 'rv-limit-ignores-newlines', scenario: SF_RW, step: 'post-form-over-limit', component: 'status', rule: 'bytes' },
+  { id: 'rv-limit-ignores-newlines', scenario: SF_RW, step: 'post-over-limit', component: 'status', rule: 'bytes' },
   { id: 'rv-success-extra-key', scenario: SF_RW, step: 'post-document', component: 'headers.etag', rule: 'etag' },
   { id: 'rv-error-key-message', scenario: SF_FS, step: 'post-directory', component: 'body', rule: 'bytes' },
   { id: 'rv-no-save-lock', scenario: SF_OS, step: 'two-saves-1', component: `${DOC}.bytes`, rule: 'bytes' },
@@ -189,9 +188,7 @@ export const SESSION_FOLDERS_PLANTS = Object.freeze([
   { id: 'rv-index-key-01', scenario: SF_RW, step: 'post-values-in-order', component: `${DOC}.bytes`, rule: 'bytes' },
   { id: 'rv-index-key-max', scenario: SF_RW, step: 'post-values', component: `${DOC}.bytes`, rule: 'bytes' },
   { id: 'rv-canonical-integer-any-length', scenario: SF_RW, step: 'post-values', component: `${DOC}.bytes`, rule: 'bytes' },
-  { id: 'rv-form-number-coerce', scenario: SF_RF, step: 'post-form', component: `${DOC}.bytes`, rule: 'bytes' },
   { id: 'rv-bom-kept', scenario: SF_RF, step: 'post-utf16', component: 'status', rule: 'bytes' },
-  { id: 'rv-param-limit-1001', scenario: SF_RF, expect: 'by-design', why: `1 001 parameters are refused by the edge (body-parser's 413 page), and an edge exchange is never sent to a candidate; ${VECTORS} (requests.tsv: 1 000 and 1 001 parameters, plain and gzip)` },
   { id: 'rv-chunk-ext-refused', scenario: SF_RF, step: 'post-chunked-extension', component: 'status', rule: 'bytes' },
 ].map((plant) => ({ expect: 'caught', ...plant })));
 
@@ -273,10 +270,10 @@ const AM_ORDER = 'the group has no concurrent or staged scenario (named limit: t
 export const AGENTS_MD_PLANTS = Object.freeze([
   { id: 'no-final-newline', scenario: AM_RW, step: 'put-first', component: 'body', rule: 'bytes' },
   { id: 'trim-ascii-only', scenario: AM_RW, step: 'put-unicode-spaces', component: 'body', rule: 'bytes' },
-  { id: 'limit-off-by-one', scenario: AM_LIM, step: 'put-form-at-limit', component: 'status', rule: 'bytes' },
-  { id: 'limit-in-units', scenario: AM_LIM, step: 'put-form-two-byte-over', component: 'status', rule: 'bytes' },
-  { id: 'limit-status-400', scenario: AM_LIM, step: 'put-form-over-limit', component: 'status', rule: 'bytes' },
-  { id: 'limit-text', scenario: AM_LIM, step: 'put-form-over-limit', component: 'body', rule: 'bytes' },
+  { id: 'limit-off-by-one', scenario: AM_LIM, step: 'put-at-limit', component: 'status', rule: 'bytes' },
+  { id: 'limit-in-units', scenario: AM_LIM, step: 'put-over-limit', component: 'status', rule: 'bytes' },
+  { id: 'limit-status-400', scenario: AM_LIM, step: 'put-over-limit', component: 'status', rule: 'bytes' },
+  { id: 'limit-text', scenario: AM_LIM, step: 'put-over-limit', component: 'body', rule: 'bytes' },
   { id: 'always-write', scenario: AM_RW, step: 'put-same', component: AM_FILE, rule: 'last-writer' },
   { id: 'revision-on-unchanged', scenario: AM_RW, step: 'put-empty-first', component: 'body', rule: 'bytes' },
   { id: 'changed-at-missing', scenario: AM_RW, step: 'put-first', component: 'body', rule: 'bytes' },
@@ -297,7 +294,6 @@ export const AGENTS_MD_PLANTS = Object.freeze([
   { id: 'error-status-400', scenario: AM_FS, step: 'get-unreadable', component: 'status', rule: 'bytes' },
   { id: 'error-text-without-path', scenario: AM_FS, step: 'get-unreadable', component: 'body', rule: 'bytes' },
   { id: 'number-as-string', scenario: AM_RW, step: 'put-number', component: 'body', rule: 'bytes' },
-  { id: 'form-ignored', scenario: AM_RF, step: 'put-form', component: 'body', rule: 'bytes' },
   { id: 'key-order', scenario: AM_RW, step: 'get-after-put', component: 'body', rule: 'bytes' },
   { id: 'echo-saved', scenario: AM_RW, step: 'put-lone-surrogate', component: 'body', rule: 'bytes' },
   { id: 'compare-bytes', scenario: AM_RW, step: 'put-lone-surrogate-again', component: 'body', rule: 'bytes' },
