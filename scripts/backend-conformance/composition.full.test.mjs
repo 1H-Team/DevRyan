@@ -285,8 +285,10 @@ test('each planted re-statement of the edge is caught by its probe, and a missin
   const stackOf = (index) => layerStackProblems({ group: PILOT, census: real, hostRegistrations: compositions[index], values: PILOT.parameterValues });
   const base = await stackOf(0);
   if (base.length) t.diagnostic(`layer stack of the toy host against the census:\n${base.join('\n')}`);
-  const skipped = await stackOf(1 + Object.keys(TOY_VARIANTS).indexOf('local-owner-skipped'));
-  assert.ok(newProblems(skipped, base).some((problem) => /layer stack: .*lib\/multi-user\/local-owner-bootstrap\.js/.test(problem)), JSON.stringify(skipped));
+  // The missing layer must be one that runs for the group's requests: the check leaves the others out on both sides
+  // (local-owner-skipped, whose routes are under /auth, is its probe's to catch, above).
+  const skipped = await stackOf(1 + Object.keys(TOY_VARIANTS).indexOf('tunnel-boundary-skipped'));
+  assert.ok(newProblems(skipped, base).some((problem) => /layer stack: .*lib\/tunnels\/access-control\.js/.test(problem)), JSON.stringify(skipped));
   pass();
 });
 
