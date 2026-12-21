@@ -1007,6 +1007,22 @@ describe("archiveSessions batch behavior", () => {
     expect(store.getState().session.map((session) => session.id)).toEqual(["session-a"])
   })
 
+  test("says the local server has stopped instead of promising a reconnection", async () => {
+    mockConfigStoreState = {
+      isConnected: false,
+      hasEverConnected: true,
+      lastDisconnectReason: "ws_closed_before_ready",
+      localServerStopped: true,
+      probeConnection: () => Promise.resolve(false),
+    }
+
+    const { waitForConnectionOrThrow } = await import("./session-actions")
+
+    await expect(waitForConnectionOrThrow(1)).rejects.toThrow(
+      "DevRyan’s local server has stopped. Running work was interrupted. Quit and reopen DevRyan to continue.",
+    )
+  })
+
   test("restores only failed archive sessions after optimistic global archive", async () => {
     const sessionA = makeSession("session-a")
     const sessionB = makeSession("session-b")

@@ -35,6 +35,7 @@ import { SyncProvider, useDirectorySync, useGlobalSyncSelector, useSessions } fr
 import { useGlobalSyncStore } from '@/sync/global-sync-store';
 import { ConfigUpdateOverlay } from '@/components/ui/ConfigUpdateOverlay';
 import { StandardPreviewNotice } from '@/components/ui/StandardPreviewNotice';
+import { LocalServerStoppedNotice } from '@/components/ui/LocalServerStoppedNotice';
 import { OpenCodeProfileNotices } from '@/components/ui/OpenCodeProfileNotices';
 import { AboutDialog } from '@/components/ui/AboutDialog';
 import { RuntimeAPIProvider } from '@/contexts/RuntimeAPIProvider';
@@ -1139,6 +1140,7 @@ function App({ apis }: AppProps) {
                     <>
                       <ConfigUpdateOverlay />
                       <OpenCodeProfileNotices />
+                      <LocalServerStoppedNotice />
                       <StandardPreviewNotice />
                       <AboutDialogWrapper />
                       {showMemoryDebug && (

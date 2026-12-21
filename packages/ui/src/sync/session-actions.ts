@@ -209,7 +209,11 @@ function dir() {
 }
 
 function connectionLostError(): Error {
-  const { hasEverConnected, lastDisconnectReason } = useConfigStore.getState()
+  const { hasEverConnected, lastDisconnectReason, localServerStopped } = useConfigStore.getState()
+  if (localServerStopped) {
+    const { dictionary } = useI18nStore.getState()
+    return new Error(`${formatMessage(dictionary, "connection.localServerStopped.title")}. ${formatMessage(dictionary, "connection.localServerStopped.description")}`)
+  }
   const suffix = lastDisconnectReason
     ? ` (${lastDisconnectReason})`
     : hasEverConnected

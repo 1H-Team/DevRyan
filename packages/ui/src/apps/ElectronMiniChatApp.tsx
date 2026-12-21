@@ -4,6 +4,7 @@ import { ErrorBoundary } from '@/components/ui/ErrorBoundary';
 import { RuntimeAPIProvider } from '@/contexts/RuntimeAPIProvider';
 import { registerRuntimeAPIs } from '@/contexts/runtimeAPIRegistry';
 import { TooltipProvider } from '@/components/ui/tooltip';
+import { LocalServerStoppedNotice } from '@/components/ui/LocalServerStoppedNotice';
 import { Toaster } from '@/components/ui/sonner';
 import { AgentHandoffGuardProvider } from '@/components/chat/AgentHandoffGuard';
 import { MiniChatLayout } from '@/components/mini-chat/MiniChatLayout';
@@ -211,6 +212,7 @@ export function ElectronMiniChatApp({ apis }: ElectronMiniChatAppProps) {
             <div className="h-full text-foreground bg-background">
               <ElectronMiniChatContent config={config} />
               <Toaster />
+              <LocalServerStoppedNotice />
             </div>
           </TooltipProvider>
         </RuntimeAPIProvider>
