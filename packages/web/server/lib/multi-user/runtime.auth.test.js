@@ -7,6 +7,10 @@ import { promisify } from 'node:util';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 
 import { createMultiUserRuntime as createMultiUserRuntimeNative } from './runtime.js';
+import { normalizeRolePolicy } from './policy.js';
+import express from 'express';
+import request from '../../test-supertest.js';
+import { registerConfigEntityRoutes } from '../opencode/config-entity-routes.js';
 import { createNativeConsumerFixture } from '../opencode/test-native-consumer-client.js';
 import { createSessionVault } from './vault.js';
 import { getOpenCodeDataPath } from '../git/service.js';
@@ -3580,6 +3584,245 @@ describe('multi-user authentication runtime', () => {
     }, deniedResponse, vi.fn());
     expect(deniedResponse.statusCode).toBe(403);
     expect(deniedResponse.payload.fields).toEqual(['nativeNotificationsEnabled']);
+  });
+
+  it('never returns managed tunnel tokens from the settings route, while an editor can still set them', async () => {
+    const hostToken = 'fake-host-tunnel-token';
+    const presetToken = 'fake-preset-tunnel-token';
+    const hostSettings = {
+      tunnelMode: 'managed-remote',
+      managedRemoteTunnelToken: hostToken,
+      managedRemoteTunnelPresets: [{ id: 'production', name: 'Production', hostname: 'tunnel.example.test' }],
+      managedRemoteTunnelPresetTokens: { production: presetToken },
+    };
+    const readAs = async (role, tunnel) => {
+      const harness = await createHarness({
+        signedInRole: role,
+        userPolicies: tunnel
+          ? [{ user_id: USER_IDS[role], settings_permission_overrides: { tunnel } }]
+          : [],
+      });
+      const login = await passwordLogin(harness, { role });
+      const handlers = registerAdminRoutes(harness, { readSettingsFromDiskMigrated: async () => hostSettings });
+      const principal = await harness.runtime.resolvePrincipal(makeRequest({ cookie: login.cookie }));
+      const response = makeResponse();
+      await handlers.get('GET /api/config/settings')({ principal }, response, vi.fn());
+      expect(response.statusCode).toBe(200);
+      return { harness, handlers, principal, payload: response.payload };
+    };
+
+    const reader = await readAs('developer', { read: true, edit: false });
+    const editor = await readAs('developer', { read: true, edit: true });
+    const admin = await readAs('admin');
+    expect(admin.principal.role).toBe('admin');
+    for (const { payload } of [reader, editor, admin]) {
+      expect(JSON.stringify(payload)).not.toContain(hostToken);
+      expect(JSON.stringify(payload)).not.toContain(presetToken);
+      expect(payload).not.toHaveProperty('managedRemoteTunnelToken');
+      expect(payload).not.toHaveProperty('managedRemoteTunnelPresetTokens');
+      expect(payload.hasManagedRemoteTunnelToken).toBe(true);
+      expect(payload.managedRemoteTunnelPresets).toEqual(hostSettings.managedRemoteTunnelPresets);
+    }
+    const hidden = await readAs('developer');
+    expect(hidden.payload).not.toHaveProperty('hasManagedRemoteTunnelToken');
+
+    const changes = {
+      managedRemoteTunnelToken: 'fake-new-tunnel-token',
+      managedRemoteTunnelPresetTokens: { production: 'fake-new-preset-token' },
+    };
+    const saved = makeResponse();
+    await editor.handlers.get('PUT /api/config/settings')({ body: changes, principal: editor.principal }, saved, vi.fn());
+    expect(saved.statusCode).toBe(200);
+    expect(JSON.stringify(saved.payload)).not.toContain('fake-new-');
+    expect(editor.harness.getUserPolicy(USER_IDS.developer).settings_overrides).toMatchObject(changes);
+
+    const denied = makeResponse();
+    await reader.handlers.get('PUT /api/config/settings')({
+      body: { managedRemoteTunnelToken: hostToken }, principal: reader.principal,
+    }, denied, vi.fn());
+    expect(denied.statusCode).toBe(403);
+    expect(denied.payload.fields).toEqual(['managedRemoteTunnelToken']);
+  });
+
+  it('keeps a token the user changes while an administrator saves their policy', async () => {
+    const tunnel = { read: true, edit: true };
+    const harness = await createHarness({
+      signedInRole: 'admin',
+      userPolicies: [{
+        user_id: USER_IDS.developer, settings_permission_overrides: { tunnel },
+        settings_overrides: { managedRemoteTunnelToken: 'fake-old-token' },
+      }],
+    });
+    const handlers = registerAdminRoutes(harness, { readSettingsFromDiskMigrated: async () => ({}) });
+    const principal = (role) => ({
+      id: USER_IDS[role], scope: 'managed', role, assignments: [],
+      policy: normalizeRolePolicy(role, null, { settings_permission_overrides: { tunnel } }),
+    });
+    const answer = harness.fetchImpl.getMockImplementation();
+    const adminWrite = deferred();
+    const adminWriteReached = deferred();
+    let writes = 0;
+    harness.fetchImpl.mockImplementation(async (url, options) => {
+      if (String(url).includes('/rest/v1/user_policies') && options?.method === 'POST' && (writes += 1) === 1) {
+        adminWriteReached.resolve();
+        await adminWrite.promise;
+      }
+      return answer(url, options);
+    });
+
+    const adminResponse = makeResponse();
+    const adminSave = handlers.get('PUT /api/admin/users/:userId/policy')({
+      principal: principal('admin'), params: { userId: USER_IDS.developer },
+      body: { settingsPermissionOverrides: { tunnel }, settingsOverrides: { themeId: 'admin-theme' } },
+    }, adminResponse, vi.fn());
+    await adminWriteReached.promise;
+    const userResponse = makeResponse();
+    const userSave = handlers.get('PUT /api/config/settings')({
+      principal: principal('developer'), body: { managedRemoteTunnelToken: 'fake-new-token' },
+    }, userResponse, vi.fn());
+    await new Promise((resolve) => { setTimeout(resolve, 20); });
+    adminWrite.resolve();
+    await Promise.all([adminSave, userSave]);
+
+    expect([adminResponse.statusCode, userResponse.statusCode]).toEqual([200, 200]);
+    expect(harness.getUserPolicy(USER_IDS.developer).settings_overrides)
+      .toEqual({ themeId: 'admin-theme', managedRemoteTunnelToken: 'fake-new-token' });
+  });
+
+  it('returns MCP environment and header names without values to managed users who are not administrators', async () => {
+    const servers = [{
+      name: 'local-db', type: 'local', command: ['db-mcp'], enabled: true, scope: 'user',
+      environment: { DB_HOST: 'fake-host', PLAIN: 'fake-plain' },
+    }, {
+      name: 'remote-api', type: 'remote', url: 'https://mcp.example.test/mcp', enabled: true, scope: 'user',
+      headers: { 'X-Custom': 'fake-header' },
+      oauth: { clientId: 'client-id', clientSecret: 'fake-client-secret', scope: 'read', redirectUri: 'https://app.example.test/cb' },
+    }];
+    const harness = await createHarness();
+    const app = express();
+    app.use(express.json());
+    let principal;
+    app.use((req, _res, next) => { req.principal = principal; next(); });
+    const routed = Object.fromEntries(['get', 'post', 'put', 'patch', 'delete', 'use'].map((method) => [
+      method, (...args) => app[method](...args),
+    ]));
+    harness.runtime.registerRoutes(routed, {});
+    const updateMcpConfig = vi.fn();
+    registerConfigEntityRoutes(app, {
+      resolveOptionalProjectDirectory: async () => ({ directory: null }),
+      listMcpConfigs: () => structuredClone(servers),
+      getMcpConfig: (name) => structuredClone(servers.find((server) => server.name === name)),
+      updateMcpConfig,
+    });
+    const managed = (role, mcp) => ({
+      id: USER_IDS[role] ?? USER_IDS.developer, scope: 'managed', role, settingsOverrides: {},
+      policy: normalizeRolePolicy(role, null, mcp ? { settings_permission_overrides: { mcp } } : null),
+    });
+
+    for (const reader of [
+      managed('developer', { read: true, edit: false }),
+      managed('developer', { read: true, edit: true }),
+      managed('senior_developer'),
+    ]) {
+      principal = reader;
+      const list = await request(app).get('/api/config/mcp').expect(200);
+      const one = await request(app).get('/api/config/mcp/remote-api').expect(200);
+      expect(list.text + one.text).not.toContain('fake-');
+      expect(list.body[0]).toMatchObject({
+        name: 'local-db', command: ['db-mcp'], enabled: true, environment: { DB_HOST: '', PLAIN: '' },
+      });
+      expect(one.body).toMatchObject({
+        name: 'remote-api', url: 'https://mcp.example.test/mcp', headers: { 'X-Custom': '' },
+        oauth: { clientId: 'client-id', scope: 'read', redirectUri: 'https://app.example.test/cb' },
+      });
+    }
+
+    // An editor who is not an administrator can switch a server for their own account, nothing else.
+    principal = managed('developer', { read: true, edit: true });
+    await request(app).patch('/api/config/mcp/local-db').send({ enabled: false }).expect(200);
+    expect(harness.getUserPolicy(USER_IDS.developer).settings_overrides.mcpServerEnabledOverrides).toEqual({ 'local-db': false });
+    await request(app).patch('/api/config/mcp/local-db').send({ enabled: true, environment: { DB_HOST: '' } }).expect(403);
+    expect(updateMcpConfig).not.toHaveBeenCalled();
+
+    // Administrators and the local owner edit these maps whole, so they still get the values.
+    for (const owner of [managed('admin'), { id: 'local', role: 'admin', scope: 'local-admin' }]) {
+      principal = owner;
+      expect((await request(app).get('/api/config/mcp').expect(200)).body).toEqual(servers);
+      expect((await request(app).get('/api/config/mcp/remote-api').expect(200)).body).toEqual(servers[1]);
+    }
+  });
+
+  it('never returns a user\'s stored tunnel tokens from the user policy routes, and keeps them when the policy is saved back', async () => {
+    const stored = {
+      themeId: 'personal-theme',
+      managedRemoteTunnelToken: 'fake-user-tunnel-token',
+      managedRemoteTunnelPresetTokens: { production: 'fake-user-preset-token' },
+    };
+    const start = async (role) => {
+      const harness = await createHarness({
+        userPolicies: [{ user_id: USER_IDS.developer, settings_overrides: structuredClone(stored) }],
+      });
+      // PostgREST answers this upsert with the stored row.
+      const answer = harness.fetchImpl.getMockImplementation();
+      harness.fetchImpl.mockImplementation(async (url, options) => {
+        const response = await answer(url, options);
+        return String(url).includes('/rest/v1/user_policies') && options?.method === 'POST'
+          ? jsonResponse([harness.getUserPolicy(USER_IDS.developer)]) : response;
+      });
+      const handlers = registerAdminRoutes(harness);
+      const principal = { id: USER_IDS.admin, scope: 'managed', role, policy: normalizeRolePolicy(role, null, null) };
+      const call = async (method, body) => {
+        const response = makeResponse();
+        await handlers.get(`${method} /api/admin/users/:userId/policy`)({
+          principal, params: { userId: USER_IDS.developer }, body,
+        }, response, vi.fn());
+        return response;
+      };
+      return { call, overrides: () => harness.getUserPolicy(USER_IDS.developer).settings_overrides };
+    };
+    const redacted = {
+      themeId: 'personal-theme',
+      hasManagedRemoteTunnelToken: true,
+      hasManagedRemoteTunnelPresetTokens: true,
+    };
+
+    const senior = await start('senior_developer');
+    const reviewed = await senior.call('GET');
+    expect(reviewed.statusCode).toBe(200);
+    expect(reviewed.payload.policy.settings_overrides).toEqual(redacted);
+    expect(JSON.stringify(reviewed.payload)).not.toContain('fake-user-');
+
+    const { call, overrides } = await start('admin');
+    const read = await call('GET');
+    expect(read.payload.policy.settings_overrides).toEqual(redacted);
+
+    // The user page saves the whole object it read.
+    const saved = await call('PUT', { settingsOverrides: read.payload.policy.settings_overrides });
+    expect(saved.statusCode).toBe(200);
+    expect(saved.payload.policy.settings_overrides).toEqual(redacted);
+    expect(overrides()).toEqual(stored);
+
+    const changed = await call('PUT', { settingsOverrides: { ...redacted, managedRemoteTunnelToken: 'fake-user-new-token' } });
+    expect(JSON.stringify(changed.payload)).not.toContain('fake-user-');
+    expect(overrides()).toEqual({ ...stored, managedRemoteTunnelToken: 'fake-user-new-token' });
+
+    // Preset tokens merge by preset id, because the hidden ones cannot be sent back.
+    const putPresets = (managedRemoteTunnelPresetTokens) => call('PUT', { settingsOverrides: { managedRemoteTunnelPresetTokens } });
+    const added = await putPresets({ staging: 'fake-user-staging-token' });
+    expect(JSON.stringify(added.payload)).not.toContain('fake-user-');
+    expect(overrides().managedRemoteTunnelPresetTokens)
+      .toEqual({ production: 'fake-user-preset-token', staging: 'fake-user-staging-token' });
+    await putPresets({ production: null, staging: 'fake-user-staging-2' });
+    expect(overrides().managedRemoteTunnelPresetTokens).toEqual({ staging: 'fake-user-staging-2' });
+    await putPresets({ staging: null });
+    expect(overrides()).toEqual({ managedRemoteTunnelToken: 'fake-user-new-token' });
+    await putPresets({ production: 'fake-user-preset-token' });
+
+    const cleared = await call('PUT', {
+      settingsOverrides: { managedRemoteTunnelToken: null, managedRemoteTunnelPresetTokens: null },
+    });
+    expect(cleared.payload.policy.settings_overrides).toEqual({});
+    expect(overrides()).toEqual({});
   });
 
   it('returns and heals total notification templates for sparse managed overrides', async () => {

@@ -47,6 +47,18 @@ describe('settings helpers', () => {
     })).toEqual({ autoDeleteEnabled: false });
   });
 
+  it('reports stored tunnel tokens without returning them', () => {
+    const helpers = createTestHelpers({ normalizeManagedRemoteTunnelPresetTokens: (value) => value });
+    const stored = {
+      managedRemoteTunnelToken: 'fake-host-tunnel-token',
+      managedRemoteTunnelPresetTokens: { production: 'fake-preset-tunnel-token' },
+    };
+    expect(helpers.sanitizeSettingsUpdate(stored)).toEqual(stored);
+    const response = helpers.formatSettingsResponse(stored);
+    expect(response.hasManagedRemoteTunnelToken).toBe(true);
+    expect(JSON.stringify(response)).not.toContain('fake-');
+  });
+
   it('keeps an empty lastDirectory so removing the last project forgets it', () => {
     const helpers = createTestHelpers();
 

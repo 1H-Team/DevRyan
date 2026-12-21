@@ -1,4 +1,4 @@
-import fs from 'node:fs/promises';
+import fsPromises from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
 import { afterEach, describe, it, expect, vi } from 'vitest';
@@ -12,6 +12,7 @@ import {
   resolveSharedJsonBodyLimit,
 } from './core-routes.js';
 import { createSupabaseConnection } from '../multi-user/supabase-connection.js';
+import { registerSessionFoldersRoutes } from '../session-folders/routes.js';
 import { createTunnelAccessControl } from '../tunnels/access-control.js';
 
 describe('core-routes', () => {
@@ -282,6 +283,37 @@ describe('common request middleware', () => {
     }
   });
 
+  it('does not store a URL-encoded form as the session-folders document', async () => {
+    const dataDirectory = await fsPromises.mkdtemp(path.join(os.tmpdir(), 'devryan-session-folders-form-'));
+    try {
+      const app = express();
+      registerCommonRequestMiddleware(app, { express });
+      registerSessionFoldersRoutes(app, { fsPromises, path, devryanDataDir: dataDirectory });
+      const document = { version: 1, foldersMap: { a: [] }, collapsedFolderIds: [], updatedAt: 1 };
+      expect((await request(app).post('/api/session-folders').send(document)).status).toBe(200);
+
+      const form = await request(app).post('/api/session-folders').type('form').send('version=1&foldersMap[x]=attacker');
+      expect(form.status).toBe(400);
+      expect((await request(app).get('/api/session-folders')).body).toEqual(document);
+    } finally {
+      await fsPromises.rm(dataDirectory, { recursive: true, force: true });
+    }
+  });
+
+  it('leaves form bodies unread on every path, so a preview proxy can stream them', async () => {
+    const app = express();
+    registerCommonRequestMiddleware(app, { express });
+    app.post(/.*/, async (req, res) => {
+      const chunks = [];
+      for await (const chunk of req) chunks.push(chunk);
+      res.json({ parsed: req.body !== undefined, raw: Buffer.concat(chunks).toString('utf8') });
+    });
+    for (const route of ['/api/session-folders', '/api/config/settings', '/auth/session', '/api/preview/proxy/abc/save']) {
+      const response = await request(app).post(route).type('form').send('value=fixture');
+      expect(response.body, route).toEqual({ parsed: false, raw: 'value=fixture' });
+    }
+  });
+
   it.each([
     '/api/diagnostics/export',
     '/api/evidence/project',
@@ -336,12 +368,12 @@ describe('managed tunnel and invitation links', () => {
   const roots = []; const disposers = [];
   afterEach(async () => {
     for (const close of disposers.splice(0).reverse()) await close();
-    for (const root of roots.splice(0)) await fs.rm(root, { recursive: true, force: true });
+    for (const root of roots.splice(0)) await fsPromises.rm(root, { recursive: true, force: true });
   });
   // The tunnel controller application.js uses, bound to the local owner as
   // with Supabase Off, with an active tunnel on the given public hostname.
   const createActiveTunnelController = async (mode, { now } = {}) => {
-    const root = await fs.mkdtemp(path.join(os.tmpdir(), 'devryan-core-routes-tunnel-')); roots.push(root);
+    const root = await fsPromises.mkdtemp(path.join(os.tmpdir(), 'devryan-core-routes-tunnel-')); roots.push(root);
     const connection = await createSupabaseConnection({
       config: { dataDirectory: root, configured: false, enabled: false },
       fetchImpl: () => { throw new Error('Cloud calls forbidden in this test'); },

@@ -319,6 +319,19 @@ The secret key is sent only in Supabase's `apikey` header when it is a modern
   policy storage preserves an explicit developer `false`, allowing Behavior to
   be exposed for one user without changing the role template. The UI does not
   mount or fetch the global behavior editor while the effective flag is true.
+- Settings responses never carry `managedRemoteTunnelToken` or
+  `managedRemoteTunnelPresetTokens`, for any role. Tunnel Edit can still set
+  them; `hasManagedRemoteTunnelToken` reports that a token is stored.
+- `GET` and `PUT /api/admin/users/:userId/policy` replace those two fields in
+  `settings_overrides` with `hasManagedRemoteTunnelToken` and
+  `hasManagedRemoteTunnelPresetTokens`. The PUT still replaces every other
+  override whole, but keeps a stored tunnel secret that is absent from the body.
+  An explicit value changes it, `null` removes it, and DELETE resets everything.
+  Preset tokens merge by preset id: `null` for an id removes that one.
+- `GET /api/config/mcp[/:name]` gives managed users who are not administrators
+  the names of environment variables and headers with empty values, and no OAuth
+  client secret. MCP Edit lets them switch a server for their own account only.
+  Administrators and the local owner edit the entry whole and get every value.
 - `PUT /api/config/settings` is a field-owned personal-settings endpoint. Every
   changed key is validated against its canonical Settings owner; it does not
   inherit a coarse Sessions gate. In particular,

@@ -693,6 +693,8 @@ export const resolveSharedJsonBodyLimit = (pathname) => {
   return '50mb';
 };
 
+// Only JSON bodies are parsed. No route reads a form body, and an HTML form can
+// send one cross-origin without a preflight.
 export const registerCommonRequestMiddleware = (app, dependencies) => {
   const { express, verboseRequestLogs = false } = dependencies;
   app.use(selectionIngress);
@@ -708,9 +710,6 @@ export const registerCommonRequestMiddleware = (app, dependencies) => {
     }
     return express.json({ limit })(req, res, next);
   });
-
-  const parseUrlEncoded = express.urlencoded({ extended: true, limit: '50mb' });
-  app.use((req, res, next) => isOpenAiOAuthPath(req.path) ? next() : parseUrlEncoded(req, res, next));
 
   app.use((req, _res, next) => {
     if (verboseRequestLogs) {
