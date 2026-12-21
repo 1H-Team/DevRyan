@@ -28,8 +28,10 @@ export function startupFailureDetail(error) {
 }
 
 export function startupDiagnosticSummary(error) {
-  const code = typeof error?.code === 'string' && /^(?:native|opencode|bundle|runtime)_[a-z0-9_]{1,100}$/.test(error.code)
-    ? error.code : 'opencode_startup_failed';
+  const matches = (value, pattern) => typeof value === 'string' && pattern.test(value);
+  // A failed ledger process reaches startup as the cause of its service's unavailable error.
+  const code = matches(error?.code, /^(?:native|opencode|bundle|runtime|edge|ledger)_[a-z0-9_]{1,100}$/) ? error.code
+    : matches(error?.cause?.code, /^ledger_[a-z0-9_]{1,100}$/) ? error.cause.code : 'opencode_startup_failed';
   const diagnostic = artifactDiagnostic(error), detail = startupFailureDetail(error);
   return JSON.stringify({ code, ...(Number.isSafeInteger(error?.attempt) && error.attempt >= 0 ? { attempt: error.attempt } : {}),
     ...(diagnostic ? { diagnostic } : {}), ...(detail ? { detail } : {}) }, null, 2);

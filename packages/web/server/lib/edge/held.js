@@ -40,6 +40,7 @@ import os from 'node:os';
 import path from 'node:path';
 import { edgeEligibility, locateEdgeBinary, tuneEdgeUpstream } from './native-edge.js';
 import { SHELL_SOCKET, listenShellChannel } from './shell-channel.js';
+import { isPackagedDesktopEnv } from '../opencode/login-shell-env-filter.js';
 
 const DEFAULT_PORT = 3000;
 // macOS refuses Unix socket paths of 104 bytes or more.
@@ -230,7 +231,10 @@ export async function startBehindEdge(start, options = {}, { env = process.env, 
   spawnEdge = spawnHeldEdge, tune = tuneEdgeUpstream, log = console, shell = null } = {}) {
   if (options.edge) throw fail('edge_already_given', 'the server starts its own edge; options.edge is set by it');
   const checked = eligibility(locate());
-  if (!checked.ok) throw fail(checked.code, `${checked.code}: devryan-edge is missing or not this build's (run node scripts/ensure-edge-native.mjs)`);
+  // The installed app cannot build the edge; only a source checkout can. The app shows the code beside the message.
+  if (!checked.ok) throw fail(checked.code, isPackagedDesktopEnv(env)
+    ? 'The DevRyan app is damaged: a required part is missing or was changed. Reinstall DevRyan from the latest DMG. Your existing data has not been reset.'
+    : `${checked.code}: devryan-edge is missing or not this build's (run node scripts/ensure-edge-native.mjs)`);
   const { host, port } = resolveEdgeListen(options, env);
   const address = await listenAddress(host);
   const swept = sweepStaleEdgeDirectories();

@@ -130,6 +130,22 @@ describe('startBehindEdge', () => {
     expect(entry.edge).toBeNull();
   });
 
+  it('tells an installed app to reinstall and a source checkout to build, when the edge binary is missing or altered', async () => {
+    const entry = stubEntry();
+    const refusal = (env, code) => startBehindEdge(entry.start, { port: 0 }, { env, locate: () => '/private/devryan-edge', eligibility: () => ({ ok: false, code }) })
+      .then(() => { throw new Error('started'); }, (error) => error);
+    for (const code of ['edge_native_missing', 'edge_native_hash']) {
+      const installed = await refusal({ DEVRYAN_PACKAGED_DESKTOP: '1' }, code);
+      expect(installed.code).toBe(code);
+      expect(installed.message).toBe('The DevRyan app is damaged: a required part is missing or was changed. Reinstall DevRyan from the latest DMG. Your existing data has not been reset.');
+      const checkout = await refusal({}, code);
+      expect(checkout.code).toBe(code);
+      expect(checkout.message).toContain('node scripts/ensure-edge-native.mjs');
+      expect(checkout.message).not.toContain('DMG');
+    }
+    expect(entry.edge).toBeNull();
+  });
+
   it('opens the shell channel with the real edge: both ends prove the key, every shell call row is refused in-process, a dead edge ends calls', async () => {
     const entry = stubEntry();
     const handle = await startBehindEdge(entry.start, { host: '127.0.0.1', port: 0 }, { shell: { handlers: {}, browserCdpDiscoveryToken: 'a'.repeat(64) } });
