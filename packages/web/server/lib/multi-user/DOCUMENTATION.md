@@ -319,6 +319,9 @@ The secret key is sent only in Supabase's `apikey` header when it is a modern
   policy storage preserves an explicit developer `false`, allowing Behavior to
   be exposed for one user without changing the role template. The UI does not
   mount or fetch the global behavior editor while the effective flag is true.
+- Settings responses never carry `managedRemoteTunnelToken` or
+  `managedRemoteTunnelPresetTokens`, for any role. Tunnel Edit can still set
+  them; `hasManagedRemoteTunnelToken` reports that a token is stored.
 - `PUT /api/config/settings` is a field-owned personal-settings endpoint. Every
   changed key is validated against its canonical Settings owner; it does not
   inherit a coarse Sessions gate. In particular,

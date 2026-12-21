@@ -3582,6 +3582,64 @@ describe('multi-user authentication runtime', () => {
     expect(deniedResponse.payload.fields).toEqual(['nativeNotificationsEnabled']);
   });
 
+  it('never returns managed tunnel tokens from the settings route, while an editor can still set them', async () => {
+    const hostToken = 'fake-host-tunnel-token';
+    const presetToken = 'fake-preset-tunnel-token';
+    const hostSettings = {
+      tunnelMode: 'managed-remote',
+      managedRemoteTunnelToken: hostToken,
+      managedRemoteTunnelPresets: [{ id: 'production', name: 'Production', hostname: 'tunnel.example.test' }],
+      managedRemoteTunnelPresetTokens: { production: presetToken },
+    };
+    const readAs = async (role, tunnel) => {
+      const harness = await createHarness({
+        signedInRole: role,
+        userPolicies: tunnel
+          ? [{ user_id: USER_IDS[role], settings_permission_overrides: { tunnel } }]
+          : [],
+      });
+      const login = await passwordLogin(harness, { role });
+      const handlers = registerAdminRoutes(harness, { readSettingsFromDiskMigrated: async () => hostSettings });
+      const principal = await harness.runtime.resolvePrincipal(makeRequest({ cookie: login.cookie }));
+      const response = makeResponse();
+      await handlers.get('GET /api/config/settings')({ principal }, response, vi.fn());
+      expect(response.statusCode).toBe(200);
+      return { harness, handlers, principal, payload: response.payload };
+    };
+
+    const reader = await readAs('developer', { read: true, edit: false });
+    const editor = await readAs('developer', { read: true, edit: true });
+    const admin = await readAs('admin');
+    expect(admin.principal.role).toBe('admin');
+    for (const { payload } of [reader, editor, admin]) {
+      expect(JSON.stringify(payload)).not.toContain(hostToken);
+      expect(JSON.stringify(payload)).not.toContain(presetToken);
+      expect(payload).not.toHaveProperty('managedRemoteTunnelToken');
+      expect(payload).not.toHaveProperty('managedRemoteTunnelPresetTokens');
+      expect(payload.hasManagedRemoteTunnelToken).toBe(true);
+      expect(payload.managedRemoteTunnelPresets).toEqual(hostSettings.managedRemoteTunnelPresets);
+    }
+    const hidden = await readAs('developer');
+    expect(hidden.payload).not.toHaveProperty('hasManagedRemoteTunnelToken');
+
+    const changes = {
+      managedRemoteTunnelToken: 'fake-new-tunnel-token',
+      managedRemoteTunnelPresetTokens: { production: 'fake-new-preset-token' },
+    };
+    const saved = makeResponse();
+    await editor.handlers.get('PUT /api/config/settings')({ body: changes, principal: editor.principal }, saved, vi.fn());
+    expect(saved.statusCode).toBe(200);
+    expect(JSON.stringify(saved.payload)).not.toContain('fake-new-');
+    expect(editor.harness.getUserPolicy(USER_IDS.developer).settings_overrides).toMatchObject(changes);
+
+    const denied = makeResponse();
+    await reader.handlers.get('PUT /api/config/settings')({
+      body: { managedRemoteTunnelToken: hostToken }, principal: reader.principal,
+    }, denied, vi.fn());
+    expect(denied.statusCode).toBe(403);
+    expect(denied.payload.fields).toEqual(['managedRemoteTunnelToken']);
+  });
+
   it('returns and heals total notification templates for sparse managed overrides', async () => {
     const completion = { title: 'Personal completion', message: 'Done' };
     const harness = await createHarness({

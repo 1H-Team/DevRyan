@@ -232,6 +232,10 @@ const SETTINGS_FIELDS_BY_PAGE = Object.freeze({
   home: [],
 });
 
+// Write-only: an editor may set these, but no settings response returns them.
+// `hasManagedRemoteTunnelToken` tells the client that a token is stored.
+const SECRET_SETTINGS_FIELDS = Object.freeze(['managedRemoteTunnelToken', 'managedRemoteTunnelPresetTokens']);
+
 const CAPABILITY_KEYS = Object.freeze([
   'files', 'terminal', 'browser', 'createWorktrees', 'createBranches', 'manageProjects', 'manageUsers', 'manageGlobalSettings',
   'manageGit', 'push', 'github',
@@ -483,6 +487,11 @@ export function buildEffectiveSettings({ principal, hostSettings, userOverrides 
     if (Object.prototype.hasOwnProperty.call(userOverrides, key)) effective[key] = userOverrides[key];
     else if (Object.prototype.hasOwnProperty.call(hostSettings, key)) effective[key] = hostSettings[key];
   }
+  if (allowed === null || allowed.has('managedRemoteTunnelToken')) {
+    const token = effective.managedRemoteTunnelToken;
+    effective.hasManagedRemoteTunnelToken = typeof token === 'string' && token.trim().length > 0;
+  }
+  for (const key of SECRET_SETTINGS_FIELDS) delete effective[key];
   if (allowed === null || allowed.has('notificationTemplates')) {
     const hostTemplates = normalizeNotificationTemplates(hostSettings.notificationTemplates).templates;
     effective.notificationTemplates = normalizeNotificationTemplates(
