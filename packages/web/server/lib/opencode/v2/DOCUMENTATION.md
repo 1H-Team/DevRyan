@@ -137,6 +137,11 @@ performance parity. Remaining gates are in [the OpenCode module documentation](.
   control journal) as `data.source` on the interrupt's `session.error` and on
   the aborted assistant's `MessageAbortedError`, keeping `reason` unchanged.
   REST message pages do not carry it.
+- `projection/catalog.js` drops credentials from every settings, options and
+  headers map. In the config view (`GET /api/config`, `/api/global/config`), open
+  to every signed-in user, an MCP server keeps the program of its command, its URL
+  without user info, query and fragment, and environment and header names with
+  empty values. Edit forms read `/api/config/mcp` instead.
 - `projection/interaction.js` maps forms to v1 questions (B.6). An `external`
   field becomes `external {url, title?}` only for an absolute `http(s)` URL
   without credentials; any other scheme cancels a session form with the

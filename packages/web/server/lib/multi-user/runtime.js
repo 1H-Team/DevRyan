@@ -51,7 +51,7 @@ import {
   validateSettingsPermissionsPayload,
 } from './policy.js';
 import { normalizeNotificationTemplates } from '../opencode/notification-settings.js';
-import { redactCredentials } from '../opencode/v2/projection/catalog.js';
+import { namesOnly, redactCredentials } from '../opencode/v2/projection/catalog.js';
 import { runWithRequestPrincipal } from './request-context.js';
 import { createSupabaseServerClient, SupabaseRequestError } from './supabase-client.js';
 import { createBranchPreviewVault } from './branch-preview-vault.js';
@@ -5269,7 +5269,6 @@ export async function createMultiUserRuntime({
     // Only administrators can edit a server entry, so other managed users get the
     // names of its environment variables and headers without the values.
     const withoutMcpCredentials = ({ name, environment, headers, ...entry }) => {
-      const namesOnly = (map) => Object.fromEntries(Object.keys(map).map((key) => [key, '']));
       return {
         name,
         ...redactCredentials(entry),

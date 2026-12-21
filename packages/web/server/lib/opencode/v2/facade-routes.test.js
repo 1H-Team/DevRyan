@@ -73,14 +73,14 @@ describe('gen-2 browser facade', () => {
       fallbacks: [{ baseURL: 'https://b.example.test', nested: [{ region: 'eu' }] }],
       headers: { 'X-Region': 'eu' },
     });
-    expect(response.body.mcp.db.environment).toEqual({ DB_HOST: 'localhost' });
+    expect(response.body.mcp.db.environment).toEqual({ DB_PASSWD: '', passwd: '', DB_HOST: '' });
   });
 
   it.each([
     ['secretAccessKey', { providers: { p: { settings: { region: 'eu', accessKeyId: 'id', secretAccessKey: 'fake-secret' } } } },
       (config) => config.provider.p.options, { region: 'eu', accessKeyId: 'id' }],
     ['AWS_SECRET_ACCESS_KEY', { mcp: { servers: { s: { type: 'local', command: ['s'], environment: { AWS_REGION: 'eu', AWS_SECRET_ACCESS_KEY: 'fake-secret' } } } } },
-      (config) => config.mcp.s.environment, { AWS_REGION: 'eu' }],
+      (config) => config.mcp.s.environment, { AWS_REGION: '', AWS_SECRET_ACCESS_KEY: '' }],
     ['privateKey and private_key', { providers: { p: { settings: { auth: { clientEmail: 'a@example.test', privateKey: 'fake-a', privateKeyId: 'id', private_key: 'fake-b' } } } } },
       (config) => config.provider.p.options, { auth: { clientEmail: 'a@example.test', privateKeyId: 'id' } }],
     ['plugin options', { plugins: ['a', { package: 'b', options: { region: 'eu', nested: [{ apiKey: 'fake-secret' }] } }] },
@@ -99,7 +99,8 @@ describe('gen-2 browser facade', () => {
         DATABASE_URL: 'postgres://user:fake-j@db.example.test/app', DB_HOST: 'localhost',
       } } } },
     }, (config) => [config.provider.p.options, config.mcp.s.environment],
-    [{ promptCacheKey: 'chat', thinking: { budgetTokens: 16 }, headers: { 'X-Region': 'eu' } }, { DB_HOST: 'localhost' }]],
+    [{ promptCacheKey: 'chat', thinking: { budgetTokens: 16 }, headers: { 'X-Region': 'eu' } },
+      { STRIPE_SECRET_KEY: '', SUPABASE_SERVICE_ROLE_KEY: '', SSH_PASSPHRASE: '', DATABASE_URL: '', DB_HOST: '' }]],
   ])('serves the config without a secret in %s', async (_name, info, select, expected) => {
     const openCodeClient = createOpenCodeClient({
       getRuntime: () => ({ generation: 2, baseUrl: 'http://127.0.0.1:12345' }),
@@ -108,6 +109,30 @@ describe('gen-2 browser facade', () => {
     const response = await request(setup({ openCodeClient }).app).get('/api/config').expect(200);
     expect(response.text).not.toContain('fake-');
     expect(select(response.body)).toEqual(expected);
+  });
+
+  it.each(['/api/config', '/api/global/config'])('serves MCP servers without values, arguments or URL credentials in %s', async (path) => {
+    const info = { mcp: { servers: {
+      db: { type: 'local', command: ['npx', 'pg', 'postgresql://u:fake-pass@h/d', '--key=fake-arg'], environment: { PLAIN: 'fake-plain', API_TOKEN: 'fake-token' } },
+      api: {
+        type: 'remote', url: 'https://user:fake-pass@mcp.example.test/mcp?api_key=fake-query#fake-hash', headers: { 'X-Custom': 'fake-header' },
+        oauth: { client_id: 'id', client_secret: 'fake-secret', scope: 's' },
+      },
+      plain: { type: 'remote', url: 'https://mcp.example.test?x=fake-query' },
+      broken: { type: 'remote', url: 'https://user:fake#pass@mcp.example.test' },
+    } } };
+    const openCodeClient = createOpenCodeClient({
+      getRuntime: () => ({ generation: 2, baseUrl: 'http://127.0.0.1:12345' }),
+      fetchImpl: async () => Response.json([{ type: 'document', info }]),
+    });
+    const response = await request(setup({ openCodeClient }).app).get(path).expect(200);
+    expect(response.text).not.toContain('fake');
+    expect(response.body.mcp).toEqual({
+      db: { type: 'local', enabled: true, command: ['npx'], environment: { PLAIN: '', API_TOKEN: '' } },
+      api: { type: 'remote', enabled: true, url: 'https://mcp.example.test/mcp', headers: { 'X-Custom': '' }, oauth: { clientId: 'id', scope: 's' } },
+      plain: { type: 'remote', enabled: true, url: 'https://mcp.example.test' },
+      broken: { type: 'remote', enabled: true, url: '' },
+    });
   });
 
   it('serves the model list without user info in a base URL', async () => {

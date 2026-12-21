@@ -113,6 +113,9 @@ export const redactCredentials = (value) => {
   return changed ? result : value;
 };
 
+/** An environment or header map with its names and empty values. */
+export const namesOnly = (map) => Object.fromEntries(Object.keys(map).map((name) => [name, '']));
+
 // v1 npm package <- v2 package, the inverse of OpenCode 2.0.20's legacy package
 // migration table (core/dist/chunks/credential-sknxvkc8.js `PACKAGES`).
 const V2_TO_V1_PACKAGES = new Map([
@@ -689,6 +692,9 @@ const toV1ConfigProvider = (provider) => {
 
 const toV1McpTimeout = (timeout) => (isRecord(timeout) && isFiniteNumber(timeout.execution) ? timeout.execution : undefined);
 
+// Every signed-in user can read this view and nothing edits it, so a server
+// keeps only what identifies it: the program without its arguments, the URL
+// without user info, query and fragment, and names without values.
 const toV1ConfigMcp = (mcp) => {
   const servers = isRecord(mcp.servers) ? mcp.servers : EMPTY_RECORD;
   const globalTimeout = toV1McpTimeout(mcp.timeout);
@@ -699,11 +705,11 @@ const toV1ConfigMcp = (mcp) => {
     /** @type {Record<string, unknown>} */
     const entry = { type: server.type, enabled: server.disabled !== true };
     if (server.type === 'local') {
-      if (Array.isArray(server.command)) entry.command = server.command;
-      if (isRecord(server.environment)) entry.environment = redactCredentials(server.environment);
+      if (Array.isArray(server.command)) entry.command = server.command.slice(0, 1);
+      if (isRecord(server.environment)) entry.environment = namesOnly(server.environment);
     } else {
-      if (typeof server.url === 'string') entry.url = server.url;
-      if (isRecord(server.headers)) entry.headers = redactCredentials(server.headers);
+      if (typeof server.url === 'string') entry.url = withoutUserInfo(server.url).replace(/[?#].*$/s, '');
+      if (isRecord(server.headers)) entry.headers = namesOnly(server.headers);
       if (server.oauth === false) entry.oauth = false;
       if (isRecord(server.oauth)) {
         const { client_id: clientId, scope, redirect_uri: redirectUri } = server.oauth;
@@ -755,7 +761,8 @@ const PASS_THROUGH_CONFIG_KEYS = [
  * Keys are renamed to their v1 names (agents -> agent, commands -> command,
  * providers -> provider, permissions -> permission, snapshots -> snapshot,
  * update -> autoupdate, plugins -> plugin, skills [] -> {paths, urls}, the
- * title agent's model -> small_model). Credentials are dropped. Keys with no
+ * title agent's model -> small_model). Credentials are dropped, and MCP servers
+ * lose their arguments, environment values and header values. Keys with no
  * v1 counterpart (experimental policies, media, warming, websearch, worktree)
  * are left out.
  * @param {unknown} entries the `/api/config` body

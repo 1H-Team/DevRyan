@@ -466,9 +466,9 @@ describe('merged config view', () => {
       agent: { title: { model: 'p/small', prompt: 'Title it', disable: true } },
       small_model: 'p/small',
       mcp: {
-        local: { type: 'local', enabled: true, command: ['node', 'x.js'], environment: { MODE: 'x' }, timeout: 3000 },
+        local: { type: 'local', enabled: true, command: ['node'], environment: { TOKEN: '', MODE: '' }, timeout: 3000 },
         remote: {
-          type: 'remote', enabled: false, url: 'https://mcp.invalid', headers: {},
+          type: 'remote', enabled: false, url: 'https://mcp.invalid', headers: { Authorization: '' },
           oauth: { clientId: 'id', scope: 's' }, timeout: 9000,
         },
       },
