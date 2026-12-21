@@ -2072,6 +2072,171 @@ describe('Cursor SDK worker runtime config', () => {
     await runtime.dispose();
   });
 
+  describe('overlapping persistent workers', () => {
+    // Every worker event below is emitted by the test, so the order is fixed.
+    const setupOverlap = (options = {}) => {
+      tempDir = makeTempDir('cursor-sdk-persistent-overlap-');
+      const capture = { calls: [], children: [], commands: [] };
+      const persistentSpawn = createFakePersistentWorkerSpawn(capture, { autoReady: false, autoRespond: false });
+      const oneShot = { calls: [] };
+      const runtime = createCursorSdkRuntime({
+        storageDir: tempDir,
+        readAuth: () => ({ 'cursor-acp': { key: 'cursor-sdk-key' } }),
+        env: { DEVRYAN_RUNTIME: 'desktop' },
+        useNodeWorkerForPrompts: true,
+        spawnImpl: (command, args, spawnOptions) => (args[0]?.endsWith('persistent-worker.mjs')
+          ? persistentSpawn(command, args, spawnOptions)
+          : createFakeWorkerSpawn(oneShot)(command, args, spawnOptions)),
+        logger: { warn: () => {}, error: () => {} },
+        ...options,
+      });
+      const sends = new Map();
+      // A send settles only once its worker is ready, so tests do not await it here.
+      const send = (name) => sends.set(name, runtime.handlePromptAsync({
+        sessionID: `ses_${name}`,
+        directory: '/tmp/project',
+        body: {
+          model: { providerID: 'cursor-acp', modelID: 'composer-2.5' },
+          messageID: `msg_${name}`,
+          parts: [{ type: 'text', text: name }],
+        },
+      }));
+      const promptFor = (name) => waitFor(() => capture.commands
+        .find((entry) => entry.type === 'prompt' && entry.sessionID === `ses_${name}`));
+      const finished = async (name) => {
+        await sends.get(name);
+        return waitFor(async () => (await runtime.getSessionMessages(`ses_${name}`))
+          .find((record) => record.info?.role === 'assistant' && record.info?.finish));
+      };
+      const child = (index) => waitFor(() => capture.children[index]);
+      const ready = (worker) => worker.emitWorkerEvent({ type: 'ready' });
+      const complete = (worker, requestID, text) => {
+        worker.emitWorkerEvent({ requestID, type: 'message', message: { type: 'assistant', message: { content: [{ type: 'text', text }] } } });
+        worker.emitWorkerEvent({ requestID, type: 'final-result', result: { ok: true, finalStatus: 'success' } });
+        worker.emitWorkerEvent({ requestID, type: 'done', status: 'finished' });
+      };
+      const close = (worker, code = 1) => {
+        worker.stdout.push(null);
+        worker.emit('close', code, null);
+      };
+      return { capture, oneShot, runtime, send, promptFor, finished, child, ready, complete, close };
+    };
+
+    for (const stage of ['starting', 'serving']) test(`the old worker's late close leaves the ${stage} new worker and its request alone`, async () => {
+      const { capture, oneShot, runtime, send, promptFor, finished, child, ready, complete, close } = setupOverlap();
+      send('old');
+      const oldWorker = await child(0);
+      ready(oldWorker);
+      await promptFor('old');
+      const oldStderr = new Promise((resolve) => oldWorker.stderr.once('data', resolve));
+      oldWorker.stderr.push('old worker detail');
+      await oldStderr;
+
+      oldWorker.exitCode = 1;
+      send('new');
+      const newWorker = await child(1);
+      if (stage === 'serving') {
+        ready(newWorker);
+        await promptFor('new');
+      }
+      close(oldWorker);
+      const oldAssistant = await finished('old');
+      expect(oldAssistant.info.finish).toBe('error');
+      expect(runtime.getRuntimeStatus()).toMatchObject({
+        workerReady: stage === 'serving',
+        workerRestarts: 1,
+        lastWorkerTiming: { exitAt: null, exitCode: null },
+        lastError: 'Cursor SDK persistent worker exited with code 1: old worker detail',
+      });
+
+      if (stage === 'starting') ready(newWorker);
+      complete(newWorker, (await promptFor('new')).requestID, 'from the new worker');
+      const newAssistant = await finished('new');
+      expect(newAssistant.info.finish).toBe('stop');
+      expect(newAssistant.parts.find((part) => part.type === 'text')?.text).toBe('from the new worker');
+      expect(capture.children).toHaveLength(2);
+      expect(oneShot.calls).toHaveLength(0);
+    });
+
+    test('a request that fails while its worker exits starts no worker to receive its cancel', async () => {
+      const { capture, runtime, send, promptFor, finished, child, ready, close } = setupOverlap();
+      send('old');
+      const worker = await child(0);
+      ready(worker);
+      const { requestID } = await promptFor('old');
+      worker.emitWorkerEvent({ requestID, type: 'error', error: 'output overflow', code: 'CURSOR_STREAM_QUEUE_OVERFLOW' });
+      worker.exitCode = 1;
+      expect((await finished('old')).info.finish).toBe('error');
+      expect(capture.children).toHaveLength(1);
+      close(worker);
+      expect(runtime.getRuntimeStatus().workerRestarts).toBe(1);
+      expect(capture.commands.filter((entry) => entry.type === 'cancel')).toHaveLength(0);
+    });
+
+    test('aborting a request whose worker exited does not cancel through the next worker', async () => {
+      const { capture, runtime, send, promptFor, finished, child, ready, complete, close } = setupOverlap();
+      send('old');
+      const oldWorker = await child(0);
+      ready(oldWorker);
+      await promptFor('old');
+      oldWorker.exitCode = 1;
+      send('new');
+      const newWorker = await child(1);
+      ready(newWorker);
+      const { requestID } = await promptFor('new');
+      await runtime.abortSession('ses_old');
+      close(oldWorker);
+      expect(capture.commands.filter((entry) => entry.type === 'cancel')).toHaveLength(0);
+      complete(newWorker, requestID, 'unaffected');
+      expect((await finished('new')).info.finish).toBe('stop');
+    });
+
+    test('a worker nobody waits for fails only the request sent to it', async () => {
+      const context = setupOverlap({
+        // The mark falls between the ready check and the prompt command.
+        recordTimingMark: ({ mark }) => { if (mark === 'cursor_worker_ready') context.capture.children[0].exitCode = 1; },
+      });
+      const { capture, send, promptFor, finished, child, ready, close } = context;
+      send('old');
+      ready(await child(0));
+      await promptFor('old');
+      expect(capture.children).toHaveLength(2);
+      capture.children[1].exitCode = 1;
+      close(capture.children[1]);
+      expect((await finished('old')).info.finish).toBe('error');
+      close(capture.children[0]);
+    });
+
+    test('a worker whose output ends before it is ready still releases its waiting prompt', async () => {
+      const { oneShot, send, finished, child } = setupOverlap();
+      send('old');
+      const worker = await child(0);
+      const outputClosed = new Promise((resolve) => worker.stdout.once('close', resolve));
+      worker.exitCode = 1;
+      worker.stdout.push(null);
+      await outputClosed;
+      // The reader has observed the end of output before the process closes.
+      await new Promise((resolve) => setImmediate(resolve));
+      worker.emit('close', 1, null);
+      expect((await finished('old')).info.finish).toBe('stop');
+      expect(oneShot.calls).toHaveLength(1);
+    });
+
+    test('a broken command pipe is settled by the worker exit', async () => {
+      const { send, promptFor, finished, child, ready, close } = setupOverlap();
+      send('old');
+      const worker = await child(0);
+      ready(worker);
+      await promptFor('old');
+      const pipeClosed = new Promise((resolve) => worker.stdin.once('close', resolve));
+      worker.stdin.destroy(Object.assign(new Error('write EPIPE'), { code: 'EPIPE' }));
+      await pipeClosed;
+      worker.exitCode = 1;
+      close(worker);
+      expect((await finished('old')).info.finish).toBe('error');
+    });
+  });
+
   test('abortSession frees the session immediately even when the underlying cancel never settles', async () => {
     tempDir = makeTempDir('cursor-sdk-abort-nonblock-');
     const events = [];
