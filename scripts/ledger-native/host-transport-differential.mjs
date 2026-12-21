@@ -81,6 +81,8 @@ const nativeHost = (options, binary = plain) => {
 };
 /** The record a fatal failure journals, once. */
 const fatalRecord = (code, detail = {}) => ({ phase: 'ledger_native', state: 'failed', code, fatal: true, ...detail });
+/** The records of an owner whose every start fails with `code`: three failed starts, then the limit. */
+const failedStartRecords = (code) => [...Array(3).fill({ phase: 'ledger_native', state: 'failed', code }), fatalRecord('ledger_native_crash_loop', { exits: 3, windowMs: 600_000 })];
 /** What every call of a host that failed fatally with `code` answers. */
 const fatalAnswer = (code) => ({ ok: false, code: 'mutation_runtime_unavailable', status: 503, cause: code, message: 'mutation_runtime_unavailable' });
 
@@ -365,21 +367,21 @@ describe('the native transport', () => {
     assert.deepEqual(native(), []);
   });
 
-  test('a process that exits before ready is a fatal error: journaled once, reported by every call, never started again', async (t) => {
+  test('a process that exits before ready is a fatal error at its third start: reported by every call, never started again', async (t) => {
     const fixture = await project();
     t.after(fixture.remove);
     const counter = path.join(place, `starts-${randomUUID()}`);
     const binary = launcher('exits', '/bin/false', [], { before: `echo start >> '${counter}'\nexit 3\n` });
     const { host, native } = nativeHost({ directory: fixture.storage }, binary);
     t.after(() => host.close());
-    // Calls made while the first start runs wait for it, then report its failure.
+    // Calls made while a start runs wait for it and for the next ones, then report the limit.
     const waiting = await Promise.all([settle(host.projectDirectories()), settle(host.begin(scope(fixture, 'edit')))]);
-    assert.deepEqual(waiting, [fatalAnswer('ledger_native_exit'), fatalAnswer('ledger_native_exit')]);
-    for (let index = 0; index < 3; index += 1) assert.deepEqual(await settle(host.projectDirectories()), fatalAnswer('ledger_native_exit'));
-    assert.equal(readFileSync(counter, 'utf8'), 'start\n', 'one start in the host\'s life');
-    assert.deepEqual(native(), [fatalRecord('ledger_native_exit')]);
+    assert.deepEqual(waiting, [fatalAnswer('ledger_native_crash_loop'), fatalAnswer('ledger_native_crash_loop')]);
+    for (let index = 0; index < 3; index += 1) assert.deepEqual(await settle(host.projectDirectories()), fatalAnswer('ledger_native_crash_loop'));
+    assert.equal(readFileSync(counter, 'utf8'), 'start\n'.repeat(3), 'three starts in the host\'s life');
+    assert.deepEqual(native(), failedStartRecords('ledger_native_exit'));
     const error = await host.projectDirectories().catch((failure) => failure);
-    assert.match(error.cause.message, /devryan-ledger failed: ledger_native_exit/);
+    assert.match(error.cause.message, /devryan-ledger failed: ledger_native_crash_loop/);
     assert.deepEqual(await host.workerStatus(), { running: false, pendingCalls: 0, heapUsedMB: null, heapTotalMB: null });
     assert.deepEqual(ledgerPids(path.dirname(binary)), []);
     assert.equal(existsSync(fixture.storage), false, 'no ledger was written by anything');
@@ -387,13 +389,12 @@ describe('the native transport', () => {
 
   // `protocol`: a protocol 1 binary (before the change service) is refused; `changes`: a binary missing one `changes.*` name is (X2d-2).
   for (const [mode, code] of [['protocol', 'ledger_native_protocol'], ['build', 'ledger_native_build'], ['methods', 'ledger_native_methods'],
-    ['changes', 'ledger_native_methods'], ['corrupt', 'ledger_native_corrupt'], ['chatty', 'ledger_native_handshake'], ['hang', 'ledger_native_ready_timeout']]) {
+    ['changes', 'ledger_native_methods'], ['corrupt', 'ledger_native_corrupt'], ['chatty', 'ledger_native_handshake']]) {
     test(`a handshake that fails (${mode}) is refused: ${code}, a fatal error every call reports`, async (t) => {
       const fixture = await project();
       t.after(fixture.remove);
       const binary = launcher(mode, process.execPath, [fake, mode, 'ledger+fake-methods'], { build: ['methods', 'changes'].includes(mode) ? 'ledger+fake-methods' : 'ledger+launcher' });
-      // A short wait only where nothing ever answers: a loaded machine can take seconds to start Node.
-      const { host, native } = nativeHost({ directory: fixture.storage, nativeReadyTimeoutMs: mode === 'hang' ? 500 : 30_000 }, binary);
+      const { host, native } = nativeHost({ directory: fixture.storage, nativeReadyTimeoutMs: 30_000 }, binary);
       t.after(() => host.close());
       // Bounded: a handshake that wrongly passes leaves the call with a fake that never answers.
       assert.deepEqual(await within(settle(host.projectDirectories()), 20_000, 'the call on the refused start'), fatalAnswer(code));
@@ -402,6 +403,19 @@ describe('the native transport', () => {
       await until(() => ledgerPids(path.dirname(binary)).length === 0, 'the refused process to end');
     });
   }
+
+  test('a process that is never ready is started three times, then a fatal error every call reports', async (t) => {
+    const fixture = await project();
+    t.after(fixture.remove);
+    const binary = launcher('hang', process.execPath, [fake, 'hang', 'ledger+fake-methods']);
+    const { host, native } = nativeHost({ directory: fixture.storage, nativeReadyTimeoutMs: 500 }, binary);
+    t.after(() => host.close());
+    for (let index = 0; index < 2; index += 1) {
+      assert.deepEqual(await within(settle(host.projectDirectories()), 20_000, 'the call on the starts never ready'), fatalAnswer('ledger_native_crash_loop'));
+    }
+    assert.deepEqual(native(), failedStartRecords('ledger_native_ready_timeout'));
+    await until(() => ledgerPids(path.dirname(binary)).length === 0, 'the refused processes to end');
+  });
 
   test('every start passes the handshake again: a restart into a process that answers another build is a fatal error', async (t) => {
     const fixture = await project();
@@ -773,12 +787,12 @@ describe('the change service on the shared ledger process', () => {
     const { host, changes, native, close } = shared(fixture, binary);
     t.after(close);
     const answered = await Promise.all([settle(changes.diff({})), settle(host.projectDirectories()), settle(changes.begin({}))]);
-    assert.deepEqual(answered, [changeFatal('ledger_native_exit'), fatalAnswer('ledger_native_exit'), changeFatal('ledger_native_exit')]);
+    assert.deepEqual(answered, [changeFatal('ledger_native_crash_loop'), fatalAnswer('ledger_native_crash_loop'), changeFatal('ledger_native_crash_loop')]);
     const [mutation, change] = await Promise.all([host.projectDirectories().catch((error) => error), changes.summarize({}).catch((error) => error)]);
     assert.equal(mutation.cause, change.cause, 'one cause, the owner\'s');
-    assert.match(change.cause.message, /devryan-ledger failed: ledger_native_exit/);
-    assert.deepEqual(native(), [fatalRecord('ledger_native_exit')]);
-    assert.equal(readFileSync(counter, 'utf8'), 'start\n', 'one start for both services');
+    assert.match(change.cause.message, /devryan-ledger failed: ledger_native_crash_loop/);
+    assert.deepEqual(native(), failedStartRecords('ledger_native_exit'));
+    assert.equal(readFileSync(counter, 'utf8'), 'start\n'.repeat(3), 'the same three starts for both services');
     assert.deepEqual(await changes.workerStatus(), { running: false, pendingCalls: 0, heapUsedMB: null, heapTotalMB: null });
   });
 
