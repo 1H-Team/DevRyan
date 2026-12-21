@@ -7,6 +7,13 @@ test('explains typed startup failures and preserves uncertainty about cleanup', 
   expect(describeExecutionFailure('provider error')).toBeUndefined();
 });
 
+test('a stopped file-change service says that file changes are paused and to restart DevRyan', () => {
+  const text = describeExecutionFailure('Error: mutation_runtime_unavailable');
+  expect(text).toContain('file changes are paused');
+  expect(text).toContain('restart DevRyan');
+  expect(text).toContain('(mutation_runtime_unavailable)');
+});
+
 describe('characterization (CT1)', () => {
   test('describeExecutionRecoveryFailure answers only for its two fences and names its own code', () => {
     expect(describeExecutionRecoveryFailure('provider error')).toBeUndefined();

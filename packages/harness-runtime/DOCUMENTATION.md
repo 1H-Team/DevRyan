@@ -3483,14 +3483,18 @@ switch from `HARNESS_BEHAVIOUR_SWITCHES` changed every run fingerprint's
   is refused, `ledger_native_methods`), within 10 s (`nativeReadyTimeoutMs` tunes it for
   tests). Both ledgers order staged keys and restore rows by code unit
   (decision D25, X2a), so no default locale is refused.
-- **Fatal errors.** Any refusal above, a spawn error, an exit before
-  `ready`, a corrupt or foreign first line, no `ready` in time, and three
-  exits of a started process within 10 minutes (the next start is refused)
-  are fatal for the host's life: journaled once as `{phase:
+- **Failed starts.** An exit before `ready` and no `ready` in time are
+  journaled (`ledger_native_exit`, `ledger_native_ready_timeout`, not fatal)
+  and count against the same limit as an exit of a started process. The calls
+  that waited for that start go to the next one: they were never sent, so none
+  runs twice, and the limit bounds their wait at three starts.
+- **Fatal errors.** Any refusal above, a spawn error, a corrupt or foreign
+  first line, and three exits or failed starts within 10 minutes (the next
+  start is refused) are fatal for the host's life: journaled once as `{phase:
   'ledger_native', state: 'failed', code: 'ledger_native_<cause>', fatal:
   true, ...detail}` (`platform`, `missing`, `provenance`, `protocol`,
-  `build`, `hash`, `spawn`, `exit`, `corrupt`, `handshake`, `methods`,
-  `ready_timeout`, `crash_loop` with `exits` and `windowMs`), and every call
+  `build`, `hash`, `spawn`, `corrupt`, `handshake`, `methods`,
+  `crash_loop` with `exits` and `windowMs`), and every call
   then, including those that waited for that start, fails with
   `mutation_runtime_unavailable` (503) whose cause is
   `Error('devryan-ledger failed: <code>')` with that code. The host never

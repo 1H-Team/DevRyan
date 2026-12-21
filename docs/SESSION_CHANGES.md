@@ -21,7 +21,7 @@ switch, no JavaScript runtime and no fallback. Each web host construction makes
 one ledger process owner (`createNativeLedgerOwnerFor`) and gives it to both
 the session mutation host and the session change host, so one child serves
 both (shared fate, decision OD-1). A fatal failure of that child (a refused
-binary, a failed start or handshake, three exits in 10 minutes) is journaled
+binary, a failed handshake, three exits or failed starts in 10 minutes) is journaled
 once (`ledger_native`, `fatal: true`) and every change call then fails with
 `session_changes_unavailable` (503, decision OD-5), as every mutation call fails
 with `mutation_runtime_unavailable`, until the server restarts. What moving into
