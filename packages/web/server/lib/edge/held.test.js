@@ -216,6 +216,18 @@ describe('startBehindEdge', () => {
     } finally { await handle.stop(); }
   });
 
+  it('hands the relay headers through: a loopback request that carries one is not direct, the edge decides nothing', async () => {
+    const entry = stubEntry();
+    const handle = await startBehindEdge(entry.start, { host: '127.0.0.1', port: 0 });
+    try {
+      const names = ['Forwarded', 'Via', 'X-Real-IP', 'True-Client-IP', 'X-Client-IP', 'Fly-Client-IP', 'X-Cluster-Client-IP', 'X-Forwarded-For', 'CF-Connecting-IP'];
+      for (const name of [null, ...names]) {
+        expect(await get('127.0.0.1', handle.getPort(), '/', name ? { headers: { [name]: '203.0.113.9' } } : {})).toEqual({ status: 200, body: 'ok' });
+      }
+      expect(entry.seen.map((seen) => [seen.loopback, seen.direct])).toEqual([[true, true], ...names.map(() => [true, false])]);
+    } finally { await handle.stop(); }
+  });
+
   it('resolves host and port as the entries do', () => {
     expect(resolveEdgeListen({}, {})).toEqual({ host: '127.0.0.1', port: 3000 });
     expect(resolveEdgeListen({}, { DEVRYAN_HOST: ' 0.0.0.0 ' })).toEqual({ host: '0.0.0.0', port: 3000 });
