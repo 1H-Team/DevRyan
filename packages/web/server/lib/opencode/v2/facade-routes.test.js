@@ -76,6 +76,29 @@ describe('gen-2 browser facade', () => {
     expect(response.body.mcp.db.environment).toEqual({ DB_HOST: 'localhost' });
   });
 
+  it.each([
+    ['secretAccessKey', { providers: { p: { settings: { region: 'eu', accessKeyId: 'id', secretAccessKey: 'fake-secret' } } } },
+      (config) => config.provider.p.options, { region: 'eu', accessKeyId: 'id' }],
+    ['AWS_SECRET_ACCESS_KEY', { mcp: { servers: { s: { type: 'local', command: ['s'], environment: { AWS_REGION: 'eu', AWS_SECRET_ACCESS_KEY: 'fake-secret' } } } } },
+      (config) => config.mcp.s.environment, { AWS_REGION: 'eu' }],
+    ['privateKey and private_key', { providers: { p: { settings: { auth: { clientEmail: 'a@example.test', privateKey: 'fake-a', privateKeyId: 'id', private_key: 'fake-b' } } } } },
+      (config) => config.provider.p.options, { auth: { clientEmail: 'a@example.test', privateKeyId: 'id' } }],
+    ['plugin options', { plugins: ['a', { package: 'b', options: { region: 'eu', nested: [{ apiKey: 'fake-secret' }] } }] },
+      (config) => config.plugin, ['a', ['b', { region: 'eu', nested: [{}] }]]],
+    ['lsp environment and initialization', { lsp: { key: { command: ['l'], env: { LEVEL: '1', API_TOKEN: 'fake-a' }, initialization: { maxTokens: 8, password: 'fake-b' } }, off: { disabled: true } } },
+      (config) => config.lsp, { key: { command: ['l'], env: { LEVEL: '1' }, initialization: { maxTokens: 8 } }, off: { disabled: true } }],
+    ['formatter environment', { formatter: { token: { command: ['f'], environment: { LEVEL: '1', API_TOKEN: 'fake-secret' } } } },
+      (config) => config.formatter, { token: { command: ['f'], environment: { LEVEL: '1' } } }],
+  ])('serves the config without a secret in %s', async (_name, info, select, expected) => {
+    const openCodeClient = createOpenCodeClient({
+      getRuntime: () => ({ generation: 2, baseUrl: 'http://127.0.0.1:12345' }),
+      fetchImpl: async () => Response.json([{ type: 'document', info }]),
+    });
+    const response = await request(setup({ openCodeClient }).app).get('/api/config').expect(200);
+    expect(response.text).not.toContain('fake-');
+    expect(select(response.body)).toEqual(expected);
+  });
+
   it('rejects ambiguous directories and invalid scalar queries without dispatch', async () => {
     const { app, client } = setup();
     expect((await request(app).get('/api/session?directory=/a').set('x-opencode-directory', '%2Fb')).status).toBe(400);

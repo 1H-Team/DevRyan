@@ -39,8 +39,8 @@ const listOf = (value) => (Array.isArray(value) ? value.filter(isRecord) : []);
 
 // Matches keys such as key, apiKey, api_key, x-api-key, token, accessToken,
 // secret, client_secret, password, passwd, authorization, proxy-authorization,
-// cookie, set-cookie and credentials.
-const SECRET_KEY_PATTERN = /^(?:key|.*api[-_]?key|.*token|.*secret|.*passw(?:or)?d|.*authorization|(?:set-)?cookie|credentials?)$/i;
+// cookie, set-cookie, credentials, secretAccessKey and private_key.
+const SECRET_KEY_PATTERN = /^(?:key|.*api[-_]?key|.*token|.*secret|.*passw(?:or)?d|.*authorization|(?:set-)?cookie|credentials?|.*(?:secret[-_]?access|private)[-_]?key)$/i;
 
 /** Redacts the records nested in a map entry; other values pass through. */
 const redactNested = (entry) => {
@@ -682,11 +682,18 @@ const toV1ConfigMcp = (mcp) => {
   return projected;
 };
 
+// `lsp` and `formatter`: a boolean, or entries by name. The names are not keys to redact.
+const redactNamedEntries = (value) => {
+  if (!isRecord(value)) return value;
+  const entries = Object.entries(value).map(([name, entry]) => [name, redactNested(entry)]);
+  return entries.some(([name, entry]) => entry !== value[name]) ? Object.fromEntries(entries) : value;
+};
+
 const toV1Plugins = (plugins) => plugins
   .map((plugin) => {
     if (typeof plugin === 'string') return plugin;
     if (!isRecord(plugin) || !isNonEmptyString(plugin.package)) return null;
-    return isRecord(plugin.options) ? [plugin.package, plugin.options] : plugin.package;
+    return isRecord(plugin.options) ? [plugin.package, redactCredentials(plugin.options)] : plugin.package;
   })
   .filter((plugin) => plugin !== null);
 
@@ -701,7 +708,7 @@ const UPDATE_TO_AUTOUPDATE = new Map([['disable', false], ['auto', true], ['noti
 // v2 keys whose value and meaning match v1 exactly.
 const PASS_THROUGH_CONFIG_KEYS = [
   '$schema', 'shell', 'default_agent', 'share', 'username', 'enterprise', 'instructions',
-  'formatter', 'lsp', 'tool_output', 'compaction', 'references', 'watcher',
+  'tool_output', 'compaction', 'references', 'watcher',
 ];
 
 /**
@@ -721,6 +728,9 @@ export const toV1Config = (entries) => {
   const config = {};
   for (const key of PASS_THROUGH_CONFIG_KEYS) {
     if (info[key] !== undefined) config[key] = info[key];
+  }
+  for (const key of ['formatter', 'lsp']) {
+    if (info[key] !== undefined) config[key] = redactNamedEntries(info[key]);
   }
   const model = toV1ModelSelection(info.model);
   if (model) config.model = model.model;

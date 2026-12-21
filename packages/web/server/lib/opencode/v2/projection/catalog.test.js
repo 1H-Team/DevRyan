@@ -68,6 +68,19 @@ describe('credential redaction', () => {
     expect(redacted.routes[0]).toBe(clean);
     expect(redacted.stop).toBe(clean.stop);
   });
+
+  it('passes clean plugin options, lsp and formatter values through by reference', () => {
+    const info = {
+      plugins: [{ package: 'b', options: { maxTokens: 1 } }],
+      lsp: { key: { command: ['l'], env: { LEVEL: '1' } } },
+      formatter: { f: { command: ['f'] } },
+    };
+    const config = toV1Config([{ type: 'document', info }]);
+    expect(config.plugin[0][1]).toBe(info.plugins[0].options);
+    expect(config.lsp.key).toBe(info.lsp.key);
+    expect(config.formatter.f).toBe(info.formatter.f);
+    expect(toV1Config([{ type: 'document', info: { lsp: true, formatter: false } }])).toEqual({ lsp: true, formatter: false });
+  });
 });
 
 describe('providers and models (15-catalog-warm vector)', () => {
