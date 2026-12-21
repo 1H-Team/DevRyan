@@ -1,6 +1,7 @@
 import express from 'express';
 import request from '../../../test-supertest.js';
 import { describe, expect, it, vi } from 'vitest';
+import { createOpenCodeClient } from '../opencode-client/index.js';
 import { createOpenCodeV2FacadeRouter } from './facade-routes.js';
 import { buildDevryanPromptMetadata, buildV2PromptContent, buildV2PromptFingerprint, createOpenCodeAdmission, PROMPT_ORIGIN_HEADER } from './admission.js';
 
@@ -43,6 +44,36 @@ describe('gen-2 browser facade', () => {
     for (const path of ['path', 'global/config', 'provider', 'lsp']) expect((await request(app).get(`/api/${path}`)).status).toBe(200);
     expect(client.catalog.path).toHaveBeenCalledWith({ directory: '/workspace' }, expect.objectContaining({ directory: '/workspace' }));
     expect((await request(app).get('/api/lsp')).body).toEqual([]);
+  });
+
+  it('serves the config without set-cookie, passwd or secrets inside arrays', async () => {
+    const info = {
+      providers: { custom: {
+        name: 'Custom',
+        settings: {
+          baseURL: 'https://api.example.test', maxTokens: 4096, tokenizer: 'o200k', passwordless: true,
+          fallbacks: [{ baseURL: 'https://b.example.test', apiKey: 'fake-array-key', nested: [{ passwd: 'fake-deep-passwd', region: 'eu' }] }],
+        },
+        headers: { 'Set-Cookie': 'fake-set-cookie', 'X-Region': 'eu' },
+      } },
+      mcp: { servers: { db: {
+        type: 'local', command: ['db-mcp'],
+        environment: { DB_PASSWD: 'fake-env-passwd', passwd: 'fake-passwd', DB_HOST: 'localhost' },
+      } } },
+    };
+    const openCodeClient = createOpenCodeClient({
+      getRuntime: () => ({ generation: 2, baseUrl: 'http://127.0.0.1:12345' }),
+      fetchImpl: async () => Response.json([{ type: 'document', info }]),
+    });
+    const { app } = setup({ openCodeClient });
+    const response = await request(app).get('/api/config').expect(200);
+    expect(response.text).not.toContain('fake-');
+    expect(response.body.provider.custom.options).toEqual({
+      baseURL: 'https://api.example.test', maxTokens: 4096, tokenizer: 'o200k', passwordless: true,
+      fallbacks: [{ baseURL: 'https://b.example.test', nested: [{ region: 'eu' }] }],
+      headers: { 'X-Region': 'eu' },
+    });
+    expect(response.body.mcp.db.environment).toEqual({ DB_HOST: 'localhost' });
   });
 
   it('rejects ambiguous directories and invalid scalar queries without dispatch', async () => {

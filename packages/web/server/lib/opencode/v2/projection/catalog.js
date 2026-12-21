@@ -38,13 +38,22 @@ const isFiniteNumber = (value) => typeof value === 'number' && Number.isFinite(v
 const listOf = (value) => (Array.isArray(value) ? value.filter(isRecord) : []);
 
 // Matches keys such as key, apiKey, api_key, x-api-key, token, accessToken,
-// secret, client_secret, password, authorization, proxy-authorization, cookie
-// and credentials.
-const SECRET_KEY_PATTERN = /^(?:key|.*api[-_]?key|.*token|.*secret|.*password|.*authorization|cookie|credentials?)$/i;
+// secret, client_secret, password, passwd, authorization, proxy-authorization,
+// cookie, set-cookie and credentials.
+const SECRET_KEY_PATTERN = /^(?:key|.*api[-_]?key|.*token|.*secret|.*passw(?:or)?d|.*authorization|(?:set-)?cookie|credentials?)$/i;
+
+/** Redacts the records nested in a map entry; other values pass through. */
+const redactNested = (entry) => {
+  if (isRecord(entry)) return redactCredentials(entry);
+  if (!Array.isArray(entry)) return entry;
+  const items = entry.map(redactNested);
+  return items.some((item, index) => item !== entry[index]) ? items : entry;
+};
 
 /**
  * Drops credential-like keys from a settings/options/headers map, recursively
- * for nested records. Returns the same reference when nothing is dropped.
+ * for nested records and arrays. Returns the same reference when nothing is
+ * dropped.
  * @param {unknown} value
  * @returns {Record<string, unknown>}
  */
@@ -58,13 +67,9 @@ export const redactCredentials = (value) => {
       changed = true;
       continue;
     }
-    if (isRecord(entry)) {
-      const nested = redactCredentials(entry);
-      if (nested !== entry) changed = true;
-      result[key] = nested;
-      continue;
-    }
-    result[key] = entry;
+    const nested = redactNested(entry);
+    if (nested !== entry) changed = true;
+    result[key] = nested;
   }
   return changed ? result : value;
 };

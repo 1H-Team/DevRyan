@@ -58,6 +58,16 @@ describe('credential redaction', () => {
     })).toEqual({ baseURL: 'https://x', nested: { keep: 1 } });
     expect(redactCredentials(null)).toEqual({});
   });
+
+  it('keeps the reference of clean arrays and of clean items beside a redacted one', () => {
+    const clean = { stop: ['a', 'b'], routes: [{ region: 'eu' }, [1, null]] };
+    expect(redactCredentials(clean)).toBe(clean);
+    const mixed = { routes: [clean, { token: 'fake-token' }], stop: clean.stop };
+    const redacted = redactCredentials(mixed);
+    expect(redacted).toEqual({ routes: [clean, {}], stop: ['a', 'b'] });
+    expect(redacted.routes[0]).toBe(clean);
+    expect(redacted.stop).toBe(clean.stop);
+  });
 });
 
 describe('providers and models (15-catalog-warm vector)', () => {
