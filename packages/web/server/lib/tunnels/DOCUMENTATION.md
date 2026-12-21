@@ -91,7 +91,8 @@ the same distinction and still require downstream account authentication.
 `access-control.js` is the production authority, initialized before private native
 routes, the disconnected boundary, proxies, or WebSocket handlers. Direct-local
 classification uses the socket, raw Host and matching Origin, rejecting all
-`forwarded`, `x-forwarded-*`, `cf-*`, `x-real-ip`, `true-client-ip` and `via` headers. An inactive connector never makes
+`forwarded`, `x-forwarded-*`, `cf-*`, `x-real-ip`, `true-client-ip`,
+`x-client-ip`, `fly-client-ip`, `x-cluster-client-ip` and `via` headers. An inactive connector never makes
 a remote peer local. Only requests recorded in this boundary's private WeakSet
 can pass the disconnected boundary. Terminal, OpenCode and preview WebSocket
 handlers also honor the early upgrade rejection.
