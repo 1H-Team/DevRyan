@@ -1,8 +1,8 @@
 {
  "format": "devryan-regex-census@1",
  "typescript": "5.8.3",
- "files": 222,
- "occurrences": 227,
+ "files": 223,
+ "occurrences": 228,
  "sites": [
   {"file":"components/chat/managedTaskDispatch.ts","kind":"literal","source":"\\s+","flags":"g","count":1},
   {"file":"components/chat/managedTaskDispatch.ts","kind":"literal","source":"\\s+Here are some of the relevant rules\\b","flags":"i","count":1},
@@ -23,6 +23,7 @@
   {"file":"lib/executionFailure.ts","kind":"constructor","source":"\\bstorage_unavailable\\b","flags":"","count":1},
   {"file":"lib/executionFailure.ts","kind":"constructor","source":"\\bmutation_runtime_missing\\b","flags":"","count":1},
   {"file":"lib/executionFailure.ts","kind":"constructor","source":"\\bmutation_runtime_unsupported\\b","flags":"","count":1},
+  {"file":"lib/executionFailure.ts","kind":"constructor","source":"\\bmutation_runtime_unavailable\\b","flags":"","count":1},
   {"file":"lib/executionFailure.ts","kind":"constructor","source":"\\bsession_retention_in_progress\\b","flags":"","count":1},
   {"file":"lib/executionFailure.ts","kind":"constructor","source":"\\bmutation_history_captured\\b","flags":"","count":1},
   {"file":"lib/executionFailure.ts","kind":"constructor","source":"\\bmutation_recovery_pending\\b","flags":"","count":1},

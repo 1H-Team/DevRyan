@@ -24,7 +24,7 @@ pub fn call(_ctx: &mut crate::ctx::Ctx<'_>, export: &str, args: &[Value]) -> Opt
 static RECOVERY: Literal = Literal::new(r"\b(?:native_slim_retry_primary_fenced|execution_recovery_unavailable)\b", "");
 
 /// `explanations`, in its literal order, each code's `\b<code>\b` pattern.
-static EXPLANATIONS: [(&str, &str, Literal); 16] = [
+static EXPLANATIONS: [(&str, &str, Literal); 17] = [
     (
         "local_execution_timeout",
         "The workspace was not ready before the startup deadline. Retry the subtask.",
@@ -89,6 +89,11 @@ static EXPLANATIONS: [(&str, &str, Literal); 16] = [
         "mutation_runtime_unsupported",
         "This runtime cannot provide the required execution protection. Use a supported runtime.",
         Literal::new(r"\bmutation_runtime_unsupported\b", ""),
+    ),
+    (
+        "mutation_runtime_unavailable",
+        "DevRyan could not prepare this work's file changes. Retry, and restart DevRyan if it keeps failing.",
+        Literal::new(r"\bmutation_runtime_unavailable\b", ""),
     ),
     (
         "session_retention_in_progress",
