@@ -34,7 +34,7 @@ export async function reviewQaProjectBrowser({ fixture, check, sanitize = String
     // Chromium shell provides a real browser without navigating the QA app away.
     const browserPort = await reservePort();
     const browserEnvironment = { ...process.env, DEVRYAN_QA_ORIGIN: origin };
-    delete browserEnvironment.ELECTRON_RUN_AS_NODE;
+    delete browserEnvironment.ELECTRON_RUN_AS_NODE; delete browserEnvironment.ELECTRON_NO_ASAR;
     const require = createRequire(new URL('../../packages/electron/package.json', import.meta.url));
     browser = startOwnedProcess(require('electron'), [`--remote-debugging-port=${browserPort}`, `--user-data-dir=${browserProfile}`,
       fileURLToPath(new URL('./browser-shell.cjs', import.meta.url))], { env: browserEnvironment });
