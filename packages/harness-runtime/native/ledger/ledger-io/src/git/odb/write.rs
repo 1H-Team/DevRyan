@@ -12,6 +12,10 @@
 //!    the directory now fails or names another inode or device (as doubles,
 //!    the JavaScript's `Number` stats), retries; anything else is thrown.
 //!
+//! One intended difference: `ENOENT` from that `mkdir` is an attempt too
+//! (the JavaScript throws it). A prune can remove the empty directory between
+//! `mkdir`'s `EEXIST` and its `stat`. The fifth is thrown as it is.
+//!
 //! Never synced, as Git's default and the JavaScript. The zlib stream is
 //! `miniz_oxide` at level 6 (Node's default); its bytes differ from Node's
 //! zlib, so objects are compared by content and id, never as files.
@@ -137,7 +141,14 @@ pub fn write_loose_object(
     drop(raw);
     let mut attempt = 1;
     loop {
-        fs.mkdir_recursive(&directory)?;
+        match fs.mkdir_recursive(&directory) {
+            // A prune removed the empty directory while `mkdir` looked at it.
+            Err(cause) if cause.code == "ENOENT" && attempt < ATTEMPTS => {
+                attempt += 1;
+                continue;
+            }
+            made => made?,
+        }
         let created = fs.stat(&directory).ok();
         let temporary = path::join(&[&directory, &format!("tmp_obj_{}", env.random_uuid()?)]);
         let outcome = fs

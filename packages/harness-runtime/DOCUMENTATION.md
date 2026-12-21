@@ -1671,7 +1671,10 @@ keep spawning Git (research file 28, section 5).
   freshen with `utimes`, else up to five attempts of recursive `mkdir`,
   `stat`, `tmp_obj_<uuid>` written `wx` with mode 0o444, `link` (`EEXIST`
   is success), and always `unlink` of the temporary; `ENOENT`, or `EINVAL`
-  when the fan-out directory was removed or replaced, retries. Never synced.
+  when the fan-out directory was removed or replaced, retries. One intended
+  difference: `ENOENT` from the `mkdir` itself, which `git prune` causes by
+  removing the empty fan-out directory while `mkdir` looks at it, is one of
+  the five attempts, where the JavaScript throws it. Never synced.
   The zlib bytes are `miniz_oxide` at level 6 and differ from Node's zlib for
   most objects; **identity is the object id**, and the tests compare objects
   by content and id, never as files.

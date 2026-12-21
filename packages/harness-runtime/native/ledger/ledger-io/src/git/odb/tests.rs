@@ -1335,6 +1335,65 @@ fn the_writer_retries_and_fails_as_the_javascript_does() {
     );
 }
 
+/// Unlike the JavaScript, which throws it: `mkdir` answers `ENOENT` when a
+/// prune removes the empty fan-out directory between its `EEXIST` and its
+/// `stat`, and that is one attempt of the same five.
+#[test]
+fn a_fan_out_directory_pruned_during_mkdir_is_one_attempt() {
+    let run = |failures: Vec<(&'static str, &'static str)>| {
+        let recording = Recording::new(failures);
+        let result = write_loose_object(
+            &recording,
+            &mut Uuids(0),
+            "/repo",
+            Kind::Blob,
+            b"x",
+            ObjectFormat::Sha1,
+        )
+        .map(|oid| oid.hex())
+        .map_err(|error| (error.code, error.syscall, error.path));
+        (result, recording.calls.into_inner())
+    };
+    let oid = ObjectFormat::Sha1.object_id(Kind::Blob, b"x").hex();
+    let (fan_out, rest) = oid.split_at(2);
+    let mkdir = format!("mkdir {fan_out}");
+    let temporary = "tmp_obj_00000001-0000-4000-8000-000000000000";
+    // Once: the next attempt writes the object.
+    let (result, calls) = run(vec![("mkdir", "ENOENT")]);
+    assert_eq!(result.as_deref(), Ok(oid.as_str()));
+    assert_eq!(
+        calls,
+        vec![
+            format!("utimes {rest}"),
+            mkdir.clone(),
+            mkdir.clone(),
+            format!("stat {fan_out}"),
+            format!("writeFile {temporary}"),
+            format!("link {temporary}"),
+            format!("unlink {temporary}"),
+        ]
+    );
+    // Five times (a missing `objects` too): mkdir's own error, no temporary.
+    let (result, calls) = run(vec![("mkdir", "ENOENT"); 5]);
+    let error = result.expect_err("five attempts and no more");
+    assert_eq!(error.0, "ENOENT");
+    assert_eq!(error.1, Some("mkdir"));
+    assert_eq!(error.2, Some(format!("/repo/objects/{fan_out}")));
+    let mut expected = vec![format!("utimes {rest}")];
+    expected.extend(std::iter::repeat_n(mkdir.clone(), 5));
+    assert_eq!(calls, expected);
+    // The attempts are shared with the ones a failed link uses up.
+    let (result, calls) = run(vec![
+        ("mkdir", "ENOENT"),
+        ("mkdir", "ENOENT"),
+        ("link", "ENOENT"),
+        ("link", "ENOENT"),
+        ("link", "ENOENT"),
+    ]);
+    assert_eq!(result.expect_err("five attempts").1, Some("link"));
+    assert_eq!(calls.iter().filter(|call| **call == mkdir).count(), 5);
+}
+
 #[test]
 fn written_objects_read_back_and_an_existing_one_is_only_freshened() {
     for format in [ObjectFormat::Sha1, ObjectFormat::Sha256] {

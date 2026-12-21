@@ -583,6 +583,8 @@ describe('d. the operation sequence of a write equals the JavaScript\'s', () => 
     { name: 'writeFile EACCES: thrown, the temporary removed', faults: [fault('writeFile', 'EACCES')] },
     { name: 'unlink EIO after a successful link: thrown', faults: [fault('unlink', 'EIO')] },
     { name: 'mkdir EACCES: thrown before any temporary', faults: [fault('mkdir', 'EACCES')] },
+    // The intended difference: a prune can remove the directory during mkdir, and only the Rust counts that as an attempt.
+    { name: 'mkdir ENOENT: the JavaScript throws it, the Rust tries again (intended)', faults: [fault('mkdir', 'ENOENT')], intended: ['utimes', 'mkdir', 'mkdir', 'stat', 'writeFile', 'link', 'unlink'] },
     { name: 'stat fails, then link EINVAL: counted as removed, retried', faults: [fault('stat', 'ENOENT'), fault('link', 'EINVAL')] },
     { name: 'utimes EIO on an existing object: written again, link EEXIST', existing: true, faults: [fault('utimes', 'EIO')] },
     { name: 'sha256', format: 'sha256', faults: [] },
@@ -619,6 +621,13 @@ describe('d. the operation sequence of a write equals the JavaScript\'s', () => 
       };
       const js = run('js');
       const rust = run('rust');
+      if (scenario.intended) {
+        assert.deepEqual(js.trace.map((entry) => entry.op), ['utimes', 'mkdir']);
+        assert.equal('oid' in js.result, false);
+        assert.deepEqual(rust.trace.map((entry) => entry.op), scenario.intended);
+        assert.equal('oid' in rust.result, true);
+        return;
+      }
       assert.deepEqual(rust, js);
       assert.ok(js.trace.length >= 1);
       // The scenario did what its name says.
