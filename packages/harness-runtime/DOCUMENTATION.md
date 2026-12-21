@@ -814,7 +814,7 @@ refused by it. Entries go on publication (success or failure, including
 `execution_reverted`), `cleanupLease` (which releases the lease ref),
 `cancelLease`/`cancelUnstartedCall` and `drain`. Finish summaries then carry
 `finish_baseline_prepared`, the rows taken from memory (0 on a miss).
-`preparedBaselineUsage()` reports the process totals. Termination, lease and
+Termination, lease and
 admission checks, output inspection, conflicts, intents, CAS, rollback and
 Revert/Redo are unchanged (`session-mutations.preparation-switches.test.js` holds the native ledger's prepared-baseline seams). On a
 synthetic single-file edit (2026-11-05, loaded machine) `finish_baseline` fell
@@ -1031,22 +1031,20 @@ this file and in the crate's comments is that commit's file.
   `native/ledger-core/tests/generate-mutation-diff-reference.mjs --check` and
   `generate-vectors.mjs --check` (by hand) regenerate both files from a
   checkout of the reference commit and fail unless they are byte-identical.
+  `scripts/build-ledger-core.mjs --verify` holds this tree's Rust core to the
+  file: Node unpacks it (`generate-mutation-diff-reference.mjs --replay
+  <file>`, no reference checkout) and `tests/diff_corpus.rs` (`test = false`,
+  so a plain `cargo test` leaves it out) compares every pair and budget.
 - **Checks against the reference commit, by hand.** Everything that still
   runs the JavaScript diff takes it from a detached `git worktree` of the
   reference commit under the OS temp dir, removed afterwards
   (`openLedgerDiffReference`; `--reference <checkout>` uses an existing
   checkout of that commit); a clone without the commit fails loudly. No copy of
   the JavaScript diff is kept in the tree.
-  - The random-pair differential compares the ledger reference's
-    (`LEDGER_REFERENCE_COMMIT`) WebAssembly `mutationDiff` with the diff
-    reference on R2's shapes for a time budget, plus the second-call windows,
-    the exhaustive search and the 8 MiB texts, and exits 1 on any difference
-    or unanswered call:
-    `node scripts/perf/mutation-diff-differential.mjs [--ms 60000] [--pairs 1000] [--seed 20261111] [--extended] [--out <report.json>]`
-    (`--extended` adds pairs of 4 to 64 KiB and R0's exhaustive lengths, `ab`
-    to 8 and `abc` to 5, about 6.3 million comparisons).
   - The history replay diffs every file each commit in a range changed (to
-    8 MiB) through both and exits 1 on any difference or unanswered call:
+    8 MiB) through the diff reference and the ledger reference's
+    (`LEDGER_REFERENCE_COMMIT`) WebAssembly `mutationDiff`, not this tree's
+    Rust core, and exits 1 on any difference or unanswered call:
     `ELECTRON_RUN_AS_NODE=1 node_modules/electron/dist/Electron.app/Contents/MacOS/Electron scripts/perf/mutation-diff-history-replay.mjs [--range "-n 2000 HEAD"]`
     (default `--all`).
   - `scripts/perf/mutation-ancestry-replay.mjs` (70 overlapping rewrites
@@ -2964,8 +2962,9 @@ with the Git command's failure class), settled by `drain`:
   complexity, a cycle, a minimal document), maintained twice; every file,
   Git object, ref move, diagnostic and lock timing must equal the product's.
   `ledger-jobs-differential.mjs` covers `maintainLedger`'s prologue (aborted,
-  no directory, `null`). `ledger-planted.mjs` plants 16 maintenance bugs
-  (M01 to M16), each caught by its named case.
+  no directory, `null`). `ledger-planted.mjs` plants 17 maintenance bugs
+  (M01 to M17), each caught by its named case (M17, a document edited while
+  its ancestry is reduced, by `host-fault-tests.mjs`).
 
 ### The mutating core and warm
 
@@ -3458,7 +3457,7 @@ switch from `HARNESS_BEHAVIOUR_SWITCHES` changed every run fingerprint's
   are not asked, as no spy saw them.
 - **Tests.** `scripts/ledger-native/host-transport-differential.mjs` (in
   the native verify) runs `scripts/ledger-native/host-tests.mjs` whole
-  (a `ledger_native` record fails it), the ledger's 15 fault-injection
+  (a `ledger_native` record fails it), the ledger's 16 fault-injection
   tests (`scripts/ledger-native/host-fault-tests.mjs`, under `bun test` on
   the test-hooks build), and the process-only cases: the
   location read once, inline hosts starting nothing, every eligibility and
