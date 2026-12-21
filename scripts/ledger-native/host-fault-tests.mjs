@@ -11,16 +11,19 @@
 // the test-hooks build, so the native verify runs it
 // (host-transport-differential.mjs starts this file under `bun test` with
 // that build in DEVRYAN_LEDGER_NATIVE_PATH).
-import { afterEach, describe, expect, test as bunTest } from 'bun:test';
+import { afterAll, afterEach, describe, expect, test as bunTest } from 'bun:test';
 import { createHash, randomUUID } from 'node:crypto';
 import fs from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
+import { pathToFileURL } from 'node:url';
 import { git } from '../../packages/harness-runtime/lib/session-changes-git.js';
 import { openChangeStore } from '../../packages/harness-runtime/lib/session-changes-store.js';
 import { withExecutionAdmission, withExecutionPreparation } from '../../packages/harness-runtime/lib/execution-admission.js';
 import { changeKey, readLedgerStore } from '../../packages/harness-runtime/test/ledger-store-reader.js';
 import { cleanupRoots, createLedger, fixture, ledgerState, manyFiles, SMALL_BATCHES, test, withEnv, withLedgerEnv } from '../../packages/harness-runtime/test/session-mutations-fixture.js';
+import { ancestryEntries, storedClosureRows } from '../../packages/harness-runtime/test/stored-closures.js';
+import { openLedgerReference } from './ledger-reference.mjs';
 
 if (!process.env.DEVRYAN_LEDGER_NATIVE_PATH) throw new Error('the fault tests need the test-hooks devryan-ledger in DEVRYAN_LEDGER_NATIVE_PATH (host-transport-differential.mjs sets it)');
 
@@ -536,4 +539,119 @@ describe('session-mutations.lease-ownership', () => {
     expect(await fs.readdir(lease.viewDirectory)).toEqual([]);
     expect(await f.read('input')).toBe('keep');
   }));
+});
+
+describe('session-mutations.ancestry-compaction', () => {
+  // The frozen reference's row decoder and renderer read what the ledger stored. Bun's runner runs no exit hooks, so the file closes the checkout.
+  let reference = null;
+  afterAll(() => reference?.close());
+  const FENCE = { format: 'ancestry', version: 2 }, FILE = 'hot.txt';
+  // Every edit rewrites the same six lines; `header` and `footer` stay.
+  const version = (number, overrides = {}) => `header\n${Array.from({ length: 6 }, (_, line) => overrides[line] ?? `line ${line} version ${number}\n`).join('')}footer\n`;
+  const ledgerRoot = async (f) => path.join(f.storage, changeKey(await fs.realpath(f.directory)));
+  const store = async (f) => { const root = await ledgerRoot(f); return openChangeStore(root, path.join(root, 'git')); };
+  const documentRecord = async (db) => {
+    for await (const { value } of db.entries('files')) if (value.published?.path === FILE) return value;
+    throw new Error(`no document for ${FILE}`);
+  };
+  const lastRevision = async (db) => {
+    let last = null;
+    for await (const revision of db.list(`revisions/${(await documentRecord(db)).id}`)) last = revision;
+    return last;
+  };
+  const pagesOf = async (db, id) => {
+    const pages = [];
+    for await (const { value } of db.entries(`runs/${id}`)) pages.push(value);
+    return pages;
+  };
+
+  test('maintenance reduces stored closures, skips a document edited meanwhile, and keeps every outcome', async () => {
+    reference ??= openLedgerReference({ owner: 'scripts/ledger-native/host-fault-tests.mjs' });
+    const { decodeMutationRunRows, mutationText } = await import(pathToFileURL(path.join(reference.lib, 'session-mutation-text.js')).href);
+    const runsOf = (pages) => decodeMutationRunRows(pages.filter((page, index) => !(index === 0 && page.format === 'ancestry')).flat());
+    // Without baseline references the ancestry pass is the only one that writes objects before it takes the lock.
+    await withEnv({ DEVRYAN_LEDGER_BASELINE_REFS: '0' }, async () => {
+      const diagnostics = [], writeFile = fsSpy(['writeFile']);
+      // Maintenance runs only when asked; the complexity ceiling is above the reduced history and below the stored closures.
+      const options = { maintenance: { looseObjects: 1_000_000, packs: 1_000, commits: 1_000_000_000 },
+        complexity: { warnEntries: 1_000, ceilingEntries: 1_500 }, onDiagnostic: (record) => diagnostics.push(record) };
+      // Two ledgers given the same history; only `f` is maintained.
+      const f = await fixture({ ...options, ...writeFile.options }), g = await fixture(options);
+      const each = (action) => Promise.all([f, g].map(action));
+      const edit = async (ledger, sessionID, messageID, text) => {
+        const lease = await ledger.begin(sessionID, messageID, `${messageID}-call`);
+        await fs.writeFile(path.join(lease.viewDirectory, FILE), text);
+        return ledger.finish(lease);
+      };
+      await each((ledger) => ledger.write(FILE, version(0)));
+      for (let number = 1; number <= 30; number++) await each((ledger) => edit(ledger, 's', `p${number}`, version(number)));
+      // Views prepared before compaction publish after it.
+      const stale = await each((ledger) => ledger.begin('u', 'r1', 'r1-call'));
+      const planted = await each(async (ledger) => {
+        const db = await store(ledger), { id } = await documentRecord(db), rows = storedClosureRows(runsOf(await pagesOf(db, id)));
+        await db.setList(`runs/${id}`, rows); await db.commit();
+        return ancestryEntries(rows);
+      });
+      expect(planted[0]).toBe(planted[1]);
+      expect(planted[0]).toBeGreaterThan(2_000);
+      // One edit over the closures: the reduced pages are none that the history already stored, so the pass writes them.
+      await each((ledger) => edit(ledger, 's', 'p31', version(31)));
+
+      // A writer publishes the document while its reduced pages are written, outside the lock and
+      // after the pass read its rows: the writer's runs must survive, and the pass must not claim completion.
+      let concurrent = null;
+      writeFile.set(async ({ path: file }) => {
+        if (concurrent || !String(file).includes(`${path.sep}git${path.sep}objects${path.sep}`)) return;
+        concurrent = edit(f, 't', 'q1', version(31, { 2: 'line 2 concurrent\n' }));
+        await concurrent;
+      });
+      try { await f.runtime.maintainLedger({ directory: f.directory }); }
+      finally { writeFile.restore(); }
+      expect((await concurrent).files).toEqual([{ path: FILE, status: 'modified' }]);
+      expect((await edit(g, 't', 'q1', version(31, { 2: 'line 2 concurrent\n' }))).files).toEqual([{ path: FILE, status: 'modified' }]);
+      const stamp = path.join(await ledgerRoot(f), 'ancestry-compacted');
+      await expect(fs.access(stamp)).rejects.toMatchObject({ code: 'ENOENT' });
+      // The writer stored closures and its direct run together, fenced. Over the guard's ceiling it stayed granular: the guard waits for compaction.
+      const db = await store(f), record = await documentRecord(db), mixed = runsOf(await pagesOf(db, record.id));
+      expect(mutationText(mixed, new Set())).toBe(version(31, { 2: 'line 2 concurrent\n' }));
+      expect(ancestryEntries(mixed)).toBeGreaterThan(planted[0]);
+      expect(record.runsComplexity.entries).toBe(ancestryEntries(mixed));
+      expect((await lastRevision(db)).binary).toBe(false);
+
+      const before = await ledgerState(f);
+      await f.runtime.maintainLedger({ directory: f.directory });
+      await fs.access(stamp);
+      const after = await store(f), pages = await pagesOf(after, record.id), reduced = runsOf(pages);
+      expect(pages[0]).toEqual(FENCE);
+      expect(ancestryEntries(reduced)).toBeLessThan(ancestryEntries(mixed) / 5);
+      // The recorded complexity follows the reduction, so the armed guard does not switch the document.
+      expect((await documentRecord(after)).runsComplexity.entries).toBe(ancestryEntries(reduced));
+      expect(diagnostics).toContainEqual(expect.objectContaining({ phase: 'ledger_ancestry_compaction', state: 'completed', count: 1 }));
+      // Same text, revisions and runs apart from their ancestry lists, whichever operations are reverted.
+      expect(await ledgerState(f)).toEqual(before);
+      expect(reduced.map(({ replaces: _replaces, ...run }) => run)).toEqual(mixed.map(({ replaces: _replaces, ...run }) => run));
+      const operations = [...new Set(mixed.flatMap((run) => [run.owner, ...run.deletedBy]).filter(Boolean))];
+      for (const disabled of [new Set(), ...operations.map((operation) => new Set([operation])),
+        new Set(operations.filter((_, index) => index % 2)), new Set(operations.filter((_, index) => index % 3 === 1))]) {
+        expect(mutationText(reduced, disabled)).toBe(mutationText(mixed, disabled));
+      }
+      // Nothing left to reduce: the next pass changes nothing.
+      await f.runtime.maintainLedger({ directory: f.directory });
+      expect(await pagesOf(await store(f), record.id)).toEqual(pages);
+
+      // Later edits from stale and current views, then selective Reverts, end the same with and without compaction.
+      const results = await Promise.all([f, g].map(async (ledger, index) => {
+        await fs.writeFile(path.join(stale[index].viewDirectory, FILE), version(0, { 4: 'line 4 stale\n' }).replace('footer', 'footer stale'));
+        return ledger.finish(stale[index]);
+      }));
+      expect(results[0].files).toEqual(results[1].files);
+      await each((ledger) => edit(ledger, 's', 'p32', version(32, { 2: 'line 2 concurrent\n' })));
+      for (const ledger of [f, g]) expect((await lastRevision(await store(ledger))).binary).toBe(false);
+      for (const [sessionID, messageID] of [['s', 'p20'], ['t', 'q1'], ['s', 'p32'], ['u', 'r1'], ['s', 'p31'], ['s', 'p30'], ['s', 'p5']]) {
+        await each((ledger) => ledger.revert(sessionID, messageID));
+        const [left, right] = await each((ledger) => ledger.read(FILE));
+        expect(left).toBe(right);
+      }
+    });
+  }, 600_000);
 });

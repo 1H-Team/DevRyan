@@ -554,7 +554,7 @@ describe('the native transport', () => {
       .catch((error) => { throw new Error(`the fault tests failed on the test-hooks ledger:\n${error.stdout}\n${error.stderr}`); });
     const output = `${stdout}\n${stderr}`;
     const count = (name) => Number(output.match(new RegExp(`^\\s*(\\d+) ${name}$`, 'm'))?.[1] ?? 0);
-    assert.equal(count('pass'), 15, output.slice(-2000));
+    assert.equal(count('pass'), 16, output.slice(-2000));
     assert.equal(count('fail'), 0, output.slice(-2000));
     assert.equal(count('skip'), 0, output.slice(-2000));
   });

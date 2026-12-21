@@ -16,6 +16,7 @@ import { git } from './session-changes-git.js';
 import { changeKey, openChangeStore } from './session-changes-store.js';
 import { withExecutionAdmission, withExecutionPreparation, withExecutionTiming } from './execution-admission.js';
 import { cleanupRoots, fixture, manyFiles, test, withEnv, withLedgerEnv } from '../test/session-mutations-fixture.js';
+import { ancestryEntries, storedClosureRows } from '../test/stored-closures.js';
 import { pathToFileURL } from 'node:url';
 import { openLedgerReference } from '../../../scripts/ledger-native/ledger-reference.mjs';
 
@@ -176,7 +177,6 @@ const pagesOf = async (db, id) => {
   return pages;
 };
 const runsOf = (pages) => decodeRows(pages.filter((page, index) => !(index === 0 && page.format === 'ancestry')).flat());
-const entries = (runs) => runs.reduce((sum, run) => sum + run.replaces.length, 0);
 
 test('the ancestry compaction kill switch leaves stored closures and writes no stamp', async () => {
   await withEnv({ DEVRYAN_LEDGER_BASELINE_REFS: '0', DEVRYAN_LEDGER_ANCESTRY_COMPACTION: '0' }, async () => {
@@ -192,34 +192,17 @@ test('the ancestry compaction kill switch leaves stored closures and writes no s
     // run lists its whole closure, in unfenced format 1 rows.
     let db = await store(f);
     const id = await documentID(db, file), runs = await runsOf(await pagesOf(db, id));
-    const byId = new Map();
-    for (const run of runs) { const same = byId.get(run.id); if (same) same.push(run); else byId.set(run.id, [run]); }
-    const closure = (list) => {
-      const seen = new Map();
-      const visit = (range) => {
-        const key = `${range.id}:${range.start}:${range.length}`;
-        if (seen.has(key)) return;
-        seen.set(key, range);
-        for (const run of byId.get(range.id) ?? []) {
-          if (run.start >= range.start && run.start < range.start + range.length) for (const ancestor of run.replaces) visit(ancestor);
-        }
-      };
-      for (const range of list) visit(range);
-      return [...seen.values()];
-    };
-    const rows = runs.flatMap(({ text, ...metadata }) => Array.from({ length: Math.ceil(text.length / 32_768) }, (_, chunk) => ({
-      ...metadata, replaces: closure(metadata.replaces), start: metadata.start + chunk * 32_768,
-      bytes: Buffer.from(text.slice(chunk * 32_768, (chunk + 1) * 32_768), 'latin1').toString('base64') })));
+    const rows = storedClosureRows(runs);
     await db.setList(`runs/${id}`, rows);
     await db.commit();
-    const planted = entries(rows);
-    expect(planted).toBeGreaterThan(entries(runs));
+    const planted = ancestryEntries(rows);
+    expect(planted).toBeGreaterThan(ancestryEntries(runs));
 
     await f.runtime.maintainLedger({ directory: f.directory });
     db = await store(f);
     const pages = await pagesOf(db, id);
     expect(pages.every(Array.isArray)).toBe(true);
-    expect(entries(await runsOf(pages))).toBe(planted);
+    expect(ancestryEntries(await runsOf(pages))).toBe(planted);
     await expect(fs.access(path.join(await ledgerRoot(f), 'ancestry-compacted'))).rejects.toMatchObject({ code: 'ENOENT' });
   });
 }, 120_000);
