@@ -8,6 +8,9 @@ import { afterEach, describe, expect, it, vi } from 'vitest';
 
 import { createMultiUserRuntime as createMultiUserRuntimeNative } from './runtime.js';
 import { normalizeRolePolicy } from './policy.js';
+import express from 'express';
+import request from '../../test-supertest.js';
+import { registerConfigEntityRoutes } from '../opencode/config-entity-routes.js';
 import { createNativeConsumerFixture } from '../opencode/test-native-consumer-client.js';
 import { createSessionVault } from './vault.js';
 import { getOpenCodeDataPath } from '../git/service.js';
@@ -3639,6 +3642,69 @@ describe('multi-user authentication runtime', () => {
     }, denied, vi.fn());
     expect(denied.statusCode).toBe(403);
     expect(denied.payload.fields).toEqual(['managedRemoteTunnelToken']);
+  });
+
+  it('returns MCP environment and header names without values to managed users who are not administrators', async () => {
+    const servers = [{
+      name: 'local-db', type: 'local', command: ['db-mcp'], enabled: true, scope: 'user',
+      environment: { DB_HOST: 'fake-host', PLAIN: 'fake-plain' },
+    }, {
+      name: 'remote-api', type: 'remote', url: 'https://mcp.example.test/mcp', enabled: true, scope: 'user',
+      headers: { 'X-Custom': 'fake-header' },
+      oauth: { clientId: 'client-id', clientSecret: 'fake-client-secret', scope: 'read', redirectUri: 'https://app.example.test/cb' },
+    }];
+    const harness = await createHarness();
+    const app = express();
+    app.use(express.json());
+    let principal;
+    app.use((req, _res, next) => { req.principal = principal; next(); });
+    const routed = Object.fromEntries(['get', 'post', 'put', 'patch', 'delete', 'use'].map((method) => [
+      method, (...args) => app[method](...args),
+    ]));
+    harness.runtime.registerRoutes(routed, {});
+    const updateMcpConfig = vi.fn();
+    registerConfigEntityRoutes(app, {
+      resolveOptionalProjectDirectory: async () => ({ directory: null }),
+      listMcpConfigs: () => structuredClone(servers),
+      getMcpConfig: (name) => structuredClone(servers.find((server) => server.name === name)),
+      updateMcpConfig,
+    });
+    const managed = (role, mcp) => ({
+      id: USER_IDS[role] ?? USER_IDS.developer, scope: 'managed', role, settingsOverrides: {},
+      policy: normalizeRolePolicy(role, null, mcp ? { settings_permission_overrides: { mcp } } : null),
+    });
+
+    for (const reader of [
+      managed('developer', { read: true, edit: false }),
+      managed('developer', { read: true, edit: true }),
+      managed('senior_developer'),
+    ]) {
+      principal = reader;
+      const list = await request(app).get('/api/config/mcp').expect(200);
+      const one = await request(app).get('/api/config/mcp/remote-api').expect(200);
+      expect(list.text + one.text).not.toContain('fake-');
+      expect(list.body[0]).toMatchObject({
+        name: 'local-db', command: ['db-mcp'], enabled: true, environment: { DB_HOST: '', PLAIN: '' },
+      });
+      expect(one.body).toMatchObject({
+        name: 'remote-api', url: 'https://mcp.example.test/mcp', headers: { 'X-Custom': '' },
+        oauth: { clientId: 'client-id', scope: 'read', redirectUri: 'https://app.example.test/cb' },
+      });
+    }
+
+    // An editor who is not an administrator can switch a server for their own account, nothing else.
+    principal = managed('developer', { read: true, edit: true });
+    await request(app).patch('/api/config/mcp/local-db').send({ enabled: false }).expect(200);
+    expect(harness.getUserPolicy(USER_IDS.developer).settings_overrides.mcpServerEnabledOverrides).toEqual({ 'local-db': false });
+    await request(app).patch('/api/config/mcp/local-db').send({ enabled: true, environment: { DB_HOST: '' } }).expect(403);
+    expect(updateMcpConfig).not.toHaveBeenCalled();
+
+    // Administrators and the local owner edit these maps whole, so they still get the values.
+    for (const owner of [managed('admin'), { id: 'local', role: 'admin', scope: 'local-admin' }]) {
+      principal = owner;
+      expect((await request(app).get('/api/config/mcp').expect(200)).body).toEqual(servers);
+      expect((await request(app).get('/api/config/mcp/remote-api').expect(200)).body).toEqual(servers[1]);
+    }
   });
 
   it('never returns a user\'s stored tunnel tokens from the user policy routes, and keeps them when the policy is saved back', async () => {
