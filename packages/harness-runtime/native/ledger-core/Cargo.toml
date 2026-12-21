@@ -19,6 +19,13 @@ name = "corpus"
 path = "tests/corpus.rs"
 test = false
 
+# Likewise: needs the frozen diff reference unpacked (LEDGER_CORE_DIFF_CORPUS);
+# scripts/build-ledger-core.mjs --verify unpacks, lints and runs it.
+[[test]]
+name = "diff_corpus"
+path = "tests/diff_corpus.rs"
+test = false
+
 [dependencies]
 
 [profile.release]

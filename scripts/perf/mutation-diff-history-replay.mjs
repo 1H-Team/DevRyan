@@ -1,11 +1,14 @@
 #!/usr/bin/env node
-// Replays a repository's own history through the ledger's text diff: for
+// Replays a repository's own history through two frozen diffs: for
 // every commit in a range, every file it changed (against its first parent; a
 // root commit against the empty tree) whose two versions are each at most
 // 8 MiB (the ledger's granular limit), before against after, through
 // `javascriptMutationDiff` of the reference commit (scripts/perf/ledger-diff-reference.mjs,
-// a git worktree under the OS temp dir, removed afterwards) and through this
-// tree's `mutationDiff` (the Rust core). Any difference in the whole result,
+// a git worktree under the OS temp dir, removed afterwards) and through the
+// `mutationDiff` of the frozen ledger reference (LEDGER_REFERENCE_COMMIT: its
+// WebAssembly build of the Rust core). It does not run this tree's Rust core:
+// scripts/build-ledger-core.mjs --verify judges that, on the frozen reference
+// corpus and its history sample. Any difference in the whole result,
 // and any call the Rust core did not answer, is reported. Binary and invalid
 // UTF-8 versions are replayed too (they take the early exits). A blob pair seen
 // in an earlier commit is counted but not diffed again: the diff is

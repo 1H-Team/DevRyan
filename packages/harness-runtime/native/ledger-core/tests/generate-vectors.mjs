@@ -2,9 +2,8 @@
 // Writes vectors.tsv beside this file: edit scripts the JavaScript diff
 // (`javascriptMutationDiff`, taken from the reference commit through a git
 // worktree, scripts/perf/ledger-diff-reference.mjs) produces for a fixed,
-// seeded set of byte-string pairs, so `cargo test` checks the Rust port and
-// lib/ledger-core.test.js the WebAssembly module against the same file. The
-// file is frozen at the reference commit; never regenerate it from
+// seeded set of byte-string pairs, so `cargo test` checks the Rust port against it
+// (tests/vectors.rs). The file is frozen at the reference commit; never regenerate it from
 // `mutationDiff`, which is the Rust itself.
 //
 //   node packages/harness-runtime/native/ledger-core/tests/generate-vectors.mjs           write

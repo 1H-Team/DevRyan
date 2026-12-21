@@ -1,11 +1,9 @@
 // The inputs that judge the ledger's text diff (`mutationDiff`, answered by
 // the Rust core) against the JavaScript diff it replaced: R2's differential
-// shapes (reports/R2.md §3), shared by the frozen vectors' generator
-// (generate-mutation-diff-reference.mjs) and the by-hand differential
-// (scripts/perf/mutation-diff-differential.mjs). Nothing here diffs; where a
+// shapes (reports/R2.md §3), for the frozen vectors' generator
+// (generate-mutation-diff-reference.mjs). Nothing here diffs; where a
 // shape needs a diff to place its budgets, the caller passes the reference.
 // Texts are latin1 byte strings.
-import { isUtf8 } from 'node:buffer';
 
 export const DIFFERENTIAL_SEED = 20261111;
 /** session-mutation-files.js GRANULAR_TEXT_BYTES: the largest text the ledger diffs. */
@@ -29,25 +27,13 @@ export const FOUR_BYTE = ['😀', '😁', '😂', '🚀', '🚁', '𐀀', '𐀁'
 const WIDE = ['é', 'è', 'ê', '中', '丸', '丹', '😀', '😁', '😂', '🚀', '🚁', '𐀀', '𐀁'].map(latin1);
 export const NON_ASCII = [['a', 'b', '\n', ...WIDE], ['a', ...FOUR_BYTE], FOUR_BYTE, ['a', ...['é', 'è'].map(latin1)], ['a', 'b', ...['中', '丸'].map(latin1)]];
 const ALPHABETS = [...ASCII, ...NON_ASCII];
-const NON_ASCII_BYTE = /[\x80-\xff]/;
 
 /** Same kinds, same texts, nothing else on any change. */
-export function sameResult(expected, actual) {
+function sameResult(expected, actual) {
   return expected.length === actual.length && expected.every((change, index) => {
     const other = actual[index];
     return Object.keys(other).join() === 'kind,text' && Object.keys(change).join() === 'kind,text' && change.kind === other.kind && change.text === other.text;
   });
-}
-export const describeChanges = (changes) => changes.map((change) => `${change.kind}:${change.text.length}`).join(' ');
-
-/** What a pair exercises, for the coverage checks. */
-export function pairKinds(before, after) {
-  return {
-    oneAsciiSide: NON_ASCII_BYTE.test(before) !== NON_ASCII_BYTE.test(after),
-    fourByteShared: FOUR_BYTE.filter((unit) => before.includes(unit) || after.includes(unit)).length >= 2,
-    emptySide: !before || !after,
-    earlyExit: before === after || [before, after].some((text) => text.includes('\0') || !isUtf8(Buffer.from(text, 'latin1'))),
-  };
 }
 
 /**
@@ -157,7 +143,7 @@ export function exhaustiveStrings(alphabet, length) {
   return out;
 }
 /** R2's exhaustive search: every pair over these alphabets and lengths, under these budgets (undefined: the default). */
-export const EXHAUSTIVE_SETS = Object.freeze({ regular: Object.freeze([['ab', 4], ['abc', 3]]), extended: Object.freeze([['ab', 8], ['abc', 5]]) });
+export const EXHAUSTIVE_SETS = Object.freeze({ regular: Object.freeze([['ab', 4], ['abc', 3]]) });
 export const EXHAUSTIVE_BUDGETS = Object.freeze([undefined, 0, 1, 2, 3, 4, 5, 6, 8, 10, 13, 17, 22, 30, 40, 60]);
 
 /**
@@ -187,7 +173,7 @@ export function limitCases(workBudget) {
 }
 
 /**
- * The loader's instance-reuse shapes (lib/ledger-core.test.js): an edit near
+ * The loader's instance-reuse shapes (the retired WebAssembly loader's): an edit near
  * each end of a repeated line, at 32 KiB, 256 KiB (an instance below the 8 MiB
  * memory cap is kept) and 2 MiB (one past it is dropped), at the default budget.
  */

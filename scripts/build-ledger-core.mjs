@@ -2,8 +2,8 @@
 // Checks the Rust ledger core (packages/harness-runtime/native/ledger-core),
 // the crate devryan-ledger links and packages/native compiles parts of by
 // path: cargo fmt --check, clippy -D warnings and cargo test (the vectors and
-// codec suites, which hold the Rust to the frozen JavaScript reference's
-// answers), with the toolchain the crate's rust-toolchain.toml pins, --locked
+// codec suites and the unpacked mutation-diff-reference.jsonl.gz, which hold
+// the Rust to the frozen JavaScript reference's answers), with the toolchain the crate's rust-toolchain.toml pins, --locked
 // and --offline, on a copy of the crate under the OS temp dir (removed
 // afterwards unless --keep-artifacts). X2c deleted the WebAssembly module this
 // script used to build and its loader.
@@ -152,13 +152,17 @@ function createScratch(keep) {
   };
 }
 
-function verify({ scratch, toolchain, located, crate }) {
+function verify({ root, scratch, toolchain, located, crate }) {
   const env = cargoEnvironment({ located, toolchain, scratch });
   const cargo = path.join(located.bin, 'cargo');
   runChecked(cargo, ['fmt', '--check'], { cwd: crate, env });
-  // `--test corpus`: that target is `test = false` (it needs a corpus), so `--all-targets` alone skips it.
-  runChecked(cargo, ['clippy', '--locked', '--offline', '--all-targets', '--test', 'corpus', '--', '-D', 'warnings'], { cwd: crate, env });
+  // `--test corpus`, `--test diff_corpus`: those targets are `test = false` (they need a corpus), so `--all-targets` alone skips them.
+  runChecked(cargo, ['clippy', '--locked', '--offline', '--all-targets', '--test', 'corpus', '--test', 'diff_corpus', '--', '-D', 'warnings'], { cwd: crate, env });
   runChecked(cargo, ['test', '--locked', '--offline'], { cwd: crate, env });
+  // The frozen diff reference, unpacked by Node: the crate has no dependencies.
+  const corpus = path.join(scratch, 'mutation-diff-corpus.bin');
+  runChecked(process.execPath, [path.join(root, CRATE_DIR, 'tests/generate-mutation-diff-reference.mjs'), '--replay', corpus], { cwd: root, env: process.env });
+  runChecked(cargo, ['test', '--locked', '--offline', '--test', 'diff_corpus', '--', '--nocapture'], { cwd: crate, env: { ...env, LEDGER_CORE_DIFF_CORPUS: corpus } });
 }
 
 export function main(argv = process.argv.slice(2), root = repositoryRoot) {
@@ -170,7 +174,7 @@ export function main(argv = process.argv.slice(2), root = repositoryRoot) {
   const { scratch, dispose } = createScratch(keepArtifactsRequested({ argv }));
   let failed = true;
   try {
-    verify({ scratch, toolchain, located, crate: copyCrate(root, scratch) });
+    verify({ root, scratch, toolchain, located, crate: copyCrate(root, scratch) });
     console.log('\nThe ledger core is formatted, lint-free and passes its tests.');
     failed = false;
   } finally {

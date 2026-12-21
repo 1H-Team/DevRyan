@@ -1,9 +1,8 @@
 // The frozen reference for the ledger's text diff. `mutationDiff`
-// (packages/harness-runtime/lib/session-mutation-text.js) answers from the Rust
-// core only; the JavaScript diff it replaced, `javascriptMutationDiff`, lives on
+// (ledger-core/src/diff.rs) is the Rust core's; the JavaScript diff it replaced, `javascriptMutationDiff`, lives on
 // at LEDGER_DIFF_REFERENCE_COMMIT, the last commit that had it. Tools that
-// still judge the Rust against it (the vector generators, the random-pair
-// differential, the history replay, the diff benchmark) take it from there: a
+// still judge the Rust against it (the vector generators, the history
+// replay, the diff benchmark) take it from there: a
 // detached `git worktree` of that commit under the OS temp dir, removed when
 // the caller closes it, on failure and on interruption. No copy of the
 // JavaScript diff is kept in the tree.
