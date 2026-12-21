@@ -64,6 +64,7 @@ describe('credential redaction', () => {
     'encryptionKey', 'signingKey', 'Ocp-Apim-Subscription-Key', 'OPENAI_API_KEY_2', 'APIkey', 'apikeys', 'passphrase',
     'SSH_PASSPHRASE', 'pwd', 'DB_PWD', 'PGPASSWORD', 'apiKeys', 'tokens', 'refreshTokens', 'secrets', 'authtoken',
     'X-Auth', 'authHeader', 'jwt', 'sessionCookies', 'GOOGLE_CREDENTIALS_JSON', 'publicApiKey', 'connectionString',
+    'pass', 'DB_PASS', 'smtpPass', 'pat', 'GITHUB_PAT',
   ])('drops %s by the words in its name', (key) => {
     expect(redactCredentials({ [key]: SECRET_PLACEHOLDER, region: 'eu' })).toEqual({ region: 'eu' });
   });
@@ -72,9 +73,15 @@ describe('credential redaction', () => {
     'cacheKey', 'promptCacheKey', 'prompt_cache_key', 'setCacheKey', 'publicKey', 'accessKeyId', 'AWS_ACCESS_KEY_ID',
     'maxTokens', 'max_completion_tokens', 'MAX_OUTPUT_TOKENS', 'budgetTokens', 'maxtokens', 'tokenizer', 'token_type',
     'tokenUrl', 'tokenLimit', 'keybinds', 'keyboard', 'passwordless', 'SSH_KEY_PATH', 'author', 'authMode', 'monkey',
+    'passthrough', 'passThrough', 'pass_through_headers', 'bypass', 'compass', 'path', 'PATH', 'pattern', 'patch',
   ])('keeps %s, which is not a credential', (key) => {
     const clean = { [key]: 'plain' };
     expect(redactCredentials(clean)).toBe(clean);
+  });
+
+  it('strips the user info of a URL inside a list of strings, and keeps its place', () => {
+    const command = ['db', 'postgres://user:fake-pass@db.example.test/app', 'ssh://git@h/r', '-v'];
+    expect(redactCredentials({ command })).toEqual({ command: ['db', 'postgres://db.example.test/app', 'ssh://git@h/r', '-v'] });
   });
 
   it('drops a URL that carries a password, whatever its name, and keeps switches', () => {

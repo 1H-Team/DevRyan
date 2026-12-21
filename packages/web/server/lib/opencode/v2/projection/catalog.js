@@ -41,7 +41,7 @@ const listOf = (value) => (Array.isArray(value) ? value.filter(isRecord) : []);
 // key"), because a list of whole names always misses the next one. A name with
 // a secret word is a credential unless it is one of the harmless phrases or
 // describes the credential instead of holding it (token_type, SSH_KEY_PATH).
-const SECRET_WORDS = /\b(?:keys?|tokens|\w*(?:token|(?:secret|passw(?:or)?d|passphrase|(?:api|access|private|secret)key)s?|authorization)|passcodes?|pwd|cookies?|credentials?|jwt|bearer|dsn|connection ?string)\b/;
+const SECRET_WORDS = /\b(?:keys?|tokens|\w*(?:token|(?:secret|passw(?:or)?d|passphrase|(?:api|access|private|secret)key)s?|authorization)|passcodes?|pass(?! through)|pat|pwd|cookies?|credentials?|jwt|bearer|dsn|connection ?string)\b/;
 const HARMLESS_PHRASES = /\b(?:(?:cache|public|primary|foreign|sort|partition|idempotency) keys?|(?:key|token) ids?|(?:max|min|budget|input|output|reasoning|thinking|completion|prompt|context|cached?|total)(?: \w+)* tokens)\b/g;
 const DESCRIBES_SECRET = / (?:name|type|mode|method|file|path|dir|url|uri|endpoint|env|var|limit|budget|count|ttl|timeout|expiry)$/;
 const ACRONYM_KEY = /(?:api|access|private|secret)key$/i;
@@ -82,10 +82,12 @@ const isCredential = (name, value) => {
 };
 
 /** Redacts the records nested in a map entry; other values pass through. */
-const redactNested = (entry) => {
+const redactNested = (entry, inList = false) => {
   if (isRecord(entry)) return redactCredentials(entry);
+  // In a list, a dropped item would shift the others.
+  if (typeof entry === 'string' && inList && URL_WITH_CREDENTIALS.test(entry)) return withoutUserInfo(entry);
   if (!Array.isArray(entry)) return entry;
-  const items = entry.map(redactNested);
+  const items = entry.map((item) => redactNested(item, true));
   return items.some((item, index) => item !== entry[index]) ? items : entry;
 };
 
