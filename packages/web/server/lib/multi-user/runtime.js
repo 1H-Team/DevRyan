@@ -42,6 +42,8 @@ import {
   canReadSettingsPage,
   normalizeRolePolicy,
   publicPrincipal,
+  redactUserPolicyRow,
+  restoreSecretSettings,
   settingsPageForRequest,
   settingsPermissionsFromLegacyPages,
   validateFeatureOverridesPayload,
@@ -4042,7 +4044,7 @@ export async function createMultiUserRuntime({
           userId: profile.id,
           role: profile.role,
           inherited: !userPolicy,
-          policy: userPolicy || {
+          policy: redactUserPolicyRow(userPolicy) || {
             settings_pages: null,
             settings_permission_overrides: {},
             capabilities: {},
@@ -4092,10 +4094,13 @@ export async function createMultiUserRuntime({
         const capabilities = Object.fromEntries(Object.entries(
           req.body?.capabilities && typeof req.body.capabilities === 'object' ? req.body.capabilities : {},
         ).filter(([key, value]) => USER_CAPABILITY_KEYS.has(key) && typeof value === 'boolean'));
-        const settingsOverrides = req.body?.settingsOverrides && typeof req.body.settingsOverrides === 'object'
-          && !Array.isArray(req.body.settingsOverrides)
-          ? req.body.settingsOverrides
-          : {};
+        const settingsOverrides = restoreSecretSettings(
+          req.body?.settingsOverrides && typeof req.body.settingsOverrides === 'object'
+            && !Array.isArray(req.body.settingsOverrides)
+            ? req.body.settingsOverrides
+            : {},
+          previousPolicy?.settings_overrides,
+        );
         if (Buffer.byteLength(JSON.stringify(settingsOverrides)) > 256 * 1024) {
           return jsonError(res, 413, 'User settings override is too large');
         }
@@ -4136,7 +4141,7 @@ export async function createMultiUserRuntime({
           },
         });
         revokeConnectionsAfterResponse(res, { userId: profile.id });
-        return res.json({ policy });
+        return res.json({ policy: redactUserPolicyRow(policy) });
       } catch (error) { return settingsPermissionWriteError(res, error); }
     });
 

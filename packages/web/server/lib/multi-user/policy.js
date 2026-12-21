@@ -234,7 +234,45 @@ const SETTINGS_FIELDS_BY_PAGE = Object.freeze({
 
 // Write-only: an editor may set these, but no settings response returns them.
 // `hasManagedRemoteTunnelToken` tells the client that a token is stored.
-const SECRET_SETTINGS_FIELDS = Object.freeze(['managedRemoteTunnelToken', 'managedRemoteTunnelPresetTokens']);
+const SECRET_SETTINGS_FLAGS = Object.freeze({
+  managedRemoteTunnelToken: 'hasManagedRemoteTunnelToken',
+  managedRemoteTunnelPresetTokens: 'hasManagedRemoteTunnelPresetTokens',
+});
+const SECRET_SETTINGS_FIELDS = Object.freeze(Object.keys(SECRET_SETTINGS_FLAGS));
+
+const isStoredSecret = (value) => (value && typeof value === 'object'
+  ? Object.keys(value).length > 0
+  : typeof value === 'string' && value.trim().length > 0);
+
+/** A `user_policies` row for a response: each stored secret becomes an "is set" flag. */
+export function redactUserPolicyRow(row) {
+  const stored = row?.settings_overrides;
+  if (!stored || typeof stored !== 'object' || Array.isArray(stored)) return row;
+  const settingsOverrides = { ...stored };
+  for (const [field, flag] of Object.entries(SECRET_SETTINGS_FLAGS)) {
+    delete settingsOverrides[field];
+    delete settingsOverrides[flag];
+    if (isStoredSecret(stored[field])) settingsOverrides[flag] = true;
+  }
+  return { ...row, settings_overrides: settingsOverrides };
+}
+
+/**
+ * The overrides to store when a whole object is saved back. Its reader never
+ * saw the secrets, so an absent one keeps its stored value and only `null`
+ * removes it. The "is set" flags are read-only and never stored.
+ */
+export function restoreSecretSettings(submitted, stored) {
+  const settingsOverrides = { ...submitted };
+  for (const [field, flag] of Object.entries(SECRET_SETTINGS_FLAGS)) {
+    delete settingsOverrides[flag];
+    if (settingsOverrides[field] === null) delete settingsOverrides[field];
+    else if (settingsOverrides[field] === undefined && stored?.[field] !== undefined) {
+      settingsOverrides[field] = stored[field];
+    }
+  }
+  return settingsOverrides;
+}
 
 const CAPABILITY_KEYS = Object.freeze([
   'files', 'terminal', 'browser', 'createWorktrees', 'createBranches', 'manageProjects', 'manageUsers', 'manageGlobalSettings',

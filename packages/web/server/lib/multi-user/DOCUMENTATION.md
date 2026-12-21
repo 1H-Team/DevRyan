@@ -322,6 +322,11 @@ The secret key is sent only in Supabase's `apikey` header when it is a modern
 - Settings responses never carry `managedRemoteTunnelToken` or
   `managedRemoteTunnelPresetTokens`, for any role. Tunnel Edit can still set
   them; `hasManagedRemoteTunnelToken` reports that a token is stored.
+- `GET` and `PUT /api/admin/users/:userId/policy` replace those two fields in
+  `settings_overrides` with `hasManagedRemoteTunnelToken` and
+  `hasManagedRemoteTunnelPresetTokens`. The PUT still replaces every other
+  override whole, but keeps a stored tunnel secret that is absent from the body.
+  An explicit value changes it, `null` removes it, and DELETE resets everything.
 - `PUT /api/config/settings` is a field-owned personal-settings endpoint. Every
   changed key is validated against its canonical Settings owner; it does not
   inherit a coarse Sessions gate. In particular,

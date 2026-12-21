@@ -7,6 +7,7 @@ import { promisify } from 'node:util';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 
 import { createMultiUserRuntime as createMultiUserRuntimeNative } from './runtime.js';
+import { normalizeRolePolicy } from './policy.js';
 import { createNativeConsumerFixture } from '../opencode/test-native-consumer-client.js';
 import { createSessionVault } from './vault.js';
 import { getOpenCodeDataPath } from '../git/service.js';
@@ -3638,6 +3639,67 @@ describe('multi-user authentication runtime', () => {
     }, denied, vi.fn());
     expect(denied.statusCode).toBe(403);
     expect(denied.payload.fields).toEqual(['managedRemoteTunnelToken']);
+  });
+
+  it('never returns a user\'s stored tunnel tokens from the user policy routes, and keeps them when the policy is saved back', async () => {
+    const stored = {
+      themeId: 'personal-theme',
+      managedRemoteTunnelToken: 'fake-user-tunnel-token',
+      managedRemoteTunnelPresetTokens: { production: 'fake-user-preset-token' },
+    };
+    const start = async (role) => {
+      const harness = await createHarness({
+        userPolicies: [{ user_id: USER_IDS.developer, settings_overrides: structuredClone(stored) }],
+      });
+      // PostgREST answers this upsert with the stored row.
+      const answer = harness.fetchImpl.getMockImplementation();
+      harness.fetchImpl.mockImplementation(async (url, options) => {
+        const response = await answer(url, options);
+        return String(url).includes('/rest/v1/user_policies') && options?.method === 'POST'
+          ? jsonResponse([harness.getUserPolicy(USER_IDS.developer)]) : response;
+      });
+      const handlers = registerAdminRoutes(harness);
+      const principal = { id: USER_IDS.admin, scope: 'managed', role, policy: normalizeRolePolicy(role, null, null) };
+      const call = async (method, body) => {
+        const response = makeResponse();
+        await handlers.get(`${method} /api/admin/users/:userId/policy`)({
+          principal, params: { userId: USER_IDS.developer }, body,
+        }, response, vi.fn());
+        return response;
+      };
+      return { call, overrides: () => harness.getUserPolicy(USER_IDS.developer).settings_overrides };
+    };
+    const redacted = {
+      themeId: 'personal-theme',
+      hasManagedRemoteTunnelToken: true,
+      hasManagedRemoteTunnelPresetTokens: true,
+    };
+
+    const senior = await start('senior_developer');
+    const reviewed = await senior.call('GET');
+    expect(reviewed.statusCode).toBe(200);
+    expect(reviewed.payload.policy.settings_overrides).toEqual(redacted);
+    expect(JSON.stringify(reviewed.payload)).not.toContain('fake-user-');
+
+    const { call, overrides } = await start('admin');
+    const read = await call('GET');
+    expect(read.payload.policy.settings_overrides).toEqual(redacted);
+
+    // The user page saves the whole object it read.
+    const saved = await call('PUT', { settingsOverrides: read.payload.policy.settings_overrides });
+    expect(saved.statusCode).toBe(200);
+    expect(saved.payload.policy.settings_overrides).toEqual(redacted);
+    expect(overrides()).toEqual(stored);
+
+    const changed = await call('PUT', { settingsOverrides: { ...redacted, managedRemoteTunnelToken: 'fake-user-new-token' } });
+    expect(JSON.stringify(changed.payload)).not.toContain('fake-user-');
+    expect(overrides()).toEqual({ ...stored, managedRemoteTunnelToken: 'fake-user-new-token' });
+
+    const cleared = await call('PUT', {
+      settingsOverrides: { managedRemoteTunnelToken: null, managedRemoteTunnelPresetTokens: null },
+    });
+    expect(cleared.payload.policy.settings_overrides).toEqual({});
+    expect(overrides()).toEqual({});
   });
 
   it('returns and heals total notification templates for sparse managed overrides', async () => {
