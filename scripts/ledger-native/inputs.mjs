@@ -45,6 +45,7 @@ export const LEDGER_NATIVE_INPUTS = Object.freeze([
   'packages/harness-runtime/lib/session-mutation-line.js',
   'packages/harness-runtime/lib/session-mutation-native.js',
   'packages/harness-runtime/lib/session-mutation-wire.js',
+  'packages/harness-runtime/lib/session-revert-coordinator.js',
   'scripts/build-ledger-native.mjs',
   'scripts/ledger-native/',
   'scripts/build-ledger-core.mjs',

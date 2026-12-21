@@ -41,6 +41,22 @@ export const LEDGER_REFERENCE_VARIABLE = 'LEDGER_REFERENCE_ROOT';
 export const CHANGES_REFERENCE_COMMIT = '0da49dfd01ba0e3a16d4fdb1885c4c445fc9582f';
 /** An existing checkout of the change reference a parent run made; its children reuse it. */
 export const CHANGES_REFERENCE_VARIABLE = 'CHANGES_REFERENCE_ROOT';
+/**
+ * v2.0.14, the last release whose ledger and change store were JavaScript:
+ * what installed copies wrote before the native ledger opened the same
+ * folders. `LEDGER_REFERENCE_SELECT=release` makes it both references of a
+ * run (plan package M1-U), so every harness that writes with one side and
+ * reads with the other runs previous release against this build.
+ */
+export const RELEASE_REFERENCE_COMMIT = '8236902dc9b509a97d938b587fdda0aec894ffa0';
+export const REFERENCE_SELECT_VARIABLE = 'LEDGER_REFERENCE_SELECT';
+/** Whether this run's reference is the previous release. */
+export function releaseSelected(env = process.env) {
+  const selected = env[REFERENCE_SELECT_VARIABLE];
+  if (selected === undefined || selected === '') return false;
+  if (selected !== 'release') throw new TypeError(`${REFERENCE_SELECT_VARIABLE}=${selected}: the only selection is release`);
+  return true;
+}
 /** The part of the tree a reference checkout holds. */
 export const LEDGER_REFERENCE_PATHS = Object.freeze(['packages/harness-runtime/package.json', 'packages/harness-runtime/lib']);
 const LIB = 'packages/harness-runtime/lib';
@@ -130,10 +146,10 @@ let current = null;
  */
 export function ledgerReference({ env = process.env } = {}) {
   if (current) return current;
-  const named = env[LEDGER_REFERENCE_VARIABLE];
-  if (typeof named === 'string' && named !== '') current = adopt(path.resolve(named), LEDGER_REFERENCE_COMMIT);
+  const named = env[LEDGER_REFERENCE_VARIABLE], commit = releaseSelected(env) ? RELEASE_REFERENCE_COMMIT : LEDGER_REFERENCE_COMMIT;
+  if (typeof named === 'string' && named !== '') current = adopt(path.resolve(named), commit);
   else {
-    current = openLedgerReference();
+    current = openLedgerReference({ commit });
     env[LEDGER_REFERENCE_VARIABLE] = current.root;
   }
   return current;
@@ -149,11 +165,11 @@ let currentChanges = null;
  */
 export function changesReference({ env = process.env } = {}) {
   if (currentChanges) return currentChanges;
-  const named = env[CHANGES_REFERENCE_VARIABLE];
+  const named = env[CHANGES_REFERENCE_VARIABLE], commit = releaseSelected(env) ? RELEASE_REFERENCE_COMMIT : CHANGES_REFERENCE_COMMIT;
   if (typeof named === 'string' && named !== '') {
-    currentChanges = adopt(path.resolve(named), CHANGES_REFERENCE_COMMIT, { variable: CHANGES_REFERENCE_VARIABLE, entry: 'session-changes.js' });
+    currentChanges = adopt(path.resolve(named), commit, { variable: CHANGES_REFERENCE_VARIABLE, entry: 'session-changes.js' });
   } else {
-    currentChanges = openLedgerReference({ commit: CHANGES_REFERENCE_COMMIT, owner: 'scripts/ledger-native/ledger-reference.mjs (changes)' });
+    currentChanges = openLedgerReference({ commit, owner: 'scripts/ledger-native/ledger-reference.mjs (changes)' });
     env[CHANGES_REFERENCE_VARIABLE] = currentChanges.root;
   }
   return currentChanges;

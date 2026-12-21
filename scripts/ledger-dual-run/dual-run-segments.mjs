@@ -171,7 +171,91 @@ const leaseEdit = async (s, label, { session = 's1', user, call, change, extra =
 // stand unchanged on a case- and normalization-insensitive file system.
 const UNICODE_NAMES = Object.freeze(['Zeta.js', 'alpha.js', '_under.js', '\u00c4rger.js', '\u0436.js', '\u{1d49c}.js', '\uff5a.js']);
 
+/** Names a locale and a code-unit sort order differently (D25), as an ordinary project holds them. */
+const MIXED_NAMES = Object.freeze(['a.txt', 'B.txt', '\u00e9.txt', '_x']);
+const lines = (tag) => Array.from({ length: 12 }, (_, index) => `${tag} ${index + 1}\n`).join('');
+
+/** A prepared conversation Revert's phases up to the file decision, as the coordinator walks them. */
+const walkRevert = async (s, label, transaction) => {
+  const tx = { directory: s.project, transactionID: transaction.id };
+  await s.call(`${label}:stopped`, 'updateTransaction', { ...tx, expectedPhase: 'prepared', phase: 'stopped', boundaries: transaction.targets.map((target) => ({ id: target.id, revert: null })) });
+  await s.call(`${label}:conversation`, 'updateTransaction', { ...tx, expectedPhase: 'stopped', phase: 'conversation' });
+  await s.call(`${label}:files`, 'updateTransaction', { ...tx, expectedPhase: 'conversation', phase: 'files' });
+  await s.call(`${label}:settle`, 'settleRevert', { ...tx, commit: true });
+};
+
+/**
+ * What a user does with a ledger another version left (plan package M1-U):
+ * read the history, finish what was pending as startup recovery does, take
+ * back the oldest edit, redo it, and edit on top.
+ */
+export const adoptScenario = ({ name, fixture }) => ({
+  name, description: 'A ledger another version wrote, adopted: read, its pending transactions finished, its oldest edit reverted and redone, a new edit on top.', fixture,
+  async script(s) {
+    const directory = s.project;
+    // Identifiers are seeded per process generation: the ledger's writer drew the first generation's.
+    await s.restart();
+    const pending = await s.call('pending', 'pendingTransactions', { directory });
+    for (const session of ['s1', 's2']) await s.call(`captured-${session}`, 'capturedSessionState', { directory, sessionID: session });
+    await s.call('leases', 'activeLeases', { directory });
+    for (const [index, transaction] of pending.entries()) {
+      const tx = { directory, transactionID: transaction.id };
+      const settled = await s.attempt(`pending-${index}:settle`, 'settleRevert', { ...tx, commit: true });
+      if (!settled.ok) await s.attempt(`pending-${index}:cancel`, 'settleRevert', { ...tx, commit: false });
+    }
+    await s.call('warm', 'warm', { directory, refresh: true });
+    await s.call('outcomes', 'executionOutcomes', { directory, sessionID: 's1', calls: [{ messageID: 'u1-assistant', callID: 'c1' }, { messageID: 'u2-assistant', callID: 'c2' }] });
+    const revert = await s.attempt('oldest:prepare', 'prepareRevert', { directory, sessionID: 's1', messageID: 'u1' });
+    if (revert.ok) {
+      await s.attempt('oldest:settle', 'settleRevert', { directory, transactionID: revert.value.id, commit: true });
+      const redo = await s.attempt('oldest:redo', 'prepareRedo', { directory, sessionID: 's1' });
+      if (redo.ok) await s.attempt('oldest:redo-settle', 'settleRevert', { directory, transactionID: redo.value.id, commit: true });
+    }
+    await leaseEdit(s, 'top', { session: 's3', user: 't1', call: 'tc1', change: (view) => s.fs.append(path.join(view, 'src/m1/f0.js'), '// on top\n') });
+    await s.call('pending-after', 'pendingTransactions', { directory });
+  },
+});
+
 export const SEGMENT_SCENARIOS = Object.freeze([
+  {
+    name: 'segment-release',
+    description: 'What an installed copy holds (plan package M1-U): two sessions\' creates, edits, a move and a delete over names a locale and a code-unit sort order differently; a Revert walked through every phase and its redo; a file restore and its redo; a new edit on top; a lease left open across cuts, then published; the oldest edit reverted last.',
+    fixture: async (stage) => { await writeProject(path.join(stage, 'project'), { size: 'tiny' }); },
+    async script(s) {
+      const directory = s.project;
+      const call = (user, id) => ({ sessionID: 's1', messageID: `${user}-assistant`, callID: id });
+      await leaseEdit(s, 'names', { user: 'u1', call: 'c1', change: async (view) => {
+        for (const name of MIXED_NAMES) await s.fs.write(path.join(view, name), lines(`first ${name}`));
+        await s.fs.append(path.join(view, 'src/m1/f0.js'), '// the oldest edit\n');
+      } });
+      await leaseEdit(s, 'moved', { session: 's2', user: 'o1', call: 'oc1', change: async (view) => {
+        await s.fs.rename(path.join(view, 'src/m0/f0.js'), path.join(view, 'src/m0/Moved.js'));
+        await s.fs.rm(path.join(view, 'src/m1/f1.js'));
+        await s.fs.append(path.join(view, 'a.txt'), 'another session\n');
+      } });
+      await leaseEdit(s, 'again', { user: 'u2', call: 'c2', change: async (view) => {
+        for (const name of MIXED_NAMES) await s.fs.write(path.join(view, name), `again\n${lines(`first ${name}`)}${name === 'a.txt' ? 'another session\n' : ''}`);
+      } });
+      const revert = await s.call('revert:prepare', 'prepareRevert', { directory, sessionID: 's1', messageID: 'u2' });
+      await walkRevert(s, 'revert', revert);
+      const redo = await s.call('redo:prepare', 'prepareRedo', { directory, sessionID: 's1' });
+      await s.call('redo:settle', 'settleRevert', { directory, transactionID: redo.id, commit: true });
+      const restore = async (label, revision, extra = {}) => {
+        const selection = { directory, sessionID: 's1', revision, calls: [call('u2', 'c2')], ...extra };
+        const proof = await s.call(`${label}:preview`, 'previewFileRestore', selection);
+        const transaction = await s.call(`${label}:prepare`, 'prepareFileRestore', { ...selection, proof });
+        await s.call(`${label}:settle`, 'settleRevert', { directory, transactionID: transaction.id, commit: true });
+      };
+      await restore('restore', 'r1');
+      await restore('restore-redo', 'r1-redo', { redo: true });
+      await leaseEdit(s, 'new', { user: 'u3', call: 'c3', change: (view) => s.fs.append(path.join(view, 'B.txt'), 'a new edit\n') });
+      await leaseEdit(s, 'open', { session: 's2', user: 'o2', call: 'oc2', change: (view) => s.fs.append(path.join(view, '_x'), 'published later\n') });
+      const oldest = await s.call('oldest:prepare', 'prepareRevert', { directory, sessionID: 's1', messageID: 'u1' });
+      await s.call('oldest:settle', 'settleRevert', { directory, transactionID: oldest.id, commit: true });
+      await s.call('outcomes', 'executionOutcomes', { directory, sessionID: 's1', calls: [{ messageID: 'u1-assistant', callID: 'c1' }, { messageID: 'u2-assistant', callID: 'c2' }] });
+      await s.call('pending-after', 'pendingTransactions', { directory });
+    },
+  },
   {
     name: 'segment-edges',
     description: 'Read-only calls on a fresh project (evidence queries leave no ledger, locked reads make one, a failed read leaves an empty one), a subdirectory, a symbolic link and a moved repository (the resolver\'s cache), and every refusal of an input.',
@@ -1348,20 +1432,22 @@ const signatureOf = (log, stage, storage, dir) => commitSignature({ moves: refMo
  * nothing differs and every call after the cut was judged; `inconclusive`
  * when a call was not judged or a concurrent prefix never committed in the
  * same order in both runs (its differences still listed); `failed`
- * otherwise.
+ * otherwise. `before`: an implementation that writes the candidate's prefix
+ * instead of the product, so `implementation` reads what `before` wrote (the
+ * way back to an older version, plan package M1-U).
  */
-export async function segmentReplay({ workspace, recording, fixture, cut, implementation, label, concurrent = false, attempts = concurrent ? SERIAL_ATTEMPTS : 1 }) {
+export async function segmentReplay({ workspace, recording, fixture, cut, implementation, before = null, label, concurrent = false, attempts = concurrent ? SERIAL_ATTEMPTS : 1 }) {
   const plan = segmentPlan(recording, cut);
   const storage = path.relative(recording.stage, decodeValue(recording.options).directory);
   const audit = path.join(workspace.dir, 'audit');
   await fs.mkdir(audit, { recursive: true });
   const derived = { ...recording, steps: plan.steps };
-  const run = async (name, after, { draws } = {}) => {
+  const run = async (name, after, { draws, prefix = { kind: 'worker' } } = {}) => {
     const log = path.join(audit, `${label}-${name}.git`), census = path.join(audit, `${label}-${name}.census`), idCensus = path.join(audit, `${label}-${name}.ids`);
     for (const file of [log, census, `${census}.after`, idCensus]) await fs.rm(file, { force: true });
     const stage = await freshStage(workspace);
     await fixture.place(stage);
-    const replayed = await replayRecording({ stage, recording: derived, libDir: referenceLib(), implementation: { kind: 'worker' }, shim: { bin: workspace.bin, log, census },
+    const replayed = await replayRecording({ stage, recording: derived, libDir: referenceLib(), implementation: prefix, shim: { bin: workspace.bin, log, census },
       ...(draws ? { env: { LEDGER_DUAL_RUN_ID_CENSUS: idCensus } } : {}),
       segment: { from: plan.from, workerData: plan.workerData, implementation: after.endpoint, libDir: after.libDir ?? referenceLib() } });
     const dir = await parkStage(workspace, `${label}-${name}`);
@@ -1372,7 +1458,7 @@ export async function segmentReplay({ workspace, recording, fixture, cut, implem
   for (;;) {
     attempt += 1;
     reference = await run('reference', { endpoint: { kind: 'worker' } }, { draws: implementation.identifiers === 'random' });
-    candidate = await run(implementation.name.replace(/[^a-z0-9.-]+/gi, '_'), implementation);
+    candidate = await run(`${before ? 'back-' : ''}${implementation.name.replace(/[^a-z0-9.-]+/gi, '_')}`, implementation, before ? { prefix: before.endpoint } : {});
     if (!concurrent) break;
     const a = await signatureOf(reference.log, recording.stage, storage, reference.dir);
     const b = await signatureOf(candidate.log, recording.stage, storage, candidate.dir);
@@ -1448,9 +1534,11 @@ export async function segmentSweep({ workspace, scenarios, implementation, pick 
  * points, the stdio process for the preload's) replaying `base`, then the
  * probe recording that reads it back (recorded through the product host,
  * whose first locked call recovers it). Resolves `{ reached, probe,
- * recorded }`; a point not reached is `{ reached: false }`.
+ * recorded }`; a point not reached is `{ reached: false }`. `by`: the
+ * endpoint crashed instead of the product's; `probeOf` the scenario that reads
+ * the crashed ledger.
  */
-export async function crashedLedger({ workspace, base, spec, index }) {
+export async function crashedLedger({ workspace, base, spec, index, by = null, probeOf = ({ name, fixture }) => probeScenario({ name, fixture, sessions: ['s1'] }) }) {
   const marker = path.join(workspace.dir, `segment-crash-${index}.marker`), armFile = path.join(workspace.dir, `segment-crash-${index}.armed`);
   for (const file of [marker, `${marker}.count`, armFile]) await fs.rm(file, { force: true });
   const stage = await freshStage(workspace);
@@ -1458,12 +1546,12 @@ export async function crashedLedger({ workspace, base, spec, index }) {
   const crash = spec.via === 'preload' ? { point: spec.point, nth: spec.nth, action: 'kill', marker, armFile, label: spec.label } : undefined;
   const shimCrash = spec.via === 'shim' ? { phase: spec.phase, nth: spec.nth, action: 'kill', marker, armFile, label: spec.label } : undefined;
   await fs.mkdir(path.join(workspace.dir, 'audit'), { recursive: true });
-  await replayRecording({ stage, recording: base.recording, implementation: spec.via === 'preload' ? { kind: 'process' } : { kind: 'worker' }, crash,
+  await replayRecording({ stage, recording: base.recording, implementation: by ?? (spec.via === 'preload' ? { kind: 'process' } : { kind: 'worker' }), crash,
     shim: { bin: workspace.bin, log: path.join(workspace.dir, 'audit', `segment-crash-${index}.git`), crash: shimCrash } });
   const dir = await parkStage(workspace, `segment-crash-${index}`);
   const reached = await fs.access(marker).then(() => true, () => false);
   if (!reached) return { reached: false };
-  const probe = probeScenario({ name: `crash-${index}-${(spec.point ?? `update-ref-${spec.phase}`).replace(/[^a-z0-9-]+/gi, '-')}-${spec.nth}`, fixture: copyOf(dir), sessions: ['s1'] });
+  const probe = probeOf({ name: `crash-${index}-${(spec.point ?? `update-ref-${spec.phase}`).replace(/[^a-z0-9-]+/gi, '-')}-${spec.nth}`, fixture: copyOf(dir) });
   const recorded = await dualRun({ workspace, scenario: probe, implementations: [] });
   return { reached: true, probe, recorded };
 }
