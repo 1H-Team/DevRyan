@@ -669,7 +669,7 @@ discard them when the call ends: measured on 2026-09-30 at 10 to 20 seconds and
   for a request path (`1mb` for behavior, `16kb` for lease/apply/preview,
   `50mb` for the listed `/api` prefixes and every non-API path), or `null` for
   any other `/api` path. The dedicated `/api/provider/openai/oauth` subtree also
-  bypasses shared JSON and URL-encoded parsing so local/admin/CSRF guards run
+  bypasses shared JSON parsing so local/admin/CSRF guards run
   before its route-owned bounded parser. Other raw paths stay unparsed so the OpenCode proxy can stream
   them; a route there that reads `req.body` mounts its own bounded
   `express.json`. `api-json-body-coverage.test.js` parses every server source
@@ -680,7 +680,8 @@ discard them when the call ends: measured on 2026-09-30 at 10 to 20 seconds and
 - `registerCommonRequestMiddleware(app, dependencies)`: registers shared request middleware stack:
   - JSON body parsing bounded by `resolveSharedJsonBodyLimit`, including
     bounded multi-user `/api/analytics/events` batches
-  - URL-encoded parser setup
+  - no URL-encoded parser: form bodies stay unread, because no route takes one
+    and an HTML form can send one cross-origin without a preflight
   - request logging middleware
 
 ## Public exports (cli-options.js)

@@ -1,3 +1,6 @@
+import fsPromises from 'node:fs/promises';
+import os from 'node:os';
+import path from 'node:path';
 import { describe, it, expect, vi } from 'vitest';
 import express from 'express';
 import request from '../../test-supertest.js';
@@ -9,6 +12,7 @@ import {
   resolveSharedJsonBodyLimit,
 } from './core-routes.js';
 import { createTunnelAuth } from './tunnel-auth.js';
+import { registerSessionFoldersRoutes } from '../session-folders/routes.js';
 
 describe('core-routes', () => {
   const createApp = ({ uiAuthController = null } = {}) => {
@@ -275,6 +279,37 @@ describe('common request middleware', () => {
     for (const [contentType, body] of [['application/json', '{'], ['application/x-www-form-urlencoded', 'value=fixture']]) {
       const response = await request(app).post('/api/provider/openai/oauth/callback').set('Content-Type', contentType).send(body);
       expect(response.status).toBe(200); expect(response.body).toEqual({ parsed: false });
+    }
+  });
+
+  it('does not store a URL-encoded form as the session-folders document', async () => {
+    const dataDirectory = await fsPromises.mkdtemp(path.join(os.tmpdir(), 'devryan-session-folders-form-'));
+    try {
+      const app = express();
+      registerCommonRequestMiddleware(app, { express });
+      registerSessionFoldersRoutes(app, { fsPromises, path, devryanDataDir: dataDirectory });
+      const document = { version: 1, foldersMap: { a: [] }, collapsedFolderIds: [], updatedAt: 1 };
+      expect((await request(app).post('/api/session-folders').send(document)).status).toBe(200);
+
+      const form = await request(app).post('/api/session-folders').type('form').send('version=1&foldersMap[x]=attacker');
+      expect(form.status).toBe(400);
+      expect((await request(app).get('/api/session-folders')).body).toEqual(document);
+    } finally {
+      await fsPromises.rm(dataDirectory, { recursive: true, force: true });
+    }
+  });
+
+  it('leaves form bodies unread on every path, so a preview proxy can stream them', async () => {
+    const app = express();
+    registerCommonRequestMiddleware(app, { express });
+    app.post(/.*/, async (req, res) => {
+      const chunks = [];
+      for await (const chunk of req) chunks.push(chunk);
+      res.json({ parsed: req.body !== undefined, raw: Buffer.concat(chunks).toString('utf8') });
+    });
+    for (const route of ['/api/session-folders', '/api/config/settings', '/auth/session', '/api/preview/proxy/abc/save']) {
+      const response = await request(app).post(route).type('form').send('value=fixture');
+      expect(response.body, route).toEqual({ parsed: false, raw: 'value=fixture' });
     }
   });
 
