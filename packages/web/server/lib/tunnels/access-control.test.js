@@ -287,11 +287,21 @@ describe('tunnel link boundary', () => {
     const controller = createTunnelAccessControl();
     const local = { socket: { remoteAddress: '127.0.0.1' }, headers: { host: 'localhost:3000', origin: 'http://localhost:3000' } };
     expect(controller.classifyRequestScope(local)).toBe('local');
-    for (const header of ['forwarded', 'x-forwarded-for', 'x-forwarded-host', 'x-forwarded-proto', 'x-forwarded-port', 'cf-ray', 'cf-connecting-ip']) {
+    for (const header of ['forwarded', 'x-forwarded-for', 'x-forwarded-host', 'x-forwarded-proto', 'x-forwarded-port', 'cf-ray', 'cf-connecting-ip', 'x-real-ip', 'true-client-ip', 'via']) {
       expect(controller.classifyRequestScope({ ...local, hostname: 'localhost', ip: '127.0.0.1', headers: { ...local.headers, [header]: '' } })).toBe('unknown-public');
     }
     expect(controller.classifyRequestScope({ ...local, headers: { host: 'evil.test' } })).toBe('unknown-public');
     expect(controller.classifyRequestScope({ ...local, socket: { remoteAddress: '192.168.0.5' } })).toBe('unknown-public');
+  });
+  it.each(['X-Real-IP', 'True-Client-IP', 'Via'])('does not give a relayed request with only %s the access of a direct local one', async (header) => {
+    const f = await fixture();
+    // A reverse proxy that rewrites Host to its loopback upstream looks local but for this header.
+    const local = { Host: `127.0.0.1:${f.server.address().port}` };
+    expect((await request(f.server).get('/api/desktop/browser-cdp').set(local)).status).toBe(200);
+    expect(f.forbidden).toHaveBeenCalledTimes(1);
+    const relayed = await request(f.server).get('/api/desktop/browser-cdp').set(local).set(header, header === 'Via' ? '1.1 proxy.example.test' : '192.0.2.1');
+    expect(relayed.status).toBe(403);
+    expect(f.forbidden).toHaveBeenCalledTimes(1);
   });
   it('survives ordinary restart and connector recovery, but expires and revokes on Stop or hostname change', async () => {
     const f = await fixture(); const cookie = await f.login();
