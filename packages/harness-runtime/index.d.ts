@@ -874,7 +874,7 @@ export interface NativeStreamReservation extends NativeFallbackWitness {
   eventID?:string;eventSeq?:number;userMessageID?:string;syntheticFingerprint?:string;preparedRequestID?:string;successorAttempt?:NativeFallbackAttempt;
 }
 export interface NativeStreamTransition {
-  action:'prepare'|'send'|'reserve'|'bind'|'progress';sessionID:string;directory:string;instanceID:string;configurationDigest:string;
+  action:'prepare'|'send'|'reserve'|'confirm'|'bind'|'progress';sessionID:string;directory:string;instanceID:string;configurationDigest:string;
   permitSha256:string;requestID:string;execution:NativeFallbackExecution;attempt?:NativeFallbackAttempt;outputEventID?:string;
   assistantMessageID?:string;fingerprint?:string;eventID?:string;eventSeq?:number;userMessageID?:string;observedUnits?:number;
 }
