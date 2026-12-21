@@ -3644,6 +3644,51 @@ describe('multi-user authentication runtime', () => {
     expect(denied.payload.fields).toEqual(['managedRemoteTunnelToken']);
   });
 
+  it('keeps a token the user changes while an administrator saves their policy', async () => {
+    const tunnel = { read: true, edit: true };
+    const harness = await createHarness({
+      signedInRole: 'admin',
+      userPolicies: [{
+        user_id: USER_IDS.developer, settings_permission_overrides: { tunnel },
+        settings_overrides: { managedRemoteTunnelToken: 'fake-old-token' },
+      }],
+    });
+    const handlers = registerAdminRoutes(harness, { readSettingsFromDiskMigrated: async () => ({}) });
+    const principal = (role) => ({
+      id: USER_IDS[role], scope: 'managed', role, assignments: [],
+      policy: normalizeRolePolicy(role, null, { settings_permission_overrides: { tunnel } }),
+    });
+    const answer = harness.fetchImpl.getMockImplementation();
+    const adminWrite = deferred();
+    const adminWriteReached = deferred();
+    let writes = 0;
+    harness.fetchImpl.mockImplementation(async (url, options) => {
+      if (String(url).includes('/rest/v1/user_policies') && options?.method === 'POST' && (writes += 1) === 1) {
+        adminWriteReached.resolve();
+        await adminWrite.promise;
+      }
+      return answer(url, options);
+    });
+
+    const adminResponse = makeResponse();
+    const adminSave = handlers.get('PUT /api/admin/users/:userId/policy')({
+      principal: principal('admin'), params: { userId: USER_IDS.developer },
+      body: { settingsPermissionOverrides: { tunnel }, settingsOverrides: { themeId: 'admin-theme' } },
+    }, adminResponse, vi.fn());
+    await adminWriteReached.promise;
+    const userResponse = makeResponse();
+    const userSave = handlers.get('PUT /api/config/settings')({
+      principal: principal('developer'), body: { managedRemoteTunnelToken: 'fake-new-token' },
+    }, userResponse, vi.fn());
+    await new Promise((resolve) => { setTimeout(resolve, 20); });
+    adminWrite.resolve();
+    await Promise.all([adminSave, userSave]);
+
+    expect([adminResponse.statusCode, userResponse.statusCode]).toEqual([200, 200]);
+    expect(harness.getUserPolicy(USER_IDS.developer).settings_overrides)
+      .toEqual({ themeId: 'admin-theme', managedRemoteTunnelToken: 'fake-new-token' });
+  });
+
   it('returns MCP environment and header names without values to managed users who are not administrators', async () => {
     const servers = [{
       name: 'local-db', type: 'local', command: ['db-mcp'], enabled: true, scope: 'user',
@@ -3760,6 +3805,18 @@ describe('multi-user authentication runtime', () => {
     const changed = await call('PUT', { settingsOverrides: { ...redacted, managedRemoteTunnelToken: 'fake-user-new-token' } });
     expect(JSON.stringify(changed.payload)).not.toContain('fake-user-');
     expect(overrides()).toEqual({ ...stored, managedRemoteTunnelToken: 'fake-user-new-token' });
+
+    // Preset tokens merge by preset id, because the hidden ones cannot be sent back.
+    const putPresets = (managedRemoteTunnelPresetTokens) => call('PUT', { settingsOverrides: { managedRemoteTunnelPresetTokens } });
+    const added = await putPresets({ staging: 'fake-user-staging-token' });
+    expect(JSON.stringify(added.payload)).not.toContain('fake-user-');
+    expect(overrides().managedRemoteTunnelPresetTokens)
+      .toEqual({ production: 'fake-user-preset-token', staging: 'fake-user-staging-token' });
+    await putPresets({ production: null, staging: 'fake-user-staging-2' });
+    expect(overrides().managedRemoteTunnelPresetTokens).toEqual({ staging: 'fake-user-staging-2' });
+    await putPresets({ staging: null });
+    expect(overrides()).toEqual({ managedRemoteTunnelToken: 'fake-user-new-token' });
+    await putPresets({ production: 'fake-user-preset-token' });
 
     const cleared = await call('PUT', {
       settingsOverrides: { managedRemoteTunnelToken: null, managedRemoteTunnelPresetTokens: null },

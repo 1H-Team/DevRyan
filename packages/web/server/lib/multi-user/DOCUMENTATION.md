@@ -327,6 +327,7 @@ The secret key is sent only in Supabase's `apikey` header when it is a modern
   `hasManagedRemoteTunnelPresetTokens`. The PUT still replaces every other
   override whole, but keeps a stored tunnel secret that is absent from the body.
   An explicit value changes it, `null` removes it, and DELETE resets everything.
+  Preset tokens merge by preset id: `null` for an id removes that one.
 - `GET /api/config/mcp[/:name]` gives managed users who are not administrators
   the names of environment variables and headers with empty values, and no OAuth
   client secret. MCP Edit lets them switch a server for their own account only.

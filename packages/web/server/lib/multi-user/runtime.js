@@ -4060,6 +4060,7 @@ export async function createMultiUserRuntime({
 
     app.put('/api/admin/users/:userId/policy', async (req, res) => {
       if (!canManageUsers(req.principal)) return jsonError(res, 403, 'User management edit access required');
+      let releaseMutation = () => {};
       try {
         const profile = await supabase.rest('user_profiles', {
           query: { id: `eq.${escapeFilterValue(req.params.userId)}`, limit: 1 }, maybeSingle: true,
@@ -4075,6 +4076,8 @@ export async function createMultiUserRuntime({
         const rolePolicy = await supabase.rest('role_policies', {
           query: { role: `eq.${profile.role}`, limit: 1 }, maybeSingle: true,
         });
+        // Personal saves take the same lock, so neither side writes back a stale token.
+        releaseMutation = await acquireMutationKey(`settings:${profile.id}`);
         const previousPolicy = await readUserPolicy(profile.id);
         const inherited = normalizeRolePolicy(profile.role, rolePolicy, null);
         const settingsPermissionOverrides = profile.role === 'admin' ? {} : Object.fromEntries(Object.entries(permissionResult.permissions).map(([slug, permission]) => {
@@ -4143,7 +4146,7 @@ export async function createMultiUserRuntime({
         });
         revokeConnectionsAfterResponse(res, { userId: profile.id });
         return res.json({ policy: redactUserPolicyRow(policy) });
-      } catch (error) { return settingsPermissionWriteError(res, error); }
+      } catch (error) { return settingsPermissionWriteError(res, error); } finally { releaseMutation(); }
     });
 
     app.delete('/api/admin/users/:userId/policy', async (req, res) => {

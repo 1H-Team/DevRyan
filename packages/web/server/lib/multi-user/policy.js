@@ -260,7 +260,8 @@ export function redactUserPolicyRow(row) {
 /**
  * The overrides to store when a whole object is saved back. Its reader never
  * saw the secrets, so an absent one keeps its stored value and only `null`
- * removes it. The "is set" flags are read-only and never stored.
+ * removes it. Preset tokens follow the same rule per preset id. The "is set"
+ * flags are read-only and never stored.
  */
 export function restoreSecretSettings(submitted, stored) {
   const settingsOverrides = { ...submitted };
@@ -270,6 +271,13 @@ export function restoreSecretSettings(submitted, stored) {
     else if (settingsOverrides[field] === undefined && stored?.[field] !== undefined) {
       settingsOverrides[field] = stored[field];
     }
+  }
+  const presetTokens = settingsOverrides.managedRemoteTunnelPresetTokens;
+  if (presetTokens && typeof presetTokens === 'object' && !Array.isArray(presetTokens)) {
+    const merged = Object.entries({ ...stored?.managedRemoteTunnelPresetTokens, ...presetTokens })
+      .filter(([, token]) => token !== null);
+    if (merged.length > 0) settingsOverrides.managedRemoteTunnelPresetTokens = Object.fromEntries(merged);
+    else delete settingsOverrides.managedRemoteTunnelPresetTokens;
   }
   return settingsOverrides;
 }
