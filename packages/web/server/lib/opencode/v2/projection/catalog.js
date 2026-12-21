@@ -49,6 +49,20 @@ const AUTH_STRING = /\bauth(?: header)?$/;
 // A URL with a password, or any user info in an http(s) URL.
 const URL_WITH_CREDENTIALS = /^(?:[a-z][\w+.-]*:\/\/[^\s/?#@]*:[^\s/?#@]+@|https?:\/\/[^\s/?#@]+@)/i;
 
+/** A URL without its user info; empty when it has an `@` but cannot be parsed. */
+const withoutUserInfo = (value) => {
+  let url;
+  try {
+    url = new URL(value);
+  } catch {
+    return value.includes('@') ? '' : value;
+  }
+  if (!url.username && !url.password) return value;
+  url.username = '';
+  url.password = '';
+  return url.href;
+};
+
 /** The lower-case words of a camelCase, snake_case, dashed or acronym name. */
 const wordsOf = (name) => name
   .replace(/([a-z0-9])([A-Z])/g, '$1 $2')
@@ -309,7 +323,7 @@ export const toV1Model = (model, provider) => {
     providerID: model.providerID,
     api: {
       id: isNonEmptyString(model.modelID) ? model.modelID : model.id,
-      url: baseURL,
+      url: withoutUserInfo(baseURL),
       npm: toV1ProviderPackage(model.package ?? (isRecord(provider) ? provider.package : undefined)),
     },
     name: isNonEmptyString(model.name) ? model.name : model.id,

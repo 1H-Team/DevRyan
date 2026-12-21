@@ -110,6 +110,26 @@ describe('gen-2 browser facade', () => {
     expect(select(response.body)).toEqual(expected);
   });
 
+  it('serves the model list without user info in a base URL', async () => {
+    const bodies = {
+      '/api/provider': [{ id: 'p', name: 'P', package: 'x', settings: { baseURL: 'https://user:fake-pass@api.example.test/v1' } }],
+      '/api/model': [
+        { id: 'inherits', providerID: 'p', enabled: true },
+        { id: 'own', providerID: 'p', enabled: true, settings: { baseURL: 'https://fake-token@own.example.test/v1?api-version=2' } },
+      ],
+      '/api/model/default': null,
+    };
+    const openCodeClient = createOpenCodeClient({
+      getRuntime: () => ({ generation: 2, baseUrl: 'http://127.0.0.1:12345' }),
+      fetchImpl: async (url) => Response.json({ location: { directory: '/w' }, data: bodies[new URL(url).pathname] }),
+    });
+    const response = await request(setup({ openCodeClient }).app).get('/api/config/providers').expect(200);
+    expect(response.text).not.toContain('fake-');
+    const { models } = response.body.providers[0];
+    expect(models.inherits.api.url).toBe('https://api.example.test/v1');
+    expect(models.own.api.url).toBe('https://own.example.test/v1?api-version=2');
+  });
+
   it('rejects ambiguous directories and invalid scalar queries without dispatch', async () => {
     const { app, client } = setup();
     expect((await request(app).get('/api/session?directory=/a').set('x-opencode-directory', '%2Fb')).status).toBe(400);
