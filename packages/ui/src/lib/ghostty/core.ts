@@ -12,7 +12,11 @@ import { GhosttyRuntime, loadGhosttyRuntime } from './runtime';
 
 const GHOSTTY_SUCCESS = 0;
 const GHOSTTY_OUT_OF_SPACE = -3;
-const MAX_SCROLLBACK_ROWS = 10_000;
+// `max_scrollback` counts bytes of page memory, not rows: a full-width colored
+// cell takes about 14.5. This holds 10,000 rows up to about 135 columns (fewer
+// when wider, more when narrower) and at most about 37 MB of Wasm memory,
+// allocated as the history grows.
+const MAX_SCROLLBACK_BYTES = 20_000_000;
 type GhosttyKeyInput = Pick<KeyboardEvent,
   'key' | 'code' | 'altKey' | 'ctrlKey' | 'metaKey' | 'shiftKey' | 'isComposing' | 'repeat' | 'getModifierState'>;
 // wasm32 C ABI layout for GhosttyTerminalSelectionFormatOptions at the
@@ -290,7 +294,7 @@ export class GhosttyTerminalCore {
     const options = this.runtime.alloc(optionsSize);
     this.runtime.setField(options, 'GhosttyTerminalOptions', 'cols', cols);
     this.runtime.setField(options, 'GhosttyTerminalOptions', 'rows', rows);
-    this.runtime.setField(options, 'GhosttyTerminalOptions', 'max_scrollback', MAX_SCROLLBACK_ROWS);
+    this.runtime.setField(options, 'GhosttyTerminalOptions', 'max_scrollback', MAX_SCROLLBACK_BYTES);
     this.terminalSlot = this.runtime.allocOpaque();
     const terminalResult = this.runtime.call('ghostty_terminal_new', 0, this.terminalSlot, options);
     this.runtime.free(options, optionsSize);

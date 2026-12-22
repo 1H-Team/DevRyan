@@ -70,6 +70,23 @@ describe('GhosttyTerminalCore', () => {
     cores.clear();
   });
 
+  test('keeps 10,000 rows of full-width colored output in bounded memory', async () => {
+    const runtime = await loadFixtureRuntime();
+    const before = runtime.memory.buffer.byteLength;
+    const core = await GhosttyTerminalCore.create(120, 35, 8, 17, { foreground: WHITE, background: BLACK, cursor: WHITE }, () => {}, runtime);
+    cores.add(core);
+    const body = 'x'.repeat(108);
+    for (let block = 0; block < 60; block += 1) {
+      let text = '';
+      for (let line = 0; line < 1000; line += 1) text += `\x1b[3${line % 8}m${String(block * 1000 + line).padStart(8, '0')}\x1b[0m ${body}\r\n`;
+      core.write(text);
+    }
+    expect(core.scrollbarState()!.total).toBeGreaterThan(9_999);
+    // 60,000 lines went in: what is over the limit has to be dropped, not kept.
+    expect(core.scrollbarState()!.total).toBeLessThan(20_000);
+    expect(runtime.memory.buffer.byteLength - before).toBeLessThan(48 * 1024 * 1024);
+  });
+
   test('preserves styles, wide cells, and selection after shared memory grows', async () => {
     const core = await createCore();
     const runtime = await loadFixtureRuntime();
