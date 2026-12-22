@@ -13,7 +13,7 @@
 //   harnessRuntime.paths         createHarnessPaths({ rootDir: DEVRYAN_DATA_DIR }) (createWebHarnessRuntime): the
 //                                evidence folder is <data root>/harness/evidence.
 //   evidenceRuntime              createWebEvidenceRuntime({ evidenceDirectory, projectConfigRuntime,
-//                                getSessionActivity, journal, runtime, logger: console })
+//                                isManaged, getSessionActivity, journal, runtime, logger: console })
 //   harnessRuntime.initialize()  among other stores, evidenceRuntime.initialize(): the ledger loads its records,
 //                                reconciles those still capturing and prunes (git update-ref -d for a pruned record's
 //                                refs). The registrar is called only once it has settled.
@@ -25,6 +25,8 @@
 //   journal                      the harness journal: enqueued only by the ledger's transitions (begin, setBefore,
 //                                settle, markGap), which no route and no 'unknown' reconcile reaches: a stand-in
 //                                that throws if called.
+//   isManaged                    the multi-user runtime's `enabled`: false, a host without multi-user mode, so Git
+//                                gets the harness process's environment.
 //   runtime                      process.env.DEVRYAN_RUNTIME || 'web': written only into journal entries.
 // The lifecycle events (turn_started, …) and OpenCode's session.deleted come from the server's other runtimes, not
 // from a request: they are not part of the group's contract here.
@@ -67,6 +69,7 @@ export function evidenceDependencies({ dataRoot }) {
   const evidenceRuntime = createWebEvidenceRuntime({
     evidenceDirectory: paths.evidenceDir,
     projectConfigRuntime,
+    isManaged: () => false,
     getSessionActivity: (sessionID) => sessionActivitySnapshot[sessionID] ?? null,
     journal: { enqueue: offPath('journal.enqueue') },
     runtime: process.env.DEVRYAN_RUNTIME || 'web',

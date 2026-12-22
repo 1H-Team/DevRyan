@@ -21,7 +21,7 @@ export const SEAM_PINS = Object.freeze([
   Object.freeze({ file: 'application.js', declaration: 'projectConfigRuntime', digest: '68c01ec5c78d5aa4', reason: 'the project config runtime on the projects folder' }),
   Object.freeze({ file: 'application.js', declaration: 'harnessRuntime', digest: '7aa19dea62cc194f', reason: 'the harness runtime on the data folder (its paths: <data folder>/harness/evidence)' }),
   Object.freeze({ file: 'application.js', declaration: 'evidenceRuntime', digest: 'a28ee46fe13cd1f2', reason: 'declared null; the turn timing runtime forwards lifecycle events to it (not a request)' }),
-  Object.freeze({ file: 'application.js', statement: 'evidenceRuntime = createWebEvidenceRuntime(', digest: 'b5cec418db0b1a87', reason: 'the runtime the group gets, and what it is made from' }),
+  Object.freeze({ file: 'application.js', statement: 'evidenceRuntime = createWebEvidenceRuntime(', digest: 'a9da8e2cb701453d', reason: 'the runtime the group gets, and what it is made from' }),
   Object.freeze({ file: 'application.js', statement: 'harnessRuntime.setEvidenceRuntime(', digest: '60701b70452e1cc2', reason: 'the harness initialization initializes it' }),
   Object.freeze({ file: 'application.js', declaration: 'harnessInitialization', digest: 'b4bef3cf43db3923', reason: 'started before the routes are composed' }),
   Object.freeze({ file: 'application.js', statement: 'await harnessInitialization', digest: '6209ab91167f513e', reason: 'awaited before the group is registered' }),
