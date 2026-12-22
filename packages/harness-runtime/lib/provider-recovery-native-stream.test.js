@@ -121,7 +121,7 @@ test('new humans, unresolved tools, receipts, barriers, selection and permit cha
 });
 
 test('a background command that ends after the reply did may start its step, and nothing else may on a completed record',async()=>{
- const f=await fixture({verifyOwnedNativeContinuation:async(_record,_observation,target)=>target==='msg_shell'?{kind:'native-shell'}:null});
+ const f=await fixture({verifyOwnedNativeContinuation:async(_record,_observation,target)=>['msg_shell','msg_second'].includes(target)?{kind:'native-shell'}:null});
  Object.assign(f.state.messages.at(-1).info,{time:{completed:1},finish:'stop'});f.state.status='idle';
  await f.controller.observe({type:'session.status',properties:{sessionID:'ses_test',status:{type:'idle'}}});
  const before=await f.controller.readRecord('ses_test');expect(before.state).toBe('completed');
@@ -133,7 +133,15 @@ test('a background command that ends after the reply did may start its step, and
  f.state.messages.push(assistant('msg_next','msg_shell'));
  await f.controller.adoptOwnedNativeContinuation({sessionID:'ses_test',instanceID:'fixture',userMessageID:'msg_shell',assistantMessageID:'msg_next',execution,nativeAttempt:attempt,nativePermitSha256:permitSha256});
  expect(await f.controller.readRecord('ses_test')).toMatchObject({state:'observing',activeUserID:'msg_shell'});
- await f.controller.control('ses_test','stop');
+ // Its reply ends and nothing new arrives: the same notice does not buy a second request.
+ await f.controller.plugin({action:'step',sessionID:'ses_test',instanceID:'fixture',userMessageID:'msg_shell',assistantMessageID:'msg_next',execution,nativeAttempt:attempt,nativePermitSha256:permitSha256});
+ Object.assign(f.state.messages.at(-1).info,{time:{completed:2},finish:'stop'});f.state.status='idle';
+ await f.controller.observe({type:'session.status',properties:{sessionID:'ses_test',status:{type:'idle'}}});
+ expect((await f.controller.readRecord('ses_test')).state).toBe('completed');
+ for(const action of ['prepare','send'])await expect(f.transition(action,{attempt})).rejects.toMatchObject({code:'native_stream_continuation_fenced'});
+ // The next command that ends has a notice of its own, unless the person stopped the session.
+ f.state.messages.push({info:{id:'msg_second',sessionID:'ses_test',role:'user'},parts:[{type:'text',synthetic:true,text:'Ended'}]});
+ expect(await f.transition('prepare')).toBe(true);await f.controller.control('ses_test','stop');
  for(const action of ['prepare','send'])await expect(f.transition(action,{attempt})).rejects.toMatchObject({code:'native_stream_continuation_fenced'});
 });
 

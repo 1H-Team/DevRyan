@@ -391,7 +391,8 @@ export function createPrimaryRecoveryController(options) {
       await authorizeCurrent(r);
       if(reopens){
         const observation=await observeBounded(r),target=observation.messages.filter(message=>message.info?.role==='user'&&!isNativeStatusRecord(message)).at(-1)?.info.id;
-        if((await verifyOwnedNativeContinuation(r,observation,target))?.kind!=='native-shell')throw fence('record_mismatch');
+        // A notice whose step was already adopted has had its answer.
+        if(target===currentObjectiveUser(r)||(await verifyOwnedNativeContinuation(r,observation,target))?.kind!=='native-shell')throw fence('record_mismatch');
         await authorizeCurrent();
         return r;
       }
