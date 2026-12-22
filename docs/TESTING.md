@@ -56,7 +56,7 @@ A docs-only change runs only `docs:validate`. Both validate modes fail if the ru
 
 Measured and deliberately not adopted (2026-10): caching `tsbuildinfo` or the Vitest module cache in CI (TypeScript 7 type-checks every package in about 26 s run one after another, measured 2026-11, and transforms are 1–2% of Vitest time), parallel `node --test` for the script suite (no speedup; deadline-sensitive tests fail under contention), and moving hazard-free web tests to `bun test` (they rely on Vitest APIs such as `vi.waitFor`, and parallel Vitest already runs them in under a minute).
 
-`.github/workflows/ssh-remotes.yml` is started by hand only (`workflow_dispatch`, or an `ssh-run/<name>` branch): the edge's SSH remotes against a real `ssh` and `sshd` on a disposable runner. Everywhere else `crates/edge/tests/ssh.rs` uses a stand-in and lists its `openssh` tests as not run.
+`.github/workflows/ssh-remotes.yml` is started by hand only (`workflow_dispatch`, or an `ssh-run/<name>` branch): the edge's SSH remotes against a real `ssh` and `sshd` on two disposable runners. The Ubuntu one uses the test program as the one `ssh` asks through; the macOS one the system's `ssh`, the release edge signed ad hoc, and this checkout's `devryan` as the remote's. Everywhere else `crates/edge/tests/ssh.rs` uses a stand-in and lists its `openssh` tests as not run.
 
 ## Startup contract
 
