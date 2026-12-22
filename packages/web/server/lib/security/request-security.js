@@ -40,6 +40,9 @@ const rejectWebSocketUpgrade = (socket, statusCode, reason) => {
 // cookie protect that path (../preview/proxy-runtime.js).
 const PREVIEW_PATH = /^\/api\/preview\/proxy\/[a-f0-9]{16,64}(?:\/|$)/i;
 const CALL_PATH = /^\/(?:api|auth)(?:\/|$)/i;
+// The link `devryan` prints to enrol the owner. The page only holds a button; its own
+// POST wants the link's token and our `Origin` (../multi-user/local-owner-bootstrap.js).
+const OWNER_LINK = '/auth/local-owner-bootstrap';
 
 /**
  * Whether a page of another site or port made the browser send this request, and it is
@@ -49,8 +52,14 @@ const CALL_PATH = /^\/(?:api|auth)(?:\/|$)/i;
  * ../tunnels/access-control.js.
  */
 export const isCrossSiteCall = ({ method, headers }, pathname) => {
-  if (!['cross-site', 'same-site'].includes(String(headers['sec-fetch-site'] ?? '').trim().toLowerCase())) return false;
-  if (PREVIEW_PATH.test(pathname)) return false;
+  const said = (name) => String(headers[name] ?? '').trim().toLowerCase();
+  const site = said('sec-fetch-site');
+  if (!['cross-site', 'same-site', 'none'].includes(site) || PREVIEW_PATH.test(pathname)) return false;
+  // Fetched before anybody opens it. A page can ask for that, and the browser then says `none`, as for a typed address.
+  const ahead = [said('sec-purpose'), said('purpose')].some((purpose) => purpose.includes('prefetch'));
+  if (site === 'none') return ahead && CALL_PATH.test(pathname);
+  if (pathname === OWNER_LINK && method === 'GET' && !ahead
+    && said('sec-fetch-mode') === 'navigate' && said('sec-fetch-dest') === 'document') return false;
   return !['GET', 'HEAD'].includes(method) || CALL_PATH.test(pathname);
 };
 

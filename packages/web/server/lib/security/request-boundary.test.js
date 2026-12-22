@@ -51,6 +51,9 @@ const JSON_BODY = { 'Content-Type': 'application/json', 'X-DevRyan-CSRF': '1' };
 
 const image = { 'Sec-Fetch-Site': 'cross-site', 'Sec-Fetch-Mode': 'no-cors', 'Sec-Fetch-Dest': 'image' };
 const opened = { 'Sec-Fetch-Site': 'cross-site', 'Sec-Fetch-Mode': 'navigate', 'Sec-Fetch-Dest': 'document' };
+// A page of another site may have the browser fetch an address ahead of a click; the browser then names no site.
+const ahead = (purpose) => ({ ...opened, 'Sec-Fetch-Site': 'none', 'Sec-Purpose': purpose });
+const OWNER_PAGE = '/auth/local-owner-bootstrap';
 const sibling = (headers) => ({ ...headers, 'Sec-Fetch-Site': 'same-site' });
 // [what another site does, method, path, headers]
 const REFUSED = [
@@ -65,7 +68,16 @@ const REFUSED = [
   ['an image of the old name', 'GET', '/api/openchamber/tunnel/status', image],
   ['an event stream', 'GET', '/api/global/event', { ...image, 'Sec-Fetch-Mode': 'cors' }],
   ['the session', 'GET', '/auth/session', image],
-  ['the owner page', 'GET', '/auth/local-owner-bootstrap', opened],
+  ['the owner page in a frame', 'GET', OWNER_PAGE, { ...opened, 'Sec-Fetch-Dest': 'iframe' }],
+  ['the owner page as an image', 'GET', OWNER_PAGE, image],
+  ['the owner page fetched ahead', 'GET', OWNER_PAGE, { ...opened, 'Sec-Purpose': 'prefetch' }],
+  ['the owner page fetched ahead without a site', 'GET', OWNER_PAGE, ahead('prefetch')],
+  ['a form to the owner page', 'POST', OWNER_PAGE, opened],
+  ['a page below the owner page', 'GET', `${OWNER_PAGE}/x`, opened],
+  ['a prefetch', 'GET', '/api/fs/list?path=/', ahead('prefetch')],
+  ['a prerender', 'GET', '/api/fs/list?path=/', ahead('prefetch;prerender')],
+  ['a prefetch through a proxy', 'GET', '/api/fs/list?path=/', ahead('prefetch;anonymous-client-ip')],
+  ['a prefetch by the older name', 'GET', '/auth/session', { ...opened, 'Sec-Fetch-Site': 'none', Purpose: 'prefetch' }],
   ['an interview page', 'GET', `/api/devryan/interviews/${'a'.repeat(64)}/interview/one`, opened],
   ['a preview without a target', 'GET', '/api/preview/targets', image],
   ['a form without an Origin', 'POST', '/api/terminal/create', { ...opened, 'Content-Type': 'text/plain' }],
@@ -75,6 +87,10 @@ const REFUSED = [
 ];
 // What must be answered as if the browser had said nothing.
 const ANSWERED = [
+  ['the owner page from a link', 'GET', OWNER_PAGE, opened],
+  ['the owner page from our own web terminal on the other loopback name', 'GET', OWNER_PAGE, sibling(opened)],
+  ['what a page of the app, itself fetched ahead, asks for', 'GET', '/api/config/settings', { ...ahead('prefetch;prerender'), 'Sec-Fetch-Site': 'same-origin' }],
+  ['the start page fetched ahead', 'GET', '/', ahead('prefetch;prerender')],
   ['another host of the desktop app opening this one', 'GET', '/', sibling(opened)],
   ['a sign-in page of the same domain coming back', 'GET', '/?signed=in', sibling(opened)],
   ['what the previewed app loads from another port', 'GET', `/api/preview/proxy/${'a'.repeat(32)}/x.js`, sibling(image)],
@@ -138,6 +154,7 @@ describe.skipIf(process.platform === 'win32').each(MODES)('with %s', (_name, { e
     expect(await open({ Origin: 'http://other.example' })).not.toBe(101);
     expect(await open({ Origin: 'http://other.example', 'Sec-Fetch-Site': 'cross-site' })).not.toBe(101);
     for (const site of ['cross-site', 'same-site']) expect(await open({ Origin: own, 'Sec-Fetch-Site': site })).toBe(403);
+    expect(await open({ Origin: own, ...ahead('prefetch') })).toBe(403);
   });
 
   it.each(['other.example', '127.0.0.1.other.example', 'localhost.other.example', '0.0.0.0', '192.0.2.1'])('a server reached as %s gives only its start page', async (name) => {

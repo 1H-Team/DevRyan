@@ -93,8 +93,11 @@ the first layer that can answer) refuses with 403 `cross_site_request` what a pa
 of another website, or of another port of this machine, makes the browser send, by
 the browser's `Sec-Fetch-Site` (`cross-site`, `same-site`):
 every method but GET and HEAD, and GET and HEAD of `/api` and `/auth`, upgrades
-included. Opening a page of the app stays possible (tunnel links, invitations, an
-MCP server's sign-in coming back), and so does what a previewed app loads below
+included. A GET of `/api` or `/auth` that the browser makes before anybody opens the
+address (`Sec-Purpose: prefetch`) is refused too when it names no site (`none`).
+Opening a page of the app stays possible (tunnel links, invitations, an
+MCP server's sign-in coming back), so does the owner enrolment link
+`/auth/local-owner-bootstrap` as a whole page, and so does what a previewed app loads below
 `/api/preview/proxy/<id>`. A request without that header (the CLI, a server, an
 older browser) goes on to the checks here, which refuse a foreign `Origin` or
 `Host`. `../security/request-boundary.test.js` holds the table for every sign-in mode.
