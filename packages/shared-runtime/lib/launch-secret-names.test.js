@@ -11,6 +11,13 @@ describe('withoutLaunchSecrets', () => {
     expect(withoutLaunchSecrets(env, ['TUNNEL_TOKEN'])).toEqual({ ...plain, TUNNEL_TOKEN: 'made-up' });
   });
 
+  test('knows a tunnel credential by name and an authorization header by value', () => {
+    expect(withoutLaunchSecrets({ ...plain, TUNNEL_CRED_CONTENTS: 'made-up', GIT_CONFIG_PARAMETERS: "'http.extraHeader=Authorization: Basic made-up'",
+      GIT_CONFIG_COUNT: '2', GIT_CONFIG_KEY_0: 'http.https://example.invalid/.extraHeader', GIT_CONFIG_VALUE_0: 'AUTHORIZATION: bearer made-up',
+      GIT_CONFIG_KEY_1: 'http.extraHeader', GIT_CONFIG_VALUE_1: 'X-Made-Up: 1' }))
+      .toEqual({ ...plain, GIT_CONFIG_COUNT: '1', GIT_CONFIG_KEY_0: 'http.extraHeader', GIT_CONFIG_VALUE_0: 'X-Made-Up: 1' });
+  });
+
   test('keeps the Git configuration pairs complete when one of them holds a password', () => {
     expect(withoutLaunchSecrets({
       GIT_CONFIG_COUNT: '3', GIT_CONFIG_KEY_0: 'url.https://user:made-up@127.0.0.1:9/.insteadOf', GIT_CONFIG_VALUE_0: 'https://example.invalid/',

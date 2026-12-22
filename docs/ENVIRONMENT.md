@@ -166,7 +166,8 @@ The CLI also reads `DEVRYAN_HOST` (the host it connects to; `0.0.0.0` means
 `127.0.0.1`) and `DEVRYAN_UI_PASSWORD` (the default `--ui-password`), described above.
 
 `devryan serve` starts its background server without the secrets in the initial
-environment (passwords, tokens, keys, and URLs that hold a password); the CLI
+environment (passwords, tokens and keys by name, authorization headers, and URLs that hold a
+password); the CLI
 sends them over IPC and the server reads them as usual. With `--foreground`, or
 under a service manager, the server reads the environment it is given, which the
 same system user can inspect for as long as it runs. A proxy variable always
@@ -177,14 +178,15 @@ secrets in their environment (`withoutLaunchSecrets`,
 `packages/shared-runtime/lib/launch-secret-names.js`): `devryan-edge`,
 `devryan-ledger` and the change history's Git, the watchdogs, `cloudflared`, and
 system tools such as `ps`, `lsof`, `codesign` and `say`. `cloudflared` keeps
-`TUNNEL_TOKEN`, which it reads itself.
+`TUNNEL_TOKEN`, `TUNNEL_TOKEN_FILE` and `TUNNEL_CRED_CONTENTS`, which it reads itself.
 
 These still get the server's environment, secrets included, because they may need
 the owner's keys:
 
 - the owner's terminals, commands and Git, with the hooks and filters it starts,
   and the Git of turn evidence;
-- Cursor workers, `gh`, the installation of the browser tool, and the login shell
+- Cursor workers, `gh`, the installation of the browser tool and of the profile's
+  dependencies, and the login shell
   the server asks for the owner's settings.
 
 On a multi-user host, a managed user's terminals, commands and Git, turn evidence,

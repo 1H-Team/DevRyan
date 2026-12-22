@@ -5,13 +5,16 @@
 // that process's whole life.
 export const LAUNCH_SECRETS_VARIABLE = 'DEVRYAN_LAUNCH_SECRETS';
 
-const SECRET_NAME = /TOKEN|SECRET|PASSWORD|PASSWD|PASSPHRASE|CREDENTIAL|AUTHORIZATION|AUTH_CONTENT|API_?KEY|_KEY$/i;
+const SECRET_NAME = /TOKEN|SECRET|PASSWORD|PASSWD|PASSPHRASE|CREDENTIAL|AUTHORIZATION|AUTH_CONTENT|CRED_CONTENTS|API_?KEY|_KEY$/i;
 // Such as a database's connection string.
 const URL_WITH_PASSWORD = /:\/\/[^/@\s]*:[^/@\s]+@/;
+// Such as Git's http.extraHeader in GIT_CONFIG_VALUE_<n> or GIT_CONFIG_PARAMETERS.
+const AUTHORIZATION_HEADER = /\bauthorization\s*:/i;
 // A runtime can read its proxy before the first message arrives.
 const PROXY_NAME = /_PROXY$/i;
 
-export const isLaunchSecret = (name, value) => SECRET_NAME.test(name) || (URL_WITH_PASSWORD.test(value) && !PROXY_NAME.test(name));
+export const isLaunchSecret = (name, value) => SECRET_NAME.test(name) || AUTHORIZATION_HEADER.test(value)
+  || (URL_WITH_PASSWORD.test(value) && !PROXY_NAME.test(name));
 
 const GIT_CONFIG_PAIR = /^GIT_CONFIG_(?:COUNT|KEY_\d+|VALUE_\d+)$/;
 

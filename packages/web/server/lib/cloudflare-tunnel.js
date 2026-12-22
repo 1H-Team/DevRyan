@@ -224,8 +224,8 @@ export const spawnCloudflared = (args, envOverrides = {}, resolvedBinaryPath = '
     windowsHide: true,
     detached: posix,
     env: {
-      // DevRyan passes its own token in a file; cloudflared reads an owner's from this variable.
-      ...withoutLaunchSecrets(process.env, ['TUNNEL_TOKEN']),
+      // DevRyan passes its own token in a file; cloudflared reads an owner's from these variables.
+      ...withoutLaunchSecrets(process.env, ['TUNNEL_TOKEN', 'TUNNEL_TOKEN_FILE', 'TUNNEL_CRED_CONTENTS']),
       CF_TELEMETRY_DISABLE: '1',
       ...envOverrides,
     },

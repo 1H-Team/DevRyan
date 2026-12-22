@@ -89,6 +89,17 @@ describe('cloudflared launch', () => {
     expect(watchdog.dispose).toHaveBeenCalledOnce();
   });
 
+  it('gives cloudflared the tunnel variables it reads itself, and no other secret', () => {
+    const own = ['TUNNEL_TOKEN', 'TUNNEL_TOKEN_FILE', 'TUNNEL_CRED_CONTENTS'];
+    for (const name of [...own, 'DEVRYAN_TUNNEL_TOKEN', 'DEVRYAN_UI_PASSWORD']) vi.stubEnv(name, 'made-up');
+    try {
+      const { env } = launch('darwin').spawnImpl.mock.calls[0][2];
+      expect(own.filter((name) => env[name] === 'made-up')).toEqual(own);
+      expect(env).not.toHaveProperty('DEVRYAN_TUNNEL_TOKEN');
+      expect(env).not.toHaveProperty('DEVRYAN_UI_PASSWORD');
+    } finally { vi.unstubAllEnvs(); }
+  });
+
   it('keeps the Windows launch attached without a watchdog', () => {
     const { spawnImpl, startWatchdog } = launch('win32');
     expect(spawnImpl.mock.calls[0][2].detached).toBe(false);

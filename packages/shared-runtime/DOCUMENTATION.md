@@ -28,8 +28,8 @@ environment, and re-run adoption after each login-shell merge.
 ## Launch secrets
 
 `lib/launch-secret-names.js` (portable) says which variables of the web server
-are its launch secrets: passwords, tokens and keys by name, and URLs that hold
-a password. `devryan serve` sends them to its background server over IPC
+are its launch secrets: passwords, tokens and keys by name, authorization
+headers, and URLs that hold a password. `devryan serve` sends them to its background server over IPC
 (`packages/web/server/lib/launch-secrets.js`), and `withoutLaunchSecrets(env, keep)`
 is the environment of every program the server starts for itself; `keep` names
 what such a program reads itself. Use it for a new one. Terminals, the
