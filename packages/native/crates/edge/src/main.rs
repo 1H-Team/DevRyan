@@ -559,11 +559,12 @@ fn serve(args: &Args) -> Result<u8, String> {
         relay.refuse_stop();
     }
     let outcome = child.as_mut().map(|c| c.stop(grace));
-    if let Some(closing) = closing {
-        let _ = closing.join();
-    }
+    // First the channel: a remote that is telling an app which reads nothing more would never close.
     if let Some(channel) = channel.as_ref() {
         channel.close();
+    }
+    if let Some(closing) = closing {
+        let _ = closing.join();
     }
     drop(gate_listener);
     drop(relay_listener);

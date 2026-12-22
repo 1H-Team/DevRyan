@@ -925,6 +925,45 @@ fn a_question_of_sshs_reaches_the_app_and_only_ssh_gets_the_answer() -> Result<(
     gone(&app, &pids)
 }
 
+fn an_app_that_reads_nothing_more_does_not_hold_up_the_end() -> Result<(), String> {
+    let home = UserHome::new();
+    let bin = home.0.join("bin");
+    let mut app = App::launch(&scripted(&[]))?;
+    let ready = app.ready()?;
+    std::fs::create_dir(&bin).map_err(text)?;
+    // It is logged in, with a control socket, as soon as the file `go` is there.
+    let script = format!(
+        "#!/bin/sh\ncase \" $* \" in *\" -G \"*) exit 0;; esac\nwhile [ ! -e '{}/go' ]; do /bin/sleep 0.05; done\n\
+         for arg; do case $arg in ControlPath=*) eval \": > ${{arg#ControlPath=}}\";; esac; done\nexec /bin/sleep 60\n",
+        bin.display()
+    );
+    std::fs::write(bin.join("ssh"), script).map_err(text)?;
+    std::fs::set_permissions(bin.join("ssh"), std::os::unix::fs::PermissionsExt::from_mode(0o755)).map_err(text)?;
+    let peer = app.peer.as_mut().unwrap();
+    let call = |peer: &mut Peer, id: u64, row: &str, params: Value| {
+        peer.send(json!({ "id": id, "method": "sshRemotes.connect", "params": { "row": row, "params": params } }));
+    };
+    let wish = json!({ "id": "one", "name": "Box", "command": "me@box", "mode": "external", "remotePort": 1, "environment": { "PATH": bin } });
+    call(peer, 1, "ssh.open", wish);
+    for _ in 0..2 {
+        let told = peer.recv();
+        if told["method"] != "sshRemotes.changed" {
+            return Err(format!("unexpected {told}"));
+        }
+    }
+    // More answers than the channel's buffers hold, and from here on nobody reads them.
+    for id in 2..42 {
+        call(peer, id, "ssh.check", json!({ "command": format!("{}me@box", "-C ".repeat(1_000)) }));
+    }
+    std::thread::sleep(Duration::from_millis(500));
+    // The remote's status is another now, and the app cannot be told.
+    std::fs::write(bin.join("go"), "").map_err(text)?;
+    std::thread::sleep(Duration::from_millis(500));
+    signal("-TERM", i64::from(app.edge.id()));
+    wait_until("the edge's end", WAIT, || app.edge.try_wait().unwrap().is_some())?;
+    gone(&app, &pids(&ready))
+}
+
 fn main() {
     let args: Vec<String> = std::env::args().collect();
     if args.iter().any(|arg| arg == "--child-server") {
@@ -986,6 +1025,10 @@ fn main() {
         (
             "a_question_of_sshs_reaches_the_app_and_only_ssh_gets_the_answer",
             a_question_of_sshs_reaches_the_app_and_only_ssh_gets_the_answer,
+        ),
+        (
+            "an_app_that_reads_nothing_more_does_not_hold_up_the_end",
+            an_app_that_reads_nothing_more_does_not_hold_up_the_end,
         ),
         (
             "the_real_server_starts_answers_restarts_and_quits_without_electron",

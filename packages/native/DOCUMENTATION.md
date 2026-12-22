@@ -117,7 +117,7 @@ The answer is `{ "accept": true }` for `host_key` and `{ "answer": "..." }` for 
 
 **Tunnels** (`mod.rs`). The main one, then the saved forwards; one that fails is named in the status, and the remote is ready all the same. A lost connection is tried again 5 times, after 1, 2, 4, 8 and 16 s, on the same local port; only one that held for a minute, or a click on one that is gone, starts the count anew. **An automatic reconnect never asks anybody anything:** keys and an agent connect silently, and when `ssh` or a server's start needs an answer, it ends with `ssh_sign_in_again`. The next `ssh.open`, the user's click, may ask, also one that comes while it is reconnecting. One at `ready` is answered only after the remote's thread has looked at `ssh` again: if that is gone, the click counts for the reconnect. What only the user can change is not tried again. An `ssh.open` of a remote that is open but was saved differently since (its name aside) closes it and connects anew.
 
-The edge tells the app with the notification `sshRemotes.changed` (`{ id }`) that a status is another now; it says no more, because who may see it is the server's to decide (`sshRemotes.list`).
+The edge tells the app with the notification `sshRemotes.changed` (`{ id }`) that a status is another now; it says no more, because who may see it is the server's to decide (`sshRemotes.list`). An app that reads nothing more does not hold up the edge's end: the channel is closed before the edge waits for the remotes.
 
 | What ends | Tunnels | A server we started there |
 |---|---|---|
