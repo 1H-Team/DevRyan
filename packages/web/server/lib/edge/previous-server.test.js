@@ -88,7 +88,8 @@ describe('the previous server of an app', () => {
   it('a record that cannot be written stops no start', () => {
     fs.rmSync(dataRoot, { recursive: true });
     fs.writeFileSync(dataRoot, '');
-    expect(() => recordServer({ dataRoot, log })).not.toThrow();
-    expect(log.warn).toHaveBeenCalled();
+    const warn = vi.fn();
+    expect(() => recordServer({ dataRoot, log: { warn } })).not.toThrow();
+    expect(warn).toHaveBeenCalledOnce();
   });
 });
