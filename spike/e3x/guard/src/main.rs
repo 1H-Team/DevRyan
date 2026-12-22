@@ -1,4 +1,4 @@
-//! `Contents/MacOS/DevRyan`: the bundle's main executable. It has no window and links nothing but libSystem.
+//! `Contents/MacOS/DevRyan`: the bundle's main executable. It has no window and links nothing but libSystem and libiconv.
 //!
 //! Without an update it becomes the app (`DevRyan-app` beside it) in the same process. During an update it first forks a
 //! guardian, then becomes the app. The guardian answers the installer in the app's place:
@@ -24,13 +24,16 @@ use std::os::unix::net::UnixStream;
 use std::os::unix::process::CommandExt;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
-use std::time::{Duration, Instant};
+use std::time::{Duration, Instant, SystemTime};
 
 use e3x_update::{self as update, Fail, Log, Sealed};
 use serde_json::{Map, Value, json};
 
 const FRAME_LIMIT: Duration = Duration::from_secs(60); // of the installer's 120 s
 const SETTLE: Duration = Duration::from_secs(5);
+/// The installer counts its 120 s by the wall clock, also while the Mac sleeps. When they end, its write and ours must not
+/// cross: if it finds the record changed in that moment, it gives up for good. From here on it has the first word.
+const TOO_LATE: Duration = Duration::from_secs(90);
 const STOP_LIMIT: Duration = Duration::from_secs(5);
 const LOST: &str = "--devryan-guard-lost";
 type Intent = Map<String, Value>;
@@ -140,6 +143,8 @@ impl Me {
                 Ok(Some(0))
             }
             _ if helper => { self.log.event("installer-busy", Value::Null); Ok(Some(0)) }
+            // Accepted, and yet the installer gave up (see TOO_LATE): the app stays.
+            "rollback-blocked" if ours && update::was_accepted(intent) => { self.clear(intent); Ok(None) }
             _ => match self.resume_rollback(intent) {
                 Ok(()) => Ok(Some(0)),
                 Err(e) => { self.log.event("resume-refused", json!(e.0)); Ok(None) }
@@ -161,7 +166,7 @@ impl Me {
         let (nonce, phase) = (update::s(intent, "nonce").unwrap_or(""), update::s(intent, "phase").unwrap_or(""));
         let me = std::process::id() as i64;
         let start = update::process_start(me).ok_or_else(|| Fail("update_owner_identity_unavailable".into()))?;
-        if update::recorded_alive(intent, "candidate") || update::recorded_alive(intent, "recoveryOwner") { return Err(Fail("update_installation_pending".into())); }
+        if update::i(intent, "candidatePID") != Some(me) && update::recorded_alive(intent, "candidate") || update::recorded_alive(intent, "recoveryOwner") { return Err(Fail("update_installation_pending".into())); }
         let next = update::mutate_intent(&self.intent, nonce, &[phase], json!({ "recoveryAttempted": true, "recoveryOwnerPID": me, "recoveryOwnerStart": start,
             "candidatePID": me, "candidateStart": start, "candidateStopped": true }))?;
         self.start_installer(&next)
@@ -225,13 +230,19 @@ impl Me {
     }
 
     /// The installer checks both apps once more and writes `complete`; nothing needs the record or the old copy then.
+    /// It may instead give up on an update that was accepted (see TOO_LATE), which takes it another 120 s.
     fn clear_when_complete(&self, log: &Log) -> Result<(), Fail> {
-        let deadline = Instant::now() + Duration::from_secs(120);
+        let deadline = Instant::now() + Duration::from_secs(300);
         while Instant::now() < deadline {
             // SAFETY: reaps the installer if this guardian resumed it; a dead child would still count as running.
             unsafe { libc::waitpid(-1, std::ptr::null_mut(), libc::WNOHANG); }
             let Some(intent) = update::load(&self.intent)? else { return Ok(()) };
-            if update::s(&intent, "phase") == Some("complete") && !update::recorded_alive(&intent, "helper") {
+            let over = match update::s(&intent, "phase") {
+                Some("complete") => true,
+                Some("rollback-blocked") => update::was_accepted(&intent) && update::is_recorded(&intent, "candidateIdentity", &self.bundle),
+                _ => false,
+            };
+            if over && !update::recorded_alive(&intent, "helper") {
                 match update::clear(&self.intent, &intent, &self.trash()) {
                     Ok(how) => log.event("cleared", json!(how)),
                     Err(e) => log.event("clear-refused", json!(e.0)),
@@ -267,17 +278,32 @@ impl Guardian<'_> {
         self.me.die_at("recorded");
         if self.resumed && let Some(intent) = update::load(&self.me.intent)? { self.me.start_installer(&intent)?; }
         say(&self.channel, "recorded");
-        let why = match self.watch(&startup)? { None => return self.accepted(), Some(why) => why };
+        let began = SystemTime::now();
+        let why = match self.watch(&startup, began)? { None => return self.accepted(), Some(why) => why };
         self.log.event("app-failed", json!(why));
         self.me.die_at("failed");
         self.stop_app(app_start.as_deref());
-        startup.roll_back()?;
+        if self.too_late(began) {
+            let deadline = Instant::now() + Duration::from_secs(10);
+            while startup.phase().as_deref() == Some("launching") && Instant::now() < deadline { std::thread::sleep(Duration::from_millis(100)); }
+        }
+        if let Err(e) = startup.roll_back() {
+            // The installer has given up for good: the app is gone, so its rollback can be resumed at once.
+            let Some(intent) = update::load(&self.me.intent)? else { return Err(e) };
+            if update::s(&intent, "phase") != Some("rollback-blocked") { return Err(e); }
+            while update::recorded_alive(&intent, "helper") { std::thread::sleep(Duration::from_millis(100)); }
+            self.me.resume_rollback(&intent)?;
+        }
         self.log.event("rollback-requested", json!(why));
         Ok(5)
     }
 
+    fn too_late(&self, began: SystemTime) -> bool {
+        began.elapsed().map_or(true, |t| t >= self.me.limit("E3X_TOO_LATE_MS", TOO_LATE))
+    }
+
     /// None: the update is accepted. Otherwise why not.
-    fn watch(&self, startup: &update::Startup) -> Result<Option<&'static str>, Fail> {
+    fn watch(&self, startup: &update::Startup, since: SystemTime) -> Result<Option<&'static str>, Fail> {
         let (limit, settle) = (self.me.limit("E3X_FRAME_LIMIT_MS", FRAME_LIMIT), self.me.limit("E3X_SETTLE_MS", SETTLE));
         let (began, mut frame, mut heard) = (Instant::now(), None::<Instant>, Vec::new());
         self.channel.set_read_timeout(Some(Duration::from_millis(100)))?;
@@ -299,7 +325,7 @@ impl Guardian<'_> {
                     _ => {}
                 }
             }
-            // The installer's clock runs on while the Mac sleeps; its word counts.
+            if self.too_late(since) { return Ok(Some("too late, the Mac slept")); }
             if startup.phase().as_deref() != Some("launching") { return Ok(Some("installer gave up")); }
             // A user who quits a window that worked has not refused the update.
             if quit || frame.is_some_and(|f| f.elapsed() >= settle) {

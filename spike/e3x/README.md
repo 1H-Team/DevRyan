@@ -4,7 +4,7 @@ A spike on a branch that is never merged. It asks whether the public DevRyan, in
 
 | File | What it is |
 |---|---|
-| `guard/` | `Contents/MacOS/DevRyan`: starts the app and guards it during an update. No window, libSystem only |
+| `guard/` | `Contents/MacOS/DevRyan`: starts the app and guards it during an update. No window; it links only libSystem and libiconv |
 | `app/` | `Contents/MacOS/DevRyan-app`: a Rune window with the version. In the control bundle it is the main executable and answers the update itself |
 | `update/` | The candidate's side of the shipped update protocol |
 | `bundle.mjs` | Builds `DevRyan.app` and its DMG around them; the runtime files, the service bridge and the LaunchAgents come from the public app |

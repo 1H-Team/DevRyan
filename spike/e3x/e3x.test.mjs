@@ -35,8 +35,9 @@ test('a run is as predicted only when every part of it is', () => {
   assert.ok(differences('control-crash', seen).length > 1, 'the control has to fail');
   assert.deepEqual(differences('sleep', seen), []);
   const updated = { baseline: '2.0.14', phase: 'complete', installed: TEST_VERSION, data, after: { window: 'first-frame', docked: 1, intentLeft: false, stageLeft: 0, beside: 0 } };
-  assert.deepEqual(differences('sleep', updated), []);
-  assert.equal(differences('sleep', { ...updated, after: { ...updated.after, intentLeft: true } }).length, 1);
+  assert.deepEqual(differences('guard-killed-accepted', { ...updated, wayBack: { means: 'starts', data } }), []);
+  assert.ok(differences('sleep', updated).length);
+  assert.equal(differences('launcher-killed-early', { ...updated, after: { ...updated.after, intentLeft: true } }).length, 1);
   assert.ok(differences('accept', { baseline: '2.0.14', error: 'stopped early' }).length > 1);
   assert.deepEqual(margin([{ phase: 'launching', at: 1000 }], [{ event: 'accepted', at: 1400 }]), { answeredAfterMs: 400, limitMs: 120_000 });
   assert.equal(margin([], []), null);

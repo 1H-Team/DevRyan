@@ -1,6 +1,6 @@
 name: E3-x update rehearsal
 
-# A spike, on a branch that is never merged. On a disposable Mac, the public DevRyan named in
+# A spike, on a branch that is never merged. On disposable Macs, the public DevRyan named in
 # spike/e3x/run.json is installed unchanged and offered a small test app through a loopback feed: it accepts, refuses,
 # crashes or stays silent, and the public version is put back. Nothing is published, no secret is used, and the test
 # DMGs never leave the runner. See spike/e3x/README.md.
@@ -21,9 +21,14 @@ concurrency:
 
 jobs:
   update:
+    # The groups of run.json, each on its own Mac: with the guardian, the guardian killed, and the control without it.
+    strategy:
+      fail-fast: false
+      matrix:
+        group: [update, killed, control]
     runs-on: macos-26
-    # About 20 min to build, then up to 12 min for each of the seven runs.
-    timeout-minutes: 150
+    # About 20 min to build, then up to 12 min for each of at most eight runs.
+    timeout-minutes: 170
     env:
       CARGO_TERM_COLOR: never
     steps:
@@ -52,16 +57,16 @@ jobs:
         working-directory: spike/e3x
         run: cargo build --release --locked
       - name: Update the public version to the test app, case by case
-        timeout-minutes: 100
+        timeout-minutes: 115
         run: |
           set -euo pipefail
           mkdir -p "$RUNNER_TEMP/e3x"
-          node spike/e3x/run.mjs --binary "$PWD/spike/e3x/target/release/e3x-app" --report "$RUNNER_TEMP/e3x" 2>&1 | tee "$RUNNER_TEMP/e3x/run.txt"
+          node spike/e3x/run.mjs --binary "$PWD/spike/e3x/target/release/e3x-app" --guard "$PWD/spike/e3x/target/release/e3x-guard" --group "${{ matrix.group }}" --report "$RUNNER_TEMP/e3x" 2>&1 | tee "$RUNNER_TEMP/e3x/run.txt"
       # The report, the log and pictures of the runner's screen.
       - uses: actions/upload-artifact@v4
         if: ${{ always() }}
         with:
-          name: e3-x-report
+          name: e3-x-report-${{ matrix.group }}
           path: |
             ${{ runner.temp }}/e3x/*.json
             ${{ runner.temp }}/e3x/*.txt

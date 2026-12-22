@@ -35,8 +35,10 @@ export const SCENARIOS = Object.freeze({
   'launcher-killed': guarded('accept', stuck, { kill: 'launcher', reopen: 'stuck' }),
   'launcher-killed-early': guarded('accept', updated, { kill: 'launcher', reopen: 'early' }),
   'both-killed': guarded('crash', stuck, { kill: 'failed', reopen: 'stuck' }),
-  // Installer and guardian both find their time over: the first to write decides.
-  sleep: guarded('accept', restored, { freeze: 'app-drew', or: updated }),
+  // Asleep before the acceptance: the installer finds its time over and has the first word. Asleep right after it: the
+  // installer may give up on an accepted update; the guardian then ends it.
+  sleep: guarded('accept', restored, { freeze: 'app-drew' }),
+  'sleep-accepted': guarded('accept', updated, { freeze: 'accepted', or: { ...updated, phase: 'rollback-blocked' } }),
   'sleep-before-frame': guarded('hang', restored, { freeze: 'app-start' }),
   // The same app without the guardian.
   'control-accept': control('accept', { ...updated, wayBack: 'shows a startup failure' }),

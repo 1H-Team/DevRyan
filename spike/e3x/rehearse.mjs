@@ -3,8 +3,9 @@
 // and its installer, as a process of its own, hands over to the UNPACKAGED test programs. No app bundle is started,
 // nothing is registered with Launch Services, and everything lives in one scratch folder that is removed at the end.
 //
-//   node rehearse.mjs --binary <e3x-app> --guard <e3x-guard> --installed 2.0.14 --out <report.json> [--case <name>]
+//   node rehearse.mjs --binary <e3x-app> --guard <e3x-guard> --installed 2.0.14 --out <report.json> [--case <name>] [--window]
 //
+// Without --window the app says it has drawn and opens nothing; with it, its window opens behind the others.
 // Substituted: the downloaded file is copied, not fetched; the installed app is a stand-in with the same shape; what
 // stand-in-installer.mjs says; the limits (installer 120 s, first frame 60 s, settling 5 s) are 8 s, 4 s and 1.5 s.
 import fs from 'node:fs/promises';
@@ -19,7 +20,7 @@ import { verifyUpdateCandidateArtifacts } from '../../packages/web/server/lib/op
 import { buildBundle, buildDmg, sourcesFromRepository } from './bundle.mjs';
 import { SCENARIOS, TEST_VERSION, describeStart, expectedEnd } from './plan.mjs';
 
-const { values } = parseArgs({ options: { binary: { type: 'string' }, guard: { type: 'string' }, installed: { type: 'string' }, out: { type: 'string' }, case: { type: 'string', multiple: true } } });
+const { values } = parseArgs({ options: { binary: { type: 'string' }, guard: { type: 'string' }, installed: { type: 'string' }, out: { type: 'string' }, case: { type: 'string', multiple: true }, window: { type: 'boolean' } } });
 if (![values.binary, values.guard, values.out].every(value => value && path.isAbsolute(value)) || !/^\d+\.\d+\.\d+$/.test(values.installed ?? '')) throw new Error('--binary, --guard, --installed and --out are needed');
 const exec = promisify(execFile), here = path.dirname(fileURLToPath(import.meta.url));
 const startupTimeoutMs = 8_000, frameLimitMs = 4_000, settleMs = 1_500;
@@ -28,7 +29,7 @@ const report = { installed: values.installed, startupTimeoutMs, frameLimitMs, se
 const pause = ms => new Promise(resolve => setTimeout(resolve, ms));
 const exists = file => fs.lstat(file).then(() => true, () => false);
 const rows = async file => (await fs.readFile(file, 'utf8').catch(() => '')).split('\n').filter(Boolean).map(line => JSON.parse(line));
-const until = async (what, limit, probe) => { for (const end = Date.now() + limit; ;) { const value = await probe(); if (value) return value; if (Date.now() > end) throw new Error(`${what} did not come`); await pause(50); } };
+const until = async (what, limit, probe, every = 50) => { for (const end = Date.now() + limit; ;) { const value = await probe(); if (value) return value; if (Date.now() > end) throw new Error(`${what} did not come`); await pause(every); } };
 /** Every process of this rehearsal's folder, by what is on its command line. */
 const running = async folder => (await exec('/bin/ps', ['-axww', '-o', 'pid=,command='])).stdout.split('\n').map(line => /^\s*(\d+)\s+(.*)$/.exec(line))
   .filter(row => row?.[2].includes(folder) && Number(row[1]) !== process.pid).map(row => ({ pid: Number(row[1]), command: row[2] }));
@@ -39,11 +40,11 @@ async function rehearse(scenario) {
   const cache = path.join(userData, 'updates'), target = path.join(applications, 'DevRyan.app'), intentPath = path.join(cache, 'install-intent.json');
   await fs.mkdir(applications, { recursive: true }); await fs.mkdir(cache, { recursive: true, mode: 0o700 });
   await fs.writeFile(path.join(userData, 'e3x-disposable'), '');
-  await fs.writeFile(path.join(userData, 'e3x-no-window'), '');
+  if (!values.window) await fs.writeFile(path.join(userData, 'e3x-no-window'), '');
   const build = (version, name, out) => buildBundle({ binary: values.binary, guard: values.guard, version, scenario: name, out, sources: sourcesFromRepository() });
   const program = plan.guardian ? values.guard : values.binary;
   const environment = { PATH: `${path.dirname(process.execPath)}:/usr/bin:/bin`, HOME: home, DEVRYAN_ELECTRON_USER_DATA_DIR: userData, E3X_APP: values.binary,
-    E3X_INSTALLER: path.join(here, 'stand-in-installer.mjs'), E3X_FRAME_LIMIT_MS: String(frameLimitMs), E3X_SETTLE_MS: String(settleMs) };
+    E3X_INSTALLER: path.join(here, 'stand-in-installer.mjs'), E3X_FRAME_LIMIT_MS: String(frameLimitMs), E3X_SETTLE_MS: String(settleMs), E3X_TOO_LATE_MS: '7000' };
   await fs.writeFile(path.join(home, 'stand-in.json'), JSON.stringify({ roots: [applications], startupTimeoutMs, program, newVersion: TEST_VERSION }));
   const events = () => rows(path.join(userData, 'e3x-app.jsonl')), installerEvents = () => rows(path.join(home, 'installer.jsonl'));
   const openApp = () => { const child = spawn(program, ['--target', target], { env: environment, detached: true, stdio: 'ignore' }); return new Promise(resolve => child.once('exit', (code, signal) => resolve(signal ?? code))); };
@@ -78,7 +79,8 @@ async function rehearse(scenario) {
   const installer = spawn(environment.E3X_INSTALLER, ['--devryan-install-intent', intentPath], { env: environment, stdio: ['ignore', 'ignore', 'inherit'] });
   const ended = new Promise(resolve => installer.once('exit', resolve));
   if (plan.freeze) {
-    await until(plan.freeze, 15_000, async () => (await events()).some(row => plan.freeze === 'app-drew' ? row.event === 'app-drew' : row.who === 'app'));
+    await until(plan.freeze, 15_000, async () => (await events()).some(row => plan.freeze === 'app-start' ? row.who === 'app' : row.event === plan.freeze), 10);
+    process.kill(installer.pid, 'SIGSTOP');
     const all = [installer.pid, ...(await running(target)).map(row => row.pid)];
     for (const pid of all) process.kill(pid, 'SIGSTOP');
     await pause(startupTimeoutMs + 2_000);
@@ -89,7 +91,8 @@ async function rehearse(scenario) {
   const receipt = path.join(cache, `install-${nonce}.json`);
   const last = async () => JSON.parse(await fs.readFile(await exists(intentPath) ? intentPath : receipt, 'utf8'));
   const result = { phase: (await last()).phase, errorCode: (await last()).errorCode ?? null, installed: await version(target) };
-  if (plan.guardian && result.phase === 'complete') await until('the clean-up', 15_000, async () => !await exists(intentPath)).catch(() => {});
+  const end = expectedEnd(scenario, result.phase);
+  if (plan.guardian && end.installed === 'new' && plan.reopen !== 'stuck') await until('the clean-up', 15_000, async () => !await exists(intentPath)).catch(() => {});
   result.asked = (await installerEvents()).filter(row => row.event === 'launch').map(row => row.version);
   await pause(300);
   result.left = { processes: (await running(target)).length, intent: await exists(intentPath), stage: (await fs.readdir(applications)).filter(name => name.startsWith('.DevRyan')).length };
@@ -102,7 +105,6 @@ async function rehearse(scenario) {
     if (begin === 'ok') { accept = 'ok'; try { await old.acceptStartup(); } catch (error) { accept = error.code ?? error.message; } }
     return { begin, accept, means: describeStart({ begin, accept }) };
   };
-  const end = expectedEnd(scenario, result.phase);
   if (plan.reopen === 'stuck') {
     const code = await openApp();
     await until('the old version', 30_000, async () => (await installerEvents()).filter(row => row.event === 'ended').length === 2);
@@ -118,7 +120,7 @@ async function rehearse(scenario) {
   result.program = (await events()).map(({ at, who, event, detail }) => ({ ms: at - began, who, event, ...(typeof detail === 'string' ? { detail } : {}) })).filter(row => row.event !== 'update');
   result.asExpected = result.phase === end.phase && result.installed === (end.installed === 'new' ? TEST_VERSION : values.installed)
     && (plan.reopen === 'stuck' ? result.reopened.installed === values.installed && result.reopened.start.means === 'starts' && result.reopened.asked === values.installed && result.reopened.processes === 0 : result.wayBack.means === end.wayBack)
-    && (!plan.guardian || end.phase !== 'complete' || !result.left.intent && !result.left.stage && result.left.processes === 1)
+    && (!plan.guardian || end.wayBack !== 'starts' || end.installed !== 'new' || !result.left.intent && !result.left.stage && result.left.processes === 1)
     && (!plan.guardian || end.phase !== 'rolled-back' || result.left.processes === 0 && result.asked.at(-1) === values.installed);
   return result;
 }

@@ -371,7 +371,7 @@ impl Startup {
     }
     /// acceptStartup: `launching` -> `accepted` (desktop-updater-macos.mjs:228-235).
     pub fn accept(&self) -> Result<(), Fail> {
-        mutate_intent(&self.intent_path, &self.nonce, &["launching"], json!({ "phase": "accepted" })).map(|_| ())
+        mutate_intent(&self.intent_path, &self.nonce, &["launching"], json!({ "phase": "accepted", "acceptedByCandidate": true })).map(|_| ())
     }
     /// refuseStartup: `launching` -> `rollback-requested` with the product's code.
     pub fn refuse(&self) -> Result<(), Fail> {
@@ -405,6 +405,9 @@ pub fn is_recorded(intent: &Map<String, Value>, key: &str, file: &Path) -> bool 
     let Ok(meta) = fs::symlink_metadata(file) else { return false };
     intent.get(key).is_some_and(|v| v["dev"].as_u64() == Some(meta.dev()) && v["ino"].as_u64() == Some(meta.ino()))
 }
+
+/// `accept` leaves this beside the phase, which the installer may overwrite; it keeps keys it does not know.
+pub fn was_accepted(intent: &Map<String, Value>) -> bool { intent.get("acceptedByCandidate") == Some(&json!(true)) }
 
 pub fn load(intent_path: &Path) -> Result<Option<Map<String, Value>>, Fail> {
     match read_intent(intent_path) {
