@@ -5,6 +5,7 @@ import net from 'node:net';
 import os from 'node:os';
 import path from 'node:path';
 import { formatWithOptions, promisify } from 'node:util';
+import { simpleGit } from 'simple-git';
 import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
 
 const accounts = vi.hoisted(() => new Map());
@@ -370,6 +371,39 @@ describe.skipIf(process.platform === 'win32')('Git child environment', () => {
     expect(subject).toBe("Merge branch 'main' into developer");
     const [committed] = await callsMatching(/(^| )commit( |$)/);
     expect(committed?.env).toMatchObject({ GIT_EDITOR: 'true', HOME: process.env.HOME });
+  });
+
+  it('runs a hook that shortens a Git option, as Git does outside DevRyan', async () => {
+    const directory = await createRepository();
+    const hookEnvironment = path.join(root, 'hook-env.log');
+    // `--porc` is Git's own short form of `--porcelain`.
+    await fs.writeFile(path.join(directory, '.git', 'hooks', 'pre-commit'), [
+      '#!/bin/sh',
+      `env > '${hookEnvironment}'`,
+      'git status --porc || exit 1',
+      '',
+    ].join('\n'), { mode: 0o755 });
+    await fs.writeFile(path.join(directory, 'CHANGE.md'), 'local change\n');
+
+    await expect(commit(directory, 'local commit', { addAll: true })).resolves.toMatchObject({ success: true });
+
+    const hookLines = (await fs.readFile(hookEnvironment, 'utf8')).split('\n');
+    expect(hookLines).toContain(`HOME=${process.env.HOME}`);
+    // simple-git always sets this one, last; `false` is Git's own default.
+    expect(hookLines.filter((line) => line.startsWith('GIT_TEST_'))).toEqual(['GIT_TEST_DISALLOW_ABBREVIATED_OPTIONS=false']);
+  });
+
+  it('still has unsafe options refused by their full name', async () => {
+    const directory = await createRepository();
+    const instance = simpleGit({ baseDir: directory, unsafe: { allowAbbreviatedOptions: true } });
+    for (const args of [
+      ['fetch', '--upload-pack=false', 'origin'],
+      ['push', '--receive-pack=false', 'origin'],
+      ['rebase', '--exec', 'false', 'main'],
+      ['-c', 'core.sshCommand=false', 'fetch', 'origin'],
+    ]) {
+      await expect(instance.raw(args)).rejects.toMatchObject({ plugin: 'unsafe' });
+    }
   });
 
   it('keeps the askpass token out of simple-git debug output', async () => {

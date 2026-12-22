@@ -446,9 +446,12 @@ which would allow that key in every argument of the instance. Credential
 isolation is in `GIT_CONFIG_PARAMETERS`, which simple-git allows or refuses as a
 whole (`allowUnsafeConfigEnvCount`) without reading it, and `GIT_ALLOW_PROTOCOL`,
 which it does not screen; `service.git-credentials.test.js` and
-`service.git-ssh.test.js` fail when either stops reaching Git. simple-git also
-sets `GIT_TEST_DISALLOW_ABBREVIATED_OPTIONS`, so its Git children, and the hooks
-they start, need full option names.
+`service.git-ssh.test.js` fail when either stops reaching Git. `createGit`
+sets `allowAbbreviatedOptions`, so the user's hooks and the programs they start
+may shorten Git options as they do outside DevRyan. simple-git still puts
+`GIT_TEST_DISALLOW_ABBREVIATED_OPTIONS=false`, Git's default, in every child's
+environment, and still refuses unsafe options by their full name; request values
+cannot become options at all (`arguments.js`).
 simple-git's debug output (`DEBUG=simple-git*`) shows the environment as
 variable names, never values.
 

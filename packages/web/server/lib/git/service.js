@@ -668,6 +668,8 @@ const createGit = async (directory, options = {}) => {
     ...(options.authConfigWrites ? { allowUnsafeSshCommand: true, allowUnsafeCredentialHelper: true } : {}),
     // Only used with our fixed core.fsmonitor=false read configuration.
     ...(signal ? { allowUnsafeFsMonitor: true } : {}),
+    // Otherwise the user's hooks could not shorten options; arguments.js keeps request values from becoming one.
+    allowAbbreviatedOptions: true,
   };
   // simple-git ignores an `env` option. Only `.env()` reaches the child, and it
   // replaces the child's environment, so it is given the complete set.
