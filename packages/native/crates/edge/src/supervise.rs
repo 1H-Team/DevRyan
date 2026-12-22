@@ -150,8 +150,9 @@ impl Supervised {
     }
 
     /// Waits for the child's ready line on its descriptor 4, until the child
-    /// exits, a stop signal arrives or `timeout` (if any) passes. Returns the line.
-    pub fn wait_ready(&mut self, timeout: Option<Duration>) -> Result<String, String> {
+    /// exits, a stop signal arrives, `abandoned` gives a reason or `timeout`
+    /// (if any) passes. Returns the line.
+    pub fn wait_ready(&mut self, timeout: Option<Duration>, abandoned: impl Fn() -> Option<String>) -> Result<String, String> {
         let started = Instant::now();
         loop {
             match self.ready.recv_timeout(Duration::from_millis(50)) {
@@ -179,6 +180,9 @@ impl Supervised {
             }
             if sys::stop_requested() {
                 return Err("stopped by a signal before the child was ready".into());
+            }
+            if let Some(reason) = abandoned() {
+                return Err(reason);
             }
         }
     }

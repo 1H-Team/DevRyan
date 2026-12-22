@@ -20,7 +20,8 @@
 //! fact `DEVRYAN_EDGE_SHELL=1`), and removes only its own sockets from DIR.
 //! The channel's rows pass between the app and the server (relay.rs, on
 //! `DIR/k.sock`); a granted `server.stop` ends the edge with code 0 once the
-//! server has exited.
+//! server has exited, and an app that goes (the channel ends) has the server
+//! stopped the same way as a stop signal does.
 //!
 //! `--hold` (Electron): the secrets descriptor carries `{"key":"<base64>"}`;
 //! the server runs in the parent's process. The edge binds, prints its ready
@@ -376,7 +377,11 @@ fn serve(args: &Args) -> Result<u8, String> {
             }
         };
         // The ready line names the server's entry: `{"event":"ready","profile":"recovery"}`.
-        let front = supervised.wait_ready(ready_timeout).and_then(|line| {
+        let shell_gone = || {
+            let reason = channel.as_ref()?.ended()?;
+            Some(format!("the shell went away before the child was ready ({})", reason.code))
+        };
+        let front = supervised.wait_ready(ready_timeout, shell_gone).and_then(|line| {
             let profile = serde_json::from_str::<Value>(&line)
                 .ok()
                 .and_then(|ready| ready.get("profile").and_then(Value::as_str).map(str::to_owned));
@@ -436,9 +441,13 @@ fn serve(args: &Args) -> Result<u8, String> {
             && !shell_reported
             && let Some(reason) = channel.ended()
         {
-            // Electron's end went away; its control pipe ends with it, which stops the edge.
             emit(json!({ "event": "shell-closed", "code": reason.code }));
             shell_reported = true;
+            // Under --hold the control pipe ends with the shell, which stops the edge. Under --spawn the
+            // channel is all that ties the server to its app: it stops with it, as it did inside it.
+            if spawn {
+                break;
+            }
         }
         if granted_stop() {
             // The server answered the shell's `server.stop` and is exiting by itself.
