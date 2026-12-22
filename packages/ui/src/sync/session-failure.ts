@@ -76,6 +76,10 @@ export function describeSessionFailure(error?: SessionFailure): { code: string; 
     code: 'output_limit',
     message: 'The response kept reaching the model\'s output limit. Ask for a shorter answer or continue in smaller steps.',
   };
+  if (error?.code === 'empty_response' || providerType === 'empty-response') return {
+    code: 'empty_response',
+    message: 'The model kept answering without any text. Send the message again or choose another model.',
+  };
   if (/TimeoutError|timed out|session_timeout/.test(`${error?.name ?? ''} ${text}`)) return {
     code: 'session_timeout', message: 'The request timed out. Review failed tools before continuing; their effects may be unknown.',
   };

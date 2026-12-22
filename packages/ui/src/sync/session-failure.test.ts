@@ -109,6 +109,12 @@ describe('describeSessionFailure', () => {
     expect(describeSessionFailure({ code: 'output_limit' })).toEqual(described);
   });
 
+  test('names a response that stayed empty and round-trips the code', () => {
+    const described = describeSessionFailure({ name: 'UnknownError', data: { message: 'Response remained empty after two continuations', v2Type: 'empty-response' } });
+    expect(described.code).toBe('empty_response');
+    expect(describeSessionFailure({ code: 'empty_response' })).toEqual(described);
+  });
+
   test('reports a provider reset time only for limited providers', () => {
     const at = 1_000_000;
     expect(sessionFailureRetryAt({ name: 'APIError', data: { v2Type: 'provider.rate-limit', retryAfterMs: 30_000 } }, at)).toBe(1_030_000);
