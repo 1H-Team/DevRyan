@@ -1,10 +1,10 @@
 {
   "schema": 1,
   "sourceURL": "https://models.opencode.ai/api.json",
-  "retrievedUTC": "2026-12-22T00:02:16.462Z",
+  "retrievedUTC": "2026-12-22T04:37:46.262Z",
   "httpStatus": 200,
-  "sha256": "d913466bf7aba46ce6a944798eb35c3be32a7f1970b57dc6950e9ae076425878",
-  "byteSize": 7382289,
+  "sha256": "1a0714cb55c30dd564e57b2000c138540820d075596a98a92bfff63fff5899f4",
+  "byteSize": 7407526,
   "providerCount": 330,
   "selectedModel": {
     "providerID": "openai",
@@ -13,7 +13,7 @@
   },
   "previousEvidence": {
     "path": "DevRyan-model-catalog.json (previous)",
-    "sha256": "e4c36a07bd108b17de4170ccbe90d2af1bb5493854515323a92a7955f97a1a89",
+    "sha256": "d913466bf7aba46ce6a944798eb35c3be32a7f1970b57dc6950e9ae076425878",
     "selectedRowSha256": "2d931250594538d57de2d495f56e75ec4cf1719a006501e2cb12df4d8afca593"
   },
   "sameResponse": false,
