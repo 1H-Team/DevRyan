@@ -124,7 +124,8 @@ const stableJson = (value) => {
 
 const isMissingCursorAgentError = (error) => /Agent .* not found/i.test(error instanceof Error ? error.message : String(error || ''));
 
-const output = createCursorWorkerWriter(process.stdout);
+let closing = false;
+const output = createCursorWorkerWriter(process.stdout, { onFailure: () => failOutput() });
 const writeEvent = event => output.write(event);
 
 const writeRequestEvent = (requestID, event) => {
@@ -469,7 +470,7 @@ const handlePrompt = async (command) => {
       agentCache.markInactive(activeAgentCacheKey);
     }
     activeRuns.delete(requestID);
-    if (output.failed) { process.exitCode = 1; lines.close(); process.stdin.destroy(); agentCache.clear(); }
+    if (closing) failOutput();
   }
 };
 
@@ -518,7 +519,21 @@ const handleWarm = async (command) => {
   }
 };
 
-const failOutput = () => { process.exitCode = 1; lines.close(); process.stdin.destroy(); agentCache.clear(); };
+const failOutput = () => {
+  if (!closing) {
+    closing = true;
+    process.exitCode = 1;
+    // The host must stop choosing this worker. The line bypasses the failed
+    // writer; if stdout itself is gone, the host sees its end.
+    process.stdout.write('{"type":"closing"}\n');
+  }
+  // An active run must still receive its cancel. The last one to settle closes
+  // the input.
+  if (activeRuns.size > 0) return;
+  lines.close();
+  process.stdin.destroy();
+  agentCache.clear();
+};
 const lines = createInterface({ input: process.stdin, crlfDelay: Infinity });
 for await (const line of lines) {
   if (!trimString(line)) continue;
@@ -528,6 +543,13 @@ for await (const line of lines) {
   } catch {
     continue;
   }
+  if (closing && ['prompt', 'prepare', 'title'].includes(command?.type)) {
+    // Sent before the host read the closing line. If this report is lost too,
+    // the worker's close settles the request.
+    output.report({ requestID: trimString(command.requestID), type: 'error', code: 'CURSOR_STREAM_DRAIN_FAILED',
+      error: 'Cursor SDK worker is closing and did not run this request.' }).catch(() => {});
+    continue;
+  }
   if (['prompt', 'prepare'].includes(command?.type)) {
     try { cursorReadOnlyOptions(command.readOnly); }
     catch (error) { writeRequestEvent(trimString(command.requestID), { type: 'error', error: error.message }); continue; }
@@ -535,7 +557,7 @@ for await (const line of lines) {
   if (command?.type === 'prompt') {
     void handlePrompt(command).catch(failOutput);
   } else if (command?.type === 'prepare') {
-    void handlePrepare(command).catch(failOutput);
+    void handlePrepare(command).then(() => { if (closing) failOutput(); }, failOutput);
   } else if (command?.type === 'title') {
     void handleTitle(command).catch(failOutput);
   } else if (command?.type === 'cancel') {

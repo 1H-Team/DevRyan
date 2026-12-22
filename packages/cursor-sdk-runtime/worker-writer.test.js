@@ -61,3 +61,14 @@ test('a failed reserved report propagates the pipe failure', async () => {
   f.writes[0].done(error);
   await expect(report).rejects.toBe(error);
 });
+
+test('the first output failure is announced once, before any later write is refused', () => {
+  const stdout = new EventEmitter(), failures = [];
+  stdout.write = () => false;
+  const writer = createCursorWorkerWriter(stdout, { onFailure: () => failures.push(writer.failed) });
+  for (let i = 0; i < 4096; i++) void writer.write({type:'usage'});
+  expect(failures).toEqual([]);
+  void writer.write({type:'usage'}); void writer.write({type:'usage'});
+  stdout.emit('error', Error('pipe failed'));
+  expect(failures).toEqual([true]);
+});
