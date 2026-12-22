@@ -3,7 +3,7 @@ import { SessionInbox } from '@opencode/schema/session-inbox';
 import { SessionMessage } from '@opencode/schema/session-message';
 import { SessionLegacy } from '@opencode/schema/session-legacy';
 import { resolveSqliteDriver } from '../sqlite-driver.js';
-import { canonicalJSON, hasMigrationTable, sha256, bundleFailure } from './bundle-migration-inventory.js';
+import { canonicalJSON, hasMigrationTable, sha256, bundleFailure, SESSION_TRANSCRIPT_LIMITS, sessionTranscriptBounds } from './bundle-migration-inventory.js';
 import { isNativeTurnParent } from '../../../../../shared-runtime/lib/native-message-status.js';
 import {nativeInputCancellation,nativeInputEnqueue} from './native-input-cancellation.js';
 import {nativeShellCompletionFingerprint} from './native-shell-completion.js';
@@ -11,7 +11,7 @@ import {NATIVE_MANAGED_JOB_COMPLETION,nativeManagedJobInput} from './native-mana
 import {recoveredInputHash} from './native-recovered-input-hash.js';
 export {recoveredInputHash} from './native-recovered-input-hash.js';
 
-const LIMIT=128, BYTES=16*1024*1024, INPUT_BYTES=1024*1024;
+const LIMIT=128, BYTES=SESSION_TRANSCRIPT_LIMITS.bytes, INPUT_BYTES=1024*1024;
 const fail=code=>{const error=bundleFailure(code);error.statusCode=409;throw error;};
 const encodedItem=Schema.toEncoded(SessionInbox.Item);
 const encodedMessage=Schema.toEncoded(SessionMessage.Info);
@@ -19,7 +19,7 @@ const decodeItem=value=>Schema.decodeUnknownSync(encodedItem)(value,{onExcessPro
 const decodeMessage=row=>Schema.decodeUnknownSync(encodedMessage)(SessionLegacy.message(row.type,{...JSON.parse(row.data),id:row.id,type:row.type}),{onExcessProperty:'error'});
 const completed=message=>message.type==='assistant'&&Number.isSafeInteger(message.time.completed)&&message.time.completed>=0;
 
-/** Accepted SQLite input is authoritative content, never an execution grant. */
+/** Accepted SQLite input is authoritative content, never an execution grant. Fails when the rows exceed a limit or are damaged. */
 export function readRecoveredNativeInputs(db,startedIDs=[],sessionIDFilter) {
   if(startedIDs.length>LIMIT||startedIDs.some(id=>typeof id!=='string'||!/^msg_[0-9A-Za-z_-]{1,128}$/.test(id)))fail('native_recovered_input_invalid');
   if(hasMigrationTable(db,'session_pending')&&db.all('SELECT 1 FROM session_pending LIMIT 1').length)fail('migration_pending_input_unsupported');
@@ -100,6 +100,61 @@ export function readRecoveredNativeInputs(db,startedIDs=[],sessionIDFilter) {
   return inputs;
 }
 
+const WAITING=`m.type IN ('user','synthetic','compaction') AND NOT EXISTS (SELECT 1 FROM session_message a WHERE a.session_id=m.session_id AND a.seq>m.seq AND a.type='assistant')`;
+const CUT=`m.type='assistant' AND m.seq=(SELECT max(b.seq) FROM session_message b WHERE b.session_id=m.session_id AND b.type='assistant') AND json_extract(m.data,'$.time.completed') IS NULL`;
+/** What a session that cannot be read as usual still holds, from its own rows only: every queued input, and the turn that was
+ * waiting or cut off. Nothing here may run; a queued input can be discarded, unless OpenCode itself could not read it. */
+const blockedInputs=(db,sessionID,blocked)=>{
+  const session=db.all('SELECT * FROM session_v2 WHERE id=?',[sessionID]);
+  if(session.length!==1||session[0].time_archived!=null&&(!Number.isSafeInteger(session[0].time_archived)||session[0].time_archived<0))fail('native_recovered_input_invalid');
+  const common={sessionID,directory:session[0].directory,sessionHash:sha256(canonicalJSON(session[0])),historyHash:sha256(canonicalJSON(sessionTranscriptBounds(db,sessionID))),
+    session:session[0],settled:false,blocked},inputs=[];
+  for(const {id} of hasMigrationTable(db,'session_inbox')?db.all('SELECT id FROM session_inbox WHERE session_id=? ORDER BY enqueued_seq',[sessionID]):[]){
+    const row=db.all('SELECT * FROM session_inbox WHERE id=?',[id])[0],stored={type:row.type,delivery:row.delivery,payload:JSON.parse(row.payload)};
+    let reason=blocked,item=stored,payloadHash;
+    try{item=decodeItem(stored);payloadHash=recoveredInputHash(item);}catch{reason='damaged_input';payloadHash=sha256(row.payload);}
+    if(!Number.isSafeInteger(row.enqueued_seq)||row.enqueued_seq<0||!/^msg_[0-9A-Za-z_-]{1,128}$/.test(id))fail('native_recovered_input_invalid');
+    const payload=item.payload??{},fingerprint=payload.metadata?.devryan?.admission?.fingerprint;
+    inputs.push({...common,blocked:reason,messageID:id,type:row.type,delivery:row.delivery,location:'queued',payloadHash,enqueuedSeq:row.enqueued_seq,
+      rowHash:sha256(canonicalJSON(row)),incompleteAssistant:false,item:reason==='damaged_input'||Buffer.byteLength(row.payload)>INPUT_BYTES?null:item,
+      preview:typeof payload.text==='string'?payload.text.slice(0,160):'',attachmentCount:Array.isArray(payload.files)?payload.files.length:0,
+      ...typeof fingerprint==='string'?{admissionFingerprint:fingerprint}:{}});
+  }
+  if(session[0].time_archived==null&&!session[0].revert){
+    const cut=db.all(`SELECT m.seq FROM session_message m WHERE m.session_id=? AND ${CUT}`,[sessionID])[0];
+    const turns=db.all(`SELECT m.id,m.type,m.seq,length(CAST(m.data AS BLOB)) AS bytes FROM session_message m WHERE m.session_id=? AND m.type IN ('user','synthetic','compaction')
+      AND ${cut?'m.seq<?':`? IS NULL AND ${WAITING}`} ORDER BY m.seq DESC LIMIT ${LIMIT}`,[sessionID,cut?.seq??null]);
+    // Only a person's turn holds the session; a status row that is no turn, a notice or a compaction does not.
+    const turn=turns.find(row=>{if(row.bytes>INPUT_BYTES)return true;
+      try{return isNativeTurnParent(decodeMessage(db.all('SELECT id,type,data FROM session_message WHERE id=?',[row.id])[0]));}catch{return true;}});
+    if(turn&&!inputs.some(input=>input.messageID===turn.id))inputs.push({...common,messageID:turn.id,type:turn.type,delivery:'queue',location:'promoted',payloadHash:sha256(canonicalJSON(turn)),enqueuedSeq:turn.seq,
+      rowHash:sha256(canonicalJSON(turn)),incompleteAssistant:Boolean(cut),item:null,preview:'',attachmentCount:0});
+  }
+  return inputs;
+};
+const blockedReason=(db,sessionID,error)=>{
+  if(/sqlite/i.test(String(error?.code??error?.name??'')))throw error;
+  if(error?.code!=='native_recovered_input_limit')return 'damaged_input';
+  if(sessionTranscriptBounds(db,sessionID).over)return 'session_too_large';
+  const queue=hasMigrationTable(db,'session_inbox')?db.all('SELECT count(*) AS count,coalesce(max(length(CAST(payload AS BLOB))),0) AS bytes FROM session_inbox WHERE session_id=?',[sessionID])[0]:{count:0,bytes:0};
+  return queue.count>LIMIT?'too_many_inputs':'input_too_large';
+};
+/** Every retained input, one session at a time: what is wrong in one session blocks that session (`blocked` names why)
+ * and never the start. A missing session row and an unfinished migration still refuse. */
+export function readRetainedNativeInputs(db,startedIDs=[],sessionIDFilter) {
+  if(hasMigrationTable(db,'session_pending')&&db.all('SELECT 1 FROM session_pending LIMIT 1').length)fail('migration_pending_input_unsupported');
+  const started=new Map();
+  for(const id of startedIDs){const row=typeof id==='string'?db.all('SELECT session_id FROM session_message WHERE id=?',[id])[0]:undefined;
+    if(row)started.set(row.session_id,[...started.get(row.session_id)??[],id]);}
+  const sessionIDs=sessionIDFilter?[sessionIDFilter]:[...new Set([...hasMigrationTable(db,'session_inbox')?db.all('SELECT DISTINCT session_id FROM session_inbox').map(row=>row.session_id):[],
+    ...db.all(`SELECT DISTINCT m.session_id FROM session_message m JOIN session_v2 s ON s.id=m.session_id WHERE s.time_archived IS NULL AND s.revert IS NULL AND (${WAITING} OR ${CUT})`)
+      .map(row=>row.session_id),...started.keys()])].sort();
+  return sessionIDs.flatMap(sessionID=>{
+    try{return readRecoveredNativeInputs(db,started.get(sessionID)??[],sessionID);}
+    catch(error){return blockedInputs(db,sessionID,blockedReason(db,sessionID,error));}
+  });
+}
+
 export function withRecoveredInputDatabase(file,action) {
   const raw=resolveSqliteDriver().open(file,{readonly:true});
   try {return action({all:(sql,params=[])=>raw.prepare(sql).all(...params)});} finally {raw.close();}
@@ -128,6 +183,9 @@ const EXTERNAL=new Set(['admission.prompt','admission.command','session.prompt',
 /** Startup-only fence. No normal live inbox item is registered here. */
 export function createNativeRecoveredInputOwner({databasePath,primaryRuntime,captureAuthorization,runOwned,readiness,withSessionLock,readManagedJobDispositions}) {
   const sessions=new Map(), grants=new Map();let epoch;
+  // More sessions than the controller takes at its start: fenced here, and decided on after a later start.
+  let unguarded=new Set();
+  const discards=input=>input.location==='queued'&&holds(input)&&input.blocked!=='damaged_input'&&!unguarded.has(input.sessionID);
   const retiredManagedInputs=new Map();
   const retired=input=>retiredManagedInputs.get(input.sessionID)?.has(input.messageID)===true;
   const rememberRetired=input=>{
@@ -146,7 +204,7 @@ export function createNativeRecoveredInputOwner({databasePath,primaryRuntime,cap
   // of their own is compared with the accepted row. A new prompt takes a waiting notice along.
   const holds=input=>input.type==='user'||input.type!=='synthetic'&&input.location==='queued';
   const fenced=sessionID=>{const value=sessions.get(sessionID);return Boolean(value&&(value.unresolved.length||value.inputs.some(holds)));};
-  const currentInputs=sessionID=>read(db=>readRecoveredNativeInputs(db,sessions.get(sessionID)?.startedIDs??[],sessionID)).filter(input=>!retired(input));
+  const currentInputs=sessionID=>read(db=>readRetainedNativeInputs(db,sessions.get(sessionID)?.startedIDs??[],sessionID)).filter(input=>!retired(input));
   const owns=(r,id)=>Boolean(r&&[r.anchorID,r.recoveryID,r.continuationID,...r.guardedIDs].includes(id));
   const tuple=r=>({owner:r.owner,cancellationGeneration:r.cancellationGeneration,anchorID:r.anchorID,recoveryID:r.recoveryID,
     providerID:r.providerID,modelID:r.modelID,agent:r.agent,variant:r.variant,
@@ -168,6 +226,8 @@ export function createNativeRecoveredInputOwner({databasePath,primaryRuntime,cap
     if(input.session.time_archived!=null)return 'archived_session';
     if(input.session.revert)return 'reverted_session';
     if((r?.recoveredInputDispositions??[]).some(item=>item.phase==='requested'))return 'discard_in_progress';
+    if(unguarded.has(input.sessionID))return 'too_many_sessions';
+    if(input.blocked)return input.blocked;
     if(inputs.filter(holds).length!==1)return 'competing_input';
     if(input.type!=='user'||input.incompleteAssistant)return input.incompleteAssistant?'incomplete_assistant':'unsupported_input';
     if(!r||r.executionGeneration!==2||r.directory!==input.directory||r.nativeContinuation||r.activeUserID)return 'unowned_input';
@@ -245,7 +305,7 @@ export function createNativeRecoveredInputOwner({databasePath,primaryRuntime,cap
           && model.id===selection.modelID && (model.variant??'default')===selection.variant);
       }catch{return false;}
     },
-    async install(instanceID){epoch=instanceID;sessions.clear();grants.clear();retiredManagedInputs.clear();
+    async install(instanceID){epoch=instanceID;sessions.clear();grants.clear();retiredManagedInputs.clear();unguarded=new Set();
       for(const candidate of await readManagedJobDispositions?.()??[]){
         const input=nativeManagedJobInput(candidate,'acknowledge');
         const session=read(db=>db.all('SELECT id,directory,parent_id FROM session_v2 WHERE id=?',[input.sessionID])[0]);
@@ -260,13 +320,13 @@ export function createNativeRecoveredInputOwner({databasePath,primaryRuntime,cap
           const boundary=marker?db.all(`SELECT id,length(CAST(data AS BLOB)) AS bytes FROM session_message WHERE session_id=? AND type='assistant' AND seq>? ORDER BY seq LIMIT 1`,[r.sessionID,marker.seq])[0]
             :r.recoveredInput?undefined:db.all(`SELECT id,length(CAST(data AS BLOB)) AS bytes FROM session_message WHERE id=? AND session_id=? AND type='assistant'`,[r.stepID,r.sessionID])[0];
           if(!boundary)return Boolean(r.recoveredInput);
-          if(boundary.bytes>BYTES)fail('native_recovered_input_limit');
+          if(boundary.bytes>BYTES)return true;
           const assistant=db.all('SELECT id,type,data FROM session_message WHERE id=? AND session_id=?',[boundary.id,r.sessionID])[0];
-          return !completed(decodeMessage(assistant));
+          try{return !completed(decodeMessage(assistant));}catch{return true;}
         });
         if(unfinished)startedIDs.push(userID);
       }
-      for(const input of read(db=>readRecoveredNativeInputs(db,startedIDs)).filter(input=>!retired(input))){const value=sessions.get(input.sessionID)??{inputs:[],unresolved:[],startedIDs:[]};value.inputs.push(input);
+      for(const input of read(db=>readRetainedNativeInputs(db,startedIDs)).filter(input=>!retired(input))){const value=sessions.get(input.sessionID)??{inputs:[],unresolved:[],startedIDs:[]};value.inputs.push(input);
         if(startedIDs.includes(input.messageID))value.startedIDs.push(input.messageID);sessions.set(input.sessionID,value);}
       for(const r of records){
         const unresolved=(r.recoveredInputDispositions??[]).filter(item=>item.phase==='requested');
@@ -276,7 +336,11 @@ export function createNativeRecoveredInputOwner({databasePath,primaryRuntime,cap
             enqueuedSeq:intent.enqueuedSeq,eventID:cancellation.eventID,eventSeq:cancellation.seq},async()=>{});}
         await refresh(r.sessionID);
       }
-      return [...sessions.keys()];
+      // Sessions with something to discard come first; the controller proves a discard only for those it knows.
+      const discardable=id=>sessions.get(id).inputs.some(discards);
+      const held=[...sessions.keys()].filter(fenced).sort((a,b)=>discardable(b)-discardable(a));
+      unguarded=new Set(held.slice(LIMIT));
+      return [...held,...[...sessions.keys()].filter(id=>!held.includes(id))].slice(0,LIMIT);
     },
     has:fenced,
     async retireManagedCompletion(candidate,recheck){
@@ -296,13 +360,16 @@ export function createNativeRecoveredInputOwner({databasePath,primaryRuntime,cap
       const r=await primaryRuntime.readRecord(sessionID),grant=grants.get(sessionID);
       return {revision:stamp(sessions.get(sessionID).inputs,r),state:grant?'resuming':sessions.get(sessionID).unresolved.some(intent=>!inputs.some(input=>input.messageID===intent.inputID))?'discarding':'paused',
         inputs:inputs.map(input=>({messageID:input.messageID,payloadHash:input.payloadHash,type:input.type,delivery:input.delivery,
-          location:input.location,preview:(input.item.payload.text??'').slice(0,160),attachmentCount:input.item.payload.files?.length??0,
-          canResume:!grant&&eligible(input,inputs,r)===null,canDiscard:!grant&&input.location==='queued',reason:eligible(input,inputs,r)}))};
+          location:input.location,preview:input.preview??(input.item.payload.text??'').slice(0,160),attachmentCount:input.attachmentCount??input.item.payload.files?.length??0,
+          canResume:!grant&&eligible(input,inputs,r)===null,canDiscard:!grant&&discards(input),reason:eligible(input,inputs,r)}))};
     },
     async details(sessionID,scope){readiness();const {input}=await captured(sessionID,scope);
       await (await captureAuthorization(input))();
+      const item=input.item??(input.location==='queued'?read(db=>{const row=db.all('SELECT payload FROM session_inbox WHERE id=? AND session_id=?',[input.messageID,sessionID])[0];
+        return row?{payload:JSON.parse(row.payload)}:null;}):{payload:{}});
+      if(!item)fail('recovery_revision_conflict');
       return {messageID:input.messageID,payloadHash:input.payloadHash,type:input.type,delivery:input.delivery,location:input.location,
-        text:input.item.payload.text??'',files:(input.item.payload.files??[]).map(file=>({uri:file.source.type==='uri'?file.source.uri:`data:${file.mime};base64,${file.data}`,...file.name?{name:file.name}:{},mime:file.mime})),agents:(input.item.payload.agents??[]).map(agent=>({name:agent.name})),skills:(input.item.payload.skills??[]).map(skill=>({id:skill.id,name:skill.name}))};
+        text:item.payload.text??'',files:(item.payload.files??[]).map(file=>({uri:file.source.type==='uri'?file.source.uri:`data:${file.mime};base64,${file.data}`,...file.name?{name:file.name}:{},mime:file.mime})),agents:(item.payload.agents??[]).map(agent=>({name:agent.name})),skills:(item.payload.skills??[]).map(skill=>({id:skill.id,name:skill.name}))};
     },
     async action(sessionID,action,scope,context){return withSessionLock(sessionID,async()=>{readiness();const {input,inputs,r}=await captured(sessionID,scope);
       const authorize=await captureAuthorization(input);await authorize();
@@ -321,7 +388,7 @@ export function createNativeRecoveredInputOwner({databasePath,primaryRuntime,cap
           return runOwned({action:'resume',input,recheck:()=>confirmGrant(grant)});
         });
       }
-      if(input.location!=='queued'||!holds(input)||grants.has(sessionID))fail('native_recovered_input_unsupported');
+      if(!discards(input)||grants.has(sessionID))fail('native_recovered_input_unsupported');
       if(owns(r,input.messageID))await primaryRuntime.requestRecoveredInputDiscard({sessionID,messageID:input.messageID,
         payloadHash:input.payloadHash,enqueuedSeq:input.enqueuedSeq,type:input.type,delivery:input.delivery,
         recordRevision:r.revision,cancellationGeneration:r.cancellationGeneration,previousOwner:r.owner},async()=>{await authorize();await captured(sessionID,scope);});
@@ -348,6 +415,7 @@ export function createNativeRecoveredInputOwner({databasePath,primaryRuntime,cap
         if(!row||row.type!=='synthetic'||row.delivery!==receipt.itemDelivery||row.payloadHash!==receipt.itemHash||payload.description!==receipt.command||metadata?.source!=='shell'||metadata.jobID!==receipt.jobID||metadata.shellID!==receipt.jobID||metadata.exit!==receipt.exitCode||!['completed','error','cancelled'].includes(metadata.state)||devryan?.origin!=='native_shell'||devryan.admission?.fingerprint!==fingerprint)fail('native_recovered_input_fenced');
         expected=row.item;
       }
+      if(!free&&(unguarded.has(input.sessionID)||rows.some(item=>item.blocked)))fail('native_recovered_input_fenced');
       if(rows.length!==1||!row||!expected||row.payloadHash!==recoveredInputHash(expected))fail('native_recovered_input_fenced');
       return beginGrant(row,record,authorize,action);
     },

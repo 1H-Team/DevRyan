@@ -1,8 +1,8 @@
 import fs from 'node:fs/promises';
 import path from 'node:path';
-import {readRecoveredNativeInputs,nativeInputCancellation} from './native-recovered-input.js';
+import {readRetainedNativeInputs,nativeInputCancellation} from './native-recovered-input.js';
 import {readBundleRecoveryEnvelope,verifyBundleOwnedContinuations} from './bundle-owned-continuations.js';
-import {assertBundlePendingInput,bundleFailure,canonicalJSON,sha256} from './bundle-migration-inventory.js';
+import {assertBundlePendingInput,bundleFailure,canonicalJSON,sessionSourceHash,sha256} from './bundle-migration-inventory.js';
 
 const invalid=()=>{throw bundleFailure('migration_pending_input_unsupported');};
 const referencePaths=(record,id)=>{
@@ -19,11 +19,14 @@ const referencePaths=(record,id)=>{
 export async function verifyBundleRecoveredInputs(db,webDataDirectory,{cancelledOnly=false,setAside=[]}={}) {
  try {
   if(cancelledOnly)assertBundlePendingInput(db,[],setAside);
-  const inputs=cancelledOnly?[]:readRecoveredNativeInputs(db),proofs=inputs.filter(input=>input.location==='queued').map(input=>({
-    id:input.messageID,sessionID:input.sessionID,directory:input.directory,itemProof:{type:input.type,delivery:input.delivery,hash:input.payloadHash},inboxSha256:input.rowHash,sessionSha256:input.sessionHash,
-    ...(typeof input.item?.payload?.metadata?.devryan?.admission?.fingerprint==='string'
-      ?{admissionFingerprint:input.item.payload.metadata.devryan.admission.fingerprint}:{}),
-    sourceSha256:sha256(canonicalJSON(db.all('SELECT id,type,seq,data FROM session_message WHERE session_id=? ORDER BY seq',[input.sessionID])))}));
+  const sources=new Map(),sourceHash=id=>sources.get(id)??sources.set(id,sessionSourceHash(db,id)).get(id);
+  const inputs=cancelledOnly?[]:readRetainedNativeInputs(db),proofs=inputs.filter(input=>input.location==='queued').map(input=>({
+    id:input.messageID,sessionID:input.sessionID,directory:input.directory,
+    // An input that OpenCode cannot decode has no canonical hash; its exact row stays bound below.
+    ...input.blocked==='damaged_input'?{}:{itemProof:{type:input.type,delivery:input.delivery,hash:input.payloadHash}},inboxSha256:input.rowHash,sessionSha256:input.sessionHash,
+    ...(typeof (input.admissionFingerprint??input.item?.payload?.metadata?.devryan?.admission?.fingerprint)==='string'
+      ?{admissionFingerprint:input.admissionFingerprint??input.item.payload.metadata.devryan.admission.fingerprint}:{}),
+    sourceSha256:sourceHash(input.sessionID)}));
   const directory=path.join(webDataDirectory,'harness','provider-recovery');
   const files=await fs.readdir(directory,{withFileTypes:true}).catch(error=>{if(error.code==='ENOENT')return [];throw error;});
   if(files.length>4096)invalid();
@@ -48,7 +51,7 @@ export async function verifyBundleRecoveredInputs(db,webDataDirectory,{cancelled
         ||disposition.phase==='cancelled'&&(disposition.eventID!==cancellation.eventID||disposition.eventSeq!==cancellation.seq))invalid();
       const paths=referencePaths(record,disposition.inputID);
       if(paths.length)proofs.push({id:disposition.inputID,sessionID:record.sessionID,inboxSha256:null,
-        sessionSha256:sha256(canonicalJSON(session[0])),sourceSha256:sha256(canonicalJSON(db.all('SELECT id,type,seq,data FROM session_message WHERE session_id=? ORDER BY seq',[record.sessionID]))),
+        sessionSha256:sha256(canonicalJSON(session[0])),sourceSha256:sourceHash(record.sessionID),
         file,fileSha256:loaded.sha256,paths,cancellation:{enqueuedSeq:disposition.enqueuedSeq,payloadHash:disposition.payloadHash,type:disposition.type,delivery:disposition.delivery,...cancellation}});
     }
   }
@@ -56,7 +59,7 @@ export async function verifyBundleRecoveredInputs(db,webDataDirectory,{cancelled
   for(const proof of cancelledOnly?[]:await verifyBundleOwnedContinuations(db,webDataDirectory,{allowUnownedPending:true,cancelledContinuations:proofs.filter(proof=>proof.cancellation)})){
     if(!proofs.some(item=>item.id===proof.id))proofs.push(proof);
   }
-  if(proofs.length>128||new Set(proofs.map(proof=>proof.id)).size!==proofs.length)invalid();
+  if(new Set(proofs.map(proof=>proof.id)).size!==proofs.length)invalid();
   return proofs;
  }catch(error) {if(error?.detail?.cause==='queued_prompt')throw error;invalid();}
 }

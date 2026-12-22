@@ -6,8 +6,15 @@ export interface RecoveredNativeInput {
   readonly item:Readonly<Record<string,unknown>>;readonly session:Readonly<Record<string,unknown>>;
   readonly incompleteAssistant:boolean;readonly settled:boolean;
 }
+/** `blocked` names why the session cannot be read as usual; `item` is then null for an oversized or a promoted input. */
+export interface RetainedNativeInput extends Omit<RecoveredNativeInput,'item'> {
+  readonly item:RecoveredNativeInput['item']|null;
+  readonly blocked?:'session_too_large'|'input_too_large'|'too_many_inputs'|'damaged_input';
+  readonly preview?:string;readonly attachmentCount?:number;readonly admissionFingerprint?:string;
+}
 export function recoveredInputHash(item:unknown):string;
 export function readRecoveredNativeInputs(db:MigrationDatabase,startedIDs?:readonly string[],sessionIDFilter?:string):RecoveredNativeInput[];
+export function readRetainedNativeInputs(db:MigrationDatabase,startedIDs?:readonly string[],sessionIDFilter?:string):RetainedNativeInput[];
 export function withRecoveredInputDatabase<A>(file:string,action:(db:MigrationDatabase)=>A):A;
 export function recoverAcceptedPromptBoundary(input:{runtime: import('../../../../../harness-runtime/lib/session-mutation-host.js').SessionMutationRuntime;databasePath:string;directory:string;sessionID:string;userMessageID:string}):Promise<boolean>;
 export {nativeInputCancellation} from './native-input-cancellation.js';
@@ -27,8 +34,8 @@ export function createNativeRecoveredInputOwner(options:{
  readonly databasePath:string;readonly primaryRuntime:PrimaryRecoveryHost;
  readonly readiness:()=>void;
  readonly withSessionLock:<A>(sessionID:string,action:()=>Promise<A>)=>Promise<A>;
- readonly captureAuthorization:(input:RecoveredNativeInput)=>Promise<()=>Promise<void>>;
- readonly runOwned:(input:{readonly action:'resume'|'discard';readonly input:RecoveredNativeInput;readonly recheck:()=>Promise<void>})=>Promise<unknown>;
+ readonly captureAuthorization:(input:RetainedNativeInput)=>Promise<()=>Promise<void>>;
+ readonly runOwned:(input:{readonly action:'resume'|'discard';readonly input:RetainedNativeInput;readonly recheck:()=>Promise<void>})=>Promise<unknown>;
  readonly readManagedJobDispositions?:()=>Promise<readonly NativeManagedJobInput[]>;
 }):RecoveredInputOwner&{
  install(instanceID:string):Promise<string[]>;

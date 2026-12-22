@@ -5,9 +5,10 @@ import {recoveredInputHash} from './native-recovered-input-hash.js';
 const LIMIT=128;const fail=code=>{throw bundleFailure(code);};
 const eventData=row=>{if(typeof row.data!=='string')fail('native_recovered_input_limit');return JSON.parse(row.data);};
 const decodeItem=value=>Schema.decodeUnknownSync(Schema.toEncoded(SessionInbox.Item))(value,{onExcessProperty:'error'});
-/** Original accepted encoding, with delivery changes before the selected boundary. */
+/** Original accepted encoding, with delivery changes before the selected boundary. One row, as large as OpenCode accepted it:
+ * a discarded prompt with a large image must stay provable at every later start. */
 export function nativeInputEnqueue(db,input,before=Number.MAX_SAFE_INTEGER){
- const events=db.all(`SELECT seq,CASE WHEN length(CAST(data AS BLOB))<=1048576+4096 THEN data ELSE NULL END AS data FROM event WHERE aggregate_id=? AND type='session.inbox.enqueued.1' AND seq=?`,[input.sessionID,input.enqueuedSeq]);
+ const events=db.all(`SELECT seq,data FROM event WHERE aggregate_id=? AND type='session.inbox.enqueued.1' AND seq=?`,[input.sessionID,input.enqueuedSeq]);
  if(events.length!==1)return null;
  const data=eventData(events[0]);if(data.sessionID!==input.sessionID||data.inboxID!==input.messageID)return null;
  let item=decodeItem(data.item);

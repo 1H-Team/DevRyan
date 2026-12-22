@@ -3,6 +3,7 @@ import {claudeKeychainService} from '../claude-credential-projection.js';
 import {readRollbackIntentSync} from './bundle-rollback-intent.js';
 import {verifyNativeBootMigration} from './native-boot-migration.js';
 import {recoveredInputHash} from './native-recovered-input-hash.js';
+import {createNativeRecoveredInputOwner} from './native-recovered-input.js';
 import { afterAll, afterEach, expect, onTestFinished, test, vi } from 'vitest';
 import fs from 'node:fs/promises';
 import fsSync from 'node:fs';
@@ -1545,6 +1546,45 @@ test.each(['stopped','conversation','files','restoring','materialization'])('an 
  }finally{await hosts.close();}
  marker(null);resetStartupFindings();await u.launch(u.pinned);expect(readStartupBundleUpgradeFailure()).toBe(null);
  expect(u.binding().selection).toMatchObject({previousBundleID:before.descriptor.bundleID,transition:'activate'});await expect(boot()).resolves.toMatchObject({integrity:'verified'});
+},90_000);
+// What one session holds that DevRyan cannot check blocks that session, never the start.
+test.each([
+ {name:'a 20 MiB conversation with a waiting prompt',long:1,queue:[['ses_undone',{text:'go on'}]],held:{ses_undone:['session_too_large',true]}},
+ {name:'a 20 MiB conversation whose reply was cut by a kill',long:1,cut:true,queue:[],held:{ses_undone:['session_too_large',false]}},
+ {name:'two long conversations, each under the limit, with waiting prompts',long:2,queue:[['ses_undone',{text:'go on'}],['ses_shell',{text:'go on too'}]],held:{ses_undone:['unowned_input',true],ses_shell:['unowned_input',true]}},
+ {name:'a waiting prompt with a 3 MiB image',queue:[['ses_undone',{text:'see this',files:[{data:'A'.repeat(4*1024*1024),mime:'image/png',name:'shot.png',source:{type:'inline'}}]}]],held:{ses_undone:['input_too_large',true]}},
+ {name:'200 waiting prompts over 150 sessions',many:150,queue:Array.from({length:200},(_,at)=>[`ses_many${at%150}`,{text:`waiting ${at}`}]),count:150},
+])('$name never holds back a start',async({long=0,cut,many=0,queue,held,count})=>{
+ const {u,native,boot}=await lostMessagesFixture('start-limits'),directory=await fs.realpath(u.f.seed.projectMap[0].targetDirectory),before=u.binding();
+ native(db=>{
+  const say=(sessionID,id,seq,type,data)=>db.prepare('INSERT INTO session_message(id,session_id,type,seq,time_created,time_updated,data) VALUES(?,?,?,?,1,1,?)').run(id,sessionID,type,seq,JSON.stringify(data));
+  const reply=(text,completed)=>({time:{created:1,...completed?{completed:2}:{}},agent:'builder',model:{providerID:'devryan-smoke',id:'smoke-write'},content:text?[{type:'text',text}]:[],...completed?{finish:'stop'}:{}});
+  // One conversation over the limit, or two that only pass it together.
+  for(const [index,id] of ['ses_undone','ses_shell'].slice(0,long).entries())for(let at=0;at<10;at++)
+   say(id,`msg_long${index}x${at}`,20+at,'assistant',reply('x'.repeat((long===1?2:1)*1024*1024),true));
+  if(!long)say('ses_undone','msg_four_reply',10,'assistant',reply('',true));
+  if(cut){say('ses_undone','msg_asked',40,'user',{time:{created:1},text:'and then?'});say('ses_undone','msg_cut',41,'assistant',reply('',false));}
+  for(let at=0;at<many;at++)db.prepare("INSERT INTO session_v2(id,project_id,slug,directory,title,version,time_created,time_updated) VALUES(?,'prj_kept',?,?,?,'2.6.1',1,1)").run(`ses_many${at}`,`ses_many${at}`,directory,`many ${at}`);
+  for(const [at,[sessionID,payload]] of queue.entries())db.prepare("INSERT INTO session_inbox(id,session_id,type,payload,delivery,enqueued_seq,time_created) VALUES(?,?,'user',?,'queue',?,1)").run(`msg_waiting${at}`,sessionID,JSON.stringify(payload),900+at);
+ });
+ // The upgrade may wait for the person, with its reason; the runtime they had starts, twice.
+ for(let start=0;start<2;start++){
+  resetStartupFindings();await u.launch(u.pinned);
+  const refused=readStartupBundleUpgradeFailure();recordStartupBundleUpgradeFailure(null);if(queue.length)expect(refused).toBe('migration_pending_input_unsupported');
+  if(refused)expect(u.binding().selection).toEqual(before.selection);
+  await expect(boot()).resolves.toMatchObject({integrity:'verified'});
+  const owner=createNativeRecoveredInputOwner({databasePath:u.binding().descriptor.launch.opencodeDatabasePath,readiness:()=>{},captureAuthorization:async()=>async()=>{},
+   withSessionLock:async(_id,action)=>action(),runOwned:async()=>{throw Error('nothing runs');},primaryRuntime:{readRecord:async()=>null,nativeStartupRecords:async()=>[]}});
+  const ids=await owner.install('epoch');
+  if(count){
+   expect(ids.length).toBe(128);
+   for(let at=0;at<count;at++){const id=`ses_many${at}`;expect(owner.has(id)).toBe(true);expect((await owner.snapshot(id)).inputs.length).toBe(at<50?2:1);}
+  }
+  for(const [id,[reason,canDiscard]] of Object.entries(held??{})){
+   expect(ids).toContain(id);expect((await owner.snapshot(id)).inputs.map(input=>[input.reason,input.canResume,input.canDiscard])).toEqual([[reason,false,canDiscard]]);
+   expect(()=>owner.assertOperation({operation:'session.prompt',sessionID:id})).toThrow('native_recovered_input_fenced');
+  }
+ }
 },90_000);
 const artifactFields=({controllerBinary,writerBinary,artifactManifestPath,artifactManifestSha256,...data})=>data;
 const repairPinnedController=async(release,text)=>{

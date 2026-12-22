@@ -753,6 +753,22 @@ session. Every other way to these codes keeps the code in the notice. The notice
 is part of `/health`, which everybody who opens the app reads, so it names no
 session.
 
+## Limits of retained input
+
+At a start `readRetainedNativeInputs` reads one session at a time and never
+holds back the start for what it finds in one of them. It returns such an input
+with a reason (`blocked`), and the session is fenced: no resume, no automatic
+grant and no wake, while every other session works. The reasons are
+`session_too_large` (over 10,000 messages or 16 MiB, counted per session),
+`input_too_large` (over 1 MiB; an attached image is stored in the prompt),
+`too_many_inputs` (over 128 in one session), `damaged_input`, and
+`too_many_sessions` for retained sessions beyond the 128 the controller takes at
+its start. Queued input can be discarded without reading the transcript, except
+`damaged_input` and `too_many_sessions`; the latter is decided on after a later
+start. The session can be read and archived. An upgrade waits as for any queued
+prompt. Still refused at the start: an input whose session row is missing, rows
+in `session_pending`, and a queued input that is also in the history.
+
 ## Archiving sessions with recovered input
 
 `native-admission-owner.js` permits archive/unarchive through the recovered-input

@@ -274,3 +274,25 @@ test('input queued before an undo says that it has not run and offers only Disca
     } finally { await act(async () => root.unmount()); usePrimaryRecoveryStore.setState({ snapshots: {} }); }
   });
 });
+
+for (const [reason, canDiscard, sentence] of [
+  ['session_too_large', true, 'The conversation is too long to resume it after a restart. Discard it'],
+  ['input_too_large', true, 'It is too large to resume after a restart. Discard it and send it again.'],
+  ['too_many_inputs', true, 'Too many inputs are waiting in this session.'],
+  ['damaged_input', false, 'cannot be discarded. Archive this session'],
+  ['too_many_sessions', false, 'Discard it in the other sessions first, then restart DevRyan.'],
+] as const) test(`input that a limit holds back (${reason}) says what to do`, async () => {
+  const current = retained();
+  current.recoveredInput!.inputs[0] = { ...current.recoveredInput!.inputs[0], canResume: false, canDiscard, reason };
+  await withDom(async container => {
+    const { createRoot } = await import('react-dom/client');
+    const root = createRoot(container as unknown as Element);
+    try {
+      usePrimaryRecoveryStore.setState({ snapshots: { ses_root: current } });
+      await act(async () => root.render(<HostPrimaryRecovery sessionId="ses_root" />));
+      expect(container.textContent).toContain(sentence);
+      expect(container.find(node => node.tagName === 'BUTTON' && node.textContent === 'Resume Input')).toBeNull();
+      expect(container.find(node => node.tagName === 'BUTTON' && node.textContent === 'Discard Input') !== null).toBe(canDiscard);
+    } finally { await act(async () => root.unmount()); usePrimaryRecoveryStore.setState({ snapshots: {} }); }
+  });
+});

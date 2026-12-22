@@ -4,6 +4,15 @@ import { actOnRecoveredInput, readRecoveredInput, requestPrimaryRecovery, type R
 import { usePrimaryRecoveryStore, type RecoveredInputDescriptor } from '@/stores/usePrimaryRecoveryStore';
 import { createClientMessageId } from '@/sync/client-message-id';
 
+const NOT_RESUMABLE: Record<string, string> = {
+  competing_input: 'Review the other retained inputs before resuming.',
+  session_too_large: 'This input has not run. The conversation is too long to resume it after a restart. Discard it to go on in this session.',
+  input_too_large: 'This input has not run. It is too large to resume after a restart. Discard it and send it again.',
+  too_many_inputs: 'This input has not run. Too many inputs are waiting in this session. Discard them to go on.',
+  damaged_input: 'This input is damaged. It has not run and cannot be discarded. Archive this session and go on in a new one.',
+  too_many_sessions: 'Too many sessions have retained input. Discard it in the other sessions first, then restart DevRyan.',
+};
+
 const labels = {
   stopping: 'Stopping a suspected provider stall',
   reconciling: 'Checking stopped state',
@@ -64,8 +73,7 @@ const RecoveredInputRow = ({ sessionId, revision, input, disabled, fallback, onA
     {!input.canResume && <p className="mt-2 text-muted-foreground">{input.location === 'promoted' && !input.canDiscard
       ? 'This input already started. Its interrupted work must settle. Resume and Discard are unavailable while its outcome is uncertain.'
       : input.reason === 'reverted_session' ? 'This input was queued before messages here were undone. It has not run. Discard it to redo them or send a new message.'
-      : input.reason === 'competing_input' ? 'Review the other retained inputs before resuming.'
-      : 'This input cannot resume automatically. Review its details and the available recovery actions.'}</p>}
+      : NOT_RESUMABLE[input.reason ?? ''] ?? 'This input cannot resume automatically. Review its details and the available recovery actions.'}</p>}
     <div className="mt-2 flex flex-wrap gap-2">
       {input.canResume && <Button variant="outline" size="sm" disabled={disabled} onClick={() => onAction('resume', input)}>Resume Input</Button>}
       {input.canDiscard && <Button variant="outline" size="sm" disabled={disabled} onClick={() => onAction('discard', input)}>Discard Input</Button>}

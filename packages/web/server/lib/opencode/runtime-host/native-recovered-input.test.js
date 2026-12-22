@@ -39,7 +39,7 @@ async function fixture(){
   settleRecoveredInputDiscard:async input=>{record={...record,revision:record.revision+1,...[record.anchorID,record.recoveryID,record.continuationID].includes(input.messageID)?{state:'cancelled'}:{},recoveredInputDispositions:record.recoveredInputDispositions.map(item=>item.inputID===input.messageID?{...item,phase:'cancelled',eventID:input.eventID,eventSeq:input.eventSeq}:item)};return record;}};
  let revoked=false,calls=0,loseAck=false;
  const owner=(overrides={})=>createNativeRecoveredInputOwner({databasePath:file,primaryRuntime,captureAuthorization:async()=>async()=>{if(revoked)throw Object.assign(new Error('forbidden'),{statusCode:403});},readiness:()=>{},withSessionLock:async(_id,action)=>action(),...overrides,runOwned:async({action,input,recheck})=>{await recheck();calls++;
-  if(action==='discard'){db.prepare('DELETE FROM session_inbox WHERE id=?').run(input.messageID);db.prepare('INSERT INTO event VALUES(?,?,?,?,?,?)').run('evt_cancel:recovered-input',sessionID+':recovered-input-cancellation',100,100,'devryan.recovered-input.cancelled@1',JSON.stringify({version:1,sessionID,inboxID:input.messageID,enqueuedSeq:input.enqueuedSeq,type:input.type,delivery:input.delivery,payloadHash:input.payloadHash,instanceID:'fixture-epoch',nativeEvent:{id:'evt_cancel',type:'session.inbox.cancelled',version:1,aggregateID:sessionID,seq:100}}));if(loseAck)throw Object.assign(new Error('ack_lost'),{statusCode:503});}}});
+  if(action==='discard'){db.prepare('DELETE FROM session_inbox WHERE id=?').run(input.messageID);db.prepare('INSERT INTO event VALUES(?,?,?,?,?,?)').run('evt_cancel:recovered-input',input.sessionID+':recovered-input-cancellation',100,100,'devryan.recovered-input.cancelled@1',JSON.stringify({version:1,sessionID:input.sessionID,inboxID:input.messageID,enqueuedSeq:input.enqueuedSeq,type:input.type,delivery:input.delivery,payloadHash:input.payloadHash,instanceID:'fixture-epoch',nativeEvent:{id:'evt_cancel',type:'session.inbox.cancelled',version:1,aggregateID:input.sessionID,seq:100}}));if(loseAck)throw Object.assign(new Error('ack_lost'),{statusCode:503});}}});
  const scope=snapshot=>({revision:snapshot.revision,messageID:snapshot.inputs[0].messageID,payloadHash:snapshot.inputs[0].payloadHash});
  const write=async()=>{const dir=path.join(root,'harness','provider-recovery');await fs.mkdir(dir,{recursive:true});await fs.writeFile(path.join(dir,sha256(sessionID)+'.json'),JSON.stringify({version:1,key:sha256(sessionID),record}));};
  return {primaryRuntime,root,file,db,sql,sessionID,messageID,add,message,owner,scope,write,record:()=>record,setRecord:value=>{record=value;},setRevoked:()=>{revoked=true;},loseAck:()=>{loseAck=true;},calls:()=>calls};
@@ -577,4 +577,72 @@ test('terminal managed queued cleanup requires the constructor proof and exact o
  await expect(owner.retireManagedCompletion(input,async()=>{})).rejects.toThrow('native_managed_job_input_pending');
  f.db.prepare('DELETE FROM session_inbox WHERE id=?').run(f.messageID);
  await owner.retireManagedCompletion(input,async()=>{});expect(await owner.snapshot(f.sessionID)).toBeUndefined();
+});
+
+// A session of its own beside the fixture's one: rows as OpenCode stores them.
+const extraSession=f=>{
+ const session=(id,fields={})=>f.db.prepare('INSERT INTO session_v2 VALUES(?,?,?,?,?,?,?,?)').run(id,f.root,null,'build',JSON.stringify({providerID:'devryan-smoke',id:'smoke-write',variant:'default'}),'[]',null,fields.archived??null);
+ const queue=(sessionID,id,seq,payload={text:id},type='user')=>f.db.prepare('INSERT INTO session_inbox VALUES(?,?,?,?,?,?,?)').run(id,sessionID,type,JSON.stringify(payload),'queue',seq,100);
+ const say=(sessionID,id,seq,type,content)=>f.db.prepare('INSERT INTO session_message VALUES(?,?,?,?,?)').run(id,sessionID,type,seq,JSON.stringify({time:{created:100},...content}));
+ const long=sessionID=>{for(let at=0;at<20;at++)say(sessionID,`msg_long${sessionID.slice(4)}${at}`,at,at%2?'assistant':'user',at%2
+  ?{time:{created:100,completed:101},agent:'build',model:{providerID:'devryan-smoke',id:'smoke-write'},content:[{type:'text',text:'x'.repeat(1.7*1024*1024)}],finish:'stop'}:{text:'x'.repeat(1000)});};
+ return {session,queue,say,long};
+};
+test('what is wrong in one session blocks that session, and every other one works',async()=>{
+ const f=await fixture(),x=extraSession(f);
+ x.session('ses_long');x.long('ses_long');x.queue('ses_long','msg_waits',50,{text:'after a long talk'});
+ x.session('ses_cut');x.long('ses_cut');x.say('ses_cut','msg_asked',60,'user',{text:'and then?'});x.say('ses_cut','msg_halfway',61,'assistant',{agent:'build',model:{providerID:'devryan-smoke',id:'smoke-write'},content:[]});
+ x.session('ses_image');x.queue('ses_image','msg_image',1,{text:'see this',files:[{data:'A'.repeat(4*1024*1024),mime:'image/png',name:'shot.png',source:{type:'inline'}}]});
+ x.session('ses_many');for(let at=0;at<130;at++)x.queue('ses_many',`msg_many${at}`,at);
+ x.session('ses_damaged');x.queue('ses_damaged','msg_damaged',1,{text:7});
+ x.session('ses_notice');x.long('ses_notice');x.queue('ses_notice','msg_notice',50,{text:'Command completed',metadata:{source:'shell'}},'synthetic');
+ const owner=f.owner(),held=await owner.install('epoch');
+ expect([...held].sort()).toEqual(['ses_cut','ses_damaged','ses_image','ses_long','ses_many','ses_notice',f.sessionID].sort());
+ const reasons=async id=>(await owner.snapshot(id))?.inputs.map(input=>[input.messageID,input.location,input.reason,input.canResume,input.canDiscard]);
+ expect(await reasons('ses_long')).toEqual([['msg_waits','queued','session_too_large',false,true]]);
+ expect(await reasons('ses_cut')).toEqual([['msg_asked','promoted','session_too_large',false,false]]);
+ expect(await reasons('ses_image')).toEqual([['msg_image','queued','input_too_large',false,true]]);
+ expect((await reasons('ses_many')).length).toBe(130);expect((await reasons('ses_many'))[129]).toEqual(['msg_many129','queued','too_many_inputs',false,true]);
+ expect(await reasons('ses_damaged')).toEqual([['msg_damaged','queued','damaged_input',false,false]]);
+ // The healthy one can still run; a notice holds nothing, however long the talk is.
+ expect((await owner.snapshot(f.sessionID)).inputs[0]).toMatchObject({canResume:true,reason:null});
+ expect(owner.has('ses_notice')).toBe(false);expect(()=>owner.assertOperation({operation:'session.prompt',sessionID:'ses_notice'})).not.toThrow();
+ for(const id of ['ses_long','ses_cut','ses_image','ses_many','ses_damaged']){
+  expect(()=>owner.assertOperation({operation:'session.prompt',sessionID:id})).toThrow('native_recovered_input_fenced');
+  expect(()=>owner.assertOperation({operation:'execution.wake',sessionID:id})).toThrow('native_recovered_input_fenced');
+  await expect(owner.automatic({sessionID:id,messageID:'msg_auto',expectedItem:{}},null,async()=>{},async()=>{throw Error('ran');})).rejects.toMatchObject({code:'native_recovered_input_fenced'});
+  const input=(await owner.snapshot(id)).inputs[0];
+  await expect(owner.action(id,'resume-input',{revision:(await owner.snapshot(id)).revision,messageID:input.messageID,payloadHash:input.payloadHash},{owner:null})).rejects.toMatchObject({code:'native_recovered_input_unsupported'});
+ }
+ // The person can read the large prompt, and the start accepts every one of these rows.
+ const image=await owner.snapshot('ses_image');expect(image.inputs[0]).toMatchObject({preview:'see this',attachmentCount:1});
+ expect((await owner.details('ses_image',{revision:image.revision,messageID:'msg_image',payloadHash:image.inputs[0].payloadHash}))).toMatchObject({text:'see this',files:[{name:'shot.png'}]});
+ const proofs=await verifyBundleRecoveredInputs(f.sql,f.root);expect(proofs.length).toBe(135);expect(()=>assertBundlePendingInput(f.sql,proofs)).not.toThrow();
+ // A discard frees the session, also when nobody read its transcript.
+ for(const [id,messageID] of [['ses_long','msg_waits'],['ses_image','msg_image']]){
+  f.db.prepare("DELETE FROM event").run();const snapshot=await owner.snapshot(id),input=snapshot.inputs[0];
+  await owner.action(id,'discard-input',{revision:snapshot.revision,messageID,payloadHash:input.payloadHash},{owner:null});
+  expect(owner.has(id)).toBe(false);expect(()=>owner.assertOperation({operation:'session.prompt',sessionID:id})).not.toThrow();
+  expect(verifiedNativeUserCancellations(f.sql)).toMatchObject([{id:messageID,sessionID:id}]);
+ }
+});
+
+test('more retained sessions than the controller takes are fenced, not refused, and those with something to discard come first',async()=>{
+ const f=await fixture(),x=extraSession(f);
+ for(let at=0;at<150;at++){const id=`ses_a${String(at).padStart(3,'0')}`;x.session(id);if(at<20)x.say(id,`msg_said${at}`,1,'user',{text:'said'});else x.queue(id,`msg_queued${at}`,1);}
+ const owner=f.owner(),held=await owner.install('epoch');expect(held.length).toBe(128);
+ expect(held.every(id=>id===f.sessionID||Number(id.slice(5))>=20)).toBe(true);
+ const rest=[f.sessionID,...Array.from({length:150},(_,at)=>`ses_a${String(at).padStart(3,'0')}`)].filter(id=>!held.includes(id));expect(rest.length).toBe(23);
+ for(const id of rest){
+  expect((await owner.snapshot(id)).inputs[0]).toMatchObject({canResume:false,canDiscard:false,reason:'too_many_sessions'});
+  expect(()=>owner.assertOperation({operation:'session.prompt',sessionID:id})).toThrow('native_recovered_input_fenced');
+ }
+ expect((await verifyBundleRecoveredInputs(f.sql,f.root)).length).toBe(131);
+});
+
+test('a missing session row and an unfinished migration still refuse the start',async()=>{
+ const f=await fixture(),x=extraSession(f);x.queue('ses_nowhere','msg_nowhere',1);
+ await expect(f.owner().install('epoch')).rejects.toMatchObject({code:'native_recovered_input_invalid'});
+ f.db.prepare("DELETE FROM session_inbox WHERE id='msg_nowhere'").run();f.db.prepare("INSERT INTO session_pending VALUES('msg_old')").run();
+ await expect(f.owner().install('epoch')).rejects.toMatchObject({code:'migration_pending_input_unsupported'});
 });

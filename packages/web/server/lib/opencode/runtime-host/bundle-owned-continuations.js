@@ -9,9 +9,9 @@ import { validatePrimaryRecoveryRecord } from '../../../../../harness-runtime/li
 import { isNativeTurnParent, isNativeStatusRecord } from '../../../../../shared-runtime/lib/native-message-status.js';
 import { buildV2PromptContent, buildV2PromptFingerprint, buildDevryanPromptMetadata, validateCanonicalDevryanPromptMetadata } from '../v2/admission.js';
 import { projectMessagePage } from '../v2/projection/messages.js';
-import { bundleFailure, canonicalJSON, hasMigrationTable, isRecord, sha256 } from './bundle-migration-inventory.js';
+import { bundleFailure, canonicalJSON, hasMigrationTable, isRecord, sha256, sessionSourceHash, sessionTranscriptBounds } from './bundle-migration-inventory.js';
 
-const MAX_PENDING = 128, MAX_RECORDS = 4096, MAX_MESSAGES = 10000, MAX_RECORD_BYTES = 128 * 1024;
+const MAX_PENDING = 128, MAX_RECORDS = 4096, MAX_RECORD_BYTES = 128 * 1024;
 const invalid = () => { throw bundleFailure('migration_pending_input_unsupported'); };
 const same = (a,b) => canonicalJSON(a) === canonicalJSON(b);
 const id = value => typeof value === 'string' && /^msg_[a-zA-Z0-9]{1,128}$/.test(value);
@@ -56,8 +56,8 @@ export function bundleContinuationItem(record) {
 export async function verifyBundleOwnedContinuations(db,webDataDirectory,{allowUnownedPending=false,cancelledContinuations=[]}={}) {
   if (hasMigrationTable(db,'session_pending') && db.all('SELECT 1 FROM session_pending LIMIT 1').length) invalid();
   if (!hasMigrationTable(db,'session_inbox')) return [];
-  const rows=db.all(`SELECT * FROM session_inbox ORDER BY session_id,enqueued_seq LIMIT ${MAX_PENDING+1}`);
-  if (rows.length>MAX_PENDING || new Set(rows.map(row=>row.id)).size!==rows.length
+  const rows=db.all('SELECT * FROM session_inbox ORDER BY session_id,enqueued_seq');
+  if (!allowUnownedPending&&rows.length>MAX_PENDING || new Set(rows.map(row=>row.id)).size!==rows.length
     || !allowUnownedPending&&new Set(rows.map(row=>row.session_id)).size!==rows.length) invalid();
   const verified=[], directory=path.join(webDataDirectory,'harness','provider-recovery');
   const files=await fs.readdir(directory,{withFileTypes:true}).catch(error=>{if(error.code==='ENOENT')return [];throw error;});
@@ -113,8 +113,12 @@ export async function verifyBundleOwnedContinuations(db,webDataDirectory,{allowU
         || content.text.length===0 || content.files.length || content.agents.length) invalid();
       if (row && (!validateCanonicalDevryanPromptMetadata(payload.metadata?.devryan,{text:payload.text}).ok
         || !same(payload,bundleContinuationItem(record).payload))) invalid();
-      const size=db.all('SELECT COUNT(*) AS count,SUM(length(CAST(data AS BLOB))) AS bytes FROM session_message WHERE session_id=?',[sessionID])[0];
-      if (size.count>MAX_MESSAGES || size.bytes>16*1024*1024) invalid();
+      if (sessionTranscriptBounds(db,sessionID).over) {
+        // At a start one long session holds nobody back: everything but its transcript was proven above.
+        if (!allowUnownedPending) invalid();
+        verified.push({id:pending.messageID,sessionID,inboxSha256:null,sessionSha256:sha256(canonicalJSON(session)),sourceSha256:sessionSourceHash(db,sessionID),file,fileSha256:loaded.sha256});
+        continue;
+      }
       const native=db.all('SELECT id,type,seq,data FROM session_message WHERE session_id=? ORDER BY seq',[sessionID]);
       const messages=native.map(item=>{
         const stored=JSON.parse(item.data);

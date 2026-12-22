@@ -97,6 +97,17 @@ export const undeliverableInboxIDs = db => {
   if (ids.length > MAX_UNDELIVERABLE_INBOX) throw bundleFailure('migration_pending_input_unsupported');
   return ids;
 };
+/** Above this a session's transcript is not read at a start: its waiting input is blocked instead. */
+export const SESSION_TRANSCRIPT_LIMITS = Object.freeze({ messages: 10000, bytes: 16 * 1024 * 1024 });
+export const sessionTranscriptBounds = (db, sessionID) => {
+  const row = db.all('SELECT count(*) AS count,coalesce(sum(length(CAST(data AS BLOB))),0) AS bytes,max(seq) AS seq FROM session_message WHERE session_id=?', [sessionID])[0];
+  return { ...row, over: row.count > SESSION_TRANSCRIPT_LIMITS.messages || row.bytes > SESSION_TRANSCRIPT_LIMITS.bytes };
+};
+/** The transcript a waiting input was proven against: its content, or its extent when it is over the limits. */
+export const sessionSourceHash = (db, sessionID) => {
+  const bounds = sessionTranscriptBounds(db, sessionID);
+  return sha256(canonicalJSON(bounds.over ? bounds : db.all('SELECT id,type,seq,data FROM session_message WHERE session_id=? ORDER BY seq', [sessionID])));
+};
 export const assertBundlePendingInput = (db, verifiedContinuations=[], setAside=[]) => {
   const invalid=()=>{throw bundleFailure('migration_pending_input_unsupported');};
   if (table(db,'session_pending') && db.all('SELECT 1 FROM session_pending LIMIT 1').length) invalid();
@@ -106,20 +117,20 @@ export const assertBundlePendingInput = (db, verifiedContinuations=[], setAside=
       throw bundleFailure('migration_pending_input_unsupported', onlyQueuedPrompts(db,setAside) ? {cause:'queued_prompt'} : undefined);
     return;
   }
-  const rows=table(db,'session_inbox') ? db.all(`SELECT * FROM session_inbox ORDER BY session_id,enqueued_seq LIMIT ${129+setAside.length}`).filter(kept) : [];
-  if (rows.length>128 || verifiedContinuations.length>128 || new Set(verifiedContinuations.map(row=>row.id)).size!==verifiedContinuations.length) invalid();
+  const rows=table(db,'session_inbox') ? db.all(`SELECT * FROM session_inbox ORDER BY session_id,enqueued_seq`).filter(kept) : [];
+  if (new Set(verifiedContinuations.map(row=>row.id)).size!==verifiedContinuations.length) invalid();
   for (const row of rows) if (!verifiedContinuations.some(proof=>proof.id===row.id && proof.sessionID===row.session_id
     && proof.inboxSha256===sha256(canonicalJSON(row)))) invalid();
+  const sources=new Map(), sourceHash=id=>sources.get(id) ?? sources.set(id,sessionSourceHash(db,id)).get(id);
   for (const proof of verifiedContinuations) {
     const inbox=rows.find(row=>row.id===proof.id);
     if (proof.inboxSha256===null ? inbox!==undefined : !inbox || proof.inboxSha256!==sha256(canonicalJSON(inbox))) invalid();
     if(proof.itemProof&&(!inbox||proof.itemProof.type!==inbox.type||proof.itemProof.delivery!==inbox.delivery
       ||proof.itemProof.hash!==recoveredInputHash({type:inbox.type,delivery:inbox.delivery,payload:JSON.parse(inbox.payload)})))invalid();
     const session=db.all('SELECT * FROM session_v2 WHERE id=?',[proof.sessionID]);
-    const source=db.all('SELECT id,type,seq,data FROM session_message WHERE session_id=? ORDER BY seq',[proof.sessionID]);
     if (proof.cancellation && canonicalJSON(nativeInputCancellation(db,{...proof.cancellation,messageID:proof.id,sessionID:proof.sessionID}))!==canonicalJSON({eventID:proof.cancellation.eventID,seq:proof.cancellation.seq,receiptSha256:proof.cancellation.receiptSha256})) invalid();
     if (session.length!==1 || proof.directory!==undefined&&session[0].directory!==proof.directory || sha256(canonicalJSON(session[0]))!==proof.sessionSha256
-      || sha256(canonicalJSON(source))!==proof.sourceSha256 || db.all('SELECT id FROM session_message WHERE id=?',[proof.id]).length) invalid();
+      || sourceHash(proof.sessionID)!==proof.sourceSha256 || db.all('SELECT id FROM session_message WHERE id=?',[proof.id]).length) invalid();
   }
 };
 export const assertNoPendingMigration = db => {
