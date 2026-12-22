@@ -694,6 +694,8 @@ export function createEvidenceGitRuntime(options: {
   now?: () => number;
   fs?: unknown;
   exec?: (input: Record<string, unknown>) => Promise<{ stdout: string; stderr: string }>;
+  /** The environment Git starts from; the process's own by default. */
+  getEnv?: () => NodeJS.ProcessEnv;
 }): EvidenceGitRuntime;
 
 export interface EvidenceRecord {

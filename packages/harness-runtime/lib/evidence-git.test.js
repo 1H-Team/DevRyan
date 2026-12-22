@@ -35,6 +35,73 @@ afterEach(async () => {
 });
 
 describe('Git turn evidence', () => {
+  test.skipIf(process.platform === 'win32')('starts no hook, fsmonitor or text conversion of the repository, and filters only with the environment it is given', async () => {
+    const directory = await fixture();
+    const programs = path.join(directory, '.git', 'programs');
+    const log = path.join(directory, '.git', 'programs.log');
+    await fs.mkdir(programs);
+    // Records its label and whether it saw the made-up server setting.
+    const program = async (label, body = 'exit 0') => {
+      const file = path.join(programs, label);
+      await fs.writeFile(file, `#!/bin/sh\nprintf '%s %s\\n' '${label}' "\${ACME_INTERNAL_SETTING+visible}" >> '${log}'\n${body}\n`, { mode: 0o755 });
+      return file;
+    };
+    const configured = await program('configured-hook');
+    for (const hook of ['reference-transaction', 'post-index-change']) {
+      await program(hook);
+      await git(directory, ['config', '--add', 'hook.recorded.event', hook]);
+    }
+    await fs.writeFile(path.join(directory, '.gitattributes'), '*.txt filter=recorded diff=recorded\n');
+    await git(directory, ['config', 'hook.recorded.command', configured]);
+    await git(directory, ['config', 'core.hooksPath', programs]);
+    await git(directory, ['config', 'core.fsmonitor', await program('fsmonitor', 'exit 1')]);
+    await git(directory, ['config', 'filter.recorded.clean', await program('clean', 'cat')]);
+    await git(directory, ['config', 'diff.recorded.textconv', await program('textconv', 'cat "$1"')]);
+    await git(directory, ['config', 'diff.recorded.command', await program('external-diff')]);
+    await fs.rm(log, { force: true });
+
+    const capture = async (runtime, turnID) => {
+      const input = { directory, sessionID: 'ses_1', turnID };
+      const before = await runtime.captureBefore(input);
+      await fs.writeFile(path.join(directory, 'tracked.txt'), `${turnID}\n`);
+      const after = await runtime.captureAfter({
+        ...input, beforeCommit: before.commit, beforeTree: before.tree, beforeHead: before.head,
+      });
+      const diff = { directory, beforeCommit: before.commit, afterCommit: after.commit, file: 'tracked.txt' };
+      await runtime.diffSummary(diff);
+      expect(await runtime.diffFile(diff)).toContain(`+${turnID}`);
+      await runtime.fileMetadata(diff);
+      await runtime.deleteRef({ directory, ref: after.ref });
+      const lines = (await fs.readFile(log, 'utf8')).split('\n').filter(Boolean);
+      await fs.rm(log);
+      return [...new Set(lines)];
+    };
+
+    process.env.ACME_INTERNAL_SETTING = 'made-up';
+    try {
+      const harness = path.join(directory, '.harness');
+      expect(await capture(createEvidenceGitRuntime({ directory: harness }), 'turn_owner')).toEqual(['clean visible']);
+      const { ACME_INTERNAL_SETTING: _hidden, ...given } = process.env;
+      expect(await capture(createEvidenceGitRuntime({ directory: harness, getEnv: () => given }), 'turn_managed'))
+        .toEqual(['clean ']);
+      // Git 2.54 needs the configured hook switched off by its name.
+      const switches = [];
+      await capture(createEvidenceGitRuntime({
+        directory: harness,
+        exec: async ({ cwd, args, env }) => {
+          if (['read-tree', 'add', 'update-ref'].includes(args[0])) {
+            switches.push((await exec('git', ['config', '--get', 'hook.recorded.enabled'], { cwd, env })).stdout.trim());
+          }
+          return exec('git', args, { cwd, env });
+        },
+      }), 'turn_named');
+      expect(switches.length).toBeGreaterThan(4);
+      expect(new Set(switches)).toEqual(new Set(['false']));
+    } finally {
+      delete process.env.ACME_INTERNAL_SETTING;
+    }
+  });
+
   test('captures tracked and non-ignored untracked changes without touching index, HEAD, or status', async () => {
     const directory = await fixture();
     const harness = path.join(directory, '.harness');

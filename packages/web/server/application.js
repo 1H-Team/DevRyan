@@ -759,6 +759,7 @@ async function constructWebHost(options = {}) {
   evidenceRuntime = createWebEvidenceRuntime({
     evidenceDirectory: harnessRuntime.paths.evidenceDir,
     projectConfigRuntime,
+    isManaged: () => (multiUserRuntime ? Boolean(multiUserRuntime.enabled) : undefined),
     getSessionActivity: (sessionID) => sessionRuntime.getSessionActivitySnapshot()[sessionID] ?? null,
     journal: harnessRuntime.journal,
     runtime: process.env.DEVRYAN_RUNTIME || 'web',

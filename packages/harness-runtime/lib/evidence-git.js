@@ -23,6 +23,16 @@ const createEvidenceError = (message, code, cause) => {
   return error;
 };
 
+// Evidence needs none of the repository's hooks, nor its fsmonitor. Clean
+// filters stay: without them the evidence would store the full content of files
+// that the repository keeps elsewhere, such as Git LFS objects.
+const EVIDENCE_GIT_CONFIG = [
+  'core.hooksPath=/dev/null',
+  'hook.reference-transaction.enabled=false',
+  'hook.post-index-change.enabled=false',
+  'core.fsmonitor=false',
+].map((setting) => `'${setting}'`).join(' ');
+
 const defaultExec = ({ cwd, args, env, signal, timeoutMs }) => new Promise((resolve, reject) => {
   const child = execFileCallback(
     'git',
@@ -74,13 +84,19 @@ export const createEvidenceGitRuntime = (options = {}) => {
   const fsApi = options.fs ?? fs;
   const timeoutMs = options.timeoutMs ?? DEFAULT_TIMEOUT_MS;
   const now = options.now ?? Date.now;
+  // What Git, and so a clean filter, sees of the server's environment.
+  const gitEnv = (configuredHooks = []) => {
+    const env = { ...(options.getEnv?.() ?? process.env) };
+    env.GIT_CONFIG_PARAMETERS = [env.GIT_CONFIG_PARAMETERS, EVIDENCE_GIT_CONFIG, ...configuredHooks].filter(Boolean).join(' ');
+    return env;
+  };
 
   const run = async (cwd, args, runOptions = {}) => {
     try {
       return await exec({
         cwd,
         args,
-        env: runOptions.env ?? process.env,
+        env: runOptions.env ?? gitEnv(),
         signal: runOptions.signal,
         timeoutMs: runOptions.timeoutMs ?? timeoutMs,
       });
@@ -106,6 +122,19 @@ export const createEvidenceGitRuntime = (options = {}) => {
         error,
       );
     }
+  };
+
+  // The environment for commands that can start hooks. Git 2.54 runs hooks
+  // defined in configuration although core.hooksPath is empty, and knows only
+  // the switch by name.
+  const hookFreeEnv = async (directory, signal) => {
+    const { stdout } = await run(
+      directory,
+      ['config', '--null', '--name-only', '--get-regexp', '^hook\\..*\\.command$'],
+      { signal, allowFailure: true },
+    );
+    const names = new Set(stdout.split('\0').filter(Boolean).map((key) => key.slice('hook.'.length, -'.command'.length)));
+    return gitEnv([...names].map((name) => `'hook.${name.replaceAll("'", "'\\''")}.enabled=false'`));
   };
 
   const resolveRepository = async (directory, signal) => {
@@ -134,8 +163,9 @@ export const createEvidenceGitRuntime = (options = {}) => {
     return withDirectoryLock(directory, async ({ contended }) => {
       const repository = await resolveRepository(directory, input.signal);
       const capturedAt = now();
+      const baseEnv = await hookFreeEnv(repository.root, input.signal);
       const identityEnv = {
-        ...process.env,
+        ...baseEnv,
         GIT_AUTHOR_NAME: 'DevRyan Evidence',
         GIT_AUTHOR_EMAIL: 'evidence@devryan.invalid',
         GIT_COMMITTER_NAME: 'DevRyan Evidence',
@@ -155,13 +185,11 @@ export const createEvidenceGitRuntime = (options = {}) => {
         && beforeCommit
       ) {
         const status = await run(repository.root, [
-          '-c',
-          'core.fsmonitor=false',
           'status',
           '--porcelain=v1',
           '--untracked-files=normal',
         ], {
-          env: { ...process.env, GIT_OPTIONAL_LOCKS: '0' },
+          env: { ...baseEnv, GIT_OPTIONAL_LOCKS: '0' },
           signal: input.signal,
         });
         const headTree = await run(repository.root, ['rev-parse', 'HEAD^{tree}'], {
@@ -176,7 +204,7 @@ export const createEvidenceGitRuntime = (options = {}) => {
             '-m',
             'DevRyan turn evidence after',
           ], { env: identityEnv, signal: input.signal })).stdout.trim();
-          await run(repository.root, ['update-ref', ref, commit], { signal: input.signal });
+          await run(repository.root, ['update-ref', ref, commit], { env: baseEnv, signal: input.signal });
           return {
             phase,
             directory: repository.root,
@@ -219,7 +247,7 @@ export const createEvidenceGitRuntime = (options = {}) => {
         if (parent) commitArgs.push('-p', parent);
         commitArgs.push('-m', `DevRyan turn evidence ${phase}`);
         const commit = (await run(repository.root, commitArgs, { env, signal: input.signal })).stdout.trim();
-        await run(repository.root, ['update-ref', ref, commit], { signal: input.signal });
+        await run(repository.root, ['update-ref', ref, commit], { env: baseEnv, signal: input.signal });
         return {
           phase,
           directory: repository.root,
@@ -247,6 +275,8 @@ export const createEvidenceGitRuntime = (options = {}) => {
     const result = await run(directory, [
       'diff',
       '--find-renames',
+      '--no-ext-diff',
+      '--no-textconv',
       '--numstat',
       '-z',
       before,
@@ -269,6 +299,7 @@ export const createEvidenceGitRuntime = (options = {}) => {
       '--find-renames',
       '--binary',
       '--no-ext-diff',
+      '--no-textconv',
       before,
       after,
       '--',
@@ -319,7 +350,7 @@ export const createEvidenceGitRuntime = (options = {}) => {
       }
       const child = spawn('git', ['cat-file', 'blob', spec], {
         cwd: directory,
-        env: process.env,
+        env: gitEnv(),
         stdio: ['ignore', 'pipe', 'pipe'],
       });
       const hash = crypto.createHash('sha256');
@@ -373,7 +404,8 @@ export const createEvidenceGitRuntime = (options = {}) => {
     if (!asString(ref).startsWith('refs/devryan/evidence/')) {
       throw createEvidenceError('Evidence ref is invalid', 'EVIDENCE_REF_INVALID');
     }
-    await run(path.resolve(directory), ['update-ref', '-d', ref], { signal });
+    const repository = path.resolve(directory);
+    await run(repository, ['update-ref', '-d', ref], { env: await hookFreeEnv(repository, signal), signal });
   };
 
   return {

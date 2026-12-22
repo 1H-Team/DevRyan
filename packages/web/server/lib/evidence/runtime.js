@@ -8,6 +8,7 @@ import {
   createTurnEvidenceRuntime,
   validateEvidenceRecord,
 } from '@devryan/harness-runtime';
+import { managedGitProcessEnv } from '../managed-process-env.js';
 import { createProjectIdFromPath } from '../projects/project-id.js';
 
 const execFileAsync = promisify(execFile);
@@ -38,6 +39,9 @@ export const createWebEvidenceRuntime = (options = {}) => {
   const git = createEvidenceGitRuntime({
     directory: evidenceDirectory,
     timeoutMs: options.timeoutMs,
+    // Capture starts from a lifecycle event, not a request, so the host's mode
+    // decides. Until it is known, Git gets the managed list.
+    getEnv: () => (options.isManaged?.() === false ? process.env : managedGitProcessEnv(process.env)),
   });
   const ledger = createEvidenceLedger({
     store,

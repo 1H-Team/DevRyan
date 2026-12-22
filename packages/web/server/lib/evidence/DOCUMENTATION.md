@@ -11,3 +11,9 @@ refs or any restore, reset, apply, attribution, or revert capability.
 Evidence is interval-based: user edits, external processes, and overlapping
 sessions may be included. Capture failures become explicit gaps and never block
 prompt delivery.
+
+Evidence Git starts no hook, `core.fsmonitor`, external diff or text conversion
+of the repository. Clean filters run, because without them the evidence would
+store the full content of Git LFS files. While the multi-user runtime is enabled,
+Git and those filters get `managedGitProcessEnv` (`../managed-process-env.js`);
+otherwise they get the server's environment.
