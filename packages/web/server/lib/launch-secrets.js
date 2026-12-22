@@ -30,11 +30,15 @@ export const answerLaunchSecrets = (child, secrets) => {
   });
 };
 
-/** In the server: waits for the secrets, if its launcher holds some. */
+/**
+ * In the server: waits for the secrets, if its launcher holds some. A server
+ * the edge started never asks: its launcher is no IPC peer, whatever
+ * environment the edge itself was started with.
+ */
 export const receiveLaunchSecrets = async (target = process, { timeoutMs = TIMEOUT_MS } = {}) => {
   const announced = target.env[LAUNCH_SECRETS_VARIABLE];
   delete target.env[LAUNCH_SECRETS_VARIABLE];
-  if (announced !== 'ipc') return;
+  if (announced !== 'ipc' || target.env.DEVRYAN_EDGE_DIR) return;
   const secrets = await new Promise((resolve, reject) => {
     const settle = (action, value) => {
       clearTimeout(timer);

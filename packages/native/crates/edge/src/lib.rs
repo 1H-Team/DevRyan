@@ -11,6 +11,7 @@ pub mod facts;
 pub mod front;
 pub mod gate;
 pub mod proxy;
+pub mod relay;
 pub mod request;
 pub mod respond;
 pub mod shell;

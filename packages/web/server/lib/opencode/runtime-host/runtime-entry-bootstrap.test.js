@@ -10,6 +10,9 @@ it.each(['ready','held-A','pending-B'])('actual thin entry awaits bootstrap and 
   const entry=await fs.readFile(new URL('../../../index.js',import.meta.url),'utf8');
   await fs.writeFile(path.join(root,'entry.mjs'),entry
    .replace("'@devryan/shared-runtime/node/adopt-legacy-environment.js'",`'${new URL('../../../../../shared-runtime/lib/adopt-legacy-environment.js',import.meta.url).href}'`)
+   .replace("'./be-bun.js'",`'${new URL('../../../be-bun.js',import.meta.url).href}'`)
+   .replace("'./lib/edge/child-secrets.js'",`'${new URL('../../edge/child-secrets.js',import.meta.url).href}'`)
+   .replace("'./lib/edge/previous-server.js'",`'${new URL('../../edge/previous-server.js',import.meta.url).href}'`)
    .replace("'./lib/opencode/runtime-host/data-root-startup.js'","'./data-root-startup.mjs'")
    .replace("'./lib/launch-secrets.js'",`'${new URL('../../launch-secrets.js',import.meta.url).href}'`)
    .replace("'./lib/opencode/startup-timing.js'","'./startup-timing.mjs'")

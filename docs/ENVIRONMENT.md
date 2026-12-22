@@ -173,6 +173,11 @@ under a service manager, the server reads the environment it is given, which the
 same system user can inspect for as long as it runs. A proxy variable always
 stays in the environment.
 
+An app that starts the server through `devryan-edge serve --spawn` sends the
+secrets on the edge's secrets descriptor (`environment`); the edge hands them to
+the server on descriptor 3
+([packages/native](../packages/native/DOCUMENTATION.md)).
+
 However the server was started, the programs it starts for itself do not get those
 secrets in their environment (`withoutLaunchSecrets`,
 `packages/shared-runtime/lib/launch-secret-names.js`): `devryan-edge`,

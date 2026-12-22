@@ -39,7 +39,9 @@ export const truncateNotificationText = (text, maxLength = DEFAULT_NOTIFICATION_
     return text;
   }
 
-  return `${text.slice(0, safeMaxLength)}...`;
+  // Never between the two halves of a surrogate pair (an emoji): half of one is no character.
+  const cut = text.codePointAt(safeMaxLength - 1) > 0xffff ? safeMaxLength - 1 : safeMaxLength;
+  return `${text.slice(0, cut)}...`;
 };
 
 export const prepareNotificationLastMessage = async ({ message, summarize }) => {

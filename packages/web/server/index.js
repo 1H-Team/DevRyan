@@ -1,19 +1,28 @@
 // Select composition only after the launcher has provisioned, verified and bound
 // the native bundle; no composition or store owner is imported before that.
-// First: adopt OPENCHAMBER_* aliases before any module reads its environment.
+import './be-bun.js';
+// Then: adopt OPENCHAMBER_* aliases before any module reads its environment.
 import '@devryan/shared-runtime/node/adopt-legacy-environment.js';
 import { fileURLToPath } from 'node:url';
+import { receiveEdgeEnvironment } from './lib/edge/child-secrets.js';
+import { hasShell, recordServer, waitForPreviousServer } from './lib/edge/previous-server.js';
 import { receiveLaunchSecrets } from './lib/launch-secrets.js';
 import { startStartupTiming } from './lib/opencode/startup-timing.js';
 
-// Before anything reads a setting: `devryan serve` sends the secrets.
+// Before anything reads a setting: `devryan serve` sends the secrets over IPC, an
+// app through the edge on descriptor 3. Before the wait below too, which may take
+// longer than the launcher and the server wait here.
 await receiveLaunchSecrets();
+receiveEdgeEnvironment();
+// Started again by an app whose last server may still be closing: its owners go first.
+if (hasShell()) await waitForPreviousServer();
 
 // Electron main runs the data-root migration itself, before its own readers.
 if (!process.versions.electron) {
   const { migrateDataRootAtStartup } = await import('./lib/opencode/runtime-host/data-root-startup.js');
   await migrateDataRootAtStartup();
 }
+if (hasShell()) recordServer();
 
 if (process.env.DEVRYAN_RUNTIME_MODE && process.env.DEVRYAN_RUNTIME_MODE !== 'native') {
   throw Object.assign(new Error('Unsupported DevRyan runtime mode'), { code: 'runtime_mode_invalid' });

@@ -1,7 +1,11 @@
 //! Addresses and the private socket directory.
 
+use std::io::Write;
 use std::net::{IpAddr, SocketAddr};
 use std::path::{Path, PathBuf};
+use std::sync::LazyLock;
+use std::sync::mpsc::{Receiver, SyncSender, sync_channel};
+use std::thread;
 
 /// True for 127.0.0.0/8 and ::1 (and ::ffff:127.0.0.0/104).
 pub fn is_loopback(ip: IpAddr) -> bool {
@@ -50,6 +54,36 @@ pub fn private_dir_path(temp: &Path, name: &str) -> PathBuf {
 /// Lowercase hexadecimal.
 pub fn hex(bytes: &[u8]) -> String {
     bytes.iter().map(|byte| format!("{byte:02x}")).collect()
+}
+
+/// The lines that may wait for a stderr that is not read; more are dropped.
+const LOG_LINES: usize = 64;
+
+/// Writes one line on stderr from a thread of its own. Whoever reads it may be
+/// gone (`eprintln!` would panic) or not read (the write would block), and
+/// neither may hold up the caller. The receiver hears once it is written: for
+/// a process about to exit, to wait a moment for it.
+pub fn log_line(line: String) -> Receiver<()> {
+    type Line = (String, SyncSender<()>);
+    static LOG: LazyLock<SyncSender<Line>> = LazyLock::new(|| {
+        let (sender, lines) = sync_channel::<Line>(LOG_LINES);
+        // Without a thread the lines are dropped: `try_send` then fails.
+        let _ = thread::Builder::new().name("edge-log".into()).spawn(move || {
+            for (line, written) in lines {
+                let _ = writeln!(std::io::stderr(), "{line}");
+                let _ = written.try_send(());
+            }
+        });
+        sender
+    });
+    let (sender, written) = sync_channel(1);
+    let _ = LOG.try_send((line, sender));
+    written
+}
+
+/// `log_line` for an event.
+pub fn log_event(event: &serde_json::Value) -> Receiver<()> {
+    log_line(event.to_string())
 }
 
 #[cfg(test)]

@@ -18,6 +18,10 @@ path = "src/lib.rs"
 name = "supervision"
 harness = false
 
+[[test]]
+name = "app_shell"
+harness = false
+
 [dependencies]
 libc.workspace = true
 serde_json.workspace = true

@@ -122,12 +122,13 @@ impl Supervised {
             relay(stderr);
         }
         let pid = child.id() as i32;
-        {
-            let mut pipe = File::from(secrets_write);
-            // A child that exits before reading closes the pipe: that is the
-            // child's failure, which `wait_ready` reports.
-            let _ = pipe.write_all(&spec.secrets);
-        }
+        // In a thread: they may be more than a pipe holds, and a child that does not read
+        // must not keep its watchdog from being started. A child that exits before reading
+        // closes the pipe: that is the child's failure, which `wait_ready` reports.
+        let (mut pipe, secrets) = (File::from(secrets_write), spec.secrets.clone());
+        thread::spawn(move || {
+            let _ = pipe.write_all(&secrets);
+        });
         let (sender, ready) = mpsc::channel();
         let reader = File::from(ready_read);
         thread::spawn(move || {
@@ -150,8 +151,9 @@ impl Supervised {
     }
 
     /// Waits for the child's ready line on its descriptor 4, until the child
-    /// exits, a stop signal arrives or `timeout` (if any) passes. Returns the line.
-    pub fn wait_ready(&mut self, timeout: Option<Duration>) -> Result<String, String> {
+    /// exits, a stop signal arrives, `abandoned` gives a reason or `timeout`
+    /// (if any) passes. Returns the line.
+    pub fn wait_ready(&mut self, timeout: Option<Duration>, abandoned: impl Fn() -> Option<String>) -> Result<String, String> {
         let started = Instant::now();
         loop {
             match self.ready.recv_timeout(Duration::from_millis(50)) {
@@ -180,6 +182,9 @@ impl Supervised {
             if sys::stop_requested() {
                 return Err("stopped by a signal before the child was ready".into());
             }
+            if let Some(reason) = abandoned() {
+                return Err(reason);
+            }
         }
     }
 
@@ -195,6 +200,14 @@ impl Supervised {
     /// `Some(status)` once the child has exited.
     pub fn try_exit(&mut self) -> Option<ExitStatus> {
         self.child.try_wait().ok().flatten()
+    }
+
+    /// Waits for a child that is exiting by itself, at most `limit`.
+    pub fn wait_exit(&mut self, limit: Duration) {
+        let deadline = Instant::now() + limit;
+        while self.try_exit().is_none() && Instant::now() < deadline {
+            thread::sleep(Duration::from_millis(20));
+        }
     }
 
     /// SIGTERM to the child's group, SIGKILL after `grace`, then releases the
@@ -242,7 +255,9 @@ impl Supervised {
 fn spawn_watchdog(pgid: i32, expect: &str, grace: Duration) -> io::Result<(Child, ChildStdin)> {
     let exe = std::env::current_exe()?;
     let _starting = sys::DESCRIPTORS.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+    // With none of the edge's environment: it lives as long as the server and reads none of it.
     let mut watchdog = Command::new(exe)
+        .env_clear()
         .args([
             "watchdog",
             "--pgid",
@@ -263,8 +278,11 @@ fn spawn_watchdog(pgid: i32, expect: &str, grace: Duration) -> io::Result<(Child
 
 /// The leader's command line, as `ps` prints it.
 fn command_line(pid: i32) -> Option<String> {
-    // -ww: the whole command line, however long.
-    let output = Command::new("/bin/ps").args(["-ww", "-o", "command=", "-p", &pid.to_string()]).output().ok()?;
+    // -ww: the whole command line, however long. In UTF-8, or `ps` spells a path's é in escapes.
+    let locale = if cfg!(target_os = "macos") { "en_US.UTF-8" } else { "C.UTF-8" };
+    let mut ps = Command::new("/bin/ps");
+    ps.env_clear().env("LC_ALL", locale);
+    let output = ps.args(["-ww", "-o", "command=", "-p", &pid.to_string()]).output().ok()?;
     output.status.success().then(|| String::from_utf8_lossy(&output.stdout).trim().to_string())
 }
 
@@ -288,14 +306,13 @@ pub fn watchdog_main(pgid: i32, expect: &str, grace: Duration) -> i32 {
     let leader_matches = command_line(pgid).is_some_and(|line| line.contains(expect));
     if !leader_matches && sys::pid_alive(pgid) {
         // The group id now belongs to something else: touch nothing.
-        eprintln!(
-            "{}",
-            serde_json::json!({ "event": "watchdog-skipped", "reason": "group leader is not the child" })
-        );
+        let logged = crate::util::log_event(&serde_json::json!({ "event": "watchdog-skipped", "reason": "group leader is not the child" }));
+        let _ = logged.recv_timeout(Duration::from_secs(1));
         return 0;
     }
-    eprintln!("{}", serde_json::json!({ "event": "watchdog-stopping-child", "pgid": pgid }));
+    // The signal first: nothing about the log may delay it.
     let _ = sys::kill_group(pgid, sys::SIGTERM);
+    let logged = crate::util::log_event(&serde_json::json!({ "event": "watchdog-stopping-child", "pgid": pgid }));
     let deadline = Instant::now() + grace;
     while sys::group_alive(pgid) && Instant::now() < deadline {
         thread::sleep(Duration::from_millis(50));
@@ -303,5 +320,6 @@ pub fn watchdog_main(pgid: i32, expect: &str, grace: Duration) -> i32 {
     if sys::group_alive(pgid) {
         let _ = sys::kill_group(pgid, sys::SIGKILL);
     }
+    let _ = logged.recv_timeout(Duration::from_secs(1));
     0
 }

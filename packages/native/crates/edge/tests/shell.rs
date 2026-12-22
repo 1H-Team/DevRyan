@@ -116,7 +116,7 @@ fn the_table_is_design_35s() {
     assert_eq!(rows(Kind::Stream, Origin::Edge), ["browserLease.observe"]);
     assert_eq!(rows(Kind::Notify, Origin::Edge), ["desktop.notification", "openCode.startupStatus"]);
     assert_eq!(rows(Kind::Push, Origin::Edge), ["diagnostics"]);
-    assert_eq!(rows(Kind::Call, Origin::Shell).len(), 7);
+    assert_eq!(rows(Kind::Call, Origin::Shell).len(), 8);
     assert_eq!(rows(Kind::Notify, Origin::Shell), ["browserLease.closed"]);
     assert_eq!(rows(Kind::Push, Origin::Shell), ["window.focused"]);
     assert_eq!(shell::PUSH_INTERVAL, Duration::from_secs(1));

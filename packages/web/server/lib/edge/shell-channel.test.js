@@ -8,7 +8,7 @@ import fs from 'node:fs';
 import net from 'node:net';
 import { Readable } from 'node:stream';
 import { afterEach, describe, expect, it } from 'vitest';
-import { SHELL_ROWS, listenShellChannel, shellProof } from './shell-channel.js';
+import { MAX_LINE, SHELL_ROWS, listenShellChannel, shellProof, writeLine } from './shell-channel.js';
 import { createEdgeDirectory, removeEdgeDirectory } from './held.js';
 
 const KEY = Buffer.alloc(32, 0x42);
@@ -80,7 +80,28 @@ const edgeHandshake = async (channel, key = KEY) => {
   return edge;
 };
 
+const HUGE = 'x'.repeat(MAX_LINE);
+
 const settled = (promise) => promise.then((value) => ({ value }), (error) => ({ error }));
+
+describe('a line of the channel', () => {
+  const written = (value) => {
+    const lines = [];
+    const sent = writeLine({ destroyed: false, writable: true, write: (line) => { lines.push(line); } }, value);
+    return { sent, lines };
+  };
+  it('is well-formed text, whatever the strings hold: serde_json refuses half a surrogate pair', () => {
+    const half = '\u{1F600}'.slice(0, 1);
+    const other = '\u{1F600}'.slice(1);
+    const { lines: [line] } = written({ method: 'm', params: { text: `cut ${half}`, [other]: [`${half}${half}\u{1F600}`], kept: '\\ud83d \\\\ud83d \u0007 \u{1F600}' } });
+    expect(JSON.parse(line)).toEqual({ method: 'm', params: { text: 'cut \uFFFD', '\uFFFD': ['\uFFFD\uFFFD\u{1F600}'], kept: '\\ud83d \\\\ud83d \u0007 \u{1F600}' } });
+  });
+  it('is refused before it is written when it is longer than the other end reads', () => {
+    expect(() => written({ text: 'x'.repeat(MAX_LINE) })).toThrow(expect.objectContaining({ code: 'shell_message_too_large' }));
+    expect(() => written({ text: '\u{1F600}'.repeat(MAX_LINE / 4) })).toThrow(expect.objectContaining({ code: 'shell_message_too_large' }));
+    expect(written({ text: 'x'.repeat(MAX_LINE / 2) }).sent).toBe(true);
+  });
+});
 
 describe('the shell channel', () => {
   it('pins the proof vector the Rust edge pins (the_proofs_match_the_shared_vector)', () => {
@@ -96,7 +117,7 @@ describe('the shell channel', () => {
     expect(rowsOf('stream', 'edge')).toEqual(['browserLease.observe']);
     expect(rowsOf('notify', 'edge')).toEqual(['desktop.notification', 'openCode.startupStatus']);
     expect(rowsOf('push', 'edge')).toEqual(['diagnostics']);
-    expect(rowsOf('call', 'shell')).toHaveLength(7);
+    expect(rowsOf('call', 'shell')).toHaveLength(8);
     expect(rowsOf('notify', 'shell')).toEqual(['browserLease.closed']);
     expect(rowsOf('push', 'shell')).toEqual(['window.focused']);
   });
@@ -301,5 +322,28 @@ describe('the shell channel', () => {
     await edge.recv();
     edge.socket.write('not json\n');
     expect((await answer).error.code).toBe('shell_protocol');
+  });
+
+  it('a message too large for the channel costs that message, not the channel', async () => {
+    const channel = await listen({ handlers: {
+      'app.metrics': async () => HUGE,
+      'browserLease.observe': async () => ({ contentType: 'x', body: Readable.from([Buffer.from('ok'), Buffer.alloc(MAX_LINE)]) }),
+    } });
+    const edge = await edgeHandshake(channel);
+    edge.send({ id: 1, method: 'app.metrics' });
+    expect(await edge.recv()).toMatchObject({ id: 1, error: { code: 'shell_message_too_large' } });
+    edge.send({ id: 2, method: 'browserLease.observe', stream: true, window: 8 });
+    expect(await edge.recv()).toMatchObject({ id: 2, result: { contentType: 'x' } });
+    expect(await edge.recv()).toMatchObject({ id: 2, item: {} });
+    expect(await edge.recv()).toMatchObject({ id: 2, error: { code: 'shell_message_too_large' } });
+    expect((await settled(channel.call('quitRisk.status', HUGE))).error.code).toBe('shell_message_too_large');
+    expect(channel.notify('browserLease.closed', HUGE)).toBe(false);
+    expect(channel.push('window.focused', HUGE)).toBe(false);
+    expect(channel.connected()).toBe(true);
+    // Nor does the value kept for the next edge stop that one.
+    edge.socket.destroy();
+    await expect.poll(() => channel.connected()).toBe(false);
+    await edgeHandshake(channel);
+    expect(channel.connected()).toBe(true);
   });
 });

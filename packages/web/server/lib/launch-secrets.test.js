@@ -80,6 +80,13 @@ describe('the secrets of a background server', () => {
     expect(seen).toMatchObject(SECRETS);
   });
 
+  it('are never waited for in a server the edge started, whatever the edge inherited', async () => {
+    const seen = await reported(await start({ PATH: process.env.PATH, [LAUNCH_SECRETS_VARIABLE]: 'ipc', DEVRYAN_EDGE_DIR: '/edge' }));
+
+    expect(seen.DEVRYAN_EDGE_DIR).toBe('/edge');
+    expect(seen[LAUNCH_SECRETS_VARIABLE]).toBeUndefined();
+  });
+
   it('stop the start when the launcher goes away or never answers', async () => {
     const env = { PATH: process.env.PATH, [LAUNCH_SECRETS_VARIABLE]: 'ipc' };
     const left = await start(env);

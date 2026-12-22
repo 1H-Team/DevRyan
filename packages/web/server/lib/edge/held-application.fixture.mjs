@@ -8,16 +8,15 @@
 // With `environments` nothing fails: it starts once, with made-up secrets in
 // the server's environment, and reports what every program it starts sees.
 import childProcess, { spawn, spawnSync } from 'node:child_process';
-import { createHash } from 'node:crypto';
 import fs from 'node:fs';
-import { registerHooks, syncBuiltinESMExports } from 'node:module';
+import { syncBuiltinESMExports } from 'node:module';
 import path from 'node:path';
 import { gunzipSync } from 'node:zlib';
+import { application, server, watchApplication, writeBundle } from './synthetic-application.fixture.mjs';
 
 const [root, failure] = process.argv.slice(2);
-const server = new URL('../../', import.meta.url);
 const state = { failing: true, scheduled: 0, edge: null, dir: null, closes: 0 };
-globalThis.__heldApplication = state;
+watchApplication(state);
 // Nothing here may leave this machine (application.js checks its Zen model in the background).
 // With `serve` a made-up Supabase (DEVRYAN_SUPABASE_URL) answers every query with no rows.
 globalThis.fetch = async (url) => {
@@ -25,85 +24,6 @@ globalThis.fetch = async (url) => {
   if (supabase && String(url).startsWith(`${supabase}/`)) return Response.json([]);
   throw new Error('offline');
 };
-
-const hash = (bytes) => createHash('sha256').update(bytes).digest('hex');
-const write = (file, bytes) => { fs.mkdirSync(path.dirname(file), { recursive: true, mode: 0o700 }); fs.writeFileSync(file, bytes, { mode: 0o600 }); };
-
-function writeBundle() {
-  const controlRoot = path.join(root, 'control');
-  const at = (...parts) => path.join(controlRoot, 'bundles', 'selected', ...parts);
-  const project = path.join(root, 'project');
-  fs.mkdirSync(project, { recursive: true });
-  const launch = {
-    opencodeDatabasePath: at('opencode', 'opencode.db'), webDataDirectory: at('web-data'), webConfigDirectory: at('config', 'devryan'),
-    opencodeConfigDirectory: at('config', 'opencode'), reviewedNativeConfigPath: at('config', 'reviewed-native.json'),
-    reviewedPluginManifestPath: at('config', 'reviewed-plugins.json'), controllerBinary: path.join(root, 'controller'),
-    writerBinary: path.join(root, 'writer'), artifactManifestPath: path.join(root, 'native-bundle.json'), artifactManifestSha256: 'a'.repeat(64),
-    global: Object.fromEntries(['home', 'data', 'state', 'cache', 'bin', 'log', 'repos', 'tmp'].map((name) => [name, at('global', name)])),
-  };
-  launch.global.config = launch.opencodeConfigDirectory;
-  for (const dir of [launch.webDataDirectory, launch.webConfigDirectory, ...Object.values(launch.global)]) fs.mkdirSync(dir, { recursive: true, mode: 0o700 });
-  write(launch.opencodeDatabasePath, '');
-  for (const file of [launch.reviewedNativeConfigPath, launch.reviewedPluginManifestPath, at('sources', 'migration.json')]) write(file, '{}');
-  const descriptor = JSON.stringify({ schema: 1, bundleID: 'selected', generation: 2, createdAt: 1, launch,
-    projectMap: [{ sourceDirectory: project, targetDirectory: project, mode: 'identity' }],
-    checkpoint: { checkpointID: 'checkpoint', ownerID: 'owner', generation: 2, settledAt: 1, databasePath: launch.opencodeDatabasePath,
-      webDataDirectory: launch.webDataDirectory, webConfigDirectory: launch.webConfigDirectory, opencodeConfigDirectory: launch.opencodeConfigDirectory },
-    preparedManifestPath: at('prepared.json'), migrationReceiptPath: at('sources', 'migration.json') });
-  write(at('descriptor.json'), descriptor);
-  const prepared = JSON.stringify({ schema: 1, bundleID: 'selected', checkpointID: 'checkpoint', descriptorSha256: hash(descriptor) });
-  write(at('prepared.json'), prepared);
-  write(path.join(controlRoot, 'selection.json'), JSON.stringify({ schema: 1, revision: 1, selectedBundleID: 'selected', previousBundleID: null,
-    transition: 'activate', reconciliationRequired: false, preparedManifestSha256: hash(prepared) }));
-  state.loadBundle = async ({ binding, launcher, verify }) => ({
-    descriptor: binding.descriptor, controlRoot, verify, launcher, configuration: {}, catalogRequirements: {}, reviewedPlugins: [],
-    artifacts: { launcher, controller: launch.controllerBinary, writer: launch.writerBinary,
-      manifest: { opencodeVersion: (await import(new URL('lib/opencode/readiness-probe.js', server))).resolveExpectedOpenCodeVersion(2), buildId: 'fixture', inputs: { nativeRegistrations: [], reviewedPlugins: [] } } },
-    locations: [{ directory: project, readRoots: [project] }], prepareLocations: async () => [{ directory: project }], refreshLocations: async () => {},
-  });
-  return { controlRoot, data: launch.webDataDirectory };
-}
-
-// What the application imports that needs a signed native build, or is watched here.
-const application = new URL('application.js', server).href;
-const wrapped = new Map([
-  [new URL('lib/opencode/runtime-host/native-runtime-owner.js', server).href, (real) => `
-    import * as real from ${real};
-    export * from ${real};
-    const state = globalThis.__heldApplication;
-    export const createRuntimeBundleVerifier = () => async () => ({});
-    export const loadNativeRuntimeBundle = (options) => state.loadBundle(options);
-    export const createNativeRuntimeOwner = (options) => {
-      const owner = real.createNativeRuntimeOwner(options);
-      return Object.create(owner, { start: { value: (...args) => { state.onNativeStart?.(); return owner.start(...args); } }, close: { value: async () => {
-        state.closes += 1;
-        if (state.refuseClose) { state.refuseClose = false; throw Object.assign(new Error('refused'), { code: 'bundle_execution_unsettled' }); }
-        await owner.close();
-      } } });
-    };`],
-  [import.meta.resolve('@devryan/harness-runtime'), (real) => `
-    import * as real from ${real};
-    export * from ${real};
-    export const createSessionChangeHost = (...args) => (globalThis.__heldApplication.changes = real.createSessionChangeHost(...args));`],
-  [new URL('lib/scheduled-tasks/runtime.js', server).href, (real) => `
-    import * as real from ${real};
-    export * from ${real};
-    const state = globalThis.__heldApplication;
-    export const createScheduledTasksRuntime = (options) => {
-      const runtime = real.createScheduledTasksRuntime(options);
-      return { ...runtime, start: async () => { state.scheduled += 1; await state.onScheduled?.(); return runtime.start(); } };
-    };`],
-]);
-registerHooks({
-  resolve(specifier, context, next) {
-    const resolved = next(specifier, context);
-    return context.parentURL === application && wrapped.has(resolved.url) ? { ...resolved, url: `${resolved.url}?watched` } : resolved;
-  },
-  load(url, context, next) {
-    const real = url.endsWith('?watched') ? url.slice(0, -'?watched'.length) : null;
-    return real && wrapped.has(real) ? { format: 'module', shortCircuit: true, source: wrapped.get(real)(JSON.stringify(real)) } : next(url, context);
-  },
-});
 
 // Every program this process starts, with the names of its environment: asynchronous starts all pass
 // ChildProcess.prototype.spawn, whatever function was called.
@@ -127,7 +47,7 @@ if (failure === 'environments') {
   syncBuiltinESMExports();
 }
 
-const bundle = writeBundle();
+const bundle = writeBundle(root, state);
 process.env.DEVRYAN_RUNTIME_BUNDLE_ROOT = bundle.controlRoot;
 const { initializeRuntimeBundleBinding } = await import(new URL('lib/opencode/runtime-host/runtime-bundle-binding.js', server));
 initializeRuntimeBundleBinding();

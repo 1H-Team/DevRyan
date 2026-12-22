@@ -21,6 +21,10 @@
 //! server stops when its edge exits, `lib/edge/held.js`; under `--spawn` the
 //! watchdog stops the server), so the state never outlives an edge restart.
 //!
+//! `awaitOpen` belongs to the start, not to the gate: it is answered once the
+//! edge forwards connections, so a server under `--spawn` that wrote its ready
+//! line announces nothing before a client would be served.
+//!
 //! The protocol: the edge greets each connection with `{"nonce":"<hex>"}`.
 //! Each request is one JSON line `{"id":N,"op":OP,"idle":BOOL?,"mac":HEX}`
 //! with ids increasing on the connection and
@@ -35,7 +39,7 @@ use std::io::{BufRead, BufReader, Read, Write};
 use std::os::unix::net::{UnixListener, UnixStream};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::{Arc, Mutex, MutexGuard};
+use std::sync::{Arc, Condvar, Mutex, MutexGuard};
 use std::thread;
 use std::time::Duration;
 
@@ -50,6 +54,9 @@ const DOMAIN: &str = "devryan-edge-gate\n";
 const MAX_LINE: usize = 4096;
 pub const UNSETTLED: &str = "bundle_host_requests_unsettled";
 pub const REFUSED: &str = "edge_gate_refused";
+/// `awaitOpen`'s refusal, and how long it waits (the held start's code and limit, lib/edge/held.js).
+pub const OPEN_TIMEOUT: &str = "edge_open_timeout";
+const OPEN_WAIT: Duration = Duration::from_secs(10);
 
 /// Express's answers, as `res.status(503).json(...)` writes them (Express
 /// 5.2.1 under the server's Node): the body and its weak ETag (the length in
@@ -82,6 +89,9 @@ pub enum Admit {
 #[derive(Default, Debug)]
 pub struct Gate {
     state: Mutex<State>,
+    /// Whether the edge forwards connections (`Proxy::open`), and who waits for it.
+    opened: Mutex<bool>,
+    opening: Condvar,
 }
 
 /// One counted write. `finish` when its response was written whole; dropped
@@ -144,6 +154,21 @@ impl Gate {
 
     fn lock(&self) -> MutexGuard<'_, State> {
         self.state.lock().unwrap_or_else(std::sync::PoisonError::into_inner)
+    }
+
+    /// The edge forwards connections from now on.
+    pub fn mark_open(&self) {
+        *self.opened.lock().unwrap_or_else(std::sync::PoisonError::into_inner) = true;
+        self.opening.notify_all();
+    }
+
+    fn await_open(&self, limit: Duration) -> Result<Value, &'static str> {
+        let opened = self.opened.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+        let (opened, _) = self
+            .opening
+            .wait_timeout_while(opened, limit, |opened| !*opened)
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        if *opened { Ok(Value::Null) } else { Err(OPEN_TIMEOUT) }
     }
 
     /// The middleware's decision for a request with this method and target.
@@ -327,6 +352,7 @@ fn serve(stream: UnixStream, gate: &Gate, key: &[u8]) {
                 Ok(Value::Bool(gate.end_idle_check(idle)))
             }
             ("state", None) => Ok(gate.snapshot()),
+            ("awaitOpen", None) => gate.await_open(OPEN_WAIT),
             _ => Err(REFUSED),
         };
         let refused = answer.as_ref().err() == Some(&REFUSED);
@@ -389,6 +415,19 @@ mod tests {
         assert_eq!(gate.snapshot()["uncertainWrite"], true);
         assert!(!gate.begin_idle_check());
         assert_eq!(gate.close(), Err(UNSETTLED));
+    }
+
+    #[test]
+    fn await_open_answers_once_the_edge_is_open() {
+        let gate = Gate::new();
+        assert_eq!(gate.await_open(Duration::from_millis(20)), Err(OPEN_TIMEOUT));
+        let waiting = {
+            let gate = Arc::clone(&gate);
+            thread::spawn(move || gate.await_open(Duration::from_secs(20)))
+        };
+        gate.mark_open();
+        assert_eq!(waiting.join().unwrap(), Ok(Value::Null));
+        assert_eq!(gate.await_open(Duration::ZERO), Ok(Value::Null));
     }
 
     #[test]
