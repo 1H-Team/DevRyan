@@ -206,6 +206,62 @@ describe('private receipt-backed native primary continuation', () => {
       todoContinuationCount: 1, attemptCount: before.attemptCount, cancellationGeneration: before.cancellationGeneration, tools: before.tools });
   });
 
+  describe.each(['empty-response', 'output-limit'])("core's own continuation of a reply, %s", kind => {
+    const text = 'Continue the reply.', empty = kind === 'empty-response';
+    const repeat = id => ({ info: { id, sessionID: identity.sessionID, role: 'user' }, parts: [{ type: 'text', synthetic: true, text }] });
+    const step = (userMessageID, assistantMessageID, continuationID = userMessageID) => ({ ...nativeShellStep, userMessageID, assistantMessageID,
+      continuation: { kind, userMessageID: continuationID } });
+    const answer = (parentID, id) => { const value = nativeAssistant(); Object.assign(value.info, { id, parentID });
+      value.turnOwnership = { ...value.turnOwnership, userMessageID: parentID }; return value; };
+    const settleEmpty = message => { delete message.info.error; message.info.finish = empty ? 'stop' : 'length'; message.info.time.completed = 10_001; message.parts = [empty ? { type: 'reasoning', text: 'thought only' } : { type: 'text', text: 'cut off' }]; };
+    const emptied = async () => { const f = await fixture(); settleEmpty(f.state.messages.at(-1)); f.state.status = 'busy';
+      await f.controller.plugin({ action: 'step', ...identity }); return f; };
+    const refused = (f, input) => expect(f.controller.adoptOwnedNativeContinuation(input)).rejects.toMatchObject({ code: 'native_continuation_fenced' });
+
+    test('continues the same turn twice, and never a third time', async () => {
+      const f = await emptied(), before = await f.controller.readRecord(identity.sessionID);
+      for (const [user, assistant] of [['msg_repeat1', 'msg_answer1'], ['msg_repeat2', 'msg_answer2']]) {
+        f.state.messages.push(repeat(user), answer(user, assistant));
+        expect(await f.controller.adoptOwnedNativeContinuation(step(user, assistant))).toMatchObject({ anchorID: 'msg_user', activeUserID: user,
+          state: 'observing', attemptCount: before.attemptCount, cancellationGeneration: before.cancellationGeneration,
+          // A kind that every released DevRyan can load.
+          ownedNativeContinuation: { kind: 'native-stream', userMessageID: user, assistantMessageID: assistant } });
+        await f.controller.plugin({ action: 'step', ...step(user, assistant) });
+        await refused(f, step(user, assistant)); // Once per step.
+        settleEmpty(f.state.messages.at(-1));
+      }
+      f.state.messages.push(repeat('msg_repeat3'), answer('msg_repeat3', 'msg_answer3'));
+      await refused(f, step('msg_repeat3', 'msg_answer3'));
+      expect(f.sent).toEqual([]);
+    });
+
+    test('a compaction between the empty reply and the repeated step keeps the turn', async () => {
+      const f = await emptied();
+      f.state.messages.push(repeat('msg_repeat1'), { info: { id: 'msg_compact', role: 'user' }, parts: [{ type: 'compaction', auto: true }] }, answer('msg_compact', 'msg_answer1'));
+      expect(await f.controller.adoptOwnedNativeContinuation(step('msg_compact', 'msg_answer1', 'msg_repeat1'))).toMatchObject({ activeUserID: 'msg_compact' });
+    });
+
+    test.each([
+      ['the same text that the runner did not publish', f => { f.input = { ...f.input, continuation: undefined }; }],
+      ['another message than the one the runner published', f => { f.input.continuation.userMessageID = 'msg_other'; }],
+      ['a human message under that id', f => { delete f.state.messages.at(-2).parts[0].synthetic; }],
+      ...(empty ? [['a reply that had visible text', f => { f.empty.parts.push({ type: 'text', text: 'visible' }); }],
+        ['a reply that called a tool', f => { f.empty.parts.push({ type: 'tool', state: { status: 'completed' } }); }]] : []),
+      ['an unknown kind', f => { f.input.continuation.kind = 'constructor'; }],
+      ['a reply before the current step', f => { f.empty.info.id = 'msg_earlier'; }],
+      ['a reply that failed', f => { f.empty.info.error = { name: 'UnknownError' }; }],
+      ['a reply that has not settled', f => { delete f.empty.info.time.completed; }],
+      ['a reply that ended for the other reason', f => { f.empty.info.finish = empty ? 'length' : 'stop'; }],
+      ['a newer prompt behind the repeat', f => { f.state.messages.splice(-1, 0, { info: { id: 'msg_newer', role: 'user' }, parts: [{ type: 'text', text: 'new' }] }); }],
+      ['a stopped turn', f => f.controller.control(identity.sessionID, 'stop')],
+    ])('refuses %s', async (_name, change) => {
+      const f = await emptied(); f.empty = f.state.messages.at(-1); f.input = structuredClone(step('msg_repeat1', 'msg_answer1'));
+      f.state.messages.push(repeat('msg_repeat1'), answer('msg_repeat1', 'msg_answer1'));
+      await change(f); await refused(f, f.input);
+      expect((await f.controller.readRecord(identity.sessionID)).activeUserID).toBeUndefined();
+    });
+  });
+
   test('an unanswered trusted receipt verifier has a finite fail-closed bound', async () => {
     const f = await fixture({ verifyOwnedNativeContinuation: () => new Promise(() => {}) });
     delete f.state.messages.at(-1).info.error; await f.controller.plugin({ action: 'step', ...identity });

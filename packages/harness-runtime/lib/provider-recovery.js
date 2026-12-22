@@ -8,7 +8,7 @@ import path from 'node:path';
 import fs from 'node:fs/promises';
 import { createRecordStore } from './record-store.js';
 import { withCrossProcessFileLock } from './atomic-file.js';
-import { currentObjectiveUser, isManagedMaintenancePrompt, observesNativeContinuation } from './objective-identity.js';
+import { currentObjectiveUser, isManagedMaintenancePrompt, observesNativeContinuation, observesRunnerContinuation } from './objective-identity.js';
 import {
   classifyPrimaryTransportError, inspectRecoveryTurn, recoveryError,
   RECOVERY_READ_TOOLS, PROVIDER_PROGRESS_TIMEOUT_MS, validatePrimaryRecoveryRecord,validateNativeStreamReceiptRecord,
@@ -274,7 +274,7 @@ export function createPrimaryRecoveryController(options) {
       })]);
     } finally { clearTimeout(timer); }
   };
-  const verifyOwnedNativeContinuation = async (record, observation, targetUserID) => {
+  const verifyOwnedNativeContinuation = async (record, observation, targetUserID, continuation) => {
     // The trusted host proves the actual ledger/termination chain. Metadata
     // alone never supplies that authority, and partial history cannot do so.
     inspectRecoveryTurn(record, observation);
@@ -285,6 +285,7 @@ export function createPrimaryRecoveryController(options) {
     const source = currentObjectiveUser(record) === targetUserID && record.ownedNativeContinuation?.userMessageID === targetUserID
       ? { ...record, activeUserID: record.ownedNativeContinuation.sourceUserMessageID } : record;
     if (observesNativeContinuation(source, observation, targetUserID)) return { kind: 'native-compaction' };
+    if (observesRunnerContinuation(record, observation, targetUserID, continuation)) return { kind: 'native-runner' };
     if (typeof options.verifyOwnedNativeContinuation !== 'function') return null;
     let timer;
     try {
@@ -318,7 +319,7 @@ export function createPrimaryRecoveryController(options) {
         expired=true;expiredRecord=next;return {...next,state:'needs_attention',reason:'provider_stream_interrupted'};
       }
       const observation = await observeBounded(next,undefined,false,Boolean(next.nativeStream?.committed));
-      const proof = await verifyOwnedNativeContinuation(next, observation, input.userMessageID);
+      const proof = await verifyOwnedNativeContinuation(next, observation, input.userMessageID, input.continuation);
       const assistant = observation.messages.find(message => message.info?.id === input.assistantMessageID);
       if (!proof || (next.state === 'completed' && proof.kind !== 'native-shell')
         || !assistant || assistant.info.role !== 'assistant' || assistant.info.sessionID !== next.sessionID
@@ -333,7 +334,7 @@ export function createPrimaryRecoveryController(options) {
         return next;
       }
       if (assistant.info.time?.completed || next.guardedIDs.length >= 128) throw recoveryError('native_continuation_fenced');
-      if (proof.kind === 'native-shell'||proof.kind==='native-stream') {
+      if (proof.kind !== 'native-compaction') {
         const previous = observation.messages.find(message => message.info?.id === next.stepID);
         if (!previous || previous.info.role !== 'assistant' || previous.info.parentID !== currentObjectiveUser(next)
           || !previous.info.time?.completed || proof.kind==='native-stream'&&!previous.info.error
@@ -352,7 +353,9 @@ export function createPrimaryRecoveryController(options) {
           nativeStreamReceipts:[...next.nativeStreamReceipts??[],{...next.nativeStream.committed,
             assistantMessageID:input.assistantMessageID,ordinal:next.nativeStream.consumed}]}:{}),
         state: next.recoveryID ? 'recovering' : 'observing',
-        ownedNativeContinuation: { kind: proof.kind, sourceUserMessageID: currentObjectiveUser(next), userMessageID: input.userMessageID, assistantMessageID: input.assistantMessageID },
+        // An older DevRyan refuses to load a record with a kind it does not know, so core's own
+        // continuation is saved as the closest one it does.
+        ownedNativeContinuation: { kind: proof.kind === 'native-runner' ? 'native-stream' : proof.kind, sourceUserMessageID: currentObjectiveUser(next), userMessageID: input.userMessageID, assistantMessageID: input.assistantMessageID },
         guardedIDs: next.recoveryID || next.guardedIDs.length ? [...new Set([...next.guardedIDs, input.userMessageID])] : next.guardedIDs };
     },async()=>{if(expired&&(!current()||!await authorizeBounded(expiredRecord)||!current()))throw recoveryError('native_stream_continuation_fenced');});
     if(expired)throw recoveryError('provider_stream_interrupted');

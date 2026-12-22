@@ -906,7 +906,9 @@ export interface PrimaryRecoveryController {
     record: PrimaryRecoveryExecutionRecord; prompt: NativePrimaryContinuationPrompt; recheck:()=>Promise<void>}>;
   /** Trusted host-only adoption at canonical native Step.Started; absent from plugin/HTTP actions. */
   adoptOwnedNativeContinuation(input: { sessionID: string; userMessageID: string; assistantMessageID: string; instanceID: string;
-    execution: { providerID: string; modelID: string; agent: string; variant?: string | null };nativeAttempt?:NativeFallbackAttempt;nativePermitSha256?:string }): Promise<PrimaryRecoveryExecutionRecord>;
+    execution: { providerID: string; modelID: string; agent: string; variant?: string | null };nativeAttempt?:NativeFallbackAttempt;nativePermitSha256?:string;
+    /** The message core's runner itself published to continue a reply that had no visible output or hit the output limit. */
+    continuation?: { kind: 'empty-response' | 'output-limit'; userMessageID: string } }): Promise<PrimaryRecoveryExecutionRecord>;
   markPromptDispatchUncertain(input: { sessionID: string; messageID: string }): Promise<unknown>;
   observeProgress(input: { sessionID: string; messageID?: string; taskCreatedAt?: number; kind: ObjectiveProgressKind; identity: string }): Promise<unknown>;
   readRecord(sessionID: string): Promise<PrimaryRecoveryExecutionRecord | null>;

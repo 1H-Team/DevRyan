@@ -33,6 +33,13 @@ export interface NativeAttemptIdentity {
   readonly spanID: string;
 }
 
+/** The first of `names` among core's own spans around the current fiber; nothing outside core can open one there. */
+export const nativeSpanAmong=(names:readonly string[]):Effect.Effect<string|undefined>=>Effect.currentSpan.pipe(Effect.map(current=>{
+  let span:Tracer.AnySpan|undefined=current;
+  for(let depth=0;span?._tag==='Span'&&depth<128;depth++){if(names.includes(span.name))return span.name;span=Option.getOrUndefined(span.parent);}
+  return undefined;
+}),Effect.orElseSucceed(()=>undefined));
+
 /** Read the actual native attempt span; absence is explicit, never inferred from a session. */
 export const currentNativeAttemptIdentity: Effect.Effect<NativeAttemptIdentity | null> = Effect.currentSpan.pipe(
   Effect.map(current => {

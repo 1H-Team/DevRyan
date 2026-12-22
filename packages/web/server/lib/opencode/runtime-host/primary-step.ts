@@ -1,6 +1,7 @@
 import {QueuedInputWitnesses,type QueuedInputWitness} from './native-queued-input.js';
 import { Bus } from '@opencode/core/bus';
 import { SessionEvent } from '@opencode/schema/session-event';
+import { SessionMessage } from '@opencode/core/session/message';
 import type { LayerNode } from '@opencode/util/effect/layer-node';
 import { Effect, Exit, Layer, Schema, type Scope } from 'effect';
 import { OperationPermitRef, PublishingBus } from './native-admission-contract.js';
@@ -8,7 +9,7 @@ import { HostRefusal, refuseHost } from './host-refusal.js';
 import type { ExecutionRpc } from './worker-protocol.js';
 import {RecoveredCancellationWitnesses,type RecoveredCancellationWitness} from './native-input-cancellation-receipt.js';
 import {isNativeCursorIngress} from './native-cursor-ingress.js';
-import {currentNativeAttemptIdentity} from './native-observation.js';
+import {currentNativeAttemptIdentity,nativeSpanAmong} from './native-observation.js';
 
 /** Constructor callback disposition only; never execution or wire authority. */
 export interface PrimaryStepPublication { readonly primaryStep: 'interrupted-cleanup' }
@@ -31,6 +32,14 @@ export function primaryStepOverride(rpc: ExecutionRpc,
     if(assertHelperTitle)yield* inner.project(SessionEvent.Renamed,assertHelperTitle);
     if(dropCancellationReceipts)yield* inner.project(SessionEvent.Deleted,dropCancellationReceipts);
     if(commitCancellation)yield* inner.project(SessionEvent.InboxCancelled,commitCancellation);
+    // Core continues a reply without visible output, or one cut at the output limit, inside its own turn:
+    // a synthetic message, then another step under it. Only the runner's own span proves that message; its text could come from anywhere.
+    const continuations=new Map<string,{readonly kind:'empty-response'|'output-limit';readonly userMessageID:string}>();
+    const noteContinuation=(event:unknown)=>Effect.gen(function*(){
+      const span=yield* nativeSpanAmong(['SessionRunner.continueEmptyResponse','SessionRunner.continueOutputLimit']);if(!span)return;
+      const synthetic=Schema.decodeUnknownSync(Schema.toType(SessionEvent.Synthetic))(event);
+      continuations.set(synthetic.data.sessionID,{kind:span==='SessionRunner.continueOutputLimit'?'output-limit':'empty-response',userMessageID:SessionMessage.ID.fromEvent(synthetic.id)});
+    });
     const observe = (event: unknown) => Effect.gen(function* () {
       if(yield* isNativeCursorIngress())return;
       // Bus returns decoded values; optional fields may be present as undefined.
@@ -39,12 +48,14 @@ export function primaryStepOverride(rpc: ExecutionRpc,
       // interrupted stream. Preserve that cleanup event without admitting work.
       // Temporarily restoring interruptibility observes a delivered interruption
       // on this fiber; held permits and aborted provider signals are insufficient.
+      const continuation=continuations.get(step.data.sessionID);continuations.delete(step.data.sessionID);
       const interrupted = Effect.uninterruptible(Effect.exit(Effect.interruptible(Effect.void))).pipe(Effect.map(Exit.hasInterrupts));
       if (yield* interrupted) return interruptedCleanup;
       const permit = yield* OperationPermitRef;
       if (!permit) return yield* refuseHost(new HostRefusal('native_primary_permit_required', 403, 'primary.step', step.data.sessionID));
       const attempt=yield* currentNativeAttemptIdentity;
-      return yield* Effect.tryPromise({ try: signal => rpc('native.primary-step', { permit, event: step, attempt }, { signal }),
+      return yield* Effect.tryPromise({ try: signal => rpc('native.primary-step', { permit, event: step, attempt,
+        ...(continuation?{continuation}:{}) }, { signal }),
         catch: error => error }).pipe(Effect.catch(error => Effect.gen(function* () {
           // Stop can reach the native fiber while the handoff is awaiting its
           // reply. A normal rejected handoff still fails closed.
@@ -71,7 +82,7 @@ export function primaryStepOverride(rpc: ExecutionRpc,
         }));
     });
     const notify=(event:unknown,disposition?:PrimaryStepPublication)=>onPublished?onPublished(event,disposition).pipe(Effect.provideService(PublishingBus,decorated)):Effect.void;
-    const published=(event:unknown,isStep:boolean)=> (isStep?observe(event):Effect.succeed(undefined)).pipe(
+    const published=(event:unknown,type:string)=> (type===SessionEvent.Step.Started.type?observe(event):type===SessionEvent.Synthetic.type?noteContinuation(event).pipe(Effect.as(undefined)):Effect.succeed(undefined)).pipe(
       Effect.flatMap(disposition=>notify(event,disposition)));
     const prepare=(events:readonly {readonly type:string;readonly data:unknown}[])=>Effect.gen(function*(){
       const queued=prepareQueued?yield* prepareQueued(events):[];
@@ -80,7 +91,7 @@ export function primaryStepOverride(rpc: ExecutionRpc,
     });
     const decorated = Bus.Service.of({ ...inner,
       publish: (definition, data, options) => prepare([{type:definition.type,data}]).pipe(Effect.flatMap(witnesses=>inner.publish(definition,data,options).pipe(Effect.provideService(RecoveredCancellationWitnesses,witnesses.cancelled),Effect.provideService(QueuedInputWitnesses,witnesses.queued))),Effect.tap(event =>
-        published(event,definition.type === SessionEvent.Step.Started.type))),
+        published(event,definition.type))),
       publishAll: events => prepare(events.map(([definition,data])=>({type:definition.type,data}))).pipe(Effect.flatMap(witnesses=>inner.publishAll(events).pipe(Effect.provideService(RecoveredCancellationWitnesses,witnesses.cancelled),Effect.provideService(QueuedInputWitnesses,witnesses.queued))),Effect.tap(published =>
         Effect.forEach(published,event=>(typeof event==='object'&&event!==null&&'type' in event&&event.type===SessionEvent.Step.Started.type?observe(event):Effect.succeed(undefined)).pipe(
           Effect.flatMap(disposition=>notify(event,disposition))), { discard: true }))),

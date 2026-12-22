@@ -103,6 +103,8 @@ it('binds the primary step only after admission and exact native turn verificati
     { action: 'acknowledge', sessionID: 'ses_root', userMessageID: 'msg_user', assistantMessageID: 'msg_assistant' }]);
   const beforeMalformed=calls.length;
   await expect(owner({permit,event,attempt:{spanID:'missing-trace'}})).rejects.toMatchObject({code:'native_primary_step_invalid'});
+  for(const continuation of [null,{kind:'empty-response'},{kind:'other',userMessageID:'msg_one'},{kind:'output-limit',userMessageID:'msg_one',extra:true}])
+    await expect(owner({permit,event,attempt,continuation})).rejects.toMatchObject({code:'native_primary_step_invalid'});
   expect(calls).toHaveLength(beforeMalformed);
   userID = 'msg_foreign';
   await expect(owner({ permit, event })).rejects.toMatchObject({ code: 'native_primary_step_invalid', status: 403, statusCode: 403 });

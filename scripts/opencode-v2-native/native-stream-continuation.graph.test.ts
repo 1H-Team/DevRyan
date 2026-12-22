@@ -15,8 +15,12 @@ const reviewedBuildPlugins=()=>reviewedBuildPluginsPromise??=Promise.all([create
 // program is proven on the success path and the tool-denial path.
 const cases:Array<{scenario:string;slim:boolean;compiled:boolean;setter?:string}>=[...['continue','exhausted','plain-retry','stop-publication','stop-retry-wait','stop-retry-wait-no-abort','missing-attempt'].map(scenario=>({scenario,slim:false,compiled:false})),{scenario:'continue',slim:true,compiled:false},{scenario:'exhausted',slim:true,compiled:false},{scenario:'continue',slim:false,compiled:true},{scenario:'silence',slim:false,compiled:false},{scenario:'denied-tool',slim:false,compiled:false},{scenario:'denied-tool',slim:false,compiled:true},...['text-start','reasoning-start','tool-input-start','tool-input-error','tool-call'].map(setter=>({scenario:'setter-'+setter,slim:false,compiled:process.env.DEVRYAN_NATIVE_STREAM_COMPILED_SETTERS==='1',setter})),// 2.2.6 has no provider-error stream event: a provider failure ends the stream,
 // so a content filter is the one late failure that can precede more output.
-{scenario:'late-content-filter',slim:false,compiled:false}];
-type FixtureConfig={scenario:string;slim:boolean;setter?:string};
+{scenario:'late-content-filter',slim:false,compiled:false},
+// A reply that stops without text: 2.6.6 repeats the request twice inside the same turn, then fails it.
+// The same for one cut at the output limit, in every version.
+...['empty-then-text','empty-exhausted','empty-stop','length-then-text','length-exhausted','length-stop'].map(scenario=>({scenario,slim:false,compiled:false}))];
+const continuedRequests:Record<string,number>={'empty-then-text':2,'empty-exhausted':3,'empty-stop':1,'length-then-text':2,'length-exhausted':3,'length-stop':1};
+type FixtureConfig={scenario:string;slim:boolean;setter?:string;requests?:number};
 // The generated program reads its scenario from DEVRYAN_STREAM_FIXTURE at runtime, so every
 // scenario shares one bundle (and one compiled executable) instead of building 28 variants.
 let buildRootPromise:Promise<string>|undefined,bundlePromise:Promise<string>|undefined,executablePromise:Promise<string>|undefined,buildRoot:string|undefined;
@@ -86,7 +90,9 @@ const gates = createAdmissionGates({...(FIXTURE.slim?{sessionHooks:(inner,locati
 const observation=createNativeObservation({controllerInstanceID:controller.instanceID,configurationDigest:snapshot.digest,rpc,streamContinuation:true,decorateLlmClient:webfetchScope.captureLlmClient,
    ...(FIXTURE.scenario==='silence'?{decorateModelRequests:inner=>Effect.succeed({...inner,primary:input=>inner.primary(input).pipe(Effect.map(prepared=>({...prepared,request:{...prepared.request,http:{...prepared.request.http,timeout:{...timeoutConfig(prepared.request.http?.timeout),chunk:250}}}})))})}:{})});
 const gates = createAdmissionGates({executionActivity:inner=>{nativeExecution=inner;return inner;},captureSessionStore:inner=>{nativeStore=inner;return Effect.succeed(inner);},`);
-  replace('...factory.overrides,...compatibility.overrides,',`...factory.overrides,...compatibility.overrides,...webfetchScope.overrides,...observation.overrides,primaryStepOverride(rpc,undefined,(event,disposition)=>Effect.sync(()=>{published.push(event);if(FIXTURE.scenario.startsWith('stop-retry-wait')&&event.type==='session.retry.scheduled'&&!stopInWait)stopInWait=primaryRuntime.control(event.data.sessionID,'stop').then(()=>FIXTURE.scenario==='stop-retry-wait'?callerContext.run(caller,()=>client.sessions.abort(event.data.sessionID,{directory:directories[0]})):undefined).then(()=>true,error=>error);}).pipe(Effect.andThen(observation.observePublished(event,disposition))),undefined,undefined,undefined,undefined,events=>gates.controls.prepareQueuedPublication(events),event=>gates.controls.assertQueuedPublication(event),sessionID=>gates.controls.interruptStoppedHandoff(sessionID)),`);
+  replace('...factory.overrides,...compatibility.overrides,',`...factory.overrides,...compatibility.overrides,...webfetchScope.overrides,...observation.overrides,primaryStepOverride(rpc,undefined,(event,disposition)=>Effect.sync(()=>{published.push(event);if(FIXTURE.scenario.startsWith('stop-retry-wait')&&event.type==='session.retry.scheduled'&&!stopInWait)stopInWait=primaryRuntime.control(event.data.sessionID,'stop').then(()=>FIXTURE.scenario==='stop-retry-wait'?callerContext.run(caller,()=>client.sessions.abort(event.data.sessionID,{directory:directories[0]})):undefined).then(()=>true,error=>error);
+   if(/^(empty|length)-stop$/.test(FIXTURE.scenario)&&event.type==='session.synthetic'&&!stopInWait)stopInWait=primaryRuntime.control(event.data.sessionID,'stop').then(()=>callerContext.run(caller,()=>client.sessions.abort(event.data.sessionID,{directory:directories[0]}))).then(()=>true,error=>error);
+  }).pipe(Effect.andThen(Effect.promise(()=>/^(empty|length)-stop$/.test(FIXTURE.scenario)&&stopInWait?stopInWait:Promise.resolve())),Effect.andThen(observation.observePublished(event,disposition))),undefined,undefined,undefined,undefined,events=>gates.controls.prepareQueuedPublication(events),event=>gates.controls.assertQueuedPublication(event),sessionID=>gates.controls.interruptStoppedHandoff(sessionID)),`);
   replace("      if(kind==='title'){initialPairReleased=true;releaseInitialPair();}",`      if(kind==='title'){initialPairReleased=true;releaseInitialPair();}
       if(kind==='primary')primaryRequests++;
       if(kind==='primary'&&FIXTURE.scenario==='denied-tool'&&primaryRequests===1){
@@ -100,6 +106,9 @@ const gates = createAdmissionGates({executionActivity:inner=>{nativeExecution=in
 
       if(kind==='primary'&&FIXTURE.scenario==='plain-retry'&&primaryRequests===1){response.writeHead(503,{'content-type':'application/json'});response.end(JSON.stringify({error:{message:'Fixture unavailable',type:'server_error'}}));return;}`);
   replace("      response.end(events.map(value => `data: ${JSON.stringify(value)}\\n\\n`).join('')); return;",`      if(kind==='primary'&&FIXTURE.scenario==='silence'&&primaryRequests===1){response.write(events.slice(0,3).map(value=>'data: '+JSON.stringify(value)+'\\n\\n').join(''));return;}
+      if(kind==='primary'&&/^(empty|length)-/.test(FIXTURE.scenario)&&(!FIXTURE.scenario.endsWith('-then-text')||primaryRequests===1)){
+       if(FIXTURE.scenario.startsWith('length-')){response.end([...events.slice(0,-1),{type:'response.incomplete',response:{...result,status:'incomplete',incomplete_details:{reason:'max_output_tokens'}}}].map(value=>'data: '+JSON.stringify(value)+'\\n\\n').join(''));return;}
+       response.end([events[0],{type:'response.completed',response:{...result,output:[]}}].map(value=>'data: '+JSON.stringify(value)+'\\n\\n').join(''));return;}
       if(kind==='primary'&&(FIXTURE.scenario.startsWith('late-')||Boolean(FIXTURE.setter)||FIXTURE.scenario==='missing-attempt'||FIXTURE.scenario==='exhausted'||FIXTURE.scenario==='stop-publication'||FIXTURE.scenario.startsWith('stop-retry-wait')||FIXTURE.scenario==='continue'&&primaryRequests===1||FIXTURE.scenario==='denied-tool'&&primaryRequests===2)){
        response.end(events.slice(0,3).map(value=>'data: '+JSON.stringify(value)+'\\n\\n').join(''));return;
       }
@@ -131,7 +140,7 @@ const gates = createAdmissionGates({executionActivity:inner=>{nativeExecution=in
    deniedOutcomes:(FIXTURE.scenario==='denied-tool'?await runtime.executionOutcomes({directory,sessionID:session.id,calls:[{messageID:published.find(row=>row.type==='session.step.started'&&row.data.sessionID===session.id).data.assistantMessageID,callID:'denied_call'}]}):[]),
    outputFlags,transitions:streamTransitions.map(row=>({action:row.action,answer:row.answer,consumed:row.record?.nativeStream?.consumed,pending:Boolean(row.record?.nativeStream?.pending),committed:Boolean(row.record?.nativeStream?.committed)})),bodyTimings}));
   assert.equal(done,true,'Actual pinned native runner did not settle');
-  assert.equal(primaryRequests,FIXTURE.scenario.startsWith('late-')?1:FIXTURE.setter?(['text-start','reasoning-start'].includes(FIXTURE.setter)?3:1):['exhausted','denied-tool'].includes(FIXTURE.scenario)?3:['stop-publication','stop-retry-wait','stop-retry-wait-no-abort'].includes(FIXTURE.scenario)?1:2);
+  assert.equal(primaryRequests,FIXTURE.requests?FIXTURE.requests:FIXTURE.scenario.startsWith('late-')?1:FIXTURE.setter?(['text-start','reasoning-start'].includes(FIXTURE.setter)?3:1):['exhausted','denied-tool'].includes(FIXTURE.scenario)?3:['stop-publication','stop-retry-wait','stop-retry-wait-no-abort'].includes(FIXTURE.scenario)?1:2);
   const synthetics=published.filter(row=>row.type==='session.synthetic'&&row.data.sessionID===session.id),steps=published.filter(row=>row.type==='session.step.started'&&row.data.sessionID===session.id);
   assert.equal(record.anchorID,steps.length?(await client.sessions.message(session.id,steps[0].data.assistantMessageID,{directory})).info.parentID:record.anchorID);
   if(['continue','silence'].includes(FIXTURE.scenario)){assert.equal(synthetics.length,1);assert.equal(steps.length,2);assert.equal(record.nativeStream.consumed,1);assert.equal(record.nativeStream.pending,undefined);assert.equal(record.nativeStream.committed,undefined);assert.equal(record.activeUserID,SessionMessage.ID.fromEvent(synthetics[0].id));}
@@ -147,6 +156,15 @@ const gates = createAdmissionGates({executionActivity:inner=>{nativeExecution=in
    assert.deepEqual(Object.keys(failed[0].failure).sort(),['code','elapsedMs','host','modelID','phase','port','providerID','providerRequestID','sinceLastByteMs']);
    assert.equal(failed[0].failure.phase,'stream');assert.equal(failed[0].failure.code,'Timeout');assert.equal(failed[0].failure.host,'chatgpt.com');assert.equal(failed[0].failure.port,443);
    assert.equal(failed[0].failure.providerID,'openai');assert.equal(failed[0].failure.modelID,'gpt-6.1-sol');assert.ok(failed[0].failure.sinceLastByteMs>=200);}
+  if(/^(empty|length)-/.test(FIXTURE.scenario)){
+   const failed=published.filter(row=>row.type==='session.execution.failed'&&row.data.sessionID===session.id).map(row=>row.data.error);
+   const history=(await client.sessions.messages(session.id,{limit:100},{directory})).records,replies=history.filter(row=>row.info.role==='assistant');
+   assert.equal(steps.length,FIXTURE.requests);assert.equal(published.filter(row=>row.type==='session.execution.started'&&row.data.sessionID===session.id).length,1,'One turn');
+   if(FIXTURE.scenario.endsWith('-then-text')){assert.deepEqual(failed,[]);assert.equal(synthetics.length,1);assert.equal(record.activeUserID,SessionMessage.ID.fromEvent(synthetics[0].id));
+    assert.ok(replies.at(-1).parts.some(part=>part.type==='text'&&part.text.trim()),'The answer to the repeated request is in the conversation');}
+   if(/^(empty|length)-exhausted$/.test(FIXTURE.scenario)){assert.equal(synthetics.length,2);assert.deepEqual(failed.map(error=>error.type),[FIXTURE.scenario==='empty-exhausted'?'empty-response':'output-limit']);}
+   if(/^(empty|length)-stop$/.test(FIXTURE.scenario)){assert.equal(await stopInWait,true);assert.deepEqual(failed,[]);assert.equal(record.state,'cancelled');}
+  }
   if(FIXTURE.scenario==='plain-retry')assert.equal(bodyTimings.some(row=>row.event==='failed'),false,'A provider status error is not a transport failure');
   if(FIXTURE.scenario==='exhausted'){assert.equal(synthetics.length,2);assert.equal(steps.length,3);assert.equal(record.nativeStream.consumed,2);assert.equal(record.reason,'provider_stream_interrupted');assert.equal(streamTransitions.filter(row=>row.action==='reserve'&&row.answer===false).length,1);}
   if(FIXTURE.scenario==='plain-retry'){assert.equal(synthetics.length,0);assert.equal(record.nativeStream,undefined);assert.equal(streamTransitions.some(row=>row.action==='reserve'),false);}
@@ -224,13 +242,13 @@ afterAll(async()=>{if(buildRootPromise)await buildRootPromise.catch(()=>undefine
 for(const {scenario,slim,compiled,setter} of cases.filter((_, index) => testCaseShard(index, process.env.DEVRYAN_STREAM_TEST_SHARD)))test('pinned 2.1.4 native stream graph '+scenario+' Slim='+slim+' compiled='+compiled,async()=>{
  const root=await fs.mkdtemp(path.join(repository,'.cache/v2-validation/native-stream-'));let child:ReturnType<typeof Bun.spawn>|undefined;
  try{
-  const fixture:FixtureConfig={scenario,slim,...(setter?{setter}:{})};
+  const fixture:FixtureConfig={scenario,slim,...(setter?{setter}:{}),...(continuedRequests[scenario]?{requests:continuedRequests[scenario]}:{})};
   const command=compiled?[await sharedExecutable()]:[process.execPath,await sharedBundle()];
   const home=path.join(root,'home'),tmp=path.join(home,'tmp');await fs.mkdir(tmp,{recursive:true});await fs.writeFile(path.join(tmp,'package.json'),'{"type":"commonjs"}\n');
   child=Bun.spawn(command,{cwd:repository,env:{PATH:'/usr/bin:/bin',HOME:home,TMPDIR:tmp,XDG_CONFIG_HOME:path.join(home,'config'),XDG_DATA_HOME:path.join(home,'data'),XDG_STATE_HOME:path.join(home,'state'),XDG_CACHE_HOME:path.join(home,'cache'),GIT_CEILING_DIRECTORIES:root,DEVRYAN_INTEGRATION_FIXTURE_ROOT:root,DEVRYAN_STREAM_FIXTURE:JSON.stringify(fixture)},stdout:'pipe',stderr:'pipe'});
   if(!child.stdout||typeof child.stdout==='number'||!child.stderr||typeof child.stderr==='number')throw Error('Owned pipes required');
   const [stdout,stderr,code]=await Promise.all([new Response(child.stdout).text(),new Response(child.stderr).text(),child.exited]);
   if(code!==0){const errors=await fs.readFile(path.join(root,'rpc-errors.jsonl'),'utf8').catch(()=>'');const proof=await fs.readFile(path.join(root,'stream-proof.json'),'utf8').catch(()=>'');throw Error(JSON.stringify({code,stderr,errors,proof,root}));}
-  expect(JSON.parse(stdout)).toMatchObject({scenario,primaryRequests:scenario.startsWith('late-')?1:setter?(['text-start','reasoning-start'].includes(setter)?3:1):['exhausted','denied-tool'].includes(scenario)?3:['stop-publication','stop-retry-wait','stop-retry-wait-no-abort'].includes(scenario)?1:2});
+  expect(JSON.parse(stdout)).toMatchObject({scenario,primaryRequests:continuedRequests[scenario]?continuedRequests[scenario]:scenario.startsWith('late-')?1:setter?(['text-start','reasoning-start'].includes(setter)?3:1):['exhausted','denied-tool'].includes(scenario)?3:['stop-publication','stop-retry-wait','stop-retry-wait-no-abort'].includes(scenario)?1:2});
  }finally{if(child&&child.exitCode===null){child.kill();await child.exited;}await fs.rm(root,{recursive:true,force:true});}
 },300_000);

@@ -682,6 +682,16 @@ and core asks again. A start that finds the bell taken or stopped is no failure 
 prompt. `scripts/opencode-v2-native/doorbell-admission.graph.test.ts` covers each path on core's
 own execution, inbox and database.
 
+## Core's own continuations of a turn
+
+After a reply that hit the output limit, or (2.6.6) one without visible output, core publishes a
+synthetic message and runs another step under it, twice in a row at most. `primary-step.ts` notes a
+synthetic message published inside the runner's own span (`SessionRunner.continueOutputLimit`,
+`SessionRunner.continueEmptyResponse`) and hands it to the primary step owner with the next step.
+`adoptOwnedNativeContinuation` adopts it into the running turn after checking the canonical history
+(`observesRunnerContinuation`). A synthetic message from anywhere else, a stopped turn, a held
+session, a newer prompt and a third continuation in a row stay refused.
+
 ## Archiving sessions with recovered input
 
 `native-admission-owner.js` permits archive/unarchive through the recovered-input

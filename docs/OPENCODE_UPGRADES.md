@@ -136,6 +136,10 @@ Replaying the three packaging failures with the pre-fix `build.files` on the cur
 
 - `SessionRunCoordinator` no longer settles an execution whose start failed. DevRyan publishes the
   `session.execution.failed` itself (`admitExecutionStart`).
+- An empty reply is continued by the runner. The step under it is admitted by the span that
+  published the message (`SessionRunner.continueEmptyResponse`, `continueOutputLimit`): a renamed
+  span refuses the step with `native_continuation_fenced`, which
+  `native-stream-continuation.graph.test.ts` (`empty-*`, `length-*`) shows.
 - Starts come from a durable doorbell (`session_v2.doorbell`, level 9). An admission rings it
   in its own transaction and then calls `SessionExecution.poke`; `wake` is ring and poke. A
   poke starts nothing unless the bell rings, a Stop silences it even on an idle session, and a

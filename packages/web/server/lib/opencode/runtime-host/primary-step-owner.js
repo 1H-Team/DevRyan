@@ -1,4 +1,4 @@
-import { currentObjectiveUser } from '@devryan/harness-runtime/lib/objective-identity.js';
+import { currentObjectiveUser, isRunnerContinuationKind } from '@devryan/harness-runtime/lib/objective-identity.js';
 import {createHash} from 'node:crypto';
 import {isDeepStrictEqual} from 'node:util';
 
@@ -15,7 +15,7 @@ export const nativeStepPermitSha256=permit=>{
 /** Completes the native durable event handoff before its tools can execute. */
 export function createNativePrimaryStepOwner({ admissionOwner, openCodeClient, primaryRuntime, instanceID, getInstanceID, allowStopHandoff=false, observeManagedStep }) {
   let handshake;
-  const track=async(step,recheck,expectedUserID,witness,allowStoppedHandoff=false)=>{
+  const track=async(step,recheck,expectedUserID,witness,allowStoppedHandoff=false,continuation=undefined)=>{
       const session = await openCodeClient.sessions.get(step.sessionID);
       if (!session || session.id !== step.sessionID || typeof session.directory !== 'string') throw fail();
       const directory = session.directory;
@@ -56,7 +56,7 @@ export function createNativePrimaryStepOwner({ admissionOwner, openCodeClient, p
         if (typeof primaryRuntime.adoptOwnedNativeContinuation !== 'function') throw fail();
         await recheck();
         primary = await primaryRuntime.adoptOwnedNativeContinuation({ instanceID, sessionID: session.id,
-          userMessageID: assistant.info.parentID, assistantMessageID: assistant.info.id, execution,...witness });
+          userMessageID: assistant.info.parentID, assistantMessageID: assistant.info.id, execution,...witness,...(continuation?{continuation}:{}) });
         if (currentObjectiveUser(primary) !== assistant.info.parentID) throw fail();
       }
       await recheck();
@@ -91,17 +91,19 @@ export function createNativePrimaryStepOwner({ admissionOwner, openCodeClient, p
       await acknowledge();
       return { tracked: true };
   };
-  const native=async ({ permit, event, attempt }) => {
+  const native=async ({ permit, event, attempt, continuation }) => {
     const step=event?.data;
     if(event?.type!=='session.step.started'||typeof step?.sessionID!=='string'||typeof step.assistantMessageID!=='string'
       ||typeof step.agent!=='string'||!Number.isSafeInteger(event.durable?.seq)||event.durable.seq<1||event.durable.aggregateID!==step.sessionID)throw fail();
     if(attempt!==undefined&&attempt!==null&&(typeof attempt.traceID!=='string'||!attempt.traceID||typeof attempt.spanID!=='string'||!attempt.spanID))throw fail();
+    if(continuation!==undefined&&(!isRunnerContinuationKind(continuation?.kind)||!/^msg_[a-zA-Z0-9]+$/.test(continuation.userMessageID??'')
+      ||Object.keys(continuation).length!==2))throw fail();
     const witness=attempt?{nativeAttempt:{traceID:attempt.traceID,spanID:attempt.spanID},nativePermitSha256:nativeStepPermitSha256(permit)}:undefined;
     const authorized=await admissionOwner.handleRpc('native.admission.authorize',{
       operation:'primary.step',sessionID:step.sessionID,input:event,existingPermit:permit,
     });
     const recheck=()=>admissionOwner.handleRpc('native.admission.recheck',{permit:authorized,request:{operation:'primary.step',sessionID:step.sessionID}});
-    try{return await track(step,recheck,undefined,witness,allowStopHandoff===true);}finally{
+    try{return await track(step,recheck,undefined,witness,allowStopHandoff===true,continuation);}finally{
       if (authorized.token !== permit?.token) await admissionOwner.handleRpc('native.admission.release', authorized);
     }
   };
