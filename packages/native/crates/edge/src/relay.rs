@@ -51,6 +51,8 @@ use crate::shell::{self, Channel, HANDSHAKE_LINE, HANDSHAKE_TIMEOUT, Kind, MAX_L
 pub const SOCKET_NAME: &str = "k.sock";
 /// The call whose granted answer means the server is about to exit on purpose.
 const STOP_ROW: &str = "server.stop";
+/// A link that lasted this long worked, also when nobody asked anything over it.
+const STEADY: Duration = Duration::from_secs(60);
 
 /// The most that may wait for a server that does not read; past it the link ends.
 const OUTBOX_LIMIT: usize = 64 * 1024 * 1024;
@@ -142,14 +144,16 @@ struct ShellCall {
 struct State {
     link: Option<Arc<Link>>,
     outbox: Outbox,
-    /// The server was connected, and is not any more: since when.
-    unlinked: Option<Instant>,
+    /// When the present link was made.
+    linked: Option<Instant>,
+    /// The server's link was lost, and no later one has proved itself: the first loss and the last.
+    lost: Option<(Instant, Instant)>,
     /// The server's calls and streams on the shell channel: by the edge's id.
     server_calls: HashMap<u64, ServerCall>,
     /// The shell's calls the server is answering, by the shell's id.
     shell_calls: HashMap<u64, ShellCall>,
-    /// The server was asked to stop and its link ended before it said whether it did.
-    stop_unanswered: bool,
+    /// The server was asked to stop and its link ended before it said whether it did: when.
+    stop_unanswered: Option<Instant>,
 }
 
 impl State {
@@ -205,10 +209,10 @@ impl Relay {
         self.stopped.load(Ordering::SeqCst)
     }
 
-    /// Whether the server was asked to stop and lost its link before it answered:
-    /// if it then exits with code 0, it did stop.
-    pub fn stop_unanswered(&self) -> bool {
-        self.lock().stop_unanswered
+    /// The server was asked to stop and lost its link before it answered, this long
+    /// ago: if it then exits with code 0 within the time a stop takes, it did stop.
+    pub fn stop_unanswered_for(&self) -> Option<Duration> {
+        self.lock().stop_unanswered.map(|since| since.elapsed())
     }
 
     /// From now on the shell's `server.stop` is refused with `shell_server_stopping`.
@@ -216,9 +220,12 @@ impl Relay {
         self.stopping.store(true, Ordering::SeqCst);
     }
 
-    /// How long the server has been without a link, once it had one.
+    /// How long the server has been without a link that works, once it had one: up to now,
+    /// or up to the last loss while a new link stands that has not proved itself.
     pub fn unlinked_for(&self) -> Option<Duration> {
-        self.lock().unlinked.map(|since| since.elapsed())
+        let state = self.lock();
+        let (first, last) = state.lost?;
+        Some(if state.link.is_some() { last - first } else { first.elapsed() })
     }
 
     /// Waits until everything a server that is gone had sent has been passed on, at most `limit`.
@@ -236,7 +243,7 @@ impl Relay {
         }
         let mut state = self.lock();
         if state.link.is_none() {
-            return Err(if state.unlinked.is_some() {
+            return Err(if state.lost.is_some() {
                 ShellError::new("shell_server_gone", "the server has no link to the edge now")
             } else {
                 ShellError::new("shell_server_not_connected", "the server is still starting")
@@ -348,9 +355,13 @@ impl Relay {
             state.link = None;
             // The next link's: nobody else tells the server what the app told it.
             state.outbox.retain(|waiting| waiting.carries == Carries::Notification);
-            state.unlinked = Some(Instant::now());
+            let now = Instant::now();
+            let steady = state.linked.is_some_and(|since| now - since > STEADY);
+            state.lost = Some((state.lost.filter(|_| !steady).map_or(now, |(first, _)| first), now));
             let shell_calls = std::mem::take(&mut state.shell_calls);
-            state.stop_unanswered |= shell_calls.values().any(|call| call.row == STOP_ROW);
+            if shell_calls.values().any(|call| call.row == STOP_ROW) {
+                state.stop_unanswered = Some(now);
+            }
             (std::mem::take(&mut state.server_calls), shell_calls)
         };
         if let Some(reason) = broken {
@@ -405,11 +416,12 @@ impl Relay {
                 // An answer to a call the shell cancelled is dropped.
                 let call = self.lock().shell_calls.remove(&id);
                 if let Some(call) = call {
+                    self.lock().lost = None;
                     if call.wanted {
                         let _ = channel.send(&message);
                     }
                     if call.row == STOP_ROW {
-                        self.lock().stop_unanswered = false;
+                        self.lock().stop_unanswered = None;
                         if message.get("result").is_some() {
                             self.stopped.store(true, Ordering::SeqCst);
                         }
@@ -512,7 +524,7 @@ pub fn listen(dir: &Path, key: Vec<u8>, relay: Arc<Relay>, channel: Arc<Channel>
                 channel.with_pushed(|pushed| {
                     let mut state = relay.lock();
                     state.link = Some(Arc::clone(&link));
-                    state.unlinked = None;
+                    state.linked = Some(Instant::now());
                     for (name, value) in pushed {
                         state.send(&json!({ "push": name, "value": value }));
                     }

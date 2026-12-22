@@ -41,6 +41,7 @@ fn text(error: impl std::fmt::Display) -> String {
 /// `openCode.restart` it loses its link and connects again, or not with `--no-relink`.
 /// With `--bad-line` a line that is no message breaks the link. `--flood` fills stderr.
 /// `--slow-stop` takes a while to stop; `--mute-stop` stops, but its answer is lost.
+/// `--lost-refusal` refuses to stop, but its answer is lost; later it exits with 0 all the same.
 /// On SIGTERM it dies as any program does; `--release-on-term` calls the shell
 /// first, as the real server releases its browser leases.
 fn child_server(args: &[String]) -> ! {
@@ -70,10 +71,18 @@ fn child_server(args: &[String]) -> ! {
     }
     let bad_line = flag("--bad-line");
     let (no_relink, relay_dir) = (flag("--no-relink"), dir.clone());
+    let lost_refusal = flag("--lost-refusal");
     let (slow_stop, mute_stop) = (flag("--slow-stop"), flag("--mute-stop"));
     std::thread::spawn(move || {
         loop {
             let Some(message) = link.try_recv(Duration::from_secs(600)) else { return };
+            if message["method"] == "server.stop" && lost_refusal {
+                link.close();
+                let stream = UnixStream::connect(Path::new(&relay_dir).join(relay::SOCKET_NAME)).expect("k.sock again");
+                let _link = server_handshake(stream, &key).expect("the relay again");
+                std::thread::sleep(Duration::from_millis(1_500));
+                std::process::exit(0);
+            }
             if message["method"] == "server.stop" {
                 if slow_stop {
                     std::thread::sleep(Duration::from_millis(1_500));
@@ -449,6 +458,20 @@ fn a_stop_whose_answer_the_app_does_not_get_is_still_clean() -> Result<(), Strin
     Ok(())
 }
 
+/// The server went on for longer than a stop may take: its exit is not that stop.
+fn an_exit_long_after_an_unanswered_stop_is_no_clean_end() -> Result<(), String> {
+    let options = ["--shell", "--relink-timeout-ms", "500"];
+    let mut app = App::launch_with(&options, None, &scripted(&["--lost-refusal"]))?;
+    let ready = app.ready()?;
+    app.peer.as_mut().unwrap().send(json!({ "id": 1, "method": "server.stop" }));
+    let (exited, stopped) = (app.event()?, app.event()?);
+    let status = app.edge.wait().map_err(text)?;
+    if exited["event"] != "child-exited" || stopped["event"] != "stopped" || status.code() != Some(3) {
+        return Err(format!("expected child-exited, stopped and 3, got {exited}, {stopped} and {status}"));
+    }
+    gone(&app, &pids(&ready))
+}
+
 fn a_server_the_edge_stops_can_still_call_the_app() -> Result<(), String> {
     let mut app = App::launch(&scripted(&["--release-on-term"]))?;
     let ready = app.ready()?;
@@ -786,6 +809,10 @@ fn main() {
         (
             "a_stop_whose_answer_the_app_does_not_get_is_still_clean",
             a_stop_whose_answer_the_app_does_not_get_is_still_clean,
+        ),
+        (
+            "an_exit_long_after_an_unanswered_stop_is_no_clean_end",
+            an_exit_long_after_an_unanswered_stop_is_no_clean_end,
         ),
         ("a_server_the_edge_stops_can_still_call_the_app", a_server_the_edge_stops_can_still_call_the_app),
         (

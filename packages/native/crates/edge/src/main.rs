@@ -470,7 +470,13 @@ fn serve(args: &Args) -> Result<u8, String> {
                 // What it wrote last may still be on its way: a granted stop among it is no crash.
                 relay.wait_ended(Duration::from_secs(2));
             }
-            if granted_stop() || (status.success() && relay.as_ref().is_some_and(|relay| relay.stop_unanswered())) {
+            // A stop whose answer was lost was carried out if the server ends well soon after.
+            // If it goes on for as long as it may be without a link, it had refused.
+            let stop_asked = relay
+                .as_ref()
+                .and_then(|relay| relay.stop_unanswered_for())
+                .is_some_and(|since| since <= relink_timeout);
+            if granted_stop() || (status.success() && stop_asked) {
                 break;
             }
             emit(json!({ "event": "child-exited", "pid": supervised.pid, "status": supervise::describe(status) }));

@@ -117,6 +117,32 @@ fn a_server_whose_link_was_lost_connects_again() {
 }
 
 #[test]
+fn a_link_that_keeps_breaking_counts_as_one_loss_until_it_carries_an_answer() {
+    let mut rig = rig(Owners::default());
+    let lose = |rig: &mut Rig, server: Peer, id: u64| {
+        server.close();
+        // Once the relay has seen the end, a call is refused.
+        rig.shell.send(json!({ "id": id, "method": "quitRisk.status" }));
+        assert_eq!(rig.shell.recv()["error"]["code"], "shell_server_gone");
+        rig.relay.unlinked_for().unwrap()
+    };
+    let server = rig.server();
+    assert!(lose(&mut rig, server, 1) < QUIET);
+    let server = rig.server();
+    std::thread::sleep(QUIET);
+    assert!(lose(&mut rig, server, 2) >= QUIET);
+    let mut server = rig.server();
+    // Also while the next link stands: it has proved nothing yet.
+    assert!(rig.relay.unlinked_for().unwrap() >= QUIET);
+    rig.shell.send(json!({ "id": 3, "method": "quitRisk.status" }));
+    server.recv();
+    server.send(json!({ "id": 3, "result": null }));
+    rig.shell.recv();
+    assert_eq!(rig.relay.unlinked_for(), None);
+    assert!(lose(&mut rig, server, 4) < QUIET);
+}
+
+#[test]
 fn every_row_crosses_in_its_direction() {
     let mut rig = rig(Owners::default());
     let mut server = rig.server();
@@ -203,17 +229,17 @@ fn a_stop_whose_answer_was_lost_with_the_link_is_known() {
     let mut server = rig.server();
     rig.shell.send(json!({ "id": 1, "method": "server.stop" }));
     server.recv();
-    assert!(!rig.relay.stop_unanswered());
+    assert!(rig.relay.stop_unanswered_for().is_none());
     server.close();
     assert_eq!(rig.shell.recv()["error"]["code"], "shell_server_gone");
-    assert!(rig.relay.stop_unanswered() && !rig.relay.stopped());
+    assert!(rig.relay.stop_unanswered_for().is_some() && !rig.relay.stopped());
     // Until a later one is refused.
     let mut server = rig.server();
     rig.shell.send(json!({ "id": 2, "method": "server.stop" }));
     server.recv();
     server.send(json!({ "id": 2, "error": { "code": "bundle_execution_unsettled", "message": "" } }));
     rig.shell.recv();
-    assert!(!rig.relay.stop_unanswered());
+    assert!(rig.relay.stop_unanswered_for().is_none());
 }
 
 #[test]
