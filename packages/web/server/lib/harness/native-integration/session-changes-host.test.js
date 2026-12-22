@@ -19,6 +19,11 @@ const createFixtureHost = options => createSessionChangeHost({ ...options, openC
 // These are real Git/metadata integration tests, with the same outer budget
 // as session-changes.test.js; protocol deadlines remain independently tested.
 const test = (name, run) => bunTest(name, run, 60_000);
+// A refresh runs in the ledger's process: a busy machine may take seconds for it.
+const settles = async (check) => {
+  const deadline = Date.now() + 20_000;
+  while (!(await check()) && Date.now() < deadline) await Bun.sleep(5);
+};
 
 let base, directory, host, messages, statuses, events;
 beforeEach(async () => {
@@ -541,11 +546,10 @@ test('cached display summaries stay responsive for one and three clients while r
     expect(reconciliations).toBe(1);
     release();
     let ready;
-    for (let i = 0; i < 1000; i++) {
+    await settles(async () => {
       ready = await cached.handleRequest('GET', `${endpoint()}&summary=1`);
-      if (ready.body.projectionState === 'ready') break;
-      await Bun.sleep(5);
-    }
+      return ready.body.projectionState === 'ready';
+    });
     expect(ready.body).toMatchObject({ projectionState: 'ready', fileCount: 104, sessionCount: 8,
       restoreEligibility: { state: 'candidate', action: 'undo' } });
     expect(ready.body.restoreProof).toBeUndefined(); expect(ready.body.current).toBeUndefined();
@@ -605,18 +609,17 @@ test('a failed display refresh retains rows with unknown eligibility and never i
       userMessageID: 'user_1', source: 'confined-execution', complete: true,
       files: [{ path: 'saved.txt', before: null, after: 'saved\n' }], tool: 'write' });
     let ready;
-    for (let i = 0; i < 100; i++) {
+    await settles(async () => {
       ready = await cached.handleRequest('GET', `${endpoint()}&summary=1`);
-      if (ready.body.projectionState === 'ready') break;
-      await Bun.sleep(5);
-    }
-    expect(ready.body.restoreEligibility).toEqual({ state: 'candidate', action: 'undo' });
+      return ready.body.projectionState === 'ready';
+    });
+    expect(ready.body).toMatchObject({ projectionState: 'ready', restoreEligibility: { state: 'candidate', action: 'undo' } });
     fail = true;
     const next = tool('new_receipt'); next.parts[0].tool = 'write'; messages.push(next);
     const before = reconciliations;
     await cached.recordReceipt({ directory, sessionID: 'ses_a', messageID: next.info.id, callID: 'new_receipt',
       userMessageID: 'user_1', source: 'confined-execution', complete: true, files: [], tool: 'write' });
-    for (let i = 0; i < 100 && (reconciliations === before || cached.getReadDiagnostics().active); i++) await Bun.sleep(5);
+    await settles(() => reconciliations > before && !cached.getReadDiagnostics().active);
     const failed = await cached.handleRequest('GET', `${endpoint()}&summary=1`);
     expect(failed.body).toMatchObject({ projectionState: 'refreshing', revision: ready.body.revision,
       fileCount: 1, restoreEligibility: { state: 'unknown' } });

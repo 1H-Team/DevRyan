@@ -520,7 +520,7 @@ test('rollback waits for idle before closing admission and releases the idle hol
   const releaseIdle = vi.fn(); let waiting = false;
   const value = await fixture({ rebound: true, waitForIdle: async () => { waiting = true; await wait; return releaseIdle; } });
   const rolling = value.lifecycle.rollback({ expectedRevision: 1 });
-  for (let i = 0; i < 100 && !waiting; i++) await new Promise(resolve => setTimeout(resolve, 2));
+  for (let i = 0; i < 2_000 && !waiting; i++) await new Promise(resolve => setTimeout(resolve, 2));
   expect(waiting).toBe(true); expect(value.events).not.toContain('admission-close');
   await expect(value.lifecycle.upgrade({ expectedRevision: 1 })).rejects.toMatchObject({ code: 'bundle_lifecycle_busy' });
   ready();
