@@ -13,6 +13,8 @@ const VERSION: &str = "2.0.99";
 struct Remote {
     remotes: Arc<Remotes>,
     asked: Arc<Mutex<Vec<Value>>>,
+    /// The ids the app was told of.
+    told: Arc<Mutex<Vec<String>>>,
     root: Root,
 }
 
@@ -35,6 +37,8 @@ impl Remote {
         std::os::unix::fs::symlink(node, root.0.join("home/remote/bin/node")).unwrap();
         let asked = Arc::new(Mutex::new(Vec::new()));
         let asking = Arc::clone(&asked);
+        let told = Arc::new(Mutex::new(Vec::new()));
+        let telling = Arc::clone(&told);
         let ask = move |question: Value, wanted: &dyn Fn() -> bool| {
             asking.lock().unwrap().push(question.clone());
             answer(&question, wanted)
@@ -45,8 +49,9 @@ impl Remote {
             root.0.join("home"),
             Duration::from_millis(100),
             Box::new(ask),
+            Arc::new(move |id: &str| telling.lock().unwrap().push(id.to_owned())),
         );
-        Self { remotes, asked, root }
+        Self { remotes, asked, told, root }
     }
     /// With `version` of the stand-in `devryan` installed.
     fn with_devryan(steps: &[&str], answer: Answer, version: &str) -> Self {
@@ -240,31 +245,127 @@ pub fn the_saved_forwards_are_opened_and_a_missing_one_is_named() {
 }
 
 fn end_ssh(remote: &Remote) {
-    // The stand-in's own command line, with this test's directory in it.
-    let control = remote.root.0.join("e").display().to_string();
+    let pid = first_ssh(&remote.root.0.join("e")).expect("the ssh of this test");
+    sys::kill_group(pid, sys::SIGKILL).unwrap();
+}
+
+/// The `ssh` that owns a connection whose control socket is in `dir`.
+pub fn first_ssh(dir: &Path) -> Option<i32> {
+    let control = dir.display().to_string();
     let listed = Command::new("/bin/ps").args(["-axww", "-o", "pid=,command="]).output().unwrap();
     let listed = String::from_utf8_lossy(&listed.stdout).into_owned();
     let line = listed
         .lines()
         .find(|line| line.contains(&control) && line.contains("ControlMaster=yes") && !line.contains("watchdog"));
-    let pid = line
-        .and_then(|line| line.split_whitespace().next())
-        .expect("the ssh of this test")
-        .parse()
-        .unwrap();
-    sys::kill_group(pid, sys::SIGKILL).unwrap();
+    line?.split_whitespace().next()?.parse().ok()
 }
 
 pub fn a_lost_connection_comes_back_where_it_was() {
     let remote = Remote::new(&["ask me@box's password: ", "login"], secret);
     let server = some_server();
     let first = remote.open(json!({ "mode": "external", "remotePort": server })).unwrap();
+    // A key or an agent this time.
+    remote.root.plan(&["login"]);
     end_ssh(&remote);
     eventually("the second login", || remote.logins() == 2 && remote.status()["phase"] == "ready");
     assert_eq!(remote.status()["localPort"], first["localPort"]);
     assert_eq!(health(&first["localPort"]), OK);
-    // No password was kept.
-    assert_eq!(remote.asked.lock().unwrap().len(), 2);
+    // Connecting, forwarding, ready, lost, and the three again.
+    let told = remote.told.lock().unwrap().clone();
+    assert!(told.len() >= 7 && told.iter().all(|id| *id == first["id"]), "{told:?}");
+    assert_eq!(remote.asked.lock().unwrap().len(), 1);
+}
+
+pub fn a_reconnect_never_asks() {
+    for question in ["me@box's password: ", "Enter passphrase for key '/k': ", "(me@box) Code: "] {
+        let remote = Remote::new(&[&format!("ask {question}"), "login"], secret);
+        let wish = json!({ "mode": "external", "remotePort": some_server() });
+        remote.open(wish.clone()).unwrap();
+        end_ssh(&remote);
+        eventually("the end", || remote.status()["phase"] == "error");
+        assert_eq!((remote.logins(), &remote.status()["code"]), (2, &json!("ssh_sign_in_again")));
+        // Asked once, and no password was kept: the user's own click asks again.
+        assert_eq!(remote.asked.lock().unwrap().len(), 1);
+        assert_eq!(remote.open(wish).unwrap()["phase"], "ready");
+        assert_eq!(remote.asked.lock().unwrap().len(), 2);
+    }
+}
+
+pub fn a_click_while_it_reconnects_may_be_asked() {
+    let remote = Remote::new(&["login"], secret);
+    let wish = json!({ "mode": "external", "remotePort": some_server() });
+    remote.open(wish.clone()).unwrap();
+    remote.root.plan(&["wait go", "ask me@box's password: ", "login"]);
+    end_ssh(&remote);
+    eventually("the second login", || remote.logins() == 2);
+    std::thread::scope(|scope| {
+        let click = scope.spawn(|| remote.open(wish.clone()));
+        std::thread::sleep(Duration::from_millis(500));
+        std::fs::write(remote.root.0.join("home/go"), "").unwrap();
+        assert_eq!(click.join().unwrap().unwrap()["phase"], "ready");
+    });
+    assert_eq!((remote.logins(), remote.asked.lock().unwrap().len()), (2, 1));
+}
+
+pub fn a_connection_that_keeps_dropping_is_given_up() {
+    let remote = Remote::new(&["login"], never);
+    remote.open(json!({ "mode": "external", "remotePort": some_server() })).unwrap();
+    for logins in 1..=6 {
+        eventually("a login", || remote.logins() == logins && remote.status()["phase"] == "ready");
+        end_ssh(&remote);
+        eventually("its loss", || remote.status()["phase"] != "ready");
+    }
+    eventually("the end", || remote.status()["phase"] == "error");
+    assert_eq!((remote.logins(), &remote.status()["code"]), (6, &json!("ssh_closed")));
+}
+
+pub fn a_server_that_is_gone_is_not_started_without_the_user() {
+    let remote = Remote::with_devryan(&["login"], password, VERSION);
+    let status = remote.open(json!({ "keepRunning": true })).unwrap();
+    std::fs::write(remote.root.0.join("home/remote/gone"), "").unwrap();
+    eventually("the end of the server", || health(&status["remotePort"]).is_empty());
+    std::fs::remove_file(remote.root.0.join("home/remote/gone")).unwrap();
+    end_ssh(&remote);
+    eventually("the end", || remote.status()["phase"] == "error");
+    assert_eq!(remote.status()["code"], "ssh_sign_in_again");
+    assert_eq!((remote.started().len(), remote.asked.lock().unwrap().len()), (1, 1));
+}
+
+pub fn a_remote_that_was_changed_connects_anew() {
+    let remote = Remote::new(&["login"], never);
+    let wish = |command: &str, port: &Value| json!({ "mode": "external", "remotePort": some_server(), "command": command, "localPort": port });
+    let old = wish("ssh old-host", &Value::Null);
+    let first = remote.open(old.clone()).unwrap();
+    // Opened again with the port the server saved meanwhile, it is the same remote.
+    let mut saved = old.clone();
+    saved["localPort"] = first["localPort"].clone();
+    saved["name"] = json!("Another name");
+    remote.open(saved).unwrap();
+    assert_eq!(remote.logins(), 1);
+    let second = remote.open(wish("ssh new-host", &first["localPort"])).unwrap();
+    let logins: Vec<String> = remote
+        .root
+        .notes("seen")
+        .into_iter()
+        .filter(|args| args.contains("ControlMaster=yes"))
+        .collect();
+    assert_eq!(logins.len(), 2);
+    assert!(logins[0].ends_with("\u{1f}old-host") && logins[1].ends_with("\u{1f}new-host"));
+    assert_eq!((&second["localPort"], health(&second["localPort"])), (&first["localPort"], OK.to_owned()));
+    let first_ssh: i32 = remote.root.notes("pids")[0].parse().unwrap();
+    assert!(!sys::group_alive(first_ssh));
+}
+
+pub fn a_remote_with_an_old_node_is_told_so() {
+    let remote = Remote::new(&["login"], never);
+    let node = remote.root.0.join("home/remote/bin/node");
+    std::fs::remove_file(&node).unwrap();
+    // What Node.js 16 does: no `fetch`.
+    std::fs::write(&node, "#!/bin/sh\n[ \"$1\" = --version ] && echo v16.20.2 && exit 0\nexit 1\n").unwrap();
+    std::fs::set_permissions(&node, std::os::unix::fs::PermissionsExt::from_mode(0o755)).unwrap();
+    let (code, message) = remote.open(json!({})).unwrap_err();
+    assert_eq!(code, "ssh_devryan_missing");
+    assert!(message.contains("v16.20.2") && message.contains("22.13"), "{message}");
 }
 
 pub fn a_connection_that_stays_lost_is_given_up() {
@@ -343,6 +444,6 @@ pub fn hosts_and_logs_are_given_when_asked() {
     assert_eq!(check, json!({ "destination": "box", "args": ["-p", "22"] }));
     assert_eq!(remote.refused(json!({})), "ssh_failed");
     let logs = |more: Value| remote.remotes.call("ssh.logs", &remote.wish(more)).unwrap();
-    assert_eq!(logs(json!({ "clear": true }))[0], "hello");
+    assert!(logs(json!({ "clear": true }))[0].as_str().unwrap().ends_with("Z hello"));
     assert_eq!(logs(json!({})), json!([]));
 }

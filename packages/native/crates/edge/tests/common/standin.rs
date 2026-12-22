@@ -5,14 +5,16 @@
 //! got to `answers`.
 //!
 //! Steps: `say TEXT` (stderr), `flood` (stderr without end), `ask PROMPT`
-//! (through `SSH_ASKPASS`; it goes on whatever the answer), `tell TEXT` (as for a security
-//! key), `login` (binds the control socket), `wait FILE`, `exit CODE`. After
+//! (through `SSH_ASKPASS`; it goes on whatever the answer), `between PROMPT` (the same, with a
+//! shell between it and the messenger, whose process id is in `$HOME/between`), `tell TEXT` (as for
+//! a security key), `login` (binds the control socket), `wait FILE`, `exit CODE`. After
 //! the last step it stays, as `ssh -N` does, until it is ended.
 //!
 //! Started with another connection's control socket it is what `ssh` is then:
 //! `-O forward` has the first process listen and pass bytes on, and `sh -s`
 //! runs here, with `$HOME/remote` as its home. If `$HOME/output` exists, the
 //! remote says what is in it instead (`endless` and `silent` are names, not texts).
+//! If `$HOME/old` exists it is an `ssh` that does not know `ForkAfterAuthentication`.
 #![allow(dead_code)]
 
 use std::io::{BufRead, BufReader, Read, Write};
@@ -133,10 +135,18 @@ fn through(args: &[String]) -> ! {
 }
 
 pub fn ssh(args: &[String]) -> ! {
+    if home().join("old").exists() && option(args, "ForkAfterAuthentication").is_some() {
+        eprintln!("command-line: line 0: Bad configuration option: forkafterauthentication");
+        exit(255);
+    }
+    if args.iter().any(|arg| arg == "-G") {
+        exit(0);
+    }
     note("seen", &args.join("\u{1f}"));
     if option(args, "ControlMaster").as_deref() == Some("no") {
         through(args);
     }
+    note("pids", &std::process::id().to_string());
     for (name, value) in std::env::vars() {
         // Names, and the values this test made up itself.
         let ours = name.starts_with("SSH_") || name.starts_with("DEVRYAN_");
@@ -150,6 +160,10 @@ pub fn ssh(args: &[String]) -> ! {
                 std::thread::spawn(|| while std::io::stderr().write_all(&[b'.'; 4096]).is_ok() {});
             }
             "ask" => ask(&rest.replace("\\n", "\n"), None),
+            "between" => {
+                let script = "echo $$ > \"$HOME/between\"; \"$SSH_ASKPASS\" \"$0\" > \"$HOME/late\"; :";
+                let _ = Command::new("/bin/sh").args(["-c", script, rest]).status();
+            }
             "tell" => ask(rest, Some("none")),
             "login" => {
                 let socket = UnixListener::bind(option(args, "ControlPath").expect("ControlPath")).expect("the control socket");

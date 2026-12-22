@@ -14,7 +14,7 @@ use std::io::{BufRead, BufReader, Read, Write};
 use std::os::unix::net::UnixStream;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
-use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
@@ -75,6 +75,11 @@ fn eventually(what: &str, mut holds: impl FnMut() -> bool) {
 
 type Answer = fn(&Value, &dyn Fn() -> bool) -> Option<Value>;
 
+/// The user wants the connection now, so `ssh` may ask.
+fn asks() -> Arc<AtomicBool> {
+    Arc::new(AtomicBool::new(true))
+}
+
 /// One remote, and an app that answers with `answer`.
 struct Rig {
     root: Root,
@@ -103,7 +108,13 @@ impl Rig {
         }
     }
     fn session(&self, id: &str) -> Arc<Session> {
-        Session::new(id, &format!("Box {id}"), Arc::clone(&self.log), self.root.0.join("e").join(format!("m-{id}")))
+        Session::new(
+            id,
+            &format!("Box {id}"),
+            Arc::clone(&self.log),
+            self.root.0.join("e").join(format!("m-{id}")),
+            asks(),
+        )
     }
     fn open_with(&self, command: &str, timeout: Duration, wanted: &dyn Fn() -> bool) -> Result<Connection, String> {
         let target = command::parse(command).unwrap();
@@ -172,6 +183,9 @@ fn what_the_edge_forces_comes_before_what_was_saved() {
         "Tunnel=no",
         "ControlMaster=yes",
         "ControlPersist=no",
+        "ForkAfterAuthentication=no",
+        "BatchMode=no",
+        "LogLevel=INFO",
     ] {
         assert!(args.iter().position(|arg| arg == forced).unwrap() < saved, "{forced}");
     }
@@ -200,6 +214,16 @@ fn what_the_edge_forces_comes_before_what_was_saved() {
     // The edge's own settings stay with the edge: only the one that names the socket goes along.
     let own: Vec<String> = rig.root.notes("environment").into_iter().filter(|line| line.starts_with("DEVRYAN_")).collect();
     assert_eq!(own, [format!("{}={}", askpass::SOCKET_ENV, rig.listening.path.display())]);
+}
+
+fn an_ssh_that_does_not_know_an_option_works_without_it() {
+    let rig = Rig::new(&["login"], never);
+    std::fs::write(rig.root.0.join("home/old"), "").unwrap();
+    rig.open().unwrap();
+    let seen = rig.root.notes("seen").concat();
+    // IgnoreUnknown here would take the place of the user's own.
+    assert!(!seen.contains("ForkAfterAuthentication") && !seen.contains("IgnoreUnknown"));
+    assert!(seen.contains("BatchMode=no") && seen.contains("LogLevel=INFO"));
 }
 
 const UNKNOWN_HOST: &str = "ask The authenticity of host 'box (192.0.2.1)' can't be established.\\nED25519 key fingerprint is SHA256:abc+/9.\\n\
@@ -234,7 +258,7 @@ fn a_changed_host_key_is_refused_and_nobody_is_asked() {
     assert_eq!(rig.refused(), "ssh_denied");
     let rig = Rig::new(&["say ssh: connect to host box port 22: Connection refused", "exit 255"], never);
     assert_eq!(rig.refused(), "ssh_failed");
-    assert_eq!(rig.log.last(1), ["ssh: connect to host box port 22: Connection refused"]);
+    assert_eq!(texts(rig.log.last(1)), ["ssh: connect to host box port 22: Connection refused"]);
 }
 
 fn a_question_without_an_answer_ends_the_login() {
@@ -273,9 +297,14 @@ fn what_the_remote_writes_is_bounded_plain_text() {
     assert_eq!(rig.open_with("box", Duration::from_secs(2), &|| true).err().unwrap(), "ssh_timeout");
     let text = rig.asked()[0]["text"].as_str().unwrap().to_owned();
     assert!(text.starts_with("(me@box) ]0;titleCode yyy") && text.chars().count() == 501, "{text}");
-    let lines = rig.log.last(5000);
+    let lines = texts(rig.log.last(5000));
     assert_eq!(lines[0], "[2Jhello");
     assert!(lines.len() < 10 && lines.iter().all(|line| line.chars().count() <= 501 && !line.contains(char::is_control)));
+}
+
+/// The lines of a log without their times.
+fn texts(lines: Vec<String>) -> Vec<String> {
+    lines.iter().map(|line| line.split_once(' ').map_or("", |(_, text)| text).to_owned()).collect()
 }
 
 fn the_time_to_answer_is_the_users() {
@@ -310,6 +339,58 @@ fn only_a_process_of_an_ssh_we_started_is_heard() {
     assert!(answer.is_empty());
 }
 
+const JOINER: &str = r#"
+    use IO::Socket::UNIX;
+    $SIG{PIPE} = "IGNORE";
+    setpgrp(0, $ARGV[0]) or die "the group: $!";
+    my $desk = IO::Socket::UNIX->new(Peer => $ARGV[1]) or die "the socket: $!";
+    print $desk qq({"prompt":"Enter passphrase for key '/Users/you/.ssh/id_ed25519': ","hint":null}\n);
+    $desk->flush;
+    print "joined ", <$desk>;
+"#;
+
+fn a_process_that_joins_the_group_of_an_ssh_is_not_heard() {
+    let rig = Rig::new(&["wait go", "login"], secret);
+    std::thread::scope(|scope| {
+        let login = scope.spawn(|| rig.open().unwrap());
+        eventually("the start of ssh", || !rig.root.notes("pids").is_empty());
+        let joiner = Command::new("perl")
+            .args(["-e", JOINER, &rig.root.notes("pids")[0]])
+            .arg(&rig.listening.path)
+            .output()
+            .unwrap();
+        std::fs::write(rig.root.0.join("home/go"), "").unwrap();
+        drop(login.join().unwrap());
+        let said = String::from_utf8_lossy(&joiner.stdout).into_owned();
+        assert_eq!((said.as_str(), rig.asked()), ("joined ", vec![]), "{}", String::from_utf8_lossy(&joiner.stderr));
+    });
+}
+
+fn an_answer_is_kept_back_when_its_asker_is_no_longer_sshs() {
+    let rig = Rig::new(&[], |question, _| {
+        // The process between the messenger and ssh dies while the user types.
+        let file = PathBuf::from(question["text"].as_str().unwrap().split_once(' ').unwrap().1);
+        let between: i32 = std::fs::read_to_string(file).unwrap().trim().parse().unwrap();
+        sys::kill_pid(between, sys::SIGKILL).unwrap();
+        eventually("its end", || !sys::pid_alive(between));
+        Some(json!({ "answer": SECRET }))
+    });
+    rig.root
+        .plan(&[&format!("between (me@box) {}", rig.root.0.join("home/between").display()), "login"]);
+    rig.open().unwrap();
+    eventually("the refusal", || rig.log.last(100).concat().contains("nobody of ssh's waits"));
+    assert_eq!((rig.asked().len(), rig.root.notes("late").len()), (1, 0));
+}
+
+fn a_line_of_the_log_says_when() {
+    let rig = Rig::new(&["say hello", "exit 255"], never);
+    rig.refused();
+    let line = rig.log.last(1).concat();
+    let (time, text) = line.split_once(' ').unwrap();
+    let shape: String = time.chars().map(|c| if c.is_ascii_digit() { '0' } else { c }).collect();
+    assert_eq!((shape.as_str(), text), ("0000-00-00T00:00:00.000Z", "hello"));
+}
+
 fn two_remotes_ask_one_after_the_other() {
     static AT_ONCE: AtomicUsize = AtomicUsize::new(0);
     let rig = Rig::new(&["ask me@box's password: ", "login"], |question, _| {
@@ -340,7 +421,7 @@ fn two_remotes_ask_one_after_the_other() {
 fn a_security_key_is_only_a_line_in_the_log() {
     let rig = Rig::new(&["tell Confirm user presence for key ED25519-SK", "login"], never);
     rig.open().unwrap();
-    assert!(rig.log.last(10).contains(&"Confirm user presence for key ED25519-SK".to_owned()));
+    assert!(texts(rig.log.last(10)).contains(&"Confirm user presence for key ED25519-SK".to_owned()));
 }
 
 fn without_an_ssh_program_it_says_so() {
@@ -349,20 +430,26 @@ fn without_an_ssh_program_it_says_so() {
     assert_eq!(rig.refused(), "ssh_missing");
 }
 
-/// An edge that opens one connection, says which, and waits to be killed.
-fn doomed_edge(root: &Path) -> ! {
-    let desk = Desk::new(Box::new(|_, _| None));
-    let session = Session::new("one", "Box", Arc::default(), root.join("e/m-one"));
+/// An edge that opens one connection, says which, and waits to be killed. With `command` it is a
+/// real one (openssh.rs), with the user's own `PATH` and `HOME`.
+fn doomed_edge(root: &Path, command: Option<&String>) -> ! {
+    let desk = Desk::new(Box::new(|question, wanted| accept(&question, wanted)));
+    let _listening = askpass::listen(&root.join("e"), Arc::clone(&desk)).unwrap();
+    let session = Session::new("one", "Box", Arc::default(), root.join("e/m-one"), asks());
     let setting = Setting {
         dir: root.join("e"),
-        messenger: std::env::current_exe().unwrap(),
-        environment: vec![
-            ("PATH".into(), root.join("bin").display().to_string()),
-            ("HOME".into(), root.join("home").display().to_string()),
-        ],
+        messenger: openssh::messenger(),
+        environment: match command {
+            Some(_) => vec![],
+            None => vec![
+                ("PATH".into(), root.join("bin").display().to_string()),
+                ("HOME".into(), root.join("home").display().to_string()),
+            ],
+        },
         timeout: WAIT,
     };
-    let connection = Connection::open(&setting, &desk, session, &command::parse("box").unwrap(), &|| true).unwrap();
+    let target = command::parse(command.map_or("box", String::as_str)).unwrap();
+    let connection = Connection::open(&setting, &desk, session, &target, &|| true).unwrap();
     println!("{}", connection.pid());
     std::thread::sleep(Duration::from_secs(600));
     std::process::exit(0)
@@ -371,9 +458,15 @@ fn doomed_edge(root: &Path) -> ! {
 fn an_edge_that_is_killed_leaves_no_ssh() {
     let root = Root::new();
     root.plan(&["login"]);
+    kill_an_edge(&root, None);
+}
+
+/// Starts an edge with one connection, kills it, and waits for the end of its `ssh` and all it started.
+fn kill_an_edge(root: &Root, command: Option<&str>) {
     let mut edge = Command::new(std::env::current_exe().unwrap())
         .arg("--doomed-edge")
         .arg(&root.0)
+        .args(command)
         .stdout(Stdio::piped())
         .spawn()
         .unwrap();
@@ -404,7 +497,7 @@ fn main() {
             let grace = Duration::from_millis(value("--grace-ms").parse().unwrap());
             std::process::exit(supervise::watchdog_main(value("--pgid").parse().unwrap(), &value("--expect"), grace));
         }
-        Some("--doomed-edge") => doomed_edge(Path::new(&args[2])),
+        Some("--doomed-edge") => doomed_edge(Path::new(&args[2]), args.get(3)),
         _ => {}
     }
     let filter = args.iter().skip(1).find(|arg| !arg.starts_with('-'));
@@ -412,6 +505,7 @@ fn main() {
         a_password_goes_from_the_app_to_ssh_and_nowhere_else,
         an_empty_answer_is_an_answer,
         what_the_edge_forces_comes_before_what_was_saved,
+        an_ssh_that_does_not_know_an_option_works_without_it,
         an_unknown_host_key_is_taken_only_when_the_user_says_so,
         a_changed_host_key_is_refused_and_nobody_is_asked,
         a_question_without_an_answer_ends_the_login,
@@ -421,6 +515,9 @@ fn main() {
         the_time_to_answer_is_the_users,
         a_cancelled_login_takes_its_question_back,
         only_a_process_of_an_ssh_we_started_is_heard,
+        a_process_that_joins_the_group_of_an_ssh_is_not_heard,
+        an_answer_is_kept_back_when_its_asker_is_no_longer_sshs,
+        a_line_of_the_log_says_when,
         two_remotes_ask_one_after_the_other,
         a_security_key_is_only_a_line_in_the_log,
         without_an_ssh_program_it_says_so,
@@ -433,6 +530,12 @@ fn main() {
         remotes::the_saved_forwards_are_opened_and_a_missing_one_is_named,
         remotes::a_lost_connection_comes_back_where_it_was,
         remotes::a_connection_that_stays_lost_is_given_up,
+        remotes::a_connection_that_keeps_dropping_is_given_up,
+        remotes::a_reconnect_never_asks,
+        remotes::a_click_while_it_reconnects_may_be_asked,
+        remotes::a_server_that_is_gone_is_not_started_without_the_user,
+        remotes::a_remote_that_was_changed_connects_anew,
+        remotes::a_remote_with_an_old_node_is_told_so,
         remotes::an_answer_of_the_wrong_shape_is_refused,
         remotes::a_remote_that_is_closed_while_it_opens_leaves_nothing,
         remotes::what_the_server_sends_is_checked_again,
@@ -441,6 +544,12 @@ fn main() {
         openssh::openssh_asks_for_the_passphrase_of_a_key,
         openssh::openssh_refuses_a_changed_host_key_without_a_question,
         openssh::openssh_runs_the_script_and_says_what_is_missing,
+        openssh::openssh_asks_for_a_jump_host_with_the_remotes_name,
+        openssh::openssh_reconnects_with_a_key_and_asks_nobody,
+        openssh::openssh_of_a_killed_edge_ends_with_its_jump_host,
+        openssh::openssh_opens_every_kind_of_forward_and_names_a_taken_port,
+        openssh::openssh_stays_in_the_foreground_whatever_the_config_says,
+        openssh::openssh_starts_and_stops_a_real_devryan,
     ];
     let mut failed = 0;
     for (name, test) in tests {
@@ -449,6 +558,10 @@ fn main() {
         }
         if name.starts_with("openssh::") && std::env::var_os(openssh::PREPARED).is_none() {
             println!("test {name} ... not run: no prepared machine ({})", openssh::PREPARED);
+            continue;
+        }
+        if name.ends_with("a_real_devryan") && !openssh::has_devryan() {
+            println!("test {name} ... not run: this machine has no devryan prepared");
             continue;
         }
         let outcome = std::panic::catch_unwind(test);

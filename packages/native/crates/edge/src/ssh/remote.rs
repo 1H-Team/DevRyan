@@ -65,7 +65,9 @@ fn quoted_json(value: &Value) -> String {
 fn script(wish: &Value) -> String {
     format!(
         "{{\nPATH=\"$PATH:{PLACES}\"; export PATH\nsource='{SCRIPT}'\nwish='{}'\n\
-         if command -v node >/dev/null 2>&1; then run=node; elif command -v bun >/dev/null 2>&1; then run=bun\n\
+         if command -v node >/dev/null 2>&1 && node -e 'process.exit(typeof fetch === \"function\" ? 0 : 1)' >/dev/null 2>&1; then run=node\n\
+         elif command -v bun >/dev/null 2>&1; then run=bun\n\
+         elif command -v node >/dev/null 2>&1; then printf '\\n%s\\n' '{MARK}{{\"state\":\"old_runtime\",\"installed\":\"'\"$(node --version)\"'\"}}'; exit 0\n\
          else printf '\\n%s\\n' '{MARK}{{\"state\":\"no_runtime\"}}'; exit 0; fi\n\
          printf '%s' \"$wish\" | \"$run\" -e \"$source\"\nexit 0\n}}\n",
         quoted_json(wish)
@@ -248,6 +250,13 @@ impl Connection {
             "no_runtime" => ShellError::new(
                 "ssh_devryan_missing",
                 format!("the remote has neither Node.js nor Bun. Install one of them and DevRyan {needed} there, then connect again"),
+            ),
+            "old_runtime" => ShellError::new(
+                "ssh_devryan_missing",
+                format!(
+                    "the remote's Node.js ({}) is too old. Install Node.js 22.13 or newer and DevRyan {needed} there, then connect again",
+                    installed.unwrap_or_default()
+                ),
             ),
             "platform" => ShellError::new("ssh_platform", "DevRyan runs on Linux and macOS remotes only"),
             "not_ours" => ShellError::new("ssh_not_ours", "another program uses the remote's port"),

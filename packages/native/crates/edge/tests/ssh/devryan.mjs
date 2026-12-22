@@ -22,7 +22,7 @@ else if (command === 'serve') {
 } else {
   const { sshManagedIdentity, authorizeSshManagedShutdown } = await import(pathToFileURL(fs.readFileSync(path.join(home, 'identity'), 'utf8')));
   const runtimeInstanceId = 'made-up';
-  setInterval(() => { if (!fs.existsSync(home)) process.exit(0); }, 100);
+  setInterval(() => { if (!fs.existsSync(home) || fs.existsSync(path.join(home, 'gone'))) process.exit(0); }, 100);
   http.createServer(async (req, res) => {
     const url = new URL(req.url, 'http://127.0.0.1');
     req.query = Object.fromEntries(url.searchParams);

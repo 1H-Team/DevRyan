@@ -166,6 +166,7 @@ pub const ROWS: &[Row] = &[
     entry("ssh.status", Kind::Call, Origin::Server, "none"),
     entry("ssh.logs", Kind::Call, Origin::Server, "none"),
     entry("ssh.ask", Kind::Call, Origin::EdgeAlone, "Electron's askpass dialogs"),
+    entry("sshRemotes.changed", Kind::Notify, Origin::EdgeAlone, "Electron's SSH status event"),
 ];
 
 /// The row named `name`.
@@ -929,7 +930,7 @@ mod tests {
     #[test]
     fn the_table_has_every_row_once() {
         assert_eq!(row_names().len(), ROWS.len());
-        assert_eq!(ROWS.len(), 36);
+        assert_eq!(ROWS.len(), 37);
     }
 
     const KEY: [u8; 32] = [0x42; 32];

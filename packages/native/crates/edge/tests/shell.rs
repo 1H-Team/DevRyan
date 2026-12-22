@@ -122,6 +122,7 @@ fn the_table_is_design_35s() {
         ["ssh.check", "ssh.hosts", "ssh.open", "ssh.close", "ssh.status", "ssh.logs"]
     );
     assert_eq!(rows(Kind::Call, Origin::EdgeAlone), ["ssh.ask"]);
+    assert_eq!(rows(Kind::Notify, Origin::EdgeAlone), ["sshRemotes.changed"]);
     assert_eq!(rows(Kind::Notify, Origin::Shell), ["browserLease.closed"]);
     assert_eq!(rows(Kind::Push, Origin::Shell), ["window.focused"]);
     assert_eq!(shell::PUSH_INTERVAL, Duration::from_secs(1));

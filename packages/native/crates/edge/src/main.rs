@@ -257,7 +257,14 @@ fn public_host(listen: &std::net::SocketAddr) -> String {
 fn open_remotes(dir: &std::path::Path, channel: &Arc<shell::Channel>) -> Result<Arc<Remotes>, String> {
     let messenger = std::env::current_exe().map_err(|error| format!("the edge's own path: {error}"))?;
     let home = std::env::var_os("HOME").map_or_else(|| PathBuf::from("/"), PathBuf::from);
-    Ok(Remotes::new(dir, messenger, home, Duration::from_secs(1), ssh::ask_through(channel)))
+    Ok(Remotes::new(
+        dir,
+        messenger,
+        home,
+        Duration::from_secs(1),
+        ssh::ask_through(channel),
+        ssh::tell_through(channel),
+    ))
 }
 
 fn serve(args: &Args) -> Result<u8, String> {

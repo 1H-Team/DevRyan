@@ -77,11 +77,8 @@ fn express(status: u16, reason: &str, headers: &[(&str, &str)], body: &[u8], inf
     out
 }
 
-/// An IMF-fixdate (`Thu, 17 Dec 2026 02:26:54 GMT`), as Node's `utcDate()`.
-pub fn http_date(at: SystemTime) -> String {
-    let seconds = at.duration_since(UNIX_EPOCH).map(|elapsed| elapsed.as_secs()).unwrap_or(0);
-    let (days, rest) = (seconds / 86_400, seconds % 86_400);
-    let weekday = ["Thu", "Fri", "Sat", "Sun", "Mon", "Tue", "Wed"][(days % 7) as usize];
+/// The year, month and day of a day counted from 1970-01-01.
+fn civil(days: u64) -> (i64, i64, i64) {
     // Civil date from days since 1970-01-01 (Howard Hinnant's algorithm).
     let z = days as i64 + 719_468;
     let era = z.div_euclid(146_097);
@@ -91,7 +88,29 @@ pub fn http_date(at: SystemTime) -> String {
     let mp = (5 * doy + 2) / 153;
     let day = doy - (153 * mp + 2) / 5 + 1;
     let month = if mp < 10 { mp + 3 } else { mp - 9 };
-    let year = yoe + era * 400 + i64::from(month <= 2);
+    (yoe + era * 400 + i64::from(month <= 2), month, day)
+}
+
+/// `2026-12-17T02:26:54.120Z`, as JavaScript's `toISOString()`.
+pub fn iso_date(at: SystemTime) -> String {
+    let since = at.duration_since(UNIX_EPOCH).unwrap_or_default();
+    let (days, rest) = (since.as_secs() / 86_400, since.as_secs() % 86_400);
+    let (year, month, day) = civil(days);
+    format!(
+        "{year:04}-{month:02}-{day:02}T{:02}:{:02}:{:02}.{:03}Z",
+        rest / 3600,
+        rest % 3600 / 60,
+        rest % 60,
+        since.subsec_millis()
+    )
+}
+
+/// An IMF-fixdate (`Thu, 17 Dec 2026 02:26:54 GMT`), as Node's `utcDate()`.
+pub fn http_date(at: SystemTime) -> String {
+    let seconds = at.duration_since(UNIX_EPOCH).map(|elapsed| elapsed.as_secs()).unwrap_or(0);
+    let (days, rest) = (seconds / 86_400, seconds % 86_400);
+    let weekday = ["Thu", "Fri", "Sat", "Sun", "Mon", "Tue", "Wed"][(days % 7) as usize];
+    let (year, month, day) = civil(days);
     let month = ["Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"][(month - 1) as usize];
     format!(
         "{weekday}, {day:02} {month} {year} {:02}:{:02}:{:02} GMT",
@@ -112,6 +131,7 @@ mod tests {
         assert_eq!(http_date(at(0)), "Thu, 01 Jan 1970 00:00:00 GMT");
         assert_eq!(http_date(at(1_797_474_414)), "Thu, 17 Dec 2026 02:26:54 GMT");
         assert_eq!(http_date(at(951_782_400)), "Tue, 29 Feb 2000 00:00:00 GMT");
+        assert_eq!(iso_date(at(1_797_474_414) + Duration::from_millis(7)), "2026-12-17T02:26:54.007Z");
     }
 
     #[test]

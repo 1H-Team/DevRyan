@@ -21,6 +21,8 @@ use crate::{sys, util};
 const CONTROL_SUFFIX: usize = 17;
 /// How long an `ssh` that was told to end may take.
 const GRACE: Duration = Duration::from_secs(3);
+/// An `ssh` that went into the background would outlive its connection and the edge.
+const NO_FORK: &str = "ForkAfterAuthentication=no";
 const TICK: Duration = Duration::from_millis(25);
 /// The most of one line of `ssh`'s that is looked at.
 const LINE: usize = 1024;
@@ -91,6 +93,34 @@ pub(super) fn read_lines(mut from: impl Read, mut take: impl FnMut(&str)) {
     take(&String::from_utf8_lossy(&line));
 }
 
+/// Whether this `ssh` knows `ForkAfterAuthentication` (OpenSSH 8.7). It reads no config and connects to nothing.
+/// `IgnoreUnknown` would do without asking, but in place of the user's own.
+fn knows_fork(command: &mut Command) -> Result<bool, ShellError> {
+    let failed = |error: std::io::Error| ShellError::new("ssh_not_started", format!("ssh could not be started: {error}"));
+    command
+        .args(["-F", "none", "-G", "-o", NO_FORK, "--", "devryan"])
+        .stdin(Stdio::null())
+        .stdout(Stdio::null())
+        .stderr(Stdio::piped());
+    let mut child = {
+        let _starting = sys::DESCRIPTORS.lock().unwrap_or_else(PoisonError::into_inner);
+        command.spawn().map_err(failed)?
+    };
+    let (sender, said) = mpsc::channel();
+    if let Some(output) = child.stderr.take() {
+        thread::spawn(move || {
+            let mut text = Vec::new();
+            let _ = output.take(64 * 1024).read_to_end(&mut text);
+            let _ = sender.send(text);
+        });
+    }
+    let said = said.recv_timeout(GRACE).unwrap_or_default();
+    let _ = child.kill();
+    let _ = child.wait();
+    // In any other doubt it is given: an `ssh` that then fails is better than one nobody ends.
+    Ok(!String::from_utf8_lossy(&said).to_ascii_lowercase().contains("bad configuration option"))
+}
+
 impl Connection {
     /// Logs in to `target`. Returns once `ssh` is logged in; `wanted` turning false ends it.
     pub fn open(setting: &Setting, desk: &Arc<Desk>, session: Arc<Session>, target: &Target, wanted: &dyn Fn() -> bool) -> Result<Self, ShellError> {
@@ -99,18 +129,22 @@ impl Connection {
             return Err(ShellError::new("ssh_directory", "the private directory's name is too long for ssh"));
         }
         let control = path_option("ControlPath", &session.control)?;
-        let mut command = Command::new(&program);
-        for (name, _) in std::env::vars_os() {
-            // The edge's own settings are nothing to a program of the user's.
-            if ["DEVRYAN_", "OPENCHAMBER_", "SSH_ASKPASS"]
-                .iter()
-                .any(|own| name.to_string_lossy().starts_with(own))
-            {
-                command.env_remove(name);
+        let users = || {
+            let mut command = Command::new(&program);
+            for (name, _) in std::env::vars_os() {
+                // The edge's own settings are nothing to a program of the user's.
+                if ["DEVRYAN_", "OPENCHAMBER_", "SSH_ASKPASS"]
+                    .iter()
+                    .any(|own| name.to_string_lossy().starts_with(own))
+                {
+                    command.env_remove(name);
+                }
             }
-        }
+            command.envs(setting.environment.iter().map(|(name, value)| (name, value)));
+            command
+        };
+        let mut command = users();
         command
-            .envs(setting.environment.iter().map(|(name, value)| (name, value)))
             .env("SSH_ASKPASS", &setting.messenger)
             .env("SSH_ASKPASS_REQUIRE", "force")
             .env(SOCKET_ENV, setting.dir.join(super::askpass::SOCKET_NAME));
@@ -124,9 +158,15 @@ impl Connection {
             "Tunnel=no",
             "ControlMaster=yes",
             "ControlPersist=no",
+            // Its questions, and the lines by which a failure is told from another.
+            "BatchMode=no",
+            "LogLevel=INFO",
             &control,
         ] {
             command.args(["-o", option]);
+        }
+        if knows_fork(&mut users())? {
+            command.args(["-o", NO_FORK]);
         }
         command
             .args(&target.args)

@@ -4,9 +4,10 @@
 //! app (`ssh.ask`), and prints the answer to `ssh`'s pipe. An answer is in no
 //! argument, environment, file or log, and none is kept.
 //!
-//! The edge listens to nobody but a process of an `ssh` it started (the peer's
-//! process group) that has not logged in yet: whatever comes after the login
-//! is the remote's doing. One question is asked at a time, with the name of
+//! The edge listens to nobody but a process that an `ssh` it started has started
+//! in turn (the line of parents, and the process group), and looks again before
+//! it answers. That `ssh` has not logged in yet: whatever comes after the login
+//! is the remote's doing. An `ssh` of an automatic reconnect asks nobody. One question is asked at a time, with the name of
 //! the remote it is for.
 
 use std::collections::{HashMap, VecDeque};
@@ -17,11 +18,12 @@ use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use std::thread;
-use std::time::Duration;
+use std::time::{Duration, SystemTime};
 
 use serde_json::{Value, json};
 
 use super::plain::plain;
+use crate::answer::iso_date;
 use crate::shell::ShellError;
 use crate::sys;
 
@@ -48,7 +50,7 @@ fn lock<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
     mutex.lock().unwrap_or_else(PoisonError::into_inner)
 }
 
-/// What a remote's log keeps: the last lines, each as plain text.
+/// What a remote's log keeps: the last lines, each as plain text after its time.
 #[derive(Default)]
 pub struct Log(Mutex<VecDeque<String>>);
 
@@ -57,7 +59,7 @@ impl Log {
         let line = plain(line, LOG_TEXT);
         let mut lines = lock(&self.0);
         if !line.is_empty() {
-            lines.push_back(line);
+            lines.push_back(format!("{} {line}", iso_date(SystemTime::now())));
         }
         while lines.len() > LOG_LINES {
             lines.pop_front();
@@ -79,6 +81,8 @@ pub struct Session {
     pub log: Arc<Log>,
     /// Made by `ssh` once it is logged in, and not before.
     pub control: PathBuf,
+    /// Whether the user may be asked: they want this connection now, and it does not come back by itself.
+    pub may_ask: Arc<AtomicBool>,
     logged_in: AtomicBool,
     closed: AtomicBool,
     asking: AtomicUsize,
@@ -87,12 +91,13 @@ pub struct Session {
 }
 
 impl Session {
-    pub fn new(id: &str, name: &str, log: Arc<Log>, control: PathBuf) -> Arc<Self> {
+    pub fn new(id: &str, name: &str, log: Arc<Log>, control: PathBuf, may_ask: Arc<AtomicBool>) -> Arc<Self> {
         Arc::new(Self {
             id: id.to_owned(),
             name: plain(name, 100),
             log,
             control,
+            may_ask,
             logged_in: AtomicBool::new(false),
             closed: AtomicBool::new(false),
             asking: AtomicUsize::new(0),
@@ -121,6 +126,14 @@ impl Session {
     }
     fn fail(&self, code: &str, message: &str) {
         lock(&self.failed).get_or_insert_with(|| ShellError::new(code, message));
+    }
+    /// The code of a connection that only the user can bring back.
+    pub const SIGN_IN_AGAIN: &str = "ssh_sign_in_again";
+    pub fn sign_in_again() -> ShellError {
+        ShellError::new(
+            Self::SIGN_IN_AGAIN,
+            "the connection was lost and needs you to sign in again: connect to the remote",
+        )
     }
     fn wanted(&self) -> bool {
         !self.closed.load(Ordering::SeqCst) && lock(&self.failed).is_none()
@@ -191,11 +204,14 @@ impl Desk {
     }
 
     /// The edge's own question, for the password of a server it is about to start on the remote.
-    /// Empty when the user wants none; `None` when they cancelled.
-    pub fn ask_server_password(&self, session: &Session, wanted: &dyn Fn() -> bool) -> Option<String> {
+    /// Empty when the user wants none.
+    pub fn ask_server_password(&self, session: &Session, wanted: &dyn Fn() -> bool) -> Result<String, ShellError> {
+        if !session.may_ask.load(Ordering::SeqCst) {
+            return Err(Session::sign_in_again());
+        }
         let question = json!({ "id": session.id, "name": session.name, "kind": "server_password", "text": "", "again": false });
-        let mut answer = self.put(session, question, wanted)?;
-        take_answer(&mut answer)
+        let answer = self.put(session, question, wanted).as_mut().and_then(take_answer);
+        answer.ok_or_else(|| ShellError::new("ssh_cancelled", "the question was not answered"))
     }
 
     /// The answer for `ssh`, or `None`: the login then has failed, or was over.
@@ -205,6 +221,11 @@ impl Desk {
             return None;
         }
         let kind = kind_of(prompt);
+        if !session.may_ask.load(Ordering::SeqCst) {
+            session.log.add(&format!("ssh asks for an answer ({kind}); an automatic reconnect asks nobody"));
+            lock(&session.failed).get_or_insert_with(Session::sign_in_again);
+            return None;
+        }
         if session.asked.fetch_add(1, Ordering::SeqCst) >= MOST_QUESTIONS {
             session.fail("ssh_too_many_questions", "the remote kept asking questions");
             return None;
@@ -236,12 +257,19 @@ impl Desk {
         answer
     }
 
+    /// The session of the `ssh` that started the process `pid`, and the line of parents that says so.
+    fn asker(&self, pid: i32) -> Option<(Arc<Session>, Vec<sys::Process>)> {
+        let group = sys::process_group(pid).ok()?;
+        let session = Arc::clone(lock(&self.sessions).get(&group)?);
+        // Anybody may join a group; the leader of this one is the `ssh` itself.
+        Some((session, sys::descent(pid, group)?))
+    }
+
     fn serve(&self, mut stream: UnixStream) {
         let _ = stream.set_nonblocking(false);
         let _ = stream.set_read_timeout(Some(Duration::from_secs(5)));
-        let group = sys::peer_pid(stream.as_raw_fd()).and_then(sys::process_group);
-        let session = group.ok().and_then(|group| lock(&self.sessions).get(&group).cloned());
-        let Some(session) = session else { return };
+        let Ok(pid) = sys::peer_pid(stream.as_raw_fd()) else { return };
+        let Some((session, line_of_parents)) = self.asker(pid) else { return };
         let mut line = String::new();
         if BufReader::new((&stream).take(MOST_MESSAGE)).read_line(&mut line).is_err() {
             return;
@@ -253,7 +281,12 @@ impl Desk {
                 if let Some(answer) = self.answer(&session, prompt) {
                     // The first byte says there is one: an empty answer is an answer too.
                     let mut answer = answer.into_bytes();
-                    let _ = stream.write_all(b"=").and_then(|()| stream.write_all(&answer));
+                    // The same processes as before the user typed: a number may be another's by now.
+                    if self.asker(pid).is_some_and(|(_, now)| now == line_of_parents) {
+                        let _ = stream.write_all(b"=").and_then(|()| stream.write_all(&answer));
+                    } else {
+                        session.log.add("An answer was thrown away: nobody of ssh's waits for it any more");
+                    }
                     answer.fill(0);
                 }
             }

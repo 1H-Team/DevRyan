@@ -5,7 +5,7 @@
 //!
 //! Each open remote has one thread: it logs in, finds or starts the DevRyan
 //! server there, opens the tunnels, watches them, and connects again when the
-//! connection is lost. Whoever opens or closes the remote waits for that
+//! connection is lost, without asking anybody anything. Whoever opens or closes the remote waits for that
 //! thread. Nothing is remembered past the edge's end.
 
 pub mod askpass;
@@ -20,7 +20,7 @@ use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::{Arc, Condvar, Mutex, MutexGuard, PoisonError};
 use std::thread;
-use std::time::{Duration, SystemTime, UNIX_EPOCH};
+use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use serde_json::{Value, json};
 
@@ -32,6 +32,8 @@ use remote::{Forward, Found, Managed};
 
 /// How often a lost connection is tried again before it counts as lost.
 const RETRIES: u32 = 5;
+/// A connection that held for this many first pauses (a minute) was a good one: the count begins anew.
+const STEADY: u32 = 60;
 const LONGEST_PAUSE: Duration = Duration::from_secs(30);
 /// The most remotes that may be open at once.
 const MOST_OPEN: usize = 50;
@@ -119,9 +121,14 @@ enum Stop {
     Leave,
 }
 
+/// Tells the app that the status of the remote with this id is another now; `ssh.status` says which.
+pub type Tell = dyn Fn(&str) + Send + Sync;
+
 struct State {
     status: Status,
     stop: Stop,
+    /// The user opened it while it was reconnecting: the next try is now.
+    hurry: bool,
     /// How it ended, once its thread is done.
     done: Option<Option<ShellError>>,
 }
@@ -129,6 +136,9 @@ struct State {
 struct Remote {
     wish: Wish,
     log: Arc<Log>,
+    /// Whether `ssh` may ask: from the user's own click until the remote is ready.
+    may_ask: Arc<AtomicBool>,
+    tell: Arc<Tell>,
     state: Mutex<State>,
     changed: Condvar,
 }
@@ -137,14 +147,22 @@ impl Remote {
     fn lock(&self) -> MutexGuard<'_, State> {
         self.state.lock().unwrap_or_else(PoisonError::into_inner)
     }
+    fn is_done(&self) -> bool {
+        self.lock().done.is_some()
+    }
     fn wanted(&self) -> bool {
         self.lock().stop == Stop::No
     }
     fn set(&self, change: impl FnOnce(&mut Status)) {
+        self.update(|state| change(&mut state.status));
+    }
+    fn update(&self, change: impl FnOnce(&mut State)) {
         let mut state = self.lock();
-        change(&mut state.status);
+        change(&mut state);
         state.status.updated_ms = SystemTime::now().duration_since(UNIX_EPOCH).map_or(0, |since| since.as_millis() as u64);
         self.changed.notify_all();
+        drop(state);
+        (self.tell)(&self.wish.id);
     }
     fn phase(&self, phase: &'static str) {
         self.set(|status| status.phase = phase);
@@ -161,10 +179,43 @@ impl Remote {
             .wait_while(self.lock(), |state| !until(state))
             .unwrap_or_else(PoisonError::into_inner)
     }
-    /// Waits as long as nobody wants it stopped.
+    /// Waits as long as nobody wants it stopped or connected now.
     fn pause(&self, time: Duration) {
-        let waited = self.changed.wait_timeout_while(self.lock(), time, |state| state.stop == Stop::No);
-        drop(waited.unwrap_or_else(PoisonError::into_inner));
+        let waited = self
+            .changed
+            .wait_timeout_while(self.lock(), time, |state| state.stop == Stop::No && !state.hurry);
+        waited.unwrap_or_else(PoisonError::into_inner).0.hurry = false;
+    }
+    /// The user wants this one, which is open or being opened: unless it is ready, they may be asked.
+    fn click(&self) {
+        let mut state = self.lock();
+        if state.status.phase != "ready" {
+            self.may_ask.store(true, Ordering::SeqCst);
+            state.hurry = true;
+            self.changed.notify_all();
+        }
+    }
+    /// Whether `wish` is what is open. A new name is no other remote, and neither is the port that
+    /// was given to this one and saved.
+    fn is_as(&self, wish: &Wish) -> bool {
+        let mine = &self.wish;
+        (
+            &mine.target,
+            &mine.managed,
+            mine.keep_running,
+            mine.remote_port,
+            mine.bind,
+            mine.timeout,
+            &mine.forwards,
+        ) == (
+            &wish.target,
+            &wish.managed,
+            wish.keep_running,
+            wish.remote_port,
+            wish.bind,
+            wish.timeout,
+            &wish.forwards,
+        ) && (wish.local_port == mine.local_port || wish.local_port == self.lock().status.local_port)
     }
     fn status(&self) -> Value {
         let status = self.lock().status.clone();
@@ -186,6 +237,7 @@ pub struct Remotes {
     /// The first pause before a lost connection is tried again.
     pause: Duration,
     desk: Arc<Desk>,
+    tell: Arc<Tell>,
     /// Made with the first remote that is opened.
     listener: Mutex<Option<askpass::Listener>>,
     remotes: Mutex<HashMap<String, Arc<Remote>>>,
@@ -208,13 +260,14 @@ fn is_final(error: &ShellError) -> bool {
 }
 
 impl Remotes {
-    pub fn new(dir: &Path, messenger: PathBuf, home: PathBuf, pause: Duration, ask: Box<Ask>) -> Arc<Self> {
+    pub fn new(dir: &Path, messenger: PathBuf, home: PathBuf, pause: Duration, ask: Box<Ask>, tell: Arc<Tell>) -> Arc<Self> {
         Arc::new(Self {
             dir: dir.to_owned(),
             messenger,
             home,
             pause,
             desk: Desk::new(ask),
+            tell,
             listener: Mutex::default(),
             remotes: Mutex::default(),
             ending: AtomicBool::new(false),
@@ -257,7 +310,19 @@ impl Remotes {
     }
 
     /// Opens a remote, or waits for the one that is being opened. Its status once it is ready.
+    /// One that is open but was saved differently since is closed first.
     fn open(self: &Arc<Self>, wish: Wish) -> Result<Value, ShellError> {
+        loop {
+            let open = self.open_remotes().get(&wish.id).cloned();
+            match open.filter(|open| !open.is_done() && !open.is_as(&wish)) {
+                Some(changed) => {
+                    changed.log.add("The saved remote was changed: it is connected anew");
+                    changed.stop(Stop::Close);
+                    drop(changed.wait(|state| state.done.is_some()));
+                }
+                None => break,
+            }
+        }
         let remote = {
             let mut remotes = self.open_remotes();
             if self.ending.load(Ordering::SeqCst) {
@@ -266,17 +331,23 @@ impl Remotes {
             self.listen()?;
             let known = remotes.get(&wish.id).cloned();
             match known {
-                Some(open) if open.lock().done.is_none() => open,
+                Some(open) if !open.is_done() => {
+                    open.click();
+                    open
+                }
                 known => {
-                    if remotes.values().filter(|remote| remote.lock().done.is_none()).count() >= MOST_OPEN {
+                    if remotes.values().filter(|remote| !remote.is_done()).count() >= MOST_OPEN {
                         return Err(ShellError::new("ssh_too_many", "too many remotes are open"));
                     }
                     let remote = Arc::new(Remote {
                         log: known.map(|known| Arc::clone(&known.log)).unwrap_or_default(),
                         wish,
+                        may_ask: Arc::new(AtomicBool::new(true)),
+                        tell: Arc::clone(&self.tell),
                         state: Mutex::new(State {
                             status: Status::default(),
                             stop: Stop::No,
+                            hurry: false,
                             done: None,
                         }),
                         changed: Condvar::new(),
@@ -344,16 +415,15 @@ impl Remotes {
         if let Some(error) = &ended {
             remote.log.add(&error.to_string());
         }
-        remote.set(|status| {
-            *status = Status {
+        remote.update(|state| {
+            state.status = Status {
                 phase: if ended.is_some() { "error" } else { "idle" },
                 detail: ended.as_ref().map(|error| error.message.clone()),
                 code,
                 ..Status::default()
-            }
+            };
+            state.done = Some(ended);
         });
-        remote.lock().done = Some(ended);
-        remote.changed.notify_all();
     }
 
     /// Connects, watches, and connects again. `None` when it was closed on purpose.
@@ -362,19 +432,26 @@ impl Remotes {
         loop {
             let lost = match self.connect(remote) {
                 Ok(mut connection) => {
-                    (was_ready, retry) = (true, 0);
+                    was_ready = true;
+                    let ready = Instant::now();
                     loop {
                         if !remote.wanted() {
                             self.leave(remote, &connection);
                             return None;
                         }
                         if let Some(reason) = connection.ended() {
+                            // One that drops right after every success is lost all the same.
+                            if ready.elapsed() >= self.pause * STEADY {
+                                retry = 0;
+                            }
                             break reason;
                         }
                         remote.pause(Duration::from_millis(100));
                     }
                 }
                 Err(_) if !remote.wanted() => return None,
+                // Refused to ask, just before the user came to answer.
+                Err(error) if error.code == Session::SIGN_IN_AGAIN && remote.may_ask.load(Ordering::SeqCst) => continue,
                 Err(error) => error,
             };
             retry += 1;
@@ -423,7 +500,7 @@ impl Remotes {
         remote.phase("master_connecting");
         // Short, and never the same twice: `ssh` takes no path that is there.
         let control = self.dir.join(format!("m{}", self.logins.fetch_add(1, Ordering::SeqCst)));
-        let session = Session::new(&wish.id, &wish.name, Arc::clone(&remote.log), control);
+        let session = Session::new(&wish.id, &wish.name, Arc::clone(&remote.log), control, Arc::clone(&remote.may_ask));
         let setting = Setting {
             dir: self.dir.clone(),
             messenger: self.messenger.clone(),
@@ -480,6 +557,7 @@ impl Remotes {
                 Err(error) => return Err(error),
             }
         }
+        remote.may_ask.store(false, Ordering::SeqCst);
         remote.set(|status| {
             status.phase = "ready";
             status.local_port = Some(local_port);
@@ -507,8 +585,7 @@ impl Remotes {
                 Found::Absent => {}
             }
             remote.phase("server_starting");
-            let password = self.desk.ask_server_password(&connection.session, wanted);
-            let password = password.ok_or_else(|| ShellError::new("ssh_cancelled", "the question was not answered"))?;
+            let password = self.desk.ask_server_password(&connection.session, wanted)?;
             let started = connection.start(&managed, &password, wanted);
             let mut password = password.into_bytes();
             password.fill(0);
@@ -536,5 +613,16 @@ pub fn ask_through(channel: &Arc<crate::shell::Channel>) -> Box<Ask> {
             remote::log("ssh-question-unanswered", Some(&error.code));
         }
         answer.ok()
+    })
+}
+
+/// Tells the app over its channel. The id only: what is saved, and who may see it, is the server's.
+pub fn tell_through(channel: &Arc<crate::shell::Channel>) -> Arc<Tell> {
+    let channel = Arc::downgrade(channel);
+    Arc::new(move |id| {
+        if let Some(channel) = channel.upgrade() {
+            // An app that is gone needs no telling.
+            let _ = channel.notify("sshRemotes.changed", json!({ "id": id }));
+        }
     })
 }

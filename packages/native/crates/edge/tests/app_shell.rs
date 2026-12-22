@@ -872,13 +872,26 @@ fn a_question_of_sshs_reaches_the_app_and_only_ssh_gets_the_answer() -> Result<(
     let mut app = App::launch(&scripted(&[]))?;
     let ready = app.ready()?;
     std::fs::create_dir(&bin).map_err(text)?;
-    let script = format!("#!/bin/sh\n[ \"$(\"$SSH_ASKPASS\" \"me@box's password: \")\" = {ANSWER} ] && echo it-was-right >&2\nexit 255\n");
+    let script = format!(
+        "#!/bin/sh\ncase \" $* \" in *\" -G \"*) exit 0;; esac\n[ \"$(\"$SSH_ASKPASS\" \"me@box's password: \")\" = {ANSWER} ] && echo it-was-right >&2\nexit 255\n"
+    );
     std::fs::write(bin.join("ssh"), script).map_err(text)?;
     std::fs::set_permissions(bin.join("ssh"), std::os::unix::fs::PermissionsExt::from_mode(0o755)).map_err(text)?;
     let mut peer = app.peer.take().unwrap();
+    // What the app gets besides that its remote's status is another now.
+    let told = std::cell::Cell::new(0);
+    let next = |peer: &mut Peer| {
+        loop {
+            let message = peer.recv();
+            if message["method"] != "sshRemotes.changed" {
+                return message;
+            }
+            told.set(told.get() + usize::from(message == json!({ "method": "sshRemotes.changed", "params": { "id": "one" } })));
+        }
+    };
     let call = |peer: &mut Peer, id: u64, row: &str, params: Value| {
         peer.send(json!({ "id": id, "method": "sshRemotes.connect", "params": { "row": row, "params": params } }));
-        peer.recv()
+        next(peer)
     };
     let wish = json!({ "id": "one", "name": "Box", "command": "me@box", "mode": "external", "remotePort": 1, "environment": { "PATH": bin } });
     let question = call(&mut peer, 1, "ssh.open", wish);
@@ -889,10 +902,13 @@ fn a_question_of_sshs_reaches_the_app_and_only_ssh_gets_the_answer() -> Result<(
         return Err(format!("unexpected question {question}, or answer {forged}"));
     }
     peer.send(json!({ "id": question["id"], "result": { "answer": ANSWER } }));
-    let failed = peer.recv();
+    let failed = next(&mut peer);
     let logs = call(&mut peer, 3, "ssh.logs", json!({ "id": "one" }));
     if failed["id"] != 1 || failed["error"]["code"] != "ssh_failed" || !logs["result"].to_string().contains("it-was-right") {
         return Err(format!("unexpected end {failed}, or log {logs}"));
+    }
+    if told.get() < 2 {
+        return Err(format!("the app was told {} times of the remote's status", told.get()));
     }
     // The edge's rows are not the app's.
     peer.send(json!({ "id": 4, "method": "ssh.open", "params": {} }));
