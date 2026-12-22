@@ -79,15 +79,19 @@ describe('the environment of the ledger process', () => {
   });
 
   test('NATIVE_LEDGER_SETTINGS names every setting the ledger reads', async () => {
-    const sources = path.join(import.meta.dir, '..', 'native', 'ledger');
-    const read = new Set();
-    for (const crate of ['ledger-native', 'ledger-io']) {
-      for (const file of await fs.readdir(path.join(sources, crate, 'src'), { recursive: true })) {
+    // Every name in the sources, however it is read, except the ones that are no setting of a started ledger.
+    const other = ['DEVRYAN_TASK', 'DEVRYAN_DOCUMENT', 'DEVRYAN_PLAN_READ', // tool names in test vectors
+      'DEVRYAN_LEDGER_SOURCE_DIGEST', // read by the build
+      'DEVRYAN_LEDGER_FS_FAULTS']; // a test's, which the owner passes itself
+    const native = path.join(import.meta.dir, '..', 'native');
+    const named = new Set();
+    for (const crate of ['ledger/ledger-native', 'ledger/ledger-io', 'ledger-core']) {
+      for (const file of await fs.readdir(path.join(native, crate, 'src'), { recursive: true })) {
         if (!file.endsWith('.rs')) continue;
-        const text = await fs.readFile(path.join(sources, crate, 'src', file), 'utf8');
-        for (const [, name] of text.matchAll(/\benv(?:_is)?\(\s*"(DEVRYAN_[A-Z_]+)"/g)) read.add(name);
+        const text = await fs.readFile(path.join(native, crate, 'src', file), 'utf8');
+        for (const [, name] of text.matchAll(/"(DEVRYAN_[A-Z0-9_]+)"/g)) named.add(name);
       }
     }
-    expect([...NATIVE_LEDGER_SETTINGS].sort()).toEqual([...read].sort());
+    expect([...NATIVE_LEDGER_SETTINGS, ...other].sort()).toEqual([...named].sort());
   });
 });
