@@ -3,6 +3,9 @@
 `index.js` is the shared Cursor SDK 1.0.28 conversation adapter. Web and Electron
 use the same transcript mapping. `node-worker.mjs` runs one isolated request;
 `persistent-worker.mjs` routes requests by request ID and caches SDK agents.
+A replacement persistent worker may start before the old one's `close` event;
+each worker settles only its own readiness and the requests sent to it, and a
+cancel goes only to the worker that has the request, never to a new one.
 The public runtime declarations live in `index.d.ts`. New plan prompts publish
 `metadata.devryanPlanMode`; transcript readers also accept the legacy
 `openchamberPlanMode` flag.

@@ -2694,9 +2694,7 @@ export function createCursorSdkRuntime(options = {}) {
     let child = null;
     let readerPromise = null;
     let readyPromise = null;
-    let resolveReady = null;
     let rejectReady = null;
-    let stderr = '';
     let stopping = false;
     let disposed = false;
     let pendingAdmissions = 0;
@@ -2707,9 +2705,10 @@ export function createCursorSdkRuntime(options = {}) {
 
     const clearReadyPromise = () => {
       readyPromise = null;
-      resolveReady = null;
       rejectReady = null;
     };
+
+    const isWorkerRunning = (worker) => Boolean(worker) && worker.exitCode === null && !worker.signalCode && !worker.killed;
 
     const createDisposedError = () => {
       const error = new Error('Cursor SDK persistent worker runtime is disposed.');
@@ -2792,6 +2791,12 @@ export function createCursorSdkRuntime(options = {}) {
       }
     };
 
+    const failWorkerRequests = (worker, error) => {
+      for (const [requestID, request] of [...requests]) {
+        if (request.worker === worker) failRequest(requestID, error);
+      }
+    };
+
     const markForRequest = (request, mark, metadata) => {
       if (!request || !mark) return;
       recordTimingMark?.({
@@ -2808,13 +2813,6 @@ export function createCursorSdkRuntime(options = {}) {
     };
 
     const handleWorkerPayload = (payload) => {
-      if (payload?.type === 'ready') {
-        runtimeWorkerReady = true;
-        resolveReady?.();
-        clearReadyPromise();
-        return;
-      }
-
       const requestID = trimString(payload?.requestID);
       if (!requestID) return;
       const request = requests.get(requestID);
@@ -2890,7 +2888,7 @@ export function createCursorSdkRuntime(options = {}) {
       }
     };
 
-    const startReader = (worker, spawnedAt) => {
+    const startReader = (worker, { onPayload, onFailure }) => {
       readerPromise = (async () => {
         const lines = createInterface({ input: worker.stdout, crlfDelay: Infinity });
         try {
@@ -2902,16 +2900,7 @@ export function createCursorSdkRuntime(options = {}) {
             } catch {
               throw cursorStreamError('CURSOR_STREAM_DRAIN_FAILED');
             }
-            if (!lastWorkerTiming?.firstEventAt) {
-              const firstEventAt = now();
-              lastWorkerTiming = {
-                ...(lastWorkerTiming || {}),
-                runtime: 'persistent-node-worker',
-                firstEventAt,
-                startupDurationMs: Math.max(0, firstEventAt - spawnedAt),
-              };
-            }
-            handleWorkerPayload(payload);
+            onPayload(payload);
           }
         } finally {
           if (child === worker) {
@@ -2922,15 +2911,14 @@ export function createCursorSdkRuntime(options = {}) {
           }
         }
       })().catch((error) => {
-        lastError = error instanceof Error ? error.message : 'Cursor SDK persistent worker failed.';
-        failAllRequests(error);
+        onFailure(error);
       });
       return readerPromise;
     };
 
     const startWorker = () => {
       if (disposed) throw createDisposedError();
-      if (child && child.exitCode === null && !child.killed) return child;
+      if (isWorkerRunning(child)) return child;
       runtimeWorkerReady = false;
       const spawnedAt = now();
       const worker = spawnImpl(nodeBinary, [persistentWorkerPath], {
@@ -2942,8 +2930,10 @@ export function createCursorSdkRuntime(options = {}) {
         },
       });
       child = worker;
-      stderr = '';
-      lastWorkerTiming = {
+      // A replacement can start before this worker's close event arrives, so
+      // everything its events settle belongs to this worker alone.
+      let stderr = '';
+      let timing = {
         runtime: 'persistent-node-worker',
         spawnedAt,
         firstEventAt: null,
@@ -2952,41 +2942,70 @@ export function createCursorSdkRuntime(options = {}) {
         exitCode: null,
         signal: null,
       };
-      readyPromise = new Promise((resolve, reject) => {
-        resolveReady = resolve;
-        rejectReady = reject;
+      lastWorkerTiming = timing;
+      const updateTiming = (changes) => {
+        const next = { ...timing, ...changes };
+        if (lastWorkerTiming === timing) lastWorkerTiming = next;
+        timing = next;
+      };
+      let resolveWorkerReady = null;
+      let rejectWorkerReady = null;
+      const workerReadyPromise = new Promise((resolve, reject) => {
+        resolveWorkerReady = resolve;
+        rejectWorkerReady = reject;
       });
+      // Not every start has a waiter; one that awaits still gets the error.
+      workerReadyPromise.catch(() => {});
+      readyPromise = workerReadyPromise;
+      rejectReady = rejectWorkerReady;
+      const failWorker = (error) => {
+        rejectWorkerReady(error);
+        failWorkerRequests(worker, error);
+      };
 
       worker.stderr.setEncoding('utf8');
       worker.stderr.on('data', (chunk) => {
         stderr = `${stderr}${chunk}`;
         if (stderr.length > 8000) stderr = stderr.slice(-8000);
       });
+      // A write to a worker that just died raises EPIPE here before its exit
+      // is reported. The close event settles the requests.
+      worker.stdin.on('error', () => {});
 
       worker.on('error', (error) => {
         lastError = error instanceof Error ? error.message : 'Cursor SDK persistent worker failed.';
-        rejectReady?.(error);
-        failAllRequests(error);
+        failWorker(error);
       });
       worker.on('close', (code, signal) => {
-        const exitAt = now();
-        lastWorkerTiming = {
-          ...(lastWorkerTiming || {}),
-          runtime: 'persistent-node-worker',
-          exitAt,
-          exitCode: code,
-          signal,
-        };
+        updateTiming({ exitAt: now(), exitCode: code, signal });
         const detail = trimString(stderr);
-        const error = new Error(detail ? `Cursor SDK persistent worker exited with code ${code}: ${detail}` : `Cursor SDK persistent worker exited with code ${code}.`);
-        rejectReady?.(error);
-        failAllRequests(error);
+        failWorker(new Error(detail ? `Cursor SDK persistent worker exited with code ${code}: ${detail}` : `Cursor SDK persistent worker exited with code ${code}.`));
         if (!stopping) {
           runtimeWorkerRestarts += 1;
         }
       });
 
-      startReader(worker, spawnedAt);
+      startReader(worker, {
+        onPayload: (payload) => {
+          if (!timing.firstEventAt) {
+            const firstEventAt = now();
+            updateTiming({ firstEventAt, startupDurationMs: Math.max(0, firstEventAt - spawnedAt) });
+          }
+          if (payload?.type === 'ready') {
+            resolveWorkerReady();
+            if (child === worker) {
+              runtimeWorkerReady = true;
+              clearReadyPromise();
+            }
+            return;
+          }
+          handleWorkerPayload(payload);
+        },
+        onFailure: (error) => {
+          lastError = error instanceof Error ? error.message : 'Cursor SDK persistent worker failed.';
+          failWorker(error);
+        },
+      });
       return worker;
     };
 
@@ -2998,8 +3017,9 @@ export function createCursorSdkRuntime(options = {}) {
       }
     };
 
-    const writeCommand = (command) => {
+    const writeCommand = (command, request = null) => {
       const worker = startWorker();
+      if (request) request.worker = worker;
       worker.stdin.write(`${JSON.stringify(command)}\n`);
     };
 
@@ -3075,7 +3095,7 @@ export function createCursorSdkRuntime(options = {}) {
             images: Array.isArray(input.images) ? input.images : [],
             directory: trimString(input.directory),
             agentID: trimString(state.agentID),
-          });
+          }, request);
         } catch (error) {
           releaseAdmission();
           if (requestID) requests.delete(requestID);
@@ -3086,8 +3106,11 @@ export function createCursorSdkRuntime(options = {}) {
         return {
           getUsageObservation: () => promptRequest?.latestUsageObservation || null,
           async cancel() {
+            // The run ended with its worker; a new worker knows nothing of it.
+            const worker = promptRequest.worker;
+            if (!isWorkerRunning(worker)) return;
             try {
-              writeCommand({ type: 'cancel', requestID });
+              worker.stdin.write(`${JSON.stringify({ type: 'cancel', requestID })}\n`);
             } catch {
             }
           },
@@ -3121,7 +3144,7 @@ export function createCursorSdkRuntime(options = {}) {
             resolveTitle = resolve;
             rejectTitle = reject;
           });
-          requests.set(requestID, {
+          const request = {
             kind: 'title',
             onUsage: input.onUsage,
             requestID,
@@ -3131,7 +3154,8 @@ export function createCursorSdkRuntime(options = {}) {
             messageID: null,
             modelID: 'auto',
             directory: input.directory,
-          });
+          };
+          requests.set(requestID, request);
           releaseAdmission();
           writeCommand({
             type: 'title',
@@ -3141,7 +3165,7 @@ export function createCursorSdkRuntime(options = {}) {
             directory: trimString(input.directory),
             modelID: 'auto',
             modelSelection: { id: 'auto' },
-          });
+          }, request);
         } catch (error) {
           releaseAdmission();
           if (requestID) requests.delete(requestID);
@@ -3190,7 +3214,7 @@ export function createCursorSdkRuntime(options = {}) {
             mcpServerIdentity: trimString(input.mcpServerIdentity),
             directory: trimString(input.directory),
             agentID: trimString(state.agentID),
-          });
+          }, request);
         } catch (error) {
           releaseAdmission();
           if (requestID) requests.delete(requestID);
@@ -3205,7 +3229,7 @@ export function createCursorSdkRuntime(options = {}) {
       },
       releaseSession(sessionID) {
         const id = trimString(sessionID);
-        if (!id || disposed || !child || child.exitCode !== null || child.killed) return false;
+        if (!id || disposed || !isWorkerRunning(child)) return false;
         try {
           child.stdin.write(`${JSON.stringify({ type: 'release-session', sessionID: id })}\n`);
           return true;
@@ -3220,7 +3244,7 @@ export function createCursorSdkRuntime(options = {}) {
         const disposeError = createDisposedError();
         rejectReady?.(disposeError);
         failAllRequests(disposeError);
-        if (child && child.exitCode === null && !child.killed) {
+        if (isWorkerRunning(child)) {
           try {
             child.stdin.write(`${JSON.stringify({ type: 'shutdown' })}\n`);
           } catch {
