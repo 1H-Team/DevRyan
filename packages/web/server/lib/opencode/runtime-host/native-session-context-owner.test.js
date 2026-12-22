@@ -276,6 +276,19 @@ it('recovery skips held intents, recovers other sessions, and reuses the exact I
  expect(pending.get('ses_held').nativeContinuation.messageID).toBe('msg_held');
 });
 
+it('an input that waits for a decision in one session stops neither the start nor the others',async()=>{
+ const deliveries=[],reported=[];let refusal='native_recovered_input_fenced';
+ const scopes=['ses_waiting','ses_live'].map(sessionID=>({sessionID,directory:'/project',messageID:'msg_'+sessionID})),of=id=>scopes.find(scope=>scope.sessionID===id);
+ const owner=createNativeSessionContextOwner({instanceID:'controller',isHeld:async()=>false,onContinuationError:input=>reported.push(input),
+  openCodeClient:{sessions:{get:async id=>({id,directory:'/project'})}},
+  primaryRuntime:{helloNative:async()=>{},pendingNativeContinuations:async()=>scopes,readRecord:async id=>({...of(id),continuationID:of(id).messageID,nativeContinuation:{messageID:of(id).messageID,prompt:{messageID:of(id).messageID}}}),
+   captureNativeContinuationDispatch:async scope=>({prompt:{messageID:scope.messageID},recheck:async()=>{}})},
+  deliverContinuation:async({scope})=>{if(scope.sessionID==='ses_waiting')throw Object.assign(Error(refusal),{code:refusal});deliveries.push(scope.sessionID);}});
+ await owner.recoverContinuations({directory:'/project'});
+ expect(deliveries).toEqual(['ses_live']);expect(reported).toEqual([{sessionID:'ses_waiting',directory:'/project',code:'native_recovered_input_fenced'}]);
+ refusal='native_primary_owner_lost';await expect(owner.recoverContinuations({directory:'/project'})).rejects.toThrow(refusal);
+});
+
 it('requires private matched metadata and rechecks authority after its async read',async()=>{
  let revoked=false;
  const owner=createNativeSessionContextOwner({admissionOwner:{withPermit:async(_input,action)=>action(),recheckExecution:async()=>{if(revoked)throw Error('revoked');}},

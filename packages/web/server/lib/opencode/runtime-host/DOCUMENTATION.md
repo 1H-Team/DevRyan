@@ -767,6 +767,15 @@ owned deletion to finish after restart. Explicit resume and automatic grants
 refuse while archived; unarchiving changes the scoped revision and requires a
 fresh recovery read. Malformed archive timestamps still refuse inspection.
 
+Only what a person can decide on holds a session: a prompt, or a compaction or
+move that still waits (it can be discarded). A background command's notice, and
+a compaction that reached the history, hold nothing, show no card and never
+refuse a start or a prompt, however many there are. A waiting notice goes along
+with the next prompt. `recoverShellContinuations` wakes no session whose turn the
+person stopped or that failed, is archived or has undone messages. A held session
+keeps its own notice or continuation waiting (`shell_continuation_held`); it never
+ends a loop over the sessions at the start.
+
 ## Managed Cursor catalog and inspection authority
 
 Managed start preparation has a 25-second deadline inside the existing 30-second

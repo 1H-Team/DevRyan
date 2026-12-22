@@ -98,7 +98,10 @@ export function createNativeAdmissionOwner(options) {
   // subagents always; a managed child only for a run of its current attempt
   // (`stale`: the notice reaches the model with the next prompt); `unknown`
   // while managed orchestration is not ready (the intent stays durable).
+  // A turn the person stopped, or one that ended in a failure, is not continued by a command that ended, and nor is
+  // an archived session or one with undone messages: the notice stays queued and reaches the model with the next prompt.
   const shellWakeClass = async (session, lease) => {
+    if (session.time?.archived || session.revert || ['cancelled', 'needs_attention', 'superseded'].includes((await options.readQueuedPrimaryRecord?.(session.id))?.state)) return 'stale';
     if (!session.parentID || typeof options.childAttempt !== 'function') return 'wake';
     const attempt = await options.childAttempt({ sessionID: session.id, directory: session.directory });
     if (!attempt) return 'wake';
@@ -1097,7 +1100,8 @@ export function createNativeAdmissionOwner(options) {
     // one stopped because its task attempt settled, must not restart the
     // conversation. Its notice stays queued, unsent, and reaches the model with
     // the next prompt; no wake intent is recorded. The same holds for a run a
-    // settled or replaced attempt of a managed child left behind.
+    // settled or replaced attempt of a managed child left behind, and for one
+    // that ended by itself in a turn the person stopped (shellWakeClass).
     if (latest.state === 'cancelled' && ['operator', 'task_settled'].includes(latest.stoppedBy)) return;
     const wakeClass = await shellWakeClass(session, latest);
     assertController();
@@ -1627,8 +1631,14 @@ export function createNativeAdmissionOwner(options) {
         // The web owner can outlive a crashed native controller. Its volatile
         // registration cache is never evidence that the replacement consumed.
         pendingShellWakes.delete(`${session.id}\0${jobID}`);
-        await continueShell({ permit: { sessionID: session.id }, directory: session.directory,
-          messageID: lease.nativeShellJob.deliveredID, shellCompletion: { lease, jobID } });
+        // An input of the person that waits for a decision keeps the notice waiting too; it never stops the start.
+        try {
+          await continueShell({ permit: { sessionID: session.id }, directory: session.directory,
+            messageID: lease.nativeShellJob.deliveredID, shellCompletion: { lease, jobID } });
+        } catch (error) {
+          if (!String(error?.code).startsWith('native_recovered_input_')) throw error;
+          options.recordDiagnostic?.({ type: 'lifecycle', event: 'shell_continuation_held', sessionID: session.id, directory: session.directory, payload: { jobID, code: error.code } });
+        }
       }
     }),
     recoverTransactionHolds: input => inController(async () => { for (const held of await runtime.nativeTransactionHolds({ directory: input.directory, ownerID })) await releaseTransactionHolds({ ...held, directory: input.directory }); }),

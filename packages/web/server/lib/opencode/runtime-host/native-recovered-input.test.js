@@ -1,5 +1,6 @@
 import fs from 'node:fs/promises';
 import path from 'node:path';
+import {execFileSync} from 'node:child_process';
 import os from 'node:os';
 import {afterEach,expect,test} from 'vitest';
 import {resolveSqliteDriver} from '../sqlite-driver.js';
@@ -305,7 +306,8 @@ test('restored shell grant compares immutable owner item hash without persisted 
  const f=await fixture(),text='owned shell result',receipt={token:'receipt-token',jobID:'job_original',command:'owned command',exitCode:0};
  const item={type:'synthetic',delivery:'queue',payload:{text,description:receipt.command,metadata:{source:'shell',jobID:receipt.jobID,shellID:receipt.jobID,state:'completed',exit:0,devryan:{v:1,origin:'native_shell',planMode:false,admission:{v:1,fingerprint:nativeShellCompletionFingerprint({sessionID:f.sessionID,messageID:f.messageID,token:receipt.token,text})}}}}};
  f.db.prepare('UPDATE session_inbox SET type=?,payload=?').run(item.type,JSON.stringify(item.payload));expect(f.db.prepare('SELECT * FROM event').all()).toEqual([]);const owner=f.owner();await owner.install('epoch');
- expect((await owner.snapshot(f.sessionID)).inputs[0].canDiscard).toBe(false);await expect(owner.action(f.sessionID,'discard-input',f.scope(await owner.snapshot(f.sessionID)),{owner:null})).rejects.toMatchObject({statusCode:409});expect(f.calls()).toBe(0);
+ // Nothing to decide, so nothing to press: a waiting notice shows no card, and no action reaches it.
+ expect(await owner.snapshot(f.sessionID)).toBeUndefined();await expect(owner.action(f.sessionID,'discard-input',{messageID:f.messageID,payloadHash:recoveredInputHash(item),revision:'0'.repeat(64)},{owner:null})).rejects.toMatchObject({statusCode:409});expect(f.calls()).toBe(0);
  await expect(owner.automatic({sessionID:f.sessionID,messageID:f.messageID,shellReceipt:{...receipt,itemDelivery:'queue',itemHash:'0'.repeat(64)}},null,async()=>{},async()=>{})).rejects.toMatchObject({statusCode:409});
  expect(owner.hasCurrentGrant(f.sessionID,'epoch')).toBe(false);
  await expect(owner.automatic({sessionID:f.sessionID,messageID:f.messageID,shellReceipt:{...receipt,itemDelivery:'queue',itemHash:recoveredInputHash(item)}},null,async()=>{},async()=>{
@@ -319,6 +321,66 @@ test('restored shell grant compares immutable owner item hash without persisted 
  expect(replacement.hasCurrentGrant(f.sessionID,'next')).toBe(true);
  f.message('msg_consumed','assistant',3,{time:{created:101,completed:102},agent:'build',model:{providerID:'devryan-smoke',id:'smoke-write',variant:'default'},content:[],finish:'stop'});
  await replacement.published(f.sessionID);expect(replacement.hasCurrentGrant(f.sessionID,'next')).toBe(false);
+});
+const waiting=(f,id,type,payload,seq)=>f.db.prepare('INSERT INTO session_inbox VALUES(?,?,?,?,?,?,?)').run(id,f.sessionID,type,JSON.stringify(payload),'queue',seq,100);
+const notice={text:'command ended',metadata:{source:'shell'}};
+test('a notice or a compaction in the history, or a waiting notice, never holds a session',async()=>{
+ const f=await fixture();f.db.prepare('DELETE FROM session_inbox').run();
+ f.message('msg_done','user',1,{text:'earlier'});f.message('msg_reply','assistant',2,{time:{created:100,completed:101},agent:'build',model:{providerID:'devryan-smoke',id:'smoke-write',variant:'default'},content:[],finish:'stop'});
+ f.message('msg_notice','synthetic',3,notice);f.message('msg_cut','compaction',4,{status:'running',reason:'manual',summary:'',recent:''});waiting(f,'msg_waiting','synthetic',notice,5);waiting(f,'msg_waiting2','synthetic',notice,6);
+ const free=async owner=>{
+  expect(owner.has(f.sessionID)).toBe(false);expect(await owner.snapshot(f.sessionID)).toBeUndefined();
+  for(const operation of ['admission.prompt','inbox.queue','execution.wake','store.claim','session.compact'])expect(owner.assertOperation({sessionID:f.sessionID,operation})).toBeUndefined();
+ };
+ const owner=f.owner();await owner.install('epoch');await free(owner);
+ // The next prompt takes both waiting notices along and is not itself taken for retained input.
+ waiting(f,'msg_new','user',{text:'next'},7);await owner.published(f.sessionID);await free(owner);
+ await expect(owner.beforePublish({events:['msg_waiting','msg_waiting2','msg_new'].map(inboxID=>({type:'session.inbox.delivered',data:{sessionID:f.sessionID,inboxID}})),pending:[],grant:{}})).resolves.toEqual([]);
+ // A prompt that is itself retained holds the session as before.
+ const replacement=f.owner();await replacement.install('next');expect((await replacement.snapshot(f.sessionID)).inputs.map(input=>input.messageID)).toEqual(['msg_new']);
+ expect(()=>replacement.assertOperation({sessionID:f.sessionID,operation:'admission.prompt'})).toThrow('native_recovered_input_fenced');
+});
+// The model was never asked about these: the previous process ended after the notices reached the history.
+test.each([[0,false],[1,false],[2,false],[5,false],[2,true]])('%s unanswered notices (stopped: %s) never refuse the start or the next prompt',async(count,stopped)=>{
+ const f=await fixture(),runtime=ledgers.create({directory:path.join(f.root,'ledger')}),wakes=[];f.db.prepare('DELETE FROM session_inbox').run();
+ execFileSync('git',['init','--quiet',f.root]);await runtime.registerNativeSession({directory:f.root,sessionID:f.sessionID});
+ const scope={directory:f.root,sessionID:f.sessionID,userMessageID:'msg_user',messageID:'msg_reply',kind:'process'};
+ f.message('msg_user','user',1,{text:'run them'});f.message('msg_reply','assistant',2,{time:{created:100,completed:101},agent:'build',model:{providerID:'devryan-smoke',id:'smoke-write',variant:'default'},content:[],finish:'stop'});
+ for(let index=0;index<count;index++){
+  const callID='call_'+index,jobID='sh_'+index,notificationID='msg_notice'+index,lease=await runtime.begin({...scope,callID});
+  await runtime.claimLease({directory:f.root,token:lease.token,kind:'process'});await runtime.bindNativeShellJob({...scope,token:lease.token,callID,jobID,command:'sleep 10'});
+  const text='ended '+index,payload={text,description:'sleep 10',metadata:{source:'shell',jobID,shellID:jobID,state:'completed',exit:0,devryan:{v:1,origin:'native_shell',planMode:false,admission:{v:1,fingerprint:nativeShellCompletionFingerprint({sessionID:f.sessionID,messageID:notificationID,token:lease.token,text})}}}};
+  await runtime.bindNativeShellNotification({...scope,jobID,notificationID,itemHash:recoveredInputHash({type:'synthetic',delivery:'queue',payload}),itemDelivery:'queue'});
+  await runtime.finish({directory:f.root,token:lease.token});await runtime.acknowledgeNativeShellCompletion({...scope,jobID,notificationID});
+  await runtime.deferNativeContinuation({...scope,operation:'shell.complete:'+jobID});f.message(notificationID,'synthetic',3+index,payload);
+ }
+ f.setRecord({...f.record(),state:stopped?'cancelled':'completed',reason:stopped?'stop':null,anchorID:'msg_user',stepID:'msg_reply'});
+ const recovered=f.owner();await recovered.install('epoch');
+ const owner=createNativeAdmissionOwner({runtime,directory:f.root,ownerID:'fixture',getSession:async()=>({id:f.sessionID,directory:f.root}),authorizeOperation:async()=>{},withSessionLock:async(_id,action)=>action(),
+  readQueuedPrimaryRecord:async()=>f.record(),assertRecoveredInputOperation:(request,entry)=>recovered.assertOperation(request,entry),withRecoveredShellGrant:(input,authorize,action)=>recovered.automatic(input,null,authorize,action),
+  getShellJobReceipt:async input=>({lease:await runtime.nativeShellJob(input),receipt:{terminated:true,confined:true,exitCode:0}}),onContinuation:async input=>{wakes.push(input.messageID);return {kind:'registered',messageID:input.messageID};}});
+ try{
+  await owner.recoverShellContinuations({directory:f.root});
+  expect(wakes).toEqual(stopped?[]:Array.from({length:count},(_,index)=>'msg_notice'+index));
+  expect(recovered.has(f.sessionID)).toBe(false);for(const operation of ['admission.prompt','session.prompt'])expect(recovered.assertOperation({sessionID:f.sessionID,operation})).toBeUndefined();
+ }finally{owner.dispose();}
+});
+test('a retained prompt with a waiting notice can be resumed, and takes the notice along',async()=>{
+ const f=await fixture();waiting(f,'msg_waiting','synthetic',notice,2);const owner=f.owner();await owner.install('epoch');
+ const snapshot=await owner.snapshot(f.sessionID);expect(snapshot.inputs).toHaveLength(1);expect(snapshot.inputs[0]).toMatchObject({messageID:f.messageID,canResume:true,canDiscard:true,reason:null});
+ await owner.automatic({sessionID:f.sessionID,messageID:f.messageID,expectedItem:{type:'user',delivery:'queue',payload:{text:'retained input'}}},f.record(),async()=>{},async()=>{
+  const grant=owner.assertOperation({sessionID:f.sessionID,operation:'store.claim'}),row={id:f.messageID,sessionID:f.sessionID,payloadHash:recoveredInputHash({type:'user',delivery:'queue',payload:{text:'retained input'}})};
+  const publish=(events,pending)=>owner.beforePublish({events:events.map(inboxID=>({type:'session.inbox.delivered',data:{sessionID:f.sessionID,inboxID}})),pending,grant:{recoveredInputGrant:grant}});
+  await expect(publish([f.messageID,'msg_waiting'],[row,{id:'msg_waiting',sessionID:f.sessionID,payloadHash:'x'}])).resolves.toEqual([]);
+  await expect(publish([f.messageID,'msg_foreign'],[row])).rejects.toMatchObject({statusCode:409});
+ });
+});
+test('a compaction that still waits holds the session until the person discards it',async()=>{
+ const f=await fixture();f.db.prepare('DELETE FROM session_inbox').run();waiting(f,'msg_compact','compaction',{},2);const owner=f.owner();await owner.install('epoch');
+ const snapshot=await owner.snapshot(f.sessionID);expect(snapshot.inputs).toMatchObject([{messageID:'msg_compact',type:'compaction',canResume:false,canDiscard:true}]);
+ expect(()=>owner.assertOperation({sessionID:f.sessionID,operation:'admission.prompt'})).toThrow('native_recovered_input_fenced');
+ await owner.action(f.sessionID,'discard-input',f.scope(snapshot),{owner:null});
+ expect(await owner.snapshot(f.sessionID)).toBeUndefined();expect(owner.assertOperation({sessionID:f.sessionID,operation:'admission.prompt'})).toBeUndefined();
 });
 test('cancel PRE publication rechecks fresh principal and old Step cannot consume pending reservation',async()=>{
  const f=await fixture(),owner=f.owner();await owner.install('epoch');const hash=(await owner.snapshot(f.sessionID)).inputs[0].payloadHash;

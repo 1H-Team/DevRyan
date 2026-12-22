@@ -186,7 +186,9 @@ export function createNativeSessionContextOwner({admissionOwner,taskContext,open
         // Holds defer recovery; they never consume or replace its durable ID.
         if(typeof isHeld!=='function')throw fail('native_primary_hold_owner_required');
         if(await isHeld(scope))continue;
-        await owner.continueTodos(scope);
+        // Nor does an input that waits for the person's decision: it keeps this session, never the start.
+        try{await owner.continueTodos(scope);}
+        catch(error){if(!String(error?.code).startsWith('native_recovered_input_'))throw error;onContinuationError?.({sessionID:scope.sessionID,directory,code:error.code});}
       }
       const ready=await getManagedRuntime?.()?.handleRpc({method:'list_provider_recovery_continuations',params:{}});
       for(const sessionID of new Set((ready?.continuations??[]).filter(item=>item.directory===directory).map(item=>item.rootSessionId))){

@@ -123,6 +123,8 @@ export async function recoverAcceptedPromptBoundary({ runtime, databasePath, dir
 
 export {nativeInputCancellation} from './native-input-cancellation.js';
 
+const EXTERNAL=new Set(['admission.prompt','admission.command','session.prompt','session.command','session.switchAgent','session.switchModel',
+  'session.setPermissions','session.compact','inbox.compaction','inbox.steer','inbox.queue','session.synthetic','inbox.admit','inbox.reconcile']);
 /** Startup-only fence. No normal live inbox item is registered here. */
 export function createNativeRecoveredInputOwner({databasePath,primaryRuntime,captureAuthorization,runOwned,readiness,withSessionLock,readManagedJobDispositions}) {
   const sessions=new Map(), grants=new Map();let epoch;
@@ -139,6 +141,11 @@ export function createNativeRecoveredInputOwner({databasePath,primaryRuntime,cap
     return input;
   };
   const read=action=>withRecoveredInputDatabase(databasePath,action);
+  // Only what a person can decide on holds a session: a prompt, or a command (compaction, move) that still waits.
+  // A notice, and a compaction that reached the history, grant nothing and have no button: they are kept only so that a continuation
+  // of their own is compared with the accepted row. A new prompt takes a waiting notice along.
+  const holds=input=>input.type==='user'||input.type!=='synthetic'&&input.location==='queued';
+  const fenced=sessionID=>{const value=sessions.get(sessionID);return Boolean(value&&(value.unresolved.length||value.inputs.some(holds)));};
   const currentInputs=sessionID=>read(db=>readRecoveredNativeInputs(db,sessions.get(sessionID)?.startedIDs??[],sessionID)).filter(input=>!retired(input));
   const owns=(r,id)=>Boolean(r&&[r.anchorID,r.recoveryID,r.continuationID,...r.guardedIDs].includes(id));
   const tuple=r=>({owner:r.owner,cancellationGeneration:r.cancellationGeneration,anchorID:r.anchorID,recoveryID:r.recoveryID,
@@ -148,7 +155,9 @@ export function createNativeRecoveredInputOwner({databasePath,primaryRuntime,cap
     ({messageID,payloadHash,rowHash,sessionHash,historyHash})),record:r?{revision:r.revision,...tuple(r)}:null}));
   const refresh=async sessionID=>{
     if(!sessions.has(sessionID))return [];
-    const inputs=currentInputs(sessionID),r=await primaryRuntime.readRecord(sessionID);
+    // A session that nothing holds works normally; what arrived since the start is not retained input.
+    const known=fenced(sessionID)?undefined:new Set(sessions.get(sessionID).inputs.map(input=>input.messageID));
+    const inputs=currentInputs(sessionID).filter(input=>!known||known.has(input.messageID)),r=await primaryRuntime.readRecord(sessionID);
     const unresolved=(r?.recoveredInputDispositions??[]).filter(item=>item.phase==='requested');
     const completed=inputs.filter(input=>input.settled&&sessions.get(sessionID).startedIDs?.includes(input.messageID));
     const retained=inputs.filter(input=>!completed.includes(input));
@@ -159,7 +168,7 @@ export function createNativeRecoveredInputOwner({databasePath,primaryRuntime,cap
     if(input.session.time_archived!=null)return 'archived_session';
     if(input.session.revert)return 'reverted_session';
     if((r?.recoveredInputDispositions??[]).some(item=>item.phase==='requested'))return 'discard_in_progress';
-    if(inputs.length!==1)return 'competing_input';
+    if(inputs.filter(holds).length!==1)return 'competing_input';
     if(input.type!=='user'||input.incompleteAssistant)return input.incompleteAssistant?'incomplete_assistant':'unsupported_input';
     if(!r||r.executionGeneration!==2||r.directory!==input.directory||r.nativeContinuation||r.activeUserID)return 'unowned_input';
     const fallback=input.messageID===r.recoveryID,selection=fallback?r.recoveryExecution:r;
@@ -175,7 +184,7 @@ export function createNativeRecoveredInputOwner({databasePath,primaryRuntime,cap
     return null;
   };
   const captured=async(sessionID,scope)=>{
-    if(!sessions.has(sessionID))fail('recovery_revision_conflict');
+    if(!fenced(sessionID))fail('recovery_revision_conflict');
     const inputs=await refresh(sessionID),r=await primaryRuntime.readRecord(sessionID),input=inputs.find(item=>item.messageID===scope.messageID);
     if(!input||input.payloadHash!==scope.payloadHash||stamp(inputs,r)!==scope.revision)fail('recovery_revision_conflict');
     return {inputs,r,input};
@@ -269,7 +278,7 @@ export function createNativeRecoveredInputOwner({databasePath,primaryRuntime,cap
       }
       return [...sessions.keys()];
     },
-    has:sessionID=>sessions.has(sessionID),
+    has:fenced,
     async retireManagedCompletion(candidate,recheck){
       const input=nativeManagedJobInput(candidate,'acknowledge');
       await recheck();
@@ -282,13 +291,13 @@ export function createNativeRecoveredInputOwner({databasePath,primaryRuntime,cap
       await recheck();rememberRetired(input);await refresh(input.sessionID);
     },
     hasCurrentGrant:(sessionID,instanceID)=>sessions.has(sessionID)&&epoch===instanceID&&grants.get(sessionID)?.epoch===instanceID,
-    async snapshot(sessionID){if(!sessions.has(sessionID))return undefined;
-      const inputs=await refresh(sessionID);if(!sessions.has(sessionID))return undefined;
+    async snapshot(sessionID){if(!fenced(sessionID))return undefined;
+      const inputs=(await refresh(sessionID)).filter(holds);if(!fenced(sessionID))return undefined;
       const r=await primaryRuntime.readRecord(sessionID),grant=grants.get(sessionID);
-      return {revision:stamp(inputs,r),state:grant?'resuming':sessions.get(sessionID).unresolved.some(intent=>!inputs.some(input=>input.messageID===intent.inputID))?'discarding':'paused',
+      return {revision:stamp(sessions.get(sessionID).inputs,r),state:grant?'resuming':sessions.get(sessionID).unresolved.some(intent=>!inputs.some(input=>input.messageID===intent.inputID))?'discarding':'paused',
         inputs:inputs.map(input=>({messageID:input.messageID,payloadHash:input.payloadHash,type:input.type,delivery:input.delivery,
           location:input.location,preview:(input.item.payload.text??'').slice(0,160),attachmentCount:input.item.payload.files?.length??0,
-          canResume:!grant&&eligible(input,inputs,r)===null,canDiscard:!grant&&input.location==='queued'&&input.type==='user',reason:eligible(input,inputs,r)}))};
+          canResume:!grant&&eligible(input,inputs,r)===null,canDiscard:!grant&&input.location==='queued',reason:eligible(input,inputs,r)}))};
     },
     async details(sessionID,scope){readiness();const {input}=await captured(sessionID,scope);
       await (await captureAuthorization(input))();
@@ -312,7 +321,7 @@ export function createNativeRecoveredInputOwner({databasePath,primaryRuntime,cap
           return runOwned({action:'resume',input,recheck:()=>confirmGrant(grant)});
         });
       }
-      if(input.location!=='queued'||input.type!=='user'||grants.has(sessionID))fail('native_recovered_input_unsupported');
+      if(input.location!=='queued'||!holds(input)||grants.has(sessionID))fail('native_recovered_input_unsupported');
       if(owns(r,input.messageID))await primaryRuntime.requestRecoveredInputDiscard({sessionID,messageID:input.messageID,
         payloadHash:input.payloadHash,enqueuedSeq:input.enqueuedSeq,type:input.type,delivery:input.delivery,
         recordRevision:r.revision,cancellationGeneration:r.cancellationGeneration,previousOwner:r.owner},async()=>{await authorize();await captured(sessionID,scope);});
@@ -327,7 +336,10 @@ export function createNativeRecoveredInputOwner({databasePath,primaryRuntime,cap
       await refresh(sessionID);});
     },
     async automatic(input,record,authorize,action){if(!sessions.has(input.sessionID))return action(authorize);
-      const rows=await refresh(input.sessionID);let row=rows.find(item=>item.messageID===input.messageID);
+      const all=await refresh(input.sessionID),free=!fenced(input.sessionID);
+      // Notices of several commands go along together; one that ended after the start is not a retained row.
+      if(free&&(grants.has(input.sessionID)||!all.some(item=>item.messageID===input.messageID)))return action(authorize);
+      const rows=all.filter(item=>item.messageID===input.messageID||holds(item));let row=rows.find(item=>item.messageID===input.messageID);
       let expected=input.expectedItem;
       if(!expected&&input.shellReceipt){const receipt=input.shellReceipt;
         if(row?.location==='promoted'&&['queue','steer'].includes(receipt.itemDelivery)){const item={...row.item,delivery:receipt.itemDelivery};row={...row,item,delivery:receipt.itemDelivery,payloadHash:recoveredInputHash(item)};}
@@ -353,15 +365,15 @@ export function createNativeRecoveredInputOwner({databasePath,primaryRuntime,cap
         || entry.web?.effects?.length===1 && entry.web.effects[0].operation==='session.remove'
           && ['web.operation','session.remove'].includes(request.operation)))return;
       const grant=grants.get(request.sessionID);
+      if(!fenced(request.sessionID))return EXTERNAL.has(request.operation)?undefined:entry?entry.recoveredInputGrant:grant;
       if(entry?.recoveredInputCancellation&&['inbox.cancel','recovered.input.cancel'].includes(request.operation))return;
-      if(!grant||['admission.prompt','admission.command','session.prompt','session.command','session.switchAgent','session.switchModel',
-        'session.setPermissions','session.compact','inbox.compaction','inbox.steer','inbox.queue','session.synthetic','inbox.admit','inbox.reconcile'].includes(request.operation))fail('native_recovered_input_fenced');
+      if(!grant||EXTERNAL.has(request.operation))fail('native_recovered_input_fenced');
       if(entry&&entry.recoveredInputGrant!==grant)fail('native_recovered_input_fenced');
       return grant;
     },
     async beforePublish({events,pending,grant}){
       const cancellations=[];
-      for(const event of events){const sessionID=event.data?.sessionID;if(!sessions.has(sessionID))continue;
+      for(const event of events){const sessionID=event.data?.sessionID;if(!fenced(sessionID))continue;
         const owned=grants.get(sessionID);
         const managed=managedCompletion(grant);
         if(managed&&event.type==='session.inbox.cancelled'&&managed.sessionID===sessionID&&managed.messageID===event.data.inboxID){
@@ -380,9 +392,10 @@ export function createNativeRecoveredInputOwner({databasePath,primaryRuntime,cap
         }
         if(!owned||grant?.recoveredInputGrant!==owned)fail('native_recovered_input_fenced');
         await confirmGrant(owned);
-        const rows=pending.filter(item=>item.sessionID===sessionID);
+        const notices=new Set(sessions.get(sessionID).inputs.filter(input=>!holds(input)).map(input=>input.messageID));
+        const rows=pending.filter(item=>item.sessionID===sessionID&&!notices.has(item.id));
         if(rows.some(item=>item.id!==owned.input.messageID||item.payloadHash!==owned.input.payloadHash))fail('native_recovered_input_fenced');
-        if(event.type==='session.inbox.delivered'&&event.data.inboxID!==owned.input.messageID
+        if(event.type==='session.inbox.delivered'&&event.data.inboxID!==owned.input.messageID&&!notices.has(event.data.inboxID)
           ||event.type==='session.inbox.enqueued'||event.type==='session.inbox.delivery.changed')fail('native_recovered_input_fenced');
       }
       return cancellations;

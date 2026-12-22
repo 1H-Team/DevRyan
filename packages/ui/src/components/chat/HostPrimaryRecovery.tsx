@@ -42,7 +42,7 @@ const RecoveredInputRow = ({ sessionId, revision, input, disabled, fallback, onA
       .finally(() => { if (!controller.signal.aborted) { request.current = null; setLoading(false); } });
   };
   return <li className="rounded-md border border-border p-3">
-    <p className="whitespace-pre-wrap break-words">{input.preview || 'Retained input'}</p>
+    <p className="whitespace-pre-wrap break-words">{input.preview || (input.type === 'compaction' ? 'Compact conversation' : 'Retained input')}</p>
     {input.attachmentCount > 0 && <p className="mt-1 text-muted-foreground">{input.attachmentCount} attachment{input.attachmentCount === 1 ? '' : 's'}</p>}
     <details className="mt-2" onToggle={toggle}>
       <summary className="cursor-pointer font-medium">Review input</summary>

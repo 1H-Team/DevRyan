@@ -683,6 +683,40 @@ test('a background shell a user Stop ended delivers its notice without restartin
   expect(notices).toEqual([]);
 }, 20_000);
 
+test('a background command that ended by itself never restarts a stopped, failed, archived or undone conversation, and never stops the start', async () => {
+  const f = await fixture(), notices = [], scope = { directory: f.directory, sessionID: 'ses_root', userMessageID: 'msg_u', messageID: 'msg_a', kind: 'process' };
+  for (const index of [1, 2]) {
+    const callID = `call_${index}`, jobID = `shell_${index}`, notificationID = `msg_notice_${index}`;
+    const lease = await f.runtime.begin({ ...scope, callID });
+    await f.runtime.claimLease({ directory: f.directory, token: lease.token, kind: 'process' });
+    await f.runtime.bindNativeShellJob({ ...scope, token: lease.token, callID, jobID, command: 'echo fixture' });
+    await f.runtime.bindNativeShellNotification({ ...scope, jobID, notificationID });
+    await f.runtime.finish({ directory: f.directory, token: lease.token });
+    await f.runtime.acknowledgeNativeShellCompletion({ ...scope, jobID, notificationID });
+    await f.runtime.deferNativeContinuation({ ...scope, operation: `shell.complete:${jobID}` });
+  }
+  let record = { state: 'cancelled', reason: 'stop' }, extra = {}, refusal = null;
+  const owner = createNativeAdmissionOwner({ runtime: f.reopen(), directory: f.directory, ownerID: 'stopped-fixture',
+    getSession: async id => ({ id, directory: f.directory, ...extra }), authorizeOperation: async () => {}, withSessionLock: async (_id, action) => action(),
+    readQueuedPrimaryRecord: async () => record,
+    withRecoveredShellGrant: async (_input, authorize, action) => { if (refusal) throw Object.assign(new Error(refusal), { code: refusal }); return action(authorize); },
+    getShellJobReceipt: async input => ({ lease: await f.runtime.nativeShellJob(input), receipt: { terminated: true, confined: true, exitCode: 0 } }),
+    onContinuation: async input => { notices.push(input.messageID); return { kind: 'registered', messageID: input.messageID }; } });
+  const recover = () => owner.recoverShellContinuations({ directory: f.directory });
+  await recover();
+  for (const state of ['needs_attention', 'superseded']) { record = { state }; await recover(); }
+  record = { state: 'completed' };
+  for (extra of [{ time: { archived: 1 } }, { revert: { messageID: 'msg_u' } }]) await recover();
+  extra = {}; refusal = 'native_recovered_input_fenced';
+  await recover();
+  expect(notices).toEqual([]);
+  // Both are still owed to the model, and a conversation nobody stopped goes on.
+  expect(await f.runtime.nativeContinuations(scope)).toEqual(['shell.complete:shell_1', 'shell.complete:shell_2']);
+  refusal = null; await recover();
+  expect(notices).toEqual(['msg_notice_1', 'msg_notice_2']);
+  owner.dispose();
+}, 20_000);
+
 test('a managed child wakes only for a run of its current attempt, and an unclassified one waits for orchestration', async () => {
   const f = await fixture(), notices = [];
   let current = { taskId: 'dvr_task_a', leaseToken: 'lease_a' };
