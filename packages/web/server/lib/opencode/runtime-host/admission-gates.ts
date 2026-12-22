@@ -52,6 +52,7 @@ import type { NativeInterviewAction } from './native-process-protocol.js';
 import type { NativeSlimCommandInput, NativeSlimCommandOptions } from './native-slim-commands.js';
 import { persistInterviewNotification } from './native-notification.js';
 import {recoveredInputHash} from './native-recovered-input-hash.js';
+import {nativeShellJobNotice} from './native-shell-completion.js';
 import { decorateNativeForms, type McpElicitationCalls } from './native-mcp-elicitation.js';
 import {createNativeManagedJobs} from './native-managed-jobs.js';
 
@@ -884,8 +885,7 @@ export function createAdmissionGates(options: AdmissionGateOptions) {
     if (!nativeJob || nativeJob.status === 'running' || !nativeJob.notificationID || !nativeJob.title) {
       throw new HostRefusal('native_completion_receipt_invalid', 409, 'shell.recover', sessionID);
     }
-    const text = `<shell id="${nativeJob.id}" state="${nativeJob.status}" command="${nativeJob.title}">\n${nativeJob.status === 'completed'
-      ? nativeJob.output ?? 'Command completed' : nativeJob.status === 'error' ? nativeJob.error ?? 'Command failed' : 'Cancelled'}\n</shell>`;
+    const text = nativeShellJobNotice(nativeJob);
     await runControllerEffect(sessions.synthetic({ sessionID: id, id: nativeJob.notificationID, description: nativeJob.title, text,
       metadata: { source: 'shell', jobID, shellID: jobID, state: nativeJob.status }, resume: false }));
     await runControllerEffect(mutate('job.shell.ack', sessionID, { jobID, notificationID: nativeJob.notificationID },

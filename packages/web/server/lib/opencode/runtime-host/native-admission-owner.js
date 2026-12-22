@@ -7,7 +7,7 @@ import { fileURLToPath } from 'node:url';
 import fs from 'node:fs/promises';
 import {recoveredInputHash} from './native-recovered-input-hash.js';
 import { planWriteDenied } from './native-plan-denial-owner.js';
-import {nativeShellCompletionFingerprint} from './native-shell-completion.js';
+import {nativeShellCompletionFingerprint,nativeShellJobNotice,nativeShellNotice} from './native-shell-completion.js';
 import {buildV2PromptContent} from '../v2/admission.js';
 import {nativeManagedJobInput,NATIVE_MANAGED_JOB_COMPLETION} from './native-managed-job-input.js';
 
@@ -1055,14 +1055,15 @@ export function createNativeAdmissionOwner(options) {
       || lease.nativeShellJob?.notificationID !== input.id || lease.nativeShellJob.command !== native.title
       || !['published', 'cancelled'].includes(lease.state) || receipt?.terminated !== true || receipt.confined !== true
       || input.description !== native.title) throw fail('native_completion_receipt_invalid', 403);
-    const text = `<shell id="${native.id}" state="${native.status}" command="${native.title}">\n${native.status === 'completed' ? native.output ?? 'Command completed' : native.status === 'error' ? native.error ?? 'Command failed' : 'Cancelled'}\n</shell>`;
+    const text = nativeShellJobNotice(native, options.opencodeVersion);
     if (input.text !== text) throw fail('native_completion_payload_changed', 403);
     const outcome = receipt.cancelled ? 'cancelled' : lease.state !== 'published' || receipt.exitCode !== 0 ? 'error' : native.status;
     const conflicts = lease.state === 'published' && lease.result?.outcome === 'partial'
       ? (lease.result.conflicts ?? []).map(item => item.path).filter(path => typeof path === 'string') : [];
     const partial = lease.state === 'published' && lease.result?.outcome === 'partial';
     const notice = partial ? `\n\nSome changes were not published because these files changed during execution: ${conflicts.join(', ')}. Proposed contents were retained for recovery.` : '';
-    const projectedText = outcome === native.status && !partial ? text : `<shell id="${native.id}" state="${outcome}" command="${native.title}">\n${native.output ?? (outcome === 'cancelled' ? 'Cancelled' : 'Command failed')}${notice}\n</shell>`;
+    const projectedText = outcome === native.status && !partial ? text : nativeShellNotice({ id: native.id, state: outcome, command: native.title, opencodeVersion: options.opencodeVersion,
+      body: `${native.output ?? (outcome === 'cancelled' ? 'Cancelled' : 'Command failed')}${notice}` });
     if (state.held) {
       await runtime.deferNativeContinuation({ directory: session.directory, sessionID: session.id, operation: `shell.complete:${native.id}` });
       throw fail('native_session_held');

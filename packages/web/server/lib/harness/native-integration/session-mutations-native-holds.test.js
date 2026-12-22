@@ -593,7 +593,7 @@ test('shell synthetic admission requires actual terminal lease proof and commits
     } });
   const rpc = (method, input) => owner.handleRpc(`native.admission.${method}`, input);
   const input = { id: 'msg_notice', sessionID: 'ses_root', description: 'echo safe',
-    text: '<shell id="shell_a" state="completed" command="echo safe">\nsafe\n</shell>',
+    text: '<background-result kind="shell" id="shell_a" state="completed" command="echo safe">\nsafe\n</background-result>',
     metadata: { source: 'shell', jobID: 'shell_a', shellID: 'shell_a' },
     nativeJob: { id: 'shell_a', type: 'shell', title: 'echo safe', status: 'completed', output: 'safe', notificationID: 'msg_notice' } };
   const request = { operation: 'session.synthetic', sessionID: 'ses_root', messageID: 'msg_notice', input };
@@ -665,7 +665,7 @@ test('a background shell a user Stop ended delivers its notice without restartin
     onContinuation: async input => { notices.push(input); return { kind: 'registered', messageID: input.messageID }; } });
   const rpc = (method, input) => owner.handleRpc(`native.admission.${method}`, input);
   const input = { id: 'msg_stop_notice', sessionID: 'ses_root', description: 'npm run dev',
-    text: '<shell id="shell_stop" state="error" command="npm run dev">\nnative_worker_terminated\n</shell>',
+    text: '<background-result kind="shell" id="shell_stop" state="error" command="npm run dev">\nnative_worker_terminated\n</background-result>',
     metadata: { source: 'shell', jobID: 'shell_stop', shellID: 'shell_stop' },
     nativeJob: { id: 'shell_stop', type: 'shell', title: 'npm run dev', status: 'error', error: 'native_worker_terminated', notificationID: 'msg_stop_notice' } };
   const permit = await rpc('authorize', { operation: 'session.synthetic', sessionID: 'ses_root', messageID: input.id, input });
@@ -704,7 +704,7 @@ test('a managed child wakes only for a run of its current attempt, and an unclas
   const rpc = (method, input) => owner.handleRpc(`native.admission.${method}`, input);
   const deliver = async (jobID) => {
     const input = { id: `msg_${jobID}_notice`, sessionID: 'ses_child', description: 'npm run dev',
-      text: `<shell id="${jobID}" state="error" command="npm run dev">\nexit 1\n</shell>`,
+      text: `<background-result kind="shell" id="${jobID}" state="error" command="npm run dev">\nexit 1\n</background-result>`,
       metadata: { source: 'shell', jobID, shellID: jobID },
       nativeJob: { id: jobID, type: 'shell', title: 'npm run dev', status: 'error', error: 'exit 1', notificationID: `msg_${jobID}_notice` } };
     const permit = await rpc('authorize', { operation: 'session.synthetic', sessionID: 'ses_child', messageID: input.id, input });

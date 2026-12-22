@@ -253,7 +253,7 @@ export function createNativeRuntimeOwner(options) {
     readObjectiveStart: async ({ sessionID, directory, objectiveID }) =>
       (await openCodeClient.sessions.message(sessionID, objectiveID, { directory, timeoutMs: 5000 }))?.info?.time?.created,
     recordDiagnostic: options.recordDiagnostic });
-  const nativeOwner = createNativeAdmissionOwner({ getInstanceID:()=>nativeInstanceID, runtime: executionHost.runtime, directory: bundle.locations[0].directory,
+  const nativeOwner = createNativeAdmissionOwner({ opencodeVersion: bundle.artifacts.manifest.opencodeVersion, getInstanceID:()=>nativeInstanceID, runtime: executionHost.runtime, directory: bundle.locations[0].directory,
     // The managed attempt a child session's runs belong to (shell wake authorization).
     childAttempt: options.childAttempt,
     sealManagedTitleInput: input => managedTitle.seal(input), captureManagedTitleInput: input => managedTitle.capture(input),

@@ -78,7 +78,7 @@ test('background driver requires its exact native shell completion notification'
   const first = turn.responder({ body: { messages: [user, result], tools } });
   assert.equal(first.items[0].text, 'background launched background');
   assert.throws(turn.complete, /owned completion wake/);
-  assert.throws(() => turn.responder({ body: { messages: [user, result, { role: 'user', content: '<shell id="wrong-shell" state="completed">done</shell>' }], tools } }), /completion identity missing/);
-  turn.responder({ body: { messages: [user, result, { role: 'user', content: [{ type: 'text', text: '<shell id="actual-shell" state="completed">done</shell>' }] }], tools } });
+  assert.throws(() => turn.responder({ body: { messages: [user, result, { role: 'user', content: '<background-result kind="shell" id="wrong-shell" state="completed">done</background-result>' }], tools } }), /completion identity missing/);
+  turn.responder({ body: { messages: [user, result, { role: 'user', content: [{ type: 'text', text: '<background-result kind="shell" id="actual-shell" state="completed">done</background-result>' }] }], tools } });
   assert.equal(turn.complete().shellID, 'actual-shell');
 });
