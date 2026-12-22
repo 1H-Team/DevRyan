@@ -4,7 +4,7 @@
     "@ai-sdk/openai-compatible": "^2.0.47",
     "@opencode-ai/plugin": "1.18.33",
     "@rama_nigg/open-cursor": "2.5.17",
-    "adm-zip": "0.6.0",
+    "adm-zip": "0.6.1",
     "mammoth": "1.12.1",
     "opencode-gpt-imagegen": "0.1.12",
     "unpdf": "1.8.0"

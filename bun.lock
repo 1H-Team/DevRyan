@@ -101,7 +101,7 @@
       "name": "@devryan/shared-runtime",
       "version": "2.0.16",
       "dependencies": {
-        "adm-zip": "^0.6.0",
+        "adm-zip": "^0.6.1",
       },
     },
     "packages/ui": {
@@ -200,7 +200,7 @@
         "@opencode/server": "2.6.1",
         "@opencode/util": "2.6.1",
         "@simplewebauthn/server": "13.3.0",
-        "adm-zip": "^0.6.0",
+        "adm-zip": "^0.6.1",
         "better-sqlite3": "^12.11.1",
         "bun-pty": "^0.4.10",
         "compression": "^1.8.1",
@@ -1521,7 +1521,7 @@
 
     "acorn": ["acorn@8.15.0", "", { "bin": { "acorn": "bin/acorn" } }, "sha512-NZyJarBfL7nWwIq+FDL6Zp/yHEhePMNnnJ0y3qfieCrmNvYct8uvtiV41UvlSe6apAfk0fY1FbWx+NwfmpvtTg=="],
 
-    "adm-zip": ["adm-zip@0.6.0", "", {}, "sha512-XleryMhbuksdKtofnWZ9Sk+4CUTbms4Mb/EU32SZwToAyZ5RgVos/ki8n+yr0LWHOGKuakbXTuuYNHLQjhddgg=="],
+    "adm-zip": ["adm-zip@0.6.1", "", {}, "sha512-Xwrja8nx9e5o2N1my4DsKCeKpdrnACyr1wtbPxBDgGzKzKyE9kRtBFA8mWldI+RVlD7CBZNWY/wQ2+ydwOR6kQ=="],
 
     "agent-base": ["agent-base@7.1.4", "", {}, "sha512-MnA+YT8fwfJPgBx3m60MNqakm30XOkyIoH1y6huTQvC0PwZG7ki8NacLBcrPbNoo8vEZy7Jpuk7+jMO+CUovTQ=="],
 

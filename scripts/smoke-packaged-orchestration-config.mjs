@@ -79,7 +79,7 @@ export const smokePackagedOrchestrationConfig = async ({ configRoot }) => {
   // The packaged plugin SDK follows its compatibility dependency pin.
   for (const [packageName, version] of Object.entries({
     '@opencode-ai/plugin': pluginSdkPin,
-    'adm-zip': '0.6.0',
+    'adm-zip': '0.6.1',
     'mammoth': '1.12.1',
     'unpdf': '1.8.0',
   })) {
