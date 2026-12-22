@@ -9,6 +9,7 @@
 //! - [`window`]: Rune's app around the shell: the windows, closing, quitting
 //! - [`command`] and [`menu`]: what a page can be asked to do, and the menu bar
 //! - [`open`]: links, files and folders opened outside the app
+//! - [`notice`], [`awake`] and [`link`]: the system's notifications, a display that stays on, and links into the app
 //! - [`place`]: where the first window was
 //! - [`settings`]: the data root, and today's settings file, read only
 //! - [`options`]: the command line
@@ -16,9 +17,12 @@
 //!
 //! DOCUMENTATION.md says how they fit and how a page is added.
 
+pub mod awake;
 pub mod command;
 pub mod launch_report;
+pub mod link;
 pub mod menu;
+pub mod notice;
 pub mod open;
 pub mod options;
 pub mod owner;

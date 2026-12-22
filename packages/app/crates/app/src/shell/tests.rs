@@ -7,7 +7,7 @@ use std::rc::Rc;
 use std::sync::Arc;
 use std::sync::mpsc::{Sender, channel};
 
-use devryan_app_backend::{Connection, Report};
+use devryan_app_backend::{Connection, Notice, Report};
 use devryan_app_lifecycle::{Effect, Fact, Failure, Held, LOSS_LIMIT, Loss, Progress, QuitRisk, Run};
 use rune::{Env, Key, KeyEvent, Mods, QuitReason, QuitResponse, Runtime};
 use serde_json::Value;
@@ -32,10 +32,13 @@ impl Page for Blank {
         self.server = None;
     }
     fn takes(&self, command: &Command) -> bool {
-        *command == Command::NewSession && self.server.is_some()
+        matches!(command, Command::NewSession | Command::OpenSession(_)) && self.server.is_some()
     }
     fn command(&mut self, _command: &Command, _tx: &mut Tx) {
         self.pressed += 100;
+    }
+    fn woke(&mut self) {
+        self.pressed += 1000;
     }
     fn poll(&mut self) -> bool {
         false
@@ -57,6 +60,7 @@ struct Window {
     runtime: Runtime<Shell>,
     backend: Sender<News>,
     effects: Rc<RefCell<Vec<Effect>>>,
+    notices: Rc<RefCell<Vec<String>>>,
     run: Run,
 }
 
@@ -65,16 +69,20 @@ impl Window {
         let (backend, news) = channel();
         let effects = Rc::new(RefCell::new(vec![]));
         let carried = effects.clone();
+        let notices = Rc::new(RefCell::new(vec![]));
+        let shown = notices.clone();
         let shell = move |app| {
             let carry = Box::new(move |effect| carried.borrow_mut().push(effect));
+            let notify = Box::new(move |notice: Notice| shown.borrow_mut().push(notice.title));
             let owner = Owner::new(news, carry, Arc::new(|| {}));
-            Shell::new(owner, app, || Box::new(Blank::default()), Places::default(), true)
+            Shell::new(owner, app, || Box::new(Blank::default()), Places::default(), notify, true)
         };
         let runtime = crate::window::app(shell).headless_runtime((900.0, 700.0), Env::new(false, 1.0));
         let mut window = Self {
             runtime,
             backend,
             effects,
+            notices,
             run: Run(1),
         };
         window.frame();
@@ -415,6 +423,60 @@ fn a_menu_command_goes_to_the_front_window_and_only_if_its_page_takes_it() {
     ask(&mut app, Command::NewSession);
     assert_eq!(app.buttons(), ["pressed 100, connected"]);
     assert!(!app.runtime.state.views[MAIN].hidden);
+}
+
+#[test]
+fn a_notice_is_shown_unless_the_user_looks_at_the_app() {
+    let mut app = Window::open();
+    app.ready();
+    let notice = |title: &str, only_unfocused| Notice {
+        title: title.into(),
+        body: String::new(),
+        session: None,
+        only_unfocused,
+    };
+    app.report(Report::Notice(notice("one", true)));
+    app.runtime.window_focus(true);
+    app.report(Report::Notice(notice("two", true)));
+    app.report(Report::Notice(notice("three", false)));
+    app.runtime.window_focus(false);
+    app.report(Report::Notice(notice("four", true)));
+    assert_eq!(*app.notices.borrow(), ["one", "three", "four"]);
+}
+
+#[test]
+fn what_is_asked_from_outside_comes_to_the_front_and_waits_for_the_server() {
+    let mut app = Window::open();
+    app.runtime.request_close();
+    app.runtime.update(|shell, tx| shell.link("devryan://session/ses_1", tx));
+    app.frame();
+    assert!(!app.runtime.state.views[MAIN].hidden);
+    app.ready();
+    assert_eq!(app.buttons(), ["pressed 100, connected"]);
+    for clicked in [Some(Command::OpenSession("ses_1".into())), None] {
+        app.runtime.request_close();
+        app.backend.send(News::Clicked(clicked)).unwrap();
+        app.frame();
+        assert!(!app.runtime.state.views[MAIN].hidden);
+    }
+    // What the page cannot show and what is no link of ours change nothing.
+    app.runtime.update(|shell, tx| {
+        shell.link("devryan://project/x", tx);
+        shell.link("https://example.com", tx);
+    });
+    app.frame();
+    assert_eq!(app.buttons(), ["pressed 200, connected"]);
+}
+
+#[test]
+fn every_page_hears_that_the_computer_slept() {
+    let mut app = Window::open();
+    app.ready();
+    app.new_window();
+    app.runtime.update(|shell, _| shell.woke());
+    app.frame();
+    assert_eq!(app.buttons(), ["pressed 1000, connected"]);
+    assert_eq!(app.other("main-2", |window| buttons(window)), ["pressed 1000, connected"]);
 }
 
 #[test]

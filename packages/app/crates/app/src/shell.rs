@@ -13,9 +13,12 @@ use devryan_app_ui::screens::{self, Copied, Request};
 use devryan_app_ui::{Theme, controls};
 use rune::{AppHandle, CloseResponse, ColorScheme, Cx, El, SharedWindowSpec, Tx, WindowHandle, WindowPlacement, col};
 
+use crate::awake::Awake;
 use crate::command::Command;
 use crate::launch_report::milestone;
+use crate::link::Link;
 use crate::menu;
+use crate::notice::Notify;
 use crate::owner::{Owner, Turn};
 use crate::page::Page;
 use crate::place::{self, Places};
@@ -75,12 +78,18 @@ pub struct Shell {
     front: String,
     /// What the menu was last told the front page takes.
     takes: Vec<bool>,
+    /// Whether one of the windows has the keyboard.
+    focused: bool,
+    notify: Notify,
+    awake: Awake,
+    /// Asked from outside while there was no server; its page gets it with the server.
+    asked: Option<Command>,
     /// Windows never take the focus: the test driver's.
     quiet: bool,
 }
 
 impl Shell {
-    pub fn new(owner: Owner, app: AppHandle<Self>, new_page: NewPage, places: Places, quiet: bool) -> Self {
+    pub fn new(owner: Owner, app: AppHandle<Self>, new_page: NewPage, places: Places, notify: Notify, quiet: bool) -> Self {
         let mut shell = Self {
             owner,
             app: app.clone(),
@@ -91,6 +100,10 @@ impl Shell {
             last: 1,
             front: MAIN.into(),
             takes: vec![],
+            focused: false,
+            notify,
+            awake: Awake::default(),
+            asked: None,
             quiet,
         };
         shell.add(MAIN.into(), Frame::Main(app));
@@ -121,6 +134,18 @@ impl Shell {
                 self.views.values_mut().for_each(|view| view.page.connect(server.clone()));
             }
             milestone("signed-in");
+            self.tell_focus();
+            if let Some(command) = self.asked.take() {
+                self.command(&command, tx);
+            }
+        }
+        if let Some(notice) = turn.notice
+            && !(notice.only_unfocused && self.focused)
+        {
+            (self.notify)(notice);
+        }
+        if let Some(command) = turn.clicked {
+            self.ask_from_outside(command, tx);
         }
         if turn.quit {
             tx.quit();
@@ -219,7 +244,49 @@ impl Shell {
         true
     }
 
+    /// The user clicked a link or a notification of the app: it comes to the front and shows it.
+    fn ask_from_outside(&mut self, command: Option<Command>, tx: &mut Tx) {
+        let quiet = self.quiet;
+        if let Some(view) = self.front() {
+            view.frame.show(quiet);
+        }
+        match command {
+            Some(command) if self.owner.server().is_some() => self.command(&command, tx),
+            Some(command) => self.asked = Some(command),
+            None => {}
+        }
+    }
+
+    /// A link the system opens with the app. One that is none of ours is ignored.
+    pub fn link(&mut self, link: &str, tx: &mut Tx) {
+        match Link::read(link) {
+            Some(Link::Session(id)) => self.ask_from_outside(Some(Command::OpenSession(id)), tx),
+            Some(Link::Project(path)) => self.ask_from_outside(Some(Command::OpenProject(path)), tx),
+            Some(Link::Host(_)) | None => eprintln!("devryan-app: a link that opens nothing was ignored"),
+        }
+    }
+
+    /// The computer woke up.
+    pub fn woke(&mut self) {
+        self.views.values_mut().for_each(|view| view.page.woke());
+    }
+
+    /// Whether the display may sleep while the app runs. The settings keep the choice, not the shell.
+    pub fn keep_awake(&mut self, on: bool) {
+        self.awake.set(on);
+    }
+
+    fn tell_focus(&self) {
+        if let Some(server) = self.owner.server() {
+            server.connection().focused(self.focused);
+        }
+    }
+
     pub fn focus(&mut self, focused: bool, tx: &Tx) {
+        if self.focused != focused {
+            self.focused = focused;
+            self.tell_focus();
+        }
         if let (true, Some(key)) = (focused, tx.window_key()) {
             self.front = key.to_owned();
             self.refresh_menu();
@@ -291,6 +358,7 @@ impl Shell {
     /// The app ends now.
     pub fn end(&mut self) {
         self.places.save(Instant::now(), true);
+        self.awake.set(false);
     }
 
     fn ask(&mut self, request: Request, tx: &mut Tx) {

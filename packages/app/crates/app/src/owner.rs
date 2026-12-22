@@ -6,9 +6,10 @@
 use std::sync::mpsc::{Receiver, Sender};
 use std::time::Instant;
 
-use devryan_app_backend::Report;
+use devryan_app_backend::{Notice, Report};
 use devryan_app_lifecycle::{Action, Effect, Event, Lifecycle, Quitting, Run, State};
 
+use crate::command::Command;
 use crate::page::Wake;
 use crate::server::Server;
 
@@ -17,13 +18,15 @@ pub enum News {
     Backend(Run, Report),
     /// The process was told to stop (SIGTERM, SIGINT).
     StopRequested,
+    /// The user clicked a notification.
+    Clicked(Option<Command>),
 }
 
 /// Carries out every effect but `Quit`, which is the shell's.
 pub type Carry = Box<dyn FnMut(Effect)>;
 
 /// What one event changed for the windows.
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct Turn {
     /// The server the pages had is gone.
     pub gone: bool,
@@ -31,6 +34,10 @@ pub struct Turn {
     pub came: bool,
     /// The app is to end now.
     pub quit: bool,
+    /// The server has something for the user.
+    pub notice: Option<Notice>,
+    /// The user asked for the app from outside it.
+    pub clicked: Option<Option<Command>>,
 }
 
 pub struct Owner {
@@ -85,6 +92,14 @@ impl Owner {
         Some(match self.news.try_recv().ok()? {
             News::StopRequested => self.act(Action::Stop),
             News::Backend(run, Report::Fact(fact)) => self.step(Event::Backend(run, fact)),
+            News::Backend(_, Report::Notice(notice)) => Turn {
+                notice: Some(notice),
+                ..Turn::default()
+            },
+            News::Clicked(command) => Turn {
+                clicked: Some(command),
+                ..Turn::default()
+            },
             // A run that was given up may still report its connection.
             News::Backend(run, Report::Connected(connection)) => {
                 let came = self.serves(run);
@@ -110,7 +125,7 @@ impl Owner {
             }
         }
         let gone = self.server.as_ref().is_some_and(|(run, _)| !self.serves(*run)) && self.server.take().is_some();
-        Turn { gone, came: false, quit }
+        Turn { gone, quit, ..Turn::default() }
     }
 }
 

@@ -13,6 +13,7 @@ devryan-app-lifecycle.workspace = true
 devryan-app-ui.workspace = true
 devryan-edge.workspace = true
 rune.workspace = true
+rune-notify.workspace = true
 serde_json.workspace = true
 
 [dev-dependencies]

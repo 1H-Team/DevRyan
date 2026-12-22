@@ -19,7 +19,7 @@ use serde_json::{Value, json};
 
 use crate::channel::{CLOSED, Desk};
 use crate::process::{self, Home, Log};
-use crate::{Channel, Connection};
+use crate::{Channel, Connection, Notice};
 
 /// How long a server may take to answer `server.stop` before the edge stops it without its consent.
 const STOP_ANSWER: Duration = Duration::from_secs(25);
@@ -51,6 +51,7 @@ pub enum Report {
     Fact(Fact),
     /// Comes before [`Fact::Ready`].
     Connected(Connection),
+    Notice(Notice),
 }
 
 type Tell = Arc<dyn Fn(Report) + Send + Sync>;
@@ -125,7 +126,11 @@ impl Desk for AppDesk {
             Ok(Value::Null)
         })
     }
-    fn told(&mut self, _name: &str, _value: &Value) {}
+    fn told(&mut self, name: &str, value: &Value) {
+        if name == "desktop.notification" {
+            (self.tell)(Report::Notice(Notice::read(value)));
+        }
+    }
 }
 
 struct Running {

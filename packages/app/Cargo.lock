@@ -655,6 +655,7 @@ dependencies = [
  "devryan-app-ui",
  "devryan-edge",
  "rune",
+ "rune-notify",
  "serde_json",
 ]
 
@@ -2724,6 +2725,27 @@ dependencies = [
 name = "rune-motion"
 version = "0.1.0"
 source = "git+https://github.com/anomalyco/rune?rev=d1bc8097ac0fc9231a1e20c6ba032f9107046232#d1bc8097ac0fc9231a1e20c6ba032f9107046232"
+
+[[package]]
+name = "rune-notify"
+version = "0.0.1"
+source = "git+https://github.com/anomalyco/rune?rev=d1bc8097ac0fc9231a1e20c6ba032f9107046232#d1bc8097ac0fc9231a1e20c6ba032f9107046232"
+dependencies = [
+ "async-channel",
+ "async-io",
+ "block2 0.6.2",
+ "futures-lite",
+ "jni-sys 0.3.1",
+ "js-sys",
+ "objc2 0.6.5",
+ "rune-core",
+ "wasm-bindgen",
+ "wasm-bindgen-futures",
+ "windows",
+ "windows-core",
+ "windows-registry",
+ "zbus",
+]
 
 [[package]]
 name = "rune-paint"

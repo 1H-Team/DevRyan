@@ -30,6 +30,8 @@ pub trait Page: Any {
     }
     /// Asked of the page in front, and only what it takes.
     fn command(&mut self, _command: &Command, _tx: &mut Tx) {}
+    /// The computer slept: what the page shows may be old, and its streams dead.
+    fn woke(&mut self) {}
     /// Takes what the page's threads have brought; true when the view has changed.
     fn poll(&mut self) -> bool;
     fn view(&self, theme: &Theme, cx: &mut Cx<Shell>) -> El;

@@ -9,9 +9,11 @@
 
 mod channel;
 mod connection;
+mod notice;
 mod process;
 mod run;
 
 pub use channel::Channel;
 pub use connection::{Answer, Connection};
+pub use notice::Notice;
 pub use run::{Backend, Config, Report};

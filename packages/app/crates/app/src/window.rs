@@ -11,10 +11,12 @@ use std::time::Duration;
 
 use devryan_app_ui::type_;
 use devryan_edge::sys;
-use rune::{App, AppHandle, AppSpec, GpuBackend, QuitResponse, SharedWindowSpec};
+use rune::{App, AppHandle, AppSpec, GpuBackend, PowerEvent, QuitResponse, SharedWindowSpec};
 
 use crate::launch_report;
+use crate::link;
 use crate::menu;
+use crate::notice;
 use crate::options::Options;
 use crate::owner::{News, Owner, carry};
 use crate::page::Wake;
@@ -64,6 +66,12 @@ pub fn app(shell: impl FnOnce(AppHandle<Shell>) -> Shell + 'static) -> App<Shell
             shell.placed(to, tx);
             false
         })
+        .on_open_url(|shell, link, tx| shell.link(link, tx))
+        .on_power(|shell, event, _| {
+            if matches!(event, PowerEvent::DidWake { .. }) {
+                shell.woke();
+            }
+        })
         .on_reopen(|shell, _, _| shell.reopen())
 }
 
@@ -93,6 +101,7 @@ pub fn run(options: Options) -> ExitCode {
     let quiet = options.inspect.is_some();
     #[cfg(not(feature = "driver"))]
     let quiet = false;
+    rune::url_schemes(link::SCHEMES);
     // The one that runs has been asked to show itself, and has this start's links.
     if !rune::single_instance(&instance(quiet)) {
         return ExitCode::SUCCESS;
@@ -110,8 +119,10 @@ pub fn run(options: Options) -> ExitCode {
             let app = app.clone();
             Arc::new(move || app.wake())
         };
+        let notify = notice::system(tell.clone(), wake.clone());
         let owner = Owner::new(news, carry(backend, tell, wake.clone()), wake);
-        let mut shell = Shell::new(owner, app, || Box::new(SessionsPage::default()), places, quiet);
+        let mut shell = Shell::new(owner, app, || Box::new(SessionsPage::default()), places, notify, quiet);
+        shell.keep_awake(kept["desktopKeepAwakeEnabled"] == true);
         shell.show_as(settings::appearance(&kept));
         shell
     });

@@ -148,8 +148,11 @@ test('every window works with the one backend, also through a restart; the last 
   await until('the notice to go from both', async () => !(await app.words('main')).includes('Dismiss'));
 
   // A second start shows nothing new: it hands over to the one that runs, and ends.
-  const again = app.again();
+  // The links it was given go with it.
+  const again = app.again('devryan://session/ses_1', 'openchamber://nothing/x');
   assert.equal(again.status, 0, again.stderr);
+  await until('the links', () => app.log.includes('a link that opens nothing was ignored'));
+  assert.equal(app.log.split('a link that opens nothing').length, 2, app.log);
   assert.equal(app.milestones['first-frame'].length, 1);
   // Rune starts an app again that ends within 5 s of a start no visible window has answered.
   await new Promise((done) => setTimeout(done, 5500));

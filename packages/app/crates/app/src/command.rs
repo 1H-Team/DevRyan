@@ -17,4 +17,8 @@ pub enum Command {
     ToggleMemoryDebug,
     KeyboardShortcuts,
     ShowDiagnostics,
+    /// By its id.
+    OpenSession(String),
+    /// By its directory.
+    OpenProject(String),
 }

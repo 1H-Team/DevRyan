@@ -62,6 +62,11 @@ impl Connection {
         Ok(Self::new("127.0.0.1:0", None, Arc::new(channel)))
     }
 
+    /// Tells the server whether a window of the app has the keyboard: it keeps quiet about what the user sees.
+    pub fn focused(&self, focused: bool) {
+        self.channel.push("window.focused", focused.into());
+    }
+
     pub fn signed_in(&self) -> bool {
         self.session.is_some()
     }

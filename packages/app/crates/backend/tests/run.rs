@@ -109,6 +109,7 @@ impl Run {
                 Report::Fact(Fact::Progress(Progress::Phase(phase))) => self.phases.push(phase),
                 Report::Fact(Fact::Progress(_)) => {}
                 Report::Connected(connection) => self.connection = Some(connection),
+                Report::Notice(notice) => panic!("nothing was to be told: {notice:?}"),
                 Report::Fact(fact) => return fact,
             }
         }
