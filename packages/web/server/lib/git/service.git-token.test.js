@@ -286,6 +286,103 @@ describe.skipIf(process.platform === 'win32')('Git commands that carry an askpas
     expect(await withToken()).toEqual([]);
   });
 
+  // Commits a file under a new required filter to the origin's branch. The
+  // filter needs the GitHub credential, as Git LFS does for a private repository.
+  const publishFilteredFile = async (directory, { required = true, needsCredential = true } = {}) => {
+    const smudge = await program('credential-smudge', [
+      'content=$(cat)',
+      ...(needsCredential
+        ? [`printf 'protocol=https\\nhost=github.com\\n\\n' | '${realGit}' credential fill >/dev/null 2>&1 || exit 1`]
+        : []),
+      "printf '%s\\n' \"$content\"",
+    ]);
+    const other = path.join(root, 'other');
+    await execFileAsync(realGit, ['clone', '-q', '-b', 'developer', bare, other]);
+    await git(other, ['config', 'user.name', 'Other']);
+    await git(other, ['config', 'user.email', 'other@example.test']);
+    await fs.writeFile(path.join(other, '.gitattributes'), '*.txt filter=recorded\n*.bin filter=objects\n');
+    await fs.writeFile(path.join(other, 'a-plain.md'), 'plain\n');
+    await fs.writeFile(path.join(other, 'large file.bin'), 'pointer\n');
+    await git(other, ['add', '.']);
+    await git(other, ['commit', '-q', '-m', 'filtered']);
+    await git(other, ['push', '-q', 'origin', 'developer']);
+    await git(directory, ['config', 'filter.objects.smudge', smudge]);
+    await git(directory, ['config', 'filter.objects.required', String(required)]);
+  };
+
+  it.each([
+    ['fast-forward', {}],
+    ['rebase', { rebase: true }],
+  ])('stops a pull (%s) before it changes anything when a required filter cannot read an incoming file', async (_, options) => {
+    const directory = await createRepository();
+    await publishFilteredFile(directory);
+    const before = {
+      head: (await git(directory, ['rev-parse', 'HEAD'])).stdout,
+      files: (await fs.readdir(directory)).sort(),
+    };
+
+    const failure = await runWithRequestPrincipal(managedPrincipal(directory), () => pull(directory, options))
+      .then(() => null, (error) => error);
+
+    expect(failure).toMatchObject({ code: 'GIT_FILTER_CONTENT_UNAVAILABLE', statusCode: 409 });
+    expect(failure.message).toContain('large file.bin');
+    expect(failure.message).toContain('objects');
+    expect((await git(directory, ['rev-parse', 'HEAD'])).stdout).toBe(before.head);
+    expect((await fs.readdir(directory)).sort()).toEqual(before.files);
+    expect((await git(directory, ['status', '--porcelain'])).stdout).toBe('');
+    expect(await withToken()).toEqual([]);
+  });
+
+  it.each([
+    ['a required filter that needs no credential', { needsCredential: false }],
+    ['a filter that is not required', { required: false }],
+  ])('pulls an incoming file with %s', async (_, filter) => {
+    const directory = await createRepository();
+    await publishFilteredFile(directory, filter);
+
+    await expect(runWithRequestPrincipal(managedPrincipal(directory), () => pull(directory)))
+      .resolves.toMatchObject({ success: true });
+
+    expect(await fs.readFile(path.join(directory, 'large file.bin'), 'utf8')).toBe('pointer\n');
+  });
+
+  it.each([
+    ['is only ahead of', {}, false],
+    ['is only ahead of (rebase)', { rebase: true }, false],
+    ['has diverged from', {}, true],
+  ])('does not run filters for a pull that writes no file because the branch %s its remote', async (_, options, diverged) => {
+    const directory = await createRepository();
+    await publishFilteredFile(directory);
+    // The clone has the filtered file already, and then replaces it.
+    await git(directory, ['fetch', '-q', bare, 'developer']);
+    await git(directory, ['config', 'filter.objects.required', 'false']);
+    await git(directory, ['merge', '-q', '--ff-only', 'FETCH_HEAD']);
+    await git(directory, ['rm', '-q', '-f', 'large file.bin']);
+    await git(directory, ['commit', '-q', '-m', 'local']);
+    await git(directory, ['config', 'filter.objects.required', 'true']);
+    if (diverged) {
+      const other = path.join(root, 'other');
+      await git(other, ['commit', '-q', '--allow-empty', '-m', 'remote']);
+      await git(other, ['push', '-q', 'origin', 'developer']);
+    }
+
+    const pulled = runWithRequestPrincipal(managedPrincipal(directory), () => pull(directory, options));
+
+    if (diverged) await expect(pulled).rejects.toThrow(/managed branch has diverged/);
+    else await expect(pulled).resolves.toMatchObject({ success: true });
+  });
+
+  it('pulls past a filtered file outside the sparse checkout', async () => {
+    const directory = await createRepository();
+    await publishFilteredFile(directory);
+    await git(directory, ['sparse-checkout', 'set', '--no-cone', '/*', '!*.bin']);
+
+    await expect(runWithRequestPrincipal(managedPrincipal(directory), () => pull(directory)))
+      .resolves.toMatchObject({ success: true });
+
+    expect(await fs.readdir(directory)).toContain('a-plain.md');
+  });
+
   const configInclude = async (directory, lines) => {
     const file = path.join(root, 'included.gitconfig');
     await fs.writeFile(file, `${lines.join('\n')}\n`);

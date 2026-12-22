@@ -438,8 +438,14 @@ verification off, a repository's proxy is enough to receive the token.
 A clone's filters are the ones the
 host itself configured (a fresh clone has no configuration of its own), so they
 keep the token; Git LFS needs it. After a managed clone `POST /api/fs/clone` runs
-the host's `post-checkout` hook without the token. After a managed pull, a Git
-LFS smudge filter has no credential, as in every other managed checkout.
+the host's `post-checkout` hook without the token. In a
+managed pull, a Git LFS smudge filter has no credential, as in every other
+managed checkout. Before the merge or rebase, the pull runs the incoming files
+of `required` filters through them; if one fails, the pull stops with
+`GIT_FILTER_CONTENT_UNAVAILABLE` (409) and changes no file, index or branch
+(only the remote-tracking ref moved). `git lfs fetch` on the host makes the
+objects available. Git before 2.41 checks with the checked-out attributes and
+skips the check in a sparse checkout.
 
 `service.git-token.test.js` gives a repository a recording program for each of
 these settings and checks that none is started with the token.

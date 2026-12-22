@@ -10,7 +10,7 @@ import crypto from 'node:crypto';
 import fs from 'fs';
 import path from 'path';
 import os from 'os';
-import { execFile } from 'child_process';
+import { execFile, spawn } from 'child_process';
 import { inspect, promisify } from 'util';
 
 import {
@@ -2388,6 +2388,97 @@ async function applyHunkUnlocked(directory, filePath, options = {}) {
   }
 }
 
+const FILTERED_NAMES_SHOWN = 5;
+
+// Runs Git with `input` and discards its output, which can be whole files.
+const runGitDiscardingOutput = async (directory, args, input) => {
+  const env = await buildGitEnv(directory);
+  return new Promise((resolve, reject) => {
+    const child = spawn(getGitBinary(), args, { cwd: directory, env, windowsHide: true, stdio: ['pipe', 'ignore', 'ignore'] });
+    child.once('error', reject);
+    child.once('close', (code) => resolve(code === 0));
+    // Git exits before it reads everything when a filter fails.
+    child.stdin.on('error', () => {});
+    child.stdin.end(input);
+  });
+};
+
+const gitWithInput = async (directory, args, input) => {
+  const command = execFileAsync(getGitBinary(), args, {
+    cwd: directory, env: await buildGitEnv(directory), windowsHide: true, maxBuffer: 64 * 1024 * 1024,
+  });
+  command.child.stdin.on('error', () => {});
+  command.child.stdin.end(input);
+  return String((await command).stdout || '');
+};
+
+// A required filter that cannot produce a file (Git LFS without a credential
+// for a private repository) makes Git stop a merge or rebase half way, with
+// some files already written. Filters get no token, so the files that `target`
+// brings in run through their filters first, before anything is changed. What
+// Git LFS downloads for this check stays in its store for the merge.
+const assertIncomingFilesReadable = async (directory, target, { rebase }) => {
+  const cwd = normalizeDirectoryPath(directory);
+  const required = await runGitCommand(cwd, ['config', '--null', '--type=bool', '--get-regexp', '^filter\\..*\\.required$']);
+  const drivers = new Set(required.stdout.split('\0')
+    .filter((entry) => entry.endsWith('\ntrue'))
+    .map((entry) => entry.slice('filter.'.length, -'.required\ntrue'.length)));
+  if (drivers.size === 0) return;
+
+  // An up-to-date branch gets no file, and Git itself refuses to fast-forward
+  // a diverged one before it writes any.
+  if ((await runGitCommand(cwd, ['merge-base', '--is-ancestor', target, 'HEAD'])).success) return;
+  if (!rebase && !(await runGitCommand(cwd, ['merge-base', '--is-ancestor', 'HEAD', target])).success) return;
+
+  const changed = await runGitCommandOrThrow(cwd, [
+    'diff-tree', '-r', '-z', '--raw', '--no-abbrev', '--no-renames', '--diff-filter=d', 'HEAD', target,
+  ], 'Failed to list incoming files');
+  const fields = changed.stdout.split('\0');
+  const objects = new Map();
+  for (let index = 0; index + 1 < fields.length; index += 2) {
+    const [, mode, , object] = fields[index].split(' ');
+    if (mode === '100644' || mode === '100755') objects.set(fields[index + 1], object);
+  }
+  if (objects.size === 0) return;
+
+  // The attributes that apply are the incoming ones. Git before 2.41 cannot
+  // read them from a commit and uses the checked-out ones.
+  const source = (await runGitCommand(cwd, [`--attr-source=${target}`, 'rev-parse', 'HEAD'])).success
+    ? [`--attr-source=${target}`] : [];
+  const attributes = (await gitWithInput(cwd, [...source, 'check-attr', '--stdin', '-z', 'filter'], [...objects.keys(), ''].join('\0')))
+    .split('\0');
+  let filtered = [];
+  for (let index = 0; index + 2 < attributes.length; index += 3) {
+    if (drivers.has(attributes[index + 2])) filtered.push({ file: attributes[index], driver: attributes[index + 2] });
+  }
+  if (filtered.length === 0) return;
+
+  // Files outside a sparse checkout are not written, so no filter runs for them.
+  const sparse = await runGitCommand(cwd, ['config', '--type=bool', '--get', 'core.sparseCheckout']);
+  if (sparse.stdout.trim() === 'true') {
+    const inside = await gitWithInput(cwd, ['sparse-checkout', 'check-rules', '-z'], [...filtered.map(({ file }) => file), ''].join('\0'))
+      .then((output) => new Set(output.split('\0')), () => null);
+    // Git before 2.41 cannot say which files these are.
+    if (!inside) return;
+    filtered = filtered.filter(({ file }) => inside.has(file));
+  }
+
+  // One request per line, so a name with a line break is left to the merge.
+  const requests = filtered.filter(({ file }) => !file.includes('\n')).map(({ file }) => `${objects.get(file)} ${file}\n`);
+  if (requests.length === 0) return;
+  if (await runGitDiscardingOutput(cwd, [...source, 'cat-file', '--filters', '--batch'], requests.join(''))) return;
+
+  const names = filtered.slice(0, FILTERED_NAMES_SHOWN).map(({ file }) => file).join(', ');
+  const more = filtered.length > FILTERED_NAMES_SHOWN ? ` and ${filtered.length - FILTERED_NAMES_SHOWN} more` : '';
+  throw createGitOperationError(
+    `Nothing was pulled: the ${[...new Set(filtered.map(({ driver }) => driver))].join(', ')} filter could not read the incoming `
+    + `files it handles (${names}${more}). DevRyan gives filters no GitHub credential. If these are Git LFS files, `
+    + 'run `git lfs fetch` for this branch on the host, then pull again.',
+    'GIT_FILTER_CONTENT_UNAVAILABLE',
+    409,
+  );
+};
+
 async function pullUnlocked(directory, options = {}) {
   const git = await createGit(directory);
   await assertGitRemoteReady(git);
@@ -2403,10 +2494,12 @@ async function pullUnlocked(directory, options = {}) {
       const remote = assignment.remoteUrl || 'origin';
       const network = await createGit(directory, { includeCredentials: true, remote });
       await network.raw(['fetch', remote, `refs/heads/${currentBranch}:refs/remotes/origin/${currentBranch}`]);
+      await assertIncomingFilesReadable(directory, `refs/remotes/origin/${currentBranch}`, { rebase: options.rebase === true });
       if (options.rebase === true) await git.raw(['rebase', `origin/${currentBranch}`]);
       else await git.raw(['merge', '--ff-only', `origin/${currentBranch}`]);
       return { success: true, summary: {}, files: [], insertions: 0, deletions: 0 };
     } catch (error) {
+      if (error?.code === 'GIT_FILTER_CONTENT_UNAVAILABLE') throw error;
       if (isGitConflictError(error)) {
         return {
           ...(await readConflictResult(git)),
