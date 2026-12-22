@@ -5,6 +5,9 @@
 //! This target has its own main (harness = false) so the same executable can
 //! also be the scripted server (`--child-server`).
 
+#[path = "common/link.rs"]
+mod link;
+
 use std::io::{BufRead, BufReader, Read, Write};
 use std::net::TcpStream;
 use std::os::fd::FromRawFd;
@@ -13,15 +16,16 @@ use std::os::unix::net::{UnixListener, UnixStream};
 use std::path::{Path, PathBuf};
 use std::process::{Child, ChildStdout, Command, Stdio};
 use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::{Arc, Mutex, mpsc};
 use std::time::{Duration, Instant};
 
-use devryan_edge::{crypto, shell};
+use devryan_edge::{crypto, relay, shell};
+use link::{Peer, WAIT, server_handshake, shell_handshake};
 use serde_json::{Value, json};
 
 const KEY: [u8; 32] = [0x5a; 32];
 const TOKEN: &str = "discovery-token-for-test";
 const PASSWORD: &str = "pw-for-test";
-const WAIT: Duration = Duration::from_secs(20);
 
 type Test = fn() -> Result<(), String>;
 
@@ -29,22 +33,13 @@ fn text(error: impl std::fmt::Display) -> String {
     error.to_string()
 }
 
-fn send(stream: &mut UnixStream, value: &Value) -> std::io::Result<()> {
-    stream.write_all(format!("{value}\n").as_bytes())
-}
-
-fn receive(reader: &mut BufReader<UnixStream>) -> Option<Value> {
-    let mut line = String::new();
-    match reader.read_line(&mut line) {
-        Ok(0) | Err(_) => None,
-        Ok(_) => serde_json::from_str(&line).ok(),
-    }
-}
-
 // ---- the scripted server -------------------------------------------------
 
-/// Reads its secrets on descriptor 3, listens on `c.sock`, says ready on 4 and
-/// answers every request with what it was handed.
+/// Reads its secrets on descriptor 3, connects to the relay, listens on
+/// `c.sock`, says ready on 4 and answers every request with what it was handed.
+/// It grants the shell's `server.stop` and exits by itself, with code 0.
+/// On SIGTERM it dies as any program does; `--release-on-term` calls the shell
+/// first, as the real server releases its browser leases.
 fn child_server(args: &[String]) -> ! {
     let flag = |name: &str| args.iter().any(|arg| arg == name);
     // SAFETY: the edge hands the child descriptors 3 (secrets) and 4 (ready) for exactly this use.
@@ -53,6 +48,32 @@ fn child_server(args: &[String]) -> ! {
     secrets.read_to_string(&mut line).expect("secrets");
     let secrets: Value = serde_json::from_str(&line).expect("secrets JSON");
     let dir = std::env::var("DEVRYAN_EDGE_DIR").expect("DEVRYAN_EDGE_DIR");
+    let key = crypto::base64_decode(secrets["key"].as_str().expect("key")).expect("base64");
+    let link = UnixStream::connect(Path::new(&dir).join(relay::SOCKET_NAME)).expect("k.sock");
+    let mut link = server_handshake(link, &key).expect("the relay");
+    if flag("--release-on-term") {
+        devryan_edge::sys::install_stop_handler();
+        let mut writer = Peer::new(link.writer.try_clone().expect("clone"));
+        std::thread::spawn(move || {
+            while !devryan_edge::sys::stop_requested() {
+                std::thread::sleep(Duration::from_millis(5));
+            }
+            writer.send(json!({ "id": 1, "method": "browserLease.release", "params": { "leaseId": "l" } }));
+        });
+    }
+    std::thread::spawn(move || {
+        loop {
+            let Some(message) = link.try_recv(Duration::from_secs(600)) else { return };
+            if message["method"] == "server.stop" {
+                link.send(json!({ "id": message["id"], "result": null }));
+                std::process::exit(0);
+            }
+            // The shell answered the release: the scripted shutdown is over.
+            if message["id"] == 1 && message["method"].is_null() {
+                std::process::exit(if message["result"] == true { 0 } else { 9 });
+            }
+        }
+    });
     let listener = UnixListener::bind(format!("{dir}/c.sock")).expect("bind");
     if flag("--never-ready") {
         std::thread::sleep(Duration::from_secs(600));
@@ -131,33 +152,18 @@ impl Drop for Home {
     }
 }
 
-/// The shell's end of the channel once both proofs checked.
-struct Peer {
-    reader: BufReader<UnixStream>,
-    writer: UnixStream,
-}
-
 fn handshake(listener: &UnixListener) -> Result<Peer, String> {
     let deadline = Instant::now() + WAIT;
     listener.set_nonblocking(true).map_err(text)?;
-    let mut writer = loop {
+    let stream = loop {
         match listener.accept() {
             Ok((stream, _)) => break stream,
             Err(_) if Instant::now() < deadline => std::thread::sleep(Duration::from_millis(5)),
             Err(error) => return Err(format!("no edge connected: {error}")),
         }
     };
-    writer.set_nonblocking(false).map_err(text)?;
-    let mut reader = BufReader::new(writer.try_clone().map_err(text)?);
-    let mine = crypto::base64url(&[7u8; 32]);
-    send(&mut writer, &json!({ "shell": 1, "nonce": mine })).map_err(text)?;
-    let hello = receive(&mut reader).ok_or("no edge hello")?;
-    let theirs = hello["nonce"].as_str().ok_or("no edge nonce")?.to_owned();
-    if hello["proof"] != json!(shell::proof(&KEY, "edge", &mine, &theirs)) {
-        return Err("the edge did not prove the key".into());
-    }
-    send(&mut writer, &json!({ "proof": shell::proof(&KEY, "shell", &theirs, &mine) })).map_err(text)?;
-    Ok(Peer { reader, writer })
+    stream.set_nonblocking(false).map_err(text)?;
+    shell_handshake(stream, &KEY)
 }
 
 struct App {
@@ -198,9 +204,26 @@ fn scripted(args: &[&str]) -> Vec<String> {
 
 impl App {
     fn launch(backend: &[String]) -> Result<Self, String> {
+        Self::launch_in(None, backend)
+    }
+    /// As `launch`, with `user` as the server's HOME.
+    fn launch_in(user: Option<&Path>, backend: &[String]) -> Result<Self, String> {
         let home = Home::new();
-        let mut edge = edge_command(&home.dir, &["--shell"], backend).spawn().map_err(text)?;
-        let secrets = json!({ "key": crypto::base64(&KEY), "uiPassword": PASSWORD, "browserCdpDiscoveryToken": TOKEN });
+        let mut command = edge_command(&home.dir, &["--shell"], backend);
+        if let Some(user) = user {
+            for (name, _) in std::env::vars_os() {
+                if ["DEVRYAN_", "OPENCHAMBER_", "OPENCODE_", "XDG_"].iter().any(|own| name.to_string_lossy().starts_with(own)) {
+                    command.env_remove(name);
+                }
+            }
+            command.env("HOME", user).stderr(std::fs::File::create(user.join("stderr.txt")).map_err(text)?);
+        }
+        let mut edge = command.spawn().map_err(text)?;
+        let mut secrets = json!({ "key": crypto::base64(&KEY), "browserCdpDiscoveryToken": TOKEN });
+        // The app sets no UI password for its own window's server.
+        if user.is_none() {
+            secrets["uiPassword"] = json!(PASSWORD);
+        }
         edge.stdin.take().unwrap().write_all(secrets.to_string().as_bytes()).map_err(text)?;
         let stdout = BufReader::new(edge.stdout.take().unwrap());
         let mut app = Self {
@@ -239,8 +262,12 @@ impl App {
 }
 
 fn get(address: &str, path: &str) -> Result<String, String> {
+    get_with(address, path, "")
+}
+
+fn get_with(address: &str, path: &str, headers: &str) -> Result<String, String> {
     let mut stream = TcpStream::connect(address).map_err(text)?;
-    write!(stream, "GET {path} HTTP/1.1\r\nHost: {address}\r\nConnection: close\r\n\r\n").map_err(text)?;
+    write!(stream, "GET {path} HTTP/1.1\r\nHost: {address}\r\n{headers}Connection: close\r\n\r\n").map_err(text)?;
     let mut out = String::new();
     stream.read_to_string(&mut out).map_err(text)?;
     out.split_once("\r\n\r\n").map(|(_, body)| body.to_owned()).ok_or_else(|| format!("no answer: {out:?}"))
@@ -281,12 +308,8 @@ fn the_shells_key_and_token_reach_the_server_by_descriptor() -> Result<(), Strin
     if stopped["event"] != "stopped" || !status.success() {
         return Err(format!("expected a clean stop, got {stopped} and {status}"));
     }
-    wait_until("the end of the server and the watchdog", WAIT, || !pids.iter().any(|pid| alive(*pid)))?;
     // The directory is the shell's: the edge removes only its own sockets.
-    if app.home.names() != ["s.sock"] {
-        return Err(format!("left in the shell's directory: {:?}", app.home.names()));
-    }
-    Ok(())
+    gone(&app, &pids)
 }
 
 fn refused_combinations_start_nothing() -> Result<(), String> {
@@ -318,6 +341,258 @@ fn refused_combinations_start_nothing() -> Result<(), String> {
     Ok(())
 }
 
+// ---- item 2: a stop the app asks for ------------------------------------
+
+fn gone(app: &App, pids: &[i64]) -> Result<(), String> {
+    wait_until("the end of the server and the watchdog", WAIT, || !pids.iter().any(|pid| alive(*pid)))?;
+    if app.home.names() != ["s.sock"] {
+        return Err(format!("left in the shell's directory: {:?}", app.home.names()));
+    }
+    Ok(())
+}
+
+fn pids(ready: &Value) -> [i64; 2] {
+    [ready["child_pid"].as_i64().unwrap(), ready["watchdog_pid"].as_i64().unwrap()]
+}
+
+fn a_stop_the_server_grants_ends_the_edge_cleanly() -> Result<(), String> {
+    let mut app = App::launch(&scripted(&[]))?;
+    let ready = app.ready()?;
+    let peer = app.peer.as_mut().unwrap();
+    peer.send(json!({ "id": 1, "method": "server.stop", "params": null }));
+    let answer = peer.recv();
+    if answer != json!({ "id": 1, "result": null }) {
+        return Err(format!("unexpected answer: {answer}"));
+    }
+    // No `child-exited`: the next line is `stopped`, and the code is 0.
+    let stopped = app.event()?;
+    let status = app.edge.wait().map_err(text)?;
+    if stopped["event"] != "stopped" || stopped["child"] != "exit code 0" || !status.success() {
+        return Err(format!("expected a clean stop, got {stopped} and {status}"));
+    }
+    gone(&app, &pids(&ready))
+}
+
+fn a_server_the_edge_stops_can_still_call_the_app() -> Result<(), String> {
+    let mut app = App::launch(&scripted(&["--release-on-term"]))?;
+    let ready = app.ready()?;
+    signal("-TERM", i64::from(app.edge.id()));
+    let peer = app.peer.as_mut().unwrap();
+    let call = peer.recv();
+    if call["method"] != "browserLease.release" {
+        return Err(format!("unexpected call: {call}"));
+    }
+    peer.send(json!({ "id": call["id"], "result": true }));
+    let stopped = app.event()?;
+    if stopped["child"] != "exit code 0" {
+        return Err(format!("the server's shutdown did not finish: {stopped}"));
+    }
+    app.edge.wait().map_err(text)?;
+    gone(&app, &pids(&ready))
+}
+
+// ---- item 3: an end that dies --------------------------------------------
+
+fn an_app_that_dies_takes_the_edge_and_the_server_with_it() -> Result<(), String> {
+    let mut app = App::launch(&scripted(&[]))?;
+    let ready = app.ready()?;
+    app.peer.take().unwrap().close();
+    let (closed, stopped) = (app.event()?, app.event()?);
+    let status = app.edge.wait().map_err(text)?;
+    if closed["event"] != "shell-closed" || stopped["event"] != "stopped" || !status.success() {
+        return Err(format!("expected shell-closed and stopped, got {closed}, {stopped} and {status}"));
+    }
+    gone(&app, &pids(&ready))
+}
+
+fn an_app_that_dies_during_the_start_leaves_nothing() -> Result<(), String> {
+    let mut app = App::launch(&scripted(&["--never-ready"]))?;
+    let me = scripted(&["--never-ready"]).join(" ");
+    let running = || {
+        let ps = Command::new("/bin/ps").args(["-ww", "-eo", "command="]).output().unwrap();
+        String::from_utf8_lossy(&ps.stdout).lines().any(|line| line.trim() == me)
+    };
+    wait_until("the server's start", WAIT, running)?;
+    app.peer.take().unwrap().close();
+    wait_until("the edge's end", WAIT, || app.edge.try_wait().unwrap().is_some())?;
+    let status = app.edge.wait().map_err(text)?;
+    let stderr = app.stderr();
+    if status.code() != Some(2) || !stderr.contains("the shell went away") {
+        return Err(format!("expected a refusal, got {status} {stderr}"));
+    }
+    wait_until("the server's end", WAIT, || !running())
+}
+
+fn an_app_whose_edge_dies_hears_it_and_starts_again() -> Result<(), String> {
+    let mut app = App::launch(&scripted(&[]))?;
+    let ready = app.ready()?;
+    signal("-KILL", i64::from(app.edge.id()));
+    // The channel's end and the edge's exit both tell the app.
+    if let Some(message) = app.peer.as_mut().unwrap().try_recv(WAIT) {
+        return Err(format!("expected the channel's end, got {message}"));
+    }
+    app.edge.wait().map_err(text)?;
+    // The next start needs nothing from the first: its own directory, at once.
+    let mut again = App::launch(&scripted(&[]))?;
+    let second = again.ready()?;
+    get(second["listen"].as_str().unwrap(), "/")?;
+    wait_until("the end of the first server and its watchdog", WAIT, || !pids(&ready).iter().any(|pid| alive(*pid)))?;
+    get(second["listen"].as_str().unwrap(), "/")?;
+    again.peer.as_mut().unwrap().send(json!({ "id": 1, "method": "server.stop" }));
+    again.edge.wait().map_err(text)?;
+    gone(&again, &pids(&second))
+}
+
+// ---- item 5: the real server, without Electron ----------------------------
+
+/// A user's home for the real server, removed at the end.
+struct UserHome(PathBuf);
+
+impl UserHome {
+    fn new() -> Self {
+        let dir = std::env::temp_dir().join(format!("devryan-app-shell-{}", std::process::id()));
+        std::fs::DirBuilder::new().mode(0o700).create(&dir).unwrap();
+        Self(dir.canonicalize().unwrap())
+    }
+    /// Whether a process started with this home as its argument still runs.
+    fn in_use(&self) -> bool {
+        let ps = Command::new("/bin/ps").args(["-ww", "-eo", "command="]).output().unwrap();
+        String::from_utf8_lossy(&ps.stdout).contains(self.0.to_str().unwrap())
+    }
+    fn stderr(&self) -> String {
+        std::fs::read_to_string(self.0.join("stderr.txt")).unwrap_or_default()
+    }
+}
+
+impl Drop for UserHome {
+    fn drop(&mut self) {
+        // After a failure the watchdog may still be ending a server that writes here.
+        let _ = wait_until("the servers' end", WAIT, || !self.in_use());
+        let _ = std::fs::remove_dir_all(&self.0);
+    }
+}
+
+/// The app's side of a running server: a thread answers the server's calls and
+/// keeps their names; the answers to the app's own calls come out of `answers`.
+struct Desk {
+    writer: Peer,
+    answers: mpsc::Receiver<Value>,
+    seen: Arc<Mutex<Vec<String>>>,
+    next: u64,
+}
+
+impl Desk {
+    fn new(mut peer: Peer) -> Self {
+        let (tell, answers) = mpsc::channel();
+        let seen = Arc::new(Mutex::new(Vec::new()));
+        let writer = Peer::new(peer.writer.try_clone().unwrap());
+        let names = seen.clone();
+        // It ends, and drops `tell`, with the channel.
+        std::thread::spawn(move || {
+            while let Some(message) = peer.try_recv(Duration::from_secs(600)) {
+                if let Some(name) = message["method"].as_str().or(message["push"].as_str()) {
+                    names.lock().unwrap().push(name.to_owned());
+                    if !message["id"].is_null() {
+                        let result = if name == "app.metrics" { json!([{ "pid": 4242 }]) } else { Value::Null };
+                        peer.send(json!({ "id": message["id"], "result": result }));
+                    }
+                } else if tell.send(message).is_err() {
+                    return;
+                }
+            }
+        });
+        Self {
+            writer,
+            answers,
+            seen,
+            next: 0,
+        }
+    }
+    fn call(&mut self, method: &str) -> Result<Value, String> {
+        self.next += 1;
+        self.writer.send(json!({ "id": self.next, "method": method, "params": null }));
+        let answer = self.answers.recv_timeout(WAIT).map_err(|error| format!("{method}: {error}"))?;
+        match answer.get("result") {
+            Some(result) if answer["id"] == self.next => Ok(result.clone()),
+            _ => Err(format!("{method} was answered {answer}")),
+        }
+    }
+    fn saw(&self, name: &str) -> bool {
+        self.seen.lock().unwrap().iter().any(|seen| seen == name)
+    }
+}
+
+fn real_server(user: &UserHome) -> Vec<String> {
+    let fixture = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../../web/server/lib/edge/app-shell-application.fixture.mjs");
+    let fixture = fixture.canonicalize().unwrap();
+    ["node", fixture.to_str().unwrap(), user.0.to_str().unwrap(), "--slow-close"].map(String::from).to_vec()
+}
+
+fn the_real_server_starts_answers_restarts_and_quits_without_electron() -> Result<(), String> {
+    let user = UserHome::new();
+    let run = || -> Result<(), String> {
+        let mut app = App::launch_in(Some(&user.0), &real_server(&user))?;
+        let mut desk = Desk::new(app.peer.take().unwrap());
+        let first = app.ready()?;
+        serves(&first, &mut desk)?;
+
+        // The edge dies: the app hears it and starts again at once, on the same data root.
+        signal("-KILL", i64::from(app.edge.id()));
+        app.edge.wait().map_err(text)?;
+        wait_until("the channel's end", WAIT, || {
+            matches!(desk.answers.try_recv(), Err(mpsc::TryRecvError::Disconnected))
+        })?;
+        let mut again = App::launch_in(Some(&user.0), &real_server(&user))?;
+        let mut desk = Desk::new(again.peer.take().unwrap());
+        let second = again.ready()?;
+        // The first server closed its owners before the second took them.
+        if alive(pids(&first)[0]) {
+            return Err("the second server is ready while the first still runs".into());
+        }
+        serves(&second, &mut desk)?;
+
+        desk.call("server.stop")?;
+        let stopped = again.event()?;
+        let status = again.edge.wait().map_err(text)?;
+        if stopped["event"] != "stopped" || stopped["child"] != "exit code 0" || !status.success() {
+            return Err(format!("expected a clean quit, got {stopped} and {status}"));
+        }
+        gone(&again, &pids(&second))?;
+        if user.in_use() {
+            return Err("a process of the server is still running".into());
+        }
+        Ok(())
+    };
+    run().map_err(|error| format!("{error}\n{}", user.stderr()))
+}
+
+/// Both directions, through the real application.
+fn serves(ready: &Value, desk: &mut Desk) -> Result<(), String> {
+    let listen = ready["listen"].as_str().unwrap();
+    let health = get(listen, "/health")?;
+    if !health.contains("\"status\"") {
+        return Err(format!("unexpected /health: {health}"));
+    }
+    let risk = desk.call("quitRisk.status")?;
+    if risk["tunnel"]["active"] != false {
+        return Err(format!("unexpected quit risk: {risk}"));
+    }
+    if desk.call("openCode.isReady")? != false {
+        return Err("the deferred OpenCode start ran".into());
+    }
+    // The window's session, then a route that asks the app for its processes.
+    let cookie = desk.call("issueLocalOwnerSession")?;
+    let cookie = format!("{}={}", cookie["name"].as_str().unwrap_or(""), cookie["value"].as_str().unwrap_or(""));
+    let memory = get_with(listen, "/api/debug/memory", &format!("Cookie: {cookie}\r\n"))?;
+    if !memory.contains("4242") || !desk.saw("app.metrics") {
+        return Err(format!("the app was not asked for its processes: {memory}"));
+    }
+    if !desk.saw("openCode.startupStatus") {
+        return Err("the app heard no start status".into());
+    }
+    wait_until("the diagnostics", WAIT, || desk.saw("diagnostics"))
+}
+
 fn main() {
     let args: Vec<String> = std::env::args().collect();
     if args.iter().any(|arg| arg == "--child-server") {
@@ -330,6 +605,24 @@ fn main() {
             the_shells_key_and_token_reach_the_server_by_descriptor,
         ),
         ("refused_combinations_start_nothing", refused_combinations_start_nothing),
+        ("a_stop_the_server_grants_ends_the_edge_cleanly", a_stop_the_server_grants_ends_the_edge_cleanly),
+        ("a_server_the_edge_stops_can_still_call_the_app", a_server_the_edge_stops_can_still_call_the_app),
+        (
+            "an_app_that_dies_takes_the_edge_and_the_server_with_it",
+            an_app_that_dies_takes_the_edge_and_the_server_with_it,
+        ),
+        (
+            "an_app_that_dies_during_the_start_leaves_nothing",
+            an_app_that_dies_during_the_start_leaves_nothing,
+        ),
+        (
+            "an_app_whose_edge_dies_hears_it_and_starts_again",
+            an_app_whose_edge_dies_hears_it_and_starts_again,
+        ),
+        (
+            "the_real_server_starts_answers_restarts_and_quits_without_electron",
+            the_real_server_starts_answers_restarts_and_quits_without_electron,
+        ),
     ];
     let (mut ran, mut failed) = (0, 0);
     for (name, test) in tests {
