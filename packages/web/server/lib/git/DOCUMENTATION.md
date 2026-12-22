@@ -262,9 +262,10 @@ token, it starts from `managedGitProcessEnv` (`../managed-process-env.js`): the
 list managed terminals use, plus `XDG_*`, proxy and certificate variables, `TZ`,
 `DEVELOPER_DIR`, and the `GIT_*` settings for configuration files, inherited
 `-c` settings, allowed transports and the exec path. Any other variable of the
-server, `SSH_AUTH_SOCK`, editors and `GIT_CONFIG_COUNT` pairs included, does not
-reach managed Git or the hooks, filters and setup commands it starts. A
-variable that managed Git needs is added to that list. The list decides what a
+server, `SSH_AUTH_SOCK`, `GNUPGHOME`, editors and `GIT_CONFIG_COUNT` pairs other
+than `safe.directory` included, does not reach managed Git or the hooks, filters and setup commands it starts. A
+variable that managed Git needs is added to that list. Managed commits therefore
+cannot sign through the host's agent or a custom GnuPG home. The list decides what a
 program is handed; managed programs still run as the server's own
 operating-system user.
 

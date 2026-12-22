@@ -181,6 +181,29 @@ describe.skipIf(process.platform === 'win32')('managed Git environment', () => {
     expect(Object.keys(env).filter((name) => SERVER_ONLY.includes(name))).toEqual([]);
   });
 
+  it('keeps the safe.directory pairs of GIT_CONFIG_COUNT and drops the others', async () => {
+    const directory = await createRepository();
+    const pairs = [['acme.setting', 'made-up'], ['safe.directory', '/made-up/first'], ['http.extraHeader', 'made-up'], ['Safe.Directory', directory]];
+    vi.stubEnv('GIT_CONFIG_COUNT', String(pairs.length));
+    for (const [index, [key, value]] of pairs.entries()) {
+      vi.stubEnv(`GIT_CONFIG_KEY_${index}`, key);
+      vi.stubEnv(`GIT_CONFIG_VALUE_${index}`, value);
+    }
+    const asPrincipal = (operation) => runWithRequestPrincipal(managedPrincipal(directory), operation);
+
+    const env = await asPrincipal(() => buildGitEnv(directory));
+
+    const { stdout } = await execFileAsync(realGit, ['-C', directory, 'config', '--get-all', 'safe.directory'], { env });
+    expect(stdout.trim().split('\n')).toEqual(['/made-up/first', directory]);
+    expect(Object.entries(env).filter(([name]) => /^GIT_CONFIG_(COUNT|KEY_|VALUE_)/.test(name))).toEqual([
+      ['GIT_CONFIG_COUNT', '2'],
+      ['GIT_CONFIG_KEY_0', 'safe.directory'], ['GIT_CONFIG_VALUE_0', '/made-up/first'],
+      ['GIT_CONFIG_KEY_1', 'safe.directory'], ['GIT_CONFIG_VALUE_1', directory],
+    ]);
+    // Through simple-git, which screens such pairs.
+    await expect(asPrincipal(() => getStatus(directory))).resolves.toMatchObject({ current: 'developer' });
+  });
+
   it("starts from the terminal's list and adds what Windows needs only there", () => {
     const names = Object.keys(managedProcessEnv(process.env));
     expect(names).toEqual(expect.arrayContaining(['PATH', 'HOME', 'LC_ALL']));
