@@ -1,4 +1,4 @@
-// Scenarios S1 to S15 and crash points C1 to C11 of the change-runtime mode
+// Scenarios S1 to S16 and crash points C1 to C11 of the change-runtime mode
 // (design file 36 §3.3 and §3.4). A scenario has a fixture (projects and,
 // for S11, S12, S14 and S15, a change store written beforehand; S15's is the
 // aged-profile corpus's V1 store), the options of
@@ -646,7 +646,36 @@ const S15 = {
   },
 };
 
-export const CHANGE_SCENARIOS = Object.freeze([S1, S2, S3, S4, S5, S6, S7, S8, S9, S10, S11, S12, S13, S14, S15]);
+/**
+ * One turn over names a locale and code units order differently (plan package
+ * M1-U): shown, its Undo and Redo, each file's diff. The previous release's
+ * stores hold such turns in the locale's order.
+ */
+const S16_FILES = { 'p/Zeta.txt': { before: 'z0\n', after: 'z1\n' }, 'p/_under.txt': { before: 'u0\n', after: null }, 'p/added.txt': { before: null, after: 'added\n' },
+  'p/\u00e9t\u00e9.txt': { before: 'e0\n', after: 'e1\n' }, 'p/beta.txt': { before: 'b0\n', after: 'b1\n' } };
+const S16 = {
+  id: 'S16', name: 'restore-mixed-names',
+  handlers: { previewOwned: proofOf, restoreOwned: restoreFiles(S16_FILES) },
+  fixture: async (stage) => writeProject(stage, 'p', Object.fromEntries(Object.entries(S16_FILES).filter(([, sides]) => sides.before !== null).map(([file, sides]) => [file.slice(2), sides.before]))),
+  drive: async (rt, fx, { stage }) => {
+    const directory = path.join(stage, 'p'), state = (content) => (content === null ? null : { bytes: Buffer.from(content), mode: '100644' });
+    await rt.call('registerSession', { directory, sessionID: 's16', userMessageID: 'u1' });
+    await rt.call('recordReceipt', { directory, sessionID: 's16', messageID: 'm1', callID: 'k1', source: 'confined-execution', tool: 'edit', publicationSequence: 1,
+      files: Object.entries(S16_FILES).map(([file, sides]) => text(file.slice(2), state(sides.before), state(sides.after))) });
+    for (const [file, { after }] of Object.entries(S16_FILES)) await (after === null ? fx.remove(file) : fx.write(file, after));
+    const shown = await rt.call('summarize', { directory, rootSessionID: 's16' });
+    if (!shown.ok) return;
+    for (const file of shown.value.files) await rt.call('diff', { directory, rootSessionID: 's16', revision: shown.value.revision, file: file.path });
+    for (const redo of [false, true]) {
+      const now = await rt.call('summarize', { directory, rootSessionID: 's16' });
+      const preview = await rt.call('previewRestore', { directory, rootSessionID: 's16', summary: now.value });
+      await rt.call('restore', { directory, rootSessionID: 's16', revision: now.value.revision, ...(redo ? { redo } : {}), restoreProof: preview.value?.restoreProof });
+    }
+    await rt.call('summarize', { directory, rootSessionID: 's16' });
+  },
+};
+
+export const CHANGE_SCENARIOS = Object.freeze([S1, S2, S3, S4, S5, S6, S7, S8, S9, S10, S11, S12, S13, S14, S15, S16]);
 export const changeScenario = (name) => CHANGE_SCENARIOS.find((scenario) => scenario.name === name || scenario.id === name)
   ?? (() => { throw new Error(`unknown change scenario ${name}`); })();
 
