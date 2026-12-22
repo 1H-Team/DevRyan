@@ -375,6 +375,16 @@ test('a retained prompt with a waiting notice can be resumed, and takes the noti
   await expect(publish([f.messageID,'msg_foreign'],[row])).rejects.toMatchObject({statusCode:409});
  });
 });
+test('a start that ended after the notices moved ahead leaves the prompt to the person, exactly as accepted',async()=>{
+ const f=await fixture(),accepted=recoveredInputHash({type:'user',delivery:'queue',payload:{text:'retained input'}});f.message('msg_moved','synthetic',2,notice);
+ const owner=f.owner();await owner.install('epoch');const snapshot=await owner.snapshot(f.sessionID);
+ expect(snapshot.inputs).toMatchObject([{messageID:f.messageID,payloadHash:accepted,delivery:'queue',canResume:true,canDiscard:true,reason:null}]);
+ for(const operation of ['execution.wake','store.claim','admission.prompt'])expect(()=>owner.assertOperation({sessionID:f.sessionID,operation})).toThrow('native_recovered_input_fenced');
+ await owner.action(f.sessionID,'discard-input',f.scope(snapshot),{owner:null});
+ // The prompt is gone; the notice alone in the history holds nothing and is no input of its own.
+ expect(owner.has(f.sessionID)).toBe(false);expect(await owner.snapshot(f.sessionID)).toBeUndefined();
+ expect(owner.assertOperation({sessionID:f.sessionID,operation:'admission.prompt'})).toBeUndefined();
+});
 test('a compaction that still waits holds the session until the person discards it',async()=>{
  const f=await fixture();f.db.prepare('DELETE FROM session_inbox').run();waiting(f,'msg_compact','compaction',{},2);const owner=f.owner();await owner.install('epoch');
  const snapshot=await owner.snapshot(f.sessionID);expect(snapshot.inputs).toMatchObject([{messageID:'msg_compact',type:'compaction',canResume:false,canDiscard:true}]);

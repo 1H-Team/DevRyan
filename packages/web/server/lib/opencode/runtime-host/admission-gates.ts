@@ -1,4 +1,4 @@
-import {assertQueuedInputIdle,isQueuedPrimaryInput,queuedPublicationWitnesses,wakeQueuedInputParents,QueuedInputWitnesses} from './native-queued-input.js';
+import {assertQueuedInputIdle,isQueuedPrimaryInput,queuedPublicationWitnesses,wakeQueuedInputParents,deliverNoticesAhead,QueuedInputWitnesses} from './native-queued-input.js';
 import {quietNativeRetention} from './native-retention-quiet.js';
 import {NativeHelperTitleRef,assertNativeHelperTitle} from './native-helper-title.js';
 import type {NativeHelperTitleInput} from './native-helper-contract.js';
@@ -52,6 +52,7 @@ import type { NativeInterviewAction } from './native-process-protocol.js';
 import type { NativeSlimCommandInput, NativeSlimCommandOptions } from './native-slim-commands.js';
 import { persistInterviewNotification } from './native-notification.js';
 import {recoveredInputHash} from './native-recovered-input-hash.js';
+import {nativeShellJobNotice} from './native-shell-completion.js';
 import { decorateNativeForms, type McpElicitationCalls } from './native-mcp-elicitation.js';
 import {createNativeManagedJobs} from './native-managed-jobs.js';
 
@@ -194,6 +195,7 @@ export function createAdmissionGates(options: AdmissionGateOptions) {
   let removalSession: Session.Interface | undefined;
   let notificationBus: Bus.Interface | undefined;
   let removalDatabase: Database.Interface | undefined;
+  let runnerBus: Bus.Interface | undefined;
   const startupWaiters = new Set<() => void>();
   // 2.6 moved the per-session inbox lock onto the SessionInbox service (one global node).
   const serializedInbox = <A, E, R>(sessionID: SessionSchema.ID, effect: Effect.Effect<A, E, R>): Effect.Effect<A, E, R> =>
@@ -459,7 +461,8 @@ export function createAdmissionGates(options: AdmissionGateOptions) {
         || nativeJob.metadata?.shellID !== jobID || nativeJob.notificationID !== input.id) {
         return yield* refuseHost(new HostRefusal('native_completion_receipt_invalid', 403, 'session.synthetic', input.sessionID));
       }
-      const sealedInput = { ...input, nativeJob };
+      // Tells the host that this controller can put a waiting notice in front of the next prompt.
+      const sealedInput = { ...input, nativeJob, noticesAhead: true };
       const request = { operation: 'session.synthetic', sessionID: input.sessionID, messageID: input.id, input: sealedInput };
       return yield* operation(request, Effect.gen(function* () {
         const permit = yield* permitFor(request);
@@ -560,12 +563,20 @@ export function createAdmissionGates(options: AdmissionGateOptions) {
       }),
     });
   };
+  /** Only at the start of a new turn: a drain that continues one takes its notices into that turn, as core does. */
+  const noticesAhead = (input: Parameters<SessionRunner.Interface['drain']>[0]) => Effect.suspend(() => {
+    if (input.at !== undefined && input.at._tag !== 'Fresh' || input.promotable === 'steer' || !runnerBus || !store || !inbox || !execution || !removalDatabase) return Effect.void;
+    return deliverNoticesAhead({ ...queuedDependencies(), bus: runnerBus }, input.sessionID, witness => bridge.queuedDeliveryAuthorized
+      ? checked(() => bridge.queuedDeliveryAuthorized!(witness), 'queued.input.deliver', input.sessionID).pipe(Effect.asVoid)
+      : refuseHost(new HostRefusal('native_queued_admission_unverified', 503, 'queued.input.deliver', input.sessionID)));
+  });
   /** The one gate every drain passes, whatever started it: a wake, a poke, a resume, a coalesced or successor drain. */
   const decorateRunner = (inner: SessionRunner.Interface): SessionRunner.Interface => {
     // 2.6's drain input carries the coordinator's interruption and stopReason callbacks; the
     // admission request carries only its data.
     return SessionRunner.Service.of({ drain: (input) => mutate('runner.drain', input.sessionID,
-      { sessionID: input.sessionID, ...input.at ? { at: input.at } : {}, ...input.promotable ? { promotable: input.promotable } : {} }, inner.drain(input).pipe(
+      { sessionID: input.sessionID, ...input.at ? { at: input.at } : {}, ...input.promotable ? { promotable: input.promotable } : {} },
+      noticesAhead(input).pipe(Effect.andThen(inner.drain(input)),
       Effect.catchDefect(error=>{
         if(!(error instanceof HostRefusal)||error.code!=='native_queued_input_blocked')return Effect.die(error);
         return Effect.gen(function*(){
@@ -769,7 +780,7 @@ export function createAdmissionGates(options: AdmissionGateOptions) {
       const bus = Context.getOption(ambient, Bus.Service), database = Context.getOption(ambient, Database.Service);
       if (Option.isNone(bus) || Option.isNone(database)) return yield* refuseHost(new HostRefusal('native_execution_unavailable', 503, 'store.claim'));
       return Layer.effect(SessionExecution.Service, Effect.gen(function* () {
-        executionScope = yield* Scope.Scope;
+        executionScope = yield* Scope.Scope; runnerBus = bus.value;
         return decorateExecution(yield* SessionExecution.Service);
       })).pipe(Layer.provide(layer), Layer.provide(Layer.succeed(Bus.Service, admitExecutionStart(bus.value, database.value))));
     })))),
@@ -884,8 +895,7 @@ export function createAdmissionGates(options: AdmissionGateOptions) {
     if (!nativeJob || nativeJob.status === 'running' || !nativeJob.notificationID || !nativeJob.title) {
       throw new HostRefusal('native_completion_receipt_invalid', 409, 'shell.recover', sessionID);
     }
-    const text = `<shell id="${nativeJob.id}" state="${nativeJob.status}" command="${nativeJob.title}">\n${nativeJob.status === 'completed'
-      ? nativeJob.output ?? 'Command completed' : nativeJob.status === 'error' ? nativeJob.error ?? 'Command failed' : 'Cancelled'}\n</shell>`;
+    const text = nativeShellJobNotice(nativeJob, true);
     await runControllerEffect(sessions.synthetic({ sessionID: id, id: nativeJob.notificationID, description: nativeJob.title, text,
       metadata: { source: 'shell', jobID, shellID: jobID, state: nativeJob.status }, resume: false }));
     await runControllerEffect(mutate('job.shell.ack', sessionID, { jobID, notificationID: nativeJob.notificationID },

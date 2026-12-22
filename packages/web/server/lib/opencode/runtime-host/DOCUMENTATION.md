@@ -260,8 +260,8 @@ reported instead:
   those IDs, so a message its source still has refuses the copy.
   `bundle_undone_message_removed` (a new prompt after an undo made OpenCode
   delete the undone messages) and `bundle_shell_notice_undelivered` (Stop
-  cancelled the background command, or it ended by itself: this version never
-  delivers that notice) are logged only; an unexplained loss is
+  cancelled the background command, or it ended by itself and a runtime up to
+  v2.0.16 never delivered its notice) are logged only; an unexplained loss is
   `bundle_message_reference_lost` or `bundle_session_reference_lost` and also
   becomes a startup notice. That includes a notice that was delivered and whose
   message is gone. A database that has none of the sessions
@@ -292,8 +292,8 @@ reported instead:
   only, and each is reported as `bundle_inbox_notice_undelivered`. The source
   bundle keeps them unchanged as the rollback target. The same holds for the
   waiting notice of a background command in an open session
-  (`waitingShellNotices`), because this version never delivers it and OpenCode
-  2.2.6 does not start with one. The row alone proves nothing: a settled lease
+  (`waitingShellNotices`): it stays behind in the old copy, because runtimes up to
+  v2.0.16 never delivered it and OpenCode 2.2.6 does not start with one. The row alone proves nothing: a settled lease
   must have bound exactly that ID, session, delivery and content hash, and its
   `termination.json` must prove the end. The copy's lease loses its
   `deliveredID`, so later starts stay quiet as well, and its session loses exactly
@@ -810,7 +810,8 @@ Only what a person can decide on holds a session: a prompt, or a compaction or
 move that still waits (it can be discarded). A background command's notice, and
 a compaction that reached the history, hold nothing, show no card and never
 refuse a start or a prompt, however many there are. A waiting notice goes along
-with the next prompt. `recoverShellContinuations` wakes no session whose turn the
+with the next prompt: `deliverNoticesAhead` (`native-queued-input.ts`) puts it into the
+conversation in front of that prompt. `recoverShellContinuations` wakes no session whose turn the
 person stopped or that failed, is archived or has undone messages. An undo retires
 the session's earlier background commands in the ledger (`execution_reverted`), so
 neither that function, the release of a hold nor a started step waits for one any more. A held session
@@ -1693,6 +1694,20 @@ that the orchestrator stopped because its task attempt settled
 (`stoppedBy: 'task_settled'`), is admitted and delivered, but
 `native-admission-owner.js` neither wakes the conversation nor retains a
 `shell.complete` intent; the notice reaches the model with the next prompt.
+OpenCode takes every waiting steer before the queue, so such a notice would get a
+model step of its own while the durable record already belongs to the prompt behind
+it. When a drain starts a new turn (never one that continues a turn) and only shell
+notices wait ahead of a person's prompt, `deliverNoticesAhead` first delivers those
+notices, in one transaction under OpenCode's inbox lock and with its own
+`session.inbox.delivered` event. The prompt keeps its ID, content hash and delivery,
+and every delivery check runs for it before a notice moves; a refusal moves nothing.
+A notice that waits alone is left to OpenCode. After a crash in between, the notice is
+in the history, starts nothing by itself, and the prompt waits as it was accepted.
+Each step names all the shell notices it answers (`consumedShellNotices`), so their
+`shell.complete` intents are settled with it. The controller announces this with
+`noticesAhead` on `session.synthetic`. A retained runtime does not announce it, and the
+host then accepts only the old `<shell>` text, as v2.0.16 did: a 2.6 runtime from
+before still never delivers its notices.
 A managed child's lease names its task attempt (`attempt`), and its completion
 wakes the child only while that attempt is the child's current one
 (`childAttempt`); a run a settled or replaced attempt left behind is delivered

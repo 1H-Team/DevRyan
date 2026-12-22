@@ -593,9 +593,9 @@ test('shell synthetic admission requires actual terminal lease proof and commits
     } });
   const rpc = (method, input) => owner.handleRpc(`native.admission.${method}`, input);
   const input = { id: 'msg_notice', sessionID: 'ses_root', description: 'echo safe',
-    text: '<shell id="shell_a" state="completed" command="echo safe">\nsafe\n</shell>',
+    text: '<background-result kind="shell" id="shell_a" state="completed" command="echo safe">\nsafe\n</background-result>',
     metadata: { source: 'shell', jobID: 'shell_a', shellID: 'shell_a' },
-    nativeJob: { id: 'shell_a', type: 'shell', title: 'echo safe', status: 'completed', output: 'safe', notificationID: 'msg_notice' } };
+    nativeJob: { id: 'shell_a', type: 'shell', title: 'echo safe', status: 'completed', output: 'safe', notificationID: 'msg_notice' }, noticesAhead: true };
   const request = { operation: 'session.synthetic', sessionID: 'ses_root', messageID: 'msg_notice', input };
   await expect(rpc('authorize', request)).rejects.toMatchObject({ code: 'native_completion_receipt_invalid' });
   terminated = true;
@@ -665,9 +665,9 @@ test('a background shell a user Stop ended delivers its notice without restartin
     onContinuation: async input => { notices.push(input); return { kind: 'registered', messageID: input.messageID }; } });
   const rpc = (method, input) => owner.handleRpc(`native.admission.${method}`, input);
   const input = { id: 'msg_stop_notice', sessionID: 'ses_root', description: 'npm run dev',
-    text: '<shell id="shell_stop" state="error" command="npm run dev">\nnative_worker_terminated\n</shell>',
+    text: '<background-result kind="shell" id="shell_stop" state="error" command="npm run dev">\nnative_worker_terminated\n</background-result>',
     metadata: { source: 'shell', jobID: 'shell_stop', shellID: 'shell_stop' },
-    nativeJob: { id: 'shell_stop', type: 'shell', title: 'npm run dev', status: 'error', error: 'native_worker_terminated', notificationID: 'msg_stop_notice' } };
+    nativeJob: { id: 'shell_stop', type: 'shell', title: 'npm run dev', status: 'error', error: 'native_worker_terminated', notificationID: 'msg_stop_notice' }, noticesAhead: true };
   const permit = await rpc('authorize', { operation: 'session.synthetic', sessionID: 'ses_root', messageID: input.id, input });
   const { nativeShellText, ...metadata } = await rpc('sealSynthetic', { permit, input });
   expect(metadata).toMatchObject({ state: 'cancelled', exit: 143 });
@@ -749,9 +749,9 @@ test('a managed child wakes only for a run of its current attempt, and an unclas
   const rpc = (method, input) => owner.handleRpc(`native.admission.${method}`, input);
   const deliver = async (jobID) => {
     const input = { id: `msg_${jobID}_notice`, sessionID: 'ses_child', description: 'npm run dev',
-      text: `<shell id="${jobID}" state="error" command="npm run dev">\nexit 1\n</shell>`,
+      text: `<background-result kind="shell" id="${jobID}" state="error" command="npm run dev">\nexit 1\n</background-result>`,
       metadata: { source: 'shell', jobID, shellID: jobID },
-      nativeJob: { id: jobID, type: 'shell', title: 'npm run dev', status: 'error', error: 'exit 1', notificationID: `msg_${jobID}_notice` } };
+      nativeJob: { id: jobID, type: 'shell', title: 'npm run dev', status: 'error', error: 'exit 1', notificationID: `msg_${jobID}_notice` }, noticesAhead: true };
     const permit = await rpc('authorize', { operation: 'session.synthetic', sessionID: 'ses_child', messageID: input.id, input });
     const { nativeShellText, ...metadata } = await rpc('sealSynthetic', { permit, input });
     const item = { type: 'synthetic', id: input.id, sessionID: input.sessionID, payload: { text: nativeShellText, description: input.description, metadata } };
@@ -869,6 +869,31 @@ test('retained shell intents recover consumed notices without another wake and a
   // A generic web owner without shell machinery must still accept unrelated
   // canonical Steps when it has no retained shell intents.
   await f.owner.acknowledgeStartedContinuation({ sessionID: 'ses_other', userMessageID: 'msg_other', assistantMessageID: 'msg_other_step' });
+}, 20_000);
+
+test('the first step of a prompt settles the notices delivered ahead of it, and a restart tells none of them again', async () => {
+  const f = await fixture(), scope = { directory: f.directory, sessionID: 'ses_root', userMessageID: 'msg_u', messageID: 'msg_a', kind: 'process' }, wakes = [];
+  for (const index of [1, 2, 3]) {
+    const lease = await f.runtime.begin({ ...scope, callID: `call_${index}` });
+    await f.runtime.claimLease({ directory: f.directory, token: lease.token, kind: 'process' });
+    await f.runtime.bindNativeShellJob({ ...scope, token: lease.token, callID: `call_${index}`, jobID: `shell_${index}`, command: 'echo fixture' });
+    await f.runtime.bindNativeShellNotification({ ...scope, jobID: `shell_${index}`, notificationID: `msg_notice_${index}` });
+    await f.runtime.finish({ directory: f.directory, token: lease.token });
+    await f.runtime.acknowledgeNativeShellCompletion({ ...scope, jobID: `shell_${index}`, notificationID: `msg_notice_${index}` });
+    await f.runtime.deferNativeContinuation({ ...scope, operation: `shell.complete:shell_${index}` });
+  }
+  const owner = createNativeAdmissionOwner({ runtime: f.reopen(), directory: f.directory, ownerID: 'recover-fixture',
+    getSession: async id => ({ id, directory: f.directory }), authorizeOperation: async () => {}, withSessionLock: async (_id, action) => action(),
+    getShellJobReceipt: async input => ({ lease: await f.runtime.nativeShellJob(input), receipt: { terminated: true, confined: true, exitCode: 0 } }),
+    onContinuation: async input => { wakes.push(input.messageID); return { kind: 'registered', messageID: input.messageID }; } });
+  await owner.acknowledgeStartedContinuation({ sessionID: scope.sessionID, userMessageID: 'msg_next',
+    consumedUserMessageIDs: ['msg_notice_1', 'msg_notice_2', 'msg_next'], assistantMessageID: 'msg_next_reply' });
+  // The third one ended later and was not part of that step.
+  expect(await f.runtime.nativeContinuations(scope)).toEqual(['shell.complete:shell_3']);
+  for (const index of [1, 2]) expect((await f.runtime.nativeShellJob({ ...scope, jobID: `shell_${index}` })).nativeShellJob)
+    .toMatchObject({ deliveredID: `msg_notice_${index}`, continuedID: `msg_notice_${index}`, continuedAssistantID: 'msg_next_reply' });
+  await owner.recoverShellContinuations({ directory: f.directory });
+  expect(wakes).toEqual(['msg_notice_3']);
 }, 20_000);
 
 test('native attachment sealing refuses lexical and canonical git metadata and protected owner roots', async () => {
@@ -1090,3 +1115,37 @@ test('native parent reads and questions overlap an active managed child without 
   expect((await f.runtime.leaseForCall(childScope)).token).toBe(child.token);
   await f.runtime.finish({ directory: f.directory, token: child.token });
 });
+
+test.each([
+  // A retained controller cannot put a notice ahead of a waiting prompt: the host treats its notices as v2.0.16 did.
+  ['announces nothing', false, '<shell id="shell_r" state="error" command="make">\nexit 1\n</shell>', true],
+  ['announces nothing', false, '<background-result kind="shell" id="shell_r" state="error" command="make">\nexit 1\n</background-result>', false],
+  ['announces noticesAhead', true, '<background-result kind="shell" id="shell_r" state="error" command="make">\nexit 1\n</background-result>', true],
+  ['announces noticesAhead', true, '<shell id="shell_r" state="error" command="make">\nexit 1\n</shell>', false],
+])('a command that ends during a hold is recovered on release: controller %s (%s), %s', async (_name, noticesAhead, recovered, accepted) => {
+  const f = await fixture(), scope = { directory: f.directory, sessionID: 'ses_root', userMessageID: 'msg_u', messageID: 'msg_a', callID: 'call_r', kind: 'process' };
+  const own = noticesAhead ? '<background-result kind="shell" id="shell_r" state="error" command="make">\nexit 1\n</background-result>'
+    : '<shell id="shell_r" state="error" command="make">\nexit 1\n</shell>';
+  const lease = await f.runtime.begin(scope);
+  await f.runtime.claimLease({ directory: f.directory, token: lease.token, kind: 'process' });
+  await f.runtime.bindNativeShellJob({ ...scope, token: lease.token, jobID: 'shell_r', command: 'make' });
+  await f.runtime.bindNativeShellNotification({ directory: f.directory, sessionID: 'ses_root', jobID: 'shell_r', notificationID: 'msg_r' });
+  await f.runtime.cancelLease({ directory: f.directory, token: lease.token });
+  const nativeJob = { id: 'shell_r', type: 'shell', title: 'make', status: 'error', error: 'exit 1', notificationID: 'msg_r' };
+  const request = text => ({ operation: 'session.synthetic', sessionID: 'ses_root', messageID: 'msg_r', input: { id: 'msg_r', sessionID: 'ses_root', description: 'make', text,
+    metadata: { source: 'shell', jobID: 'shell_r', shellID: 'shell_r' }, nativeJob, ...noticesAhead ? { noticesAhead } : {} } });
+  const rpc = (method, value) => owner.handleRpc(`native.admission.${method}`, value);
+  let projected;
+  const owner = createNativeAdmissionOwner({ runtime: f.runtime, directory: f.directory, ownerID: 'recover-owner',
+    getSession: async id => ({ id, directory: f.directory }), authorizeOperation: async () => {}, withSessionLock: async (_id, action) => action(),
+    getShellJobReceipt: async value => ({ lease: await f.runtime.nativeShellJob(value), receipt: { terminated: true, confined: true, cancelled: false, exitCode: 1 } }),
+    onContinuation: async value => { if (value.operation === 'shell.recover') {
+      const permit = await rpc('authorize', request(recovered));
+      projected = await rpc('sealSynthetic', { permit, input: request(recovered).input });
+    } return { kind: 'registered' }; } });
+  await rpc('hold', { sessionID: 'ses_root' });
+  await expect(rpc('authorize', request(own))).rejects.toMatchObject({ code: 'native_session_held' });
+  if (!accepted) { await expect(rpc('releaseHold', { sessionID: 'ses_root' })).rejects.toMatchObject({ code: 'native_completion_payload_changed' }); return; }
+  await rpc('releaseHold', { sessionID: 'ses_root' });
+  expect(projected.nativeShellText).toBe(recovered);
+}, 20_000);

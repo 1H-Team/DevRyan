@@ -8,7 +8,7 @@ test('compiled restart driver holds completion even when original tool result an
   const initial = driver.responder(request([{ role: 'user', content: driver.marker }]));
   assert.equal(initial.items[0].input.background, true);
   const messages = [{ role: 'tool', tool_call_id: driver.callID, content: 'Shell command started (shell ID: job_fixture)' },
-    { role: 'user', content: '<shell id="job_fixture" state="completed">done</shell>' }];
+    { role: 'user', content: '<background-result kind="shell" id="job_fixture" state="completed">done</background-result>' }];
   const held = driver.responder(request(messages)); assert.equal(typeof held.then, 'function');
   assert.equal(driver.state().held, true); assert.equal(driver.state().completed, false);
   driver.resume(); const resumed = driver.responder(request(messages));
@@ -20,6 +20,6 @@ test('compiled restart driver cannot resume an unrelated job or a response befor
   const driver = createTrackedRestartDriver('exact-notice'); assert.throws(driver.resume);
   const request = messages => ({ body: { messages, tools: [{ function: { name: 'shell' } }] } });
   driver.responder(request([{ role: 'user', content: driver.marker }]));
-  assert.throws(() => driver.responder(request([{ role: 'user', content: '<shell id="unrelated" state="completed">done</shell>' }])));
+  assert.throws(() => driver.responder(request([{ role: 'user', content: '<background-result kind="shell" id="unrelated" state="completed">done</background-result>' }])));
   assert.equal(driver.state().held, false);
 });

@@ -11,7 +11,7 @@ test('restart driver holds only the exact existing notice before any completion 
   const result = { role: 'tool', tool_call_id: 'native_restart', content: 'Command moved to the background (shell ID: owned-shell).' };
   await turn.responder({ body: { messages: [user, result], tools } });
   assert.throws(turn.complete, /has not completed/);
-  const notice = { role: 'user', content: '<shell id="owned-shell" state="completed">done</shell>' };
+  const notice = { role: 'user', content: '<background-result kind="shell" id="owned-shell" state="completed">done</background-result>' };
   let returned = false;
   void turn.responder({ body: { messages: [user, result, notice], tools } }).then(() => { returned = true; });
   await new Promise(setImmediate);

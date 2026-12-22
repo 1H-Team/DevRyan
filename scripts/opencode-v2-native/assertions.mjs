@@ -209,7 +209,7 @@ export const backgroundShellTurn = (caseID, input) => {
       if (returned && messages.some(message => isRecord(message) && message.role === 'user'
         && (typeof message.content === 'string' ? message.content : Array.isArray(message.content)
           ? message.content.filter(part => isRecord(part) && part.type === 'text').map(part => part.text).join('\n') : '')
-          .includes(`<shell id="${shellID}" state="completed"`))) {
+          .includes(`<background-result kind="shell" id="${shellID}" state="completed"`))) {
         assert.equal(completed, false, 'Background completion notification replayed'); completed = true;
         return { items: [{ type: 'textDelta', text: `completed ${caseID}` }], reason: 'stop' };
       }

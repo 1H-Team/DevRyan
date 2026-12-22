@@ -127,7 +127,7 @@ export async function runCompiledRecoveredShell({ provider, client, managed, run
     const notice = pending[0];assert.equal(notice.id, binding.notificationID);assert.equal(notice.sessionID, session.id);
     assert.equal(notice.type, 'synthetic');assert.equal(notice.delivery, binding.itemDelivery);
     assert.equal(recoveredInputHash({ type: notice.type, delivery: notice.delivery, payload: notice.payload }), binding.itemHash);
-    assert.ok(notice.payload.text.includes(`<shell id="${binding.jobID}" state="completed"`));
+    assert.ok(notice.payload.text.includes(`<background-result kind="shell" id="${binding.jobID}" state="completed"`));
     const before = (await messages()).records;
     assert.equal(before.some(row => row.info.id === binding.notificationID), false, 'Held notice already became a canonical user');
     assert.equal(before.filter(row => row.info.role === 'user' && row.info.id === objectiveID).length, 1);
