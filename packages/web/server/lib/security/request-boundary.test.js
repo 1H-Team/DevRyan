@@ -1,6 +1,8 @@
 // Which requests the server answers when a browser says who made it send them:
 // the real application.js behind the real edge (../edge/held-application.fixture.mjs),
-// in each sign-in mode.
+// in each sign-in mode, and started by the edge (`devryan-edge serve --spawn`,
+// ../edge/app-shell-application.fixture.mjs). With an app (`--spawn --shell`) it is
+// asked in crates/edge/tests/app_shell.rs.
 import { spawn } from 'node:child_process';
 import fs from 'node:fs';
 import http from 'node:http';
@@ -8,12 +10,14 @@ import os from 'node:os';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
+import { edgeEligibility } from '../edge/native-edge.js';
 
 const fixture = fileURLToPath(new URL('../edge/held-application.fixture.mjs', import.meta.url));
+const spawnedFixture = fileURLToPath(new URL('../edge/app-shell-application.fixture.mjs', import.meta.url));
 const PASSWORD = 'made-up-ui-value';
 const SUPABASE = { DEVRYAN_SUPABASE_URL: 'http://supabase.invalid', DEVRYAN_SUPABASE_PUBLISHABLE_KEY: 'made-up-a', DEVRYAN_SUPABASE_SECRET_KEY: 'made-up-b' };
 
-const start = async (env, supabaseOff) => {
+const start = async (env, { supabaseOff, spawned }) => {
   const root = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), 'devryan-request-boundary-')));
   if (supabaseOff) {
     const data = path.join(root, 'control', 'bundles', 'selected', 'web-data');
@@ -24,13 +28,21 @@ const start = async (env, supabaseOff) => {
   const dist = path.join(root, 'dist');
   fs.mkdirSync(dist);
   for (const page of ['index.html', 'browser.html']) fs.writeFileSync(path.join(dist, page), '<!doctype html><title>made up</title>');
-  const child = spawn(process.execPath, [fixture, root, 'serve'], { env: { PATH: process.env.PATH, TMPDIR: os.tmpdir(), HOME: root, DEVRYAN_DIST_DIR: dist, ...env }, stdio: ['pipe', 'pipe', 'pipe'] });
+  const options = { env: { PATH: process.env.PATH, TMPDIR: os.tmpdir(), HOME: root, DEVRYAN_DIST_DIR: dist, ...env }, stdio: ['pipe', 'pipe', 'pipe'] };
+  const child = spawned
+    ? spawn(edgeEligibility().binary, ['serve', '--listen', '127.0.0.1:0', '--spawn', '--', process.execPath, spawnedFixture, root, '--hold-start'], options)
+    : spawn(process.execPath, [fixture, root, 'serve'], options);
   const ended = new Promise((resolve) => child.once('exit', resolve));
-  const stop = async () => { child.stdin.end(); const timer = setTimeout(() => child.kill('SIGKILL'), 10_000); await ended; clearTimeout(timer); fs.rmSync(root, { recursive: true, force: true }); };
+  const stop = async () => {
+    if (spawned) child.kill('SIGTERM'); else child.stdin.end();
+    const timer = setTimeout(() => child.kill('SIGKILL'), 25_000);
+    await ended; clearTimeout(timer);
+    fs.rmSync(root, { recursive: true, force: true });
+  };
   let output = '';
   try {
     const port = await new Promise((resolve, reject) => {
-      const read = (text) => { output += text; const said = /^SERVING (\d+)$/m.exec(output); if (said) resolve(Number(said[1])); };
+      const read = (text) => { output += text; const said = /^SERVING (\d+)$/m.exec(output) ?? /"event":"ready".*"listen":"127\.0\.0\.1:(\d+)"|"listen":"127\.0\.0\.1:(\d+)".*"event":"ready"/.exec(output); if (said) resolve(Number(said[1] ?? said[2])); };
       child.stdout.on('data', read); child.stderr.on('data', read);
       void ended.then(() => reject(new Error(`the server ended\n${output}`)));
     });
@@ -117,16 +129,17 @@ const MODES = [
   ['a UI password', { env: { DEVRYAN_UI_PASSWORD: PASSWORD }, password: true }, { own: 200 }],
   ['Supabase on', { env: SUPABASE }, { own: 401 }],
   ['Supabase off', { env: SUPABASE, off: true }, { own: 401 }],
+  ['no password, started by the edge', { spawned: true }, { own: 200 }],
 ];
 
-describe.skipIf(process.platform === 'win32').each(MODES)('with %s', (_name, { env = {}, password, off }, expected) => {
+describe.skipIf(process.platform === 'win32').each(MODES)('with %s', (_name, { env = {}, password, off, spawned }, expected) => {
   let server;
   let signedIn = {};
   beforeAll(async () => {
-    server = await start(env, off);
+    server = await start(env, { supabaseOff: off, spawned });
     if (password) signedIn = { Cookie: (await send(server.port, 'POST', '/auth/session', JSON_BODY, JSON.stringify({ password: PASSWORD }))).cookie };
   }, 60_000);
-  afterAll(async () => { await server?.stop(); });
+  afterAll(async () => { await server?.stop(); }, 30_000);
 
   it('the app\'s own calls are answered', async () => {
     expect((await send(server.port, 'GET', '/api/config/settings', signedIn)).status).toBe(expected.own);

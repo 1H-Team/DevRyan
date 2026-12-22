@@ -821,6 +821,13 @@ fn serves(ready: &Value, desk: &mut Desk) -> Result<(), String> {
     if !memory.contains("4242") || !desk.saw("app.metrics") {
         return Err(format!("the app was not asked for its processes: {memory}"));
     }
+    // The same call, with the same session, made by a page of another website or another port.
+    for site in ["cross-site", "same-site"] {
+        let refused = get_with(listen, "/api/debug/memory", &format!("Cookie: {cookie}\r\nSec-Fetch-Site: {site}\r\n"))?;
+        if !refused.contains("cross_site_request") {
+            return Err(format!("a {site} call was answered: {refused}"));
+        }
+    }
     if !desk.saw("openCode.startupStatus") {
         return Err("the app heard no start status".into());
     }

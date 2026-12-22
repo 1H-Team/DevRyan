@@ -41,6 +41,18 @@ test('held recovery has an inspectable HTTP listener and no provider/session mut
   } finally { await runtime.stop(); }
 });
 
+test('recovery has nothing a request from another website could change', async () => {
+  const runtime = await startHeld(createRuntimeBundleRecoveryApplication({ binding }), { port: 0, attachSignals: false });
+  try {
+    for (const method of ['post', 'put', 'patch', 'delete']) {
+      for (const path of ['/', '/health', '/api/runtime/bundle', '/api/runtime/bundle/resume', '/api/session', '/auth/session']) {
+        const answer = await request(runtime.expressApp)[method](path).set('Sec-Fetch-Site', 'cross-site').send({});
+        expect([method, path, answer.status, answer.body.code]).toEqual([method, path, 503, 'bundle_rollback_reconciliation_required']);
+      }
+    }
+  } finally { await runtime.stop(); }
+});
+
 test('held recovery does not reuse a requested remote bind or start a saved tunnel', async () => {
   const application = createRuntimeBundleRecoveryApplication({ binding });
   await expect(startHeld(application, { host: '0.0.0.0', port: 0, attachSignals: false })).rejects.toMatchObject({ code: 'bundle_recovery_loopback_required' });

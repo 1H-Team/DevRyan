@@ -4,6 +4,7 @@
 // bundle under <root>, which is also HOME. OpenCode's start is deferred until
 // the app asks for it, which the test does not: there is no native controller.
 // A second start on the same root finds the first one's bundle and data.
+//   --hold-start  OpenCode's start, which only an app defers, waits for ever (`--spawn` without an app)
 //   --slow-close  the native owner takes four seconds to close, as a busy host does
 import fs from 'node:fs';
 import { registerHooks } from 'node:module';
@@ -12,7 +13,7 @@ import { fileURLToPath } from 'node:url';
 import { server, watchApplication, writeBundle } from './synthetic-application.fixture.mjs';
 
 const root = process.argv[2];
-const state = { scheduled: 0, closes: 0 };
+const state = { scheduled: 0, closes: 0, holdNativeStart: process.argv.includes('--hold-start') };
 if (process.argv.includes('--slow-close')) state.onClose = () => new Promise((resolve) => { setTimeout(resolve, 4_000); });
 watchApplication(state);
 globalThis.fetch = async () => { throw new Error('offline'); };
