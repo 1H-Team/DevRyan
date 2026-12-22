@@ -205,7 +205,7 @@ export type WorkspaceDiffFile = {
 export function filterWorkspaceDiffFilesAgainstBaseline(baselineDiff: string, currentDiff: string): WorkspaceDiffFile[];
 export const MAX_UNTRACKED_FILE_BYTES: number;
 export function resetUntrackedDiffCacheForTests(): void;
-export function defaultGetWorkspaceDiff(directory: string): Promise<string>;
+export function defaultGetWorkspaceDiff(directory: string, env?: NodeJS.ProcessEnv): Promise<string>;
 
 export const CURSOR_PROVIDER_ID: 'cursor-acp';
 export function getCursorSdkApiKey(options?: { env?: Record<string, unknown>; readAuth?: () => CursorAuthFile }): string | null;
@@ -246,7 +246,7 @@ export interface CursorPresentationProgress {
   phase: 'finalizing' | 'cleared'; progress: number;
 }
 export function createCursorSdkRuntime(options: Record<string, unknown> & {
-  /** What each worker process, and so the agent's commands, sees of the host's environment; the host's own by default. */
+  /** What each worker process, and so the agent's commands, and the Git that compares the workspace sees of the host's environment; the host's own by default. */
   getWorkerEnvironment?: () => NodeJS.ProcessEnv;
   /** Trusted presentation observer only; cannot grant execution authority. */
   onPresentationProgress?: (input: CursorPresentationProgress) => void;

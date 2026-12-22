@@ -1,5 +1,6 @@
 import { EventEmitter } from 'node:events';
-import { chmodSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
+import { execFileSync } from 'node:child_process';
+import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { Readable, Writable } from 'node:stream';
@@ -401,6 +402,30 @@ describe('Cursor SDK worker runtime config', () => {
         expect(env.ACME_INTERNAL_SETTING).toBeUndefined();
         expect(env.ACME_WORKER_OPTION).toBe('kept');
       }
+    } finally { delete process.env.ACME_INTERNAL_SETTING; await runtime.dispose(); }
+  });
+
+  test.each([['what the host gives', true], ["the host's own without it", false]])('the Git that compares the workspace around a prompt sees %s', async (_, given) => {
+    tempDir = makeTempDir('cursor-diff-environment-');
+    const repository = join(tempDir, 'repository'), log = join(tempDir, 'programs.log'), program = join(tempDir, 'program');
+    mkdirSync(repository);
+    const git = (...args) => execFileSync('git', args, { cwd: repository });
+    git('init', '-q'); git('config', 'user.name', 'Test'); git('config', 'user.email', 'test@example.invalid');
+    writeFileSync(join(repository, '.gitattributes'), '*.txt diff=recorded\n');
+    writeFileSync(join(repository, 'a.txt'), 'base\n');
+    git('add', '.'); git('commit', '-qm', 'base');
+    writeFileSync(join(repository, 'a.txt'), 'changed\n');
+    writeFileSync(program, `#!/bin/sh\necho "text conversion \${ACME_INTERNAL_SETTING+visible}" >> '${log}'\ncat "$1"\n`, { mode: 0o755 });
+    git('config', 'diff.recorded.textconv', program);
+    process.env.ACME_INTERNAL_SETTING = 'made-up';
+    const runtime = createCursorSdkRuntime({ storageDir: tempDir, env: { CURSOR_API_KEY: 'synthetic' }, logger: { error() {} },
+      useNodeWorkerForPrompts: true, usePersistentWorkerForPrompts: false, ...(given ? { getWorkerEnvironment: () => ({ PATH: process.env.PATH }) } : {}),
+      spawnImpl: createFakeWorkerSpawn({ calls: [], children: [], commands: [], input: null }) });
+    try {
+      await runtime.handlePromptAsync({ sessionID: 'ses_diff', directory: repository, body: {
+        messageID: 'msg_diff', model: { providerID: 'cursor-acp', modelID: 'composer-2.5' }, parts: [{ type: 'text', text: 'Inspect' }] } });
+      await waitFor(() => existsSync(log));
+      expect([...new Set(readFileSync(log, 'utf8').trim().split('\n').map((line) => line.trim()))]).toEqual([given ? 'text conversion' : 'text conversion visible']);
     } finally { delete process.env.ACME_INTERNAL_SETTING; await runtime.dispose(); }
   });
 

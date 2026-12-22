@@ -20,7 +20,8 @@ The public runtime declarations live in `index.d.ts`. New plan prompts publish
 `metadata.devryanPlanMode`; transcript readers also accept the legacy
 `openchamberPlanMode` flag.
 
-Every worker starts from `getWorkerEnvironment()`, or the host's environment
+Every worker, and the Git that compares the workspace around a prompt
+(`defaultGetWorkspaceDiff`), starts from `getWorkerEnvironment()`, or the host's environment
 without it, plus the worker's own settings. While the multi-user runtime is
 enabled, the web server gives `managedCursorWorkerEnv`
 (`packages/web/server/lib/managed-process-env.js`), because the agent's commands

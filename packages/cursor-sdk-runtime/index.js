@@ -447,7 +447,7 @@ const createAsyncQueue = () => {
 const execFileText = (command, args, options = {}) => new Promise((resolve) => {
   const child = spawn(command, args, {
     cwd: options.cwd,
-    env: process.env,
+    env: options.env ?? process.env,
     stdio: ['ignore', 'pipe', 'pipe'],
   });
   let stdout = '';
@@ -538,17 +538,17 @@ const mapWithConcurrency = async (items, concurrency, fn) => {
   return results;
 };
 
-const diffUntrackedFileNoIndex = async (cwd, name) => {
+const diffUntrackedFileNoIndex = async (cwd, name, env) => {
   // `git diff --no-index` exits 1 whenever the files differ; judge by output.
   const fileDiff = await execFileText(
     'git',
     ['diff', '--no-ext-diff', '--no-color', '--binary', '--no-index', '--', '/dev/null', name],
-    { cwd, timeoutMs: 10000 },
+    { cwd, env, timeoutMs: 10000 },
   );
   return fileDiff.stdout || '';
 };
 
-const collectUntrackedFileDiffs = async (cwd, names) => {
+const collectUntrackedFileDiffs = async (cwd, names, env) => {
   const sections = [];
   const pending = [];
 
@@ -576,7 +576,7 @@ const collectUntrackedFileDiffs = async (cwd, names) => {
     pending,
     UNTRACKED_DIFF_CONCURRENCY,
     async ({ name, cacheKey }) => {
-      const diff = await diffUntrackedFileNoIndex(cwd, name);
+      const diff = await diffUntrackedFileNoIndex(cwd, name, env);
       touchUntrackedDiffCache(cacheKey, diff);
       return diff;
     },
@@ -588,11 +588,13 @@ const collectUntrackedFileDiffs = async (cwd, names) => {
   return sections;
 };
 
-export const defaultGetWorkspaceDiff = async (directory) => {
+// `env` is what Git, and a text conversion or fsmonitor the repository names, sees.
+export const defaultGetWorkspaceDiff = async (directory, env) => {
   const cwd = trimString(directory);
   if (!cwd) return '';
   const tracked = await execFileText('git', ['diff', '--no-ext-diff', '--no-color', '--binary'], {
     cwd,
+    env,
     timeoutMs: 10000,
   });
   if (!tracked.ok) return '';
@@ -600,11 +602,12 @@ export const defaultGetWorkspaceDiff = async (directory) => {
   // would be invisible to the synthetic workspace patch without this pass.
   const untracked = await execFileText('git', ['ls-files', '-z', '--others', '--exclude-standard'], {
     cwd,
+    env,
     timeoutMs: 10000,
   });
   if (!untracked.ok) return tracked.stdout;
   const names = untracked.stdout.split('\0').filter(Boolean);
-  const untrackedSections = await collectUntrackedFileDiffs(cwd, names);
+  const untrackedSections = await collectUntrackedFileDiffs(cwd, names, env);
   return [tracked.stdout, ...untrackedSections].filter(Boolean).join('');
 };
 
@@ -1650,7 +1653,8 @@ export function createCursorSdkRuntime(options = {}) {
   }
   const spawnImpl = typeof options.spawnImpl === 'function' ? options.spawnImpl : spawn;
   const usePersistentWorkerForPrompts = options.usePersistentWorkerForPrompts !== false;
-  const getWorkspaceDiff = typeof options.getWorkspaceDiff === 'function' ? options.getWorkspaceDiff : defaultGetWorkspaceDiff;
+  const getWorkspaceDiff = typeof options.getWorkspaceDiff === 'function' ? options.getWorkspaceDiff
+    : (directory) => defaultGetWorkspaceDiff(directory, options.getWorkerEnvironment?.());
   const emitEvent = typeof options.emitEvent === 'function' ? options.emitEvent : () => {};
   const logger = options.logger || console;
   const resolveAgentPrompt = typeof options.resolveAgentPrompt === 'function' ? options.resolveAgentPrompt : null;
