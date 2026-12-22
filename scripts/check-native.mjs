@@ -21,12 +21,15 @@
 // Nothing here installs a toolchain: a missing one fails with the command that
 // installs it. Dependencies are fetched once (`cargo fetch --locked`); every
 // later step runs --offline. Builds go to packages/native/target (ignored by git).
+// crates/edge/tests/app_shell.rs starts and stops the real web server, whose stop
+// needs devryan-ledger: it is built before the tests when missing or stale.
 import { spawnSync } from 'node:child_process';
 import { existsSync, mkdirSync, readFileSync } from 'node:fs';
 import path from 'node:path';
 import process from 'node:process';
 import { fileURLToPath } from 'node:url';
 import { main as checkLicenses } from './check-native-licenses.mjs';
+import { ensurePackagedLedger } from './ensure-ledger-native.mjs';
 
 export const repositoryRoot = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
 export const NATIVE_DIR = 'packages/native';
@@ -75,6 +78,8 @@ export function advisorySteps() {
 
 /** The licence step, run in-process after the fetch (scripts/check-native-licenses.mjs). */
 export const LICENCE_STEP = 'licences';
+/** Builds devryan-ledger for the tests when it is missing or stale (scripts/ensure-ledger-native.mjs). */
+export const LEDGER_STEP = 'devryan-ledger';
 
 /** The steps, in order: cargo invocations and the licence step. */
 export function nativeSteps({ deny = false } = {}) {
@@ -83,6 +88,7 @@ export function nativeSteps({ deny = false } = {}) {
     [LICENCE_STEP],
     ['fmt', '--all', '--check'],
     ['clippy', '--locked', '--offline', '--workspace', '--all-targets', '--', '-D', 'warnings'],
+    [LEDGER_STEP],
     ['test', '--locked', '--offline', '--workspace'],
     ...(deny ? [['deny', '--locked', '--offline', 'check', 'licenses', 'advisories', 'sources']] : []),
   ];
@@ -134,6 +140,11 @@ export function main(argv = process.argv.slice(2), root = repositoryRoot) {
     if (step[0] === LICENCE_STEP) {
       console.log('\n$ node scripts/check-native-licenses.mjs');
       checkLicenses(['--cargo', path.join(located.bin, 'cargo')], root);
+      continue;
+    }
+    if (step[0] === LEDGER_STEP) {
+      console.log('\n$ node scripts/ensure-ledger-native.mjs');
+      ensurePackagedLedger({ root });
       continue;
     }
     const label = `cargo ${step.join(' ')}`;

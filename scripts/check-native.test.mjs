@@ -81,7 +81,7 @@ describe('packages/native Cargo workspace', () => {
 
   test('checks formatting, clippy with warnings denied and the tests, locked and offline after one fetch', () => {
     const steps = nativeSteps().map(step => step.join(' '));
-    assert.deepEqual(steps, ['fetch --locked', 'licences', 'fmt --all --check', 'clippy --locked --offline --workspace --all-targets -- -D warnings', 'test --locked --offline --workspace']);
+    assert.deepEqual(steps, ['fetch --locked', 'licences', 'fmt --all --check', 'clippy --locked --offline --workspace --all-targets -- -D warnings', 'devryan-ledger', 'test --locked --offline --workspace']);
     assert.match(nativeSteps({ deny: true }).at(-1).join(' '), /^deny .*check licenses advisories sources$/);
   });
 
