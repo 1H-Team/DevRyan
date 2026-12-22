@@ -381,7 +381,7 @@ export async function inspectBundleHarness(webDataDirectory,{projectMap=[],reloc
           const named={sessions:new Set(),messages:new Set(),messageScopes:new Map()};
           references(record,named,null,history?promptException??shellException??clipped.get(key):undefined,[],/^transactions\/[a-f0-9]{64}\.json$/.test(key));
           const scope=record.scope??record.effectScope, turnUndone=isRecord(scope)&&undone.has(canonicalJSON([scope.sessionID,scope.userMessageID]));
-          tombstones.push({ledger:entry.name,key,named,notice:history&&key.startsWith('leases/')?record.nativeShellJob?.notificationID:undefined,
+          tombstones.push({ledger:entry.name,key,named,settled:history,notice:history&&record.state==='cancelled'?record.nativeShellJob?.notificationID:undefined,
             undone:(id,owners)=>turnUndone||[...owners].every(owner=>undone.has(canonicalJSON([owner,id])))});
         } else {
           collected.at={ledger:entry.name,key};
@@ -508,6 +508,11 @@ export async function inspectBundleHarness(webDataDirectory,{projectMap=[],reloc
     for(const id of ids){missing[kind].add(id);if(inSource&&!inSource[kind].has(id))throw bundleFailure(code,recordDetail({ledger,key}));}
   };
   const existingSessions=new Set(sessionIDs), existingMessages=new Set(messageIDs);
+  // A database that has none of the sessions the settled records name is not the
+  // one they were written for: an empty or foreign file, not a few lost rows.
+  const settledIDs=tombstones.flatMap(row=>row.settled?[...row.named.sessions].filter(id=>!removed.sessions.has(id)).map(id=>[id,row]):[]);
+  if (sessionIDs && settledIDs.length && !settledIDs.some(([id])=>existingSessions.has(id)))
+    throw bundleFailure('bundle_session_reference_lost',recordDetail(settledIDs[0][1]));
   for (const row of tombstones) {
     const {ledger,key,named,notice,undone}=row;
     const sessions=sessionIDs?[...named.sessions].filter(id=>!existingSessions.has(id) && !removed.sessions.has(id)):[];
@@ -515,7 +520,7 @@ export async function inspectBundleHarness(webDataDirectory,{projectMap=[],reloc
       && ![...named.messageScopes.get(id)].every(owner=>owner===null ? removed.messages.has(id) : removed.sessions.has(owner))):[];
     gone('sessions','bundle_session_reference_lost',sessions,row);gone('messages','bundle_message_reference_lost',messages,row);
     if(sessions.length)finding('bundle_session_reference_lost',ledger,key);
-    // Stop drops the queued notice of a background shell that had ended, and a new
+    // Stop drops the queued notice of a background shell it cancels, and a new
     // prompt after an undo makes OpenCode delete the undone messages: nothing is wrong then.
     const unnoticed=messages.filter(id=>id!==notice), unexplained=unnoticed.filter(id=>!undone?.(id,named.messageScopes.get(id)));
     if(unnoticed.length<messages.length)finding('bundle_shell_notice_undelivered',ledger,key);

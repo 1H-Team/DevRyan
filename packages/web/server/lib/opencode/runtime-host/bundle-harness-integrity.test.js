@@ -276,9 +276,20 @@ test('settled history that names a missing message is reported, unsettled work s
   f.db.remove(key);await f.db.commit();
  }
  f.db.set('operations/settled.json',settled['operations/settled.json']);await f.db.commit();
- expect((await verify('report',[])).lost).toEqual({sessions:[sessionID],messages:[missing]});
- await expect(verify({sessions:[],messages:[]},[])).rejects.toMatchObject({code:'bundle_session_reference_lost'});
- f.db.remove('operations/settled.json');await f.db.commit();
+ // One session of several is gone: reported. None of them exists: another database, refused.
+ f.db.set('operations/other.json',{id:'other',scope:{...scope,sessionID:'ses_other'},active:true});await f.db.commit();
+ expect((await verify('report',['ses_other'])).lost).toEqual({sessions:[sessionID],messages:[missing]});
+ await expect(verify('report',['ses_foreign'])).rejects.toMatchObject({code:'bundle_session_reference_lost'});
+ await expect(verify('report',[])).rejects.toMatchObject({code:'bundle_session_reference_lost'});
+ await expect(verify({sessions:[],messages:[missing]},['ses_other'])).rejects.toMatchObject({code:'bundle_session_reference_lost'});
+ f.db.remove('operations/settled.json');f.db.remove('operations/other.json');await f.db.commit();
+ // Stop drops the notice of the background command it cancels. A command that ended by itself owed the model one.
+ const noticed={...settled['leases/settled.json'],scope:{...scope,userMessageID:'msg_kept',messageID:'msg_kept'},nativeShellJob:{jobID:'sh_1',command:'sleep 2',notificationID:missing}};
+ for(const [record,code] of [[{...noticed,state:'cancelled',nativeShellJob:{...noticed.nativeShellJob,deliveredID:missing}},'bundle_shell_notice_undelivered'],[noticed,'bundle_message_reference_lost']]){
+  f.db.set('leases/settled.json',record);await f.db.commit();
+  expect((await f.verify({sessionIDs:[sessionID],messageIDs:['msg_kept'],lost:'report'})).findings.map(row=>row.code)).toEqual([code]);
+ }
+ f.db.remove('leases/settled.json');await f.db.commit();
  for(const [key,record,code] of [['leases/settled.json',{...settled['leases/settled.json'],cleanupPending:true},'bundle_execution_unsettled'],
   ['leases/settled.json',{...settled['leases/settled.json'],state:'ready'},'bundle_execution_unsettled'],
   [`transactions/${changeKey('tx')}.json`,{...settled[`transactions/${changeKey('tx')}.json`],state:'prepared'},'migration_revert_pending'],

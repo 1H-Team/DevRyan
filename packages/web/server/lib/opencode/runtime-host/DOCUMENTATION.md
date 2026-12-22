@@ -252,9 +252,13 @@ reported instead:
   `sources/baseline.json`; the `prepared` verification of the copy accepts only
   those IDs, so a message its source still has refuses the copy.
   `bundle_undone_message_removed` (a new prompt after an undo made OpenCode
-  delete the undone messages) and `bundle_shell_notice_undelivered` are logged
-  only; an unexplained loss is `bundle_message_reference_lost` or
-  `bundle_session_reference_lost` and also becomes a startup notice.
+  delete the undone messages) and `bundle_shell_notice_undelivered` (Stop
+  cancelled the background command) are logged only; an unexplained loss is
+  `bundle_message_reference_lost` or `bundle_session_reference_lost` and also
+  becomes a startup notice. That includes the notice of a command that ended by
+  itself and never reached the model. A database that has none of the sessions
+  the settled records name (proven removals aside) is an empty or foreign one:
+  that still refuses with `bundle_session_reference_lost`.
 - Reviewed rebuilds of the same OpenCode version use the same exact graph,
   source layout, migration level and credential-contract checks as cross-version
   clones; a version match alone never admits a different core digest.
