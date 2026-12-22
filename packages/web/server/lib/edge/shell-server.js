@@ -1,8 +1,9 @@
 // A server whose app does not host it: the callbacks an app passes
 // `startWebUiServer` in-process and the calls it makes on the handle, as rows
 // of the shell channel (shell-link.js carries them; SHELL_ROWS names each).
-// The application is started with the same options and sees no difference.
-import { connectShellLink } from './shell-link.js';
+// The application is started with the same options and sees no difference. A
+// link that is lost is made again; only the calls that were open on it fail.
+import { keepShellLink } from './shell-link.js';
 
 /** How often the diagnostics are pushed to the app (shell.rs PUSH_INTERVAL). */
 const DIAGNOSTICS_INTERVAL_MS = 1_000;
@@ -89,7 +90,7 @@ export function createShellHandlers(started, { onStopped }) {
  * channel and returns the handle. After a granted `server.stop` the answer is
  * handed to the edge, then the process exits with 0.
  */
-export async function startUnderShell(start, options, shell, { connect = connectShellLink, exit = (code) => process.exit(code), log = console } = {}) {
+export async function startUnderShell(start, options, shell, { connect = keepShellLink, exit = (code) => process.exit(code), log = console } = {}) {
   let link = null;
   const callbacks = createShellCallbacks(() => link, shell);
   let settle;

@@ -26,6 +26,12 @@
 //! the server goes, the shell's calls end with `shell_server_gone` and the
 //! server's own are cancelled. Before the server has connected the shell's
 //! calls are refused with `shell_server_not_connected`.
+//!
+//! A link can also be lost while the server lives: a line that is not the
+//! protocol's, or an outbox past its limit. The server then connects again
+//! (shell-link.js) and gets the notifications it missed and the pushed values;
+//! only the calls that were open are lost. If it stays without a link,
+//! `main.rs` ends it (`unlinked_for`): nobody could ask it anything any more.
 
 use std::collections::{HashMap, VecDeque};
 use std::io::{BufReader, Write};
@@ -34,7 +40,7 @@ use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Condvar, Mutex, MutexGuard};
 use std::thread;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use serde_json::{Value, json};
 
@@ -62,10 +68,29 @@ impl Link {
     }
 }
 
-/// A line that waits to be written to the server, and the push row it carries, if it is one.
+/// A line that waits to be written to the server.
 struct Waiting {
-    push: Option<String>,
+    carries: Carries,
     line: Vec<u8>,
+}
+
+#[derive(PartialEq, Eq)]
+enum Carries {
+    /// The value of this push row.
+    Push(String),
+    Notification,
+    /// A call, or an answer, item, end, cancel or credit of one: of no use past its link.
+    Call,
+}
+
+impl Carries {
+    fn of(message: &Value) -> Self {
+        match message.get("push").and_then(Value::as_str) {
+            Some(name) => Self::Push(name.to_owned()),
+            None if message.get("id").is_none() => Self::Notification,
+            None => Self::Call,
+        }
+    }
 }
 
 /// What waits to be written to the server, in order. The link's writer thread
@@ -78,14 +103,14 @@ struct Outbox {
 
 impl Outbox {
     fn add(&mut self, message: &Value) {
-        let push = message.get("push").and_then(Value::as_str).map(str::to_owned);
-        if push.is_some() {
+        let carries = Carries::of(message);
+        if matches!(carries, Carries::Push(_)) {
             // The reader keeps the last value: one that still waits is of no use to it.
-            self.retain(|waiting| waiting.push != push);
+            self.retain(|waiting| waiting.carries != carries);
         }
         let line = format!("{message}\n").into_bytes();
         self.bytes += line.len();
-        self.lines.push_back(Waiting { push, line });
+        self.lines.push_back(Waiting { carries, line });
     }
     fn take(&mut self) -> Option<Waiting> {
         let waiting = self.lines.pop_front()?;
@@ -110,8 +135,8 @@ struct ServerCall {
 struct State {
     link: Option<Arc<Link>>,
     outbox: Outbox,
-    /// The server connected and has gone.
-    ended: bool,
+    /// The server was connected, and is not any more: since when.
+    unlinked: Option<Instant>,
     /// The server's calls and streams on the shell channel: by the edge's id.
     server_calls: HashMap<u64, ServerCall>,
     /// The shell's calls the server is answering, by the shell's id, and their rows.
@@ -119,12 +144,19 @@ struct State {
 }
 
 impl State {
-    /// One message to the server, if it is connected. Never blocks.
+    /// One message to the server. Never blocks. Without a link a notification
+    /// waits for the next one; the rest is dropped (the pushed values are sent again).
     fn send(&mut self, message: &Value) {
-        let Some(link) = &self.link else { return };
+        if self.link.is_none() && Carries::of(message) != Carries::Notification {
+            return;
+        }
         self.outbox.add(message);
-        if self.outbox.bytes > OUTBOX_LIMIT {
-            link.close();
+        while self.outbox.bytes > OUTBOX_LIMIT {
+            if let Some(link) = &self.link {
+                link.close();
+                return;
+            }
+            self.outbox.take();
         }
     }
 }
@@ -169,6 +201,11 @@ impl Relay {
         self.stopping.store(true, Ordering::SeqCst);
     }
 
+    /// How long the server has been without a link, once it had one.
+    pub fn unlinked_for(&self) -> Option<Duration> {
+        self.lock().unlinked.map(|since| since.elapsed())
+    }
+
     /// Waits until everything a server that is gone had sent has been passed on, at most `limit`.
     pub fn wait_ended(&self, limit: Duration) {
         let state = self.lock();
@@ -184,8 +221,8 @@ impl Relay {
         }
         let mut state = self.lock();
         if state.link.is_none() {
-            return Err(if state.ended {
-                ShellError::new("shell_server_gone", "the server has ended")
+            return Err(if state.unlinked.is_some() {
+                ShellError::new("shell_server_gone", "the server has no link to the edge now")
             } else {
                 ShellError::new("shell_server_not_connected", "the server is still starting")
             });
@@ -255,6 +292,9 @@ impl Relay {
             };
             if (&link.stream).write_all(&waiting.line).is_err() {
                 // The link's reader sees the end and does the rest.
+                let mut state = self.lock();
+                state.outbox.bytes += waiting.line.len();
+                state.outbox.lines.push_front(waiting);
                 link.close();
                 return;
             }
@@ -265,12 +305,21 @@ impl Relay {
     fn serve(self: &Arc<Self>, mut reader: BufReader<UnixStream>, link: &Arc<Link>, channel: &Channel) {
         let (relay, writing) = (Arc::clone(self), Arc::clone(link));
         let writer = thread::spawn(move || relay.write_server(&writing));
-        while let Ok(Some(message)) = shell::read_line(&mut reader, MAX_LINE) {
-            if !self.pass_from_server(message, channel) {
-                break;
+        let broken = loop {
+            match shell::read_line(&mut reader, MAX_LINE) {
+                Ok(Some(message)) => {
+                    if !self.pass_from_server(message, channel) {
+                        break Some(ShellError::new("shell_protocol", "unreadable message from the server"));
+                    }
+                }
+                Ok(None) => break None,
+                Err(error) => break Some(error),
             }
-        }
+        };
         link.close();
+        if let Some(reason) = broken {
+            eprintln!("{}", json!({ "event": "server-link-lost", "code": reason.code, "reason": reason.message }));
+        }
         // Under the lock, so the writer has either seen the end or is waiting to be told.
         drop(self.lock());
         self.filled.notify_all();
@@ -278,14 +327,15 @@ impl Relay {
         let (server_calls, shell_calls) = {
             let mut state = self.lock();
             state.link = None;
-            state.outbox = Outbox::default();
-            state.ended = true;
+            // The next link's: nobody else tells the server what the app told it.
+            state.outbox.retain(|waiting| waiting.carries == Carries::Notification);
+            state.unlinked = Some(Instant::now());
             (std::mem::take(&mut state.server_calls), std::mem::take(&mut state.shell_calls))
         };
         for edge_id in server_calls.into_keys() {
             let _ = channel.send(&json!({ "id": edge_id, "cancel": true }));
         }
-        let gone = ShellError::new("shell_server_gone", "the server ended before it answered");
+        let gone = ShellError::new("shell_server_gone", "the server's link ended before it answered");
         for id in shell_calls.into_keys() {
             let _ = channel.send(&failure(id, &gone));
         }
@@ -410,8 +460,9 @@ impl Drop for Listener {
     }
 }
 
-/// Binds `<dir>/k.sock` and passes messages between `channel` and the first
-/// peer that proves `key`; one server per edge, so nothing is accepted after it.
+/// Binds `<dir>/k.sock` and passes messages between `channel` and the peer that
+/// proves `key`: one at a time, so another waits without a hello. A server
+/// whose link was lost connects again.
 pub fn listen(dir: &Path, key: Vec<u8>, relay: Arc<Relay>, channel: Arc<Channel>) -> Result<Listener, String> {
     let path = dir.join(SOCKET_NAME);
     let listener = UnixListener::bind(&path).map_err(|error| format!("bind {}: {error}", path.display()))?;
@@ -428,17 +479,16 @@ pub fn listen(dir: &Path, key: Vec<u8>, relay: Arc<Relay>, channel: Arc<Channel>
                 };
                 let Ok((reader, link)) = handshake(stream, &key) else { continue };
                 let link = Arc::new(link);
-                drop(listener);
                 // Under the pushed values' lock, so a value pushed meanwhile is not overtaken by an older one.
                 channel.with_pushed(|pushed| {
                     let mut state = relay.lock();
                     state.link = Some(Arc::clone(&link));
+                    state.unlinked = None;
                     for (name, value) in pushed {
                         state.send(&json!({ "push": name, "value": value }));
                     }
                 });
                 relay.serve(reader, &link, &channel);
-                return;
             }
         })
         .map_err(|error| error.to_string())?;

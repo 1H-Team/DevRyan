@@ -37,7 +37,8 @@ fn text(error: impl std::fmt::Display) -> String {
 
 /// Reads its secrets on descriptor 3, connects to the relay, listens on
 /// `c.sock`, says ready on 4 and answers every request with what it was handed.
-/// It grants the shell's `server.stop` and exits by itself, with code 0.
+/// It grants the shell's `server.stop` and exits by itself, with code 0. On
+/// `openCode.restart` it loses its link and connects again, or not with `--no-relink`.
 /// On SIGTERM it dies as any program does; `--release-on-term` calls the shell
 /// first, as the real server releases its browser leases.
 fn child_server(args: &[String]) -> ! {
@@ -61,12 +62,25 @@ fn child_server(args: &[String]) -> ! {
             writer.send(json!({ "id": 1, "method": "browserLease.release", "params": { "leaseId": "l" } }));
         });
     }
+    let (no_relink, relay_dir) = (flag("--no-relink"), dir.clone());
     std::thread::spawn(move || {
         loop {
             let Some(message) = link.try_recv(Duration::from_secs(600)) else { return };
             if message["method"] == "server.stop" {
                 link.send(json!({ "id": message["id"], "result": null }));
                 std::process::exit(0);
+            }
+            if message["method"] == "openCode.isReady" {
+                link.send(json!({ "id": message["id"], "result": true }));
+            }
+            if message["method"] == "openCode.restart" {
+                link.close();
+                if no_relink {
+                    return;
+                }
+                let stream = UnixStream::connect(Path::new(&relay_dir).join(relay::SOCKET_NAME)).expect("k.sock again");
+                link = server_handshake(stream, &key).expect("the relay again");
+                continue;
             }
             // The shell answered the release: the scripted shutdown is over.
             if message["id"] == 1 && message["method"].is_null() {
@@ -217,12 +231,15 @@ fn scripted(args: &[&str]) -> Vec<String> {
 
 impl App {
     fn launch(backend: &[String]) -> Result<Self, String> {
-        Self::launch_in(None, backend)
+        Self::launch_with(&["--shell"], None, backend)
     }
     /// As `launch`, with `user` as the server's HOME.
     fn launch_in(user: Option<&Path>, backend: &[String]) -> Result<Self, String> {
+        Self::launch_with(&["--shell"], user, backend)
+    }
+    fn launch_with(options: &[&str], user: Option<&Path>, backend: &[String]) -> Result<Self, String> {
         let home = Home::new();
-        let mut command = edge_command(&home.dir, &["--shell"], backend);
+        let mut command = edge_command(&home.dir, options, backend);
         if let Some(user) = user {
             for (name, _) in std::env::vars_os() {
                 if ["DEVRYAN_", "OPENCHAMBER_", "OPENCODE_", "XDG_"]
@@ -343,6 +360,7 @@ fn refused_combinations_start_nothing() -> Result<(), String> {
     for (options, secrets, reason) in [
         // --spawn alone makes its own directory and key, as before.
         (&[][..], key.as_str(), "--upstream-dir is for --hold and --shell"),
+        (&["--relink-timeout-ms", "1"][..], key.as_str(), "--relink-timeout-ms is for --spawn --shell"),
         (&["--shell"][..], token.as_str(), "needs {\"key\":\"<base64>\"} on --secrets-fd"),
         (&["--shell"][..], r#"{"key":"c2hvcnQ="}"#, "must be 32 bytes of base64"),
     ] {
@@ -481,6 +499,45 @@ fn an_app_whose_edge_dies_hears_it_and_starts_again() -> Result<(), String> {
     again.peer.as_mut().unwrap().send(json!({ "id": 1, "method": "server.stop" }));
     again.edge.wait().map_err(text)?;
     gone(&again, &pids(&second))
+}
+
+/// The server and the edge both live; only what ties them is gone.
+fn a_lost_link_is_repaired_and_costs_the_server_nothing() -> Result<(), String> {
+    let mut app = App::launch(&scripted(&[]))?;
+    let ready = app.ready()?;
+    let peer = app.peer.as_mut().unwrap();
+    peer.send(json!({ "id": 1, "method": "openCode.restart" }));
+    let answer = peer.recv();
+    if answer["error"]["code"] != "shell_server_gone" {
+        return Err(format!("unexpected answer: {answer}"));
+    }
+    let mut id = 1;
+    wait_until("the server's new link", WAIT, || {
+        id += 1;
+        peer.send(json!({ "id": id, "method": "openCode.isReady" }));
+        peer.recv()["result"] == true
+    })?;
+    peer.send(json!({ "id": id + 1, "method": "server.stop" }));
+    peer.recv();
+    let stopped = app.event()?;
+    let status = app.edge.wait().map_err(text)?;
+    if stopped["event"] != "stopped" || !status.success() {
+        return Err(format!("expected a clean stop, got {stopped} and {status}"));
+    }
+    gone(&app, &pids(&ready))
+}
+
+fn a_link_that_stays_lost_ends_the_server_and_the_edge() -> Result<(), String> {
+    let options = ["--shell", "--relink-timeout-ms", "500"];
+    let mut app = App::launch_with(&options, None, &scripted(&["--no-relink"]))?;
+    let ready = app.ready()?;
+    app.peer.as_mut().unwrap().send(json!({ "id": 1, "method": "openCode.restart" }));
+    let (unlinked, stopped) = (app.event()?, app.event()?);
+    let status = app.edge.wait().map_err(text)?;
+    if unlinked["event"] != "server-unlinked" || stopped["event"] != "stopped" || status.code() != Some(3) {
+        return Err(format!("expected server-unlinked, stopped and 3, got {unlinked}, {stopped} and {status}"));
+    }
+    gone(&app, &pids(&ready))
 }
 
 // ---- item 5: the real server, without Electron ----------------------------
@@ -664,6 +721,14 @@ fn main() {
         (
             "an_app_whose_edge_dies_hears_it_and_starts_again",
             an_app_whose_edge_dies_hears_it_and_starts_again,
+        ),
+        (
+            "a_lost_link_is_repaired_and_costs_the_server_nothing",
+            a_lost_link_is_repaired_and_costs_the_server_nothing,
+        ),
+        (
+            "a_link_that_stays_lost_ends_the_server_and_the_edge",
+            a_link_that_stays_lost_ends_the_server_and_the_edge,
         ),
         (
             "the_real_server_starts_answers_restarts_and_quits_without_electron",

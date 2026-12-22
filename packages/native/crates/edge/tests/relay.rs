@@ -5,6 +5,7 @@
 #[path = "common/link.rs"]
 mod link;
 
+use std::io::Write;
 use std::os::unix::net::{UnixListener, UnixStream};
 use std::path::PathBuf;
 use std::sync::Arc;
@@ -81,8 +82,38 @@ fn the_server_must_prove_the_key_and_is_the_only_one() {
     stream.send(json!({ "shell": 1, "nonce": mine, "proof": shell::proof(&KEY, "edge", &theirs, &mine) }));
     assert_eq!(stream.try_recv(WAIT), None);
     let _server = rig.server();
-    // The relay takes no second server: it is refused, or closed without a hello.
-    assert!(UnixStream::connect(&path).map_or(true, |stream| Peer::new(stream).try_recv(WAIT).is_none()));
+    // The relay serves one server at a time: another gets no hello.
+    assert!(UnixStream::connect(&path).map_or(true, |stream| Peer::new(stream).try_recv(QUIET).is_none()));
+}
+
+#[test]
+fn a_server_whose_link_was_lost_connects_again() {
+    let mut rig = rig(Owners::default());
+    let mut server = rig.server();
+    rig.shell.send(json!({ "push": "window.focused", "value": true }));
+    server.recv();
+    assert_eq!(rig.relay.unlinked_for(), None);
+    // Half a surrogate pair is no text to the edge: such a line ends the link.
+    server
+        .writer
+        .write_all(b"{\"method\":\"desktop.notification\",\"params\":\"\\ud83d\"}\n")
+        .unwrap();
+    assert_eq!(server.try_recv(WAIT), None);
+    rig.shell.send(json!({ "id": 1, "method": "quitRisk.status" }));
+    assert_eq!(rig.shell.recv()["error"]["code"], "shell_server_gone");
+    assert!(rig.relay.unlinked_for().is_some());
+    // What the app tells the server meanwhile is not lost.
+    rig.shell.send(json!({ "method": "browserLease.closed", "params": { "leaseId": "l" } }));
+    rig.shell.send(json!({ "id": 2, "method": "quitRisk.status" }));
+    rig.shell.recv();
+    let mut server = rig.server();
+    assert_eq!(server.recv(), json!({ "method": "browserLease.closed", "params": { "leaseId": "l" } }));
+    assert_eq!(server.recv(), json!({ "push": "window.focused", "value": true }));
+    rig.shell.send(json!({ "id": 3, "method": "quitRisk.status" }));
+    assert_eq!(server.recv()["id"], 3);
+    server.send(json!({ "id": 3, "result": "again" }));
+    assert_eq!(rig.shell.recv(), json!({ "id": 3, "result": "again" }));
+    assert_eq!(rig.relay.unlinked_for(), None);
 }
 
 #[test]

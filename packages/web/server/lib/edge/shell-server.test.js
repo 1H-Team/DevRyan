@@ -25,8 +25,9 @@ const relay = async (answers = {}, { key = KEY } = {}) => {
   const diagnostics = [];
   const lines = [];
   const waiters = [];
-  let proven;
-  const peer = new Promise((resolve) => { proven = resolve; });
+  // The first proven connection, then each later one of a server that connects again.
+  const proven = [];
+  const peers = [0, 1].map((at) => new Promise((resolve) => { proven[at] = resolve; }));
   const listener = net.createServer((socket) => {
     cleanups.push(async () => { socket.destroy(); });
     socket.on('error', () => {});
@@ -44,7 +45,7 @@ const relay = async (answers = {}, { key = KEY } = {}) => {
           expect(message.proof).toBe(shellProof(KEY, 'server', mine, message.nonce));
           open = true;
           send({ proof: shellProof(key, 'relay', message.nonce, mine) });
-          proven({ socket, send, recv: () => new Promise((resolve) => { if (lines.length) resolve(lines.shift()); else waiters.push(resolve); }) });
+          proven.shift()?.({ socket, send, recv: () => new Promise((resolve) => { if (lines.length) resolve(lines.shift()); else waiters.push(resolve); }) });
           continue;
         }
         // One comes every second: kept apart, so a test reads only what it caused.
@@ -59,8 +60,8 @@ const relay = async (answers = {}, { key = KEY } = {}) => {
     send({ shell: 1, nonce: mine });
   });
   await new Promise((resolve) => { listener.listen(path.join(dir, 'k.sock'), resolve); });
-  cleanups.push(async () => { await new Promise((resolve) => { listener.close(resolve); }); removeEdgeDirectory(dir); });
-  return { edge: { dir, key: KEY }, peer, seen, diagnostics };
+  cleanups.push(async () => { listener.close(); removeEdgeDirectory(dir); });
+  return { edge: { dir, key: KEY }, peer: peers[0], again: peers[1], listener, seen, diagnostics };
 };
 
 /** Starts a fake application under the relay; returns the options it was given, its handle and the app's end. */
@@ -229,8 +230,30 @@ describe('a server whose app does not host it', () => {
     expect(await app.recv()).toEqual({ id: 1, error: { code: 'start_failed', message: 'no' } });
   });
 
-  it('planted: an app that goes leaves no callback waiting', async () => {
-    const { options, app } = await startFake({});
+  it('connects again when the link is lost: what was asked ends, what comes next goes through', async () => {
+    const { options, app, again } = await startFake({}, { isReady: () => true });
+    app.send({ push: 'window.focused', value: true });
+    await vi.waitFor(() => expect(options.getIsWindowFocused()).toBe(true));
+    const asked = options.touchBrowserLease({ leaseId: 'l' });
+    await app.recv();
+    // A line that is no JSON object ends the link; the edge would end it the same way.
+    app.socket.write('half a line\n');
+    await expect(asked).rejects.toMatchObject({ code: 'shell_protocol' });
+    // Asked and told while there is no link: neither is lost, and the window is still focused.
+    options.onDesktopNotification({ title: 'meanwhile' });
+    const next = options.getBrowserCdpBridgeStatus();
+    expect(options.getIsWindowFocused()).toBe(true);
+    const second = await again;
+    expect(await second.recv()).toEqual({ method: 'desktop.notification', params: { title: 'meanwhile' } });
+    const request = await second.recv();
+    second.send({ id: request.id, result: { state: 'ready' } });
+    expect(await next).toEqual({ state: 'ready' });
+    expect(await call(second, 1, 'openCode.isReady')).toEqual({ id: 1, result: true });
+  });
+
+  it('planted: an app and an edge that go leave no callback waiting', async () => {
+    const { options, app, listener } = await startFake({});
+    listener.close();
     const release = options.releaseBrowserLease({ leaseId: 'l' });
     const opening = options.openBrowserLeaseObservationStream({ leaseId: 'l' });
     await app.recv();

@@ -43,10 +43,11 @@
 //! which every connection it accepts takes, and prints `tuned` with the sizes.
 //!
 //! Output on stdout is one JSON object per line (`ready`, `open`,
-//! `open-refused`, `child-exited`, `stopped`). No key, password or environment value is ever printed.
+//! `open-refused`, `child-exited`, `server-unlinked`, `stopped`). No key, password or environment value is ever printed.
 //!
 //! Exit codes: 0 stopped cleanly, 2 refused (a bad option or address, a child
-//! that could not start or never got ready), 3 the child or its watchdog died.
+//! that could not start or never got ready), 3 the child or its watchdog died,
+//! or the child lost its link to the relay for good.
 
 use std::io::{BufRead, Write};
 use std::net::TcpListener;
@@ -70,12 +71,16 @@ use devryan_edge::{crypto, gate, sys, util};
 
 /// The command refused to run: a bad option or address, or a child that could not start or never got ready.
 const REFUSED: u8 = 2;
-/// `serve`: the supervised child or its watchdog died.
+/// `serve`: the supervised child or its watchdog died, or the child stayed without its link.
 const CHILD_EXITED: u8 = 3;
 /// The MAC key's length in bytes.
 const KEY_BYTES: usize = 32;
 /// The most a secrets descriptor may carry.
 const SECRETS_LIMIT: usize = 64 * 1024;
+
+/// How long a running server may be without its link to the relay. It connects again at once, so
+/// this is for one that cannot; long, because ending the server ends the turns it runs.
+const RELINK_TIMEOUT: Duration = Duration::from_secs(60);
 
 struct Args {
     values: Vec<(String, String)>,
@@ -99,6 +104,7 @@ fn allowed(command: &str) -> &'static [&'static str] {
             "--child-log",
             "--ready-timeout-ms",
             "--stop-grace-ms",
+            "--relink-timeout-ms",
         ],
         "watchdog" => &["--pgid", "--expect", "--grace-ms"],
         "tune-upstream" => &["--fd"],
@@ -256,10 +262,14 @@ fn serve(args: &Args) -> Result<u8, String> {
         return Err("--child-cwd, --child-log and --ready-timeout-ms are for --spawn".into());
     }
     let shell = args.flag("--shell");
+    if !(spawn && shell) && args.one("--relink-timeout-ms").is_some() {
+        return Err("--relink-timeout-ms is for --spawn --shell".into());
+    }
     if spawn && !shell && args.one("--upstream-dir").is_some() {
         return Err("--upstream-dir is for --hold and --shell; --spawn alone creates its own directory".into());
     }
     let grace = args.millis("--stop-grace-ms")?.unwrap_or(Duration::from_millis(20_000));
+    let relink_timeout = args.millis("--relink-timeout-ms")?.unwrap_or(RELINK_TIMEOUT);
     // Parsed before anything starts, so a bad value is refused with nothing running.
     let ready_timeout = args.millis("--ready-timeout-ms")?;
     let secrets = read_secrets(args)?;
@@ -464,6 +474,16 @@ fn serve(args: &Args) -> Result<u8, String> {
                 break;
             }
             emit(json!({ "event": "child-exited", "pid": supervised.pid, "status": supervise::describe(status) }));
+            code = CHILD_EXITED;
+            break;
+        }
+        if relay
+            .as_ref()
+            .and_then(|relay| relay.unlinked_for())
+            .is_some_and(|since| since > relink_timeout)
+        {
+            // The app can neither ask this server anything nor stop it: end it, and say so.
+            emit(json!({ "event": "server-unlinked" }));
             code = CHILD_EXITED;
             break;
         }

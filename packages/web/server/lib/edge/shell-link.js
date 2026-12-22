@@ -22,13 +22,13 @@ const fail = (code, message = code) => Object.assign(new Error(message), { code 
  * `notifications` take its notification rows. Rejects with
  * `shell_link_unavailable` or `shell_proof_invalid`; once the link ends, every
  * pending call and stream ends with `shell_peer_gone` and later ones are refused.
+ * `received` keeps the app's pushed values; `onEnd(error)` hears the link's end.
  */
-export async function connectShellLink({ dir, key, handlers = {}, notifications = {}, log = console, handshakeTimeoutMs = SHELL_HANDSHAKE_TIMEOUT_MS } = {}) {
+export async function connectShellLink({ dir, key, handlers = {}, notifications = {}, log = console, handshakeTimeoutMs = SHELL_HANDSHAKE_TIMEOUT_MS, received = new Map(), onEnd } = {}) {
   for (const [names, kind] of [[handlers, 'call'], [notifications, 'notify']]) {
     for (const name of Object.keys(names)) if (!isRow(name, kind, 'shell')) throw fail('shell_unknown_method', `${name} is not a shell-to-edge ${kind} row`);
   }
   const socket = net.createConnection(path.join(dir, SHELL_LINK_SOCKET));
-  const received = new Map();
   // What this end started: id -> { take(message), end(error) }; what the app started: the ids still wanted.
   const pending = new Map();
   const incoming = new Set();
@@ -42,6 +42,7 @@ export async function connectShellLink({ dir, key, handlers = {}, notifications 
     incoming.clear();
     const waiting = [...pending.values()];
     pending.clear();
+    onEnd?.(error);
     for (const call of waiting) call.end(error);
   };
 
@@ -201,5 +202,67 @@ export async function connectShellLink({ dir, key, handlers = {}, notifications 
       socket.once('close', () => resolve());
       socket.end();
     }),
+  };
+}
+
+/** How long after a refused connection the next one is tried. */
+const RELINK_DELAY_MS = 250;
+
+/**
+ * `connectShellLink` for the life of the server: a link that is lost while the
+ * edge lives is made again, so it costs the calls that were open and nothing
+ * else. What is asked or told meanwhile waits for the connection being made;
+ * the app's pushed values stay. If the edge is gone there is nothing to
+ * connect to: calls fail as on an ended link, and the watchdog or the edge
+ * ends the server (main.rs RELINK_TIMEOUT).
+ */
+export async function keepShellLink(options, { delayMs = RELINK_DELAY_MS } = {}) {
+  const { log = console } = options;
+  const received = new Map();
+  let link = null;
+  let connecting = null;
+  let retry;
+  let closed = false;
+  const connect = () => {
+    connecting = connectShellLink({ ...options, received, onEnd: (error) => {
+      if (closed) return;
+      log.warn?.(`[shell] the link to the app ended (${error.code}); connecting again`);
+      relink();
+    } });
+    return connecting;
+  };
+  const relink = () => {
+    const attempt = connect();
+    attempt.then((next) => {
+      link = next;
+      // Unless it has ended already, and the next one is being made.
+      if (connecting === attempt) connecting = null;
+      if (closed) void link.close();
+    }, () => {
+      connecting = null;
+      if (closed) return;
+      retry = setTimeout(relink, delayMs);
+      retry.unref();
+    });
+  };
+  const first = connect();
+  link = await first;
+  if (connecting === first) connecting = null;
+  // The link to use once the connection being made, if any, has settled.
+  const settled = async () => { while (connecting) await connecting.catch(() => {}); return link; };
+  const using = async (run) => run(connecting ? await settled() : link);
+  const tell = (run) => { if (!connecting) return run(link); using(run).catch(() => {}); return true; };
+  return {
+    connected: () => link.connected(),
+    call: (...args) => using((current) => current.call(...args)),
+    stream: (...args) => using((current) => current.stream(...args)),
+    notify: (...args) => tell((current) => current.notify(...args)),
+    push: (...args) => tell((current) => current.push(...args)),
+    lastPushed: (name) => received.get(name),
+    close: async () => {
+      closed = true;
+      clearTimeout(retry);
+      if (!connecting) await link.close();
+    },
   };
 }

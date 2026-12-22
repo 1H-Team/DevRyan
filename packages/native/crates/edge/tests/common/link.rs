@@ -19,7 +19,7 @@ pub struct Peer {
 impl Peer {
     pub fn new(stream: UnixStream) -> Self {
         // An other end that does not read fails the test instead of holding it up.
-        stream.set_write_timeout(Some(WAIT)).unwrap();
+        let _ = stream.set_write_timeout(Some(WAIT));
         Self {
             reader: BufReader::new(stream.try_clone().unwrap()),
             writer: stream,
@@ -33,7 +33,8 @@ impl Peer {
     }
     /// The next message; `None` at the end, or when none came within `timeout`.
     pub fn try_recv(&mut self, timeout: Duration) -> Option<Value> {
-        self.reader.get_ref().set_read_timeout(Some(timeout)).unwrap();
+        // macOS refuses it once the other end is gone; the read then does not block.
+        let _ = self.reader.get_ref().set_read_timeout(Some(timeout));
         let mut line = String::new();
         match self.reader.read_line(&mut line) {
             Ok(0) | Err(_) => None,
