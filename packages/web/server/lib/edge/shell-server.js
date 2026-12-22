@@ -3,6 +3,8 @@
 // of the shell channel (shell-link.js carries them; SHELL_ROWS names each).
 // The application is started with the same options and sees no difference. A
 // link that is lost is made again; only the calls that were open on it fail.
+import { createAgentBrowserSetup } from '../agent-browser/setup.js';
+import { hostDataRoot } from './previous-server.js';
 import { keepShellLink } from './shell-link.js';
 
 /** How often the diagnostics are pushed to the app (shell.rs PUSH_INTERVAL). */
@@ -21,10 +23,13 @@ const optional = async (call, codes) => {
 };
 
 /** The start options that carry the server's callbacks to the app; `leaseClosed` takes its `browserLease.closed`. */
-export function createShellCallbacks(getLink, { browserCdpDiscoveryToken }) {
+export function createShellCallbacks(getLink, { browserCdpDiscoveryToken }, { port, createBrowserSetup = createAgentBrowserSetup, log = console } = {}) {
   // A function cannot cross the socket: each lease's onClosed waits here under its id.
   const onClosed = new Map();
   const call = (method, params) => getLink().call(method, params);
+  const browserSetup = createBrowserSetup({ dataRoot: hostDataRoot(), port, discoveryToken: browserCdpDiscoveryToken, log,
+    // An app that has a browser says how its bridge is; the answer itself is the leases' concern.
+    hasBrowser: async () => { try { await call('browserCdp.bridgeStatus'); return true; } catch { return false; } } });
   return {
     leaseClosed: (params) => {
       const closed = onClosed.get(params?.leaseId);
@@ -54,7 +59,8 @@ export function createShellCallbacks(getLink, { browserCdpDiscoveryToken }) {
         onClosed.delete(request?.leaseId);
         return released;
       },
-      getManagedBrowserEnvironment: async () => (await optional(call('browser.managedEnvironment'), NO_APP)) ?? undefined,
+      // Prepared here, not by the app: `browser.managedEnvironment` is only Electron's own.
+      getManagedBrowserEnvironment: () => browserSetup.getManagedEnvironment(),
       getAppMetrics: async () => (await optional(call('app.metrics'), NO_APP)) ?? null,
       // The app asks for it once its window is up (`openCode.resumeDeferredStartup`), as Electron does.
       deferOpenCodeStartup: true,
@@ -94,9 +100,9 @@ export function createShellHandlers(started, { onStopped }) {
  * channel and returns the handle. After a granted `server.stop` the answer is
  * handed to the edge, then the process exits with 0.
  */
-export async function startUnderShell(start, options, shell, { connect = keepShellLink, exit = (code) => process.exit(code), log = console } = {}) {
+export async function startUnderShell(start, options, shell, { connect = keepShellLink, exit = (code) => process.exit(code), log = console, createBrowserSetup } = {}) {
   let link = null;
-  const callbacks = createShellCallbacks(() => link, shell);
+  const callbacks = createShellCallbacks(() => link, shell, { port: options.edge.publicPort, createBrowserSetup, log });
   let settle;
   const started = new Promise((resolve, reject) => { settle = { resolve, reject }; });
   // A failed start is the caller's to report; a waiting call hears it too.

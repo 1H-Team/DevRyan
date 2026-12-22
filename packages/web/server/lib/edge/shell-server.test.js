@@ -65,12 +65,12 @@ const relay = async (answers = {}, { key = KEY } = {}) => {
 };
 
 /** Starts a fake application under the relay; returns the options it was given, its handle and the app's end. */
-const startFake = async (answers, handle = {}, { start } = {}) => {
+const startFake = async (answers, handle = {}, { start, createBrowserSetup, edge = {} } = {}) => {
   const at = await relay(answers);
   const exit = vi.fn();
   let options;
   const started = startUnderShell(start ?? (async (given) => { options = given; return { isReady: () => false, ...handle }; }),
-    { edge: at.edge, port: 1 }, { browserCdpDiscoveryToken: TOKEN }, { exit });
+    { edge: { ...at.edge, ...edge }, port: 1 }, { browserCdpDiscoveryToken: TOKEN }, { exit, createBrowserSetup });
   started.catch(() => {});
   const app = await at.peer;
   if (!start) await started;
@@ -86,7 +86,7 @@ describe('a server whose app does not host it', () => {
     const { options, seen, app } = await startFake({
       checkpoint: ok(null), restartHost: ok(null), 'browserCdp.bridgeStatus': ok({ state: 'ready' }), 'browserLease.snapshot': ok([1]),
       'browserLease.create': ok(lease), 'browserLease.touch': ok({ ok: true }), 'browserLease.release': ok(true),
-      'browser.managedEnvironment': ok({ A: 'b' }), 'app.metrics': ok([{ pid: 1 }]),
+      'app.metrics': ok([{ pid: 1 }]),
     });
     expect(options.port).toBe(1);
     expect(options.deferOpenCodeStartup).toBe(true);
@@ -98,7 +98,6 @@ describe('a server whose app does not host it', () => {
     const onClosed = vi.fn();
     expect(await options.createBrowserLease({ leaseId: 'l', metadata: { a: 1 }, onClosed })).toEqual(lease);
     expect(await options.touchBrowserLease({ leaseId: 'l' })).toEqual({ ok: true });
-    expect(await options.getManagedBrowserEnvironment()).toEqual({ A: 'b' });
     expect(await options.getAppMetrics()).toEqual([{ pid: 1 }]);
     app.send({ method: 'browserLease.closed', params: { leaseId: 'other', detail: null } });
     app.send({ method: 'browserLease.closed', params: { leaseId: 'l', detail: { reason: 'window_closed' } } });
@@ -115,13 +114,29 @@ describe('a server whose app does not host it', () => {
     expect(seen.find(({ method }) => method === 'browserLease.create').params).toEqual({ leaseId: 'l', metadata: { a: 1 } });
     expect(JSON.stringify(seen)).not.toContain(TOKEN);
     // Every row the server starts was used here or is the stream below.
-    const used = new Set([...seen.map(({ method }) => method), 'browserLease.observe', 'diagnostics']);
+    // `browser.managedEnvironment` is Electron's: this server prepares the browser tool itself (below).
+    const used = new Set([...seen.map(({ method }) => method), 'browserLease.observe', 'diagnostics', 'browser.managedEnvironment']);
     expect(Object.entries(SHELL_ROWS).filter(([name, row]) => row.from === 'edge' && !used.has(name))).toEqual([]);
+  });
+
+  it('prepares the agents\' browser itself, for an app that has one', async () => {
+    const made = [];
+    const createBrowserSetup = (given) => { made.push(given); return { getManagedEnvironment: async () => (await given.hasBrowser() ? { A: 'b' } : undefined) }; };
+    const edge = { publicPort: 4321 };
+    const { options, seen } = await startFake({ 'browserCdp.bridgeStatus': ok({ state: 'stopped' }) }, {}, { createBrowserSetup, edge });
+    expect(await options.getManagedBrowserEnvironment()).toEqual({ A: 'b' });
+    expect(made).toEqual([{ dataRoot: expect.any(String), port: 4321, discoveryToken: TOKEN, hasBrowser: expect.any(Function), log: console }]);
+    expect(seen.map(({ method }) => method)).toEqual(['browserCdp.bridgeStatus']);
+    // An app without one, or whose answer fails.
+    for (const code of ['shell_no_handler', 'browser_failed']) {
+      const other = await startFake({ 'browserCdp.bridgeStatus': () => ({ error: { code, message: '' } }) }, {}, { createBrowserSetup });
+      expect(await other.options.getManagedBrowserEnvironment(), code).toBeUndefined();
+    }
   });
 
   it('answers as a server without an app does where the app has no handler, and keeps the app\'s own errors', async () => {
     const none = () => ({ error: { code: 'shell_no_handler', message: '' } });
-    const { options } = await startFake({ checkpoint: none, 'browser.managedEnvironment': none, 'app.metrics': none,
+    const { options } = await startFake({ checkpoint: none, 'browserCdp.bridgeStatus': none, 'app.metrics': none,
       'browserLease.create': () => ({ error: { code: 'agent_browser_disabled', message: 'off' } }) });
     expect(await options.onRuntimeBundleCheckpoint()).toBeUndefined();
     expect(await options.getManagedBrowserEnvironment()).toBeUndefined();

@@ -57,8 +57,13 @@ export async function waitForPreviousServer({ dataRoot = resolveDevRyanDataRoot(
   return 'settled';
 }
 
+let atStart = null;
+/** The user's data root as the entry found it; the selected runtime bundle takes its name (DEVRYAN_DATA_DIR) later. */
+export const hostDataRoot = () => atStart ?? resolveDevRyanDataRoot();
+
 /** Leaves this server's pid and start time for the next one; the record of one that still runs stays: it owns the data root. */
 export function recordServer({ dataRoot = resolveDevRyanDataRoot(), pid = process.pid, log = console } = {}) {
+  atStart = dataRoot;
   const file = path.join(dataRoot, PREVIOUS_SERVER_FILE);
   const next = `${file}.${process.pid}`;
   const record = readRecord(dataRoot);
