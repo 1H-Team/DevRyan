@@ -181,6 +181,10 @@ export function createNativeAdmissionOwner(options) {
     }
     return copy(lineage[0]);
   };
+  // An undo retires every command the session had started: the ledger then refuses its job for
+  // good, so nothing may wait for it. Its notice stays queued and goes with the next prompt.
+  const unlessRetired = async read => { try { return await read; } catch (cause) { if (cause?.code === 'execution_reverted') return null; throw cause; } };
+  const owedShellJob = (session, jobID) => unlessRetired(runtime.nativeShellJob({ directory: session.directory, sessionID: session.id, jobID }));
   const stateFor = async (sessionID) => {
     const session = await getSession(sessionID);
     assertController();
@@ -948,12 +952,6 @@ export function createNativeAdmissionOwner(options) {
     try { return await work; }
     finally { if (pendingExecutionWakes.get(sessionID) === work) pendingExecutionWakes.delete(sessionID); }
   };
-  // An undo retires every command the session had started: the ledger then refuses its job for
-  // good, so nothing may wait for it. Its notice stays queued and goes with the next prompt.
-  const owedShellJob = async (session, jobID) => {
-    try { return await runtime.nativeShellJob({ directory: session.directory, sessionID: session.id, jobID }); }
-    catch (cause) { if (cause?.code === 'execution_reverted') return null; throw cause; }
-  };
   const releaseHold = async (sessionID, transactionID) => {
     const { session, state } = await stateFor(sessionID);
     const own = state.holds.find((entry) => entry.sessionID === sessionID && entry.ownerID === ownerID);
@@ -1174,8 +1172,10 @@ export function createNativeAdmissionOwner(options) {
     for (const operation of pending.filter(operation => operation.startsWith('shell.complete:'))) {
       if (typeof options.getShellJobReceipt !== 'function') throw fail('native_completion_owner_unavailable', 503);
       const jobID = operation.slice('shell.complete:'.length);
-      const { lease, receipt } = await options.getShellJobReceipt({ directory: session.directory, sessionID: session.id, jobID });
+      const proof = await unlessRetired(options.getShellJobReceipt({ directory: session.directory, sessionID: session.id, jobID }));
       assertController();
+      if (!proof) continue;
+      const { lease, receipt } = proof;
       const notificationID = lease?.nativeShellJob?.deliveredID;
       if (!ids.includes(notificationID)) continue;
       if (lease.scope?.sessionID !== session.id || lease.directory !== session.directory

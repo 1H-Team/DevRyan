@@ -721,6 +721,8 @@ test('a background command that ended by itself never restarts a stopped, failed
   await f.runtime.settleRevert({ directory: f.directory, transactionID: tx.id, commit: true });
   await owner.releaseTransactionHolds({ directory: f.directory, transactionID: tx.id, sessions: tx.members });
   await recover();
+  // Every step of the next prompts passes here, whatever the session still has pending.
+  for (const id of ['msg_new', 'msg_second']) await owner.acknowledgeStartedContinuation({ sessionID: 'ses_root', userMessageID: id, assistantMessageID: `${id}_reply` });
   expect(notices).toEqual(['msg_notice_1', 'msg_notice_2']);
   expect((await f.runtime.nativeAdmissionState(scope)).held).toBe(false);
   owner.dispose();
