@@ -1,6 +1,7 @@
 import express from 'express';
 import { normalizeCustomOpenAIBaseURL } from './base-url.js';
 import { resolveZenSessionID, summarizeText, sanitizeForTTS, sanitizeForNote, sanitizeForNotification } from '../text/summarization.js';
+import { withoutLaunchSecrets } from '@devryan/shared-runtime/lib/launch-secret-names.js';
 
 export function registerTtsRoutes(app, { resolveZenModel, sayTTSCapability }) {
   let ttsModulePromise = null;
@@ -212,7 +213,7 @@ export function registerTtsRoutes(app, { resolveZenModel, sayTTSCapability }) {
           '-o', tempFile,
           '--data-format=aac',
           text.trim(),
-        ]);
+        ], { env: withoutLaunchSecrets(process.env) });
 
         // Read the generated audio file
         const audioBuffer = await fs.promises.readFile(tempFile);

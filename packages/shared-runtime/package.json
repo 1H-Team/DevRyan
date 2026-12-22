@@ -35,6 +35,10 @@
       "types": "./lib/helper-model-selection.d.ts",
       "default": "./lib/helper-model-selection.js"
     },
+    "./lib/launch-secret-names.js": {
+      "types": "./lib/launch-secret-names.d.ts",
+      "default": "./lib/launch-secret-names.js"
+    },
     "./lib/legacy-environment.js": {
       "types": "./lib/legacy-environment.d.ts",
       "default": "./lib/legacy-environment.js"

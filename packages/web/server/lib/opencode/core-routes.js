@@ -6,6 +6,7 @@ import {
   parseOpenCodeGeneration,
   resolveExternalOpenCodeGeneration,
 } from './readiness-probe.js';
+import { withoutLaunchSecrets } from '@devryan/shared-runtime/lib/launch-secret-names.js';
 
 /**
  * The runtime generation `/health` reports: the generation the lifecycle
@@ -98,7 +99,7 @@ export const registerServerStatusRoutes = (app, dependencies) => {
       const { execFile } = await import('node:child_process');
       const { promisify } = await import('node:util');
       const execFileAsync = promisify(execFile);
-      const result = await execFileAsync('ps', ['-o', 'pgid=', '-p', String(pid)]);
+      const result = await execFileAsync('ps', ['-o', 'pgid=', '-p', String(pid)], { env: withoutLaunchSecrets(process.env) });
       const raw = String(result.stdout || '').trim();
       const pgid = Number.parseInt(raw, 10);
       return Number.isFinite(pgid) && pgid > 0 ? pgid : null;
@@ -144,6 +145,7 @@ export const registerServerStatusRoutes = (app, dependencies) => {
       const { promisify } = await import('node:util');
       const execFileAsync = promisify(execFile);
       const result = await execFileAsync('lsof', ['-nP', '-t', `-iTCP:${Math.trunc(port)}`, '-sTCP:LISTEN'], {
+        env: withoutLaunchSecrets(process.env),
         timeout: 2500,
       });
       const pids = String(result.stdout || '')

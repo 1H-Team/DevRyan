@@ -8,6 +8,7 @@ import { execFile } from 'node:child_process';
 import { promisify } from 'node:util';
 import { verifySessionExecutionLauncher } from '@devryan/harness-runtime/lib/session-execution.js';
 import { REVIEWED_AST_ASSET_SHA256 } from './reviewed-ast-asset.js';
+import { withoutLaunchSecrets } from '@devryan/shared-runtime/lib/launch-secret-names.js';
 
 const exec = promisify(execFile), digestPattern = /^[a-f0-9]{64}$/;
 // Bundles are compiled with this Bun. Installed bundles built by the previous pin stay readable as
@@ -145,8 +146,8 @@ async function verifyArtifacts({ manifestPath, manifestSha256, launcher, purpose
         if (file.signing.mode === 'unsigned' || file.signing.verified !== true || !/^[a-f0-9]{40,64}$/.test(file.signing.cdhash)) throw fail();
         let { signature } = remembered(identity);
         if (!signature) {
-          await timed('artifact_signatures', () => exec('/usr/bin/codesign', ['--verify', '--strict', target], { timeout: 15_000, maxBuffer: 64 * 1024 }));
-          const info = await timed('artifact_signatures', () => exec('/usr/bin/codesign', ['-d', '--verbose=4', target], { timeout: 15_000, maxBuffer: 64 * 1024 }));
+          await timed('artifact_signatures', () => exec('/usr/bin/codesign', ['--verify', '--strict', target], { timeout: 15_000, maxBuffer: 64 * 1024, env: withoutLaunchSecrets(process.env) }));
+          const info = await timed('artifact_signatures', () => exec('/usr/bin/codesign', ['-d', '--verbose=4', target], { timeout: 15_000, maxBuffer: 64 * 1024, env: withoutLaunchSecrets(process.env) }));
           signature = Object.freeze({ cdhash: /^CDHash=(.+)$/m.exec(info.stderr)?.[1], teamID: /^TeamIdentifier=(.+)$/m.exec(info.stderr)?.[1] });
           await remember(target, identity, { signature });
         }

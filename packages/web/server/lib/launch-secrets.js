@@ -4,17 +4,11 @@
 // launch's IPC channel instead. The server asks for them before it reads any
 // setting and puts them back into its own `process.env`, where every reader
 // finds them. A server started any other way keeps the environment it was given.
-export const LAUNCH_SECRETS_VARIABLE = 'DEVRYAN_LAUNCH_SECRETS';
+import { LAUNCH_SECRETS_VARIABLE, isLaunchSecret } from '@devryan/shared-runtime/lib/launch-secret-names.js';
+
+export { LAUNCH_SECRETS_VARIABLE };
 const MESSAGE = 'devryan:launch-secrets';
 const TIMEOUT_MS = 15_000;
-
-const SECRET_NAME = /TOKEN|SECRET|PASSWORD|PASSWD|PASSPHRASE|CREDENTIAL|AUTHORIZATION|AUTH_CONTENT|API_?KEY|_KEY$/i;
-// Such as a database's connection string.
-const URL_WITH_PASSWORD = /:\/\/[^/@\s]*:[^/@\s]+@/;
-// A runtime can read its proxy before the first message arrives.
-const PROXY_NAME = /_PROXY$/i;
-
-const isSecret = (name, value) => SECRET_NAME.test(name) || (URL_WITH_PASSWORD.test(value) && !PROXY_NAME.test(name));
 
 /** Splits the environment of a background server into what it starts with and what it is sent. */
 export const splitLaunchSecrets = (env) => {
@@ -22,7 +16,7 @@ export const splitLaunchSecrets = (env) => {
   const rest = {};
   for (const [name, value] of Object.entries(env)) {
     if (value === undefined || name === LAUNCH_SECRETS_VARIABLE) continue;
-    if (isSecret(name, value)) secrets[name] = value;
+    if (isLaunchSecret(name, value)) secrets[name] = value;
     else rest[name] = value;
   }
   if (Object.keys(secrets).length > 0) rest[LAUNCH_SECRETS_VARIABLE] = 'ipc';

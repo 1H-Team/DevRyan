@@ -12,6 +12,7 @@ import {
   ManagedRemotePublicReachabilityError,
   verifyManagedRemotePublicReachability,
 } from './tunnels/public-reachability.js';
+import { withoutLaunchSecrets } from '@devryan/shared-runtime/lib/launch-secret-names.js';
 
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
@@ -180,6 +181,7 @@ export async function checkCloudflaredAvailable() {
       const result = spawnSync(cfPath, ['--version'], {
         encoding: 'utf8',
         stdio: ['pipe', 'pipe', 'pipe'],
+        env: withoutLaunchSecrets(process.env),
         windowsHide: true,
       });
       if (result.status === 0) {
@@ -222,7 +224,8 @@ export const spawnCloudflared = (args, envOverrides = {}, resolvedBinaryPath = '
     windowsHide: true,
     detached: posix,
     env: {
-      ...process.env,
+      // DevRyan passes its own token in a file; cloudflared reads an owner's from this variable.
+      ...withoutLaunchSecrets(process.env, ['TUNNEL_TOKEN']),
       CF_TELEMETRY_DISABLE: '1',
       ...envOverrides,
     },

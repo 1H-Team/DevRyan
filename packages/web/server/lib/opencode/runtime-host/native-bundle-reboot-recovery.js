@@ -15,6 +15,7 @@ import { canonicalJSON, readBundleJSON, saveBundleJSON, containsPath } from './b
 import { executionArtifacts } from '../execution-artifacts.js';
 import { verifyNativeRuntimeArtifacts } from './native-artifacts.js';
 import { git } from '../../../../../harness-runtime/lib/session-changes-git.js';
+import { withoutLaunchSecrets } from '@devryan/shared-runtime/lib/launch-secret-names.js';
 
 const exec = promisify(execFile), protocol = 'devryan.bundle-reboot-recovery/1';
 const uuid = /^[a-f0-9]{8}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{12}$/i;
@@ -25,7 +26,7 @@ const unsettled = lease => !['published', 'cancelled'].includes(lease.state) || 
 export async function readMacosBootIdentity() {
   if (process.platform !== 'darwin') throw fail('bundle_reboot_recovery_unsupported');
   let value;
-  try { value = (await exec('/usr/sbin/sysctl', ['-n', 'kern.bootsessionuuid'], { timeout: 2000, maxBuffer: 256 })).stdout.trim().toLowerCase(); }
+  try { value = (await exec('/usr/sbin/sysctl', ['-n', 'kern.bootsessionuuid'], { timeout: 2000, maxBuffer: 256, env: withoutLaunchSecrets(process.env) })).stdout.trim().toLowerCase(); }
   catch { throw fail('bundle_reboot_identity_unavailable'); }
   if (!uuid.test(value)) throw fail('bundle_reboot_identity_unavailable');
   return value;

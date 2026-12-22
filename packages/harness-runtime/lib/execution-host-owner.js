@@ -3,6 +3,7 @@ import path from 'node:path';
 import { spawn } from 'node:child_process';
 import { randomUUID } from 'node:crypto';
 import { changeError } from './session-changes-git.js';
+import { withoutLaunchSecrets } from '@devryan/shared-runtime/lib/launch-secret-names.js';
 
 /** A pipe keeps the native lock attached to this host's lifetime. Losing the
  * keeper permanently invalidates this instance, even if its JS host survives. */
@@ -61,7 +62,7 @@ export async function createExecutionHostOwner({ directory, launcher, spawnImpl 
 export async function executionHostOwnerLost({ directory, launcher, id }) {
   if (!/^[a-f0-9-]{36}$/.test(id ?? '')) return false;
   return new Promise((resolve, reject) => {
-    const child = spawn(launcher, ['--owner-probe', path.join(directory, `${id}.lock`)], { stdio: 'ignore' });
+    const child = spawn(launcher, ['--owner-probe', path.join(directory, `${id}.lock`)], { stdio: 'ignore', env: withoutLaunchSecrets(process.env) });
     const timer = setTimeout(() => child.kill(), 5000);
     child.once('error', reject);
     child.once('close', (code) => {

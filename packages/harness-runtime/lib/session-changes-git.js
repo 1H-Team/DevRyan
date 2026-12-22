@@ -3,6 +3,7 @@ import { spawn } from 'node:child_process';
 import { Readable } from 'node:stream';
 import { pipeline } from 'node:stream/promises';
 import fs from 'node:fs/promises';
+import { withoutLaunchSecrets } from '@devryan/shared-runtime/lib/launch-secret-names.js';
 
 export const changeError = (code, status = 409) => Object.assign(new Error(code), { code, status });
 // The failed Git subcommand and failure class of an error, for diagnostics.
@@ -36,7 +37,7 @@ const failureClass = ({ timedOut, diskFull, notRepository, stderr, code, signal 
 const start = (cwd, args, { env, input, timeoutMs = 30_000, stdout = 'pipe', acceptExitCodes = [] } = {}) => {
   const signal = executionSignal();
   signal?.throwIfAborted();
-  const child = spawn('git', args, { cwd, env: gitEnvironment(process.env, env),
+  const child = spawn('git', args, { cwd, env: gitEnvironment(withoutLaunchSecrets(process.env), env),
     stdio: ['pipe', stdout, 'pipe'] });
   const abort = () => child.kill('SIGKILL');
   signal?.addEventListener('abort', abort, { once: true });
@@ -184,7 +185,7 @@ const openReader = (cwd, args, check) => {
   const key = JSON.stringify([cwd, args, check]);
   const existing = readers.get(key);
   if (existing && !existing.closed) return existing;
-  const child = spawn('git', [...args, 'cat-file', check ? '--batch-check' : '--batch'], { cwd, env: gitEnvironment(process.env),
+  const child = spawn('git', [...args, 'cat-file', check ? '--batch-check' : '--batch'], { cwd, env: gitEnvironment(withoutLaunchSecrets(process.env)),
     stdio: ['pipe', 'pipe', 'ignore'] });
   const reader = { child, pending: [], buffer: Buffer.alloc(0), closed: false, idle: null, watchdog: null };
   readers.set(key, reader);

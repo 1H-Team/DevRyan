@@ -7,6 +7,7 @@ import {
   readProcessCommand,
   terminateManagedOpenCodePid,
 } from './managed-process-registry.js';
+import { withoutLaunchSecrets } from '@devryan/shared-runtime/lib/launch-secret-names.js';
 
 /**
  * Historical helper for OpenCode's fixed-port ChatGPT browser OAuth (1455).
@@ -31,6 +32,7 @@ export const listPortListenerPids = (port, options = {}) => {
   try {
     const result = spawnSyncImpl('lsof', ['-nP', '-t', `-iTCP:${Math.trunc(numericPort)}`, '-sTCP:LISTEN'], {
       encoding: 'utf8',
+      env: withoutLaunchSecrets(process.env),
       stdio: ['ignore', 'pipe', 'ignore'],
       timeout: 2500,
     });

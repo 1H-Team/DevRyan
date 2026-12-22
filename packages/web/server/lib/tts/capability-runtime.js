@@ -1,3 +1,5 @@
+import { withoutLaunchSecrets } from '@devryan/shared-runtime/lib/launch-secret-names.js';
+
 export const detectSayTtsCapability = async (processLike) => {
   let sayTTSCapability = { available: false, voices: [], reason: 'Not checked' };
 
@@ -6,7 +8,7 @@ export const detectSayTtsCapability = async (processLike) => {
       const { exec } = await import('child_process');
       const { promisify } = await import('util');
       const execAsync = promisify(exec);
-      const { stdout } = await execAsync('say -v "?"');
+      const { stdout } = await execAsync('say -v "?"', { env: withoutLaunchSecrets(process.env) });
       const voices = stdout.split('\n')
         .filter((line) => line.trim())
         .map((line) => {

@@ -10,6 +10,7 @@ import { createHash } from 'node:crypto';
 import { existsSync, readFileSync, statSync } from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
+import { withoutLaunchSecrets } from '@devryan/shared-runtime/lib/launch-secret-names.js';
 
 export const EDGE_BINARY_NAME = 'devryan-edge';
 /** The build identity's prefix: `edge+<source digest>`. */
@@ -66,7 +67,7 @@ export function tuneEdgeUpstream(server, { binary, spawn = spawnSync, log = cons
   const refused = (code) => { log.warn?.(`[edge] the private socket keeps its default buffers (${code})`); return refuse(code); };
   if (!Number.isInteger(fd) || fd < 0) return refused('edge_upstream_fd_unknown');
   if (typeof binary !== 'string' || binary === '') return refused('edge_native_missing');
-  const result = spawn(binary, ['tune-upstream', '--fd', '3'], { stdio: ['ignore', 'pipe', 'pipe', fd], encoding: 'utf8', timeout: 10_000 });
+  const result = spawn(binary, ['tune-upstream', '--fd', '3'], { stdio: ['ignore', 'pipe', 'pipe', fd], encoding: 'utf8', timeout: 10_000, env: withoutLaunchSecrets(process.env) });
   if (result.error || result.status !== 0) return refused(result.error?.code ? `edge_upstream_tune_${result.error.code}` : 'edge_upstream_tune_refused');
   let tuned;
   try { tuned = JSON.parse(String(result.stdout).trim()); } catch { return refused('edge_upstream_tune_output'); }

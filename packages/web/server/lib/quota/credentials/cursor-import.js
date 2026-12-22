@@ -4,6 +4,7 @@ import path from 'node:path';
 
 import { assertManagedQuotaCredential } from './providers.js';
 import { QuotaCredentialError } from './store.js';
+import { withoutLaunchSecrets } from '@devryan/shared-runtime/lib/launch-secret-names.js';
 
 const CURSOR_ACCESS_TOKEN_KEY = 'cursorAuth/accessToken';
 const CURSOR_REFRESH_TOKEN_KEY = 'cursorAuth/refreshToken';
@@ -38,6 +39,7 @@ export const importCursorManagedCredential = ({
     const databasePath = getCursorStateDatabasePath({ homedir, pathImpl });
     const output = execFile('sqlite3', ['-json', databasePath, TOKEN_QUERY], {
       encoding: 'utf8',
+      env: withoutLaunchSecrets(process.env),
       maxBuffer: 64 * 1024,
       stdio: ['ignore', 'pipe', 'ignore'],
     });

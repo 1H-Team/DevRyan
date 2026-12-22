@@ -2,6 +2,7 @@ import { execFile } from 'node:child_process';
 import fs from 'node:fs/promises';
 import { EXECUTION_VIEW_ENV } from '@devryan/harness-runtime/lib/session-execution.js';
 import { parseLsofListeners } from '../processes/runtime.js';
+import { withoutLaunchSecrets } from '@devryan/shared-runtime/lib/launch-secret-names.js';
 
 // Which process serves a loopback address a call names, and whether its files
 // are current. An execution's processes carry their lease's marker
@@ -38,7 +39,7 @@ export const browserOpenTargets = (input) => {
 };
 
 const run = (command, args) => new Promise((resolve, reject) => {
-  execFile(command, args, { encoding: 'utf8', timeout: 5_000, maxBuffer: 1024 * 1024, windowsHide: true }, (error, stdout) => {
+  execFile(command, args, { encoding: 'utf8', timeout: 5_000, maxBuffer: 1024 * 1024, windowsHide: true, env: withoutLaunchSecrets(process.env) }, (error, stdout) => {
     // lsof and ps exit 1 when nothing matches.
     if (error && error.code !== 1) reject(error); else resolve(stdout ?? '');
   });

@@ -17,10 +17,11 @@ import {
 import { managedProcessEnv } from '../managed-process-env.js';
 import { createNativeEnvironmentIsolation } from './native-environment.js';
 import { loadProjectPublicEnvironment } from './project-environment.js';
+import { withoutLaunchSecrets } from '@devryan/shared-runtime/lib/launch-secret-names.js';
 
 export const killTerminalProcess = (ptyProcess, mode = 'term', {
   platform = process.platform, ownPid = process.pid,
-  readProcessTable = () => execFileSync('/bin/ps', ['-axo', 'pid=,ppid=,pgid=,lstart='], { encoding: 'utf8', timeout: 1000, maxBuffer: 4 * 1024 * 1024 }),
+  readProcessTable = () => execFileSync('/bin/ps', ['-axo', 'pid=,ppid=,pgid=,lstart='], { encoding: 'utf8', timeout: 1000, maxBuffer: 4 * 1024 * 1024, env: withoutLaunchSecrets(process.env) }),
   signalProcess = (pid, signal) => process.kill(pid, signal),
   waitForEscalation = () => new Promise((resolve) => setTimeout(resolve, 500)),
 } = {}) => {

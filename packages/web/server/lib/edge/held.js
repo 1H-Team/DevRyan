@@ -13,7 +13,8 @@
 //   3. spawns `devryan-edge serve --listen <ip>:<port> --hold --upstream-dir
 //      <dir> --secrets-fd 3` in its own process group (terminal signals reach
 //      the server, which stops the edge itself), writes `{"key":"<base64>"}`
-//      on the pipe at descriptor 3 and closes it;
+//      on the pipe at descriptor 3 and closes it. Its environment is the
+//      server's without the launch secrets (it reads none of them);
 //   4. reads the edge's ready line for the bound port (port 0 works);
 //   5. starts the entry with `edge: { dir, key, publicHost, publicPort,
 //      listenHost, ready, assertOpen }`; `ready(server)`, called once the server listens,
@@ -46,6 +47,7 @@ import path from 'node:path';
 import { edgeEligibility, locateEdgeBinary, tuneEdgeUpstream } from './native-edge.js';
 import { SHELL_SOCKET, listenShellChannel } from './shell-channel.js';
 import { isPackagedDesktopEnv } from '../opencode/login-shell-env-filter.js';
+import { withoutLaunchSecrets } from '@devryan/shared-runtime/lib/launch-secret-names.js';
 
 const DEFAULT_PORT = 3000;
 // macOS refuses Unix socket paths of 104 bytes or more.
@@ -105,7 +107,7 @@ const processAlive = (pid) => { try { process.kill(pid, 0); return true; } catch
 /** When `pid` started (milliseconds since the epoch), from ps; null when ps cannot say. */
 function processStartMs(pid) {
   try {
-    const started = Date.parse(execFileSync('/bin/ps', ['-o', 'lstart=', '-p', String(pid)], { encoding: 'utf8', timeout: 5000 }).trim());
+    const started = Date.parse(execFileSync('/bin/ps', ['-o', 'lstart=', '-p', String(pid)], { encoding: 'utf8', timeout: 5000, env: withoutLaunchSecrets(process.env) }).trim());
     return Number.isFinite(started) ? started : null;
   } catch { return null; }
 }
@@ -166,7 +168,7 @@ const exitOf = (child) => new Promise((resolve) => {
  */
 export async function spawnHeldEdge({ binary, listen, dir, key, shell = false, secrets = {}, env = process.env, spawnProcess = spawn, openTimeoutMs = OPEN_TIMEOUT_MS }) {
   const child = spawnProcess(binary, ['serve', '--listen', listen, '--hold', '--upstream-dir', dir, '--secrets-fd', '3', ...(shell ? ['--shell'] : [])], {
-    stdio: ['pipe', 'pipe', 'pipe', 'pipe'], env, detached: true,
+    stdio: ['pipe', 'pipe', 'pipe', 'pipe'], env: withoutLaunchSecrets(env), detached: true,
   });
   let stderr = '';
   let ready = false;

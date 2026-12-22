@@ -1,4 +1,5 @@
 import { spawn } from 'node:child_process';
+import { withoutLaunchSecrets } from '@devryan/shared-runtime/lib/launch-secret-names.js';
 
 // Blocks until the owning server's end of stdin closes (the server exited for
 // any reason, including SIGKILL or a crash), then signals the OpenCode process
@@ -34,6 +35,7 @@ const spawnWatchdog = ({ args, code, spawnImpl }) => {
   try {
     watchdog = spawnImpl('/bin/sh', ['-c', ...args], {
       stdio: ['pipe', 'ignore', 'ignore'],
+      env: withoutLaunchSecrets(process.env),
       // Its own group: a signal to this server's group must not take the
       // watchdog down before it can clean up.
       detached: true,

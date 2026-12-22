@@ -2,6 +2,7 @@ import { spawnSync } from 'node:child_process';
 import fs from 'node:fs';
 import path from 'node:path';
 import { resolveDevRyanDataRoot } from '@devryan/shared-runtime/node/data-root.js';
+import { withoutLaunchSecrets } from '@devryan/shared-runtime/lib/launch-secret-names.js';
 
 // v2 adds `workingDirectory`; v1 files (no such field) still read as null.
 const REGISTRY_VERSION = 2;
@@ -194,6 +195,7 @@ function readProcessCommand(pid, options = {}) {
         `(Get-CimInstance Win32_Process -Filter "ProcessId = ${normalizedPid}").CommandLine`,
       ], {
         encoding: 'utf8',
+        env: withoutLaunchSecrets(process.env),
         windowsHide: true,
         stdio: ['ignore', 'pipe', 'ignore'],
       });
@@ -203,6 +205,7 @@ function readProcessCommand(pid, options = {}) {
 
     const result = spawnSyncImpl('ps', ['-p', String(normalizedPid), '-o', 'command='], {
       encoding: 'utf8',
+      env: withoutLaunchSecrets(process.env),
       stdio: ['ignore', 'pipe', 'ignore'],
     });
     const output = typeof result.stdout === 'string' ? result.stdout.trim() : '';
@@ -222,7 +225,7 @@ function readProcessStartTime(pid, options = {}) {
   try {
     const result = spawnSyncImpl('ps', ['-p', String(normalizedPid), '-o', 'lstart='], {
       encoding: 'utf8',
-      env: { ...process.env, LC_ALL: 'C' },
+      env: { ...withoutLaunchSecrets(process.env), LC_ALL: 'C' },
       stdio: ['ignore', 'pipe', 'ignore'],
     });
     const output = typeof result.stdout === 'string' ? result.stdout.trim().replace(/\s+/g, ' ') : '';
@@ -288,6 +291,7 @@ async function terminateManagedOpenCodePid(pid, options = {}) {
     try {
       spawnSyncImpl('taskkill', ['/pid', String(normalizedPid), '/t'], {
         stdio: 'ignore',
+        env: withoutLaunchSecrets(process.env),
         timeout: 3000,
         windowsHide: true,
       });
@@ -297,6 +301,7 @@ async function terminateManagedOpenCodePid(pid, options = {}) {
     try {
       spawnSyncImpl('taskkill', ['/pid', String(normalizedPid), '/f', '/t'], {
         stdio: 'ignore',
+        env: withoutLaunchSecrets(process.env),
         timeout: 5000,
         windowsHide: true,
       });

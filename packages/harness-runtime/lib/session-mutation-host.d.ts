@@ -210,7 +210,7 @@ export interface NativeLedgerOwner {
 }
 /** An owner for one composition's two hosts, given the ledger's storage directory (absolute), so either host's first call starts the shared `devryan-ledger` child. */
 export function createNativeLedgerOwnerFor(storage: string, location?: { binary: string; source: string }, options?: {
-  /** The environment of each started child, and so of the Git it starts; the host's own by default. */
+  /** The environment of each started child, and so of the Git it starts; the host's own without its launch secrets by default. */
   getEnv?: () => NodeJS.ProcessEnv;
 }): NativeLedgerOwner;
 /** Every setting the ledger process reads from its environment. */

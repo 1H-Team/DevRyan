@@ -1,4 +1,5 @@
 import { execFile } from 'node:child_process';
+import { withoutLaunchSecrets } from '@devryan/shared-runtime/lib/launch-secret-names.js';
 
 // Safety net for confined commands that finished their work but never exit.
 //
@@ -48,7 +49,7 @@ export const parseProcessTable = (output) => {
 };
 
 const readProcessTable = () => new Promise((resolve) => {
-  execFile('/bin/ps', ['-axo', 'pid=,ppid=,pgid=,time=,command='], { timeout: 5_000, maxBuffer: 16 * 1024 * 1024, windowsHide: true },
+  execFile('/bin/ps', ['-axo', 'pid=,ppid=,pgid=,time=,command='], { timeout: 5_000, maxBuffer: 16 * 1024 * 1024, windowsHide: true, env: withoutLaunchSecrets(process.env) },
     (error, stdout) => resolve(error ? null : parseProcessTable(stdout)));
 });
 

@@ -3435,7 +3435,8 @@ switch from `HARNESS_BEHAVIOUR_SWITCHES` changed every run fingerprint's
   stream belongs to, and messages from a dead process are ignored. stderr is
   the host's own (the process writes `devryan-ledger: stdin closed` when its
   host ends it).
-- **Environment.** The host's own, or what the owner's `getEnv` gives at each
+- **Environment.** The host's own without its launch secrets
+  (`withoutLaunchSecrets`, `@devryan/shared-runtime`), or what the owner's `getEnv` gives at each
   start (`createNativeLedgerOwnerFor(storage, location, { getEnv })`); the
   ledger's Git inherits it. `NATIVE_LEDGER_SETTINGS` names every setting the
   ledger reads, for a host that passes a chosen environment.

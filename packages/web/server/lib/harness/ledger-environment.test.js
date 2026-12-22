@@ -3,6 +3,7 @@ import os from 'node:os';
 import path from 'node:path';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
+import { NATIVE_LEDGER_SETTINGS } from '@devryan/harness-runtime';
 import { configuredAsManaged, ledgerProcessEnv } from './ledger-environment.js';
 
 let root;
@@ -23,8 +24,10 @@ const env = {
 };
 
 describe('the environment of devryan-ledger', () => {
-  it("is the server's own object for the owner", () => {
-    expect(ledgerProcessEnv(false, env)).toBe(env);
+  it("is the server's without its launch secrets for the owner, with every setting the ledger reads", () => {
+    const { DEVRYAN_UI_PASSWORD: _secret, ...rest } = env;
+    const settings = Object.fromEntries(NATIVE_LEDGER_SETTINGS.map((name) => [name, '0']));
+    expect(ledgerProcessEnv(false, { ...env, ...settings })).toEqual({ ...rest, ...settings });
   });
 
   it.each([['managed users', true], ['a mode not known', undefined]])("holds managed Git's list and the ledger's settings for %s", (_, managed) => {

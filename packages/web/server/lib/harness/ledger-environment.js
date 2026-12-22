@@ -1,6 +1,7 @@
 import { NATIVE_LEDGER_SETTINGS } from '@devryan/harness-runtime';
 import { managedGitProcessEnv } from '../managed-process-env.js';
 import { resolveMultiUserConfig } from '../multi-user/config.js';
+import { withoutLaunchSecrets } from '@devryan/shared-runtime/lib/launch-secret-names.js';
 
 const SETTINGS = new Set(NATIVE_LEDGER_SETTINGS);
 
@@ -8,8 +9,9 @@ const SETTINGS = new Set(NATIVE_LEDGER_SETTINGS);
 // where `ls-files` and `check-ignore` can start the repository's
 // core.fsmonitor. One process serves every session, so the host's mode
 // decides: while the multi-user runtime is enabled, managed Git's list and the
-// ledger's own settings; otherwise the server's environment, unchanged.
-export const ledgerProcessEnv = (managed, env = process.env) => (managed === false ? env : {
+// ledger's own settings; otherwise the server's environment without its launch
+// secrets.
+export const ledgerProcessEnv = (managed, env = process.env) => (managed === false ? withoutLaunchSecrets(env) : {
   ...managedGitProcessEnv(env),
   ...Object.fromEntries(Object.entries(env).filter(([name]) => SETTINGS.has(name))),
 });

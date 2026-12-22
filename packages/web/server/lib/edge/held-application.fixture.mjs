@@ -5,10 +5,12 @@
 // The first start's edge fails as <failure> says; the second start is left alone.
 // Prints one `RESULT {...}` line. Nothing calls process.exit: the process ends
 // only when both starts have released everything that keeps it alive.
-import { spawn, spawnSync } from 'node:child_process';
+// With `environments` nothing fails: it starts once, with made-up secrets in
+// the server's environment, and reports what every program it starts sees.
+import childProcess, { spawn, spawnSync } from 'node:child_process';
 import { createHash } from 'node:crypto';
 import fs from 'node:fs';
-import { registerHooks } from 'node:module';
+import { registerHooks, syncBuiltinESMExports } from 'node:module';
 import path from 'node:path';
 import { gunzipSync } from 'node:zlib';
 
@@ -57,7 +59,7 @@ function writeBundle() {
   return { controlRoot, data: launch.webDataDirectory };
 }
 
-// The two owners the application imports that need a signed native build, or are watched here.
+// What the application imports that needs a signed native build, or is watched here.
 const application = new URL('application.js', server).href;
 const wrapped = new Map([
   [new URL('lib/opencode/runtime-host/native-runtime-owner.js', server).href, (real) => `
@@ -74,6 +76,10 @@ const wrapped = new Map([
         await owner.close();
       } } });
     };`],
+  [import.meta.resolve('@devryan/harness-runtime'), (real) => `
+    import * as real from ${real};
+    export * from ${real};
+    export const createSessionChangeHost = (...args) => (globalThis.__heldApplication.changes = real.createSessionChangeHost(...args));`],
   [new URL('lib/scheduled-tasks/runtime.js', server).href, (real) => `
     import * as real from ${real};
     export * from ${real};
@@ -93,6 +99,28 @@ registerHooks({
     return real && wrapped.has(real) ? { format: 'module', shortCircuit: true, source: wrapped.get(real)(JSON.stringify(real)) } : next(url, context);
   },
 });
+
+// Every program this process starts, with the names of its environment: asynchronous starts all pass
+// ChildProcess.prototype.spawn, whatever function was called.
+const started = [];
+if (failure === 'environments') {
+  const names = (pairs) => pairs.map((pair) => pair.slice(0, pair.indexOf('=')));
+  const { ChildProcess } = childProcess;
+  const start = ChildProcess.prototype.spawn;
+  ChildProcess.prototype.spawn = function spawnRecorded(options) {
+    const result = start.call(this, options);
+    started.push({ program: path.basename(options.file), args: options.args.slice(1).join(' ').slice(0, 400), pid: this.pid, names: names(options.envPairs) });
+    return result;
+  };
+  for (const name of ['spawnSync', 'execFileSync']) {
+    const real = childProcess[name];
+    childProcess[name] = (file, args, options) => {
+      started.push({ program: path.basename(file), args: Array.isArray(args) ? args.join(' ').slice(0, 400) : '', names: Object.keys((Array.isArray(args) ? options : args)?.env ?? process.env) });
+      return real(file, args, options);
+    };
+  }
+  syncBuiltinESMExports();
+}
 
 const bundle = writeBundle();
 process.env.DEVRYAN_RUNTIME_BUNDLE_ROOT = bundle.controlRoot;
@@ -125,6 +153,36 @@ if (step) {
     }
     throw Object.assign(new Error('the step failed with s3cret-value'), { code: 'fixture_step_failed' });
   };
+}
+if (failure === 'environments') {
+  const secrets = { DEVRYAN_UI_PASSWORD: 'made-up-ui-value', ACME_TOKEN: 'made-up-token-value', TUNNEL_TOKEN: 'made-up-tunnel-value' };
+  Object.assign(process.env, secrets, { ACME_SETTING: 'made-up-plain-value' });
+  const handle = await startBehindEdge(startWebUiServer, { host: '127.0.0.1', port: 0, deferOpenCodeStartup: true, attachSignals: false });
+  // The ledger as the application wired it, the change history's own Git, and cloudflared with a stand-in for its binary.
+  const { git, readGitObject } = await import('@devryan/harness-runtime/lib/session-changes-git.js');
+  const { spawnCloudflared } = await import(new URL('lib/cloudflare-tunnel.js', server));
+  const repository = path.join(root, 'repository');
+  fs.mkdirSync(repository);
+  const own = ['--git-dir', path.join(repository, '.git')];
+  await git(repository, ['init', '-q']);
+  await git(repository, [...own, 'config', 'user.name', 'Test']);
+  await git(repository, [...own, 'config', 'user.email', 'test@example.invalid']);
+  await git(repository, [...own, 'commit', '-q', '--allow-empty', '-m', 'base']);
+  await state.changes.summarize({ directory: repository, rootSessionID: 'ses_1', sessions: [] });
+  await readGitObject(repository, own, 'HEAD^{tree}');
+  const tunnel = spawnCloudflared(['-e', 'setInterval(() => {}, 1000)'], {}, process.execPath);
+  // What another process of this system user sees; macOS hides it for its own programs.
+  const visible = (pid) => (process.platform === 'linux' ? fs.readFileSync(`/proc/${pid}/environ`, 'utf8')
+    : spawnSync('/bin/ps', ['-E', '-ww', '-o', 'command=', '-p', String(pid)], { encoding: 'utf8', env: {} }).stdout);
+  const shown = started.splice(0).map(({ pid, names, ...program }) => {
+    const text = pid && alive(pid) ? visible(pid) : '';
+    return { ...program, running: Boolean(pid && alive(pid)), looked: text.includes('made-up-plain-value'),
+      secrets: Object.keys(secrets).filter((name) => names.includes(name) || text.includes(secrets[name])) };
+  });
+  tunnel.kill('SIGKILL');
+  await handle.stop();
+  process.stdout.write(`RESULT ${JSON.stringify(shown)}\n`);
+  process.exit(0);
 }
 const spawnEdge = (options) => spawnHeldEdge({ ...options, ...(failure === 'edge_open_timeout' ? { openTimeoutMs: 100 } : {}), spawnProcess: (...args) => {
   state.dir = options.dir;

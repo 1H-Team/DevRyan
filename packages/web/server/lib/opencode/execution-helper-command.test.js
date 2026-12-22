@@ -1,11 +1,16 @@
-import { expect, test, vi } from 'vitest';
+import { withoutLaunchSecrets } from '@devryan/shared-runtime/lib/launch-secret-names.js';
+import { afterEach, expect, test, vi } from 'vitest';
 import { resolveControllerGitCommand } from './execution-helper-command.js';
 
+afterEach(() => vi.unstubAllEnvs());
+
 test('Apple Git discovery resolves the executable outside the confined helper', async () => {
+  vi.stubEnv('ACME_TOKEN', 'made-up');
+  const { ACME_TOKEN: _secret, ...env } = withoutLaunchSecrets(process.env, ['ACME_TOKEN']);
   const run = vi.fn(async () => ({ stdout: '/Applications/Xcode.app/Contents/Developer/usr/bin/git\n' }));
   expect(await resolveControllerGitCommand('/usr/bin/git', { platform: 'darwin', run }))
     .toBe('/Applications/Xcode.app/Contents/Developer/usr/bin/git');
-  expect(run).toHaveBeenCalledWith('/usr/bin/xcrun', ['--find', 'git'], { timeout: 10_000, maxBuffer: 4096 });
+  expect(run).toHaveBeenCalledWith('/usr/bin/xcrun', ['--find', 'git'], { timeout: 10_000, maxBuffer: 4096, env });
   for (const [platform, command] of [['linux', '/usr/bin/git'], ['win32', 'C:\\Git\\git.exe'], ['darwin', '/opt/homebrew/bin/git']])
     expect(await resolveControllerGitCommand(command, { platform, run })).toBe(command);
   expect(run).toHaveBeenCalledTimes(1);

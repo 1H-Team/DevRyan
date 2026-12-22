@@ -8,6 +8,7 @@ import {
   readManagedOpenCodeRegistry,
   terminateManagedOpenCodePid,
 } from '../opencode/managed-process-registry.js';
+import { withoutLaunchSecrets } from '@devryan/shared-runtime/lib/launch-secret-names.js';
 
 // Environment marker the tool-input guard plugin exports in front of agent
 // shell commands when a project opts into process tracking.
@@ -156,6 +157,7 @@ const defaultExec = (command, args, { allowNonZeroExit = false } = {}) => new Pr
     encoding: 'utf8',
     maxBuffer: EXEC_MAX_BUFFER,
     timeout: EXEC_TIMEOUT_MS,
+    env: withoutLaunchSecrets(process.env),
     windowsHide: true,
   }, (error, stdout) => {
     const output = typeof stdout === 'string' ? stdout : '';

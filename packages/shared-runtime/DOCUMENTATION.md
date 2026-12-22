@@ -25,6 +25,17 @@ without overriding or deleting, `readDevRyanEnv` prefers the DevRyan name,
 web server entry and the CLI import it first, before any module reads its
 environment, and re-run adoption after each login-shell merge.
 
+## Launch secrets
+
+`lib/launch-secret-names.js` (portable) says which variables of the web server
+are its launch secrets: passwords, tokens and keys by name, and URLs that hold
+a password. `devryan serve` sends them to its background server over IPC
+(`packages/web/server/lib/launch-secrets.js`), and `withoutLaunchSecrets(env, keep)`
+is the environment of every program the server starts for itself; `keep` names
+what such a program reads itself. Use it for a new one. OpenCode, terminals,
+the owner's commands and Git keep the server's environment
+([environment variables](../../docs/ENVIRONMENT.md#cli)).
+
 ## Data root
 
 `./node/data-root.js` (`lib/data-root.js`, Node-only) resolves the DevRyan data

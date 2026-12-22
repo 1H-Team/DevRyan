@@ -92,6 +92,7 @@ import { fileURLToPath } from 'node:url';
 import { captureExecutionContext, remoteExecutionTarget, withForwardedProgress } from './execution-admission.js';
 import { decodeLine, encodeLine, lineReader } from './session-mutation-line.js';
 import { decodeWireError, decodeWireValue, encodeWireError, encodeWireValue } from './session-mutation-wire.js';
+import { withoutLaunchSecrets } from '@devryan/shared-runtime/lib/launch-secret-names.js';
 
 /** Test-only: the binary to use instead of the packaged one (the isolation guard strips it). */
 export const NATIVE_LEDGER_PATH_VARIABLE = 'DEVRYAN_LEDGER_NATIVE_PATH';
@@ -240,7 +241,7 @@ export function startNativeLedgerProcess({ binary, args = [], env = process.env,
 export const nativeLedgerFatalCause = (code, detail = {}) => Object.assign(new Error(`devryan-ledger failed: ${code}`), { code, ...detail });
 
 const residentMB = (pid) => new Promise((resolve) => {
-  execFile('ps', ['-o', 'rss=', '-p', String(pid)], { timeout: 5_000 }, (error, stdout) => {
+  execFile('ps', ['-o', 'rss=', '-p', String(pid)], { timeout: 5_000, env: withoutLaunchSecrets(process.env) }, (error, stdout) => {
     const kib = Number.parseInt(String(stdout ?? '').trim(), 10);
     resolve(!error && Number.isFinite(kib) && kib > 0 ? Math.round(kib / 1024) : null);
   });
@@ -264,7 +265,8 @@ const residentMB = (pid) => new Promise((resolve) => {
  * service's first call on each process (a promise its calls wait for).
  *
  * `getEnv` gives the environment each started process gets, and with it the
- * Git it starts; without one it is the host's own.
+ * Git it starts; without one it is the host's own without its launch
+ * secrets (`withoutLaunchSecrets`).
  */
 export function createNativeLedgerOwner({ location, methods, storage, getEnv }) {
   let eligibility = null, live = null, starting = null, fatal = null, closed = false, nextCall = 1, nextFunction = 1, nextInput = 1, peakMB = null;
@@ -444,7 +446,7 @@ export function createNativeLedgerOwner({ location, methods, storage, getEnv }) 
     if (faults && !eligibility.build.startsWith('ledger+hooks+')) { failFatally('ledger_native_fs_faults'); return; }
     // No attached service supplies the init (the change service alone): the storage the registry was given, if any.
     const workerData = options.workerData ?? (typeof storage === 'string' ? { directory: storage, observers: {} } : { observers: {} });
-    const env = getEnv?.() ?? process.env;
+    const env = getEnv?.() ?? withoutLaunchSecrets(process.env);
     const started = await startNativeLedgerProcess({ binary: eligibility.binary, workerData,
       env: faults ? { ...env, DEVRYAN_LEDGER_FS_FAULTS: faults } : env, build: eligibility.build, methods,
       readyTimeoutMs: options.readyTimeoutMs ?? NATIVE_LEDGER_READY_TIMEOUT_MS, signal: closing.signal, onMessage,
