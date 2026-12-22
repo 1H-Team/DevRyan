@@ -72,7 +72,7 @@
     "@opencode/sdk": "2.6.6",
     "@opencode/server": "2.6.6",
     "@opencode/util": "2.6.6",
-    "@simplewebauthn/server": "13.3.0",
+    "@simplewebauthn/server": "13.3.2",
     "adm-zip": "^0.6.1",
     "better-sqlite3": "^12.11.1",
     "bun-pty": "^0.4.10",
