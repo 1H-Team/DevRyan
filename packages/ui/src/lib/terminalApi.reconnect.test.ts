@@ -1,6 +1,6 @@
 import { afterEach, beforeEach, expect, test } from 'bun:test';
 
-import { connectTerminalStream, getTerminalCapabilities, sendTerminalInput, type TerminalStreamEvent } from './terminalApi';
+import { connectTerminalStream, getTerminalCapabilities, resizeTerminal, sendTerminalInput, type TerminalStreamEvent } from './terminalApi';
 
 const sleep = (ms: number) => new Promise<void>((resolve) => { setTimeout(resolve, ms); });
 const originals = { WebSocket: globalThis.WebSocket, fetch: globalThis.fetch, window: Reflect.get(globalThis, 'window') as unknown };
@@ -18,13 +18,15 @@ class FakeSocket {
   onclose: (() => void) | null = null;
   readonly control: Array<Record<string, unknown>> = [];
   readonly text: string[] = [];
+  readonly order: string[] = [];
   constructor() { FakeSocket.all.push(this); }
   send(data: string | Uint8Array): void {
+    this.order.push(typeof data === 'string' ? data : new TextDecoder().decode(data.subarray(1)));
     if (typeof data === 'string') this.text.push(data);
     else this.control.push(JSON.parse(new TextDecoder().decode(data.subarray(1))) as Record<string, unknown>);
   }
   close(): void { this.readyState = 3; }
-  async open(): Promise<void> { this.readyState = 1; this.onopen?.(); await this.say({ t: 'ok', v: 2 }); }
+  async open(ok = {}): Promise<void> { this.readyState = 1; this.onopen?.(); await this.say({ t: 'ok', v: 2, ...ok }); }
   async say(...frames: Array<string | Record<string, unknown>>): Promise<void> {
     for (const frame of frames) {
       this.onmessage?.({ data: typeof frame === 'string' ? frame : Uint8Array.from([1, ...new TextEncoder().encode(JSON.stringify(frame))]) });
@@ -105,4 +107,23 @@ test('with a server that does not number its output everything stays as it was',
   await FakeSocket.last.drop();
   await FakeSocket.last.open();
   expect(FakeSocket.last.binds).toEqual([{ t: 'b', s: 'one', v: 2, replay: true }]);
+});
+
+test('a resize goes over the socket in order with input, and over HTTP where the socket cannot take it', async () => {
+  const requests: string[] = [];
+  globalThis.fetch = (async (input: RequestInfo | URL) => { requests.push(String(input)); return Response.json({ success: true }); }) as typeof fetch;
+  connect('one');
+  await FakeSocket.last.open({ resize: true });
+  await FakeSocket.last.say({ t: 'bok', s: 'one', from: 0 });
+  FakeSocket.last.order.length = 0;
+  await Promise.all([sendTerminalInput('one', 'a'), resizeTerminal('one', 90, 20), sendTerminalInput('one', 'b')]);
+  expect(FakeSocket.last.order).toEqual(['a', '{"t":"r","s":"one","v":2,"cols":90,"rows":20}', 'b']);
+  expect(requests).toEqual([]);
+  await resizeTerminal('another', 90, 20);
+  expect(requests).toEqual(['/api/terminal/another/resize']);
+  await FakeSocket.last.drop();
+  await FakeSocket.last.open();
+  await FakeSocket.last.say({ t: 'bok', s: 'one' });
+  await resizeTerminal('one', 90, 20);
+  expect(requests).toEqual(['/api/terminal/another/resize', '/api/terminal/one/resize']);
 });

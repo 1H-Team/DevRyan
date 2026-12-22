@@ -60,6 +60,7 @@ type TerminalControlMessage = {
   replay?: boolean;
   r?: number;
   from?: number;
+  resize?: boolean;
   cols?: number;
   rows?: number;
   exitCode?: number;
@@ -164,6 +165,7 @@ class TerminalTransportManager {
   private requestedSessionId: string | null = null;
   // The session of the last bind sent on this socket. A second one before the answer would replay everything twice.
   private bindSentFor: string | null = null;
+  private takesResize = false;
   private openPromise: Promise<WebSocket | null> | null = null;
   private reconnectTimeout: ReturnType<typeof setTimeout> | null = null;
   private keepaliveInterval: ReturnType<typeof setInterval> | null = null;
@@ -260,6 +262,16 @@ class TerminalTransportManager {
       this.handleSocketFailure(new Error('Terminal websocket send failed'));
       return false;
     }
+  }
+
+  async sendResize(sessionId: string, cols: number, rows: number): Promise<boolean> {
+    // The same wait as for input, so that the two keep their order.
+    const socket = this.closed || !this.socketUrl ? null : await this.getOpenSocket(WS_SEND_WAIT_MS);
+    if (!socket || socket.readyState !== WS_READY_STATE_OPEN || !this.takesResize || this.boundSessionId !== sessionId) {
+      return false;
+    }
+
+    return this.sendControl({ t: 'r', s: sessionId, v: 2, cols, rows });
   }
 
   unbindSession(sessionId: string): void {
@@ -601,6 +613,7 @@ class TerminalTransportManager {
 
     switch (payload.t) {
       case 'ok':
+        this.takesResize = payload.resize === true;
         this.bindActiveSession();
         return;
       case 'po':
@@ -1017,6 +1030,10 @@ export async function resizeTerminal(
   cols: number,
   rows: number
 ): Promise<void> {
+  if (await getTerminalTransportGlobalState().manager?.sendResize(sessionId, cols, rows)) {
+    return;
+  }
+
   const response = await fetch(`/api/terminal/${sessionId}/resize`, {
     method: 'POST',
     headers: { 'Content-Type': 'application/json' },

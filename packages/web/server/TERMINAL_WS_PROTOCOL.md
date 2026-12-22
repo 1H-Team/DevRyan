@@ -21,11 +21,15 @@ Use a single persistent WebSocket for terminal input and output, while keeping t
   - client -> server: `{"t":"b","s":"<sessionId>","v":2,"replay":true,"r":12}`
   - `replay` asks for `replay-start` / `replay-end` around old output. `r` is the number of the last chunk the client
     has (0 for none); without `r` a chunk is sent once per connection.
+- Resize the bound session, in order with its input:
+  - client -> server: `{"t":"r","s":"<sessionId>","v":2,"cols":80,"rows":24}`
+  - Only to a server whose `ok` says `"resize":true`: an older one counts it as a bad frame. Otherwise, and for a session
+    that is not the bound one, `POST /api/terminal/:sessionId/resize`.
 - Keepalive ping:
   - client -> server: `{"t":"p","v":2}`
   - server -> client: `{"t":"po","v":2}`
 - Server control responses:
-  - ready: `{"t":"ok","v":2}`
+  - ready: `{"t":"ok","v":2,"resize":true}`
   - bind ok: `{"t":"bok","s":"<sessionId>","runtime":"node|bun","ptyBackend":"...","v":2,"cols":80,"rows":24,"cut":false,"from":12}`
   - exit: `{"t":"x","s":"<sessionId>","exitCode":0,"signal":null}`
   - error: `{"t":"e","c":"<code>","f":true|false}`

@@ -395,6 +395,30 @@ describe('terminal runtime', () => {
     });
   });
 
+  it('resizes on the socket, in order with input, and refuses a size that is none', async () => {
+    await withTerminal(async ({ connect, sessionId }) => {
+      const client = await connect();
+      expect(await client.control('ok')).toMatchObject({ resize: true });
+      client.send({ t: 'r', s: sessionId, v: 2, cols: 90, rows: 20 });
+      expect(await client.control('e')).toMatchObject({ c: 'NOT_BOUND', f: false });
+      client.frames.length = 0;
+      client.send({ t: 'b', s: sessionId, v: 2, r: 0 });
+      const calls = [];
+      mockPtyProcess.write.mockImplementation((data) => { calls.push(data); });
+      mockPtyProcess.resize.mockImplementation((...size) => { calls.push(size); });
+      try {
+        client.socket.send('a');
+        client.send({ t: 'r', s: sessionId, v: 2, cols: 90, rows: 20 });
+        client.socket.send('b');
+        for (const [cols, rows] of [[0, 20], [90, -1], [1.5, 20], ['90', 20], [90, 70_000]]) client.send({ t: 'r', s: sessionId, v: 2, cols, rows });
+        client.send({ t: 'r', s: 'another', v: 2, cols: 10, rows: 10 });
+        client.socket.send('c');
+        await vi.waitFor(() => expect(calls).toEqual(['a', [90, 20], 'b', 'c']));
+        expect(client.frames.filter((frame) => frame.c === 'BAD_FRAME')).toHaveLength(5);
+      } finally { mockPtyProcess.write.mockReset(); mockPtyProcess.resize.mockReset(); }
+    });
+  });
+
   it('tells a page that creates no session how to connect', async () => {
     const app = express();
     const { runtime } = createRuntime(new EventEmitter(), { app });

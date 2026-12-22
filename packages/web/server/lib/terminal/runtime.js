@@ -461,7 +461,7 @@ export function createTerminalRuntime({
 
     terminalWsConnections.add(connectionState);
 
-    sendTerminalInputWsControl(socket, { t: 'ok', v: 2 });
+    sendTerminalInputWsControl(socket, { t: 'ok', v: 2, resize: true });
 
     const heartbeatInterval = setInterval(() => {
       if (socket.readyState !== 1) {
@@ -498,6 +498,22 @@ export function createTerminalRuntime({
 
         if (controlMessage.t === 'p') {
           sendTerminalInputWsControl(socket, { t: 'po', v: 2 });
+          return;
+        }
+
+        const isSize = (value) => Number.isInteger(value) && value > 0 && value <= 0xffff;
+        if (controlMessage.t === 'r' && isSize(controlMessage.cols) && isSize(controlMessage.rows)) {
+          const session = controlMessage.s === connectionState.boundSessionId ? terminalSessions.get(controlMessage.s) : undefined;
+          if (!session) {
+            sendTerminalInputWsControl(socket, { t: 'e', c: 'NOT_BOUND', f: false });
+            return;
+          }
+          try {
+            resizeTerminalSession(session, controlMessage.cols, controlMessage.rows);
+            session.lastActivity = Date.now();
+          } catch (error) {
+            console.error('Failed to resize terminal:', error);
+          }
           return;
         }
 
