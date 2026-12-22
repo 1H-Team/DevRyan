@@ -805,7 +805,9 @@ move that still waits (it can be discarded). A background command's notice, and
 a compaction that reached the history, hold nothing, show no card and never
 refuse a start or a prompt, however many there are. A waiting notice goes along
 with the next prompt. `recoverShellContinuations` wakes no session whose turn the
-person stopped or that failed, is archived or has undone messages. A held session
+person stopped or that failed, is archived or has undone messages. An undo retires
+the session's earlier background commands in the ledger (`execution_reverted`), so
+neither that function nor the release of a hold waits for one any more. A held session
 keeps its own notice or continuation waiting (`shell_continuation_held`); it never
 ends a loop over the sessions at the start.
 

@@ -948,6 +948,12 @@ export function createNativeAdmissionOwner(options) {
     try { return await work; }
     finally { if (pendingExecutionWakes.get(sessionID) === work) pendingExecutionWakes.delete(sessionID); }
   };
+  // An undo retires every command the session had started: the ledger then refuses its job for
+  // good, so nothing may wait for it. Its notice stays queued and goes with the next prompt.
+  const owedShellJob = async (session, jobID) => {
+    try { return await runtime.nativeShellJob({ directory: session.directory, sessionID: session.id, jobID }); }
+    catch (cause) { if (cause?.code === 'execution_reverted') return null; throw cause; }
+  };
   const releaseHold = async (sessionID, transactionID) => {
     const { session, state } = await stateFor(sessionID);
     const own = state.holds.find((entry) => entry.sessionID === sessionID && entry.ownerID === ownerID);
@@ -963,7 +969,8 @@ export function createNativeAdmissionOwner(options) {
       if (typeof onContinuation !== 'function') throw fail('native_continuation_owner_unavailable', 503);
       if (operation.startsWith('shell.complete:')) {
         const jobID = operation.slice('shell.complete:'.length);
-        const lease = await runtime.nativeShellJob({ directory: session.directory, sessionID, jobID });
+        const lease = await owedShellJob(session, jobID);
+        if (!lease) continue;
         if (lease.nativeShellJob.deliveredID) {
           await continueShell({ permit: { sessionID }, directory: session.directory, messageID: lease.nativeShellJob.deliveredID,
             shellCompletion: { lease, jobID } });
@@ -1624,9 +1631,9 @@ export function createNativeAdmissionOwner(options) {
         if (session.directory !== input.directory) throw fail('native_session_directory_mismatch', 403);
         if (state.held || state.reverting) continue;
         const jobID = intent.operation.slice('shell.complete:'.length);
-        const lease = await runtime.nativeShellJob({ directory: session.directory, sessionID: session.id, jobID });
+        const lease = await owedShellJob(session, jobID);
         assertController();
-        if (!lease.nativeShellJob.deliveredID) continue;
+        if (!lease?.nativeShellJob.deliveredID) continue;
         // The web owner can outlive a crashed native controller. Its volatile
         // registration cache is never evidence that the replacement consumed.
         pendingShellWakes.delete(`${session.id}\0${jobID}`);

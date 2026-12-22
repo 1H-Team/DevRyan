@@ -714,6 +714,15 @@ test('a background command that ended by itself never restarts a stopped, failed
   expect(await f.runtime.nativeContinuations(scope)).toEqual(['shell.complete:shell_1', 'shell.complete:shell_2']);
   refusal = null; await recover();
   expect(notices).toEqual(['msg_notice_1', 'msg_notice_2']);
+  // An undo of that turn is reported as made, and the next start does not fail on the command it retired.
+  const tx = await f.runtime.prepareRevert({ directory: f.directory, sessionID: 'ses_root', messageID: 'msg_u' }), move = (expectedPhase, phase, more = {}) => f.runtime.updateTransaction({ directory: f.directory, transactionID: tx.id, expectedPhase, phase, ...more });
+  await owner.handleRpc('native.admission.hold', { sessionID: 'ses_root' });
+  await move('prepared', 'stopped', { boundaries: [{ id: 'ses_root', revert: null }] }); await move('stopped', 'conversation');
+  await f.runtime.settleRevert({ directory: f.directory, transactionID: tx.id, commit: true });
+  await owner.releaseTransactionHolds({ directory: f.directory, transactionID: tx.id, sessions: tx.members });
+  await recover();
+  expect(notices).toEqual(['msg_notice_1', 'msg_notice_2']);
+  expect((await f.runtime.nativeAdmissionState(scope)).held).toBe(false);
   owner.dispose();
 }, 20_000);
 
