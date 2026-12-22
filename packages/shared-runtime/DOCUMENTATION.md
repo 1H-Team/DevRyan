@@ -90,7 +90,7 @@ separate ownership.
 
 `lib/safe-archive.js` owns remote ZIP download and installation safety. Downloads are HTTPS-only, redirect and reported final-response origins are allowlisted, bodies are read incrementally, and compressed bytes are capped. ZIP metadata is fully preflighted before extraction, including entry count, declared sizes, strict UTF-8 path decoding, path shape, encryption, duplicate/case-colliding paths, file/directory conflicts, and Unix special-file modes.
 
-Extraction happens entry-by-entry into a sibling staging directory. Actual expanded bytes are capped and the completed tree is audited before it can replace a target. Replacement moves an existing target aside, commits the audited staging tree, and restores the previous target on failure. Callers must explicitly opt into replacement.
+Extraction happens entry-by-entry into a sibling staging directory. Each entry is expanded here, not by the ZIP library, and never past the size it declares; actual expanded bytes are capped and the completed tree is audited before it can replace a target. Replacement moves an existing target aside, commits the audited staging tree, and restores the previous target on failure. Callers must explicitly opt into replacement.
 
 Archive safety failures use `ArchiveRejectionError` with one of the public `ARCHIVE_*` codes. Web return that code directly in the affected catalog item's `skipped[].code`; ordinary network, installation, or commit failures remain `installFailed`. Error messages and recovery envelopes never expose archive entry contents or filesystem paths.
 

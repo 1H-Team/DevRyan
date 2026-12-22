@@ -1,6 +1,7 @@
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
+import zlib from 'node:zlib';
 import { EventEmitter } from 'node:events';
 
 import AdmZip from 'adm-zip';
@@ -85,6 +86,32 @@ const makeZip = (files) => {
   for (const [name, contents] of Object.entries(files)) zip.addFile(name, Buffer.from(contents));
   return zip.toBuffer();
 };
+
+// Rewrites what the archive says about its last entry; the content stays as it is.
+function redeclareLastEntry(buffer, { size, data }) {
+  const zip = Buffer.from(buffer);
+  const central = zip.lastIndexOf(Buffer.from('PK\x01\x02', 'latin1'));
+  const local = zip.readUInt32LE(central + 42);
+  if (size !== undefined) {
+    zip.writeUInt32LE(size, central + 24);
+    zip.writeUInt32LE(size, local + 22);
+  }
+  if (data) {
+    // Store the given raw deflate bytes as the entry's content, with the checksum of nothing.
+    const start = local + 30 + zip.readUInt16LE(local + 26);
+    const end = start + zip.readUInt32LE(central + 20);
+    for (const [at, method, crc, packed] of [[local, 8, 14, 18], [central, 10, 16, 20]]) {
+      zip.writeUInt16LE(8, at + method);
+      zip.writeUInt32LE(0, at + crc);
+      zip.writeUInt32LE(data.length, at + packed);
+    }
+    const result = Buffer.concat([zip.subarray(0, start), data, zip.subarray(end)]);
+    const directory = result.length - 6;
+    result.writeUInt32LE(result.readUInt32LE(directory) + data.length - (end - start), directory);
+    return result;
+  }
+  return zip;
+}
 
 beforeEach(() => {
   temporaryRoot = fs.mkdtempSync(path.join(os.tmpdir(), 'devryan-document-reader-'));
@@ -181,6 +208,45 @@ describe('DevRyan document reader parsing', () => {
     expect(() => __test.preflightArchive(collision.toBuffer())).toThrow(expect.objectContaining({
       code: 'DOCUMENT_ARCHIVE_PATH_COLLISION',
     }));
+  });
+
+  it('refuses a ZIP entry that expands to more than it declares and reads empty ones', async () => {
+    const parse = (bytes) => __test.parseAttachmentPayload({ bytes, name: 'a.zip', type: 'zip' });
+    const large = makeZip({ 'a.csv': 'a,b\n', 'z.csv': 'a'.repeat(4 * 1024 * 1024) });
+    const inflate = vi.spyOn(zlib, 'inflateRawSync');
+    for (const size of [0, 1000]) {
+      inflate.mockClear();
+      const result = await parse(redeclareLastEntry(large, { size }));
+      expect(result.manifest).toContainEqual(expect.objectContaining({
+        name: 'z.csv', status: 'failed', code: 'DOCUMENT_ARCHIVE_SIZE_MISMATCH',
+      }));
+      for (const call of inflate.mock.results) {
+        if (call.type === 'return') expect(call.value.length).toBeLessThan(1024);
+      }
+    }
+
+    const stored = makeZip({ 'a.csv': 'a,b\n', 'z.csv': '' });
+    for (const bytes of [stored, redeclareLastEntry(stored, { data: Buffer.from([0x03, 0x00]) })]) {
+      expect((await parse(bytes)).manifest).toContainEqual({ name: 'z.csv', status: 'ready', type: 'text' });
+    }
+  });
+
+  it('bounds what a DOCX expands to, by itself and inside a ZIP', async () => {
+    const parse = (bytes, type = 'docx') => __test.parseAttachmentPayload({ bytes, name: `a.${type}`, type });
+    const { MAX_ARCHIVE_TOTAL_BYTES, MAX_DOCX_MARKUP } = __test.constants;
+    const long = makeDocx('a'.repeat(MAX_ARCHIVE_TOTAL_BYTES));
+    const elements = makeDocx(`</w:t></w:r></w:p>${'<w:p/>'.repeat(MAX_DOCX_MARKUP)}<w:p><w:r><w:t>`);
+    const attributes = makeDocx(`</w:t></w:r></w:p><w:p ${'a="" '.repeat(MAX_DOCX_MARKUP)}/><w:p><w:r><w:t>`);
+    for (const bytes of [long, elements, attributes]) {
+      await expect(parse(bytes)).rejects.toMatchObject({ code: 'DOCUMENT_ARCHIVE_EXPANDED_LIMIT' });
+    }
+    expect((await parse(makeZip({ 'a.docx': elements }), 'zip')).manifest).toEqual([
+      expect.objectContaining({ status: 'failed', code: 'DOCUMENT_ARCHIVE_EXPANDED_LIMIT' }),
+    ]);
+    for (const size of [0, 100]) {
+      await expect(parse(redeclareLastEntry(makeDocx(), { size })))
+        .rejects.toMatchObject({ code: 'DOCUMENT_ARCHIVE_SIZE_MISMATCH' });
+    }
   });
 
   it('terminates stalled workers and maps isolated parser failures to stable errors', async () => {

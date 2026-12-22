@@ -1,5 +1,6 @@
 import fs from 'node:fs';
 import path from 'node:path';
+import zlib from 'node:zlib';
 import { randomBytes } from 'node:crypto';
 import AdmZip from 'adm-zip';
 
@@ -8,6 +9,8 @@ const REDIRECT_STATUSES = new Set([301, 302, 303, 307, 308]);
 const UNIX_FILE_TYPE_MASK = 0xf000;
 const UNIX_REGULAR_FILE = 0x8000;
 const UNIX_DIRECTORY = 0x4000;
+const ZIP_STORED = 0;
+const ZIP_DEFLATED = 8;
 
 export const DEFAULT_ARCHIVE_LIMITS = Object.freeze({
   maxArchiveBytes: 16 * MIB,
@@ -424,6 +427,30 @@ async function auditTree(root, limits, fsOps, requiredRootFile) {
   return { files, bytes };
 }
 
+// Expands an entry itself instead of trusting the ZIP library's own bound: the
+// output can never grow past the declared size, which the preflight has checked.
+function readEntryData({ zipEntry, declaredSize }) {
+  const compressed = zipEntry.getCompressedData();
+  let data;
+  if (zipEntry.header.method === ZIP_STORED) {
+    data = Buffer.from(compressed);
+  } else if (zipEntry.header.method === ZIP_DEFLATED) {
+    try {
+      // zlib needs a bound of at least 1; the check below refuses that one byte.
+      data = zlib.inflateRawSync(compressed, { maxOutputLength: Math.max(declaredSize, 1) });
+    } catch (error) {
+      if (error?.code !== 'ERR_BUFFER_TOO_LARGE') throw error;
+    }
+  } else {
+    fail('The skill archive uses an unsupported compression method.');
+  }
+  if (!data || data.length > declaredSize) {
+    reject('ARCHIVE_SIZE_LIMIT', 'A skill archive entry is larger than its declared size.');
+  }
+  if (zlib.crc32(data) !== zipEntry.header.crc) fail('A skill archive entry does not match its checksum.');
+  return data;
+}
+
 async function extractPlan(plan, stagingDir, limits, fsOps) {
   let actualBytes = 0;
   for (const entry of plan.entries) {
@@ -447,11 +474,11 @@ async function extractPlan(plan, stagingDir, limits, fsOps) {
 
     let data;
     try {
-      data = entry.zipEntry.getData();
+      data = readEntryData(entry);
     } catch (error) {
+      if (isArchiveRejectionError(error)) throw error;
       reject('ARCHIVE_CORRUPT', 'A skill archive entry could not be decompressed.', error);
     }
-    if (!Buffer.isBuffer(data)) data = Buffer.from(data);
     if (data.length > limits.maxFileBytes) {
       reject('ARCHIVE_SIZE_LIMIT', 'A file in the skill archive exceeds the actual expanded size limit.');
     }

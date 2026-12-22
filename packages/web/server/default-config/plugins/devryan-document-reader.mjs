@@ -2,6 +2,7 @@ import crypto from 'node:crypto';
 import fs from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
+import zlib from 'node:zlib';
 import { Worker, isMainThread, parentPort, workerData } from 'node:worker_threads';
 
 import { tool } from '@opencode-ai/plugin';
@@ -21,6 +22,9 @@ const MAX_ARCHIVE_ENTRIES = 200;
 const MAX_ARCHIVE_DOCUMENTS = 50;
 const MAX_ARCHIVE_TOTAL_BYTES = 64 * MIB;
 const MAX_ARCHIVE_FILE_BYTES = 16 * MIB;
+// Tags and attributes in the XML parts of one DOCX. Each becomes an object of up to
+// a few KiB, so the byte limit alone does not bound the parser's memory.
+const MAX_DOCX_MARKUP = 1_000_000;
 const MAX_ARCHIVE_PATH_BYTES = 512;
 const MAX_ARCHIVE_DEPTH = 32;
 const MAX_SESSION_CACHE_BYTES = 64 * MIB;
@@ -42,6 +46,8 @@ const WORKER_MEMORY_MIB = 256;
 const UNIX_FILE_TYPE_MASK = 0xf000;
 const UNIX_REGULAR_FILE = 0x8000;
 const UNIX_DIRECTORY = 0x4000;
+const ZIP_STORED = 0;
+const ZIP_DEFLATED = 8;
 
 const TEXT_EXTENSIONS = new Set([
   '.csv', '.tsv', '.txt', '.md', '.json', '.jsonl', '.yaml', '.yml', '.xml', '.log',
@@ -195,10 +201,63 @@ const extractPdf = async (buffer) => {
   }
 };
 
+// Expands an entry itself instead of trusting a ZIP library's own bound: the
+// output can never grow past the declared size, or past `maxBytes`.
+const readArchiveEntry = (entry, maxBytes, limitCode) => {
+  const declaredSize = Number(entry.header.size);
+  if (declaredSize > maxBytes) {
+    throw new DocumentReaderError(limitCode, 'The expanded entry exceeds the size limit.');
+  }
+  const compressed = entry.getCompressedData();
+  let data;
+  if (entry.header.method === ZIP_STORED) {
+    data = Buffer.from(compressed);
+  } else if (entry.header.method === ZIP_DEFLATED) {
+    try {
+      // zlib needs a bound of at least 1; the check below refuses that one byte.
+      data = zlib.inflateRawSync(compressed, { maxOutputLength: Math.max(declaredSize, 1) });
+    } catch (error) {
+      if (error?.code !== 'ERR_BUFFER_TOO_LARGE') throw error;
+    }
+  } else {
+    throw new Error('Unsupported ZIP compression method.');
+  }
+  if (data?.length !== declaredSize) {
+    throw new DocumentReaderError('DOCUMENT_ARCHIVE_SIZE_MISMATCH', 'The expanded entry size does not match its safe declaration.');
+  }
+  if (zlib.crc32(data) !== entry.header.crc) throw new Error('The ZIP entry does not match its checksum.');
+  return data;
+};
+
+// mammoth would expand the parts with its own ZIP library, which has no limit.
+// It reads them through this instead; a part counts each time it is read.
+const openDocx = (buffer) => {
+  const parts = new Map(new AdmZip(buffer).getEntries()
+    .filter((entry) => !entry.isDirectory)
+    .map((entry) => [entry.entryName, entry]));
+  let bytes = MAX_ARCHIVE_TOTAL_BYTES;
+  let markup = MAX_DOCX_MARKUP;
+  return {
+    exists: (name) => parts.has(name),
+    read: async (name, encoding) => {
+      const data = readArchiveEntry(parts.get(name), bytes, 'DOCUMENT_ARCHIVE_EXPANDED_LIMIT');
+      bytes -= data.length;
+      for (const byte of data) if (byte === 0x3c || byte === 0x3d) markup -= 1;
+      if (markup < 0) {
+        throw new DocumentReaderError(
+          'DOCUMENT_ARCHIVE_EXPANDED_LIMIT',
+          'The DOCX contains too many elements; split it into smaller documents.',
+        );
+      }
+      return encoding ? new TextDecoder(encoding).decode(data) : data;
+    },
+  };
+};
+
 const extractDocx = async (buffer) => {
   assertMagic(buffer, 'docx');
   try {
-    const result = await mammoth.extractRawText({ buffer });
+    const result = await mammoth.extractRawText({ file: openDocx(buffer) });
     const text = normalizeText(result?.value || '');
     if (!text.trim()) {
       throw new DocumentReaderError('DOCUMENT_DOCX_EMPTY', 'The DOCX contains no extractable text.');
@@ -265,13 +324,12 @@ const preflightArchive = (buffer) => {
     throw new DocumentReaderError('DOCUMENT_ARCHIVE_TOO_LARGE', `The ZIP exceeds the ${MAX_ARCHIVE_BYTES}-byte compressed limit.`);
   }
   assertMagic(buffer, 'zip');
-  let zip;
+  let entries;
   try {
-    zip = new AdmZip(buffer);
+    entries = new AdmZip(buffer).getEntries();
   } catch (error) {
     throw new DocumentReaderError('DOCUMENT_ARCHIVE_INVALID', 'The ZIP is corrupt or could not be parsed.', { cause: error });
   }
-  const entries = zip.getEntries();
   if (entries.length > MAX_ARCHIVE_ENTRIES) {
     throw new DocumentReaderError('DOCUMENT_ARCHIVE_ENTRY_LIMIT', `The ZIP contains more than ${MAX_ARCHIVE_ENTRIES} entries.`);
   }
@@ -374,10 +432,7 @@ const parseArchive = async ({ buffer, name }) => {
       continue;
     }
     try {
-      const entryBuffer = item.entry.getData();
-      if (entryBuffer.length !== item.declaredSize || entryBuffer.length > MAX_ARCHIVE_FILE_BYTES) {
-        throw new DocumentReaderError('DOCUMENT_ARCHIVE_SIZE_MISMATCH', 'The expanded entry size does not match its safe declaration.');
-      }
+      const entryBuffer = readArchiveEntry(item.entry, MAX_ARCHIVE_FILE_BYTES, 'DOCUMENT_ARCHIVE_FILE_LIMIT');
       const document = await parseOneDocument({
         buffer: entryBuffer,
         name: `${name}!/${normalizeArchiveDisplayName(item.name)}`,
@@ -1212,6 +1267,7 @@ export const __test = Object.assign(() => ({}), {
     MAX_ARCHIVE_DOCUMENTS,
     MAX_ARCHIVE_TOTAL_BYTES,
     MAX_ARCHIVE_FILE_BYTES,
+    MAX_DOCX_MARKUP,
     MAX_SESSION_CACHE_BYTES,
     MAX_GLOBAL_CACHE_BYTES,
     MAX_GLOBAL_DOCUMENTS,

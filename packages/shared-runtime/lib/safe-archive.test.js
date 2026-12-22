@@ -1,7 +1,8 @@
-import { afterEach, describe, expect, test } from 'bun:test';
+import { afterEach, describe, expect, spyOn, test } from 'bun:test';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
+import zlib from 'node:zlib';
 import AdmZip from 'adm-zip';
 
 import {
@@ -29,6 +30,32 @@ function makeArchive(files = { 'SKILL.md': '# Example\n' }) {
     zip.addFile(name, Buffer.from(contents));
   }
   return zip.toBuffer();
+}
+
+// Rewrites what the archive says about its last entry; the content stays as it is.
+function redeclareLastEntry(buffer, { size, data }) {
+  const zip = Buffer.from(buffer);
+  const central = zip.lastIndexOf(Buffer.from('PK\x01\x02', 'latin1'));
+  const local = zip.readUInt32LE(central + 42);
+  if (size !== undefined) {
+    zip.writeUInt32LE(size, central + 24);
+    zip.writeUInt32LE(size, local + 22);
+  }
+  if (data) {
+    // Store the given raw deflate bytes as the entry's content, with the checksum of nothing.
+    const start = local + 30 + zip.readUInt16LE(local + 26);
+    const end = start + zip.readUInt32LE(central + 20);
+    for (const [at, method, crc, packed] of [[local, 8, 14, 18], [central, 10, 16, 20]]) {
+      zip.writeUInt16LE(8, at + method);
+      zip.writeUInt32LE(0, at + crc);
+      zip.writeUInt32LE(data.length, at + packed);
+    }
+    const result = Buffer.concat([zip.subarray(0, start), data, zip.subarray(end)]);
+    const directory = result.length - 6;
+    result.writeUInt32LE(result.readUInt32LE(directory) + data.length - (end - start), directory);
+    return result;
+  }
+  return zip;
 }
 
 function expectArchiveCode(action, code) {
@@ -297,6 +324,59 @@ describe('installSkillArchive', () => {
       },
     })).rejects.toMatchObject({ code: 'ARCHIVE_SIZE_LIMIT' });
     expect(await fs.promises.readdir(parent)).toEqual([]);
+  });
+
+  test('refuses an entry that expands to more than it declares', async () => {
+    const parent = await makeTempDir();
+    const archive = makeArchive({ 'SKILL.md': '# Skill', 'z.txt': 'a'.repeat(4 * 1024 * 1024) });
+    const inflate = spyOn(zlib, 'inflateRawSync');
+    try {
+      for (const size of [0, 1000]) {
+        inflate.mockClear();
+        await expect(installSkillArchive({
+          archiveBuffer: redeclareLastEntry(archive, { size }),
+          targetDir: path.join(parent, 'example'),
+        })).rejects.toMatchObject({ code: 'ARCHIVE_SIZE_LIMIT' });
+        // Refused while expanding, not after the whole entry was in memory.
+        for (const result of inflate.mock.results) {
+          if (result.type === 'return') expect(result.value.length).toBeLessThan(1024);
+        }
+      }
+    } finally {
+      inflate.mockRestore();
+    }
+    expect(await fs.promises.readdir(parent)).toEqual([]);
+  });
+
+  test('refuses a stored entry that declares no content but has some', async () => {
+    const parent = await makeTempDir();
+    const zip = new AdmZip();
+    zip.addFile('SKILL.md', Buffer.from('# Skill'));
+    zip.addFile('z.txt', Buffer.from('content')).header.method = 0;
+    await expect(installSkillArchive({
+      archiveBuffer: redeclareLastEntry(zip.toBuffer(), { size: 0 }),
+      targetDir: path.join(parent, 'example'),
+    })).rejects.toMatchObject({ code: 'ARCHIVE_SIZE_LIMIT' });
+  });
+
+  test('refuses content that does not match its checksum', async () => {
+    const parent = await makeTempDir();
+    const archive = makeArchive();
+    const central = archive.lastIndexOf(Buffer.from('PK\x01\x02', 'latin1'));
+    for (const at of [14, central + 16]) archive.writeUInt32LE(1, at);
+    await expect(installSkillArchive({ archiveBuffer: archive, targetDir: path.join(parent, 'example') }))
+      .rejects.toMatchObject({ code: 'ARCHIVE_CORRUPT' });
+  });
+
+  test('installs empty files, stored or compressed', async () => {
+    const parent = await makeTempDir();
+    const stored = makeArchive({ 'SKILL.md': '# Skill', 'z.txt': '' });
+    const compressed = redeclareLastEntry(stored, { data: Buffer.from([0x03, 0x00]) });
+    for (const [name, archiveBuffer] of Object.entries({ stored, compressed })) {
+      const targetDir = path.join(parent, name);
+      await installSkillArchive({ archiveBuffer, targetDir });
+      expect((await fs.promises.stat(path.join(targetDir, 'z.txt'))).size).toBe(0);
+    }
   });
 
   test('requires explicit replacement approval', async () => {
