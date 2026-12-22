@@ -353,6 +353,7 @@ export function createPrimaryRecoveryController(options) {
           nativeStreamReceipts:[...next.nativeStreamReceipts??[],{...next.nativeStream.committed,
             assistantMessageID:input.assistantMessageID,ordinal:next.nativeStream.consumed}]}:{}),
         state: next.recoveryID ? 'recovering' : 'observing',
+        ...(proof.kind === 'native-runner' ? { runnerContinuations: (next.runnerContinuations ?? 0) + 1 } : {}),
         // An older DevRyan refuses to load a record with a kind it does not know, so core's own
         // continuation is saved as the closest one it does.
         ownedNativeContinuation: { kind: proof.kind === 'native-runner' ? 'native-stream' : proof.kind, sourceUserMessageID: currentObjectiveUser(next), userMessageID: input.userMessageID, assistantMessageID: input.assistantMessageID },

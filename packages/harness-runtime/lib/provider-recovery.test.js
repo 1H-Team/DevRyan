@@ -235,6 +235,31 @@ describe('private receipt-backed native primary continuation', () => {
       expect(f.sent).toEqual([]);
     });
 
+    test('continues at most four times in one turn, whichever reason comes next, also after a restart', async () => {
+      const f = await emptied(), other = empty ? 'output-limit' : 'empty-response';
+      let controller = f.controller;
+      const next = async (index, expected) => {
+        const [user, assistant] = [`msg_repeat${index}`, `msg_answer${index}`], other_ = index % 2 === 0;
+        const input = { ...step(user, assistant), continuation: { kind: other_ ? other : kind, userMessageID: user } };
+        // Core has its own text for each reason, so its count of two in a row never fills up.
+        f.state.messages.push({ ...repeat(user), parts: [{ type: 'text', synthetic: true, text: other_ ? 'The other text.' : text }] }, answer(user, assistant));
+        if (!expected) return expect(controller.adoptOwnedNativeContinuation(input)).rejects.toMatchObject({ code: 'native_continuation_fenced' });
+        expect(await controller.adoptOwnedNativeContinuation(input)).toMatchObject({ activeUserID: user, runnerContinuations: index });
+        await controller.plugin({ action: 'step', ...input });
+        const reply = f.state.messages.at(-1), cut = (other_ ? other : kind) === 'empty-response'; // The next one follows the other reason.
+        settleEmpty(reply); reply.info.finish = cut ? 'length' : 'stop'; reply.parts = [cut ? { type: 'text', text: 'cut off' } : { type: 'reasoning', text: 'thought only' }];
+      };
+      await next(1, true); await next(2, true); await next(3, true);
+      await controller.drain();
+      controller = createPrimaryRecoveryController({ directory: f.directory, mode: 'off', isManaged: () => true,
+        authorize: async () => true, observeTurn: async () => structuredClone(f.state), abortSession: async () => {}, promptSession: async () => {} });
+      await controller.initialize(); cleanups.push(() => controller.drain());
+      await controller.plugin({ action: 'hello', instanceID: identity.instanceID, policyVersion: 1, version: '1.18.25' });
+      expect((await controller.readRecord(identity.sessionID)).runnerContinuations).toBe(3);
+      await next(4, true); await next(5, false);
+      expect((await controller.readRecord(identity.sessionID)).runnerContinuations).toBe(4);
+    });
+
     test('a compaction between the empty reply and the repeated step keeps the turn', async () => {
       const f = await emptied();
       f.state.messages.push(repeat('msg_repeat1'), { info: { id: 'msg_compact', role: 'user' }, parts: [{ type: 'compaction', auto: true }] }, answer('msg_compact', 'msg_answer1'));
@@ -249,6 +274,7 @@ describe('private receipt-backed native primary continuation', () => {
         ['a reply that called a tool', f => { f.empty.parts.push({ type: 'tool', state: { status: 'completed' } }); }]] : []),
       ['an unknown kind', f => { f.input.continuation.kind = 'constructor'; }],
       ['a reply before the current step', f => { f.empty.info.id = 'msg_earlier'; }],
+      ['a reply of a step DevRyan never admitted', f => { const unseen = answer('msg_user', 'msg_unseen'); settleEmpty(unseen); f.state.messages.splice(-2, 0, unseen); }],
       ['a reply that failed', f => { f.empty.info.error = { name: 'UnknownError' }; }],
       ['a reply that has not settled', f => { delete f.empty.info.time.completed; }],
       ['a reply that ended for the other reason', f => { f.empty.info.finish = empty ? 'length' : 'stop'; }],

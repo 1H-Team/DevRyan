@@ -521,7 +521,7 @@ export function createAdmissionGates(options: AdmissionGateOptions) {
         return inner.publish(definition, data, publishOptions);
       const id = SessionSchema.ID.make(data.sessionID);
       return Effect.gen(function* () {
-        const seen = yield* newest(id);
+        const seen = yield* newest(id), rang = yield* SessionDoorbell.peek(database.db, id);
         let claimed = false;
         return yield* inner.publish(definition, data, { ...publishOptions, commit: (...input) =>
           mutate('store.claim', id, undefined, commit(...input).pipe(Effect.provideService(ExecutionClaimAdmitted, id))).pipe(
@@ -529,6 +529,8 @@ export function createAdmissionGates(options: AdmissionGateOptions) {
           Effect.tapCause(cause => Effect.gen(function* () {
             // `Silenced`, core's one typed failure here: the doorbell was taken or stopped first, so nothing was to start.
             if (Cause.hasInterrupts(cause) || cause.reasons.some(Cause.isFailReason)) return;
+            // The failed commit took nothing, so a doorbell that is silent now was silenced by a Stop meanwhile.
+            if (!claimed && rang && !(yield* SessionDoorbell.peek(database.db, id))) return;
             const refusal = cause.reasons.flatMap(reason => Cause.isDieReason(reason) && reason.defect instanceof HostRefusal ? [reason.defect] : [])[0];
             // Once claimed, nobody else settles it: the observers of the published start can still fail.
             if (!claimed && (yield* held(id, seen, refusal?.code).pipe(Effect.catchCause(() => Effect.succeed(false))))) return;

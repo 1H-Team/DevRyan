@@ -31,6 +31,8 @@ export const observesNativeContinuation = (record, observation, userMessageID, o
 
 /** Core continues its own reply twice in a row for either reason, then fails the turn itself. */
 const MAX_RUNNER_CONTINUATIONS = 2;
+/** Replies that end for the two reasons in turn never fill core's count, so a turn has a limit of its own. */
+export const MAX_TURN_RUNNER_CONTINUATIONS = 4;
 const settledReply = (message, finish) => message.info.finish === finish && !message.info.error && Boolean(message.info.time?.completed);
 /** The reply each kind of continuation follows. */
 const CONTINUED_REPLY = {
@@ -46,7 +48,7 @@ export const isRunnerContinuationKind = (kind) => Object.hasOwn(CONTINUED_REPLY,
  * history alone never prove one.
  */
 export const observesRunnerContinuation = (record, observation, userMessageID, continuation) => {
-  if (!isRunnerContinuationKind(continuation?.kind)) return false;
+  if (!isRunnerContinuationKind(continuation?.kind) || (record.runnerContinuations ?? 0) >= MAX_TURN_RUNNER_CONTINUATIONS) return false;
   const isContinuation = (message) => message.info.id === continuation.userMessageID && Boolean(message.parts?.length)
     && message.parts.every((part) => part.type === 'text' && part.synthetic === true);
   if (!observesNativeContinuation(record, observation, userMessageID,

@@ -696,6 +696,15 @@ synthetic message published inside the runner's own span (`SessionRunner.continu
 (`observesRunnerContinuation`). A synthetic message from anywhere else, a stopped turn, a held
 session, a newer prompt and a third continuation in a row stay refused.
 
+Core counts each reason by itself, so replies that are empty and cut in turn
+would be continued, and paid for, without end. A turn therefore has at most
+`MAX_TURN_RUNNER_CONTINUATIONS` (4) of both kinds together. The primary's record
+keeps the count (`runnerContinuations`) from the prompt on, across a restart and
+DevRyan's own todo continuations; each step returns it to `primary-step.ts`, which
+ends the turn before core publishes the next message. A session without a record
+(a subagent) is counted per execution in the host. The turn fails with core's own
+error type for the last reason, `empty-response` or `output-limit`.
+
 ## Queued input on a reverted session
 
 One session's state never stops the start. A prompt still queued when its session

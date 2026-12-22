@@ -2,6 +2,8 @@ import {QueuedInputWitnesses,type QueuedInputWitness} from './native-queued-inpu
 import { Bus } from '@opencode/core/bus';
 import { SessionEvent } from '@opencode/schema/session-event';
 import { SessionMessage } from '@opencode/core/session/message';
+import { StepFailedError } from '@opencode/core/session/error';
+import { MAX_TURN_RUNNER_CONTINUATIONS } from '@devryan/harness-runtime/lib/objective-identity.js';
 import type { LayerNode } from '@opencode/util/effect/layer-node';
 import { Effect, Exit, Layer, Schema, type Scope } from 'effect';
 import { OperationPermitRef, PublishingBus } from './native-admission-contract.js';
@@ -35,10 +37,24 @@ export function primaryStepOverride(rpc: ExecutionRpc,
     // Core continues a reply without visible output, or one cut at the output limit, inside its own turn:
     // a synthetic message, then another step under it. Only the runner's own span proves that message; its text could come from anywhere.
     const continuations=new Map<string,{readonly kind:'empty-response'|'output-limit';readonly userMessageID:string}>();
+    // Core's own limit counts one reason at a time, so replies that are empty and cut in turn never reach it.
+    // The primary's durable record has the count of a turn and each step repeats it here; a subagent has only this one.
+    const continued=new Map<string,number>();
+    const continuationSpan=nativeSpanAmong(['SessionRunner.continueEmptyResponse','SessionRunner.continueOutputLimit']);
+    const limitContinuations=(type:string,data:unknown)=>Effect.gen(function*(){
+      if(type!==SessionEvent.Synthetic.type||typeof data!=='object'||data===null||!('sessionID' in data)||typeof data.sessionID!=='string'
+        ||(continued.get(data.sessionID)??0)<MAX_TURN_RUNNER_CONTINUATIONS)return;
+      const span=yield* continuationSpan;if(!span)return;
+      // Before the message exists, so nothing more is asked of the model. The turn ends as core ends its own limit.
+      return yield* Effect.die(new StepFailedError({error:span==='SessionRunner.continueOutputLimit'
+        ?{type:'output-limit',message:`Response still truncated or empty after ${MAX_TURN_RUNNER_CONTINUATIONS} continuations`}
+        :{type:'empty-response',message:`Response remained empty or truncated after ${MAX_TURN_RUNNER_CONTINUATIONS} continuations`}}));
+    });
     const noteContinuation=(event:unknown)=>Effect.gen(function*(){
-      const span=yield* nativeSpanAmong(['SessionRunner.continueEmptyResponse','SessionRunner.continueOutputLimit']);if(!span)return;
+      const span=yield* continuationSpan;if(!span)return;
       const synthetic=Schema.decodeUnknownSync(Schema.toType(SessionEvent.Synthetic))(event);
       continuations.set(synthetic.data.sessionID,{kind:span==='SessionRunner.continueOutputLimit'?'output-limit':'empty-response',userMessageID:SessionMessage.ID.fromEvent(synthetic.id)});
+      continued.set(synthetic.data.sessionID,(continued.get(synthetic.data.sessionID)??0)+1);
     });
     const observe = (event: unknown) => Effect.gen(function* () {
       if(yield* isNativeCursorIngress())return;
@@ -66,6 +82,10 @@ export function primaryStepOverride(rpc: ExecutionRpc,
           return yield* refuseHost(new HostRefusal(code, code==='native_primary_step_unavailable'?503:409, 'primary.step', step.data.sessionID));
         })), Effect.flatMap(value=>{
           if(value===interruptedCleanup)return Effect.succeed(interruptedCleanup);
+          if(typeof value==='object'&&value!==null&&'tracked' in value&&value.tracked===true){
+            if('runnerContinuations' in value&&typeof value.runnerContinuations==='number')continued.set(step.data.sessionID,value.runnerContinuations);
+            else continued.delete(step.data.sessionID);
+          }
           if(typeof value==='object'&&value!==null&&'stop' in value){
             const stop=value.stop;
             if(Array.isArray(value)||!interruptStoppedHandoff||Object.keys(value).length!==2||!('tracked' in value)||value.tracked!==false
@@ -82,7 +102,8 @@ export function primaryStepOverride(rpc: ExecutionRpc,
         }));
     });
     const notify=(event:unknown,disposition?:PrimaryStepPublication)=>onPublished?onPublished(event,disposition).pipe(Effect.provideService(PublishingBus,decorated)):Effect.void;
-    const published=(event:unknown,type:string)=> (type===SessionEvent.Step.Started.type?observe(event):type===SessionEvent.Synthetic.type?noteContinuation(event).pipe(Effect.as(undefined)):Effect.succeed(undefined)).pipe(
+    const forgetTurn=(event:unknown)=>Effect.sync(()=>{continued.delete(Schema.decodeUnknownSync(Schema.toType(SessionEvent.Execution.Started))(event).data.sessionID);});
+    const published=(event:unknown,type:string)=> (type===SessionEvent.Execution.Started.type?forgetTurn(event).pipe(Effect.as(undefined)):type===SessionEvent.Step.Started.type?observe(event):type===SessionEvent.Synthetic.type?noteContinuation(event).pipe(Effect.as(undefined)):Effect.succeed(undefined)).pipe(
       Effect.flatMap(disposition=>notify(event,disposition)));
     const prepare=(events:readonly {readonly type:string;readonly data:unknown}[])=>Effect.gen(function*(){
       const queued=prepareQueued?yield* prepareQueued(events):[];
@@ -90,8 +111,8 @@ export function primaryStepOverride(rpc: ExecutionRpc,
       return {queued,cancelled:cancelled??[]};
     });
     const decorated = Bus.Service.of({ ...inner,
-      publish: (definition, data, options) => prepare([{type:definition.type,data}]).pipe(Effect.flatMap(witnesses=>inner.publish(definition,data,options).pipe(Effect.provideService(RecoveredCancellationWitnesses,witnesses.cancelled),Effect.provideService(QueuedInputWitnesses,witnesses.queued))),Effect.tap(event =>
-        published(event,definition.type))),
+      publish: (definition, data, options) => limitContinuations(definition.type,data).pipe(Effect.andThen(prepare([{type:definition.type,data}]).pipe(Effect.flatMap(witnesses=>inner.publish(definition,data,options).pipe(Effect.provideService(RecoveredCancellationWitnesses,witnesses.cancelled),Effect.provideService(QueuedInputWitnesses,witnesses.queued))),Effect.tap(event =>
+        published(event,definition.type))))),
       publishAll: events => prepare(events.map(([definition,data])=>({type:definition.type,data}))).pipe(Effect.flatMap(witnesses=>inner.publishAll(events).pipe(Effect.provideService(RecoveredCancellationWitnesses,witnesses.cancelled),Effect.provideService(QueuedInputWitnesses,witnesses.queued))),Effect.tap(published =>
         Effect.forEach(published,event=>(typeof event==='object'&&event!==null&&'type' in event&&event.type===SessionEvent.Step.Started.type?observe(event):Effect.succeed(undefined)).pipe(
           Effect.flatMap(disposition=>notify(event,disposition))), { discard: true }))),

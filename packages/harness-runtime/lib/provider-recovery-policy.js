@@ -214,6 +214,7 @@ export function validatePrimaryRecoveryRecord(value) {
   if (!Number.isSafeInteger(value.revision) || value.revision < 1
     || (value.todoContinuationCount !== undefined && (!Number.isSafeInteger(value.todoContinuationCount)
       || value.todoContinuationCount < 0 || value.todoContinuationCount > 12))
+    || (value.runnerContinuations !== undefined && (!Number.isSafeInteger(value.runnerContinuations) || value.runnerContinuations < 0))
     || (value.continuationID !== undefined && !/^msg_[a-zA-Z0-9]+$/.test(value.continuationID))
     || (value.activeUserID !== undefined && !/^msg_[a-zA-Z0-9]+$/.test(value.activeUserID))
     || (value.recoverySourceUserID !== undefined && !/^msg_[a-zA-Z0-9]+$/.test(value.recoverySourceUserID))

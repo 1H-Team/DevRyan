@@ -89,7 +89,7 @@ export function createNativePrimaryStepOwner({ admissionOwner, openCodeClient, p
       }
       await recheck();
       await acknowledge();
-      return { tracked: true };
+      return { tracked: true, ...(primary.runnerContinuations ? { runnerContinuations: primary.runnerContinuations } : {}) };
   };
   const native=async ({ permit, event, attempt, continuation }) => {
     const step=event?.data;

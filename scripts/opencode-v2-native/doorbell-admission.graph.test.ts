@@ -36,11 +36,11 @@ type Host=Effect.Success<ReturnType<typeof boot>>;
 /** One controller lifetime over `root`'s database. `drains` are the drains the stand-in model loop entered. */
 const boot=(root:string)=>Effect.gen(function*(){
   const queuedWakes:string[]=[],operations:string[]=[],deferred:string[]=[],drains:string[][]=[];
-  const control={held:false,refuse:undefined as string|undefined,breakStart:false,breakObserver:false,afterRefusal:Effect.void as Effect.Effect<void,unknown>,duringDrain:Effect.void as Effect.Effect<void,unknown>,fail:false};
+  const control={held:false,refuse:undefined as string|undefined,breakStart:false,breakObserver:false,afterRefusal:Effect.void as Effect.Effect<void,unknown>,duringRefusal:async()=>{},beforeStart:Effect.void as Effect.Effect<void,unknown>,duringDrain:Effect.void as Effect.Effect<void,unknown>,fail:false};
   const bridge:NativeAdmissionBridge={awaitReady:async()=>{},
     authorize:async request=>{operations.push(request.operation);
       if(control.held&&request.sessionID&&!request.operation.startsWith('execution.deferred'))throw new HostRefusal('native_session_held',409,request.operation,request.sessionID);
-      if(control.refuse===request.operation)throw new HostRefusal('native_operation_denied',403,request.operation,request.sessionID);
+      if(control.refuse===request.operation){await control.duringRefusal();throw new HostRefusal('native_operation_denied',403,request.operation,request.sessionID);}
       return {token:'b'.repeat(64),sessionID:request.sessionID,revision:0};},
     recheck:async()=>{},release:async()=>{},sealPrompt:async()=>({}),verifyAccepted:async()=>{},registerShellJob:async()=>{},sealSynthetic:async()=>({}),
     queuedAdmissionCommitted:async()=>{},queuedWake:async id=>{queuedWakes.push(id);},deferContinuation:async(_id,operation)=>{deferred.push(operation);},hold:async()=>{control.held=true;},releaseHold:async()=>{control.held=false;},isHeld:async()=>{const after=control.afterRefusal;if(operations.at(-1)==='store.claim'){control.afterRefusal=Effect.void;await Effect.runPromise(after);}return control.held;}};
@@ -61,11 +61,19 @@ const boot=(root:string)=>Effect.gen(function*(){
       if(!taken.length)return SessionRunner.DrainResult.Complete();
     }
   })}));
+  // The gates read the newest input just before core's start transaction: the last moment for a Stop to land.
+  const beforeStart=<E,R>(layer:Layer.Layer<Database.Service,E,R>)=>Layer.effect(Database.Service,Effect.gen(function*(){
+    const database=yield* Database.Service,client=database.db.$client;
+    const watched=new Proxy(client,{get:(target,key)=>key!=='unsafe'?Reflect.get(target,key):<A extends object>(statement:string,params?:ReadonlyArray<unknown>)=>{
+      const rows=target.unsafe<A>(statement,params);
+      return statement.startsWith('SELECT coalesce(max(enqueued_seq)')?rows.pipe(Effect.tap(()=>Effect.suspend(()=>{const land=control.beforeStart;control.beforeStart=Effect.void;return land;}).pipe(Effect.orDie))):rows;}});
+    return {...database,db:new Proxy(database.db,{get:(target,key)=>{const value:unknown=key==='$client'?watched:Reflect.get(target,key);return typeof value==='function'&&key!=='$client'?value.bind(target):value;}})};
+  })).pipe(Layer.provide(layer));
   const services=Context.makeUnsafe<Instance.Services>(new Map(Context.make(SessionRunner.Service,runner).mapUnsafe));
   const layer=LayerNode.compile(LayerNode.group([Bus.node,Database.node,Project.node,SessionProjector.node,SessionStore.node,SessionInbox.node,SessionExecution.node]),{replacements:[
     Global.node.replace(Global.layerWith({home:root,data:root,cache:root,config:root,state:root,tmp:root,bin:root,log:root,repos:root})),
     Instance.node.replace(Layer.succeed(Instance.Service,Instance.Service.of({provide:()=>effect=>effect.pipe(Effect.provideContext(services))}))),
-    Database.node.replace(Database.configured({path:path.join(root,'native.db')}).mapLayer(layer=>gates.captureDatabase(layer))),
+    Database.node.replace(Database.configured({path:path.join(root,'native.db')}).mapLayer(layer=>gates.captureDatabase(beforeStart(layer)))),
     // The product's bus: observers of a published event, and through them a parent waiting for its child.
     primaryStepOverride(async()=>{throw Error('no steps here');},undefined,event=>control.breakObserver&&String(Reflect.get(Object(event),'type'))==='session.execution.started'
       ?Effect.die(new HostRefusal('native_session_held',409,'execution.observe',sessionID)):gates.controls.wakeQueuedParents(event)),...gates.overrides]});
@@ -221,6 +229,35 @@ check('Stop between an admission and its poke wins, and the next prompt runs the
   expect(h.drains).toEqual([]);expect(yield* h.pending).toEqual(['msg_stopped']);
   yield* h.enqueue('msg_next');yield* h.execution.poke(sessionID);yield* h.settled;
   expect(h.drains.flat()).toEqual(['msg_stopped','msg_next']);expect(h.admitted().drain).toBe(h.drains.length);
+}));
+check('a Stop that takes the doorbell just before the start shows no failure and keeps the prompt',h=>Effect.gen(function*(){
+  yield* h.enqueue('msg_stopped');
+  // The first thing core's Stop does; the start then finds nothing to take and fails with core's own `Silenced`.
+  let landed=false;h.control.beforeStart=h.sql.unsafe('UPDATE session_v2 SET doorbell=0 WHERE id=?',[sessionID]).pipe(Effect.tap(()=>Effect.sync(()=>{landed=true;})),Effect.asVoid);
+  yield* h.core.poke(sessionID);yield* h.settled;
+  expect(landed).toBe(true);expect(h.told).toEqual([]);expect(h.drains).toEqual([]);expect(yield* h.row).toEqual({ringing:false,claimed:false});expect(yield* h.pending).toEqual(['msg_stopped']);
+  yield* h.enqueue('msg_next');yield* h.execution.poke(sessionID);yield* h.settled;
+  expect(h.drains.flat()).toEqual(['msg_stopped','msg_next']);expect(h.told).toEqual(['started','succeeded']);
+}));
+check('a Stop that lands while the start is being refused shows no failure and keeps the prompt',h=>Effect.gen(function*(){
+  yield* h.enqueue('msg_stopped');h.control.refuse='store.claim';
+  // The refusal is decided inside the start's transaction; the Stop is next in line for the database.
+  let stopped:Promise<unknown>|undefined;h.control.duringRefusal=async()=>{stopped??=Effect.runPromise(h.execution.interrupt(sessionID));await Bun.sleep(30);};
+  yield* h.core.poke(sessionID);yield* h.settled;yield* Effect.promise(async()=>stopped);
+  expect(stopped).toBeDefined();expect(h.told.filter(name=>name==='failed')).toEqual([]);expect(h.drains).toEqual([]);expect(yield* h.pending).toEqual(['msg_stopped']);
+}));
+check('a session without a primary record, a subagent, has the same limit of four continuations per run',h=>Effect.gen(function*(){
+  const again=(span:string)=>h.bus.publish(SessionEvent.Synthetic,{sessionID,text:'again'}).pipe(Effect.withSpan(span),Effect.asVoid,Effect.exit);
+  const empty='SessionRunner.continueEmptyResponse',cut='SessionRunner.continueOutputLimit';
+  for(const span of [empty,cut,empty,cut])expect((yield* again(span))._tag).toBe('Success');
+  for(const [span,type] of [[empty,'empty-response'],[cut,'output-limit']] as const){
+    const outcome=SessionExecution.terminal(yield* again(span));
+    expect(outcome.type==='failed'?outcome.error.type:outcome.type).toBe(type);
+  }
+  // Any other synthetic message is not a continuation, and the next run counts from the start.
+  expect((yield* again('Session.synthetic'))._tag).toBe('Success');
+  yield* h.enqueue('msg_next');yield* h.execution.poke(sessionID);yield* h.settled;
+  expect((yield* again(empty))._tag).toBe('Success');
 }));
 check('a deferred wake on a reverted session waits in the doorbell until the revert is cleared',h=>Effect.gen(function*(){
   yield* h.enqueue('msg_muted');h.control.held=true;yield* h.execution.poke(sessionID);h.control.held=false;
