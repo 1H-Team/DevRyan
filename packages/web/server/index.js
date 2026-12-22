@@ -1,6 +1,7 @@
 // Select composition only after the launcher has provisioned, verified and bound
 // the native bundle; no composition or store owner is imported before that.
-// First: adopt OPENCHAMBER_* aliases before any module reads its environment.
+import './be-bun.js';
+// Then: adopt OPENCHAMBER_* aliases before any module reads its environment.
 import '@devryan/shared-runtime/node/adopt-legacy-environment.js';
 import { fileURLToPath } from 'node:url';
 import { hasShell, recordServer, waitForPreviousServer } from './lib/edge/previous-server.js';
