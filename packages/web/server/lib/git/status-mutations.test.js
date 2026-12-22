@@ -2,7 +2,7 @@ import { mkdtemp, rm, writeFile, mkdir, readFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { afterEach, it, expect } from 'vitest';
-import simpleGit from 'simple-git';
+import { simpleGit } from 'simple-git';
 import { applyHunk, getBackgroundStatus, getStatus, push } from './service.js';
 import { boundedUntracked } from './status-details.js';
 

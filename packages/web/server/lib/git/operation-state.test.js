@@ -1,7 +1,7 @@
 import { chmod, mkdtemp, mkdir, rm, writeFile } from 'node:fs/promises';
 import { join } from 'node:path';
 import { tmpdir } from 'node:os';
-import simpleGit from 'simple-git';
+import { simpleGit } from 'simple-git';
 import express from 'express';
 import request from '../../test-supertest.js';
 import { afterEach, expect, it } from 'vitest';

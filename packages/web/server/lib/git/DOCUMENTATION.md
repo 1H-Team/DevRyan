@@ -433,18 +433,22 @@ simple-git's `.env()`: simple-git ignores an `env` constructor option, and
 `.env()` replaces the child's environment, so the complete set is passed; add a
 variable to one instance with `git.env(name, value)`. simple-git refuses editor,
 pager, askpass, SSH-command and config-path variables unless the matching
-`unsafe` option is set. Each one present, inherited or DevRyan's, enables only
-its own option (`SCREENED_GIT_ENV_OPTIONS`), so Git keeps seeing the server
-environment it inherits; a new variable that simple-git screens needs an entry
-there. Inherited `GIT_CONFIG_COUNT` pairs that set a key simple-git screens,
-such as `core.sshCommand`, are still refused. simple-git also refuses `-c`
-arguments and `GIT_CONFIG_COUNT` pairs that name `credential.helper` or
-`protocol.*.allow` unless `allowUnsafeCredentialHelper` or
-`allowUnsafeProtocolOverride` is set, which would allow that key in every
-argument of the instance. It does not screen `GIT_CONFIG_PARAMETERS` or
-`GIT_ALLOW_PROTOCOL`, so credential isolation needs no `unsafe` option. If a
-simple-git upgrade starts screening them, managed Git is refused and
-`service.git-credentials.test.js` and `service.git-ssh.test.js` fail.
+`unsafe` option is set, and every `GIT_*` variable that `allowEnvironment` does
+not name. `createGit` names the complete set it passes, and each screened one
+present, inherited or DevRyan's, enables only its own option
+(`SCREENED_GIT_ENV_OPTIONS`), so Git keeps seeing the server environment it
+inherits; a new variable that simple-git screens needs an entry there.
+Inherited `GIT_CONFIG_COUNT` pairs that set a key simple-git screens, such as
+`core.sshCommand`, are still refused. simple-git also refuses `-c` arguments and
+`GIT_CONFIG_COUNT` pairs that name `credential.helper` or `protocol.*.allow`
+unless `allowUnsafeCredentialHelper` or `allowUnsafeProtocolOverride` is set,
+which would allow that key in every argument of the instance. Credential
+isolation is in `GIT_CONFIG_PARAMETERS`, which simple-git allows or refuses as a
+whole (`allowUnsafeConfigEnvCount`) without reading it, and `GIT_ALLOW_PROTOCOL`,
+which it does not screen; `service.git-credentials.test.js` and
+`service.git-ssh.test.js` fail when either stops reaching Git. simple-git also
+sets `GIT_TEST_DISALLOW_ABBREVIATED_OPTIONS`, so its Git children, and the hooks
+they start, need full option names.
 simple-git's debug output (`DEBUG=simple-git*`) shows the environment as
 variable names, never values.
 

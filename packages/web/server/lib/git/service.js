@@ -1,4 +1,4 @@
-import simpleGit from 'simple-git';
+import { simpleGit } from 'simple-git';
 import { backgroundGitSignal, createGitReadCoordinator } from './read-coordinator.js';
 import { assertGitValue, assertOptionalGitValue, assertWorktreeAddArgs, gitFlags, invalidArgument } from './arguments.js';
 import { resolveProjectPath } from './project-path.js';
@@ -433,7 +433,7 @@ const ensureGitAskPassHelper = async () => {
 // simple-git refuses `-c` arguments and GIT_CONFIG_COUNT pairs that name
 // credential.helper or protocol.*.allow unless allowUnsafeCredentialHelper or
 // allowUnsafeProtocolOverride is set, which would allow them in every
-// argument; it does not screen this variable.
+// argument; this variable has its own option below.
 const ISOLATED_CREDENTIAL_CONFIG = "'credential.helper=' 'core.askPass=' 'protocol.ssh.allow=never'";
 
 // Events of the hooks a network command, its maintenance or a clone can run.
@@ -608,10 +608,12 @@ export const managedGitEnv = async (directory) => (
 );
 
 // simple-git refuses to start Git with any of these variables in the child
-// environment unless the matching `unsafe` option is set (simple-git 3.36,
-// names compared case-insensitively). Inherited ones have always reached Git,
-// so each one present enables only its own option; GIT_ASKPASS is also the
-// helper buildGitEnv attaches for managed credentials.
+// environment unless the matching `unsafe` option is set (simple-git 4.0.1,
+// names compared case-insensitively), and with any `GIT_*` variable that
+// `allowEnvironment` does not name.
+// Inherited ones have always reached Git, so each one present enables only its
+// own option; GIT_ASKPASS is also the helper buildGitEnv attaches for managed
+// credentials, and GIT_CONFIG_PARAMETERS carries their isolation.
 const SCREENED_GIT_ENV_OPTIONS = new Map([
   ['editor', 'allowUnsafeEditor'],
   ['git_editor', 'allowUnsafeEditor'],
@@ -621,9 +623,10 @@ const SCREENED_GIT_ENV_OPTIONS = new Map([
   ['git_config', 'allowUnsafeConfigPaths'],
   ['git_config_global', 'allowUnsafeConfigPaths'],
   ['git_config_system', 'allowUnsafeConfigPaths'],
-  ['git_exec_path', 'allowUnsafeConfigPaths'],
+  ['git_exec_path', 'allowUnsafeExec'],
   ['prefix', 'allowUnsafeConfigPaths'],
   ['git_config_count', 'allowUnsafeConfigEnvCount'],
+  ['git_config_parameters', 'allowUnsafeConfigEnvCount'],
   ['git_external_diff', 'allowUnsafeDiffExternal'],
   ['git_pager', 'allowUnsafePager'],
   ['pager', 'allowUnsafePager'],
@@ -639,8 +642,10 @@ const screenedGitEnvOptions = (env) => Object.fromEntries(Object.keys(env)
   .map((option) => [option, true]));
 
 // simple-git's debug output (DEBUG=simple-git*) prints each child's spawn
-// options; the environment renders as variable names, never values.
+// options; the environment renders as variable names, never values. Enumerable,
+// because simple-git spreads the environment into a copy and prints that.
 const withRedactedInspection = (env) => Object.defineProperty(env, inspect.custom, {
+  enumerable: true,
   value: () => `[Git environment: ${Object.keys(env).sort().join(', ')}]`,
 });
 
@@ -672,6 +677,8 @@ const createGit = async (directory, options = {}) => {
     ...(signal ? { config: ['core.fsmonitor=false'] } : {}),
     binary,
     unsafe,
+    // buildGitEnv decides what Git sees; GIT_EDITOR is set per call.
+    allowEnvironment: [...Object.keys(env), 'GIT_EDITOR'],
     ...(signal ? { abort: signal } : {}),
   }).env(withRedactedInspection(env));
 };

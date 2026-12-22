@@ -2,7 +2,7 @@ import { chmod, mkdir, mkdtemp, readdir, readFile, realpath, rm, writeFile } fro
 import { dirname, join } from 'node:path';
 import { tmpdir } from 'node:os';
 import { afterEach, describe, expect, it, vi } from 'vitest';
-import simpleGit from 'simple-git';
+import { simpleGit } from 'simple-git';
 import { createRecordStore } from '@devryan/harness-runtime';
 import { collectCommitMessageContext } from './commit-message-context.js';
 import { runWithRequestPrincipal } from '../multi-user/request-context.js';
