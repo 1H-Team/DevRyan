@@ -40,7 +40,7 @@ export function rewriteNativeAgentDefaults(source) {
  if(hash(source)!==NATIVE_AGENT_DEFAULTS_SOURCE_SHA256||text.split(anchor).length!==2) throw new Error('Pinned native agent defaults changed');
  return text.replace(anchor,anchor+'            { action: "external_directory", resource: "*", effect: "ask" },\n');
 }
-export const NATIVE_PHOTON_WORKER_SOURCE_SHA256='5ae28d11670d8734ac90c5423ce4308b8302991826fc3aeb37df68b3b16e2a9d';
+export const NATIVE_PHOTON_WORKER_SOURCE_SHA256='c2c6f57ea5c5aa6bb9e5041174ae9bceeb95f2df4c7a6dce1867efdeca5bb629';
 /** 2.2.0 resizes images in a worker thread that loads Photon outside the sealed
  * WASM resolver, from a file a compiled bundle does not contain. Keep the reviewed
  * main-thread Photon path, which never logs its worker fallback to stdout. */

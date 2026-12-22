@@ -1,6 +1,6 @@
 import {createHash} from 'node:crypto';
 import path from 'node:path';
-export const NATIVE_COMPACTION_SOURCE_SHA256='03aa84a6ebf9bb432206d7224fb3d95e56a10344877bf070658806710c0bdbee';
+export const NATIVE_COMPACTION_SOURCE_SHA256='7caa81cae450e15cefc65cfafbad30e766d0d4a8d16d1ec13de73296aa035beb';
 const hash=value=>createHash('sha256').update(value).digest('hex');
 const anchor='    const budget = trigger.reason === "overflow" ? Math.min(model.cap, Math.floor(total(trigger.estimate ?? estimatePrompt2(context)) * SHRINK_STEPS[0])) : model.cap;\n';
 // 2.2.0 keeps the selected model's ceiling inside selectModel; the evidence

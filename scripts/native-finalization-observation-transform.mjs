@@ -1,6 +1,6 @@
 import {createHash} from 'node:crypto';
 import path from 'node:path';
-export const NATIVE_FINALIZATION_SOURCE_SHA256='10c088d7358c1927cb7f22168e59e1bb3abb0bf8f10d05c2ff79b49930407de5';
+export const NATIVE_FINALIZATION_SOURCE_SHA256='b03e8091fdef4d7942720f488785ee0f8376dd96ea409113776e0a3ca381f4bf';
 const hash=value=>createHash('sha256').update(value).digest('hex');
 const start='      if (record.finish || record.failure) {\n';
 // 2.6.0 retries a started stream with a fresh assistant instead of continuing it.
