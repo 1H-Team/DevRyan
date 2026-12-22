@@ -205,7 +205,8 @@ test('registered sessions, prompts, admission and lease lookups answer while ano
 });
 
 test('a lease lookup never reports absence while a reservation for the call is queued', async () => {
-  let release, entered;
+  const { withExecutionAdmission } = await import('./execution-admission.js');
+  let release, entered, waiting;
   const held = new Promise((resolve) => { release = resolve; });
   const started = new Promise((resolve) => { entered = resolve; });
   const f = await fixture({ onMaterialize: async () => { entered(); await held; } });
@@ -215,7 +216,12 @@ test('a lease lookup never reports absence while a reservation for the call is q
   const publication = f.finish(owner);
   await started;
   const scope = { directory: f.directory, sessionID: 's', userMessageID: 'u', messageID: 'm', callID: 'c' };
-  const reserving = f.runtime.reserve(scope);
+  // A call is queued once its repository is resolved, not when it is made: until then a lookup may overtake it.
+  const queued = new Promise((resolve) => { waiting = resolve; });
+  const reserving = withExecutionAdmission(scope, () => f.runtime.reserve(scope), {
+    onDiagnostic: (record) => { if (record.phase === 'queue_wait' && record.state === 'started') waiting(); },
+  });
+  await queued;
   const lookup = f.runtime.leaseForCall(scope);
   release(); await publication;
   const lease = await reserving;
