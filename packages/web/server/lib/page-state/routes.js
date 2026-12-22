@@ -1,3 +1,4 @@
+import { isDirectLocalRequest } from '../security/direct-local-request.js';
 import { createPageStateStore } from './store.js';
 
 const OWNER_HEADER = 'X-DevRyan-State-Owner';
@@ -33,15 +34,18 @@ export const registerPageStateRoutes = (app, { path, devryanDataDir }) => {
   app.get('/api/page-state', respond(async (_req, res, userId) => res.json({ profiles: await store.profiles(userId) })));
 
   app.get('/api/page-state/:profile', respond(async (req, res, userId) => (
-    res.json({ items: await store.list(userId, req.params.profile) }))));
+    res.json(await store.list(userId, req.params.profile)))));
 
   app.get('/api/page-state/:profile/item', respond(async (req, res, userId) => {
-    const value = await store.read(userId, req.params.profile, req.query.key);
-    return value === null ? res.status(404).json({ error: 'Item not found' }) : res.json({ key: req.query.key, value });
+    const item = await store.read(userId, req.params.profile, req.query.key);
+    return item ? res.json({ key: req.query.key, ...item }) : res.status(404).json({ error: 'Item not found' });
   }));
 
   app.post('/api/page-state/:profile', respond(async (req, res, userId) => {
-    const status = await store.write(userId, req.params.profile, req.body?.key, req.body?.value);
+    const { key, value, missed, order, origin } = req.body ?? {};
+    const { status, order: current } = await store.write(userId, req.params.profile, { key, value, missed, order },
+      { origin, local: isDirectLocalRequest(req) });
+    if (status === 'stale') return res.status(412).json({ code: status, order: current });
     const refusal = REFUSALS[status];
     return refusal ? res.status(refusal[0]).json({ code: status, error: refusal[1] }) : res.status(204).end();
   }));

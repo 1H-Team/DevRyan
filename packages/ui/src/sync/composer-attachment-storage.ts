@@ -179,16 +179,19 @@ export const deserializeComposerAttachments = (value: unknown): AttachedFile[] =
   return attachments
 }
 
-const changeListeners = new Set<(storageKey: string) => void>()
+type ChangeListener = (storageKey: string, removed: boolean) => void
+const changeListeners = new Set<ChangeListener>()
 
-/** Called after each stored change to a composer's attachments. */
-export const subscribeComposerAttachmentChanges = (listener: (storageKey: string) => void): (() => void) => {
+/** Called after each stored change to a composer's attachments, which it cannot fail. */
+export const subscribeComposerAttachmentChanges = (listener: ChangeListener): (() => void) => {
   changeListeners.add(listener)
   return () => { changeListeners.delete(listener) }
 }
 
-const changed = (storageKey: string): void => {
-  for (const listener of changeListeners) listener(storageKey)
+const changed = (storageKey: string, removed: boolean): void => {
+  for (const listener of changeListeners) {
+    try { listener(storageKey, removed) } catch { /* The change is stored and stays so. */ }
+  }
 }
 
 /** The current principal's storage keys that hold attachments. */
@@ -210,10 +213,10 @@ export const writeComposerAttachmentsAtKey = async (
   } else {
     await persistence().write(storageKey, serializeComposerAttachments(attachments))
   }
-  changed(storageKey)
+  changed(storageKey, attachments.length === 0)
 }
 
 export const removeComposerAttachmentsAtKey = async (storageKey: string): Promise<void> => {
   await persistence().remove(storageKey)
-  changed(storageKey)
+  changed(storageKey, true)
 }

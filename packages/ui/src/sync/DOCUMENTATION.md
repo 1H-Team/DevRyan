@@ -1204,8 +1204,9 @@ three distinct failure reasons so a mixed failure does not hide every cause.
 
 - **One way.** The page never reads a copied value and nothing waits for the copy. Its only own entry in page storage is `devryan.page-state-profile`, a random id. Nothing here may change a store, the composer, the queue or a send.
 - `getSafeStorage()` and the composer attachment storage report each change by key; `isCopiedKey` says which are copied. A new store whose loss would hurt a person belongs in that list.
-- Changes go out together two seconds after the first. Every start, and every retry after an unreachable server, compares digests of all items, so a missed copy heals itself. A closing page sends what fits in 60 KB; the rest waits for the next start.
-- A failure is retried after 5 s, then with pauses doubling up to 5 minutes. No answer ends the copying for good. An item the server refuses is not offered again until it changes or the page restarts.
+- Changes go out together two seconds after the first. Every start, and every retry after an unreachable server, compares digests of all items, so a missed copy heals itself. A closing page sends what fits in 60 KB, removals included; added attachments wait for the next start.
+- A failure is retried after 5 s, then with pauses doubling up to 5 minutes. No answer ends the copying for good, and an item that fails, or unreadable attachments, hold up nothing else. An item the server refuses is marked there as changed and not copied; it is offered again when it changes or the page restarts.
+- Each write has a number, taken before the value is read, so an older request never replaces a newer one, also between two windows. A removal is always sent, and so is every attachment noted as changed: IndexedDB tells no window what another one did.
 
 The format on the server and the duties of the reader are in `packages/web/server/lib/page-state/DOCUMENTATION.md`.
 

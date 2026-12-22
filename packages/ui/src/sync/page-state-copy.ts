@@ -24,6 +24,8 @@ const UI_STORE = "ui-store"
 const REQUEST_TIMEOUT_MS = 120_000
 // Browsers cap the bodies of requests that outlive the page at 64 KiB together.
 const LEAVING_BYTES = 60_000
+// The number and the origin beside the value.
+const ENVELOPE_BYTES = 400
 
 const COPIED_KEYS = new Set([
   "devryan_chat_drafts",
@@ -45,23 +47,29 @@ export const isCopiedKey = (key: string): boolean =>
 export type PageStateSource = {
   /** The id of this page profile, or null while it cannot be kept. */
   profile(): string | null
-  keys(): Promise<string[]>
+  /** `complete`: false when some storage could not be read. */
+  keys(): Promise<{ keys: string[]; complete: boolean }>
   read(key: string): Promise<string | null>
   /** The value if it can be had without waiting. */
   readNow(key: string): string | null | undefined
 }
 
+type PageStateChange = { key: string; value: string | null } | { key: string; missed: true }
+type PageStateAnswer = { status: "saved" | "refused" | "failed" } | { status: "stale"; order: number }
+
 export type PageStateTransport = {
-  /** Digests of the copied items by key. */
-  list(profile: string): Promise<Map<string, string>>
+  /** All known keys, with the digest of those whose present value is copied, and the highest number used. */
+  list(profile: string): Promise<{ digests: Map<string, string | undefined>; order: number }>
   /** `refused`: this value will not be taken. `failed`: this item failed, others may not. Throws when nothing can be sent. */
-  write(profile: string, key: string, value: string | null, options?: { leaving: boolean }): Promise<"saved" | "refused" | "failed">
+  write(profile: string, change: PageStateChange, order: number, options?: { leaving: boolean }): Promise<PageStateAnswer>
 }
 
 const isRecord = (value: unknown): value is Record<string, unknown> =>
   Boolean(value) && typeof value === "object" && !Array.isArray(value)
 
 const hex = (bytes: Uint8Array): string => Array.from(bytes, (byte) => byte.toString(16).padStart(2, "0")).join("")
+
+class PageStateUnreachableError extends Error {}
 
 /** Undefined on a page without Web Crypto (plain HTTP to another host): then every value counts as changed. */
 const digestOf = async (value: string): Promise<string | undefined> =>
@@ -76,59 +84,110 @@ export const createPageStateCopy = ({ source, transport, isCurrent, pauseMs = 2_
   maximumRetryMs?: number
 }) => {
   const pending = new Set<string>()
+  // Pending because this page changed them, not because of a comparison.
+  const marked = new Set<string>()
+  const failed = new Set<string>()
+  // Attachments whose last change here was a removal.
+  const removed = new Set<string>()
   let copied = new Map<string, string | undefined>()
   let profile: string | null = null
   let compare = true
+  let unreachable = false
   let sending: string | null = null
   let failures = 0
+  let lastOrder = 0
   let timer: ReturnType<typeof setTimeout> | undefined
+  let retryTimer: ReturnType<typeof setTimeout> | undefined
   let running: Promise<void> | null = null
   let stopped = false
 
-  const schedule = (delay: number): void => {
-    if (!stopped && timer === undefined) timer = setTimeout(() => { timer = undefined; void flush() }, delay)
+  const schedule = (): void => {
+    if (!stopped && !unreachable && timer === undefined) timer = setTimeout(() => { void flush() }, pauseMs)
+  }
+  const retry = (again: { compare: boolean }): void => {
+    failures += 1
+    if (stopped) return
+    clearTimeout(retryTimer)
+    retryTimer = setTimeout(() => {
+      retryTimer = undefined
+      if (again.compare) compare = true
+      void flush()
+    }, Math.min(retryMs * 2 ** (failures - 1), maximumRetryMs))
   }
 
-  const copyItem = async (id: string, key: string): Promise<boolean> => {
-    const value = await source.read(key)
-    const digest = value === null ? undefined : await digestOf(value)
-    if (value === null ? !copied.has(key) : digest !== undefined && copied.get(key) === digest) return true
-    const outcome = await transport.write(id, key, value)
-    if (outcome === "failed") return false
-    // A refused value is not offered again until it changes or the page starts anew.
-    if (value === null) copied.delete(key)
-    else copied.set(key, digest)
-    return true
+  /** While a retry waits, failed items wait with it and hold up no other. */
+  const retryDue = (): boolean => retryTimer === undefined
+
+  /** The clock keeps windows of one profile in step; the last number seen keeps the order when it was set back. */
+  const nextOrder = (): number => {
+    lastOrder = Math.max(Date.now(), lastOrder + 1)
+    return lastOrder
   }
 
-  const copyPending = async (): Promise<boolean> => {
+  /** False when it has to be tried again. */
+  const copyItem = async (id: string, key: string, changedHere: boolean): Promise<boolean> => {
+    for (let attempt = 0; attempt < 3; attempt += 1) {
+      // Before reading: a window that reads later has the later number.
+      const order = nextOrder()
+      const value = await source.read(key)
+      const digest = value === null ? undefined : await digestOf(value)
+      // Another window may have replaced a copied attachment without this one hearing of it.
+      const mayDiffer = changedHere && key.startsWith(ATTACHMENTS)
+      if (digest !== undefined && !mayDiffer && copied.get(key) === digest) return true
+      let answer = await transport.write(id, { key, value }, order)
+      if (answer.status === "refused" && value !== null) {
+        // The value from before must not pass for the present one. This one is offered again when it changes or the page restarts.
+        answer = await transport.write(id, { key, missed: true }, nextOrder())
+      }
+      if (answer.status === "failed") return false
+      if (answer.status !== "stale") {
+        copied.set(key, digest)
+        return true
+      }
+      lastOrder = Math.max(lastOrder, answer.order)
+    }
+    return false
+  }
+
+  const copyPending = async (): Promise<void> => {
     const id = source.profile()
-    if (!id) return false
+    if (!id) throw new Error("The page profile has no id")
+    let complete = true
     if (id !== profile || compare) {
       compare = true
-      const [listed, keys] = [await transport.list(id), await source.keys()]
+      const listed = await transport.list(id)
+      const present = await source.keys()
       profile = id
-      copied = new Map(listed)
-      for (const key of [...keys, ...listed.keys()]) pending.add(key)
+      copied = listed.digests
+      lastOrder = Math.max(lastOrder, listed.order)
+      for (const key of [...present.keys, ...copied.keys()]) pending.add(key)
       compare = false
+      complete = present.complete
     }
-    const failed: string[] = []
+    if (retryDue()) for (const key of failed) pending.add(key)
     for (const key of [...pending]) {
-      if (!isCurrent()) return true
+      if (!isCurrent()) return
       pending.delete(key)
+      const changedHere = marked.delete(key)
+      failed.delete(key)
       sending = key
+      let done = false
       try {
-        if (!await copyItem(id, key)) failed.push(key)
-      } catch (error) {
-        pending.add(key)
-        for (const other of failed) pending.add(other)
-        throw error
+        done = await copyItem(id, key, changedHere).catch((error: unknown) => {
+          if (error instanceof PageStateUnreachableError) throw error
+          return false
+        })
       } finally {
+        if (!done) {
+          failed.add(key)
+          if (changedHere) marked.add(key)
+        }
         sending = null
       }
     }
-    for (const key of failed) pending.add(key)
-    return failed.length === 0
+    unreachable = false
+    if (failed.size === 0 && complete) failures = 0
+    else if (retryDue()) retry({ compare: !complete })
   }
 
   /** Copies what changed now. Never rejects: a failure is tried again later, with growing pauses. */
@@ -140,12 +199,11 @@ export const createPageStateCopy = ({ source, transport, isCurrent, pauseMs = 2_
     running = copyPending().catch(() => {
       // The server may have been replaced meanwhile, so everything is compared again.
       compare = true
-      return false
-    }).then((complete) => {
+      unreachable = true
+      retry({ compare: true })
+    }).then(() => {
       running = null
-      failures = complete ? 0 : failures + 1
-      if (!complete) schedule(Math.min(retryMs * 2 ** (failures - 1), maximumRetryMs))
-      else if (pending.size > 0) schedule(pauseMs)
+      if (pending.size > 0) schedule()
     })
     return running
   }
@@ -153,9 +211,12 @@ export const createPageStateCopy = ({ source, transport, isCurrent, pauseMs = 2_
   return {
     flush,
     /** Notes a change; it is copied after the pause together with others. */
-    mark: (key: string): void => {
+    mark: (key: string, isRemoval = false): void => {
       pending.add(key)
-      if (!running) schedule(pauseMs)
+      marked.add(key)
+      if (isRemoval) removed.add(key)
+      else removed.delete(key)
+      if (!running) schedule()
     },
     /** The page is closing: small changes go out in requests that outlive it. The rest waits for the next start. */
     leave: (): void => {
@@ -163,50 +224,59 @@ export const createPageStateCopy = ({ source, transport, isCurrent, pauseMs = 2_
       const id = source.profile()
       if (!id) return
       let bytes = 0
-      for (const key of new Set([...pending, ...(sending === null ? [] : [sending])])) {
-        const value = source.readNow(key)
+      for (const key of new Set([...pending, ...failed, ...(sending === null ? [] : [sending])])) {
+        const order = nextOrder()
+        const value = source.readNow(key) ?? (key.startsWith(ATTACHMENTS) && !removed.has(key) ? undefined : null)
         if (value === undefined) continue
-        const size = new TextEncoder().encode(JSON.stringify({ key, value })).length
+        const size = new TextEncoder().encode(JSON.stringify({ key, value })).length + ENVELOPE_BYTES
         if (bytes + size > LEAVING_BYTES) continue
         bytes += size
-        void transport.write(id, key, value, { leaving: true }).catch(() => {})
+        void transport.write(id, { key, value }, order, { leaving: true }).catch(() => {})
       }
     },
     stop: (): void => {
       stopped = true
       clearTimeout(timer)
+      clearTimeout(retryTimer)
     },
   }
 }
 
 export const createPageStateTransport = (principal: string): PageStateTransport => {
-  const send = async (path: string, init: RequestInit = {}): Promise<Response> => fetch(`${PATH}/${path}`, {
+  const send = (path: string, init: RequestInit = {}): Promise<Response> => fetch(`${PATH}/${path}`, {
     cache: "no-store",
     signal: AbortSignal.timeout(REQUEST_TIMEOUT_MS),
     ...init,
     // The server refuses the request if another user has signed in since this page was loaded.
     headers: { Accept: "application/json", "X-DevRyan-State-Owner": encodeURIComponent(principal), ...init.headers },
-  })
+  }).catch(() => { throw new PageStateUnreachableError() })
   return {
     list: async (profile) => {
       const response = await send(profile)
       // An older server may answer with its page.
       const body: unknown = response.ok ? await response.json() : null
-      if (!isRecord(body) || !Array.isArray(body.items)) throw new Error("Page state cannot be copied now")
-      return new Map(body.items.flatMap((item: unknown): Array<[string, string]> =>
-        isRecord(item) && typeof item.key === "string" && typeof item.digest === "string" ? [[item.key, item.digest]] : []))
+      if (!isRecord(body) || !Array.isArray(body.items) || typeof body.order !== "number") throw new PageStateUnreachableError()
+      return {
+        order: body.order,
+        digests: new Map(body.items.flatMap((item: unknown): Array<[string, string | undefined]> => isRecord(item) && typeof item.key === "string"
+          ? [[item.key, typeof item.digest === "string" && item.missedSince === undefined ? item.digest : undefined]] : [])),
+      }
     },
-    write: async (profile, key, value, { leaving } = { leaving: false }) => {
+    write: async (profile, change, order, { leaving } = { leaving: false }) => {
       const response = await send(profile, {
         method: "POST",
         headers: { "Content-Type": "application/json", "X-DevRyan-CSRF": "1" },
-        body: JSON.stringify({ key, value }),
+        body: JSON.stringify({ ...change, order, origin: window.location.origin }),
         keepalive: leaving,
       })
-      if (response.status === 204) return "saved"
-      if (response.status === 400 || response.status === 413) return "refused"
-      if (response.status >= 500) return "failed"
-      throw new Error("Page state cannot be copied now")
+      if (response.status === 204) return { status: "saved" }
+      if (response.status === 400 || response.status === 413) return { status: "refused" }
+      if (response.status === 412) {
+        const body: unknown = await response.json().catch(() => null)
+        return isRecord(body) && typeof body.order === "number" ? { status: "stale", order: body.order } : { status: "failed" }
+      }
+      if (response.status >= 500) return { status: "failed" }
+      throw new PageStateUnreachableError()
     },
   }
 }
@@ -216,7 +286,7 @@ const shortcutsOf = (stored: string): string | null => {
   try {
     const parsed: unknown = JSON.parse(stored)
     const overrides = isRecord(parsed) && isRecord(parsed.state) ? parsed.state.shortcutOverrides : undefined
-    return isRecord(parsed) && isRecord(overrides) && Object.keys(overrides).length > 0
+    return isRecord(parsed) && isRecord(overrides)
       ? JSON.stringify({ state: { shortcutOverrides: overrides }, version: parsed.version }) : null
   } catch {
     return null
@@ -261,8 +331,9 @@ export const createPageStateSource = (): PageStateSource => {
         if (key?.startsWith(prefix) && isCopiedKey(key.slice(prefix.length))) keys.add(key.slice(prefix.length))
       }
       const attachmentPrefix = getPersistedComposerAttachmentKey("")
-      for (const key of await listComposerAttachmentKeys()) keys.add(ATTACHMENTS + key.slice(attachmentPrefix.length))
-      return [...keys]
+      const attachments = await listComposerAttachmentKeys().catch(() => null)
+      for (const key of attachments ?? []) keys.add(ATTACHMENTS + key.slice(attachmentPrefix.length))
+      return { keys: [...keys], complete: attachments !== null }
     },
     read: async (key) => {
       const now = readNow(key)
@@ -289,8 +360,8 @@ export const startPageStateCopy = (): void => {
   const attachmentPrefix = getPersistedComposerAttachmentKey("")
   const mark = (key: string): void => { if (isCopiedKey(key)) copy.mark(key) }
   subscribeSafeStorageChanges(mark)
-  subscribeComposerAttachmentChanges((key) => {
-    if (key.startsWith(attachmentPrefix)) copy.mark(ATTACHMENTS + key.slice(attachmentPrefix.length))
+  subscribeComposerAttachmentChanges((key, removed) => {
+    if (key.startsWith(attachmentPrefix)) copy.mark(ATTACHMENTS + key.slice(attachmentPrefix.length), removed)
   })
   // Another window of this profile changed the storage both share.
   window.addEventListener("storage", (event) => {

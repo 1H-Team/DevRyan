@@ -154,7 +154,7 @@ const createSafeStorage = (): Storage => {
 
 const changeListeners = new Set<(key: string) => void>();
 
-/** Called after each write or removal by this page in the current principal's local storage. */
+/** Called after each write or removal by this page in the current principal's local storage, which it cannot fail. */
 export const subscribeSafeStorageChanges = (listener: (key: string) => void): (() => void) => {
     changeListeners.add(listener);
     return () => { changeListeners.delete(listener); };
@@ -215,7 +215,9 @@ export const setStoragePrincipal = (principalId: string): boolean => {
 export const getSafeStorage = (): Storage => {
     if (!safeStorageInstance) {
         safeStorageInstance = createNamespacedStorage(createSafeStorage(), (key) => {
-            for (const listener of changeListeners) listener(key);
+            for (const listener of changeListeners) {
+                try { listener(key); } catch { /* The write is done and stays so. */ }
+            }
         });
     }
     return safeStorageInstance;
