@@ -186,7 +186,17 @@ fn edge_command(dir: &Path, options: &[&str], backend: &[String]) -> Command {
     let mut command = Command::new("/bin/sh");
     command
         .args(["-c", "exec \"$0\" \"$@\" 3<&0 </dev/null", env!("CARGO_BIN_EXE_devryan-edge")])
-        .args(["serve", "--listen", "127.0.0.1:0", "--spawn", "--secrets-fd", "3", "--stop-grace-ms", "5000", "--upstream-dir"])
+        .args([
+            "serve",
+            "--listen",
+            "127.0.0.1:0",
+            "--spawn",
+            "--secrets-fd",
+            "3",
+            "--stop-grace-ms",
+            "5000",
+            "--upstream-dir",
+        ])
         .arg(dir)
         .args(options)
         .arg("--")
@@ -199,7 +209,10 @@ fn edge_command(dir: &Path, options: &[&str], backend: &[String]) -> Command {
 
 fn scripted(args: &[&str]) -> Vec<String> {
     let me = std::env::current_exe().unwrap().to_string_lossy().into_owned();
-    [me, "--child-server".into()].into_iter().chain(args.iter().map(|arg| (*arg).to_owned())).collect()
+    [me, "--child-server".into()]
+        .into_iter()
+        .chain(args.iter().map(|arg| (*arg).to_owned()))
+        .collect()
 }
 
 impl App {
@@ -212,7 +225,10 @@ impl App {
         let mut command = edge_command(&home.dir, &["--shell"], backend);
         if let Some(user) = user {
             for (name, _) in std::env::vars_os() {
-                if ["DEVRYAN_", "OPENCHAMBER_", "OPENCODE_", "XDG_"].iter().any(|own| name.to_string_lossy().starts_with(own)) {
+                if ["DEVRYAN_", "OPENCHAMBER_", "OPENCODE_", "XDG_"]
+                    .iter()
+                    .any(|own| name.to_string_lossy().starts_with(own))
+                {
                     command.env_remove(name);
                 }
             }
@@ -270,7 +286,9 @@ fn get_with(address: &str, path: &str, headers: &str) -> Result<String, String> 
     write!(stream, "GET {path} HTTP/1.1\r\nHost: {address}\r\n{headers}Connection: close\r\n\r\n").map_err(text)?;
     let mut out = String::new();
     stream.read_to_string(&mut out).map_err(text)?;
-    out.split_once("\r\n\r\n").map(|(_, body)| body.to_owned()).ok_or_else(|| format!("no answer: {out:?}"))
+    out.split_once("\r\n\r\n")
+        .map(|(_, body)| body.to_owned())
+        .ok_or_else(|| format!("no answer: {out:?}"))
 }
 
 fn signal(name: &str, pid: i64) {
@@ -436,7 +454,9 @@ fn an_app_whose_edge_dies_hears_it_and_starts_again() -> Result<(), String> {
     let mut again = App::launch(&scripted(&[]))?;
     let second = again.ready()?;
     get(second["listen"].as_str().unwrap(), "/")?;
-    wait_until("the end of the first server and its watchdog", WAIT, || !pids(&ready).iter().any(|pid| alive(*pid)))?;
+    wait_until("the end of the first server and its watchdog", WAIT, || {
+        !pids(&ready).iter().any(|pid| alive(*pid))
+    })?;
     get(second["listen"].as_str().unwrap(), "/")?;
     again.peer.as_mut().unwrap().send(json!({ "id": 1, "method": "server.stop" }));
     again.edge.wait().map_err(text)?;
@@ -525,7 +545,9 @@ impl Desk {
 fn real_server(user: &UserHome) -> Vec<String> {
     let fixture = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../../web/server/lib/edge/app-shell-application.fixture.mjs");
     let fixture = fixture.canonicalize().unwrap();
-    ["node", fixture.to_str().unwrap(), user.0.to_str().unwrap(), "--slow-close"].map(String::from).to_vec()
+    ["node", fixture.to_str().unwrap(), user.0.to_str().unwrap(), "--slow-close"]
+        .map(String::from)
+        .to_vec()
 }
 
 fn the_real_server_starts_answers_restarts_and_quits_without_electron() -> Result<(), String> {

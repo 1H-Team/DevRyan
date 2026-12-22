@@ -274,7 +274,11 @@ impl Relay {
                 }
                 let edge_id = {
                     let mut state = self.lock();
-                    let edge_id = state.server_calls.iter().find(|(_, call)| call.server_id == server_id).map(|(edge_id, _)| *edge_id);
+                    let edge_id = state
+                        .server_calls
+                        .iter()
+                        .find(|(_, call)| call.server_id == server_id)
+                        .map(|(edge_id, _)| *edge_id);
                     if let (true, Some(edge_id)) = (cancel, edge_id) {
                         state.server_calls.remove(&edge_id);
                     }

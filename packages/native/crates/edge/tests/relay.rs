@@ -94,7 +94,10 @@ fn every_row_crosses_in_its_direction() {
         let id = 1 + at as u64;
         server.send(json!({ "id": id, "method": name, "params": { "row": name }, "deadlineMs": 900 }));
         let call = rig.shell.recv();
-        assert_eq!((&call["method"], &call["params"]["row"], &call["deadlineMs"]), (&json!(name), &json!(name), &json!(900)));
+        assert_eq!(
+            (&call["method"], &call["params"]["row"], &call["deadlineMs"]),
+            (&json!(name), &json!(name), &json!(900))
+        );
         rig.shell.send(json!({ "id": call["id"], "result": { "answered": name } }));
         assert_eq!(server.recv(), json!({ "id": id, "result": { "answered": name } }));
     }
@@ -127,7 +130,10 @@ fn every_row_crosses_in_its_direction() {
 fn a_refused_stop_is_no_stop_and_a_granted_one_is() {
     let mut rig = rig(Owners::default());
     let mut server = rig.server();
-    for (id, answer) in [(1, json!({ "id": 1, "error": { "code": "bundle_execution_unsettled", "message": "" } })), (2, json!({ "id": 2, "result": null }))] {
+    for (id, answer) in [
+        (1, json!({ "id": 1, "error": { "code": "bundle_execution_unsettled", "message": "" } })),
+        (2, json!({ "id": 2, "result": null })),
+    ] {
         rig.shell.send(json!({ "id": id, "method": "server.stop" }));
         assert_eq!(server.recv()["id"], id);
         server.send(answer.clone());
