@@ -201,7 +201,7 @@ impl Relay {
 
     fn read_server(&self, mut reader: BufReader<UnixStream>, link: &Link, channel: &Channel) {
         while let Ok(Some(message)) = shell::read_line(&mut reader, MAX_LINE) {
-            if !self.from_server(message, link, channel) {
+            if !self.pass_from_server(message, link, channel) {
                 break;
             }
         }
@@ -223,7 +223,7 @@ impl Relay {
     }
 
     /// One message from the server; false when it is not the protocol's.
-    fn from_server(&self, message: Value, link: &Link, channel: &Channel) -> bool {
+    fn pass_from_server(&self, message: Value, link: &Link, channel: &Channel) -> bool {
         let id = match message.get("id").map(Value::as_u64) {
             Some(None) => return false,
             Some(id) => id,
