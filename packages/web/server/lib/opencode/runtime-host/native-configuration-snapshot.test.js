@@ -1,4 +1,5 @@
 import fs from 'node:fs/promises';
+import { TARGET_OPENCODE_VERSION } from '../version-policy.js';
 import path from 'node:path';
 import os from 'node:os';
 import { createHash } from 'node:crypto';
@@ -67,7 +68,7 @@ async function fixture() {
     skills: [{ name: 'fixture', path: path.join(skillRoot, 'SKILL.md'), source: 'opencode' }], slim: { agents: { builder: { variant: null } } },
     parseMarkdown: file => ({ body: file.endsWith('SKILL.md') ? 'exact skill body\n' : '', frontmatter: {} }) };
   // The loader is constructor-owned, not request data or authority metadata.
-  const resolver = createNativeConfigurationSnapshotResolver({ loadLocation: async () => ({ ...structuredClone({ ...loaded, parseMarkdown: undefined }), parseMarkdown: loaded.parseMarkdown }) });
+  const resolver = createNativeConfigurationSnapshotResolver({ opencodeVersion:TARGET_OPENCODE_VERSION, loadLocation: async () => ({ ...structuredClone({ ...loaded, parseMarkdown: undefined }), parseMarkdown: loaded.parseMarkdown }) });
   return { root, directory, skillRoot, loaded, resolver, input: { binding: { descriptor: { generation: 2,
     launch: { opencodeConfigDirectory: config, global: { home }, reviewedPluginManifestPath, reviewedNativeConfigPath },
     projectMap: [{ targetDirectory: directory }] } }, revision: 1, expectedRegistrationDigest: createHash('sha256').update(manifest).digest('hex') } };
@@ -112,7 +113,7 @@ it('never synthesizes an anthropic stanza for a Claude account and drops the ret
  await fs.writeFile(manifestFile,JSON.stringify(manifest));f.input.expectedRegistrationDigest=createHash('sha256').update(JSON.stringify(manifest)).digest('hex');
  // A Meridian-era caller may still pass the retired seam; it is never consulted.
  const hasConfiguredClaudeProfile=vi.fn(async()=>true);
- const resolver=createNativeConfigurationSnapshotResolver({hasConfiguredClaudeProfile,
+ const resolver=createNativeConfigurationSnapshotResolver({opencodeVersion:TARGET_OPENCODE_VERSION,hasConfiguredClaudeProfile,
   loadLocation:async()=>({...structuredClone({...f.loaded,parseMarkdown:undefined}),parseMarkdown:f.loaded.parseMarkdown})});
  expect((await resolver(f.input)).locations[0].configuration.providers).toBeUndefined();
  f.loaded.legacy.provider={anthropic:{options:{apiKey:'dummy',baseURL:'http://127.0.0.1:3456'}}};
@@ -162,7 +163,7 @@ it('materializes host no-tools helpers and disables native titles after Slim ove
  f.loaded.slim={mergedConfig:{}};
  await fs.writeFile(f.input.binding.descriptor.launch.reviewedPluginManifestPath,JSON.stringify(manifest));
  f.input.expectedRegistrationDigest=createHash('sha256').update(JSON.stringify(manifest)).digest('hex');
- const resolver=createNativeConfigurationSnapshotResolver({loadLocation:async()=>({...structuredClone({...f.loaded,parseMarkdown:undefined}),parseMarkdown:f.loaded.parseMarkdown}),
+ const resolver=createNativeConfigurationSnapshotResolver({opencodeVersion:TARGET_OPENCODE_VERSION,loadLocation:async()=>({...structuredClone({...f.loaded,parseMarkdown:undefined}),parseMarkdown:f.loaded.parseMarkdown}),
   resolveSlimAgents:()=>({agents:{builder:f.loaded.agents.builder,title:{disabled:false},'devryan-title':{permission:{'*':'allow'}}}})});
  const {configuration,compatibility,requiredCatalogs}= (await resolver(f.input)).locations[0];
  expect(configuration.agents.title).toEqual({disabled:true});
@@ -192,7 +193,7 @@ it('derives separate model requirements from each effective project configuratio
  const policyPath=f.input.binding.descriptor.launch.reviewedNativeConfigPath;
  const policy=JSON.parse(await fs.readFile(policyPath,'utf8'));policy.locations.push({directory:other});await fs.writeFile(policyPath,JSON.stringify(policy));
  f.input.binding.descriptor.projectMap.push({targetDirectory:other});
- const resolver=createNativeConfigurationSnapshotResolver({loadLocation:async({directory})=>({
+ const resolver=createNativeConfigurationSnapshotResolver({opencodeVersion:TARGET_OPENCODE_VERSION,loadLocation:async({directory})=>({
   ...f.loaded,agents:{builder:{model:directory===other?'xai/grok-4.6':'openai/gpt-6.1-sol',variant:directory===other?null:'high'}},commands:{},skills:[],
  })});
  const snapshot=await resolver(f.input);
@@ -289,10 +290,10 @@ it('recovers one near-miss reviewed ID or a supplied name and refuses ambiguous 
 it('retries the entire snapshot when settings change during capture and refuses continuously changing sources',async()=>{
  const f=await fixture(),file=path.join(f.root,'config','settings.json');await fs.writeFile(file,'old');let reads=0;
  const loader=async()=>{reads++;if(reads===1)await fs.writeFile(file,'changed');return {...f.loaded,agents:{builder:{model:'sim/m1',variant:'high',prompt:'revision-'+reads}}};};
- const result=await createNativeConfigurationSnapshotResolver({loadLocation:loader})(f.input);
+ const result=await createNativeConfigurationSnapshotResolver({opencodeVersion:TARGET_OPENCODE_VERSION,loadLocation:loader})(f.input);
  expect(reads).toBe(2);expect(result.locations[0].configuration.agents.builder.system).toBe('revision-2');expect(result.sourceStamp).toMatch(/^[a-f0-9]{64}$/);
  let changes=0;const unstable=async()=>{await fs.writeFile(file,'changing-'+ ++changes);return f.loaded;};
- await expect(createNativeConfigurationSnapshotResolver({loadLocation:unstable})(f.input)).rejects.toMatchObject({code:'native_configuration_sources_changed'});
+ await expect(createNativeConfigurationSnapshotResolver({opencodeVersion:TARGET_OPENCODE_VERSION,loadLocation:unstable})(f.input)).rejects.toMatchObject({code:'native_configuration_sources_changed'});
  expect(changes).toBe(3);
 });
 
@@ -342,7 +343,7 @@ it('captures original Slim prompt inputs before the shared snapshot digest and r
  await fs.writeFile(path.join(f.directory,'.opencode','prompts','saved','builder.md'),'EXACT PROJECT PROMPT\n');
  await fs.writeFile(path.join(launch.opencodeConfigDirectory,'prompts','builder.md'),'USER PROMPT\n');await fs.writeFile(path.join(launch.opencodeConfigDirectory,'prompts','builder_append.md'),'EXACT USER APPEND\n');
  await expect(f.resolver(f.input)).rejects.toMatchObject({code:'native_slim_configuration_owner_required'});
- let captured;const resolver=createNativeConfigurationSnapshotResolver({loadLocation:async()=>({...structuredClone({...f.loaded,parseMarkdown:undefined}),parseMarkdown:f.loaded.parseMarkdown}),resolveSlimAgents:input=>{
+ let captured;const resolver=createNativeConfigurationSnapshotResolver({opencodeVersion:TARGET_OPENCODE_VERSION,loadLocation:async()=>({...structuredClone({...f.loaded,parseMarkdown:undefined}),parseMarkdown:f.loaded.parseMarkdown}),resolveSlimAgents:input=>{
   captured=input;return {agents:{...input.hostConfiguration.agent,builtin:{model:'openai/model',prompt:'ORIGINAL BUILTIN PROMPT\n'}},defaultAgent:'builder',backgroundJobs:{strategy:'checkpoint-compatible',maxRetainedSnapshots:2,readContextMaxFiles:3}};
  }});
  const first=await resolver(f.input);expect(first.locations[0].activePlugins).toEqual([]);expect(first.locations[0].activeRegistrationIDs).toEqual(['devryan.slim']);
@@ -368,7 +369,7 @@ it('uses exact per-location active registrations and ignores retired Ponytail re
  const previous=process.env.PONYTAIL_DEFAULT_MODE;process.env.PONYTAIL_DEFAULT_MODE='ultra';
  try{
   const loadLocation=async()=>({...structuredClone({...f.loaded,parseMarkdown:undefined}),parseMarkdown:f.loaded.parseMarkdown});
-  const result=await createNativeConfigurationSnapshotResolver({loadLocation})(f.input),location=result.locations[0];
+  const result=await createNativeConfigurationSnapshotResolver({opencodeVersion:TARGET_OPENCODE_VERSION,loadLocation})(f.input),location=result.locations[0];
   expect(location.activePlugins).toEqual(['./plugins/devryan-document-reader.mjs']);
   expect(location.activeRegistrationIDs).toEqual(['devryan.document-reader']);expect(location.requiredCatalogs.plugins).toEqual(['devryan.document-reader']);
   // A saved command keeps its own definition; no reviewed declaration overwrites it.
@@ -386,7 +387,7 @@ it('uses only constructor-owned canonical registered locations and seals their f
  const {createNativeProjectLocations}=await import('./native-project-locations.js');
  const derive=createNativeProjectLocations({baseLocations:[{directory:f.directory}],launch:{...f.input.binding.descriptor.launch,
   webDataDirectory:path.join(f.root,'private-data'),webConfigDirectory:path.join(f.root,'private-config'),global:{...f.input.binding.descriptor.launch.global,tmp:path.join(f.root,'private-tmp')}},getRegisteredProjects:async()=>[{path:second}]});
- const resolver=createNativeConfigurationSnapshotResolver({getRuntimeLocations:derive,loadLocation:async()=>({...structuredClone({...f.loaded,parseMarkdown:undefined}),parseMarkdown:f.loaded.parseMarkdown})});
+ const resolver=createNativeConfigurationSnapshotResolver({opencodeVersion:TARGET_OPENCODE_VERSION,getRuntimeLocations:derive,loadLocation:async()=>({...structuredClone({...f.loaded,parseMarkdown:undefined}),parseMarkdown:f.loaded.parseMarkdown})});
  const snapshot=await resolver(f.input);expect(snapshot.locations.map(location=>location.directory)).toEqual([f.directory,second]);
  expect(snapshot.locations[1].configuration.agents.builder.model).toEqual(snapshot.locations[0].configuration.agents.builder.model);
  expect((await f.resolver({...f.input,runtimeLocations:[{directory:second}]})).locations.map(location=>location.directory)).toEqual([f.directory]);

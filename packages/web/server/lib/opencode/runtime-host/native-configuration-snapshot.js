@@ -95,8 +95,9 @@ async function loadCurrentLocation({ directory, launch }) {
     slim: slimModule.resolveSlimConfig(directory, options), parseMarkdown: shared.parseMdFile };
 }
 
-/** Constructor-only loader seam permits deterministic fixtures; production uses the existing settings owners. */
-export function createNativeConfigurationSnapshotResolver({ loadLocation = loadCurrentLocation, resolveSlimAgents, getRuntimeLocations } = {}) {
+/** Constructor-only loader seam permits deterministic fixtures; production uses the existing settings owners.
+ * `opencodeVersion` comes from the verified manifest of the selected runtime, never from the host pin. */
+export function createNativeConfigurationSnapshotResolver({ loadLocation = loadCurrentLocation, resolveSlimAgents, getRuntimeLocations, opencodeVersion } = {}) {
   return async function resolveNativeConfigurationSnapshot({ binding, revision, expectedRegistrationDigest }) {
     const descriptor = binding?.descriptor, launch = descriptor?.launch;
     if (descriptor?.generation !== 2 || !Number.isSafeInteger(revision) || revision < 1 || !/^[a-f0-9]{64}$/.test(expectedRegistrationDigest)) throw fail('native_snapshot_identity_invalid');
@@ -168,7 +169,7 @@ export function createNativeConfigurationSnapshotResolver({ loadLocation = loadC
       const aliases = reviewedSkillAliases(skills);
       const mcp = loaded.legacy.mcp ?? {};
       const requiredMCPs = Object.entries(mcp).filter(([, value]) => value?.enabled !== false).map(([id]) => id);
-      const configuration = translateNativeSkillPermissions(translateNativeConfiguration({...loaded,agents:textSettings.agents,commands:textSettings.commands}),directory,skills);
+      const configuration = translateNativeSkillPermissions(translateNativeConfiguration({...loaded,opencodeVersion,agents:textSettings.agents,commands:textSettings.commands}),directory,skills);
       const compatibility = { legacy: loaded.legacy, agents: activeSlim?textSettings.agents:{...loaded.agents,...buildRuntimeHelperAgents()}, commands: loaded.commands, slim: loaded.slim, mcp };
       locations.push({ directory, configuration, skills, aliases,
         instructions:textSettings.instructions,textReferences:textSettings.textReferences,
@@ -197,4 +198,3 @@ export function createNativeConfigurationSnapshotResolver({ loadLocation = loadC
     throw fail('native_configuration_sources_changed');
   };
 }
-export const resolveNativeConfigurationSnapshot = createNativeConfigurationSnapshotResolver();

@@ -1,4 +1,5 @@
 import fs from 'node:fs/promises';
+import { TARGET_OPENCODE_VERSION } from '../../packages/web/server/lib/opencode/version-policy.js';
 import path from 'node:path';
 import {AsyncLocalStorage} from 'node:async_hooks';
 import {createCursorSdkRuntime} from '../../packages/cursor-sdk-runtime/index.js';
@@ -68,7 +69,7 @@ export async function createCompiledCursorFixture({root,artifactRoot,provider,ob
  descriptors.set('candidate',descriptor);
  await store.select({bundleID:'candidate',expectedRevision:0});
  const binding=readRuntimeBundleBinding({DEVRYAN_RUNTIME_BUNDLE_ROOT:controlRoot}),bundle=await loadNativeRuntimeBundle({binding,launcher:artifacts.launcher});
- const resolve=createNativeConfigurationSnapshotResolver({loadLocation:async()=>({legacy:{model:'cursor-acp/composer-2.5',providers:configuration.providers,plugin:[]},
+ const resolve=createNativeConfigurationSnapshotResolver({opencodeVersion:TARGET_OPENCODE_VERSION,loadLocation:async()=>({legacy:{model:'cursor-acp/composer-2.5',providers:configuration.providers,plugin:[]},
   agents:{orchestrator:{mode:'primary',model:'cursor-acp/composer-2.5'},title:{disabled:true}},commands:{},skills:[],slim:{mergedConfig:{}},parseMarkdown:()=>{throw Error('Unexpected skill');}})});
  const awaitBytes=await fs.readFile(descriptor.launch.reviewedPluginManifestPath);
  bundle.resolveConfiguration=revision=>resolve({binding,revision,expectedRegistrationDigest:fixtureSha256(awaitBytes)});

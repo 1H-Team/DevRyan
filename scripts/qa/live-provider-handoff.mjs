@@ -1,5 +1,6 @@
 // Persistent attended sign-in and explicitly qualified exercise. No account copying.
 import fs from 'node:fs/promises';
+import { TARGET_OPENCODE_VERSION } from '../../packages/web/server/lib/opencode/version-policy.js';
 import path from 'node:path';
 import { fork, execFile } from 'node:child_process';
 import { promisify } from 'node:util';
@@ -219,7 +220,7 @@ export async function prepareProviderHandoff({ artifactRoot, root }) {
   const artifact = JSON.parse(artifactBytes);
   const files = {
     'opencode/opencode.json': legacy, 'opencode/.devryan/config.json': { agentOverrides: agents }, 'web/settings.json': settings,
-    'reviewed-native.json': { schema: 1, configuration: translateNativeConfiguration({ legacy, agents }), locations: [],
+    'reviewed-native.json': { schema: 1, configuration: translateNativeConfiguration({ opencodeVersion:TARGET_OPENCODE_VERSION, legacy, agents }), locations: [],
       catalogRequirements: { agents: ['orchestrator'], tools: ['read'], plugins: [], models: [] } },
     'reviewed-plugins.json': { schema: 1, plugins: defaultNativeRegistrations(artifact.inputs.reviewedPlugins) },
   };

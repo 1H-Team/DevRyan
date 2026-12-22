@@ -1,4 +1,5 @@
 import assert from 'node:assert/strict';
+import { TARGET_OPENCODE_VERSION } from '../../packages/web/server/lib/opencode/version-policy.js';
 import { test } from 'node:test';
 import fs from 'node:fs/promises';
 import os from 'node:os';
@@ -51,7 +52,7 @@ test('native input verifier accepts generated temp source only with its run scop
 test('saved snapshot reports original role effort and ordered Council routes, only prompt digests', () => {
   const directory = '/owned/project', digest = 'a'.repeat(64);
   const snapshot = { digest, sourceStamp: 'b'.repeat(64), locations: [{ directory,
-    configuration: translateNativeConfiguration({ legacy: {}, agents: {
+    configuration: translateNativeConfiguration({ opencodeVersion:TARGET_OPENCODE_VERSION, legacy: {}, agents: {
       orchestrator: { model: 'saved/root', variant: 'medium', prompt: 'private original prompt' },
       oracle: { model: 'anthropic/oracle', variant: 'high', prompt: 'private oracle prompt' },
       builder: { model: 'saved/builder', variant: null, prompt: 'private builder prompt' },
@@ -262,7 +263,7 @@ test('native controller log archival accepts only its constructor-owned temp evi
 
 test('native saved fallback projection retains ordered original models and efforts with separate execution defaults', () => {
   const directory = '/owned/project';
-  const location = { directory, activeRegistrationIDs: ['devryan.slim'], configuration: translateNativeConfiguration({ legacy: {},
+  const location = { directory, activeRegistrationIDs: ['devryan.slim'], configuration: translateNativeConfiguration({ opencodeVersion:TARGET_OPENCODE_VERSION, legacy: {},
     agents: { orchestrator: { model: 'openai/root', variant: 'high', prompt: 'unchanged' } } }),
     compatibility: { agents: {}, slim: { nativeRuntime: {
       runtimeChains: { orchestrator: ['openai/root', 'xai/backup', 'anthropic/final'], 'councillor-oracle': ['xai/seat', 'openai/seat-backup'] },

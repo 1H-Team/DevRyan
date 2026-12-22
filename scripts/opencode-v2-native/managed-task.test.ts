@@ -1,4 +1,5 @@
 import { expect, test } from 'bun:test';
+import { TARGET_OPENCODE_VERSION } from '../../packages/web/server/lib/opencode/version-policy.js';
 import { Location } from '@opencode/core/location';
 import { Effect, Schema } from 'effect';
 import { Session } from '@opencode/schema/session';
@@ -51,7 +52,7 @@ test('objective checks and bounded interface references retain only model-declar
 });
 
 test('pinned native permission evaluation preserves boolean tool restrictions and explicit precedence',()=>{
- const configuration=translateNativeConfiguration({legacy:{tools:{bash:false,write:false,task:false},permission:{bash:{'git *':'allow'}}},
+ const configuration=translateNativeConfiguration({opencodeVersion:TARGET_OPENCODE_VERSION,legacy:{tools:{bash:false,write:false,task:false},permission:{bash:{'git *':'allow'}}},
   agents:{reader:{tools:{bash:false,edit:false},permission:{bash:{'git status':'allow'}}}}});
  const rules=Schema.decodeUnknownSync(Schema.Array(Schema.Struct({action:Schema.String,resource:Schema.String,effect:Schema.Literals(['allow','deny','ask'])})))(configuration.permissions);
  expect(evaluate('shell','rm file',rules).effect).toBe('deny');

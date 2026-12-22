@@ -1,4 +1,5 @@
 import {expect,test} from 'bun:test';
+import { TARGET_OPENCODE_VERSION } from '../../packages/web/server/lib/opencode/version-policy.js';
 import fs from 'node:fs/promises';
 import path from 'node:path';
 import {Database} from 'bun:sqlite';
@@ -49,7 +50,7 @@ import {startNativeController} from ${JSON.stringify(path.join(host,'controller-
 import {translateNativeConfiguration} from ${JSON.stringify(path.join(host,'native-configuration-data.js'))};
 const legacy={model:'cursor-acp/composer-2.5',providers:{},plugin:[],formatter:false};
 const agents={orchestrator:{mode:'primary',model:'cursor-acp/composer-2.5'},title:{disabled:true}};
-const configuration=translateNativeConfiguration({legacy,agents});
+const configuration=translateNativeConfiguration({opencodeVersion:'${TARGET_OPENCODE_VERSION}',legacy,agents});
 const requirements={agents:['orchestrator'],tools:['read','write'],plugins:[],models:[]};
 const snapshot={schema:1,revision:1,digest:'a'.repeat(64),registrationManifestDigest:'b'.repeat(64),locations:directories.map(directory=>({directory,configuration,skills:[],aliases:[],instructions:[],textReferences:[],requiredCatalogs:requirements,compatibility:{legacy,agents,commands:{},mcp:{},slim:{mergedConfig:{}}}}))};
 const token='a'.repeat(43);let runtime;

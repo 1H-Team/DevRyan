@@ -65,7 +65,7 @@ export function runtimeUiConfiguration(baseURL, { modelContext = 32768 } = {}) {
 
 export function runtimeUiNativeConfiguration(legacy, catalogProviders = {}) {
   assert.ok(!Object.hasOwn(catalogProviders, runtimeUiTuple.providerID), 'Catalog fixture must preserve the UI tuple');
-  const native = translateNativeConfiguration({ legacy, agents: legacy.agent });
+  const native = translateNativeConfiguration({ opencodeVersion:TARGET_OPENCODE_VERSION, legacy, agents: legacy.agent });
   const declared = createHttpProviderConfiguration(legacy.provider['devryan-smoke'].options.baseURL);
   native.providers = { ...declared.providers, ...nativeProviderConfigurations(catalogProviders) };
   delete native.providers['devryan-smoke'].models['gpt-5-native-smoke'];

@@ -1,4 +1,5 @@
 import assert from 'node:assert/strict';
+import { TARGET_OPENCODE_VERSION } from '../../packages/web/server/lib/opencode/version-policy.js';
 import fs from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
@@ -32,7 +33,7 @@ test('private UI pins survive the original packaged agent producer and exact nat
     const directory=process.argv[1]+'/project',config=process.argv[1]+'/.config/opencode';
     const agents=Object.fromEntries(listPackagedAgents().map(row=>[row.name,getAgentConfig(row.name,directory,{userConfigPath:config+'/opencode.json',slimConfigDirectory:config}).config]));
     const legacy=JSON.parse(fs.readFileSync(config+'/opencode.json','utf8'));
-    const native=translateNativeConfiguration({legacy,agents});
+    const native=translateNativeConfiguration({opencodeVersion:'${TARGET_OPENCODE_VERSION}',legacy,agents});
     console.log(JSON.stringify({names:Object.keys(agents),councillors:agents.council.councillors,models:nativeCatalogModels(native,{agents})}));
   `, root], { cwd: repository, env: { PATH: process.env.PATH, HOME: root }, encoding: 'utf8' }));
   // Preserve the failing primary-only seed as a meaningful contrast: actual

@@ -54,7 +54,7 @@ export async function runQaNativeFactoryDiagnostic({ artifactRoot, bun = 'bun', 
   const plugins = [...new Set(registrations.filter(row => activePluginIDs.includes(row.id)).map(row => row.legacySpecs[0]))];
   const legacy = { model, default_agent: 'builder', agent: agents, plugin: plugins, ...(providers ? { provider: providers } : {}) };
   const bytes = { 'opencode/opencode.json': JSON.stringify(legacy), 'opencode/.devryan/config.json': JSON.stringify({ agentOverrides: agents }), 'web/settings.json': '{}',
-    'reviewed-native.json': JSON.stringify({ schema: 1, configuration: translateNativeConfiguration({ legacy, agents }),
+    'reviewed-native.json': JSON.stringify({ schema: 1, configuration: translateNativeConfiguration({ opencodeVersion:TARGET_OPENCODE_VERSION, legacy, agents }),
       locations: [], catalogRequirements: { agents: ['builder'], tools: ['read'], plugins: [], models: [] } }),
     'reviewed-plugins.json': JSON.stringify({ schema: 1, plugins: registrations }) };
   for (const [file, value] of Object.entries(bytes)) {

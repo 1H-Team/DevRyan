@@ -1,4 +1,5 @@
 import fs from 'node:fs/promises';
+import { TARGET_OPENCODE_VERSION } from '../../packages/web/server/lib/opencode/version-policy.js';
 import {constants} from 'node:fs';
 import path from 'node:path';
 import {createHash} from 'node:crypto';
@@ -134,7 +135,7 @@ export async function prepareLiveSetupMirror({inputFile,inputSha256,graphFile,gr
     for(const directory of ['home','opencode','web-config'])await fs.mkdir(path.join(sourceHome,directory),{recursive:true,mode:0o700});
     // Actual configuration owners resolve all copied layers, Markdown agents
     // and overrides. The base supplies only the translator's safe defaults.
-    for(const [relative,value] of Object.entries({'reviewed-native.json':{schema:1,configuration:translateNativeConfiguration({legacy:{},agents:{}}),locations:[],catalogRequirements:{agents:[],models:[],plugins:[],tools:[]}},
+    for(const [relative,value] of Object.entries({'reviewed-native.json':{schema:1,configuration:translateNativeConfiguration({opencodeVersion:TARGET_OPENCODE_VERSION,legacy:{},agents:{}}),locations:[],catalogRequirements:{agents:[],models:[],plugins:[],tools:[]}},
       'reviewed-plugins.json':{schema:1,plugins:defaultNativeRegistrations(artifacts.manifest.inputs.reviewedPlugins)}}))records.push({path:relative,sha256:await write(relative,JSON.stringify(value)+'\n')});
     const preparedInput={sourceHome,artifactRoot,files:records.map(({path,sha256})=>({path,sha256})).sort((a,b)=>a.path.localeCompare(b.path))};
     const inputDigest=await verifyQaNativeInput(preparedInput),preparation={schema:1,status:'prepared-no-credentials-no-runtime',preparedInput,inputDigest,

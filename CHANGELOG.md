@@ -11,6 +11,7 @@ All notable changes to this project will be documented in this file.
 - Continue an answer that was cut at the model's output limit. DevRyan refused the continuation and ended the turn with an error.
 - DevRyan could fail to start after you stopped a session with a prompt still queued, undid a message there and quit. It now starts, keeps the prompt without running it, and lets you discard it.
 - Not in this version: an agent is still not told when a command it runs in the background has ended. That comes with the next release.
+- After updating from 2.0.13 or older, DevRyan could refuse to start when the upgrade was held back, for example by a waiting prompt or an undone message (since 2.0.14).
 - DevRyan could refuse to start after any command run in the background had ended (since 2.0.14), and after an undo over more than one message followed by a new prompt. Records of messages that no longer exist no longer hold back a start or the upgrade.
 - DevRyan could refuse to start, or a session could refuse every new prompt, after commands run in the background had ended. Such a session now works normally, and a session you stopped is not started again by a command that ends later. A waiting "compact" from before a restart can be discarded.
 - DevRyan could refuse to start after it was killed or crashed in the middle of an undo or redo. It now starts and finishes the undo, or takes it back.

@@ -154,7 +154,7 @@ export async function loadNativeRuntimeBundle({ binding, launcher, verify = crea
   const deriveLocations=typeof getRegisteredProjects==='function'?createNativeProjectLocations({baseLocations:reviewed.locations,launch,getRegisteredProjects,listProjectWorktrees}):undefined;
   const refreshLocations=async()=>{if(deriveLocations)locations.splice(0,locations.length,...await deriveLocations());};
   await refreshLocations();
-  const resolveConfiguration=createNativeConfigurationSnapshotResolver({resolveSlimAgents:reviewedConfiguration?.resolveSlimAgents,
+  const resolveConfiguration=createNativeConfigurationSnapshotResolver({opencodeVersion:artifacts.manifest?.opencodeVersion,resolveSlimAgents:reviewedConfiguration?.resolveSlimAgents,
     ...(deriveLocations?{getRuntimeLocations:()=>deriveLocations()}:{} )});
   return { descriptor, artifacts, controlRoot: binding.controlRoot, artifactPurpose: binding.selection.transition === 'rollback' ? 'bundle-rollback' : undefined,
     preparedManifestSha256: binding.selection.preparedManifestSha256, configuration: reviewed.configuration, locations,

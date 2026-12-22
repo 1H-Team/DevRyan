@@ -1,4 +1,5 @@
 import { createRunRoot } from './run-root.mjs';
+import { TARGET_OPENCODE_VERSION } from '../../packages/web/server/lib/opencode/version-policy.js';
 import fs from 'node:fs/promises';
 import path from 'node:path';
 import { pathToFileURL } from 'node:url';
@@ -43,7 +44,7 @@ export async function prepareFocusedProviderInputs({ artifactRoot, outputRoot, p
     const values = { 'opencode/opencode.json': legacy,
       'opencode/devryan-agents.json': { preset: 'qa', presets: { qa: pinnedAgents }, agents: pinnedAgents },
       'opencode/.devryan/config.json': { agentOverrides: agents }, 'web/settings.json': settings,
-      'reviewed-native.json': { schema: 1, configuration: translateNativeConfiguration({ legacy, agents }), locations: [], catalogRequirements: { agents: ['builder'], tools: ['read'], models: [], plugins: [] } },
+      'reviewed-native.json': { schema: 1, configuration: translateNativeConfiguration({ opencodeVersion:TARGET_OPENCODE_VERSION, legacy, agents }), locations: [], catalogRequirements: { agents: ['builder'], tools: ['read'], models: [], plugins: [] } },
       'reviewed-plugins.json': { schema: 1, plugins: defaultNativeRegistrations(artifacts.manifest.inputs.reviewedPlugins) } };
     const files = [];
     for (const [relative, value] of Object.entries(values)) {

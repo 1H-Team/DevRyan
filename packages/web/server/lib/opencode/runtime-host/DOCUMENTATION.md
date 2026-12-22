@@ -1878,9 +1878,14 @@ scoped OpenCode read before retrying (`quota/native-credentials.js`).
 
 ### Background compaction (opt-in)
 
-The translation always writes `compaction.background`: `false` by default, `true`
-with `DEVRYAN_BACKGROUND_COMPACTION=1`. OpenCode 2.6 moved the switch there from
-`experimental.background_compaction` and turned it on by default. OpenCode then prepares a
+For OpenCode 2.6 and later the translation always writes `compaction.background`:
+`false` by default, `true` with `DEVRYAN_BACKGROUND_COMPACTION=1`. OpenCode 2.6
+moved the switch there from `experimental.background_compaction` and turned it on
+by default. For an older runtime it writes only that experimental key, and only when
+opted in: `opencodeVersion`, from the selected runtime's own artifact manifest, decides.
+A controller refuses a key it does not know, so writing for the host pin instead kept every
+retained 2.2.6 runtime from starting (2.0.14, 2.0.15). An unknown version refuses with
+`native_opencode_version_unknown`. OpenCode prepares a
 summary in the background as a session nears its compaction threshold, so the
 automatic compaction does not wait for the summary call. It stays off by default
 for three reasons:

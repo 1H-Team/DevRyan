@@ -1,4 +1,5 @@
 import fs from 'node:fs/promises';
+import { TARGET_OPENCODE_VERSION } from './version-policy.js';
 import os from 'node:os';
 import path from 'node:path';
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
@@ -843,7 +844,7 @@ describe('shadowed sidecar agent overrides', () => {
         reviewedPluginManifestPath:path.join(tempRoot,'reviewed-plugins.json'),reviewedNativeConfigPath:path.join(tempRoot,'reviewed-native.json')};
       await writeJson(launch.reviewedPluginManifestPath,manifest);
       await writeJson(launch.reviewedNativeConfigPath,{schema:1,locations:[{directory:projectDirectory}],catalogRequirements:{}});
-      const resolver=createNativeConfigurationSnapshotResolver({loadLocation:async()=>({legacy:{plugin:[]},agents:{council:read()},commands:{},skills:[],
+      const resolver=createNativeConfigurationSnapshotResolver({opencodeVersion:TARGET_OPENCODE_VERSION,loadLocation:async()=>({legacy:{plugin:[]},agents:{council:read()},commands:{},skills:[],
         slim:{activePreset:'openai',mergedConfig:{agents:{council:{model:'openai/gpt-5.6-sol',variant:'medium'}}}},parseMarkdown:()=>({body:'',frontmatter:{}})}),
         resolveSlimAgents:input=>({agents:input.hostConfiguration.agent})});
       const snapshot=await resolver({binding:{descriptor:{generation:2,launch,projectMap:[{targetDirectory:projectDirectory}]}},revision:1,

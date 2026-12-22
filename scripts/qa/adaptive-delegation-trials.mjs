@@ -8,6 +8,7 @@
 // journal, keychain or running app. The owner signs in to OpenAI by hand in
 // each host's Providers screen; `bun run agent:eval` then targets each origin.
 import assert from 'node:assert/strict';
+import { TARGET_OPENCODE_VERSION } from '../../packages/web/server/lib/opencode/version-policy.js';
 import { execFile } from 'node:child_process';
 import { existsSync } from 'node:fs';
 import fs from 'node:fs/promises';
@@ -447,7 +448,7 @@ export async function runAdaptiveDelegationTrials(options, { ownerHome = os.home
     await fs.mkdir(inputHome, { mode: 0o700 });
     const projected = await projectOwnerSetup(ownerHome, inputHome);
     for (const directory of ['home', 'opencode', 'web-config']) await fs.mkdir(path.join(inputHome, directory), { recursive: true, mode: 0o700 });
-    const reviewed = { 'reviewed-native.json': { schema: 1, configuration: translateNativeConfiguration({ legacy: {}, agents: {} }), locations: [],
+    const reviewed = { 'reviewed-native.json': { schema: 1, configuration: translateNativeConfiguration({ opencodeVersion:TARGET_OPENCODE_VERSION, legacy: {}, agents: {} }), locations: [],
       catalogRequirements: { agents: [], models: [], plugins: [], tools: [] } },
     'reviewed-plugins.json': { schema: 1, plugins: defaultNativeRegistrations(artifacts.manifest.inputs.reviewedPlugins) } };
     const inputFiles = [...projected.files];

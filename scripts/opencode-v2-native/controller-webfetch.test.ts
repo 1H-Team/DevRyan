@@ -1,4 +1,5 @@
 import {test,expect} from 'bun:test';
+import { TARGET_OPENCODE_VERSION } from '../../packages/web/server/lib/opencode/version-policy.js';
 import fs from 'node:fs/promises';
 import path from 'node:path';
 import {pathToFileURL} from 'node:url';
@@ -28,7 +29,7 @@ test('controller webfetch uses actual native selection/hooks/provider with froze
    launch:{controllerBinary:path.join(root,'controller'),writerBinary:path.join(root,'writer'),artifactManifestPath:path.join(root,'artifacts.json'),artifactManifestSha256:'0'.repeat(64),opencodeDatabasePath:path.join(root,'opencode.db'),webDataDirectory:path.join(root,'web-data'),webConfigDirectory:path.join(root,'web-config'),opencodeConfigDirectory:config,global:{home,config,data:path.join(home,'data'),state:path.join(home,'state'),cache:path.join(home,'cache'),bin:path.join(home,'bin'),log:path.join(home,'log'),repos:path.join(home,'repos'),tmp},reviewedPluginManifestPath,reviewedNativeConfigPath},
    projectMap:[{sourceDirectory:directory,targetDirectory:directory,mode:'identity'}],
   };
-  const snapshot=await createNativeConfigurationSnapshotResolver({loadLocation:async()=>({legacy:saved,agents:{build:{model:'owned/m1'}},commands:{},skills:[],slim:{},parseMarkdown:()=>({body:'',frontmatter:{}})})})({binding:{descriptor},revision:1,expectedRegistrationDigest:createHash('sha256').update(manifest).digest('hex')});
+  const snapshot=await createNativeConfigurationSnapshotResolver({opencodeVersion:TARGET_OPENCODE_VERSION,loadLocation:async()=>({legacy:saved,agents:{build:{model:'owned/m1'}},commands:{},skills:[],slim:{},parseMarkdown:()=>({body:'',frontmatter:{}})})})({binding:{descriptor},revision:1,expectedRegistrationDigest:createHash('sha256').update(manifest).digest('hex')});
   expect(snapshot.locations[0].configuration).toMatchObject({agents:{title:{disabled:true}}});
   const source=`
    import assert from 'node:assert/strict';import fs from 'node:fs/promises';import path from 'node:path';

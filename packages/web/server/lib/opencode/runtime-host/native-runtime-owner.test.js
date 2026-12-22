@@ -507,7 +507,7 @@ test('fresh verified artifacts are reused only for the exact selected launch and
  const verifyArtifacts=vi.spyOn(nativeArtifacts,'verifyNativeRuntimeArtifacts').mockRejectedValue(Error('unexpected artifact rescan'));
  try{
   const launch={artifactManifestPath:path.join(root,'native-bundle.json'),artifactManifestSha256:'a'.repeat(64),controllerBinary:path.join(root,'controller'),writerBinary:path.join(root,'writer'),
-   reviewedNativeConfigPath:path.join(root,'reviewed-native.json'),reviewedPluginManifestPath:path.join(root,'reviewed-plugins.json'),global:{tmp:root}};
+   reviewedNativeConfigPath:path.join(root,'reviewed-native.json'),reviewedPluginManifestPath:path.join(root,'reviewed-plugins.json'),opencodeConfigDirectory:(await import('../shared.js')).OPENCODE_CONFIG_DIR,global:{tmp:root,home:root}};
   await fs.writeFile(launch.reviewedNativeConfigPath,JSON.stringify({schema:1,configuration:{},catalogRequirements:{agents:[],plugins:[],tools:[],models:[]},locations:[{directory:root}]}));
   await fs.writeFile(launch.reviewedPluginManifestPath,JSON.stringify({schema:1,plugins:[]}));
   const descriptor={bundleID:'selected',generation:2,launch,projectMap:[{targetDirectory:root}]};
@@ -516,6 +516,13 @@ test('fresh verified artifacts are reused only for the exact selected launch and
   const binding={controlRoot:root,admission:'pending',descriptor,selection:{preparedManifestSha256:'b'.repeat(64)}};
   const loaded=await loadNativeRuntimeBundle({binding,launcher:artifacts.launcher,verified});
   expect(loaded.artifacts).toBe(artifacts);expect(verifyArtifacts).not.toHaveBeenCalled();
+  // The boot configuration is written for the runtime in that manifest, not for the version this app ships.
+  await fs.mkdir(launch.opencodeConfigDirectory,{recursive:true});
+  for(const [opencodeVersion,compaction] of [['2.2.6',undefined],['2.6.1',{background:false}]]){
+   const retained=await loadNativeRuntimeBundle({binding,launcher:artifacts.launcher,verified:{...verified,artifacts:{...artifacts,manifest:{...artifacts.manifest,opencodeVersion}}}});
+   expect((await retained.resolveConfiguration(1)).locations[0].configuration.compaction).toEqual(compaction);
+  }
+  await expect(loaded.resolveConfiguration(1)).rejects.toMatchObject({code:'native_opencode_version_unknown'});
   for(const mutation of [{manifestPath:path.join(root,'other.json')},{manifestSha256:'c'.repeat(64)},{launcher:path.join(root,'other-supervisor')},{controller:path.join(root,'other-controller')},{writer:path.join(root,'other-writer')}]){
    await expect(loadNativeRuntimeBundle({binding,launcher:artifacts.launcher,verified:{...verified,artifacts:{...artifacts,...mutation}}})).rejects.toMatchObject({code:'native_runtime_artifacts_unverified'});
   }

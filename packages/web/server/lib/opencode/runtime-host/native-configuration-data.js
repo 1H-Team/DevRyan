@@ -3,6 +3,7 @@ import {ConfigCompaction} from '@opencode/schema/config/compaction';
 import {Schema} from 'effect';
 import {nativeToolOutputLimits,PLAN_MODE_SYSTEM_INSTRUCTIONS} from '@devryan/orchestration-runtime';
 import {withNativeProviderDeadlines} from './native-provider-deadlines.js';
+import {isNativeOpenCodeVersion} from '../version-policy.js';
 
 export const NATIVE_LOCATION_IDLE_TIMEOUT = '15 minutes';
 export const PRIMARY_PLAN_MODE_LEAD = 'For a turn explicitly requesting Plan mode, apply the following shared planning instructions:';
@@ -192,7 +193,10 @@ function nativeCompaction(input) {
 }
 
 /** Convert data shapes only. Provider transports and plugin authority have separate owners. */
-export function translateNativeConfiguration({ legacy, agents, commands = {}, environment = process.env }) {
+/** `opencodeVersion` is the version of the runtime that reads this configuration, from its own artifact
+ * manifest: a retained runtime refuses a key that only a later one knows, and then does not start. */
+export function translateNativeConfiguration({ legacy, agents, commands = {}, environment = process.env, opencodeVersion }) {
+  if (!isNativeOpenCodeVersion(opencodeVersion)) throw fail('native_opencode_version_unknown');
   if (!record(legacy) || !record(agents) || !record(commands)) throw fail('native_configuration_invalid');
   const configuration = {};
   configuration.tool_output = nativeToolOutputLimits(legacy.tool_output);
@@ -251,10 +255,12 @@ export function translateNativeConfiguration({ legacy, agents, commands = {}, en
   // automatic compaction does not wait for it. Off by default: an unused summary
   // still costs tokens, the precompute request is not journaled as a compaction,
   // and Stop does not cancel one already running. OpenCode 2.6 moved the switch
-  // to `compaction.background` and turned it on by default (2.2.6:
-  // `experimental.background_compaction`, off), so it is always written.
+  // to `compaction.background` and turned it on by default, so there it is always
+  // written; before that it is `experimental.background_compaction`, off.
   // Native todo stays off because DevRyan registers its own `todowrite`/`todoread`.
-  configuration.compaction = { ...configuration.compaction, background: environment?.DEVRYAN_BACKGROUND_COMPACTION === '1' };
-  configuration.experimental = { location_idle_timeout: NATIVE_LOCATION_IDLE_TIMEOUT };
+  const background = environment?.DEVRYAN_BACKGROUND_COMPACTION === '1', compactionSwitch = Number(opencodeVersion.split('.')[1]) >= 6;
+  if (compactionSwitch) configuration.compaction = { ...configuration.compaction, background };
+  configuration.experimental = { location_idle_timeout: NATIVE_LOCATION_IDLE_TIMEOUT,
+    ...(background && !compactionSwitch ? { background_compaction: true } : {}) };
   return { ...configuration, snapshots: false, warming: false, update: 'disable', share: 'disabled', plugins: [] };
 }

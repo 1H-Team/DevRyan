@@ -1,4 +1,5 @@
 import { describe, expect, it } from 'vitest';
+import { TARGET_OPENCODE_VERSION } from '../../lib/opencode/version-policy.js';
 
 import { buildPackagedPromptMeasurement } from '../../lib/opencode/harness-context-budget.js';
 import { listPackagedAgents } from '../../lib/opencode/packaged-agents.js';
@@ -69,7 +70,7 @@ const SHARED_PROMPT_BUDGETS = {
 
 const measureSharedPrompts = () => {
   const prompt = 'Own orchestration.';
-  const system = translateNativeConfiguration({ legacy: {}, agents: { orchestrator: { mode: 'primary', prompt } } }).agents.orchestrator.system;
+  const system = translateNativeConfiguration({ opencodeVersion:TARGET_OPENCODE_VERSION, legacy: {}, agents: { orchestrator: { mode: 'primary', prompt } } }).agents.orchestrator.system;
   expect(system.startsWith(prompt)).toBe(true);
   const implement = MAGIC_PROMPT_DEFINITIONS.find((definition) => definition.id === 'plan.implement.instructions');
   return { planModeSuffix: Buffer.byteLength(system) - Buffer.byteLength(prompt), implementTemplate: Buffer.byteLength(implement.template) };

@@ -1,4 +1,5 @@
 import assert from 'node:assert/strict';
+import { TARGET_OPENCODE_VERSION } from '../../packages/web/server/lib/opencode/version-policy.js';
 import {createHash} from 'node:crypto';
 import {createNativeConfigurationSnapshotResolver} from '../../packages/web/server/lib/opencode/runtime-host/native-configuration-snapshot.js';
 import {parseMdFile} from '../../packages/web/server/lib/opencode/shared.js';
@@ -60,7 +61,7 @@ export function attachReviewedSetup({bundle,binding,registrationBytes,configurat
  // lane invokes the original saved-chain fallback behavior.
  mergedConfig.agents.orchestrator.model=['devryan-smoke/smoke-write','devryan-smoke/gpt-5-native-smoke'];
  mergedConfig.fallback={enabled:true,maxRetries:0,initialRetryDelayMs:0,retryDelayMs:0};
- const resolver=createNativeConfigurationSnapshotResolver({resolveSlimAgents:original.resolveSlimAgents,
+ const resolver=createNativeConfigurationSnapshotResolver({opencodeVersion:TARGET_OPENCODE_VERSION,resolveSlimAgents:original.resolveSlimAgents,
   loadLocation:async({launch})=>({legacy:structuredClone(legacy),agents:structuredClone(agents),commands:structuredClone(commands),skills:skillData?packageSkillsForLaunch(skillData,launch):[],
    slim:{mergedConfig:structuredClone(mergedConfig)},parseMarkdown:parseMdFile})});
  bundle.resolveConfiguration=revision=>resolver({binding,revision,expectedRegistrationDigest:createHash('sha256').update(registrationBytes).digest('hex')});

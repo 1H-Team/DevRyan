@@ -1,4 +1,5 @@
 import assert from 'node:assert/strict';
+import { TARGET_OPENCODE_VERSION } from '../../packages/web/server/lib/opencode/version-policy.js';
 import { test } from 'node:test';
 import { createPerformanceResponder, createPerformanceTerminalObserver, performanceModelLimits } from '../opencode-v2-native/performance-fixture.mjs';
 import { createHttpProvider } from '../opencode-v2-native/http-provider.mjs';
@@ -184,7 +185,7 @@ test('copied snapshot preserves exact native provider and benchmark tuple withou
     const registrations = JSON.stringify({ schema: 1, plugins: [] });
     await fs.writeFile(launch.reviewedPluginManifestPath, registrations);
     await fs.writeFile(launch.reviewedNativeConfigPath, JSON.stringify({ schema: 1, locations: [{ directory }], catalogRequirements: {} }));
-    const resolve = createNativeConfigurationSnapshotResolver({ loadLocation: loadPerformanceLocation });
+    const resolve = createNativeConfigurationSnapshotResolver({ opencodeVersion:TARGET_OPENCODE_VERSION, loadLocation: loadPerformanceLocation });
     const binding = { descriptor: { generation: 2, launch, projectMap: [{ targetDirectory: directory }] } };
     const first = await resolve({ binding, revision: 1, expectedRegistrationDigest: performanceSha256(registrations) });
     // The snapshot keeps the exact stanza and adds only DevRyan's provider deadlines.

@@ -287,7 +287,7 @@ export async function createPerformanceFixture({ root, generation, artifactRoot,
       await store.select({ bundleID: 'performance', expectedRevision: 0 });
       const binding = readRuntimeBundleBinding({ DEVRYAN_RUNTIME_BUNDLE_ROOT: controlRoot });
       const loadedBundle = await loadNativeRuntimeBundle({ binding, launcher: artifacts.launcher });
-      const resolveSnapshot = createNativeConfigurationSnapshotResolver({ loadLocation: loadPerformanceLocation });
+      const resolveSnapshot = createNativeConfigurationSnapshotResolver({ opencodeVersion:loadedBundle.artifacts.manifest.opencodeVersion, loadLocation: loadPerformanceLocation });
       const registrationDigest = performanceSha256(await fs.readFile(descriptor.launch.reviewedPluginManifestPath));
       const bundle = { ...loadedBundle, resolveConfiguration: revision => resolveSnapshot({ binding, revision,
         expectedRegistrationDigest: registrationDigest }) };
