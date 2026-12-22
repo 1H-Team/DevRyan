@@ -1,7 +1,7 @@
 import fs from 'node:fs/promises';
 import path from 'node:path';
-import { createHash, randomBytes } from 'node:crypto';
-import { createRuntimeBundleLifecycle, nativeUpgradeBundleID } from './runtime-bundle-lifecycle.js';
+import { createHash } from 'node:crypto';
+import { createRuntimeBundleLifecycle } from './runtime-bundle-lifecycle.js';
 import { readRuntimeBundleBinding } from './runtime-bundle-binding.js';
 import { isStaleRebindClone } from './runtime-bundle.js';
 import { recordStartupBundleUpgradeFailure } from './bundle-startup-upgrade-status.js';
@@ -56,22 +56,6 @@ export const assertNoLiveOwner = async launch => {
   if (!Number.isSafeInteger(owner?.pid) || owner.pid <= 0 || isProcessRunning(owner.pid)) throw fail('bundle_upgrade_owner_active');
 };
 
-/** Removes the copy an earlier start left for this revision, finished or not. The
- * previous runtime may have worked since, so a leftover copy is never selected: it
- * would lose that work, or repeat a refusal whose cause is gone. A candidate named
- * for the current revision is never the selected bundle or a rollback target. */
-const sweepLeftoverCandidate = async (controlRoot, bundleID, selection) => {
-  const bundles = path.join(controlRoot, 'bundles'), root = path.join(bundles, bundleID);
-  if (!await exists(root)) return;
-  if ([selection.selectedBundleID, selection.previousBundleID].includes(bundleID)) throw fail('bundle_candidate_selected');
-  const stat = await fs.lstat(root);
-  if (!stat.isDirectory() || stat.isSymbolicLink() || await fs.realpath(root) !== root) throw fail('bundle_path_invalid');
-  // Never remove in place: an interrupted removal leaves only a sibling the next launch sweeps.
-  const stale = path.join(bundles, `.stale-${randomBytes(8).toString('hex')}`);
-  await fs.rename(root, stale);
-  await fs.rm(stale, { recursive: true });
-};
-
 /** Cold upgrade of the selected bundle at startup, inside the bootstrap lock and
  * before any data owner, controller or admission exists. It runs only when the
  * selected artifact differs from this application's pinned artifact, and it
@@ -119,7 +103,6 @@ export async function upgradeSelectedNativeBundleAtStartup({ controlRoot, env = 
     if (reaped.kept.length || reaped.reaped.some(entry => !entry.terminated)) throw fail('bundle_upgrade_owner_active');
     await assertNoLiveOwner(launch);
     await assertSelectedBundleLeasesSettled({ controlRoot });
-    await sweepLeftoverCandidate(controlRoot, nativeUpgradeBundleID(shipped.sha256, binding.selection.revision), binding.selection);
     const lifecycle = createLifecycle({ binding, neverStarted: true, getController: () => null,
       closeAdmission: async () => {}, assertAdmissionClosed: () => assertNoLiveOwner(launch),
       stopProducers: async () => {}, drainStores: async () => {}, executionHost: { drain: async () => {} },

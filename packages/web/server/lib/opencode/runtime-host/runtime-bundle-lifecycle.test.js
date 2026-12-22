@@ -72,6 +72,7 @@ async function fixture({ unknownController = false, unsettledController = false,
     callbacks = options;
     return {
       readSelected: async () => { await beforeReadSelected?.(); return selected; },
+      discardCandidate: async () => {},
       prepare: async input => options.withQuiescedSource(failStore === 'source' ? { kind: 'bundle', bundleID: 'B' } : input.source, async (proof, scope) => {
         await scope.assertHeld(); events.push('prepare');
         if (failStore === 'prepare') throw injected('bundle_prepare_copy_failed');

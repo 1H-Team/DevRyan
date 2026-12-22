@@ -168,6 +168,7 @@ export function createRuntimeBundleLifecycle({ binding, getController, closeAdmi
       }
       captureArtifacts = sameCore ? { manifestPath: retained.manifestPath, manifestSha256: retained.manifestSha256 } : undefined;
       const bundleID = nativeUpgradeBundleID(retained.manifestSha256, current.selection.revision);
+      await store.discardCandidate({ bundleID, expectedRevision: input.expectedRevision });
       await timeStartupPhase('bundle_candidate_preparation', () => store.prepare({ bundleID, generation: 2, source: { kind: 'bundle', bundleID: current.descriptor.bundleID },
         projectMap: current.descriptor.projectMap, auxiliary: { kind: 'absent' }, launchArtifacts }));
       const selection = await timeStartupPhase('bundle_selection', () => store.select({ bundleID, expectedRevision: input.expectedRevision }));

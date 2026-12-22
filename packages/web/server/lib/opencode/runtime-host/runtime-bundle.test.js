@@ -14,6 +14,7 @@ import { resolveSqliteDriver } from '../sqlite-driver.js';
 import { verifyBundleOwnedContinuations } from './bundle-owned-continuations.js';
 import { inspectBundleHarness } from './bundle-harness-integrity.js';
 import { buildV2PromptContent, buildV2PromptFingerprint, buildDevryanPromptMetadata } from '../v2/admission.js';
+import { withCrossProcessFileLock } from '../../../../../harness-runtime/lib/atomic-file.js';
 import { createRuntimeBundleStore, readRuntimeBundleDescriptor } from './runtime-bundle.js';
 import { assertNoPendingMigration, assertBundlePendingInput, verifyMigrationReferences, sha256,canonicalJSON, readBundleRows, saveBundleRows, saveBundleJSON } from './bundle-migration-inventory.js';
 import { readRuntimeBundleBinding, getRuntimeHome } from './runtime-bundle-binding.js';
@@ -1353,19 +1354,60 @@ test('a prompt queued on a reverted session never stops the start: the retained 
  await u.launch(u.pinned);expect(readStartupBundleUpgradeFailure()).toBe(null);
  expect(u.binding().selection).toMatchObject({previousBundleID:before.descriptor.bundleID,transition:'activate'});await expect(boot()).resolves.toMatchObject({integrity:'verified'});
 },60_000);
-test('an upgrade stopped between its finished copy and the selection copies again, so work done since is not lost',async()=>{
- const u=await startupUpgradeFixture('upgrade-stale-copy',{from:'2.6.1'}),before=u.binding(),launch=before.descriptor.launch;
+// An upgrade that finished its copy and never moved the selector; the old runtime then ran on.
+const leftoverCopyFixture=async name=>{
+ const u=await startupUpgradeFixture(name,{from:'2.6.1'}),before=u.binding(),launch=before.descriptor.launch;
  const native=(file,run)=>{const db=resolveSqliteDriver().open(file);try{return run(db);}finally{db.close();}};
  const add=id=>native(launch.opencodeDatabasePath,db=>db.prepare("INSERT INTO session_v2(id,project_id,slug,directory,title,version,time_created,time_updated) VALUES(?,'prj_kept',?,?,?,'2.6.1',1,1)").run(id,id,u.home,id));
  native(launch.opencodeDatabasePath,db=>db.prepare("INSERT INTO project(id,worktree,time_created,time_updated,sandboxes) VALUES('prj_kept',?,1,1,'[]')").run(u.home));add('ses_before');
- const selection=path.join(u.controlRoot,'selection.json'),selected=await fs.readFile(selection);
- await u.launch(u.pinned);expect(u.binding().selection.revision).toBe(before.selection.revision+1);
- await fs.writeFile(selection,selected); // Killed just before the selector moved; the old runtime then ran on.
+ const file=path.join(u.controlRoot,'selection.json'),bytes=await fs.readFile(file),bundles=path.join(u.controlRoot,'bundles');
+ await u.launch(u.pinned);const copy=u.binding();expect(copy.selection.revision).toBe(before.selection.revision+1);
+ const copied=await fs.readFile(file);await fs.writeFile(file,bytes);
  add('ses_since');await fs.writeFile(path.join(launch.webDataDirectory,'settings.json'),'{"themeId":"since"}');
- await u.launch(u.pinned);expect(readStartupBundleUpgradeFailure()).toBe(null);
- const after=u.binding();expect(after.selection.previousBundleID).toBe(before.descriptor.bundleID);
- expect(native(after.descriptor.launch.opencodeDatabasePath,db=>db.prepare('SELECT id FROM session_v2 ORDER BY id').all().map(row=>row.id))).toEqual(['ses_before','ses_since']);
- expect(await fs.readFile(path.join(after.descriptor.launch.webDataDirectory,'settings.json'),'utf8')).toBe('{"themeId":"since"}');
+ const upgraded=async()=>{
+  const after=u.binding();expect(after.selection).toMatchObject({previousBundleID:before.descriptor.bundleID,revision:before.selection.revision+1});
+  expect(native(after.descriptor.launch.opencodeDatabasePath,db=>db.prepare('SELECT id FROM session_v2 ORDER BY id').all().map(row=>row.id))).toEqual(['ses_before','ses_since']);
+  expect(await fs.readFile(path.join(after.descriptor.launch.webDataDirectory,'settings.json'),'utf8')).toBe('{"themeId":"since"}');
+ };
+ return {u,before,copy,file,copied,bundles,upgraded,names:async()=>(await fs.readdir(bundles)).sort()};
+};
+test('an upgrade stopped between its finished copy and the selection copies again at the next start, so work done since is not lost',async()=>{
+ const {u,upgraded}=await leftoverCopyFixture('upgrade-stale-copy');
+ await u.launch(u.pinned);expect(readStartupBundleUpgradeFailure()).toBe(null);await upgraded();
+},60_000);
+test('the Update button copies again as well when an earlier attempt left its finished copy',async()=>{
+ const {u,before,upgraded}=await leftoverCopyFixture('upgrade-stale-copy-button');
+ const lifecycle=await coldLifecycle(u,before,u.credentialProcess);
+ expect(await lifecycle.upgrade({expectedRevision:before.selection.revision})).toMatchObject({mode:'clone',state:'restart_required'});await upgraded();
+},60_000);
+test('a leftover copy that became the selected or the previous bundle meanwhile is never removed',async()=>{
+ const {u,before,copy,file,copied,names}=await leftoverCopyFixture('upgrade-stale-copy-race'),bundleID=copy.descriptor.bundleID,all=await names();
+ const store=createRuntimeBundleStore({controlRoot:u.controlRoot,allowRecoveredInputStartup:true,runMigration:async()=>{throw Error('fixture no migration');},
+  withQuiescedSource:async()=>{throw Error('fixture no checkpoint');},verifyArtifacts:async()=>{}});
+ const discard=()=>store.discardCandidate({bundleID,expectedRevision:before.selection.revision});
+ // The selector moves to the copy after the upgrade read it and before the removal gets the lock.
+ let racing;
+ await withCrossProcessFileLock(path.join(u.controlRoot,'selection.lock'),async()=>{
+  racing=discard().then(()=>'removed',error=>error.code);await new Promise(resolve=>setTimeout(resolve,200));expect(await names()).toEqual(all);
+  await fs.writeFile(file,copied);
+ });
+ expect(await racing).toBe('bundle_selection_revision_conflict');expect(await names()).toEqual(all);
+ expect(u.binding().descriptor.bundleID).toBe(bundleID);
+ const selection=JSON.parse(copied);
+ await fs.writeFile(file,JSON.stringify({...selection,revision:before.selection.revision}));await expect(discard()).rejects.toMatchObject({code:'bundle_candidate_selected'});
+ await fs.writeFile(file,JSON.stringify({...before.selection,previousBundleID:bundleID}));await expect(discard()).rejects.toMatchObject({code:'bundle_candidate_selected'});
+ expect(await names()).toEqual(all);
+},60_000);
+test('a crash between setting a leftover copy aside and removing it leaves nothing that is ever selected',async()=>{
+ const {u,before,copy,bundles,names,upgraded}=await leftoverCopyFixture('upgrade-stale-copy-crash'),rm=fs.rm;
+ const lifecycle=await coldLifecycle(u,before,u.credentialProcess);
+ const crash=vi.spyOn(fs,'rm').mockImplementation(async(target,...rest)=>{if(path.dirname(String(target))===bundles)throw Object.assign(Error('killed'),{code:'EIO'});return rm(target,...rest);});
+ try{await expect(lifecycle.upgrade({expectedRevision:before.selection.revision})).rejects.toMatchObject({code:'EIO'});}finally{crash.mockRestore();}
+ const left=await names();expect(left).not.toContain(copy.descriptor.bundleID);
+ const aside=left.filter(name=>name.startsWith('.stale-'));expect(aside).toHaveLength(1);
+ await expect(readRuntimeBundleDescriptor(u.controlRoot,aside[0])).rejects.toMatchObject({code:expect.stringMatching(/^bundle_/)});
+ expect(u.binding().selection).toEqual(before.selection);
+ await u.launch(u.pinned);await upgraded();expect((await names()).filter(name=>name.startsWith('.'))).toEqual([]);
 },60_000);
 test.each(['2.6.1','2.2.6'])('a %s profile keeps its conversations and settings through a refused, a failed and a finished upgrade',async from=>{
  const u=await startupUpgradeFixture('upgrade-from-'+from,{from}),before=u.binding(),launch=before.descriptor.launch;
@@ -1408,12 +1450,12 @@ const repairPinnedController=async(release,text)=>{
  return sha256(await fs.readFile(manifestPath));
 };
 // The cold owner the startup upgrade composes, for an explicit rollback.
-const coldLifecycle=async(u,binding)=>{
+const coldLifecycle=async(u,binding,credentialProcess=async()=>{throw Error('a rebind rollback projects no credentials');})=>{
  const {createRuntimeBundleLifecycle}=await import('./runtime-bundle-lifecycle.js');
  const {assertNoLiveOwner}=await import('./native-bundle-startup-upgrade.js');
  return createRuntimeBundleLifecycle({binding,neverStarted:true,getController:()=>null,closeAdmission:async()=>{},
   assertAdmissionClosed:()=>assertNoLiveOwner(binding.descriptor.launch),stopProducers:async()=>{},drainStores:async()=>{},executionHost:{drain:async()=>{}},
-  artifactDirectory:u.pinned,verifyArtifacts:verifyPinned,credentialProcess:async()=>{throw Error('a rebind rollback projects no credentials');}});
+  artifactDirectory:u.pinned,verifyArtifacts:verifyPinned,credentialProcess});
 };
 test('artifact rebind rollback refuses cold durable native work before changing selection or closing admission',async()=>{
  const u=await startupUpgradeFixture('startup-managed-job-rebind-home');

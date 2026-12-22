@@ -311,6 +311,9 @@ across checkpoint, mutation or spawn boundaries.
 Each attempt copies the selected bundle afresh. A copy that an earlier start left
 for the same revision, finished or not, is removed first: the previous runtime may
 have worked since, so selecting that copy would drop its later conversations.
+`discardCandidate` does this for the start and for `POST /api/runtime/bundle/upgrade`
+alike. It reads the selection again under `selection.lock` and refuses when that
+moved, or names the copy as the selected or previous bundle.
 
 First-run setup imports no settings or registration state of the retired
 background runtime service. The setup preference allowlist also preserves `helperModelSelection`, including

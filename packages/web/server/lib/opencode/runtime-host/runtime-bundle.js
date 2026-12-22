@@ -2,7 +2,7 @@ import {nativeBundleFileOperations} from './native-bundle-file-operations.js';
 import {relocateNativeSetupProfiles} from './native-setup-profiles.js';
 import fs from 'node:fs/promises';
 import { createReadStream } from 'node:fs';
-import { createHash } from 'node:crypto';
+import { createHash, randomBytes } from 'node:crypto';
 import { recordStartupMeasure, timeStartupPhase } from '../startup-timing.js';
 import path from 'node:path';
 import { resolveSqliteDriver } from '../sqlite-driver.js';
@@ -673,6 +673,25 @@ export function createRuntimeBundleStore(options) {
       return finishPreparation(value,artifacts,request);
     });
   };
+  /** Removes the copy an earlier upgrade attempt left under this name, finished or not.
+   * The selected runtime may have worked since, so a leftover copy is never selected: it
+   * would lose that work, or repeat a refusal whose cause is gone. The selection is read
+   * again under its lock, so no bundle that is selected or a rollback target, even since
+   * the caller looked, is removed. */
+  const discardCandidate = async ({bundleID,expectedRevision}) => lock(path.join(controlRoot,'selection.lock'),async () => {
+    const current=await readSelected();
+    if(!validID(bundleID)||!Number.isSafeInteger(expectedRevision)||current?.selection.revision!==expectedRevision)throw fail('bundle_selection_revision_conflict');
+    if([current.selection.selectedBundleID,current.selection.previousBundleID].includes(bundleID))throw fail('bundle_candidate_selected');
+    const bundles=path.join(controlRoot,'bundles'),root=path.join(bundles,bundleID);let stat;
+    try{stat=await fs.lstat(root);}catch(error){if(error.code==='ENOENT')return;throw error;}
+    if(!stat.isDirectory()||stat.isSymbolicLink()||await fs.realpath(root)!==root)throw fail('bundle_path_invalid');
+    // Never remove in place: an interrupted removal leaves only a sibling the next launch
+    // sweeps, whose name is no valid bundle ID.
+    const stale=path.join(bundles,`.stale-${randomBytes(8).toString('hex')}`);
+    await fs.rename(root,stale);
+    const directory=await fs.open(bundles,'r');try{await directory.sync();}finally{await directory.close();}
+    await fs.rm(stale,{recursive:true});
+  });
   const switchSelection = async ({bundleID,expectedRevision},transition,reconciliationRequired,previousBundleID,credentialBaseline) => lock(path.join(controlRoot,'selection.lock'),async () => {
     const current = await readSelected(), revision=current?.selection.revision ?? 0;
     if (!Number.isSafeInteger(expectedRevision) || expectedRevision !== revision) throw fail('bundle_selection_revision_conflict');
@@ -945,5 +964,5 @@ export function createRuntimeBundleStore(options) {
       });
     });
   };
-  return {prepare,verify:({cloneSource:_cloneSource,...input})=>verify(input),readSelected,select,rollback,resume,rebindArtifacts,rebindRestorable,restoreRebind};
+  return {prepare,discardCandidate,verify:({cloneSource:_cloneSource,...input})=>verify(input),readSelected,select,rollback,resume,rebindArtifacts,rebindRestorable,restoreRebind};
 }
