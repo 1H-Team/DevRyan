@@ -244,9 +244,28 @@ pub fn the_saved_forwards_are_opened_and_a_missing_one_is_named() {
     assert_eq!(health(&json!(free)), OK);
 }
 
-fn end_ssh(remote: &Remote) {
+fn end_ssh(remote: &Remote) -> i32 {
     let pid = first_ssh(&remote.root.0.join("e")).expect("the ssh of this test");
     sys::kill_group(pid, sys::SIGKILL).unwrap();
+    pid
+}
+
+/// Until our child `pid` is dead, whether or not the edge has seen it: a kill takes a moment.
+fn wait_dead(pid: i32) {
+    let deadline = Instant::now() + WAIT;
+    loop {
+        // SAFETY: waitid fills `info`, a plain C struct, and WNOWAIT leaves the child to the edge.
+        let (gone, found) = unsafe {
+            let mut info: libc::siginfo_t = std::mem::zeroed();
+            let options = libc::WEXITED | libc::WNOHANG | libc::WNOWAIT;
+            (libc::waitid(libc::P_PID, pid as libc::id_t, &mut info, options) != 0, info.si_signo != 0)
+        };
+        if gone || found {
+            return;
+        }
+        assert!(Instant::now() < deadline, "the ssh did not die");
+        std::thread::sleep(Duration::from_micros(100));
+    }
 }
 
 /// The `ssh` that owns a connection whose control socket is in `dir`.
@@ -305,6 +324,26 @@ pub fn a_click_while_it_reconnects_may_be_asked() {
         assert_eq!(click.join().unwrap().unwrap()["phase"], "ready");
     });
     assert_eq!((remote.logins(), remote.asked.lock().unwrap().len()), (2, 1));
+}
+
+pub fn a_click_right_after_a_drop_gets_a_connection_that_lives() {
+    let remote = Remote::new(&["ask me@box's password: ", "login"], secret);
+    let wish = json!({ "mode": "external", "remotePort": some_server() });
+    for round in 0..20 {
+        remote.open(wish.clone()).unwrap();
+        let (asked, logins) = (remote.asked.lock().unwrap().len(), remote.logins());
+        let pid = end_ssh(&remote);
+        wait_dead(pid);
+        // Before the edge has seen it, and after.
+        std::thread::sleep(Duration::from_millis(round * 18));
+        assert_eq!(remote.open(wish.clone()).unwrap()["phase"], "ready", "round {round}");
+        assert!(
+            first_ssh(&remote.root.0.join("e")).is_some() && remote.logins() > logins,
+            "round {round}: ready without an ssh"
+        );
+        assert_eq!(remote.asked.lock().unwrap().len(), asked + 1, "round {round}");
+        assert_eq!(health(&remote.status()["localPort"]), OK, "round {round}");
+    }
 }
 
 pub fn a_connection_that_keeps_dropping_is_given_up() {

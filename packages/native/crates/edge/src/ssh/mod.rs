@@ -127,8 +127,10 @@ pub type Tell = dyn Fn(&str) + Send + Sync;
 struct State {
     status: Status,
     stop: Stop,
-    /// The user opened it while it was reconnecting: the next try is now.
-    hurry: bool,
+    /// How often the user opened it since its thread began, and how many of these clicks the
+    /// thread has seen: it answers one at `ready` only after it looked at the connection again.
+    clicks: u64,
+    seen: u64,
     /// How it ended, once its thread is done.
     done: Option<Option<ShellError>>,
 }
@@ -179,19 +181,34 @@ impl Remote {
             .wait_while(self.lock(), |state| !until(state))
             .unwrap_or_else(PoisonError::into_inner)
     }
-    /// Waits as long as nobody wants it stopped or connected now.
+    /// Waits as long as nobody wants it stopped, connected or looked at now.
     fn pause(&self, time: Duration) {
         let waited = self
             .changed
-            .wait_timeout_while(self.lock(), time, |state| state.stop == Stop::No && !state.hurry);
-        waited.unwrap_or_else(PoisonError::into_inner).0.hurry = false;
+            .wait_timeout_while(self.lock(), time, |state| state.stop == Stop::No && state.clicks == state.seen);
+        drop(waited.unwrap_or_else(PoisonError::into_inner));
     }
-    /// The user wants this one, which is open or being opened: unless it is ready, they may be asked.
-    fn click(&self) {
+    /// The user wants this one, which is open or being opened; says which click it is. Unless it is
+    /// ready they may be asked, and if it only looks ready, once its thread finds out.
+    fn click(&self) -> u64 {
         let mut state = self.lock();
+        state.clicks += 1;
         if state.status.phase != "ready" {
             self.may_ask.store(true, Ordering::SeqCst);
-            state.hurry = true;
+        }
+        self.changed.notify_all();
+        state.clicks
+    }
+    /// Whether a click waits for the thread.
+    fn is_clicked(&self) -> bool {
+        let state = self.lock();
+        state.clicks != state.seen
+    }
+    /// The thread has done what the first `clicks` clicks wanted.
+    fn saw(&self, clicks: u64) {
+        let mut state = self.lock();
+        if state.seen < clicks {
+            state.seen = clicks;
             self.changed.notify_all();
         }
     }
@@ -323,7 +340,7 @@ impl Remotes {
                 None => break,
             }
         }
-        let remote = {
+        let (remote, click) = {
             let mut remotes = self.open_remotes();
             if self.ending.load(Ordering::SeqCst) {
                 return Err(ShellError::new("ssh_cancelled", "the app is closing"));
@@ -332,8 +349,8 @@ impl Remotes {
             let known = remotes.get(&wish.id).cloned();
             match known {
                 Some(open) if !open.is_done() => {
-                    open.click();
-                    open
+                    let click = open.click();
+                    (open, click)
                 }
                 known => {
                     if remotes.values().filter(|remote| !remote.is_done()).count() >= MOST_OPEN {
@@ -347,7 +364,8 @@ impl Remotes {
                         state: Mutex::new(State {
                             status: Status::default(),
                             stop: Stop::No,
-                            hurry: false,
+                            clicks: 0,
+                            seen: 0,
                             done: None,
                         }),
                         changed: Condvar::new(),
@@ -359,11 +377,12 @@ impl Remotes {
                         .spawn(move || remotes_of.run(&running))
                         .map_err(|error| ShellError::new("ssh_not_started", error.to_string()))?;
                     remotes.insert(remote.wish.id.clone(), Arc::clone(&remote));
-                    remote
+                    (remote, 0)
                 }
             }
         };
-        let outcome = remote.wait(|state| state.done.is_some() || state.status.phase == "ready").done.clone();
+        let answered = |state: &State| state.done.is_some() || (state.status.phase == "ready" && state.seen >= click);
+        let outcome = remote.wait(answered).done.clone();
         match outcome {
             None => Ok(remote.status()),
             Some(error) => Err(error.unwrap_or_else(|| ShellError::new("ssh_cancelled", "connecting was cancelled"))),
@@ -439,13 +458,15 @@ impl Remotes {
                             self.leave(remote, &connection);
                             return None;
                         }
+                        let clicks = remote.lock().clicks;
                         if let Some(reason) = connection.ended() {
-                            // One that drops right after every success is lost all the same.
-                            if ready.elapsed() >= self.pause * STEADY {
+                            // One that drops right after every success is lost all the same, unless the user wants it now.
+                            if ready.elapsed() >= self.pause * STEADY || remote.is_clicked() {
                                 retry = 0;
                             }
                             break reason;
                         }
+                        remote.saw(clicks);
                         remote.pause(Duration::from_millis(100));
                     }
                 }
@@ -459,13 +480,19 @@ impl Remotes {
                 return Some(lost);
             }
             remote.log.add(&lost.to_string());
-            remote.set(|status| {
-                status.phase = "degraded";
-                status.detail = Some(lost.message.clone());
-                status.code = Some(lost.code.clone());
-                status.retry = retry;
+            remote.update(|state| {
+                // Clicked while it was gone but still looked ready.
+                if state.clicks != state.seen {
+                    remote.may_ask.store(true, Ordering::SeqCst);
+                }
+                state.status.phase = "degraded";
+                state.status.detail = Some(lost.message.clone());
+                state.status.code = Some(lost.code.clone());
+                state.status.retry = retry;
             });
             remote.pause((self.pause * 2u32.pow(retry - 1)).min(LONGEST_PAUSE));
+            let clicks = remote.lock().clicks;
+            remote.saw(clicks);
             if !remote.wanted() {
                 return None;
             }
@@ -557,8 +584,11 @@ impl Remotes {
                 Err(error) => return Err(error),
             }
         }
-        remote.may_ask.store(false, Ordering::SeqCst);
-        remote.set(|status| {
+        remote.update(|state| {
+            // In one step: a click comes before it, and is answered by it, or finds it ready.
+            remote.may_ask.store(false, Ordering::SeqCst);
+            state.seen = state.clicks;
+            let status = &mut state.status;
             status.phase = "ready";
             status.local_port = Some(local_port);
             status.retry = 0;

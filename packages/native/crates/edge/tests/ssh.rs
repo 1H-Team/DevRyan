@@ -533,6 +533,7 @@ fn main() {
         remotes::a_connection_that_keeps_dropping_is_given_up,
         remotes::a_reconnect_never_asks,
         remotes::a_click_while_it_reconnects_may_be_asked,
+        remotes::a_click_right_after_a_drop_gets_a_connection_that_lives,
         remotes::a_server_that_is_gone_is_not_started_without_the_user,
         remotes::a_remote_that_was_changed_connects_anew,
         remotes::a_remote_with_an_old_node_is_told_so,
