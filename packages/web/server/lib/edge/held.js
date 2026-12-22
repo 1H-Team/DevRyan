@@ -21,8 +21,9 @@
 //      writes `go`, which opens the edge. Until the edge answers `open` it
 //      resets every connection, so `ready` returns a promise that resolves
 //      once it is open and rejects with why it is not, for an entry that
-//      announces itself, and the start waits for it. `assertOpen()` throws
-//      once the edge has exited: an entry asks it last, before it says ready;
+//      announces itself, and the start waits for it. `assertOpen()`
+//      rejects once the edge has exited: an entry asks it last, before it
+//      says ready, and when another step of its start failed;
 //   6. on stop (the handle's `stop`), stops the server first, then writes
 //      `stop`, waits for the edge to exit and removes `c.sock` and the
 //      directory by exact names.
@@ -311,8 +312,14 @@ export async function startBehindEdge(start, options = {}, { env = process.env, 
     try { handle.recordEdgeExited?.(detail); } catch { /* the journal is best effort here */ }
     try { await server.stop({ exitProcess: options.exitOnShutdown === true }); } catch (error) { log.warn?.('[edge] server stop after the edge exited failed:', error); }
   });
-  const assertOpen = () => {
+  const assertNotGone = () => {
     if (gone) throw fail('edge_exited', `devryan-edge exited while the server started (${gone.signal ?? `exit ${gone.code}`})`, { exit: gone });
+  };
+  const assertOpen = async () => {
+    // An edge that has died is known only once the event loop has read its exit. Whichever phase
+    // this is called in, the second of two immediates comes after one whole poll phase.
+    for (let turn = 0; turn < 2; turn += 1) await new Promise((resolve) => { setImmediate(resolve); });
+    assertNotGone();
   };
   const ready = (listening, profile) => {
     if (listening) tune(listening, { binary: checked.binary, log });
@@ -333,7 +340,8 @@ export async function startBehindEdge(start, options = {}, { env = process.env, 
   try {
     // Until the edge says it is open, a client told "ready" would be reset.
     await opening;
-    assertOpen();
+    // No event runs between the main entry's own last `assertOpen` and here, where a refused stop could no longer be retried.
+    assertNotGone();
   } catch (error) {
     // Only an entry that did not wait for `ready` gets here (the recovery one): nothing can reach its server.
     if (gone) { try { handle.recordEdgeExited?.(gone); } catch { /* best effort */ } }

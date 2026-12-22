@@ -2916,7 +2916,7 @@ async function constructWebHost(options = {}) {
     });
 
     // An edge that died since it opened fails the start here, where the host's cleanup still runs.
-    edgeOptions.assertOpen?.();
+    await edgeOptions.assertOpen?.();
     reportStartupPhase('ready', 'DevRyan is ready.');
 
     return {
@@ -2985,9 +2985,16 @@ async function constructWebHost(options = {}) {
   try {
     return await main(options);
   } catch (error) {
+    let failure = error;
+    if (error?.code !== 'edge_exited') {
+      // A step can fail because the edge is gone (its directory goes with it), or just after: then the edge is the reason.
+      try { await options.edge?.assertOpen?.(); } catch (exited) {
+        failure = Object.defineProperty(exited, 'cause', { value: error, enumerable: false, configurable: true, writable: true });
+      }
+    }
     // A start that fails returns no handle for held.js to record through, and the cleanup after this closes the journal.
-    if (error?.code === 'edge_exited') { try { recordEdgeExited(error.exit); } catch { /* best effort */ } }
-    throw error;
+    if (failure?.code === 'edge_exited') { try { recordEdgeExited(failure.exit); } catch { /* best effort */ } }
+    throw failure;
   }
 }
 

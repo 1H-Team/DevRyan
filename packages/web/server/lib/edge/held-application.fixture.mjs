@@ -5,7 +5,7 @@
 // The first start's edge fails as <failure> says; the second start is left alone.
 // Prints one `RESULT {...}` line. Nothing calls process.exit: the process ends
 // only when both starts have released everything that keeps it alive.
-import { spawn } from 'node:child_process';
+import { spawn, spawnSync } from 'node:child_process';
 import { createHash } from 'node:crypto';
 import fs from 'node:fs';
 import { registerHooks } from 'node:module';
@@ -51,7 +51,7 @@ function writeBundle() {
   state.loadBundle = async ({ binding, launcher, verify }) => ({
     descriptor: binding.descriptor, controlRoot, verify, launcher, configuration: {}, catalogRequirements: {}, reviewedPlugins: [],
     artifacts: { launcher, controller: launch.controllerBinary, writer: launch.writerBinary,
-      manifest: { opencodeVersion: '2.0.0', buildId: 'fixture', inputs: { nativeRegistrations: [], reviewedPlugins: [] } } },
+      manifest: { opencodeVersion: (await import(new URL('lib/opencode/readiness-probe.js', server))).resolveExpectedOpenCodeVersion(2), buildId: 'fixture', inputs: { nativeRegistrations: [], reviewedPlugins: [] } } },
     locations: [{ directory: project, readRoots: [project] }], prepareLocations: async () => [{ directory: project }], refreshLocations: async () => {},
   });
   return { controlRoot, data: launch.webDataDirectory };
@@ -68,7 +68,7 @@ const wrapped = new Map([
     export const loadNativeRuntimeBundle = (options) => state.loadBundle(options);
     export const createNativeRuntimeOwner = (options) => {
       const owner = real.createNativeRuntimeOwner(options);
-      return Object.create(owner, { close: { value: async () => {
+      return Object.create(owner, { start: { value: (...args) => { state.onNativeStart?.(); return owner.start(...args); } }, close: { value: async () => {
         state.closes += 1;
         if (state.refuseClose) { state.refuseClose = false; throw Object.assign(new Error('refused'), { code: 'bundle_execution_unsettled' }); }
         await owner.close();
@@ -100,19 +100,31 @@ const { initializeRuntimeBundleBinding } = await import(new URL('lib/opencode/ru
 initializeRuntimeBundleBinding();
 const { spawnHeldEdge, startBehindEdge } = await import('./held.js');
 const { startWebUiServer } = await import(application);
+const { startupDiagnosticSummary } = await import('@devryan/shared-runtime/startup-diagnostics.js');
 
 const alive = (pid) => { try { process.kill(pid, 0); return true; } catch { return false; } };
 const kill = () => new Promise((resolve) => { state.edge.once('exit', () => resolve()); state.edge.kill('SIGKILL'); });
-/** What the edge does with `go`; a `late` failure opens and dies while the server finishes its start. */
+/** What the edge does with `go`; in the other cases it opens. */
 const onGo = {
   edge_exited: () => { void kill(); },
   edge_open_refused: (forward) => forward('go nonsense\n'),
   edge_open_timeout: () => {},
-  late: (forward, line) => forward(line),
-}[failure];
+}[failure] ?? ((forward, line) => forward(line));
 if (failure === 'late') {
   state.refuseClose = true;
   state.onScheduled = async () => { if (state.failing) await kill(); };
+}
+// Another step of the start fails after the edge opened: OpenCode's, which is not deferred then.
+const step = failure.startsWith('step');
+if (step) {
+  state.onNativeStart = () => {
+    if (failure === 'step') {
+      state.edge.kill('SIGKILL');
+      // The edge is dead (a zombie to ps) before the step fails, and this process has not heard of it: no event runs until the throw.
+      while (!spawnSync('/bin/ps', ['-o', 'stat=', '-p', String(state.edge.pid)], { encoding: 'utf8' }).stdout.trim().startsWith('Z'));
+    }
+    throw Object.assign(new Error('the step failed with s3cret-value'), { code: 'fixture_step_failed' });
+  };
 }
 const spawnEdge = (options) => spawnHeldEdge({ ...options, ...(failure === 'edge_open_timeout' ? { openTimeoutMs: 100 } : {}), spawnProcess: (...args) => {
   state.dir = options.dir;
@@ -124,12 +136,15 @@ const spawnEdge = (options) => spawnHeldEdge({ ...options, ...(failure === 'edge
 } });
 
 const phases = [];
-const options = { host: '127.0.0.1', port: 0, deferOpenCodeStartup: true, attachSignals: false, onOpenCodeStartupStatus: (text) => phases.push(text) };
+const options = { host: '127.0.0.1', port: 0, deferOpenCodeStartup: true, attachSignals: false, onOpenCodeStartupStatus: (text) => {
+  phases.push(text);
+  if (state.failing && text === failure) state.edge.kill('SIGKILL');
+} };
 const result = {};
 let refused = null;
-try { await startBehindEdge(startWebUiServer, options, { spawnEdge }); } catch (error) { refused = error; }
+try { await startBehindEdge(startWebUiServer, { ...options, deferOpenCodeStartup: !step }, { spawnEdge }); } catch (error) { refused = error; }
 state.failing = false;
-result.first = { code: refused?.code ?? null, cleanup: refused?.startupCleanup ?? null, phases: phases.splice(0), scheduled: state.scheduled,
+result.first = { code: refused?.code ?? null, cause: refused?.cause?.code ?? null, summary: startupDiagnosticSummary(refused), cleanup: refused?.startupCleanup ?? null, phases: phases.splice(0), scheduled: state.scheduled,
   edgeAlive: alive(state.edge.pid), directory: fs.existsSync(state.dir),
   listeners: process.getActiveResourcesInfo().filter((name) => /ServerWrap$/.test(name)).length };
 state.scheduled = 0;
