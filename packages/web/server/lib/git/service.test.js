@@ -1,4 +1,4 @@
-import { chmod, mkdir, mkdtemp, readFile, realpath, rm, writeFile } from 'node:fs/promises';
+import { chmod, mkdir, mkdtemp, readdir, readFile, realpath, rm, writeFile } from 'node:fs/promises';
 import { dirname, join } from 'node:path';
 import { tmpdir } from 'node:os';
 import { afterEach, describe, expect, it, vi } from 'vitest';
@@ -93,18 +93,18 @@ describe('getWorktrees', () => {
     await writeFile(join(directory, 'tracked.txt'), 'initial\n');
     await git.add('tracked.txt');
     await git.commit('initial commit');
-    // Preview creates OpenCode's worktree folder (<data>/opencode/worktree/<project id>):
-    // its data folder is this test's own, never the account's ~/.local/share/opencode.
+    // Preview names a folder in OpenCode's worktree folder (<data>/opencode/worktree/<project id>).
+    // The data folder is this test's own, never the account's ~/.local/share/opencode.
     const dataHome = await mkdtemp(join(tmpdir(), 'devryan-worktree-data-'));
     tempDirs.push(dataHome);
     vi.stubEnv('XDG_DATA_HOME', dataHome);
-    const worktreeRoot = join(await realpath(dataHome), 'opencode', 'worktree');
+    const worktreeRoot = join(dataHome, 'opencode', 'worktree');
 
     try {
       const preview = await previewWorktreeCreate(directory, { worktreeName: 'feature' });
       expect(preview).toMatchObject({ branch: 'devryan/feature' });
-      // The preview's directory is not created; its project folder is, inside the test's data folder.
-      expect(dirname(await realpath(dirname(preview.path)))).toBe(worktreeRoot);
+      expect(dirname(dirname(preview.path))).toBe(worktreeRoot);
+      expect(await readdir(dataHome)).toEqual([]);
     } finally {
       vi.unstubAllEnvs();
     }

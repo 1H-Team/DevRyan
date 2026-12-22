@@ -109,6 +109,9 @@ const collectBatchContext = async ({
       }
     }
   }));
+  // A refused path is the request's fault, not missing context.
+  const refused = settled.find((result) => result.reason?.code === 'GIT_INVALID_ARGUMENT');
+  if (refused) throw refused.reason;
   const combined = settled
     .filter((result) => result.status === 'fulfilled')
     .map((result) => normalizeDiffResult(result.value).trim())

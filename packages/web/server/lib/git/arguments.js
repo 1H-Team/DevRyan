@@ -1,9 +1,9 @@
 // The rule for values that reach a Git command line from outside the server: a
 // request, a repository's configuration, a stored record or a remote. Git reads
 // an argument that starts with "-" as an option, so such a value is refused
-// before Git starts. Paths need no check: they stand after `--`.
+// before Git starts. Paths have their own rule in `project-path.js`.
 
-const invalidArgument = (message) => Object.assign(new Error(message), {
+export const invalidArgument = (message) => Object.assign(new Error(message), {
   code: 'GIT_INVALID_ARGUMENT',
   statusCode: 400,
 });

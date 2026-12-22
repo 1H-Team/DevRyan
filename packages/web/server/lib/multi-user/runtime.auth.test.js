@@ -13,7 +13,10 @@ import request from '../../test-supertest.js';
 import { registerConfigEntityRoutes } from '../opencode/config-entity-routes.js';
 import { createNativeConsumerFixture } from '../opencode/test-native-consumer-client.js';
 import { createSessionVault } from './vault.js';
-import { getOpenCodeDataPath } from '../git/service.js';
+import { createRecordStore } from '@devryan/harness-runtime';
+import { registerGitRoutes } from '../git/routes.js';
+import { configureWorktreeBootstrapRuntime, getOpenCodeDataPath } from '../git/service.js';
+import { createDotenvVisibilityMiddleware } from './dotenv-visibility.js';
 
 const execFileAsync = promisify(execFile);
 
@@ -810,6 +813,118 @@ const waitForAudit = async (harness, action, targetId = null) => {
     return null;
   }
 };
+
+describe('Git routes behind the access gate', () => {
+  afterEach(() => vi.unstubAllEnvs());
+
+  // A project with its own remote, a stranger's repository beside it, and the
+  // Git routes behind the gate as the server mounts them.
+  const createGitHarness = async (role, userPolicy = null) => {
+    const root = await fs.realpath(await fs.mkdtemp(path.join(os.tmpdir(), 'devryan-gated-git-')));
+    temporaryDirectories.push(root);
+    for (const [name, folder] of [
+      ['HOME', 'home'], ['XDG_CONFIG_HOME', 'config'], ['XDG_DATA_HOME', 'data'],
+      ['XDG_CACHE_HOME', 'cache'], ['XDG_STATE_HOME', 'state'],
+    ]) {
+      await fs.mkdir(path.join(root, folder));
+      vi.stubEnv(name, path.join(root, folder));
+    }
+    const repositoryPath = await createGitRepo();
+    for (const name of ['origin.git', 'fork.git']) {
+      await git(root, 'init', '-q', '--bare', name);
+      await git(repositoryPath, 'push', '-q', path.join(root, name), 'main:main', 'main:topic');
+    }
+    await git(repositoryPath, 'remote', 'add', 'origin', path.join(root, 'origin.git'));
+    await git(repositoryPath, 'fetch', '-q', 'origin');
+    await fs.writeFile(path.join(root, 'outside.txt'), 'elsewhere\n');
+    await fs.symlink(root, path.join(repositoryPath, 'link'));
+    await fs.symlink('.env', path.join(repositoryPath, 'settings'));
+    await fs.writeFile(path.join(repositoryPath, '.env'), 'elsewhere\n');
+
+    const projectId = '63333333-3333-4333-8333-333333333333';
+    const userId = USER_IDS.developer;
+    const harness = await createHarness({
+      profiles: [fixtureProfile('developer', { role })],
+      projects: [{ id: projectId, label: 'Project', repository_path: repositoryPath, remote_url: 'https://github.com/example/project.git', default_branch: 'main', status: 'active' }],
+      accessRows: [{ user_id: userId, project_id: projectId, is_default: true, github_account_id: null }],
+      branchRows: ['main', 'topic'].map((branch_name) => ({
+        user_id: userId, project_id: projectId, branch_name, workspace_path: repositoryPath, is_default: branch_name === 'main',
+      })),
+      userPolicies: userPolicy ? [{ user_id: userId, ...userPolicy }] : [],
+    });
+    const { cookie } = await passwordLogin(harness);
+    const app = express();
+    app.use(express.json());
+    app.use('/api', (req, res, next) => harness.runtime.authController.requireAuth(req, res, next));
+    app.use('/api', createDotenvVisibilityMiddleware());
+    registerGitRoutes(app);
+    vi.spyOn(console, 'error').mockImplementation(() => {});
+    const send = (method, route, values) => {
+      const call = request(app)[method](`/api/git/${route}`).set('Cookie', cookie).set('X-DevRyan-CSRF', '1');
+      return method === 'get'
+        ? call.query({ directory: repositoryPath, ...values })
+        : call.query({ directory: repositoryPath }).send(values);
+    };
+    const remotes = async () => (await execFileAsync('git', ['config', '--get-regexp', '^remote\\..*\\.url$'], { cwd: repositoryPath })).stdout.trim();
+    return { root, repositoryPath, send, remotes };
+  };
+
+  it.each(['developer', 'senior_developer'])('keeps the paths of a %s inside the project', async (role) => {
+    const { root, send } = await createGitHarness(role);
+    expect((await send('get', 'file-diff', { path: 'README.md' })).body).toMatchObject({ modified: 'test\n' });
+    for (const file of [
+      path.join('..', path.basename(root), 'outside.txt'), path.join(root, 'outside.txt'), 'link/outside.txt', '.git/config',
+    ]) {
+      for (const route of ['file-diff', 'diff', 'log']) {
+        const response = await send('get', route, route === 'log' ? { file } : { path: file });
+        expect(response.status, `${route} ${file}`).toBe(400);
+        expect(response.text).not.toMatch(/elsewhere|\[remote/);
+      }
+      expect((await send('post', 'revert', { path: file })).status).toBe(400);
+    }
+    for (const file of ['.env/.', 'settings']) {
+      expect((await send('get', 'file-diff', { path: file })).text, file).not.toContain('elsewhere');
+      expect((await send('get', 'diff', { path: file })).text, file).not.toContain('elsewhere');
+    }
+    expect(await fs.readFile(path.join(root, 'outside.txt'), 'utf8')).toBe('elsewhere\n');
+  });
+
+  it.each(['developer', 'senior_developer'])('accepts only the remote of the project for a worktree of a %s', async (role) => {
+    const { root, repositoryPath, send, remotes } = await createGitHarness(role, { capabilities: { createWorktrees: true, createBranches: true } });
+    const runtime = configureWorktreeBootstrapRuntime({ store: createRecordStore({ directory: path.join(root, 'operations') }) });
+    const before = await remotes();
+    const fork = path.join(root, 'fork.git');
+    for (const values of [
+      { startRef: 'remotes/origin/topic', ensureRemoteName: 'origin', ensureRemoteUrl: fork },
+      { startRef: 'remotes/pr-someone/topic', ensureRemoteName: 'pr-someone', ensureRemoteUrl: fork },
+      { startRef: 'remotes/pr-someone/topic' },
+      { startRef: 'remotes/origin/topic', setUpstream: true, upstreamRemote: 'pr-someone', upstreamBranch: 'topic' },
+    ]) {
+      const request = { mode: 'new', branchName: 'next', ...values };
+      const validated = await send('post', 'worktrees/validate', request);
+      expect(validated.body).toMatchObject({ ok: false, errors: [{ message: expect.stringContaining('own remote') }] });
+      const created = await send('post', 'worktrees', request);
+      expect(created.status, created.text).toBe(400);
+      expect(created.body.error).toContain('own remote');
+    }
+    expect(await remotes()).toBe(before);
+    expect(await runtime.listActive()).toEqual([]);
+
+    // Both addresses of the project's own remote: the stored and the assigned one.
+    for (const [branchName, ensureRemoteUrl] of [
+      ['next', path.join(root, 'origin.git')], ['again', 'https://github.com/example/project.git'],
+    ]) {
+      const created = await send('post', 'worktrees', {
+        mode: 'new', branchName, startRef: 'remotes/origin/topic', ensureRemoteName: 'origin', ensureRemoteUrl,
+      });
+      expect(created.status, created.text).toBe(200);
+      await runtime.queue(created.body.operationId);
+      await runtime.drain();
+      expect(await remotes()).toBe(before);
+      await git(repositoryPath, 'worktree', 'remove', '--force', created.body.path);
+    }
+  }, 30_000);
+});
 
 describe('multi-user failure projection runtime', () => {
   it('attributes an unassigned owned-session failure and deduplicates reconnect replay', async () => {

@@ -1,6 +1,7 @@
 import simpleGit from 'simple-git';
 import { backgroundGitSignal, createGitReadCoordinator } from './read-coordinator.js';
-import { assertGitValue, assertOptionalGitValue, assertWorktreeAddArgs, gitFlags } from './arguments.js';
+import { assertGitValue, assertOptionalGitValue, assertWorktreeAddArgs, gitFlags, invalidArgument } from './arguments.js';
+import { resolveProjectPath } from './project-path.js';
 import { parsePushResult, pushHookFailureDetails, pushHookFailureSummary, pushRejectedMessage, scrubGitOutput } from './push-result.js';
 import { currentHunkPatch } from './hunk-validation.js';
 import { withGitIndexQueue } from './index-queue.js';
@@ -294,7 +295,7 @@ const validateManagedSourceRef = async (directory, value) => {
 const getCheckedOutBranch = async (git) => {
   const branch = String(await git.raw(['symbolic-ref', '--quiet', '--short', 'HEAD'])).trim();
   if (!branch) throw new Error('Git operation requires a checked-out branch');
-  return branch;
+  return assertGitValue(branch, 'Branch');
 };
 
 const normalizeManagedBranchName = (value) => String(value || '')
@@ -1379,11 +1380,16 @@ export const configureWorktreeBootstrapRuntime = (options = {}) => {
       },
       prepare_remote: async (receipt) => {
         const metadata = receipt.metadata || {};
+        const remoteRule = recordedRemoteRule(metadata);
+        if (remoteRule.projectRemoteOnly) {
+          assertProjectRemote(metadata.fetchRemote, metadata.setUpstream && metadata.upstreamRemote);
+        }
         if (metadata.ensureRemoteName && metadata.ensureRemoteUrl) {
           await ensureRemoteWithUrl(
             metadata.primaryWorktree,
             metadata.ensureRemoteName,
             metadata.ensureRemoteUrl,
+            remoteRule,
           );
         }
         if (metadata.fetchRemote && metadata.fetchBranch) {
@@ -1448,6 +1454,7 @@ export const configureWorktreeBootstrapRuntime = (options = {}) => {
           ensureRemoteUrl: metadata.ensureRemoteUrl,
           fetchRemoteUrl: metadata.fetchRemoteUrl,
           githubAccountId: metadata.githubAccountId,
+          remoteRule: recordedRemoteRule(metadata),
         });
       },
       run_project_setup: async (receipt) => {
@@ -1473,26 +1480,78 @@ export const configureWorktreeBootstrapRuntime = (options = {}) => {
   return worktreeBootstrapRuntime;
 };
 
-const ensureRemoteWithUrl = async (primaryWorktree, remoteName, remoteUrl) => {
+const PROJECT_REMOTE = 'origin';
+
+// Administrators run the host; everyone else works with their project's own remote.
+const usesProjectRemoteOnly = () => {
+  const principal = getRequestPrincipal();
+  return principal?.scope === 'managed' && principal.role !== 'admin';
+};
+
+const otherRemoteError = () => invalidArgument(
+  'Worktrees can only use this project\'s own remote. Ask an administrator for a worktree from another repository, such as a fork.',
+);
+
+const assertProjectRemote = (...names) => {
+  if (names.some((name) => name && name !== PROJECT_REMOTE)) throw otherRemoteError();
+};
+
+// The address as it is stored: `remote get-url` applies the host's URL rewrites.
+const readRemoteUrl = async (primaryWorktree, name) => {
+  const stored = await runGitCommand(primaryWorktree, ['config', '--get-all', `remote.${name}.url`]);
+  const [url] = String(stored.stdout || '').split('\n');
+  if (stored.success && url.trim()) return url.trim();
+  const known = await runGitCommand(primaryWorktree, ['remote', 'get-url', name]);
+  return known.success ? String(known.stdout || '').trim() : null;
+};
+
+// Decides on the remote a worktree request brings along, before anything
+// changes. An existing remote keeps its address: other branches use it too.
+// Returns whether the remote is still to be added.
+const checkWorktreeRemote = async (primaryWorktree, remoteName, remoteUrl, { projectRemoteOnly, assignedUrl = null }) => {
   const name = String(remoteName || '').trim();
   const url = String(remoteUrl || '').trim();
-  if (!name || !url) {
-    return;
-  }
+  if (projectRemoteOnly) assertProjectRemote(name);
+  if (!name || !url) return false;
   assertGitValue(name, 'Remote');
   assertGitValue(url, 'Remote URL');
-
-  const getUrl = await runGitCommand(primaryWorktree, ['remote', 'get-url', name]);
-  if (getUrl.success) {
-    const currentUrl = String(getUrl.stdout || '').trim();
-    if (currentUrl !== url) {
-      await runGitCommandOrThrow(primaryWorktree, ['remote', 'set-url', name, url], 'Failed to update git remote URL');
-    }
-    return;
+  const current = await readRemoteUrl(primaryWorktree, name);
+  if (current === url) return false;
+  if (projectRemoteOnly) {
+    if (current === null || url !== assignedUrl) throw otherRemoteError();
+    return false;
   }
-
-  await runGitCommandOrThrow(primaryWorktree, ['remote', 'add', name, url], 'Failed to add git remote');
+  if (current !== null) {
+    throw invalidArgument(`The remote "${name}" already exists with another address. Rename or remove it, then try again.`);
+  }
+  return true;
 };
+
+// The same decision for the remote fields of a worktree request.
+const checkWorktreeRequestRemote = (directory, primaryWorktree, input) => checkWorktreeRemote(
+  primaryWorktree,
+  input?.ensureRemoteName,
+  input?.ensureRemoteUrl,
+  {
+    projectRemoteOnly: usesProjectRemoteOnly(),
+    assignedUrl: resolveManagedGitAssignment(directory).assignment?.remoteUrl || null,
+  },
+);
+
+const ensureRemoteWithUrl = async (primaryWorktree, remoteName, remoteUrl, options) => {
+  if (!(await checkWorktreeRemote(primaryWorktree, remoteName, remoteUrl, options))) return;
+  await runGitCommandOrThrow(
+    primaryWorktree,
+    ['remote', 'add', String(remoteName).trim(), String(remoteUrl).trim()],
+    'Failed to add git remote',
+  );
+};
+
+// A stored operation runs without its request, so the record says whose rule
+// applies. A managed user's record from before the field existed is restricted.
+const recordedRemoteRule = (metadata) => ({
+  projectRemoteOnly: metadata.managedOwner === true && metadata.projectRemoteOnly !== false,
+});
 
 const fetchRemoteBranchRef = async (
   primaryWorktree,
@@ -1567,6 +1626,7 @@ const applyUpstreamConfiguration = async (args) => {
     ensureRemoteUrl,
     fetchRemoteUrl,
     githubAccountId,
+    remoteRule,
   } = args;
 
   if (!setUpstream) {
@@ -1574,7 +1634,7 @@ const applyUpstreamConfiguration = async (args) => {
   }
 
   if (ensureRemoteName && ensureRemoteUrl) {
-    await ensureRemoteWithUrl(primaryWorktree, ensureRemoteName, ensureRemoteUrl);
+    await ensureRemoteWithUrl(primaryWorktree, ensureRemoteName, ensureRemoteUrl, remoteRule);
   }
 
   const upstream = normalizeUpstreamTarget(upstreamRemote, upstreamBranch);
@@ -1895,7 +1955,7 @@ export async function getStatus(directory, options = {}) {
       const candidates = [];
       const normalizedCurrentBranch = String(currentBranch || '').trim();
       const addCandidate = (ref, countsPullableBehind = false) => {
-        if (!ref || candidates.some((candidate) => candidate.ref === ref)) {
+        if (!ref || ref.startsWith('-') || candidates.some((candidate) => candidate.ref === ref)) {
           return;
         }
         candidates.push({ ref, countsPullableBehind });
@@ -2012,11 +2072,13 @@ export async function getDiff(directory, { path, paths, staged = false, contextL
       args.push('--cached');
     }
 
-    const selectedPaths = Array.isArray(paths)
+    const requestedPaths = Array.isArray(paths)
       ? paths.filter((value) => typeof value === 'string' && value.trim()).map((value) => value.trim())
       : path ? [path] : [];
+    const selectedPaths = [];
+    for (const value of requestedPaths) selectedPaths.push(await resolveProjectPath(normalizeDirectoryPath(directory), value));
     if (selectedPaths.length > 0) {
-      args.push('--', ...selectedPaths);
+      args.push('--', ...selectedPaths.map(({ pathspec }) => pathspec));
     }
 
     const diff = await git.raw(args);
@@ -2031,14 +2093,14 @@ export async function getDiff(directory, { path, paths, staged = false, contextL
     const [singlePath] = selectedPaths;
 
     try {
-      await git.raw(['ls-files', '--error-unmatch', '--', singlePath]);
+      await git.raw(['ls-files', '--error-unmatch', '--', singlePath.pathspec]);
       return diff;
     } catch {
       const noIndexArgs = ['diff', '--no-color'];
       if (typeof contextLines === 'number' && !Number.isNaN(contextLines)) {
         noIndexArgs.push(`-U${Math.max(0, contextLines)}`);
       }
-      noIndexArgs.push('--no-index', '--', '/dev/null', singlePath);
+      noIndexArgs.push('--no-index', '--', '/dev/null', singlePath.relative);
       try {
         const noIndexDiff = await git.raw(noIndexArgs);
         return noIndexDiff;
@@ -2085,7 +2147,7 @@ export async function getRangeDiff(directory, { base, head, path, contextLines =
   }
   args.push('--end-of-options', `${resolvedBase}...${headRef}`);
   if (path) {
-    args.push('--', path);
+    args.push('--', (await resolveProjectPath(normalizeDirectoryPath(directory), path)).pathspec);
   }
   const diff = await git.raw(args);
   return diff;
@@ -2146,13 +2208,13 @@ const looksBinaryBySniff = async (absolutePath) => {
   }
 };
 
-const isBinaryDiff = async (directoryPath, filePath, staged) => {
+const isBinaryDiff = async (directoryPath, { relative, pathspec }, staged) => {
   // Fast path: ask git for numstat. For binary, it returns "-\t-\t<path>".
   const args = ['diff', '--no-ext-diff', '--no-textconv', '--numstat', '-z'];
   if (staged) {
     args.push('--cached');
   }
-  args.push('--', filePath);
+  args.push('--', pathspec);
 
   const result = await runGitCommand(directoryPath, args);
   if (parseIsBinaryFromNumstat(result.stdout)) {
@@ -2161,9 +2223,9 @@ const isBinaryDiff = async (directoryPath, filePath, staged) => {
 
   // Fallback for untracked files (diff output is empty): use --no-index against /dev/null
   if (!staged) {
-    const tracked = await runGitCommand(directoryPath, ['ls-files', '--error-unmatch', '--', filePath]).then((r) => r.success);
+    const tracked = await runGitCommand(directoryPath, ['ls-files', '--error-unmatch', '--', pathspec]).then((r) => r.success);
     if (!tracked) {
-      const noIndex = await runGitCommand(directoryPath, ['diff', '--no-index', '--numstat', '--', '/dev/null', filePath]);
+      const noIndex = await runGitCommand(directoryPath, ['diff', '--no-index', '--numstat', '--', '/dev/null', relative]);
       if (parseIsBinaryFromNumstat(noIndex.stdout) || parseIsBinaryFromNumstat(noIndex.stderr) || parseIsBinaryFromNumstat(noIndex.message)) {
         return true;
       }
@@ -2183,14 +2245,18 @@ export async function getFileDiff(directory, { path: filePath, staged = false } 
   }
 
   const directoryPath = normalizeDirectoryPath(directory);
+  const target = await resolveProjectPath(directoryPath, filePath);
+  // Git stores a link as the path it names, and so does this view.
+  const link = await fsp.readlink(target.absolute).catch(() => null);
+  // `./` makes Git read the path from the project's folder, not the repository's.
+  const headFile = `HEAD:./${target.relative}`;
   const git = await createGit(directoryPath);
   const isImage = isImageFile(filePath);
   const mimeType = isImage ? getImageMimeType(filePath) : null;
 
   if (!isImage) {
-    const absolutePath = path.join(directoryPath, filePath);
-    const isBinaryBySniff = await looksBinaryBySniff(absolutePath);
-    const isBinary = isBinaryBySniff || (await isBinaryDiff(directoryPath, filePath, staged));
+    const isBinaryBySniff = link === null && await looksBinaryBySniff(target.absolute);
+    const isBinary = isBinaryBySniff || (await isBinaryDiff(directoryPath, target, staged));
     if (isBinary) {
       return {
         original: '',
@@ -2206,7 +2272,7 @@ export async function getFileDiff(directory, { path: filePath, staged = false } 
     if (isImage) {
       // For images, use git show with raw output and convert to base64
       try {
-        const { stdout } = await execFileAsync(getGitBinary(), ['show', `HEAD:${filePath}`], {
+        const { stdout } = await execFileAsync(getGitBinary(), ['show', headFile], {
           cwd: directoryPath,
           env: await buildGitEnv(directoryPath),
           encoding: 'buffer',
@@ -2220,23 +2286,23 @@ export async function getFileDiff(directory, { path: filePath, staged = false } 
         original = '';
       }
     } else {
-      original = await git.show([`HEAD:${filePath}`]);
+      original = await git.show([headFile]);
     }
   } catch {
     original = '';
   }
 
-  const fullPath = path.join(directoryPath, filePath);
   let modified = '';
   try {
-    const stat = await fsp.stat(fullPath);
-    if (stat.isFile()) {
+    if (link !== null) {
+      modified = isImage ? `data:${mimeType};base64,${Buffer.from(link).toString('base64')}` : link;
+    } else if ((await fsp.lstat(target.absolute)).isFile()) {
       if (isImage) {
         // For images, read as binary and convert to data URL
-        const buffer = await fsp.readFile(fullPath);
+        const buffer = await fsp.readFile(target.absolute);
         modified = `data:${mimeType};base64,${buffer.toString('base64')}`;
       } else {
-        modified = await fsp.readFile(fullPath, 'utf8');
+        modified = await fsp.readFile(target.absolute, 'utf8');
       }
     }
   } catch (error) {
@@ -2258,49 +2324,34 @@ export async function getFileDiff(directory, { path: filePath, staged = false } 
 
 async function revertFileUnlocked(directory, filePath) {
   const directoryPath = normalizeDirectoryPath(directory);
+  const { relative, pathspec } = await resolveProjectPath(directoryPath, filePath);
+  if (relative === '.') throw invalidArgument('Choose a file or folder inside the project to revert');
   const git = await createGit(directoryPath);
   await assertManagedMutationBranch(directoryPath, git);
-  const repoRoot = path.resolve(directoryPath);
-  const absoluteTarget = path.resolve(repoRoot, filePath);
-
-  if (!absoluteTarget.startsWith(repoRoot + path.sep) && absoluteTarget !== repoRoot) {
-    throw new Error('Invalid file path');
-  }
 
   const isTracked = await git
-    .raw(['ls-files', '--error-unmatch', '--', filePath])
+    .raw(['ls-files', '--error-unmatch', '--', pathspec])
     .then(() => true)
     .catch(() => false);
 
   if (!isTracked) {
-    try {
-      await git.raw(['clean', '-f', '-d', '--', filePath]);
-      return;
-    } catch {
-      try {
-        await fsp.rm(absoluteTarget, { recursive: true, force: true });
-        return;
-      } catch (fsError) {
-        if (fsError && typeof fsError === 'object' && fsError.code === 'ENOENT') {
-          return;
-        }
-        console.error('Failed to remove untracked file during revert:', fsError);
-        throw fsError;
-      }
-    }
+    // Only Git removes files here: it keeps a repository inside the project,
+    // and when it cannot read the index, "untracked" is not known to be true.
+    await git.raw(['clean', '-f', '-d', '--', pathspec]);
+    return;
   }
 
   try {
-    await withIndexLockRetry(() => git.raw(['restore', '--staged', '--', filePath]));
+    await withIndexLockRetry(() => git.raw(['restore', '--staged', '--', pathspec]));
   } catch {
-    await withIndexLockRetry(() => git.raw(['reset', 'HEAD', '--', filePath])).catch(() => {});
+    await withIndexLockRetry(() => git.raw(['reset', 'HEAD', '--', pathspec])).catch(() => {});
   }
 
   try {
-    await withIndexLockRetry(() => git.raw(['restore', '--', filePath]));
+    await withIndexLockRetry(() => git.raw(['restore', '--', pathspec]));
   } catch {
     try {
-      await withIndexLockRetry(() => git.raw(['checkout', '--', filePath]));
+      await withIndexLockRetry(() => git.raw(['checkout', '--', pathspec]));
     } catch (fallbackError) {
       console.error('Failed to revert git file:', fallbackError);
       throw fallbackError;
@@ -2308,33 +2359,24 @@ async function revertFileUnlocked(directory, filePath) {
   }
 }
 
-const assertPathInsideRepo = (directoryPath, filePath) => {
-  const repoRoot = path.resolve(directoryPath);
-  const absoluteTarget = path.resolve(repoRoot, filePath);
-
-  if (!absoluteTarget.startsWith(repoRoot + path.sep) && absoluteTarget !== repoRoot) {
-    throw new Error('Invalid file path');
-  }
-};
-
 async function stageFileUnlocked(directory, filePath) {
   const directoryPath = normalizeDirectoryPath(directory);
   const git = await createGit(directoryPath);
   await assertManagedMutationBranch(directoryPath, git);
-  assertPathInsideRepo(directoryPath, filePath);
-  await withIndexLockRetry(() => git.raw(['add', '--', filePath]));
+  const { pathspec } = await resolveProjectPath(directoryPath, filePath);
+  await withIndexLockRetry(() => git.raw(['add', '--', pathspec]));
 }
 
 async function unstageFileUnlocked(directory, filePath) {
   const directoryPath = normalizeDirectoryPath(directory);
   const git = await createGit(directoryPath);
   await assertManagedMutationBranch(directoryPath, git);
-  assertPathInsideRepo(directoryPath, filePath);
+  const { pathspec } = await resolveProjectPath(directoryPath, filePath);
 
   try {
-    await withIndexLockRetry(() => git.raw(['restore', '--staged', '--', filePath]));
+    await withIndexLockRetry(() => git.raw(['restore', '--staged', '--', pathspec]));
   } catch {
-    await withIndexLockRetry(() => git.raw(['reset', 'HEAD', '--', filePath]));
+    await withIndexLockRetry(() => git.raw(['reset', 'HEAD', '--', pathspec]));
   }
 }
 
@@ -2367,13 +2409,13 @@ async function applyHunkUnlocked(directory, filePath, options = {}) {
   }
 
   const directoryPath = normalizeDirectoryPath(directory);
-  assertPathInsideRepo(directoryPath, filePath);
+  if (path.isAbsolute(filePath)) throw invalidArgument('Invalid file path');
+  const { pathspec } = await resolveProjectPath(directoryPath, filePath);
   const git = await createGit(directoryPath);
   await assertManagedMutationBranch(directoryPath, git);
 
-  if (path.isAbsolute(filePath) || filePath.includes('\0')) throw new Error('Invalid file path');
   const current = await git.raw(['diff', '--no-color', '--no-ext-diff', '--no-textconv', '--no-renames',
-    '--src-prefix=a/', '--dst-prefix=b/', '-U3', ...(action === 'unstage' ? ['--cached'] : []), '--', `:(literal)${filePath}`]);
+    '--src-prefix=a/', '--dst-prefix=b/', '-U3', ...(action === 'unstage' ? ['--cached'] : []), '--', pathspec]);
   const canonicalPatch = currentHunkPatch(current, patch);
 
   const flags = HUNK_ACTION_FLAGS[action];
@@ -2827,6 +2869,10 @@ async function commitUnlocked(directory, message, options = {}) {
         .map((value) => String(value || '').trim())
         .filter(Boolean)
       : [];
+    const pathspecs = new Map();
+    for (const file of requestedFiles) {
+      pathspecs.set(file, (await resolveProjectPath(normalizeDirectoryPath(directory), file)).pathspec);
+    }
     let filesToCommit = requestedFiles;
 
     if (options.stagedOnly) {
@@ -2853,13 +2899,13 @@ async function commitUnlocked(directory, message, options = {}) {
       });
 
       if (filesNeedingAdd.length > 0) {
-        await withIndexLockRetry(() => git.raw(['add', '--', ...filesNeedingAdd]));
+        await withIndexLockRetry(() => git.raw(['add', '--', ...filesNeedingAdd.map((file) => pathspecs.get(file))]));
       }
     }
 
     const commitArgs =
       !options.addAll && filesToCommit.length > 0
-        ? filesToCommit
+        ? filesToCommit.map((file) => pathspecs.get(file))
         : undefined;
 
     let result;
@@ -3021,7 +3067,7 @@ async function checkoutBranchUnlocked(directory, branchName) {
   const git = await createGit(directory);
 
   try {
-    await withIndexLockRetry(() => git.checkout(branchName));
+    await withIndexLockRetry(() => git.raw(['checkout', branchName, '--']));
     return { success: true, branch: branchName };
   } catch (error) {
     console.error('Failed to checkout branch:', error);
@@ -3109,6 +3155,12 @@ export async function validateWorktreeCreate(directory, input = {}) {
     const startRef = normalizeStartRef(input?.startRef);
     const ensureRemoteName = String(input?.ensureRemoteName || '').trim();
     const ensureRemoteUrl = String(input?.ensureRemoteUrl || '').trim();
+    const requestedRef = await resolveRemoteBranchRef(
+      context.primaryWorktree,
+      mode === 'existing' ? input?.existingBranch : startRef,
+    );
+    if (usesProjectRemoteOnly()) assertProjectRemote(requestedRef?.remote, input?.setUpstream && input?.upstreamRemote);
+    await checkWorktreeRequestRemote(directory, context.primaryWorktree, input);
 
     let localBranch = '';
     let inferredUpstream = null;
@@ -3116,7 +3168,7 @@ export async function validateWorktreeCreate(directory, input = {}) {
     if (mode === 'existing') {
       try {
         const requestedExistingBranch = String(input?.existingBranch || '').trim();
-        const parsedExistingRemote = await resolveRemoteBranchRef(context.primaryWorktree, requestedExistingBranch);
+        const parsedExistingRemote = requestedRef;
         if (parsedExistingRemote && ensureRemoteName && ensureRemoteUrl && ensureRemoteName === parsedExistingRemote.remote) {
           const lsRemote = await runGitCommand(
             context.primaryWorktree,
@@ -3162,7 +3214,7 @@ export async function validateWorktreeCreate(directory, input = {}) {
         localBranch = preferredBranchName;
       }
 
-      const parsedRemoteRef = await resolveRemoteBranchRef(context.primaryWorktree, startRef);
+      const parsedRemoteRef = requestedRef;
       if (startRef && startRef !== 'HEAD') {
         if (parsedRemoteRef && ensureRemoteName && ensureRemoteUrl && ensureRemoteName === parsedRemoteRef.remote) {
           const remoteCheck = await checkRemoteBranchExists(
@@ -3219,6 +3271,7 @@ export async function validateWorktreeCreate(directory, input = {}) {
     }
 
     if (localBranch) {
+      assertGitValue(localBranch, 'Branch');
       const inUse = await findBranchInUse(context.primaryWorktree, localBranch);
       if (inUse) {
         errors.push({
@@ -3279,7 +3332,6 @@ export async function previewWorktreeCreate(directory, input = {}) {
   const mode = input?.mode === 'existing' ? 'existing' : 'new';
   assertWorktreeInput(input);
   const context = await resolveWorktreeProjectContext(directory);
-  await fsp.mkdir(context.worktreeRoot, { recursive: true });
 
   const preferredName = String(input?.worktreeName || input?.name || '').trim();
   const preferredBranchName = cleanBranchName(String(input?.branchName || '').trim());
@@ -3298,6 +3350,7 @@ export async function previewWorktreeCreate(directory, input = {}) {
 }
 
 const buildWorktreeCreationMetadata = async ({
+  directory,
   mode,
   context,
   candidate,
@@ -3386,6 +3439,11 @@ const buildWorktreeCreationMetadata = async ({
     }
   }
 
+  assertGitValue(localBranch, 'Branch');
+  const projectRemoteOnly = usesProjectRemoteOnly();
+  if (projectRemoteOnly) assertProjectRemote(fetchRemote, inferredUpstream?.remote, input?.setUpstream && input?.upstreamRemote);
+  const addsRemote = await checkWorktreeRequestRemote(directory, context.primaryWorktree, input);
+
   const inUse = await findBranchInUse(context.primaryWorktree, localBranch);
   if (inUse) {
     throw new Error(`Branch is already checked out in ${inUse.worktree}`);
@@ -3403,11 +3461,12 @@ const buildWorktreeCreationMetadata = async ({
     setUpstream,
     upstreamRemote: String(input?.upstreamRemote || inferredUpstream?.remote || '').trim(),
     upstreamBranch: String(input?.upstreamBranch || inferredUpstream?.branch || '').trim(),
-    ensureRemoteName,
-    ensureRemoteUrl,
+    ensureRemoteName: addsRemote ? ensureRemoteName : '',
+    ensureRemoteUrl: addsRemote ? ensureRemoteUrl : '',
     startCommand: String(input?.startCommand || '').trim(),
     inferredUpstream,
     managedOwner: getRequestPrincipal()?.scope === 'managed',
+    projectRemoteOnly,
   };
 };
 
@@ -3417,7 +3476,6 @@ export async function createWorktree(directory, input = {}) {
   assertWorktreeInput(input);
   const context = await resolveWorktreeProjectContext(directory);
   const bootstrapRuntime = await requireWorktreeBootstrapRuntime();
-  await fsp.mkdir(context.worktreeRoot, { recursive: true });
 
   const preferredName = String(input?.worktreeName || input?.name || '').trim();
   const preferredBranchName = cleanBranchName(String(input?.branchName || '').trim());
@@ -3443,6 +3501,7 @@ export async function createWorktree(directory, input = {}) {
         context.primaryWorktree,
       );
       metadata = await buildWorktreeCreationMetadata({
+        directory,
         mode,
         context,
         candidate,
@@ -3595,7 +3654,7 @@ const removeWorktreeNow = async (directory, input, targetDirectory, bootstrapRun
 
   await runGitCommandOrThrow(
     context.primaryWorktree,
-    ['worktree', 'remove', '--force', matchedEntry.worktree],
+    ['worktree', 'remove', '--force', '--', matchedEntry.worktree],
     'Failed to remove git worktree'
   );
 
@@ -3686,6 +3745,9 @@ export async function resolveBaseRefForLog(from, checkRef) {
 
 export async function getLog(directory, options = {}) {
   for (const name of ['from', 'to']) assertOptionalGitValue(options[name], name);
+  const file = options.file
+    ? (await resolveProjectPath(normalizeDirectoryPath(directory), options.file)).pathspec
+    : null;
   const git = await createGit(directory);
 
   try {
@@ -3777,7 +3839,7 @@ export async function getLog(directory, options = {}) {
     ];
 
     if (options.file) {
-      logArgs.push('--', options.file);
+      logArgs.push('--', file);
     }
 
     const rawLog = await git.raw(logArgs);
@@ -3831,7 +3893,7 @@ export async function getLog(directory, options = {}) {
 	          maxCount,
 	          from: resolvedFrom || options.from,
 	          to: options.to,
-	          file: options.file
+	          file
 	        });
         return baseLog.total;
       }

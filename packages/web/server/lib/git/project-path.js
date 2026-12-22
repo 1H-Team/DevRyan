@@ -1,0 +1,55 @@
+// The rule for a path that a request names: it lies inside the project's
+// folder, by real path. Every function of the Git service that takes such a
+// path resolves it here and uses only what comes back.
+import fsp from 'node:fs/promises';
+import path from 'node:path';
+
+import { isProtectedDotenvPath, shouldHideProtectedDotenv } from '../multi-user/dotenv-visibility.js';
+import { getRequestPrincipal } from '../multi-user/request-context.js';
+import { invalidArgument } from './arguments.js';
+
+const isInside = (relative) => relative !== '..' && !relative.startsWith(`..${path.sep}`) && !path.isAbsolute(relative);
+const isGitData = (relative) => relative.split(path.sep).some((name) => name.toLowerCase() === '.git');
+
+// A deleted file's folders may be gone too, so this starts at the nearest one
+// that exists. A link that leads nowhere is not a missing folder.
+const realFolder = async (folder) => {
+  try {
+    return await fsp.realpath(folder);
+  } catch (error) {
+    if (error?.code !== 'ENOENT' && error?.code !== 'ENOTDIR') throw error;
+    if (await fsp.lstat(folder).then((entry) => entry.isSymbolicLink(), () => false)) throw error;
+    const parent = path.dirname(folder);
+    if (parent === folder) throw error;
+    return path.join(await realFolder(parent), path.basename(folder));
+  }
+};
+
+/**
+ * Resolves `filePath` against the project's folder, or throws a 400 error.
+ * `relative` is the plain path, `pathspec` the same path for Git's arguments
+ * (a name is only a name, never a pattern), `absolute` its place on disk.
+ * The last part may be a symbolic link: Git handles the link itself, so a
+ * caller that reads `absolute` must not follow it.
+ */
+export const resolveProjectPath = async (directory, filePath) => {
+  if (typeof filePath !== 'string' || !filePath || filePath.includes('\0')) throw invalidArgument('Invalid file path');
+  const project = path.resolve(directory);
+  const absolute = path.resolve(project, filePath);
+  const relative = path.relative(project, absolute);
+  let inside = isInside(relative) && !isGitData(relative);
+  if (inside && relative) {
+    try {
+      const real = path.relative(await fsp.realpath(project), await realFolder(path.dirname(absolute)));
+      inside = isInside(real) && !isGitData(real);
+    } catch {
+      inside = false;
+    }
+  }
+  if (!inside) throw invalidArgument('The path is outside the project');
+  if (shouldHideProtectedDotenv(getRequestPrincipal()) && isProtectedDotenvPath(relative)) {
+    throw Object.assign(new Error('File not found'), { code: 'GIT_INVALID_ARGUMENT', statusCode: 404 });
+  }
+  const name = relative || '.';
+  return { absolute, relative: name, pathspec: `:(literal)${name}` };
+};

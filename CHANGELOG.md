@@ -6,12 +6,14 @@ All notable changes to this project will be documented in this file.
 
 ## [2.0.16] - 2026-12-22
 
+- **Install this version from the DMG.** Updating from inside the app can leave a DevRyan that does not open. If that has happened: quit DevRyan, open `~/Library/Application Support/@openchamber/electron/updates` (or `@devryan/electron/updates` if that folder does not exist), move `install-intent.json` to the Trash and open DevRyan again. Your sessions and settings are not affected.
 - Security: stop handing the server's environment variables to the commands, Git, Git hooks, worktree setup commands and Cursor agents of people with limited access. If one of them relied on such a variable, including an SSH agent or a commit-signing setup, it has to be set for them now. Proxy settings and certificate paths are still passed on.
 - Security: attach a saved GitHub sign-in only to Git commands that talk to github.com, and withhold it when the repository itself changes how the certificate or address of that connection is checked.
 - Security: keep passwords, tokens and keys out of the process environment of a server started in the background with `devryan serve`, and of the programs that server starts for itself. This does not protect against someone who can run commands under the server's account. Secrets under ordinary names, `--foreground` and service managers are not covered.
-- Security: refuse Git option-like values from requests.
-- Security: refuse requests that another website, or another local web page, makes a browser send to DevRyan. Links that open DevRyan keep working.
+- Security: keep the file paths in Git requests inside the project, and refuse Git option-like values. People with limited access who were allowed to use Git could read or write other files on the server.
+- Security: refuse requests that another website, or another local web page, makes a browser send to DevRyan, and stop other websites from showing DevRyan inside their pages. Links that open DevRyan keep working.
 - Security: limit how much memory a ZIP archive, a DOCX file or a project's agent settings file can take up. A very large DOCX is refused with a note to split it, and a project's `devryan-agents` file may be up to 128 KiB.
+- Create worktrees from the project's own remote only for people with limited access; an administrator can still create one from a fork. A Git remote that already exists is no longer pointed at another address.
 - Stop a pull by someone with limited access before it changes any file when a required Git filter, such as Git LFS, cannot read the incoming files.
 
 ## [2.0.15] - 2026-12-22
