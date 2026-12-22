@@ -1488,10 +1488,12 @@ const waitingNoticeFixture=async(name,from,sessions=['ses_stopped'])=>{
  const hosts=ledgerHosts(),runtime=hosts.create({directory:path.dirname(root)});
  try{
   for(const id of sessions){
-   const lease=await runtime.begin({directory,sessionID:id,userMessageID:`msg_${id}`,messageID:`msg_${id}_reply`,callID:`call_${id}`});
+   const lease=await runtime.begin({directory,sessionID:id,userMessageID:`msg_${id}`,messageID:`msg_${id}_reply`,callID:`call_${id}`}),job={directory,sessionID:id,jobID:`sh_${id}`,notificationID:`msg_${id}_notice`};
    await runtime.claimLease({directory,token:lease.token,kind:'process'});
+   await runtime.bindNativeShellJob({...job,token:lease.token,userMessageID:`msg_${id}`,messageID:`msg_${id}_reply`,callID:`call_${id}`,command:'sleep 4; echo done'});await runtime.bindNativeShellNotification(job);
    await fs.writeFile(path.join(path.dirname(lease.viewDirectory),'termination.json'),JSON.stringify({terminated:true,confined:true,exitCode:0,cancelled:false}),{flag:'wx',mode:0o600});
    await runtime.finish({directory,token:lease.token});await runtime.cleanupLease({directory,token:lease.token});keys.push([id,`leases/${changeKey(lease.token)}.json`]);
+   for(const operation of [`shell.complete:sh_${id}`,'shell.complete:sh_unrelated'])await runtime.deferNativeContinuation({directory,sessionID:id,operation});
   }
   await runtime.drain();const db=await open();
   for(const [id,key] of keys){
@@ -1520,6 +1522,9 @@ test.each(['2.2.6','2.6.1'])('the waiting notice of a background command that en
  for(const [id,key] of w.keys){
   expect((await source.get(key)).nativeShellJob.deliveredID).toBe(`msg_${id}_notice`);
   const {deliveredID:_left,...job}=(await source.get(key)).nativeShellJob;expect((await copy.get(key)).nativeShellJob).toEqual(job);
+  // Only that command's wake is gone, and only in the copy.
+  const record=`sessions/${changeKey(id)}.json`;expect((await source.get(record)).nativeAdmission.continuations).toEqual([`shell.complete:sh_${id}`,'shell.complete:sh_unrelated']);
+  expect((await copy.get(record)).nativeAdmission.continuations).toEqual(['shell.complete:sh_unrelated']);
  }
  // Every later start is quiet too.
  for(let start=0;start<2;start++){resetStartupFindings();await expect(w.boot()).resolves.toMatchObject({integrity:'verified'});expect(startupNotices()).toEqual([]);}

@@ -290,7 +290,9 @@ reported instead:
   2.2.6 does not start with one. The row alone proves nothing: a settled lease
   must have bound exactly that ID, session, delivery and content hash, and its
   `termination.json` must prove the end. The copy's lease loses its
-  `deliveredID`, so later starts stay quiet as well. Any other queued input,
+  `deliveredID`, so later starts stay quiet as well, and its session loses exactly
+  that command's `shell.complete:<jobID>` wake: undo and redo release their holds
+  over it, and the new controller does not know the job. Any other queued input,
   including user input in an archived session and a notice no lease confirms,
   still refuses with `migration_pending_input_unsupported`. The cancelled
   shell lease behind such a notice records it as delivered (`deliveredID`)

@@ -177,7 +177,7 @@ export async function inspectBundleHarness(webDataDirectory,{projectMap=[],reloc
     const row={code,...recordDetail({ledger,key})};
     if(findings.length<256&&!findings.some(item=>item.code===row.code&&item.ledger===row.ledger&&item.key===row.key))findings.push(row);
   };
-  const removed={sessions:new Set(),messages:new Set()}, verifiedFiles=new Set(),shellPins=[],tombstones=[],leftNotices=new Set();
+  const removed={sessions:new Set(),messages:new Set()}, verifiedFiles=new Set(),shellPins=[],tombstones=[],leftNotices=new Set(),leftWakes=[];
   const storage = path.join(webDataDirectory,'harness','session-mutations');
   const storesToInspect=await entries(storage);
   let registered;
@@ -389,6 +389,7 @@ export async function inspectBundleHarness(webDataDirectory,{projectMap=[],reloc
             &&row.jobID===record.nativeShellJob.jobID&&row.item.delivery===record.nativeShellJob.itemDelivery&&itemHash(row.item)===record.nativeShellJob.itemHash);
         if (left && shellEnded) leftNotices.add(left.id);
         // Its row stays behind, so the copy's lease says what is true there: accepted, never delivered.
+        if (relocate && left && shellEnded) leftWakes.push(left);
         const moved=relocate&&left&&shellEnded?{...record,nativeShellJob:{...record.nativeShellJob,deliveredID:undefined}}:record;
         // A cancelled shell run never delivers its completion notice, so the
         // message ID it reserved for that notice is reported, not required.
@@ -416,6 +417,12 @@ export async function inspectBundleHarness(webDataDirectory,{projectMap=[],reloc
           references(record,collected,null,promptException ?? shellException ?? clipped.get(key),[],/^transactions\/[a-f0-9]{64}\.json$/.test(key));
         }
         if (relocate) store.set(key,await relocateRecord(moved,projectMap,owned,getRegistered));
+      }
+      // Nor does the copy's session still owe that wake: its controller knows no such command, and
+      // everything that releases a hold of the session (undo, redo) would fail on it.
+      for (const {sessionID,jobID} of leftWakes.splice(0)) {
+        const key=`sessions/${changeKey(sessionID)}.json`,session=await store.get(key),owed=session?.nativeAdmission?.continuations;
+        if (Array.isArray(owed)) store.set(key,{...session,nativeAdmission:{...session.nativeAdmission,continuations:owed.filter(item=>item!==`shell.complete:${jobID}`)}});
       }
       if (relocate) await store.commit();
     }
