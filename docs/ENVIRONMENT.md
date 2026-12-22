@@ -44,6 +44,7 @@ tests, `scripts/` or build configuration read are in [Not covered](#not-covered)
 | Variable | Reader | What it does | Default · values | Kind |
 | --- | --- | --- | --- | --- |
 | `DEVRYAN_HOST` | `packages/web/server/application.js`, `lib/opencode/server-startup-runtime.js` | Bind address when no `--host` option is given; a network-exposed address needs a UI password or `DEVRYAN_ALLOW_UNAUTHENTICATED_LAN`. Electron sets it to its bind host. | `127.0.0.1` · address | host override |
+| `DEVRYAN_LAUNCH_SECRETS` | `lib/launch-secrets.js` | Set by `devryan serve` for its background server: the server asks the CLI for its secrets over IPC at startup. Removed once read. | unset · `ipc` | internal handoff |
 | `DEVRYAN_UI_PASSWORD` | `application.js`, `lib/opencode/cli-options.js` | Password for the browser UI when no `--ui-password` is given. `parseServeCliOptions` falls back to `OPENCODE_UI_PASSWORD`; `main()` called without a `uiPassword` option reads only this name. | unset · text | credential |
 | `OPENCODE_UI_PASSWORD` | `lib/opencode/cli-options.js` | Fallback for `DEVRYAN_UI_PASSWORD` in `devryan serve` option parsing. | unset · text | credential |
 | `DEVRYAN_ALLOW_UNAUTHENTICATED_LAN` | `lib/security/bind-host.js` | Lets the server bind a network-exposed address without a UI password. Electron sets it while Network Access is enabled and removes it otherwise. | off · `true` | opt-in switch (security) |
@@ -163,6 +164,13 @@ Set by DevRyan in the environment of a process it launches; not user settings.
 
 The CLI also reads `DEVRYAN_HOST` (the host it connects to; `0.0.0.0` means
 `127.0.0.1`) and `DEVRYAN_UI_PASSWORD` (the default `--ui-password`), described above.
+
+`devryan serve` starts its background server without the secrets in the initial
+environment (passwords, tokens, keys, and URLs that hold a password); the CLI
+sends them over IPC and the server reads them as usual. With `--foreground`, or
+under a service manager, the server reads the environment it is given, which the
+same system user can inspect for as long as it runs. A proxy variable always
+stays in the environment.
 
 ## Electron
 

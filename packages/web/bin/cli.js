@@ -13,6 +13,7 @@ import { spawn, spawnSync } from 'child_process';
 import { fileURLToPath, pathToFileURL } from 'url';
 import {runRuntimeBundleCommand} from './runtime-bundle-command.js';
 import { isModuleCliExecution } from './cli-entry.js';
+import { answerLaunchSecrets, splitLaunchSecrets } from '../server/lib/launch-secrets.js';
 import { daemonRecordPaths, daemonRecordPort, daemonLogPath } from './cli-records.js';
 import { prepareLocalOwnerEnrollment } from '../server/lib/multi-user/local-owner-bootstrap.js';
 import { createOwnerAuthenticatedTunnelFetch } from './tunnel-owner-auth.js';
@@ -3301,18 +3302,20 @@ const commands = {
 
     const serveSpin = showOutput ? createSpinner(options) : null;
 
+    const launch = splitLaunchSecrets({
+      ...process.env,
+      DEVRYAN_PORT: String(targetPort),
+      ...(effectiveHost ? { DEVRYAN_HOST: effectiveHost } : {}),
+      ...(effectiveUiPassword ? { DEVRYAN_UI_PASSWORD: effectiveUiPassword } : {}),
+      ...(process.env.OPENCODE_SKIP_START ? { DEVRYAN_SKIP_OPENCODE_START: process.env.OPENCODE_SKIP_START } : {}),
+    });
     const child = spawn(runtimeBin, serverArgs, {
       detached: true,
       windowsHide: true,
       stdio: ['ignore', logFd, logFd, 'ipc'],
-      env: {
-        ...process.env,
-        DEVRYAN_PORT: String(targetPort),
-        ...(effectiveHost ? { DEVRYAN_HOST: effectiveHost } : {}),
-        ...(effectiveUiPassword ? { DEVRYAN_UI_PASSWORD: effectiveUiPassword } : {}),
-        ...(process.env.OPENCODE_SKIP_START ? { DEVRYAN_SKIP_OPENCODE_START: process.env.OPENCODE_SKIP_START } : {}),
-      },
+      env: launch.env,
     });
+    answerLaunchSecrets(child, launch.secrets);
 
     child.unref();
     serveSpin?.start(`Starting DevRyan on port ${targetPort === 0 ? 'auto' : targetPort}...`);

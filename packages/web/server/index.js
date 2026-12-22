@@ -3,7 +3,11 @@
 // First: adopt OPENCHAMBER_* aliases before any module reads its environment.
 import '@devryan/shared-runtime/node/adopt-legacy-environment.js';
 import { fileURLToPath } from 'node:url';
+import { receiveLaunchSecrets } from './lib/launch-secrets.js';
 import { startStartupTiming } from './lib/opencode/startup-timing.js';
+
+// Before anything reads a setting: `devryan serve` sends the secrets.
+await receiveLaunchSecrets();
 
 // Electron main runs the data-root migration itself, before its own readers.
 if (!process.versions.electron) {
