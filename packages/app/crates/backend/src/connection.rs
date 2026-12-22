@@ -6,6 +6,7 @@ use std::time::Duration;
 
 use devryan_app_lifecycle::Failure;
 use serde_json::Value;
+use ureq::RequestBuilder;
 
 use crate::Channel;
 
@@ -27,6 +28,10 @@ pub struct Connection {
     /// `name=value` of the owner's session; `None` when this server wants a person to sign in.
     session: Option<Arc<str>>,
     channel: Arc<Channel>,
+}
+
+fn failed(error: ureq::Error) -> Failure {
+    Failure::new("local_service_unreachable", error.to_string())
 }
 
 impl Connection {
@@ -63,12 +68,28 @@ impl Connection {
 
     /// Asks for the JSON at `path` (which begins with `/`). A status that is no success is an answer too.
     pub fn get(&self, path: &str) -> Result<Answer, Failure> {
-        let failed = |error: ureq::Error| Failure::new("local_service_unreachable", error.to_string());
-        let mut request = self.agent.get(format!("{}{path}", self.origin)).header("Accept", "application/json");
-        if let Some(session) = &self.session {
-            request = request.header("Cookie", &**session);
+        let mut response = self.headed(self.agent.get(format!("{}{path}", self.origin))).call().map_err(failed)?;
+        Self::answer(path, &mut response)
+    }
+
+    /// Sends `body` as JSON to `path`; the answer is as [`Self::get`]'s.
+    pub fn put(&self, path: &str, body: &Value) -> Result<Answer, Failure> {
+        let request = self
+            .headed(self.agent.put(format!("{}{path}", self.origin)))
+            .header("Content-Type", "application/json");
+        let mut response = request.send(body.to_string()).map_err(failed)?;
+        Self::answer(path, &mut response)
+    }
+
+    fn headed<B>(&self, request: RequestBuilder<B>) -> RequestBuilder<B> {
+        let request = request.header("Accept", "application/json");
+        match &self.session {
+            Some(session) => request.header("Cookie", &**session),
+            None => request,
         }
-        let mut response = request.call().map_err(failed)?;
+    }
+
+    fn answer(path: &str, response: &mut ureq::http::Response<ureq::Body>) -> Result<Answer, Failure> {
         let status = response.status().as_u16();
         let next_cursor = response.headers().get("x-next-cursor").and_then(|value| value.to_str().ok()).map(str::to_owned);
         let body = response.body_mut().with_config().limit(BODY_LIMIT).read_to_vec().map_err(failed)?;

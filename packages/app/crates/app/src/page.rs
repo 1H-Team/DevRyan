@@ -9,6 +9,7 @@ use std::sync::Arc;
 use devryan_app_ui::Theme;
 use rune::{Cx, El, Tx, TxHandler};
 
+use crate::command::Command;
 use crate::server::Server;
 use crate::shell::Shell;
 
@@ -23,6 +24,12 @@ pub trait Page: Any {
     /// The server is gone, or the window is: the page drops its clone. What it shows may stay; its work on
     /// other threads must end by itself.
     fn disconnect(&mut self);
+    /// Whether the page can do this now: if not, its menu item is greyed.
+    fn takes(&self, _command: &Command) -> bool {
+        false
+    }
+    /// Asked of the page in front, and only what it takes.
+    fn command(&mut self, _command: &Command, _tx: &mut Tx) {}
     /// Takes what the page's threads have brought; true when the view has changed.
     fn poll(&mut self) -> bool;
     fn view(&self, theme: &Theme, cx: &mut Cx<Shell>) -> El;

@@ -31,6 +31,12 @@ impl Page for Blank {
     fn disconnect(&mut self) {
         self.server = None;
     }
+    fn takes(&self, command: &Command) -> bool {
+        *command == Command::NewSession && self.server.is_some()
+    }
+    fn command(&mut self, _command: &Command, _tx: &mut Tx) {
+        self.pressed += 100;
+    }
     fn poll(&mut self) -> bool {
         false
     }
@@ -381,6 +387,30 @@ fn the_last_window_may_be_another_than_the_first() {
 fn a_backend_that_is_lost_again_and_again_is_left_to_the_user() {
     let window = Window::with(vec![Fact::Lost(Loss::Edge); LOSS_LIMIT]);
     assert_eq!(window.buttons(), ["Copy Diagnostics", "Retry"]);
+}
+
+#[test]
+fn a_menu_command_goes_to_the_front_window_and_only_if_its_page_takes_it() {
+    let mut app = Window::open();
+    let ask = |app: &mut Window, command| {
+        app.runtime.update(|shell, tx| shell.command(&command, tx));
+        app.frame();
+    };
+    ask(&mut app, Command::NewSession);
+    app.ready();
+    ask(&mut app, Command::Git);
+    assert_eq!(app.buttons(), ["pressed 0, connected"], "not taken: once without a server, once not at all");
+    app.new_window();
+    app.other("main-2", |window| window.window_focus(true));
+    ask(&mut app, Command::NewSession);
+    assert_eq!(app.other("main-2", |window| buttons(window)), ["pressed 100, connected"]);
+    assert_eq!(app.buttons(), ["pressed 0, connected"]);
+    // Its window is gone: the command goes to the one that is left, hidden or not.
+    app.runtime.request_close_window("main-2");
+    app.runtime.request_close();
+    ask(&mut app, Command::NewSession);
+    assert_eq!(app.buttons(), ["pressed 100, connected"]);
+    assert!(!app.runtime.state.views[MAIN].hidden);
 }
 
 #[test]

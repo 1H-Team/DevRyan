@@ -7,7 +7,8 @@
 //! - [`page`]: what a page is, and how its handlers reach it
 //! - [`sessions`]: the only page yet
 //! - [`window`]: Rune's app around the shell: the windows, closing, quitting
-//! - [`menu`]: the menu bar
+//! - [`command`] and [`menu`]: what a page can be asked to do, and the menu bar
+//! - [`open`]: links, files and folders opened outside the app
 //! - [`place`]: where the first window was
 //! - [`settings`]: the data root, and today's settings file, read only
 //! - [`options`]: the command line
@@ -15,8 +16,10 @@
 //!
 //! DOCUMENTATION.md says how they fit and how a page is added.
 
+pub mod command;
 pub mod launch_report;
 pub mod menu;
+pub mod open;
 pub mod options;
 pub mod owner;
 pub mod page;

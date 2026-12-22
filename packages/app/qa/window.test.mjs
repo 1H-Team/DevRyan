@@ -134,7 +134,7 @@ test('every window works with the one backend, also through a restart; the last 
   const app = await launch(['ok']);
   await app.sees('Retry');
   const [edge, server] = [app.edge().pid, app.server().pid];
-  await app.menu('new-window');
+  await app.menu('New Window');
   await until('the second window', async () => (await app.keys()).includes('main-2'));
   await app.sees('Retry', undefined, 'main-2');
   assert.deepEqual([app.edge().pid, app.server().pid], [edge, server], 'the window started a backend');
@@ -151,6 +151,8 @@ test('every window works with the one backend, also through a restart; the last 
   const again = app.again();
   assert.equal(again.status, 0, again.stderr);
   assert.equal(app.milestones['first-frame'].length, 1);
+  // Rune starts an app again that ends within 5 s of a start no visible window has answered.
+  await new Promise((done) => setTimeout(done, 5500));
   assert.notEqual(frontPid(), app.process.pid, 'the window took the focus');
   await quit(app);
 });
@@ -169,6 +171,24 @@ test('the window comes back in the size it was left in', async () => {
     await back.sees('backend_not_configured');
     assert.deepEqual(await back.size(), [1000, 640]);
     await quit(back);
+  } finally {
+    fs.rmSync(root, { recursive: true, force: true });
+  }
+});
+
+test('the appearance chosen in the menu is every window\'s and is kept', async () => {
+  const app = await launch(['ok'], { keep: true });
+  const { root } = app;
+  const file = path.join(root, 'control/bundles/selected/web-data/settings.json');
+  const settings = () => (fs.existsSync(file) ? JSON.parse(fs.readFileSync(file, 'utf8')) : {});
+  try {
+    await app.sees('Retry');
+    for (const [title, variant] of [['Dark Theme', 'dark'], ['Light Theme', 'light']]) {
+      await app.menu(title);
+      await until(`${variant} in the settings`, () => settings().themeVariant === variant && settings().useSystemTheme === false);
+    }
+    await picture(app, 'light-running');
+    await quit(app);
   } finally {
     fs.rmSync(root, { recursive: true, force: true });
   }

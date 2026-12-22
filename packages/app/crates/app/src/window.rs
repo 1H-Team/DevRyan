@@ -46,7 +46,7 @@ pub fn app(shell: impl FnOnce(AppHandle<Shell>) -> Shell + 'static) -> App<Shell
         move || shell(own.get().cloned().expect("the handle is set below, before the app runs"))
     });
     let _ = own.set(app.handle());
-    menu::items()
+    menu::items(|_| false)
         .into_iter()
         .fold(app, App::menu_item)
         .on_quit_request_with_reason(|shell, reason, tx| {
@@ -58,6 +58,7 @@ pub fn app(shell: impl FnOnce(AppHandle<Shell>) -> Shell + 'static) -> App<Shell
             }
         })
         .on_close_request(|shell, tx| shell.close(tx))
+        .on_focus(|shell, focused, tx| shell.focus(focused, tx))
         .on_quit(|shell, _| shell.end())
         .on_placement(|shell, to, tx| {
             shell.placed(to, tx);
@@ -71,6 +72,7 @@ pub fn another(key: &str) -> SharedWindowSpec<Shell> {
     SharedWindowSpec::new(key, "DevRyan", SIZE, |shell: &Shell, cx| shell.view(cx))
         .min_size(MIN_SIZE)
         .poll(|shell, _, tx| shell.poll(tx))
+        .on_focus(|shell, focused, tx| shell.focus(focused, tx))
         .on_close_request(|shell, tx| shell.close(tx))
         .on_close(|shell, tx| {
             if let Some(key) = tx.window_key() {
@@ -99,9 +101,9 @@ pub fn run(options: Options) -> ExitCode {
     sys::install_stop_handler();
     let stop = tell.clone();
     let backend = options.backend;
-    let places = settings::data_root()
-        .map(|root| Places::load(root.clone(), &settings::read(&root)))
-        .unwrap_or_default();
+    let root = settings::data_root();
+    let kept = root.as_deref().map(settings::read).unwrap_or_default();
+    let places = root.map(|root| Places::load(root, &kept)).unwrap_or_default();
     let first = places.first();
     let app = app(move |app| {
         let wake: Wake = {
@@ -116,6 +118,7 @@ pub fn run(options: Options) -> ExitCode {
         None => app,
     };
     let windows = app.handle();
+    windows.set_color_scheme(settings::appearance(&kept));
     thread::spawn(move || {
         while !sys::stop_requested() {
             thread::sleep(STOP_CHECK);

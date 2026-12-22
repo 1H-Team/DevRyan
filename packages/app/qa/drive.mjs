@@ -125,7 +125,15 @@ export class App {
   async keys() { return (await this.inspector.call('windows')).windows.map(({ key }) => key); }
   async size() { return (await this.inspector.call('tree')).tree.accessibility.bounds.slice(2); }
   async menu(id, window) { await this.inspector.call('input', { menu: id, ...(window ? { window } : {}) }); }
-  async nodes(window) { return nodesOf(await this.inspector.call('tree', window ? { window } : {})); }
+  /** What the window shows now. One that is covered, or on a display that sleeps, draws nothing until it is
+      seen again: a picture makes it. */
+  async nodes(window = 'main') {
+    const { windows } = await this.inspector.call('windows');
+    if (windows.find(({ key }) => key === window)?.occluded) {
+      await this.inspector.call('snap', { path: path.join(this.root, 'frame.png'), window }).catch(() => {});
+    }
+    return nodesOf(await this.inspector.call('tree', { window }));
+  }
   /** The words and names in the window, in order. */
   async words(window) { return (await this.nodes(window)).flatMap((node) => [node.name, node.label, node.text].filter(Boolean)); }
   async sees(words, ms, window) {
@@ -148,10 +156,9 @@ export class App {
     if (this.process.exitCode === null && this.process.signalCode === null) this.process.kill('SIGKILL');
     await this.ended;
     await this.nothingLeft().catch(() => { for (const { pid } of this.processes()) try { process.kill(pid, 'SIGKILL'); } catch { /* it has ended */ } });
-    if (this.keep) return;
     // Rune's one-instance socket, named by this home (`window.rs`, `instance`).
     const instance = `/tmp/rune-${process.getuid()}/rune-instance-dev.devryan.desktop.${path.basename(this.root)}`;
     for (const suffix of ['sock', 'lock']) fs.rmSync(`${instance}.${suffix}`, { force: true });
-    fs.rmSync(this.root, { recursive: true, force: true });
+    if (!this.keep) fs.rmSync(this.root, { recursive: true, force: true });
   }
 }

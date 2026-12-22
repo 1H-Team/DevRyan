@@ -1,12 +1,13 @@
-//! The data root, and what the app reads of its `settings.json` before there is
-//! a server to ask. The file is the server's: the app never writes it.
+//! The data root, and what the app reads of the server's `settings.json` before
+//! there is a server to ask. The file is the server's: the app never writes it.
 
 use std::env;
 use std::ffi::OsString;
 use std::fs;
 use std::path::{Path, PathBuf};
 
-use serde_json::Value;
+use rune::ColorScheme;
+use serde_json::{Value, json};
 
 /// The folder every DevRyan process keeps its data in: `packages/shared-runtime/lib/data-root.js`,
 /// whose rules these are.
@@ -32,12 +33,61 @@ fn root(home: &Path, variable: impl Fn(&str) -> Option<OsString>) -> Option<Path
     Some(if holds { legacy } else { current })
 }
 
-/// `settings.json`, or `Null` when there is none that can be read.
+/// The settings the server will start with, or `Null` when there are none that can be read: the selected
+/// runtime bundle's, or the data root's while there is no bundle (`native-settings-directory.mjs`). The
+/// bundle is not verified here: only the window's place and appearance are taken from the file.
 pub fn read(root: &Path) -> Value {
-    fs::read(root.join("settings.json"))
-        .ok()
-        .and_then(|text| serde_json::from_slice(&text).ok())
-        .unwrap_or_default()
+    let bundles = bundles(env::home_dir().as_deref(), |name| env::var_os(name));
+    settings_in(&bundles.and_then(|bundles| selected(&bundles)).unwrap_or_else(|| root.into()))
+}
+
+fn settings_in(directory: &Path) -> Value {
+    json_in(&directory.join("settings.json")).unwrap_or_default()
+}
+
+fn json_in(file: &Path) -> Option<Value> {
+    serde_json::from_slice(&fs::read(file).ok()?).ok()
+}
+
+/// Where the runtime bundles are: `runtime-bundle-root.js`.
+fn bundles(home: Option<&Path>, variable: impl Fn(&str) -> Option<OsString>) -> Option<PathBuf> {
+    let named = |name| variable(name).filter(|value| !value.is_empty()).map(PathBuf::from);
+    if let Some(root) = named("DEVRYAN_RUNTIME_BUNDLE_ROOT") {
+        return Some(root);
+    }
+    let state = named("XDG_STATE_HOME").or_else(|| Some(home?.join(".local/state")))?;
+    Some(state.join("devryan/runtime-bundles"))
+}
+
+/// The selected bundle's data directory.
+fn selected(bundles: &Path) -> Option<PathBuf> {
+    let selection = json_in(&bundles.join("selection.json"))?;
+    let id = selection["selectedBundleID"].as_str()?;
+    let plain = !id.is_empty() && id.bytes().all(|byte| byte.is_ascii_alphanumeric() || b"_-".contains(&byte));
+    plain.then(|| bundles.join("bundles").join(id).join("web-data"))
+}
+
+/// The appearance the user chose, in today's order (`readThemeSource`): `themeVariant` is only what the
+/// system had when the choice "system" was saved.
+pub fn appearance(settings: &Value) -> ColorScheme {
+    let (mode, variant) = (settings["themeMode"].as_str(), settings["themeVariant"].as_str());
+    if mode == Some("system") || settings["useSystemTheme"] == true {
+        return ColorScheme::System;
+    }
+    match mode.filter(|mode| ["light", "dark"].contains(mode)).or(variant) {
+        Some("light") => ColorScheme::Light,
+        Some("dark") => ColorScheme::Dark,
+        _ => ColorScheme::System,
+    }
+}
+
+/// The change to the settings that keeps `scheme`.
+pub fn appearance_change(scheme: ColorScheme) -> Value {
+    match scheme {
+        ColorScheme::Light => json!({ "useSystemTheme": false, "themeVariant": "light" }),
+        ColorScheme::Dark => json!({ "useSystemTheme": false, "themeVariant": "dark" }),
+        _ => json!({ "useSystemTheme": true }),
+    }
 }
 
 #[cfg(test)]
@@ -70,8 +120,33 @@ mod tests {
     #[test]
     fn settings_that_cannot_be_read_are_none() {
         let home = TestHome::new();
-        assert_eq!(read(&home), Value::Null);
+        assert_eq!(settings_in(&home), Value::Null);
         fs::write(home.join("settings.json"), "{\"themeMode\":").unwrap();
-        assert_eq!(read(&home), Value::Null);
+        assert_eq!(settings_in(&home), Value::Null);
+    }
+
+    #[test]
+    fn the_selected_bundles_settings_count() {
+        let home = TestHome::new();
+        let at = bundles(Some(&home), |_| None).unwrap();
+        assert_eq!(at, home.join(".local/state/devryan/runtime-bundles"));
+        assert_eq!(selected(&at), None);
+        fs::create_dir_all(&at).unwrap();
+        for (id, there) in [("one-2_3", true), ("", false), ("../../elsewhere", false)] {
+            fs::write(at.join("selection.json"), json!({ "selectedBundleID": id }).to_string()).unwrap();
+            assert_eq!(selected(&at), there.then(|| at.join("bundles").join(id).join("web-data")), "{id}");
+        }
+        let named = |name: &str| (name == "DEVRYAN_RUNTIME_BUNDLE_ROOT").then(|| "/bundles".into());
+        assert_eq!(bundles(Some(&home), named).unwrap(), Path::new("/bundles"));
+    }
+
+    #[test]
+    fn the_chosen_appearance_is_read_as_it_was_kept() {
+        for scheme in [ColorScheme::Light, ColorScheme::Dark, ColorScheme::System] {
+            assert_eq!(appearance(&appearance_change(scheme)), scheme);
+        }
+        assert_eq!(appearance(&Value::Null), ColorScheme::System);
+        assert_eq!(appearance(&json!({ "useSystemTheme": true, "themeVariant": "dark" })), ColorScheme::System);
+        assert_eq!(appearance(&json!({ "themeMode": "dark", "themeVariant": "light" })), ColorScheme::Dark);
     }
 }

@@ -5,17 +5,21 @@
 
 use std::any::Any;
 use std::collections::BTreeMap;
+use std::thread;
 use std::time::Instant;
 
 use devryan_app_lifecycle::{Action, State};
 use devryan_app_ui::screens::{self, Copied, Request};
 use devryan_app_ui::{Theme, controls};
-use rune::{AppHandle, CloseResponse, Cx, El, SharedWindowSpec, Tx, WindowHandle, WindowPlacement, col};
+use rune::{AppHandle, CloseResponse, ColorScheme, Cx, El, SharedWindowSpec, Tx, WindowHandle, WindowPlacement, col};
 
+use crate::command::Command;
 use crate::launch_report::milestone;
+use crate::menu;
 use crate::owner::{Owner, Turn};
 use crate::page::Page;
 use crate::place::{self, Places};
+use crate::settings;
 use crate::window;
 
 /// The key of the window Rune opens the app with. It hides and never closes, so there is always
@@ -65,6 +69,10 @@ pub struct Shell {
     places: Places,
     /// The number in the key of the last window opened after the first (`main-2`).
     last: u32,
+    /// The window that has the keyboard, or had it last.
+    front: String,
+    /// What the menu was last told the front page takes.
+    takes: Vec<bool>,
     /// Windows never take the focus: the test driver's.
     quiet: bool,
 }
@@ -78,6 +86,8 @@ impl Shell {
             new_page,
             places,
             last: 1,
+            front: MAIN.into(),
+            takes: vec![],
             quiet,
         };
         shell.add(MAIN.into(), Frame::Main(app));
@@ -123,7 +133,9 @@ impl Shell {
         }
         self.places.save(Instant::now(), false);
         // Every page takes its own: `any` would stop at the first.
-        self.views.values_mut().fold(changed, |changed, view| view.page.poll() || changed)
+        let changed = self.views.values_mut().fold(changed, |changed, view| view.page.poll() || changed);
+        self.refresh_menu();
+        changed
     }
 
     pub fn act(&mut self, action: Action, tx: &mut Tx) {
@@ -198,6 +210,63 @@ impl Shell {
             view.frame.show(quiet);
         }
         true
+    }
+
+    pub fn focus(&mut self, focused: bool, tx: &Tx) {
+        if let (true, Some(key)) = (focused, tx.window_key()) {
+            self.front = key.to_owned();
+            self.refresh_menu();
+        }
+    }
+
+    /// The window a command goes to: the front one, or the one that comes when none is on screen.
+    fn front(&mut self) -> Option<&mut View> {
+        self.reopen();
+        let shown = self.views.get(&self.front).is_some_and(|view| !view.hidden);
+        let key = if shown {
+            Some(&self.front)
+        } else {
+            self.views.iter().find(|(_, view)| !view.hidden).map(|(key, _)| key)
+        };
+        let key = key?.clone();
+        self.views.get_mut(&key)
+    }
+
+    /// A menu item, a shortcut, a link or a notification asks this of the front window's page.
+    pub fn command(&mut self, command: &Command, tx: &mut Tx) {
+        if let Some(view) = self.front()
+            && view.page.takes(command)
+        {
+            view.page.command(command, tx);
+        }
+    }
+
+    /// Greys what the front page does not take. Cheap when nothing changed: it is asked at every poll.
+    fn refresh_menu(&mut self) {
+        let page = self.views.get(&self.front).map(|view| &view.page);
+        let takes = |command: &Command| page.is_some_and(|page| page.takes(command));
+        let now: Vec<bool> = menu::commands().iter().map(takes).collect();
+        if now != self.takes {
+            if let Err(error) = self.app.set_menu(menu::items(takes)) {
+                eprintln!("devryan-app: {error}");
+            }
+            self.takes = now;
+        }
+    }
+
+    /// Light, dark or the system's, in every window now and kept in the settings.
+    pub fn appearance(&mut self, scheme: ColorScheme) {
+        self.app.set_color_scheme(scheme);
+        if let Some(server) = self.owner.server().cloned() {
+            thread::spawn(move || {
+                let kept = server.connection().put("/api/config/settings", &settings::appearance_change(scheme));
+                match kept {
+                    Ok(answer) if (200..300).contains(&answer.status) => {}
+                    Ok(answer) => eprintln!("devryan-app: the appearance was not kept ({})", answer.status),
+                    Err(failure) => eprintln!("devryan-app: the appearance was not kept ({})", failure.code),
+                }
+            });
+        }
     }
 
     /// The first window moved, was resized, or fills the screen or no longer does.
