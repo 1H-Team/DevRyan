@@ -17,7 +17,7 @@ for (const row of [
       receipt: { terminated: true, confined: true, cancelled: row.cancelled, exitCode: row.exitCode } }) });
   const nativeJob = { id: jobID, type: 'shell', status: 'completed', title: command, notificationID: id, output: 'partial output' };
   const input = { id, sessionID, description: command, nativeJob, metadata: { jobID, shellID: jobID },
-    text: `<background-result kind="shell" id="${jobID}" state="completed" command="${command}">\npartial output\n</background-result>` };
+    text: `<shell id="${jobID}" state="completed" command="${command}">\npartial output\n</shell>` };
   try {
     const permit = await owner.handleRpc('native.admission.authorize', { operation: 'session.synthetic', sessionID, messageID: id, input });
     const sealed = await owner.handleRpc('native.admission.sealSynthetic', { permit, input });
@@ -39,7 +39,7 @@ test('background completion refuses uncertain or unconfined termination', async 
     authorizeOperation: async () => {}, getShellJobReceipt: async () => ({ lease, receipt }) });
   const nativeJob = { id: jobID, type: 'shell', status: 'completed', title: command, notificationID: id, output: 'partial' };
   const input = { id, sessionID, description: command, nativeJob, metadata: { jobID, shellID: jobID },
-    text: `<background-result kind="shell" id="${jobID}" state="completed" command="${command}">\npartial\n</background-result>` };
+    text: `<shell id="${jobID}" state="completed" command="${command}">\npartial\n</shell>` };
   try {
     for (receipt of [undefined, { terminated: false, confined: true }, { terminated: true, confined: false }])
       await expect(owner.handleRpc('native.admission.authorize', { operation: 'session.synthetic', sessionID, messageID: id, input }))

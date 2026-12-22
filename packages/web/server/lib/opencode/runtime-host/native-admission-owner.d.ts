@@ -58,8 +58,6 @@ export interface NativeAdmissionOwnerOptions {
  readonly recordPlanToolDenial?:(request:OperationRequest,session:NativeSessionIdentity,recheck:()=>Promise<void>,
    guard:Readonly<{assertCurrent:()=>void;admissionRevision:number}>)=>Promise<void>;
  readonly validatePlanImplementation?:(accepted:Readonly<Record<string,unknown>>)=>Promise<void>;
- /** The core the controller runs; decides which wording of a shell notice is expected. */
- readonly opencodeVersion?:string;
  readonly getInstanceID?:()=>string|undefined;
   readonly bindNativeRecoveryDispatchInput?: (input: {readonly sessionID:string;readonly messageID:string;readonly itemHash:string})=>void|Promise<void>;
   readonly assertRecoveredInputOperation?:(request:OperationRequest,entry?:Readonly<Record<string,unknown>>)=>object|undefined;

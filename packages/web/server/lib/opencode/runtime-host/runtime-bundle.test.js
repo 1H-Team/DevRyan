@@ -1483,14 +1483,13 @@ const lostMessagesFixture=async name=>{
 const lostMessageCodes=()=>[...new Set(readStartupFindings().filter(row=>row.scope==='bundle_verifier'||row.key?.startsWith('leases/')||row.key?.startsWith('prompts/')).map(row=>row.code))].sort();
 test('undo over two messages, and a background command whose end the model never heard of, never hold back a start, the upgrade or a rollback',async()=>{
  const {u,native,boot}=await lostMessagesFixture('upgrade-lost-messages'),before=u.binding();
- // The undone messages explain themselves; the lost notice is told to the person.
- const told=()=>{expect(lostMessageCodes()).toEqual(['bundle_message_reference_lost','bundle_undone_message_removed']);
-  expect(startupNotices()).toMatchObject([{code:'startup_records_isolated',count:1,message:expect.stringContaining('bundle_message_reference_lost')}]);};
- resetStartupFindings();await expect(boot()).resolves.toMatchObject({integrity:'verified'});told();
+ // Both explain themselves: nothing a person could act on, at every start again.
+ const quiet=()=>{expect(lostMessageCodes()).toEqual(['bundle_shell_notice_undelivered','bundle_undone_message_removed']);expect(startupNotices()).toEqual([]);};
+ resetStartupFindings();await expect(boot()).resolves.toMatchObject({integrity:'verified'});quiet();
  await u.launch(u.pinned);expect(readStartupBundleUpgradeFailure()).toBe(null);
  const after=u.binding();expect(after.selection).toMatchObject({previousBundleID:before.descriptor.bundleID,transition:'activate'});
  expect(native(db=>db.prepare('SELECT id FROM session_message WHERE session_id=? ORDER BY seq').all('ses_undone').map(row=>row.id))).toEqual(['msg_one','msg_one_reply','msg_four']);
- resetStartupFindings();await expect(boot()).resolves.toMatchObject({integrity:'verified'});told();
+ resetStartupFindings();await expect(boot()).resolves.toMatchObject({integrity:'verified'});quiet();
  await createRuntimeBundleStore({controlRoot:u.controlRoot,runMigration:async()=>{throw Error('fixture no migration');},captureCredentials,reconcileRollback:reconciledCredentials,readProcessIdentity:()=>null,
   verifyArtifacts:({launch})=>verifyPinned({manifestPath:launch.artifactManifestPath,manifestSha256:launch.artifactManifestSha256}),
   withQuiescedSource:(source,action)=>u.f.withQuiescedSource(source,action,u.controlRoot)}).rollback({targetBundleID:before.descriptor.bundleID,expectedRevision:after.selection.revision});

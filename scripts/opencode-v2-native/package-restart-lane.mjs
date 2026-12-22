@@ -21,7 +21,7 @@ export function createTrackedRestartDriver(id) {
         assert.ok(match, 'Native background tool omitted its actual job identity'); shellID = match[1]; returned = true;
       }
       const notice = shellID && messages.some(message => message.role === 'user'
-        && userText(message).includes(`<background-result kind="shell" id="${shellID}" state="completed"`));
+        && userText(message).includes(`<shell id="${shellID}" state="completed"`));
       if (notice) {
         assert.ok(issued && returned && !completed, 'Unknown or duplicate completion inference');
         held = true;

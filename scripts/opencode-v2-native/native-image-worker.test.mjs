@@ -141,7 +141,7 @@ for(const tail of ['shell','status','compaction'])test(`original native ${tail} 
  let directory;const sessionID='ses_images';
  const user={id:'msg_user',type:'user',text:'Keep this canonical user text',time:{created:1},files:[{mime:'image/png',name:'report.png',data:bytes.toString('base64'),source:{type:'data'}}]};
  const continuation=tail==='compaction'?{id:'msg_summary',type:'compaction',status:'completed',reason:'auto',summary:'Canonical text summary',recent:'',time:{created:2}}:
-  {id:'msg_notice',type:'synthetic',text:tail==='shell'?'<background-result kind="shell" id="job_native" state="completed" command="owned command">\nCompleted\n</background-result>':'Original status notice',time:{created:2},metadata:tail==='shell'?{source:'shell',jobID:'job_native',shellID:'job_native',state:'completed'}:{devryan:{v:1,origin:'interview',statusOnly:true}}};
+  {id:'msg_notice',type:'synthetic',text:tail==='shell'?'<shell id="job_native" state="completed" command="owned command">\nCompleted\n</shell>':'Original status notice',time:{created:2},metadata:tail==='shell'?{source:'shell',jobID:'job_native',shellID:'job_native',state:'completed'}:{devryan:{v:1,origin:'interview',statusOnly:true}}};
  const raw=[user,continuation],privileged=createPrivilegedOpenCodeClient({getRuntime:()=>({generation:2,baseUrl:'http://127.0.0.1:1'}),fetchImpl:async url=>{
   const body=new URL(url).pathname.endsWith('/message')?{data:[...raw].reverse()}:{data:{id:sessionID,location:{directory},agent:'build',model:{providerID:'fixture',model:'fixture'}}};
   return Response.json(body);

@@ -593,7 +593,7 @@ test('shell synthetic admission requires actual terminal lease proof and commits
     } });
   const rpc = (method, input) => owner.handleRpc(`native.admission.${method}`, input);
   const input = { id: 'msg_notice', sessionID: 'ses_root', description: 'echo safe',
-    text: '<background-result kind="shell" id="shell_a" state="completed" command="echo safe">\nsafe\n</background-result>',
+    text: '<shell id="shell_a" state="completed" command="echo safe">\nsafe\n</shell>',
     metadata: { source: 'shell', jobID: 'shell_a', shellID: 'shell_a' },
     nativeJob: { id: 'shell_a', type: 'shell', title: 'echo safe', status: 'completed', output: 'safe', notificationID: 'msg_notice' } };
   const request = { operation: 'session.synthetic', sessionID: 'ses_root', messageID: 'msg_notice', input };
@@ -665,7 +665,7 @@ test('a background shell a user Stop ended delivers its notice without restartin
     onContinuation: async input => { notices.push(input); return { kind: 'registered', messageID: input.messageID }; } });
   const rpc = (method, input) => owner.handleRpc(`native.admission.${method}`, input);
   const input = { id: 'msg_stop_notice', sessionID: 'ses_root', description: 'npm run dev',
-    text: '<background-result kind="shell" id="shell_stop" state="error" command="npm run dev">\nnative_worker_terminated\n</background-result>',
+    text: '<shell id="shell_stop" state="error" command="npm run dev">\nnative_worker_terminated\n</shell>',
     metadata: { source: 'shell', jobID: 'shell_stop', shellID: 'shell_stop' },
     nativeJob: { id: 'shell_stop', type: 'shell', title: 'npm run dev', status: 'error', error: 'native_worker_terminated', notificationID: 'msg_stop_notice' } };
   const permit = await rpc('authorize', { operation: 'session.synthetic', sessionID: 'ses_root', messageID: input.id, input });
@@ -738,7 +738,7 @@ test('a managed child wakes only for a run of its current attempt, and an unclas
   const rpc = (method, input) => owner.handleRpc(`native.admission.${method}`, input);
   const deliver = async (jobID) => {
     const input = { id: `msg_${jobID}_notice`, sessionID: 'ses_child', description: 'npm run dev',
-      text: `<background-result kind="shell" id="${jobID}" state="error" command="npm run dev">\nexit 1\n</background-result>`,
+      text: `<shell id="${jobID}" state="error" command="npm run dev">\nexit 1\n</shell>`,
       metadata: { source: 'shell', jobID, shellID: jobID },
       nativeJob: { id: jobID, type: 'shell', title: 'npm run dev', status: 'error', error: 'exit 1', notificationID: `msg_${jobID}_notice` } };
     const permit = await rpc('authorize', { operation: 'session.synthetic', sessionID: 'ses_child', messageID: input.id, input });
@@ -1079,35 +1079,3 @@ test('native parent reads and questions overlap an active managed child without 
   expect((await f.runtime.leaseForCall(childScope)).token).toBe(child.token);
   await f.runtime.finish({ directory: f.directory, token: child.token });
 });
-
-test.each([
-  // The controller of DevRyan 2.0.14 and 2.0.15 still writes the old text when it recovers a held notice.
-  ['2.6.1', '<shell id="shell_r" state="error" command="make">\nexit 1\n</shell>', true],
-  ['2.6.6', '<background-result kind="shell" id="shell_r" state="error" command="make">\nexit 1\n</background-result>', true],
-  ['2.6.6', '<shell id="shell_r" state="error" command="make">\nexit 1\n</shell>', false],
-])('a command that ends during a hold is recovered on release: controller %s, %s', async (opencodeVersion, recovered, accepted) => {
-  const f = await fixture(), scope = { directory: f.directory, sessionID: 'ses_root', userMessageID: 'msg_u', messageID: 'msg_a', callID: 'call_r', kind: 'process' };
-  const current = '<background-result kind="shell" id="shell_r" state="error" command="make">\nexit 1\n</background-result>';
-  const lease = await f.runtime.begin(scope);
-  await f.runtime.claimLease({ directory: f.directory, token: lease.token, kind: 'process' });
-  await f.runtime.bindNativeShellJob({ ...scope, token: lease.token, jobID: 'shell_r', command: 'make' });
-  await f.runtime.bindNativeShellNotification({ directory: f.directory, sessionID: 'ses_root', jobID: 'shell_r', notificationID: 'msg_r' });
-  await f.runtime.cancelLease({ directory: f.directory, token: lease.token });
-  const nativeJob = { id: 'shell_r', type: 'shell', title: 'make', status: 'error', error: 'exit 1', notificationID: 'msg_r' };
-  const request = text => ({ operation: 'session.synthetic', sessionID: 'ses_root', messageID: 'msg_r', input: { id: 'msg_r', sessionID: 'ses_root', description: 'make', text,
-    metadata: { source: 'shell', jobID: 'shell_r', shellID: 'shell_r' }, nativeJob } });
-  const rpc = (method, value) => owner.handleRpc(`native.admission.${method}`, value);
-  let projected;
-  const owner = createNativeAdmissionOwner({ opencodeVersion, runtime: f.runtime, directory: f.directory, ownerID: 'recover-owner',
-    getSession: async id => ({ id, directory: f.directory }), authorizeOperation: async () => {}, withSessionLock: async (_id, action) => action(),
-    getShellJobReceipt: async value => ({ lease: await f.runtime.nativeShellJob(value), receipt: { terminated: true, confined: true, cancelled: false, exitCode: 1 } }),
-    onContinuation: async value => { if (value.operation === 'shell.recover') {
-      const permit = await rpc('authorize', request(recovered));
-      projected = await rpc('sealSynthetic', { permit, input: request(recovered).input });
-    } return { kind: 'registered' }; } });
-  await rpc('hold', { sessionID: 'ses_root' });
-  await expect(rpc('authorize', request(current))).rejects.toMatchObject({ code: 'native_session_held' });
-  if (!accepted) { await expect(rpc('releaseHold', { sessionID: 'ses_root' })).rejects.toMatchObject({ code: 'native_completion_payload_changed' }); return; }
-  await rpc('releaseHold', { sessionID: 'ses_root' });
-  expect(projected.nativeShellText).toBe(current);
-}, 20_000);

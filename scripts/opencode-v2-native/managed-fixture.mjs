@@ -7,6 +7,7 @@ import { createWebPrimaryRecoveryRuntime } from '../../packages/web/server/lib/h
 import { createHarnessTaskContextHost } from '../../packages/web/server/lib/opencode/harness-task-context.js';
 import { createNativeManagedTaskOwner } from '../../packages/web/server/lib/opencode/runtime-host/managed-task-owner.js';
 import { createNativePrimaryStepOwner } from '../../packages/web/server/lib/opencode/runtime-host/primary-step-owner.js';
+import { createNativeShellContinuationVerifier } from '../../packages/web/server/lib/opencode/runtime-host/native-shell-continuation.js';
 import { createV2MessageId } from '../../packages/web/server/lib/opencode/v2/admission.js';
 import { assertWriterOutcome } from './assertions.mjs';
 
@@ -34,7 +35,9 @@ export function createNativeManagedFixture({ client, admissionOwner, executionHo
       const session = await client.sessions.get(sessionID, { directory: rootDirectory });
       return session?.id === sessionID && session.directory === rootDirectory && !session.parentID && !session.time?.archived;
     } }),
-    getSessionExecutionHost: () => executionHost,
+    verifyOwnedNativeContinuation: createNativeShellContinuationVerifier({ runtime: executionHost.runtime,
+      getShellJobReceipt: input => executionHost.nativeShellJobReceipt(input) }),
+    executionOutcomes: input => executionHost.runtime.executionOutcomes(input),
     // Optional fixture-journal tee: the application journals the same incident.
     recordIncident: record => { diagnostics.push(record); journal?.primaryRecoveryIncident(record); },
   });

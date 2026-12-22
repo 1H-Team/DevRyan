@@ -1507,7 +1507,7 @@ async function constructWebHost(options = {}) {
     ...(nativeBundle?{isNativeFallbackError:error=>nativeBundle.reviewedConfiguration?.isReviewedSlimFailoverError(error)===true,
       dispatchNativeRecovery:(record,prompt)=>nativeRuntime.dispatchNativeRecovery(record,prompt)}:{}),
     dataDirectory: DEVRYAN_DATA_DIR,
-    getSessionExecutionHost: () => sessionExecutionHost,
+    executionOutcomes: (input) => sessionExecutionHost.runtime.executionOutcomes(input),
     buildOpenCodeUrl: (pathname) => buildOpenCodeUrl(pathname, ''),
     getOpenCodeAuthHeaders,
     isManaged: () => !(isExternalOpenCode || ENV_SKIP_OPENCODE_START || ENV_CONFIGURED_OPENCODE_HOST),

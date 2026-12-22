@@ -12,7 +12,7 @@ const attempt={traceID:'a'.repeat(32),spanID:'b'.repeat(16)},permitSha256='c'.re
 const text='The previous response was interrupted. Continue from where you left off without repeating completed content.';
 const fingerprint=createHash('sha256').update(text).digest('hex');
 const assistant=(id,parentID)=>({info:{id,sessionID:'ses_test',role:'assistant',parentID,...execution,time:{}},parts:[],turnOwnership:{source:'native-sequence',userMessageID:parentID}});
-async function fixture(overrides={}){
+async function fixture(){
  const directory=await fs.mkdtemp(path.join(os.tmpdir(),'devryan-stream-owner-'));cleanup.push(()=>fs.rm(directory,{recursive:true,force:true}));
  let authorized=true;
  let time=10_000;
@@ -20,7 +20,7 @@ async function fixture(overrides={}){
  const state={session:{id:'ses_test',directory:'/project'},complete:true,status:'busy',blocked:false,blockedByRequests:false,managedBarrierState:'clear',executionOutcomes:[],
   messages:[{info:{id:'msg_original',role:'user'},parts:[{type:'text',text:'Original'}]},assistant('msg_first','msg_original')]};
  const controller=createPrimaryRecoveryController({directory:path.join(directory,'provider-recovery'),now:()=>time,mode:'observe',recordIncident:incident=>incidents.push(incident),isManaged:()=>true,authorize:async()=>authorized,observeTurn:async()=>structuredClone(state),
-  abortSession:async()=>{},promptSession:async()=>{throw Error('Legacy recovery must never dispatch');},pollMs:1_000_000,progressTimeoutMs:false,...overrides});
+  abortSession:async()=>{},promptSession:async()=>{throw Error('Legacy recovery must never dispatch');},pollMs:1_000_000,progressTimeoutMs:false});
  await controller.initialize();cleanup.push(()=>controller.drain());
  await controller.plugin({action:'hello',instanceID:'fixture',policyVersion:1,version:'2.6.6'},undefined,undefined,{authorize:async()=>{},isCurrent:()=>true});
  await controller.admit({sessionID:'ses_test',directory:'/project',primary:true,executionGeneration:2,body:{messageID:'msg_original',agent:execution.agent,
@@ -118,31 +118,6 @@ test('new humans, unresolved tools, receipts, barriers, selection and permit cha
    await expect(f.transition('prepare',{configurationDigest:'f'.repeat(64)})).rejects.toMatchObject({code:'native_stream_continuation_fenced'});
   }else await expect(f.transition('reserve',{attempt,outputEventID:'evt_output',assistantMessageID:'msg_first',fingerprint:'e'.repeat(64),...extra})).rejects.toMatchObject({code:'native_stream_continuation_fenced'});
  }
-});
-
-test('a background command that ends after the reply did may start its step, and nothing else may on a completed record',async()=>{
- const f=await fixture({verifyOwnedNativeContinuation:async(_record,_observation,target)=>['msg_shell','msg_second'].includes(target)?{kind:'native-shell'}:null});
- Object.assign(f.state.messages.at(-1).info,{time:{completed:1},finish:'stop'});f.state.status='idle';
- await f.controller.observe({type:'session.status',properties:{sessionID:'ses_test',status:{type:'idle'}}});
- const before=await f.controller.readRecord('ses_test');expect(before.state).toBe('completed');
- for(const action of ['prepare','send'])await expect(f.transition(action,{attempt})).rejects.toMatchObject({code:'native_stream_continuation_fenced'});
- f.state.messages.push({info:{id:'msg_shell',sessionID:'ses_test',role:'user'},parts:[{type:'text',synthetic:true,text:'Ended'}]});f.state.status='busy';
- expect(await f.transition('prepare')).toBe(true);expect(await f.transition('send',{attempt})).toBe(true);
- expect(await f.controller.readRecord('ses_test')).toEqual(before);
- await expect(reserve(f)).rejects.toMatchObject({code:'native_stream_continuation_fenced'});
- f.state.messages.push(assistant('msg_next','msg_shell'));
- await f.controller.adoptOwnedNativeContinuation({sessionID:'ses_test',instanceID:'fixture',userMessageID:'msg_shell',assistantMessageID:'msg_next',execution,nativeAttempt:attempt,nativePermitSha256:permitSha256});
- expect(await f.controller.readRecord('ses_test')).toMatchObject({state:'observing',activeUserID:'msg_shell'});
- // Its reply ends and nothing new arrives: the same notice does not buy a second request.
- await f.controller.plugin({action:'step',sessionID:'ses_test',instanceID:'fixture',userMessageID:'msg_shell',assistantMessageID:'msg_next',execution,nativeAttempt:attempt,nativePermitSha256:permitSha256});
- Object.assign(f.state.messages.at(-1).info,{time:{completed:2},finish:'stop'});f.state.status='idle';
- await f.controller.observe({type:'session.status',properties:{sessionID:'ses_test',status:{type:'idle'}}});
- expect((await f.controller.readRecord('ses_test')).state).toBe('completed');
- for(const action of ['prepare','send'])await expect(f.transition(action,{attempt})).rejects.toMatchObject({code:'native_stream_continuation_fenced'});
- // The next command that ends has a notice of its own, unless the person stopped the session.
- f.state.messages.push({info:{id:'msg_second',sessionID:'ses_test',role:'user'},parts:[{type:'text',synthetic:true,text:'Ended'}]});
- expect(await f.transition('prepare')).toBe(true);await f.controller.control('ses_test','stop');
- for(const action of ['prepare','send'])await expect(f.transition(action,{attempt})).rejects.toMatchObject({code:'native_stream_continuation_fenced'});
 });
 
 test('plain Retry preparation/send reserves nothing; persisted budget rejects corruption',async()=>{

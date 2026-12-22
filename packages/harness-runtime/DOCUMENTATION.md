@@ -391,12 +391,6 @@ barrier. While the root is idle, each `devryan:managed-task` event for it
 schedules another read, so the barrier clearing completes the objective instead
 of leaving it `observing`.
 
-A background command that ends after the reply did wakes the session on such a
-completed record. The native stream gate (`prepare` and `send`) lets that one
-request through when `verifyOwnedNativeContinuation` proves the notice is the
-last user message; adoption at Step.Started proves it again and reopens the
-record. Any other request on a completed record stays fenced.
-
 For the exact pinned native 2.2.6 controller (and retained 2.0.26/2.0.30/2.1.0/2.1.3/2.1.4/2.2.0/2.2.1/2.2.2/2.2.5), constructor-only
 `nativeStreamContinuation` owns interrupted-stream reserve, canonical Synthetic
 binding, successor preparation/send and Step adoption. Pending plus consumed

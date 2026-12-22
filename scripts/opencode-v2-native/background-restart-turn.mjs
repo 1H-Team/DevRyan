@@ -29,7 +29,7 @@ export function backgroundRestartTurn(caseID, input, options = {}) {
       const tool = messages.find(message => record(message) && message.role === 'tool' && message.tool_call_id === callID);
       assert.ok(tool && String(tool.content).includes(`shell ID: ${shellID}`), 'Restart lost the exact original shell result');
       assert.ok(messages.some(message => record(message) && message.role === 'user'
-        && text(message).includes(`<background-result kind="shell" id="${shellID}" state="completed"`)), 'Restart model lacks its canonical completed shell notice');
+        && text(message).includes(`<shell id="${shellID}" state="completed"`)), 'Restart model lacks its canonical completed shell notice');
       assert.equal(completed, false, 'Restart completion inference replayed');
       completed = true;
       return { items: [{ type: 'textDelta', text: `completed ${caseID}` }], reason: 'stop' };

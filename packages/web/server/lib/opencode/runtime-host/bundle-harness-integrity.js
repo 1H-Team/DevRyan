@@ -396,7 +396,7 @@ export async function inspectBundleHarness(webDataDirectory,{projectMap=[],reloc
           const named={sessions:new Set(),messages:new Set(),messageScopes:new Map()};
           references(record,named,null,history?promptException??shellException??clipped.get(key):undefined,[],/^transactions\/[a-f0-9]{64}\.json$/.test(key));
           const scope=record.scope??record.effectScope, turnUndone=isRecord(scope)&&undone.has(canonicalJSON([scope.sessionID,scope.userMessageID]));
-          tombstones.push({ledger:entry.name,key,named,settled:history,notice:history&&record.state==='cancelled'?record.nativeShellJob?.notificationID:undefined,
+          tombstones.push({ledger:entry.name,key,named,settled:history,notice:history&&(record.state==='cancelled'||record.nativeShellJob?.deliveredID===undefined)?record.nativeShellJob?.notificationID:undefined,
             undone:(id,owners)=>turnUndone||[...owners].every(owner=>undone.has(canonicalJSON([owner,id])))});
         } else {
           collected.at={ledger:entry.name,key};
@@ -535,7 +535,8 @@ export async function inspectBundleHarness(webDataDirectory,{projectMap=[],reloc
       && ![...named.messageScopes.get(id)].every(owner=>owner===null ? removed.messages.has(id) : removed.sessions.has(owner))):[];
     gone('sessions','bundle_session_reference_lost',sessions,row);gone('messages','bundle_message_reference_lost',messages,row);
     if(sessions.length)finding('bundle_session_reference_lost',ledger,key);
-    // Stop drops the queued notice of a background shell it cancels, and a new
+    // Stop drops the queued notice of a background shell it cancels, no notice of an
+    // ended one is delivered in this version, and a new
     // prompt after an undo makes OpenCode delete the undone messages: nothing is wrong then.
     const unnoticed=messages.filter(id=>id!==notice), unexplained=unnoticed.filter(id=>!undone?.(id,named.messageScopes.get(id)));
     if(unnoticed.length<messages.length)finding('bundle_shell_notice_undelivered',ledger,key);
