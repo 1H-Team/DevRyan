@@ -383,9 +383,18 @@ export function createPrimaryRecoveryController(options) {
       // Managed descendants have a separate objective/task owner and never acquire primary replay authority.
       if(!r){if(input.action==='prepare'||input.action==='send')return r;allowed=false;return r;}
       const execution=r.recoveryID&&r.recoveryExecution?r.recoveryExecution:r;
-      if(r.executionGeneration!==2||r.directory!==input.directory||TERMINAL.has(r.state)||r.nativeFallback?.pending
+      // A background command that ends after the reply did starts a new step on a completed record.
+      // Its adoption at Step.Started is proven the same way; the request comes before it.
+      const reopens=r.state==='completed'&&(input.action==='prepare'||input.action==='send')&&!r.nativeStream?.pending&&!r.nativeStream?.committed;
+      if(r.executionGeneration!==2||r.directory!==input.directory||TERMINAL.has(r.state)&&!reopens||r.nativeFallback?.pending
         ||['providerID','modelID','agent','variant'].some(key=>execution[key]!==input.execution[key]))throw fence('record_mismatch');
       await authorizeCurrent(r);
+      if(reopens){
+        const observation=await observeBounded(r),target=observation.messages.filter(message=>message.info?.role==='user'&&!isNativeStatusRecord(message)).at(-1)?.info.id;
+        if((await verifyOwnedNativeContinuation(r,observation,target))?.kind!=='native-shell')throw fence('record_mismatch');
+        await authorizeCurrent();
+        return r;
+      }
       const stream=r.nativeStream??{consumed:0},reservation=stream.pending;
       if(streamProofExpired(r)){allowed=false;return {...r,state:'needs_attention',reason:'provider_stream_interrupted'};}
       const exact=p=>p&&p.instanceID===input.instanceID&&p.configurationDigest===input.configurationDigest
