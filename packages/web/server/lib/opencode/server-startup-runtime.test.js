@@ -133,6 +133,7 @@ describe('server startup runtime', () => {
   it('announces itself only once the edge is open, and starts nothing behind an edge that did not open', async () => {
     const log = vi.spyOn(console, 'log').mockImplementation(() => {});
     try {
+      const refusal = Object.assign(new Error('refused'), { code: 'edge_open_refused' });
       for (const opened of [true, false]) {
         const order = [];
         const server = new EventEmitter();
@@ -146,10 +147,12 @@ describe('server startup runtime', () => {
           order.push('go');
           await new Promise(setImmediate);
           order.push('answered');
-          return opened;
+          if (!opened) throw refusal;
         };
         log.mockClear();
-        await runtime.startListeningAndMaybeTunnel({ bindHost: '127.0.0.1', edge: { dir: '/tmp/dre-0123abcd', publicPort: 4100, ready } });
+        const starting = runtime.startListeningAndMaybeTunnel({ bindHost: '127.0.0.1', edge: { dir: '/tmp/dre-0123abcd', publicPort: 4100, ready } });
+        if (opened) await starting;
+        else await expect(starting).rejects.toBe(refusal);
         expect(order).toEqual(opened ? ['go', 'answered', 'send', 'bootstrap'] : ['go', 'answered']);
         expect(log).toHaveBeenCalledTimes(opened ? 3 : 0);
       }
