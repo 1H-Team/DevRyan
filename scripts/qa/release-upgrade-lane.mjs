@@ -1,7 +1,9 @@
 // Release upgrade lane: create history in a private profile with the previous
-// supported release's own server code and shipped native runtime, then
-// cold-start this checkout with the candidate runtime and require the
-// production startup upgrade, verifier and native readiness to succeed.
+// supported release's own server code, shipped native runtime and shipped
+// programs, then cold-start the candidate and require the production startup
+// upgrade, verifier and native readiness to succeed. The candidate runs from a
+// `git archive` of this checkout's HEAD with the candidate installer's runtime
+// and programs: never from the checkout, whose own builds are not what ships.
 // Headless; no Electron.
 // Usage: docs/QA.md "Release upgrade lane".
 import { createHash } from 'node:crypto';
@@ -13,7 +15,7 @@ import { createV200PrepareEnvironment } from './first-launch-smoke.mjs';
 import { startOwnedProcess } from './process.mjs';
 import { createRunRoot, scratchParent } from './run-root.mjs';
 import { createPhaseTimings } from './phase-timings.mjs';
-import { withMountedDmg } from './mounted-dmg.mjs';
+import { extractInstallerResources, installShippedPrograms, installerRuntime } from './release-installer-resources.mjs';
 import { runUpgradeCommand as run, stopUpgradeChildren, trackUpgradeChild } from './upgrade-processes.mjs';
 import { classifyQualificationFailure, describeQualificationError } from './release-qualification-failure.mjs';
 
@@ -35,7 +37,7 @@ export function releaseHopAdapter(release) {
   if (RELEASE_TAG.test(release) && !isSupportedBaseline(release)) throw new Error(`Unsupported release hop: ${release} is older than the supported upgrade floor ${SUPPORTED_UPGRADE_FLOOR}`);
   return { statusModule: true };
 }
-const USAGE = 'Usage: node scripts/qa/release-upgrade-lane.mjs --candidate-artifacts <abs dir> [--direct-baseline previous|vX.Y.Z | --chain vA,vB] [--report <abs JSON>] [--hop-timeout-ms 240000] [--keep-artifacts]';
+const USAGE = 'Usage: node scripts/qa/release-upgrade-lane.mjs --candidate-resources <abs dir> [--direct-baseline previous|vX.Y.Z | --chain vA,vB] [--report <abs JSON>] [--hop-timeout-ms 240000] [--keep-artifacts]';
 const usageError = message => Object.assign(new Error(`${message}\n${USAGE}`), { code: 'qa_release_upgrade_usage' });
 
 export function parseReleaseUpgradeArgs(argv) {
@@ -45,7 +47,7 @@ export function parseReleaseUpgradeArgs(argv) {
     const flag = argv[index];
     if (flag === '--keep-artifacts') continue;
     const value = argv[index + 1];
-    if (!['--candidate-artifacts', '--chain', '--hop-timeout-ms', '--direct-baseline', '--report'].includes(flag)) throw usageError(`Unknown argument: ${flag}`);
+    if (!['--candidate-resources', '--chain', '--hop-timeout-ms', '--direct-baseline', '--report'].includes(flag)) throw usageError(`Unknown argument: ${flag}`);
     if (value === undefined || value === '' || value.startsWith('--')) throw usageError(`${flag} requires a value`);
     index += 1;
     if (flag === '--report') {
@@ -55,9 +57,9 @@ export function parseReleaseUpgradeArgs(argv) {
       if (value !== 'previous' && !RELEASE_TAG.test(value)) throw usageError('--direct-baseline takes previous or a vX.Y.Z tag');
       if (value !== 'previous') requireSupported(value);
       options.directBaseline = value;
-    } else if (flag === '--candidate-artifacts') {
-      if (!path.isAbsolute(value)) throw usageError('--candidate-artifacts must be absolute');
-      options.candidateArtifacts = value;
+    } else if (flag === '--candidate-resources') {
+      if (!path.isAbsolute(value)) throw usageError('--candidate-resources must be absolute');
+      options.candidateResources = value;
     } else if (flag === '--chain') {
       const tags = value.split(',');
       if (!tags.length || tags.some(tag => !RELEASE_TAG.test(tag)) || new Set(tags).size !== tags.length) throw usageError('--chain takes distinct vX.Y.Z tags, oldest first');
@@ -69,7 +71,7 @@ export function parseReleaseUpgradeArgs(argv) {
       options.hopTimeoutMs = timeout;
     }
   }
-  if (!options.candidateArtifacts) throw usageError('--candidate-artifacts is required');
+  if (!options.candidateResources) throw usageError('--candidate-resources is required');
   if (options.directBaseline && options.chain) throw usageError('--direct-baseline and --chain are mutually exclusive');
   if (!options.chain && !options.directBaseline) options.directBaseline = 'previous';
   return options;
@@ -245,9 +247,9 @@ const settledInputs = async operations => {
   return results.map(result => result.value);
 };
 
-/** The shipped native runtime of a published release, copied with its modes and signatures. */
+/** The Resources a published release's trees run with, from its own verified installer. */
 async function fetchReleaseArtifacts(tag, root) {
-  const download = path.join(root, 'downloads', tag), mount = path.join(root, 'mounts', tag), target = path.join(root, 'artifacts', tag);
+  const download = path.join(root, 'downloads', tag), mount = path.join(root, 'mounts', tag), target = path.join(root, 'resources', tag);
   await mkdir(download, { recursive: true }); await mkdir(mount, { recursive: true });
   const release = JSON.parse((await run('gh', ['api', `repos/1H-Team/DevRyan/releases/tags/${tag}`], { cwd: repository })).stdout);
   const assets = release.assets.filter(asset => asset.name === `DevRyan-${tag.slice(1)}-arm64.dmg`);
@@ -257,19 +259,18 @@ async function fetchReleaseArtifacts(tag, root) {
   await run('gh', ['release', 'download', tag, '--pattern', assets[0].name, '--dir', download], { cwd: repository });
   const bytes = await readFile(path.join(download, assets[0].name));
   if (bytes.length !== assets[0].size || `sha256:${digest(bytes)}` !== assets[0].digest) throw new Error('Baseline installer digest mismatch');
-  const dmg = assets[0].name;
-  await withMountedDmg(path.join(download, dmg), mount, () => run('/usr/bin/ditto', [path.join(mount, 'DevRyan.app/Contents/Resources/revert-runtime/darwin-arm64'), target]));
-  return { artifacts: target, installerSha256: assets[0].digest, assetID: assets[0].id, releaseID: release.id };
+  await extractInstallerResources({ dmg: path.join(download, assets[0].name), mount, target });
+  return { resources: target, installerSha256: assets[0].digest, assetID: assets[0].id, releaseID: release.id };
 }
 
-/** The release's own source at its tag, installed without the Electron prepare step. */
-async function prepareReleaseSource(tag, root) {
-  const target = path.join(root, 'source', tag);
+/** The source at `ref` (a release tag, or HEAD for the candidate), installed without the Electron prepare step. */
+async function prepareReleaseSource(ref, root) {
+  const target = path.join(root, 'source', ref);
   await mkdir(target, { recursive: true });
   await mkdir(path.join(root, 'downloads'), { recursive: true });
-  const archive = path.join(root, 'downloads', `${tag}.tar`);
-  const revision = (await run('git', ['rev-parse', `${tag}^{commit}`], { cwd: repository })).stdout.trim();
-  if (!/^[a-f0-9]{40}$/.test(revision)) throw new Error('Baseline source revision is invalid');
+  const archive = path.join(root, 'downloads', `${ref}.tar`);
+  const revision = (await run('git', ['rev-parse', `${ref}^{commit}`], { cwd: repository })).stdout.trim();
+  if (!/^[a-f0-9]{40}$/.test(revision)) throw new Error('Release source revision is invalid');
   await run('git', ['archive', '--format=tar', '-o', archive, revision], { cwd: repository });
   await run('/usr/bin/tar', ['-xf', archive, '-C', target]);
   await run('bun', ['install', '--frozen-lockfile'], { cwd: target, env: { ...process.env, DEVRYAN_SKIP_INSTALL_PREPARE: '1' }, timeout: 600000 });
@@ -307,7 +308,7 @@ async function runHop({ release, source, artifacts, layout, activity, expectHeld
  * original rollback checkpoint, which no published hop produces) and requires a
  * normal ready start on the same bundle.
  */
-async function runHeldRecovery({ hops, layout, artifacts, candidateManifestSha256, timeoutMs }) {
+async function runHeldRecovery({ hops, hop, layout, source, artifacts, candidateManifestSha256, timeoutMs }) {
   const selectionPath = path.join(layout.controlRoot, 'selection.json');
   const original = await readFile(selectionPath), selection = JSON.parse(original.toString('utf8'));
   if (selection.reconciliationRequired !== false) throw Object.assign(new Error('The upgraded selection is already held'), { code: 'qa_release_upgrade_held_fixture' });
@@ -315,10 +316,10 @@ async function runHeldRecovery({ hops, layout, artifacts, candidateManifestSha25
   await writeFile(selectionPath, heldBytes, { mode: 0o600 });
   let held, selectionUnchanged;
   try {
-    held = await runHop({ release: 'held-recovery', source: repository, artifacts, layout, activity: false, expectHeld: true, timeoutMs });
+    held = await hop({ release: 'held-recovery', source, artifacts, layout, activity: false, expectHeld: true, timeoutMs });
     selectionUnchanged = (await readFile(selectionPath)).equals(heldBytes);
   } finally { await writeFile(selectionPath, original, { mode: 0o600 }); }
-  const resumed = await runHop({ release: 'held-cleared', source: repository, artifacts, layout, activity: false, timeoutMs });
+  const resumed = await hop({ release: 'held-cleared', source, artifacts, layout, activity: false, timeoutMs });
   const grade = gradeHeldRecovery({ hops, held, selectionUnchanged, selectedRevision: selection.revision, resumed, candidateManifestSha256 });
   return { held, selectionUnchanged, resumed, ...grade };
 }
@@ -370,27 +371,35 @@ async function* releaseUpgradePhases(options) {
     await mkdir(path.join(layout.home, '.config', 'openchamber'), { recursive: true, mode: 0o700 });
     await writeFile(path.join(layout.home, '.config', 'openchamber', 'release-upgrade-sentinel.json'), '{"kept":true}\n', { mode: 0o600 });
     const prepareInput = options.prepareInput ?? createBaselineInputs(root);
-    const prepared = await settledInputs(chain.map(release => prepareInput(release, timings)));
+    const prepareCandidate = options.prepareCandidateSource ?? (directory => prepareReleaseSource('HEAD', directory));
+    const hop = options.hop ?? runHop;
+    // The candidate's tree is made here, while its installer is still being built.
+    const [candidateTree, ...prepared] = await settledInputs([
+      timings.measure('candidate-install', () => prepareCandidate(path.join(root, 'candidate'))),
+      ...chain.map(release => prepareInput(release, timings))]);
     const baselineInputs = prepared.map(({ source, artifacts, ...identity }) => identity);
     const hops = [];
     for (const { release, source, artifacts } of prepared) {
-      hops.push(await timings.measure(`historical-hop:${release}`, () => runHop({ release, source, artifacts, layout, activity: true, timeoutMs: options.hopTimeoutMs })));
+      hops.push(await timings.measure(`historical-hop:${release}`, () => hop({ release, source, artifacts, layout, activity: true, timeoutMs: options.hopTimeoutMs })));
     }
-    const candidateArtifacts = yield { chain, baselineInputs, hops: hops.map(reportHop) };
-    if (!path.isAbsolute(candidateArtifacts ?? '')) throw usageError('Candidate artifacts must be absolute');
+    const candidateResources = yield { chain, baselineInputs, hops: hops.map(reportHop) };
+    if (!path.isAbsolute(candidateResources ?? '')) throw usageError('Candidate resources must be absolute');
+    const candidatePrograms = await installShippedPrograms({ source: candidateTree.source, resources: candidateResources });
+    const candidateArtifacts = installerRuntime(candidateResources);
     const candidateManifestSha256 = digest(await readFile(path.join(candidateArtifacts, 'native-bundle.json')));
     const dataRootsBefore = await inspectDataRoots(layout.home);
-    const candidate = await timings.measure('candidate-hop', () => runHop({ release: 'candidate', source: repository, artifacts: candidateArtifacts, layout, activity: false, timeoutMs: options.hopTimeoutMs }));
+    const candidate = await timings.measure('candidate-hop', () => hop({ release: 'candidate', source: candidateTree.source, artifacts: candidateArtifacts, layout, activity: false, timeoutMs: options.hopTimeoutMs }));
     const dataRoots = { before: dataRootsBefore, after: await inspectDataRoots(layout.home) };
     const dataRootGrade = gradeDataRootMigration(dataRoots);
     const releaseGrade = gradeReleaseUpgrade({ hops, candidate, candidateManifestSha256, directBaseline: Boolean(options.directBaseline) });
     const upgrade = { passed: releaseGrade.passed && dataRootGrade.passed,
       failures: [...releaseGrade.failures, ...dataRootGrade.failures.map(failure => `Data root: ${failure}`)] };
-    const heldRecovery = upgrade.passed ? await timings.measure('held-recovery', () => runHeldRecovery({ hops, layout, artifacts: candidateArtifacts,
+    const heldRecovery = upgrade.passed ? await timings.measure('held-recovery', () => runHeldRecovery({ hops, hop, layout, source: candidateTree.source, artifacts: candidateArtifacts,
       candidateManifestSha256, timeoutMs: options.hopTimeoutMs })) : { passed: false, failures: ['Not run: the candidate upgrade failed'] };
     const grade = { passed: upgrade.passed && heldRecovery.passed,
       failures: [...upgrade.failures, ...heldRecovery.failures.map(failure => `Held recovery: ${failure}`)] };
     const evidence = { schemaVersion: 1, kind: 'release-upgrade-lane', sourceRevision: process.env.GITHUB_SHA ?? null, directBaseline: options.directBaseline ?? null, chain, baselineInputs, candidateManifestSha256,
+      candidateInput: { sourceRevision: candidateTree.sourceRevision, programs: candidatePrograms },
       hops: hops.map(reportHop), candidate: reportHop(candidate), dataRoots, heldRecovery: { ...heldRecovery,
         ...(heldRecovery.held ? { held: reportHop(heldRecovery.held), resumed: reportHop(heldRecovery.resumed) } : {}) }, timings: timings.phases, ...grade };
     process.stdout.write(`${JSON.stringify(evidence, null, 2)}\n`);
@@ -428,7 +437,8 @@ export function createBaselineInputs(root) {
       inputs.set(release, settledInputs([
         timings.measure(`baseline-download:${release}`, () => fetchReleaseArtifacts(release, directory)),
         timings.measure(`baseline-install:${release}`, () => prepareReleaseSource(release, directory)),
-      ]).then(([artifactInput, sourceInput]) => ({ release, ...artifactInput, ...sourceInput }),
+      ]).then(async ([{ resources, ...installer }, sourceInput]) => ({ release, ...installer, ...sourceInput,
+        artifacts: installerRuntime(resources), programs: await installShippedPrograms({ source: sourceInput.source, resources }) })).catch(
         error => { inputs.delete(release); throw error; }));
     }
     return inputs.get(release);
@@ -441,10 +451,11 @@ export async function prepareReleaseUpgradeLane(options) {
   let consumed = false;
   return {
     evidence: prepared.value,
-    async qualify(candidateArtifacts) {
+    /** `candidateResources`: the candidate installer's Resources, as extractInstallerResources lays them out. */
+    async qualify(candidateResources) {
       if (consumed) throw new Error('Prepared profile already consumed');
       consumed = true;
-      return (await phases.next(candidateArtifacts)).value;
+      return (await phases.next(candidateResources)).value;
     },
     async cleanup() { consumed = true; await phases.return(); },
   };
@@ -452,7 +463,7 @@ export async function prepareReleaseUpgradeLane(options) {
 
 export async function runReleaseUpgradeLane(options) {
   const prepared = await prepareReleaseUpgradeLane(options);
-  try { return await prepared.qualify(options.candidateArtifacts); }
+  try { return await prepared.qualify(options.candidateResources); }
   finally { await prepared.cleanup(); }
 }
 
