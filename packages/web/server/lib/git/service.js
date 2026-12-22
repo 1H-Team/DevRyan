@@ -1294,10 +1294,12 @@ const requireWorktreeBootstrapRuntime = async () => {
   return worktreeBootstrapRuntime;
 };
 
-// Each effect runs for the user who owns its receipt.
+// Each effect runs for the user who owns its receipt. The receipt says whether
+// that user was a managed one; its ownerId does not, because a local owner can
+// have any id. A receipt without the field is the owner's.
 const withReceiptOwner = (effects) => Object.fromEntries(Object.entries(effects).map(([name, effect]) => [
   name,
-  (receipt, ...rest) => (receipt?.ownerId && receipt.ownerId !== 'local-admin'
+  (receipt, ...rest) => (receipt?.metadata?.managedOwner === true
     ? managedOwnerWork.run(true, () => effect(receipt, ...rest))
     : effect(receipt, ...rest)),
 ]));
@@ -3230,6 +3232,7 @@ const buildWorktreeCreationMetadata = async ({
     ensureRemoteUrl,
     startCommand: String(input?.startCommand || '').trim(),
     inferredUpstream,
+    managedOwner: getRequestPrincipal()?.scope === 'managed',
   };
 };
 

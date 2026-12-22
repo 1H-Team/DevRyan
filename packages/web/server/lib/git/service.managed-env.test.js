@@ -19,7 +19,8 @@ import { createFsSearchRuntime } from '../fs/search.js';
 import { managedGitProcessEnv, managedProcessEnv } from '../managed-process-env.js';
 import { runWithRequestPrincipal } from '../multi-user/request-context.js';
 import {
-  buildGitEnv, commit, configureWorktreeBootstrapRuntime, getFileDiff, getStatus, pull, stageFile,
+  buildGitEnv, commit, configureWorktreeBootstrapRuntime, createWorktree, getFileDiff, getStatus,
+  getWorktreeBootstrapOperation, pull, stageFile,
 } from './service.js';
 
 const execFileAsync = promisify(execFile);
@@ -221,20 +222,78 @@ describe.skipIf(process.platform === 'win32')('managed Git environment', () => {
     expect(await leaked()).toEqual([]);
   });
 
+  // The id of a local owner whose host has Supabase disconnected is a random UUID.
+  const localOwner = { id: '4f5c1f0e-6f0b-4a55-9a57-0d8f0f6f2a11', role: 'admin', scope: 'local-admin', assignments: [] };
+
+  // Creates a worktree through the service, as the request of `principal`.
+  const createOwnedWorktree = async (directory, principal, input = {}) => {
+    vi.stubEnv('XDG_DATA_HOME', path.join(root, 'data'));
+    bootstrap = configureWorktreeBootstrapRuntime({
+      store: createRecordStore({ directory: path.join(root, 'operations') }),
+    });
+    return runWithRequestPrincipal(principal, () => createWorktree(directory, {
+      mode: 'new', branchName: 'setup', worktreeName: 'setup', ...input,
+    }));
+  };
+  // The service queues the stages itself; the last record is written after the
+  // status is final, so the runtime is drained before the directory goes.
+  let bootstrap;
+  const settled = async (operationId) => {
+    await vi.waitFor(async () => {
+      expect((await getWorktreeBootstrapOperation(operationId)).status).toMatch(/^(ready|failed|needs_attention)$/);
+    }, { timeout: 12_000, interval: 50 });
+    await bootstrap.drain();
+    return getWorktreeBootstrapOperation(operationId);
+  };
+
   it.each([
-    ['managed-principal', false],
-    ['local-admin', true],
-  ])('runs the post-checkout hook and setup command of a worktree that %s owns, resumed without a request', async (ownerId, seesServer) => {
+    ['the disconnected local owner', () => localOwner, true],
+    ['no request principal', () => null, true],
+    ['a managed user', (directory) => ({ ...managedPrincipal(directory), policy: { createBranches: true } }), false],
+  ])('runs the post-checkout hook and setup command of a worktree for %s', async (_, principalOf, seesServer) => {
+    const directory = await createRepository();
+    const startCommand = await program('setup');
+
+    const { operationId } = await createOwnedWorktree(directory, principalOf(directory), { startCommand });
+
+    expect(await settled(operationId)).toMatchObject({ status: 'ready' });
+    for (const label of ['post-checkout', 'setup']) {
+      const names = (await started()).filter((entry) => entry.label === label).at(-1)?.names;
+      expect(names).toEqual(seesServer ? expect.arrayContaining(SERVER_ONLY.filter((name) => name !== 'SSH_AUTH_SOCK')) : []);
+    }
+  });
+
+  it('creates a worktree from an SSH remote for the disconnected local owner', async () => {
+    const directory = await createRepository();
+    const ssh = path.join(root, 'programs', 'ssh');
+    await fs.writeFile(ssh, `#!/bin/sh\nshift\nwhile [ "$1" = "-o" ]; do shift 2; done\nexec '${realGit}' upload-pack '${path.join(root, 'origin.git')}'\n`, { mode: 0o755 });
+    vi.stubEnv('GIT_SSH', ssh);
+    vi.stubEnv('GIT_SSH_VARIANT', 'simple');
+    await git(directory, ['remote', 'set-url', 'origin', 'git@git.example.test:owner/repository.git']);
+    await git(directory, ['fetch', '-q', 'origin']);
+    await git(path.join(root, 'origin.git'), ['branch', 'other', 'developer']);
+
+    const { operationId } = await createOwnedWorktree(directory, localOwner, {
+      mode: 'existing', existingBranch: 'origin/other', branchName: 'other',
+    });
+
+    expect(await settled(operationId)).toMatchObject({ status: 'ready', metadata: { fetchRemote: 'origin' } });
+  });
+
+  it.each([
+    ['records a managed owner', { managedOwner: true }, false],
+    ['was written before the field existed', {}, true],
+  ])('resumes a worktree operation whose receipt %s without a request', async (_, metadata, seesServer) => {
     const directory = await createRepository();
     const setup = await program('setup');
     const runtime = configureWorktreeBootstrapRuntime({
       store: createRecordStore({ directory: path.join(root, 'operations') }),
     });
     const { receipt } = await runtime.beginOperation({
-      idempotencyKey: `managed-env-${ownerId}`,
-      ownerId,
+      idempotencyKey: 'managed-env-resumed',
+      ownerId: localOwner.id,
       directory,
-      metadata: { startCommand: setup },
+      metadata: { startCommand: setup, ...metadata },
     });
     for (const stage of ['prepare_remote', 'create_worktree', 'sync_project_metadata']) {
       await runtime.executeStage(receipt.operationId, stage, async () => undefined);

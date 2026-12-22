@@ -268,8 +268,11 @@ variable that managed Git needs is added to that list. The list decides what a
 program is handed; managed programs still run as the server's own
 operating-system user.
 
-A worktree operation whose receipt names a managed owner uses the same list when
-it runs without that user's request, such as a retry. Modules that start Git
+A worktree operation records in its receipt (`metadata.managedOwner`) whether a
+managed principal began it. If so, it uses the same list when it runs without
+that user's request, such as a retry. The receipt's `ownerId` does not decide
+this: a local owner can have any id. Receipts without the field count as the
+owner's. Modules that start Git
 themselves (the FS module's `check-ignore`) take `managedGitEnv(directory)`.
 
 On top of that, `buildGitEnv` drops any inherited `DEVRYAN_GIT_ASKPASS_TOKEN`
