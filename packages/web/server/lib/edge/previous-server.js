@@ -28,13 +28,17 @@ const readRecord = (dataRoot) => {
 /** Whether this process was started for an app by its edge (child.js reads and removes the variable). */
 export const hasShell = (env = process.env) => env.DEVRYAN_EDGE_SHELL === '1';
 
+/** Whether the recorded server still runs. Its pid may be another process's by now; a start time that cannot be read is no proof of that. */
+const stillRuns = (record) => {
+  if (!isProcessRunning(record.pid)) return false;
+  const startTime = readProcessStartTime(record.pid);
+  return startTime === null || !record.startTime || startTime === record.startTime;
+};
+
 /** Waits for the recorded server's process to exit: `none`, `settled`, or `still_running` after `limitMs`. */
 export async function waitForPreviousServer({ dataRoot = resolveDevRyanDataRoot(), limitMs = LIMIT_MS, log = console } = {}) {
   const record = readRecord(dataRoot);
-  if (!record || !isProcessRunning(record.pid)) return 'none';
-  // The pid may be another process's by now. A start time that cannot be read is no proof of that.
-  const startTime = readProcessStartTime(record.pid);
-  if (startTime !== null && record.startTime && startTime !== record.startTime) return 'none';
+  if (!record || !stillRuns(record)) return 'none';
   log.info?.('[edge] waiting for the previous server to finish closing');
   const deadline = Date.now() + limitMs;
   while (isProcessRunning(record.pid)) {
@@ -47,10 +51,12 @@ export async function waitForPreviousServer({ dataRoot = resolveDevRyanDataRoot(
   return 'settled';
 }
 
-/** Leaves this server's pid and start time for the next one. */
+/** Leaves this server's pid and start time for the next one; the record of one that still runs stays: it owns the data root. */
 export function recordServer({ dataRoot = resolveDevRyanDataRoot(), pid = process.pid, log = console } = {}) {
   const file = path.join(dataRoot, PREVIOUS_SERVER_FILE);
   const next = `${file}.${process.pid}`;
+  const record = readRecord(dataRoot);
+  if (record && record.pid !== pid && stillRuns(record)) return;
   try {
     fs.mkdirSync(dataRoot, { recursive: true, mode: 0o700 });
     fs.writeFileSync(next, `${JSON.stringify({ pid, startTime: readProcessStartTime(pid) })}\n`, { mode: 0o600 });

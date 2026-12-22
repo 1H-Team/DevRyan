@@ -57,6 +57,22 @@ describe('the previous server of an app', () => {
     expect(await waitForPreviousServer({ dataRoot, log, limitMs: 200 })).toBe('still_running');
   });
 
+  it('stays on record when a later server gives up on it: that one is not the owner', async () => {
+    const first = old();
+    recordServer({ dataRoot, pid: first.pid, log });
+    expect(await waitForPreviousServer({ dataRoot, log, limitMs: 100 })).toBe('still_running');
+    const loser = old();
+    recordServer({ dataRoot, pid: loser.pid, log });
+    loser.kill('SIGKILL');
+    // A third start still finds the first.
+    expect(await waitForPreviousServer({ dataRoot, log, limitMs: 100 })).toBe('still_running');
+    first.kill('SIGKILL');
+    await new Promise((resolve) => { first.once('exit', resolve); });
+    const next = old();
+    recordServer({ dataRoot, pid: next.pid, log });
+    expect(await waitForPreviousServer({ dataRoot, log, limitMs: 100 })).toBe('still_running');
+  });
+
   it('a record that cannot be written stops no start', () => {
     fs.rmSync(dataRoot, { recursive: true });
     fs.writeFileSync(dataRoot, '');
