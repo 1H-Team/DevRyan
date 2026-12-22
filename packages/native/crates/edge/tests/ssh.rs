@@ -3,6 +3,8 @@
 //! (harness = false) so that the same executable is also that `ssh`, the
 //! messenger it asks through, the watchdog, and an edge that can be killed.
 
+#[path = "ssh/remotes.rs"]
+mod remotes;
 #[path = "common/standin.rs"]
 mod standin;
 
@@ -383,7 +385,7 @@ fn an_edge_that_is_killed_leaves_no_ssh() {
 }
 
 macro_rules! tests {
-    ($($name:ident),* $(,)?) => { &[$((stringify!($name), $name as fn())),*] };
+    ($($name:path),* $(,)?) => { &[$((stringify!($name), $name as fn())),*] };
 }
 
 fn main() {
@@ -421,6 +423,18 @@ fn main() {
         a_security_key_is_only_a_line_in_the_log,
         without_an_ssh_program_it_says_so,
         an_edge_that_is_killed_leaves_no_ssh,
+        remotes::a_remote_without_devryan_is_told_and_not_changed,
+        remotes::a_server_is_started_with_its_password_and_stopped_again,
+        remotes::a_server_that_keeps_running_is_found_again,
+        remotes::a_port_of_somebody_elses_is_left_alone,
+        remotes::a_server_of_the_users_own_only_gets_a_tunnel,
+        remotes::the_saved_forwards_are_opened_and_a_missing_one_is_named,
+        remotes::a_lost_connection_comes_back_where_it_was,
+        remotes::a_connection_that_stays_lost_is_given_up,
+        remotes::an_answer_of_the_wrong_shape_is_refused,
+        remotes::a_remote_that_is_closed_while_it_opens_leaves_nothing,
+        remotes::what_the_server_sends_is_checked_again,
+        remotes::hosts_and_logs_are_given_when_asked,
     ];
     let mut failed = 0;
     for (name, test) in tests {

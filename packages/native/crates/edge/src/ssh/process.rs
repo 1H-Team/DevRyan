@@ -1,6 +1,7 @@
 //! One `ssh` process: the login of one remote, which stays in the foreground
 //! and owns the connection. It leads its own process group, with the edge's
-//! watchdog on it, so nothing of it outlives the edge.
+//! watchdog on it, so nothing of it outlives the edge. Everything else that is
+//! done on the remote goes through its control socket.
 
 use std::io::Read;
 use std::path::{Path, PathBuf};
@@ -48,6 +49,8 @@ pub struct Connection {
     pub session: Arc<Session>,
     ssh: Supervised,
     desk: Arc<Desk>,
+    program: PathBuf,
+    environment: Vec<(String, String)>,
     said: Arc<Mutex<Said>>,
     /// Ends when everything `ssh` wrote has been read.
     read: Receiver<()>,
@@ -73,7 +76,7 @@ fn path_option(name: &str, path: &Path) -> Result<String, ShellError> {
 }
 
 /// Reads `from` to its end, in lines, keeping no more than `LINE` bytes of any.
-fn read_lines(mut from: impl Read, mut take: impl FnMut(&str)) {
+pub(super) fn read_lines(mut from: impl Read, mut take: impl FnMut(&str)) {
     let (mut buffer, mut line) = ([0u8; 4096], Vec::new());
     while let Ok(count @ 1..) = from.read(&mut buffer) {
         for byte in &buffer[..count] {
@@ -165,6 +168,8 @@ impl Connection {
             session,
             ssh,
             desk: Arc::clone(desk),
+            program,
+            environment: setting.environment.clone(),
             said,
             read,
         };
@@ -225,6 +230,29 @@ impl Connection {
 
     pub fn pid(&self) -> i32 {
         self.ssh.pid
+    }
+
+    /// The `ssh` program with what makes it use this connection and never one of its own.
+    pub(super) fn through(&self) -> Result<Command, ShellError> {
+        let mut command = Command::new(&self.program);
+        command
+            .envs(self.environment.iter().map(|(name, value)| (name, value)))
+            // No config file, and a proxy that fails: when the connection is gone, so is the step.
+            .args([
+                "-F",
+                "none",
+                "-o",
+                "ProxyCommand=/usr/bin/false",
+                "-o",
+                "ControlMaster=no",
+                "-o",
+                "BatchMode=yes",
+            ])
+            .args(["-o", &path_option("ControlPath", &self.session.control)?])
+            .env_remove("SSH_ASKPASS")
+            .env_remove("SSH_AUTH_SOCK")
+            .env_remove("DISPLAY");
+        Ok(command)
     }
 }
 

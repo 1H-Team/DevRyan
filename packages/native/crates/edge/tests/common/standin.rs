@@ -8,12 +8,18 @@
 //! (through `SSH_ASKPASS`; it goes on whatever the answer), `tell TEXT` (as for a security
 //! key), `login` (binds the control socket), `wait FILE`, `exit CODE`. After
 //! the last step it stays, as `ssh -N` does, until it is ended.
+//!
+//! Started with another connection's control socket it is what `ssh` is then:
+//! `-O forward` has the first process listen and pass bytes on, and `sh -s`
+//! runs here, with `$HOME/remote` as its home. If `$HOME/output` exists, the
+//! remote says what is in it instead (`endless` and `silent` are names, not texts).
 #![allow(dead_code)]
 
-use std::io::Write;
-use std::os::unix::net::UnixListener;
+use std::io::{BufRead, BufReader, Read, Write};
+use std::net::{TcpListener, TcpStream};
+use std::os::unix::net::{UnixListener, UnixStream};
 use std::path::PathBuf;
-use std::process::{Command, exit};
+use std::process::{Command, Stdio, exit};
 use std::time::Duration;
 
 fn home() -> PathBuf {
@@ -51,14 +57,91 @@ fn ask(prompt: &str, hint: Option<&str>) {
     );
 }
 
+/// Passes what arrives at `spec` (`-L` as `HOST:PORT:HOST:PORT`) on; false when it cannot listen there.
+fn listen(kind: &str, spec: &str) -> bool {
+    let parts: Vec<&str> = spec.split(':').collect();
+    if kind != "-L" {
+        return true;
+    }
+    let target = format!("{}:{}", parts[2], parts[3]);
+    let Ok(listener) = TcpListener::bind(format!("{}:{}", parts[0], parts[1])) else {
+        return false;
+    };
+    std::thread::spawn(move || {
+        for client in listener.incoming().flatten() {
+            let Ok(server) = TcpStream::connect(&target) else { continue };
+            for (mut from, mut to) in [(client.try_clone().unwrap(), server.try_clone().unwrap()), (server, client)] {
+                std::thread::spawn(move || {
+                    let _ = std::io::copy(&mut from, &mut to);
+                    let _ = to.shutdown(std::net::Shutdown::Write);
+                });
+            }
+        }
+    });
+    true
+}
+
+/// The logged-in `ssh`: answers those that come through its control socket.
+fn master(socket: UnixListener) {
+    for mut client in socket.incoming().flatten() {
+        let mut line = String::new();
+        let _ = BufReader::new(client.try_clone().unwrap()).read_line(&mut line);
+        let words: Vec<&str> = line.split_whitespace().collect();
+        let done = words.first() != Some(&"forward") || listen(words[1], words[2]);
+        let _ = client.write_all(if done { b"y" } else { b"n" });
+    }
+}
+
+/// An `ssh` that goes through another's connection.
+fn through(args: &[String]) -> ! {
+    let Ok(mut master) = UnixStream::connect(option(args, "ControlPath").expect("ControlPath")) else {
+        exit(255)
+    };
+    let forward = args
+        .iter()
+        .position(|arg| arg == "forward")
+        .map(|at| format!("forward {} {}", args[at + 1], args[at + 2]));
+    writeln!(master, "{}", forward.clone().unwrap_or_else(|| "run".into())).expect("the first ssh");
+    let mut answer = [0u8; 1];
+    let _ = master.read_exact(&mut answer);
+    if forward.is_some() || answer != *b"y" {
+        exit(if answer == *b"y" { 0 } else { 255 });
+    }
+    assert_eq!(args.last().map(String::as_str), Some("sh -s"), "the one command");
+    match std::fs::read(home().join("output")).as_deref() {
+        Ok(b"endless") => while std::io::stdout().write_all(&[b'x'; 4096]).is_ok() {},
+        Ok(b"silent") => std::thread::sleep(Duration::from_secs(600)),
+        Ok(text) => std::io::stdout().write_all(text).expect("stdout"),
+        Err(_) => {
+            let remote = home().join("remote");
+            let mut shell = Command::new("/bin/sh");
+            shell
+                .arg("-s")
+                .env_clear()
+                .env("HOME", &remote)
+                .env("PATH", format!("{}:/usr/bin:/bin", remote.join("bin").display()));
+            let mut script = String::new();
+            std::io::stdin().read_to_string(&mut script).expect("the script");
+            // This machine's own programs are not the made-up remote's.
+            let script = script.replace(":/usr/local/bin:/opt/homebrew/bin", "");
+            let mut shell = shell.stdin(Stdio::piped()).spawn().expect("sh");
+            shell.stdin.take().expect("stdin").write_all(script.as_bytes()).expect("the script");
+            exit(shell.wait().expect("sh").code().unwrap_or(255));
+        }
+    }
+    exit(0)
+}
+
 pub fn ssh(args: &[String]) -> ! {
     note("seen", &args.join("\u{1f}"));
+    if option(args, "ControlMaster").as_deref() == Some("no") {
+        through(args);
+    }
     for (name, value) in std::env::vars() {
         // Names, and the values this test made up itself.
         let ours = name.starts_with("SSH_") || name.starts_with("DEVRYAN_");
         note("environment", &if ours { format!("{name}={value}") } else { name });
     }
-    let mut control = None;
     for step in std::fs::read_to_string(home().join("plan")).expect("a plan").lines() {
         let (step, rest) = step.split_once(' ').unwrap_or((step, ""));
         match step {
@@ -68,7 +151,10 @@ pub fn ssh(args: &[String]) -> ! {
             }
             "ask" => ask(&rest.replace("\\n", "\n"), None),
             "tell" => ask(rest, Some("none")),
-            "login" => control = Some(UnixListener::bind(option(args, "ControlPath").expect("ControlPath")).expect("the control socket")),
+            "login" => {
+                let socket = UnixListener::bind(option(args, "ControlPath").expect("ControlPath")).expect("the control socket");
+                std::thread::spawn(move || master(socket));
+            }
             "wait" => {
                 while !home().join(rest).exists() {
                     std::thread::sleep(Duration::from_millis(10));
@@ -78,7 +164,6 @@ pub fn ssh(args: &[String]) -> ! {
             other => panic!("no such step: {other}"),
         }
     }
-    let _control = control;
     std::thread::sleep(Duration::from_secs(600));
     exit(0)
 }
