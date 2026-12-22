@@ -3,6 +3,7 @@
 //! supervised server"). [`Backend::start`] starts one run in a private
 //! directory, holds its channel and tells what happens as the lifecycle's
 //! facts; [`Connection`] is what a page uses once the owner is signed in.
+//! [`connect`] makes one to a server on another machine.
 //!
 //! The channel is what ties the server to the app: when this process ends for
 //! any reason the edge stops the server, so nothing here has to run at exit.
@@ -11,9 +12,11 @@ mod channel;
 mod connection;
 mod notice;
 mod process;
+mod remote;
 mod run;
 
 pub use channel::Channel;
 pub use connection::{Answer, Connection};
 pub use notice::Notice;
+pub use remote::{Address, Person, connect};
 pub use run::{Backend, Config, Report};

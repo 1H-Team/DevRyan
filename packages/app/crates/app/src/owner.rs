@@ -1,17 +1,16 @@
 //! The owner of the app's one backend: the lifecycle, the run the edge is in,
-//! and, while the owner is signed in, the [`Server`] every window works with.
+//! and, while it serves, the [`Connection`] to it.
 //! There is one in the process however many windows are open, and it knows none
 //! of them: `shell.rs` tells the windows what changed.
 
 use std::sync::mpsc::{Receiver, Sender};
 use std::time::Instant;
 
-use devryan_app_backend::{Notice, Report};
+use devryan_app_backend::{Connection, Notice, Report};
 use devryan_app_lifecycle::{Action, Effect, Event, Lifecycle, Quitting, Run, State};
 
 use crate::command::Command;
 use crate::page::Wake;
-use crate::server::Server;
 
 /// What other threads tell the owner.
 pub enum News {
@@ -30,7 +29,7 @@ pub type Carry = Box<dyn FnMut(Effect)>;
 pub struct Turn {
     /// The server the pages had is gone.
     pub gone: bool,
-    /// There is a server: [`Owner::server`].
+    /// There is a server: [`Owner::connection`].
     pub came: bool,
     /// The app is to end now.
     pub quit: bool,
@@ -45,20 +44,18 @@ pub struct Owner {
     since: Instant,
     news: Receiver<News>,
     carry: Carry,
-    wake: Wake,
-    server: Option<(Run, Server)>,
+    connection: Option<(Run, Connection)>,
 }
 
 impl Owner {
     /// An owner that has asked for its first start.
-    pub fn new(news: Receiver<News>, carry: Carry, wake: Wake) -> Self {
+    pub fn new(news: Receiver<News>, carry: Carry) -> Self {
         let mut owner = Self {
             lifecycle: Lifecycle::default(),
             since: Instant::now(),
             news,
             carry,
-            wake,
-            server: None,
+            connection: None,
         };
         owner.step(Event::Launch);
         owner
@@ -68,8 +65,8 @@ impl Owner {
         self.lifecycle.state()
     }
 
-    pub fn server(&self) -> Option<&Server> {
-        self.server.as_ref().map(|(_, server)| server)
+    pub fn connection(&self) -> Option<&Connection> {
+        self.connection.as_ref().map(|(_, connection)| connection)
     }
 
     /// Whether the user is asked if the app may end.
@@ -104,7 +101,7 @@ impl Owner {
             News::Backend(run, Report::Connected(connection)) => {
                 let came = self.serves(run);
                 if came {
-                    self.server = Some((run, Server::new(connection, self.wake.clone())));
+                    self.connection = Some((run, connection));
                 }
                 Turn { came, ..Turn::default() }
             }
@@ -124,7 +121,7 @@ impl Owner {
                 effect => (self.carry)(effect),
             }
         }
-        let gone = self.server.as_ref().is_some_and(|(run, _)| !self.serves(*run)) && self.server.take().is_some();
+        let gone = self.connection.as_ref().is_some_and(|(run, _)| !self.serves(*run)) && self.connection.take().is_some();
         Turn { gone, quit, ..Turn::default() }
     }
 }

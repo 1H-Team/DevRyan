@@ -16,10 +16,7 @@ pub enum Link {
 
 impl Link {
     pub fn read(link: &str) -> Option<Self> {
-        let (scheme, rest) = link.trim().split_once("://")?;
-        if !SCHEMES.iter().any(|own| own.eq_ignore_ascii_case(scheme)) {
-            return None;
-        }
+        let rest = after_scheme(link)?;
         let path = rest.split(['?', '#']).next()?;
         let (kind, path) = path.split_once('/')?;
         let mut parts = vec![];
@@ -42,6 +39,16 @@ impl Link {
             _ => None,
         }
     }
+}
+
+/// Whether the system would open this with the app, whatever it says.
+pub fn ours(link: &str) -> bool {
+    after_scheme(link).is_some()
+}
+
+fn after_scheme(link: &str) -> Option<&str> {
+    let (scheme, rest) = link.trim().split_once("://")?;
+    SCHEMES.iter().any(|own| own.eq_ignore_ascii_case(scheme)).then_some(rest)
 }
 
 /// `decodeURIComponent`: `None` for what it throws at.

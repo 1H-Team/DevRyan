@@ -98,6 +98,11 @@ pub fn view<S: 'static>(state: &State, copied: Copied, theme: &Theme, cx: &Cx<S>
         State::Stopping { next: Next::Quit, .. } | State::Quit => waiting(theme, "Closing DevRyan…"),
         State::Running { .. } => return None,
     };
+    Some(framed(content, theme, cx))
+}
+
+/// `content` in the middle of the window, under the logo.
+pub(crate) fn framed<S: 'static>(content: El, theme: &Theme, cx: &Cx<S>) -> El {
     let content = col()
         .items_center()
         .w_full()
@@ -106,29 +111,33 @@ pub fn view<S: 'static>(state: &State, copied: Copied, theme: &Theme, cx: &Cx<S>
         .gap(24.0)
         .child(logo::mark(theme, cx.window_width()))
         .child(content);
-    Some(col().key("screen").w_full().h_full().center().fill(theme.background.into()).child(content))
+    col().key("screen").w_full().h_full().center().fill(theme.background.into()).child(content)
 }
 
-fn waiting(theme: &Theme, words: &str) -> El {
+pub(crate) fn waiting(theme: &Theme, words: &str) -> El {
     paragraph(words, theme.muted.into())
         .key("status")
         .role("status")
         .live_region(LiveRegion::Polite)
 }
 
-fn paragraph(words: &str, colour: rune::Color) -> El {
+pub(crate) fn paragraph(words: &str, colour: rune::Color) -> El {
     text(words).font(type_::BODY).color(colour).align(Align::Center).wrap().max_w(TEXT_WIDTH)
 }
 
-/// A title, what is known, and the ways on, read out as they appear.
-fn alert(theme: &Theme, title: &str, body: Vec<El>, buttons: Vec<El>) -> El {
-    let title = text(title)
+pub(crate) fn heading(theme: &Theme, words: &str) -> El {
+    text(words)
         .key("title")
         .role("heading")
         .level(1)
         .font(type_::TITLE)
         .color(theme.foreground.into())
-        .align(Align::Center);
+        .align(Align::Center)
+}
+
+/// A title, what is known, and the ways on, read out as they appear.
+pub(crate) fn alert(theme: &Theme, title: &str, body: Vec<El>, buttons: Vec<El>) -> El {
+    let title = heading(theme, title);
     let ways = row().wrap().justify_center().gap(8.0).children(buttons);
     let body = col().items_center().w_full().gap(8.0).child(title).children(body);
     col().key("alert").role("alert").items_center().w_full().gap(16.0).child(body).child(ways)

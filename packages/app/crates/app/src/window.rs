@@ -13,6 +13,7 @@ use devryan_app_ui::type_;
 use devryan_edge::sys;
 use rune::{App, AppHandle, AppSpec, GpuBackend, PowerEvent, QuitResponse, SharedWindowSpec};
 
+use crate::hosts::Hosts;
 use crate::launch_report;
 use crate::link;
 use crate::menu;
@@ -111,6 +112,7 @@ pub fn run(options: Options) -> ExitCode {
     let stop = tell.clone();
     let backend = options.backend;
     let root = settings::data_root();
+    let home = root.clone();
     let kept = root.as_deref().map(settings::read).unwrap_or_default();
     let places = root.map(|root| Places::load(root, &kept)).unwrap_or_default();
     let first = places.first();
@@ -120,8 +122,9 @@ pub fn run(options: Options) -> ExitCode {
             Arc::new(move || app.wake())
         };
         let notify = notice::system(tell.clone(), wake.clone());
-        let owner = Owner::new(news, carry(backend, tell, wake.clone()), wake);
-        let mut shell = Shell::new(owner, app, || Box::new(SessionsPage::default()), places, notify, quiet);
+        let owner = Owner::new(news, carry(backend, tell, wake));
+        let read = move || home.as_deref().map(|root| Hosts::read(&settings::read(root))).unwrap_or_default();
+        let mut shell = Shell::new(owner, app, || Box::new(SessionsPage::default()), Box::new(read), places, notify, quiet);
         shell.keep_awake(kept["desktopKeepAwakeEnabled"] == true);
         shell.show_as(settings::appearance(&kept));
         shell

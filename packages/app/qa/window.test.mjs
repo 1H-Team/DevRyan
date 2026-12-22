@@ -3,10 +3,13 @@
 // `cargo build -p devryan-app --features driver` and `node scripts/ensure-edge-native.mjs`.
 // DEVRYAN_APP_PICTURES=<directory> keeps a picture of every screen.
 import assert from 'node:assert/strict';
+import { spawn } from 'node:child_process';
 import fs from 'node:fs';
+import http from 'node:http';
+import os from 'node:os';
 import path from 'node:path';
 import { afterEach, test } from 'node:test';
-import { App, frontPid, until } from './drive.mjs';
+import { App, EDGE, frontPid, until } from './drive.mjs';
 
 const open = [];
 const launch = async (...args) => { const app = await App.open(...args); open.push(app); return app; };
@@ -229,4 +232,95 @@ test('a wait for the previous DevRyan says so after a while, and need not be wai
   await app.press('quit');
   assert.deepEqual(await app.ended, { code: 0, signal: null }, app.log);
   await app.nothingLeft();
+});
+
+/** An app whose first window shows the DevRyan at `url`. */
+const launchAt = async (url, label = 'Office') => {
+  const root = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), 'dra-qa-')));
+  const data = path.join(root, '.config/devryan');
+  fs.mkdirSync(data, { recursive: true, mode: 0o700 });
+  fs.writeFileSync(path.join(data, 'settings.json'), JSON.stringify({ desktopDefaultHostId: 'office', desktopHosts: [{ id: 'office', label, url }] }));
+  return launch(null, { root });
+};
+
+/** The real server entry with a password, behind an edge that no app owns, as `devryan serve` starts it. */
+const serverWithPassword = async (uiPassword) => {
+  const root = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), 'dra-qa-')));
+  const fixture = path.resolve(import.meta.dirname, '../../web/server/lib/edge/app-shell-application.fixture.mjs');
+  const edge = spawn(EDGE, ['serve', '--listen', '127.0.0.1:0', '--spawn', '--secrets-fd', '3', '--', 'node', fixture, root, '--hold-start'], {
+    env: { PATH: process.env.PATH, TMPDIR: os.tmpdir(), HOME: root }, stdio: ['ignore', 'pipe', 'pipe', 'pipe'],
+  });
+  const ended = new Promise((resolve) => { edge.once('close', resolve); });
+  let said = '';
+  let log = '';
+  edge.stdout.on('data', (text) => { said += text; });
+  edge.stderr.on('data', (text) => { log += text; });
+  edge.stdio[3].end(JSON.stringify({ uiPassword }));
+  const listen = () => /"listen":"([^"]+)"/.exec(said)?.[1];
+  // The edge ends its server itself.
+  const end = async () => { edge.kill('SIGTERM'); await ended; fs.rmSync(root, { recursive: true, force: true }); };
+  try {
+    await until('the other server', () => listen() ?? (edge.exitCode !== null && assert.fail(log)));
+  } catch (error) { await end(); throw new Error(`${error.message}\n${log}`, { cause: error }); }
+  return { url: `http://${listen()}`, end };
+};
+
+test('the real server of another DevRyan lets a person in with its password', async () => {
+  const password = `made-up-${process.pid}`;
+  const other = await serverWithPassword(password);
+  try {
+    const app = await launchAt(other.url);
+    const enter = async (text) => { await app.press('password'); await app.inspector.call('input', { type: 'type', text }); await app.press('connect'); };
+    await app.sees('Unlock DevRyan');
+    await picture(app, 'unlock');
+    await enter('not this');
+    await app.sees('Incorrect password. Try again.');
+    await enter(password);
+    // The page asks for its sessions with the new session: this server's OpenCode is not up.
+    await app.sees('OpenCode is restarting');
+    assert.ok(!app.log.includes(password), 'the password is in the log');
+    await quit(app);
+
+    const left = await launchAt(other.url);
+    await left.sees('Unlock DevRyan');
+    await left.press('use-local');
+    await left.sees('backend_not_configured');
+    await quit(left);
+  } finally { await other.end(); }
+});
+
+test('a person signs in to a server with accounts, and a server that is away is said', async () => {
+  const server = http.createServer(async (request, response) => {
+    let body = '';
+    for await (const part of request) body += part;
+    const inside = body.includes('made up') || request.headers.cookie === 's=1';
+    const answer = (status, value, headers = {}) => { response.writeHead(status, { 'Content-Type': 'application/json', ...headers }); response.end(JSON.stringify(value)); };
+    if (request.url === '/health') answer(200, { status: 'ok', openchamberVersion: '1.2.20' });
+    else if (request.url === '/auth/session') answer(inside ? 200 : 401, { authenticated: inside, mode: 'multi-user' }, inside ? { 'Set-Cookie': 's=1; Path=/; HttpOnly' } : {});
+    else answer(inside ? 200 : 401, inside ? [{}, {}] : { error: 'Authentication required' });
+  });
+  await new Promise((done) => { server.listen(0, '127.0.0.1', done); });
+  const url = `http://127.0.0.1:${server.address().port}`;
+  try {
+    const app = await launchAt(url);
+    const type = async (key, text) => { await app.press(key); await app.inspector.call('input', { type: 'type', text }); };
+    await app.sees('Use the account assigned by your administrator.');
+    await picture(app, 'sign-in');
+    await type('email', 'one@example.com');
+    await type('password', 'not this');
+    await app.press('connect');
+    await app.sees('Incorrect password. Try again.');
+    await picture(app, 'sign-in-wrong');
+    await type('password', 'made up');
+    await app.press('connect');
+    await app.sees('2 sessions');
+    await quit(app);
+  } finally {
+    server.closeAllConnections();
+    await new Promise((done) => { server.close(done); });
+  }
+  const app = await launchAt(url);
+  await app.sees('Could not connect to "Office".');
+  await picture(app, 'server-away');
+  await quit(app);
 });

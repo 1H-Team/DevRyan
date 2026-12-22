@@ -365,7 +365,7 @@ fn open(listen: &str, channel: &Arc<Channel>, tell: &Tell) -> Result<(), Failure
     tell(Report::Fact(Fact::Progress(Progress::SigningIn)));
     let session = channel.call("issueLocalOwnerSession", Value::Null, None)?;
     let session = match (session["name"].as_str(), session["value"].as_str()) {
-        (Some(name), Some(value)) => Some(format!("{name}={value}")),
+        (Some(name), Some(value)) => Some((name.to_owned(), value.to_owned())),
         _ => None,
     };
     tell(Report::Connected(Connection::new(listen, session, channel.clone())));

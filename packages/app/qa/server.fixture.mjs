@@ -2,7 +2,7 @@
 //   node server.fixture.mjs <root> [ok | slow | busy | held | held-refused | fail <code> | silent | previous]
 // <root> is also HOME. `ok` is the real entry and the real application on a
 // synthetic runtime bundle (packages/web/server/lib/edge/app-shell-application.fixture.mjs).
-// `slow` is `ok`, and takes four seconds to close. `busy` is `ok`, and says that a scheduled task runs.
+// `slow` is `ok`, and takes twelve seconds to close, enough for a picture in each appearance. `busy` is `ok`, and says that a scheduled task runs.
 // `held` is the real entry and the real recovery application on a bundle whose start is
 // held; its resume is granted without a checkpoint and the next start is `ok`.
 // `held-refused` refuses the resume. `fail` ends as a start that cannot go on; `silent`
@@ -34,7 +34,7 @@ if (mode === 'silent' || mode === 'previous') {
   reportStartFailure(Object.assign(new Error('The runtime bundle does not verify'), { code }));
   process.exit(1);
 } else if (['ok', 'slow', 'busy'].includes(mode) || fs.existsSync(resumed)) {
-  process.argv = [process.argv[0], '', root, ...(mode === 'slow' ? ['--slow-close'] : [])];
+  process.argv = [process.argv[0], '', root, ...(mode === 'slow' ? ['--slow-close=12000'] : [])];
   if (mode === 'busy') {
     const asked = '(await started).getQuitRiskStatus()';
     const says = JSON.stringify({ tunnel: { active: false }, scheduledTasks: { verified: true, runningScheduledTasksCount: 1 }, scheduledTasksVerified: true });

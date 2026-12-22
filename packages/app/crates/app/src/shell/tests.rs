@@ -3,16 +3,20 @@
 //! by keyboard and hears read out is asked of the same tree the system gets.
 
 use std::cell::RefCell;
+use std::io::{Read, Write};
+use std::net::TcpListener;
 use std::rc::Rc;
-use std::sync::Arc;
 use std::sync::mpsc::{Sender, channel};
+use std::sync::{Arc, Mutex};
+use std::time::Duration;
 
-use devryan_app_backend::{Connection, Notice, Report};
+use devryan_app_backend::{Address, Connection, Notice, Report};
 use devryan_app_lifecycle::{Effect, Fact, Failure, Held, LOSS_LIMIT, Loss, Progress, QuitRisk, Run};
 use rune::{Env, Key, KeyEvent, Mods, QuitReason, QuitResponse, Runtime};
-use serde_json::Value;
+use serde_json::{Value, json};
 
 use super::*;
+use crate::hosts::Host;
 use crate::owner::News;
 use crate::page::on;
 use crate::server::Server;
@@ -66,6 +70,9 @@ struct Window {
 
 impl Window {
     fn open() -> Self {
+        Self::knowing(Hosts::default())
+    }
+    fn knowing(hosts: Hosts) -> Self {
         let (backend, news) = channel();
         let effects = Rc::new(RefCell::new(vec![]));
         let carried = effects.clone();
@@ -74,8 +81,16 @@ impl Window {
         let shell = move |app| {
             let carry = Box::new(move |effect| carried.borrow_mut().push(effect));
             let notify = Box::new(move |notice: Notice| shown.borrow_mut().push(notice.title));
-            let owner = Owner::new(news, carry, Arc::new(|| {}));
-            Shell::new(owner, app, || Box::new(Blank::default()), Places::default(), notify, true)
+            let owner = Owner::new(news, carry);
+            Shell::new(
+                owner,
+                app,
+                || Box::new(Blank::default()),
+                Box::new(move || hosts.clone()),
+                Places::default(),
+                notify,
+                true,
+            )
         };
         let runtime = crate::window::app(shell).headless_runtime((900.0, 700.0), Env::new(false, 1.0));
         let mut window = Self {
@@ -294,7 +309,9 @@ fn a_connection_of_a_run_that_is_over_reaches_no_page() {
     window.report(Report::Connected(Connection::unconnected().unwrap()));
     window.run = Run(2);
     window.tell(Fact::Ready);
-    assert_eq!(window.buttons(), ["Dismiss", "pressed 0"]);
+    assert_eq!(window.buttons(), ["Dismiss"], "there is no server to show a page of");
+    window.report(Report::Connected(Connection::unconnected().unwrap()));
+    assert_eq!(window.buttons(), ["Dismiss", "pressed 0, connected"]);
 }
 
 /// One backend however many windows: each has a page of its own on the same server.
@@ -468,6 +485,160 @@ fn what_is_asked_from_outside_comes_to_the_front_and_waits_for_the_server() {
     assert_eq!(app.buttons(), ["pressed 200, connected"]);
 }
 
+/// A DevRyan on another machine, by its answers: to `/health`, and to who comes with which password.
+fn elsewhere(accounts: bool) -> (Hosts, Arc<Mutex<Vec<String>>>) {
+    let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+    let address = Address::read(&format!("http://{}", listener.local_addr().unwrap())).unwrap();
+    let asked = Arc::new(Mutex::new(vec![]));
+    let heard = asked.clone();
+    thread::spawn(move || {
+        for stream in listener.incoming() {
+            let mut stream = stream.unwrap();
+            let mut request = [0; 4096];
+            let mut read = 0;
+            // The whole request fits, and its body is JSON or there is none.
+            let request = loop {
+                read += stream.read(&mut request[read..]).unwrap();
+                let text = String::from_utf8_lossy(&request[..read]).into_owned();
+                if (text.starts_with("GET") && text.ends_with("\r\n\r\n")) || text.ends_with('}') {
+                    break text;
+                }
+            };
+            let right = request.contains("made up");
+            let (status, session, body) = if request.starts_with("GET /health") {
+                (200, "", r#"{"devryanVersion":"2.0.15"}"#.to_owned())
+            } else if right || request.contains("cookie: s=1") {
+                (200, "Set-Cookie: s=1\r\n", r#"{"authenticated":true}"#.to_owned())
+            } else {
+                let mode = if accounts { "multi-user" } else { "local" };
+                (401, "", format!(r#"{{"authenticated":false,"mode":"{mode}"}}"#))
+            };
+            heard.lock().unwrap().push(request);
+            write!(
+                stream,
+                "HTTP/1.1 {status} X\r\nConnection: close\r\n{session}Content-Length: {}\r\n\r\n{body}",
+                body.len()
+            )
+            .unwrap();
+        }
+    });
+    let host = Host {
+        id: "office".into(),
+        label: "Office".into(),
+        address,
+    };
+    let hosts = Hosts {
+        saved: vec![host],
+        default: None,
+    };
+    (hosts, asked)
+}
+
+impl Window {
+    /// Frames until the window says `words`: what it waits for comes from another thread.
+    fn waits_for(&mut self, words: &str) {
+        let since = Instant::now();
+        while !self.hears(words) {
+            assert!(since.elapsed() < Duration::from_secs(20), "no {words}: {:?}", self.heard());
+            thread::sleep(Duration::from_millis(5));
+            self.frame();
+        }
+    }
+    fn types(&mut self, key: &str, text: &str) {
+        self.press(key);
+        self.key(Key::Text(text.into()));
+    }
+    fn link(&mut self, link: &str) {
+        self.runtime.update(|shell, tx| shell.link(link, tx));
+        self.frame();
+    }
+}
+
+#[test]
+fn a_link_shows_a_saved_server_and_a_person_signs_in_to_it() {
+    let (hosts, asked) = elsewhere(true);
+    let mut app = Window::knowing(hosts);
+    app.ready();
+    app.press("press");
+    app.link("devryan://host/nowhere");
+    assert_eq!(app.buttons(), ["pressed 1, connected"]);
+
+    app.link("devryan://host/office");
+    app.waits_for("Sign in to DevRyan");
+    assert_eq!(app.buttons(), ["Connect", "Use Local"]);
+    // Return sends nothing while something is missing.
+    app.types("password", "not this");
+    app.key(Key::Enter);
+    assert_eq!(app.buttons(), ["Connect", "Use Local"]);
+    assert!(!app.runtime.accessibility_json().to_string().contains("not this"), "the password is read out");
+    app.types("email", "one@example.com");
+    app.press("connect");
+    app.waits_for("Incorrect password. Try again.");
+    app.types("password", "made up");
+    app.key(Key::Enter);
+    app.waits_for("pressed 0, connected");
+    assert!(asked.lock().unwrap().iter().any(|request| request.contains(r#""email":"one@example.com""#)));
+
+    // The other windows stay where they are, and a new one on the same server is let in at once.
+    app.new_window();
+    assert_eq!(app.other("main-2", |window| buttons(window)), ["pressed 0, connected"]);
+    // This machine's server may go: a window on another's does not notice, and asks nobody again.
+    app.tell(Fact::Lost(Loss::Server));
+    assert_eq!(app.buttons(), ["pressed 0, connected"]);
+    let requests = asked.lock().unwrap().len();
+    app.runtime.update(|shell, _| assert!(shell.show(MAIN, LOCAL)));
+    app.frame();
+    assert!(app.hears("The local service stopped unexpectedly."), "{:?}", app.heard());
+    app.link("openchamber://host/office");
+    assert_eq!(app.buttons(), ["pressed 0, connected"]);
+    assert_eq!(asked.lock().unwrap().len(), requests);
+}
+
+#[test]
+fn a_restart_behind_a_hidden_window_brings_nothing_up() {
+    let mut app = Window::open();
+    app.ready();
+    app.runtime.request_close();
+    app.tell(Fact::Lost(Loss::Server));
+    app.ready();
+    assert!(app.runtime.state.views[MAIN].hidden);
+}
+
+#[test]
+fn a_first_server_that_is_away_is_said_and_can_be_left() {
+    let hosts = Hosts::read(&json!({
+        "desktopDefaultHostId": "away",
+        "desktopHosts": [{ "id": "away", "label": "Away", "url": "http://127.0.0.1:1" }],
+    }));
+    let mut app = Window::knowing(hosts);
+    app.waits_for("Could not connect to \"Away\".");
+    assert_eq!(app.buttons(), ["Use Local", "Retry Connection"]);
+    app.press("retry");
+    app.waits_for("Could not connect to \"Away\".");
+    app.ready();
+    // A window beside it opens where there is someone.
+    app.new_window();
+    assert_eq!(app.other("main-2", |window| buttons(window)), ["pressed 0, connected"]);
+    app.press("use-local");
+    assert_eq!(app.buttons(), ["pressed 0, connected"]);
+}
+
+#[test]
+fn a_server_with_a_password_only_asks_for_no_email() {
+    let (mut hosts, _asked) = elsewhere(false);
+    hosts.default = Some("office".into());
+    let mut app = Window::knowing(hosts);
+    app.waits_for("Unlock DevRyan");
+    assert!(!app.hears("Email address"));
+    app.types("password", "made up");
+    app.press("connect");
+    app.waits_for("pressed 0, connected");
+    // The end of the app is every window's.
+    app.runtime.update(|shell, tx| shell.act(Action::Quit, tx));
+    app.frame();
+    assert!(app.hears("Closing DevRyan…"), "{:?}", app.heard());
+}
+
 #[test]
 fn every_page_hears_that_the_computer_slept() {
     let mut app = Window::open();
@@ -515,7 +686,8 @@ const BUSY: QuitRisk = QuitRisk {
 /// The app with its window hidden, asked to quit while it has work.
 #[test]
 fn a_quit_that_would_interrupt_work_is_asked_about_where_it_can_be_seen() {
-    let mut app = Window::with([Fact::Ready]);
+    let mut app = Window::open();
+    app.ready();
     app.press("press");
     app.runtime.request_close();
     app.runtime.request_quit(QuitReason::User);

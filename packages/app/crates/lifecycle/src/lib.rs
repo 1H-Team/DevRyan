@@ -8,8 +8,15 @@
 //! facts [`Fact::StartFailed`], [`Fact::Lost`] and [`Fact::Ended`], sent when
 //! the edge's process is gone; a fact of any other run than the current one is
 //! dropped, so a slow end never disturbs the next start.
+//!
+//! [`Access`] is the other question a window has: whether the server lets the
+//! user in.
+
+mod access;
 
 use std::time::Duration;
+
+pub use access::{Access, Gate, Refusal};
 
 /// This many losses within [`LOSS_WINDOW`] end the automatic restarts.
 pub const LOSS_LIMIT: usize = 3;

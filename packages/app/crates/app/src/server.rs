@@ -1,9 +1,10 @@
-//! The server of one run as the whole app has it. The owner makes one when the
-//! user is signed in and drops it when the run is over; every page of every
-//! window is given the same.
+//! A server the user is signed in to, as the whole app has it: this machine's or
+//! another's. Its [`Guest`](crate::hosts::Guest) makes one when it is let in; every
+//! page of every window that shows this server is given the same. This machine's
+//! is gone when the run is over.
 //!
 //! This is the place of the event stream and the client engine: one of each
-//! per run, started in [`Server::new`] and ended by dropping the last clone.
+//! per server, started in [`Server::new`] and ended by dropping the last clone.
 //! Neither is here yet; DOCUMENTATION.md, "The stream and the engine", says who
 //! reads the stream and how a window gets its snapshot.
 

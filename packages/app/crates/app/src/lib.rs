@@ -19,6 +19,7 @@
 
 pub mod awake;
 pub mod command;
+pub mod hosts;
 pub mod launch_report;
 pub mod link;
 pub mod menu;

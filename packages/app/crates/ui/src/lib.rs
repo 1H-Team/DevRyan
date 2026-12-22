@@ -8,6 +8,7 @@
 pub mod controls;
 pub mod logo;
 pub mod screens;
+pub mod sign_in;
 pub mod theme;
 pub mod type_;
 

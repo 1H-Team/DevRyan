@@ -5,23 +5,27 @@
 
 use std::any::Any;
 use std::collections::BTreeMap;
+use std::sync::Arc;
 use std::thread;
 use std::time::Instant;
 
-use devryan_app_lifecycle::{Action, Quitting, State};
+use devryan_app_lifecycle::{Action, Next, Quitting, State};
 use devryan_app_ui::screens::{self, Copied, Request};
+use devryan_app_ui::sign_in::{self, Form, Hears, Wish};
 use devryan_app_ui::{Theme, controls};
 use rune::{AppHandle, CloseResponse, ColorScheme, Cx, El, SharedWindowSpec, Tx, WindowHandle, WindowPlacement, col};
 
 use crate::awake::Awake;
 use crate::command::Command;
+use crate::hosts::{Guest, Hosts, LOCAL};
 use crate::launch_report::milestone;
 use crate::link::Link;
 use crate::menu;
 use crate::notice::Notify;
 use crate::owner::{Owner, Turn};
-use crate::page::Page;
+use crate::page::{Page, Wake};
 use crate::place::{self, Places};
+use crate::server::Server;
 use crate::settings;
 use crate::window;
 
@@ -31,6 +35,9 @@ pub const MAIN: &str = "main";
 
 /// Makes the page of a new window.
 pub type NewPage = fn() -> Box<dyn Page>;
+
+/// Reads the saved servers as they are now.
+pub type ReadHosts = Box<dyn Fn() -> Hosts>;
 
 /// How the shell shows and hides a window.
 enum Frame {
@@ -59,6 +66,8 @@ impl Frame {
 /// What belongs to one window.
 struct View {
     frame: Frame,
+    /// The server it shows: a key of the shell's guests.
+    host: String,
     page: Box<dyn Page>,
     copied: Copied,
     hidden: bool,
@@ -66,6 +75,10 @@ struct View {
 
 pub struct Shell {
     owner: Owner,
+    /// The app at the door of every server a window shows or has shown.
+    guests: BTreeMap<String, Guest>,
+    hosts: ReadHosts,
+    wake: Wake,
     app: AppHandle<Self>,
     views: BTreeMap<String, View>,
     new_page: NewPage,
@@ -82,16 +95,23 @@ pub struct Shell {
     focused: bool,
     notify: Notify,
     awake: Awake,
-    /// Asked from outside while there was no server; its page gets it with the server.
+    /// Asked from outside while the front window had no server; its page gets it with the server.
     asked: Option<Command>,
     /// Windows never take the focus: the test driver's.
     quiet: bool,
 }
 
 impl Shell {
-    pub fn new(owner: Owner, app: AppHandle<Self>, new_page: NewPage, places: Places, notify: Notify, quiet: bool) -> Self {
+    pub fn new(owner: Owner, app: AppHandle<Self>, new_page: NewPage, hosts: ReadHosts, places: Places, notify: Notify, quiet: bool) -> Self {
+        let wake: Wake = {
+            let app = app.clone();
+            Arc::new(move || app.wake())
+        };
         let mut shell = Self {
             owner,
+            guests: BTreeMap::new(),
+            hosts,
+            wake,
             app: app.clone(),
             views: BTreeMap::new(),
             new_page,
@@ -110,34 +130,96 @@ impl Shell {
         shell
     }
 
+    /// A window on the server the user wants to see first, unless that one has just let nobody in.
     fn add(&mut self, key: String, frame: Frame) {
-        let mut page = (self.new_page)();
-        if let Some(server) = self.owner.server() {
-            page.connect(server.clone());
-        }
         let view = View {
             frame,
-            page,
+            host: LOCAL.into(),
+            page: (self.new_page)(),
             copied: Copied::NotYet,
             hidden: false,
         };
-        self.views.insert(key, view);
+        self.views.insert(key.clone(), view);
+        let first = (self.hosts)().default.unwrap_or_else(|| LOCAL.into());
+        let refused = self.guests.get(&first).is_some_and(Guest::refused);
+        if refused || !self.show(&key, &first) {
+            self.show(&key, LOCAL);
+        }
+    }
+
+    /// Shows the server `host` in the window `key`; false when there is none of that name.
+    fn show(&mut self, key: &str, host: &str) -> bool {
+        if host != LOCAL {
+            let Some(saved) = (self.hosts)().find(host).cloned() else { return false };
+            match self.guests.get_mut(host) {
+                // The user may have given the name to another address since.
+                Some(guest) if guest.host() == Some(&saved) => {
+                    if guest.refused() {
+                        guest.knock(&self.wake);
+                    }
+                }
+                _ => {
+                    self.leave(host);
+                    self.guests.insert(host.into(), Guest::at(saved, &self.wake));
+                }
+            }
+        }
+        let server = self.guests.get(host).and_then(Guest::server).cloned();
+        if let Some(view) = self.views.get_mut(key) {
+            if view.host != host {
+                // Nothing of the one server stays on screen under the other.
+                view.page.disconnect();
+                view.page = (self.new_page)();
+                view.host = host.into();
+            }
+            if let Some(server) = server {
+                view.page.connect(server);
+            }
+        }
+        true
+    }
+
+    /// The pages of `host` lose their server.
+    fn leave(&mut self, host: &str) {
+        if self.guests.remove(host).is_some_and(|guest| guest.server().is_some()) {
+            self.views.values_mut().filter(|view| view.host == host).for_each(|view| view.page.disconnect());
+        }
+    }
+
+    /// `host` has let the user in: its pages get the server.
+    fn enter(&mut self, host: &str, tx: &mut Tx) {
+        let Some(server) = self.guests.get(host).and_then(Guest::server) else {
+            return;
+        };
+        for view in self.views.values_mut().filter(|view| view.host == host) {
+            view.page.connect(server.clone());
+        }
+        if host == LOCAL {
+            milestone("signed-in");
+        }
+        // Asked first: looking for the front window would bring a hidden one back.
+        if self.asked.is_some()
+            && self.front_server().is_some()
+            && let Some(command) = self.asked.take()
+        {
+            self.command(&command, tx);
+        }
+    }
+
+    fn front_server(&mut self) -> Option<&Server> {
+        let host = self.front()?.host.clone();
+        self.guests.get(&host)?.server()
     }
 
     /// Tells the windows what the owner's turn changed.
     fn follow(&mut self, turn: Turn, tx: &mut Tx) {
         if turn.gone {
-            self.views.values_mut().for_each(|view| view.page.disconnect());
+            self.leave(LOCAL);
         }
-        if turn.came {
-            if let Some(server) = self.owner.server() {
-                self.views.values_mut().for_each(|view| view.page.connect(server.clone()));
-            }
-            milestone("signed-in");
+        if let Some(connection) = self.owner.connection().filter(|_| turn.came) {
+            self.guests.insert(LOCAL.into(), Guest::at_home(connection.clone(), &self.wake));
             self.tell_focus();
-            if let Some(command) = self.asked.take() {
-                self.command(&command, tx);
-            }
+            self.enter(LOCAL, tx);
         }
         if let Some(notice) = turn.notice
             && !(notice.only_unfocused && self.focused)
@@ -161,6 +243,16 @@ impl Shell {
             // A question is asked where it can be seen.
             if self.owner.asks() {
                 self.reopen();
+            }
+        }
+        let answered = |(host, guest): (&String, &mut Guest)| guest.poll(&self.wake).then(|| host.clone());
+        let answered: Vec<String> = self.guests.iter_mut().filter_map(answered).collect();
+        for host in answered {
+            changed = true;
+            self.enter(&host, tx);
+            let here = self.views.get(tx.window_key().unwrap_or(MAIN)).is_some_and(|view| view.host == host);
+            if here && self.guests.get(&host).is_some_and(Guest::asks_password) {
+                tx.focus_when_shown("password", false);
             }
         }
         self.places.save(Instant::now(), false);
@@ -251,7 +343,7 @@ impl Shell {
             view.frame.show(quiet);
         }
         match command {
-            Some(command) if self.owner.server().is_some() => self.command(&command, tx),
+            Some(command) if self.front_server().is_some() => self.command(&command, tx),
             Some(command) => self.asked = Some(command),
             None => {}
         }
@@ -262,7 +354,15 @@ impl Shell {
         match Link::read(link) {
             Some(Link::Session(id)) => self.ask_from_outside(Some(Command::OpenSession(id)), tx),
             Some(Link::Project(path)) => self.ask_from_outside(Some(Command::OpenProject(path)), tx),
-            Some(Link::Host(_)) | None => eprintln!("devryan-app: a link that opens nothing was ignored"),
+            Some(Link::Host(host)) => {
+                self.ask_from_outside(None, tx);
+                let key = self.front_key();
+                let shows = key.as_ref().and_then(|key| self.views.get(key)).is_some_and(|view| view.host == host);
+                if !shows && !key.is_some_and(|key| self.show(&key, &host)) {
+                    eprintln!("devryan-app: a link to a server that is not saved was ignored");
+                }
+            }
+            None => eprintln!("devryan-app: a link that opens nothing was ignored"),
         }
     }
 
@@ -277,8 +377,8 @@ impl Shell {
     }
 
     fn tell_focus(&self) {
-        if let Some(server) = self.owner.server() {
-            server.connection().focused(self.focused);
+        if let Some(connection) = self.owner.connection() {
+            connection.focused(self.focused);
         }
     }
 
@@ -295,15 +395,16 @@ impl Shell {
 
     /// The window a command goes to: the front one, or the one that comes when none is on screen.
     fn front(&mut self) -> Option<&mut View> {
-        self.reopen();
-        let shown = self.views.get(&self.front).is_some_and(|view| !view.hidden);
-        let key = if shown {
-            Some(&self.front)
-        } else {
-            self.views.iter().find(|(_, view)| !view.hidden).map(|(key, _)| key)
-        };
-        let key = key?.clone();
+        let key = self.front_key()?;
         self.views.get_mut(&key)
+    }
+
+    fn front_key(&mut self) -> Option<String> {
+        self.reopen();
+        if self.views.get(&self.front).is_some_and(|view| !view.hidden) {
+            return Some(self.front.clone());
+        }
+        self.views.iter().find(|(_, view)| !view.hidden).map(|(key, _)| key.clone())
     }
 
     /// A menu item, a shortcut, a link or a notification asks this of the front window's page.
@@ -337,9 +438,10 @@ impl Shell {
     /// The user's choice of it, which the settings keep.
     pub fn appearance(&mut self, scheme: ColorScheme) {
         self.show_as(scheme);
-        if let Some(server) = self.owner.server().cloned() {
+        // They are this machine's, whatever server the window shows.
+        if let Some(connection) = self.owner.connection().cloned() {
             thread::spawn(move || {
-                let kept = server.connection().put("/api/config/settings", &settings::appearance_change(scheme));
+                let kept = connection.put("/api/config/settings", &settings::appearance_change(scheme));
                 match kept {
                     Ok(answer) if (200..300).contains(&answer.status) => {}
                     Ok(answer) => eprintln!("devryan-app: the appearance was not kept ({})", answer.status),
@@ -374,6 +476,28 @@ impl Shell {
                 }
             }),
         }
+    }
+
+    /// What a sign-in screen asks, of the server its window shows.
+    fn wish(&mut self, wish: Wish, tx: &mut Tx) {
+        let key = tx.window_key().unwrap_or(MAIN).to_owned();
+        if wish == Wish::UseLocal {
+            self.show(&key, LOCAL);
+            return;
+        }
+        let Some(guest) = self.views.get(&key).and_then(|view| self.guests.get_mut(&view.host)) else {
+            return;
+        };
+        match wish {
+            Wish::SignIn => guest.sign_in(&self.wake),
+            Wish::Test(role) => guest.sign_in_as_test(role, &self.wake),
+            Wish::Retry | Wish::UseLocal => guest.knock(&self.wake),
+        }
+    }
+
+    /// What is typed for the server `host`.
+    fn form(&mut self, host: &str) -> &mut Form {
+        &mut self.guests.entry(host.into()).or_default().form
     }
 
     /// What the user can send on: what failed, and of which app. No path, no name, no data.
@@ -412,19 +536,34 @@ impl Shell {
         let Some(view) = self.views.get(cx.window_key().unwrap_or(MAIN)) else {
             return window;
         };
-        if let Some(screen) = screens::view(self.owner.state(), view.copied, theme, cx, Self::ask) {
+        let (state, local) = (self.owner.state(), view.host == LOCAL);
+        // How this machine's server does is nothing to a window on another's, until the app ends.
+        let ending = matches!(state, State::Stopping { next: Next::Quit, .. } | State::Quit);
+        if (local || ending)
+            && let Some(screen) = screens::view(state, view.copied, theme, cx, Self::ask)
+        {
             return screen;
         }
-        let State::Running { restarted, quitting, .. } = self.owner.state() else {
-            return window;
+        let window = match state {
+            State::Running { restarted: Some(loss), .. } if local => window.child(screens::restarted(*loss, theme, Self::ask)),
+            _ => window,
         };
-        let window = match restarted {
-            Some(loss) => window.child(screens::restarted(*loss, theme, Self::ask)),
+        let window = match self.guests.get(&view.host) {
+            Some(guest) if guest.server().is_some() => window.child(view.page.view(theme, cx).grow(1.0)),
+            Some(guest) => {
+                let hears = Hears {
+                    wish: Self::wish,
+                    form: Self::form,
+                };
+                window.child(sign_in::view(&guest.door(&view.host), theme, cx, hears).grow(1.0))
+            }
             None => window,
         };
-        let window = window.child(view.page.view(theme, cx).grow(1.0));
-        match quitting {
-            Some(Quitting::Confirming(risk)) => window.child(screens::confirm_quit(*risk, theme, Self::ask)),
+        match state {
+            State::Running {
+                quitting: Some(Quitting::Confirming(risk)),
+                ..
+            } => window.child(screens::confirm_quit(*risk, theme, Self::ask)),
             _ => window,
         }
     }

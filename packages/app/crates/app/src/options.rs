@@ -7,6 +7,8 @@
 
 use devryan_app_backend::Config;
 
+use crate::link;
+
 #[derive(Debug, Default)]
 pub struct Options {
     pub backend: Option<Config>,
@@ -34,6 +36,8 @@ impl Options {
                 }
                 // Finder starts an app with a process serial number on older systems; it means nothing here.
                 other if other.starts_with("-psn_") => {}
+                // Rune hands these to the app that runs.
+                other if link::ours(other) => {}
                 other => return Err(format!("unknown option {other}")),
             }
         }
@@ -74,7 +78,16 @@ mod tests {
     #[test]
     fn a_start_without_a_server_is_allowed_and_half_of_one_is_not() {
         assert!(read("").unwrap().backend.is_none() && read("-psn_0_1").unwrap().backend.is_none());
-        for refused in ["--edge /e", "--edge", "-- node", "--server-directory /d", "--edge /e --", "--misspelt"] {
+        assert!(read("devryan://session/1 openchamber://x").unwrap().backend.is_none());
+        for refused in [
+            "--edge /e",
+            "--edge",
+            "-- node",
+            "--server-directory /d",
+            "--edge /e --",
+            "--misspelt",
+            "https://x",
+        ] {
             assert!(read(refused).is_err(), "{refused}");
         }
     }

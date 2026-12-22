@@ -42,6 +42,8 @@ pub fn label() -> TextStyle {
 /// A recovery screen's title and its text (`packages/electron/startup-splash.mjs`, the page these screens replace).
 pub const TITLE: TextStyle = TextStyle::new(16.0, 600.0).lh(22.0);
 pub const BODY: TextStyle = TextStyle::new(13.0, 400.0).lh(18.0);
+/// What is typed into a field (`input.tsx`: `typography-ui-label`).
+pub const FIELD: TextStyle = TextStyle::new(14.0, 400.0).lh(20.0);
 
 #[cfg(test)]
 mod tests {
