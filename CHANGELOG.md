@@ -4,6 +4,8 @@ All notable changes to this project will be documented in this file.
 
 ## [Unreleased]
 
+- Fix the local server not shutting down properly when the terminal or program that read its log is gone.
+
 ## [2.0.16] - 2026-12-22
 
 - **Install this version from the DMG.** Updating from inside the app can leave a DevRyan that does not open. If that has happened: quit DevRyan, open `~/Library/Application Support/@openchamber/electron/updates` (or `@devryan/electron/updates` if that folder does not exist), move `install-intent.json` to the Trash and open DevRyan again. Your sessions and settings are not affected.
