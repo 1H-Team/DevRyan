@@ -1,9 +1,7 @@
 import { spawnSync } from 'node:child_process';
 import fs from 'node:fs';
 import path from 'node:path';
-import { mergePathValues } from './path-utils.js';
-import { isPackagedDesktopEnv, isUnsupportedLoginShellValue } from './login-shell-env-filter.js';
-import { adoptLegacyEnvironment } from '@devryan/shared-runtime/lib/legacy-environment.js';
+import { mergeLoginShellEnv } from './login-shell-env.js';
 
 const SHELL_PROBE_TIMEOUT_MS = 5_000;
 const DISCOVERY_PROBE_BUDGET_MS = 10_000;
@@ -218,36 +216,11 @@ export const createOpenCodeEnvRuntime = (deps) => {
     }
 
     // Same filter as Electron main's merge, so this re-merge cannot restore what main dropped.
-    const packaged = isPackagedDesktopEnv(process.env);
-    const skipKeys = new Set(['PWD', 'OLDPWD', 'SHLVL', '_']);
-    const dropped = [];
-    for (const [key, value] of Object.entries(snapshot)) {
-      if (skipKeys.has(key)) {
-        continue;
-      }
-      const existing = process.env[key];
-      if (typeof existing === 'string' && existing.length > 0) {
-        continue;
-      }
-      if (isUnsupportedLoginShellValue(key, value, { packaged })) {
-        dropped.push(key);
-        continue;
-      }
-      process.env[key] = value;
-    }
-    adoptLegacyEnvironment(process.env);
+    const dropped = mergeLoginShellEnv(process.env, snapshot);
     if (dropped.length && !loginShellDropsLogged) {
       loginShellDropsLogged = true;
-      logger.info(`[shell-env] server ignored login-shell variables the runtime does not support: ${dropped.sort().join(', ')}`);
+      logger.info(`[shell-env] server ignored login-shell variables the runtime does not support: ${dropped.join(', ')}`);
     }
-
-    const currentPath = process.env.PATH || '';
-    const shellPath = snapshot.PATH || '';
-    if (!shellPath) {
-      return;
-    }
-
-    process.env.PATH = mergePathValues(shellPath, currentPath, path.delimiter);
   };
 
   const resolveGitBinaryForSpawn = () => {

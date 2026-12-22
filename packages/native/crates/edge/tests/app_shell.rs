@@ -280,7 +280,10 @@ impl App {
                     command.env_remove(name);
                 }
             }
-            command.env("HOME", user).stderr(std::fs::File::create(user.join("stderr.txt")).map_err(text)?);
+            command
+                .env("HOME", user)
+                .env("SHELL", "/bin/sh")
+                .stderr(std::fs::File::create(user.join("stderr.txt")).map_err(text)?);
         }
         // Left over from the app's own launcher: the server must not wait for it.
         command.env("DEVRYAN_LAUNCH_SECRETS", "ipc").env("ACME_SETTING", PLAIN);
@@ -678,6 +681,12 @@ impl UserHome {
     fn new() -> Self {
         let dir = std::env::temp_dir().join(format!("devryan-app-shell-{}", std::process::id()));
         std::fs::DirBuilder::new().mode(0o700).create(&dir).unwrap();
+        // Only the login shell knows where this user keeps DevRyan's data.
+        std::fs::write(
+            dir.join(".profile"),
+            "echo hello\nexport DEVRYAN_DATA_DIR=\"$HOME/shell-data\" CANARY=canary-value\n",
+        )
+        .unwrap();
         Self(dir.canonicalize().unwrap())
     }
     /// Whether a process started with this home as its argument still runs.
@@ -769,6 +778,9 @@ fn the_real_server_starts_answers_restarts_and_quits_without_electron() -> Resul
         }
         shown(pids(&first)[0], true)?;
         serves(&first, &mut desk)?;
+        if !user.0.join("shell-data/edge-server.v1.json").is_file() || user.0.join(".config/devryan").exists() {
+            return Err("the server did not start on the login shell's data root".into());
+        }
 
         // The edge dies: the app hears it and starts again at once, on the same data root.
         signal("-KILL", i64::from(app.edge.id()));
@@ -794,6 +806,9 @@ fn the_real_server_starts_answers_restarts_and_quits_without_electron() -> Resul
         gone(&again, &pids(&second))?;
         if user.in_use() {
             return Err("a process of the server is still running".into());
+        }
+        if user.stderr().contains("canary-value") {
+            return Err("a login-shell value was logged".into());
         }
         Ok(())
     };

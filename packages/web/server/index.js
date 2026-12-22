@@ -7,12 +7,17 @@ import { fileURLToPath } from 'node:url';
 import { receiveEdgeEnvironment } from './lib/edge/child-secrets.js';
 import { hasShell, recordServer, waitForPreviousServer } from './lib/edge/previous-server.js';
 import { receiveLaunchSecrets } from './lib/launch-secrets.js';
+import { settleLoginShellEnv } from './lib/opencode/login-shell-env.js';
 import { startStartupTiming } from './lib/opencode/startup-timing.js';
 
 // Before anything reads a setting: `devryan serve` sends the secrets over IPC, an
 // app through the edge on descriptor 3. Before the wait below too, which may take
 // longer than the launcher and the server wait here.
 await receiveLaunchSecrets();
+// Started by an app from Finder: the user's own environment, which may name the
+// data root. Before the app's secrets, so that the shell is not started with
+// them in its environment, and what the app sent wins over what the shell says.
+if (hasShell()) await settleLoginShellEnv();
 receiveEdgeEnvironment();
 // Started again by an app whose last server may still be closing: its owners go first.
 if (hasShell()) await waitForPreviousServer();

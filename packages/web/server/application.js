@@ -87,6 +87,7 @@ import { retireLegacyCursorPlugin } from './lib/opencode/legacy-cursor-plugin.js
 import { readAuthFile } from './lib/opencode/auth.js';
 import { discoverSkills } from './lib/opencode/skills.js';
 import { createOpenCodeEnvRuntime } from './lib/opencode/env-runtime.js';
+import { startupLoginShellEnv } from './lib/opencode/login-shell-env.js';
 import { resolveOpenCodeEnvConfig } from './lib/opencode/env-config.js';
 import { createHmrStateRuntime } from './lib/opencode/hmr-state-runtime.js';
 import { createOpenCodeNetworkRuntime } from './lib/opencode/network-runtime.js';
@@ -1064,7 +1065,8 @@ async function constructWebHost(options = {}) {
     console.warn('Ignoring configured OpenCode API prefix; API runs at root.');
   }
 
-  let cachedLoginShellEnvSnapshot;
+  // Asked already when an app started this server (server/index.js); otherwise it is asked below.
+  let cachedLoginShellEnvSnapshot = startupLoginShellEnv();
   let resolvedGitBinary = null;
 
   const openCodeEnvState = {};
