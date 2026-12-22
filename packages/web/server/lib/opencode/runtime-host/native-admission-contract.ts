@@ -41,6 +41,8 @@ export interface NativeAdmissionBridge {
   readonly queuedAdmissionRejected?: (permit:OperationPermit,messageID:string)=>Promise<void>;
   readonly queuedAdmissionCommitted?: (input: import('./native-queued-input.js').QueuedInputWitness) => Promise<void>;
   readonly queuedDeliveryAuthorized?: (input: import('./native-queued-input.js').QueuedInputWitness) => Promise<void>;
+  /** Whether the host starts no step for any of these background notices: none is stored, and none will be. */
+  readonly noStepOwed?: (input: { readonly sessionID: string; readonly directory: string; readonly jobIDs: readonly string[] }) => Promise<boolean>;
   readonly queuedBlocked?: (permit: OperationPermit, sessionID: string) => Promise<void>;
   readonly queuedWake?: (sessionID: string) => Promise<void>;
  readonly retention?:(permit:OperationPermit,members:readonly import('./native-retention-quiet.js').NativeRetentionMember[],acquire:boolean)=>Promise<void>;

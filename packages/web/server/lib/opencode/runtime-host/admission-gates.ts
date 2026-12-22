@@ -568,7 +568,9 @@ export function createAdmissionGates(options: AdmissionGateOptions) {
     if (input.at !== undefined && input.at._tag !== 'Fresh' || input.promotable === 'steer' || !runnerBus || !store || !inbox || !execution || !removalDatabase) return Effect.void;
     return deliverNoticesAhead({ ...queuedDependencies(), bus: runnerBus }, input.sessionID, witness => bridge.queuedDeliveryAuthorized
       ? checked(() => bridge.queuedDeliveryAuthorized!(witness), 'queued.input.deliver', input.sessionID).pipe(Effect.asVoid)
-      : refuseHost(new HostRefusal('native_queued_admission_unverified', 503, 'queued.input.deliver', input.sessionID)));
+      : refuseHost(new HostRefusal('native_queued_admission_unverified', 503, 'queued.input.deliver', input.sessionID)),
+    notices => bridge.noStepOwed ? checked(() => bridge.noStepOwed!(notices), 'notices.deliver', input.sessionID)
+      : refuseHost(new HostRefusal('native_notice_owner_unavailable', 503, 'notices.deliver', input.sessionID)));
   });
   /** The one gate every drain passes, whatever started it: a wake, a poke, a resume, a coalesced or successor drain. */
   const decorateRunner = (inner: SessionRunner.Interface): SessionRunner.Interface => {

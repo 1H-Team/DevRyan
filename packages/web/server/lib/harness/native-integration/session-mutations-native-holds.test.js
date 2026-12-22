@@ -679,6 +679,8 @@ test('a background shell a user Stop ended delivers its notice without restartin
     state: 'cancelled', stoppedBy: 'operator', nativeShellJob: { deliveredID: 'msg_stop_notice' } });
   expect(notices).toEqual([]);
   expect(await f.runtime.nativeContinuations({ directory: f.directory, sessionID: 'ses_root' })).toEqual([]);
+  // So a Compact may take it along.
+  expect(await rpc('noStepOwed', { sessionID: 'ses_root', directory: f.directory, jobIDs: ['shell_stop'] })).toBe(true);
   await owner.recoverShellContinuations({ directory: f.directory });
   expect(notices).toEqual([]);
 }, 20_000);

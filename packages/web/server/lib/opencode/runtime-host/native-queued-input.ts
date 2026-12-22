@@ -64,25 +64,32 @@ export function queuedPublicationWitnesses(deps:QueuedInputDependencies&{readonl
  });
 }
 
-const isShellNotice=(item:typeof SessionInbox.Info.Type)=>item.type==='synthetic'&&item.delivery==='steer'&&item.payload.metadata?.source==='shell'
- &&typeof item.payload.metadata.jobID==='string'&&item.payload.metadata.shellID===item.payload.metadata.jobID;
+const shellNoticeJob=(item:typeof SessionInbox.Info.Type)=>item.type==='synthetic'&&item.delivery==='steer'&&item.payload.metadata?.source==='shell'
+ &&typeof item.payload.metadata.jobID==='string'&&item.payload.metadata.shellID===item.payload.metadata.jobID?item.payload.metadata.jobID:'';
+const isShellNotice=(item:typeof SessionInbox.Info.Type)=>shellNoticeJob(item)!=='';
 /** A notice left waiting by a Stop would get a model step of its own: core takes every steer before the queue, while the
  * durable record already belongs to the prompt behind it. So before a fresh turn takes input, the notices alone go into the
  * conversation, by core's own delivery event and in one transaction, and core then takes the prompt with all of its checks.
- * The prompt is never changed. A prompt that may not run now refuses the turn here, before anything has moved. */
+ * The prompt is never changed. A prompt that may not run now refuses the turn here, before anything has moved.
+ * A person's Compact is the same: core compacts and would then give the notices a step in the stopped session. Without a
+ * prompt behind them they go ahead of it only when the host says that no step is owed to any of them. */
 export function deliverNoticesAhead(deps:QueuedInputDependencies&{readonly inbox:Pick<SessionInbox.Interface,'list'|'serialized'>;readonly bus:Pick<Bus.Interface,'publishAll'>},
- id:string,authorize:(input:QueuedInputWitness)=>Effect.Effect<void>) {
+ id:string,authorize:(input:QueuedInputWitness)=>Effect.Effect<void>,noStepOwed:(input:{readonly sessionID:string;readonly directory:string;readonly jobIDs:readonly string[]})=>Effect.Effect<boolean>) {
  const sessionID=SessionSchema.ID.make(id);
  return deps.inbox.serialized(sessionID,Effect.gen(function*(){
-  const pending=yield* deps.inbox.list(sessionID),ahead=pending.filter(item=>item.delivery==='steer'),prompt=pending.find(item=>item.delivery==='queue');
+  const pending=yield* deps.inbox.list(sessionID),compaction=pending.some(item=>item.type==='compaction');
+  const ahead=pending.filter(item=>item.delivery==='steer'&&item.type!=='compaction'),queued=pending.find(item=>item.delivery==='queue');
+  const prompt=queued&&isQueuedPrimaryInput(queued)?queued:undefined;
   const [first,...more]=ahead.map(item=>[SessionEvent.InboxDelivered,{sessionID,inboxID:item.id}] as const);
-  if(!first||!ahead.every(isShellNotice)||!prompt||!isQueuedPrimaryInput(prompt))return;
+  if(!first||!ahead.every(isShellNotice)||!prompt&&!compaction)return;
   const session=yield* deps.store.get(sessionID);
   if(!session||session.parentID||session.revert||session.time.archived)return;
-  const [witness]=yield* queuedPublicationWitnesses(deps,[{type:'session.inbox.delivered',data:{sessionID,inboxID:prompt.id}}]);
-  if(!witness)return;
-  yield* authorize(witness);
-  yield* assertQueuedInputIdle(deps,witness,'delivery');
+  if(prompt){
+   const [witness]=yield* queuedPublicationWitnesses(deps,[{type:'session.inbox.delivered',data:{sessionID,inboxID:prompt.id}}]);
+   if(!witness)return;
+   yield* authorize(witness);
+   yield* assertQueuedInputIdle(deps,witness,'delivery');
+  }else if(!(yield* noStepOwed({sessionID,directory:session.location.directory,jobIDs:ahead.map(shellNoticeJob)})))return;
   yield* deps.bus.publishAll([first,...more]);
  }));
 }

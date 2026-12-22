@@ -108,6 +108,7 @@ export function createNativeAdmissionOwner(options) {
     if (attempt.state === 'unknown') return 'unknown';
     return attempt.taskId && lease.attempt?.taskId === attempt.taskId && lease.attempt.leaseToken === attempt.leaseToken ? 'wake' : 'stale';
   };
+  const stoppedShell = lease => lease.state === 'cancelled' && ['operator', 'task_settled'].includes(lease.stoppedBy);
   // Whether a session may move a shell to the background: refused for a
   // managed task child (session-execution-host.js refuses starting one
   // there), unknown before the orchestration owner is ready.
@@ -1107,7 +1108,7 @@ export function createNativeAdmissionOwner(options) {
     // the next prompt; no wake intent is recorded. The same holds for a run a
     // settled or replaced attempt of a managed child left behind, and for one
     // that ended by itself in a turn the person stopped (shellWakeClass).
-    if (latest.state === 'cancelled' && ['operator', 'task_settled'].includes(latest.stoppedBy)) return;
+    if (stoppedShell(latest)) return;
     const wakeClass = await shellWakeClass(session, latest);
     assertController();
     if (wakeClass === 'stale') return;
@@ -1272,6 +1273,18 @@ export function createNativeAdmissionOwner(options) {
       if([...active.values()].some(row=>row.queuedAdmission&&row.permit.sessionID===input.sessionID&&row.messageID===input.messageID))throw fail('native_queued_admission_unverified');
       await assertQueuedRecord(input);
       return null;
+    },
+    // The controller asks under the session's inbox lock and has read the open root session there, so nothing is read back
+    // from it. The same test as continueShell: a notice whose wake is still on its way there is owed its step.
+    noStepOwed:async({sessionID,directory,jobIDs})=>{
+      if(!validID(sessionID)||typeof directory!=='string'||!Array.isArray(jobIDs)||!jobIDs.length||jobIDs.length>10_000||!jobIDs.every(validID))throw fail('native_notice_scope_invalid',403);
+      const stored=await runtime.nativeContinuations({directory,sessionID});assertController();
+      if(jobIDs.some(jobID=>stored.includes(`shell.complete:${jobID}`)))return false;
+      for(const jobID of jobIDs){
+        const lease=await owedShellJob({directory,id:sessionID},jobID);assertController();
+        if(lease&&!stoppedShell(lease)&&await shellWakeClass({directory,id:sessionID},lease)!=='stale')return false;
+      }
+      assertController();return true;
     },
     queuedBlocked:async({permit,sessionID})=>{
       const entry=entryFor(permit);if(entry.permit.sessionID!==sessionID)throw fail('native_permit_lineage_mismatch',403);

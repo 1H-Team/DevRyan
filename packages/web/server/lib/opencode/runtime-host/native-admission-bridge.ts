@@ -21,6 +21,7 @@ export function createRemoteNativeAdmissionBridge({ rpc }: NativeAdmissionRpc): 
     queuedAdmissionRejected:(permit,messageID)=>nothing('queuedAdmissionRejected',{permit,messageID}),
     queuedAdmissionCommitted:input=>nothing('queuedAdmissionCommitted',input),
     queuedDeliveryAuthorized:input=>nothing('queuedDeliveryAuthorized',input),
+    noStepOwed: async input => { const none = await call('noStepOwed', input); if (typeof none !== 'boolean') throw new HostRefusal('native_notice_response_invalid', 503, 'native.admission.noStepOwed'); return none; },
     queuedBlocked:(permit,sessionID)=>nothing('queuedBlocked',{permit,sessionID}),
     queuedWake:sessionID=>nothing('queuedWake',{sessionID}),
     retention:(permit,members,acquire)=>nothing(acquire?'retentionAcquire':'retentionRecheck',{permit,members}),

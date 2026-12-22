@@ -46,3 +46,23 @@ test('background completion refuses uncertain or unconfined termination', async 
         .rejects.toMatchObject({ code: 'native_completion_receipt_invalid' });
   } finally { owner.dispose(); }
 });
+
+test('a Compact may take a waiting notice along only when no step is stored or coming for it', async () => {
+  const directory = '/project', sessionID = 'ses_root', ended = { state: 'published' }, stopped = { state: 'cancelled', stoppedBy: 'operator' };
+  const ask = async ({ record, leases, stored = [], input = {} }) => {
+    const owner = createNativeAdmissionOwner({ directory, ownerID: 'fixture', getSession: async () => { throw new Error('asked under the inbox lock'); },
+      runtime: { registerNativeSession: async () => {}, nativeContinuations: async () => stored,
+        nativeShellJob: async ({ jobID }) => { if (!leases[jobID]) throw Object.assign(new Error('gone'), { code: 'execution_reverted' }); return leases[jobID]; } },
+      authorizeOperation: async () => {}, readQueuedPrimaryRecord: async () => record });
+    try { return await owner.handleRpc('native.admission.noStepOwed', { sessionID, directory, jobIDs: Object.keys(leases), ...input }); }
+    finally { owner.dispose(); }
+  };
+  for (const state of ['cancelled', 'needs_attention', 'superseded']) expect(await ask({ record: { state }, leases: { job_1: ended } })).toBe(true);
+  expect(await ask({ record: { state: 'completed' }, leases: { job_1: stopped } })).toBe(true);
+  expect(await ask({ record: { state: 'completed' }, leases: { job_1: undefined } })).toBe(true);
+  // Its wake is stored, or still on its way there; one such notice keeps all of them.
+  expect(await ask({ record: { state: 'cancelled' }, leases: { job_1: ended }, stored: ['shell.complete:job_1'] })).toBe(false);
+  expect(await ask({ record: { state: 'cancelled' }, leases: { job_1: ended }, stored: ['execution.wake', 'shell.complete:job_2'] })).toBe(true);
+  for (const record of [{ state: 'completed' }, { state: 'observing' }, undefined]) expect(await ask({ record, leases: { job_1: stopped, job_2: ended } })).toBe(false);
+  for (const jobIDs of [[], ['not valid'], 'job_1']) await expect(ask({ record: { state: 'cancelled' }, leases: {}, input: { jobIDs } })).rejects.toMatchObject({ code: 'native_notice_scope_invalid' });
+});

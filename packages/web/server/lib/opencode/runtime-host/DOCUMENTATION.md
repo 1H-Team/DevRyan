@@ -1701,7 +1701,13 @@ notices wait ahead of a person's prompt, `deliverNoticesAhead` first delivers th
 notices, in one transaction under OpenCode's inbox lock and with its own
 `session.inbox.delivered` event. The prompt keeps its ID, content hash and delivery,
 and every delivery check runs for it before a notice moves; a refusal moves nothing.
-A notice that waits alone is left to OpenCode. After a crash in between, the notice is
+A notice that waits alone is left to OpenCode. A Compact is taken before every waiting
+notice, and OpenCode would then give the notices a step in a session the person
+stopped, which the durable record refuses. Without a prompt behind them the notices
+therefore go ahead of a waiting Compact, so the summary covers them, when the host
+answers `noStepOwed`: no `shell.complete` intent is stored for any of them and
+`continueShell` will store none. A notice that is owed its step keeps it; without an
+answer the Compact does not start and nothing moves. After a crash in between, the notice is
 in the history, starts nothing by itself, and the prompt waits as it was accepted.
 Each step names all the shell notices it answers (`consumedShellNotices`), so their
 `shell.complete` intents are settled with it. The controller announces this with

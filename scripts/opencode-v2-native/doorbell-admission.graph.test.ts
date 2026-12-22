@@ -36,18 +36,18 @@ type Host=Effect.Success<ReturnType<typeof boot>>;
 /** One controller lifetime over `root`'s database. `drains` are the drains the stand-in model loop entered. */
 const boot=(root:string)=>Effect.gen(function*(){
   const queuedWakes:string[]=[],operations:string[]=[],deferred:string[]=[],drains:string[][]=[],steps:string[][]=[];
-  const authorized:string[]=[],stepped:unknown[]=[];
-  const control={onAuthorize:async():Promise<void>=>{},crashBeforeDrain:false,stepping:false,held:false,refuse:undefined as string|undefined,breakStart:false,breakObserver:false,afterRefusal:Effect.void as Effect.Effect<void,unknown>,duringRefusal:async()=>{},beforeStart:Effect.void as Effect.Effect<void,unknown>,duringDrain:Effect.void as Effect.Effect<void,unknown>,fail:false};
+  const authorized:string[]=[],stepped:unknown[]=[],asked:(readonly string[])[]=[];
+  const control={onAuthorize:async():Promise<void>=>{},noStepOwed:async():Promise<boolean>=>true,crashBeforeDrain:false,stepping:false,held:false,refuse:undefined as string|undefined,breakStart:false,breakObserver:false,afterRefusal:Effect.void as Effect.Effect<void,unknown>,duringRefusal:async()=>{},beforeStart:Effect.void as Effect.Effect<void,unknown>,duringDrain:Effect.void as Effect.Effect<void,unknown>,fail:false};
   const bridge:NativeAdmissionBridge={awaitReady:async()=>{},
     authorize:async request=>{operations.push(request.operation);
       if(control.held&&request.sessionID&&!request.operation.startsWith('execution.deferred'))throw new HostRefusal('native_session_held',409,request.operation,request.sessionID);
       if(control.refuse===request.operation){await control.duringRefusal();throw new HostRefusal('native_operation_denied',403,request.operation,request.sessionID);}
       return {token:'b'.repeat(64),sessionID:request.sessionID,revision:0};},
     recheck:async()=>{},release:async()=>{},sealPrompt:async()=>({}),verifyAccepted:async()=>{},registerShellJob:async()=>{},sealSynthetic:async()=>({}),
-    queuedAdmissionCommitted:async()=>{},queuedDeliveryAuthorized:async input=>{authorized.push(input.messageID);await control.onAuthorize();},queuedBlocked:async()=>{},queuedWake:async id=>{queuedWakes.push(id);},deferContinuation:async(_id,operation)=>{deferred.push(operation);},hold:async()=>{control.held=true;},releaseHold:async()=>{control.held=false;},isHeld:async()=>{const after=control.afterRefusal;if(operations.at(-1)==='store.claim'){control.afterRefusal=Effect.void;await Effect.runPromise(after);}return control.held;}};
+    queuedAdmissionCommitted:async()=>{},queuedDeliveryAuthorized:async input=>{authorized.push(input.messageID);await control.onAuthorize();},noStepOwed:async input=>{asked.push(input.jobIDs);return control.noStepOwed();},queuedBlocked:async()=>{},queuedWake:async id=>{queuedWakes.push(id);},deferContinuation:async(_id,operation)=>{deferred.push(operation);},hold:async()=>{control.held=true;},releaseHold:async()=>{control.held=false;},isHeld:async()=>{const after=control.afterRefusal;if(operations.at(-1)==='store.claim'){control.afterRefusal=Effect.void;await Effect.runPromise(after);}return control.held;}};
   let core:SessionExecution.Interface|undefined;
   const gates=createAdmissionGates({bridge,nativePlugins:new Map(),executeOwned:call=>call.executeNative(),executionActivity:inner=>{core=inner;return inner;}});
-  let inbox:Context.Service.Shape<typeof SessionInbox.Service>|undefined;
+  let inbox:Context.Service.Shape<typeof SessionInbox.Service>|undefined,eventBus:Bus.Interface|undefined;
   const runner=gates.decorateRunner(SessionRunner.Service.of({drain:input=>Effect.gen(function*(){
     if(control.crashBeforeDrain)return yield* Effect.interrupt;
     if(!inbox)return yield* Effect.die('inbox missing');
@@ -55,7 +55,13 @@ const boot=(root:string)=>Effect.gen(function*(){
     // Like the model loop: every steer at once, then the queue one prompt at a time, until nothing is left.
     for(;;){
       const before=yield* inbox.list(input.sessionID);
-      yield* inbox.promote(input.sessionID,'input').pipe(Effect.orDie);
+      const promoted=yield* inbox.promote(input.sessionID,'input').pipe(Effect.orDie);
+      // Core's own plan puts a Compact first. Its loop then takes it by these events and looks at the inbox again.
+      if(promoted===undefined){
+        const compact=before.find(item=>item.type==='compaction');if(!compact||!eventBus)return yield* Effect.die('unexpected control input');
+        yield* eventBus.publishAll([[SessionEvent.InboxDelivered,{sessionID:input.sessionID,inboxID:compact.id}],[SessionEvent.Compaction.Started,{sessionID:input.sessionID,reason:'manual',inputID:compact.id}]]);
+        yield* eventBus.publish(SessionEvent.Compaction.Ended,Schema.decodeUnknownSync(SessionEvent.Compaction.Ended.data)({sessionID:input.sessionID,reason:'manual',model:{providerID:'fixture',id:'m1'},text:'summary'}));
+      }
       const left=new Set((yield* inbox.list(input.sessionID)).map(item=>item.id)),taken=before.filter(item=>!left.has(item.id));
       took.push(...taken.map(item=>item.id));if(taken.length)steps.push(taken.map(item=>item.id));
       yield* control.duringDrain.pipe(Effect.orDie);
@@ -81,7 +87,7 @@ const boot=(root:string)=>Effect.gen(function*(){
       ?Effect.die(new HostRefusal('native_session_held',409,'execution.observe',sessionID)):gates.controls.wakeQueuedParents(event),undefined,undefined,undefined,undefined,undefined,undefined,undefined,gates.controls.consumedShellNotices),...gates.overrides]});
   const context=yield* Layer.build(layer);
   const execution=Context.get(context,SessionExecution.Service),bus=Context.get(context,Bus.Service),store=Context.get(context,SessionStore.Service);
-  inbox=Context.get(context,SessionInbox.Service);
+  inbox=Context.get(context,SessionInbox.Service);eventBus=bus;
   yield* Effect.promise(()=>gates.controls.openStartup());
   const project=yield* Context.get(context,Project.Service).resolve(AbsolutePath.make(root));
   const created={sessionID,projectID:project.id,location:{directory:root},slug:'doorbell',version:'2.6.6',agent:'build',model:{providerID:'fixture',id:'m1'}};
@@ -102,7 +108,7 @@ const boot=(root:string)=>Effect.gen(function*(){
   const count=(operation:string)=>operations.filter(value=>value===operation).length;
   const settled=execution.awaitIdle(sessionID).pipe(Effect.timeout('5 seconds'),Effect.orDie);
   if(!core)throw Error('core execution missing');
-  return {gates,control,operations,deferred,drains,steps,authorized,stepped,execution,core,inbox:owned,sql,enqueue,row,started,told,failures,bus,created,queuedWakes,count,settled,
+  return {gates,control,operations,deferred,drains,steps,authorized,asked,stepped,execution,core,inbox:owned,sql,enqueue,row,started,told,failures,bus,created,queuedWakes,count,settled,
     pending:owned.list(sessionID).pipe(Effect.map(items=>items.map((item):string=>item.id))),
     admitted:()=>({claim:count('store.claim'),drain:count('runner.drain')})};
 });
@@ -280,6 +286,37 @@ check('a prompt that may not run refuses the turn before a notice has moved',h=>
   h.control.onAuthorize=async()=>{throw new HostRefusal('native_queued_input_retained',409,'queued.input.deliver',sessionID);};
   yield* h.execution.poke(sessionID);yield* h.settled;
   expect(h.steps).toEqual([]);expect(yield* turns(h)).toEqual([]);expect(yield* h.pending).toEqual(['msg_ended','msg_next']);expect(yield* inboxRow(h,'msg_next')).toEqual(before);
+}));
+const compact=(h:Host,id:string,delivery:'steer'|'queue'='steer')=>h.inbox.admitCompaction({id:SessionMessage.ID.make(id),sessionID,delivery}).pipe(Effect.provideService(OperationPermitRef,permit));
+for(const delivery of ['steer','queue'] as const)check(`a Compact after a Stop (${delivery}) takes the waiting notices along and starts no step`,h=>Effect.gen(function*(){
+  yield* notice(h,'msg_ended');yield* notice(h,'msg_ended_too');yield* compact(h,'msg_compact',delivery);
+  yield* h.execution.poke(sessionID);yield* h.settled;
+  expect(h.asked).toEqual([['job_msg_ended','job_msg_ended_too']]);expect(yield* turns(h)).toEqual(['msg_ended','msg_ended_too']);
+  expect(h.steps).toEqual([['msg_compact']]);expect(h.told).toEqual(['started','succeeded']);expect(yield* h.pending).toEqual([]);
+  // The next prompt is answered by one step, and nothing is told again.
+  yield* human(h,'msg_next');yield* h.execution.poke(sessionID);yield* h.settled;
+  expect(h.steps).toEqual([['msg_compact'],['msg_next']]);expect(yield* turns(h)).toEqual(['msg_ended','msg_ended_too','msg_next']);
+}));
+check('a notice whose step is still owed gets it after the Compact',h=>Effect.gen(function*(){
+  h.control.noStepOwed=async()=>false;yield* notice(h,'msg_ended');yield* compact(h,'msg_compact');
+  yield* h.execution.poke(sessionID);yield* h.settled;
+  expect(h.asked).toEqual([['job_msg_ended']]);expect(h.steps).toEqual([['msg_compact'],['msg_ended']]);
+}));
+check('a Compact does not start, and nothing moves, while the host does not answer for the notices',h=>Effect.gen(function*(){
+  h.control.noStepOwed=async()=>{throw new Error('host gone');};yield* notice(h,'msg_ended');yield* compact(h,'msg_compact');
+  yield* h.execution.poke(sessionID);yield* h.settled;
+  expect(h.steps).toEqual([]);expect(yield* turns(h)).toEqual([]);expect(yield* h.pending).toEqual(['msg_ended','msg_compact']);
+}));
+check('with a prompt behind a Compact the prompt decides, and one step answers it',h=>Effect.gen(function*(){
+  yield* notice(h,'msg_ended');yield* compact(h,'msg_compact');yield* human(h,'msg_next');
+  yield* h.execution.poke(sessionID);yield* h.settled;
+  expect(h.asked).toEqual([]);expect(h.authorized).toEqual(['msg_next']);expect(h.steps).toEqual([['msg_compact'],['msg_next']]);expect(yield* turns(h)).toEqual(['msg_ended','msg_next']);
+}));
+check('a Compact moves no notice beside another steer, and none when nothing waits',h=>Effect.gen(function*(){
+  yield* notice(h,'msg_ended');yield* steer(h,'msg_other',{source:'managed'});yield* compact(h,'msg_compact');
+  yield* h.execution.poke(sessionID);yield* h.settled;
+  yield* compact(h,'msg_compact_too');yield* h.execution.poke(sessionID);yield* h.settled;
+  expect(h.asked).toEqual([]);expect(h.steps).toEqual([['msg_compact'],['msg_ended','msg_other'],['msg_compact_too']]);
 }));
 check('a session with undone messages keeps its notices where they wait',h=>Effect.gen(function*(){
   yield* notice(h,'msg_ended');yield* human(h,'msg_next');
