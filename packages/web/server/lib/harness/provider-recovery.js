@@ -13,14 +13,14 @@ const ownerHash = (req) => {
 };
 
 /** `getSessionExecutionHost` is read when it is needed: the execution host is built after this runtime. */
-export function createWebPrimaryRecoveryRuntime({ getSessionExecutionHost, ...options }) {
-  if (typeof getSessionExecutionHost !== 'function') throw new TypeError('The session execution host is required');
+export function createWebPrimaryRecoveryRuntime(options) {
+  if (typeof options.getSessionExecutionHost !== 'function') throw new TypeError('The session execution host is required');
   const host = createPrimaryRecoveryHost({ ...options,
-    executionOutcomes: (input) => getSessionExecutionHost().runtime.executionOutcomes(input),
+    executionOutcomes: (input) => options.getSessionExecutionHost().runtime.executionOutcomes(input),
     // Without this proof the notice of a background command that ended is never answered.
     verifyOwnedNativeContinuation: createNativeShellContinuationVerifier({
-      runtime: { nativeAdmissionState: (input) => getSessionExecutionHost().runtime.nativeAdmissionState(input) },
-      getShellJobReceipt: (input) => getSessionExecutionHost().nativeShellJobReceipt(input) }),
+      runtime: { nativeAdmissionState: (input) => options.getSessionExecutionHost().runtime.nativeAdmissionState(input) },
+      getShellJobReceipt: (input) => options.getSessionExecutionHost().nativeShellJobReceipt(input) }),
     classifyFailure: (error) => classifyManagedTaskFailure(`${error?.name ?? ''}: ${error?.data?.message ?? error?.message ?? ''}`),
     ...createPrimaryRecoveryManagedAdapter((request) => options.getManagedRuntime().handleRpc(request)),
     authorize: (record) => options.getMultiUserRuntime()?.canSessionTokenHashAccess(record.owner, record.sessionID) ?? false,
