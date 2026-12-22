@@ -696,6 +696,17 @@ synthetic message published inside the runner's own span (`SessionRunner.continu
 (`observesRunnerContinuation`). A synthetic message from anywhere else, a stopped turn, a held
 session, a newer prompt and a third continuation in a row stay refused.
 
+## Queued input on a reverted session
+
+One session's state never stops the start. A prompt still queued when its session
+was reverted is retained under the same fence with the reason `reverted_session`:
+it is listed and can be discarded, but neither the person nor an automatic grant
+can resume it while the revert stands. Redo and new prompts stay fenced until it
+is discarded. While it is queued no copy is made, so an upgrade is refused with
+`migration_pending_input_unsupported`, the retained runtime starts, and the open
+app shows the startup notice. A session that is only reverted defers the upgrade
+too (`migration_revert_pending`), until the redo or the next prompt.
+
 ## Archiving sessions with recovered input
 
 `native-admission-owner.js` permits archive/unarchive through the recovered-input

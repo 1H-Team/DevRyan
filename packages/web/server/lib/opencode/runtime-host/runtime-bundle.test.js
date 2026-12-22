@@ -1303,6 +1303,32 @@ test('default startup upgrades a selected bundle below the version pin through t
  expect(await u.launch(u.pinned,async()=>{throw Error('current selection never upgrades again');})).toBe(u.controlRoot);
  expect(u.binding().selection.revision).toBe(2);
 },60_000);
+test('a prompt queued on a reverted session never stops the start: the retained runtime starts with it and the upgrade follows',async()=>{
+ const u=await startupUpgradeFixture('upgrade-queued-revert',{from:'2.6.1'}),before=u.binding(),launch=before.descriptor.launch;
+ const native=run=>{const db=resolveSqliteDriver().open(launch.opencodeDatabasePath);try{return run(db);}finally{db.close();}};
+ native(db=>{
+  db.prepare("INSERT INTO project(id,worktree,time_created,time_updated,sandboxes) VALUES('prj_kept',?,1,1,'[]')").run(u.home);
+  db.prepare("INSERT INTO session_v2(id,project_id,slug,directory,title,version,time_created,time_updated,revert) VALUES('ses_kept','prj_kept','kept',?,'Kept conversation','2.6.1',1,1,?)").run(u.home,JSON.stringify({messageID:'msg_kept',files:[]}));
+  db.prepare("INSERT INTO session_message(id,session_id,type,seq,time_created,time_updated,data) VALUES('msg_kept','ses_kept','user',1,1,1,?)").run(JSON.stringify({time:{created:1},text:'kept text'}));
+  db.prepare("INSERT INTO session_inbox(id,session_id,type,payload,delivery,enqueued_seq,time_created) VALUES('msg_waiting','ses_kept','user','{\"text\":\"waiting\"}','queue',900,1)").run();
+ });
+ const queued=native(db=>db.prepare('SELECT * FROM session_inbox').all());
+ // The check `application.js` runs before it serves anything.
+ const boot=()=>createRuntimeBundleStore({controlRoot:u.controlRoot,allowRecoveredInputStartup:true,runMigration:async()=>{throw Error('fixture no migration');},
+  withQuiescedSource:async()=>{throw Error('fixture no checkpoint');},verifyArtifacts:async()=>{}}).verify({bundleID:u.binding().descriptor.bundleID,phase:'resume'});
+ for(let start=0;start<2;start++){
+  await u.launch(u.pinned);expect(readStartupBundleUpgradeFailure()).toBe('migration_pending_input_unsupported');recordStartupBundleUpgradeFailure(null);
+  expect(u.binding().selection).toEqual(before.selection);await expect(boot()).resolves.toMatchObject({integrity:'verified'});
+  expect(native(db=>db.prepare('SELECT * FROM session_inbox').all())).toEqual(queued);
+ }
+ // Discarded, the session is still reverted, which alone defers an upgrade; the redo or the next prompt ends that.
+ native(db=>db.exec('DELETE FROM session_inbox'));
+ await u.launch(u.pinned);expect(readStartupBundleUpgradeFailure()).toBe('migration_revert_pending');recordStartupBundleUpgradeFailure(null);
+ expect(u.binding().selection).toEqual(before.selection);await expect(boot()).resolves.toMatchObject({integrity:'verified'});
+ native(db=>db.exec('UPDATE session_v2 SET revert=NULL'));
+ await u.launch(u.pinned);expect(readStartupBundleUpgradeFailure()).toBe(null);
+ expect(u.binding().selection).toMatchObject({previousBundleID:before.descriptor.bundleID,transition:'activate'});await expect(boot()).resolves.toMatchObject({integrity:'verified'});
+},60_000);
 test('an upgrade stopped between its finished copy and the selection copies again, so work done since is not lost',async()=>{
  const u=await startupUpgradeFixture('upgrade-stale-copy',{from:'2.6.1'}),before=u.binding(),launch=before.descriptor.launch;
  const native=(file,run)=>{const db=resolveSqliteDriver().open(file);try{return run(db);}finally{db.close();}};

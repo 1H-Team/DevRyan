@@ -63,6 +63,7 @@ const RecoveredInputRow = ({ sessionId, revision, input, disabled, fallback, onA
     {fallback && input.canResume && <p className="mt-2 text-muted-foreground">Resuming this recovery keeps its read-only permissions.</p>}
     {!input.canResume && <p className="mt-2 text-muted-foreground">{input.location === 'promoted' && !input.canDiscard
       ? 'This input already started. Its interrupted work must settle. Resume and Discard are unavailable while its outcome is uncertain.'
+      : input.reason === 'reverted_session' ? 'This input was queued before messages here were undone. It has not run. Discard it to redo them or send a new message.'
       : input.reason === 'competing_input' ? 'Review the other retained inputs before resuming.'
       : 'This input cannot resume automatically. Review its details and the available recovery actions.'}</p>}
     <div className="mt-2 flex flex-wrap gap-2">

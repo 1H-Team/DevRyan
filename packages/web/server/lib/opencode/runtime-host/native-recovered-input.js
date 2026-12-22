@@ -67,7 +67,7 @@ export function readRecoveredNativeInputs(db,startedIDs=[],sessionIDFilter) {
     seen.add(row.id);
     if(seen.size>LIMIT)fail('native_recovered_input_limit');
     if(location==='queued'&&db.all('SELECT id FROM session_message WHERE id=?',[row.id]).length)fail('native_recovered_input_invalid');
-    if(session.length!==1||session[0].revert||session[0].time_archived!=null
+    if(session.length!==1||session[0].time_archived!=null
       &&(!Number.isSafeInteger(session[0].time_archived)||session[0].time_archived<0))fail('native_recovered_input_invalid');
     bytes+=Buffer.byteLength(raw);if(bytes>BYTES)fail('native_recovered_input_limit');
     let item,originSeq=row.seq;
@@ -157,6 +157,7 @@ export function createNativeRecoveredInputOwner({databasePath,primaryRuntime,cap
   };
   const eligible=(input,inputs,r)=>{
     if(input.session.time_archived!=null)return 'archived_session';
+    if(input.session.revert)return 'reverted_session';
     if((r?.recoveredInputDispositions??[]).some(item=>item.phase==='requested'))return 'discard_in_progress';
     if(inputs.length!==1)return 'competing_input';
     if(input.type!=='user'||input.incompleteAssistant)return input.incompleteAssistant?'incomplete_assistant':'unsupported_input';
@@ -200,7 +201,7 @@ export function createNativeRecoveredInputOwner({databasePath,primaryRuntime,cap
     if(!state||canonicalJSON(scope(state))!==canonicalJSON(scope(grant.input.session)))fail('native_recovered_input_fenced');
   };
   const beginGrant=async(input,r,authorize,action)=>{
-    if(input.session.time_archived!=null)fail('native_recovered_input_fenced');
+    if(input.session.time_archived!=null||input.session.revert)fail('native_recovered_input_fenced');
     if(grants.has(input.sessionID)||sessions.get(input.sessionID)?.unresolved.length)fail('native_recovered_input_busy');
     const grant={epoch,input,record:r,authorize};grants.set(input.sessionID,grant);
     sessions.get(input.sessionID).startedIDs=[input.messageID];
@@ -222,7 +223,7 @@ export function createNativeRecoveredInputOwner({databasePath,primaryRuntime,cap
         if(!current || current.revision!==record.revision || canonicalJSON(tuple(current))!==canonicalJSON(tuple(record)))return false;
         const inputs=read(db=>readRecoveredNativeInputs(db,[record.recoveryID],record.sessionID));
         const input=inputs.find(item=>item.messageID===record.recoveryID);
-        if(inputs.length!==1 || !input || input.settled || input.type!=='user'
+        if(inputs.length!==1 || !input || input.session.revert || input.settled || input.type!=='user'
           || input.payloadHash!==(grant?grant.input.payloadHash:liveDispatch.itemHash))return false;
         if(input.location==='promoted' && read(db=>{
           const tail=db.all('SELECT id,type,seq,data FROM session_message WHERE session_id=? AND seq>(SELECT seq FROM session_message WHERE id=? AND session_id=?) ORDER BY seq DESC LIMIT 1',

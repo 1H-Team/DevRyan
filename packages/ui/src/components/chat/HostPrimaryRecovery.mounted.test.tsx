@@ -258,3 +258,19 @@ test('original mounted attachment owner produces separate text nodes; original v
     }
   });
 });
+
+test('input queued before an undo says that it has not run and offers only Discard', async () => {
+  const current = retained();
+  current.recoveredInput!.inputs[0] = { ...current.recoveredInput!.inputs[0], canResume: false, canDiscard: true, reason: 'reverted_session' };
+  await withDom(async container => {
+    const { createRoot } = await import('react-dom/client');
+    const root = createRoot(container as unknown as Element);
+    try {
+      usePrimaryRecoveryStore.setState({ snapshots: { ses_root: current } });
+      await act(async () => root.render(<HostPrimaryRecovery sessionId="ses_root" />));
+      expect(container.textContent).toContain('queued before messages here were undone. It has not run.');
+      expect(container.find(node => node.tagName === 'BUTTON' && node.textContent === 'Resume Input')).toBeNull();
+      expect(container.find(node => node.tagName === 'BUTTON' && node.textContent === 'Discard Input')).not.toBeNull();
+    } finally { await act(async () => root.unmount()); usePrimaryRecoveryStore.setState({ snapshots: {} }); }
+  });
+});

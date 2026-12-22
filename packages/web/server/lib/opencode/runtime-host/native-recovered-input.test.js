@@ -178,6 +178,24 @@ test('archived queued input survives restart fenced and cannot resume until unar
  f.db.prepare('UPDATE session_v2 SET time_archived=? WHERE id=?').run(-1,f.sessionID);
  expect(()=>readRecoveredNativeInputs(f.sql)).toThrow('native_recovered_input_invalid');
 });
+test('queued input on a reverted session never stops the start: retained, fenced, discardable, not resumable while the revert stands',async()=>{
+ const f=await fixture(),revert=JSON.stringify({messageID:'msg_earlier'});f.db.prepare('UPDATE session_v2 SET revert=? WHERE id=?').run(revert,f.sessionID);
+ const queued=()=>f.sql.all('SELECT * FROM session_inbox'),before=queued();
+ const proofs=await verifyBundleRecoveredInputs(f.sql,f.root);expect(proofs).toHaveLength(1);expect(()=>assertBundlePendingInput(f.sql,proofs)).not.toThrow();
+ const owner=f.owner();expect(await owner.install('epoch1')).toEqual([f.sessionID]);const reverted=await owner.snapshot(f.sessionID);
+ expect(reverted).toMatchObject({state:'paused',inputs:[{messageID:f.messageID,preview:'retained input',canResume:false,canDiscard:true,reason:'reverted_session'}]});
+ for(const operation of ['admission.prompt','inbox.queue','execution.wake','store.claim'])expect(()=>owner.assertOperation({sessionID:f.sessionID,operation})).toThrow('native_recovered_input_fenced');
+ await expect(owner.action(f.sessionID,'resume-input',f.scope(reverted),{owner:null})).rejects.toMatchObject({code:'native_recovered_input_unsupported'});
+ // Nor does a continuation of DevRyan's own run it.
+ await expect(owner.automatic({sessionID:f.sessionID,messageID:f.messageID,expectedItem:{type:'user',delivery:'queue',payload:{text:'retained input'}}},f.record(),async()=>{},async()=>'ran')).rejects.toMatchObject({code:'native_recovered_input_fenced'});
+ expect(f.calls()).toBe(0);expect(queued()).toEqual(before);
+ f.db.prepare('UPDATE session_v2 SET revert=NULL WHERE id=?').run(f.sessionID);
+ const cleared=await owner.snapshot(f.sessionID);expect(cleared.inputs[0]).toMatchObject({canResume:true,reason:null});
+ await expect(owner.action(f.sessionID,'resume-input',f.scope(reverted),{owner:null})).rejects.toMatchObject({code:'recovery_revision_conflict'});
+ f.db.prepare('UPDATE session_v2 SET revert=? WHERE id=?').run(revert,f.sessionID);
+ await owner.action(f.sessionID,'discard-input',f.scope(await owner.snapshot(f.sessionID)),{owner:null});
+ expect(queued()).toEqual([]);expect(await owner.snapshot(f.sessionID)).toBeUndefined();
+});
 test.each(['queued','promoted'])('archive preserves %s recovered input and its execution fence',async location=>{
  const f=await fixture();
  if(location==='promoted'){f.db.prepare('DELETE FROM session_inbox').run();f.message(f.messageID,'user',1,{text:'retained input'});}
