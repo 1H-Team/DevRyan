@@ -3,7 +3,6 @@ import fs from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
 import { execFileSync } from 'node:child_process';
-import { inspectMutationFile } from './session-mutation-files.js';
 import { openChangeStore } from './session-changes-store.js';
 import { markObjectDirectoryPending, markObjectIfUnsynced, syncPendingObjectDirectory } from './object-durability.js';
 
@@ -18,24 +17,15 @@ const fixture = async () => {
   return { project, repo: { root: store, directory: project }, gitDir };
 };
 
-test('known content is hashed without another copy, sync or link', async () => {
-  const f = await fixture();
-  await fs.writeFile(path.join(f.project, 'a.txt'), 'same bytes\n');
-  const first = await inspectMutationFile(f.repo, 'a.txt');
-  const link = spyOn(fs, 'link'), open = spyOn(fs, 'open');
-  try {
-    await fs.writeFile(path.join(f.project, 'b.txt'), 'same bytes\n');
-    const second = await inspectMutationFile(f.repo, 'b.txt');
-    expect(second.hash).toBe(first.hash);
-    expect(link).not.toHaveBeenCalled();
-    // Only the source file is opened; nothing is written into the object store.
-    expect(open.mock.calls.every(([file]) => !String(file).startsWith(path.join(f.repo.root, 'objects')))).toBe(true);
-  } finally { link.mockRestore(); open.mockRestore(); }
-});
-
+// The ledger that installs objects is devryan-ledger (X2c deleted the
+// JavaScript's inspectMutationFile): its install marks the directory pending
+// as markObjectDirectoryPending does, and its own syscalls and syncs are
+// judged against the reference's by scripts/ledger-native/object-differential.mjs
+// ("durability", "system calls per installed object"). What stays here is the
+// JavaScript store's commit (session-changes-store.js, until X2d).
 test('a new object directory entry is synced before the ledger commit that can reference it', async () => {
   const f = await fixture();
-  await fs.writeFile(path.join(f.project, 'new.txt'), 'new bytes\n');
+  await fs.mkdir(path.join(f.repo.root, 'objects'), { mode: 0o700 });
   const order = [];
   const realOpen = fs.open.bind(fs);
   const open = spyOn(fs, 'open').mockImplementation(async (file, ...rest) => {
@@ -47,7 +37,7 @@ test('a new object directory entry is synced before the ledger commit that can r
     return handle;
   });
   try {
-    await inspectMutationFile(f.repo, 'new.txt');
+    markObjectDirectoryPending(path.join(f.repo.root, 'objects'));
     expect(order).toEqual([]);
     const db = await openChangeStore(f.repo.root, f.gitDir);
     db.set('meta.json', { sequence: 1 });

@@ -20,7 +20,7 @@ import os from 'node:os';
 import fs from 'node:fs/promises';
 import { createSessionMutationHost } from '../../packages/harness-runtime/lib/session-mutation-host.js';
 import { mkdtempSync, realpathSync } from 'node:fs';
-import type { SessionMutationRuntime } from '../../packages/harness-runtime/lib/session-mutations.js';
+import type { SessionMutationRuntime } from '../../packages/harness-runtime/lib/session-mutation-host.js';
 import { createRemoteNativeAdmissionBridge } from '../../packages/web/server/lib/opencode/runtime-host/native-admission-bridge.js';
 import { createAdmissionGates, createChildThroughSession, observeDeferredNativeWake, observeOwnedShellNotification, observeOwnedPrimaryInput, runnerDrainTransfer, createRunnerDrainAdmissions } from '../../packages/web/server/lib/opencode/runtime-host/admission-gates.js';
 import { SessionExecution } from '@opencode/core/session/execution';

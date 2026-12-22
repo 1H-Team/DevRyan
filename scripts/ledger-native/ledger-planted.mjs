@@ -12,7 +12,8 @@
 // (the warm cases, compared under the identifier protocol) or, for the
 // job-order cases, as the test probe
 // (ledger-native-probe with test-hooks), then run against the case named
-// for it: a segment replay (dual-run-segment-sweep.mjs with the scenario,
+// for it: a fault-injection test (host-fault-tests.mjs, by its name), a
+// segment replay (dual-run-segment-sweep.mjs with the scenario,
 // cut or crash point given; the case is the row of that name, which must
 // fail) or the job-order test (ledger-jobs-differential.mjs; the case is a
 // test whose name matches, which must fail). The unchanged copy must pass
@@ -52,6 +53,7 @@ const GI = 'ledger-native/src/git.rs';
 const SWEEP = 'scripts/ledger-dual-run/dual-run-segment-sweep.mjs';
 const JOBS = 'scripts/ledger-native/ledger-jobs-differential.mjs';
 const SEGMENTS = 'scripts/ledger-native/ledger-segment-differential.mjs';
+const HOST = 'scripts/ledger-native/host-transport-differential.mjs';
 const PROBE_BUILD = ['build', '--locked', '--offline', '--package', 'ledger-native', '--features', 'test-hooks', '--bin', 'ledger-native-probe'];
 
 /** A segment case: the sweep's arguments, and the row name that must fail. */
@@ -66,6 +68,9 @@ const reopen17 = segment(['--suite=scenarios', '--scenario=reopen', '--cuts=17']
 const edges1 = segment(['--suite=scenarios', '--scenario=segment-edges', '--cuts=1'], /^segment-edges@1$/);
 const crash = (index) => segment(['--suite=crash', `--crash=${index}`], new RegExp(`^crash-${index}-`));
 const jobs = (test) => ({ kind: 'jobs', test });
+/** A test of the fault-injection suite (host-fault-tests.mjs), by its name. The host differential runs the suite: isolated, on the test-hooks build. */
+const fault = (name) => ({ kind: 'fault', test: new RegExp(name) });
+const ancestryRace = fault('skips a document edited meanwhile');
 const compaction1 = segment(['--suite=scenarios', '--scenario=segment-compaction', '--cuts=1'], /^segment-compaction@1$/);
 /** A segment case of the test-hooks build serving the ledger (`native-hooks:`, the identifier protocol followed). */
 const hooked = (args, row) => ({ kind: 'hooks', args, row });
@@ -190,6 +195,7 @@ export const BUGS = Object.freeze([
   { name: 'M14 a content object written readable by others', edits: [{ file: A, find: 'observed(nfs::chmod(&file_path, 0o600)).await?;', replace: 'observed(nfs::chmod(&file_path, 0o644)).await?;' }], case: compaction1 },
   { name: 'M15 maintainLedger answers null while it runs', edits: [{ file: M, find: '                    Some(running) => Resolution::Promise(running),', replace: '                    Some(running) => { let _ = running; Resolution::Value(W::Null) }' }], case: compaction1 },
   { name: 'M16 maintainLedger\'s refusal of a null input worded as a property read', edits: [{ file: M, find: '"Cannot destructure property \'directory\' of \'object null\' as it is null.",', replace: '"Cannot read properties of null (reading \'directory\')",' }], case: jobs(/maintainLedger: a null input/) },
+  { name: 'M17 the reduced document written over one published meanwhile', edits: [{ file: M, find: '                            if !truthy(&wanted) || !seq(&identity_of(&current, &prefix), &wanted) {\n                                return Ok(Resolution::Value(W::Bool(false)));\n                            }\n', replace: '                            let _ = (&current, &wanted);\n' }], case: ancestryRace },
   // --- L3f part 2: the mutating core and the warm family (observe.rs, seams.rs) ---
   { name: 'W01 a revision without its path', edits: [{ file: O, find: 'if !seq(&file_value, &base_path) {', replace: 'if seq(&file_value, &base_path) {' }], case: warm1 },
   { name: 'W02 a revision\'s binary flag inverted', edits: [{ file: O, find: 'revision.put("binary", W::Bool(binary));', replace: 'revision.put("binary", W::Bool(!binary));' }], case: warm1 },
@@ -375,6 +381,7 @@ function run(command, args, options) {
 /** The rows a sweep reports failed or inconclusive, and the tests a node:test run reports failed. */
 function failures(output) {
   return [...[...output.matchAll(/\[segment\] (?:FAIL|INCONCLUSIVE) (\S+)/g)].map((match) => match[1]),
+    ...[...output.matchAll(/(?:^|\n)\s*\(fail\) ([^\n]+?)(?: \[[^\]\n]*\])?(?=\n)/g)].map((match) => match[1].trim()),
     ...[...output.matchAll(/(?:^|\n)\s*✖ ([^\n]+?)(?: \(\d[^)]*\))?(?=\n)/g)].map((match) => match[1].trim())];
 }
 
@@ -421,7 +428,7 @@ export function main(argv = process.argv.slice(2)) {
   const rows = [];
   try {
     const build = (kind) => {
-      const hooksBuild = kind === 'hooks' || kind === 'proof';
+      const hooksBuild = kind === 'hooks' || kind === 'proof' || kind === 'fault';
       const built = run(copy.cargo, kind === 'jobs' ? PROBE_BUILD : hooksBuild ? LEDGER_HOOKS_BUILD_ARGS : LEDGER_BUILD_ARGS, { cwd: copy.workspace, env: copy.env });
       if (built.ok) {
         const name = kind === 'jobs' ? 'ledger-native-probe' : 'devryan-ledger';
@@ -432,6 +439,8 @@ export function main(argv = process.argv.slice(2)) {
     const check = (testCase) => (testCase.kind === 'proof'
       // The proof test reads only the test-hooks build; the plain variable is checked to exist.
       ? run(process.execPath, ['--import=./scripts/test-isolation-preload.mjs', '--test', `--test-name-pattern=${testCase.pattern ?? 'standbys, restores and proofs'}`, SEGMENTS], { cwd: root, env: { ...process.env, [LEDGER_VARIABLE]: hooks, [LEDGER_HOOKS_VARIABLE]: hooks }, timeout: 900_000, killSignal: 'SIGKILL' })
+      : testCase.kind === 'fault'
+      ? run(process.execPath, ['--import=./scripts/test-isolation-preload.mjs', '--test', '--test-name-pattern=fault-injection tests pass', HOST], { cwd: root, env: { ...process.env, [LEDGER_VARIABLE]: hooks, [LEDGER_HOOKS_VARIABLE]: hooks }, timeout: 900_000, killSignal: 'SIGKILL' })
       : testCase.kind === 'jobs'
       ? run(process.execPath, ['--import=./scripts/test-isolation-preload.mjs', '--test', JOBS], { cwd: root, env: { ...process.env, [LEDGER_PROBE_VARIABLE]: probe }, timeout: 900_000, killSignal: 'SIGKILL' })
       : run(process.execPath, [SWEEP, testCase.kind === 'hooks' ? `--implementation=native-hooks:${hooks}` : `--implementation=native:${ledger}`, ...testCase.args], { cwd: root, env: process.env, timeout: 900_000, killSignal: 'SIGKILL' }));

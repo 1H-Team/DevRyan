@@ -9,7 +9,7 @@ export interface RecoveredNativeInput {
 export function recoveredInputHash(item:unknown):string;
 export function readRecoveredNativeInputs(db:MigrationDatabase,startedIDs?:readonly string[],sessionIDFilter?:string):RecoveredNativeInput[];
 export function withRecoveredInputDatabase<A>(file:string,action:(db:MigrationDatabase)=>A):A;
-export function recoverAcceptedPromptBoundary(input:{runtime: import('../../../../../harness-runtime/lib/session-mutations.js').SessionMutationRuntime;databasePath:string;directory:string;sessionID:string;userMessageID:string}):Promise<boolean>;
+export function recoverAcceptedPromptBoundary(input:{runtime: import('../../../../../harness-runtime/lib/session-mutation-host.js').SessionMutationRuntime;databasePath:string;directory:string;sessionID:string;userMessageID:string}):Promise<boolean>;
 export {nativeInputCancellation} from './native-input-cancellation.js';
 import type {PrimaryRecoveryHost,PrimaryRecoveryExecutionRecord,RecoveredInputOwner} from '@devryan/harness-runtime';
 import type {NativeManagedJobInput} from './native-managed-jobs.js';

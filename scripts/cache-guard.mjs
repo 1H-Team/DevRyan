@@ -54,6 +54,15 @@ const SKIPPED_DIRECTORIES = new Set(GUARD_ALLOWANCES.filter((entry) => entry.kin
 const DROPPINGS = GUARD_ALLOWANCES.filter((entry) => entry.kind === 'dropping').map((entry) => entry.pattern);
 const OUTPUTS = new Set(GUARD_ALLOWANCES.filter((entry) => entry.kind === 'output').map((entry) => entry.path));
 const FAMILY_SET = new Set(GUARD_ALLOWANCES.filter((entry) => entry.kind === 'scratch-family').map((entry) => entry.path));
+// Folders that hold an output and nothing tracked may appear with it (a fresh
+// checkout has no packages/harness-runtime/lib/native until the native ledger
+// is built); they are never reported themselves, so a new file beside the
+// output still is.
+const OUTPUT_PARENTS = new Set([...OUTPUTS].flatMap((output) => {
+  const parents = [];
+  for (let parent = path.posix.dirname(output); parent !== '.'; parent = path.posix.dirname(parent)) parents.push(parent);
+  return parents;
+}));
 
 /** `.cache` families that `cache:prune` keeps (scripts/storage.mjs): the kept caches above. */
 export const KEPT_CACHE_FAMILIES = Object.freeze([...OUTPUTS].filter((entry) => entry.startsWith('.cache/')).map((entry) => entry.slice('.cache/'.length)));
@@ -96,9 +105,10 @@ export function snapshotRepository(root, { base = '' } = {}) {
   return { entries, problems };
 }
 
-/** Entries present after but not before, each at its topmost new ancestor; scratch-family folders are never reported themselves. */
+/** Entries present after but not before, each at its topmost new ancestor; scratch-family folders and the folders above an output are never reported themselves. */
 export function newEntries(before, after) {
-  const added = [...after.entries].filter((entry) => !before.entries.has(entry) && !FAMILY_SET.has(entry.replace(/\/$/, '')));
+  const added = [...after.entries].filter((entry) => !before.entries.has(entry) && !FAMILY_SET.has(entry.replace(/\/$/, ''))
+    && !(entry.endsWith('/') && OUTPUT_PARENTS.has(entry.slice(0, -1))));
   const addedDirectories = new Set(added.filter((entry) => entry.endsWith('/')));
   return added.filter((entry) => {
     for (let parent = path.posix.dirname(entry.replace(/\/$/, '')); parent !== '.'; parent = path.posix.dirname(parent)) {

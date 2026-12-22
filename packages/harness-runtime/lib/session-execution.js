@@ -229,7 +229,7 @@ const ledgerStorageOf = (viewDirectory) => {
 };
 
 // $DEVRYAN_ARTIFACT_DIR: this call's own folder in the project's ignored
-// `.artifacts/` (created before inputs were classified, session-mutations.js),
+// `.artifacts/` (created by devryan-ledger before inputs are classified),
 // granted write-through, so its files reach the project unpublished and file
 // tools read the same bytes. The agent can write inside `.artifacts/`, so each
 // component is created and checked without following links, and the result

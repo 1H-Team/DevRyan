@@ -1,16 +1,13 @@
-// The ledger core's tracked WebAssembly module against its sources, with no
-// Rust toolchain: the provenance file must describe the crate as it is, the
-// module must be the one it names, and the module's ABI must be the loader's.
-// A crate edit without `node scripts/build-ledger-core.mjs` fails here on every
-// lane; `--check` (CI and fast validate, with Rust) proves the bytes rebuild.
+// The ledger core's contract with no Rust toolchain: a crate with no
+// dependencies, vectors that are the reference's answers and what Electron's
+// Node writes, and the build script's toolchain lookup. `--verify` (CI and
+// fast validate, with Rust) runs fmt, clippy and cargo test.
 import assert from 'node:assert/strict';
-import { createHash } from 'node:crypto';
 import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { after, describe, test } from 'node:test';
 
-import { LEDGER_CORE_ABI_VERSION } from '../packages/harness-runtime/lib/ledger-core.js';
 import { VECTORS_FILE, parseVectors, vectorCases, vectorHeader } from '../packages/harness-runtime/native/ledger-core/tests/generate-vectors.mjs';
 import { LEDGER_DIFF_REFERENCE_COMMIT } from './perf/ledger-diff-reference.mjs';
 import { BASE64_TRACKED } from '../packages/harness-runtime/native/ledger-core/tests/generate-base64.mjs';
@@ -23,62 +20,14 @@ import { COMMITS_FILE, COMMITS_TRACKED, TREES_FILE, TREES_TRACKED } from '../pac
 import { KEYS_FILE, KEYS_TRACKED } from '../packages/harness-runtime/native/ledger-core/tests/generate-keys.mjs';
 import { TEXT_FILE, TEXT_TRACKED } from '../packages/harness-runtime/native/ledger-core/tests/generate-text.mjs';
 import { electronNodeCall } from './ledger-native/reference-runtime.mjs';
-import {
-  BUILD_ARGS, BUILD_ENVIRONMENT, CRATE_DIR, CRATE_INPUTS, MODULE_PATH, NON_BUILD_CRATE_FILES, PROVENANCE_PATH, PROVENANCE_SCHEMA_VERSION,
-  RUSTFLAG_TEMPLATES, WASM_TARGET, ancestorCargoConfigs, installCommand, ledgerCoreCrateFiles, ledgerCoreSourceDigest, ledgerCoreSources,
-  locateToolchain, main, moduleAbiVersion, provenanceRecord, readToolchainFile, renderProvenance, repositoryRoot,
-} from './build-ledger-core.mjs';
+import { CRATE_DIR, ancestorCargoConfigs, installCommand, ledgerCoreCrateFiles, locateToolchain, main, readToolchainFile, repositoryRoot } from './build-ledger-core.mjs';
 
 const read = (file) => readFileSync(path.join(repositoryRoot, file));
-const provenanceText = read(PROVENANCE_PATH).toString('utf8');
-const provenance = JSON.parse(provenanceText);
-const moduleBytes = read(MODULE_PATH);
 const toolchain = readToolchainFile();
 const scratch = [];
 after(() => { for (const directory of scratch) rmSync(directory, { recursive: true, force: true }); });
 
 describe('ledger core contract', () => {
-  test('the provenance names the crate sources as they are (rebuild after any crate edit)', () => {
-    const sources = ledgerCoreSources();
-    assert.deepEqual(sources.slice(0, CRATE_INPUTS.length).map((source) => source.path), [...CRATE_INPUTS]);
-    assert.ok(sources.some((source) => source.path === 'src/lib.rs') && sources.some((source) => source.path === 'src/diff.rs'));
-    const stale = sources.filter((source) => provenance.sources.files[source.path] !== source.sha256).map((source) => source.path);
-    const gone = Object.keys(provenance.sources.files).filter((file) => !sources.some((source) => source.path === file));
-    assert.deepEqual({ stale, gone }, { stale: [], gone: [] },
-      `${PROVENANCE_PATH} does not describe ${CRATE_DIR}: rebuild with node scripts/build-ledger-core.mjs`);
-    assert.equal(provenance.sources.digest, ledgerCoreSourceDigest(sources));
-    assert.equal(provenance.sources.crate, CRATE_DIR);
-  });
-
-  test('every crate file is a digest input or one that cannot change the module', () => {
-    const inputs = new Set(ledgerCoreSources().map((source) => source.path));
-    const uncovered = ledgerCoreCrateFiles().filter((file) => !inputs.has(file) && !NON_BUILD_CRATE_FILES.some((pattern) => pattern.test(file)));
-    assert.deepEqual(uncovered, [], `${CRATE_DIR} holds files the provenance digest does not cover: add them to the digest in scripts/build-ledger-core.mjs`);
-  });
-
-  test('the tracked module is the one the provenance names', () => {
-    assert.equal(provenance.schemaVersion, PROVENANCE_SCHEMA_VERSION);
-    assert.equal(provenance.module, path.posix.basename(MODULE_PATH));
-    assert.equal(provenance.bytes, moduleBytes.length);
-    assert.equal(provenance.sha256, createHash('sha256').update(moduleBytes).digest('hex'), `${MODULE_PATH} is not the module ${PROVENANCE_PATH} names`);
-  });
-
-  test('the module speaks the ABI the loader expects', () => {
-    assert.equal(moduleAbiVersion(moduleBytes), LEDGER_CORE_ABI_VERSION);
-    assert.equal(provenance.abiVersion, LEDGER_CORE_ABI_VERSION);
-  });
-
-  test('the provenance records the pinned toolchain and the build script\'s flags', () => {
-    assert.equal(provenance.toolchain.channel, toolchain.channel);
-    assert.match(provenance.toolchain.rustc, new RegExp(`^rustc ${toolchain.channel.replace(/\./g, '\\.')} \\(`));
-    assert.match(provenance.toolchain.cargo, new RegExp(`^cargo ${toolchain.channel.replace(/\./g, '\\.')} \\(`));
-    assert.deepEqual([provenance.target, provenance.build], [WASM_TARGET,
-      { command: `cargo ${BUILD_ARGS.join(' ')}`, rustflags: [...RUSTFLAG_TEMPLATES], environment: { ...BUILD_ENVIRONMENT } }]);
-    // Field for field and byte for byte what the build script writes.
-    assert.equal(provenanceText, renderProvenance(provenanceRecord({ sources: ledgerCoreSources(), moduleBytes, abiVersion: LEDGER_CORE_ABI_VERSION,
-      toolchain, rustc: provenance.toolchain.rustc, cargo: provenance.toolchain.cargo })));
-  });
-
   test('the crate has no dependencies of any kind', () => {
     const manifest = read(`${CRATE_DIR}/Cargo.toml`).toString('utf8');
     const sections = [...manifest.matchAll(/^\[([^\]]+)\]\s*$/gm)].map((match) => match[1]);
@@ -96,7 +45,7 @@ describe('ledger core contract', () => {
     assert.deepEqual(text.split('\n').slice(0, 2), vectorHeader(LEDGER_DIFF_REFERENCE_COMMIT));
     assert.deepEqual(parseVectors(text).map(({ name, budget, before, after }) => ({ name, budget, before, after })), vectorCases(),
       `${path.relative(repositoryRoot, VECTORS_FILE)} does not hold the generator's cases`);
-    // The answers are frozen at the reference commit: lib/ledger-core.test.js and cargo test hold the Rust to them, and
+    // The answers are frozen at the reference commit: cargo test (tests/vectors.rs) holds the Rust to them, and
     // `node ${CRATE_DIR}/tests/generate-vectors.mjs --check` (by hand) regenerates them from a checkout of that commit.
   });
 
@@ -165,39 +114,31 @@ describe('ledger core build script', () => {
     assert.deepEqual(locateToolchain(toolchain, { run: () => ({ status: 0, stdout: `${path.join(home, 'bin', 'rustc')}\n` }) }), { bin: path.join(home, 'bin'), home });
   });
 
-  test('the digest takes build.rs and crate Cargo configuration when they exist, and refuses Cargo configuration above the build', () => {
+  test('the build copy takes every crate file but target/, and refuses Cargo configuration above it', () => {
     const root = mkdtempSync(path.join(os.tmpdir(), 'ledger-core-crate-'));
     scratch.push(root);
     const crate = path.join(root, CRATE_DIR);
-    for (const file of [...CRATE_INPUTS, 'src/lib.rs', 'tests/vectors.rs', '.gitignore']) {
+    for (const file of ['Cargo.toml', 'Cargo.lock', 'rust-toolchain.toml', 'src/lib.rs', 'tests/vectors.rs', '.gitignore', 'target/debug/x']) {
       mkdirSync(path.dirname(path.join(crate, file)), { recursive: true });
       writeFileSync(path.join(crate, file), file);
     }
-    const base = ledgerCoreSources(root);
-    assert.deepEqual(base.map((source) => source.path), [...CRATE_INPUTS, 'src/lib.rs']);
-    mkdirSync(path.join(crate, '.cargo'));
-    writeFileSync(path.join(crate, 'build.rs'), 'fn main() {}\n');
-    writeFileSync(path.join(crate, '.cargo', 'config.toml'), '[build]\n');
-    const extended = ledgerCoreSources(root);
-    assert.deepEqual(extended.map((source) => source.path), [...CRATE_INPUTS, 'build.rs', '.cargo/config.toml', 'src/lib.rs']);
-    assert.notEqual(ledgerCoreSourceDigest(extended), ledgerCoreSourceDigest(base));
-    // A file that is neither an input nor a test is uncovered.
-    writeFileSync(path.join(crate, 'notes.toml'), '');
-    const inputs = new Set(extended.map((source) => source.path));
-    assert.deepEqual(ledgerCoreCrateFiles(root).filter((file) => !inputs.has(file) && !NON_BUILD_CRATE_FILES.some((pattern) => pattern.test(file))), ['notes.toml']);
+    assert.deepEqual(ledgerCoreCrateFiles(root), ['.gitignore', 'Cargo.lock', 'Cargo.toml', 'rust-toolchain.toml', 'src/lib.rs', 'tests/vectors.rs']);
     assert.deepEqual(ancestorCargoConfigs(crate), []);
     mkdirSync(path.join(root, 'packages', '.cargo'));
     writeFileSync(path.join(root, 'packages', '.cargo', 'config.toml'), '[build]\n');
     assert.deepEqual(ancestorCargoConfigs(crate), [path.join(root, 'packages', '.cargo', 'config.toml')]);
   });
 
-  test('the toolchain file pins an exact release with what the build uses', () => {
+  test('the toolchain file pins an exact release with what the checks use', () => {
     assert.match(toolchain.channel, /^\d+\.\d+\.\d+$/);
     assert.deepEqual([...toolchain.components].sort(), ['clippy', 'rustfmt']);
-    assert.deepEqual(toolchain.targets, [WASM_TARGET]);
+    // packages/native's WebAssembly crates share the pin (scripts/check-native.test.mjs).
+    assert.deepEqual(toolchain.targets, ['wasm32-unknown-unknown']);
   });
 
-  test('refuses an unknown argument before building anything', () => {
+  test('refuses an unknown argument, or none, before checking anything', () => {
     assert.throws(() => main(['--chek']), /Unknown argument: --chek/);
+    assert.throws(() => main(['--check']), /Unknown argument: --check/);
+    assert.throws(() => main([]), /Nothing to do: use --verify/);
   });
 });

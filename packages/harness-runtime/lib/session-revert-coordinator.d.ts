@@ -1,4 +1,4 @@
-import type { MutationFile, MutationTarget, SessionMutationRuntime } from './session-mutations.js';
+import type { MutationFile, MutationTarget, SessionMutationRuntime } from './session-mutation-host.js';
 
 export interface MutationSession {
   id: string;

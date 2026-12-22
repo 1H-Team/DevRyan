@@ -7,7 +7,6 @@ import { changeRuntimes } from '../test/change-runtimes.js';
 import { openChangeStore } from './session-changes-store.js';
 import { changeKey } from '../test/ledger-store-reader.js';
 import { cleanupRoots, createLedger, fixture, test } from '../test/session-mutations-fixture.js';
-import { javascriptLedger } from '../test/javascript-ledger.js';
 
 afterEach(cleanupRoots);
 // The change runtime is the product's: devryan-ledger's change service, on
@@ -333,14 +332,18 @@ test('clean cancelled prelaunch leases without a tombstone have the same no-star
   const redo=await f.runtime.prepareFileRestore({...redoSelection,proof:await f.runtime.previewFileRestore(redoSelection)});await f.runtime.settleRevert({directory:f.directory,transactionID:redo.id,commit:true});expect(await f.read('x')).toBe('after');
 });
 test('guarded negative cancellation rechecks queued authority and leaves no durable proof after revocation',async()=>{
-  // X2c blocker (the host rejects with an equal error, not the guard's own object): the JavaScript ledger, test/javascript-ledger.js.
-  // This pins the inline path only: the product's worker host before X2b also handed back a copy
-  // (267ce650 session-mutation-host.js:148 encoded the guard's error, :132 rejected with decodeWireError's new Error).
-  const f=await fixture({}, { ledger: javascriptLedger });let revoked=false;
+  // The guard runs in this process and its error crosses the host's wire, so the call rejects with
+  // an equal copy of the guard's error, not the same object (as the worker host before X2b did,
+  // 267ce650 session-mutation-host.js:132,148). The message, which the ledger's own revision check
+  // does not use, and the second guard call show the rejection is the guard's recheck.
+  const f=await fixture();let revoked=false,checks=0;
   const cause=Object.assign(Error('revoked'),{code:'native_permit_revoked'});
   const input={directory:f.directory,sessionID:'a',messageID:'denied',callID:'denied',requireAbsent:true,
-    guard:{admissionRevision:0,assertCurrent:()=>{if(revoked)throw cause;queueMicrotask(()=>{revoked=true;});}}};
-  await expect(f.runtime.cancelUnstartedCall(input)).rejects.toBe(cause);
+    guard:{admissionRevision:0,assertCurrent:()=>{checks+=1;if(revoked)throw cause;queueMicrotask(()=>{revoked=true;});}}};
+  const error=await f.runtime.cancelUnstartedCall(input).then(()=>null,(rejection)=>rejection);
+  expect(error).toBeInstanceOf(Error);
+  expect(error).toMatchObject({message:'revoked',code:'native_permit_revoked'});
+  expect(checks).toBe(2);
   expect((await f.runtime.executionOutcomes({directory:f.directory,sessionID:'a',calls:[{messageID:'denied',callID:'denied'}]}))[0].outcome).toBe('uncertain');
 });
 test('guarded no-start admission refuses a changed durable session hold revision',async()=>{

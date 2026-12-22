@@ -2,13 +2,14 @@
 // Writes mutation-diff-reference.jsonl.gz beside this file: what the
 // JavaScript diff (`javascriptMutationDiff`, taken from the reference commit,
 // scripts/perf/ledger-diff-reference.mjs) answers for R2's differential shapes
-// and for a sample of real file pairs from the repository's history, so
-// lib/session-mutation-text.reference.test.js holds `mutationDiff` (the Rust
-// core) to it with neither Rust nor the JavaScript diff at hand. Frozen: it is
-// written once, at the reference commit; `--check` (by hand) regenerates it
-// from a fresh checkout of that commit and fails on any difference.
+// and for a sample of real file pairs from the repository's history.
+// `scripts/build-ledger-core.mjs --verify` holds the Rust core to it: it
+// unpacks the file with `--replay <file>` (no reference checkout) into the
+// binary form tests/diff_corpus.rs reads. Frozen: it is written once, at the
+// reference commit; `--check` (by hand) regenerates it from a fresh checkout
+// of that commit and fails on any difference.
 //
-//   node packages/harness-runtime/native/ledger-core/tests/generate-mutation-diff-reference.mjs [--check] [--reference <checkout>]
+//   node packages/harness-runtime/native/ledger-core/tests/generate-mutation-diff-reference.mjs [--check] [--reference <checkout>] | --replay <file>
 //
 // Gzipped JSON lines. The first line is the header ({ reference, generator,
 // counts }); every other line is one input pair:
@@ -19,7 +20,7 @@
 // edit script as flat [kind, bytes, ...] (0 equal, 1 delete, 2 insert), as in
 // vectors.tsv. Groups: random, large, window (budgets that run out inside the
 // second recursive call; `inWindow` lists those that do), exhaustive, limit
-// (8 MiB), loader (lib/ledger-core.test.js's instance-reuse sizes), history (default budget; `commit` and `file` name the change).
+// (8 MiB), loader (the retired WebAssembly loader's instance-reuse sizes), history (default budget; `commit` and `file` name the change).
 import { execFileSync } from 'node:child_process';
 import { createHash } from 'node:crypto';
 import { isUtf8 } from 'node:buffer';
@@ -28,12 +29,14 @@ import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { gunzipSync, gzipSync } from 'node:zlib';
 import { LEDGER_DIFF_REFERENCE_COMMIT, openLedgerDiffReference } from '../../../../../scripts/perf/ledger-diff-reference.mjs';
-import { DIFFERENTIAL_SEED, EXHAUSTIVE_BUDGETS, EXHAUSTIVE_SETS, exhaustiveStrings, limitCases, loaderCases, randomPairs, secondCallCases } from './mutation-diff-shapes.mjs';
+import { DIFFERENTIAL_SEED, EXHAUSTIVE_BUDGETS, EXHAUSTIVE_SETS, exhaustiveStrings, limitCases, loaderCases, namedShapes, randomPairs, secondCallCases } from './mutation-diff-shapes.mjs';
 
 export const REFERENCE_FILE = fileURLToPath(new URL('./mutation-diff-reference.jsonl.gz', import.meta.url));
 const repositoryRoot = fileURLToPath(new URL('../../../../../', import.meta.url));
 export const KIND_CODES = Object.freeze({ equal: 0, delete: 1, insert: 2 });
 /** Sizes of the frozen sample, chosen so the file stays well under 2 MB (see the header). */
+/** `MUTATION_DIFF_WORK_BUDGET` of ledger-core/src/text/apply.rs, the diff's default budget (`null` in the file). */
+const DEFAULT_BUDGET = 4_000_000;
 export const REFERENCE_COUNTS = Object.freeze({ random: 3000, large: 12, attempts: 400, history: { ascii: 150, nonAscii: 40, early: 1, emptySide: 8 }, historyMaxBytes: 32 * 1024 });
 
 const flat = (changes) => changes.flatMap(({ kind, text }) => [KIND_CODES[kind], text.length]);
@@ -153,7 +156,37 @@ export function readReference(file = REFERENCE_FILE) {
   return { header, lines };
 }
 
-if (process.argv[1] && fileURLToPath(import.meta.url) === path.resolve(process.argv[1])) {
+/**
+ * The reference file as tests/diff_corpus.rs reads it (the layout is in its
+ * header): every pair with its texts built, every budget and answer. Fails
+ * when the file holds other pairs than its header counts.
+ */
+export function replayCorpus({ header, lines } = readReference()) {
+  const counts = {};
+  for (const line of lines) counts[line.group] = (counts[line.group] ?? 0) + 1;
+  if (JSON.stringify(counts) !== JSON.stringify(header.counts)) throw new Error(`${REFERENCE_FILE} holds ${JSON.stringify(counts)}, its header counts ${JSON.stringify(header.counts)}`);
+  const shapes = namedShapes(DEFAULT_BUDGET), parts = [];
+  const word = (value) => { const bytes = Buffer.alloc(4); bytes.writeUInt32LE(value); parts.push(bytes); };
+  const blob = (bytes) => { word(bytes.length); parts.push(bytes); };
+  word(lines.length);
+  for (const { group, name, before, after, results } of lines) {
+    const text = (value, side) => Buffer.from(typeof value === 'string' ? value : shapes.get(value.shape)[side], 'latin1');
+    blob(Buffer.from(`${group}: ${name}`)); blob(text(before, 'before')); blob(text(after, 'after'));
+    word(results.length);
+    for (const [budget, pairs] of results) {
+      const bytes = Buffer.alloc(8); bytes.writeBigInt64LE(BigInt(budget ?? DEFAULT_BUDGET)); parts.push(bytes);
+      word(pairs.length);
+      parts.push(Buffer.from(Uint32Array.from(pairs).buffer));
+    }
+  }
+  return Buffer.concat(parts);
+}
+
+if (process.argv[1] && process.argv.includes('--replay') && fileURLToPath(import.meta.url) === path.resolve(process.argv[1])) {
+  const file = process.argv[process.argv.indexOf('--replay') + 1];
+  if (!file) throw new Error('--replay needs the file to write');
+  writeFileSync(file, replayCorpus());
+} else if (process.argv[1] && fileURLToPath(import.meta.url) === path.resolve(process.argv[1])) {
   const argv = process.argv.slice(2);
   const at = argv.indexOf('--reference');
   const reference = await openLedgerDiffReference({ reference: at >= 0 ? argv[at + 1] : null, owner: 'generate-mutation-diff-reference.mjs' });

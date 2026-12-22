@@ -324,6 +324,106 @@ fn check_history(
     check_steps(failures, case, counts, &id, runs);
 }
 
+/// A text a `hand` row names instead of carrying it (generate-text.mjs,
+/// `namedText`): a base64 string, `{ lines, upper7, five }` (`line <n>\n`
+/// lines, those whose number ends in 7 upper-cased, the first `line 5\n` made
+/// `FIVE\n`) or `{ fixture: [v5, v6] }` (forty test blocks, the sixth and
+/// seventh at those versions).
+fn named_text(spec: &Value) -> Vec<u8> {
+    let Some(spec) = spec.as_object() else {
+        return support::base64(&str_of(Some(spec)));
+    };
+    if let Some(Value::Array(versions)) = spec.get_str("fixture") {
+        const WORDS: [&str; 10] = [
+            "patient",
+            "booking",
+            "professional",
+            "calendar",
+            "export",
+            "status",
+            "details",
+            "card",
+            "row",
+            "filter",
+        ];
+        let pick = |version: usize, line: usize| WORDS[(version * 7 + line * 3) % WORDS.len()];
+        let (five, six) = (
+            num_of(versions.first()) as usize,
+            num_of(versions.get(1)) as usize,
+        );
+        let mut text = String::from("describe('fixture', () => {");
+        for index in 0..40 {
+            let version = match index {
+                5 => five,
+                6 => six,
+                _ => 0,
+            };
+            let lines: Vec<String> = (0..12 + version % 4)
+                .map(|line| {
+                    format!(
+                        "    const {}{line} = screen.getByTestId('{}-{line}-{}');\n    expect({}{line}).toHaveTextContent(/{} {}/i);",
+                        pick(version + line, line),
+                        pick(version, line),
+                        (version * 13 + line) % 97,
+                        pick(version + line, line),
+                        pick(version + 1, line),
+                        (version + line) % 11,
+                    )
+                })
+                .collect();
+            text.push_str(&format!(
+                "\n  it('{} view {index}.{version}', () => {{\n{}\n  }});\n",
+                pick(version, 1),
+                lines.join("\n")
+            ));
+        }
+        text.push_str("});\n");
+        return text.into_bytes();
+    }
+    let flag = |name: &str| matches!(spec.get_str(name), Some(Value::Bool(true)));
+    let mut five = flag("five");
+    let mut text = String::new();
+    for index in 0..num_of(spec.get_str("lines")) as usize {
+        if five && index == 5 {
+            five = false;
+            text.push_str("FIVE\n");
+        } else if flag("upper7") && index % 10 == 7 {
+            text.push_str(&format!("LINE {index}\n"));
+        } else {
+            text.push_str(&format!("line {index}\n"));
+        }
+    }
+    text.into_bytes()
+}
+
+/// A case of `hand` rows: the JavaScript text test's own sequences, from one
+/// run of id `base` (or the format 2 rows `input`), with stale bases, and the
+/// ancestry bound some of them hold.
+fn check_hand(
+    failures: &mut Failures,
+    case: &ledger_core::js::JsObject,
+    counts: &mut HashMap<&'static str, usize>,
+) {
+    let id = JsStr::from(str_of(case.get_str("id")));
+    let runs = match case.get_str("input") {
+        Some(Value::Array(rows)) => decode_mutation_run_rows(rows).expect("the rows decode"),
+        _ => initial_mutation_runs(
+            &named_text(case.get_str("text").unwrap()),
+            &JsStr::from("base"),
+        ),
+    };
+    let runs = check_steps(failures, case, counts, &id, runs);
+    if let Some(bounds) = case.get_str("bounds").and_then(Value::as_object) {
+        let total: usize = runs.iter().map(|run| run.replaces.len()).sum();
+        let largest = runs.iter().map(|run| run.replaces.len()).max().unwrap_or(0);
+        failures.check(
+            (total as f64) < num_of(bounds.get_str("total"))
+                && (largest as f64) < num_of(bounds.get_str("largest")),
+            || format!("hand {id}: ancestry {total} entries, largest {largest}, past the bound"),
+        );
+    }
+}
+
 /// A case of `large` rows: format 2 rows whose numbers pass 2^53, decoded,
 /// then edited, minimized and saved as a history is.
 fn check_large(
@@ -366,7 +466,9 @@ fn check_steps(
     counts: &mut HashMap<&'static str, usize>,
     id: &JsStr,
     mut runs: Vec<Run>,
-) {
+) -> Vec<Run> {
+    // Every state, for a step made from an earlier one (`base`: 0 the first).
+    let mut states = vec![runs.clone()];
     for (index, step) in case
         .get_str("steps")
         .and_then(Value::as_array)
@@ -376,12 +478,17 @@ fn check_steps(
     {
         let step = step.as_object().unwrap();
         let inactive = set_of(step.get_str("off"));
-        let after = support::base64(&str_of(step.get_str("after")));
+        let after = named_text(step.get_str("after").unwrap());
         let budget = num_of(step.get_str("budget"));
         let operation = JsStr::from(str_of(step.get_str("op")));
-        let base = visible_mutation_runs(&runs, &inactive);
+        let from = match step.get_str("base") {
+            Some(base) => &states[num_of(Some(base)) as usize],
+            None => &runs,
+        };
+        let base = visible_mutation_runs(from, &inactive);
         let next = apply_mutation_text(&runs, &base, &after, &operation, budget);
         runs = next;
+        states.push(runs.clone());
         *counts.entry("steps").or_default() += 1;
         if budget < 2_000_000.0 {
             *counts.entry("small hunk budgets").or_default() += 1;
@@ -419,6 +526,7 @@ fn check_steps(
         format!("history {id}: minimize: JavaScript {expected}, Rust {actual}")
     });
     check_rows_and_save(failures, &format!("history {id}"), case, &runs, id);
+    runs
 }
 
 #[test]
@@ -435,6 +543,7 @@ fn the_text_engine_matches_the_javascript() {
                     "decode" => "row decodings",
                     "document" => "documents",
                     "large" => "runs past 2^53",
+                    "hand" => "hand-written sequences",
                     other => panic!("{path}: unknown row {other}"),
                 })
                 .or_default() += 1;
@@ -445,6 +554,11 @@ fn the_text_engine_matches_the_javascript() {
                     &mut counts,
                 ),
                 "large" => check_large(
+                    &mut failures,
+                    value(fields[1]).as_object().unwrap(),
+                    &mut counts,
+                ),
+                "hand" => check_hand(
                     &mut failures,
                     value(fields[1]).as_object().unwrap(),
                     &mut counts,

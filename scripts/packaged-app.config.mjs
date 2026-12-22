@@ -12,10 +12,9 @@ export default {
     { id: 'typescript-source', pattern: /\.(?:ts|tsx|mts|cts)$/ },
     // Native modules load their compiled .node; sources and objects only build it.
     { id: 'native-build-leftover', pattern: /(?:\.(?:c|cc|cpp|h|hpp)|\/build\/Release\/obj\/.*)$/ },
-    // Rust sources never ship: the ledger core runs as its built WebAssembly
-    // module (harness-runtime/lib/native/ledger-core.wasm), its crate stays out,
-    // and of the native ledger workspace (harness-runtime/native/ledger) only its
-    // built binary ships, from harness-runtime/lib/native (required below).
+    // Rust sources never ship: the ledger-core crate stays out, and of the
+    // native ledger workspace (harness-runtime/native/ledger) only its built
+    // binary ships, from harness-runtime/lib/native (required below).
     { id: 'rust-source', pattern: /(?:\.rs|(?:^|\/)(?:Cargo\.toml|Cargo\.lock|rust-toolchain(?:\.toml)?))$/ },
     // The ledger-core crate folder, the native ledger workspace, or a Cargo build directory (a `target/` holding a
     // profile or a target triple) under a first-party package. A source folder that is
@@ -41,16 +40,13 @@ export default {
     // the platform builds and their reviewed build inputs.
     { id: 'duplicate-native-runtime', pattern: /^app\.asar(?:\.unpacked)?\/node_modules\/@devryan\/web\/runtime\// },
   ],
-  // Resources-relative files the app cannot run without. The ledger's text diff
-  // is the Rust core only (harness-runtime/lib/ledger-core.js): without its
-  // module and provenance, unpacked beside the loader, every publication fails.
-  // The ledger itself runs in devryan-ledger (plan package X2b, no fallback):
+  // Resources-relative files the app cannot run without. The ledger runs in
+  // devryan-ledger (plan package X2b, no fallback; X2c deleted the JavaScript
+  // ledger and its WebAssembly text diff):
   // without the binary and its provenance, unpacked beside the host module
   // (`node scripts/build-ledger-native.mjs --package` writes both), every
   // ledger call fails with ledger_native_missing or ledger_native_provenance.
   required: [
-    { id: 'ledger-core-module', path: 'app.asar.unpacked/node_modules/@devryan/harness-runtime/lib/native/ledger-core.wasm' },
-    { id: 'ledger-core-provenance', path: 'app.asar.unpacked/node_modules/@devryan/harness-runtime/lib/native/ledger-core.json' },
     { id: 'ledger-native-binary', path: 'app.asar.unpacked/node_modules/@devryan/harness-runtime/lib/native/devryan-ledger' },
     { id: 'ledger-native-provenance', path: 'app.asar.unpacked/node_modules/@devryan/harness-runtime/lib/native/devryan-ledger.json' },
     // The web server listens only behind devryan-edge (X4b, no direct listen):

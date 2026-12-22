@@ -128,7 +128,7 @@ test('a quit is clean only when the app ended every process itself, on every qui
 test('on this tree the edge and the ledger are required, so their checks cannot turn into a skip', () => {
   // A branch off main without the Rust ledger and edge changes this one assertion (docs/RELEASE_PIPELINE.md, "Packaged-app job").
   const ids = requiredNativeArtifacts(packagedAppConfig).map(row => row.id);
-  for (const id of ['edge-native-binary', 'ledger-native-binary', 'ledger-core-module']) assert.ok(ids.includes(id), id);
+  assert.deepEqual(ids, ['ledger-native-binary', 'edge-native-binary']);
   const source = readFileSync(new URL('./release-final-dmg-smoke.mjs', import.meta.url), 'utf8');
   assert.match(source, /edgeRequired = artifacts\.some\(row => row\.id === 'edge-native-binary'\); ledgerRequired = artifacts\.some\(row => row\.id === 'ledger-native-binary'\);/);
 });

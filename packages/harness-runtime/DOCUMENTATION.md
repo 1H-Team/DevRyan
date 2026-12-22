@@ -270,10 +270,10 @@ in [identity compatibility](../../docs/IDENTITY_COMPATIBILITY.md#saved-settings-
 
 ## Operational limits
 
-- `createSessionMutationRuntime({ batching: { install, initialInstall } })` overrides rows per install transaction (defaults 128 and 1024 for a first build; validated positive integers); tests pass small values to cross batch boundaries with ~150 files.
+- `createSessionMutationHost({ batching: { install, initialInstall } })` overrides rows per install transaction (defaults 128 and 1024 for a first build; validated positive integers); tests pass small values to cross batch boundaries with ~150 files.
 - A reservation may carry `attempt` (`{ taskId, leaseToken }`, or `{ state: 'none' | 'unknown' }`), stored on the lease so the orchestrator can stop exactly a settled attempt's runs; `cancelLease` records `stoppedBy: 'operator'` (a user Stop) or `'task_settled'` (that cleanup), and neither run's completion restarts the conversation.
-- `createSessionMutationRuntime({ complexity: { warnEntries, warnBytes, ceilingEntries, ceilingBytes } })` overrides the document complexity guard (defaults 250,000 entries / 16 MiB to journal, 1,000,000 / 64 MiB to record whole content; validated positive integers, each warning at most its ceiling). See [Concurrent Revert](../../docs/CONCURRENT_REVERT.md).
-- `createSessionMutationRuntime({ preparedBaselines: { rows, bytes } })` overrides the prepared-baseline budget this runtime admits entries under (defaults 100,000 rows and 32 MiB, shared by the process; validated positive integers); tests shrink it.
+- `createSessionMutationHost({ complexity: { warnEntries, warnBytes, ceilingEntries, ceilingBytes } })` overrides the document complexity guard (defaults 250,000 entries / 16 MiB to journal, 1,000,000 / 64 MiB to record whole content; validated positive integers, each warning at most its ceiling). See [Concurrent Revert](../../docs/CONCURRENT_REVERT.md).
+- The prepared-baseline budget (100,000 rows and 32 MiB per ledger process) is `devryan-ledger`'s own; the host takes no `preparedBaselines` option since X2c deleted the JavaScript ledger that read one.
 - `openChangeStore(..., { listingLimitBytes })` overrides the 1 MiB in-memory key-listing bound (validated positive integer; default unchanged); tests pass a small value to cross it with a few hundred records.
 - `lib/ledger-plumbing-reader.js` (`openLedgerReader`, `changeKey`) is the host's
   reader of a ledger's Git store for the startup readers in
@@ -555,10 +555,12 @@ worker thread changed, as a host or a journal reader sees it:
 
 There is no inline runtime (plan package X2w): under Node and Bun, in
 development, tests and the product, the host starts `devryan-ledger`, and an
-injected Git runner is refused (`mutation_host_option_unsupported`). The JavaScript
-ledger worker (`lib/session-mutation-worker.js`) stays, outside the product's
-path, as the reference the native ledger is judged against (the dual-run
-harness's reference host and replay arms, the native differentials) until X2c;
+injected Git runner is refused (`mutation_host_option_unsupported`). X2c
+deleted the JavaScript ledger from this package; its worker
+(`lib/session-mutation-worker.js` of `LEDGER_REFERENCE_COMMIT`) is read from
+the frozen reference (`scripts/ledger-native/ledger-reference.mjs`) as the
+reference the native ledger is judged against (the dual-run harness's
+reference host and replay arms, the native differentials);
 it creates its runtime with `synchronousWalks: true` (`DEVRYAN_LEDGER_SYNC_WALKS=0`
 keeps the asynchronous calls). `scripts/ledger-native/host-tests.mjs` checks
 under Node that the ledger process answers like the JavaScript runtime, receives
@@ -720,9 +722,8 @@ naming the document in its materialization rows; the next reconciliation then
 skips those files instead of restamping them in a commit of its own. Rows
 written by older hosts carry no document and are left to reconciliation.
 
-`createSessionMutationRuntime({ gitRunner })` routes ledger store Git I/O
-through an injected runner (`git`, `gitTokens`, `gitRecords`, optional
-`readObject`). `lib/session-mutations.latency-budget.test.js` counts store
+The JavaScript ledger (deleted by X2c) took an injected Git runner
+(`gitRunner`); the host refuses one. Its latency budget test counted store
 processes and state commits through it: a direct read costs one commit and
 one process, eight concurrent finishes share one commit, staggered separate
 requests at most two, and a single-file confined edit at most seven commits
@@ -813,9 +814,9 @@ refused by it. Entries go on publication (success or failure, including
 `execution_reverted`), `cleanupLease` (which releases the lease ref),
 `cancelLease`/`cancelUnstartedCall` and `drain`. Finish summaries then carry
 `finish_baseline_prepared`, the rows taken from memory (0 on a miss).
-`preparedBaselineUsage()` reports the process totals. Termination, lease and
+Termination, lease and
 admission checks, output inspection, conflicts, intents, CAS, rollback and
-Revert/Redo are unchanged (`session-mutations.baseline-cache.test.js`). On a
+Revert/Redo are unchanged (`session-mutations.preparation-switches.test.js` holds the native ledger's prepared-baseline seams). On a
 synthetic single-file edit (2026-11-05, loaded machine) `finish_baseline` fell
 from 22 to 1 ms at 2,000 files and from 23 to 4 ms at 6,000, and object reads per
 edit from 101 to 87 at 2,000; processes stay at 16. At 12,000 files
@@ -957,8 +958,8 @@ prefix is resolved one tree at a time, and an empty answer is given only when
 a component is absent from a tree that was read. Nothing is remembered between
 listings, and a listing keeps at most 256 reads queued on the shared reader.
 Whole-tree listings stay with `git ls-tree`: read object by object without a
-cache, they cost a read per tree and blob of the ledger, which the harness
-budget (`session-mutations.latency-budget.test.js`) forbids.
+cache, they cost a read per tree and blob of the ledger, which the JavaScript
+ledger's latency budget forbade.
 
 Kill switch, read per use: `DEVRYAN_LEDGER_DIRECT_LISTINGS=0` pages with
 `git ls-tree` as before. The switch is recorded in run fingerprints. Measured
@@ -969,115 +970,48 @@ a publication in a ledger under the bound is unchanged.
 
 ## Rust ledger core
 
-A first-party Rust port of the ledger's text diff (`mutationDiff` in
-`lib/session-mutation-text.js`), run as WebAssembly. It is the only text diff:
-there is no switch and no fallback, and a failure of the core is an error. The
-JavaScript implementation it replaced (`javascriptMutationDiff`) was deleted at
-the cutover (X1); its answers are the frozen reference the Rust is still held
-to (below).
+A first-party Rust crate, `native/ledger-core/`, holding the ledger's pure
+logic: the text diff (`diff`), the run model (`text`), keys and pages
+(`keys`), safe paths (`paths`), Git trees and commits (`tree`) and
+JavaScript's semantics (`js`, `base64`). `devryan-ledger`
+(`native/ledger/`) links it, and `packages/native` compiles parts of `js`
+by path. Until X2c (2026-12-18) it was also built to WebAssembly
+(`lib/native/ledger-core.wasm`, loaded by `lib/ledger-core.js`) for the
+JavaScript ledger's text diff; X2c deleted the JavaScript ledger, the module,
+its provenance file and the loader, and with them the crate's export layer.
+The JavaScript files the crate was ported from are read from the frozen
+reference (`scripts/ledger-native/ledger-reference.mjs`, commit
+`LEDGER_REFERENCE_COMMIT`); every `lib/session-mutations.js`,
+`lib/session-mutation-text.js` or `lib/session-mutation-files.js` named in
+this file and in the crate's comments is that commit's file.
 
-- **Where.** The crate is `native/ledger-core/` (no dependencies of any kind;
-  `rust-toolchain.toml` pins Rust 1.99.1 with `rustfmt`, `clippy` and the
-  `wasm32-unknown-unknown` target). `native/ledger-core/src/diff.rs` is the
-  port and forbids unsafe code; `native/ledger-core/src/lib.rs` is the export
-  layer and the only unsafe code. The
-  built module is tracked as `lib/native/ledger-core.wasm`, with
-  `lib/native/ledger-core.json` beside it. `native/ledger-core/tests/vectors.tsv`
-  holds edit scripts the JavaScript produced, frozen at the reference commit
+- **Where.** No dependencies of any kind; `rust-toolchain.toml` pins Rust
+  1.99.1 with `rustfmt` and `clippy` (its `wasm32-unknown-unknown` target is
+  `packages/native`'s WebAssembly crates', which share the pin). The crate
+  forbids unsafe code. `native/ledger-core/tests/vectors.tsv` holds edit
+  scripts the JavaScript diff produced, frozen at the reference commit
   (`native/ledger-core/tests/generate-vectors.mjs` writes it from a checkout
   of that commit), so `cargo test` checks the port without JavaScript.
-- **Rebuild** after any crate edit with `node scripts/build-ledger-core.mjs`.
-  It needs the pinned toolchain and never downloads one; a missing toolchain,
-  component or target fails with the `rustup toolchain install` command. Every
-  cargo command runs on a copy of the crate under the OS temp dir, with a
-  private `CARGO_HOME` and target directory there, so no Cargo configuration
-  of the checkout's ancestors (a `~/.cargo/config.toml`) reaches the build; any
-  above the copy fails it. The copy is removed afterwards (`--keep-artifacts`
-  keeps a failed build's). It builds with `--locked --offline` in release, the
-  flags recorded in the provenance file and `SOURCE_DATE_EPOCH=0`. Two builds from different directories are
-  byte-identical. `--check` rebuilds and fails unless both tracked files are
-  byte-identical; `--verify` runs `cargo fmt --check`, `cargo clippy -D
-  warnings` for the host and the WebAssembly target, `cargo test`, then
-  `--check`. Fast `validate` runs `--verify` when the crate, the build script
-  or the tracked module change, so only those changes need Rust; CI's `static`
-  job runs it on every push and on pull requests that make such changes.
-- **The provenance file** records the schema version, the module's SHA-256 and
-  size, its ABI version, the target, the compiler and Cargo versions, the build
-  command, flags (`{crate}`, `{cargoHome}` and `{toolchain}` stand for local
-  paths) and environment, and the SHA-256 of each crate input with their
-  digest: SHA-256 over one `<path>\0<sha256>\n` line per file, in the order
-  `Cargo.toml`, `Cargo.lock`, `rust-toolchain.toml`, then `build.rs`,
-  `.cargo/config.toml` and `.cargo/config` when they exist, then every file
-  under `src/` sorted by path. `scripts/build-ledger-core.test.mjs`, which needs
-  no Rust, fails when the digest, the module's hash or its ABI no longer match,
-  so a crate edit without a rebuild fails on every lane, and when the crate
-  holds a file that is neither a digest input nor under `tests/` (or
-  `.gitignore`).
-- **The native acceptance digest** (`scripts/opencode-v2-native/artifacts.mjs`)
-  hashes the `.js`, `.json` and `.rs` files of this package, so it covers the
-  loader, the crate sources and `lib/native/ledger-core.json`, not the `.wasm`
-  itself nor the `.toml` and `.lock` files. That is enough: the provenance file
-  pins the module's SHA-256 and size and the hashes of those crate files, and
-  the loader refuses any module whose bytes differ, so the code that can run is
-  bound to the digest through the provenance file. Every crate edit changes the
-  digest, so existing native evidence goes stale as for any runtime change.
-- **The one path.** `mutationDiff(before, after, { budget })` keeps the early
-  exits ahead of the core (equal texts are one equal change; a text holding a
-  NUL byte or invalid UTF-8 is one deletion and one insertion; nothing is
-  copied), asks the core for the edit script as (kind, byte length) pairs and
-  rebuilds the `[{ kind, text }]` list by slicing its own two strings. The
-  result, and every run and byte the ledger persists from it, is the one the
-  JavaScript diff returned: the persisted bytes did not change at the cutover.
-  `applyMutationText` and the rest of the ledger reach the core only through
-  `mutationDiff`. The core repeats the early exits itself so that it is a total
-  function over bytes (`vectors.tsv` pins both); from `mutationDiff` they are
-  never reached. `mutationDiffPaths()` counts the calls the core (`rust`) and
-  the early exits (`early`) answered in this thread; tests use it to prove the
-  core answered, nothing in the product reads it.
-- **Budgets.** The only product caller, `applyMutationText`, passes the default
-  `MUTATION_DIFF_WORK_BUDGET` (4,000,000). The core takes a budget JavaScript
-  holds exactly as an integer (negative ones included, which act as 0); a
-  budget that is not a safe integer (`10.5`, `NaN`, `Infinity`, `2 ** 53`, a
-  string, `null`) is refused with `ledger_core_budget` before any early exit.
-  The JavaScript diff accepted such budgets; no caller passes one, so the
-  refusal is pinned by `lib/session-mutation-text.test.js` rather than
-  reproduced.
-- **The loader.** `ledgerCoreDiff(before, after, budget)` takes the two latin1
-  byte strings `mutationDiff` receives and a budget, and returns the edit
-  script as a `Uint32Array` of `[kind, bytes, ...]` pairs (kind 0 equal, 1
-  delete, 2 insert). `createLedgerCore({ moduleUrl, provenanceUrl })` builds a
-  separate loader (tests). The module is read once, lazily and synchronously,
-  and compiled only when its size and SHA-256 equal the provenance file's.
-  Paths resolve relative to the loader, which the packaged app keeps in the
-  unpacked `harness-runtime` folder. It works on the main thread and in worker
-  threads, under Node and under Bun; `lib/ledger-core.test.js` also loads a copy
-  laid out as `Resources/app.asar.unpacked/node_modules/@devryan/harness-runtime`
-  from a worker thread. WebAssembly memory never shrinks, so an instance whose
-  memory exceeds `LEDGER_CORE_RETAINED_MEMORY_BYTES` (8 MiB) after a call is
-  dropped and the next call instantiates the compiled module again. Measured:
-  a two-edit diff of a 32 KiB file leaves 1.4 MiB, 256 KiB 3.7 MiB, 1 MiB
-  11.2 MiB, 8 MiB 81 MiB. So edits up to a few hundred KiB reuse one instance
-  (about 1 µs per call for a tiny diff), and nothing a large call grew is kept.
-  A fresh instance costs about 50 µs under Node and 160 µs under Bun (measured
-  on a loaded machine, load average 20 to 30).
-- **Failures.** Nothing falls back. A call throws an `Error` whose `message`
-  and `code` are `ledger_core_<cause>` (`status` 500) when the module or
-  provenance file is missing or unreadable (`missing`, `provenance`), the hash
-  does not match (`hash`), compiling or instantiating fails (`compile`,
-  `instantiate`), the ABI version or exports differ (`abi`), the budget is not a
-  safe integer (`budget`), a text is not a byte string (`input`), an
-  allocation fails (`memory`), the call traps (`trap`; the instance is then
-  dropped and the next call gets a fresh one), the status is an error
-  (`status`), or the script does not cover both texts exactly (`result`).
-  `LEDGER_CORE_ERROR_CAUSES` lists them. A load-time cause holds for the
-  loader's life, so with the module missing every diff, and so every
-  publication that edits a text file, fails. The error reaches the ledger's
-  caller like any other ledger error. The packaged app must ship the module:
-  `scripts/packaged-app.config.mjs` requires `lib/native/ledger-core.wasm` and
-  `ledger-core.json` unpacked under `@devryan/harness-runtime`, and
-  `scripts/check-packaged-app.mjs` (after packaging) and
-  `scripts/predict-packaged-app.mjs` (before) fail without them. Rollback is a
-  `git revert` of the cutover before a release, and the previous DMG after.
+- **Checks.** `node scripts/build-ledger-core.mjs --verify` runs
+  `cargo fmt --check`, `cargo clippy -D warnings` (all targets, and the
+  `corpus` target) and `cargo test`. It needs the pinned toolchain and never
+  downloads one; a missing toolchain, component or target fails with the
+  `rustup toolchain install` command. Every cargo command runs on a copy of
+  the crate under the OS temp dir, with a private `CARGO_HOME` and target
+  directory there, so no Cargo configuration of the checkout's ancestors (a
+  `~/.cargo/config.toml`) reaches it; any above the copy fails it. The copy
+  is removed afterwards (`--keep-artifacts` keeps a failed run's). Fast
+  `validate` runs `--verify` when the crate or the script change, and CI's
+  `static` job on every push and on pull requests that make such changes.
+  `scripts/build-ledger-core.test.mjs` needs no Rust: it holds the crate to
+  no dependencies and the vectors to their generators. The crate is also an
+  input of `devryan-ledger`'s build identity
+  (`scripts/build-ledger-native.mjs`), so an edit rebuilds the binary.
+- **The diff.** `diff::mutation_diff` keeps the JavaScript diff's early exits
+  (equal texts are one equal change; a text holding a NUL byte or invalid
+  UTF-8 is one deletion and one insertion) and answers the edit script as
+  (kind, byte length) pairs; `vectors.tsv` pins both. The ledger's default
+  budget is `MUTATION_DIFF_WORK_BUDGET` (4,000,000).
 - **The frozen reference.** The JavaScript diff's answers were frozen at the
   reference commit `bfc6a6b1` (`LEDGER_DIFF_REFERENCE_COMMIT` in
   `scripts/perf/ledger-diff-reference.mjs`), the last commit that had it.
@@ -1090,33 +1024,27 @@ to (below).
   and sometimes a negative one; 12 edits of 4 to 64 KiB; 334 constructed pairs
   whose budgets run out inside the second recursive call; every pair over `ab`
   to length 4 and `abc` to length 3 under 16 budgets; the four 8 MiB limit
-  texts and the loader's three reuse sizes (named, built on demand by
+  texts and three reuse sizes (named, built on demand by
   `native/ledger-core/tests/mutation-diff-shapes.mjs`); and 199 real file pairs
   sampled in a fixed hash order from the history reachable from the reference
   commit (150 ASCII, 40 non-ASCII, one binary, 8 with an empty side).
-  `lib/session-mutation-text.reference.test.js` holds `mutationDiff` to every
-  answer, checks the file covers every shape, and asserts with the path
-  counters that the core answered and that no instance over the memory cap is
-  kept; it needs neither cargo nor the JavaScript diff. With the module
-  missing, every case but the coverage check fails.
   `native/ledger-core/tests/generate-mutation-diff-reference.mjs --check` and
   `generate-vectors.mjs --check` (by hand) regenerate both files from a
   checkout of the reference commit and fail unless they are byte-identical.
+  `scripts/build-ledger-core.mjs --verify` holds this tree's Rust core to the
+  file: Node unpacks it (`generate-mutation-diff-reference.mjs --replay
+  <file>`, no reference checkout) and `tests/diff_corpus.rs` (`test = false`,
+  so a plain `cargo test` leaves it out) compares every pair and budget.
 - **Checks against the reference commit, by hand.** Everything that still
   runs the JavaScript diff takes it from a detached `git worktree` of the
   reference commit under the OS temp dir, removed afterwards
   (`openLedgerDiffReference`; `--reference <checkout>` uses an existing
   checkout of that commit); a clone without the commit fails loudly. No copy of
   the JavaScript diff is kept in the tree.
-  - The random-pair differential compares this tree's `mutationDiff` with the
-    reference on R2's shapes for a time budget, plus the second-call windows,
-    the exhaustive search and the 8 MiB texts, and exits 1 on any difference
-    or unanswered call:
-    `node scripts/perf/mutation-diff-differential.mjs [--ms 60000] [--pairs 1000] [--seed 20261111] [--extended] [--out <report.json>]`
-    (`--extended` adds pairs of 4 to 64 KiB and R0's exhaustive lengths, `ab`
-    to 8 and `abc` to 5, about 6.3 million comparisons).
   - The history replay diffs every file each commit in a range changed (to
-    8 MiB) through both and exits 1 on any difference or unanswered call:
+    8 MiB) through the diff reference and the ledger reference's
+    (`LEDGER_REFERENCE_COMMIT`) WebAssembly `mutationDiff`, not this tree's
+    Rust core, and exits 1 on any difference or unanswered call:
     `ELECTRON_RUN_AS_NODE=1 node_modules/electron/dist/Electron.app/Contents/MacOS/Electron scripts/perf/mutation-diff-history-replay.mjs [--range "-n 2000 HEAD"]`
     (default `--all`).
   - `scripts/perf/mutation-ancestry-replay.mjs` (70 overlapping rewrites
@@ -1154,29 +1082,17 @@ to (below).
   +23.3%, two edits to 1 MiB +24.6% (A/A noise 0.4 to 5.3%), ten hunks to
   1 MiB +14.0% (that row at load 58).
 - **Never** load a native Rust module (`.node`, `dlopen`) into the process that
-  hosts the server: a fault there ends every session. Rust runs in this process
-  only as WebAssembly. Never ship the crate: the packaged app excludes `.rs`,
-  `Cargo.*`, `rust-toolchain.toml` and the crate folder, and
-  `scripts/packaged-app.config.mjs` fails a package that holds them. Never edit
-  the tracked module, its provenance file or the frozen reference files by
-  hand, and never regenerate `vectors.tsv` or the reference from `mutationDiff`,
-  which is the Rust itself.
+  hosts the server: a fault there ends every session; Rust runs in
+  `devryan-ledger`, a supervised child. Never ship the crate: the packaged app
+  excludes `.rs`, `Cargo.*`, `rust-toolchain.toml` and the crate folder, and
+  `scripts/packaged-app.config.mjs` fails a package that holds them. Never
+  edit the frozen reference files by hand, and never regenerate `vectors.tsv`
+  or the reference from the Rust itself.
 
 ### JavaScript semantics in the crate (`js`, `base64`)
 
-Foundations for the native ledger (research file 28, package L1a). No export
-of the WebAssembly module calls them, and nothing in the product uses them
-yet.
+Foundations for the native ledger (research file 28, package L1a).
 
-- **The shipped module.** Its behaviour is unchanged; its bytes are not.
-  Declaring `js` and `base64` changed how the optimiser compiled one internal
-  function, so the module grew from 42,719 to 42,729 bytes (same exports,
-  imports and data; one function 10 bytes longer and the code reordered).
-  Evidence: the loader's tests (`lib/ledger-core.test.js`) and the text
-  module's tests (`lib/session-mutation-text.test.js` and the differential
-  test that preceded the frozen reference) pass on the new module, and
-  R1's 1,580 diff vectors give the same scripts. Every module added to the
-  crate can move the bytes again.
 - **What they are.** `js` holds `JsStr` (a string as UTF-16 code units, so lone
   surrogates survive; `Ord` is JavaScript's `<`; `to_utf8` is
   `Buffer.from(string)`, lone surrogates to `EF BF BD`; `from_utf8_lossy` is
@@ -1710,7 +1626,7 @@ always does ("The native ledger behind the host" below); the binary is
 built in the verify's scratch or by `--package`, and `native/ledger` (the
 sources) is excluded from packaging (above).
 
-- **What it is.** One process speaking the protocol of
+- **What it is.** One process speaking the protocol of the reference's
   `lib/session-mutation-worker.js` over stdin and stdout (stderr is free
   text, written only when something is broken: a panic, a failed stdout, a
   queue past 64 MiB, an unknown message type; the end of stdin is written as
@@ -3046,8 +2962,9 @@ with the Git command's failure class), settled by `drain`:
   complexity, a cycle, a minimal document), maintained twice; every file,
   Git object, ref move, diagnostic and lock timing must equal the product's.
   `ledger-jobs-differential.mjs` covers `maintainLedger`'s prologue (aborted,
-  no directory, `null`). `ledger-planted.mjs` plants 16 maintenance bugs
-  (M01 to M16), each caught by its named case.
+  no directory, `null`). `ledger-planted.mjs` plants 17 maintenance bugs
+  (M01 to M17), each caught by its named case (M17, a document edited while
+  its ancestry is reduced, by `host-fault-tests.mjs`).
 
 ### The mutating core and warm
 
@@ -3540,7 +3457,7 @@ switch from `HARNESS_BEHAVIOUR_SWITCHES` changed every run fingerprint's
   are not asked, as no spy saw them.
 - **Tests.** `scripts/ledger-native/host-transport-differential.mjs` (in
   the native verify) runs `scripts/ledger-native/host-tests.mjs` whole
-  (a `ledger_native` record fails it), the ledger's 15 fault-injection
+  (a `ledger_native` record fails it), the ledger's 16 fault-injection
   tests (`scripts/ledger-native/host-fault-tests.mjs`, under `bun test` on
   the test-hooks build), and the process-only cases: the
   location read once, inline hosts starting nothing, every eligibility and

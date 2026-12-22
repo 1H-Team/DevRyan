@@ -119,11 +119,10 @@ test('each package ships only its own platform and arch natives', () => {
   ]);
 });
 
-test('the ledger core ships its WebAssembly module and provenance, and devryan-ledger its binary and provenance, never their sources', () => {
+test('devryan-ledger ships its binary and provenance, never its sources or the ledger core crate', () => {
   const root = 'node_modules/@devryan/harness-runtime';
-  const runtime = [`${root}/lib/ledger-core.js`, `${root}/lib/native/ledger-core.wasm`, `${root}/lib/native/ledger-core.json`,
-    // The product host's ledger process (plan package X2b), unpacked with the rest of harness-runtime.
-    `${root}/lib/native/devryan-ledger`, `${root}/lib/native/devryan-ledger.json`,
+  // The product host's ledger process (plan package X2b), unpacked with the rest of harness-runtime.
+  const runtime = [`${root}/lib/native/devryan-ledger`, `${root}/lib/native/devryan-ledger.json`,
     // bun-pty loads its own Cargo build output at run time.
     'node_modules/bun-pty/rust-pty/target/release/librust_pty_arm64.dylib'];
   const crate = ['Cargo.toml', 'Cargo.lock', 'rust-toolchain.toml', '.gitignore', 'src/lib.rs', 'src/diff.rs', 'tests/vectors.rs',
