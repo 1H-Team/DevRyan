@@ -10,7 +10,7 @@ import request from '../../test-supertest.js';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import * as nodePty from 'node-pty';
 
-import { createTerminalRuntime, killTerminalProcess } from './runtime.js';
+import { TERMINAL_CLIENT_MAX_UNREAD_BYTES, TERMINAL_WS_CLOSE_SLOW_CLIENT, createTerminalRuntime, killTerminalProcess } from './runtime.js';
 
 const mockPtyProcess = {
   pid: 12345,
@@ -91,6 +91,43 @@ async function callRoute(routes, method, route, req) {
   const res = createMockResponse();
   await handler(req, res);
   return res;
+}
+
+/** A listening runtime with one terminal; `connect` gives a socket and what arrived on it. */
+async function withTerminal(run, options = {}) {
+  const server = http.createServer(options.app);
+  const { runtime, routes } = createRuntime(server, { isExecutable: (candidate) => candidate === '/bin/sh', ...options });
+  await new Promise((resolve) => server.listen(0, '127.0.0.1', resolve));
+  const sockets = [];
+  const connect = async () => {
+    const socket = new WebSocket(`ws://127.0.0.1:${server.address().port}/api/terminal/ws`);
+    sockets.push(socket);
+    const frames = [];
+    socket.on('message', (bytes, binary) => frames.push(binary ? JSON.parse(bytes.subarray(1).toString()) : bytes.toString()));
+    await once(socket, 'open');
+    return {
+      socket, frames,
+      send: (payload) => socket.send(Buffer.concat([Buffer.from([1]), Buffer.from(JSON.stringify(payload))])),
+      control: (type) => vi.waitFor(() => {
+        const found = frames.find((frame) => frame.t === type);
+        expect(found).toBeTruthy();
+        return found;
+      }),
+      text: () => frames.filter((frame) => typeof frame === 'string').join(''),
+    };
+  };
+  const create = async (principal) => (await callRoute(routes, 'post', '/api/terminal/create', { principal, body: { cwd: process.cwd(), cols: 80, rows: 24 } })).body.sessionId;
+  try {
+    const sessionId = await create();
+    await run({
+      runtime, routes, server, connect, create, sessionId,
+      output: mockPtyProcess.onData.mock.calls.at(-1)[0], exit: mockPtyProcess.onExit.mock.calls.at(-1)[0],
+    });
+  } finally {
+    for (const socket of sockets) socket.terminate();
+    await runtime.shutdown();
+    await new Promise((resolve) => server.close(resolve));
+  }
 }
 
 describe('terminal runtime', () => {
@@ -218,6 +255,54 @@ describe('terminal runtime', () => {
       await runtime.shutdown();
       await new Promise((resolve) => server.close(resolve));
     }
+  });
+
+  it('drops a client that stops reading, with a reason, and leaves the others and the PTY alone', async () => {
+    await withTerminal(async ({ connect, output, sessionId }) => {
+      const reader = await connect();
+      const stalled = await connect();
+      for (const client of [reader, stalled]) { client.send({ t: 'b', s: sessionId, v: 2 }); await client.control('bok'); }
+      stalled.socket.pause();
+      const closed = once(stalled.socket, 'close');
+      const chunk = 'x'.repeat(64 * 1024);
+      const total = 4 * TERMINAL_CLIENT_MAX_UNREAD_BYTES;
+      const received = () => reader.frames.reduce((sum, frame) => sum + (typeof frame === 'string' ? frame.length : 0), 0);
+      for (let sent = 0; sent < total;) {
+        output(chunk);
+        sent += chunk.length;
+        if (sent % (1024 * 1024) === 0) await vi.waitFor(() => expect(received()).toBe(sent), { interval: 1 });
+      }
+      stalled.socket.resume();
+      const [code, reason] = await closed;
+      expect(code).toBe(TERMINAL_WS_CLOSE_SLOW_CLIENT);
+      expect(reason.toString()).toBe('too much unread output');
+      const queued = stalled.frames.reduce((sum, frame) => sum + (typeof frame === 'string' ? frame.length : 0), 0);
+      // The limit plus what the operating system holds for the connection.
+      expect(queued).toBeLessThan(2 * TERMINAL_CLIENT_MAX_UNREAD_BYTES);
+      expect(reader.socket.readyState).toBe(1);
+    });
+  });
+
+  it('never pauses the PTY for a stream client and drops the one that stops reading', async () => {
+    await withTerminal(async ({ routes, sessionId }) => {
+      const pause = vi.fn();
+      mockPtyProcess.pause = pause;
+      try {
+        const [handler] = routes.get.get('/api/terminal/:sessionId/stream');
+        const stream = () => ({ setHeader() {}, write: vi.fn(() => false), once: vi.fn(), end: vi.fn(), destroy: vi.fn(), writableLength: 0 });
+        const req = { params: { sessionId }, on() {} };
+        const slow = stream(), other = stream();
+        handler(req, slow); const toSlow = mockPtyProcess.onData.mock.calls.at(-1)[0];
+        handler(req, other); const toOther = mockPtyProcess.onData.mock.calls.at(-1)[0];
+        toSlow('a'); toOther('a');
+        slow.writableLength = TERMINAL_CLIENT_MAX_UNREAD_BYTES + 1;
+        toSlow('b'); toOther('b');
+        expect(slow.destroy).toHaveBeenCalledTimes(1);
+        expect(other.destroy).not.toHaveBeenCalled();
+        expect(other.write).toHaveBeenLastCalledWith(expect.stringContaining('"b"'));
+        expect(pause).not.toHaveBeenCalled();
+      } finally { delete mockPtyProcess.pause; }
+    });
   });
 
   it('cleans up an idle owned PTY through the same process cleanup path', async () => {

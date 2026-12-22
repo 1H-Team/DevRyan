@@ -19,6 +19,13 @@ import { createNativeEnvironmentIsolation } from './native-environment.js';
 import { loadProjectPublicEnvironment } from './project-environment.js';
 import { withoutLaunchSecrets } from '@devryan/shared-runtime/lib/launch-secret-names.js';
 
+// Output a client may leave unread before it is dropped. A healthy browser stays far below it even in a flood; what
+// it missed comes back with the replay when it connects again.
+export const TERMINAL_CLIENT_MAX_UNREAD_BYTES = 8 * 1024 * 1024;
+// Private close code. A client that never reads never sees it, so the connection is ended after the grace time.
+export const TERMINAL_WS_CLOSE_SLOW_CLIENT = 4008;
+const TERMINAL_WS_SLOW_CLIENT_GRACE_MS = 5000;
+
 export const killTerminalProcess = (ptyProcess, mode = 'term', {
   platform = process.platform, ownPid = process.pid,
   readProcessTable = () => execFileSync('/bin/ps', ['-axo', 'pid=,ppid=,pgid=,lstart='], { encoding: 'utf8', timeout: 1000, maxBuffer: 4 * 1024 * 1024, env: withoutLaunchSecrets(process.env) }),
@@ -380,6 +387,16 @@ export function createTerminalRuntime({
     }
   };
 
+  /** Never waits for a client: one that stopped reading is let go, so neither the PTY nor other clients notice it. */
+  const dropSlowTerminalClient = (connectionState) => {
+    const { socket } = connectionState;
+    connectionState.boundSessionId = null;
+    console.warn(`[terminal] Dropped a client with ${socket.bufferedAmount} unread bytes`);
+    socket.close(TERMINAL_WS_CLOSE_SLOW_CLIENT, 'too much unread output');
+    connectionState.dropTimer = setTimeout(() => socket.terminate(), TERMINAL_WS_SLOW_CLIENT_GRACE_MS);
+    connectionState.dropTimer.unref?.();
+  };
+
   let terminalInputWsServer = new WebSocketServer({
     noServer: true,
     maxPayload: TERMINAL_INPUT_WS_MAX_PAYLOAD_BYTES,
@@ -537,6 +554,7 @@ export function createTerminalRuntime({
 
     socket.on('close', () => {
       clearInterval(heartbeatInterval);
+      clearTimeout(connectionState.dropTimer);
       unregisterConnection();
       connectionState.boundSessionId = null;
       terminalWsConnections.delete(connectionState);
@@ -604,6 +622,11 @@ export function createTerminalRuntime({
         }
 
         if (!wsConnection.socket || wsConnection.socket.readyState !== 1) {
+          continue;
+        }
+
+        if (wsConnection.socket.bufferedAmount > TERMINAL_CLIENT_MAX_UNREAD_BYTES) {
+          dropSlowTerminalClient(wsConnection);
           continue;
         }
 
@@ -743,15 +766,14 @@ export function createTerminalRuntime({
     const dataHandler = (data) => {
       try {
         session.lastActivity = Date.now();
-        const ok = res.write(`data: ${JSON.stringify({ type: 'data', data })}\n\n`);
-        if (!ok && session.ptyProcess && typeof session.ptyProcess.pause === 'function') {
-          session.ptyProcess.pause();
-          res.once('drain', () => {
-            if (session.ptyProcess && typeof session.ptyProcess.resume === 'function') {
-              session.ptyProcess.resume();
-            }
-          });
+        // Not paused for: that would stop the program and every other client.
+        if (res.writableLength > TERMINAL_CLIENT_MAX_UNREAD_BYTES) {
+          console.warn(`[terminal] Dropped a client with ${res.writableLength} unread bytes`);
+          cleanup();
+          res.destroy();
+          return;
         }
+        res.write(`data: ${JSON.stringify({ type: 'data', data })}\n\n`);
       } catch (error) {
         console.error(`Error sending data to client ${clientId}:`, error);
         cleanup();
