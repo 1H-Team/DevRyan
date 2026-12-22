@@ -1,0 +1,66 @@
+name: SSH remotes
+
+# Started by hand only, by workflow_dispatch or a deliberate push of an ssh-run/<name>
+# branch: the edge's SSH remotes against a real OpenSSH client and server, on a
+# disposable runner and never on a developer's Mac. It makes a user, keys and a
+# password of its own, which end with the runner; it holds no secret, reaches no other
+# host and publishes nothing. The tests are packages/native/crates/edge/tests/ssh/openssh.rs;
+# the rest of tests/ssh.rs runs in the ordinary Rust lane, against a stand-in.
+on:
+  workflow_dispatch:
+  # GitHub dispatches a workflow only from the default branch, so until this file is on
+  # main a run is started by pushing an ssh-run/<name> branch at the commit to test.
+  push:
+    branches:
+      - 'ssh-run/**'
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ssh-remotes-${{ github.ref }}
+  cancel-in-progress: false
+
+jobs:
+  openssh:
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+      - name: Install the pinned Rust
+        run: |
+          install_rust() { rustup toolchain install 1.99.1 --profile minimal; }
+          install_rust || { sleep 20; install_rust; } || { sleep 60; install_rust; }
+          rustup default 1.99.1
+      - name: Make a user, its keys and two servers on 127.0.0.1
+        run: |
+          set -euo pipefail
+          sudo apt-get install -y --no-install-recommends openssh-server
+          given="$RUNNER_TEMP/ssh-test"
+          install -d -m 700 "$given" ~/.ssh
+          openssl rand -hex 16 > "$given/password"
+          openssl rand -hex 16 > "$given/passphrase"
+          ssh-keygen -q -t ed25519 -f "$given/key" -N "$(cat "$given/passphrase")"
+          sudo useradd --create-home --shell /bin/sh tester
+          echo "tester:$(cat "$given/password")" | sudo chpasswd
+          sudo install -d -m 700 -o tester -g tester /home/tester/.ssh
+          sudo install -m 600 -o tester -g tester "$given/key.pub" /home/tester/.ssh/authorized_keys
+          sudo mkdir -p /run/sshd
+          for port in 2222 2223; do
+            sudo ssh-keygen -q -t ed25519 -f "/etc/ssh/test-$port" -N ''
+            printf '%s\n' "Port $port" 'ListenAddress 127.0.0.1' "HostKey /etc/ssh/test-$port" "PidFile /run/sshd-$port.pid" \
+              'UsePAM yes' 'PasswordAuthentication yes' 'KbdInteractiveAuthentication yes' 'AllowUsers tester' | sudo tee "/etc/ssh/test-$port.conf" > /dev/null
+            sudo /usr/sbin/sshd -f "/etc/ssh/test-$port.conf"
+          done
+          # The test copies a line of known_hosts to the other port, so it must be readable.
+          printf 'HashKnownHosts no\n' > ~/.ssh/config
+          chmod 600 ~/.ssh/config
+          ssh -V
+      - name: The SSH remotes against OpenSSH
+        working-directory: packages/native
+        run: DEVRYAN_SSH_TEST="$RUNNER_TEMP/ssh-test" cargo test --locked -p devryan-edge --test ssh -- openssh

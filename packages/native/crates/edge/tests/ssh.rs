@@ -3,6 +3,8 @@
 //! (harness = false) so that the same executable is also that `ssh`, the
 //! messenger it asks through, the watchdog, and an edge that can be killed.
 
+#[path = "ssh/openssh.rs"]
+mod openssh;
 #[path = "ssh/remotes.rs"]
 mod remotes;
 #[path = "common/standin.rs"]
@@ -435,10 +437,18 @@ fn main() {
         remotes::a_remote_that_is_closed_while_it_opens_leaves_nothing,
         remotes::what_the_server_sends_is_checked_again,
         remotes::hosts_and_logs_are_given_when_asked,
+        openssh::openssh_logs_in_with_a_password_and_opens_the_tunnel,
+        openssh::openssh_asks_for_the_passphrase_of_a_key,
+        openssh::openssh_refuses_a_changed_host_key_without_a_question,
+        openssh::openssh_runs_the_script_and_says_what_is_missing,
     ];
     let mut failed = 0;
     for (name, test) in tests {
         if filter.is_some_and(|filter| !name.contains(filter.as_str())) {
+            continue;
+        }
+        if name.starts_with("openssh::") && std::env::var_os(openssh::PREPARED).is_none() {
+            println!("test {name} ... not run: no prepared machine ({})", openssh::PREPARED);
             continue;
         }
         let outcome = std::panic::catch_unwind(test);

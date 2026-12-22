@@ -113,6 +113,16 @@ fn child_server(args: &[String]) -> ! {
                 link = server_handshake(stream, &key).expect("the relay again");
                 continue;
             }
+            // The SSH remotes: this server passes the app's wish on to the edge, and the answer back.
+            if message["method"] == "sshRemotes.connect" {
+                let id = message["id"].as_u64().expect("an id") + 1000;
+                link.send(json!({ "id": id, "method": message["params"]["row"], "params": message["params"]["params"] }));
+            }
+            if let Some(id) = message["id"].as_u64().filter(|id| *id > 1000 && message["method"].is_null()) {
+                let mut answer = message.clone();
+                answer["id"] = json!(id - 1000);
+                link.send(answer);
+            }
             // The shell answered the release: the scripted shutdown is over.
             if message["id"] == 1 && message["method"].is_null() {
                 std::process::exit(if message["result"] == true { 0 } else { 9 });
@@ -190,7 +200,7 @@ impl Home {
 
 impl Drop for Home {
     fn drop(&mut self) {
-        for name in ["s.sock", "c.sock", "e.sock", "k.sock"] {
+        for name in ["s.sock", "c.sock", "e.sock", "k.sock", "a.sock"] {
             let _ = std::fs::remove_file(self.dir.join(name));
         }
         let _ = std::fs::remove_dir(&self.dir);
@@ -826,6 +836,10 @@ fn serves(ready: &Value, desk: &mut Desk) -> Result<(), String> {
     if risk["tunnel"]["active"] != false {
         return Err(format!("unexpected quit risk: {risk}"));
     }
+    // The app, the server's settings and the edge: nothing is saved and nothing is open.
+    if desk.call("sshRemotes.list")? != json!({ "remotes": [], "statuses": [], "passwordsSaved": false }) {
+        return Err("unexpected SSH remotes".into());
+    }
     if desk.call("openCode.isReady")? != false {
         return Err("the deferred OpenCode start ran".into());
     }
@@ -847,6 +861,52 @@ fn serves(ready: &Value, desk: &mut Desk) -> Result<(), String> {
         return Err("the app heard no start status".into());
     }
     wait_until("the diagnostics", WAIT, || desk.saw("diagnostics"))
+}
+
+// ---- SSH remotes (the rest is tests/ssh.rs) ------------------------------
+
+fn a_question_of_sshs_reaches_the_app_and_only_ssh_gets_the_answer() -> Result<(), String> {
+    const ANSWER: &str = "made-up-answer";
+    let home = UserHome::new();
+    let bin = home.0.join("bin");
+    let mut app = App::launch(&scripted(&[]))?;
+    let ready = app.ready()?;
+    std::fs::create_dir(&bin).map_err(text)?;
+    let script = format!("#!/bin/sh\n[ \"$(\"$SSH_ASKPASS\" \"me@box's password: \")\" = {ANSWER} ] && echo it-was-right >&2\nexit 255\n");
+    std::fs::write(bin.join("ssh"), script).map_err(text)?;
+    std::fs::set_permissions(bin.join("ssh"), std::os::unix::fs::PermissionsExt::from_mode(0o755)).map_err(text)?;
+    let mut peer = app.peer.take().unwrap();
+    let call = |peer: &mut Peer, id: u64, row: &str, params: Value| {
+        peer.send(json!({ "id": id, "method": "sshRemotes.connect", "params": { "row": row, "params": params } }));
+        peer.recv()
+    };
+    let wish = json!({ "id": "one", "name": "Box", "command": "me@box", "mode": "external", "remotePort": 1, "environment": { "PATH": bin } });
+    let question = call(&mut peer, 1, "ssh.open", wish);
+    // The server cannot ask the app such a question itself.
+    let forged = call(&mut peer, 2, "ssh.ask", json!({ "kind": "password" }));
+    let expected = json!({ "id": "one", "name": "Box", "kind": "password", "text": "me@box's password:", "again": false });
+    if question["method"] != "ssh.ask" || question["params"] != expected || forged["error"]["code"] != "shell_unknown_method" {
+        return Err(format!("unexpected question {question}, or answer {forged}"));
+    }
+    peer.send(json!({ "id": question["id"], "result": { "answer": ANSWER } }));
+    let failed = peer.recv();
+    let logs = call(&mut peer, 3, "ssh.logs", json!({ "id": "one" }));
+    if failed["id"] != 1 || failed["error"]["code"] != "ssh_failed" || !logs["result"].to_string().contains("it-was-right") {
+        return Err(format!("unexpected end {failed}, or log {logs}"));
+    }
+    // The edge's rows are not the app's.
+    peer.send(json!({ "id": 4, "method": "ssh.open", "params": {} }));
+    let refused = peer.recv();
+    if refused["error"]["code"] != "shell_unknown_method" {
+        return Err(format!("the app called the edge's row: {refused}"));
+    }
+    let pids = [ready["child_pid"].as_i64().unwrap(), ready["watchdog_pid"].as_i64().unwrap()];
+    signal("-TERM", i64::from(app.edge.id()));
+    app.edge.wait().map_err(text)?;
+    if logs.to_string().contains(ANSWER) || app.stderr().contains(ANSWER) {
+        return Err("the answer was logged".into());
+    }
+    gone(&app, &pids)
 }
 
 fn main() {
@@ -906,6 +966,10 @@ fn main() {
         (
             "a_link_that_stays_lost_ends_the_server_and_the_edge",
             a_link_that_stays_lost_ends_the_server_and_the_edge,
+        ),
+        (
+            "a_question_of_sshs_reaches_the_app_and_only_ssh_gets_the_answer",
+            a_question_of_sshs_reaches_the_app_and_only_ssh_gets_the_answer,
         ),
         (
             "the_real_server_starts_answers_restarts_and_quits_without_electron",

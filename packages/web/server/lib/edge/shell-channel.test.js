@@ -117,7 +117,8 @@ describe('the shell channel', () => {
     expect(rowsOf('stream', 'edge')).toEqual(['browserLease.observe']);
     expect(rowsOf('notify', 'edge')).toEqual(['desktop.notification', 'openCode.startupStatus']);
     expect(rowsOf('push', 'edge')).toEqual(['diagnostics']);
-    expect(rowsOf('call', 'shell')).toHaveLength(8);
+    expect(rowsOf('call', 'shell')).toHaveLength(14);
+    expect(rowsOf('call', 'server')).toEqual(['check', 'hosts', 'open', 'close', 'status', 'logs'].map((name) => `ssh.${name}`));
     expect(rowsOf('notify', 'shell')).toEqual(['browserLease.closed']);
     expect(rowsOf('push', 'shell')).toEqual(['window.focused']);
   });

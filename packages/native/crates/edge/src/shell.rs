@@ -78,8 +78,13 @@ pub const PUSH_INTERVAL: Duration = Duration::from_secs(1);
 /// Which end of the channel starts a row's message.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Origin {
+    /// The server, through the edge, until the row's owner is in the edge.
     Edge,
+    /// The edge itself and never the server.
+    EdgeAlone,
     Shell,
+    /// The server, answered by the edge itself: neither goes to the shell nor may come from it.
+    Server,
 }
 
 /// What a row's message is.
@@ -147,6 +152,20 @@ pub const ROWS: &[Row] = &[
         Origin::Edge,
         "handle.getSessionChangeReadDiagnostics, handle.getHostStallDiagnostics",
     ),
+    // SSH remotes (ssh/mod.rs): the app asks the server, the server the edge, and the edge the app for an answer.
+    entry("sshRemotes.list", Kind::Call, Origin::Shell, "Electron's own SSH manager"),
+    entry("sshRemotes.save", Kind::Call, Origin::Shell, "Electron's own SSH manager"),
+    entry("sshRemotes.import", Kind::Call, Origin::Shell, "Electron's own SSH manager"),
+    entry("sshRemotes.connect", Kind::Call, Origin::Shell, "Electron's own SSH manager"),
+    entry("sshRemotes.disconnect", Kind::Call, Origin::Shell, "Electron's own SSH manager"),
+    entry("sshRemotes.logs", Kind::Call, Origin::Shell, "Electron's own SSH manager"),
+    entry("ssh.check", Kind::Call, Origin::Server, "none"),
+    entry("ssh.hosts", Kind::Call, Origin::Server, "none"),
+    entry("ssh.open", Kind::Call, Origin::Server, "none"),
+    entry("ssh.close", Kind::Call, Origin::Server, "none"),
+    entry("ssh.status", Kind::Call, Origin::Server, "none"),
+    entry("ssh.logs", Kind::Call, Origin::Server, "none"),
+    entry("ssh.ask", Kind::Call, Origin::EdgeAlone, "Electron's askpass dialogs"),
 ];
 
 /// The row named `name`.
@@ -483,7 +502,7 @@ impl Channel {
 
     fn check_outgoing(name: &str, kind: Kind) -> Result<(), ShellError> {
         match row(name) {
-            Some(row) if row.from == Origin::Edge && row.kind == kind => Ok(()),
+            Some(row) if matches!(row.from, Origin::Edge | Origin::EdgeAlone) && row.kind == kind => Ok(()),
             _ => Err(ShellError::new(
                 "shell_unknown_method",
                 format!("{name} is not an edge-to-shell {kind:?} row (design 35 §1.5)"),
@@ -910,7 +929,7 @@ mod tests {
     #[test]
     fn the_table_has_every_row_once() {
         assert_eq!(row_names().len(), ROWS.len());
-        assert_eq!(ROWS.len(), 23);
+        assert_eq!(ROWS.len(), 36);
     }
 
     const KEY: [u8; 32] = [0x42; 32];

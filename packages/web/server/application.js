@@ -27,6 +27,7 @@ import crypto from 'crypto';
 import yaml from 'yaml';
 import { createUiAuth } from './lib/ui-auth/ui-auth.js';
 import { createMultiUserRuntime, getRequestPrincipal } from './lib/multi-user/index.js';
+import { ownsHost } from './lib/multi-user/host-owner.js';
 import { canUseBrowser, canReadSettingsPage } from './lib/multi-user/policy.js';
 import { createTunnelAccessControl as createTunnelAuth, registerTunnelAccessBoundary, hasTunnelBoundaryAuthorization } from './lib/tunnels/access-control.js';
 import { registerLocalOwnerBootstrap } from './lib/multi-user/local-owner-bootstrap.js';
@@ -2933,6 +2934,13 @@ async function constructWebHost(options = {}) {
 
     return {
       runtimeBundle: runtimeBundleLifecycle,
+      // What the app's SSH remotes need of this server (lib/ssh-remotes).
+      sshRemotes: {
+        ownsHost: (cookie) => ownsHost(multiUserRuntime, cookie),
+        version: DEVRYAN_VERSION,
+        readSettings: readSettingsFromDisk,
+        updateSettings: settingsRuntime.updateSettings,
+      },
       issueLocalOwnerSession: async () => {
         if (multiUserRuntime.connection.enabled) return null;
         await multiUserRuntime.connection.bootstrapLocalOwner();

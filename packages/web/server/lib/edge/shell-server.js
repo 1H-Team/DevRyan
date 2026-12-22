@@ -4,6 +4,7 @@
 // The application is started with the same options and sees no difference. A
 // link that is lost is made again; only the calls that were open on it fail.
 import { createAgentBrowserSetup } from '../agent-browser/setup.js';
+import { createSshRemotes } from '../ssh-remotes/remotes.js';
 import { hostDataRoot } from './previous-server.js';
 import { keepShellLink } from './shell-link.js';
 
@@ -68,9 +69,13 @@ export function createShellCallbacks(getLink, { browserCdpDiscoveryToken }, { po
   };
 }
 
-/** The app's calls, answered by the handle; one that comes during the start waits for it. */
-export function createShellHandlers(started, { onStopped }) {
+/** The app's calls, answered by the handle; one that comes during the start waits for it. `callEdge` calls the edge's own rows. */
+export function createShellHandlers(started, { onStopped, callEdge }) {
   const discard = async (work) => { await work; return null; };
+  const sshRemotes = started.then((handle) => createSshRemotes({ ...handle.sshRemotes, edge: callEdge }));
+  sshRemotes.catch(() => {});
+  const sshHandlers = Object.fromEntries(['list', 'save', 'import', 'connect', 'disconnect', 'logs'].map((name) => `sshRemotes.${name}`)
+    .map((name) => [name, async (params) => (await sshRemotes)[name](params)]));
   // One stop at a time: the application answers a second one at once, before the first has finished.
   let stopping = null;
   const stop = () => {
@@ -79,6 +84,7 @@ export function createShellHandlers(started, { onStopped }) {
     return stopping;
   };
   return {
+    ...sshHandlers,
     'runtimeBundle.inspect': async (params) => (await started).runtimeBundle.inspect(params ?? undefined),
     'runtimeBundle.resume': async (params) => (await started).runtimeBundle.resume(params ?? undefined),
     issueLocalOwnerSession: async () => (await started).issueLocalOwnerSession(),
@@ -114,6 +120,7 @@ export async function startUnderShell(start, options, shell, { connect = keepShe
     log,
     notifications: { 'browserLease.closed': callbacks.leaseClosed },
     handlers: createShellHandlers(started, {
+      callEdge: (method, params) => link.call(method, params),
       onStopped: () => {
         clearInterval(diagnostics);
         // After the answer, which is written once this handler has returned.

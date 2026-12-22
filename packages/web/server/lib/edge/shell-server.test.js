@@ -204,6 +204,18 @@ describe('a server whose app does not host it', () => {
     expect((await call(app, 8, 'checkpoint')).error.code).toBe('shell_unknown_method');
   });
 
+  it('answers for the SSH remotes with what the application gives it and what the edge answers', async () => {
+    const remote = { id: 'one', sshCommand: 'ssh box' };
+    const sshRemotes = { ownsHost: async (session) => session === 'cookie', version: '1.2.3', readSettings: async () => ({ desktopSshInstances: [remote] }) };
+    const { app, seen } = await startFake({ 'ssh.status': ok([{ id: 'one', phase: 'ready' }]) }, { sshRemotes });
+    expect((await call(app, 1, 'sshRemotes.list', { session: 'other' })).error.code).toBe('ssh_owner_only');
+    expect(seen).toEqual([]);
+    expect(await call(app, 2, 'sshRemotes.list', { session: 'cookie' }))
+      .toMatchObject({ id: 2, result: { remotes: [{ id: 'one' }], statuses: [{ id: 'one', phase: 'ready' }] } });
+    // The edge's rows are the server's to call, not the app's.
+    expect((await call(app, 3, 'ssh.open', {})).error.code).toBe('shell_unknown_method');
+  });
+
   it('a refused stop can be asked again; a granted one is answered before the process exits', async () => {
     let refuse = true;
     let release;

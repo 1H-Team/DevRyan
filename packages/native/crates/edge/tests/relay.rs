@@ -361,3 +361,44 @@ fn a_server_that_does_not_read_holds_up_neither_the_shell_nor_its_end() {
     rig.shell.writer.shutdown(std::net::Shutdown::Both).unwrap();
     assert!(rig.channel.wait_ended(WAIT), "the shell's end was not seen");
 }
+
+#[test]
+fn the_edges_own_rows_end_at_the_edge() {
+    let mut rig = rig(Owners::default());
+    let mut server = rig.server();
+    server.send(json!({ "id": 1, "method": "ssh.status", "params": null }));
+    assert_eq!(server.recv()["error"]["code"], "shell_no_handler");
+    let (hold, held) = std::sync::mpsc::channel::<()>();
+    let held = std::sync::Mutex::new(held);
+    rig.relay.answer_own(Box::new(move |name, params| {
+        if params == "slow" {
+            let _ = held.lock().unwrap().recv_timeout(WAIT);
+        }
+        match params.as_str() {
+            Some("fail") => Err(shell::ShellError::new("ssh_failed", "no")),
+            _ => Ok(json!([name, params])),
+        }
+    }));
+    // A slow one holds up nobody, and its answer is not taken for another's after a new link.
+    server.send(json!({ "id": 2, "method": "ssh.open", "params": "slow" }));
+    server.send(json!({ "id": 3, "method": "ssh.status", "params": "a" }));
+    assert_eq!(server.recv(), json!({ "id": 3, "result": ["ssh.status", "a"] }));
+    server.send(json!({ "id": 4, "method": "ssh.check", "params": "fail" }));
+    assert_eq!(server.recv(), json!({ "id": 4, "error": { "code": "ssh_failed", "message": "no" } }));
+    server.close();
+    let mut server = rig.server();
+    hold.send(()).unwrap();
+    assert_eq!(server.try_recv(QUIET), None);
+    // Not the server's: the edge's own question, and a stream of a call.
+    for message in [
+        json!({ "id": 5, "method": "ssh.ask", "params": null }),
+        json!({ "id": 5, "method": "ssh.open", "stream": true, "window": 8 }),
+    ] {
+        server.send(message);
+        assert_eq!(server.recv()["error"]["code"], "shell_unknown_method");
+    }
+    // Nothing of it reached the shell, and the shell cannot call them.
+    assert_eq!(rig.shell.try_recv(QUIET), None);
+    rig.shell.send(json!({ "id": 1, "method": "ssh.open", "params": null }));
+    assert_eq!(rig.shell.recv()["error"]["code"], "shell_unknown_method");
+}

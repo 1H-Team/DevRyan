@@ -24,7 +24,9 @@ export const SHELL_HANDSHAKE_TIMEOUT_MS = 5_000;
 const row = (kind, from, today) => Object.freeze({ kind, from, today });
 /**
  * Every row of design 35 §1.5 on the channel: `from` is the end that starts
- * the message. `getPort` is the edge's ready line and the browser CDP
+ * the message. The rows from `server` go no further than the edge, which
+ * answers them itself; the edge's own question to the app, `ssh.ask`, is in
+ * its table only (shell.rs), because no JavaScript asks or answers it. `getPort` is the edge's ready line and the browser CDP
  * discovery token is handed once on the edge's key pipe; neither is a
  * message. No caller has a deadline today, so none is sent yet.
  */
@@ -52,6 +54,18 @@ export const SHELL_ROWS = Object.freeze({
   'openCode.isReady': row('call', 'shell', 'handle.isReady'),
   'server.stop': row('call', 'shell', 'handle.stop'),
   diagnostics: row('push', 'edge', 'handle.getSessionChangeReadDiagnostics, handle.getHostStallDiagnostics'),
+  'sshRemotes.list': row('call', 'shell', "Electron's own SSH manager"),
+  'sshRemotes.save': row('call', 'shell', "Electron's own SSH manager"),
+  'sshRemotes.import': row('call', 'shell', "Electron's own SSH manager"),
+  'sshRemotes.connect': row('call', 'shell', "Electron's own SSH manager"),
+  'sshRemotes.disconnect': row('call', 'shell', "Electron's own SSH manager"),
+  'sshRemotes.logs': row('call', 'shell', "Electron's own SSH manager"),
+  'ssh.check': row('call', 'server', 'none'),
+  'ssh.hosts': row('call', 'server', 'none'),
+  'ssh.open': row('call', 'server', 'none'),
+  'ssh.close': row('call', 'server', 'none'),
+  'ssh.status': row('call', 'server', 'none'),
+  'ssh.logs': row('call', 'server', 'none'),
 });
 
 const fail = (code, message = code) => Object.assign(new Error(message), { code });

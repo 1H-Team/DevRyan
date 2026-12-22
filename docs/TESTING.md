@@ -56,6 +56,8 @@ A docs-only change runs only `docs:validate`. Both validate modes fail if the ru
 
 Measured and deliberately not adopted (2026-10): caching `tsbuildinfo` or the Vitest module cache in CI (TypeScript 7 type-checks every package in about 26 s run one after another, measured 2026-11, and transforms are 1–2% of Vitest time), parallel `node --test` for the script suite (no speedup; deadline-sensitive tests fail under contention), and moving hazard-free web tests to `bun test` (they rely on Vitest APIs such as `vi.waitFor`, and parallel Vitest already runs them in under a minute).
 
+`.github/workflows/ssh-remotes.yml` is started by hand only (`workflow_dispatch`, or an `ssh-run/<name>` branch): the edge's SSH remotes against a real `ssh` and `sshd` on a disposable runner. Everywhere else `crates/edge/tests/ssh.rs` uses a stand-in and lists its `openssh` tests as not run.
+
 ## Startup contract
 
 `scripts/test-startup-contract.mjs` runs the startup and user-data tests: runtime bundle startup, selection and upgrade, ledger and session integrity, Retry, cancellation, delayed bootstrap, event subscription, and Electron startup and ownership. It uses disposable fixtures only: no installed-app data, live accounts or OS service registration. `STARTUP_CONTRACT_GROUPS` names each group's owner suite (`electron`, `scripts`, `shared`, `harness`, `ui`, `web`); `--covered-by=<suite,...>` skips groups already covered elsewhere in the same run.
