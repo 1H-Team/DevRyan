@@ -1,5 +1,6 @@
 import { classifyManagedTaskFailure } from '@devryan/orchestration-runtime';
 import crypto from 'node:crypto';
+import { createNativeShellContinuationVerifier } from '../opencode/runtime-host/native-shell-continuation.js';
 import { createPrimaryRecoveryHost, createPrimaryRecoveryManagedAdapter } from '@devryan/harness-runtime';
 
 const ownerHash = (req) => {
@@ -11,8 +12,15 @@ const ownerHash = (req) => {
   } catch { return null; }
 };
 
-export function createWebPrimaryRecoveryRuntime(options) {
+/** `getSessionExecutionHost` is read when it is needed: the execution host is built after this runtime. */
+export function createWebPrimaryRecoveryRuntime({ getSessionExecutionHost, ...options }) {
+  if (typeof getSessionExecutionHost !== 'function') throw new TypeError('The session execution host is required');
   const host = createPrimaryRecoveryHost({ ...options,
+    executionOutcomes: (input) => getSessionExecutionHost().runtime.executionOutcomes(input),
+    // Without this proof the notice of a background command that ended is never answered.
+    verifyOwnedNativeContinuation: createNativeShellContinuationVerifier({
+      runtime: { nativeAdmissionState: (input) => getSessionExecutionHost().runtime.nativeAdmissionState(input) },
+      getShellJobReceipt: (input) => getSessionExecutionHost().nativeShellJobReceipt(input) }),
     classifyFailure: (error) => classifyManagedTaskFailure(`${error?.name ?? ''}: ${error?.data?.message ?? error?.message ?? ''}`),
     ...createPrimaryRecoveryManagedAdapter((request) => options.getManagedRuntime().handleRpc(request)),
     authorize: (record) => options.getMultiUserRuntime()?.canSessionTokenHashAccess(record.owner, record.sessionID) ?? false,

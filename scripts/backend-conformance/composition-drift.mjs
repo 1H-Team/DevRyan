@@ -227,7 +227,7 @@ const OPT_IN_DEFINITIONS = Object.freeze({
   beginSessionCreationTrace: def(['d034f165c78cfdc2'], [], 'imported from the module the host imports', "import { beginSessionCreationTrace, isSessionCreateRequest } from './lib/opencode/session-creation.js';"),
   harnessRuntime: def(['7aa19dea62cc194f'], ['createWebHarnessRuntime'], 'the host creates it the same way on the harness data root, with no known secrets (the guard\'s environment carries none the record could leak)', 'const harnessRuntime = createWebHarnessRuntime({ dataDirectory: DEVRYAN_DATA_DIR, runtime:'),
   createWebHarnessRuntime: def(['8bdd5d1ef0a7709c'], [], 'imported from the module the host imports', "import { createWebHarnessRuntime, createManagedOperatorStopPreparation } from './lib/harne"),
-  primaryRecoveryRuntime: def(['ab28e991ebe7b73c'], ['createWebPrimaryRecoveryRuntime'], 'the host creates it on the harness data root; what it reaches beyond the request is absent (on the group\'s paths its middleware answers nothing itself and runs the next layer)', 'const primaryRecoveryRuntime = createWebPrimaryRecoveryRuntime({ openCodeClient, ...(nativ'),
+  primaryRecoveryRuntime: def(['9e5aebcccd0284d1'], ['createWebPrimaryRecoveryRuntime'], 'the host creates it on the harness data root; what it reaches beyond the request is absent (on the group\'s paths its middleware answers nothing itself and runs the next layer)', 'const primaryRecoveryRuntime = createWebPrimaryRecoveryRuntime({ openCodeClient, ...(nativ'),
   createWebPrimaryRecoveryRuntime: def(['013d9751f543cb97'], [], 'imported from the module the host imports', "import { createWebPrimaryRecoveryRuntime } from './lib/harness/provider-recovery.js';"),
 });
 
