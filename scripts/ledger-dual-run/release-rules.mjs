@@ -13,6 +13,8 @@
 // that second reference agrees with is the same paths in another order and
 // what is derived from the order (fingerprints, revisions, proofs). The two
 // references must differ on the row themselves, or the order explains nothing.
+// It never judges a scenario whose calls race (`row.concurrent`): there two
+// references differ by which call came first, and the row is replayed instead.
 //
 // Every rule has `plants`: wrong results that must not pass under it. The
 // first row a rule covers is judged again with each plant applied to the
@@ -147,7 +149,7 @@ export function createRuleJudge(rules, { log = () => {} } = {}) {
   };
   const verdict = async (row, compare, plant) => {
     const first = exact(await compare({ ordered: false, plant }), row);
-    if (!first.rest.length || !rules.some(({ id }) => id === ORDER_RULE)) return first;
+    if (!first.rest.length || row.concurrent || !rules.some(({ id }) => id === ORDER_RULE)) return first;
     const differences = await compare({ ordered: true, plant });
     if (!differences || !(await compare.referencesDiffer())) return first;
     const again = exact(differences, row);

@@ -136,13 +136,13 @@ export function storeOrder(censusFile) {
  * intended differences are judged by rule (release-rules.mjs); `ordered()`
  * runs the reference again with the code-unit release after the cut.
  */
-async function judge(context, recording, reference, candidate, { crashed = false, row, ordered } = {}) {
+async function judge(context, recording, reference, candidate, { crashed = false, concurrent = false, row, ordered } = {}) {
   const refused = Object.keys(candidate.calls).filter((seq) => refusedAsUnported(candidate.calls[seq]));
   const keep = (calls) => Object.fromEntries(Object.entries(calls).filter(([seq]) => !refused.includes(seq)));
   // The segment suite compares calls, not the method lists (the scenarios suite does).
   const plain = { ...reference, calls: keep(reference.calls), methods: undefined }, second = { ...candidate, calls: keep(candidate.calls), methods: undefined };
   if (row && context.judge.active) {
-    const judged = await context.judge.judge({ name: row, observers: decodeValue(recording.options).observers, crashed },
+    const judged = await context.judge.judge({ name: row, observers: decodeValue(recording.options).observers, crashed, concurrent },
       context.ruleComparison({ recording, crashed, plain, candidate: second, ordered: async () => { const run = await ordered(); return { ...run, calls: keep(run.calls) }; } }));
     return { refused, ...judged };
   }
@@ -180,7 +180,7 @@ export async function runChangeSegments(context, { scenarios, cuts: wanted, cras
         attempts += 1;
         reference = await segmentRun(context, scenario, recording, cut, { label: `${id}@${cut}-reference`, arm: { name: 'js-process', libDir: context.libDir } });
         const candidate = await segmentRun(context, scenario, recording, cut, { label: `${id}@${cut}-${arm.name}`, arm });
-        ({ refused, rules, differences } = await judge(context, recording, reference, candidate, { row: `${id}@${cut}`,
+        ({ refused, rules, differences } = await judge(context, recording, reference, candidate, { row: `${id}@${cut}`, concurrent: scenario.concurrent === true,
           ordered: () => segmentRun(context, scenario, recording, cut, { label: `${id}@${cut}-ordered`, arm: { name: 'ordered', libDir: context.orderedLib() } }) }));
         orderMatched = !differences.some((difference) => difference.check === 'ref-moves')
           && (!scenario.concurrent || JSON.stringify(storeOrder(reference.logs.census)) === JSON.stringify(storeOrder(candidate.logs.census)));

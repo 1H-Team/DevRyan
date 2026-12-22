@@ -333,7 +333,7 @@ export async function runChangesMode({ workspace, scenarios: names, suites = ['s
           if (!scenario.concurrent || orderMatched || attempts >= CONCURRENT_ATTEMPTS) break;
         }
         const name = `${scenario.id} ${scenario.name}`;
-        const judged = await judge.judge({ name, observers: decodeValue(recorded.recording.options).observers, crashed: false },
+        const judged = await judge.judge({ name, observers: decodeValue(recorded.recording.options).observers, crashed: false, concurrent: scenario.concurrent === true },
           ruleComparison({ recording: recorded.recording, plain: { calls: recordingOutcomes(recorded.recording), dir: recorded.dir, logs: recorded.logs, pids: recorded.pids, methods: recorded.recording.methods },
             candidate: { calls: replayed.run.calls, dir: replayed.dir, logs: replayed.logs, pids: replayed.pids, methods: replayed.run.methods },
             ordered: async () => { const { run, dir, logs, pids } = await replayOn(workspace, scenario, await fixtureOf(scenario), recorded.recording, { label: `${scenario.id}-ordered`, libDir: orderedLib(), sleeper: sleeper?.pid }); return { calls: run.calls, dir, logs, pids }; } }));

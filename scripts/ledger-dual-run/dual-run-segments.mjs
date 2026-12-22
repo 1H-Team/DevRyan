@@ -1508,7 +1508,7 @@ export async function segmentReplay({ workspace, recording, fixture, cut, implem
     return (ordered ??= await run(`${before ? 'back-' : ''}ordered`, { endpoint: { kind: 'worker' }, ...(before ? {} : { libDir: lib }) }, before ? { prefixLib: lib } : {}));
   };
   compare.referencesDiffer = async () => (await compareWith(reference, await orderedReference())).differences.length > 0;
-  const { rules, differences } = await ledgerRules.judge({ name: label }, compare);
+  const { rules, differences } = await ledgerRules.judge({ name: label, concurrent }, compare);
   // A refused call leaves out what the reference did (its result, its effects on disk): the row is not judged
   // as a whole, its differences still listed, and it never passes.
   // A candidate that draws its identifiers at random (the product build) cannot match the reference where the calls after
