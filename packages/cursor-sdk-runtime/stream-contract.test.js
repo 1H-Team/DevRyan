@@ -1,7 +1,10 @@
 import { describe, expect, test } from 'bun:test';
-import { copyFile, mkdir, mkdtemp, readdir, realpath, rm, writeFile } from 'node:fs/promises';
+import { spawn } from 'node:child_process';
+import { once } from 'node:events';
+import { copyFile, mkdir, mkdtemp, readdir, readFile, realpath, rm, writeFile } from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
+import { createInterface } from 'node:readline';
 import { pathToFileURL } from 'node:url';
 import { createCursorSdkRuntime } from './index.js';
 import { pinnedAccumulatorSource } from './fixtures/pinned-accumulator.js';
@@ -13,6 +16,8 @@ const exact = fragments.join('');
 const thought = ' \tReasoning.\n\n-*`é👩‍💻  ';
 const fixture = `
   import { runInNewContext } from 'node:vm';
+  import { appendFileSync } from 'node:fs';
+  const record = entry => appendFileSync(new URL('./calls.log', import.meta.url), entry + '\\n');
   if (process.argv[1]?.endsWith('worker.mjs')) console.log('fixture SDK import log');
   const PinnedAccumulator = runInNewContext(${JSON.stringify(pinnedAccumulatorSource)});
   const fragments = ${JSON.stringify(fragments)}, thought = ${JSON.stringify(thought)};
@@ -20,6 +25,7 @@ const fixture = `
   let failCleanup=false;
   const makeAgent = () => ({agentId:'agent-fixture',close(){if(failCleanup)throw Error('private cleanup failed');},async send({text},{onDelta}){
     const scenario=text.match(/stream-fixture:([a-z-]+)/)?.[1];
+    record('send:'+scenario);
     failCleanup=scenario==='authcleanup'||scenario==='quotacleanup';
     if(scenario==='send-auth'||scenario==='send-quota') throw Object.assign(Error('fixture send refused'),{name:scenario==='send-auth'?'AuthenticationError':'RateLimitError',code:scenario==='send-auth'?'UNAUTHENTICATED':'RESOURCE_EXHAUSTED'});
     if(scenario==='overflow') for(let n=0;n<5000;n++) onDelta({type:'turn-ended',usage:{inputTokens:1}});
@@ -68,7 +74,7 @@ const fixture = `
             onDelta({type:'text-delta',text});
           }
           if(scenario==='drainfail') throw Error('fixture drain failed');
-          if(scenario==='cancel') {const keepAlive=setInterval(()=>{},1000);try{await cancelGate; yield assistant('cancel tail');}finally{clearInterval(keepAlive);}}
+          if(scenario==='cancel') {const keepAlive=setInterval(()=>{},1000);try{await cancelGate; yield assistant('cancel tail');}finally{clearInterval(keepAlive);record('end:'+scenario);}}
           return;
         }
         yield assistant('Earlier step.');
@@ -105,7 +111,7 @@ const fixture = `
         if(scenario==='large-witness') return Array(4097).fill({type:'agentConversationTurn',turn:{steps:[]}});
         return accumulator.conversation();
       },
-      async cancel(){run.status='cancelled';release();}
+      async cancel(){record('cancel:'+scenario);run.status='cancelled';release();}
     };return run;
   }});
   export const Agent={async create(){return makeAgent();},async resume(){return makeAgent();}};
@@ -404,6 +410,72 @@ test('persistent worker that stopped reading after overflow gets no new prompt w
     const held = (await context.runtime.getSessionMessages('ses_held')).find(row => row.info.role === 'assistant');
     expect(held.info.finish).toBeUndefined();
   } finally { await context.cleanup(); }
+}, 10_000);
+
+const recordedCalls = async directory => (await readFile(path.join(directory, 'node_modules/@cursor/sdk/calls.log'), 'utf8')).trim().split('\n');
+
+test('persistent run beside an overflowed sibling still receives its cancel before the session continues', async () => {
+  const children = [];
+  const context = await setup('persistent', 8_000, { spawnImpl: (...args) => { const child = spawn(...args); children.push(child); return child; } });
+  try {
+    await send(context.runtime, context.directory, 'cancel', 'ses_held');
+    await readAssistant(context.runtime, row => row.parts.some(part => part.text === exact), 'ses_held');
+    await send(context.runtime, context.directory, 'overflow');
+    expect((await readAssistant(context.runtime)).info.finish).toBe('error');
+    const closed = once(children[0], 'close');
+    expect(await context.runtime.abortSession('ses_held')).toBe(true);
+    // The worker exits by itself once the cancelled run has ended.
+    expect(await closed).toEqual([1, null]);
+    await context.runtime.handlePromptAsync({ sessionID: 'ses_held', directory: context.directory, body: {
+      model: { providerID: 'cursor-acp', modelID: 'fixture' }, messageID: 'msg_next', parts: [{ type: 'text', text: 'stream-fixture:running-tool' }],
+    } });
+    for (let attempt = 0; attempt < 500; attempt++) {
+      if ((await context.runtime.getSessionMessages('ses_held')).some(row => row.info.id === 'msg_next_assistant' && row.info.finish === 'stop')) break;
+      await new Promise(resolve => setTimeout(resolve, 5));
+    }
+    expect((await context.runtime.getSessionMessages('ses_held')).find(row => row.info.id === 'msg_next_assistant')?.info.finish).toBe('stop');
+    expect((await recordedCalls(context.directory)).filter(entry => !entry.endsWith(':overflow')))
+      .toEqual(['send:cancel', 'cancel:cancel', 'end:cancel', 'send:running-tool']);
+    expect(children).toHaveLength(2);
+  } finally { await context.cleanup(); }
+}, 10_000);
+
+test('persistent worker refuses requests it reads after its output failed and exits with its last run', async () => {
+  const context = await setup('persistent');
+  const worker = spawn('node', [path.join(context.directory, 'persistent-worker.mjs')], { cwd: context.directory, stdio: ['pipe', 'pipe', 'ignore'] });
+  try {
+    const closed = once(worker, 'close');
+    const command = (requestID, type, scenario) => worker.stdin.write(JSON.stringify({
+      type, requestID, apiKey: 'fixture-key', sessionID: 'ses_' + requestID, directory: context.directory, modelID: 'fixture',
+      ...(scenario ? { prompt: 'stream-fixture:' + scenario } : { text: 'stream-fixture:title' }),
+    }) + '\n');
+    const cancel = requestID => worker.stdin.write(JSON.stringify({ type: 'cancel', requestID }) + '\n');
+    command('held', 'prompt', 'cancel');
+    command('third', 'prompt', 'cancel');
+    const late = [], quiet = new Set();
+    for await (const line of createInterface({ input: worker.stdout })) {
+      const event = JSON.parse(line);
+      if (event.message?.message?.content[0].text === fragments.at(-1)) {
+        quiet.add(event.requestID);
+        if (quiet.size === 2) command('overflow', 'prompt', 'overflow');
+      }
+      if (event.type === 'closing') { command('late-prompt', 'prompt', 'running-tool'); command('late-prepare', 'prepare', 'none'); command('late-title', 'title'); }
+      if (event.requestID?.startsWith('late-')) {
+        late.push([event.requestID, event.type, event.code]);
+        if (late.length === 3) {
+          // The first cancel fails on the broken output; the other run must still get its own.
+          cancel('held');
+          while (!(await recordedCalls(context.directory)).includes('end:cancel')) await new Promise(resolve => setTimeout(resolve, 5));
+          cancel('third');
+        }
+      }
+    }
+    expect(late.sort()).toEqual(['late-prepare', 'late-prompt', 'late-title'].map(id => [id, 'error', 'CURSOR_STREAM_DRAIN_FAILED']));
+    expect(await closed).toEqual([1, null]);
+    const calls = await recordedCalls(context.directory);
+    expect(calls.filter(entry => entry.startsWith('send:'))).toEqual(['send:cancel', 'send:cancel', 'send:overflow']);
+    expect(calls.filter(entry => entry === 'end:cancel')).toHaveLength(2);
+  } finally { worker.kill('SIGKILL'); await context.cleanup(); }
 }, 10_000);
 
 const waitForPresentation = async (predicate) => {

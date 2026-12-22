@@ -2269,6 +2269,27 @@ describe('Cursor SDK worker runtime config', () => {
       expect(oneShot.calls).toHaveLength(0);
     });
 
+    for (const settledBy of ['refusal', 'close']) test(`a prompt a closing worker did not run settles once by its ${settledBy}`, async () => {
+      const { capture, oneShot, send, promptFor, finished, child, ready, close } = setupOverlap();
+      send('late');
+      const worker = await child(0);
+      ready(worker);
+      const { requestID } = await promptFor('late');
+      worker.emitWorkerEvent({ type: 'closing' });
+      if (settledBy === 'refusal') worker.emitWorkerEvent({ requestID, type: 'error', error: 'closing', code: 'CURSOR_STREAM_DRAIN_FAILED' });
+      else { worker.exitCode = 1; close(worker); }
+      const assistant = await finished('late');
+      expect(assistant.info.finish).toBe('error');
+      expect(assistant.info.error).toEqual({
+        name: 'CursorStreamPartialError', message: 'Cursor stream incomplete (CURSOR_STREAM_DRAIN_FAILED).',
+      });
+      if (settledBy === 'refusal') { worker.exitCode = 1; close(worker); }
+      expect(await finished('late')).toEqual(assistant);
+      expect(capture.commands.filter((entry) => entry.type === 'prompt')).toHaveLength(1);
+      expect(capture.children).toHaveLength(1);
+      expect(oneShot.calls).toHaveLength(0);
+    });
+
     test('a malformed line ends the worker and fails every run it had', async () => {
       const { capture, runtime, send, promptFor, finished, child, ready } = setupOverlap();
       send('first');
