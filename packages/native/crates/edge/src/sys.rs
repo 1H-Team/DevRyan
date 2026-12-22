@@ -218,6 +218,35 @@ pub fn raise_open_file_limit() -> io::Result<libc::rlim_t> {
     Ok(low)
 }
 
+/// The process at the other end of the connected Unix socket `fd`.
+pub fn peer_pid(fd: RawFd) -> io::Result<i32> {
+    #[cfg(target_vendor = "apple")]
+    return socket_int(fd, libc::SOL_LOCAL, libc::LOCAL_PEERPID);
+    #[cfg(any(target_os = "linux", target_os = "android"))]
+    {
+        let mut peer = libc::ucred { pid: 0, uid: 0, gid: 0 };
+        let mut length = std::mem::size_of::<libc::ucred>() as libc::socklen_t;
+        // SAFETY: getsockopt writes at most `length` bytes into a live ucred and updates `length`.
+        let result = unsafe { libc::getsockopt(fd, libc::SOL_SOCKET, libc::SO_PEERCRED, (&mut peer as *mut libc::ucred).cast(), &mut length) };
+        return if result == 0 { Ok(peer.pid) } else { Err(io::Error::last_os_error()) };
+    }
+    #[cfg(not(any(target_vendor = "apple", target_os = "linux", target_os = "android")))]
+    {
+        let _ = fd;
+        Err(io::Error::from(io::ErrorKind::Unsupported))
+    }
+}
+
+/// The process group of the process `pid`.
+pub fn process_group(pid: i32) -> io::Result<i32> {
+    if pid <= 1 {
+        return Err(io::Error::from(io::ErrorKind::InvalidInput));
+    }
+    // SAFETY: getpgid has no memory-safety preconditions.
+    let group = unsafe { libc::getpgid(pid) };
+    if group > 0 { Ok(group) } else { Err(io::Error::last_os_error()) }
+}
+
 static STOP_REQUESTED: AtomicBool = AtomicBool::new(false);
 
 extern "C" fn on_stop_signal(_signal: libc::c_int) {

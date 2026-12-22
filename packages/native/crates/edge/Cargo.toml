@@ -22,6 +22,10 @@ harness = false
 name = "app_shell"
 harness = false
 
+[[test]]
+name = "ssh"
+harness = false
+
 [dependencies]
 libc.workspace = true
 serde_json.workspace = true

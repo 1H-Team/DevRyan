@@ -512,6 +512,31 @@ impl Channel {
     /// Waits for the first answer to `id` until `deadline`; on the deadline it
     /// forgets the call and tells the shell to cancel it.
     fn first_answer(&self, id: u64, receiver: &Receiver<Delivery>, deadline: Option<Instant>) -> Result<Delivery, ShellError> {
+        self.first_answer_while(id, receiver, deadline, None)
+    }
+
+    /// `first_answer`, given up in the same way once `wanted` says no.
+    fn first_answer_while(
+        &self,
+        id: u64,
+        receiver: &Receiver<Delivery>,
+        deadline: Option<Instant>,
+        wanted: Option<&dyn Fn() -> bool>,
+    ) -> Result<Delivery, ShellError> {
+        if let Some(wanted) = wanted {
+            while deadline.is_none_or(|at| Instant::now() < at) {
+                match receiver.recv_timeout(Duration::from_millis(50)) {
+                    Ok(delivery) => return Ok(delivery),
+                    Err(RecvTimeoutError::Disconnected) => break,
+                    Err(RecvTimeoutError::Timeout) if wanted() => {}
+                    Err(RecvTimeoutError::Timeout) => {
+                        self.forget(id);
+                        let _ = self.send(&json!({ "id": id, "cancel": true }));
+                        return Err(ShellError::new("shell_cancelled", "the answer is not needed any more"));
+                    }
+                }
+            }
+        }
         let delivery = match deadline {
             None => receiver.recv().map_err(|_| ()),
             Some(at) => match receiver.recv_timeout(at.saturating_duration_since(Instant::now())) {
@@ -541,6 +566,11 @@ impl Channel {
     /// Calls the call row `name` on Electron and waits for its answer, at
     /// most `deadline` when the caller has one today (none means none added).
     pub fn call(&self, name: &str, params: Value, deadline: Option<Duration>) -> Result<Value, ShellError> {
+        self.call_while(name, params, deadline, None)
+    }
+
+    /// `call`, cancelled once `wanted` says that nobody needs the answer.
+    pub fn call_while(&self, name: &str, params: Value, deadline: Option<Duration>, wanted: Option<&dyn Fn() -> bool>) -> Result<Value, ShellError> {
         Self::check_outgoing(name, Kind::Call)?;
         let at = deadline.map(|deadline| Instant::now() + deadline);
         let (id, receiver) = self.register()?;
@@ -548,7 +578,7 @@ impl Channel {
             self.forget(id);
             return Err(error);
         }
-        let answer = self.first_answer(id, &receiver, at);
+        let answer = self.first_answer_while(id, &receiver, at, wanted);
         self.forget(id);
         match answer? {
             Delivery::Result(value) => Ok(value),

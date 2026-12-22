@@ -69,6 +69,7 @@ use devryan_edge::proxy::Proxy;
 use devryan_edge::relay::{self, Relay};
 use devryan_edge::request::Limits;
 use devryan_edge::shell::{self, Owners};
+use devryan_edge::ssh::askpass;
 use devryan_edge::supervise::{self, ChildSpec, Supervised};
 use devryan_edge::{crypto, gate, sys, util};
 
@@ -564,6 +565,10 @@ fn refuse(error: &str) {
 fn main() -> ExitCode {
     std::sync::LazyLock::force(&STARTED);
     let argv: Vec<String> = std::env::args().skip(1).collect();
+    // Started by an `ssh` of the edge's: nothing but the messenger of its question.
+    if let Some(socket) = std::env::var_os(askpass::SOCKET_ENV) {
+        return ExitCode::from(askpass::messenger(std::path::Path::new(&socket), argv.first().map_or("", String::as_str)));
+    }
     let Some(command) = argv.first().cloned() else {
         eprintln!("usage: devryan-edge serve ... (packages/native/DOCUMENTATION.md)");
         return ExitCode::from(REFUSED);
