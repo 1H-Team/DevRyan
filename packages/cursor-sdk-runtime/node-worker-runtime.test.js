@@ -424,7 +424,8 @@ describe('Cursor SDK worker runtime config', () => {
     try {
       await runtime.handlePromptAsync({ sessionID: 'ses_diff', directory: repository, body: {
         messageID: 'msg_diff', model: { providerID: 'cursor-acp', modelID: 'composer-2.5' }, parts: [{ type: 'text', text: 'Inspect' }] } });
-      await waitFor(() => existsSync(log));
+      // Git starts the program itself, which a busy machine delays; the line is complete once it ends.
+      await waitFor(() => existsSync(log) && readFileSync(log, 'utf8').endsWith('\n'), 4_000);
       expect([...new Set(readFileSync(log, 'utf8').trim().split('\n').map((line) => line.trim()))]).toEqual([given ? 'text conversion' : 'text conversion visible']);
     } finally { delete process.env.ACME_INTERNAL_SETTING; await runtime.dispose(); }
   });

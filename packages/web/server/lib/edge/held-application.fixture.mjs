@@ -172,7 +172,13 @@ if (failure === 'environments') {
   await readGitObject(repository, own, 'HEAD^{tree}');
   const { createExecutionHostOwner } = await import('@devryan/harness-runtime/lib/execution-host-owner.js');
   const { executionArtifacts } = await import(new URL('lib/opencode/execution-artifacts.js', server));
-  const keeper = await createExecutionHostOwner({ directory: path.join(root, 'owners'), launcher: executionArtifacts().launcher });
+  // The launcher is built for macOS only; elsewhere a program that answers as it does stands in for it.
+  let { launcher } = executionArtifacts();
+  if (!fs.existsSync(launcher)) {
+    launcher = path.join(root, 'owner-keeper');
+    fs.writeFileSync(launcher, `#!${process.execPath}\nprocess.stdout.write('owned\\n'); process.stdin.resume().on('end', () => process.exit(0));\n`, { mode: 0o700 });
+  }
+  const keeper = await createExecutionHostOwner({ directory: path.join(root, 'owners'), launcher });
   const tunnel = spawnCloudflared(['-e', 'setInterval(() => {}, 1000)'], {}, process.execPath);
   // What another process of this system user sees; macOS hides it for its own programs.
   const visible = (pid) => (process.platform === 'linux' ? fs.readFileSync(`/proc/${pid}/environ`, 'utf8')

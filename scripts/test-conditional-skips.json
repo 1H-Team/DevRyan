@@ -23,6 +23,13 @@
       ]
     },
     {
+      "file": "packages/harness-runtime/lib/evidence-git.test.js",
+      "ciJobs": ["tests"],
+      "guards": [
+        { "mechanism": "skipIf", "text": "skipIf(process.platform === 'win32')", "condition": "skipped on Windows", "ci": "yes" }
+      ]
+    },
+    {
       "file": "packages/harness-runtime/lib/execution-developer-tools.test.js",
       "ciJobs": ["tests"],
       "guards": [
@@ -67,10 +74,31 @@
       ]
     },
     {
+      "file": "packages/web/bin/cli-serve-secrets.test.js",
+      "ciJobs": ["tests"],
+      "guards": [
+        { "mechanism": "skipIf", "text": "skipIf(process.platform === 'win32')", "condition": "skipped on Windows", "ci": "yes" }
+      ]
+    },
+    {
       "file": "packages/web/server/default-config/plugins/devryan-browser.test.mjs",
       "ciJobs": ["native-tests"],
       "guards": [
         { "mechanism": "skipIf", "text": "skipIf(process.platform !== 'darwin')", "condition": "skipped off macOS", "ci": "yes" }
+      ]
+    },
+    {
+      "file": "packages/web/server/lib/edge/held-application.test.js",
+      "ciJobs": ["tests"],
+      "guards": [
+        { "mechanism": "skipIf", "text": "skipIf(process.platform === 'win32')", "condition": "skipped on Windows", "ci": "yes" }
+      ]
+    },
+    {
+      "file": "packages/web/server/lib/evidence/runtime.git-env.test.js",
+      "ciJobs": ["tests"],
+      "guards": [
+        { "mechanism": "skipIf", "text": "skipIf(process.platform === 'win32')", "condition": "skipped on Windows", "ci": "yes" }
       ]
     },
     {
@@ -82,6 +110,13 @@
     },
     {
       "file": "packages/web/server/lib/fs/routes.clone-identity.test.js",
+      "ciJobs": ["tests"],
+      "guards": [
+        { "mechanism": "skipIf", "text": "skipIf(process.platform === 'win32')", "condition": "skipped on Windows", "ci": "yes" }
+      ]
+    },
+    {
+      "file": "packages/web/server/lib/fs/routes.managed-exec.test.js",
       "ciJobs": ["tests"],
       "guards": [
         { "mechanism": "skipIf", "text": "skipIf(process.platform === 'win32')", "condition": "skipped on Windows", "ci": "yes" }
@@ -123,7 +158,21 @@
       ]
     },
     {
+      "file": "packages/web/server/lib/git/service.git-token.test.js",
+      "ciJobs": ["tests"],
+      "guards": [
+        { "mechanism": "skipIf", "text": "skipIf(process.platform === 'win32')", "condition": "skipped on Windows", "ci": "yes" }
+      ]
+    },
+    {
       "file": "packages/web/server/lib/git/service.local-identity.test.js",
+      "ciJobs": ["tests"],
+      "guards": [
+        { "mechanism": "skipIf", "text": "skipIf(process.platform === 'win32')", "condition": "skipped on Windows", "ci": "yes" }
+      ]
+    },
+    {
+      "file": "packages/web/server/lib/git/service.managed-env.test.js",
       "ciJobs": ["tests"],
       "guards": [
         { "mechanism": "skipIf", "text": "skipIf(process.platform === 'win32')", "condition": "skipped on Windows", "ci": "yes" }
@@ -138,6 +187,13 @@
     },
     {
       "file": "packages/web/server/lib/git/ssh-command.test.js",
+      "ciJobs": ["tests"],
+      "guards": [
+        { "mechanism": "skipIf", "text": "skipIf(process.platform === 'win32')", "condition": "skipped on Windows", "ci": "yes" }
+      ]
+    },
+    {
+      "file": "packages/web/server/lib/launch-secrets.test.js",
       "ciJobs": ["tests"],
       "guards": [
         { "mechanism": "skipIf", "text": "skipIf(process.platform === 'win32')", "condition": "skipped on Windows", "ci": "yes" }
