@@ -27,6 +27,13 @@ once (`ledger_native`, `fatal: true`) and every change call then fails with
 with `mutation_runtime_unavailable`, until the server restarts. What moving into
 the child changes (decision OD-8):
 
+In a checkout, the ledger's Git runs `rev-parse`, `ls-files` and `check-ignore`.
+The last two can start the repository's `core.fsmonitor`; no filter, hook,
+external diff or SSH command starts there. The process, and so its Git, gets the
+server's environment. While the multi-user runtime is enabled it gets managed
+Git's list and the ledger's own settings instead (`ledgerProcessEnv`,
+`packages/web/server/lib/harness/ledger-environment.js`).
+
 - A pending capture is owned by the child's pid (`ownerPID`), not the server's.
   An exit of the child while the server lives fails the change calls in flight
   (cause `worker_exit`); the next call starts a new child, which opens the

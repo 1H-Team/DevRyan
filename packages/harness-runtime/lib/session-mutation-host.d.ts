@@ -209,6 +209,11 @@ export interface NativeLedgerOwner {
   close(): Promise<void>;
 }
 /** An owner for one composition's two hosts, given the ledger's storage directory (absolute), so either host's first call starts the shared `devryan-ledger` child. */
-export function createNativeLedgerOwnerFor(storage: string): NativeLedgerOwner;
+export function createNativeLedgerOwnerFor(storage: string, location?: { binary: string; source: string }, options?: {
+  /** The environment of each started child, and so of the Git it starts; the host's own by default. */
+  getEnv?: () => NodeJS.ProcessEnv;
+}): NativeLedgerOwner;
+/** Every setting the ledger process reads from its environment. */
+export const NATIVE_LEDGER_SETTINGS: readonly string[];
 /** The session mutation runtime behind the native ledger process `devryan-ledger`, always: there is no inline ledger. Throws TypeError `mutation_host_option_unsupported` for `gitRunner`. `ledgerOwner` shares the process with the session change host; without one the host has an owner of its own. */
 export function createSessionMutationHost(options: SessionMutationHostOptions & { ledgerOwner?: NativeLedgerOwner }): SessionMutationRuntime & { close: () => Promise<void>; workerStatus: () => Promise<SessionMutationWorkerStatus> };

@@ -38,6 +38,7 @@ import { SESSION_MUTATION_METHODS, createNativeSessionMutationHost, locateNative
 // `mutation_host_option_unsupported`) instead of being silently dropped;
 // tests reach Git through the test-hooks build or a PATH shim.
 export { SESSION_MUTATION_METHODS, createNativeLedgerOwnerFor } from './session-mutation-native.js';
+export { NATIVE_LEDGER_SETTINGS } from './native-ledger-owner.js';
 
 const UNSUPPORTED_OPTIONS = Object.freeze(['gitRunner']);
 

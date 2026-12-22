@@ -1,7 +1,8 @@
 import fs from 'node:fs/promises';
 import path from 'node:path';
 import { createHash } from 'node:crypto';
-import { createSessionMutationHost } from '@devryan/harness-runtime';
+import { createNativeLedgerOwnerFor, createSessionMutationHost } from '@devryan/harness-runtime';
+import { configuredAsManaged, ledgerProcessEnv } from '../../harness/ledger-environment.js';
 import { openLedgerReader, changeKey } from '../../../../../harness-runtime/lib/ledger-plumbing-reader.js';
 import { neverSpawnedControlLease, recoverExecutionLeases } from '../execution-preparations.js';
 import { readRuntimeBundleBinding } from './runtime-bundle-binding.js';
@@ -88,7 +89,8 @@ export async function assertSelectedBundleLeasesSettled({ controlRoot }) {
  * invalid receipt stays held. The store is opened through the session mutation
  * host (its ledger process, devryan-ledger), drained and closed before the
  * final inventory, whatever the outcome. */
-export async function recoverAbandonedControlLeases({ launch, createRuntime = createSessionMutationHost,
+export async function recoverAbandonedControlLeases({ launch, createRuntime = ({ directory }) => createSessionMutationHost({ directory,
+  ledgerOwner: createNativeLedgerOwnerFor(directory, undefined, { getEnv: () => ledgerProcessEnv(configuredAsManaged(launch.webDataDirectory)) }) }),
   assertOwnerAbsent = assertNoLiveOwner, ownerLost = executionHostOwnerLost, verifyArtifacts = verifyNativeRuntimeArtifacts }) {
   const storage = path.join(launch.webDataDirectory, 'harness', 'session-mutations');
   const inventory = await readBundleLeaseInventory(launch);

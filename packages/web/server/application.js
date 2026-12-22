@@ -169,6 +169,7 @@ import { resolveManagedAgentExecution } from './lib/multi-user/managed-agent-def
 import { registerManagedOrchestrationRoutes, captureRequiredCheckUserAuthority, authorizeObjectiveRead } from './lib/orchestration/routes.js';
 import { createWebHarnessRuntime, createManagedOperatorStopPreparation } from './lib/harness/runtime.js';
 import { createNativeLedgerOwnerFor, createSessionChangeHost } from '@devryan/harness-runtime';
+import { configuredAsManaged, ledgerProcessEnv } from './lib/harness/ledger-environment.js';
 import { createSessionActivityGate } from './lib/opencode/session-activity-gate.js';
 import { createSessionRetention, registerSessionRetentionRoutes } from './lib/opencode/session-retention.js';
 import { createWebPrimaryRecoveryRuntime } from './lib/harness/provider-recovery.js';
@@ -1584,7 +1585,9 @@ async function constructWebHost(options = {}) {
   // construction in the same process (a web host restart) gets its own, and
   // graceful shutdown closes this one (`closeSessionLedger`), so the two
   // children never overlap and this one's pending captures end interrupted.
-  const ledgerOwner = createNativeLedgerOwnerFor(path.join(DEVRYAN_DATA_DIR, 'harness', 'session-mutations'));
+  const ledgerOwner = createNativeLedgerOwnerFor(path.join(DEVRYAN_DATA_DIR, 'harness', 'session-mutations'), undefined, {
+    getEnv: () => ledgerProcessEnv(multiUserRuntime ? Boolean(multiUserRuntime.enabled) : configuredAsManaged(DEVRYAN_DATA_DIR)),
+  });
   const sessionChangeHost = createSessionChangeHost({
     ledgerOwner,
     openCodeClient,

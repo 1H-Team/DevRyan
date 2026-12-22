@@ -111,6 +111,18 @@ const besideModule = (relative) => {
   return unpacked !== file && existsSync(unpacked) ? unpacked : file;
 };
 
+/** Every setting the ledger process reads from its environment, for a host that starts it with a chosen one (`getEnv`). */
+export const NATIVE_LEDGER_SETTINGS = Object.freeze([
+  'DEVRYAN_ARTIFACT_DIR', 'DEVRYAN_CHILD_VIEW_PREWARM', 'DEVRYAN_CONFINED_RECEIPT_AUTHORITY', 'DEVRYAN_EXECUTION_IO_CAP', 'DEVRYAN_LAZY_BASE_RUNS',
+  'DEVRYAN_LEDGER_ANCESTOR_MEMO', 'DEVRYAN_LEDGER_ANCESTRY_COMPACTION', 'DEVRYAN_LEDGER_BASELINE_REFS', 'DEVRYAN_LEDGER_COMPLEXITY_GUARD',
+  'DEVRYAN_LEDGER_DIRECT_LISTINGS', 'DEVRYAN_LEDGER_DIRECT_TREES', 'DEVRYAN_LEDGER_FAST_INGEST', 'DEVRYAN_LEDGER_INCREMENTAL_FILE_INDEX',
+  'DEVRYAN_LEDGER_PACK', 'DEVRYAN_LEDGER_PATH_WINNERS', 'DEVRYAN_LEDGER_PERSISTENT_INDEX', 'DEVRYAN_LEDGER_PERSISTENT_READER',
+  'DEVRYAN_LEDGER_RECORD_CACHE', 'DEVRYAN_LEDGER_REPOSITORY_CACHE', 'DEVRYAN_LEDGER_RESTAMP_BATCH', 'DEVRYAN_LEDGER_SNAPSHOT_REUSE',
+  'DEVRYAN_LEDGER_SYNC_WALKS', 'DEVRYAN_MODULE_CACHE_OVERLAY', 'DEVRYAN_PERSISTENT_OBJECT_VERIFY', 'DEVRYAN_PREPARED_BASELINE_REUSE',
+  'DEVRYAN_STALL_AWARE_DEADLINES', 'DEVRYAN_VIEW_CLONE', 'DEVRYAN_VIEW_FAST_MATERIALIZE', 'DEVRYAN_VIEW_REUSE', 'DEVRYAN_VIEW_SHARED_STANDBY',
+  'DEVRYAN_VIEW_STAT_REUSE',
+]);
+
 /** Where the binary is: the test-only path when set, else the packaged `lib/native/devryan-ledger`. */
 export function locateNativeLedger(env = process.env) {
   const named = env[NATIVE_LEDGER_PATH_VARIABLE];
@@ -250,8 +262,11 @@ const residentMB = (pid) => new Promise((resolve) => {
  * once); `workerData`, `fsFaults` and `readyTimeoutMs` are the mutation
  * service's (`init` carries `workerData`); `prepare` runs before the
  * service's first call on each process (a promise its calls wait for).
+ *
+ * `getEnv` gives the environment each started process gets, and with it the
+ * Git it starts; without one it is the host's own.
  */
-export function createNativeLedgerOwner({ location, methods, storage }) {
+export function createNativeLedgerOwner({ location, methods, storage, getEnv }) {
   let eligibility = null, live = null, starting = null, fatal = null, closed = false, nextCall = 1, nextFunction = 1, nextInput = 1, peakMB = null;
   const closing = new AbortController();
   const calls = new Map(), pulls = new Map(), inputs = new Map(), exits = [], shares = new Set();
@@ -429,8 +444,9 @@ export function createNativeLedgerOwner({ location, methods, storage }) {
     if (faults && !eligibility.build.startsWith('ledger+hooks+')) { failFatally('ledger_native_fs_faults'); return; }
     // No attached service supplies the init (the change service alone): the storage the registry was given, if any.
     const workerData = options.workerData ?? (typeof storage === 'string' ? { directory: storage, observers: {} } : { observers: {} });
+    const env = getEnv?.() ?? process.env;
     const started = await startNativeLedgerProcess({ binary: eligibility.binary, workerData,
-      env: faults ? { ...process.env, DEVRYAN_LEDGER_FS_FAULTS: faults } : process.env, build: eligibility.build, methods,
+      env: faults ? { ...env, DEVRYAN_LEDGER_FS_FAULTS: faults } : env, build: eligibility.build, methods,
       readyTimeoutMs: options.readyTimeoutMs ?? NATIVE_LEDGER_READY_TIMEOUT_MS, signal: closing.signal, onMessage,
       onExit: ({ code, signal }, endpoint) => {
         if (live !== endpoint) return;
