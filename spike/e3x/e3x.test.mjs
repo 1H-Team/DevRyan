@@ -28,12 +28,12 @@ test('every case has a prediction and every run a case', async () => {
 });
 
 test('a run is as predicted only when every part of it is', () => {
-  const seen = { baseline: '2.0.14', phase: 'rollback-blocked', installed: TEST_VERSION, data: { missing: [], sentinel: 'unchanged' }, after: {},
-    wayBack: { means: 'exits without a window' }, remedy: { means: 'starts' } };
+  const seen = { baseline: '2.0.14', phase: 'rollback-blocked', installed: TEST_VERSION, data: { missing: [], sentinel: 'unchanged', settings: 'kept' }, after: {},
+    wayBack: { means: 'exits without a window', data: { missing: [] } }, remedy: { means: 'starts' } };
   assert.deepEqual(differences('crash', seen), []);
   assert.equal(differences('crash', { ...seen, phase: 'rolled-back' }).length, 1);
-  assert.equal(differences('crash', { ...seen, wayBack: { means: 'starts' } }).length, 1);
-  assert.equal(differences('crash', { ...seen, data: { missing: ['settings.json'], sentinel: 'unchanged' } }).length, 1);
+  assert.equal(differences('crash', { ...seen, wayBack: { means: 'starts', data: { missing: [] } } }).length, 1);
+  assert.equal(differences('crash', { ...seen, data: { missing: ['settings.json'], sentinel: 'unchanged', settings: 'kept' } }).length, 1);
   assert.ok(differences('accept', { baseline: '2.0.14', error: 'stopped early' }).length > 1);
   assert.deepEqual(margin([{ phase: 'launching', at: 1000 }], [{ event: 'accepted', at: 1400 }]), { answeredAfterMs: 400, limitMs: 120_000 });
   assert.equal(margin([], []), null);

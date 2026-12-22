@@ -325,9 +325,8 @@ pub fn begin_startup(user_data: &Path, bundle: &Path, nonce: &str, log: &mut dyn
             || s(&intent, "target").map(PathBuf::from).as_deref() != Some(bundle) {
             return fail("update_installation_pending");
         }
-        if let (Some(pid), Some(start)) = (i(&intent, "candidatePID"), s(&intent, "candidateStart")) {
-            if pid != std::process::id() as i64 && process_start(pid).as_deref() == Some(start) { return fail("update_installation_pending"); }
-        }
+        if let (Some(pid), Some(start)) = (i(&intent, "candidatePID"), s(&intent, "candidateStart"))
+            && pid != std::process::id() as i64 && process_start(pid).as_deref() == Some(start) { return fail("update_installation_pending"); }
         // The swapped-in bundle must be the one the helper sealed.
         let meta = fs::symlink_metadata(bundle)?;
         let identity = intent.get("candidateIdentity").cloned().unwrap_or(Value::Null);

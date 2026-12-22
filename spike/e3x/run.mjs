@@ -45,9 +45,9 @@ const installedVersion = async () => (await exec('/usr/bin/plutil', ['-extract',
 const programs = async () => (await exec('/bin/ps', ['-axww', '-o', 'pid=,command=']).catch(() => ({ stdout: '' }))).stdout.split('\n')
   .map(line => /^\s*(\d+)\s+(.*)$/.exec(line)).filter(row => row && (row[2] === PROGRAM || row[2].startsWith(`${PROGRAM} `)) && !row[2].includes('--devryan-install-intent')).map(row => Number(row[1]));
 
-/** Everything that runs from the installed app or from this run's data folder (the server's own programs). */
-async function stopEverything(data) {
-  const pattern = [APP, data].map(text => text.replace(/[.+]/g, '\\$&')).join('|');
+/** Everything that runs from the installed app or from this run's folders (the server's own programs, the installer). */
+async function stopEverything(folders) {
+  const pattern = [APP, ...folders].map(text => text.replace(/[.+]/g, '\\$&')).join('|');
   for (const signal of ['SIGTERM', 'SIGKILL']) {
     const pids = (await exec('/usr/bin/pgrep', ['-f', pattern]).catch(() => ({ stdout: '' }))).stdout.split('\n').map(Number).filter(pid => pid > 0 && pid !== process.pid);
     for (const pid of pids) { try { process.kill(pid, signal); } catch { /* already gone */ } }
@@ -97,10 +97,13 @@ async function main({ binary, report: folder }) {
 }
 
 async function one(name, seen, { root, folder, publicApp, baseline, binary, screen }) {
-  const run = RUNS[name], work = path.join(root, name), home = run.ownHome ? os.homedir() : path.join(work, 'home');
+  // Short names: sockets in these folders have to stay under 104 characters.
+  const run = RUNS[name], work = path.join(root, String(Object.keys(RUNS).indexOf(name))), home = run.ownHome ? os.homedir() : path.join(work, 'home');
   const userData = run.ownHome ? path.join(home, 'Library/Application Support/@devryan/electron') : path.join(home, 'electron-profile');
-  const intentPath = path.join(userData, 'updates/install-intent.json'), data = path.join(home, '.config/devryan');
+  const intentPath = path.join(userData, 'updates/install-intent.json'), data = path.join(home, '.config/devryan'), sessions = path.join(home, '.local/share');
+  const folders = [work, data, userData];
   if (run.ownHome && (await exists(data) || await exists(userData) || await exists(path.join(home, 'Library/Application Support/@openchamber/electron')))) throw new Error('The account already has DevRyan data');
+  await fs.rm(APP, { recursive: true, force: true }); // a run before this one may have failed to clean up
   await fs.mkdir(data, { recursive: true }); await fs.mkdir(userData, { recursive: true });
   const port = await reservePort();
   await fs.writeFile(path.join(data, 'settings.json'), JSON.stringify({ desktopLocalPort: port, desktopLanAccessEnabled: false, enableBackgroundBots: false, productionBotsRuntimeMode: 'disabled', lastDirectory: home }));
@@ -110,9 +113,19 @@ async function one(name, seen, { root, folder, publicApp, baseline, binary, scre
   const environment = { ...qaPackagedAppEnvironment({ home, root: work }), ...(run.ownHome ? {} : { DEVRYAN_ELECTRON_USER_DATA_DIR: userData }) };
   let restore = null, fixture = null, owned = null;
   const shot = file => exec('/usr/sbin/screencapture', ['-x', path.join(folder, `${name}-${file}.png`)], { timeout: 15_000 }).catch(() => {});
-  const files = async () => (await fs.readdir(data, { recursive: true, withFileTypes: true })).filter(row => row.isFile()).map(row => path.relative(data, path.join(row.parentPath ?? row.path, row.name)))
-    // Locks, sockets, logs and temporary files come and go in any restart.
-    .filter(file => !/\.(?:lock|sock|log|tmp|pid|db-shm|db-wal)\b|\.tmp-/.test(file));
+  // Settings and databases are the user's; everything else in these folders is listed but not judged.
+  const files = async () => {
+    const found = [];
+    for (const folder of [data, sessions]) for (const row of await fs.readdir(folder, { recursive: true, withFileTypes: true }).catch(() => []))
+      if (row.isFile() && !/\.(?:lock|sock|log|tmp|pid|db-shm|db-wal)$|\.tmp-/.test(row.name)) found.push(path.relative(home, path.join(row.parentPath, row.name)));
+    return found;
+  };
+  const dataState = async before => {
+    const now = new Set(await files()), gone = before.filter(file => !now.has(file)), settings = await readJson(path.join(data, 'settings.json'));
+    return { files: now.size, missing: gone.filter(file => /(?:\.db|\.sqlite|settings\.json)$/.test(file)), otherMissing: gone.slice(0, 40),
+      settings: settings?.desktopLocalPort === port && settings?.lastDirectory === home ? 'kept' : 'changed',
+      sentinel: (await Promise.all(sentinels.map(file => fs.readFile(file, 'utf8').catch(() => '')))).every(text => text === 'e3x\n') ? 'unchanged' : 'changed' };
+  };
   const program = async () => (await fs.readFile(path.join(userData, 'e3x-app.jsonl'), 'utf8').catch(() => '')).split('\n').filter(Boolean).map(line => JSON.parse(line));
   const health = () => fetch(`http://127.0.0.1:${port}/api/health`, { signal: AbortSignal.timeout(3_000) }).then(async response => response.ok && (await response.json())?.isOpenCodeReady === true, () => false);
 
@@ -163,12 +176,13 @@ async function one(name, seen, { root, folder, publicApp, baseline, binary, scre
     const inspectorPort = await reservePort(), debugPort = await reservePort();
     const child = startOwnedProcess(PROGRAM, [`--inspect-brk=127.0.0.1:${inspectorPort}`, `--remote-debugging-port=${debugPort}`, '--use-mock-keychain'], { cwd: home, env: environment });
     owned = { child, inspectorPort, inspectorTargets: new Set() };
-    const page = await waitFor('the installed version', 180_000, async () => {
+    const connect = () => waitFor('the installed version', 180_000, async () => {
       child.check();
       await prepareFixtureInspector(owned, fixture);
       const target = (await targets(debugPort)).find(row => row.url.startsWith(`http://127.0.0.1:${port}/`));
       return target && await health() ? CdpConnection.connect(target.webSocketDebuggerUrl) : null;
     });
+    let page = await connect();
     const main = await CdpConnection.connect((await targets(inspectorPort, 'node'))[0].webSocketDebuggerUrl);
     const invoke = command => evaluate(page, `window.__TAURI__.core.invoke(${JSON.stringify(command)})`);
     const observed = () => evaluate(main, 'globalThis.__devryanUpgradeQa', { timeoutMs: 5_000 });
@@ -183,6 +197,7 @@ async function one(name, seen, { root, folder, publicApp, baseline, binary, scre
       await evaluate(page, `(() => { window.__TAURI__.core.invoke('desktop_download_and_install_update').catch(() => null); return true; })()`);
       let download = { lastBytes: 0, lastProgressAt: Date.now() };
       await waitFor('the download', 10 * 60_000, async () => (download = observeInstalledDownload(await observed(), download)).complete);
+      page.close(); page = await connect(); // the release's lane does the same: the page may have been replaced
       seen.dataBefore = await files();
       seen.restartAt = Date.now();
       await evaluate(page, `(() => { window.__TAURI__.core.invoke('desktop_restart').catch(() => null); return true; })()`);
@@ -194,19 +209,32 @@ async function one(name, seen, { root, folder, publicApp, baseline, binary, scre
     } finally { page.close(); main.close(); closeInspectorSessions(owned); } // an attached debugger keeps it from exiting
 
     // The installer's own record, until its last word. A blocked rollback takes two times 120 s.
-    let phase = null, intent = null;
+    // The screen is watched beside it, so that a slow screenshot does not blur the times.
+    let phase = null, intent = null, watching = true;
     const looked = [];
-    await waitFor('the installer to finish', 600_000, async () => {
-      intent = await readUpdateIntent(intentPath).catch(error => { if (error.code === 'ENOENT') return null; throw error; });
-      if (intent && intent.phase !== phase) { phase = intent.phase; phases.push({ phase, at: Date.now() }); console.log(`[e3x]   ${phase}`); }
-      if (Date.now() - (looked.at(-1)?.at ?? 0) > 5_000) {
-        const now = (await screen()).windows.filter(row => row.layer >= 0 && row.layer < 25).map(row => `${row.owner}${row.title ? ` “${row.title}”` : ''} ${row.width}×${row.height}`);
-        if (JSON.stringify(now) !== JSON.stringify(looked.at(-1)?.windows)) { looked.push({ at: Date.now(), windows: now }); await shot(`during-${looked.length}`); }
-        else looked.at(-1).at = Date.now();
+    const watch = (async () => {
+      while (watching) {
+        const now = (await screen().catch(() => ({ windows: [] }))).windows.filter(row => row.layer >= 0 && row.layer < 25).map(row => `${row.owner}${row.title ? ` “${row.title}”` : ''} ${row.width}×${row.height}`);
+        if (JSON.stringify(now) !== JSON.stringify(looked.at(-1))) { looked.push(now); await shot(`during-${looked.length}`); }
+        await pause(3_000);
       }
-      return ['complete', 'rolled-back', 'rollback-blocked', 'aborted'].includes(phase);
-    }, 100);
-    Object.assign(seen, { phase, errorCode: intent.errorCode ?? null, phases: phases.map(row => ({ ...row, afterRestartMs: row.at - seen.restartAt })), during: looked.map(row => row.windows), installed: await installedVersion() });
+    })();
+    const read = async () => {
+      try { return await readUpdateIntent(intentPath); }
+      catch (error) {
+        if (error.code !== 'ENOENT') throw error;
+        // A version that started after the end moved the record to a receipt.
+        return intent && await readJson(path.join(path.dirname(intentPath), `install-${intent.nonce}.json`));
+      }
+    };
+    try {
+      await waitFor('the end of the installation', 600_000, async () => {
+        intent = await read() ?? intent;
+        if (intent && intent.phase !== phase) { phase = intent.phase; phases.push({ phase, at: Date.now() }); console.log(`[e3x]   ${phase}`); }
+        return ['complete', 'rolled-back', 'rollback-blocked', 'aborted'].includes(phase);
+      }, 100);
+    } finally { watching = false; await watch; seen.phases = phases; seen.during = looked; }
+    Object.assign(seen, { phase, errorCode: intent.errorCode ?? null, phases: phases.map(row => ({ ...row, afterRestartMs: row.at - seen.restartAt })), installed: await installedVersion() });
     seen.stage = (await fs.readdir('/Applications')).filter(entry => entry.startsWith('.DevRyan-update-'));
     seen.margin = margin(phases, await program());
 
@@ -221,43 +249,42 @@ async function one(name, seen, { root, folder, publicApp, baseline, binary, scre
       seen.after.windows = (await screen()).windows.filter(row => row.layer === 0);
     }
     await shot('after');
-    const now = new Set(await files());
-    seen.data = { files: now.size, missing: seen.dataBefore.filter(file => !now.has(file)), sentinel: (await Promise.all(sentinels.map(file => fs.readFile(file, 'utf8').catch(() => '')))).every(text => text === 'e3x\n') ? 'unchanged' : 'changed' };
+    const before = seen.dataBefore;
+    seen.data = await dataState(before);
     seen.dataBefore = seen.dataBefore.length;
     if (seen.installed !== baseline && seen.phase !== 'complete' || run.scenario === 'no-window') seen.system = await relaunchDiagnostics({ homes: [home, os.homedir()], root: work });
 
     if (run.secondStart) {
-      await stopEverything(data);
-      const before = (await program()).length;
+      await stopEverything(folders);
+      const earlier = (await program()).length;
       await exec('/usr/bin/open', [APP]).catch(error => { seen.secondStartError = String(error.stderr ?? error.message).slice(0, 300); });
       await pause(15_000);
       await shot('second-start');
-      seen.secondStart = { events: (await program()).slice(before).map(row => ({ ms: row.ms, event: row.event, detail: row.detail })), running: (await programs()).length, windows: (await screen()).windows.filter(row => row.layer === 0),
+      seen.secondStart = { events: (await program()).slice(earlier).map(row => ({ ms: row.ms, event: row.event, detail: row.detail })), running: (await programs()).length, windows: (await screen()).windows.filter(row => row.layer === 0),
         intentLeft: await exists(intentPath), stageLeft: (await fs.readdir('/Applications')).filter(entry => entry.startsWith('.DevRyan-update-')).length };
     }
     if (run.wayBack) {
-      await stopEverything(data);
+      await stopEverything(folders);
       await fs.rm(APP, { recursive: true });
       await exec('/usr/bin/ditto', [publicApp, APP], { timeout: 300_000 });
       seen.wayBack = await openElectron('way-back');
       seen.wayBack.installed = await installedVersion();
+      seen.wayBack.data = await dataState(before);
     }
     if (run.remedy) {
-      await stopEverything(data);
+      await stopEverything(folders);
       await fs.rename(intentPath, `${intentPath}.aside`).catch(() => {});
       seen.remedy = await openElectron('remedy');
     }
   } finally {
     seen.program = await program().catch(() => []);
     if (owned) { closeInspectorSessions(owned); seen.ownerLog = owned.child.getLog().slice(-2_000); }
-    await stopEverything(data);
-    await owned?.child.stop().catch(() => {});
-    await restore?.();
-    await fixture?.close();
-    // Only on the disposable runner (see refusal): the next run starts from nothing.
-    await fs.rm(APP, { recursive: true, force: true });
-    for (const entry of await fs.readdir('/Applications')) if (/^\.DevRyan-update-[0-9a-f-]{36}$/.test(entry)) await fs.rm(path.join('/Applications', entry), { recursive: true });
-    await fs.rm(work, { recursive: true, force: true });
+    // Only on the disposable runner (see refusal): the next run starts from nothing, whatever fails here.
+    for (const step of [() => stopEverything(folders), () => owned?.child.stop(), () => restore?.(), () => fixture?.close(), () => fs.rm(APP, { recursive: true, force: true }),
+      async () => { for (const entry of await fs.readdir('/Applications')) if (/^\.DevRyan-update-[0-9a-f-]{36}$/.test(entry)) await fs.rm(path.join('/Applications', entry), { recursive: true }); },
+      () => fs.rm(work, { recursive: true, force: true })]) {
+      try { await step(); } catch (error) { (seen.cleanup ??= []).push(String(error?.message ?? error).slice(0, 300)); }
+    }
   }
 }
 

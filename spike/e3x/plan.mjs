@@ -37,6 +37,8 @@ export function differences(name, seen) {
   check('installed version', seen.installed, expected.installed === 'new' ? TEST_VERSION : seen.baseline);
   check('user data missing files', seen.data?.missing?.length, 0);
   check('user data sentinel', seen.data?.sentinel, 'unchanged');
+  check('user settings', seen.data?.settings, 'kept');
+  if (run.wayBack && !seen.error) check('user data after the way back', seen.wayBack?.data?.missing.length, 0);
   if (expected.installed === 'old') check('old version after the rollback', seen.after?.electron?.means, 'starts');
   if (run.scenario === 'accept') check('window', seen.after?.window, 'first-frame');
   if (run.scenario === 'no-window') check('window', seen.after?.window, 'window-failed');
