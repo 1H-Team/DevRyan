@@ -1556,7 +1556,7 @@ test.each([
  {name:'200 waiting prompts over 150 sessions',many:150,queue:Array.from({length:200},(_,at)=>[`ses_many${at%150}`,{text:`waiting ${at}`}]),count:150},
 ])('$name never holds back a start',async({long=0,cut,many=0,queue,held,count})=>{
  const {u,native,boot}=await lostMessagesFixture('start-limits'),directory=await fs.realpath(u.f.seed.projectMap[0].targetDirectory),before=u.binding();
- native(db=>{
+ native(db=>{db.exec('BEGIN');
   const say=(sessionID,id,seq,type,data)=>db.prepare('INSERT INTO session_message(id,session_id,type,seq,time_created,time_updated,data) VALUES(?,?,?,?,1,1,?)').run(id,sessionID,type,seq,JSON.stringify(data));
   const reply=(text,completed)=>({time:{created:1,...completed?{completed:2}:{}},agent:'builder',model:{providerID:'devryan-smoke',id:'smoke-write'},content:text?[{type:'text',text}]:[],...completed?{finish:'stop'}:{}});
   // One conversation over the limit, or two that only pass it together.
@@ -1566,6 +1566,7 @@ test.each([
   if(cut){say('ses_undone','msg_asked',40,'user',{time:{created:1},text:'and then?'});say('ses_undone','msg_cut',41,'assistant',reply('',false));}
   for(let at=0;at<many;at++)db.prepare("INSERT INTO session_v2(id,project_id,slug,directory,title,version,time_created,time_updated) VALUES(?,'prj_kept',?,?,?,'2.6.1',1,1)").run(`ses_many${at}`,`ses_many${at}`,directory,`many ${at}`);
   for(const [at,[sessionID,payload]] of queue.entries())db.prepare("INSERT INTO session_inbox(id,session_id,type,payload,delivery,enqueued_seq,time_created) VALUES(?,?,'user',?,'queue',?,1)").run(`msg_waiting${at}`,sessionID,JSON.stringify(payload),900+at);
+  db.exec('COMMIT');
  });
  // The upgrade may wait for the person, with its reason; the runtime they had starts, twice.
  for(let start=0;start<2;start++){

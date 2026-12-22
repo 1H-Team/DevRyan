@@ -767,7 +767,8 @@ its start. Queued input can be discarded without reading the transcript, except
 `damaged_input` and `too_many_sessions`; the latter is decided on after a later
 start. The session can be read and archived. An upgrade waits as for any queued
 prompt. Still refused at the start: an input whose session row is missing, rows
-in `session_pending`, and a queued input that is also in the history.
+in `session_pending`, a queued input that is also in the history, and a row
+that is not JSON at all (a damaged database file).
 
 ## Archiving sessions with recovered input
 
