@@ -215,7 +215,8 @@ const run = ({ command, args, cwd }, env) => new Promise((resolve) => {
   child.stdout.on('data', (chunk) => { output += chunk; });
   child.stderr.on('data', (chunk) => { output += chunk; });
   child.once('error', (error) => resolve({ status: null, output: `${output}${error.message}` }));
-  child.once('exit', (status) => resolve({ status, output }));
+  // 'close', not 'exit': what the child printed last can still be in its pipes when it exits.
+  child.once('close', (status) => resolve({ status, output }));
 });
 
 describe('every runner runs the canary, and without the guard isolates itself or refuses', () => {
