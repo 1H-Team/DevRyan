@@ -131,6 +131,13 @@ struct ServerCall {
     stream: bool,
 }
 
+/// A call of the shell's that the server is answering.
+struct ShellCall {
+    row: &'static str,
+    /// False once the shell gave up on it.
+    wanted: bool,
+}
+
 #[derive(Default)]
 struct State {
     link: Option<Arc<Link>>,
@@ -139,8 +146,10 @@ struct State {
     unlinked: Option<Instant>,
     /// The server's calls and streams on the shell channel: by the edge's id.
     server_calls: HashMap<u64, ServerCall>,
-    /// The shell's calls the server is answering, by the shell's id, and their rows.
-    shell_calls: HashMap<u64, &'static str>,
+    /// The shell's calls the server is answering, by the shell's id.
+    shell_calls: HashMap<u64, ShellCall>,
+    /// The server was asked to stop and its link ended before it said whether it did.
+    stop_unanswered: bool,
 }
 
 impl State {
@@ -196,6 +205,12 @@ impl Relay {
         self.stopped.load(Ordering::SeqCst)
     }
 
+    /// Whether the server was asked to stop and lost its link before it answered:
+    /// if it then exits with code 0, it did stop.
+    pub fn stop_unanswered(&self) -> bool {
+        self.lock().stop_unanswered
+    }
+
     /// From now on the shell's `server.stop` is refused with `shell_server_stopping`.
     pub fn refuse_stop(&self) {
         self.stopping.store(true, Ordering::SeqCst);
@@ -228,7 +243,7 @@ impl Relay {
             });
         }
         // The link's end answers every call in `shell_calls`, one that was never written included.
-        state.shell_calls.insert(id, row);
+        state.shell_calls.insert(id, ShellCall { row, wanted: true });
         state.send(message);
         self.filled.notify_all();
         Ok(())
@@ -241,12 +256,19 @@ impl Relay {
     }
 
     /// The shell cancels its call `id`; true when the server was answering it.
+    /// A stop cannot be taken back: the server goes on with it, and its answer still counts.
     pub(crate) fn cancel_from_shell(&self, id: u64, message: &Value) -> bool {
-        let known = self.lock().shell_calls.remove(&id).is_some();
-        if known {
-            self.pass_to_server(message);
+        let mut state = self.lock();
+        match state.shell_calls.get_mut(&id) {
+            None => return false,
+            Some(call) if call.row == STOP_ROW => call.wanted = false,
+            Some(_) => {
+                state.shell_calls.remove(&id);
+                state.send(message);
+                self.filled.notify_all();
+            }
         }
-        known
+        true
     }
 
     /// An answer, item or end for `id` on the shell channel; true when the call was the server's.
@@ -330,13 +352,15 @@ impl Relay {
             // The next link's: nobody else tells the server what the app told it.
             state.outbox.retain(|waiting| waiting.carries == Carries::Notification);
             state.unlinked = Some(Instant::now());
-            (std::mem::take(&mut state.server_calls), std::mem::take(&mut state.shell_calls))
+            let shell_calls = std::mem::take(&mut state.shell_calls);
+            state.stop_unanswered |= shell_calls.values().any(|call| call.row == STOP_ROW);
+            (std::mem::take(&mut state.server_calls), shell_calls)
         };
         for edge_id in server_calls.into_keys() {
             let _ = channel.send(&json!({ "id": edge_id, "cancel": true }));
         }
         let gone = ShellError::new("shell_server_gone", "the server's link ended before it answered");
-        for id in shell_calls.into_keys() {
+        for (id, _) in shell_calls.into_iter().filter(|(_, call)| call.wanted) {
             let _ = channel.send(&failure(id, &gone));
         }
         self.ended.notify_all();
@@ -379,11 +403,16 @@ impl Relay {
             }
             (Some(id), None) if message.get("result").is_some() || message.get("error").is_some() => {
                 // An answer to a call the shell cancelled is dropped.
-                let row = self.lock().shell_calls.remove(&id);
-                if let Some(row) = row {
-                    let _ = channel.send(&message);
-                    if row == STOP_ROW && message.get("result").is_some() {
-                        self.stopped.store(true, Ordering::SeqCst);
+                let call = self.lock().shell_calls.remove(&id);
+                if let Some(call) = call {
+                    if call.wanted {
+                        let _ = channel.send(&message);
+                    }
+                    if call.row == STOP_ROW {
+                        self.lock().stop_unanswered = false;
+                        if message.get("result").is_some() {
+                            self.stopped.store(true, Ordering::SeqCst);
+                        }
                     }
                 }
             }

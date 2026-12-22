@@ -182,6 +182,41 @@ fn a_refused_stop_is_no_stop_and_a_granted_one_is() {
 }
 
 #[test]
+fn a_stop_the_app_gave_up_on_still_counts_when_it_is_granted() {
+    let mut rig = rig(Owners::default());
+    let mut server = rig.server();
+    rig.shell.send(json!({ "id": 1, "method": "server.stop" }));
+    server.recv();
+    rig.shell.send(json!({ "id": 1, "cancel": true }));
+    // The server hears no cancel: it is stopping, and says how that ended.
+    assert_eq!(server.try_recv(QUIET), None);
+    server.send(json!({ "id": 1, "result": null }));
+    server.send(json!({ "push": "diagnostics", "value": null }));
+    // The app gets no answer to a call it gave up on.
+    assert_eq!(rig.shell.recv()["push"], "diagnostics");
+    assert!(rig.relay.stopped());
+}
+
+#[test]
+fn a_stop_whose_answer_was_lost_with_the_link_is_known() {
+    let mut rig = rig(Owners::default());
+    let mut server = rig.server();
+    rig.shell.send(json!({ "id": 1, "method": "server.stop" }));
+    server.recv();
+    assert!(!rig.relay.stop_unanswered());
+    server.close();
+    assert_eq!(rig.shell.recv()["error"]["code"], "shell_server_gone");
+    assert!(rig.relay.stop_unanswered() && !rig.relay.stopped());
+    // Until a later one is refused.
+    let mut server = rig.server();
+    rig.shell.send(json!({ "id": 2, "method": "server.stop" }));
+    server.recv();
+    server.send(json!({ "id": 2, "error": { "code": "bundle_execution_unsettled", "message": "" } }));
+    rig.shell.recv();
+    assert!(!rig.relay.stop_unanswered());
+}
+
+#[test]
 fn a_stream_keeps_its_credit_and_its_cancel() {
     let mut rig = rig(Owners::default());
     let mut server = rig.server();

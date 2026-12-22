@@ -20,7 +20,7 @@
 //! fact `DEVRYAN_EDGE_SHELL=1`), and removes only its own sockets from DIR.
 //! The channel's rows pass between the app and the server (relay.rs, on
 //! `DIR/k.sock`); a granted `server.stop` ends the edge with code 0 once the
-//! server has exited, and an app that goes (the channel ends) has the server
+//! server has exited, whether or not the app still waited for the answer, and an app that goes (the channel ends) has the server
 //! stopped the same way as a stop signal does.
 //!
 //! `--hold` (Electron): the secrets descriptor carries `{"key":"<base64>"}`;
@@ -470,7 +470,7 @@ fn serve(args: &Args) -> Result<u8, String> {
                 // What it wrote last may still be on its way: a granted stop among it is no crash.
                 relay.wait_ended(Duration::from_secs(2));
             }
-            if granted_stop() {
+            if granted_stop() || (status.success() && relay.as_ref().is_some_and(|relay| relay.stop_unanswered())) {
                 break;
             }
             emit(json!({ "event": "child-exited", "pid": supervised.pid, "status": supervise::describe(status) }));

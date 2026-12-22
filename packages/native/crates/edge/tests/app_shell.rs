@@ -39,6 +39,7 @@ fn text(error: impl std::fmt::Display) -> String {
 /// `c.sock`, says ready on 4 and answers every request with what it was handed.
 /// It grants the shell's `server.stop` and exits by itself, with code 0. On
 /// `openCode.restart` it loses its link and connects again, or not with `--no-relink`.
+/// `--slow-stop` takes a while to stop; `--mute-stop` stops, but its answer is lost.
 /// On SIGTERM it dies as any program does; `--release-on-term` calls the shell
 /// first, as the real server releases its browser leases.
 fn child_server(args: &[String]) -> ! {
@@ -63,11 +64,19 @@ fn child_server(args: &[String]) -> ! {
         });
     }
     let (no_relink, relay_dir) = (flag("--no-relink"), dir.clone());
+    let (slow_stop, mute_stop) = (flag("--slow-stop"), flag("--mute-stop"));
     std::thread::spawn(move || {
         loop {
             let Some(message) = link.try_recv(Duration::from_secs(600)) else { return };
             if message["method"] == "server.stop" {
-                link.send(json!({ "id": message["id"], "result": null }));
+                if slow_stop {
+                    std::thread::sleep(Duration::from_millis(1_500));
+                }
+                if mute_stop {
+                    link.close();
+                } else {
+                    link.send(json!({ "id": message["id"], "result": null }));
+                }
                 std::process::exit(0);
             }
             if message["method"] == "openCode.isReady" {
@@ -409,6 +418,27 @@ fn a_stop_the_server_grants_ends_the_edge_cleanly() -> Result<(), String> {
     gone(&app, &pids(&ready))
 }
 
+/// A stop that was asked for and carried out is a clean end, whether or not the app heard so.
+fn a_stop_whose_answer_the_app_does_not_get_is_still_clean() -> Result<(), String> {
+    for (mode, cancels) in [("--slow-stop", true), ("--mute-stop", false)] {
+        let mut app = App::launch(&scripted(&[mode]))?;
+        let ready = app.ready()?;
+        let peer = app.peer.as_mut().unwrap();
+        peer.send(json!({ "id": 1, "method": "server.stop" }));
+        if cancels {
+            std::thread::sleep(Duration::from_millis(300));
+            peer.send(json!({ "id": 1, "cancel": true }));
+        }
+        let stopped = app.event()?;
+        let status = app.edge.wait().map_err(text)?;
+        if stopped["event"] != "stopped" || stopped["child"] != "exit code 0" || !status.success() {
+            return Err(format!("{mode}: expected a clean stop, got {stopped} and {status}"));
+        }
+        gone(&app, &pids(&ready))?;
+    }
+    Ok(())
+}
+
 fn a_server_the_edge_stops_can_still_call_the_app() -> Result<(), String> {
     let mut app = App::launch(&scripted(&["--release-on-term"]))?;
     let ready = app.ready()?;
@@ -705,6 +735,10 @@ fn main() {
         ),
         ("refused_combinations_start_nothing", refused_combinations_start_nothing),
         ("a_stop_the_server_grants_ends_the_edge_cleanly", a_stop_the_server_grants_ends_the_edge_cleanly),
+        (
+            "a_stop_whose_answer_the_app_does_not_get_is_still_clean",
+            a_stop_whose_answer_the_app_does_not_get_is_still_clean,
+        ),
         ("a_server_the_edge_stops_can_still_call_the_app", a_server_the_edge_stops_can_still_call_the_app),
         (
             "an_app_that_dies_takes_the_edge_and_the_server_with_it",
