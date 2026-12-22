@@ -14,6 +14,7 @@ import {
   pruneRebindTimestamps,
   readTerminalInputWsControlFrame,
 } from './index.js';
+import { managedProcessEnv } from '../managed-process-env.js';
 import { createNativeEnvironmentIsolation } from './native-environment.js';
 import { loadProjectPublicEnvironment } from './project-environment.js';
 
@@ -284,10 +285,7 @@ export function createTerminalRuntime({
   };
   const sanitizeTerminalEnv = (env, principal) => {
     const next = principal?.scope === 'managed'
-      ? Object.fromEntries(Object.entries(env).filter(([key]) => (
-          ['PATH', 'HOME', 'USER', 'LOGNAME', 'SHELL', 'TMPDIR', 'TMP', 'TEMP', 'LANG', 'TERM', 'COLORTERM'].includes(key)
-          || key.startsWith('LC_')
-        )))
+      ? managedProcessEnv(env)
       : { ...env };
     delete next.BASH_XTRACEFD;
     delete next.BASH_ENV;

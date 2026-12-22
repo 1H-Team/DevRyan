@@ -5,6 +5,7 @@ import { currentHunkPatch } from './hunk-validation.js';
 import { withGitIndexQueue } from './index-queue.js';
 import { boundedUntracked, fileStatusVersion, parseNumstat } from './status-details.js';
 import { readGitOperationState, assertGitRemoteReady, gitStateError } from './operation-state.js';
+import { AsyncLocalStorage } from 'node:async_hooks';
 import crypto from 'node:crypto';
 import fs from 'fs';
 import path from 'path';
@@ -18,6 +19,7 @@ import {
 } from '@devryan/harness-runtime';
 import { populateWorktreeWithLockRecovery } from './worktree-lock-recovery.js';
 import { withIndexLockRetry, withIndexLockRetryResult } from './index-lock-retry.js';
+import { managedGitProcessEnv } from '../managed-process-env.js';
 import { getRequestPrincipal } from '../multi-user/request-context.js';
 import { getGitHubAuthById } from '../github/auth.js';
 import { resolveDevRyanDataRoot } from '@devryan/shared-runtime/node/data-root.js';
@@ -466,6 +468,10 @@ const disabledConfiguredHooks = async (directory, env) => {
   return [...names].map((name) => `${quoteGitConfig(`hook.${name}.enabled`)}='false'`);
 };
 
+// Set while a worktree operation that a managed user owns runs without that
+// user's request, such as a retry after a restart.
+const managedOwnerWork = new AsyncLocalStorage();
+
 // `includeCredentials` attaches the account's token. Only a command that talks
 // to a remote may ask for it, and names that `remote`; what follows (merge,
 // rebase, checkout, ref updates) runs in an environment without it, where the
@@ -474,17 +480,20 @@ export const buildGitEnv = async (
   directory = null,
   { includeCredentials = false, githubAccountId = null, optionalLocks = true, remote } = {},
 ) => {
-  const env = { ...process.env };
+  const { principal } = resolveManagedGitAssignment(directory);
+  const managed = Boolean(principal) || managedOwnerWork.getStore() === true;
+  const selectedAccountId = principal
+    ? principal.githubAccountId || null
+    : githubAccountId || null;
+  const auth = selectedAccountId ? getGitHubAuthById(selectedAccountId) : null;
+  const token = includeCredentials ? auth?.accessToken || null : null;
+  // Repository code (hooks, filters) and setup commands see what Git sees.
+  const env = managed || token ? managedGitProcessEnv(process.env) : { ...process.env };
   // Git sees an askpass token only when this call attaches one below.
   delete env.DEVRYAN_GIT_ASKPASS_TOKEN;
   if (optionalLocks === false) {
     env.GIT_OPTIONAL_LOCKS = '0';
   }
-  const { principal } = resolveManagedGitAssignment(directory);
-  const selectedAccountId = principal
-    ? principal.githubAccountId || null
-    : githubAccountId || null;
-  const auth = selectedAccountId ? getGitHubAuthById(selectedAccountId) : null;
   if (principal) {
     const authorName = auth?.user?.name || auth?.user?.login || principal.displayName || principal.email;
     const authorEmail = auth?.user?.email
@@ -500,15 +509,12 @@ export const buildGitEnv = async (
       env.GIT_COMMITTER_EMAIL = authorEmail;
     }
   }
-  const token = includeCredentials ? auth?.accessToken || null : null;
-  if (principal || token) {
+  if (managed || token) {
     // Git asks every configured credential helper before askpass, and then
     // hands the credential that worked to each helper's `store`. Managed Git,
     // and Git that DevRyan gives a token, runs without helpers, `core.askPass`,
     // inherited askpass programs, terminal prompts and the SSH transport, so
     // only the token attached below can authenticate.
-    delete env.GIT_ASKPASS;
-    delete env.SSH_ASKPASS;
     env.GIT_TERMINAL_PROMPT = '0';
     env.GIT_CONFIG_PARAMETERS = [env.GIT_CONFIG_PARAMETERS, ISOLATED_CREDENTIAL_CONFIG].filter(Boolean).join(' ');
     // An inherited protocol allow-list replaces Git's protocol.*.allow
@@ -531,7 +537,8 @@ export const buildGitEnv = async (
       env.DEVRYAN_GIT_ASKPASS_TOKEN = token;
     }
   }
-  if (!env.SSH_AUTH_SOCK || !env.SSH_AUTH_SOCK.trim()) {
+  // Managed Git refuses SSH, so it is given no agent.
+  if (!managed && !token && (!env.SSH_AUTH_SOCK || !env.SSH_AUTH_SOCK.trim())) {
     const resolved = await resolveSshAuthSock();
     if (resolved) {
       env.SSH_AUTH_SOCK = resolved;
@@ -539,6 +546,12 @@ export const buildGitEnv = async (
   }
   return env;
 };
+
+// The environment for Git that another module starts itself: buildGitEnv's for
+// a managed principal, and undefined (inherit the server's) for everyone else.
+export const managedGitEnv = async (directory) => (
+  getRequestPrincipal()?.scope === 'managed' ? buildGitEnv(directory) : undefined
+);
 
 // simple-git refuses to start Git with any of these variables in the child
 // environment unless the matching `unsafe` option is set (simple-git 3.36,
@@ -1281,6 +1294,14 @@ const requireWorktreeBootstrapRuntime = async () => {
   return worktreeBootstrapRuntime;
 };
 
+// Each effect runs for the user who owns its receipt.
+const withReceiptOwner = (effects) => Object.fromEntries(Object.entries(effects).map(([name, effect]) => [
+  name,
+  (receipt, ...rest) => (receipt?.ownerId && receipt.ownerId !== 'local-admin'
+    ? managedOwnerWork.run(true, () => effect(receipt, ...rest))
+    : effect(receipt, ...rest)),
+]));
+
 export const configureWorktreeBootstrapRuntime = (options = {}) => {
   if (!options.store) {
     throw new TypeError('Worktree bootstrap record store is required');
@@ -1292,7 +1313,7 @@ export const configureWorktreeBootstrapRuntime = (options = {}) => {
   worktreeBootstrapRuntime = createWorktreeBootstrapRuntime({
     store: options.store,
     onTransition: options.onTransition,
-    effects: {
+    effects: withReceiptOwner({
       worktreeExists: async (directory) => {
         try {
           const stat = await fsp.stat(directory);
@@ -1390,7 +1411,7 @@ export const configureWorktreeBootstrapRuntime = (options = {}) => {
           throw new Error(setupFailureMessage(result, 'Requested setup command failed'));
         }
       },
-    },
+    }),
   });
   worktreeBootstrapInitialization = worktreeBootstrapRuntime
     .initialize();
@@ -2125,6 +2146,7 @@ export async function getFileDiff(directory, { path: filePath, staged = false } 
       try {
         const { stdout } = await execFileAsync(getGitBinary(), ['show', `HEAD:${filePath}`], {
           cwd: directoryPath,
+          env: await buildGitEnv(directoryPath),
           encoding: 'buffer',
           windowsHide: true,
           maxBuffer: 50 * 1024 * 1024, // 50MB max

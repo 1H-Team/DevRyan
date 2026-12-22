@@ -70,6 +70,9 @@ Own filesystem API behavior for the web server runtime, including workspace-boun
 - After a successful clone, a profile with a name and email is applied to the new repository with `setLocalIdentity`. A failure there is logged and the clone still succeeds.
 - Regression test: `routes.clone-identity.test.js` clones a local repository with the global identity for each global command form, under a stub HOME, and checks the clone's Git arguments and local config.
 
+## Git ignore checks
+- The directory listing and file search run `git check-ignore`, which can start the repository's `core.fsmonitor`. For a managed principal it gets `managedGitEnv(directory)` from the Git service; everyone else's inherits the server's environment ([Git child environment](../git/DOCUMENTATION.md#git-child-environment)).
+
 ## Clone credentials
 - The clone's environment is `buildGitEnv(parentPath, { includeCredentials: true, remote })` from the Git service ([Git child environment](../git/DOCUMENTATION.md#git-child-environment)), built before the route creates any directory. The only managed principals that reach the route are administrators; `authorizeManagedRequest` refuses other roles with `403`.
 - A managed clone runs without the host's credential helpers, `core.askPass` and inherited `GIT_ASKPASS` / `SSH_ASKPASS`, so the host owner's keychain, `gh` or Git Credential Manager never answers for it or receives its token. An HTTPS remote that asks for credentials gets only the principal's GitHub account token, through DevRyan's askpass helper; without a connected account, a clone that needs credentials fails. The helper gives the token only to `https://github.com` ([Git child environment](../git/DOCUMENTATION.md#git-child-environment)), so a clone from another host gets no credential at all and fails if the host asks for one.

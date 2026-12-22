@@ -64,7 +64,7 @@ Callers may provide `onTerminalSessionClosed`. The runtime invokes it exactly on
 
 ### Managed project public environment contract
 
-Managed principals continue to receive the minimal host environment allowlist (`PATH`, user/home/shell/temp/locale/terminal fields). When the terminal working directory resolves to a project assigned to that principal, create and restart additionally read these files from the project's canonical registered repository, in increasing precedence order:
+Managed principals continue to receive the minimal host environment allowlist (`PATH`, user/home/shell/temp/locale/terminal fields; `managedProcessEnv` in `../managed-process-env.js`, which managed Git shares). When the terminal working directory resolves to a project assigned to that principal, create and restart additionally read these files from the project's canonical registered repository, in increasing precedence order:
 
 1. `.env`
 2. `.env.local`

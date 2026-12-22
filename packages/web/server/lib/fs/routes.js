@@ -1383,9 +1383,12 @@ export const registerFsRoutes = (app, dependencies) => {
           const pathsToCheck = dirents.map((d) => d.name);
           if (pathsToCheck.length > 0) {
             try {
+              const { managedGitEnv } = await import('../git/index.js');
+              const gitEnv = await managedGitEnv(resolvedPath);
               const result = await new Promise((resolve) => {
                 const child = spawn(resolveGitBinaryForSpawn(), ['check-ignore', '--', ...pathsToCheck], {
                   cwd: resolvedPath,
+                  env: gitEnv,
                   windowsHide: true,
                   stdio: ['ignore', 'pipe', 'pipe'],
                 });

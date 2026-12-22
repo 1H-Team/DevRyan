@@ -256,8 +256,24 @@ mutation lock as Git operations so API-driven edits cannot race a merge.
 
 ### Git child environment
 
-`buildGitEnv(directory, options)` copies the server's `process.env`, drops any
-inherited `DEVRYAN_GIT_ASKPASS_TOKEN`, and changes only these variables:
+For the owner, `buildGitEnv(directory, options)` copies the server's
+`process.env`. For a managed request principal, and for any call that attaches a
+token, it starts from `managedGitProcessEnv` (`../managed-process-env.js`): the
+list managed terminals use, plus `XDG_*`, proxy and certificate variables, `TZ`,
+`DEVELOPER_DIR`, and the `GIT_*` settings for configuration files, inherited
+`-c` settings, allowed transports and the exec path. Any other variable of the
+server, `SSH_AUTH_SOCK`, editors and `GIT_CONFIG_COUNT` pairs included, does not
+reach managed Git or the hooks, filters and setup commands it starts. A
+variable that managed Git needs is added to that list. The list decides what a
+program is handed; managed programs still run as the server's own
+operating-system user.
+
+A worktree operation whose receipt names a managed owner uses the same list when
+it runs without that user's request, such as a retry. Modules that start Git
+themselves (the FS module's `check-ignore`) take `managedGitEnv(directory)`.
+
+On top of that, `buildGitEnv` drops any inherited `DEVRYAN_GIT_ASKPASS_TOKEN`
+and changes only these variables:
 
 - `GIT_OPTIONAL_LOCKS=0` with `optionalLocks: false` (status reads).
 - `GIT_AUTHOR_NAME`, `GIT_AUTHOR_EMAIL`, `GIT_COMMITTER_NAME` and
@@ -277,7 +293,8 @@ inherited `DEVRYAN_GIT_ASKPASS_TOKEN`, and changes only these variables:
   [Commands that carry the token](#commands-that-carry-the-token)).
   Unmanaged requests never receive a token and keep the host's credential
   helpers and inherited askpass programs.
-- `SSH_AUTH_SOCK` from the gpg-agent SSH socket when the server has none.
+- `SSH_AUTH_SOCK` from the gpg-agent SSH socket when the server has none, for
+  the owner's Git only.
 
 Git asks every configured credential helper before any askpass program, then
 passes the credential that worked to each helper's `store` (a rejected one to
@@ -317,8 +334,7 @@ only `Username for 'https://github.com': ` and
 `protocol.ssh.allow=never` makes Git refuse the SSH transport with
 `fatal: transport 'ssh' not allowed`. Git checks it after `url.*.insteadOf` and
 `pushInsteadOf` rewrites and before it starts ssh, so no managed operation
-reaches the host's SSH agent (inherited, or the gpg-agent socket above), the
-host's `~/.ssh` keys and configuration, or the key in a `core.sshCommand`.
+reaches the host's `~/.ssh` keys and configuration, or the key in a `core.sshCommand`.
 `GIT_CONFIG_PARAMETERS` is read after `GIT_CONFIG_COUNT`, so it also overrides
 inherited pairs. An inherited `GIT_ALLOW_PROTOCOL` would replace every
 `protocol.*.allow` setting, so it loses `ssh` and keeps the rest. A managed
@@ -357,7 +373,9 @@ simple-git upgrade starts screening them, managed Git is refused and
 simple-git's debug output (`DEBUG=simple-git*`) shows the environment as
 variable names, never values.
 
-Regression tests: `service.git-env.test.js` records each Git child's environment
+Regression tests: `service.managed-env.test.js` checks which of the server's
+variables repository programs, setup commands and hooks can see, for a managed
+user and for the owner. `service.git-env.test.js` records each Git child's environment
 through a `git` wrapper first on `PATH`. `service.git-askpass.test.js` runs the
 askpass helper with Git's prompts, directly and through `git credential fill`.
 `service.git-credentials.test.js` serves a repository through
@@ -451,7 +469,7 @@ reads and refuses.
 - SSH keys are escaped and validated via `escapeSshKeyPath` to prevent command injection.
 - `sshCommandKeyPath` reads a key path back out of a `core.sshCommand` without validating it; the path still goes through `escapeSshKeyPath` before a profile writes it, and through `escapeCloneSshKeyPath` (`lib/fs/routes.js`) before a clone uses it.
 - On Windows, paths are converted to MSYS format (`C:/path` → `/c/path`).
-- SSH_AUTH_SOCK is automatically resolved via `resolveSshAuthSock` (checks GPG agent, gpgconf). Managed Git never authenticates with it: Git refuses SSH remotes for managed users (see [Git child environment](#git-child-environment)).
+- SSH_AUTH_SOCK is automatically resolved via `resolveSshAuthSock` (checks GPG agent, gpgconf). Managed Git is never given it: Git refuses SSH remotes for managed users (see [Git child environment](#git-child-environment)).
 
 ### Worktree Naming
 - Worktree names are slugified via `slugWorktreeName`.

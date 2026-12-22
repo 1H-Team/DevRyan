@@ -242,7 +242,7 @@ describe.skipIf(process.platform === 'win32')('Git SSH credentials', () => {
     const env = await runWithRequestPrincipal(managedPrincipal(directory), () => buildGitEnv(directory));
 
     expect(env.GIT_ALLOW_PROTOCOL).toBe('https:file');
-    expect(env.SSH_AUTH_SOCK).toBe(hostAgent);
+    expect(env.SSH_AUTH_SOCK).toBeUndefined();
   });
 
   it("leaves unmanaged Git with the host owner's SSH agent", async () => {

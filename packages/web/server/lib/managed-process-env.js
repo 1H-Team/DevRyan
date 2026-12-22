@@ -1,0 +1,33 @@
+// The server's variables that a program started for a managed principal may
+// see. Everything else in the server's environment (its keys, tokens and
+// settings) stays out, whatever it is called. The terminal and managed Git
+// share this list; what one of them needs beyond it is passed as `also`.
+const SHARED_NAMES = new Set([
+  'PATH', 'HOME', 'USER', 'LOGNAME', 'SHELL', 'TMPDIR', 'TMP', 'TEMP', 'LANG', 'TERM', 'COLORTERM',
+]);
+
+export const managedProcessEnv = (env, also = () => false) => Object.fromEntries(
+  Object.entries(env).filter(([name]) => SHARED_NAMES.has(name) || name.startsWith('LC_') || also(name)),
+);
+
+// Windows cannot start a program without these; names there ignore case.
+const WINDOWS_NAMES = new Set([
+  'PATH', 'PATHEXT', 'SYSTEMROOT', 'SYSTEMDRIVE', 'WINDIR', 'COMSPEC', 'USERPROFILE', 'USERNAME', 'HOMEDRIVE',
+  'HOMEPATH', 'APPDATA', 'LOCALAPPDATA', 'PROGRAMDATA', 'PROGRAMFILES', 'PROGRAMFILES(X86)',
+]);
+
+// What Git needs beyond the shared list: proxies, certificates, the XDG
+// folders, the time zone of commit dates, the selected Xcode (macOS's git is a
+// shim that reads it), and the settings that say which configuration and
+// transports Git uses. Other GIT_* variables are the server's own business.
+const GIT_NAMES = new Set([
+  'TZ', 'DEVELOPER_DIR',
+  'HTTP_PROXY', 'HTTPS_PROXY', 'ALL_PROXY', 'NO_PROXY', 'http_proxy', 'https_proxy', 'all_proxy', 'no_proxy',
+  'SSL_CERT_FILE', 'SSL_CERT_DIR', 'CURL_CA_BUNDLE', 'GIT_SSL_CAINFO', 'GIT_SSL_CAPATH',
+  'GIT_CONFIG_GLOBAL', 'GIT_CONFIG_SYSTEM', 'GIT_CONFIG_NOSYSTEM', 'GIT_CONFIG_PARAMETERS', 'GIT_ALLOW_PROTOCOL',
+  'GIT_EXEC_PATH', 'GIT_TERMINAL_PROMPT',
+]);
+
+export const managedGitProcessEnv = (env, platform = process.platform) => managedProcessEnv(env, (name) => (
+  GIT_NAMES.has(name) || name.startsWith('XDG_') || (platform === 'win32' && WINDOWS_NAMES.has(name.toUpperCase()))
+));
