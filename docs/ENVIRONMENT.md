@@ -172,6 +172,26 @@ under a service manager, the server reads the environment it is given, which the
 same system user can inspect for as long as it runs. A proxy variable always
 stays in the environment.
 
+However the server was started, the programs it starts for itself do not get those
+secrets in their environment (`withoutLaunchSecrets`,
+`packages/shared-runtime/lib/launch-secret-names.js`): `devryan-edge`,
+`devryan-ledger` and the change history's Git, the watchdogs, `cloudflared`, and
+system tools such as `ps`, `lsof`, `codesign` and `say`. `cloudflared` keeps
+`TUNNEL_TOKEN`, which it reads itself.
+
+These still get the server's environment, secrets included, because they may need
+the owner's keys:
+
+- the owner's terminals, commands and Git, with the hooks and filters it starts,
+  and the Git of turn evidence;
+- Cursor workers, `gh`, the installation of the browser tool, and the login shell
+  the server asks for the owner's settings.
+
+On a multi-user host, a managed user's terminals, commands and Git, turn evidence,
+Cursor workers and `devryan-ledger` get a fixed list instead
+(`packages/web/server/lib/managed-process-env.js`). OpenCode's native controller
+always starts from a list of its own (`runtime-host/native-runtime-owner.js`).
+
 ## Electron
 
 | Variable | Reader (`packages/electron/`) | What it does | Default · values | Kind |
