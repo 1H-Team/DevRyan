@@ -33,6 +33,9 @@ let root;
 let log;
 let bare;
 let hosts;
+// Requests that carried a credential, in all and for the submodule's repository.
+let authenticated;
+let submoduleAuthenticated;
 
 beforeAll(async () => {
   realGit = execFileSync('sh', ['-c', 'command -v git'], { encoding: 'utf8' }).trim();
@@ -68,8 +71,17 @@ beforeEach(async () => {
   const served = path.join(root, 'served');
   bare = path.join(served, 'owner', 'repository.git');
   await execFileAsync(realGit, ['init', '-q', '--bare', '-b', 'main', bare]);
+  authenticated = 0;
+  submoduleAuthenticated = 0;
+  const serve = gitHttpHandler({ gitBinary: realGit, projectRoot: served, token: TOKEN });
   hosts = await startHttpsHosts({
-    'github.com': gitHttpHandler({ gitBinary: realGit, projectRoot: served, token: TOKEN }),
+    'github.com': (request, response) => {
+      if (request.headers.authorization) {
+        authenticated += 1;
+        if (request.url.startsWith('/owner/submodule.git/')) submoduleAuthenticated += 1;
+      }
+      serve(request, response);
+    },
   });
   await fs.writeFile(path.join(home, '.gitconfig'), `${hosts.gitConfig.join('\n')}\n`);
 });
@@ -273,6 +285,86 @@ describe.skipIf(process.platform === 'win32')('Git commands that carry an askpas
 
     expect(await withToken()).toEqual([]);
   });
+
+  const configInclude = async (directory, lines) => {
+    const file = path.join(root, 'included.gitconfig');
+    await fs.writeFile(file, `${lines.join('\n')}\n`);
+    await git(directory, ['config', 'include.path', file]);
+  };
+
+  it.each([
+    ['http.sslVerify', (directory) => git(directory, ['config', 'http.sslVerify', 'false'])],
+    ['a URL-specific http.sslVerify', (directory) => git(directory, ['config', 'http.https://github.com/owner/.sslVerify', 'false'])],
+    ['http.sslCAInfo', (directory) => git(directory, ['config', 'http.sslCAInfo', '/made-up/ca.pem'])],
+    ['http.sslCAPath', (directory) => git(directory, ['config', 'http.https://github.com.sslCAPath', '/made-up'])],
+    ['http.curloptResolve', (directory) => git(directory, ['config', 'http.curloptResolve', 'github.com:443:127.0.0.1'])],
+    ['an included http.sslVerify', (directory) => configInclude(directory, ['[http "https://github.com/"]', '\tsslVerify = false'])],
+    ['a worktree-scoped http.sslVerify', async (directory) => {
+      await git(directory, ['config', 'extensions.worktreeConfig', 'true']);
+      await git(directory, ['config', '--worktree', 'http.sslVerify', 'false']);
+    }],
+  ])('withholds the token from a repository that sets %s', async (_, configure) => {
+    const directory = await createRepository();
+    await configure(directory);
+    const asPrincipal = (operation) => runWithRequestPrincipal(managedPrincipal(directory), operation);
+    const refused = { code: 'GIT_CREDENTIAL_WITHHELD', statusCode: 409, message: expect.stringMatching(/repository's own configuration sets http\./) };
+
+    await expect(asPrincipal(() => fetchRemote(directory))).rejects.toMatchObject(refused);
+    await expect(asPrincipal(() => pull(directory))).rejects.toMatchObject(refused);
+    await expect(asPrincipal(() => push(directory))).rejects.toMatchObject(refused);
+
+    expect(authenticated).toBe(0);
+  });
+
+  it("keeps a repository's proxy and the host's own certificate settings working", async () => {
+    const directory = await createRepository();
+    // The host configuration of every test here turns verification off for the stand-in.
+    const proxy = (await git(directory, ['config', '--global', '--get', 'http.https://github.com.proxy'])).stdout.trim();
+    await git(directory, ['config', '--global', '--unset', 'http.https://github.com.proxy']);
+    await git(directory, ['config', 'http.proxy', proxy]);
+
+    await expect(runWithRequestPrincipal(managedPrincipal(directory), () => fetchRemote(directory))).resolves.toEqual({ success: true });
+    expect(authenticated).toBeGreaterThan(0);
+  });
+
+  it('withholds the token from a submodule that sets its own certificate settings', async () => {
+    const directory = await createRepository();
+    const submodule = path.join(root, 'served', 'owner', 'submodule.git');
+    const seed = path.join(root, 'seed');
+    await execFileAsync(realGit, ['clone', '-q', '--bare', bare, submodule]);
+    await execFileAsync(realGit, ['clone', '-q', '-b', 'main', submodule, seed]);
+    const identity = ['-c', 'user.name=Seed', '-c', 'user.email=seed@example.test'];
+    const file = ['-c', 'protocol.file.allow=always'];
+    await git(directory, [...file, 'submodule', '--quiet', 'add', '-b', 'main', submodule, 'module']);
+    await git(directory, ['commit', '-q', '-m', 'module']);
+    await git(directory, ['push', '-q', '-f', bare, 'developer']);
+    const module = path.join(directory, 'module');
+    const submoduleUrl = 'https://github.com/owner/submodule.git';
+    await git(module, ['remote', 'set-url', 'origin', submoduleUrl]);
+    // The origin's branch moves the submodule to a commit this clone lacks.
+    await git(seed, [...identity, 'commit', '-q', '--allow-empty', '-m', 'next']);
+    await git(seed, ['push', '-q', 'origin', 'main']);
+    const next = (await git(seed, ['rev-parse', 'HEAD'])).stdout.trim();
+    const other = path.join(root, 'other');
+    await execFileAsync(realGit, ['clone', '-q', '-b', 'developer', bare, other]);
+    await git(other, ['update-index', '--cacheinfo', `160000,${next},module`]);
+    await git(other, [...identity, 'commit', '-q', '-m', 'move module']);
+    await git(other, ['push', '-q', 'origin', 'developer']);
+    const fetchAsPrincipal = () => runWithRequestPrincipal(managedPrincipal(directory), () => fetchRemote(directory));
+    const has = () => git(module, ['cat-file', '-e', next]).then(() => true, () => false);
+
+    await git(module, ['config', 'http.sslVerify', 'false']);
+    submoduleAuthenticated = 0;
+    await fetchAsPrincipal().catch(() => null);
+    expect(submoduleAuthenticated).toBe(0);
+    expect(await has()).toBe(false);
+
+    await git(module, ['config', '--unset', 'http.sslVerify']);
+    await git(directory, ['update-ref', '-d', 'refs/remotes/origin/developer']);
+    await fetchAsPrincipal();
+    expect(submoduleAuthenticated).toBeGreaterThan(0);
+    expect(await has()).toBe(true);
+  }, 30_000);
 
   it('gives no token to Git for a remote that is not on github.com', async () => {
     const directory = await createRepository();

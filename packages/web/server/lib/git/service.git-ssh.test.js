@@ -60,6 +60,8 @@ beforeEach(async () => {
     'GIT_SSH', 'GIT_SSH_COMMAND', 'GIT_SSH_VARIANT', 'GIT_ALLOW_PROTOCOL',
   ]) vi.stubEnv(name, undefined);
   vi.stubEnv('GIT_TERMINAL_PROMPT', '0');
+  // A request that misses its stand-in goes to a closed local port.
+  for (const name of ['https_proxy', 'http_proxy']) vi.stubEnv(name, 'http://127.0.0.1:9');
   vi.stubEnv('DEVRYAN_DATA_DIR', dataDirectory);
   // The host owner's SSH credentials: the agent the server inherited, the
   // gpg-agent socket buildGitEnv falls back to without one, and a key file.

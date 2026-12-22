@@ -348,6 +348,14 @@ const assertManagedFetchBranchAllowed = async ({ directory, principal, assignmen
 // `x-access-token@github.com/x` pass for github.com. The Windows helper
 // answers only `Username for 'https://github.com': ` and
 // `Password for 'https://x-access-token@github.com': `, in any letter case.
+//
+// Before it answers, the helper asks Git which scope sets the certificate and
+// address settings below, in the repository that Git is contacting github.com
+// for (a submodule's own during a recursive fetch). It fails when that
+// repository sets one, because such a setting can put another server behind
+// the name github.com.
+const TOKEN_REFUSED_SETTINGS = '^http\\.(.*\\.)?(sslverify|sslcainfo|sslcapath|curloptresolve)$';
+
 const GIT_ASKPASS_HELPER_SOURCE = [
   '#!/bin/sh',
   '[ -n "${DEVRYAN_GIT_ASKPASS_TOKEN:-}" ] || exit 1',
@@ -364,6 +372,13 @@ const GIT_ASKPASS_HELPER_SOURCE = [
   '  [Gg][Ii][Tt][Hh][Uu][Bb].[Cc][Oo][Mm]) ;;',
   "  *@[Gg][Ii][Tt][Hh][Uu][Bb].[Cc][Oo][Mm]) case ${authority%@*} in ''|*@*) exit 1 ;; esac ;;",
   '  *) exit 1 ;;',
+  'esac',
+  `settings=$(git config --show-scope --name-only --get-regexp '${TOKEN_REFUSED_SETTINGS}' 2>/dev/null)`,
+  '[ $? -le 1 ] || exit 1',
+  'case "|$settings" in',
+  `  '|local'*|'|worktree'*|*'`,
+  `local'*|*'`,
+  `worktree'*) echo "The GitHub account was not used: the repository's own configuration sets http certificate or address settings." >&2; exit 1 ;;`,
   'esac',
   `printf '%s\\n' "$answer"`,
   '',
@@ -433,6 +448,8 @@ const TOKEN_COMMAND_CONFIG = [
   'maintenance.auto=false',
   'gc.auto=0',
   'push.gpgSign=false',
+  // The Windows askpass helper cannot check a submodule's own settings.
+  ...(process.platform === 'win32' ? ['fetch.recurseSubmodules=false', 'push.recurseSubmodules=no'] : []),
 ].map((setting) => `'${setting}'`).join(' ');
 
 const quoteGitConfig = (value) => `'${value.replaceAll("'", "'\\''")}'`;
@@ -457,6 +474,36 @@ const isTokenRemote = async (directory, remote, env) => {
   if (remote === undefined) return true;
   const url = await readGitForToken(directory, ['ls-remote', '--get-url', ...(remote ? ['--', remote] : [])], env);
   return /^https:\/\/(?:[^/@]*@)?github\.com\//i.test(url.trim());
+};
+
+// Refuses the token to a repository whose own configuration decides which
+// certificate or address stands for github.com (see the askpass helper, which
+// checks again when Git asks for the credential). The host's settings, and a
+// repository's proxy, keep working: Git verifies github.com's certificate
+// through a proxy. A clone has no repository yet, so it passes no directory.
+const assertTokenSettingsAllowed = async (directory, env) => {
+  const cwd = normalizeDirectoryPath(directory);
+  if (!cwd || !fs.existsSync(cwd)) return;
+  const refuse = (reason) => {
+    throw createGitOperationError(`The GitHub account was not used: ${reason}`, 'GIT_CREDENTIAL_WITHHELD', 409);
+  };
+  let output = '';
+  try {
+    ({ stdout: output } = await execFileAsync(
+      getGitBinary(),
+      ['config', '--null', '--show-scope', '--name-only', '--get-regexp', TOKEN_REFUSED_SETTINGS],
+      { cwd, env, windowsHide: true, timeout: 10_000 },
+    ));
+  } catch (error) {
+    // 1: no such setting.
+    if (error?.code !== 1) refuse('Git could not read the repository\'s configuration.');
+  }
+  const fields = String(output || '').split('\0');
+  for (let index = 0; index + 1 < fields.length; index += 2) {
+    if (fields[index] !== 'local' && fields[index] !== 'worktree') continue;
+    const setting = fields[index + 1].slice(fields[index + 1].lastIndexOf('.') + 1);
+    refuse(`the repository's own configuration sets http.${setting}. Remove it there, or set it for the whole host.`);
+  }
 };
 
 // `hook.<name>.enabled=false` for every hook defined in configuration. Git
@@ -526,6 +573,7 @@ export const buildGitEnv = async (
   if (token) {
     // Read before the token is attached: these commands never carry it.
     const attach = await isTokenRemote(directory, remote, env);
+    if (attach) await assertTokenSettingsAllowed(directory, env);
     const configuredHooks = attach ? await disabledConfiguredHooks(directory, env) : [];
     // Without the token the helper refuses every prompt.
     env.GIT_ASKPASS = await ensureGitAskPassHelper();

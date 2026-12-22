@@ -776,7 +776,7 @@ export const registerFsRoutes = (app, dependencies) => {
       // the host's credential helpers and askpass programs, with only its own
       // GitHub account's token, and Git that carries the token starts no hook.
       const { buildGitEnv } = await import('../git/index.js');
-      const gitEnv = await buildGitEnv(parentPath, { includeCredentials: true, remote });
+      const gitEnv = await buildGitEnv(null, { includeCredentials: true, remote });
 
       await fsPromises.mkdir(parentPath, { recursive: true });
       try {

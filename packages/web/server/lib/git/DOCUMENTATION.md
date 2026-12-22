@@ -422,7 +422,20 @@ prompt. When it attaches the token, it also sets:
   `maintenance.auto=false` and `gc.auto=0`. The next command without the token
   runs automatic maintenance.
 
-Submodule fetches inherit the same settings. A clone's filters are the ones the
+Submodule fetches inherit the same settings.
+
+The token is withheld with `GIT_CREDENTIAL_WITHHELD` (409) when the repository's
+own configuration (local or worktree scope, includes too) sets `http.sslVerify`,
+`http.sslCAInfo`, `http.sslCAPath` or `http.curloptResolve`, for every URL or a
+specific one: these can put another server behind the name github.com. The same
+settings at host level, and proxies at any level, keep working. The check needs
+Git 2.26 or later; an older one is refused the token. The askpass
+helper repeats the check when Git asks for the credential, which also covers a
+submodule's own configuration; the Windows helper does not, so commands with the
+token do not recurse into submodules there. If the host itself turns
+verification off, a repository's proxy is enough to receive the token.
+
+A clone's filters are the ones the
 host itself configured (a fresh clone has no configuration of its own), so they
 keep the token; Git LFS needs it. After a managed clone `POST /api/fs/clone` runs
 the host's `post-checkout` hook without the token. After a managed pull, a Git

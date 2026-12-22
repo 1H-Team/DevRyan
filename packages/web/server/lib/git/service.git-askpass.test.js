@@ -43,6 +43,8 @@ beforeEach(async () => {
     'GIT_ASKPASS', 'SSH_ASKPASS', 'DEVRYAN_GIT_ASKPASS_TOKEN',
   ]) vi.stubEnv(name, undefined);
   vi.stubEnv('GIT_TERMINAL_PROMPT', '0');
+  // A request that misses its stand-in goes to a closed local port.
+  for (const name of ['https_proxy', 'http_proxy']) vi.stubEnv(name, 'http://127.0.0.1:9');
   // With an agent socket set, buildGitEnv never probes gpg-agent.
   vi.stubEnv('SSH_AUTH_SOCK', path.join(root, 'agent.sock'));
   vi.stubEnv('DEVRYAN_DATA_DIR', dataDirectory);
