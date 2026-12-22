@@ -1,0 +1,188 @@
+// OpenCode 2.6.6 starts drains from a durable doorbell (`session_v2.doorbell`): an admission rings it in
+// its own transaction and `poke`s, and a restart, a coalesced wake, a failed drain and a subagent's report
+// ring or poke it too. These tests run core's own execution, inbox, store, bus and database under
+// DevRyan's gates with a stand-in for the model loop, and hold that every start is admitted exactly once.
+import {afterAll,expect,test} from 'bun:test';
+import fs from 'node:fs/promises';
+import os from 'node:os';
+import path from 'node:path';
+import {Context,Effect,Layer,Schema} from 'effect';
+import {LayerNode} from '@opencode/util/effect/layer-node';
+import {Global} from '@opencode/util/global';
+import {Bus} from '@opencode/core/bus';
+import {Database} from '@opencode/core/database/database';
+import {Instance} from '@opencode/core/instance/service';
+import {Project} from '@opencode/core/project';
+import {SessionEvent} from '@opencode/core/session/event';
+import {SessionExecution} from '@opencode/core/session/execution';
+import {SessionInbox} from '@opencode/core/session/inbox';
+import {SessionMessage} from '@opencode/core/session/message';
+import {SessionProjector} from '@opencode/core/session/projector';
+import {SessionRunner} from '@opencode/core/session/runner/index';
+import {SessionSchema} from '@opencode/core/session/schema';
+import {SessionStore} from '@opencode/core/session/store';
+import {AbsolutePath} from '@opencode/schema/schema';
+import {createAdmissionGates} from '../../packages/web/server/lib/opencode/runtime-host/admission-gates.js';
+import {HostRefusal} from '../../packages/web/server/lib/opencode/runtime-host/host-refusal.js';
+import {OperationPermitRef,type NativeAdmissionBridge} from '../../packages/web/server/lib/opencode/runtime-host/native-admission-contract.js';
+
+const roots:string[]=[];
+afterAll(()=>Promise.all(roots.map(root=>fs.rm(root,{recursive:true,force:true}))));
+const sessionID=SessionSchema.ID.make('ses_doorbell');
+const permit={token:'b'.repeat(64),sessionID,revision:0};
+
+type Host=Effect.Success<ReturnType<typeof boot>>;
+/** One controller lifetime over `root`'s database. `drains` are the drains the stand-in model loop entered. */
+const boot=(root:string)=>Effect.gen(function*(){
+  const operations:string[]=[],deferred:string[]=[],drains:string[][]=[];
+  const control={held:false,refuse:undefined as string|undefined,afterRefusal:Effect.void as Effect.Effect<void,unknown>,duringDrain:Effect.void as Effect.Effect<void,unknown>,fail:false};
+  const bridge:NativeAdmissionBridge={awaitReady:async()=>{},
+    authorize:async request=>{operations.push(request.operation);
+      if(control.held&&request.sessionID&&!request.operation.startsWith('execution.deferred'))throw new HostRefusal('native_session_held',409,request.operation,request.sessionID);
+      if(control.refuse===request.operation)throw new HostRefusal('native_operation_denied',403,request.operation,request.sessionID);
+      return {token:'b'.repeat(64),sessionID:request.sessionID,revision:0};},
+    recheck:async()=>{},release:async()=>{},sealPrompt:async()=>({}),verifyAccepted:async()=>{},registerShellJob:async()=>{},sealSynthetic:async()=>({}),
+    deferContinuation:async(_id,operation)=>{deferred.push(operation);},hold:async()=>{control.held=true;},releaseHold:async()=>{control.held=false;},isHeld:async()=>{const after=control.afterRefusal;if(operations.at(-1)==='store.claim'){control.afterRefusal=Effect.void;await Effect.runPromise(after);}return control.held;}};
+  let core:SessionExecution.Interface|undefined;
+  const gates=createAdmissionGates({bridge,nativePlugins:new Map(),executeOwned:call=>call.executeNative(),executionActivity:inner=>{core=inner;return inner;}});
+  let inbox:Context.Service.Shape<typeof SessionInbox.Service>|undefined;
+  const runner=gates.decorateRunner(SessionRunner.Service.of({drain:input=>Effect.gen(function*(){
+    if(!inbox)return yield* Effect.die('inbox missing');
+    const took:string[]=[];drains.push(took);
+    // Like the model loop: every steer at once, then the queue one prompt at a time, until nothing is left.
+    for(;;){
+      const before=yield* inbox.list(input.sessionID);
+      yield* inbox.promote(input.sessionID,'input').pipe(Effect.orDie);
+      const left=new Set((yield* inbox.list(input.sessionID)).map(item=>item.id)),taken=before.filter(item=>!left.has(item.id));
+      took.push(...taken.map(item=>item.id));
+      yield* control.duringDrain.pipe(Effect.orDie);
+      if(control.fail){control.fail=false;return yield* Effect.die(new Error('model loop failed'));}
+      if(!taken.length)return SessionRunner.DrainResult.Complete();
+    }
+  })}));
+  const services=Context.makeUnsafe<Instance.Services>(new Map(Context.make(SessionRunner.Service,runner).mapUnsafe));
+  const layer=LayerNode.compile(LayerNode.group([Bus.node,Database.node,Project.node,SessionProjector.node,SessionStore.node,SessionInbox.node,SessionExecution.node]),{replacements:[
+    Global.node.replace(Global.layerWith({home:root,data:root,cache:root,config:root,state:root,tmp:root,bin:root,log:root,repos:root})),
+    Instance.node.replace(Layer.succeed(Instance.Service,Instance.Service.of({provide:()=>effect=>effect.pipe(Effect.provideContext(services))}))),
+    Database.node.replace(Database.configured({path:path.join(root,'native.db')})),...gates.overrides]});
+  const context=yield* Layer.build(layer);
+  const execution=Context.get(context,SessionExecution.Service),bus=Context.get(context,Bus.Service),store=Context.get(context,SessionStore.Service);
+  inbox=Context.get(context,SessionInbox.Service);
+  yield* Effect.promise(()=>gates.controls.openStartup());
+  if(!(yield* store.get(sessionID))){
+    const project=yield* Context.get(context,Project.Service).resolve(AbsolutePath.make(root));
+    yield* bus.publish(SessionEvent.Created,Schema.decodeUnknownSync(SessionEvent.Created.data)({sessionID,projectID:project.id,location:{directory:root},slug:'doorbell',version:'2.6.6',agent:'build',model:{providerID:'fixture',id:'m1'}}));
+  }
+  operations.length=0;
+  const owned=inbox,sql=Context.get(context,Database.Service).db.$client;
+  // What core's Session.prompt does: enqueue and ring in one transaction. `poke` is its separate next step.
+  const enqueue=(id:string,delivery:'queue'|'steer'='queue')=>owned.admit({id:SessionMessage.ID.make(id),sessionID,wake:true,
+    item:{type:'user',delivery,payload:Schema.decodeUnknownSync(SessionInbox.UserPayload)({text:id})}}).pipe(Effect.provideService(OperationPermitRef,permit),Effect.asVoid);
+  const row=sql.unsafe<{doorbell:number;time_suspended:number|null}>('SELECT doorbell,time_suspended FROM session_v2 WHERE id=?',[sessionID]).pipe(Effect.orDie,Effect.map(rows=>({ringing:rows[0]?.doorbell===1,claimed:rows[0]?.time_suspended!=null})));
+  let starts=0;yield* bus.listen(event=>Effect.sync(()=>{if(event.type===SessionEvent.Execution.Started.type)starts++;}));
+  const started=Effect.sync(()=>starts);
+  const count=(operation:string)=>operations.filter(value=>value===operation).length;
+  const settled=execution.awaitIdle(sessionID).pipe(Effect.timeout('5 seconds'),Effect.orDie);
+  if(!core)throw Error('core execution missing');
+  return {gates,control,operations,deferred,drains,execution,core,inbox:owned,sql,enqueue,row,started,count,settled,
+    pending:owned.list(sessionID).pipe(Effect.map(items=>items.map((item):string=>item.id))),
+    admitted:()=>({claim:count('store.claim'),drain:count('runner.drain')})};
+});
+const lifetime=(root:string,run:(host:Host)=>Effect.Effect<void,unknown>)=>Effect.runPromise(Effect.scoped(boot(root).pipe(Effect.flatMap(run),Effect.timeout('20 seconds'))));
+const scratch=async()=>{const root=await fs.realpath(await fs.mkdtemp(path.join(os.tmpdir(),'devryan-doorbell-')));roots.push(root);return root;};
+const check=(name:string,run:(host:Host)=>Effect.Effect<void,unknown>)=>test(name,async()=>lifetime(await scratch(),run));
+
+check('a prompt (enqueue, ring, poke) is admitted as one wake, one claim and one drain',h=>Effect.gen(function*(){
+  yield* h.enqueue('msg_one');yield* h.execution.poke(sessionID);yield* h.settled;
+  expect(h.drains).toEqual([['msg_one']]);
+  expect(h.operations.filter(name=>name!=='inbox.admit')).toEqual(['execution.wake','store.claim','runner.drain']);
+  expect(yield* h.row).toEqual({ringing:false,claimed:false});expect(yield* h.started).toBe(1);
+}));
+check('wake, resume and a continued turn are each admitted once',h=>Effect.gen(function*(){
+  yield* h.execution.wake(sessionID);yield* h.settled;
+  expect(h.operations).toEqual(['execution.wake','store.claim','runner.drain']);h.operations.length=0;
+  yield* h.execution.resume(sessionID);expect(h.operations).toEqual(['execution.resume','store.claim','runner.drain']);h.operations.length=0;
+  yield* h.core.resume(sessionID,{continued:true});expect(h.operations).toEqual(['store.claim','runner.drain']);
+}));
+check('pokes behind an active drain coalesce into one more admitted drain',h=>Effect.gen(function*(){
+  let rang=false;
+  h.control.duringDrain=Effect.suspend(()=>{if(rang)return Effect.void;rang=true;
+    return Effect.gen(function*(){yield* h.enqueue('msg_two','steer');yield* h.execution.poke(sessionID);yield* h.enqueue('msg_three','steer');yield* h.execution.poke(sessionID);});});
+  yield* h.enqueue('msg_one');yield* h.execution.poke(sessionID);yield* h.settled;
+  // The first drain still sees both; the doorbell they rang starts exactly one more, which finds nothing to do.
+  expect(h.drains).toEqual([['msg_one','msg_two','msg_three'],[]]);
+  expect(h.admitted()).toEqual({claim:1,drain:2});expect(h.count('execution.wake')).toBe(3);
+}));
+check('a drain that core starts itself (a subagent report, a background result) is admitted once',h=>Effect.gen(function*(){
+  yield* h.enqueue('msg_report','steer');
+  // Core's report and background paths poke the coordinator directly, not the decorated service.
+  yield* h.core.poke(sessionID);yield* h.settled;
+  expect(h.drains).toEqual([['msg_report']]);expect(h.admitted()).toEqual({claim:1,drain:1});
+}));
+check('a failed drain with more queued work continues through the same gates',h=>Effect.gen(function*(){
+  yield* h.enqueue('msg_one');yield* h.enqueue('msg_two');h.control.fail=true;
+  yield* h.execution.poke(sessionID);yield* h.settled;
+  expect(h.drains.flat()).toEqual(['msg_one','msg_two']);expect(h.admitted().drain).toBe(h.drains.length);
+  expect(h.admitted().claim).toBe(yield* h.started);
+}));
+test('a doorbell left ringing by a crash starts nothing by itself and is admitted once when work resumes',async()=>{
+  const root=await scratch();
+  await lifetime(root,h=>h.enqueue('msg_crashed'));
+  await lifetime(root,h=>Effect.gen(function*(){
+    expect(yield* h.row).toEqual({ringing:true,claimed:false});yield* Effect.sleep('50 millis');
+    expect(h.drains).toEqual([]);expect(h.operations).toEqual([]);
+    yield* h.execution.poke(sessionID);yield* h.settled;
+    expect(h.drains).toEqual([['msg_crashed']]);expect(h.admitted()).toEqual({claim:1,drain:1});
+  }));
+  await lifetime(root,h=>Effect.gen(function*(){
+    yield* h.execution.poke(sessionID);yield* h.settled;expect(h.drains).toEqual([]);expect(h.operations).toEqual(['execution.wake']);
+  }));
+});
+check('a poke on a held session is deferred, and the released wake drains it once',h=>Effect.gen(function*(){
+  yield* h.enqueue('msg_held');h.control.held=true;
+  yield* h.execution.poke(sessionID);yield* h.settled;
+  expect(h.deferred).toEqual(['execution.wake']);expect(h.drains).toEqual([]);expect(yield* h.started).toBe(0);
+  h.control.held=false;
+  expect(yield* Effect.promise(()=>h.gates.controls.wakeDeferredOwned({sessionID,permit}))).toMatchObject({kind:'registered'});yield* h.settled;
+  expect(h.drains).toEqual([['msg_held']]);expect(h.admitted()).toEqual({claim:1,drain:1});
+}));
+check('a start core makes itself on a held session claims nothing, does not spin and is deferred',h=>Effect.gen(function*(){
+  yield* h.enqueue('msg_held');h.control.held=true;
+  yield* h.core.poke(sessionID);yield* h.settled;
+  expect(h.admitted()).toEqual({claim:1,drain:0});expect(h.deferred).toEqual(['execution.wake']);
+  expect(yield* h.started).toBe(0);expect(yield* h.row).toEqual({ringing:false,claimed:false});expect(yield* h.pending).toEqual(['msg_held']);
+  h.control.held=false;
+  yield* Effect.promise(()=>h.gates.controls.wakeDeferredOwned({sessionID,permit}));yield* h.settled;
+  expect(h.drains).toEqual([['msg_held']]);
+}));
+check('input that arrives while a start is refused keeps its own doorbell',h=>Effect.gen(function*(){
+  yield* h.enqueue('msg_refused');h.control.refuse='store.claim';
+  h.control.afterRefusal=Effect.suspend(()=>{h.control.refuse=undefined;return h.enqueue('msg_new');});
+  yield* h.core.poke(sessionID);yield* h.settled;
+  expect(h.drains).toEqual([['msg_refused','msg_new']]);expect(h.admitted()).toEqual({claim:2,drain:1});expect(yield* h.started).toBe(1);
+}));
+check('a refused start does not spin: the doorbell it could not take is silenced and the work stays queued',h=>Effect.gen(function*(){
+  yield* h.enqueue('msg_refused');h.control.refuse='store.claim';
+  yield* h.core.poke(sessionID);yield* h.settled;
+  expect(h.admitted()).toEqual({claim:1,drain:0});expect(yield* h.row).toEqual({ringing:false,claimed:false});expect(yield* h.pending).toEqual(['msg_refused']);
+}));
+check('a hold released while its refusal is handled does not lose the wake',h=>Effect.gen(function*(){
+  yield* h.enqueue('msg_held');h.control.held=true;h.control.afterRefusal=Effect.sync(()=>{h.control.held=false;});
+  yield* h.core.poke(sessionID);yield* h.settled;
+  expect(h.deferred).toEqual([]);expect(h.drains).toEqual([['msg_held']]);expect(h.admitted()).toEqual({claim:2,drain:1});
+}));
+check('Stop between an admission and its poke wins, and the next prompt runs the queue in order',h=>Effect.gen(function*(){
+  yield* h.enqueue('msg_stopped');yield* h.execution.interrupt(sessionID);
+  yield* h.execution.poke(sessionID);yield* h.settled;
+  expect(h.drains).toEqual([]);expect(yield* h.pending).toEqual(['msg_stopped']);
+  yield* h.enqueue('msg_next');yield* h.execution.poke(sessionID);yield* h.settled;
+  expect(h.drains.flat()).toEqual(['msg_stopped','msg_next']);expect(h.admitted().drain).toBe(h.drains.length);
+}));
+check('a deferred wake on a reverted session waits in the doorbell until the revert is cleared',h=>Effect.gen(function*(){
+  yield* h.enqueue('msg_muted');h.control.held=true;yield* h.execution.poke(sessionID);h.control.held=false;
+  yield* h.sql.unsafe('UPDATE session_v2 SET doorbell=0, revert=? WHERE id=?',[JSON.stringify({messageID:'msg_target',files:[]}),sessionID]).pipe(Effect.orDie);
+  expect(yield* Effect.promise(()=>h.gates.controls.wakeDeferredOwned({sessionID,permit}))).toMatchObject({kind:'idle'});yield* h.settled;
+  expect(h.drains).toEqual([]);expect((yield* h.row).ringing).toBe(true);
+  yield* h.sql.unsafe('UPDATE session_v2 SET revert=NULL WHERE id=?',[sessionID]).pipe(Effect.orDie);
+  yield* h.execution.poke(sessionID);yield* h.settled;expect(h.drains).toEqual([['msg_muted']]);
+}));

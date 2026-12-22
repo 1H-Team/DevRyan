@@ -27,6 +27,7 @@ import { SessionMessage } from '@opencode/core/session/message';
 import { SessionInbox } from '@opencode/core/session/inbox';
 import { SessionExecution } from '@opencode/core/session/execution';
 import { SessionStore } from '@opencode/core/session/store';
+import { SessionDoorbell } from '@opencode/core/session/doorbell';
 import { SessionRestart } from '@opencode/core/session/execution/restart';
 import { Database } from '@opencode/core/database/database';
 import { SessionRunner } from '@opencode/core/session/runner/index';
@@ -415,6 +416,7 @@ export function createAdmissionGates(options: AdmissionGateOptions) {
     });
   };
   const OwnedInterrupt = Context.Reference<boolean>('DevRyan/OwnedInterrupt', { defaultValue: () => false });
+  const ExecutionClaimAdmitted = Context.Reference<string | undefined>('DevRyan/ExecutionClaimAdmitted', { defaultValue: () => undefined });
   const OwnedRemovalInterrupt = Context.Reference<ReadonlySet<string> | undefined>('DevRyan/OwnedRemovalInterrupt', { defaultValue: () => undefined });
   const decorateSession = (inner: Session.Interface): Session.Interface => {
     removalSession = inner;
@@ -476,25 +478,88 @@ export function createAdmissionGates(options: AdmissionGateOptions) {
     sessions = decorated;
     return decorated;
   };
+  const admitWake = (id: SessionSchema.ID, action: Effect.Effect<void>): Effect.Effect<void> => Effect.gen(function* () {
+    if (startupClosed || (yield* checked(() => bridge.isHeld(id), 'execution.wake', id))) {
+      yield* checked(() => bridge.deferContinuation(id, 'execution.wake'), 'execution.defer', id);
+      return;
+    }
+    return yield* mutate('execution.wake', id, undefined, action);
+  });
+  /**
+   * 2.6.6 claims a session inside the commit of `Execution.Started`, taking the doorbell with its own
+   * SQL instead of `SessionStore.claim`. The execution's bus admits that commit as `store.claim`, so
+   * every start is still admitted once, whichever statement claims.
+   *
+   * A refused start must also silence the doorbell it could not take: the coordinator starts a
+   * successor for as long as it rings, so a held session would spin. Only the work seen before the
+   * refusal is silenced (input that arrives meanwhile rings for its own start), and work refused by a
+   * hold or by startup is deferred exactly like a refused wake.
+   */
+  const admitExecutionStart = (inner: Bus.Interface, database: Database.Interface): Bus.Interface => {
+    const sql = database.db.$client;
+    const newest = (sessionID: string) => sql.unsafe<{ seq: number }>(
+      'SELECT coalesce(max(enqueued_seq),-1) AS seq FROM session_inbox WHERE session_id=?', [sessionID]).pipe(Effect.orDie, Effect.map(rows => rows[0]?.seq ?? -1));
+    const refused = (id: SessionSchema.ID, seen: number, code: string) => Effect.gen(function* () {
+      if (!(yield* SessionDoorbell.peek(database.db, id))) return;
+      const silence = sql.unsafe(`UPDATE session_v2 SET doorbell=0 WHERE id=?
+        AND NOT EXISTS (SELECT 1 FROM session_inbox WHERE session_id=? AND enqueued_seq>?)`, [id, id, seen]).pipe(Effect.orDie, Effect.asVoid);
+      if (startupClosed || (yield* checked(() => bridge.isHeld(id), 'execution.wake', id).pipe(Effect.onError(() => silence)))) {
+        yield* checked(() => bridge.deferContinuation(id, 'execution.wake'), 'execution.defer', id).pipe(Effect.onError(() => silence));
+      } else if (code === 'native_session_held' || code === 'native_startup_held') {
+        // Released since the refusal, and the release found nothing deferred: keep it ringing, so that
+        // the coordinator's successor start asks again.
+        return;
+      }
+      yield* silence;
+    });
+    return Bus.Service.of({ ...inner, publish: (definition, data, publishOptions) => {
+      const commit = publishOptions?.commit;
+      if (definition.type !== SessionEvent.Execution.Started.type || !commit || !record(data) || typeof data.sessionID !== 'string')
+        return inner.publish(definition, data, publishOptions);
+      const id = SessionSchema.ID.make(data.sessionID);
+      return Effect.gen(function* () {
+        const seen = yield* newest(id);
+        return yield* inner.publish(definition, data, { ...publishOptions, commit: (...input) =>
+          mutate('store.claim', id, undefined, commit(...input).pipe(Effect.provideService(ExecutionClaimAdmitted, id))) }).pipe(
+          Effect.tapCause(cause => {
+            const refusal = cause.reasons.flatMap(reason => Cause.isDieReason(reason) && reason.defect instanceof HostRefusal ? [reason.defect] : [])[0];
+            return refusal ? refused(id, seen, refusal.code) : Effect.void;
+          }));
+      });
+    } });
+  };
   const decorateExecution = (inner: SessionExecution.Interface): SessionExecution.Interface => {
     const activity = options.executionActivity?.(inner);
     if (activity) inner = { ...inner, active: activity.active, isActive: activity.isActive };
     execution = inner;
     return SessionExecution.Service.of({ ...inner,
       resume: (id) => mutate('execution.resume', id, undefined, inner.resume(id)),
-      wake: (id) => Effect.gen(function* () {
-        if (startupClosed || (yield* checked(() => bridge.isHeld(id), 'execution.wake', id))) {
-          yield* checked(() => bridge.deferContinuation(id, 'execution.wake'), 'execution.defer', id);
-          return;
-        }
-        return yield* mutate('execution.wake', id, undefined, inner.wake(id));
-      }),
+      wake: (id) => admitWake(id, inner.wake(id)),
+      // 2.6.6: an admission rings the durable doorbell in its own transaction and then pokes. It is the
+      // same admission as a wake; `poke` keeps a Stop that landed in between (it silenced the doorbell).
+      poke: (id) => admitWake(id, inner.poke(id)),
       interrupt: (id, input) => Effect.gen(function* () {
         if ((yield* OwnedRemovalInterrupt)?.has(id)) return yield* inner.interrupt(id, input);
         if (yield* OwnedInterrupt) return yield* inner.interrupt(id, input);
         return yield* mutate(input?.resume === true ? 'execution.interrupt.resume' : 'execution.interrupt', id, input, inner.interrupt(id, input));
       }),
     });
+  };
+  /** The one gate every drain passes, whatever started it: a wake, a poke, a resume, a coalesced or successor drain. */
+  const decorateRunner = (inner: SessionRunner.Interface): SessionRunner.Interface => {
+    // 2.6's drain input carries the coordinator's interruption and stopReason callbacks; the
+    // admission request carries only its data.
+    return SessionRunner.Service.of({ drain: (input) => mutate('runner.drain', input.sessionID,
+      { sessionID: input.sessionID, ...input.at ? { at: input.at } : {}, ...input.promotable ? { promotable: input.promotable } : {} }, inner.drain(input).pipe(
+      Effect.catchDefect(error=>{
+        if(!(error instanceof HostRefusal)||error.code!=='native_queued_input_blocked')return Effect.die(error);
+        return Effect.gen(function*(){
+          const permit=yield* OperationPermitRef;
+          if(!permit||!bridge.queuedBlocked)return yield* Effect.die(error);
+          yield* checked(()=>bridge.queuedBlocked!(permit,input.sessionID),'queued.input.defer',input.sessionID);
+          return SessionRunner.DrainResult.Complete();
+        });
+      })) ) });
   };
   type InboxService = Context.Service.Shape<typeof SessionInbox.Service>;
   const decorateInbox = (inner: InboxService): InboxService => SessionInbox.Service.of({ ...inner,
@@ -684,10 +749,15 @@ export function createAdmissionGates(options: AdmissionGateOptions) {
       yield* Effect.addFinalizer(() => Effect.sync(() => { if (notificationBus === bus.value) notificationBus = undefined; }));
       return decorateSession(inner);
     })).pipe(Layer.provide(layer)))),
-    SessionExecution.node.replace(SessionExecution.node.mapLayer((layer) => Layer.effect(SessionExecution.Service, Effect.gen(function* () {
-      executionScope = yield* Scope.Scope;
-      return decorateExecution(yield* SessionExecution.Service);
-    })).pipe(Layer.provide(layer)))),
+    SessionExecution.node.replace(SessionExecution.node.mapLayer((layer) => Layer.unwrap(Effect.gen(function* () {
+      const ambient = yield* Effect.context();
+      const bus = Context.getOption(ambient, Bus.Service), database = Context.getOption(ambient, Database.Service);
+      if (Option.isNone(bus) || Option.isNone(database)) return yield* refuseHost(new HostRefusal('native_execution_unavailable', 503, 'store.claim'));
+      return Layer.effect(SessionExecution.Service, Effect.gen(function* () {
+        executionScope = yield* Scope.Scope;
+        return decorateExecution(yield* SessionExecution.Service);
+      })).pipe(Layer.provide(layer), Layer.provide(Layer.succeed(Bus.Service, admitExecutionStart(bus.value, database.value))));
+    })))),
     SessionInbox.node.replace(SessionInbox.node.mapLayer((layer) => Layer.effect(SessionInbox.Service, Effect.gen(function* () {
       const inner = yield* SessionInbox.Service; inbox = inner; return decorateInbox(inner);
     })).pipe(Layer.provide(layer)))),
@@ -743,20 +813,7 @@ export function createAdmissionGates(options: AdmissionGateOptions) {
       }), failures) });
     })).pipe(Layer.provide(layer)))),
     SessionRunnerLLM.node.replace(SessionRunnerLLM.node.mapLayer((layer) => Layer.effect(SessionRunner.Service, Effect.gen(function* () {
-      const inner = yield* SessionRunner.Service;
-      // 2.6's drain input carries the coordinator's interruption and stopReason callbacks; the
-      // admission request carries only its data.
-      return SessionRunner.Service.of({ drain: (input) => mutate('runner.drain', input.sessionID,
-        { sessionID: input.sessionID, ...input.at ? { at: input.at } : {}, ...input.promotable ? { promotable: input.promotable } : {} }, inner.drain(input).pipe(
-        Effect.catchDefect(error=>{
-          if(!(error instanceof HostRefusal)||error.code!=='native_queued_input_blocked')return Effect.die(error);
-          return Effect.gen(function*(){
-            const permit=yield* OperationPermitRef;
-            if(!permit||!bridge.queuedBlocked)return yield* Effect.die(error);
-            yield* checked(()=>bridge.queuedBlocked!(permit,input.sessionID),'queued.input.defer',input.sessionID);
-            return SessionRunner.DrainResult.Complete();
-          });
-        })) ) });
+      return decorateRunner(yield* SessionRunner.Service);
     })).pipe(Layer.provide(layer)))),
     SessionStore.node.replace(SessionStore.node.mapLayer((layer) => Layer.effect(SessionStore.Service, Effect.gen(function* () {
       const inner = yield* SessionStore.Service;
@@ -778,10 +835,14 @@ export function createAdmissionGates(options: AdmissionGateOptions) {
         const rules = skillRules(session.permissions, view);
         return rules.length === session.permissions.length && rules.every((rule, index) => rule === session.permissions![index])
           ? session : { ...session, permissions: rules };
-      }), claim: (id) => mutate('store.claim', id, undefined, inner.claim(id)),
+      }), claim: (id) => Effect.gen(function* () {
+          // The commit of `Execution.Started` already admitted this claim (admitExecutionStart).
+          if ((yield* ExecutionClaimAdmitted) === id) return yield* inner.claim(id);
+          return yield* mutate('store.claim', id, undefined, inner.claim(id));
+        }),
         countResume: (id) => mutate('store.countResume', id, undefined, inner.countResume(id)),
-        // 2.6 replaced releaseChildClaims(recoverable) with an orphan-only sweep at the same restart step.
-        releaseOrphanedChildClaims: () => mutate('store.releaseChildClaims', undefined, undefined, inner.releaseOrphanedChildClaims()) });
+        // 2.6.6 replaced the orphan-only claim sweep with abandoning whole dead subtrees at the same restart step.
+        abandonSubtrees: (input) => mutate('store.releaseChildClaims', undefined, undefined, inner.abandonSubtrees(input)) });
     })).pipe(Layer.provide(layer)))),
     SessionRestart.node.replace(SessionRestart.node.mapLayer((layer) => Layer.effect(SessionRestart.Service, Effect.gen(function* () {
       const inner = yield* SessionRestart.Service;
@@ -835,7 +896,7 @@ export function createAdmissionGates(options: AdmissionGateOptions) {
     await bridge.recheck(permit,request);
     return action();
   };
-  return { overrides,
+  return { overrides, decorateRunner,
     captureDatabase: <E,R>(layer: Layer.Layer<Database.Service,E,R>) => Layer.effect(Database.Service,Effect.gen(function*(){
       const database=yield* Database.Service; removalDatabase=database;return database;
     })).pipe(Layer.provide(layer)),
@@ -1052,8 +1113,8 @@ export function createAdmissionGates(options: AdmissionGateOptions) {
         .pipe(Effect.provideService(OperationPermitRef, permit)));
     },
     wakeDeferredOwned: async ({ sessionID, permit }: { readonly sessionID: string; readonly permit: OperationPermit }): Promise<NativeDeferredWakeReceipt> => {
-      if (!inbox || !execution || !executionScope) throw new HostRefusal('native_execution_unavailable', 503, 'execution.deferred.wake', sessionID);
-      const nativeID = SessionSchema.ID.make(sessionID), ownedInbox = inbox, ownedExecution = execution, ownedScope = executionScope;
+      if (!inbox || !store || !execution || !executionScope) throw new HostRefusal('native_execution_unavailable', 503, 'execution.deferred.wake', sessionID);
+      const nativeID = SessionSchema.ID.make(sessionID), ownedInbox = inbox, ownedStore = store, ownedExecution = execution, ownedScope = executionScope;
       const request = { operation: 'execution.deferred.wake', sessionID };
       let admission: Deferred.Deferred<void, unknown> | undefined;
       let monitor: Fiber.Fiber<void> | undefined;
@@ -1065,6 +1126,13 @@ export function createAdmissionGates(options: AdmissionGateOptions) {
           if (observation === 'idle') return { kind: 'idle' as const, operation: 'execution.wake' as const, sessionID };
           if (observation === 'active') return yield* refuseHost(new HostRefusal('native_deferred_wake_active', 409, request.operation, sessionID));
           if (wakeAdmissions.has(sessionID)) return yield* refuseHost(new HostRefusal('native_deferred_wake_busy', 409, request.operation, sessionID));
+          // 2.6.6 mutes the doorbell of a reverted session: nothing starts until the revert is cleared
+          // (redo pokes the doorbell rung here) or the next prompt commits it. The durable doorbell now
+          // holds this wake, so the deferral is done; no runner admission will follow.
+          if ((yield* ownedStore.get(nativeID))?.revert) {
+            yield* ownedExecution.wake(nativeID);
+            return { kind: 'idle' as const, operation: 'execution.wake' as const, sessionID };
+          }
           admission = yield* Deferred.make<void, unknown>();
           wakeAdmissions.set(sessionID, admission);
           const transfer = admission;

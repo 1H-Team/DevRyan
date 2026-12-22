@@ -20,7 +20,7 @@ import type { ExecutionRpc } from './worker-protocol.js';
 import { isSafeNativeOpenAiRefusalCode, projectNativeReasoningOptions, type NativeObservation } from './native-observation-contract.js';
 import type { PrimaryStepPublication } from './primary-step.js';
 import { isNativeCursorIngress } from './native-cursor-ingress.js';
-import { HostRefusal } from './host-refusal.js';
+import { HostRefusal, refuseHost } from './host-refusal.js';
 import {createNativeFinalizationQueue,drainNativeFinalizationQueue,registerNativeFinalizationObservation} from './native-finalization-observation.js';
 import {createNativeStreamContinuation} from './native-stream-continuation.js';
 import type {AIService,LLMRequest} from '@opencode/ai/effect';
@@ -357,7 +357,11 @@ export function createNativeObservation(options:{readonly controllerInstanceID:s
       };
       return {...prepared,options:{...prepared.options,http},...pool&&prepared.context?{context:Context.add(prepared.context,WebSocketPool.Service,pool)}:{}};
     });
-    return SessionModelRequest.Service.of({primary:input=>prepare('primary',input,inner.primary(input)),title:input=>prepare('title',input,inner.title(input)),
+    return SessionModelRequest.Service.of({
+      // 2.6.6: a model request built without a session step, for Code Mode's `llm()`. DevRyan offers no
+      // Code Mode, and such a request passes no admission, step gate or observation, so none is prepared.
+      provider:scope=>refuseHost(new HostRefusal('native_model_request_unreviewed',403,'session.model.request',scope.sessionID)),
+      primary:input=>prepare('primary',input,inner.primary(input)),title:input=>prepare('title',input,inner.title(input)),
       compaction:input=>prepare('compaction',input,inner.compaction(input)),generate:input=>prepare('generate',input,inner.generate(input))});
   })).pipe(Layer.provide(original))));
   const decorateHooks=(inner:PluginHooks.Interface):PluginHooks.Interface=>({...inner,

@@ -21,7 +21,7 @@ const event={sessionID:Schema.decodeUnknownSync(SessionSchema.ID)('ses_policy'),
 const webSocket={session:'ses_policy'};
 const prepared={event,request:ai.request({model,system:[],messages:[],tools:[]}),options:{webSocket,http:(request,handler)=>handler(request)},
  retry:()=>Effect.void,executeTool:()=>Effect.die('Tools must not execute during preparation')} satisfies SessionModelRequest.Prepared<typeof event>;
-const inner:SessionModelRequest.Interface={primary:()=>Effect.succeed(prepared),title:()=>Effect.succeed(prepared),compaction:()=>Effect.succeed(prepared),generate:()=>Effect.succeed(prepared)};
+const inner:SessionModelRequest.Interface={provider:()=>Effect.die('No bare provider request'),primary:()=>Effect.succeed(prepared),title:()=>Effect.succeed(prepared),compaction:()=>Effect.succeed(prepared),generate:()=>Effect.succeed(prepared)};
 const create=(policy:(directory:string)=>Effect.Effect<boolean>)=>createControllerProviders({controllerInstanceID:'controller-policy',
  configurationSnapshot:{schema:1,revision:0,sourceStamp:'fixture',digest:'a'.repeat(64),registrationManifestDigest:'b'.repeat(64),locations:[{directory,configuration:{},skills:[],instructions:[],textReferences:[],aliases:[],activePlugins:[],compatibility:{legacy:{},agents:{},commands:{},slim:{},mcp:{}},requiredCatalogs:{agents:[],plugins:[],tools:[],models:[],skills:[],commands:[],mcp:[]}}]},
  origin:{kind:'plugin',id:'devryan.provider-compat',manifestDigest:'b'.repeat(64),capabilities:['provider']},
