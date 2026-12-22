@@ -26,6 +26,8 @@ export const REVIEWED_NATIVE_CLONE_RELEASES = Object.freeze({
   // @opencode/core's loaded files only, not the patched MCP client (outside core's root; pinned in
   // REVIEWED_NATIVE_PATCHED_PACKAGES). It changed from 2026-12-17's with host import changes, not the patch.
   '2.6.1': '141092bd5cf37846b50f0e76dba60fe1384f8118f7159450ac2249b3eec93dd9',
+  // 2.6.6: measured by `bun scripts/build-native-runtime.mjs` on 2026-12-22.
+  '2.6.6': '9b20c34ddd9a7d4b2ee9b245e3ec1fb4f5a5ac42b3b4e1d469bf70dc6fb33c0f',
 });
 // The later 2.0.26 build adds observation transforms without changing database layout.
 // The later 2.2.5 build bundles the claude-agent provider's Agent SDK instead of a
@@ -37,13 +39,12 @@ export const REVIEWED_NATIVE_CLONE_REBUILDS = Object.freeze({
 // A patched dependency outside @opencode/core's root is not in `inputs.coreDigest`. Its loaded tree
 // (`inputs.resolvedPackages[].treeSha256`: the bundle's files of that package, as built) is pinned here
 // beside the digest, so a build where the patch stopped applying, or a changed graph, is refused.
-// 2.6.1: @modelcontextprotocol/client 2.4.0 with patches/@modelcontextprotocol%2Fclient@2.4.0.patch applied.
-export const REVIEWED_NATIVE_PATCHED_PACKAGES = Object.freeze({
-  '2.6.1': Object.freeze([Object.freeze({ name: '@modelcontextprotocol/client', version: '2.4.0',
+// 2.6.1 and 2.6.6: @modelcontextprotocol/client 2.4.0 with patches/@modelcontextprotocol%2Fclient@2.4.0.patch applied.
+const PATCHED_MCP_CLIENT_2_4_0 = Object.freeze([Object.freeze({ name: '@modelcontextprotocol/client', version: '2.4.0',
     root: 'node_modules/.bun/@modelcontextprotocol+client@2.4.0/node_modules/@modelcontextprotocol/client',
     files: Object.freeze(["dist/ajvProvider-BIwGVY6G.mjs", "dist/chunk-DYPzFuB5.mjs", "dist/dialects-BAIiebX0.mjs", "dist/ext/skills/index.mjs", "dist/index.mjs", "dist/public-CvV4ZHkX.mjs", "dist/shimsNode.mjs", "dist/src-CeKsbNLO.mjs"]),
-    treeSha256: '9a0dcab1124eaef1fbf7f1289a847fd395a6af12eef9a73fec276958a0d26de8' })]),
-});
+    treeSha256: '9a0dcab1124eaef1fbf7f1289a847fd395a6af12eef9a73fec276958a0d26de8' })]);
+export const REVIEWED_NATIVE_PATCHED_PACKAGES = Object.freeze({ '2.6.1': PATCHED_MCP_CLIENT_2_4_0, '2.6.6': PATCHED_MCP_CLIENT_2_4_0 });
 const reviewedGraph = manifest => manifest.inputs?.coreDigest === REVIEWED_NATIVE_CLONE_RELEASES[manifest.opencodeVersion]
   || Object.hasOwn(REVIEWED_NATIVE_CLONE_REBUILDS, manifest.opencodeVersion)
     && manifest.inputs?.coreDigest === REVIEWED_NATIVE_CLONE_REBUILDS[manifest.opencodeVersion];
@@ -65,7 +66,7 @@ export function assertReviewedNativeCoreDigest(manifest, target = TARGET_OPENCOD
 // 2.0.26 adds the data-only migration 20261007190000_azure_cli_external_credential,
 // whose `external` credential values older releases cannot decode. The DDL layout
 // is unchanged, so a clone never moves a database to a lower migration level.
-export const REVIEWED_NATIVE_CLONE_MIGRATION_LEVEL = Object.freeze({ '2.0.20': 0, '2.0.24': 0, '2.0.26': 1, '2.0.30': 2, '2.0.32': 2, '2.1.0': 3, '2.1.2': 3, '2.1.3': 3, '2.1.4': 3, '2.2.0': 4, '2.2.1': 5, '2.2.2': 6, '2.2.5': 7, '2.2.6': 7, '2.6.1': 8 });
+export const REVIEWED_NATIVE_CLONE_MIGRATION_LEVEL = Object.freeze({ '2.0.20': 0, '2.0.24': 0, '2.0.26': 1, '2.0.30': 2, '2.0.32': 2, '2.1.0': 3, '2.1.2': 3, '2.1.3': 3, '2.1.4': 3, '2.2.0': 4, '2.2.1': 5, '2.2.2': 6, '2.2.5': 7, '2.2.6': 7, '2.6.1': 8, '2.6.6': 9 });
 // 2.0.30 adds project.time_archived; its migrated database cannot clone backwards.
 // 2.1.0 writes native compaction windows and drops required legacy message fields.
 // Its logical level 3 prevents clones into older readers despite identical DDL.
@@ -82,6 +83,9 @@ export const REVIEWED_NATIVE_CLONE_MIGRATION_LEVEL = Object.freeze({ '2.0.20': 0
 // table, blob_v2/blob_ref_v2 with content hashes, machine, space, artifact,
 // codemode REPL, env_secret and session_asset tables, and session index changes;
 // its databases cannot clone into 2.2.x readers.
+// 2.6.6 adds session_v2.doorbell and its partial index and moves every pending
+// session_inbox.wake_on_restart onto it (level 9). A 2.6.1 reader would not see a
+// ringing doorbell, so its databases cannot clone into 2.6.1.
 // A layout is the database's structure (`inspectNativeCloneLayout`), not its DDL
 // text: a database created by an earlier release and migrated in place stores
 // `ALTER TABLE … ADD` text with the column last, a fresh one has it inside
@@ -157,6 +161,14 @@ export const REVIEWED_NATIVE_AUTOMATION_FRESH_CLONE_LAYOUT = Object.freeze({
   migrationsSha256: null,
   userVersion: 0,
 });
+// A level 9 (2.6.6) database adds the session doorbell to the level 8 structure. A 2.6.6
+// controller's fresh database and level 3, 7 and 8 databases migrated in place share it
+// (native-clone-layout.graph.test.ts).
+export const REVIEWED_NATIVE_DOORBELL_FRESH_CLONE_LAYOUT = Object.freeze({
+  structureSha256: '5c29394f2f258db541c502e3f2a56cc2be15fad71ed5809a043e1f013d62f643',
+  migrationsSha256: null,
+  userVersion: 0,
+});
 const REVIEWED_SOURCE_LAYOUTS = Object.freeze({
   0: Object.freeze({ legacy: REVIEWED_NATIVE_CLONE_LAYOUT, 'fresh-install': REVIEWED_NATIVE_FRESH_CLONE_LAYOUT }),
   1: Object.freeze({ legacy: REVIEWED_NATIVE_CLONE_LAYOUT, 'fresh-install': REVIEWED_NATIVE_FRESH_CLONE_LAYOUT }),
@@ -167,6 +179,7 @@ const REVIEWED_SOURCE_LAYOUTS = Object.freeze({
   6: Object.freeze({ 'fresh-install': REVIEWED_NATIVE_SESSION_PART_FRESH_CLONE_LAYOUT }),
   7: Object.freeze({ 'fresh-install': REVIEWED_NATIVE_JOB_FRESH_CLONE_LAYOUT }),
   8: Object.freeze({ 'fresh-install': REVIEWED_NATIVE_AUTOMATION_FRESH_CLONE_LAYOUT }),
+  9: Object.freeze({ 'fresh-install': REVIEWED_NATIVE_DOORBELL_FRESH_CLONE_LAYOUT }),
 });
 /** The reviewed `kind` ('legacy' | 'fresh-install') layout a source release's database has. */
 export const reviewedNativeCloneSourceLayout = (version, kind) => Object.hasOwn(REVIEWED_NATIVE_CLONE_MIGRATION_LEVEL, version)

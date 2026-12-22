@@ -1158,6 +1158,8 @@ const startupUpgradeFixture=async(name,{launcher=false}={})=>{
  const baseline=readRuntimeBundleBinding({DEVRYAN_RUNTIME_BUNDLE_ROOT:controlRoot});
  const database=resolveSqliteDriver().open(baseline.descriptor.launch.opencodeDatabasePath);
  try{database.exec("ALTER TABLE project DROP COLUMN time_archived; DELETE FROM migration WHERE id IN ('20261007190000_azure_cli_external_credential','20261010180456_project_time_archived')");
+  // Undo 2.6.6's session doorbell.
+  database.exec("DROP INDEX session_v2_doorbell_idx; ALTER TABLE session_v2 DROP COLUMN doorbell; DELETE FROM migration WHERE id='20261218030000_session_doorbell'");
   // Undo 2.6.1's 19 migrations (its new tables, the inbox wake column and the session parent index change; its schedule drop leaves nothing to undo below 2.2.1).
   database.exec(`DROP TABLE session_asset; DROP TABLE blob_ref_v2; DROP TABLE blob_v2; DROP TABLE codemode_repl_blob_ref; DROP TABLE codemode_repl_blob;
    DROP TABLE codemode_repl_session; DROP TABLE artifact; DROP TABLE automation; DROP TABLE env_secret; DROP TABLE machine; DROP TABLE space;
@@ -1231,6 +1233,23 @@ test('cold owner upgrades a bundle built by the previous Bun while target verifi
  expect(calls.some(call=>call.version===previous&&call.purpose==='bundle-source')).toBe(true);
  expect(calls.some(call=>call.version===current&&call.purpose===undefined)).toBe(true);
 },60_000);
+test('rollback with a ringing doorbell refuses while its work is queued, and later leaves the bell with the retained bundle',async()=>{
+ const f=await recoveryFixture(reconciledCredentials),baseline=path.join(f.controlRoot,'bundles','baseline','opencode','opencode.db');
+ const before=sha256(await fs.readFile(baseline)),file=f.candidate.launch.opencodeDatabasePath;
+ const native=run=>{const db=resolveSqliteDriver().open(file);try{return run(db);}finally{db.close();}};
+ const sessionID=native(db=>db.prepare('SELECT id FROM session_v2 ORDER BY id LIMIT 1').get().id);
+ // New work under the newer runtime: an admitted prompt whose drain has not started yet.
+ native(db=>{db.prepare("INSERT INTO session_inbox(id,session_id,type,payload,delivery,enqueued_seq,time_created) VALUES('msg_ringing',?,'user','{\"text\":\"queued after the upgrade\"}','queue',900,1)").run(sessionID);
+  db.prepare('UPDATE session_v2 SET doorbell=1 WHERE id=?').run(sessionID);});
+ const state=()=>native(db=>({inbox:db.prepare('SELECT id FROM session_inbox').all().map(row=>row.id),ringing:db.prepare('SELECT id FROM session_v2 WHERE doorbell=1').all().map(row=>row.id)}));
+ await expect(f.store.rollback({targetBundleID:'baseline',expectedRevision:2})).rejects.toMatchObject({code:'migration_pending_input_unsupported'});
+ expect((await f.store.readSelected()).selection).toMatchObject({revision:2,selectedBundleID:'candidate',reconciliationRequired:false});
+ expect(state()).toEqual({inbox:['msg_ringing'],ringing:[sessionID]});
+ // Once the work is settled a bell alone holds nothing back: it stays in the retained bundle and never reaches the older database.
+ native(db=>db.prepare('DELETE FROM session_inbox').run());
+ expect((await f.store.rollback({targetBundleID:'baseline',expectedRevision:2})).selection).toMatchObject({revision:3,transition:'rollback',selectedBundleID:'baseline',reconciliationRequired:false});
+ expect(state()).toEqual({inbox:[],ringing:[sessionID]});expect(sha256(await fs.readFile(baseline))).toBe(before);
+});
 test('explicit rollback keeps the prior-Bun rollback purpose through final selector verification',async()=>{
  const {isAcceptedBundleBunVersion}=await import('./native-artifacts.js');
  const f=await recoveryFixture(reconciledCredentials),priorWeb=path.join(f.controlRoot,'bundles','baseline','web-data');

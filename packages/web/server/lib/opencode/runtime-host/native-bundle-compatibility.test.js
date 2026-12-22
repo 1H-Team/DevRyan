@@ -5,7 +5,7 @@ import path from 'node:path';
 import { resolveSqliteDriver } from '../sqlite-driver.js';
 import { assertReviewedNativeCoreDigest, inspectNativeCloneLayout, isReviewedNativeClonePair, REVIEWED_NATIVE_CLONE_RELEASES, REVIEWED_NATIVE_CLONE_LAYOUT,
   REVIEWED_NATIVE_FRESH_CLONE_LAYOUT, REVIEWED_NATIVE_CLONE_MIGRATION_LEVEL, REVIEWED_NATIVE_CLONE_REBUILDS, REVIEWED_NATIVE_PROJECT_ARCHIVE_CLONE_LAYOUT,
-  REVIEWED_NATIVE_PROJECT_ARCHIVE_FRESH_CLONE_LAYOUT, REVIEWED_NATIVE_BLOB_STORE_FRESH_CLONE_LAYOUT, REVIEWED_NATIVE_SCHEDULE_FRESH_CLONE_LAYOUT, REVIEWED_NATIVE_SESSION_PART_FRESH_CLONE_LAYOUT, REVIEWED_NATIVE_JOB_FRESH_CLONE_LAYOUT, REVIEWED_NATIVE_AUTOMATION_FRESH_CLONE_LAYOUT, REVIEWED_NATIVE_PATCHED_PACKAGES, reviewedNativeCloneSourceLayout, verifyNativeCloneCompatibility } from './native-bundle-compatibility.js';
+  REVIEWED_NATIVE_PROJECT_ARCHIVE_FRESH_CLONE_LAYOUT, REVIEWED_NATIVE_BLOB_STORE_FRESH_CLONE_LAYOUT, REVIEWED_NATIVE_SCHEDULE_FRESH_CLONE_LAYOUT, REVIEWED_NATIVE_SESSION_PART_FRESH_CLONE_LAYOUT, REVIEWED_NATIVE_JOB_FRESH_CLONE_LAYOUT, REVIEWED_NATIVE_AUTOMATION_FRESH_CLONE_LAYOUT, REVIEWED_NATIVE_DOORBELL_FRESH_CLONE_LAYOUT, REVIEWED_NATIVE_PATCHED_PACKAGES, reviewedNativeCloneSourceLayout, verifyNativeCloneCompatibility } from './native-bundle-compatibility.js';
 
 const manifest = version => ({ opencodeVersion: version, inputs: { coreDigest: REVIEWED_NATIVE_CLONE_RELEASES[version] },
   compiledContracts: ['devryan-v2-clone/1', 'devryan.bundle.credentials/2', 'devryan.bundle.credential-owners/2'] });
@@ -269,6 +269,24 @@ test('2.2.6 level 7 databases upgrade to 2.6.1, and 2.6.1 level 8 databases neve
   expect(isReviewedNativeClonePair(shipped, manifest('2.6.1'), REVIEWED_NATIVE_JOB_FRESH_CLONE_LAYOUT)).toBe(true);
   // An unreviewed 2.6.1 graph never accepts a clone.
   expect(isReviewedNativeClonePair(manifest('2.2.6'), { ...manifest('2.6.1'), inputs: { coreDigest: '0'.repeat(64) } }, REVIEWED_NATIVE_JOB_FRESH_CLONE_LAYOUT)).toBe(false);
+});
+
+test('2.6.1 and 2.2.6 databases upgrade to 2.6.6, and 2.6.6 doorbell databases never clone back', () => {
+  expect(REVIEWED_NATIVE_CLONE_MIGRATION_LEVEL['2.6.6']).toBe(9);
+  expect(reviewedNativeCloneSourceLayout('2.6.6', 'legacy')).toBeUndefined();
+  expect(reviewedNativeCloneSourceLayout('2.6.6', 'fresh-install')).toBe(REVIEWED_NATIVE_DOORBELL_FRESH_CLONE_LAYOUT);
+  for (const [source, layout] of [['2.6.1', REVIEWED_NATIVE_AUTOMATION_FRESH_CLONE_LAYOUT], ['2.2.6', REVIEWED_NATIVE_JOB_FRESH_CLONE_LAYOUT]]) {
+    expect(isReviewedNativeClonePair(manifest(source), manifest('2.6.6'), layout)).toBe(true);
+    // The source is checked against its own layout, never the level 9 one.
+    expect(isReviewedNativeClonePair(manifest(source), manifest('2.6.6'), REVIEWED_NATIVE_DOORBELL_FRESH_CLONE_LAYOUT)).toBe(false);
+    for (const refused of [REVIEWED_NATIVE_DOORBELL_FRESH_CLONE_LAYOUT, layout]) {
+      expect(isReviewedNativeClonePair(manifest('2.6.6'), manifest(source), refused)).toBe(false);
+    }
+    expect(() => verifyNativeCloneCompatibility({ left: manifest('2.6.6'), right: manifest(source), databasePath: '/does-not-exist' }))
+      .toThrow('bundle_v2_upgrade_compatibility_required');
+  }
+  // An unreviewed 2.6.6 graph never accepts a clone.
+  expect(isReviewedNativeClonePair(manifest('2.6.1'), { ...manifest('2.6.6'), inputs: { coreDigest: '0'.repeat(64) } }, REVIEWED_NATIVE_AUTOMATION_FRESH_CLONE_LAYOUT)).toBe(false);
 });
 
 test('2.2.5 job databases cannot clone back into 2.2.2 readers', () => {
