@@ -1,0 +1,17 @@
+//! The app's side of its backend: `devryan-edge serve --spawn --shell` with
+//! the server behind it (packages/native/DOCUMENTATION.md, "An app that owns a
+//! supervised server"). [`Backend::start`] starts one run in a private
+//! directory, holds its channel and tells what happens as the lifecycle's
+//! facts; [`Connection`] is what a page uses once the owner is signed in.
+//!
+//! The channel is what ties the server to the app: when this process ends for
+//! any reason the edge stops the server, so nothing here has to run at exit.
+
+mod channel;
+mod connection;
+mod process;
+mod run;
+
+pub use channel::Channel;
+pub use connection::{Answer, Connection};
+pub use run::{Backend, Config, Report};

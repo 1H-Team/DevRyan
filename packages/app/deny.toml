@@ -1,0 +1,52 @@
+# cargo-deny policy for the app's Cargo workspace (./DOCUMENTATION.md): packages/native/deny.toml's rules,
+# plus the one git repository the app is built on. cargo-deny allows git by repository; Cargo.toml and
+# Cargo.lock hold the revision.
+# Run in packages/app: cargo deny --offline check bans licenses sources   (cargo-deny 0.20.2)
+
+[graph]
+targets = ["aarch64-apple-darwin"]
+all-features = false
+
+[advisories]
+# Every RustSec advisory that affects a crate in the graph fails the check.
+# No CI step runs it yet: this workspace joins the gates when it is packaged.
+# An advisory is ignored only deliberately, here, one inline table each with
+# the reason it does not apply or why it must wait:
+#   { id = "RUSTSEC-YYYY-NNNN", reason = "..." },
+version = 2
+ignore = []
+
+[licenses]
+version = 2
+# Permissive licences only: nothing GPL, AGPL or LGPL; MPL only if
+# unavoidable and named here with the crate that needs it.
+allow = [
+  "MIT",
+  "Apache-2.0",
+  "Apache-2.0 WITH LLVM-exception",
+  "BSD-2-Clause",
+  "BSD-3-Clause",
+  "ISC",
+  "Zlib",
+  "Unicode-3.0",
+  "BSL-1.0",
+]
+confidence-threshold = 0.9
+# The list is a policy, not an inventory: an allowed licence no crate uses is fine.
+unused-allowed-license = "allow"
+
+[licenses.private]
+# The workspace's own crates (publish = false) are checked under the repository's MIT licence.
+ignore = false
+
+[bans]
+multiple-versions = "warn"
+wildcards = "deny"
+# The workspace's own crates and packages/native's name each other by path, without a version.
+allow-wildcard-paths = true
+
+[sources]
+unknown-registry = "deny"
+unknown-git = "deny"
+allow-registry = ["https://github.com/rust-lang/crates.io-index"]
+allow-git = ["https://github.com/anomalyco/rune"]

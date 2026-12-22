@@ -1,0 +1,13 @@
+[package]
+name = "devryan-app-lifecycle"
+description = "The app's lifecycle as one state and step(event) -> effects: no I/O, no window"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+publish.workspace = true
+
+[dependencies]
+
+[lints]
+workspace = true

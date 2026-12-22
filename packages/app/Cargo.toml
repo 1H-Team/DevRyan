@@ -1,0 +1,50 @@
+# DevRyan's app (./DOCUMENTATION.md). A workspace of its own: its lockfile, its
+# toolchain file and its deny.toml, apart from packages/native, whose crates it
+# uses by path. Nothing here is packaged or called by a release script yet.
+#
+# One git source, pinned by revision here and by repository in deny.toml:
+#   https://github.com/anomalyco/rune  d1bc8097ac0fc9231a1e20c6ba032f9107046232  (MIT)
+[workspace]
+resolver = "3"
+members = ["crates/lifecycle", "crates/backend", "crates/ui", "crates/app"]
+
+[workspace.package]
+version = "0.1.0"
+edition = "2024"
+rust-version = "1.99"
+license = "MIT"
+publish = false
+
+[workspace.dependencies]
+devryan-app-backend = { path = "crates/backend" }
+devryan-app-lifecycle = { path = "crates/lifecycle" }
+devryan-app-ui = { path = "crates/ui" }
+devryan-edge = { path = "../native/crates/edge" }
+libc = { version = "=0.2.191", default-features = false, features = ["std"] }
+rune = { version = "0.0.1", git = "https://github.com/anomalyco/rune", rev = "d1bc8097ac0fc9231a1e20c6ba032f9107046232", default-features = false, features = ["accessibility", "metal-backend", "svg", "woff2"] }
+serde_json = { version = "=1.0.157", default-features = false, features = ["std"] }
+ureq = { version = "=3.5.0", default-features = false }
+
+[workspace.lints.rust]
+unsafe_op_in_unsafe_fn = "deny"
+
+[workspace.lints.clippy]
+dbg_macro = "deny"
+todo = "deny"
+
+# Rune's vendored forks: cargo does not take a dependency's own patches (Rune's
+# README, "Depending on Rune"). Always the same revision as `rune` above.
+[patch.crates-io]
+wgpu-hal = { git = "https://github.com/anomalyco/rune", rev = "d1bc8097ac0fc9231a1e20c6ba032f9107046232" }
+naga = { git = "https://github.com/anomalyco/rune", rev = "d1bc8097ac0fc9231a1e20c6ba032f9107046232" }
+winit = { git = "https://github.com/anomalyco/rune", rev = "d1bc8097ac0fc9231a1e20c6ba032f9107046232" }
+parley_engine = { git = "https://github.com/anomalyco/rune", rev = "d1bc8097ac0fc9231a1e20c6ba032f9107046232" }
+
+# Unoptimised layout, text and shader code makes a debug window crawl.
+[profile.dev.package."*"]
+debug = false
+opt-level = 2
+
+[profile.release]
+codegen-units = 16
+incremental = false
