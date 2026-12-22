@@ -52,7 +52,7 @@ test('private native hello verifies the canonical pin without asserting readines
     const hello = await f.host.helloNative({ policyVersion: 1, instanceID: `native-owner-${version}` });
     expect(hello).toMatchObject({ instanceID: `native-owner-${version}`, supported: false, enforced: false });
   }
-  expect(reads).toHaveLength(15);
+  expect(reads).toHaveLength(16);
   expect(reads[0].signal).toBeInstanceOf(AbortSignal);
   expect(reads[0].maxResponseBytes).toBe(16 * 1024 * 1024);
   expect(typeof reads[0].onResponseRead).toBe('function');

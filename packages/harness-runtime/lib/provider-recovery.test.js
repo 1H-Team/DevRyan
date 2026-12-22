@@ -1657,7 +1657,7 @@ describe('host-owned native transport continuation', () => {
   const transport = { name: 'APIError', data: { message: 'fetch failed', v2Type: 'provider.transport' } };
   const getToolPolicy = async () => ({ toolIDs: ['read', 'glob', 'grep', 'shell'], allowedReadTools: ['read', 'glob', 'grep'] });
   const idle = f => f.controller.observe({ type: 'session.status', properties: { sessionID: identity.sessionID, status: { type: 'idle' } } });
-  // The production default: no explicit host mode, native 2.6.1, a bound Step.
+  // The production default: no explicit host mode, native 2.6.6, a bound Step.
   const native = async (overrides = {}, { providerID = 'openai', version = '2.6.6', error = transport } = {}) => {
     const f = await fixture({ mode: undefined, getToolPolicy, ...overrides }, providerID, 'orchestrator', 2);
     await f.controller.plugin({ action: 'hello', instanceID: identity.instanceID, policyVersion: 1, version, transport: 'native-v2' });
