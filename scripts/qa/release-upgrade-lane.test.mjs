@@ -1,6 +1,11 @@
 import assert from 'node:assert/strict';
+import { createHash } from 'node:crypto';
+import fs from 'node:fs/promises';
+import os from 'node:os';
+import path from 'node:path';
 import { test } from 'node:test';
-import { SUPPORTED_UPGRADE_FLOOR, gradeDataRootMigration, gradeHeldRecovery, gradeReleaseUpgrade, parseReleaseUpgradeArgs, releaseHopAdapter, selectPreviousRelease } from './release-upgrade-lane.mjs';
+import { fileURLToPath } from 'node:url';
+import { SUPPORTED_UPGRADE_FLOOR, gradeDataRootMigration, gradeHeldRecovery, gradeReleaseUpgrade, parseReleaseUpgradeArgs, prepareReleaseUpgradeLane, releaseHopAdapter, selectPreviousRelease } from './release-upgrade-lane.mjs';
 
 test('upgrades are supported from v2.0.0; older release hops are refused', () => {
   assert.equal(SUPPORTED_UPGRADE_FLOOR, 'v2.0.0');
@@ -9,14 +14,14 @@ test('upgrades are supported from v2.0.0; older release hops are refused', () =>
 });
 
 test('arguments default to the previous supported release and refuse retired baselines', () => {
-  assert.deepEqual(parseReleaseUpgradeArgs(['--candidate-artifacts', '/a', '--keep-artifacts']), { candidateArtifacts: '/a', chain: null, hopTimeoutMs: 240000, directBaseline: 'previous' });
-  assert.deepEqual(parseReleaseUpgradeArgs(['--candidate-artifacts', '/a', '--direct-baseline', 'v2.0.0']).directBaseline, 'v2.0.0');
-  assert.deepEqual(parseReleaseUpgradeArgs(['--candidate-artifacts', '/a', '--chain', 'v2.0.0,v2.0.1']).chain, ['v2.0.0', 'v2.0.1']);
-  for (const argv of [[], ['--candidate-artifacts', 'relative'], ['--candidate-artifacts', '/a', '--chain', 'v2.0.0,v2.0.0'],
-    ['--candidate-artifacts', '/a', '--chain', 'main'], ['--candidate-artifacts', '/a', '--hop-timeout-ms', '10'], ['--other', 'x'],
-    ['--candidate-artifacts', '/a', '--direct-baseline', 'v1.2.21'], ['--candidate-artifacts', '/a', '--direct-baseline', 'v1.1.16'],
-    ['--candidate-artifacts', '/a', '--chain', 'v1.2.22,v2.0.0'], ['--candidate-artifacts', '/a', '--direct-baseline', 'latest'],
-    ['--candidate-artifacts', '/a', '--direct-baseline', 'v2.0.0', '--chain', 'v2.0.0']]) {
+  assert.deepEqual(parseReleaseUpgradeArgs(['--candidate-resources', '/a', '--keep-artifacts']), { candidateResources: '/a', chain: null, hopTimeoutMs: 240000, directBaseline: 'previous' });
+  assert.deepEqual(parseReleaseUpgradeArgs(['--candidate-resources', '/a', '--direct-baseline', 'v2.0.0']).directBaseline, 'v2.0.0');
+  assert.deepEqual(parseReleaseUpgradeArgs(['--candidate-resources', '/a', '--chain', 'v2.0.0,v2.0.1']).chain, ['v2.0.0', 'v2.0.1']);
+  for (const argv of [[], ['--candidate-resources', 'relative'], ['--candidate-resources', '/a', '--chain', 'v2.0.0,v2.0.0'],
+    ['--candidate-resources', '/a', '--chain', 'main'], ['--candidate-resources', '/a', '--hop-timeout-ms', '10'], ['--other', 'x'],
+    ['--candidate-resources', '/a', '--direct-baseline', 'v1.2.21'], ['--candidate-resources', '/a', '--direct-baseline', 'v1.1.16'],
+    ['--candidate-resources', '/a', '--chain', 'v1.2.22,v2.0.0'], ['--candidate-resources', '/a', '--direct-baseline', 'latest'],
+    ['--candidate-resources', '/a', '--direct-baseline', 'v2.0.0', '--chain', 'v2.0.0']]) {
     assert.throws(() => parseReleaseUpgradeArgs(argv), { code: 'qa_release_upgrade_usage' });
   }
 });
@@ -121,4 +126,64 @@ test('aging cannot qualify an empty history or an unclean hop', () => {
   assert.equal(gradeReleaseUpgrade({ hops: [{ result: { provisioned: true, kept: [], deleted: [] } }],
     candidate, candidateManifestSha256 }).passed, false);
   assert.equal(gradeReleaseUpgrade({ hops, candidate: { ...candidate, cleanupErrors: ['Owned process survived'] }, candidateManifestSha256 }).passed, false);
+});
+
+// The whole lane with its hops replaced: which tree and runtime each start gets.
+async function laneWithFakeHops({ programs = true } = {}) {
+  const root = await fs.mkdtemp(path.join(os.tmpdir(), 'devryan-upgrade-lane-test-'));
+  const write = async (file, text, mode) => { await fs.mkdir(path.dirname(file), { recursive: true }); await fs.writeFile(file, text, { mode }); };
+  const candidateSource = path.join(root, 'candidate-tree'), candidateResources = path.join(root, 'candidate-resources');
+  const edge = 'server/lib/edge/native/devryan-edge', shipped = `app.asar.unpacked/node_modules/@devryan/web/${edge}`;
+  const sha256 = text => createHash('sha256').update(text).digest('hex');
+  await write(path.join(candidateSource, 'packages/web/package.json'), '{"name":"@devryan/web"}');
+  await write(path.join(candidateSource, 'scripts/packaged-app.config.mjs'), `export default ${JSON.stringify({ required: [{ id: 'edge', path: shipped }, { id: 'edge-provenance', path: `${shipped}.json` }] })};`);
+  await write(path.join(candidateResources, 'revert-runtime/darwin-arm64/native-bundle.json'), '{}');
+  if (programs) {
+    await write(path.join(candidateResources, shipped), 'edge', 0o755);
+    await write(path.join(candidateResources, `${shipped}.json`), JSON.stringify({ binary: 'devryan-edge', bytes: 4, sha256: sha256('edge') }));
+  }
+  const starts = [];
+  const hop = async ({ release, source, artifacts, layout, expectHeld }) => {
+    const edgeInTree = await fs.readFile(path.join(source, 'packages/web', edge), 'utf8').catch(() => null);
+    starts.push({ release, source, artifacts, edgeInTree });
+    const config = path.join(layout.home, '.config'), selection = path.join(layout.controlRoot, 'selection.json');
+    if (release === 'v2.0.14') return { release, exited: true, cleanupErrors: [], result: { provisioned: true, ready: true, kept: ['ses_a'], deleted: ['ses_b'] } };
+    if (release === 'candidate') {
+      await fs.rename(path.join(config, 'openchamber'), path.join(config, 'devryan'));
+      await fs.symlink('devryan', path.join(config, 'openchamber'));
+      await write(selection, JSON.stringify({ revision: 2, reconciliationRequired: false }));
+    }
+    const reconciliationRequired = JSON.parse(await fs.readFile(selection, 'utf8')).reconciliationRequired;
+    assert.equal(reconciliationRequired, expectHeld === true);
+    return { release, exited: true, cleanupErrors: [], result: expectHeld
+      ? { ready: false, held: { healthStatus: 503, executionRuntime: 'held', bundleState: 'held', reconciliationRequired, revision: 2 } }
+      : { ready: true, sessions: ['ses_a'], selected: { artifactManifestSha256: sha256('{}') } } };
+  };
+  const prepared = await prepareReleaseUpgradeLane({ directBaseline: 'v2.0.14', hopTimeoutMs: 30_000, hop,
+    prepareInput: async release => ({ release, source: path.join(root, 'baseline-tree'), artifacts: path.join(root, 'baseline-runtime'), sourceRevision: 'a'.repeat(40), programs: [] }),
+    prepareCandidateSource: async () => ({ source: candidateSource, sourceRevision: 'b'.repeat(40) }) });
+  return { root, starts, prepared, candidateSource, candidateResources };
+}
+
+test('every candidate start, held recovery included, runs the shipped programs in its own tree and never the checkout', async () => {
+  const lane = await laneWithFakeHops();
+  try {
+    const evidence = await lane.prepared.qualify(lane.candidateResources);
+    assert.deepEqual(evidence.failures, []);
+    assert.equal(evidence.passed, true);
+    const runtime = path.join(lane.candidateResources, 'revert-runtime/darwin-arm64');
+    assert.deepEqual(lane.starts, [{ release: 'v2.0.14', source: path.join(lane.root, 'baseline-tree'), artifacts: path.join(lane.root, 'baseline-runtime'), edgeInTree: null },
+      ...['candidate', 'held-recovery', 'held-cleared'].map(release => ({ release, source: lane.candidateSource, artifacts: runtime, edgeInTree: 'edge' }))]);
+    const checkout = fileURLToPath(new URL('../../', import.meta.url));
+    assert.ok(lane.starts.every(start => !`${start.source}/`.startsWith(checkout)));
+    assert.deepEqual([evidence.candidateInput.sourceRevision, evidence.candidateInput.programs.map(row => row.name)], ['b'.repeat(40), ['devryan-edge']]);
+  } finally { await lane.prepared.cleanup(); await fs.rm(lane.root, { recursive: true, force: true }); }
+});
+
+test('a candidate installer without a program its tree expects fails before any candidate start', async () => {
+  const lane = await laneWithFakeHops({ programs: false });
+  try {
+    await assert.rejects(lane.prepared.qualify(lane.candidateResources), error => error.qualificationClass === 'product' && /expects devryan-edge.*missing/.test(error.message));
+    assert.deepEqual(lane.starts.map(start => start.release), ['v2.0.14']);
+  } finally { await lane.prepared.cleanup(); await fs.rm(lane.root, { recursive: true, force: true }); }
 });

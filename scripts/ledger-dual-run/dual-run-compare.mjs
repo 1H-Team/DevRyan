@@ -243,10 +243,12 @@ export function firstDifference(a, b, where = '$') {
   }
   return { where, a: show(a), b: show(b) };
 }
-const textDifference = (a, b) => {
+export const textDifference = (a, b) => {
   let index = 0;
   while (index < a.length && index < b.length && a[index] === b[index]) index += 1;
-  return { offset: index, a: show(a.slice(Math.max(0, index - 60), index + 80)), b: show(b.slice(Math.max(0, index - 60), index + 80)) };
+  // Long enough for a whole owner.lock from its token on, which is what ledger-segment-differential.mjs parses.
+  const excerpt = (text) => show(text.slice(Math.max(0, index - 60), index + 160));
+  return { offset: index, a: excerpt(a), b: excerpt(b) };
 };
 
 // ---------------------------------------------------------------- traces

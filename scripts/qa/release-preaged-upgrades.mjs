@@ -6,7 +6,7 @@ import { fileURLToPath } from 'node:url';
 import { mkdir, writeFile } from 'node:fs/promises';
 import { createRunRoot, scratchParent } from './run-root.mjs';
 import { createPhaseTimings } from './phase-timings.mjs';
-import { withMountedDmg } from './mounted-dmg.mjs';
+import { extractInstallerResources } from './release-installer-resources.mjs';
 import { runUpgradeCommand as execute, stopUpgradeChildren } from './upgrade-processes.mjs';
 import { createBaselineInputs, finishUpgradeScratch, prepareReleaseUpgradeLane } from './release-upgrade-lane.mjs';
 import { REQUIRED_UPGRADE_LANES, laneReport, treeDigest, writeMissingReports } from './release-upgrade-lanes.mjs';
@@ -15,12 +15,11 @@ import { CANDIDATE_ARTIFACT, CANDIDATE_IDENTITY_ARTIFACT, CANDIDATE_PRODUCER_TIM
 
 async function acquireCandidate(root, environment, attempt = 1, deadline = Date.now() + CANDIDATE_PRODUCER_TIMEOUT_MS) {
   const { identity } = await waitForCandidate({ environment, timeoutMs: Math.max(0, deadline - Date.now()) });
-  const download = path.join(root, `candidate-${attempt}`), mount = path.join(root, `mount-${attempt}`), target = path.join(root, 'runtime');
+  const download = path.join(root, `candidate-${attempt}`), mount = path.join(root, `mount-${attempt}`), target = path.join(root, `candidate-resources-${attempt}`);
   await mkdir(download); await mkdir(mount);
   for (const name of [CANDIDATE_ARTIFACT, CANDIDATE_IDENTITY_ARTIFACT]) await execute('gh', ['run', 'download', identity.runID, '--repo', '1H-Team/DevRyan', '--name', name, '--dir', download], { timeout: 180_000 });
   const dmg = await verifyCandidate(download, identity);
-  await withMountedDmg(dmg, mount, () => execute('ditto', [path.join(mount, 'DevRyan.app/Contents/Resources/revert-runtime/darwin-arm64'), target], { timeout: 120_000 }));
-  return target;
+  return extractInstallerResources({ dmg, mount, target });
 }
 
 // A cleanup failure after a failed run is reported with, never instead of, the
@@ -50,7 +49,7 @@ export async function runPreagedUpgrades({ reportDirectory, environment = proces
     // Cold native starts, including held recovery, never overlap. A failing
     // candidate hop is a product failure and is not retried.
     for (const profile of prepared) results.push(await profile.qualify(candidate));
-    if (await digest(candidate) !== before) throw Object.assign(new Error('Candidate runtime changed during qualification'), { qualificationClass: 'product' });
+    if (await digest(candidate) !== before) throw Object.assign(new Error('Candidate installer resources changed during qualification'), { qualificationClass: 'product' });
     passed = results.every(result => result.passed);
     for (const result of results.filter(row => !row.passed)) log(`[qualification] product failure: ${(result.failures ?? []).join('; ')}`);
     return { passed, results };
