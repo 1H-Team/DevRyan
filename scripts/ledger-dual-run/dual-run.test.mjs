@@ -15,7 +15,7 @@ import fs from 'node:fs/promises';
 import path from 'node:path';
 import { test } from 'node:test';
 import { createRequire } from 'node:module';
-import { compareTraces, createDifferences, createMasker, lockProblems } from './dual-run-compare.mjs';
+import { compareTraces, createDifferences, createMasker, lockProblems, textDifference } from './dual-run-compare.mjs';
 import { createWorkspace, dualRun } from './dual-run.mjs';
 import { createIdentityMap } from './dual-run-identity.mjs';
 import { MUTANTS, buildMutant, catching } from './dual-run-mutants.mjs';
@@ -148,6 +148,15 @@ test('owner.lock bytes are held to the documented format', () => {
   assert.deepEqual(lockProblems(lock(`{"ownerToken":"${'a'.repeat(32)}","pid":7,"createdAt":1700000000123}\n`), 7), []);
   assert.match(lockProblems(lock(`{"pid":7,"createdAt":1700000000,"ownerToken":"${'a'.repeat(32)}"}`), 7)[0], /do not follow the format/);
   assert.match(lockProblems(lock(`{"ownerToken":"${'a'.repeat(32)}","pid":8,"createdAt":1700000000123}\n`), 7)[0], /names pid 8/);
+});
+
+test('the difference of two lock files shows both whole, however long their pids are', () => {
+  // ledger-segment-differential.mjs parses these excerpts; Linux pids have up to seven digits.
+  const lock = (token, pid) => `${JSON.stringify({ ownerToken: token.repeat(32), pid, createdAt: '<time in window 1300>' })}\n`;
+  for (const [pidA, pidB] of [[99764, 100043], [7, 4194303]]) {
+    const { a, b } = textDifference(lock('a', pidA), lock('b', pidB));
+    assert.deepEqual([JSON.parse(a).pid, JSON.parse(b).pid], [pidA, pidB]);
+  }
 });
 
 test('a JavaScript replay matches its recording, and planted differences are reported by their own checks', async (t) => {
