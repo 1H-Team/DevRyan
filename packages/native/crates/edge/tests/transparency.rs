@@ -89,15 +89,29 @@ fn ask_held(address: SocketAddr, request: &[u8]) -> Vec<u8> {
     read_all(&mut stream, 4096, Duration::ZERO)
 }
 
-/// Waits until a held edge, sent `go`, forwards: the first answer with bytes.
-fn ask_after_go(address: SocketAddr, request: &[u8]) -> Vec<u8> {
-    let deadline = std::time::Instant::now() + Duration::from_secs(10);
-    loop {
-        let answer = ask_held(address, request);
-        if !answer.is_empty() || std::time::Instant::now() >= deadline {
-            return answer;
-        }
-        thread::sleep(Duration::from_millis(20));
+/// Sends one request to an open edge; the whole answer.
+fn ask(address: SocketAddr, request: &[u8]) -> Vec<u8> {
+    let mut stream = connect(address);
+    stream.write_all(request).unwrap();
+    stream.shutdown(std::net::Shutdown::Write).unwrap();
+    read_all(&mut stream, 4096, Duration::ZERO)
+}
+
+/// The edge's stdout, one JSON line at a time; it is read to its end.
+struct Reports(std::sync::mpsc::Receiver<String>);
+impl Reports {
+    fn of(stdout: std::process::ChildStdout) -> Self {
+        let (send, receive) = std::sync::mpsc::channel();
+        thread::spawn(move || {
+            for line in std::io::BufRead::lines(std::io::BufReader::new(stdout)).map_while(Result::ok) {
+                let _ = send.send(line);
+            }
+        });
+        Self(receive)
+    }
+    fn next(&self) -> serde_json::Value {
+        let line = self.0.recv_timeout(Duration::from_secs(10)).expect("a line from the edge");
+        serde_json::from_str(&line).unwrap()
     }
 }
 
@@ -673,18 +687,21 @@ fn hold_resets_until_go_and_stops_with_its_parent() {
             .spawn()
             .unwrap(),
     );
-    let mut stdout = std::io::BufReader::new(edge.0.stdout.take().unwrap());
-    let mut line = String::new();
-    std::io::BufRead::read_line(&mut stdout, &mut line).unwrap();
-    let ready: serde_json::Value = serde_json::from_str(&line).unwrap();
+    let reports = Reports::of(edge.0.stdout.take().unwrap());
+    let ready = reports.next();
     let address: SocketAddr = ready["listen"].as_str().unwrap().parse().unwrap();
     let request = b"GET / HTTP/1.1\r\nHost: x\r\n\r\n";
     for _ in 0..3 {
         assert_eq!(ask_held(address, request), b"", "held: reset with no bytes");
     }
     let mut control = edge.0.stdin.take().unwrap();
+    control.write_all(b"go nonsense\n").unwrap();
+    assert_eq!(reports.next(), serde_json::json!({ "event": "open-refused", "reason": "unknown-profile" }));
+    assert_eq!(ask_held(address, request), b"", "a refused profile opens nothing");
     control.write_all(b"go\n").unwrap();
-    let answer = ask_after_go(address, request);
+    assert_eq!(reports.next(), serde_json::json!({ "event": "open" }));
+    // Open means open: the first connection after the line is answered.
+    let answer = ask(address, request);
     assert!(
         answer.starts_with(b"HTTP/1.1 200 OK\r\n") && answer.ends_with(b"ok"),
         "{}",
@@ -752,17 +769,13 @@ fn hundreds_of_concurrent_connections_under_a_low_open_file_limit() {
             .spawn()
             .unwrap(),
     );
-    let mut line = String::new();
-    std::io::BufRead::read_line(&mut std::io::BufReader::new(edge.0.stdout.take().unwrap()), &mut line).unwrap();
-    let ready: serde_json::Value = serde_json::from_str(&line).unwrap();
+    let reports = Reports::of(edge.0.stdout.take().unwrap());
+    let ready = reports.next();
     let address: SocketAddr = ready["listen"].as_str().unwrap().parse().unwrap();
     let mut control = edge.0.stdin.take().unwrap();
     control.write_all(b"go\n").unwrap();
-    assert_eq!(
-        ask_after_go(address, b"GET /hgo HTTP/1.1\r\nHost: x\r\n\r\n"),
-        b"/hgo",
-        "the edge forwards after go"
-    );
+    assert_eq!(reports.next(), serde_json::json!({ "event": "open" }));
+    assert_eq!(ask(address, b"GET /hgo HTTP/1.1\r\nHost: x\r\n\r\n"), b"/hgo", "the edge forwards after go");
     let mut clients: Vec<TcpStream> = (0..CONNECTIONS).map(|_| connect(address)).collect();
     for (index, client) in clients.iter_mut().enumerate() {
         client.write_all(format!("GET /h{index:03} HTTP/1.1\r\nHost: x\r\n\r\n").as_bytes()).unwrap();

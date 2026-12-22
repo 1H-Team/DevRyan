@@ -32,12 +32,13 @@ export async function startEdgeGate() {
   let edge;
   try {
     edge = await spawnHeldEdge({ binary: checked.binary, listen: '127.0.0.1:0', dir, key });
+    await edge.go();
   } catch (error) {
+    await edge?.stop();
     upstream.close();
     removeEdgeDirectory(dir);
     throw error;
   }
-  edge.go();
   const admission = createEdgeAdmission({ dir, key });
   const state = () => admission.state();
   const gate = {

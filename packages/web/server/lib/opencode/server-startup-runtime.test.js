@@ -130,6 +130,34 @@ describe('server startup runtime', () => {
     expect(order).toEqual([['ready'], ['send', 4100], ['bootstrap']]);
   });
 
+  it('announces itself only once the edge is open, and starts nothing behind an edge that did not open', async () => {
+    const log = vi.spyOn(console, 'log').mockImplementation(() => {});
+    try {
+      for (const opened of [true, false]) {
+        const order = [];
+        const server = new EventEmitter();
+        server.listen = (_socket, listening) => { setImmediate(listening); };
+        const runtime = createServerStartupRuntime({
+          process: { env: {}, send: () => order.push('send') },
+          server,
+          bootstrapOpenCodeAtStartup: async () => { order.push('bootstrap'); },
+        });
+        const ready = async () => {
+          order.push('go');
+          await new Promise(setImmediate);
+          order.push('answered');
+          return opened;
+        };
+        log.mockClear();
+        await runtime.startListeningAndMaybeTunnel({ bindHost: '127.0.0.1', edge: { dir: '/tmp/dre-0123abcd', publicPort: 4100, ready } });
+        expect(order).toEqual(opened ? ['go', 'answered', 'send', 'bootstrap'] : ['go', 'answered']);
+        expect(log).toHaveBeenCalledTimes(opened ? 3 : 0);
+      }
+    } finally {
+      log.mockRestore();
+    }
+  });
+
   it('attaches signal and error listeners once per process across host constructions', () => {
     const on = vi.fn();
     const processLike = { env: {}, on, send: vi.fn() };

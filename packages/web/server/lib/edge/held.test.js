@@ -8,7 +8,7 @@ import { describe, expect, it, vi } from 'vitest';
 import { createEdgeServer, clientIp, isLoopbackPeer, localPort, peerAddress } from '../security/edge-facts.js';
 import { isDirectLocalRequest } from '../security/direct-local-request.js';
 import { edgeRequestSocket, validateEdgeOptions } from './child.js';
-import { spawnSync } from 'node:child_process';
+import { spawn, spawnSync } from 'node:child_process';
 import path from 'node:path';
 import { EDGE_OWNER_FILE, createEdgeDirectory, removeEdgeDirectory, resolveEdgeListen, spawnHeldEdge, startBehindEdge, sweepStaleEdgeDirectories } from './held.js';
 import { locateEdgeBinary, tuneEdgeUpstream } from './native-edge.js';
@@ -66,6 +66,18 @@ const waitFor = async (check, ms = 10_000) => {
     await new Promise((resolve) => setTimeout(resolve, 20));
   }
 };
+
+/** Starts the real edge, but hands its `go` line to `onGo({ forward, child })` instead of writing it. */
+const holdGo = (onGo, extra = {}) => ({ spawnEdge: (options) => spawnHeldEdge({ ...options, ...extra, spawnProcess: (...args) => {
+  const child = spawn(...args);
+  const write = child.stdin.write.bind(child.stdin);
+  child.stdin.write = (line, ...rest) => {
+    if (!String(line).startsWith('go')) return write(line, ...rest);
+    onGo({ forward: (other = line) => write(other), child });
+    return true;
+  };
+  return child;
+} }) });
 
 describe('startBehindEdge', () => {
   it('opens the edge with the front layers of the entry the server names', async () => {
@@ -202,6 +214,41 @@ describe('startBehindEdge', () => {
     await expect(startBehindEdge(async (options) => { dir = options.edge.dir; throw Object.assign(new Error('boom'), { code: 'boom' }); }, { host: '127.0.0.1', port: 0 }))
       .rejects.toMatchObject({ code: 'boom' });
     expect(fs.existsSync(dir)).toBe(false);
+  });
+
+  it('is started only once the edge says it is open: the first connection then is answered', async () => {
+    const entry = stubEntry();
+    let started = false;
+    let starting;
+    const { forward } = await new Promise((resolve, reject) => {
+      starting = startBehindEdge(entry.start, { host: '127.0.0.1', port: 0 }, holdGo(resolve));
+      starting.then(() => { started = true; }, reject);
+    });
+    // The edge has not read `go`: it resets this connection, and the start must still be waiting after that round trip.
+    await expect(get('127.0.0.1', entry.edge.publicPort)).rejects.toThrow();
+    const early = started;
+    forward();
+    const handle = await starting;
+    try {
+      expect(early).toBe(false);
+      expect(await get('127.0.0.1', handle.getPort())).toEqual({ status: 200, body: 'ok' });
+    } finally { await handle.stop(); }
+  });
+
+  it.each([
+    ['exits', 'edge_exited', ({ child }) => child.kill('SIGKILL')],
+    ['refuses the profile', 'edge_open_refused', ({ forward }) => forward('go nonsense\n')],
+    ['stays silent', 'edge_open_timeout', () => {}],
+  ])('fails the start and stops the server when the edge %s instead of opening', async (_name, code, onGo) => {
+    const entry = stubEntry();
+    let child = null;
+    await expect(startBehindEdge(entry.start, { host: '127.0.0.1', port: 0 }, {
+      ...holdGo((control) => { child = control.child; onGo(control); }, code === 'edge_open_timeout' ? { openTimeoutMs: 50 } : {}), log: { error: vi.fn(), warn: vi.fn() },
+    })).rejects.toMatchObject({ code });
+    expect(entry.stops).toBe(1);
+    expect(entry.server.listening).toBe(false);
+    expect(alive(child.pid)).toBe(false);
+    expect(fs.existsSync(entry.edge.dir)).toBe(false);
   });
 
   it('journals edge_exited and stops the server when the edge dies', async () => {

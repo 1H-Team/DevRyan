@@ -18,7 +18,9 @@
 //   5. starts the entry with `edge: { dir, key, publicHost, publicPort,
 //      listenHost, ready }`; `ready(server)`, called once the server listens,
 //      gives its listener the edge's socket buffers (tuneEdgeUpstream) and
-//      writes `go`, which opens the edge;
+//      writes `go`, which opens the edge. Until the edge answers `open` it
+//      resets every connection, so `ready` returns a promise of whether it
+//      opened, for an entry that announces itself, and the start waits for it;
 //   6. on stop (the handle's `stop`), stops the server first, then writes
 //      `stop`, waits for the edge to exit and removes `c.sock` and the
 //      directory by exact names.
@@ -46,6 +48,7 @@ const DEFAULT_PORT = 3000;
 // macOS refuses Unix socket paths of 104 bytes or more.
 const MAX_SOCKET_PATH = 103;
 const READY_TIMEOUT_MS = 10_000;
+const OPEN_TIMEOUT_MS = 10_000;
 const STOP_TIMEOUT_MS = 15_000;
 const STDERR_KEPT = 4096;
 
@@ -154,9 +157,11 @@ const exitOf = (child) => new Promise((resolve) => {
 /**
  * Spawns the edge held on `listen` and resolves once it is bound:
  * `{ child, port, listen, exited, go(), stop() }`. Rejects with the edge's
- * refusal (`EADDRINUSE` when the port is taken).
+ * refusal (`EADDRINUSE` when the port is taken). `go(profile)` resolves once
+ * the edge forwards connections; it rejects with `edge_open_refused`,
+ * `edge_exited` or `edge_open_timeout`.
  */
-export async function spawnHeldEdge({ binary, listen, dir, key, shell = false, secrets = {}, env = process.env, spawnProcess = spawn }) {
+export async function spawnHeldEdge({ binary, listen, dir, key, shell = false, secrets = {}, env = process.env, spawnProcess = spawn, openTimeoutMs = OPEN_TIMEOUT_MS }) {
   const child = spawnProcess(binary, ['serve', '--listen', listen, '--hold', '--upstream-dir', dir, '--secrets-fd', '3', ...(shell ? ['--shell'] : [])], {
     stdio: ['pipe', 'pipe', 'pipe', 'pipe'], env, detached: true,
   });
@@ -202,15 +207,35 @@ export async function spawnHeldEdge({ binary, listen, dir, key, shell = false, s
     throw fail('edge_ready_invalid', 'devryan-edge reported an unreadable ready line');
   }
   ready = true;
-  // Later lines (`stopped`, `connections-still-open`) are not needed here.
-  child.stdout.resume();
+  // The edge's answer to `go`. Other lines (`stopped`, `connections-still-open`) are not needed here.
+  let answer;
+  const answered = new Promise((resolve) => { answer = resolve; });
+  let pending = '';
+  child.stdout.on('data', (chunk) => {
+    const lines = (pending + chunk).split('\n');
+    pending = lines.pop();
+    for (const text of lines) {
+      let report;
+      try { report = JSON.parse(text); } catch { continue; }
+      if (report?.event === 'open' || report?.event === 'open-refused') answer(report);
+    }
+  });
   for (const stream of [child.stdout, child.stderr, child.stdin]) stream.unref?.();
   child.unref();
   let stopping = null;
   return {
     child, port, listen: event.listen, exited,
     // `go recovery` opens the edge with the recovery entry's front layers; `go` with the main entry's.
-    go: (profile) => { child.stdin.write(profile === 'recovery' ? 'go recovery\n' : 'go\n'); },
+    go: async (profile) => {
+      child.stdin.write(profile === 'recovery' ? 'go recovery\n' : 'go\n');
+      let timer;
+      const silent = new Promise((_, reject) => { timer = setTimeout(() => reject(fail('edge_open_timeout', 'devryan-edge did not report that it is open')), openTimeoutMs); });
+      const gone = exited.then(({ code, signal }) => { throw fail('edge_exited', `devryan-edge exited before it opened (${signal ?? `exit ${code}`})`); });
+      try {
+        const report = await Promise.race([answered, gone, silent]);
+        if (report.event !== 'open') throw fail('edge_open_refused', `devryan-edge refused to open: ${report.reason}`);
+      } finally { clearTimeout(timer); }
+    },
     stop: () => {
       stopping ??= (async () => {
         try { child.stdin.end('stop\n'); } catch { /* gone */ }
@@ -260,8 +285,12 @@ export async function startBehindEdge(start, options = {}, { env = process.env, 
   }
   const publicHost = address === '0.0.0.0' || address === '::' ? '127.0.0.1' : address;
   let handle = null;
+  let started = false;
   let stopping = false;
   let gone = null;
+  // The entry's `ready` call: whether the edge opened, and why it did not.
+  let opening = null;
+  let openError = null;
   // The server's own stop, kept before the handle's `stop` is wrapped.
   const server = { stop: null };
   const stopEdge = async () => {
@@ -271,29 +300,42 @@ export async function startBehindEdge(start, options = {}, { env = process.env, 
   void edge.exited.then(async ({ code, signal }) => {
     if (stopping) return;
     stopping = true;
-    await channel?.close();
-    removeEdgeDirectory(dir);
     const detail = { code, signal };
     gone = detail;
+    await channel?.close();
+    removeEdgeDirectory(dir);
     log.error?.(`[edge] devryan-edge exited (${signal ?? `exit ${code}`}); stopping the server`);
-    if (!handle) return;
+    // During the start, the start itself stops the server (below).
+    if (!started) return;
     try { handle.recordEdgeExited?.(detail); } catch { /* the journal is best effort here */ }
     try { await server.stop({ exitProcess: options.exitOnShutdown === true }); } catch (error) { log.warn?.('[edge] server stop after the edge exited failed:', error); }
   });
   try {
-    handle = await start({ ...options, edge: { dir, key, publicHost, publicPort: edge.port, listenHost: host, ready: (listening, profile) => { if (listening) tune(listening, { binary: checked.binary, log }); edge.go(profile); } } });
+    handle = await start({ ...options, edge: { dir, key, publicHost, publicPort: edge.port, listenHost: host, ready: (listening, profile) => {
+      if (listening) tune(listening, { binary: checked.binary, log });
+      opening = edge.go(profile).then(() => true, (error) => { openError = error; return false; });
+      return opening;
+    } } });
   } catch (error) {
     await stopEdge();
     throw error;
   }
   const serverStop = handle.stop;
   server.stop = serverStop;
+  // Until the edge says it is open, a client told "ready" would be reset.
+  await opening;
   if (gone) {
     // The edge died while the server was starting: nothing can reach this server.
     try { handle.recordEdgeExited?.(gone); } catch { /* best effort */ }
     await serverStop({ exitProcess: false }).catch(() => {});
     throw fail('edge_exited', `devryan-edge exited while the server started (${gone.signal ?? `exit ${gone.code}`})`);
   }
+  if (openError) {
+    await serverStop({ exitProcess: false }).catch(() => {});
+    await stopEdge();
+    throw openError;
+  }
+  started = true;
   handle.stop = async (...args) => {
     try { return await serverStop(...args); } finally { await stopEdge(); }
   };
