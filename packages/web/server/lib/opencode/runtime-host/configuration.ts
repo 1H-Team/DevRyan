@@ -11,12 +11,15 @@ import { Effect, Layer, Schema, Stream } from 'effect';
 import type { NativeConfigurationSnapshot } from './native-configuration-snapshot.js';
 import { decodeNativeConfigurationSnapshot } from './native-configuration.js';
 
-// OpenCode's environment instruction tells the model to prefer global.tmp,
-// which DevRyan protects; following it made every file-tool write there fail.
-const GLOBAL_TMP_ADVICE = /^[ \t]*Prefer .* over generic system temporary directories[^\n]*$/m;
+// OpenCode tells the model to prefer global.tmp, which DevRyan protects; following it made every
+// file-tool write there fail. Since 2.6.6 that advice is its own instruction (`core/temp-dir`): it is
+// dropped, and DevRyan's scratch rule stays the last line of `core/environment`, where 2.6.1 had it, so
+// an existing session's stored instruction is unchanged by the upgrade.
 export const DEVRYAN_SCRATCH_ADVICE = '  Scratch files: use the shell\'s $DEVRYAN_SESSION_TMP (kept for the session) or $TMPDIR (per call). Both are shell-only; file tools read and write only inside the workspace.';
-export const rewriteEnvironmentInstructions = (sources: Instructions.List): Instructions.List => sources.map(source => String(source.key) !== 'core/environment' ? source
-  : { ...source, read: source.read.pipe(Effect.map(value => typeof value === 'string' ? value.replace(GLOBAL_TMP_ADVICE, DEVRYAN_SCRATCH_ADVICE) : value)) });
+export const rewriteEnvironmentInstructions = (sources: Instructions.List): Instructions.List => sources
+  .filter(source => String(source.key) !== 'core/temp-dir')
+  .map(source => String(source.key) !== 'core/environment' ? source
+    : { ...source, read: source.read.pipe(Effect.map(value => typeof value === 'string' ? value.replace(/\n<\/env>$/, `\n${DEVRYAN_SCRATCH_ADVICE}\n</env>`) : value)) });
 const environmentInstructions = InstructionBuiltIns.node.replace(InstructionBuiltIns.node.mapLayer(layer => Layer.effect(InstructionBuiltIns.Service,
   Effect.gen(function* () {
     const inner = yield* InstructionBuiltIns.Service;

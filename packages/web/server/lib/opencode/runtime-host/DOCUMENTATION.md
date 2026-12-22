@@ -635,10 +635,11 @@ controller guard (`native-read-paths.js`) and this host check apply the same rul
   project file it mirrors (`projectPathForView`) before OpenCode resolves it, when
   the hash matches the location directory or one of its parents; the read guard
   then decides on the project path. Other view paths stay protected data paths.
-- OpenCode's `core/environment` instruction advises preferring `global.tmp`,
-  which DevRyan protects. `configuration.ts` replaces that line with the shell
-  scratch rule; `bootstrap.test.ts` fails if an OpenCode upgrade changes the
-  sentence it replaces.
+- OpenCode's `core/temp-dir` instruction (2.6.1: a line of `core/environment`)
+  advises preferring `global.tmp`, which DevRyan protects. `configuration.ts`
+  drops it and keeps the shell scratch rule as the last line of
+  `core/environment`; `bootstrap.test.ts` fails if an OpenCode upgrade moves the
+  sentence or any built-in instruction names that folder.
 
 The read handle keeps the supervisor's stdout and stderr apart, because core
 parses ripgrep's `--json` stdout line by line. Shell handles stay merged.

@@ -108,21 +108,25 @@ test('native environment instruction names shell scratch instead of the protecte
   }).pipe(Effect.provide(layer))));
   const environment = values.find(value => String(value.key) === 'core/environment')?.value;
   expect(typeof environment).toBe('string');
-  expect(environment).toContain(DEVRYAN_SCRATCH_ADVICE);
+  // Exactly the text a 2.6.1 session stored, so the upgrade sends existing sessions no environment update.
+  expect(environment).toBe(['<env>', `  Working directory: ${directory}`, `  Workspace root folder: ${directory}`, '  Is directory a git repo: no',
+    `  Platform: ${process.platform}`, DEVRYAN_SCRATCH_ADVICE, '</env>'].join('\n'));
   expect(environment).toContain(`Working directory: ${directory}`);
-  expect(environment).not.toContain(tmp);
+  // No other built-in instruction names the protected folder either (2.6.6: `core/temp-dir`).
+  expect(JSON.stringify(values)).not.toContain(tmp);
   } finally { await fs.rm(root, { recursive: true, force: true }); }
 });
 
 test('installed OpenCode still emits the global tmp advice the environment override replaces', async () => {
-  // A changed sentence would let the advice through again: update GLOBAL_TMP_ADVICE in configuration.ts.
+  // A moved sentence would let the advice through again: update rewriteEnvironmentInstructions in configuration.ts.
   const entry = fileURLToPath(import.meta.resolve('@opencode/core/instructions/builtins'));
   const chunk = /from "(\.\.\/chunks\/[^"]+)"/.exec(await fs.readFile(entry, 'utf8'))?.[1];
   expect(chunk).toBeDefined();
-  // 2.6 renders the sentence through a helper that receives global.tmp.
+  // 2.6.6 renders the sentence as its own `core/temp-dir` instruction, outside `core/environment`.
   const source = await fs.readFile(path.resolve(path.dirname(entry), chunk ?? ''), 'utf8');
-  expect(source).toMatch(/`  Prefer \$\{path\} over generic system temporary directories/);
-  expect(source).toMatch(/temporary: global\.tmp\b/);
+  expect(source).toMatch(/`Prefer \$\{path\} over generic system temporary directories/);
+  expect(source).toMatch(/make\("core\/temp-dir"\)[^}]*global\.tmp\b/);
+  expect(source.match(/global\.tmp\b/g)).toHaveLength(1);
 });
 
 test('native configuration refuses unreviewed discovery, MCP and competing file snapshots', () => {
