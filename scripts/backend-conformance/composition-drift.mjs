@@ -106,7 +106,7 @@ export const APPLICATION_TABLE = Object.freeze({
     entry("no-request", null, "05ad4dec5a754714", "terminalRuntime = startupPipelineResult.terminalRuntime;", [], "keeps the terminal runtime the startup pipeline made"),
     entry("no-request", null, "3d226da357084ed1", "messageStreamRuntime = startupPipelineResult.messageStreamRuntime;", [], "keeps the message stream runtime the startup pipeline made"),
     entry("no-request", null, "2e4d4c152e6b7066", "multiUserRuntime.connection?.configureDriver({ pauseAdmissions: () => scheduledTasksRuntim…", [], "configures the Supabase connection driver; touches no request"),
-    entry("no-request", null, "9a389dbd3c14b1b6", "return { runtimeBundle: runtimeBundleLifecycle, issueLocalOwnerSession: async () => { if (…", [], "the host handle returned to the caller; what the caller does with the app is outside this file (docs/TESTING.md, the drift check's limits)"),
+    entry("no-request", null, "ae09956e5115c08e", "return { runtimeBundle: runtimeBundleLifecycle, issueLocalOwnerSession: async () => { if (…", [], "the host handle returned to the caller; what the caller does with the app is outside this file (docs/TESTING.md, the drift check's limits)"),
   ]),
   definitions: Object.freeze({
     DEVRYAN_DATA_DIR: def(["2f8c4879d489ca2a"], ["resolveDevRyanDataRoot"], "the data root; the host substitutes the harness data root", "const DEVRYAN_DATA_DIR = resolveDevRyanDataRoot();"),
@@ -348,7 +348,7 @@ const STARTUP_PIPELINE_TABLE = Object.freeze({
     entry('composed', 'group-call', '30dc31e05392874b', 'staticRoutesRuntime.registerStaticRoutes(app);', [], 'the group\'s own call, with the runtime pwa-static-composition.mjs makes as application.js makes it'),
     entry('no-request', null, '38a1d238f29c5ffb', 'const serverStartupRuntime = createServerStartupRuntime({ process, crypto, server, normali…', ['createServerStartupRuntime'], 'creates the listener and tunnel startup runtime; touches no request'),
     entry('no-request', null, '3cc316fa4c2babee', 'const bindHost = serverStartupRuntime.resolveBindHost(host);', [], 'the address to listen on'),
-    entry('no-request', null, '080e07b92b7fae0e', 'const startupResult = await serverStartupRuntime.startListeningAndMaybeTunnel({ port, bin…', [], 'opens the listener (the group host listens on its own loopback port; behind the edge, X4b, the edge\'s private socket); installs no layer'),
+    entry('no-request', null, 'd2a95c7594983ada', 'try { startupResult = await serverStartupRuntime.startListeningAndMaybeTunnel({ port, bin…', [], 'opens the listener (the group host listens on its own loopback port; behind the edge, X4b, the edge\'s private socket); installs no layer; when the listen fails it ends the terminal and stream runtimes and rethrows'),
     entry('no-request', null, 'b8e19b4494a4c6d5', 'tunnelRuntimeContext.setActivePort(startupResult.activePort);', [], 'records the port; touches no request'),
     entry('no-request', null, 'a91bd60de3096632', 'serverStartupRuntime.attachProcessHandlers({ attachSignals });', [], 'process signal handlers; touch no request'),
     entry('no-request', null, 'ec28ad5bfc9e50d4', 'return { terminalRuntime, messageStreamRuntime, };', [], 'the runtimes returned to application.js'),
