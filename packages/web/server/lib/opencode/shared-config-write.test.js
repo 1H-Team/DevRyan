@@ -1,9 +1,10 @@
+import { execFileSync } from 'node:child_process';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
-import { removeConfigKeyPaths, writeConfig, writeMdFile } from './shared.js';
+import { readConfigFile, removeConfigKeyPaths, writeConfig, writeMdFile } from './shared.js';
 
 const OLD_CONFIG = '{\n  "a": 1\n}';
 
@@ -104,5 +105,38 @@ describe('OpenCode config files are replaced atomically', () => {
     expect(fs.readFileSync(config, 'utf8')).toContain('// keep');
     expect(fs.readFileSync(agent, 'utf8')).toBe('---\nmode: primary\n---\n\nNew');
     expect(fs.readdirSync(path.dirname(agent))).toEqual(['reviewer.md']);
+  });
+});
+
+describe('OpenCode config files are read within a limit', () => {
+  let directory;
+  beforeEach(() => { directory = fs.mkdtempSync(path.join(os.tmpdir(), 'devryan-config-read-')); });
+  afterEach(() => { vi.restoreAllMocks(); fs.rmSync(directory, { recursive: true, force: true }); });
+
+  const refusal = (error) => expect.objectContaining({
+    code: 'INVALID_JSONC', diagnostics: [expect.objectContaining({ error })],
+  });
+
+  it('reads a file up to the limit and refuses a larger one, also when it grows after it was opened', () => {
+    const file = path.join(directory, 'opencode.json');
+    fs.writeFileSync(file, '{"a":1}');
+    expect(readConfigFile(file, { maxBytes: 7 })).toEqual({ a: 1 });
+    expect(() => readConfigFile(file, { maxBytes: 6 })).toThrow(refusal('FILE_TOO_LARGE'));
+
+    const stat = fs.fstatSync;
+    vi.spyOn(fs, 'fstatSync').mockImplementation((descriptor) => {
+      const result = stat(descriptor);
+      fs.appendFileSync(file, ' '.repeat(100));
+      return result;
+    });
+    expect(() => readConfigFile(file, { maxBytes: 7 })).toThrow(refusal('FILE_TOO_LARGE'));
+  });
+
+  it.skipIf(process.platform === 'win32')('refuses a pipe and a device without waiting on them', () => {
+    const pipe = path.join(directory, 'opencode.json');
+    execFileSync('mkfifo', [pipe]);
+    const device = path.join(directory, 'config.json');
+    fs.symlinkSync('/dev/zero', device);
+    for (const file of [pipe, device]) expect(() => readConfigFile(file)).toThrow(refusal('NOT_A_FILE'));
   });
 });

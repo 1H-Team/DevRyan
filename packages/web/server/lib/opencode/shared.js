@@ -3,7 +3,7 @@ import path from 'path';
 import os from 'os';
 import yaml from 'yaml';
 import { writeFileAtomicSync } from '@devryan/harness-runtime/lib/atomic-file.js';
-import { isInvalidJsoncError, parseConfigJsonc, removeJsoncKeyPaths } from './jsonc-config.js';
+import { InvalidJsoncError, isInvalidJsoncError, parseConfigJsonc, removeJsoncKeyPaths } from './jsonc-config.js';
 import { selectedRuntimeBundle, getRuntimeHome } from './runtime-host/runtime-bundle-binding.js';
 
 // ============== PATH CONSTANTS ==============
@@ -168,13 +168,40 @@ function getPrimaryUserConfigPath(userPaths) {
   return CONFIG_FILE;
 }
 
-function readConfigFile(filePath) {
+// A configuration file may come with a repository, so it is bounded on the open
+// file: a device, a pipe or a file that grows cannot get past the limit.
+const MAX_CONFIG_FILE_BYTES = 4 * 1024 * 1024;
+
+function readBoundedConfigText(filePath, maxBytes) {
+  // Without O_NONBLOCK, opening a pipe waits for its writer.
+  const file = fs.openSync(filePath, fs.constants.O_RDONLY | (fs.constants.O_NONBLOCK ?? 0));
+  try {
+    if (!fs.fstatSync(file).isFile()) {
+      throw new InvalidJsoncError(filePath, [{ error: 'NOT_A_FILE', offset: 0, length: 0 }]);
+    }
+    const chunks = [];
+    let total = 0;
+    for (;;) {
+      const chunk = Buffer.allocUnsafe(Math.min(64 * 1024, maxBytes + 1 - total));
+      const length = fs.readSync(file, chunk, 0, chunk.length, null);
+      if (length === 0) return Buffer.concat(chunks, total).toString('utf8');
+      chunks.push(chunk.subarray(0, length));
+      total += length;
+      if (total > maxBytes) {
+        throw new InvalidJsoncError(filePath, [{ error: 'FILE_TOO_LARGE', offset: maxBytes, length: 1 }]);
+      }
+    }
+  } finally {
+    fs.closeSync(file);
+  }
+}
+
+function readConfigFile(filePath, { maxBytes = MAX_CONFIG_FILE_BYTES } = {}) {
   if (!filePath || !fs.existsSync(filePath)) {
     return {};
   }
   try {
-    const content = fs.readFileSync(filePath, 'utf8');
-    return parseConfigJsonc(content, filePath);
+    return parseConfigJsonc(readBoundedConfigText(filePath, maxBytes), filePath);
   } catch (error) {
     if (isInvalidJsoncError(error)) throw error;
     console.error('Failed to read OpenCode configuration', error);

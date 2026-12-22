@@ -22,6 +22,9 @@ const AGENTS_CONFIG_BASENAME = 'devryan-agents';
 const LEGACY_SLIM_CONFIG_BASENAME = 'oh-my-opencode-slim';
 const AGENTS_CONFIG_FILE_NAMES = [`${AGENTS_CONFIG_BASENAME}.jsonc`, `${AGENTS_CONFIG_BASENAME}.json`];
 const LEGACY_SLIM_CONFIG_FILE_NAMES = [`${LEGACY_SLIM_CONFIG_BASENAME}.jsonc`, `${LEGACY_SLIM_CONFIG_BASENAME}.json`];
+// A project's file comes with the repository, and validating it takes several
+// hundred times its size in memory. The shipped file is 2 KiB.
+const PROJECT_FILE_LIMIT = Object.freeze({ maxBytes: 128 * 1024 });
 const DEFAULT_DISABLED_AGENTS = ['observer'];
 const PROTECTED_AGENTS = new Set(['orchestrator', 'councillor']);
 const SLIM_REPLACED_AGENT_NAMES = new Set([
@@ -67,32 +70,32 @@ const normalizeConfigDirectory = (options = {}) => {
   return configured ? path.resolve(configured) : OPENCODE_CONFIG_DIR;
 };
 
-const hasConfigContent = (filePath) => {
-  const config = readConfigFile(filePath);
+const hasConfigContent = (filePath, limit) => {
+  const config = readConfigFile(filePath, limit);
   return Boolean(config) && Object.keys(config).length > 0;
 };
 
-const findConfigPathIn = (directory, fileNames) => (
-  fileNames.map((fileName) => path.join(directory, fileName)).find(hasConfigContent) || null
+const findConfigPathIn = (directory, fileNames, limit) => (
+  fileNames.map((fileName) => path.join(directory, fileName)).find((filePath) => hasConfigContent(filePath, limit)) || null
 );
 
 const findExistingPathIn = (directory, fileNames) => (
   fileNames.map((fileName) => path.join(directory, fileName)).find((filePath) => fs.existsSync(filePath)) || null
 );
 
-const findSlimConfigPath = (configDirectory) => (
-  findConfigPathIn(configDirectory, AGENTS_CONFIG_FILE_NAMES)
-  || findConfigPathIn(configDirectory, LEGACY_SLIM_CONFIG_FILE_NAMES)
+const findSlimConfigPath = (configDirectory, limit) => (
+  findConfigPathIn(configDirectory, AGENTS_CONFIG_FILE_NAMES, limit)
+  || findConfigPathIn(configDirectory, LEGACY_SLIM_CONFIG_FILE_NAMES, limit)
 );
 
 const findProjectSlimConfigPath = (workingDirectory) => {
   if (!workingDirectory) return null;
-  return findSlimConfigPath(path.join(workingDirectory, '.opencode'));
+  return findSlimConfigPath(path.join(workingDirectory, '.opencode'), PROJECT_FILE_LIMIT);
 };
 
-const readSlimConfigFile = (filePath) => {
+const readSlimConfigFile = (filePath, limit) => {
   if (!filePath) return {};
-  const config = readConfigFile(filePath);
+  const config = readConfigFile(filePath, limit);
   return isPlainObject(config) ? config : {};
 };
 
@@ -253,7 +256,7 @@ const resolveSlimConfig = (workingDirectory, options = {}) => {
   const userConfigPath = findSlimConfigPath(configDirectory);
   const projectConfigPath = findProjectSlimConfigPath(workingDirectory);
   const userConfig = readSlimConfigFile(userConfigPath);
-  const projectConfig = readSlimConfigFile(projectConfigPath);
+  const projectConfig = readSlimConfigFile(projectConfigPath, PROJECT_FILE_LIMIT);
   const mergedConfig = mergePluginConfigs(userConfig, projectConfig);
   const activePreset = getActivePresetName(mergedConfig, options);
   const agents = normalizeSlimAgents(mergedConfig, activePreset);

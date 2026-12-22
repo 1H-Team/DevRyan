@@ -1,7 +1,7 @@
 export const INVALID_JSONC_CODE: 'INVALID_JSONC';
 
 export interface JsoncConfigDiagnostic {
-  error: number | 'ROOT_NOT_OBJECT';
+  error: number | 'ROOT_NOT_OBJECT' | 'FILE_TOO_LARGE' | 'NOT_A_FILE';
   offset: number;
   length: number;
 }

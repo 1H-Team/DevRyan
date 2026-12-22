@@ -195,6 +195,22 @@ describe('oh-my-opencode-slim config adapter', () => {
   describe('legacy oh-my-opencode-slim configuration', () => {
     const legacy = { preset: 'team', presets: { team: { fixer: { model: 'openai/gpt-5.5', variant: 'low' } } } };
 
+    it('refuses a project file over 128 KiB, under either name', async () => {
+      for (const name of ['devryan-agents.jsonc', 'oh-my-opencode-slim.json']) {
+        const file = path.join(projectDirectory, '.opencode', name);
+        const project = (bytes) => writeJsonc(file, `{"preset":"mine"}${' '.repeat(bytes - 17)}`);
+        await project(128 * 1024);
+        expect(resolveSlimConfig(projectDirectory, { configDirectory }).activePreset).toBe('mine');
+        await project(128 * 1024 + 1);
+        expect(() => resolveSlimConfig(projectDirectory, { configDirectory })).toThrow(expect.objectContaining({
+          code: 'INVALID_JSONC', file: name, diagnostics: [expect.objectContaining({ error: 'FILE_TOO_LARGE' })],
+        }));
+        await fs.rm(file);
+      }
+      await writeJsonc(path.join(configDirectory, 'devryan-agents.jsonc'), `{"preset":"own"}${' '.repeat(256 * 1024)}`);
+      expect(resolveSlimConfig(projectDirectory, { configDirectory }).activePreset).toBe('own');
+    });
+
     it('reads a legacy file only while no devryan-agents file exists, in user and project scope', async () => {
       await writeJson(path.join(configDirectory, 'oh-my-opencode-slim.json'), legacy);
       await writeJson(path.join(projectDirectory, '.opencode', 'oh-my-opencode-slim.jsonc'), { agents: { fixer: { variant: 'high' } } });
