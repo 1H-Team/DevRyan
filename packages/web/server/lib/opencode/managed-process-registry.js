@@ -222,7 +222,7 @@ function readProcessStartTime(pid, options = {}) {
   try {
     const result = spawnSyncImpl('ps', ['-p', String(normalizedPid), '-o', 'lstart='], {
       encoding: 'utf8',
-      env: { ...process.env, LC_ALL: 'C' },
+      env: { ...process.env, LC_ALL: 'C', ...(options.timeZone ? { TZ: options.timeZone } : {}) },
       stdio: ['ignore', 'pipe', 'ignore'],
     });
     const output = typeof result.stdout === 'string' ? result.stdout.trim().replace(/\s+/g, ' ') : '';

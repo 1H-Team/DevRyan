@@ -57,6 +57,18 @@ describe('the previous server of an app', () => {
     expect(await waitForPreviousServer({ dataRoot, log, limitMs: 200 })).toBe('still_running');
   });
 
+  it('is known again in another time zone', async () => {
+    const zone = process.env.TZ;
+    try {
+      process.env.TZ = 'America/New_York';
+      recordServer({ dataRoot, pid: old().pid, log });
+      process.env.TZ = 'Asia/Tokyo';
+      expect(await waitForPreviousServer({ dataRoot, log, limitMs: 100 })).toBe('still_running');
+    } finally {
+      if (zone === undefined) delete process.env.TZ; else process.env.TZ = zone;
+    }
+  });
+
   it('stays on record when a later server gives up on it: that one is not the owner', async () => {
     const first = old();
     recordServer({ dataRoot, pid: first.pid, log });

@@ -11,12 +11,15 @@
 import fs from 'node:fs';
 import path from 'node:path';
 import { resolveDevRyanDataRoot } from '@devryan/shared-runtime/node/data-root.js';
-import { isProcessRunning, readProcessStartTime } from '../opencode/managed-process-registry.js';
+import { isProcessRunning, readProcessStartTime as readStartTime } from '../opencode/managed-process-registry.js';
 
 export const PREVIOUS_SERVER_FILE = 'edge-server.v1.json';
 /** The edge's longest stop: 10 s for its connections, 20 s for the server (main.rs), and a margin. */
 const LIMIT_MS = 40_000;
 const POLL_MS = 50;
+
+// `ps` prints local time: read in one zone, so a server started in another finds the same time.
+const readProcessStartTime = (pid) => readStartTime(pid, { timeZone: 'UTC' });
 
 const readRecord = (dataRoot) => {
   try {
