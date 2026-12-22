@@ -320,8 +320,8 @@ describe('the child view (child-view.mjs) and the PATH shim (observe.mjs)', () =
         fs.symlinkSync(work, path.join(root, 'alias'));
         const launchEnv = { PATH: programs, KEEP: 'k', DROP: 'd', ...observation.environment() };
         observation.setLaunch({ cwd: own, env: launchEnv });
-        const start = (options) => new Promise((resolve, reject) => {
-          const child = spawn('probe', ['one', 'two words'], { env: launchEnv, ...options });
+        const start = (name, options) => new Promise((resolve, reject) => {
+          const child = spawn('probe', [name, 'two words'], { env: launchEnv, ...options });
           child.on('error', reject);
           child.on('close', resolve);
           if (child.stdin) child.stdin.end();
@@ -329,13 +329,15 @@ describe('the child view (child-view.mjs) and the PATH shim (observe.mjs)', () =
         // A logical working directory (PWD names the link, as a shell would) and /dev/null as stdin.
         const changed = { ...launchEnv, PWD: path.join(root, 'alias'), EXTRA: 'e' };
         delete changed.DROP;
-        await start({ cwd: path.join(root, 'alias'), stdio: 'ignore', env: changed });
+        await start('one', { cwd: path.join(root, 'alias'), stdio: 'ignore', env: changed });
         // The candidate's own working directory, a pipe as stdin, its environment as it was.
-        await start({ cwd: own, stdio: ['pipe', 'ignore', 'ignore'] });
+        await start('other', { cwd: own, stdio: ['pipe', 'ignore', 'ignore'] });
         const seen = observation.collect().children;
         assert.equal(seen.length, 2, `shim-records: two children seen (${JSON.stringify(seen)})`);
-        const [first, second] = seen.sort((a, b) => a.pid - b.pid);
-        assert.deepEqual([first.file, first.args, first.seenBy], ['probe', ['one', 'two words'], 'path-shim'], 'shim-records: the name and the arguments');
+        // By name, not by pid: process numbers start again from the bottom on a busy machine.
+        const [first, second] = ['one', 'other'].map((name) => seen.find((child) => child.args[0] === name));
+        assert.deepEqual([first?.file, first?.args, first?.seenBy], ['probe', ['one', 'two words'], 'path-shim'], 'shim-records: the name and the arguments');
+        assert.deepEqual([second?.file, second?.args, second?.seenBy], ['probe', ['other', 'two words'], 'path-shim'], 'shim-records: the name and the arguments');
         assert.equal(first.cwd, work, 'shim-cwd: the physical working directory, not the link PWD names');
         assert.equal(second.cwd, null, 'shim-own-cwd: the candidate\'s own working directory is written as null');
         assert.deepEqual([first.stdinKind, second.stdinKind], ['char', 'pipe'], 'shim-stdin: /dev/null is a character device, Node\'s pipe a pipe');
