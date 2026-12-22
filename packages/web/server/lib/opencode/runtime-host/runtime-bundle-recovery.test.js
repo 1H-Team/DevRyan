@@ -30,6 +30,7 @@ test('held recovery has an inspectable HTTP listener and no provider/session mut
     expect(JSON.parse(through.body)).toMatchObject({ state: 'held', revision: 3 });
     expect((await fetchThroughEdge(runtime.getPort(), '/health')).status).toBe(503);
     expect((await request(runtime.expressApp).get('/')).text).toContain('Runtime recovery is required');
+    expect((await request(runtime.expressApp).get('/')).headers).toMatchObject({ 'content-security-policy': "frame-ancestors 'self'", 'x-frame-options': 'SAMEORIGIN' });
     const inspected = await request(runtime.expressApp).get('/api/runtime/bundle');
     expect(inspected.status).toBe(200);
     expect(inspected.body).toMatchObject({ bundleID: 'A', previousBundleID: 'B', state: 'held', revision: 3 });

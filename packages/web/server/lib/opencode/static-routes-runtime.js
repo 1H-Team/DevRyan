@@ -1,3 +1,4 @@
+import { allowOwnFramesOnly } from '../security/request-security.js';
 import { registerPwaManifestRoute } from './pwa-manifest-routes.js';
 
 const IMMUTABLE_ASSET_CACHE_CONTROL = 'public, max-age=31536000, immutable';
@@ -35,6 +36,7 @@ export const createStaticRoutesRuntime = (dependencies) => {
       app.use(express.static(distPath, {
         setHeaders(res, filePath) {
           if (typeof filePath !== 'string') return;
+          if (filePath.endsWith('.html')) allowOwnFramesOnly(res);
 
           // Service workers should never be long-cached; iOS is especially sensitive.
           if (filePath.endsWith(`${path.sep}sw.js`)) {
@@ -66,6 +68,7 @@ export const createStaticRoutesRuntime = (dependencies) => {
 
       app.get(/^(?!\/api|.*\.(js|css|svg|png|jpg|jpeg|gif|ico|woff|woff2|ttf|eot|map)).*$/, (_req, res) => {
         res.setHeader('Cache-Control', INDEX_CACHE_CONTROL);
+        allowOwnFramesOnly(res);
         res.sendFile(path.join(distPath, 'index.html'));
       });
       return;

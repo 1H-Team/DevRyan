@@ -683,9 +683,18 @@ fn redirect(method: &str, target: &str, headers: NodeHeaders) -> Response {
     respond(method, 301, headers, body)
 }
 
+/// `allowOwnFramesOnly` (lib/security/request-security.js).
+fn own_frames_only(headers: &mut NodeHeaders) {
+    headers.set("Content-Security-Policy", "frame-ancestors 'self'");
+    headers.set("X-Frame-Options", "SAMEORIGIN");
+}
+
 /// The group's `setHeaders(res, filePath)`.
-fn cache_control(headers: &mut NodeHeaders, file_path: &[u16]) {
+fn page_headers(headers: &mut NodeHeaders, file_path: &[u16]) {
     let ends = |suffix: &str| file_path.ends_with(&units(suffix));
+    if ends(".html") {
+        own_frames_only(headers);
+    }
     let value = if ends("/sw.js") && !plant::on(Plant::ServiceWorkerCached) {
         "no-store"
     } else if ends("/index.html") {
@@ -705,7 +714,7 @@ pub fn serve_static(method: &str, target: &str, request: &Headers, root: &[u16])
     }
     let pathname = devryan_route_common::http::pathname(target);
     let path = units(pathname);
-    let hook: &dyn Fn(&mut NodeHeaders, &[u16]) = &cache_control;
+    let hook: &dyn Fn(&mut NodeHeaders, &[u16]) = &page_headers;
     let stream = Stream {
         method,
         request,
@@ -733,6 +742,7 @@ pub fn send_index_file(method: &str, request: &Headers, dist: &[u16]) -> Layer {
     if !plant::on(Plant::FallbackCacheDropped) {
         headers.set("Cache-Control", "no-cache");
     }
+    own_frames_only(&mut headers);
     let file = pathjs::join(&[dist, &units("index.html")]);
     let stream = Stream {
         method,

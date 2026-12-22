@@ -49,7 +49,7 @@ test('actual original interview service/UI/answer flow publishes Markdown only a
   expect(await fs.readFile(file,'utf8')).toContain('Q: Who uses it?\nA: Engineers');expect(f.effects.find(e=>e.kind==='continue').input.text).toContain('Engineers');
   expect(f.receipts.every(record=>record.receipt.terminated&&record.receipt.confined&&record.receipt.exitCode===0)).toBe(true);
   expect(await fs.readFile(path.join(f.directory,'keep.txt'),'utf8')).toBe('Preserve workspace bytes');
-  const dashboard=await request(f.owner,f.directory,'/');expect(dashboard.status).toBe(200);expect(dashboard.bytes.toString()).toContain('Owned product');
+  const dashboard=await request(f.owner,f.directory,'/');expect(dashboard.status).toBe(200);expect(dashboard.headers).toMatchObject({'Content-Security-Policy':"frame-ancestors 'self'",'X-Frame-Options':'SAMEORIGIN'});expect(answer.headers).not.toHaveProperty('X-Frame-Options');expect(dashboard.bytes.toString()).toContain('Owned product');
   expect(dashboard.bytes.toString()).toContain('/api/devryan/interviews/owned-location/interview/');
   const page=await request(f.owner,f.directory,`/interview/${id}`),html=page.bytes.toString();
   const refresh=html.slice(html.indexOf('async function refresh()')),expression=refresh.match(/const url\s*=\s*([\s\S]*?);/)[1];

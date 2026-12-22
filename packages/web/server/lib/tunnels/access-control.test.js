@@ -232,6 +232,8 @@ describe('tunnel link boundary', () => {
       expect(landing.status).toBe(200); expect(landing.text).not.toContain(link.token);
       expect(landing.text).toContain('owner link');
       expect(landing.headers['referrer-policy']).toBe('no-referrer');
+      expect(landing.headers['content-security-policy']).toContain("frame-ancestors 'none'");
+      expect(landing.headers['x-frame-options']).toBe('SAMEORIGIN');
       expect(f.controller.getBootstrapStatus().hasBootstrapToken).toBe(true);
       expect((await f.exchange(link.token, { ...remote, Origin: 'https://attacker.test' })).status).toBe(403);
       expect((await request(f.server).post('/tunnel/connect').set(remote).send({ token: link.token })).status).toBe(403);

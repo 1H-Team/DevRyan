@@ -20,7 +20,11 @@ const start = async (env, supabaseOff) => {
     fs.mkdirSync(data, { recursive: true, mode: 0o700 });
     fs.writeFileSync(path.join(data, 'supabase-connection.json'), '{"version":1,"enabled":false}', { mode: 0o600 });
   }
-  const child = spawn(process.execPath, [fixture, root, 'serve'], { env: { PATH: process.env.PATH, TMPDIR: os.tmpdir(), HOME: root, ...env }, stdio: ['pipe', 'pipe', 'pipe'] });
+  // The built app, made up: its pages are the server's, whatever they say.
+  const dist = path.join(root, 'dist');
+  fs.mkdirSync(dist);
+  for (const page of ['index.html', 'browser.html']) fs.writeFileSync(path.join(dist, page), '<!doctype html><title>made up</title>');
+  const child = spawn(process.execPath, [fixture, root, 'serve'], { env: { PATH: process.env.PATH, TMPDIR: os.tmpdir(), HOME: root, DEVRYAN_DIST_DIR: dist, ...env }, stdio: ['pipe', 'pipe', 'pipe'] });
   const ended = new Promise((resolve) => child.once('exit', resolve));
   const stop = async () => { child.stdin.end(); const timer = setTimeout(() => child.kill('SIGKILL'), 10_000); await ended; clearTimeout(timer); fs.rmSync(root, { recursive: true, force: true }); };
   let output = '';
@@ -37,7 +41,7 @@ const start = async (env, supabaseOff) => {
 /** One request; an accepted upgrade is status 101. */
 const send = (port, method, target, headers = {}, body) => new Promise((resolve, reject) => {
   const request = http.request({ host: '127.0.0.1', port, method, path: target, agent: false, headers: { Host: `localhost:${port}`, ...headers } }, (response) => {
-    const answer = (text) => { response.destroy(); resolve({ status: response.statusCode, cookie: response.headers['set-cookie']?.[0].split(';')[0], text }); };
+    const answer = (text) => { response.destroy(); resolve({ status: response.statusCode, cookie: response.headers['set-cookie']?.[0].split(';')[0], headers: response.headers, text }); };
     if (/event-stream/.test(response.headers['content-type'])) return answer('');
     let text = '';
     response.setEncoding('utf8').on('data', (chunk) => { text += chunk; }).on('end', () => answer(text));
@@ -139,6 +143,14 @@ describe.skipIf(process.platform === 'win32').each(MODES)('with %s', (_name, { e
     const { status, text } = await send(server.port, method, target, { ...signedIn, ...headers });
     expect(status).toBe(plain.status);
     expect(text).not.toContain('cross_site_request');
+  });
+
+  it.each(['/', '/?ocPanel=session-chat', '/index.html', '/browser.html', '/invited', OWNER_PAGE])('%s can be framed by the app alone', async (page) => {
+    const { status, headers } = await send(server.port, 'GET', page, { ...signedIn, Accept: 'text/html' });
+    expect(status).toBe(200);
+    expect(headers['content-type']).toMatch(/^text\/html/);
+    expect(headers['content-security-policy']).toMatch(page === OWNER_PAGE ? /frame-ancestors 'none'/ : /^frame-ancestors 'self'$/);
+    expect(headers['x-frame-options']).toBe('SAMEORIGIN');
   });
 
   it.each(['http://other.example', 'null', 'http://localhost:1'])('a call with the Origin %s is refused', async (origin) => {

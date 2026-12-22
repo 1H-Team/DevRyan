@@ -1,5 +1,6 @@
 import crypto from 'node:crypto';
 import express from 'express';
+import { allowOwnFramesOnly } from '../security/request-security.js';
 import { isDirectLocalRequest } from '../security/direct-local-request.js';
 import { runWithRequestPrincipal } from '../multi-user/request-context.js';
 import { publicPrincipal, ROLE_POLICY_DEFAULTS } from '../multi-user/policy.js';
@@ -325,6 +326,7 @@ export function registerTunnelAccessBoundary(app, server, { controller, connecti
       res.setHeader('Cache-Control', 'no-store'); res.setHeader('Referrer-Policy', 'no-referrer');
       if (req.method === 'GET') {
         const nonce = crypto.randomBytes(16).toString('base64');
+        allowOwnFramesOnly(res);
         res.setHeader('Content-Security-Policy', `default-src 'none'; script-src 'nonce-${nonce}'; connect-src 'self'; base-uri 'none'; frame-ancestors 'none'; form-action 'self'`);
         return res.type('html').send(`<!doctype html><html lang="en"><meta charset="utf-8"><meta name="viewport" content="width=device-width"><title>Connect to DevRyan</title><h1>Connect to your DevRyan workspace</h1><p>An owner link grants full access to this DevRyan workspace. Keep it private. Links expire after 15 minutes.</p><button id="connect">Connect</button><p id="status" role="status"></p><script nonce="${nonce}">let token=new URLSearchParams(location.hash.slice(1)).get('t');history.replaceState(null,'',location.pathname);document.getElementById('connect').onclick=async()=>{const button=document.getElementById('connect');button.disabled=true;try{const response=await fetch('/tunnel/connect',{method:'POST',headers:{'Content-Type':'application/json','X-DevRyan-CSRF':'1'},body:JSON.stringify({token})});if(!response.ok)throw new Error('Connection failed. The link may have expired or already been used.');const result=await response.json();token=null;location.replace(result.redirectUrl);}catch(error){document.getElementById('status').textContent=error.message;button.disabled=false;}};</script></html>`);
       }

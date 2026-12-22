@@ -1,5 +1,6 @@
 import fs from 'node:fs/promises';import {constants} from 'node:fs';import path from 'node:path';import {AsyncLocalStorage} from 'node:async_hooks';
 import {Readable} from 'node:stream';
+import {allowOwnFramesOnly} from '../../security/request-security.js';
 import {createNativeReadGuard} from './native-read-paths.js';
 const MIB=1024*1024;
 const fail=(code,status=403)=>Object.assign(new Error(code),{code,status,statusCode:status});
@@ -156,7 +157,7 @@ export function createNativeInterviewOwner(options){
    }
    return location.handler(bodyRequest,buffered);
   });
-  if(body===undefined)throw fail('native_interview_response_invalid');await fresh.recheck();response.statusCode=status;for(const [key,value]of headers)response.setHeader(key,value);response.end(body);
+  if(body===undefined)throw fail('native_interview_response_invalid');await fresh.recheck();response.statusCode=status;if(String(headers.get('content-type')).startsWith('text/html'))allowOwnFramesOnly(response);for(const [key,value]of headers)response.setHeader(key,value);response.end(body);
  };
  return {handleCommand,handleEvent,handleRequest,getActiveInterviewId:async({directory,sessionID})=>{
    if(closed)throw fail('native_interview_closed');const location=getLocation(directory),binding=location.commands.get(sessionID);if(!binding)return null;

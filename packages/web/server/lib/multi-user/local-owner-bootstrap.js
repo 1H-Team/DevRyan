@@ -3,6 +3,7 @@ import fs from 'node:fs/promises';
 import path from 'node:path';
 import express from 'express';
 import { isDirectLocalRequest } from '../security/direct-local-request.js';
+import { allowOwnFramesOnly } from '../security/request-security.js';
 
 const filename = 'local-owner-bootstrap.json';
 const hash = (value) => crypto.createHash('sha256').update(value).digest('hex');
@@ -31,6 +32,7 @@ export function registerLocalOwnerBootstrap(app, { dataDirectory, connection, no
     if (!isDirectLocalRequest(req)) return res.sendStatus(403);
     const nonce = crypto.randomBytes(16).toString('base64');
     res.setHeader('Cache-Control', 'no-store'); res.setHeader('Referrer-Policy', 'no-referrer');
+    allowOwnFramesOnly(res);
     res.setHeader('Content-Security-Policy', `default-src 'none'; script-src 'nonce-${nonce}'; connect-src 'self'; base-uri 'none'; frame-ancestors 'none'`);
     return res.type('html').send(`<!doctype html><html lang="en"><meta charset="utf-8"><title>DevRyan local owner</title><h1>Enroll this browser as the local owner</h1><button id="enroll">Enroll</button><p role="status" id="status"></p><script nonce="${nonce}">let token=new URLSearchParams(location.hash.slice(1)).get('t');history.replaceState(null,'',location.pathname);document.getElementById('enroll').onclick=async()=>{const response=await fetch(location.pathname,{method:'POST',headers:{'Content-Type':'application/json','X-DevRyan-CSRF':'1'},body:JSON.stringify({token})});if(response.ok){token=null;location.replace('/');}else document.getElementById('status').textContent='Enrollment failed. Run enroll-owner again on this host.';};</script></html>`);
   });

@@ -74,6 +74,16 @@ export const registerCrossSiteBoundary = (app, server) => {
   });
 };
 
+/**
+ * For every HTML page of the app that the server sends: only the app may show it in a frame.
+ * A page with a policy of its own sets that after this, `frame-ancestors` included.
+ */
+export const allowOwnFramesOnly = (res) => {
+  res.setHeader('Content-Security-Policy', "frame-ancestors 'self'");
+  // For engines without `frame-ancestors`.
+  res.setHeader('X-Frame-Options', 'SAMEORIGIN');
+};
+
 export const createRequestSecurityRuntime = (deps) => {
   const { readSettingsFromDiskMigrated } = deps;
 
