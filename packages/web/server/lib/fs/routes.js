@@ -3,6 +3,7 @@ import { readVersionedFile, writeVersionedFile } from './file-versions.js';
 import { createDeterministicGitReadCache } from './git-read-cache.js';
 import { createFsWatchHandler, createFsWatchHub, FS_WATCH_MAX_DIRECTORIES } from './watch.js';
 import { isProtectedDotenvPath, shouldHideProtectedDotenv } from '../multi-user/dotenv-visibility.js';
+import { withoutAddressUsers } from '../git/remote-address.js';
 import { sshCommandKeyPath } from '../git/ssh-command.js';
 import { managedGitProcessEnv } from '../managed-process-env.js';
 import { getRequestPrincipal } from '../multi-user/request-context.js';
@@ -850,10 +851,10 @@ export const registerFsRoutes = (app, dependencies) => {
         }
       }
 
-      return res.json({ success: true, path: resolvedDestination, output });
+      return res.json({ success: true, path: resolvedDestination, output: withoutAddressUsers(output) });
     } catch (error) {
       console.error('Failed to clone repository:', error);
-      return res.status(500).json({ error: error.message || 'Failed to clone repository' });
+      return res.status(500).json({ error: withoutAddressUsers(error.message) || 'Failed to clone repository' });
     }
   });
 

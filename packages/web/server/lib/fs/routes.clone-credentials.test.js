@@ -343,6 +343,20 @@ describe.skipIf(process.platform === 'win32')('POST /api/fs/clone credential sou
     expect(await consulted()).toEqual([]);
   });
 
+  it.each([0, 1])('answers a clone whose hook prints the address without its user part (exit code %d)', async (code) => {
+    vi.spyOn(console, 'error').mockImplementation(() => {});
+    const hooks = path.join(root, 'hooks');
+    await fs.mkdir(hooks);
+    await fs.writeFile(path.join(hooks, 'post-checkout'), `#!/bin/sh\ngit config remote.origin.url >&2\nexit ${code}\n`, { mode: 0o755 });
+    await writeGlobalConfig(['[core]', `\thooksPath = ${hooks}`]);
+
+    const response = await clone(LOCAL_ADMIN, remote.url.replace('://', `://${HOST_OWNER.username}:${HOST_OWNER.password}@`));
+
+    expect(response.status).toBe(code ? 500 : 200);
+    expect(response.body.output ?? response.body.error).toContain(remote.url);
+    expect(response.text).not.toContain(HOST_OWNER.password);
+  });
+
   it.each([
     ['without a request principal', null],
     ['for the local administrator', LOCAL_ADMIN],

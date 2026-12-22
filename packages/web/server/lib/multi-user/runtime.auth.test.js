@@ -934,6 +934,38 @@ describe('Git routes behind the access gate', () => {
       await git(repositoryPath, 'worktree', 'remove', '--force', created.body.path);
     }
   }, 30_000);
+
+  it.each(['developer', 'admin'])('shows a %s remote addresses without their user part', async (role) => {
+    const { root, repositoryPath, send, remotes } = await createGitHarness(role, { capabilities: { createWorktrees: true, createBranches: true } });
+    configureWorktreeBootstrapRuntime({ store: createRecordStore({ directory: path.join(root, 'operations') }) });
+    // Nothing answers on this port.
+    const address = (user) => `http://${user}127.0.0.1:9/example/project.git`;
+    for (const user of ['test-token-value@', 'someone:test-token-value@']) {
+      await git(repositoryPath, 'config', 'remote.origin.url', address(user));
+      const before = await remotes();
+      expect((await send('get', 'remotes')).body).toEqual([{ name: 'origin', fetchUrl: address(''), pushUrl: address('') }]);
+      expect((await send('get', 'remote-url')).body).toEqual({ url: address('') });
+      const request = {
+        mode: 'new', branchName: 'next', startRef: 'remotes/origin/topic', ensureRemoteName: 'origin', ensureRemoteUrl: address(''),
+      };
+      // The page's address is the stored one: the host is asked, not refused.
+      const validated = await send('post', 'worktrees/validate', request);
+      expect(validated.body).toMatchObject({ ok: false, errors: [{ code: 'remote_unreachable' }] });
+      const created = await send('post', 'worktrees', request);
+      expect(created.status, created.text).toBe(500);
+      expect(created.body.bootstrap.status).toBe('failed');
+      expect(created.text).not.toContain('test-token-value');
+      for (const route of ['worktrees/operations', `worktrees/operations/${created.body.operationId}`]) {
+        const response = await send('get', route);
+        expect(response.status).toBe(200);
+        expect(response.text).not.toContain('test-token-value');
+      }
+      const fetched = await send('post', 'fetch', { remote: 'origin' });
+      expect(fetched.status).toBeGreaterThanOrEqual(400);
+      expect(fetched.text).not.toContain('test-token-value');
+      expect(await remotes()).toBe(before);
+    }
+  }, 30_000);
 });
 
 describe('multi-user failure projection runtime', () => {

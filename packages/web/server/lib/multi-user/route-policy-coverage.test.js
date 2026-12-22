@@ -387,6 +387,8 @@ const CLASSES = [
       'USE /api/event',
       // Slow-request logging (question-routes.js).
       'USE /api/question',
+      // Remote addresses in answers (git/routes.js).
+      'USE /api/git',
     ],
   },
   {

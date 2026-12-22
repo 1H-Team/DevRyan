@@ -5,6 +5,7 @@ import { generatePullRequestDescriptionDirect } from './pr-description.js';
 import { BRANCH_NAME_MAX_OUTPUT_TOKENS, BRANCH_NAME_PROMPT_MAX_LENGTH, BRANCH_NAME_TIMEOUT_MS, buildBranchNamePrompt, normalizeBranchSlug } from './branch-name.js';
 import { createGitZenTextTransport } from './zen-text.js';
 import { assertGitValue } from './arguments.js';
+import { withoutAddressUser, withoutAddressUsers } from './remote-address.js';
 import { sshCommandKeyPath } from './ssh-command.js';
 import { requireManagedAssignedBranch } from '../multi-user/branch-authorization.js';
 import { getRequestPrincipal } from '../multi-user/request-context.js';
@@ -23,6 +24,18 @@ const extractGitErrorText = (error) => {
     .map((value) => String(value || '').trim())
     .filter(Boolean)
     .join('\n');
+};
+
+// Successful answers of these routes carry file contents, which stay as they are.
+const FILE_CONTENT_ROUTES = new Set(['/diff', '/file-diff', '/conflict-details', '/integrate/conflict-details']);
+
+// Remote addresses leave the server without their user part, which can be a
+// token: in fields, error texts and operation records of every Git route.
+const hideAddressUsers = (req, res, next) => {
+  const carriesFileContent = FILE_CONTENT_ROUTES.has(req.path.toLowerCase().replace(/\/$/, ''));
+  const json = res.json.bind(res);
+  res.json = (body) => json(carriesFileContent && res.statusCode < 400 ? body : withoutAddressUsers(body));
+  next();
 };
 
 const nonRepositoryStatus = () => ({
@@ -149,6 +162,8 @@ export function registerGitRoutes(app, {
     }
     return gitLibraries;
   };
+
+  app.use('/api/git', hideAddressUsers);
 
   const resolveIntegrationRequest = async (req, input) => {
     const directory = typeof req.query?.directory === 'string' ? req.query.directory.trim() : '';
@@ -382,7 +397,7 @@ export function registerGitRoutes(app, {
       const remote = req.query.remote || 'origin';
 
       const url = await getRemoteUrl(directory, remote);
-      res.json({ url });
+      res.json({ url: url && withoutAddressUser(url) });
     } catch (error) {
       console.error('Failed to get remote url:', error);
       res.status(500).json({ error: 'Failed to get remote url' });

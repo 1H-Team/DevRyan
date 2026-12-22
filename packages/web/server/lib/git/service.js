@@ -2,6 +2,7 @@ import simpleGit from 'simple-git';
 import { backgroundGitSignal, createGitReadCoordinator } from './read-coordinator.js';
 import { assertGitValue, assertOptionalGitValue, assertWorktreeAddArgs, gitFlags, invalidArgument } from './arguments.js';
 import { resolveProjectPath } from './project-path.js';
+import { withoutAddressUser, withoutAddressUsers } from './remote-address.js';
 import { parsePushResult, pushHookFailureDetails, pushHookFailureSummary, pushRejectedMessage, scrubGitOutput } from './push-result.js';
 import { currentHunkPatch } from './hunk-validation.js';
 import { withGitIndexQueue } from './index-queue.js';
@@ -1048,7 +1049,7 @@ export const runGitCommand = async (cwd, args, options = {}) => withIndexLockRet
 export const runGitCommandOrThrow = async (cwd, args, fallbackMessage, options = {}) => {
   const result = await runGitCommand(cwd, args, options);
   if (!result.success) {
-    throw new Error(result.message || fallbackMessage || 'Git command failed');
+    throw new Error(withoutAddressUsers(result.message) || fallbackMessage || 'Git command failed');
   }
   return result;
 };
@@ -1507,24 +1508,27 @@ const readRemoteUrl = async (primaryWorktree, name) => {
 
 // Decides on the remote a worktree request brings along, before anything
 // changes. An existing remote keeps its address: other branches use it too.
-// Returns whether the remote is still to be added.
+// The page knows an address without its user part, so that part never makes a
+// difference. Returns whether the remote is still to be added, and what to ask
+// for its branches: the remote's name when only the stored address has all parts.
 const checkWorktreeRemote = async (primaryWorktree, remoteName, remoteUrl, { projectRemoteOnly, assignedUrl = null }) => {
   const name = String(remoteName || '').trim();
   const url = String(remoteUrl || '').trim();
   if (projectRemoteOnly) assertProjectRemote(name);
-  if (!name || !url) return false;
+  if (!name || !url) return { adds: false, target: url };
   assertGitValue(name, 'Remote');
   assertGitValue(url, 'Remote URL');
   const current = await readRemoteUrl(primaryWorktree, name);
-  if (current === url) return false;
+  if (current === url) return { adds: false, target: url };
+  if (current !== null && withoutAddressUser(current) === withoutAddressUser(url)) return { adds: false, target: name };
   if (projectRemoteOnly) {
     if (current === null || url !== assignedUrl) throw otherRemoteError();
-    return false;
+    return { adds: false, target: url };
   }
   if (current !== null) {
     throw invalidArgument(`The remote "${name}" already exists with another address. Rename or remove it, then try again.`);
   }
-  return true;
+  return { adds: true, target: url };
 };
 
 // The same decision for the remote fields of a worktree request.
@@ -1539,7 +1543,7 @@ const checkWorktreeRequestRemote = (directory, primaryWorktree, input) => checkW
 );
 
 const ensureRemoteWithUrl = async (primaryWorktree, remoteName, remoteUrl, options) => {
-  if (!(await checkWorktreeRemote(primaryWorktree, remoteName, remoteUrl, options))) return;
+  if (!(await checkWorktreeRemote(primaryWorktree, remoteName, remoteUrl, options)).adds) return;
   await runGitCommandOrThrow(
     primaryWorktree,
     ['remote', 'add', String(remoteName).trim(), String(remoteUrl).trim()],
@@ -1715,6 +1719,7 @@ export async function getGlobalIdentity() {
   }
 }
 
+// The address with all parts, for the server's own use.
 export async function getRemoteUrl(directory, remoteName = 'origin') {
   const git = await createGit(directory);
 
@@ -3160,7 +3165,7 @@ export async function validateWorktreeCreate(directory, input = {}) {
       mode === 'existing' ? input?.existingBranch : startRef,
     );
     if (usesProjectRemoteOnly()) assertProjectRemote(requestedRef?.remote, input?.setUpstream && input?.upstreamRemote);
-    await checkWorktreeRequestRemote(directory, context.primaryWorktree, input);
+    const { target: remoteTarget } = await checkWorktreeRequestRemote(directory, context.primaryWorktree, input);
 
     let localBranch = '';
     let inferredUpstream = null;
@@ -3172,8 +3177,8 @@ export async function validateWorktreeCreate(directory, input = {}) {
         if (parsedExistingRemote && ensureRemoteName && ensureRemoteUrl && ensureRemoteName === parsedExistingRemote.remote) {
           const lsRemote = await runGitCommand(
             context.primaryWorktree,
-            ['ls-remote', '--heads', ensureRemoteUrl, `refs/heads/${parsedExistingRemote.branch}`],
-            { includeCredentials: true, remote: ensureRemoteUrl },
+            ['ls-remote', '--heads', remoteTarget, `refs/heads/${parsedExistingRemote.branch}`],
+            { includeCredentials: true, remote: remoteTarget },
           );
           if (!lsRemote.success) {
             throw new Error(`Unable to query remote ${ensureRemoteName}`);
@@ -3221,7 +3226,7 @@ export async function validateWorktreeCreate(directory, input = {}) {
             context.primaryWorktree,
             parsedRemoteRef.remote,
             parsedRemoteRef.branch,
-            ensureRemoteUrl
+            remoteTarget
           );
           if (!remoteCheck.success) {
             errors.push({
@@ -3442,7 +3447,7 @@ const buildWorktreeCreationMetadata = async ({
   assertGitValue(localBranch, 'Branch');
   const projectRemoteOnly = usesProjectRemoteOnly();
   if (projectRemoteOnly) assertProjectRemote(fetchRemote, inferredUpstream?.remote, input?.setUpstream && input?.upstreamRemote);
-  const addsRemote = await checkWorktreeRequestRemote(directory, context.primaryWorktree, input);
+  const { adds: addsRemote } = await checkWorktreeRequestRemote(directory, context.primaryWorktree, input);
 
   const inUse = await findBranchInUse(context.primaryWorktree, localBranch);
   if (inUse) {
@@ -3583,24 +3588,24 @@ export async function createWorktree(directory, input = {}) {
 
 export async function getWorktreeBootstrapStatus(directory) {
   const runtime = await requireWorktreeBootstrapRuntime();
-  return runtime.getByDirectory(directory);
+  return withoutAddressUsers(await runtime.getByDirectory(directory));
 }
 
 export async function getWorktreeBootstrapOperation(operationId) {
   const runtime = await requireWorktreeBootstrapRuntime();
-  return runtime.getReceipt(operationId);
+  return withoutAddressUsers(await runtime.getReceipt(operationId));
 }
 
 export async function listActiveWorktreeBootstrapOperations() {
   const runtime = await requireWorktreeBootstrapRuntime();
-  return runtime.listActive();
+  return withoutAddressUsers(await runtime.listActive());
 }
 
 export async function retryWorktreeBootstrapOperation(operationId) {
   const runtime = await requireWorktreeBootstrapRuntime();
   const receipt = await runtime.getReceipt(operationId);
   if (receipt.metadata?.mode === 'new') assertBranchCreationAllowed();
-  return runtime.retry(operationId);
+  return withoutAddressUsers(await runtime.retry(operationId));
 }
 
 const removeWorktreeNow = async (directory, input, targetDirectory, bootstrapRuntime) => {
@@ -4215,8 +4220,8 @@ export async function getRemotes(directory) {
       .filter((remote) => !principal || principal.role === 'admin' || remote.name === 'origin')
       .map((remote) => ({
       name: remote.name,
-      fetchUrl: remote.refs.fetch,
-      pushUrl: remote.refs.push
+      fetchUrl: withoutAddressUser(remote.refs.fetch),
+      pushUrl: withoutAddressUser(remote.refs.push)
     }));
   } catch (error) {
     if (isNotGitRepositoryError(error)) {

@@ -296,11 +296,25 @@ hooks inherit it and may use patterns of their own.
 `git clean`, which keeps a repository inside the project. `routes.paths.test.js`
 runs every route that takes a path.
 
+### Remote addresses in answers
+
+A web address can carry a user part (`https://<user>:<password>@host/`), and that
+part can be a token. `remote-address.js` removes it for everyone, administrators
+included: `registerGitRoutes` applies it to every answer under `/api/git`, that is
+fields, error texts and operation records. Only the successful answers of the
+routes in `FILE_CONTENT_ROUTES` are left as they are, because they carry file
+contents; add a new route that returns file contents there. `getRemotes`, the
+errors of `runGitCommandOrThrow`, the operation functions of the service and
+`POST /api/fs/clone` use the same module. `git@host:` and `ssh://git@host/` name
+an account and stay. `getRemoteUrl` returns the full address and is for the
+server's own use. The stored address never changes.
+
 ### Remotes of a worktree request
 
 `checkWorktreeRemote` decides on `ensureRemoteName` and `ensureRemoteUrl` before
 anything changes. A remote that exists keeps its address; a different one is
-refused and the message names the remote. Managed users other than
+refused and the message names the remote. Addresses that differ only in their user
+part are the same, and the remote is then asked by its name, with what is stored. Managed users other than
 administrators work with the project's own remote (`origin`) only, so they cannot
 create a worktree from a fork. The receipt records which rule applies
 (`metadata.projectRemoteOnly`); a managed user's receipt without the field is
