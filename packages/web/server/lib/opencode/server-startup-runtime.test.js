@@ -1,4 +1,5 @@
-import { EventEmitter } from 'node:events';
+import { spawn } from 'node:child_process';
+import { EventEmitter, once } from 'node:events';
 import fs from 'node:fs';
 import http from 'node:http';
 import os from 'node:os';
@@ -175,5 +176,45 @@ describe('server startup runtime', () => {
     construct().attachProcessHandlers({ attachSignals: true });
     construct().attachProcessHandlers({ attachSignals: true });
     expect(on.mock.calls.map(([event]) => event)).toEqual(['SIGTERM', 'SIGINT', 'SIGQUIT', 'unhandledRejection', 'uncaughtException']);
+  });
+
+  it('ends in order on a signal though nobody reads its log any more', async () => {
+    const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'server-startup-log-'));
+    const ended = path.join(dir, 'ended');
+    const source = `
+      import fs from 'node:fs';
+      import { createServerStartupRuntime } from ${JSON.stringify(new URL('./server-startup-runtime.js', import.meta.url).href)};
+      let stopping = false;
+      createServerStartupRuntime({
+        process, getSignalsAttached: () => false, setSignalsAttached() {}, syncToHmrState() {},
+        gracefulShutdown: async () => {
+          if (stopping) return;
+          stopping = true;
+          for (const step of ['one', 'two', 'three']) {
+            console.log(step);
+            console.error(step);
+            await new Promise((resolve) => setTimeout(resolve, 50));
+          }
+          fs.writeFileSync(${JSON.stringify(ended)}, '');
+          process.exit(0);
+        },
+      }).attachProcessHandlers({ attachSignals: true });
+      setInterval(() => {}, 60_000);
+      console.log('ready');`;
+    const child = spawn(process.execPath, ['--input-type=module', '-e', source], { stdio: ['ignore', 'pipe', 'pipe'] });
+    const exited = once(child, 'exit');
+    const limit = setTimeout(() => child.kill('SIGKILL'), 5_000);
+    try {
+      await once(child.stdout, 'data');
+      child.stdout.destroy();
+      child.stderr.destroy();
+      child.kill('SIGTERM');
+      expect(await exited).toEqual([0, null]);
+      expect(fs.existsSync(ended)).toBe(true);
+    } finally {
+      clearTimeout(limit);
+      child.kill('SIGKILL');
+      fs.rmSync(dir, { recursive: true, force: true });
+    }
   });
 });

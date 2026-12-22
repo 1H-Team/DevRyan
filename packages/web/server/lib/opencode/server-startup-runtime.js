@@ -163,6 +163,10 @@ export const createServerStartupRuntime = (dependencies) => {
     if (processesWithErrorHandlers.has(process)) return;
     processesWithErrorHandlers.add(process);
 
+    // A log nobody reads any more (the edge or the app that read it died) is no failure of the server.
+    // Unheard, its error would come to the listener below, whose own line would fail again, for ever.
+    for (const log of [process.stdout, process.stderr]) log?.on('error', () => {});
+
     process.on('unhandledRejection', (reason, promise) => {
       console.error('Unhandled Rejection at:', promise, 'reason:', reason);
     });
