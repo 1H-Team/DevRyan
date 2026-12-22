@@ -1,0 +1,23 @@
+# E3-x (with RN1-d): the smallest app without Electron that an installed DevRyan can update to. A spike branch,
+# never merged. Its own workspace, outside packages/native on purpose.
+#
+# One git source, pinned by revision: https://github.com/anomalyco/rune d1bc8097ac0fc9231a1e20c6ba032f9107046232 (MIT),
+# the revision of the RN0 and RN1 spikes. Cargo.lock is theirs, cut down to what this app reaches.
+[workspace]
+resolver = "3"
+members = ["app"]
+
+[patch.crates-io]
+wgpu-hal = { git = "https://github.com/anomalyco/rune", rev = "d1bc8097ac0fc9231a1e20c6ba032f9107046232" }
+naga = { git = "https://github.com/anomalyco/rune", rev = "d1bc8097ac0fc9231a1e20c6ba032f9107046232" }
+winit = { git = "https://github.com/anomalyco/rune", rev = "d1bc8097ac0fc9231a1e20c6ba032f9107046232" }
+parley_engine = { git = "https://github.com/anomalyco/rune", rev = "d1bc8097ac0fc9231a1e20c6ba032f9107046232" }
+
+[profile.dev.package."*"]
+debug = false
+opt-level = 2
+
+[profile.release]
+lto = false
+codegen-units = 16
+incremental = false

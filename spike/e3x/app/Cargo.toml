@@ -1,0 +1,13 @@
+[package]
+name = "e3x-app"
+version = "0.0.0"
+edition = "2024"
+license = "MIT"
+publish = false
+description = "E3-x: the update handshake of an installed Electron DevRyan, then a Rune window with the version"
+
+[dependencies]
+rune = { version = "0.0.1", git = "https://github.com/anomalyco/rune", rev = "d1bc8097ac0fc9231a1e20c6ba032f9107046232", default-features = false, features = ["accessibility", "embedded-fonts", "metal-backend"] }
+serde_json = { version = "1", features = ["preserve_order"] }
+# Both already in this lockfile, at these versions.
+libc = "0.2"
