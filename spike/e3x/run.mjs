@@ -1,7 +1,7 @@
 #!/usr/bin/env node
 // E3-x on a disposable Mac: the public DevRyan, installed in /Applications and unchanged, updates to the test app.
 //
-//   node run.mjs --binary <e3x-app> --report <absolute folder>        (reads run.json beside this file)
+//   node run.mjs --binary <e3x-app> --guard <e3x-guard> --group <name in run.json> --report <absolute folder>
 //
 // It installs, starts and replaces /Applications/DevRyan.app, so it refuses to run anywhere but on a GitHub-hosted
 // runner without a DevRyan. The feed is redirected as the release's upgrade lane does it: inside the running process,
@@ -23,11 +23,11 @@ import { reservePort, startOwnedProcess } from '../../scripts/qa/process.mjs';
 import { closeInspectorSessions, electronLogFiles, observeInstalledDownload, observeInstalledRestart, prepareFixtureInspector, relaunchDiagnostics, setQaLaunchEnvironment } from '../../scripts/qa/release-visual-qa.mjs';
 import { createUpdaterFixture } from '../../scripts/qa/release-updater-fixture.mjs';
 import { buildBundle, buildDmg, sourcesFromApp } from './bundle.mjs';
-import { RUNS, TEST_VERSION, describeStart, differences, margin } from './plan.mjs';
+import { RUNS, SCENARIOS, TEST_VERSION, describeStart, differences, margin, scenarioOf } from './plan.mjs';
 
 const exec = promisify(execFile);
 const here = path.dirname(fileURLToPath(import.meta.url));
-const APP = '/Applications/DevRyan.app', PROGRAM = `${APP}/Contents/MacOS/DevRyan`;
+const APP = '/Applications/DevRyan.app', PROGRAM = `${APP}/Contents/MacOS/DevRyan`, BUNDLE_ID = 'dev.devryan.desktop';
 const pause = ms => new Promise(resolve => setTimeout(resolve, ms));
 const exists = file => fs.lstat(file).then(() => true, () => false);
 const readJson = file => fs.readFile(file, 'utf8').then(JSON.parse, () => null);
@@ -41,9 +41,10 @@ export function refusal({ environment = process.env, platform = process.platform
 
 const sha256 = async file => { const hash = createHash('sha256'); for await (const chunk of createReadStream(file)) hash.update(chunk); return hash.digest('hex'); };
 const installedVersion = async () => (await exec('/usr/bin/plutil', ['-extract', 'CFBundleShortVersionString', 'raw', '-o', '-', path.join(APP, 'Contents/Info.plist')]).catch(() => ({ stdout: '' }))).stdout.trim() || null;
-/** Main processes of the installed app; its helpers live deeper in the bundle. */
-const programs = async () => (await exec('/bin/ps', ['-axww', '-o', 'pid=,command=']).catch(() => ({ stdout: '' }))).stdout.split('\n')
-  .map(line => /^\s*(\d+)\s+(.*)$/.exec(line)).filter(row => row && (row[2] === PROGRAM || row[2].startsWith(`${PROGRAM} `)) && !row[2].includes('--devryan-install-intent')).map(row => Number(row[1]));
+const processes = async () => (await exec('/bin/ps', ['-axww', '-o', 'pid=,command=']).catch(() => ({ stdout: '' }))).stdout.split('\n').map(line => /^\s*(\d+)\s+(.*)$/.exec(line)).filter(Boolean).map(row => ({ pid: Number(row[1]), command: row[2] }));
+const installerProcesses = async () => (await processes()).filter(row => row.command.includes('--devryan-install-intent')).map(row => row.pid);
+/** Main processes of the installed app; its helpers live deeper in the bundle. The test app is `DevRyan-app` beside `DevRyan`. */
+const programs = async () => (await processes()).filter(({ command }) => [PROGRAM, `${PROGRAM}-app`].some(file => command === file || command.startsWith(`${file} `)) && !command.includes('--devryan-install-intent')).map(row => row.pid);
 
 /** Everything that runs from the installed app or from this run's folders (the server's own programs, the installer). */
 async function stopEverything(folders) {
@@ -55,15 +56,16 @@ async function stopEverything(folders) {
   }
 }
 
-async function main({ binary, report: folder }) {
+async function main({ binary, guard, group, report: folder }) {
   const refused = refusal({ installed: await exists(APP) });
   if (refused) throw new Error(refused);
   const plan = await readJson(path.join(here, 'run.json'));
-  if (!plan || plan.runs.some(name => !RUNS[name])) throw new Error('run.json is not valid');
+  const names = plan?.groups?.[group];
+  if (!names?.length || names.some(name => !RUNS[name])) throw new Error('run.json is not valid');
   const { version: baseline } = plan.baseline;
   await fs.mkdir(folder, { recursive: true });
   const root = await fs.realpath(await fs.mkdtemp(path.join(os.tmpdir(), 'e3x-')));
-  const report = { baseline, test: TEST_VERSION, macOS: os.release(), runs: {} };
+  const report = { group, baseline, test: TEST_VERSION, macOS: os.release(), runs: {} };
   const save = () => fs.writeFile(path.join(folder, 'report.json'), `${JSON.stringify(report, null, 2)}\n`);
 
   // The public DMG, against the digest its release publishes.
@@ -78,11 +80,11 @@ async function main({ binary, report: folder }) {
   const screen = async () => JSON.parse((await exec(windowsTool, [], { timeout: 10_000 })).stdout);
   report.metal = (await screen()).metal;
 
-  for (const name of plan.runs) {
+  for (const name of names) {
     const started = Date.now();
     console.log(`[e3x] ${name}`);
     const seen = { baseline };
-    try { await one(name, seen, { root, folder, publicApp, baseline, binary, screen }); }
+    try { await one(name, seen, { root, folder, publicApp, baseline, binary, guard, screen }); }
     catch (error) { seen.error = String(error?.message ?? error).slice(0, 1200); }
     seen.seconds = Math.round((Date.now() - started) / 1000);
     seen.differences = differences(name, seen);
@@ -96,9 +98,9 @@ async function main({ binary, report: folder }) {
   return report.asPredicted;
 }
 
-async function one(name, seen, { root, folder, publicApp, baseline, binary, screen }) {
+async function one(name, seen, { root, folder, publicApp, baseline, binary, guard, screen }) {
   // Short names: sockets in these folders have to stay under 104 characters.
-  const run = RUNS[name], work = path.join(root, String(Object.keys(RUNS).indexOf(name))), home = run.ownHome ? os.homedir() : path.join(work, 'home');
+  const run = RUNS[name], scenario = SCENARIOS[scenarioOf(name)], work = path.join(root, String(Object.keys(RUNS).indexOf(name))), home = run.ownHome ? os.homedir() : path.join(work, 'home');
   const userData = run.ownHome ? path.join(home, 'Library/Application Support/@devryan/electron') : path.join(home, 'electron-profile');
   const intentPath = path.join(userData, 'updates/install-intent.json'), data = path.join(home, '.config/devryan'), sessions = path.join(home, '.local/share');
   const folders = [work, data, userData];
@@ -112,6 +114,9 @@ async function one(name, seen, { root, folder, publicApp, baseline, binary, scre
   for (const file of sentinels) await fs.writeFile(file, 'e3x\n');
   const environment = { ...qaPackagedAppEnvironment({ home, root: work }), ...(run.ownHome ? {} : { DEVRYAN_ELECTRON_USER_DATA_DIR: userData }) };
   let restore = null, fixture = null, owned = null;
+  /** What macOS itself counts as this app: one entry with a Dock icon is right. */
+  const docked = async () => (await screen()).apps.filter(row => row.id === BUNDLE_ID && row.regular);
+  const stages = async () => (await fs.readdir('/Applications')).filter(entry => entry.startsWith('.DevRyan-update-'));
   const shot = file => exec('/usr/sbin/screencapture', ['-x', path.join(folder, `${name}-${file}.png`)], { timeout: 15_000 }).catch(() => {});
   // Settings and databases are the user's; everything else in these folders is listed but not judged.
   const files = async () => {
@@ -163,7 +168,7 @@ async function one(name, seen, { root, folder, publicApp, baseline, binary, scre
     await fs.mkdir(work, { recursive: true });
     if (!run.ownHome) restore = await setQaLaunchEnvironment(environment);
     const built = path.join(work, 'build');
-    const candidate = await buildBundle({ binary, version: TEST_VERSION, scenario: run.scenario, out: built, sources: sourcesFromApp(publicApp) });
+    const candidate = await buildBundle({ binary, guard, version: TEST_VERSION, scenario: scenarioOf(name), out: built, sources: sourcesFromApp(publicApp) });
     const dmg = await buildDmg({ app: candidate, version: TEST_VERSION, out: built });
     await fs.rm(candidate, { recursive: true });
     const manifestPath = path.join(built, 'release-manifest.json');
@@ -210,6 +215,17 @@ async function one(name, seen, { root, folder, publicApp, baseline, binary, scre
 
     // The installer's own record, until its last word. A blocked rollback takes two times 120 s.
     // The screen is watched beside it, so that a slow screenshot does not blur the times.
+    const meddle = (async () => {
+      const event = scenario.freeze ?? (scenario.reopen === 'early' ? 'killed' : null);
+      if (!event) return;
+      await waitFor(event, 200_000, async () => (await program()).some(row => row.event === event), 50);
+      if (scenario.reopen === 'early') { await pause(3_000); await exec('/usr/bin/open', [APP]); return; }
+      const all = [...await installerProcesses(), ...await programs()];
+      seen.frozen = { processes: all.length };
+      for (const pid of all) process.kill(pid, 'SIGSTOP');
+      await pause(130_000);
+      for (const pid of all) process.kill(pid, 'SIGCONT');
+    })().catch(error => { seen.error = `meddling: ${error.message}`; });
     let phase = null, intent = null, watching = true;
     const looked = [];
     const watch = (async () => {
@@ -233,35 +249,48 @@ async function one(name, seen, { root, folder, publicApp, baseline, binary, scre
         if (intent && intent.phase !== phase) { phase = intent.phase; phases.push({ phase, at: Date.now() }); console.log(`[e3x]   ${phase}`); }
         return ['complete', 'rolled-back', 'rollback-blocked', 'aborted'].includes(phase);
       }, 100);
-    } finally { watching = false; await watch; seen.phases = phases; seen.during = looked; }
+    } finally { watching = false; await watch; await meddle; seen.phases = phases; seen.during = looked; }
     Object.assign(seen, { phase, errorCode: intent.errorCode ?? null, phases: phases.map(row => ({ ...row, afterRestartMs: row.at - seen.restartAt })), installed: await installedVersion() });
-    seen.stage = (await fs.readdir('/Applications')).filter(entry => entry.startsWith('.DevRyan-update-'));
     seen.margin = margin(phases, await program());
 
-    // After: is it running, is the data there, what is on the screen.
+    // After: is it running, is the data there, what is on the screen, what does macOS count, what is left over.
     seen.after = {};
     if (seen.installed === baseline) seen.after.electron = await watchElectron();
     else {
       await pause(10_000);
       const events = await program();
       seen.after.window = events.filter(row => ['first-frame', 'window-failed'].includes(row.event)).at(-1)?.event ?? null;
-      seen.after.processes = await Promise.all((await programs()).map(async pid => ({ pid, start: await processStart(pid) })));
-      seen.after.windows = (await screen()).windows.filter(row => row.layer === 0);
+      const pids = await programs();
+      seen.after.processes = pids.length;
+      const app = events.filter(row => row.event === 'first-frame').at(-1)?.pid;
+      seen.after.beside = pids.filter(pid => pid !== app).length;
     }
+    const apps = await docked();
+    Object.assign(seen.after, { docked: apps.length, apps, windows: (await screen()).windows.filter(row => row.layer === 0), intentLeft: await exists(intentPath), stageLeft: (await stages()).length });
     await shot('after');
     const before = seen.dataBefore;
     seen.data = await dataState(before);
     seen.dataBefore = seen.dataBefore.length;
-    if (seen.installed !== baseline && seen.phase !== 'complete' || run.scenario === 'no-window') seen.system = await relaunchDiagnostics({ homes: [home, os.homedir()], root: work });
+    if (seen.installed !== baseline && seen.phase !== 'complete' || scenario.case === 'no-window') seen.system = await relaunchDiagnostics({ homes: [home, os.homedir()], root: work });
 
-    if (run.secondStart) {
+    if (run.starts) {
+      // A normal start, then a second one while the first runs.
       await stopEverything(folders);
-      const earlier = (await program()).length;
-      await exec('/usr/bin/open', [APP]).catch(error => { seen.secondStartError = String(error.stderr ?? error.message).slice(0, 300); });
-      await pause(15_000);
-      await shot('second-start');
-      seen.secondStart = { events: (await program()).slice(earlier).map(row => ({ ms: row.ms, event: row.event, detail: row.detail })), running: (await programs()).length, windows: (await screen()).windows.filter(row => row.layer === 0),
-        intentLeft: await exists(intentPath), stageLeft: (await fs.readdir('/Applications')).filter(entry => entry.startsWith('.DevRyan-update-')).length };
+      seen.starts = {};
+      for (const [label, args] of [['normal', [APP]], ['second', ['-n', APP]]]) {
+        const earlier = (await program()).length, at = Date.now();
+        await exec('/usr/bin/open', args);
+        await pause(8_000);
+        await shot(`start-${label}`);
+        seen.starts[label] = { docked: (await docked()).length, processes: (await programs()).length, events: (await program()).slice(earlier).map(row => ({ afterOpenMs: row.at - at, ms: row.ms, who: row.who, event: row.event, detail: row.detail })) };
+      }
+    }
+    if (scenario.reopen === 'stuck') {
+      // The user clicks the icon of an app that did not come up.
+      await exec('/usr/bin/open', [APP]).catch(error => { seen.reopenError = String(error.stderr ?? error.message).slice(0, 300); });
+      await waitFor('the old version', 150_000, async () => await installedVersion() === baseline && !(await installerProcesses()).length).catch(() => {});
+      seen.reopened = { installed: await installedVersion(), electron: await watchElectron(), docked: (await docked()).length, data: await dataState(before) };
+      await shot('reopened');
     }
     if (run.wayBack) {
       await stopEverything(folders);
@@ -311,7 +340,7 @@ export const feedManifest = ({ size, sha256: digest }) => ({ schema: 1, version:
   name: releaseAssetName('macos-arm64', TEST_VERSION), size, sha256: digest, bundleId: 'dev.devryan.desktop', shortVersion: TEST_VERSION, executable: 'DevRyan', arch: 'arm64', signingMode: 'adhoc', runtimeManifestSha256: '' });
 
 if (process.argv[1] && import.meta.url === pathToFileURL(await fs.realpath(process.argv[1])).href) {
-  const { values } = parseArgs({ options: { binary: { type: 'string' }, report: { type: 'string' } } });
-  if (![values.binary, values.report].every(value => value && path.isAbsolute(value))) throw new Error('--binary and --report must be absolute');
+  const { values } = parseArgs({ options: { binary: { type: 'string' }, guard: { type: 'string' }, group: { type: 'string' }, report: { type: 'string' } } });
+  if (![values.binary, values.guard, values.report].every(value => value && path.isAbsolute(value))) throw new Error('--binary, --guard and --report must be absolute');
   process.exitCode = await main(values) ? 0 : 1;
 }

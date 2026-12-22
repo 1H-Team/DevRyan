@@ -1,126 +1,140 @@
 #!/usr/bin/env node
-// The local half of E3-x: the shipped updater's functions (byte-identical in v2.0.14 and here) run in this process on
-// a real test DMG, and its installer hands over to the UNPACKAGED test program. No app bundle is started, nothing is
-// registered with Launch Services, and everything lives in one scratch folder that is removed at the end.
+// The local half of E3-x: the shipped updater's functions (byte-identical in v2.0.14 and here) run on a real test DMG,
+// and its installer, as a process of its own, hands over to the UNPACKAGED test programs. No app bundle is started,
+// nothing is registered with Launch Services, and everything lives in one scratch folder that is removed at the end.
 //
-//   node rehearse.mjs --binary <e3x-app> --installed 2.0.14 --out <report.json> [--timeout-ms 5000] [--case <name>]
+//   node rehearse.mjs --binary <e3x-app> --guard <e3x-guard> --installed 2.0.14 --out <report.json> [--case <name>]
 //
-// Substituted: the downloaded file is copied, not fetched; the installed app is a stand-in with the same shape; the
-// installer runs here and not in a helper process; its launch starts the program outside a bundle; its 120 s are shorter.
+// Substituted: the downloaded file is copied, not fetched; the installed app is a stand-in with the same shape; what
+// stand-in-installer.mjs says; the limits (installer 120 s, first frame 60 s, settling 5 s) are 8 s, 4 s and 1.5 s.
 import fs from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
-import { spawn } from 'node:child_process';
-import { parseArgs } from 'node:util';
+import { execFile, spawn } from 'node:child_process';
+import { fileURLToPath } from 'node:url';
+import { parseArgs, promisify } from 'node:util';
 import { createMacDmgInstaller } from '../../packages/electron/desktop-updater-macos.mjs';
-import { processStart, readUpdateIntent, runDesktopUpdateInstall, mutateUpdateIntent } from '../../packages/electron/desktop-update-install.mjs';
+import { readUpdateIntent } from '../../packages/electron/desktop-update-install.mjs';
 import { verifyUpdateCandidateArtifacts } from '../../packages/web/server/lib/opencode/runtime-host/native-artifacts.js';
-import { buildBundle, buildDmg, CASES, sourcesFromRepository } from './bundle.mjs';
-import { EXPECTED, TEST_VERSION, describeStart } from './plan.mjs';
+import { buildBundle, buildDmg, sourcesFromRepository } from './bundle.mjs';
+import { SCENARIOS, TEST_VERSION, describeStart, expectedEnd } from './plan.mjs';
 
-const { values } = parseArgs({ options: { binary: { type: 'string' }, installed: { type: 'string' }, out: { type: 'string' }, case: { type: 'string' }, 'timeout-ms': { type: 'string', default: '5000' } } });
-if (![values.binary, values.out].every(value => value && path.isAbsolute(value)) || !/^\d+\.\d+\.\d+$/.test(values.installed ?? '')) throw new Error('--binary, --installed and --out are needed');
-const startupTimeoutMs = Number(values['timeout-ms']);
+const { values } = parseArgs({ options: { binary: { type: 'string' }, guard: { type: 'string' }, installed: { type: 'string' }, out: { type: 'string' }, case: { type: 'string', multiple: true } } });
+if (![values.binary, values.guard, values.out].every(value => value && path.isAbsolute(value)) || !/^\d+\.\d+\.\d+$/.test(values.installed ?? '')) throw new Error('--binary, --guard, --installed and --out are needed');
+const exec = promisify(execFile), here = path.dirname(fileURLToPath(import.meta.url));
+const startupTimeoutMs = 8_000, frameLimitMs = 4_000, settleMs = 1_500;
 const root = await fs.realpath(await fs.mkdtemp(path.join(os.tmpdir(), 'e3x-rehearsal-')));
-const children = new Set(), report = { installed: values.installed, startupTimeoutMs, cases: {} };
-const errorCode = error => error.code ?? error.message;
+const report = { installed: values.installed, startupTimeoutMs, frameLimitMs, settleMs, cases: {} };
+const pause = ms => new Promise(resolve => setTimeout(resolve, ms));
+const exists = file => fs.lstat(file).then(() => true, () => false);
+const rows = async file => (await fs.readFile(file, 'utf8').catch(() => '')).split('\n').filter(Boolean).map(line => JSON.parse(line));
+const until = async (what, limit, probe) => { for (const end = Date.now() + limit; ;) { const value = await probe(); if (value) return value; if (Date.now() > end) throw new Error(`${what} did not come`); await pause(50); } };
+/** Every process of this rehearsal's folder, by what is on its command line. */
+const running = async folder => (await exec('/bin/ps', ['-axww', '-o', 'pid=,command='])).stdout.split('\n').map(line => /^\s*(\d+)\s+(.*)$/.exec(line))
+  .filter(row => row?.[2].includes(folder) && Number(row[1]) !== process.pid).map(row => ({ pid: Number(row[1]), command: row[2] }));
 
 async function rehearse(scenario) {
+  const plan = SCENARIOS[scenario] ?? SCENARIOS.accept;
   const home = path.join(root, scenario), applications = path.join(home, 'Applications'), userData = path.join(home, 'electron-profile');
-  const cache = path.join(userData, 'updates'), target = path.join(applications, 'DevRyan.app');
+  const cache = path.join(userData, 'updates'), target = path.join(applications, 'DevRyan.app'), intentPath = path.join(cache, 'install-intent.json');
   await fs.mkdir(applications, { recursive: true }); await fs.mkdir(cache, { recursive: true, mode: 0o700 });
   await fs.writeFile(path.join(userData, 'e3x-disposable'), '');
   await fs.writeFile(path.join(userData, 'e3x-no-window'), '');
-  const sources = sourcesFromRepository();
-  await buildBundle({ binary: values.binary, version: values.installed, scenario: 'accept', out: applications, sources });
-  const candidate = await buildBundle({ binary: values.binary, version: TEST_VERSION, scenario, out: path.join(home, 'build'), sources });
-  const built = await buildDmg({ app: candidate, version: TEST_VERSION, out: path.join(home, 'build') });
+  const build = (version, name, out) => buildBundle({ binary: values.binary, guard: values.guard, version, scenario: name, out, sources: sourcesFromRepository() });
+  const program = plan.guardian ? values.guard : values.binary;
+  const environment = { PATH: `${path.dirname(process.execPath)}:/usr/bin:/bin`, HOME: home, DEVRYAN_ELECTRON_USER_DATA_DIR: userData, E3X_APP: values.binary,
+    E3X_INSTALLER: path.join(here, 'stand-in-installer.mjs'), E3X_FRAME_LIMIT_MS: String(frameLimitMs), E3X_SETTLE_MS: String(settleMs) };
+  await fs.writeFile(path.join(home, 'stand-in.json'), JSON.stringify({ roots: [applications], startupTimeoutMs, program, newVersion: TEST_VERSION }));
+  const events = () => rows(path.join(userData, 'e3x-app.jsonl')), installerEvents = () => rows(path.join(home, 'installer.jsonl'));
+  const openApp = () => { const child = spawn(program, ['--target', target], { env: environment, detached: true, stdio: 'ignore' }); return new Promise(resolve => child.once('exit', (code, signal) => resolve(signal ?? code))); };
+  const stopApps = async () => { for (const signal of ['SIGTERM', 'SIGKILL']) { for (const { pid } of await running(target)) { try { process.kill(pid, signal); } catch { /* gone */ } } await pause(300); } };
+
+  if (scenario === 'normal') { // no update at all
+    await build(TEST_VERSION, 'accept', applications);
+    const exits = [], first = openApp().then(code => exits.push(code));
+    await until('the first app', 5_000, async () => (await events()).some(row => row.event === 'window-skipped'));
+    const at = Date.now(), second = await openApp(), secondMs = Date.now() - at, apps = await running(target), log = await events();
+    await stopApps(); await first;
+    const third = openApp();
+    const again = await until('a start after a kill', 5_000, async () => (await events()).filter(row => row.event === 'window-skipped').length === 2);
+    await stopApps(); await third;
+    const result = { launcherUs: log.find(row => row.event === 'become-app').detail.afterUs, samePid: new Set(log.filter(row => ['become-app', 'start'].includes(row.event)).map(row => row.pid)).size === 1,
+      second: { code: second, ms: secondMs, processes: apps.length }, startsAfterKill: again, filesLeft: (await fs.readdir(userData)).sort() };
+    return { ...result, asExpected: result.samePid && second === 0 && apps.length === 1 };
+  }
+
+  await build(values.installed, 'control-accept', applications);
+  const built = await buildDmg({ app: await build(TEST_VERSION, scenario, path.join(home, 'build')), version: TEST_VERSION, out: path.join(home, 'build') });
   const file = path.join(cache, path.basename(built.dmg));
   await fs.rename(built.dmg, file); await fs.chmod(file, 0o600);
-  const update = { version: TEST_VERSION, sha256: built.sha256, size: built.size };
-  const roots = [applications], intentPath = path.join(cache, 'install-intent.json');
-  const environment = { PATH: '/usr/bin:/bin', HOME: home, DEVRYAN_ELECTRON_USER_DATA_DIR: userData };
-  const startProgram = args => {
-    const child = spawn(values.binary, ['--target', target, '--case', scenario, ...args], { env: environment, stdio: 'ignore' });
-    children.add(child);
-    child.exited = new Promise(resolve => child.once('exit', (code, signal) => { children.delete(child); resolve(signal ?? code); }));
-    return child;
-  };
-  // What a start of the installed version does with the update that is on disk: main.mjs calls these two in this order.
-  const startInstalledVersion = async () => {
-    const installer = createMacDmgInstaller({ installedBundle: target, currentVersion: values.installed, cacheDirectory: cache, roots,
-      verifyNativeArtifacts: verifyUpdateCandidateArtifacts, trashItem: item => fs.rm(item, { recursive: true }) });
+  const shipped = extra => createMacDmgInstaller({ installedBundle: target, currentVersion: values.installed, cacheDirectory: cache, roots: [applications], verifyNativeArtifacts: verifyUpdateCandidateArtifacts, ...extra });
+  const { nonce } = await shipped().prepare({ file, update: { version: TEST_VERSION, sha256: built.sha256, size: built.size } });
+  // launchPrepared puts the installer's program there; the guard checks its hash before it resumes it.
+  await fs.mkdir(path.join(cache, `installer-${nonce}`), { mode: 0o700 });
+  await fs.copyFile(path.join(here, '../../packages/electron/desktop-update-install.mjs'), path.join(cache, `installer-${nonce}/desktop-update-install.mjs`));
+
+  const phases = [], began = Date.now();
+  const watch = setInterval(() => { void readUpdateIntent(intentPath, [applications]).then(({ phase }) => { if (phase !== phases.at(-1)?.phase) phases.push({ ms: Date.now() - began, phase }); }, () => {}); }, 50);
+  const installer = spawn(environment.E3X_INSTALLER, ['--devryan-install-intent', intentPath], { env: environment, stdio: ['ignore', 'ignore', 'inherit'] });
+  const ended = new Promise(resolve => installer.once('exit', resolve));
+  if (plan.freeze) {
+    await until(plan.freeze, 15_000, async () => (await events()).some(row => plan.freeze === 'app-drew' ? row.event === 'app-drew' : row.who === 'app'));
+    const all = [installer.pid, ...(await running(target)).map(row => row.pid)];
+    for (const pid of all) process.kill(pid, 'SIGSTOP');
+    await pause(startupTimeoutMs + 2_000);
+    for (const pid of all) process.kill(pid, 'SIGCONT');
+  }
+  if (plan.reopen === 'early') { await until('the kill', 15_000, async () => (await events()).some(row => row.event === 'killed')); await pause(1_000); void openApp(); }
+  await ended;
+  const receipt = path.join(cache, `install-${nonce}.json`);
+  const last = async () => JSON.parse(await fs.readFile(await exists(intentPath) ? intentPath : receipt, 'utf8'));
+  const result = { phase: (await last()).phase, errorCode: (await last()).errorCode ?? null, installed: await version(target) };
+  if (plan.guardian && result.phase === 'complete') await until('the clean-up', 15_000, async () => !await exists(intentPath)).catch(() => {});
+  result.asked = (await installerEvents()).filter(row => row.event === 'launch').map(row => row.version);
+  await pause(300);
+  result.left = { processes: (await running(target)).length, intent: await exists(intentPath), stage: (await fs.readdir(applications)).filter(name => name.startsWith('.DevRyan')).length };
+
+  // What a start of the old version does with what is on disk: main.mjs calls these two in this order.
+  const startOld = async attempt => {
+    const old = shipped({ trashItem: item => fs.rm(item, { recursive: true }) });
     let begin = 'ok', accept = null;
-    try { await installer.beginStartup(undefined); } catch (error) { begin = errorCode(error); }
-    if (begin === 'ok') { accept = 'ok'; try { await installer.acceptStartup(); } catch (error) { accept = errorCode(error); } }
+    try { await old.beginStartup(attempt); } catch (error) { begin = error.code ?? error.message; }
+    if (begin === 'ok') { accept = 'ok'; try { await old.acceptStartup(); } catch (error) { accept = error.code ?? error.message; } }
     return { begin, accept, means: describeStart({ begin, accept }) };
   };
-
-  const installer = createMacDmgInstaller({ installedBundle: target, currentVersion: values.installed, cacheDirectory: cache, roots, verifyNativeArtifacts: verifyUpdateCandidateArtifacts });
-  const preparedAt = performance.now();
-  const { nonce } = await installer.prepare({ file, update });
-  const result = { dmg: { bytes: built.size }, prepareMs: Math.round(performance.now() - preparedAt), launches: [] };
-  const phases = [], began = Date.now();
-  let phase = null;
-  const watch = setInterval(() => { void readUpdateIntent(intentPath, roots).then(intent => { if (intent.phase !== phase) phases.push({ ms: Date.now() - began, phase: phase = intent.phase }); }, () => {}); }, 50);
-  let child = null;
-  try {
-    result.outcome = await runDesktopUpdateInstall(intentPath, { roots, startupTimeoutMs,
-      renameExclusive: async (from, to) => { if (await fs.lstat(to).catch(() => null)) throw new Error('exists'); await fs.rename(from, to); },
-      swapApplications: async (left, right) => { const aside = `${left}.aside`; await fs.rename(left, aside); await fs.rename(right, left); await fs.rename(aside, right); },
-      // This process stands in for the old app, which has left; the candidate is waited for as in the product.
-      ownerExited: async (pid, start, timeout) => { if (pid === process.pid) return true; const end = Date.now() + timeout; do { if (await processStart(pid) !== start) return true; await new Promise(resolve => setTimeout(resolve, 100)); } while (Date.now() < end); return false; },
-      launch: async (bundle, attempt) => { result.launches.push(phase); if (result.launches.length === 1) child = startProgram([`--devryan-update-attempt=${attempt}`]); } });
-  } catch (error) { result.outcome = `error ${errorCode(error)}`; }
+  const end = expectedEnd(scenario, result.phase);
+  if (plan.reopen === 'stuck') {
+    const code = await openApp();
+    await until('the old version', 30_000, async () => (await installerEvents()).filter(row => row.event === 'ended').length === 2);
+    result.reopened = { code, phase: (await last()).phase, installed: await version(target), asked: (await installerEvents()).filter(row => row.event === 'launch').map(row => row.version).at(-1), start: await startOld(nonce), processes: (await running(target)).length };
+  } else {
+    await stopApps();
+    // The old version is put in place of whatever is there, as dragging it from its DMG does; after a rollback it is there.
+    if (result.installed !== values.installed) { await fs.rm(target, { recursive: true }); await fs.rename(await build(values.installed, 'control-accept', path.join(home, 'back')), target); }
+    result.wayBack = await startOld(result.installed === values.installed ? nonce : undefined);
+  }
   clearInterval(watch);
-  const intent = await readUpdateIntent(intentPath, roots);
-  Object.assign(result, { phase: intent.phase, errorCode: intent.errorCode ?? null, phases, installed: await version(target) });
-  // The installer runs in this process here; when it has ended, no helper is alive.
-  await mutateUpdateIntent(intentPath, nonce, [intent.phase], { helperPID: 2 ** 22, helperStart: 'gone' }, roots);
-  child?.kill('SIGTERM'); await child?.exited;
-  const log = async () => (await fs.readFile(path.join(userData, 'e3x-app.jsonl'), 'utf8').catch(() => '')).split('\n').filter(Boolean).map(line => JSON.parse(line));
-  result.program = (await log()).map(row => ({ ms: row.ms, event: row.event }));
-
-  // The way back. The installed version is put in place of whatever is there, as dragging it from its DMG does.
-  const putBack = async () => {
-    if (result.installed === values.installed) return;
-    await fs.rm(target, { recursive: true }); await fs.rm(path.join(home, 'back'), { recursive: true, force: true });
-    await fs.rename(await buildBundle({ binary: values.binary, version: values.installed, scenario: 'accept', out: path.join(home, 'back'), sources }), target);
-  };
-  const kept = path.join(home, 'intent.json');
-  await fs.copyFile(intentPath, kept);
-  if (scenario === 'accept') {
-    // First the ordinary second start of the new app, which clears the update; then once more without it.
-    const stage = intent.stage, spare = path.join(home, 'stage-spare');
-    await fs.cp(stage, spare, { recursive: true, verbatimSymlinks: true });
-    const second = startProgram([]);
-    for (let i = 0; i < 100 && await fs.lstat(intentPath).catch(() => null); i += 1) await new Promise(resolve => setTimeout(resolve, 50));
-    second.kill('SIGTERM'); await second.exited;
-    result.secondStart = { event: (await log()).filter(row => row.event.startsWith('finalize')).at(-1)?.detail ?? null, intentLeft: Boolean(await fs.lstat(intentPath).catch(() => null)), stageLeft: Boolean(await fs.lstat(stage).catch(() => null)) };
-    await putBack();
-    result.wayBackAfterSecondStart = await startInstalledVersion();
-    await fs.copyFile(kept, intentPath); await fs.chmod(intentPath, 0o600);
-  } else await putBack();
-  result.wayBack = await startInstalledVersion();
-  await fs.rm(intentPath, { force: true });
-  result.wayBackWithoutIntent = await startInstalledVersion();
-  result.asExpected = result.phase === EXPECTED[scenario].phase && result.installed === (EXPECTED[scenario].installed === 'new' ? TEST_VERSION : values.installed)
-    && result.wayBack.means === EXPECTED[scenario].wayBack;
+  result.phases = phases;
+  result.program = (await events()).map(({ at, who, event, detail }) => ({ ms: at - began, who, event, ...(typeof detail === 'string' ? { detail } : {}) })).filter(row => row.event !== 'update');
+  result.asExpected = result.phase === end.phase && result.installed === (end.installed === 'new' ? TEST_VERSION : values.installed)
+    && (plan.reopen === 'stuck' ? result.reopened.installed === values.installed && result.reopened.start.means === 'starts' && result.reopened.asked === values.installed && result.reopened.processes === 0 : result.wayBack.means === end.wayBack)
+    && (!plan.guardian || end.phase !== 'complete' || !result.left.intent && !result.left.stage && result.left.processes === 1)
+    && (!plan.guardian || end.phase !== 'rolled-back' || result.left.processes === 0 && result.asked.at(-1) === values.installed);
   return result;
 }
 const version = async app => JSON.parse(await fs.readFile(path.join(app, 'Contents/Resources/e3x.json'), 'utf8')).version;
 
 try {
-  const list = values.case ? [values.case] : CASES;
-  for (const scenario of list) {
+  for (const scenario of values.case ?? ['normal', ...Object.keys(SCENARIOS)]) {
     const started = Date.now();
-    try { report.cases[scenario] = await rehearse(scenario); } catch (error) { report.cases[scenario] = { error: String(error.stack ?? error) }; }
-    console.log(JSON.stringify({ case: scenario, seconds: (Date.now() - started) / 1000, ...report.cases[scenario] }));
+    try { report.cases[scenario] = await rehearse(scenario); } catch (error) { report.cases[scenario] = { error: String(error.stack ?? error), log: await rows(path.join(root, scenario, 'electron-profile/e3x-app.jsonl')) }; }
+    console.log(JSON.stringify({ case: scenario, seconds: Math.round((Date.now() - started) / 1000), ...report.cases[scenario] }));
+    for (const { pid } of await running(path.join(root, scenario))) { try { process.kill(pid, 'SIGCONT'); process.kill(pid, 'SIGKILL'); } catch { /* gone */ } }
     await fs.rm(path.join(root, scenario), { recursive: true, force: true });
   }
   report.passed = Object.values(report.cases).every(row => row.asExpected === true);
 } finally {
-  for (const child of children) child.kill('SIGKILL');
+  for (const { pid } of await running(root)) { try { process.kill(pid, 'SIGKILL'); } catch { /* gone */ } }
   await fs.rm(root, { recursive: true, force: true });
   await fs.writeFile(values.out, `${JSON.stringify(report, null, 2)}\n`);
 }

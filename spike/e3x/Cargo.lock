@@ -680,8 +680,26 @@ checksum = "d8b14ccef22fc6f5a8f4d7d768562a182c04ce9a3b3157b91390b52ddfdf1a76"
 name = "e3x-app"
 version = "0.0.0"
 dependencies = [
+ "e3x-update",
  "libc",
  "rune",
+ "serde_json",
+]
+
+[[package]]
+name = "e3x-guard"
+version = "0.0.0"
+dependencies = [
+ "e3x-update",
+ "libc",
+ "serde_json",
+]
+
+[[package]]
+name = "e3x-update"
+version = "0.0.0"
+dependencies = [
+ "libc",
  "serde_json",
 ]
 

@@ -2,9 +2,8 @@
 //! (`refactor/2026-11-native-spike`, `crates/client/src/update.rs`). It mirrors `beginStartup`, `acceptStartup`,
 //! `refuseStartup`, `recordCandidateStopped` and `finalizeCompleted` of `packages/electron/desktop-updater-macos.mjs`
 //! and the lock and atomic write of `packages/harness-runtime/lib/atomic-file.js`, byte for byte where the other side
-//! reads the bytes. New here: the account's home, the completed update's clean-up, and no scratch guard (see main.rs).
-//!
-//! Not here: carrying on for a helper that died (`launchPrepared({ recovery: true })`).
+//! reads the bytes. New here: the account's home, clearing an update that is over, answering for an app that died, and
+//! carrying on for a helper that died (`launchPrepared({ recovery: true })`).
 
 use std::fs::{self, File, OpenOptions};
 use std::io::{Read, Write};
@@ -14,6 +13,39 @@ use std::process::Command;
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use serde_json::{Map, Value, json};
+
+pub const MARKER: &str = "e3x-disposable";
+
+/// One JSON line per event, with the clock the scripts compare with the installer's.
+#[derive(Clone)]
+pub struct Log { file: PathBuf, who: &'static str, started: Instant }
+impl Log {
+    /// None without the marker file, which only the runner's script and the local rehearsal write.
+    pub fn open(user_data: &Path, who: &'static str, started: Instant) -> Option<Log> {
+        user_data.join(MARKER).is_file().then(|| Log { file: user_data.join("e3x-app.jsonl"), who, started })
+    }
+    pub fn as_who(&self, who: &'static str) -> Log { Log { who, ..self.clone() } }
+    pub fn event(&self, name: &str, detail: Value) {
+        let line = json!({ "at": now_ms() as u64, "ms": self.started.elapsed().as_millis() as u64, "pid": std::process::id(), "who": self.who, "event": name, "detail": detail });
+        if let Ok(mut f) = OpenOptions::new().create(true).append(true).open(&self.file) { let _ = f.write_all(format!("{line}\n").as_bytes()); }
+    }
+}
+
+/// `Contents/Resources/e3x.json`: what this bundle does, sealed by its signature.
+pub struct Sealed { pub case: String, pub guardian: bool, pub kill: Option<String> }
+/// This program's bundle and what is sealed in it. Outside a bundle: `--target <bundle>` and a scratch data folder.
+pub fn own_bundle(args: &[String]) -> Result<(PathBuf, Sealed, bool), Fail> {
+    let exe = fs::canonicalize(std::env::current_exe()?)?;
+    let packaged = exe.parent().is_some_and(|p| p.ends_with("Contents/MacOS"));
+    let bundle = if packaged { exe.ancestors().nth(3).ok_or_else(|| Fail("bundle_unknown".into()))?.to_path_buf() } else {
+        if std::env::var_os("DEVRYAN_ELECTRON_USER_DATA_DIR").is_none() { return fail("scratch_data_folder_needed"); }
+        let at = args.iter().position(|a| a == "--target").ok_or_else(|| Fail("--target is missing".into()))?;
+        PathBuf::from(args.get(at + 1).ok_or_else(|| Fail("--target is missing".into()))?)
+    };
+    let v: Value = serde_json::from_slice(&fs::read(bundle.join("Contents/Resources/e3x.json"))?)?;
+    let case = v["case"].as_str().ok_or_else(|| Fail("e3x.json has no case".into()))?.to_string();
+    Ok((bundle, Sealed { case, guardian: v["guardian"] == json!(true), kill: v["kill"].as_str().map(str::to_string) }, packaged))
+}
 
 const PROTOCOL: &str = "devryan.desktop-update/1";
 const LOCK_TIMEOUT: Duration = Duration::from_millis(5_000); // DEFAULT_LOCK_TIMEOUT_MS
@@ -50,7 +82,7 @@ fn sync_directory(dir: &Path) -> Result<(), Fail> {
 }
 
 /// EPERM means the process exists but is someone else's.
-fn alive(pid: i32) -> bool {
+pub fn alive(pid: i32) -> bool {
     // SAFETY: kill(2) takes plain integers; signal 0 only checks.
     unsafe { libc::kill(pid, 0) == 0 || std::io::Error::last_os_error().raw_os_error() == Some(libc::EPERM) }
 }
@@ -224,8 +256,8 @@ pub fn read_intent(path: &Path) -> Result<Map<String, Value>, Fail> {
     Ok(intent)
 }
 
-fn s<'a>(m: &'a Map<String, Value>, k: &str) -> Option<&'a str> { m.get(k).and_then(Value::as_str) }
-fn i(m: &Map<String, Value>, k: &str) -> Option<i64> { m.get(k).and_then(Value::as_i64) }
+pub fn s<'a>(m: &'a Map<String, Value>, k: &str) -> Option<&'a str> { m.get(k).and_then(Value::as_str) }
+pub fn i(m: &Map<String, Value>, k: &str) -> Option<i64> { m.get(k).and_then(Value::as_i64) }
 
 /// mutateUpdateIntent: under `<intent>.lock`, re-read, require the nonce and
 /// one of the allowed phases, merge the patch (a JSON `null` removes a key,
@@ -297,12 +329,12 @@ pub fn own_version(bundle: &Path) -> Result<String, Fail> {
 
 pub struct Startup { pub intent_path: PathBuf, pub nonce: String }
 
-/// beginStartup(nonce) for the case the protocol is designed around: the
+/// beginStartup(nonce). `resumed`: the helper is dead and the caller starts another once this has recorded itself.
+/// Otherwise the case the protocol is designed around: the
 /// helper is alive and waiting, the intent is `launching`, and this process is
 /// the swapped-in candidate. The recovery branches (dead helper: relaunch the
-/// old installer from the old app's executable) are not reproduced; they are
-/// refused here.
-pub fn begin_startup(user_data: &Path, bundle: &Path, nonce: &str, log: &mut dyn FnMut(String)) -> Result<Option<Startup>, Fail> {
+/// old installer from the old app's executable) are the guard's.
+pub fn begin_startup(user_data: &Path, bundle: &Path, nonce: &str, resumed: bool, log: &mut dyn FnMut(String)) -> Result<Option<Startup>, Fail> {
     let intent_path = user_data.join("updates/install-intent.json");
     let version = own_version(bundle)?;
     log(format!("own bundle {} version {version}", bundle.display()));
@@ -316,26 +348,18 @@ pub fn begin_startup(user_data: &Path, bundle: &Path, nonce: &str, log: &mut dyn
         let phase = s(&intent, "phase").unwrap_or("");
         log(format!("intent phase {phase}"));
         if ["complete", "rolled-back", "aborted"].contains(&phase) { return Ok(None); }
-        let helper_alive = match (i(&intent, "helperPID"), s(&intent, "helperStart")) {
-            (Some(pid), Some(start)) => process_start(pid).as_deref() == Some(start),
-            _ => false,
-        };
-        if !helper_alive { return fail("update_helper_not_running"); }
+        if recorded_alive(&intent, "helper") == resumed { return fail("update_helper_not_running"); }
         if phase != "launching" || s(&intent, "nonce") != Some(nonce) || s(&intent, "version") != Some(version.as_str())
             || s(&intent, "target").map(PathBuf::from).as_deref() != Some(bundle) {
             return fail("update_installation_pending");
         }
-        if let (Some(pid), Some(start)) = (i(&intent, "candidatePID"), s(&intent, "candidateStart"))
-            && pid != std::process::id() as i64 && process_start(pid).as_deref() == Some(start) { return fail("update_installation_pending"); }
+        if i(&intent, "candidatePID") != Some(std::process::id() as i64) && recorded_alive(&intent, "candidate") { return fail("update_installation_pending"); }
         // The swapped-in bundle must be the one the helper sealed.
-        let meta = fs::symlink_metadata(bundle)?;
-        let identity = intent.get("candidateIdentity").cloned().unwrap_or(Value::Null);
-        if identity.get("dev").and_then(Value::as_u64) != Some(meta.dev())
-            || identity.get("ino").and_then(Value::as_u64) != Some(meta.ino()) { return fail("update_installation_changed"); }
+        if !is_recorded(&intent, "candidateIdentity", bundle) { return fail("update_installation_changed"); }
         let me = std::process::id() as i64;
         let start = process_start(me).ok_or_else(|| Fail("update_owner_identity_unavailable".into()))?;
         mutate_intent(&intent_path, nonce, &["launching"],
-            json!({ "candidatePID": me, "candidateStart": start, "candidateStopped": false }))?;
+            json!({ "candidatePID": me, "candidateStart": start, "candidateStopped": false, "recoveryOwnerPID": null, "recoveryOwnerStart": null }))?;
         log(format!("recorded candidatePID {me}"));
         Ok(Some(Startup { intent_path: intent_path.clone(), nonce: nonce.to_string() }))
     })
@@ -356,43 +380,71 @@ impl Startup {
     }
     /// recordCandidateStopped(true), written after the candidate's own owners
     /// stopped and immediately before it exits.
+    /// The app is gone: ask for the rollback and give the receipt for it in one write, so that dying in between is
+    /// impossible. This process is then the one the installer waits for. `rollback-requested`: the installer asked first.
+    pub fn roll_back(&self) -> Result<(), Fail> { roll_back(&self.intent_path, &self.nonce) }
     pub fn record_stopped(&self) -> Result<(), Fail> {
         mutate_intent(&self.intent_path, &self.nonce, &["rollback-requested"], json!({ "candidateStopped": true })).map(|_| ())
     }
 }
 
-/// finalizeCompleted, on the start after the update: keep a receipt, move the installer's folder (it holds the whole
-/// old app) to the Trash and remove the intent. While the intent stays, the old app refuses to start if it is
-/// installed again, so this must not wait for a window.
-pub fn finalize(user_data: &Path, bundle: &Path, trash: &Path) -> Result<Option<String>, Fail> {
-    let updates = user_data.join("updates");
-    let intent_path = updates.join("install-intent.json");
-    let intent = match read_intent(&intent_path) {
-        Ok(v) => v,
-        Err(e) if e.0.contains("No such file") => return Ok(None),
-        Err(e) => return Err(e),
-    };
-    let phase = s(&intent, "phase").unwrap_or("").to_string();
-    if phase != "complete" { return Ok(Some(phase)); }
-    let meta = fs::symlink_metadata(bundle)?;
-    let identity = intent.get("candidateIdentity").cloned().unwrap_or(Value::Null);
-    if s(&intent, "target").map(Path::new) != Some(bundle) || s(&intent, "version") != Some(own_version(bundle)?.as_str())
-        || identity.get("dev").and_then(Value::as_u64) != Some(meta.dev()) || identity.get("ino").and_then(Value::as_u64) != Some(meta.ino()) {
-        return fail("update_installation_changed");
+pub fn roll_back(intent_path: &Path, nonce: &str) -> Result<(), Fail> {
+    let me = std::process::id() as i64;
+    let start = process_start(me).ok_or_else(|| Fail("update_owner_identity_unavailable".into()))?;
+    mutate_intent(intent_path, nonce, &["launching", "rollback-requested"], json!({ "phase": "rollback-requested",
+        "errorCode": "update_candidate_startup_failed", "candidatePID": me, "candidateStart": start, "candidateStopped": true })).map(|_| ())
+}
+
+/// Whether the process recorded as `<role>PID`/`<role>Start` still runs.
+pub fn recorded_alive(intent: &Map<String, Value>, role: &str) -> bool {
+    matches!((i(intent, &format!("{role}PID")), s(intent, &format!("{role}Start"))), (Some(pid), Some(start)) if process_start(pid).as_deref() == Some(start))
+}
+
+/// Whether `file` is the very folder recorded under `key` (`candidateIdentity`, `previous`).
+pub fn is_recorded(intent: &Map<String, Value>, key: &str, file: &Path) -> bool {
+    let Ok(meta) = fs::symlink_metadata(file) else { return false };
+    intent.get(key).is_some_and(|v| v["dev"].as_u64() == Some(meta.dev()) && v["ino"].as_u64() == Some(meta.ino()))
+}
+
+pub fn load(intent_path: &Path) -> Result<Option<Map<String, Value>>, Fail> {
+    match read_intent(intent_path) {
+        Ok(v) => Ok(Some(v)),
+        Err(e) if e.0.contains("No such file") => Ok(None),
+        Err(e) => Err(e),
     }
-    let nonce = s(&intent, "nonce").filter(|n| n.len() == 36 && n.bytes().all(|b| b.is_ascii_hexdigit() || b == b'-'));
-    let Some(nonce) = nonce else { return fail("update_intent_invalid") };
+}
+
+/// finalizeCompleted: keep a receipt, move the installer's folder (it holds the whole old app) to the Trash, remove the
+/// intent. While the intent stays, the old app refuses to start if somebody installs it again. The caller has checked
+/// that the update is over. macOS may refuse the Trash to a program without a window; then the folder is deleted.
+pub fn clear(intent_path: &Path, intent: &Map<String, Value>, trash: &Path) -> Result<&'static str, Fail> {
+    let nonce = s(intent, "nonce").filter(|n| n.len() == 36 && n.bytes().all(|b| b.is_ascii_hexdigit() || b == b'-'));
+    let (Some(nonce), Some(updates)) = (nonce, intent_path.parent()) else { return fail("update_intent_invalid") };
     let name = format!(".DevRyan-update-{nonce}");
-    let stage = bundle.parent().ok_or_else(|| Fail("bundle_unknown".into()))?.join(&name);
-    if s(&intent, "stage").map(Path::new) != Some(stage.as_path()) { return fail("update_intent_invalid"); }
+    let target = s(intent, "target").map(Path::new).filter(|t| t.ends_with("DevRyan.app")).and_then(Path::parent);
+    let stage = target.ok_or_else(|| Fail("update_intent_invalid".into()))?.join(&name);
+    if s(intent, "stage").map(Path::new) != Some(stage.as_path()) { return fail("update_intent_invalid"); }
     let mut receipt = serde_json::to_vec(&Value::Object(intent.clone()))?;
     receipt.push(b'\n');
     write_file_atomic(&updates.join(format!("install-{nonce}.json")), &receipt)?;
-    if fs::symlink_metadata(&stage).is_ok() {
-        fs::DirBuilder::new().recursive(true).mode(0o700).create(trash)?;
-        fs::rename(&stage, trash.join(name.trim_start_matches('.')))?;
+    let mut how = "no folder";
+    if fs::symlink_metadata(&stage).is_ok_and(|m| m.is_dir()) {
+        let moved = fs::DirBuilder::new().recursive(true).mode(0o700).create(trash).and_then(|()| fs::rename(&stage, trash.join(name.trim_start_matches('.'))));
+        how = if moved.is_ok() { "trashed" } else { fs::remove_dir_all(&stage)?; "deleted" };
     }
-    fs::remove_file(&intent_path)?;
+    fs::remove_file(intent_path)?;
+    Ok(how)
+}
+
+/// The control's clean-up, on the start after the update and only for its own completed update.
+pub fn finalize(user_data: &Path, bundle: &Path, trash: &Path) -> Result<Option<String>, Fail> {
+    let intent_path = user_data.join("updates/install-intent.json");
+    let Some(intent) = load(&intent_path)? else { return Ok(None) };
+    let phase = s(&intent, "phase").unwrap_or("").to_string();
+    if phase != "complete" { return Ok(Some(phase)); }
+    if s(&intent, "target").map(Path::new) != Some(bundle) || s(&intent, "version") != Some(own_version(bundle)?.as_str())
+        || !is_recorded(&intent, "candidateIdentity", bundle) { return fail("update_installation_changed"); }
+    clear(&intent_path, &intent, trash)?;
     Ok(Some("finalized".into()))
 }
 
@@ -420,7 +472,7 @@ mod tests {
                 "helperPID": me, "helperStart": process_start(me), "kept": { "by": "the other side" } });
             write_file_atomic(&self.intent(), format!("{value}\n").as_bytes()).unwrap();
         }
-        fn begin(&self, nonce: &str) -> Result<Option<Startup>, Fail> { begin_startup(&self.data(), &self.bundle(), nonce, &mut |_| ()) }
+        fn begin(&self, nonce: &str) -> Result<Option<Startup>, Fail> { begin_startup(&self.data(), &self.bundle(), nonce, false, &mut |_| ()) }
     }
     impl Drop for Scratch { fn drop(&mut self) { let _ = fs::remove_dir_all(&self.0); } }
     const NONCE: &str = "0b2d9a52-3a55-4a5c-9e0a-0f6f1c1f2a3b";
@@ -452,6 +504,26 @@ mod tests {
         startup.record_stopped().unwrap();
         let end = read_intent(&s.intent()).unwrap();
         assert_eq!((&end["phase"], &end["candidateStopped"], &end["errorCode"]), (&json!("rollback-requested"), &json!(true), &json!("update_candidate_startup_failed")));
+    }
+
+    #[test]
+    fn an_app_that_died_is_answered_for_in_one_write() {
+        let s = Scratch::new();
+        s.write("launching");
+        s.begin(NONCE).unwrap().unwrap().roll_back().unwrap();
+        let end = read_intent(&s.intent()).unwrap();
+        assert_eq!((&end["phase"], &end["candidateStopped"], &end["candidatePID"]), (&json!("rollback-requested"), &json!(true), &json!(std::process::id())));
+        s.write("accepted");
+        assert_eq!(code(roll_back(&s.intent(), NONCE)), "update_intent_changed", "an accepted update stays");
+    }
+
+    #[test]
+    fn a_dead_helper_is_resumed_only_when_asked() {
+        let s = Scratch::new();
+        s.write("launching");
+        mutate_intent(&s.intent(), NONCE, &["launching"], json!({ "helperStart": "long ago" })).unwrap();
+        assert_eq!(code(s.begin(NONCE)), "update_helper_not_running");
+        assert!(begin_startup(&s.data(), &s.bundle(), NONCE, true, &mut |_| ()).unwrap().is_some());
     }
 
     #[test]

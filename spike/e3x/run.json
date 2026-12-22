@@ -4,5 +4,31 @@
     "size": 297000300,
     "sha256": "8ec8c776f318d0d5f3bf97bb9e879410b7f8b1a955ff32bf6ff9f678fba52ed6"
   },
-  "runs": ["accept", "accept-own-home", "refuse", "crash", "crash-late", "silent", "no-window"]
+  "groups": {
+    "update": [
+      "accept",
+      "accept-own-home",
+      "crash",
+      "crash-late",
+      "crash-after-frame",
+      "silent",
+      "no-window",
+      "sleep"
+    ],
+    "killed": [
+      "guard-killed-unrecorded",
+      "guard-killed-recorded",
+      "guard-killed-frame",
+      "guard-killed-accepted",
+      "launcher-killed",
+      "launcher-killed-early",
+      "both-killed"
+    ],
+    "control": [
+      "control-accept",
+      "control-crash",
+      "control-crash-late",
+      "control-no-window"
+    ]
+  }
 }
