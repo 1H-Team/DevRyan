@@ -27,7 +27,8 @@ export function primaryStepOverride(rpc: ExecutionRpc,
   assertHelperTitle?: (event:typeof SessionEvent.Renamed.Type)=>Effect.Effect<void>,
   prepareQueued?: (events:readonly {readonly type:string;readonly data:unknown}[])=>Effect.Effect<readonly QueuedInputWitness[]>,
   assertQueued?: (event:typeof SessionEvent.InboxEnqueued.Type|typeof SessionEvent.InboxDelivered.Type)=>Effect.Effect<void>,
-  interruptStoppedHandoff?: (sessionID:string)=>Effect.Effect<void>): LayerNode.Replacement {
+  interruptStoppedHandoff?: (sessionID:string)=>Effect.Effect<void>,
+  consumedNotices?: (sessionID:string,assistantMessageID:string)=>Effect.Effect<readonly string[]>): LayerNode.Replacement {
   return Bus.node.replace(Bus.node.mapLayer(layer => Layer.effect(Bus.Service, Effect.gen(function* () {
     const inner = yield* Bus.Service;
     if(assertQueued){yield* inner.project(SessionEvent.InboxEnqueued,assertQueued);yield* inner.project(SessionEvent.InboxDelivered,assertQueued);}
@@ -74,7 +75,8 @@ export function primaryStepOverride(rpc: ExecutionRpc,
       const permit = yield* OperationPermitRef;
       if (!permit) return yield* refuseHost(new HostRefusal('native_primary_permit_required', 403, 'primary.step', step.data.sessionID));
       const attempt=yield* currentNativeAttemptIdentity;
-      return yield* Effect.tryPromise({ try: signal => rpc('native.primary-step', { permit, event: step, attempt,
+      const consumed=consumedNotices?yield* consumedNotices(step.data.sessionID,step.data.assistantMessageID):[];
+      return yield* Effect.tryPromise({ try: signal => rpc('native.primary-step', { permit, event: step, attempt,...(consumed.length?{consumed}:{}),
         ...(continuation?{continuation}:{}),...(rowEnded?{rowEnded}:{}) }, { signal }),
         catch: error => error }).pipe(Effect.catch(error => Effect.gen(function* () {
           // Stop can reach the native fiber while the handoff is awaiting its

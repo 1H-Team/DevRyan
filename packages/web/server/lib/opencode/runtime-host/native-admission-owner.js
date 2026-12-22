@@ -1166,9 +1166,7 @@ export function createNativeAdmissionOwner(options) {
     const { session, state } = await stateFor(input.sessionID);
     if (state.held || state.reverting) throw fail('native_session_held');
     const pending = await runtime.nativeContinuations({ directory: session.directory, sessionID: session.id });
-    // Known limit: Last-only Step evidence leaves earlier co-consumed notices in
-    // per-step receipt scans until startup raw-sequence reconciliation. Upgrade
-    // with a trusted native consumed-ID batch; REST folds these synthetic IDs.
+    // A step names every notice it answers (consumedShellNotices); one it did not name is settled at the next start.
     for (const operation of pending.filter(operation => operation.startsWith('shell.complete:'))) {
       if (typeof options.getShellJobReceipt !== 'function') throw fail('native_completion_owner_unavailable', 503);
       const jobID = operation.slice('shell.complete:'.length);

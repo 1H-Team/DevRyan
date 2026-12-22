@@ -939,6 +939,14 @@ export function createAdmissionGates(options: AdmissionGateOptions) {
       }
       return witnesses;
     }),
+    /** The background notices a new step answers: a step names only its last message, and a notice may stand before a prompt. */
+    consumedShellNotices:(sessionID:string,assistantMessageID:string):Effect.Effect<readonly string[]>=>Effect.gen(function*(){
+      if(!removalDatabase)return [];
+      const rows=yield* removalDatabase.db.$client.unsafe<{id:string}>(`SELECT id FROM session_message WHERE session_id=?1 AND type='synthetic' AND json_extract(data,'$.metadata.source')='shell'
+        AND seq<(SELECT seq FROM session_message WHERE id=?2 AND session_id=?1)
+        AND seq>coalesce((SELECT max(seq) FROM session_message WHERE session_id=?1 AND type='assistant' AND id<>?2),-1) ORDER BY seq LIMIT 128`,[sessionID,assistantMessageID]).pipe(Effect.orDie);
+      return rows.map(row=>row.id);
+    }),
     assertQueuedPublication:(event:typeof SessionEvent.InboxEnqueued.Type|typeof SessionEvent.InboxDelivered.Type)=>Effect.gen(function*(){
       const witnesses=yield* QueuedInputWitnesses;
       const witness=witnesses.find(row=>row.sessionID===event.data.sessionID&&row.messageID===event.data.inboxID);

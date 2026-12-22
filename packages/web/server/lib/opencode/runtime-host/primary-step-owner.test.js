@@ -101,14 +101,22 @@ it('binds the primary step only after admission and exact native turn verificati
       nativeAttempt:attempt,nativePermitSha256:nativeStepPermitSha256(permit) },
     'native.admission.recheck',
     { action: 'acknowledge', sessionID: 'ses_root', userMessageID: 'msg_user', assistantMessageID: 'msg_assistant' }]);
+  // Notices delivered ahead of the prompt are answered by the same step.
+  await owner({ permit, event, attempt, consumed: ['msg_notice_1', 'msg_notice_2'] });
+  expect(calls.at(-1)).toEqual({ action: 'acknowledge', sessionID: 'ses_root', userMessageID: 'msg_user', assistantMessageID: 'msg_assistant',
+    consumedUserMessageIDs: ['msg_notice_1', 'msg_notice_2', 'msg_user'] });
+  await owner({ permit, event, attempt, consumed: ['msg_notice_1', 'msg_user'] });
+  expect(calls.at(-1).consumedUserMessageIDs).toEqual(['msg_notice_1', 'msg_user']);
   const beforeMalformed=calls.length;
+  for(const consumed of [null,[],'msg_one',['bad'],['msg_one','msg_one'],[1]])
+    await expect(owner({permit,event,attempt,consumed})).rejects.toMatchObject({code:'native_primary_step_invalid'});
   await expect(owner({permit,event,attempt:{spanID:'missing-trace'}})).rejects.toMatchObject({code:'native_primary_step_invalid'});
   for(const continuation of [null,{kind:'empty-response'},{kind:'other',userMessageID:'msg_one'},{kind:'output-limit',userMessageID:'msg_one',extra:true}])
     await expect(owner({permit,event,attempt,continuation})).rejects.toMatchObject({code:'native_primary_step_invalid'});
   expect(calls).toHaveLength(beforeMalformed);
   userID = 'msg_foreign';
   await expect(owner({ permit, event })).rejects.toMatchObject({ code: 'native_primary_step_invalid', status: 403, statusCode: 403 });
-  expect(calls.filter(call => call?.action === 'step')).toHaveLength(1);
+  expect(calls.filter(call => call?.action === 'step')).toHaveLength(3);
   tracked = false;
   expect(await owner({ permit, event })).toEqual({ tracked: false });
   expect(calls.slice(-2)).toEqual(['native.admission.recheck',

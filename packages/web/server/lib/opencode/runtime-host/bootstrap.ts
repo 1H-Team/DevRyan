@@ -168,7 +168,7 @@ export async function createNativeRuntimeHost(options: NativeRuntimeHostOptions)
       managedJobs:gates.controls.managedJobs,
       reconcileShellOwned: gates.controls.reconcileShellOwned,
       reconcilePrimaryOwned: gates.controls.reconcilePrimaryOwned,
-      queuedPrimaryIdleOwned:gates.controls.queuedPrimaryIdleOwned,prepareQueuedPublication:gates.controls.prepareQueuedPublication,assertQueuedPublication:gates.controls.assertQueuedPublication,
+      queuedPrimaryIdleOwned:gates.controls.queuedPrimaryIdleOwned,prepareQueuedPublication:gates.controls.prepareQueuedPublication,assertQueuedPublication:gates.controls.assertQueuedPublication,consumedShellNotices:gates.controls.consumedShellNotices,
       wakeQueuedParents:gates.controls.wakeQueuedParents,
       observeRecoveredPublication:gates.controls.observeRecoveredPublication,
     persistRecoveredCancellation:gates.controls.persistRecoveredCancellation,
