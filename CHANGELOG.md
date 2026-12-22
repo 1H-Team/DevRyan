@@ -10,6 +10,7 @@ All notable changes to this project will be documented in this file.
 - Put a native Rust process in front of the local server; it now owns the network port. With the macOS firewall on, macOS may ask once more whether to allow incoming connections when you use DevRyan from another device.
 - Security: stop returning saved tunnel tokens and other credentials in settings, user policy, provider, plugin and MCP responses. People who were given read-only access could see them.
 - Security: treat requests that carry any common proxy header as remote, and stop reading form-encoded request bodies.
+- Security: on a server started with `devryan serve` that runs on Bun, no longer hand the server's environment variables to the terminals of people with limited access. The desktop app was not affected.
 - Keep Cursor prompts working after a Cursor worker crashes. A crash could also fail the next prompt, leave it waiting, or stop the local server.
 - Say that the local server has stopped, or that a damaged app needs reinstalling, instead of reconnecting forever or showing an internal error.
 - Retry a file-history process that fails to start instead of disabling it until the next launch, and finish recording a change while Git is pruning.
