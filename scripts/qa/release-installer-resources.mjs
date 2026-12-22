@@ -13,7 +13,7 @@ import path from 'node:path';
 import { pathToFileURL } from 'node:url';
 import { withMountedDmg } from './mounted-dmg.mjs';
 import { runUpgradeCommand } from './upgrade-processes.mjs';
-import { requiredNativeArtifacts, verifyNativeProvenance } from './release-final-dmg-smoke.mjs';
+import { requiredNativeArtifacts, verifyNativeProvenance } from './native-provenance.mjs';
 
 const RUNTIME = 'revert-runtime/darwin-arm64';
 const UNPACKED_PACKAGES = 'app.asar.unpacked/node_modules/@devryan';

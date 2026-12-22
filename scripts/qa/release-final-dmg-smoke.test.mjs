@@ -8,7 +8,8 @@ import { parseHelperModelSelection } from '../../packages/shared-runtime/lib/hel
 import { listPackagedAgents } from '../../packages/web/server/lib/opencode/packaged-agents.js';
 import packagedAppConfig from '../packaged-app.config.mjs';
 import { GRADED_QUIT_ROLES, SMOKE_CHECKS, TITLE_HELPER_PROMPT, edgePassed, ledgerPassed, nativeArtifactsPassed, restartPassed, boundedDiagnostic, classifyAppProcesses, runFinalDmgSmokeEntry, createSmokeResponder, gradeFinalDmgSmoke, oneDmgContract, parseListeners,
-  quitsClean, requiredNativeArtifacts, safeFields, smokeAgentFiles, smokeChecklist, smokeSettings, smokeSummary, verifyNativeProvenance } from './release-final-dmg-smoke.mjs';
+  quitsClean, safeFields, smokeAgentFiles, smokeChecklist, smokeSettings, smokeSummary } from './release-final-dmg-smoke.mjs';
+import { requiredNativeArtifacts, verifyNativeProvenance } from './native-provenance.mjs';
 import { createRuntimeUiResponder, runtimeUiAgentOverrides, runtimeUiToolPrompt, runtimeUiTuple } from './native-backend-ui-diagnostic.mjs';
 
 const complete = Object.freeze({ prerequisites: true, oneDmg: true, sizeCeilings: true, nativeArtifacts: true, signatures: true, ready: true, composer: true,

@@ -14,6 +14,7 @@ import { qaPackagedAppProfileEnvironment } from './launch-environment.mjs';
 import { createQaUiDriver } from './ui-driver.mjs';
 import { boundedDiagnostic } from './release-qualification-failure.mjs';
 import { runUnderOpenCodeNode } from './opencode-node.mjs';
+import { requiredNativeArtifacts, verifyNativeProvenance } from './native-provenance.mjs';
 
 const execute = promisify(execFile);
 
@@ -77,37 +78,6 @@ export function smokeAgentFiles(overrides) {
   const pinned = Object.fromEntries(Object.entries(overrides).map(([name, value]) => [name, { model: value.model, variant: value.variant }]));
   return { 'devryan-agents.json': JSON.stringify({ preset: 'qa', presets: { qa: pinned }, agents: pinned }),
     '.devryan/config.json': JSON.stringify({ agentOverrides: overrides }) };
-}
-
-/**
- * The native artifacts this tree's packaged-app config requires with their
- * provenance (`<binary>.json`, or `<module>.json` for a `.wasm`), as
- * `{ id, path, provenance, executable }` with Resources-relative paths.
- */
-export function requiredNativeArtifacts(config) {
-  // A tree without required files (main before the Rust ledger) has none.
-  const rules = config.required ?? [], required = new Map(rules.map(rule => [rule.path, rule.id]));
-  return rules.filter(rule => !rule.path.endsWith('.json') && required.has(rule.path.replace(/\.wasm$/, '') + '.json'))
-    .map(rule => ({ id: rule.id, path: rule.path, provenance: rule.path.replace(/\.wasm$/, '') + '.json', executable: !rule.path.endsWith('.wasm') }));
-}
-
-/** Each artifact's bytes against its provenance: name, size and SHA-256. */
-export async function verifyNativeProvenance(resourcesRoot, artifacts) {
-  const rows = [];
-  for (const artifact of artifacts) {
-    const row = { id: artifact.id, name: path.posix.basename(artifact.path), ok: false };
-    try {
-      const bytes = await fs.readFile(path.join(resourcesRoot, ...artifact.path.split('/')));
-      const provenance = JSON.parse(await fs.readFile(path.join(resourcesRoot, ...artifact.provenance.split('/')), 'utf8'));
-      row.bytes = bytes.length; row.sha256 = createHash('sha256').update(bytes).digest('hex');
-      const named = provenance?.binary ?? provenance?.module;
-      row.problem = named !== row.name ? 'provenance_names_another_file' : provenance.bytes !== row.bytes ? 'provenance_size_mismatch'
-        : provenance.sha256 !== row.sha256 ? 'provenance_sha256_mismatch' : undefined;
-      row.ok = row.problem === undefined;
-    } catch (error) { row.problem = error?.code === 'ENOENT' ? 'missing' : 'unreadable'; }
-    rows.push(row);
-  }
-  return rows;
 }
 
 // The app's main process is the bundle executable DevRyan; the bundled OpenCode controller and its writer are
