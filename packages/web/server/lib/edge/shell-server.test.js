@@ -262,6 +262,11 @@ describe('a server whose app does not host it', () => {
     await expect(opening).rejects.toMatchObject({ code: 'shell_peer_gone' });
     await expect(options.getBrowserCdpBridgeStatus()).rejects.toMatchObject({ code: 'shell_peer_gone' });
     expect(() => options.onDesktopNotification({})).not.toThrow();
+    // Where a server without an app has an answer of its own, so has one whose app is out of reach.
+    expect(await options.getManagedBrowserEnvironment()).toBeUndefined();
+    expect(await options.getAppMetrics()).toBeNull();
+    // A checkpoint that did not reach the app was not made.
+    await expect(options.onRuntimeBundleCheckpoint()).rejects.toMatchObject({ code: 'shell_peer_gone' });
   });
 
   it('refuses an edge that does not prove the key, and a missing one', async () => {

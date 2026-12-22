@@ -8,10 +8,14 @@ import { keepShellLink } from './shell-link.js';
 /** How often the diagnostics are pushed to the app (shell.rs PUSH_INTERVAL). */
 const DIAGNOSTICS_INTERVAL_MS = 1_000;
 
-/** The value of `call`, or undefined when the app has no handler for it: what a server without an app gets. */
-const optional = async (call) => {
+const NO_HANDLER = Object.freeze(['shell_no_handler']);
+/** The app has no handler, or cannot be reached: the link or its channel has ended. */
+const NO_APP = Object.freeze([...NO_HANDLER, 'shell_peer_gone', 'shell_closed', 'shell_protocol']);
+
+/** The value of `call`, or undefined when it failed with one of `codes`: what a server without an app gets. */
+const optional = async (call, codes) => {
   try { return await call; } catch (error) {
-    if (error?.code === 'shell_no_handler') return undefined;
+    if (codes.includes(error?.code)) return undefined;
     throw error;
   }
 };
@@ -28,7 +32,7 @@ export function createShellCallbacks(getLink, { browserCdpDiscoveryToken }) {
       closed?.(params.detail ?? undefined);
     },
     options: {
-      onRuntimeBundleCheckpoint: async () => { await optional(call('checkpoint')); },
+      onRuntimeBundleCheckpoint: async () => { await optional(call('checkpoint'), NO_HANDLER); },
       onRestartHost: () => call('restartHost'),
       onDesktopNotification: (payload) => { getLink().notify('desktop.notification', payload); },
       onOpenCodeStartupStatus: (text) => { getLink().notify('openCode.startupStatus', text); },
@@ -50,8 +54,8 @@ export function createShellCallbacks(getLink, { browserCdpDiscoveryToken }) {
         onClosed.delete(request?.leaseId);
         return released;
       },
-      getManagedBrowserEnvironment: async () => (await optional(call('browser.managedEnvironment'))) ?? undefined,
-      getAppMetrics: async () => (await optional(call('app.metrics'))) ?? null,
+      getManagedBrowserEnvironment: async () => (await optional(call('browser.managedEnvironment'), NO_APP)) ?? undefined,
+      getAppMetrics: async () => (await optional(call('app.metrics'), NO_APP)) ?? null,
       // The app asks for it once its window is up (`openCode.resumeDeferredStartup`), as Electron does.
       deferOpenCodeStartup: true,
     },

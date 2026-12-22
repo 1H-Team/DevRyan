@@ -14,8 +14,11 @@ import { resolveDevRyanDataRoot } from '@devryan/shared-runtime/node/data-root.j
 import { isProcessRunning, readProcessStartTime as readStartTime } from '../opencode/managed-process-registry.js';
 
 export const PREVIOUS_SERVER_FILE = 'edge-server.v1.json';
-/** The edge's longest stop: 10 s for its connections, 20 s for the server (main.rs), and a margin. */
-const LIMIT_MS = 40_000;
+/**
+ * The edge's longest stop (main.rs), and a margin: 10 s for its connections, then three times the
+ * 20 s grace, for a server that granted a stop and does not exit, for its SIGTERM and for its group.
+ */
+const LIMIT_MS = 75_000;
 const POLL_MS = 50;
 
 // `ps` prints local time: read in one zone, so a server started in another finds the same time.
