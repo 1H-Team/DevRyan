@@ -24,7 +24,8 @@ const WINDOWS_NAMES = new Set([
 const GIT_NAMES = new Set([
   'TZ', 'DEVELOPER_DIR',
   'HTTP_PROXY', 'HTTPS_PROXY', 'ALL_PROXY', 'NO_PROXY', 'http_proxy', 'https_proxy', 'all_proxy', 'no_proxy',
-  'SSL_CERT_FILE', 'SSL_CERT_DIR', 'CURL_CA_BUNDLE', 'GIT_SSL_CAINFO', 'GIT_SSL_CAPATH',
+  // Paths, no secrets. npm, pip and the like in hooks and managed commands need them behind a company's certificate authority.
+  'SSL_CERT_FILE', 'SSL_CERT_DIR', 'CURL_CA_BUNDLE', 'NODE_EXTRA_CA_CERTS', 'REQUESTS_CA_BUNDLE', 'PIP_CERT', 'GIT_SSL_CAINFO', 'GIT_SSL_CAPATH',
   'GIT_CONFIG_GLOBAL', 'GIT_CONFIG_SYSTEM', 'GIT_CONFIG_NOSYSTEM', 'GIT_CONFIG_PARAMETERS', 'GIT_ALLOW_PROTOCOL',
   'GIT_EXEC_PATH', 'GIT_TERMINAL_PROMPT',
 ]);
@@ -49,7 +50,7 @@ const safeDirectoryPairs = (env) => {
 
 // What a Cursor worker reads beyond managed Git's list.
 const CURSOR_WORKER_NAMES = new Set([
-  'NODE_EXTRA_CA_CERTS', 'NODE_USE_ENV_PROXY', 'NODE_USE_SYSTEM_CA',
+  'NODE_USE_ENV_PROXY', 'NODE_USE_SYSTEM_CA',
   'CURSOR_SDK_RIPGREP_PATH', 'CURSOR_RIPGREP_PATH', 'DEVRYAN_CURSOR_SETTING_SOURCES',
 ]);
 

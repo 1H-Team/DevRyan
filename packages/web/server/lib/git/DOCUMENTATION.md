@@ -259,7 +259,8 @@ mutation lock as Git operations so API-driven edits cannot race a merge.
 For the owner, `buildGitEnv(directory, options)` copies the server's
 `process.env`. For a managed request principal, and for any call that attaches a
 token, it starts from `managedGitProcessEnv` (`../managed-process-env.js`): the
-list managed terminals use, plus `XDG_*`, proxy and certificate variables, `TZ`,
+list managed terminals use, plus `XDG_*`, proxy variables, the certificate paths
+of Git, curl, Node.js and pip, `TZ`,
 `DEVELOPER_DIR`, and the `GIT_*` settings for configuration files, inherited
 `-c` settings, allowed transports and the exec path. Any other variable of the
 server, `SSH_AUTH_SOCK`, `GNUPGHOME`, editors and `GIT_CONFIG_COUNT` pairs other

@@ -17,6 +17,7 @@ beforeEach(async () => {
   root = await fs.promises.realpath(await fs.promises.mkdtemp(path.join(os.tmpdir(), 'devryan-managed-exec-')));
   for (const name of SERVER_ONLY) vi.stubEnv(name, 'made-up');
   vi.stubEnv('SHELL', '/bin/sh');
+  vi.stubEnv('NODE_EXTRA_CA_CERTS', '/made-up/ca.pem');
   for (const name of ['https_proxy', 'http_proxy']) vi.stubEnv(name, 'http://127.0.0.1:9');
 });
 
@@ -53,7 +54,7 @@ describe.skipIf(process.platform === 'win32')('the environment of /api/fs/exec',
   ])('gives the command of %s the server settings it may see', async (_, principal, background, visible) => {
     const app = createApp(principal);
     // Prints names, never values.
-    const command = [...SERVER_ONLY, 'PATH', 'HOME', 'https_proxy']
+    const command = [...SERVER_ONLY, 'PATH', 'HOME', 'https_proxy', 'NODE_EXTRA_CA_CERTS']
       .map((name) => `[ -n "\${${name}+set}" ] && echo ${name}`).concat('case "$PATH" in *:/made-up/augmented) echo augmented;; esac').join('; ');
 
     const started = await request(app).post('/api/fs/exec').send({ cwd: root, commands: [command], background });
@@ -65,6 +66,6 @@ describe.skipIf(process.platform === 'win32')('the environment of /api/fs/exec',
       });
     }
 
-    expect(body.results[0].stdout.split('\n')).toEqual([...visible, 'PATH', 'HOME', 'https_proxy', 'augmented']);
+    expect(body.results[0].stdout.split('\n')).toEqual([...visible, 'PATH', 'HOME', 'https_proxy', 'NODE_EXTRA_CA_CERTS', 'augmented']);
   });
 });
