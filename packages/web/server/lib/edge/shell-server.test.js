@@ -9,7 +9,7 @@ import { randomBytes } from 'node:crypto';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { runCliEntryIfMain } from '../opencode/cli-entry-runtime.js';
 import { createEdgeDirectory, removeEdgeDirectory } from './held.js';
-import { SHELL_ROWS, shellProof } from './shell-channel.js';
+import { MAX_LINE, SHELL_ROWS, shellProof } from './shell-channel.js';
 import { connectShellLink } from './shell-link.js';
 import { startUnderShell } from './shell-server.js';
 
@@ -206,6 +206,17 @@ describe('a server whose app does not host it', () => {
     expect(await app.recv()).toEqual({ id: 2, result: null });
     expect(await app.recv()).toEqual({ id: 3, result: null });
     await vi.waitFor(() => expect(exit).toHaveBeenCalledWith(0));
+  });
+
+  it('a message too large for the channel costs that message, not the link', async () => {
+    const huge = 'x'.repeat(MAX_LINE);
+    const { options, app } = await startFake({}, { getQuitRiskStatus: async () => huge });
+    expect(await call(app, 1, 'quitRisk.status')).toMatchObject({ id: 1, error: { code: 'shell_message_too_large' } });
+    await expect(options.touchBrowserLease({ leaseId: huge })).rejects.toMatchObject({ code: 'shell_message_too_large' });
+    await expect(options.openBrowserLeaseObservationStream({ leaseId: huge })).rejects.toMatchObject({ code: 'shell_message_too_large' });
+    options.onDesktopNotification({ title: huge });
+    options.onDesktopNotification({ title: 'next' });
+    expect(await app.recv()).toEqual({ method: 'desktop.notification', params: { title: 'next' } });
   });
 
   it('a call during the start waits for it, and hears it fail', async () => {

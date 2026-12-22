@@ -9,6 +9,11 @@ describe('notification message helpers', () => {
     expect(truncateNotificationText('abcdef', 3)).toBe('abc...');
   });
 
+  it('does not cut an emoji in half', () => {
+    expect(truncateNotificationText(`${'a'.repeat(249)}\u{1F600} and more`)).toBe(`${'a'.repeat(249)}...`);
+    expect(truncateNotificationText(`${'a'.repeat(248)}\u{1F600} and more`)).toBe(`${'a'.repeat(248)}\u{1F600}...`);
+  });
+
   it('summarizes whenever a summarize function is supplied, regardless of stored settings', async () => {
     let summarizeCalls = 0;
     const result = await prepareNotificationLastMessage({

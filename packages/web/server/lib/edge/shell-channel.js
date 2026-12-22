@@ -88,10 +88,30 @@ export const lineReader = (socket, { onLine, onError }) => {
   return { setLimit: (bytes) => { limit = bytes; } };
 };
 
+/** Room for what the edge adds when it passes a message on: its own id, another way to write a number. */
+const LINE_MARGIN = 64 * 1024;
+
+/**
+ * Writes one message; false when the socket is closed. The other end is Rust:
+ * a lone half of a surrogate pair, which JSON.stringify writes as `\ud83d`, is
+ * no text there and would end the channel, so it goes as U+FFFD. A message the
+ * other end would refuse to read throws `shell_message_too_large` unwritten.
+ */
 export const writeLine = (socket, value) => {
   if (socket.destroyed || !socket.writable) return false;
-  socket.write(`${JSON.stringify(value)}\n`);
+  // Escapes are taken whole, so the text `\ud83d` itself is left alone.
+  const line = JSON.stringify(value).replace(/\\(?:u(d[89a-f][0-9a-f]{2})|.)/g, (escape, half) => (half ? '\uFFFD' : escape));
+  if (Buffer.byteLength(line) > MAX_LINE - LINE_MARGIN) throw fail('shell_message_too_large', 'a message is too large for the shell channel');
+  socket.write(`${line}\n`);
   return true;
+};
+
+/** `writeLine` for a message nobody waits for: one that cannot be sent is logged and dropped. */
+export const sendLine = (socket, value, log) => {
+  try { return writeLine(socket, value); } catch (error) {
+    log.warn?.(`[shell] ${value.method ?? value.push} was not sent (${error?.code ?? 'failed'})`);
+    return false;
+  }
 };
 
 /**
@@ -141,6 +161,7 @@ export async function listenShellChannel({ dir, key, handlers = {}, notification
   };
 
   const send = (value) => (peer ? writeLine(peer.socket, value) : false);
+  const tell = (value) => (peer ? sendLine(peer.socket, value, log) : false);
 
   const answerCall = async (socket, message) => {
     const { id, method } = message;
@@ -249,7 +270,7 @@ export async function listenShellChannel({ dir, key, handlers = {}, notification
         reader.setLimit(MAX_LINE);
         peer = { socket };
         ended = null;
-        for (const [name, value] of outgoingPushes) writeLine(socket, { push: name, value });
+        for (const [name, value] of outgoingPushes) sendLine(socket, { push: name, value }, log);
         for (const wake of peerWaiters) wake();
         peerWaiters.clear();
       },
@@ -295,19 +316,23 @@ export async function listenShellChannel({ dir, key, handlers = {}, notification
           }, deadlineMs);
         }
         pending.set(id, call);
-        send({ id, method, params, ...(call.timer ? { deadlineMs: Math.trunc(deadlineMs) } : {}) });
+        try { send({ id, method, params, ...(call.timer ? { deadlineMs: Math.trunc(deadlineMs) } : {}) }); } catch (error) {
+          pending.delete(id);
+          clearTimeout(call.timer);
+          reject(error);
+        }
       });
     },
     /** Sends the notification row `method` to the edge. */
     notify: (method, params = null) => {
       if (!isRow(method, 'notify', 'shell')) throw fail('shell_unknown_method', `${method} is not a shell-to-edge notification row`);
-      return send({ method, params });
+      return tell({ method, params });
     },
     /** Pushes this end's value for the push row `name`; a peer that connects later gets the last one. */
     push: (name, value) => {
       if (!isRow(name, 'push', 'shell')) throw fail('shell_unknown_method', `${name} is not a shell-to-edge push row`);
       outgoingPushes.set(name, value);
-      return send({ push: name, value });
+      return tell({ push: name, value });
     },
     /** The last value the edge pushed for the push row `name` (`diagnostics`), or undefined. */
     lastPushed: (name) => received.get(name),

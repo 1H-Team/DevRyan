@@ -9,7 +9,7 @@
 import { randomBytes } from 'node:crypto';
 import net from 'node:net';
 import path from 'node:path';
-import { MAX_LINE, SHELL_HANDSHAKE_TIMEOUT_MS, isRow, lineReader, sameText, shellProof, writeLine } from './shell-channel.js';
+import { MAX_LINE, SHELL_HANDSHAKE_TIMEOUT_MS, isRow, lineReader, sameText, sendLine, shellProof, writeLine } from './shell-channel.js';
 
 export const SHELL_LINK_SOCKET = 'k.sock';
 /** Items the app may send of a stream before this end has taken one (shell.rs STREAM_WINDOW). */
@@ -50,12 +50,13 @@ export async function connectShellLink({ dir, key, handlers = {}, notifications 
     if (!isRow(method, 'call', 'shell')) { refuse(fail('shell_unknown_method', `${method} is not a shell-to-edge call row`)); return; }
     if (!Object.hasOwn(handlers, method)) { refuse(fail('shell_no_handler', `the server has no handler for ${method}`)); return; }
     incoming.add(id);
+    let reply;
     try {
       const value = await handlers[method](params ?? null);
-      if (incoming.delete(id)) writeLine(socket, { id, result: value ?? null });
-    } catch (error) {
-      if (incoming.delete(id)) refuse(error);
-    }
+      reply = () => writeLine(socket, { id, result: value ?? null });
+    } catch (error) { reply = () => refuse(error); }
+    if (!incoming.delete(id)) return;
+    try { reply(); } catch (error) { refuse(error); }
   };
 
   const dispatch = (message) => {
@@ -125,7 +126,10 @@ export async function connectShellLink({ dir, key, handlers = {}, notifications 
           },
           end: reject,
         });
-        writeLine(socket, { id, method, params });
+        try { writeLine(socket, { id, method, params }); } catch (error) {
+          pending.delete(id);
+          reject(error);
+        }
       });
     },
     /**
@@ -167,7 +171,7 @@ export async function connectShellLink({ dir, key, handlers = {}, notifications 
         end: finish,
       });
       signal?.addEventListener('abort', aborted, { once: true });
-      writeLine(socket, { id, method, params, stream: true, window: STREAM_WINDOW });
+      try { writeLine(socket, { id, method, params, stream: true, window: STREAM_WINDOW }); } catch (error) { finish(error); }
       const { contentType = null } = (await opening) ?? {};
       return {
         contentType,
@@ -187,8 +191,8 @@ export async function connectShellLink({ dir, key, handlers = {}, notifications 
         })(),
       };
     },
-    notify: (method, params = null) => { assertRow(method, 'notify'); return ended ? false : writeLine(socket, { method, params }); },
-    push: (name, value) => { assertRow(name, 'push'); return ended ? false : writeLine(socket, { push: name, value }); },
+    notify: (method, params = null) => { assertRow(method, 'notify'); return ended ? false : sendLine(socket, { method, params }, log); },
+    push: (name, value) => { assertRow(name, 'push'); return ended ? false : sendLine(socket, { push: name, value }, log); },
     /** The app's last value for the push row `name` (`window.focused`), or undefined. */
     lastPushed: (name) => received.get(name),
     /** Ends the link once everything written has been handed to the edge. */
