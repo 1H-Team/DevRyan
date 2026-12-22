@@ -18,7 +18,8 @@
 // build by code unit. A restore one version prepared and the other must finish
 // (names such as `a.txt` and `B.txt` together) is refused as stale and
 // cancelled, the files left as they were; Undo then works again. The rows it
-// touches must fail, so that a change of that behaviour shows here.
+// touches must be covered by the rule `path-order` (release-rules.mjs): the
+// release itself, with only its comparers changed, does the same byte for byte.
 import assert from 'node:assert/strict';
 import fs from 'node:fs/promises';
 import path from 'node:path';
@@ -30,14 +31,16 @@ import { createSessionRevertCoordinator } from '../../packages/harness-runtime/l
 import { EXTENDED_VARIABLE, LEDGER_HOOKS_VARIABLE, LEDGER_VARIABLE, buildLedgerBinaries } from '../build-ledger-native.mjs';
 import { decodeValue } from '../ledger-dual-run/dual-run-codec.mjs';
 import { createWorkspace, dualRun, freshStage } from '../ledger-dual-run/dual-run.mjs';
-import { SEGMENT_SCENARIOS, adoptScenario, crashedLedger, cutPoints, segmentReplay } from '../ledger-dual-run/dual-run-segments.mjs';
+import { productHostArm, runChangesMode } from '../ledger-dual-run/changes-harness.mjs';
+import { SEGMENT_SCENARIOS, adoptScenario, crashedLedger, cutPoints, ledgerRules, segmentReplay } from '../ledger-dual-run/dual-run-segments.mjs';
 import { provisionLedger } from './host-fixture.mjs';
-import { LEDGER_REFERENCE_VARIABLE, REFERENCE_SELECT_VARIABLE, referenceModule } from './ledger-reference.mjs';
+import { CHANGES_REFERENCE_VARIABLE, LEDGER_REFERENCE_VARIABLE, REFERENCE_SELECT_VARIABLE, referenceModule } from './ledger-reference.mjs';
 
 // This process and its children judge against the release: a checkout of its
 // own, not the reference the verify's other files share (read at first use).
 process.env[REFERENCE_SELECT_VARIABLE] = 'release';
 delete process.env[LEDGER_REFERENCE_VARIABLE];
+delete process.env[CHANGES_REFERENCE_VARIABLE];
 
 const extended = process.env[EXTENDED_VARIABLE] === '1';
 /** Where the release may die: `gate` points run in the verify, the rest in the extended run. */
@@ -82,18 +85,16 @@ const cutAfter = (label) => {
   return cuts().find((cut) => cut > answered);
 };
 const failures = [];
-/** A row the replay could not finish (an agent's edit into a view that was refused) is a failure like a difference. */
-const replayed = (input) => segmentReplay({ workspace, ...input }).catch((error) => ({ outcome: 'failed', compared: 0, differences: [{ category: 'harness', where: 'the replay ended early', detail: String(error?.message ?? error) }] }));
 const judge = (label, row, pinned) => {
   const text = `${label}: ${row.outcome}, ${row.compared} calls compared, ${row.differences.length} differences\n${row.differences.slice(0, 12).map((difference) => `  ${difference.category} | ${difference.where} | ${JSON.stringify(difference.detail)}`).join('\n')}`;
   process.stdout.write(`# ${text.trimEnd().replaceAll('\n', '\n# ')}\n`);
-  if (pinned) { if (row.outcome === 'passed') failures.push(`${label}: passed, though a file restore's proof crossed versions: remove the pin`); }
+  if (pinned) { if (row.outcome !== 'intended' || row.rules.join() !== 'path-order') failures.push(`expected to differ by the rule path-order alone, a restore's proof having crossed versions\n${text}`); }
   else if (row.outcome !== 'passed') failures.push(text);
 };
 const settled = () => { const found = failures.splice(0); assert.equal(found.length, 0, found.join('\n')); };
 const replayAt = async (cut, back) => {
   const label = `segment-release@${cut}${back ? ' back' : ''}`;
-  judge(label, await replayed({ recording: base.recording, fixture: base.fixture, cut, label: label.replace(' ', '-'),
+  judge(label, await segmentReplay({ workspace, recording: base.recording, fixture: base.fixture, cut, label: label.replace(' ', '-'),
     ...(back ? { implementation: release, before: native() } : { implementation: native() }) }), proofCrosses(cut));
 };
 const replayCrash = async (spec, back) => {
@@ -101,7 +102,7 @@ const replayCrash = async (spec, back) => {
   const made = await crashedLedger({ workspace, base, spec, index: crashes += 1, by: back ? native().endpoint : null, probeOf: adoptScenario });
   assert.ok(made.reached, `${what}: not reached`);
   // The recording is the release adopting the crashed ledger; going back, the native ledger that wrote it is the one to agree with.
-  judge(what, await replayed({ recording: made.recorded.recording, fixture: made.recorded.fixture, cut: 1, implementation: native(), label: `release-crash-${crashes}` }), spec.pinned);
+  judge(what, await segmentReplay({ workspace, recording: made.recorded.recording, fixture: made.recorded.fixture, cut: 1, implementation: native(), label: `release-crash-${crashes}` }), spec.pinned);
 };
 
 describe('written by the previous release, read by this build', () => {
@@ -153,6 +154,15 @@ describe('written by the previous release, read by this build', () => {
     for (const cut of extended ? cuts() : [cutAfter('open:claim')]) await replayAt(cut, true);
     if (extended) for (const spec of CRASHES) await replayCrash(spec, true);
     settled();
+  });
+  test('the change store, both ways: a turn over names each version orders differently is shown, undone and redone', async () => {
+    // S16 of the change-runtime mode, handed over once the turn has been shown (cut 8); extended, every cut.
+    const report = await runChangesMode({ workspace, scenarios: ['S16'], suites: ['segments', 'segments-back'], cuts: extended ? undefined : [8],
+      implementation: await productHostArm(workspace, hooks), log: (line) => process.stdout.write(`# ${line}\n`) });
+    assert.deepEqual(report.rows.filter((row) => row.outcome !== 'passed').map((row) => row.name), []);
+    assert.ok(report.rows.length >= 2);
+    const { problems } = ledgerRules.finish(extended ? ['path-order'] : []);
+    assert.deepEqual(problems, []);
     status = 'passed';
   });
 });

@@ -31,6 +31,7 @@
 // inconclusive.
 import { existsSync } from 'node:fs';
 import path from 'node:path';
+import { decodeValue } from './dual-run-codec.mjs';
 import { readGitCensus } from './dual-run-git-shim.mjs';
 import { freshStage, parkStage } from './dual-run.mjs';
 import { recordedCalls, replayChanges } from './changes-replay.mjs';
@@ -48,7 +49,9 @@ export const SUMMARY_METHODS = Object.freeze(['summarize', 'previewRestore', 're
 export const PORTED_METHODS = Object.freeze([...READ_PATH_METHODS, ...CAPTURE_METHODS, ...RECEIPT_METHODS, ...SUMMARY_METHODS]);
 const PORTED = new Set(PORTED_METHODS);
 /** The scenarios the segment suite runs by default: the read path's (file 36 §3, X2d-3a), capture's (X2d-3b), receipts' and executions' (X2d-3c), and summaries', restore's and deletion's (X2d-3d). */
-export const SEGMENT_SCENARIOS = Object.freeze(['S1', 'S2', 'S3', 'S4', 'S5', 'S6', 'S7', 'S8', 'S9', 'S10', 'S11', 'S12', 'S13', 'S14']);
+export const SEGMENT_SCENARIOS = Object.freeze(['S1', 'S2', 'S3', 'S4', 'S5', 'S6', 'S7', 'S8', 'S9', 'S10', 'S11', 'S12', 'S13', 'S14', 'S16']);
+/** The scenarios the way back runs by default: receipts, a turn undone and redone (plain and mixed names), and deletion. */
+export const BACK_SCENARIOS = Object.freeze(['S2', 'S7', 'S9', 'S16']);
 /** Runs of a concurrent scenario's segment row made to meet the reference's ref order (the scenarios suite's CONCURRENT_ATTEMPTS). */
 export const SEGMENT_CONCURRENT_ATTEMPTS = 10;
 /** The refusal of a method the candidate does not port. */
@@ -83,11 +86,12 @@ export function segmentCuts(recording) {
 
 /**
  * One segment run on a fresh twin: arm A replays the prefix, a restart, then
+ * (or `writer`, another arm)
  * `arm` replays the rest (`crash`: `{ seq, armFile, env }`, armed in the rest).
  * Returns `{ calls, dir, logs, pids, methods }` (the rest's calls only).
  */
-async function segmentRun(context, scenario, recording, cut, { label, arm, crash }) {
-  const { workspace, libDir, fixtureOf, logFiles, serviceEnvironment, sleeper } = context;
+async function segmentRun(context, scenario, recording, cut, { label, arm, crash, writer = { libDir: context.libDir } }) {
+  const { workspace, fixtureOf, logFiles, serviceEnvironment, sleeper } = context;
   const { prefix, rest } = deriveSegment(recording, cut);
   const stage = await freshStage(workspace);
   await (await fixtureOf(scenario)).place(stage);
@@ -95,7 +99,7 @@ async function segmentRun(context, scenario, recording, cut, { label, arm, crash
   const env = serviceEnvironment(workspace, stage, { logs, crash: crash?.env, sleeper: sleeper() });
   const pids = [];
   if (prefix.entries.length) {
-    const first = await replayChanges({ stage, recording: prefix, scenario, env, libDir });
+    const first = await replayChanges({ stage, recording: prefix, scenario, env, libDir: writer.libDir, command: writer.command, args: writer.args });
     pids.push(...first.pids);
   }
   const second = await replayChanges({ stage, recording: rest, scenario, env, libDir: arm.libDir, command: arm.command, args: arm.args,
@@ -126,12 +130,24 @@ export function storeOrder(censusFile) {
   return Object.fromEntries(Object.entries(order).sort(([left], [right]) => (left < right ? -1 : left > right ? 1 : 0)));
 }
 
-/** Compares a reference and a candidate segment run; refused calls are counted and left out. */
-async function judge(context, recording, reference, candidate, { crashed = false } = {}) {
+/**
+ * Compares a reference and a candidate segment run; refused calls are counted
+ * and left out. With `row` and the previous release as the reference, the
+ * intended differences are judged by rule (release-rules.mjs); `ordered()`
+ * runs the reference again with the code-unit release after the cut.
+ */
+async function judge(context, recording, reference, candidate, { crashed = false, row, ordered } = {}) {
   const refused = Object.keys(candidate.calls).filter((seq) => refusedAsUnported(candidate.calls[seq]));
   const keep = (calls) => Object.fromEntries(Object.entries(calls).filter(([seq]) => !refused.includes(seq)));
-  const result = await context.compareChangeRuns({ recording, crashed, first: { ...reference, calls: keep(reference.calls) }, second: { ...candidate, calls: keep(candidate.calls) } });
-  return { refused, differences: result.differences };
+  // The segment suite compares calls, not the method lists (the scenarios suite does).
+  const plain = { ...reference, calls: keep(reference.calls), methods: undefined }, second = { ...candidate, calls: keep(candidate.calls), methods: undefined };
+  if (row && context.judge.active) {
+    const judged = await context.judge.judge({ name: row, observers: decodeValue(recording.options).observers, crashed },
+      context.ruleComparison({ recording, crashed, plain, candidate: second, ordered: async () => { const run = await ordered(); return { ...run, calls: keep(run.calls) }; } }));
+    return { refused, ...judged };
+  }
+  const result = await context.compareChangeRuns({ recording, crashed, first: plain, second });
+  return { refused, rules: [], differences: result.differences };
 }
 
 /**
@@ -144,13 +160,13 @@ export async function runChangeSegments(context, { scenarios, cuts: wanted, cras
   const rows = [], compared = new Map();
   const ids = (scenarios ?? SEGMENT_SCENARIOS).map((name) => changeScenario(name).id);
   const note = (row, recording, reference) => {
-    if (row.outcome !== 'passed') return;
+    if (!['passed', 'intended'].includes(row.outcome)) return;
     const calls = new Map(recordedCalls(recording).map((call) => [String(call.seq), call.method]));
     for (const [seq, outcome] of Object.entries(reference.calls)) if (outcome.ok) compared.set(calls.get(seq), [...(compared.get(calls.get(seq)) ?? []), row.name]);
   };
   const report = (row) => {
     rows.push(row);
-    log(`${row.outcome.padEnd(6)} ${row.name.padEnd(24)} ${arm.name}: ${row.calls} calls after the cut, ${row.differences.length} differences${row.refused.length ? `, ${row.refused.length} refused as not ported (not judged)` : ''}${row.problems?.length ? `; ${row.problems.join('; ')}` : ''} (${row.ms} ms)`);
+    log(`${row.outcome.padEnd(6)} ${row.name.padEnd(24)} ${arm.name}: ${row.calls} calls after the cut, ${row.differences.length} differences${row.rules?.length ? ` beyond ${row.rules.join(', ')}` : ''}${row.refused.length ? `, ${row.refused.length} refused as not ported (not judged)` : ''}${row.problems?.length ? `; ${row.problems.join('; ')}` : ''} (${row.ms} ms)`);
     for (const difference of row.differences.slice(0, 6)) log(`         ${difference.check} | ${difference.where} | ${JSON.stringify(difference.detail).slice(0, 300)}`);
   };
   for (const id of ids) {
@@ -159,18 +175,19 @@ export async function runChangeSegments(context, { scenarios, cuts: wanted, cras
     const cuts = segmentCuts(recording).filter((cut) => !wanted || wanted.includes(cut));
     for (const cut of cuts) {
       const started = Date.now();
-      let reference, refused, differences, attempts = 0, orderMatched = true;
+      let reference, refused, rules, differences, attempts = 0, orderMatched = true;
       for (;;) {
         attempts += 1;
         reference = await segmentRun(context, scenario, recording, cut, { label: `${id}@${cut}-reference`, arm: { name: 'js-process', libDir: context.libDir } });
         const candidate = await segmentRun(context, scenario, recording, cut, { label: `${id}@${cut}-${arm.name}`, arm });
-        ({ refused, differences } = await judge(context, recording, reference, candidate));
+        ({ refused, rules, differences } = await judge(context, recording, reference, candidate, { row: `${id}@${cut}`,
+          ordered: () => segmentRun(context, scenario, recording, cut, { label: `${id}@${cut}-ordered`, arm: { name: 'ordered', libDir: context.orderedLib() } }) }));
         orderMatched = !differences.some((difference) => difference.check === 'ref-moves')
           && (!scenario.concurrent || JSON.stringify(storeOrder(reference.logs.census)) === JSON.stringify(storeOrder(candidate.logs.census)));
         if (!scenario.concurrent || orderMatched || attempts >= SEGMENT_CONCURRENT_ATTEMPTS) break;
       }
-      const outcome = differences.length ? (scenario.concurrent && !orderMatched ? 'inconclusive' : 'failed') : refused.length ? 'inconclusive' : 'passed';
-      const row = { suite: 'segments', name: `${id}@${cut}`, implementation: arm.name, outcome, cut, calls: Object.keys(reference.calls).length, refused, differences, ms: Date.now() - started,
+      const outcome = differences.length ? (scenario.concurrent && !orderMatched ? 'inconclusive' : 'failed') : refused.length ? 'inconclusive' : rules.length ? 'intended' : 'passed';
+      const row = { suite: 'segments', name: `${id}@${cut}`, implementation: arm.name, outcome, cut, calls: Object.keys(reference.calls).length, refused, rules, differences, ms: Date.now() - started,
         ...(scenario.concurrent ? { attempts } : {}) };
       note(row, recording, reference);
       report(row);
@@ -181,25 +198,66 @@ export async function runChangeSegments(context, { scenarios, cuts: wanted, cras
       for (const cut of cuts.filter((entry) => recordedCalls(deriveSegment(recording, entry).rest).some((call) => call.seq === target.seq))) {
         const started = Date.now();
         const twins = [];
-        for (const [twin, side] of [['reference', { name: 'js-process', libDir: context.libDir }], [arm.name, arm]]) {
-          const label = `${point.id}@${cut}-${twin}`;
+        const crashAt = (label) => {
           const marker = path.join(context.workspace.dir, 'audit', `${label}.marker`), armFile = path.join(context.workspace.dir, 'audit', `${label}.armed`);
           const env = point.shim.command ? { command: `${point.shim.command} ${point.shim.nth} ${marker} ${armFile}` }
             : { ref: { phase: point.shim.phase, nth: point.shim.nth, action: 'kill', marker, armFile, ref: point.shim.ref ?? 'refs/devryan/state' } };
-          const run = await segmentRun(context, scenario, recording, cut, { label, arm: side, crash: { seq: target.seq, armFile, env } });
+          return { marker, crash: { seq: target.seq, armFile, env } };
+        };
+        for (const [twin, side] of [['reference', { name: 'js-process', libDir: context.libDir }], [arm.name, arm]]) {
+          const label = `${point.id}@${cut}-${twin}`;
+          const { marker, crash } = crashAt(label);
+          const run = await segmentRun(context, scenario, recording, cut, { label, arm: side, crash });
           twins.push({ ...run, reached: existsSync(marker) });
           // A cut whose rest never reaches the crash point on the reference (its call fails earlier, the
           // writes it needs being before the cut and left out) has no crash to compare: no row.
           if (twin === 'reference' && !twins[0].reached) break;
         }
         if (!twins[0].reached) { log(`skipped ${point.id}@${cut}: the reference does not reach the crash point after this cut`); continue; }
-        const { refused, differences } = await judge(context, recording, twins[0], twins[1], { crashed: true });
+        const { refused, rules, differences } = await judge(context, recording, twins[0], twins[1], { crashed: true, row: `${point.id}@${cut}`,
+          ordered: () => segmentRun(context, scenario, recording, cut, { label: `${point.id}@${cut}-ordered`, arm: { name: 'ordered', libDir: context.orderedLib() }, crash: crashAt(`${point.id}@${cut}-ordered`).crash }) });
         const problems = twins.every((twin) => twin.reached) ? [] : ['the crash point was not reached on both sides'];
-        const outcome = differences.length || problems.length ? 'failed' : refused.length ? 'inconclusive' : 'passed';
+        const outcome = differences.length || problems.length ? 'failed' : refused.length ? 'inconclusive' : rules.length ? 'intended' : 'passed';
         report({ suite: 'segments', name: `${point.id}@${cut}`, implementation: arm.name, outcome, cut, crash: point.id, reached: !problems.length, problems,
-          calls: Object.keys(twins[0].calls).length, refused, differences, ms: Date.now() - started });
+          calls: Object.keys(twins[0].calls).length, refused, rules, differences, ms: Date.now() - started });
       }
     }
   }
   return { rows, compared };
+}
+
+/** Whether a receipt taken before the cut holds several patches: their order enters its fingerprint, and so its turn's revision. */
+const ordersPaths = (recording, cut) => recordedCalls({ entries: recording.entries.slice(0, cut) }).some((call) => /^(recordReceipts?|importHistorical)$/.test(call.method)
+  && [decodeValue(call.args)[0]].flat().some((receipt) => Array.isArray(receipt?.files) && receipt.files.filter((file) => typeof file.patch === 'string').length > 1));
+
+/**
+ * The way back (plan package M1-U): `arm` writes a change store up to each
+ * cut and the previous release, as it shipped, reads and continues it. Where a
+ * receipt whose paths have an order was taken before the cut, the recording
+ * and the writer it is compared with are the release's with its paths in
+ * code-unit order (the revisions `arm`'s own user would hold); before that,
+ * the release's as it shipped. Every call the recording answered must be answered after
+ * the cut too: agreeing on a refusal is no way back.
+ */
+export async function runChangeSegmentsBack(context, { scenarios, cuts: wanted, arm, log }) {
+  const rows = [];
+  for (const id of (scenarios ?? BACK_SCENARIOS).map((name) => changeScenario(name).id)) {
+    const scenario = changeScenario(id), { recording: plain } = await context.recordingOf(scenario);
+    for (const cut of segmentCuts(plain).filter((entry) => entry > 0 && (!wanted || wanted.includes(entry)))) {
+      const started = Date.now(), release = { name: 'release', libDir: context.libDir }, ordered = ordersPaths(plain, cut);
+      const recording = ordered ? (await context.orderedRecordingOf(scenario)).recording : plain;
+      const answered = new Map(recordedCalls(recording).map((call) => [String(call.seq), call]));
+      const reference = await segmentRun(context, scenario, recording, cut, { label: `${id}@${cut}-back-reference`, arm: release, writer: { libDir: ordered ? context.orderedLib() : context.libDir } });
+      const candidate = await segmentRun(context, scenario, recording, cut, { label: `${id}@${cut}-back`, arm: release, writer: arm });
+      const { differences } = await context.compareChangeRuns({ recording, first: { ...reference, methods: undefined }, second: { ...candidate, methods: undefined } });
+      const problems = Object.entries(candidate.calls).filter(([seq, outcome]) => answered.get(seq).ok && !outcome.ok)
+        .map(([seq, outcome]) => `#${seq} ${answered.get(seq).method} refused (${outcome.error.code})`);
+      const row = { suite: 'segments-back', name: `${id}@${cut} back`, implementation: arm.name, outcome: differences.length || problems.length ? 'failed' : 'passed', cut,
+        calls: Object.keys(candidate.calls).length, refused: [], problems, differences, ms: Date.now() - started };
+      rows.push(row);
+      log(`${row.outcome.padEnd(6)} ${row.name.padEnd(24)} ${arm.name}: ${row.calls} calls by the release after the cut, ${differences.length} differences${problems.length ? `; ${problems.join('; ')}` : ''} (${row.ms} ms)`);
+      for (const difference of differences.slice(0, 6)) log(`         ${difference.check} | ${difference.where} | ${JSON.stringify(difference.detail).slice(0, 300)}`);
+    }
+  }
+  return rows;
 }

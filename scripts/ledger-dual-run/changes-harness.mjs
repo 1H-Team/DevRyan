@@ -20,8 +20,9 @@ import { CHECKS, compareCalls, compareRuns, createDifferences, gitCensus, snapsh
 import { CHANGES_PROCESS, ChangeServiceProcess, recordedCalls, replayChanges } from './changes-replay.mjs';
 import { CHANGE_SCENARIOS, CRASH_POINTS, STORE, applyFx, changeOptions, changeScenario } from './changes-scenarios.mjs';
 import { CHANGE_OBSERVERS, OPEN_METHOD } from './changes-service.mjs';
-import { PORTED_METHODS, runChangeSegments } from './changes-segments.mjs';
-import { changesReferenceLib } from '../ledger-native/ledger-reference.mjs';
+import { PORTED_METHODS, runChangeSegments, runChangeSegmentsBack } from './changes-segments.mjs';
+import { CHANGE_RULES, REMOVED_METHODS, codeUnitRelease, createRuleJudge } from './release-rules.mjs';
+import { changesReferenceLib, releaseSelected } from '../ledger-native/ledger-reference.mjs';
 import { provisionLedger } from '../ledger-native/host-fixture.mjs';
 
 const here = path.dirname(fileURLToPath(import.meta.url));
@@ -123,13 +124,41 @@ const recordingOutcomes = (recording) => Object.fromEntries(recordedCalls(record
   { ok: call.ok, ...(call.ok ? { value: call.value } : { error: call.error }), steps: call.steps, callbacks: call.callbacks, streams: call.streams }]));
 const callLabel = (recording) => { const calls = new Map(recordedCalls(recording).map((call) => [String(call.seq), call])); return (seq) => `#${seq} ${calls.get(String(seq))?.method ?? '?'}`; };
 
-/** Compares two runs of one recording (each `{ calls, dir, logs, pids }`). */
-export async function compareChangeRuns({ recording, first, second, crashed = false }) {
+/**
+ * Compares two runs of one recording (each `{ calls, dir, logs, pids, methods }`;
+ * `methods` compared when both name them: every one of the first run's must be
+ * in the second). `plant` changes the second run's `{ calls, methods, state }`
+ * first (a rule's planted defect, release-rules.mjs).
+ */
+export async function compareChangeRuns({ recording, first, second, crashed = false, plant }) {
   const differences = createDifferences();
-  compareCalls(first.calls, second.calls, differences, { label: callLabel(recording) });
   const a = await snapshotRun(first.dir, { pids: first.pids }), b = await snapshotRun(second.dir, { pids: second.pids });
+  if (plant) {
+    second = { ...second, calls: structuredClone(second.calls), methods: second.methods && [...second.methods] };
+    const [{ state } = { state: new Map() }] = b.repositories.values();
+    plant({ calls: second.calls, methods: second.methods, state });
+  }
+  compareCalls(first.calls, second.calls, differences, { label: callLabel(recording) });
+  if (first.methods && second.methods) {
+    const missing = [OPEN_METHOD, ...first.methods.map((method) => `changes.${method}`)].filter((method) => !second.methods.includes(method)).map((method) => method.replace(/^changes\./, ''));
+    if (missing.length) differences.add('call-result', 'ready', { missing });
+  }
   const extra = compareRuns({ a, b, differences, crashed, logs: { stage: recording.stage, a: first.logs, b: second.logs } });
   return { differences: differences.list, snapshots: { a, b }, ...extra };
+}
+
+/**
+ * A row's comparison for the rule judge (release-rules.mjs): the candidate
+ * against the release's run (`plain`), or against the code-unit release's
+ * (`ordered()`, run once, when asked for).
+ */
+export function ruleComparison({ recording, plain, candidate, ordered, crashed = false }) {
+  let second = null;
+  const orderedRun = async () => (second ??= await ordered());
+  const compare = async ({ ordered: byCodeUnit, plant }) => (await compareChangeRuns({ recording, crashed, plant, second: candidate,
+    first: byCodeUnit ? { ...await orderedRun(), methods: plain.methods } : plain })).differences;
+  compare.referencesDiffer = async () => (await compareChangeRuns({ recording, crashed, first: { ...plain, methods: undefined }, second: await orderedRun() })).differences.length > 0;
+  return compare;
 }
 
 // ------------------------------------------------------------------ census
@@ -179,7 +208,8 @@ async function replayHeld(workspace, scenario, fixture, recording, { label, libD
   const env = serviceEnvironment(workspace, stage, { logs, crash: { ref: { phase: point.shim.phase, nth: point.shim.nth, action: 'hold', marker, armFile } } });
   const options = decodeValue(recording.options);
   const holder = await ChangeServiceProcess.start({ stage, env, libDir, command, args, scenario, streams: recording.streams });
-  const pids = [holder.pid];
+  // The pids the store records: the ledger child each reported (the product transport's arm), or its own.
+  const pidsOf = (service) => service.servicePids ?? [service.pid];
   await holder.call(0, OPEN_METHOD, [options], target.clock);
   const calls = {};
   let held = null, contender = null, waited = null;
@@ -193,13 +223,13 @@ async function replayHeld(workspace, scenario, fixture, recording, { label, libD
         held = holder.call(call.seq, `changes.${call.method}`, decodeValue(call.args), call.clock, Object.keys(call.streams ?? {}));
         for (let index = 0; index < 200 && !existsSync(marker); index += 1) await wait(50);
         contender = await ChangeServiceProcess.start({ stage, env, libDir, command, args, scenario, streams: recording.streams });
-        pids.push(contender.pid);
         await contender.call(0, OPEN_METHOD, [options], call.clock);
         const directory = decodeValue(call.args)[0].directory;
         let settled = false;
         const contending = contender.call('contender', 'changes.registerSession', [{ directory, sessionID: 'contender' }], call.clock + 1).then((outcome) => { settled = true; return outcome; });
         await wait(1_500);
         waited = !settled;
+        for (const pid of holder.servicePids ?? []) { try { process.kill(pid, 'SIGKILL'); } catch { /* already gone */ } }
         await holder.kill();
         calls[call.seq] = await held;
         calls.contender = await contending;
@@ -210,7 +240,7 @@ async function replayHeld(workspace, scenario, fixture, recording, { label, libD
   }
   await contender?.close();
   await holder.kill();
-  const dir = await parkStage(workspace, label);
+  const dir = await parkStage(workspace, label), pids = [holder, ...(contender ? [contender] : [])].flatMap(pidsOf);
   return { run: { calls, pids }, dir, logs, pids, reached: existsSync(marker), waited };
 }
 
@@ -252,7 +282,7 @@ async function contentionRow(workspace, scenario, fixture, { libDir, command, ar
  * 'scenarios', 'crash', 'contention', 'plants', and 'segments' (asked for by
  * name: the segment replay of changes-segments.mjs on its scenarios, S1,
  * S3, S6, S10, S11, S12 and S13 unless `scenarios` names others, at every
- * cut or `cuts`);
+ * cut or `cuts`), 'segments-back' (by name too; the previous release reads what the arm wrote);
  * `implementation` the arm
  * (`{ name, libDir } | { name, command, args }`, default arm A on the reference).
  * Returns `{ rows, census, coverage, passed }`.
@@ -264,6 +294,7 @@ export async function runChangesMode({ workspace, scenarios: names, suites = ['s
   const scenarios = names ? names.map(changeScenario) : [...CHANGE_SCENARIOS];
   let segmentsCompared = null;
   const rows = [], census = { total: { calls: {}, refused: {}, callbacks: {}, errors: {}, git: {}, refs: {}, store: {}, files: {}, restores: 0 }, scenarios: {} };
+  const judge = createRuleJudge(CHANGE_RULES, { log }), orderedLib = () => (judge.active ? codeUnitRelease(workspace, libDir) : null);
   const compared = new Map(), observersSeen = new Set(), recordings = new Map(), fixtures = new Map();
   let sleeper = null;
   const needsSleeper = () => {
@@ -279,6 +310,12 @@ export async function runChangesMode({ workspace, scenarios: names, suites = ['s
     if (!recordings.has(scenario.id)) recordings.set(scenario.id, await recordChanges(workspace, scenario, await fixtureOf(scenario), { libDir, sleeper: scenario.sleeper ? needsSleeper() : null }));
     return recordings.get(scenario.id);
   };
+  // The same scenario recorded by the release with its paths in code-unit order: what the arm itself would have recorded (segments-back).
+  const orderedRecordings = new Map();
+  const orderedRecordingOf = async (scenario) => {
+    if (!orderedRecordings.has(scenario.id)) orderedRecordings.set(scenario.id, await recordChanges(workspace, scenario, await fixtureOf(scenario), { libDir: orderedLib(), sleeper: scenario.sleeper ? needsSleeper() : null, label: `${scenario.id}-record-ordered` }));
+    return orderedRecordings.get(scenario.id);
+  };
   try {
     if (suites.includes('scenarios')) {
       for (const scenario of scenarios) {
@@ -290,13 +327,17 @@ export async function runChangesMode({ workspace, scenarios: names, suites = ['s
         for (;;) {
           attempts += 1;
           replayed = await replayOn(workspace, scenario, await fixtureOf(scenario), recorded.recording, { label: `${scenario.id}-${arm.name}`, libDir: arm.libDir, command: arm.command, args: arm.args, sleeper: sleeper?.pid });
-          result = await compareChangeRuns({ recording: recorded.recording, first: { calls: recordingOutcomes(recorded.recording), dir: recorded.dir, logs: recorded.logs, pids: recorded.pids },
-            second: { calls: replayed.run.calls, dir: replayed.dir, logs: replayed.logs, pids: replayed.pids } });
+          result = await compareChangeRuns({ recording: recorded.recording, first: { calls: recordingOutcomes(recorded.recording), dir: recorded.dir, logs: recorded.logs, pids: recorded.pids, methods: recorded.recording.methods },
+            second: { calls: replayed.run.calls, dir: replayed.dir, logs: replayed.logs, pids: replayed.pids, methods: replayed.run.methods } });
           orderMatched = !result.differences.some((difference) => difference.check === 'ref-moves');
           if (!scenario.concurrent || orderMatched || attempts >= CONCURRENT_ATTEMPTS) break;
         }
-        const methods = recorded.recording.methods;
-        if (!replayed.run.methods.includes(OPEN_METHOD) || methods.some((method) => !replayed.run.methods.includes(`changes.${method}`))) result.differences.push({ check: 'call-result', where: 'ready', detail: `methods ${replayed.run.methods.join(',')}` });
+        const name = `${scenario.id} ${scenario.name}`;
+        const judged = await judge.judge({ name, observers: decodeValue(recorded.recording.options).observers, crashed: false },
+          ruleComparison({ recording: recorded.recording, plain: { calls: recordingOutcomes(recorded.recording), dir: recorded.dir, logs: recorded.logs, pids: recorded.pids, methods: recorded.recording.methods },
+            candidate: { calls: replayed.run.calls, dir: replayed.dir, logs: replayed.logs, pids: replayed.pids, methods: replayed.run.methods },
+            ordered: async () => { const { run, dir, logs, pids } = await replayOn(workspace, scenario, await fixtureOf(scenario), recorded.recording, { label: `${scenario.id}-ordered`, libDir: orderedLib(), sleeper: sleeper?.pid }); return { calls: run.calls, dir, logs, pids }; } }));
+        result.differences = judged.differences;
         const calls = recordedCalls(recorded.recording);
         if (result.differences.length === 0) for (const call of calls) if (call.ok) { compared.set(call.method, [...(compared.get(call.method) ?? []), scenario.id]); }
         for (const call of calls) for (const callback of call.callbacks ?? []) observersSeen.add(callback.observer);
@@ -304,11 +345,11 @@ export async function runChangesMode({ workspace, scenarios: names, suites = ['s
         census.scenarios[scenario.id] = scenarioCensus;
         for (const key of ['calls', 'refused', 'callbacks', 'errors', 'git', 'refs', 'store', 'files']) mergeCounts(census.total[key], scenarioCensus[key]);
         census.total.restores += scenarioCensus.restores;
-        const outcome = !result.differences.length ? 'passed' : scenario.concurrent && !orderMatched ? 'inconclusive' : 'failed';
-        const row = { suite: 'scenarios', name: `${scenario.id} ${scenario.name}`, implementation: arm.name, outcome, attempts,
+        const outcome = !result.differences.length ? (judged.rules.length ? 'intended' : 'passed') : scenario.concurrent && !orderMatched ? 'inconclusive' : 'failed';
+        const row = { suite: 'scenarios', name, rules: judged.rules, implementation: arm.name, outcome, attempts,
           calls: calls.length, differences: result.differences, ms: Date.now() - started };
         rows.push(row);
-        log(`${row.outcome.padEnd(6)} ${row.name.padEnd(20)} ${arm.name}: ${row.calls} calls, ${row.differences.length} differences${scenario.concurrent ? `, ${attempts} replay${attempts > 1 ? 's' : ''}` : ''} (${row.ms} ms)`);
+        log(`${row.outcome.padEnd(6)} ${row.name.padEnd(20)} ${arm.name}: ${row.calls} calls, ${row.differences.length} differences${row.rules.length ? ` beyond ${row.rules.join(', ')}` : ''}${scenario.concurrent ? `, ${attempts} replay${attempts > 1 ? 's' : ''}` : ''} (${row.ms} ms)`);
         for (const line of summarize(row.differences)) log(`         ${line}`);
       }
     }
@@ -351,8 +392,12 @@ export async function runChangesMode({ workspace, scenarios: names, suites = ['s
       log(`${passed ? 'passed' : 'failed'} contention: ${result.operations}/${result.expected} operations committed, ${result.oracle.length} lock-oracle findings, ${result.failures.length} failed calls, fsck ${result.fsck ? 'clean' : 'FAILED'}`);
       for (const finding of result.oracle.slice(0, 6)) log(`         ${finding}`);
     }
+    const context = { workspace, libDir, orderedLib, judge, ruleComparison, fixtureOf, recordingOf, orderedRecordingOf, logFiles, serviceEnvironment, compareChangeRuns, sleeper: () => sleeper?.pid };
+    if (suites.includes('segments-back')) {
+      if (!judge.active) throw new TypeError('--suite=segments-back needs LEDGER_REFERENCE_SELECT=release: the previous release is the reader');
+      rows.push(...await runChangeSegmentsBack(context, { scenarios: names, cuts, arm, log }));
+    }
     if (suites.includes('segments')) {
-      const context = { workspace, libDir, fixtureOf, recordingOf, logFiles, serviceEnvironment, compareChangeRuns, sleeper: () => sleeper?.pid };
       const result = await runChangeSegments(context, { scenarios: names, cuts, crashPoints: pointIDs, arm, log });
       rows.push(...result.rows);
       segmentsCompared = result.compared;
@@ -379,7 +424,9 @@ export async function runChangesMode({ workspace, scenarios: names, suites = ['s
   const coverage = { methods: {}, observers: {}, crashPoints: {}, errors: null, gaps: [] };
   if (suites.includes('scenarios')) {
     const lib = await import('./changes-service.mjs').then(async ({ loadChangeLib, runtimeMethods }) => runtimeMethods(await loadChangeLib(libDir)));
+    const removed = judge.active ? REMOVED_METHODS : [];
     for (const method of lib) {
+      if (removed.includes(method)) { coverage.removed = { ...coverage.removed, [method]: CHANGE_RULES.find((rule) => rule.id === 'legacy-methods-removed').reason }; continue; }
       coverage.methods[method] = compared.get(method) ?? [];
       if (!compared.has(method)) coverage.gaps.push(`method ${method}: no successful call compared`);
     }
@@ -401,9 +448,13 @@ export async function runChangesMode({ workspace, scenarios: names, suites = ['s
     for (const row of rows.filter((entry) => entry.suite === 'crash')) coverage.crashPoints[row.name.split(' ')[0]] = row.outcome === 'waived' ? 'waived' : row.reached ? 'reached' : 'not reached';
     for (const [id, state] of Object.entries(coverage.crashPoints)) if (state === 'not reached') coverage.gaps.push(`crash point ${id} not reached`);
   }
+  // A rule an unfiltered run of its suites never used is an error, as is a planted defect a rule let through.
+  const expected = names || cuts || !arm.product ? [] : CHANGE_RULES.filter((rule) => rule.suites.some((suite) => suites.includes(suite))).map((rule) => rule.id);
+  const intended = judge.finish(expected);
+  coverage.gaps.push(...intended.problems);
   const failed = rows.filter((row) => row.outcome === 'failed').length, inconclusive = rows.filter((row) => row.outcome === 'inconclusive').length;
-  return { rows, census, coverage, checks: CHECKS, passed: failed === 0 && inconclusive === 0 && coverage.gaps.length === 0,
-    counts: { passed: rows.filter((row) => row.outcome === 'passed').length, failed, inconclusive, waived: rows.filter((row) => row.outcome === 'waived').length } };
+  return { rows, census, coverage, intended: intended.used, checks: CHECKS, passed: failed === 0 && inconclusive === 0 && coverage.gaps.length === 0,
+    counts: { passed: rows.filter((row) => row.outcome === 'passed').length, intended: rows.filter((row) => row.outcome === 'intended').length, failed, inconclusive, waived: rows.filter((row) => row.outcome === 'waived').length } };
 }
 
 /**
@@ -417,7 +468,7 @@ export async function runChangesMode({ workspace, scenarios: names, suites = ['s
 export async function productHostArm(workspace, binary) {
   const launcher = await provisionLedger({ dir: path.join(workspace.dir, 'product-ledger'), binary: path.resolve(binary), args: ['--runtime=ledger'] });
   const productLib = path.resolve(here, '../../packages/harness-runtime/lib');
-  return { name: `product-host:${path.basename(binary)}`, args: [CHANGES_PROCESS, productLib, `--native=${launcher}`] };
+  return { name: `product-host:${path.basename(binary)}`, product: true, args: [CHANGES_PROCESS, productLib, `--native=${launcher}`] };
 }
 
 /** `dual-run-harness.mjs --service=changes`: prints the rows, census and coverage; exit 0 only when everything passed and nothing is uncovered. */
@@ -436,9 +487,10 @@ export async function changesMain({ workspace, option, log = (line) => console.l
   log(`census: refs ${JSON.stringify(total.refs)}; store keys ${JSON.stringify(total.store)}; files ${JSON.stringify(total.files)}`);
   if (report.coverage.errors) log(`census: error codes reached ${report.coverage.errors.reached.length}/${report.coverage.errors.total}; not reached: ${report.coverage.errors.unreached.join(', ')}`);
   const methods = Object.values(report.coverage.methods);
-  log(`coverage: ${methods.filter((entry) => entry.length).length}/${methods.length} methods compared; observers ${Object.entries(report.coverage.observers).map(([name, seen]) => `${name}${seen ? '' : ' (never)'}`).join(', ')}; crash points ${JSON.stringify(report.coverage.crashPoints)}`);
+  log(`coverage: ${methods.filter((entry) => entry.length).length}/${methods.length} methods compared${Object.keys(report.coverage.removed ?? {}).length ? ` (and ${Object.keys(report.coverage.removed).join(', ')} removed: ${Object.values(report.coverage.removed)[0]})` : ''}; observers ${Object.entries(report.coverage.observers).map(([name, seen]) => `${name}${seen ? '' : ' (never)'}`).join(', ')}; crash points ${JSON.stringify(report.coverage.crashPoints)}`);
+  for (const [id, used] of Object.entries(report.intended)) log(`intended, by rule ${id}: ${used.length} rows (${CHANGE_RULES.find((rule) => rule.id === id).reason})`);
   for (const gap of report.coverage.gaps) log(`coverage gap: ${gap}`);
   if (option('json')) await fs.writeFile(option('json'), `${JSON.stringify(report, (key, value) => (key === 'snapshots' ? undefined : value), 2)}\n`);
-  log(`change dual run: ${report.passed ? 'passed' : 'FAILED'} (${report.counts.passed} passed, ${report.counts.failed} failed, ${report.counts.inconclusive} inconclusive, ${report.counts.waived} waived; ${report.coverage.gaps.length} coverage gaps)`);
+  log(`change dual run: ${report.passed ? 'passed' : 'FAILED'} (${report.counts.passed} passed, ${releaseSelected() ? `${report.counts.intended} intended, by rule, ` : ''}${report.counts.failed} failed, ${report.counts.inconclusive} inconclusive, ${report.counts.waived} waived; ${report.coverage.gaps.length} coverage gaps)`);
   return report;
 }

@@ -33,6 +33,7 @@ import { createIdentityMap } from './dual-run-identity.mjs';
 import { armEnvironment, referenceLib, replayRecording, resultMessage } from './dual-run-runner.mjs';
 import { gitIn, writeProject } from './dual-run-fixture.mjs';
 import { copyOf, probeScenario } from './dual-run-scenarios.mjs';
+import { LEDGER_RULES, codeUnitRelease, createRuleJudge } from './release-rules.mjs';
 import { runGit } from './dual-run-snapshot.mjs';
 
 /** The read-only methods (the L3e set). */
@@ -1422,6 +1423,9 @@ export function wholeListing(args) {
   return at >= 0 && args.length === at + 5 && args[at + 1] === '-r' && args[at + 2] === '-l' && args[at + 3] === '-z' && /^[0-9a-f]{40}([0-9a-f]{24})?$/.test(args[at + 4]);
 }
 
+/** The mutation ledger's intended differences against the previous release, one judge for the process's run. */
+export const ledgerRules = createRuleJudge(LEDGER_RULES, { log: (line) => console.log(line) });
+
 /** The state ref's history of a run, as the commits it made (for concurrent scenarios). */
 const signatureOf = (log, stage, storage, dir) => commitSignature({ moves: refMoves(readGitLog(log), path.join(stage, storage)), storageDir: path.join(dir, storage), runGit });
 
@@ -1435,6 +1439,11 @@ const signatureOf = (log, stage, storage, dir) => commitSignature({ moves: refMo
  * otherwise. `before`: an implementation that writes the candidate's prefix
  * instead of the product, so `implementation` reads what `before` wrote (the
  * way back to an older version, plan package M1-U).
+ *
+ * Against the previous release (`LEDGER_REFERENCE_SELECT=release`) a row that
+ * differs is judged again by the order rule (release-rules.mjs), the side the
+ * native ledger stands on replayed by the code-unit release: `intended`, with
+ * its `rules`, when nothing differs then.
  */
 export async function segmentReplay({ workspace, recording, fixture, cut, implementation, before = null, label, concurrent = false, attempts = concurrent ? SERIAL_ATTEMPTS : 1 }) {
   const plan = segmentPlan(recording, cut);
@@ -1442,12 +1451,12 @@ export async function segmentReplay({ workspace, recording, fixture, cut, implem
   const audit = path.join(workspace.dir, 'audit');
   await fs.mkdir(audit, { recursive: true });
   const derived = { ...recording, steps: plan.steps };
-  const run = async (name, after, { draws, prefix = { kind: 'worker' } } = {}) => {
+  const run = async (name, after, { draws, prefix = { kind: 'worker' }, prefixLib = referenceLib() } = {}) => {
     const log = path.join(audit, `${label}-${name}.git`), census = path.join(audit, `${label}-${name}.census`), idCensus = path.join(audit, `${label}-${name}.ids`);
     for (const file of [log, census, `${census}.after`, idCensus]) await fs.rm(file, { force: true });
     const stage = await freshStage(workspace);
     await fixture.place(stage);
-    const replayed = await replayRecording({ stage, recording: derived, libDir: referenceLib(), implementation: prefix, shim: { bin: workspace.bin, log, census },
+    const replayed = await replayRecording({ stage, recording: derived, libDir: prefixLib, implementation: prefix, shim: { bin: workspace.bin, log, census },
       ...(draws ? { env: { LEDGER_DUAL_RUN_ID_CENSUS: idCensus } } : {}),
       segment: { from: plan.from, workerData: plan.workerData, implementation: after.endpoint, libDir: after.libDir ?? referenceLib() } });
     const dir = await parkStage(workspace, `${label}-${name}`);
@@ -1467,23 +1476,39 @@ export async function segmentReplay({ workspace, recording, fixture, cut, implem
   }
   const refused = refusedCalls(candidate.run, plan.after);
   // A refused call is not judged: its result, effects and journal are left out.
-  const judged = asRecording(recording, reference.run);
-  for (const name of refused) delete judged.calls[name];
-  const compared = await compareRuns({ recording: judged, run: { ...candidate.run, identities: createIdentityMap() }, dirA: reference.dir, dirB: candidate.dir, storage,
-    gitLogA: reference.log, gitLogB: candidate.log, concurrent, seeded: implementation.ids !== null });
-  // An oracle finding both runs share is the JavaScript's own (the reference is the product on both sides of the cut): a reproduced defect, noted, not a difference.
-  const oracleKey = (difference) => difference.category === 'oracle' ? `${String(difference.where).replace(/ in run [AB]\b/, '')}\0${JSON.stringify(difference.detail)}` : null;
-  const oracleA = new Set(compared.differences.filter((difference) => / in run A\b/.test(difference.where)).map(oracleKey).filter(Boolean));
-  const oracleB = new Set(compared.differences.filter((difference) => / in run B\b/.test(difference.where)).map(oracleKey).filter(Boolean));
-  const shared = (difference) => { const key = oracleKey(difference); return key !== null && oracleA.has(key) && oracleB.has(key); };
-  const reproduced = compared.differences.filter((difference) => shared(difference) && / in run A\b/.test(difference.where)).map((difference) => `${difference.where.replace(/ in run A\b/, '')}: ${JSON.stringify(difference.detail)}`);
-  const differences = compared.differences.filter((difference) => !shared(difference));
-  // The same Git processes where the JavaScript makes them (but `cat-file`).
-  const commandsA = gitCommands(reference.census, { concurrent }), commandsB = gitCommands(candidate.census, { concurrent });
-  for (const key of new Set([...Object.keys(commandsA), ...Object.keys(commandsB)])) {
-    if ((commandsA[key] ?? 0) !== (commandsB[key] ?? 0)) differences.push({ category: 'git', where: `git ${key}`, detail: `${commandsA[key] ?? 0} in the reference run, ${commandsB[key] ?? 0} in run B` });
-  }
-  if (candidate.run.crashed) differences.push({ category: 'protocol', where: `run ${implementation.name}`, detail: `ended early: ${JSON.stringify(candidate.run.crashed)}` });
+  const compareWith = async (reference, candidate) => {
+    const judged = asRecording(recording, reference.run);
+    for (const name of refused) delete judged.calls[name];
+    const compared = await compareRuns({ recording: judged, run: { ...candidate.run, identities: createIdentityMap() }, dirA: reference.dir, dirB: candidate.dir, storage,
+      gitLogA: reference.log, gitLogB: candidate.log, concurrent, seeded: implementation.ids !== null });
+    // An oracle finding both runs share is the JavaScript's own (the reference is the product on both sides of the cut): a reproduced defect, noted, not a difference.
+    const oracleKey = (difference) => difference.category === 'oracle' ? `${String(difference.where).replace(/ in run [AB]\b/, '')}\0${JSON.stringify(difference.detail)}` : null;
+    const oracleA = new Set(compared.differences.filter((difference) => / in run A\b/.test(difference.where)).map(oracleKey).filter(Boolean));
+    const oracleB = new Set(compared.differences.filter((difference) => / in run B\b/.test(difference.where)).map(oracleKey).filter(Boolean));
+    const shared = (difference) => { const key = oracleKey(difference); return key !== null && oracleA.has(key) && oracleB.has(key); };
+    const reproduced = compared.differences.filter((difference) => shared(difference) && / in run A\b/.test(difference.where)).map((difference) => `${difference.where.replace(/ in run A\b/, '')}: ${JSON.stringify(difference.detail)}`);
+    const differences = compared.differences.filter((difference) => !shared(difference));
+    // The same Git processes where the JavaScript makes them (but `cat-file`).
+    const commandsA = gitCommands(reference.census, { concurrent }), commandsB = gitCommands(candidate.census, { concurrent });
+    for (const key of new Set([...Object.keys(commandsA), ...Object.keys(commandsB)])) {
+      if ((commandsA[key] ?? 0) !== (commandsB[key] ?? 0)) differences.push({ category: 'git', where: `git ${key}`, detail: `${commandsA[key] ?? 0} in the reference run, ${commandsB[key] ?? 0} in run B` });
+    }
+    if (JSON.stringify(candidate.run.crashed) !== JSON.stringify(reference.run.crashed)) differences.push({ category: 'protocol', where: `run ${implementation.name}`, detail: `ended early: ${JSON.stringify(candidate.run.crashed)} (reference: ${JSON.stringify(reference.run.crashed)})` });
+    return { differences, notes: compared.notes, reproduced };
+  };
+  const { differences: first, notes, reproduced } = await compareWith(reference, candidate);
+  let ordered = null;
+  const compare = async ({ ordered: byCodeUnit, plant }) => {
+    if (!byCodeUnit && !plant) return first;
+    const undo = plant?.({ run: candidate.run, after: plan.after, dir: candidate.dir });
+    try { return (await compareWith(byCodeUnit ? await orderedReference() : reference, candidate)).differences; } finally { undo?.(); }
+  };
+  const orderedReference = async () => {
+    const lib = codeUnitRelease(workspace, referenceLib());
+    return (ordered ??= await run(`${before ? 'back-' : ''}ordered`, { endpoint: { kind: 'worker' }, ...(before ? {} : { libDir: lib }) }, before ? { prefixLib: lib } : {}));
+  };
+  compare.referencesDiffer = async () => (await compareWith(reference, await orderedReference())).differences.length > 0;
+  const { rules, differences } = await ledgerRules.judge({ name: label }, compare);
   // A refused call leaves out what the reference did (its result, its effects on disk): the row is not judged
   // as a whole, its differences still listed, and it never passes.
   // A candidate that draws its identifiers at random (the product build) cannot match the reference where the calls after
@@ -1491,14 +1516,14 @@ export async function segmentReplay({ workspace, recording, fixture, cut, implem
   // failed and never passed, its differences still listed.
   const unseeded = implementation.identifiers === 'random' && reference.draws > 0;
   const notJudgedReason = unseeded ? UNSEEDED_DRAWS : null;
-  const outcome = !orderMatched || refused.length || unseeded ? 'inconclusive' : differences.length ? 'failed' : 'passed';
+  const outcome = !orderMatched || refused.length || unseeded ? 'inconclusive' : differences.length ? 'failed' : rules.length ? 'intended' : 'passed';
   // Each judged call's answer in the implementation's run (`null` for a failure), for checks of its own.
   const results = Object.fromEntries(plan.after.map((name) => {
     const call = candidate.run.calls[name];
     const message = call && candidate.run.generations[call.generation] ? resultMessage(candidate.run.generations[call.generation].entries, call.seamID) : null;
     return [name, message && !message.failed ? decodeValue(message.value ?? null) : null];
   }));
-  return { outcome, notJudgedReason, seededDraws: reference.draws, differences, results, notes: compared.notes, reproduced, census: { reference: reference.census, candidate: candidate.census }, cut, compared: plan.after.length - refused.length, notJudged: refused, skipped: plan.skipped.length, attempts: attempt,
+  return { outcome, notJudgedReason, seededDraws: reference.draws, rules, differences, results, notes, reproduced, census: { reference: reference.census, candidate: candidate.census }, cut, compared: plan.after.length - refused.length, notJudged: refused, skipped: plan.skipped.length, attempts: attempt,
     dirs: { reference: reference.dir, candidate: candidate.dir } };
 }
 
@@ -1518,12 +1543,12 @@ export async function segmentSweep({ workspace, scenarios, implementation, pick 
         row = await segmentReplay({ workspace, recording: recorded.recording, fixture: recorded.fixture, cut, implementation, label: `segment-${scenario.name}-${cut}`, concurrent: scenario.concurrent === true });
       } catch (error) { row = { outcome: 'failed', differences: [{ category: 'harness', where: name, detail: String(error?.stack ?? error) }], cut, compared: 0, notJudged: [], skipped: 0 }; }
       rows.push({ scenario: scenario.name, name, ...row });
-      log(`[segment] ${row.notJudgedReason ? 'NOT JUDGED' : { passed: 'ok  ', failed: 'FAIL', inconclusive: 'INCONCLUSIVE' }[row.outcome]}${row.notJudgedReason ? ` (${row.notJudgedReason}: ${row.seededDraws} seeded draws after the cut)` : ''} ${name} / ${implementation.name}: ${row.compared} calls compared after the cut, ${row.notJudged.length} not judged${row.notJudged.length ? ` (${row.notJudged.join(', ')})` : ''}, ${row.skipped} unported calls left out, ${row.differences.length} differences${row.reproduced?.length ? `; JavaScript oracle findings reproduced by both runs: ${row.reproduced.join('; ')}` : ''}`);
+      log(`[segment] ${row.notJudgedReason ? 'NOT JUDGED' : { passed: 'ok  ', intended: 'INTENDED', failed: 'FAIL', inconclusive: 'INCONCLUSIVE' }[row.outcome]}${row.notJudgedReason ? ` (${row.notJudgedReason}: ${row.seededDraws} seeded draws after the cut)` : ''} ${name} / ${implementation.name}: ${row.compared} calls compared after the cut, ${row.notJudged.length} not judged${row.notJudged.length ? ` (${row.notJudged.join(', ')})` : ''}, ${row.skipped} unported calls left out, ${row.differences.length} differences${row.rules?.length ? ` beyond ${row.rules.join(', ')}` : ''}${row.reproduced?.length ? `; JavaScript oracle findings reproduced by both runs: ${row.reproduced.join('; ')}` : ''}`);
       for (const difference of row.differences.slice(0, 8)) log(`    ${difference.category} | ${difference.where} | ${JSON.stringify(difference.detail).slice(0, 600)}`);
     }
   }
   const totals = { cuts: rows.length, passed: rows.filter((row) => row.outcome === 'passed').length, failed: rows.filter((row) => row.outcome === 'failed').length,
-    inconclusive: rows.filter((row) => row.outcome === 'inconclusive').length, compared: rows.reduce((sum, row) => sum + row.compared, 0),
+    intended: rows.filter((row) => row.outcome === 'intended').length, inconclusive: rows.filter((row) => row.outcome === 'inconclusive').length, compared: rows.reduce((sum, row) => sum + row.compared, 0),
     notJudged: rows.reduce((sum, row) => sum + row.notJudged.length, 0), scenarios: scenarios.length };
   return { rows, totals };
 }

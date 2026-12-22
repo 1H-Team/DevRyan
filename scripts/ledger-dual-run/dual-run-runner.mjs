@@ -500,7 +500,14 @@ export async function replayRecording({ stage, recording, libDir = referenceLib(
         }
         case 'fs': {
           const data = step.data ? Buffer.from(step.data, 'base64') : undefined;
-          await applyFileStep({ ...step, path: identities.substituteText(step.path), to: step.to ? identities.substituteText(step.to) : undefined, data }, { hold: removedHold(stage) });
+          try {
+            await applyFileStep({ ...step, path: identities.substituteText(step.path), to: step.to ? identities.substituteText(step.to) : undefined, data }, { hold: removedHold(stage) });
+          } catch (error) {
+            // After a segment's cut an agent may have no view to edit (its lease refused): the run ends there, and says where.
+            if (!segment || generation < segment.from || error?.code !== 'ENOENT') throw error;
+            run.crashed = { fileAction: recording.steps.indexOf(step), code: error.code };
+            break;
+          }
           observe();
           break;
         }
