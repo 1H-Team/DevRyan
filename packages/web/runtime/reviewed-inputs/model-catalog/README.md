@@ -2,10 +2,10 @@
 
 Exact public runtime metadata captured from [https://models.opencode.ai/api.json](https://models.opencode.ai/api.json). This data contains provider and model definitions, not account credentials.
 
-- Retrieved UTC: `2026-12-18T11:45:23.715Z`
+- Retrieved UTC: `2026-12-22T00:02:16.462Z`
 - HTTP status: `200`
-- Byte size: `7069060`
-- SHA-256: `e4c36a07bd108b17de4170ccbe90d2af1bb5493854515323a92a7955f97a1a89`
+- Byte size: `7382289`
+- SHA-256: `d913466bf7aba46ce6a944798eb35c3be32a7f1970b57dc6950e9ae076425878`
 
 `DevRyan-model-catalog.json` retains the response bytes unchanged. `provenance.json` records its source and comparison against the preceding selected-model observation. The native runtime embeds this file and passes it to the pinned SDK's original catalog parser with network fetching and snapshot fallback disabled. Changing the captured data requires reviewing its provenance and rebuilding the native artifact; no ambient catalog or installed account is read.
 
