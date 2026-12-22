@@ -32,7 +32,7 @@ Each section names its owner. Resolve every `action`; decide every `review`.
 | ChatGPT allow-list catalog coverage | Core's ChatGPT plugin shows only allow-listed models that have a row in the reviewed catalog. Run `bun run catalog:refresh`, review its diff and rebuild; `scripts/model-catalog-refresh.test.mjs` enforces the coverage. |
 | Native plugin IDs | Update `native-plugin-registry.ts`. Compare `plugin/internal.js` pre/post order by hand. |
 | Git reads outside the controller policy | Only read-only commands that reach the controller helper belong in `execution-helper-policy.js`; keep the previous forms for retained bundles. |
-| Built-in instruction text | `bootstrap.test.ts` checks that core's `core/environment` instruction still carries the `global.tmp` advice `configuration.ts` replaces. If it fails, update `GLOBAL_TMP_ADVICE` to the new sentence (or drop the override if core no longer points the model at a protected folder). |
+| Built-in instruction text | `bootstrap.test.ts` checks that core still ships its `global.tmp` advice as the `core/temp-dir` instruction, which `configuration.ts` drops for DevRyan's own line in `core/environment`. If it fails, find where core moved the advice (or drop the override if core no longer points the model at a protected folder). |
 | Literal version occurrences | Retained-version lists (provider recovery, clone tables, migration receipts) keep the old version and add the new one; current-pin fixtures move to the candidate. |
 
 Then set `TARGET_OPENCODE_VERSION` (`version-policy.js`) and the compiled pins in
@@ -44,7 +44,7 @@ package lanes.
 1. `bun scripts/build-native-runtime.mjs` builds `packages/web/runtime/darwin-arm64`.
    Record its `inputs.coreDigest` in `REVIEWED_NATIVE_CLONE_RELEASES`. The digest covers only
    `@opencode/core`'s loaded files. A dependency DevRyan patches (`patchedDependencies`; for 2.6.1
-   `@modelcontextprotocol/client` 2.4.0) is pinned beside it in `REVIEWED_NATIVE_PATCHED_PACKAGES`:
+   and 2.6.6 `@modelcontextprotocol/client` 2.4.0) is pinned beside it in `REVIEWED_NATIVE_PATCHED_PACKAGES`:
    its loaded files and the build's `inputs.resolvedPackages[].treeSha256`. The production build
    refuses another tree (`native_patched_package_unreviewed`), and
    `scripts/opencode-v2-native/mcp-client-patch.test.mjs` recomputes it from the installed files.
@@ -131,6 +131,36 @@ Replaying the three packaging failures with the pre-fix `build.files` on the cur
 | 2.2.6, no `node-gyp` exclusion | asar 160,410,156 B (dry run 160,409,884 B), over; `build-tool` content | asar 159.22 MB lower bound, passes; caught only by the `build-tool` content rule |
 | claude-agent provider, no SDK exclusions | asar 160.5 MB and unpacked 298.7 MB, both over | asar 159.30 MB lower bound, passes; the darwin-arm64 SDK binary is not installed, so unpacked passes too: not caught |
 | 2.2.2, Resources 836.6 MB | caught when the native runtime and web assets are built (overrun 0.19%, calibration error 0.016%) | Resources lacks about 300 MB of runtime: not caught |
+
+## Seams in 2.6.1 → 2.6.6
+
+- Starts come from a durable doorbell (`session_v2.doorbell`, level 9). An admission rings it
+  in its own transaction and then calls `SessionExecution.poke`; `wake` is ring and poke. A
+  poke starts nothing unless the bell rings, a Stop silences it even on an idle session, and a
+  reverted session's bell is muted until redo or the next prompt. `admission-gates.ts` gates
+  `poke` like `wake`, and every drain still passes `runner.drain` once
+  (`doorbell-admission.graph.test.ts`: wake, poke, resume, a coalesced second drain, a failed
+  drain's successor, a bell left by a crash, a report's direct poke).
+- The claim moved into the commit of `Execution.Started`, with core's own SQL instead of
+  `SessionStore.claim`. The execution's bus admits that commit as `store.claim`
+  (`admitExecutionStart`). A refused start must silence the bell it could not take, or the
+  coordinator starts a successor for as long as it rings; only work seen before the refusal is
+  silenced, and work refused by a hold is deferred like a refused wake.
+- `releaseOrphanedChildClaims` became `abandonSubtrees`. The product still refuses core's own
+  restart (`restart.resume`); DevRyan's recovery reads the inbox and its ledger, never the bell.
+- The migration moves each pending `session_inbox.wake_on_restart` onto the bell and leaves the
+  column at 0. No DevRyan SQL reads either: "this session still has work" is a queued inbox row
+  or a claim, so retention, clone and rollback checks did not change. A clone or rollback is
+  refused while an inbox row is queued; a bell without one starts an empty drain at most.
+- `SessionModelRequest` gained `provider`, a bare request for Code Mode's `llm()`. It passes no
+  admission or observation, so the native observation refuses it
+  (`native_model_request_unreviewed`); DevRyan offers no Code Mode.
+- A reply that stops without text or a tool call is continued twice inside the admitted drain
+  and then fails as `empty-response`. Core has no opt-out.
+- The scratch-folder advice is its own `core/temp-dir` instruction. DevRyan drops it and keeps
+  its line inside `core/environment`, so an existing session's environment text is unchanged.
+- The upgrade report lists six `opencode.websearch.*` plugins as missing: their ids come from a
+  template in both releases, and nothing changed.
 
 ## Seams in 2.2.6 → 2.6.1
 

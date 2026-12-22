@@ -657,6 +657,26 @@ old-instance and consumed grants cannot open that path, and public startup stays
 closed until `open`. The stream owner records its known current-scope refusal
 code and action without exception text, RPC payloads or stderr.
 
+## Execution starts and the session doorbell
+
+OpenCode 2.6.6 starts a session's drain from a durable doorbell. `admission-gates.ts` admits
+each start exactly once, whatever rang it:
+
+- `wake` and `poke` pass `execution.wake`. While startup is closed or the session is held they
+  are deferred (`deferContinuation`) and nothing starts.
+- The claim is committed with `Execution.Started`. `admitExecutionStart` wraps the bus given to
+  `SessionExecution` and admits that commit as `store.claim`; `SessionStore.claim` inside it does
+  not ask a second time (`ExecutionClaimAdmitted`).
+- Every drain passes `runner.drain` (`decorateRunner`), including those core starts itself: a
+  coalesced second drain, the successor of a failed one, a subagent report's own poke.
+
+A refused start silences the doorbell it could not take, because the coordinator starts a
+successor while it rings. Input admitted after the refusal keeps its bell, and a refusal by a
+hold is deferred first; if the hold was released meanwhile the bell stays and core asks again.
+`wakeDeferredOwned` on a reverted session only rings: core mutes the bell until redo or the next
+prompt. `scripts/opencode-v2-native/doorbell-admission.graph.test.ts` covers each path on core's
+own execution, inbox and database.
+
 ## Archiving sessions with recovered input
 
 `native-admission-owner.js` permits archive/unarchive through the recovered-input
@@ -1832,7 +1852,7 @@ store copy that `@opencode/core` resolves, which is the copy
 acceptance source. Do not reintroduce `patch-package`: it scans the same
 directory and rejects Bun's patch file names.
 
-- `@modelcontextprotocol/client@2.4.0` (OpenCode 2.6.1's version; the same three
+- `@modelcontextprotocol/client@2.4.0` (OpenCode 2.6.1's and 2.6.6's version; the same three
   hunks as the upstream 2.3.1 patch, carried onto 2.4.0's file names by DevRyan
   because 2.4.0 still has all three behaviours): a tool `outputSchema` only needs to be
   an object (`looseObject`), so a server whose tool declares a union (`anyOf`)
