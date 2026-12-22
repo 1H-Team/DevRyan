@@ -252,6 +252,14 @@ check('notices left waiting by a Stop go into the conversation ahead of the next
   expect(yield* turns(h)).toEqual(['msg_ended','msg_ended_too','msg_next']);expect(h.steps).toEqual([['msg_next']]);
   expect(h.told).toEqual(['started','succeeded']);expect(h.admitted()).toEqual({claim:1,drain:1});expect(h.authorized).toEqual(['msg_next']);
 }));
+// The page marks a person's prompt; an API caller without that mark, a recovery and an interview do not have the queued-prompt checks.
+for(const metadata of [{devryan:{origin:'unknown'}},{devryan:{origin:'provider-recovery'}},undefined])check(`a queued prompt that is not marked as a person's (${metadata?.devryan.origin??'no mark'}) takes the waiting notices along too`,h=>Effect.gen(function*(){
+  yield* notice(h,'msg_ended');yield* h.inbox.admit({id:SessionMessage.ID.make('msg_next'),sessionID,wake:true,item:{type:'user',delivery:'queue',
+    payload:Schema.decodeUnknownSync(SessionInbox.UserPayload)({text:'next',...metadata?{metadata}:{}})}}).pipe(Effect.provideService(OperationPermitRef,permit));
+  yield* h.execution.poke(sessionID);yield* h.settled;
+  expect(yield* turns(h)).toEqual(['msg_ended','msg_next']);expect(h.steps).toEqual([['msg_next']]);
+  expect(h.told).toEqual(['started','succeeded']);expect(h.authorized).toEqual([]);expect(h.asked).toEqual([]);
+}));
 check('a step names every background notice it answers, once, and no other message',h=>Effect.gen(function*(){
   h.control.stepping=true;let reply=0;
   h.control.duringDrain=Effect.suspend(()=>h.bus.publish(SessionEvent.Step.Started,Schema.decodeUnknownSync(SessionEvent.Step.Started.data)({sessionID,

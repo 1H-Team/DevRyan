@@ -1697,10 +1697,12 @@ that the orchestrator stopped because its task attempt settled
 OpenCode takes every waiting steer before the queue, so such a notice would get a
 model step of its own while the durable record already belongs to the prompt behind
 it. When a drain starts a new turn (never one that continues a turn) and only shell
-notices wait ahead of a person's prompt, `deliverNoticesAhead` first delivers those
+notices wait ahead of a queued prompt, `deliverNoticesAhead` first delivers those
 notices, in one transaction under OpenCode's inbox lock and with its own
 `session.inbox.delivered` event. The prompt keeps its ID, content hash and delivery,
-and every delivery check runs for it before a notice moves; a refusal moves nothing.
+and for a person's prompt every delivery check runs before a notice moves; a refusal moves nothing.
+A queued prompt that is not marked as a person's (an API caller, a provider recovery)
+takes the notices along as well; OpenCode takes it without those checks.
 A notice that waits alone is left to OpenCode. A Compact is taken before every waiting
 notice, and OpenCode would then give the notices a step in a session the person
 stopped, which the durable record refuses. Without a prompt behind them the notices
