@@ -1,7 +1,8 @@
 // The server the app's tests start behind the real edge:
-//   node server.fixture.mjs <root> [ok | held | held-refused | fail <code> | silent]
+//   node server.fixture.mjs <root> [ok | slow | held | held-refused | fail <code> | silent]
 // <root> is also HOME. `ok` is the real entry and the real application on a
 // synthetic runtime bundle (packages/web/server/lib/edge/app-shell-application.fixture.mjs).
+// `slow` is `ok`, and takes four seconds to close.
 // `held` is the real entry and the real recovery application on a bundle whose start is
 // held; its resume is granted without a checkpoint and the next start is `ok`.
 // `held-refused` refuses the resume. `fail` ends as a start that cannot go on; `silent`
@@ -27,8 +28,8 @@ if (mode === 'silent') {
   reportStartPhase('bundle_artifact_verification');
   reportStartFailure(Object.assign(new Error('The runtime bundle does not verify'), { code }));
   process.exit(1);
-} else if (mode === 'ok' || fs.existsSync(resumed)) {
-  process.argv = [process.argv[0], '', root];
+} else if (mode === 'ok' || mode === 'slow' || fs.existsSync(resumed)) {
+  process.argv = [process.argv[0], '', root, ...(mode === 'slow' ? ['--slow-close'] : [])];
   await import(file('lib/edge/app-shell-application.fixture.mjs'));
 } else {
   globalThis.__held = {

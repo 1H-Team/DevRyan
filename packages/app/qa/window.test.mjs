@@ -34,6 +34,16 @@ test('it starts, signs in, and a stop signal ends it with its server', async () 
   await quit(app);
 });
 
+test('it says that it closes while its server takes its time', async () => {
+  const app = await launch(['slow']);
+  await app.sees('Retry');
+  app.process.kill('SIGTERM');
+  await app.sees('Closing DevRyan…');
+  await picture(app, 'closing');
+  assert.deepEqual(await app.ended, { code: 0, signal: null }, app.log);
+  await app.nothingLeft();
+});
+
 for (const [name, find, words] of [
   ['server-lost', 'server', 'The local service stopped unexpectedly.'],
   ['edge-lost', 'edge', 'The connection to the local service was lost.'],
