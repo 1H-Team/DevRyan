@@ -477,6 +477,8 @@ test('native shell rejects a timeout above the watchdog ceiling with a units hin
   } finally { await routing.close(); }
 });
 
+// In a private home OpenCode downloads ripgrep first; the network decides how long that takes.
+const RIPGREP_DOWNLOAD_MS = 60_000;
 test('the actual native ripgrep consumer accepts a bounded match without end or summary records', async () => {
   const project = await fs.realpath(await fs.mkdtemp(path.join(os.tmpdir(), 'devryan-grep-parser-')));
   const line = JSON.stringify({ type: 'match', data: { path: { text: 'one.txt' }, lines: { text: 'needle\n' },
@@ -503,7 +505,7 @@ test('the actual native ripgrep consumer accepts a bounded match without end or 
     expect(result.output).toMatchObject([{ line: 1, text: 'needle\n' }]);
     expect(result.content).toContain('Search results truncated'); expect(result.metadata?.truncated).toBe(true);
   } finally { await routing.close(); await fs.rm(project, { recursive: true, force: true }); }
-});
+}, RIPGREP_DOWNLOAD_MS);
 
 
 test('a failed native read stream reports its own failure, not a generic execution failure', async () => {
@@ -527,7 +529,7 @@ test('a failed native read stream reports its own failure, not a generic executi
     expect(error.message).toContain('native_search_truncation_invalid');
     expect(error.message).not.toContain('native_execution_failed');
   } finally { await routing.close(); await fs.rm(project, { recursive: true, force: true }); }
-});
+}, RIPGREP_DOWNLOAD_MS);
 
 test('worker permission assertions validate the native request fields and optional identities', () => {
   const input = { sessionID: 'ses_permission', action: 'read', resources: ['/fixture/file'],

@@ -20,6 +20,10 @@ import { gitHttpHandler, startHttpsHosts } from './test-https-hosts.js';
 
 const execFileAsync = promisify(execFile);
 
+// Every test writes new hooks, filters and helpers, and macOS checks each new program at its
+// first start (about 0.2 s). None of these tests measures time.
+vi.setConfig({ testTimeout: 60_000 });
+
 const TOKEN = 'made-up-principal-token';
 const REMOTE_URL = 'https://github.com/owner/repository.git';
 const HOOKS = [
@@ -461,7 +465,7 @@ describe.skipIf(process.platform === 'win32')('Git commands that carry an askpas
     await fetchAsPrincipal();
     expect(submoduleAuthenticated).toBeGreaterThan(0);
     expect(await has()).toBe(true);
-  }, 30_000);
+  });
 
   it('gives no token to Git for a remote that is not on github.com', async () => {
     const directory = await createRepository();

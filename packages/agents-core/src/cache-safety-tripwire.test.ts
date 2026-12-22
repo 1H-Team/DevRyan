@@ -127,6 +127,7 @@ function externalAllowlist(): Array<[string, string]> {
     ['runtime-host', 'native-stream-continuation.ts', timing],
     ['runtime-host', 'remote-mcp.ts', 'randomUUID() identifies a remote MCP catalog acquisition for binding checks; tool definitions are digested without it.'],
     ['runtime-host', 'retained-native-artifacts.js', `${temporary} Date.now()/new Date() stamp retention markers and mtimes.`],
+    ['runtime-host', 'runtime-bundle.js', temporary],
     ['runtime-host', 'writer-worker.ts', rpc],
     ['orchestration-runtime', 'persistence.js', 'Date.now() is the default clock for durable record timestamps; record times are never rendered into system or tool-definition text.'],
     ['orchestration-runtime', 'scheduler-core.js', 'randomUUID() supplies the same default ID draws scheduler.js makes (managed task and job IDs, which appear only in tool replies after the cached prefix) to the Rust scheduler core it hosts, and the core\'s other draws; performance.now() answers the core\'s mutation-timing clock reads, as in scheduler.js.'],
