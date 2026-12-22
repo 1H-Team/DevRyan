@@ -279,6 +279,12 @@ reported instead:
   `view-standby/` the same way. A Codex CLI home's scratch
   (`quota/codex-usage/<id>/.tmp/`, its plugin checkout cache) is not copied
   either; its auth file and databases are.
+- A prompt the person discarded is in neither the inbox nor the messages, but
+  its session's `provider-recovery` record still names it. `prepareClone` reads
+  the source's records with the same proofs as `verify` (`cancelledInputs`,
+  `historyProofs`), so Discard, which the held-back-upgrade notice asks for, does
+  not itself hold the next upgrade back. Without DevRyan's cancellation receipt
+  the message counts as lost, as before.
 - A synthetic `session_inbox` item queued to an archived session (a
   background shell's completion notice that arrived after its task finished)
   is never delivered. The clone's source check tolerates exactly those rows

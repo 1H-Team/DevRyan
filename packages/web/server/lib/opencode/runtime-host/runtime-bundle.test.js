@@ -1495,14 +1495,14 @@ const waitingNoticeFixture=async(name,from,sessions=['ses_stopped'])=>{
    await runtime.finish({directory,token:lease.token});await runtime.cleanupLease({directory,token:lease.token});keys.push([id,`leases/${changeKey(lease.token)}.json`]);
    for(const operation of [`shell.complete:sh_${id}`,'shell.complete:sh_unrelated'])await runtime.deferNativeContinuation({directory,sessionID:id,operation});
   }
-  await runtime.drain();const db=await open();
+  await runtime.drain();const db=keys.length&&await open();
   for(const [id,key] of keys){
    const jobID=`sh_${id}`,command='sleep 4; echo done',text=from==='2.2.6'?`<shell id="${jobID}" state="completed" command="${command}">\ndone\n</shell>`:`<background-result kind="shell" id="${jobID}" state="completed">\ndone\n</background-result>`;
    const payload={text,description:command,metadata:{source:'shell',jobID,shellID:jobID,state:'completed',exit:0,devryan:{v:1,origin:'native_shell',planMode:false,admission:{v:1,fingerprint:'a'.repeat(64)}}}};
    enqueue(`msg_${id}_notice`,id,'synthetic',payload);
    db.set(key,{...await db.get(key),nativeShellJob:{jobID,command,notificationID:`msg_${id}_notice`,itemHash:recoveredInputHash({type:'synthetic',delivery:'steer',payload}),itemDelivery:'steer',deliveredID:`msg_${id}_notice`}});
   }
-  await db.commit();
+  if(db)await db.commit();
  }finally{await hosts.close();}
  const launched=async()=>{resetStartupFindings();recordStartupBundleUpgradeFailure(null);await u.launch(u.pinned);const code=readStartupBundleUpgradeFailure();recordStartupBundleUpgradeFailure(null);return code;};
  const inbox=(file=launch.opencodeDatabasePath)=>native(db=>db.prepare('SELECT id FROM session_inbox ORDER BY id').all().map(row=>row.id),file);
@@ -1547,6 +1547,29 @@ test('beside a waiting notice, a queued prompt and every row the ledger does not
  const db=await w.open(),[[,key]]=w.keys,lease=await db.get(key),proof=path.join(path.dirname(lease.viewDirectory),'termination.json'),ended=await fs.readFile(proof);
  await fs.writeFile(proof,'{"terminated":false}');await held();await fs.writeFile(proof,ended);
  expect(await w.launched()).toBe(null);expect(w.u.binding().selection.previousBundleID).toBe(before.descriptor.bundleID);
+},60_000);
+test.each([['2.2.6'],['2.6.1'],['2.6.1',true]])('a prompt the person discarded, as the held-back upgrade asks, never holds back the upgrade of a %s profile again (behind a cut-off reply: %s)',async(from,cut)=>{
+ const w=await waitingNoticeFixture(`upgrade-discarded-${from}-${Boolean(cut)}`,from,[]),before=w.u.binding(),sessionID='ses_discarded',id='msg_discarded',item={type:'user',delivery:'queue',payload:{text:'waiting'}};
+ w.session(sessionID);const directory=w.native(db=>db.prepare('SELECT directory FROM session_v2 WHERE id=?').get(sessionID)).directory,payloadHash=recoveredInputHash(item);
+ if(cut)w.native(db=>{const say=db.prepare('INSERT INTO session_message(id,session_id,type,seq,time_created,time_updated,data) VALUES(?,?,?,?,1,1,?)');
+  say.run('msg_cut',sessionID,'user',3,JSON.stringify({time:{created:3},text:'cut'}));say.run('msg_cut_reply',sessionID,'assistant',4,JSON.stringify({time:{created:4},agent:'builder',model:{providerID:'devryan-smoke',id:'smoke-write'},content:[]}));
+  db.prepare('UPDATE session_v2 SET time_suspended=5 WHERE id=?').run(sessionID);});
+ // What Discard leaves: OpenCode's cancellation with DevRyan's receipt, and the session's record still at that prompt.
+ const receipt=(over={})=>w.native(db=>{db.prepare("DELETE FROM event WHERE type='devryan.recovered-input.cancelled@1'").run();
+  db.prepare("INSERT OR IGNORE INTO event_sequence(aggregate_id,seq) VALUES(?,29)").run(sessionID+':recovered-input-cancellation');
+  db.prepare("INSERT INTO event(id,aggregate_id,seq,created,type,data) VALUES('evt_discard:recovered-input',?,29,103,'devryan.recovered-input.cancelled@1',?)").run(sessionID+':recovered-input-cancellation',JSON.stringify({version:1,sessionID,inboxID:id,enqueuedSeq:28,type:'user',delivery:'queue',payloadHash,
+   instanceID:'fixture',nativeEvent:{id:'evt_discard',type:'session.inbox.cancelled',version:1,aggregateID:sessionID,seq:29},...over}));});
+ receipt();const key=sha256(sessionID),file=path.join(w.launch.webDataDirectory,'harness','provider-recovery',key+'.json');await fs.mkdir(path.dirname(file),{recursive:true});
+ const envelope=(over={})=>({version:1,key,record:{version:1,sessionID,directory,anchorID:id,providerID:'devryan-smoke',modelID:'smoke-write',agent:'builder',variant:'high',tools:{},owner:null,executionGeneration:2,state:'cancelled',reason:'stop',
+  attemptCount:0,failedID:null,recoveryID:null,stepID:null,requestedAt:null,instanceID:null,guardedIDs:[],createdAt:1,cancellationGeneration:5,revision:12,updatedAt:2,recoverySuppressed:false,
+  recoveredInputDispositions:[{inputID:id,payloadHash,enqueuedSeq:28,type:'user',delivery:'queue',phase:'cancelled',eventID:'evt_discard',eventSeq:29}],...over}});
+ await fs.writeFile(file,JSON.stringify(envelope()));
+ // Without the proof the prompt is lost, not discarded.
+ receipt({payloadHash:'0'.repeat(64)});expect(await w.launched()).toBe('migration_pending_input_unsupported');expect(w.u.binding().selection).toEqual(before.selection);
+ await fs.writeFile(file,JSON.stringify(envelope({recoveredInputDispositions:undefined})));receipt();expect(await w.launched()).toBe('bundle_message_reference_lost');expect(w.u.binding().selection).toEqual(before.selection);
+ await fs.writeFile(file,JSON.stringify(envelope()));expect(await w.launched()).toBe(null);
+ expect(w.u.binding().selection).toMatchObject({previousBundleID:before.descriptor.bundleID,transition:'activate'});expect(startupNotices()).toEqual([]);
+ for(let start=0;start<2;start++){resetStartupFindings();await expect(w.boot()).resolves.toMatchObject({integrity:'verified'});expect(startupNotices()).toEqual([]);}
 },60_000);
 // What two everyday ends leave in the ledger, written by the product's own ledger: an undo over
 // two messages followed by a new prompt, and Stop after a background shell ended during the reply.

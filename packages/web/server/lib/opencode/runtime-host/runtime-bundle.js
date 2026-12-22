@@ -383,6 +383,17 @@ export function createRuntimeBundleStore(options) {
   };
   const fileHash=file=>fileHashOwned(file);
   const inspectHarness=async(directory,input)=>{const result=await inspectBundleHarness(directory,input);recordStartupFindings('bundle_verifier',result?.findings);return result;};
+  // Why a message that a record names may be gone: the person discarded it, or a later prompt
+  // removed it after an undo. Every check of a bundle's records against its messages needs these.
+  const cancelledInputs=(db,webDataDirectory,setAside)=>verifyBundleRecoveredInputs(db,webDataDirectory,{cancelledOnly:true,setAside});
+  const historyProofs=db=>({verifiedCancellations:verifiedNativeUserCancellations(db),archivedSessionIDs:archivedSessions(db),
+    nativeUsers:db.all("SELECT id,session_id,data FROM session_message WHERE type='user'").flatMap(row => {
+      try {
+        const admission = JSON.parse(row.data)?.metadata?.devryan?.admission;
+        return admission?.v === 1 && /^[a-f0-9]{64}$/.test(admission.fingerprint ?? '')
+          ? [{ id:row.id, sessionID:row.session_id, fingerprint:admission.fingerprint }] : [];
+      } catch { return []; }
+    })});
   const verifyManagedJobs = async (value, targetManifest) => {
     const db = sqlite(value.opencodeDatabasePath);
     try { await verifyBundleManagedJobs({ db, webDataDirectory: value.webDataDirectory, targetManifest }); } finally { db.raw.close(); }
@@ -466,19 +477,11 @@ export function createRuntimeBundleStore(options) {
             const owned=await verifyBundleOwnedContinuations(db,value.launch.webDataDirectory,{cancelledContinuations:cancelled});
             verifiedContinuations=[...owned.filter(proof=>!cancelled.some(item=>item.id===proof.id)),...cancelled];
           }
-        }else verifiedContinuations=await verifyBundleRecoveredInputs(db,value.launch.webDataDirectory,{cancelledOnly:true,setAside});
+        }else verifiedContinuations=await cancelledInputs(db,value.launch.webDataDirectory,setAside);
         if(value.sourceBundleID&&phase==='prepared')assertNoPendingMigration(db);
         const graph = verifyMigrationReferences(db,source.inventory,{phase:value.sourceBundleID?'resume':phase,projectMap:value.projectMap,verifiedContinuations,migrationReceiptMarker:receipt.marker,setAside});
-        const nativeUsers = db.all("SELECT id,session_id,data FROM session_message WHERE type='user'").flatMap(row => {
-          try {
-            const admission = JSON.parse(row.data)?.metadata?.devryan?.admission;
-            return admission?.v === 1 && /^[a-f0-9]{64}$/.test(admission.fingerprint ?? '')
-              ? [{ id:row.id, sessionID:row.session_id, fingerprint:admission.fingerprint }] : [];
-          } catch { return []; }
-        });
         await inspectHarness(value.launch.webDataDirectory,{projectMap:value.projectMap,preservedRefs,
-          sessionIDs:graph.sessionIDs,messageIDs:graph.nativeMessageIDs,verifiedContinuations,nativeUsers,
-          verifiedCancellations:verifiedNativeUserCancellations(db),archivedSessionIDs:archivedSessions(db),shellNotices:setAside.length?waitingShellNotices(db):[],lost,
+          sessionIDs:graph.sessionIDs,messageIDs:graph.nativeMessageIDs,...historyProofs(db),verifiedContinuations,shellNotices:setAside.length?waitingShellNotices(db):[],lost,
           unfinished:options.allowRecoveredInputStartup===true&&!cloneSource&&selected?.descriptor.bundleID===bundleID&&!selected.selection.reconciliationRequired});
         if (phase==='resume') assertBundlePendingInput(db,verifiedContinuations,setAside);
       }
@@ -542,9 +545,9 @@ export function createRuntimeBundleStore(options) {
       const db=sqlite(source.launch.opencodeDatabasePath);let harness,shellNotices;
       try{
         const sessionIDs=db.all('SELECT id FROM session_v2').map(row=>row.id),messageIDs=db.all('SELECT id FROM session_message').map(row=>row.id);
-        shellNotices=waitingShellNotices(db);
-        harness=await inspectHarness(source.launch.webDataDirectory,{sessionIDs,messageIDs,archivedSessionIDs:archivedSessions(db),shellNotices,lost:'report'});
-        const setAside=undeliverableInboxIDs(db);
+        shellNotices=waitingShellNotices(db);const setAside=undeliverableInboxIDs(db);
+        harness=await inspectHarness(source.launch.webDataDirectory,{sessionIDs,messageIDs,...historyProofs(db),
+          verifiedContinuations:await cancelledInputs(db,source.launch.webDataDirectory,setAside),shellNotices,lost:'report'});
         await timeStartupPhase('bundle_database_checkpoint',()=>operations.withSqliteOutput(path.join(root,'opencode','opencode.db'),file=>{
           db.backup(file);dropUndeliverableInbox(file,setAside);}));
         recordStartupFindings('bundle_copy',setAside.map(key=>({code:'bundle_inbox_notice_undelivered',scope:'opencode',key})));
