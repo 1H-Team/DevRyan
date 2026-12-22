@@ -90,7 +90,7 @@ export async function upgradeSelectedNativeBundleAtStartup({ controlRoot, env = 
   const refused = (code, error) => {
     const retained = expected && newer(expected, selectedVersion) && isNativePrimaryRuntimeVersion(selectedVersion) ? selectedVersion : null;
     recordStartupBundleUpgradeFailure(code, error, retained);
-    recordStartupFindings('bundle_upgrade', [{ code, scope: 'upgrade', key: 'not-applied' }], {});
+    recordStartupFindings('bundle_upgrade', [{ code, scope: 'upgrade', key: error?.detail?.cause ?? 'not-applied' }], {});
     const diagnostic = artifactDiagnostic(error);
     log.warn?.(`[runtime-bundle] startup upgrade not applied: ${code}${error?.detail ? ` ${JSON.stringify(error.detail)}` : ''}`);
     if (upgradeStartedAt !== undefined) log.warn?.('[runtime-bundle] startup phase', {

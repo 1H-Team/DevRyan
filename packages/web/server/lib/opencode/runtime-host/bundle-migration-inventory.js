@@ -83,6 +83,10 @@ export const migrationMarker = db => {
   return value;
 };
 const MAX_UNDELIVERABLE_INBOX = 1024;
+/** Whether every row that blocks is a prompt the person can run or discard in an open session. */
+const onlyQueuedPrompts = (db, setAside) => table(db,'session_v2') && db.all(`SELECT i.id FROM session_inbox i
+  LEFT JOIN session_v2 s ON s.id=i.session_id AND s.time_archived IS NULL AND s.parent_id IS NULL
+  WHERE i.type<>'user' OR s.id IS NULL LIMIT ${setAside.length+1}`).every(row => setAside.includes(row.id));
 /** Synthetic notices queued to an archived session (a background shell's
  * completion that arrived after its task finished) are never delivered. A
  * clone leaves them behind instead of refusing; user input always refuses. */
@@ -98,7 +102,8 @@ export const assertBundlePendingInput = (db, verifiedContinuations=[], setAside=
   if (table(db,'session_pending') && db.all('SELECT 1 FROM session_pending LIMIT 1').length) invalid();
   const kept = row => !setAside.includes(row.id);
   if (!verifiedContinuations.length) {
-    if (table(db,'session_inbox') && db.all(`SELECT id FROM session_inbox LIMIT ${setAside.length+1}`).some(kept)) invalid();
+    if (table(db,'session_inbox') && db.all(`SELECT id FROM session_inbox LIMIT ${setAside.length+1}`).some(kept))
+      throw bundleFailure('migration_pending_input_unsupported', onlyQueuedPrompts(db,setAside) ? {cause:'queued_prompt'} : undefined);
     return;
   }
   const rows=table(db,'session_inbox') ? db.all(`SELECT * FROM session_inbox ORDER BY session_id,enqueued_seq LIMIT ${129+setAside.length}`).filter(kept) : [];
@@ -120,7 +125,7 @@ export const assertBundlePendingInput = (db, verifiedContinuations=[], setAside=
 export const assertNoPendingMigration = db => {
   for (const name of ['session', 'session_v2']) if (table(db, name)) {
     const columns = db.all(`PRAGMA table_info(${name})`).map(row => row.name);
-    if (columns.includes('revert') && db.all(`SELECT id FROM ${name} WHERE revert IS NOT NULL`).length) throw bundleFailure('migration_revert_pending');
+    if (columns.includes('revert') && db.all(`SELECT id FROM ${name} WHERE revert IS NOT NULL`).length) throw bundleFailure('migration_revert_pending', {cause:'undone_message'});
   }
   assertBundlePendingInput(db);
   migrationMarker(db);

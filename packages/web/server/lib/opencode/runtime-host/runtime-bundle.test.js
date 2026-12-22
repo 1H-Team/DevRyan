@@ -1316,14 +1316,25 @@ test('a prompt queued on a reverted session never stops the start: the retained 
  // The check `application.js` runs before it serves anything.
  const boot=()=>createRuntimeBundleStore({controlRoot:u.controlRoot,allowRecoveredInputStartup:true,runMigration:async()=>{throw Error('fixture no migration');},
   withQuiescedSource:async()=>{throw Error('fixture no checkpoint');},verifyArtifacts:async()=>{}}).verify({bundleID:u.binding().descriptor.bundleID,phase:'resume'});
+ const notice=()=>startupNotices().find(row=>row.code==='startup_upgrade_not_applied')?.message;
+ // What the person cannot answer for keeps the code: a queued notice, a session they cannot open.
+ for(const [apply,restore] of [["UPDATE session_inbox SET type='synthetic'","UPDATE session_inbox SET type='user'"],["UPDATE session_v2 SET time_archived=5","UPDATE session_v2 SET time_archived=NULL"]]){
+  native(db=>db.exec(apply));resetStartupFindings();await u.launch(u.pinned);
+  expect(notice()).toContain('(migration_pending_input_unsupported)');recordStartupBundleUpgradeFailure(null);native(db=>db.exec(restore));
+ }
  for(let start=0;start<2;start++){
-  await u.launch(u.pinned);expect(readStartupBundleUpgradeFailure()).toBe('migration_pending_input_unsupported');recordStartupBundleUpgradeFailure(null);
+  resetStartupFindings();await u.launch(u.pinned);expect(readStartupBundleUpgradeFailure()).toBe('migration_pending_input_unsupported');recordStartupBundleUpgradeFailure(null);
+  expect(notice()).toContain('A prompt is still waiting in a session.');
   expect(u.binding().selection).toEqual(before.selection);await expect(boot()).resolves.toMatchObject({integrity:'verified'});
   expect(native(db=>db.prepare('SELECT * FROM session_inbox').all())).toEqual(queued);
  }
  // Discarded, the session is still reverted, which alone defers an upgrade; the redo or the next prompt ends that.
  native(db=>db.exec('DELETE FROM session_inbox'));
- await u.launch(u.pinned);expect(readStartupBundleUpgradeFailure()).toBe('migration_revert_pending');recordStartupBundleUpgradeFailure(null);
+ for(const archived of ['5','NULL']){ // An archived session defers it too.
+  native(db=>db.exec(`UPDATE session_v2 SET time_archived=${archived}`));resetStartupFindings();
+  await u.launch(u.pinned);expect(readStartupBundleUpgradeFailure()).toBe('migration_revert_pending');recordStartupBundleUpgradeFailure(null);
+  expect(notice()).toContain('Messages are still undone in a session');
+ }
  expect(u.binding().selection).toEqual(before.selection);await expect(boot()).resolves.toMatchObject({integrity:'verified'});
  native(db=>db.exec('UPDATE session_v2 SET revert=NULL'));
  await u.launch(u.pinned);expect(readStartupBundleUpgradeFailure()).toBe(null);

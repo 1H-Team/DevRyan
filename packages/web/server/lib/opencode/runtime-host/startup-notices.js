@@ -20,6 +20,12 @@ export const readStartupFindings = () => [...findings.values()];
 const QUIET_FINDINGS = new Set(['bundle_shell_notice_undelivered', 'bundle_inbox_notice_undelivered']);
 export const resetStartupFindings = () => findings.clear();
 
+// What a person can do about an upgrade that waits for them. Everybody who opens the app reads this, so no session is named.
+const UPGRADE_ACTIONS = {
+  undone_message: 'Messages are still undone in a session, possibly an archived one. Redo them or send a new message there (unarchive the session first if needed), then restart DevRyan.',
+  queued_prompt: 'A prompt is still waiting in a session. Open that session, run or discard the prompt, then restart DevRyan.',
+};
+
 /** What the open app tells its owner about a startup that continued. */
 export function startupNotices() {
   const rows = readStartupFindings(), upgrade = rows.find(row => row.source === 'bundle_upgrade');
@@ -31,7 +37,9 @@ export function startupNotices() {
     ...(dataRoot && dataRoot.code !== 'data_root_merged' ? [{ code: 'data_root_kept_in_place', count: 1,
       message: `DevRyan kept using ~/.config/openchamber because the folder could not be moved to ~/.config/devryan (${dataRoot.scope || 'error'}). Your data is unchanged; the move is retried at the next start.` }] : []),
     ...(upgrade ? [{ code: 'startup_upgrade_not_applied', count: 1,
-      message: `This release's runtime upgrade was not applied (${upgrade.code}). DevRyan is running on the previous runtime and retries at the next start.` }] : []),
+      message: UPGRADE_ACTIONS[upgrade.key]
+        ? `This release's runtime upgrade was not applied yet. ${UPGRADE_ACTIONS[upgrade.key]} Until then DevRyan runs on the previous runtime.`
+        : `This release's runtime upgrade was not applied (${upgrade.code}). DevRyan is running on the previous runtime and retries at the next start.` }] : []),
     ...(isolated.length ? [{ code: 'startup_records_isolated', count: isolated.length,
       message: `${isolated.length} stored ${isolated.length === 1 ? 'record was' : 'records were'} set aside at startup instead of blocking it (${[...new Set(isolated.map(row => row.code))].slice(0, 4).join(', ')}). Details are in the application log.` }] : []),
   ];

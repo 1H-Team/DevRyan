@@ -716,6 +716,13 @@ is discarded. While it is queued no copy is made, so an upgrade is refused with
 app shows the startup notice. A session that is only reverted defers the upgrade
 too (`migration_revert_pending`), until the redo or the next prompt.
 
+`startup-notices.js` says in plain words what to do for the two causes a person
+can end (`detail.cause`): `undone_message`, also in an archived session, and
+`queued_prompt`, only when every blocking row is a prompt in an open top-level
+session. Every other way to these codes keeps the code in the notice. The notice
+is part of `/health`, which everybody who opens the app reads, so it names no
+session.
+
 ## Archiving sessions with recovered input
 
 `native-admission-owner.js` permits archive/unarchive through the recovered-input

@@ -58,5 +58,5 @@ export async function verifyBundleRecoveredInputs(db,webDataDirectory,{cancelled
   }
   if(proofs.length>128||new Set(proofs.map(proof=>proof.id)).size!==proofs.length)invalid();
   return proofs;
- }catch {invalid();}
+ }catch(error) {if(error?.detail?.cause==='queued_prompt')throw error;invalid();}
 }
