@@ -1303,6 +1303,20 @@ test('default startup upgrades a selected bundle below the version pin through t
  expect(await u.launch(u.pinned,async()=>{throw Error('current selection never upgrades again');})).toBe(u.controlRoot);
  expect(u.binding().selection.revision).toBe(2);
 },60_000);
+test('an upgrade stopped between its finished copy and the selection copies again, so work done since is not lost',async()=>{
+ const u=await startupUpgradeFixture('upgrade-stale-copy',{from:'2.6.1'}),before=u.binding(),launch=before.descriptor.launch;
+ const native=(file,run)=>{const db=resolveSqliteDriver().open(file);try{return run(db);}finally{db.close();}};
+ const add=id=>native(launch.opencodeDatabasePath,db=>db.prepare("INSERT INTO session_v2(id,project_id,slug,directory,title,version,time_created,time_updated) VALUES(?,'prj_kept',?,?,?,'2.6.1',1,1)").run(id,id,u.home,id));
+ native(launch.opencodeDatabasePath,db=>db.prepare("INSERT INTO project(id,worktree,time_created,time_updated,sandboxes) VALUES('prj_kept',?,1,1,'[]')").run(u.home));add('ses_before');
+ const selection=path.join(u.controlRoot,'selection.json'),selected=await fs.readFile(selection);
+ await u.launch(u.pinned);expect(u.binding().selection.revision).toBe(before.selection.revision+1);
+ await fs.writeFile(selection,selected); // Killed just before the selector moved; the old runtime then ran on.
+ add('ses_since');await fs.writeFile(path.join(launch.webDataDirectory,'settings.json'),'{"themeId":"since"}');
+ await u.launch(u.pinned);expect(readStartupBundleUpgradeFailure()).toBe(null);
+ const after=u.binding();expect(after.selection.previousBundleID).toBe(before.descriptor.bundleID);
+ expect(native(after.descriptor.launch.opencodeDatabasePath,db=>db.prepare('SELECT id FROM session_v2 ORDER BY id').all().map(row=>row.id))).toEqual(['ses_before','ses_since']);
+ expect(await fs.readFile(path.join(after.descriptor.launch.webDataDirectory,'settings.json'),'utf8')).toBe('{"themeId":"since"}');
+},60_000);
 test.each(['2.6.1','2.2.6'])('a %s profile keeps its conversations and settings through a refused, a failed and a finished upgrade',async from=>{
  const u=await startupUpgradeFixture('upgrade-from-'+from,{from}),before=u.binding(),launch=before.descriptor.launch;
  expect(inspectNativeCloneLayout(launch.opencodeDatabasePath)).toEqual({...reviewedNativeCloneSourceLayout(from,'fresh-install')});

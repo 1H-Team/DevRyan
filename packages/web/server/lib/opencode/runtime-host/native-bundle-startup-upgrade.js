@@ -56,12 +56,14 @@ export const assertNoLiveOwner = async launch => {
   if (!Number.isSafeInteger(owner?.pid) || owner.pid <= 0 || isProcessRunning(owner.pid)) throw fail('bundle_upgrade_owner_active');
 };
 
-/** An attempt killed during its copy leaves this exact candidate without a
- * preparation seal, and the store refuses to reuse it. A candidate named for
- * the current revision is never selected, a rollback target or sealed. */
-const sweepUnsealedCandidate = async (controlRoot, bundleID) => {
+/** Removes the copy an earlier start left for this revision, finished or not. The
+ * previous runtime may have worked since, so a leftover copy is never selected: it
+ * would lose that work, or repeat a refusal whose cause is gone. A candidate named
+ * for the current revision is never the selected bundle or a rollback target. */
+const sweepLeftoverCandidate = async (controlRoot, bundleID, selection) => {
   const bundles = path.join(controlRoot, 'bundles'), root = path.join(bundles, bundleID);
-  if (!await exists(root) || await exists(path.join(root, 'sources', 'preparation.json'))) return;
+  if (!await exists(root)) return;
+  if ([selection.selectedBundleID, selection.previousBundleID].includes(bundleID)) throw fail('bundle_candidate_selected');
   const stat = await fs.lstat(root);
   if (!stat.isDirectory() || stat.isSymbolicLink() || await fs.realpath(root) !== root) throw fail('bundle_path_invalid');
   // Never remove in place: an interrupted removal leaves only a sibling the next launch sweeps.
@@ -117,7 +119,7 @@ export async function upgradeSelectedNativeBundleAtStartup({ controlRoot, env = 
     if (reaped.kept.length || reaped.reaped.some(entry => !entry.terminated)) throw fail('bundle_upgrade_owner_active');
     await assertNoLiveOwner(launch);
     await assertSelectedBundleLeasesSettled({ controlRoot });
-    await sweepUnsealedCandidate(controlRoot, nativeUpgradeBundleID(shipped.sha256, binding.selection.revision));
+    await sweepLeftoverCandidate(controlRoot, nativeUpgradeBundleID(shipped.sha256, binding.selection.revision), binding.selection);
     const lifecycle = createLifecycle({ binding, neverStarted: true, getController: () => null,
       closeAdmission: async () => {}, assertAdmissionClosed: () => assertNoLiveOwner(launch),
       stopProducers: async () => {}, drainStores: async () => {}, executionHost: { drain: async () => {} },

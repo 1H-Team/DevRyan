@@ -308,6 +308,10 @@ retention; the full final verifier still runs. Compatibility checking shares its
 fresh source result only with the immediately following upgrade decision, never
 across checkpoint, mutation or spawn boundaries.
 
+Each attempt copies the selected bundle afresh. A copy that an earlier start left
+for the same revision, finished or not, is removed first: the previous runtime may
+have worked since, so selecting that copy would drop its later conversations.
+
 First-run setup imports no settings or registration state of the retired
 background runtime service. The setup preference allowlist also preserves `helperModelSelection`, including
 its saved revision, independently from primary and notification model choices.
