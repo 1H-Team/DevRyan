@@ -7,16 +7,24 @@
 //! - [`page`]: what a page is, and how its handlers reach it
 //! - [`sessions`]: the only page yet
 //! - [`window`]: Rune's app around the shell: the windows, closing, quitting
+//! - [`menu`]: the menu bar
+//! - [`place`]: where the first window was
+//! - [`settings`]: the data root, and today's settings file, read only
 //! - [`options`]: the command line
 //! - [`launch_report`]: what the app owes the program that started it
 //!
 //! DOCUMENTATION.md says how they fit and how a page is added.
 
 pub mod launch_report;
+pub mod menu;
 pub mod options;
 pub mod owner;
 pub mod page;
+pub mod place;
 pub mod server;
 pub mod sessions;
+pub mod settings;
 pub mod shell;
+#[cfg(test)]
+mod test_home;
 pub mod window;

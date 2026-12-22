@@ -1,0 +1,77 @@
+//! The data root, and what the app reads of its `settings.json` before there is
+//! a server to ask. The file is the server's: the app never writes it.
+
+use std::env;
+use std::ffi::OsString;
+use std::fs;
+use std::path::{Path, PathBuf};
+
+use serde_json::Value;
+
+/// The folder every DevRyan process keeps its data in: `packages/shared-runtime/lib/data-root.js`,
+/// whose rules these are.
+pub fn data_root() -> Option<PathBuf> {
+    root(&env::home_dir()?, |name| env::var_os(name))
+}
+
+fn root(home: &Path, variable: impl Fn(&str) -> Option<OsString>) -> Option<PathBuf> {
+    let config = home.join(".config");
+    let (current, legacy) = (config.join("devryan"), config.join("openchamber"));
+    let named = ["DEVRYAN_DATA_DIR", "OPENCHAMBER_DATA_DIR"].into_iter().find_map(variable);
+    let named = named.as_ref().and_then(|value| value.to_str()).map(str::trim).filter(|value| !value.is_empty());
+    let named = named.and_then(|value| std::path::absolute(value).ok());
+    if let Some(named) = named.filter(|named| *named != current && *named != legacy) {
+        return Some(named);
+    }
+    // The old folder counts while it holds the data itself: once moved, it is a link to the new one.
+    let holds = match fs::symlink_metadata(&legacy) {
+        Ok(found) if found.is_dir() => true,
+        Ok(found) if found.is_symlink() => fs::canonicalize(&legacy).is_ok_and(|target| fs::canonicalize(&current).ok() != Some(target)),
+        _ => false,
+    };
+    Some(if holds { legacy } else { current })
+}
+
+/// `settings.json`, or `Null` when there is none that can be read.
+pub fn read(root: &Path) -> Value {
+    fs::read(root.join("settings.json"))
+        .ok()
+        .and_then(|text| serde_json::from_slice(&text).ok())
+        .unwrap_or_default()
+}
+
+#[cfg(test)]
+mod tests {
+    use std::os::unix::fs::symlink;
+
+    use super::*;
+    use crate::test_home::TestHome;
+
+    #[test]
+    fn the_data_root_is_the_servers() {
+        let home = TestHome::new();
+        let config = home.join(".config");
+        let (current, legacy) = (config.join("devryan"), config.join("openchamber"));
+        let none = |_: &str| None;
+        assert_eq!(root(&home, none).unwrap(), current);
+        fs::create_dir_all(&legacy).unwrap();
+        assert_eq!(root(&home, none).unwrap(), legacy, "not moved yet");
+        fs::rename(&legacy, &current).unwrap();
+        symlink(&current, &legacy).unwrap();
+        assert_eq!(root(&home, none).unwrap(), current, "moved, with a link in the old place");
+
+        let named = |path: &'static str| move |name: &str| (name == "DEVRYAN_DATA_DIR").then(|| path.into());
+        assert_eq!(root(&home, named("/elsewhere")).unwrap(), Path::new("/elsewhere"));
+        assert_eq!(root(&home, named("  ")).unwrap(), current);
+        let old = |name: &str| (name == "OPENCHAMBER_DATA_DIR").then(|| legacy.clone().into());
+        assert_eq!(root(&home, old).unwrap(), current, "a default named in full is the default");
+    }
+
+    #[test]
+    fn settings_that_cannot_be_read_are_none() {
+        let home = TestHome::new();
+        assert_eq!(read(&home), Value::Null);
+        fs::write(home.join("settings.json"), "{\"themeMode\":").unwrap();
+        assert_eq!(read(&home), Value::Null);
+    }
+}

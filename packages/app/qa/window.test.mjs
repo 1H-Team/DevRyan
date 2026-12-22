@@ -13,11 +13,11 @@ const launch = async (...args) => { const app = await App.open(...args); open.pu
 afterEach(async () => { for (const app of open.splice(0)) await app.end(); });
 
 const pictures = process.env.DEVRYAN_APP_PICTURES;
-const picture = async (app, name) => {
+const picture = async (app, name, window) => {
   assert.notEqual(frontPid(), app.process.pid, 'the window took the focus');
   if (!pictures) return;
   fs.mkdirSync(pictures, { recursive: true });
-  await app.picture(path.join(path.resolve(pictures), `${name}.png`));
+  await app.picture(path.join(path.resolve(pictures), `${name}.png`), window);
 };
 const quit = async (app) => {
   app.process.kill('SIGTERM');
@@ -128,4 +128,48 @@ test('it can be stopped while its server still starts', async () => {
   await until('the server', () => app.server());
   await picture(app, 'starting');
   await quit(app);
+});
+
+test('every window works with the one backend, also through a restart; the last to close hides', async () => {
+  const app = await launch(['ok']);
+  await app.sees('Retry');
+  const [edge, server] = [app.edge().pid, app.server().pid];
+  await app.menu('new-window');
+  await until('the second window', async () => (await app.keys()).includes('main-2'));
+  await app.sees('Retry', undefined, 'main-2');
+  assert.deepEqual([app.edge().pid, app.server().pid], [edge, server], 'the window started a backend');
+  assert.equal(app.milestones['signed-in'].length, 1);
+  await picture(app, 'second-window', 'main-2');
+
+  process.kill(server, 'SIGKILL');
+  for (const window of ['main', 'main-2']) await app.sees('The local service stopped unexpectedly. DevRyan started it again.', undefined, window);
+  assert.equal(app.milestones['signed-in'].length, 2);
+  await app.press('dismiss', 'main-2');
+  await until('the notice to go from both', async () => !(await app.words('main')).includes('Dismiss'));
+
+  // A second start shows nothing new: it hands over to the one that runs, and ends.
+  const again = app.again();
+  assert.equal(again.status, 0, again.stderr);
+  assert.equal(app.milestones['first-frame'].length, 1);
+  assert.notEqual(frontPid(), app.process.pid, 'the window took the focus');
+  await quit(app);
+});
+
+test('the window comes back in the size it was left in', async () => {
+  const app = await launch(null, { keep: true });
+  const { root } = app;
+  try {
+    await app.sees('backend_not_configured');
+    fs.mkdirSync(path.join(root, '.config/devryan'), { recursive: true });
+    await app.inspector.call('window.resize', { width: 1000, height: 640 });
+    const file = path.join(root, '.config/devryan/app-window.json');
+    await until('the place', () => fs.existsSync(file) && JSON.parse(fs.readFileSync(file, 'utf8')).width === 1000);
+    await quit(app);
+    const back = await launch(null, { root });
+    await back.sees('backend_not_configured');
+    assert.deepEqual(await back.size(), [1000, 640]);
+    await quit(back);
+  } finally {
+    fs.rmSync(root, { recursive: true, force: true });
+  }
 });

@@ -1,6 +1,7 @@
 //! Rune's app around the shell.
 
 use std::cell::{Cell, OnceCell};
+use std::path::Path;
 use std::process::ExitCode;
 use std::rc::Rc;
 use std::sync::Arc;
@@ -13,14 +14,19 @@ use devryan_edge::sys;
 use rune::{App, AppHandle, AppSpec, GpuBackend, QuitResponse, SharedWindowSpec};
 
 use crate::launch_report;
+use crate::menu;
 use crate::options::Options;
 use crate::owner::{News, Owner, carry};
 use crate::page::Wake;
+use crate::place::Places;
 use crate::sessions::SessionsPage;
+use crate::settings;
 use crate::shell::Shell;
 
+/// The app's name for the system: one process of it runs for a user.
+pub const APP_ID: &str = "dev.devryan.desktop";
 const SIZE: (f32, f32) = (1280.0, 800.0);
-const MIN_SIZE: (f32, f32) = (420.0, 480.0);
+const MIN_SIZE: (f32, f32) = (800.0, 520.0);
 /// How soon a stop signal is seen.
 const STOP_CHECK: Duration = Duration::from_millis(200);
 
@@ -40,16 +46,24 @@ pub fn app(shell: impl FnOnce(AppHandle<Shell>) -> Shell + 'static) -> App<Shell
         move || shell(own.get().cloned().expect("the handle is set below, before the app runs"))
     });
     let _ = own.set(app.handle());
-    app.on_quit_request_with_reason(|shell, reason, tx| {
-        // A session that ends does not wait for a server; the edge stops it when the app is gone.
-        if shell.quit(reason.is_session_end(), tx) {
-            QuitResponse::Quit
-        } else {
-            QuitResponse::Defer
-        }
-    })
-    .on_close_request(|shell, tx| shell.close(tx))
-    .on_reopen(|shell, _, _| shell.reopen())
+    menu::items()
+        .into_iter()
+        .fold(app, App::menu_item)
+        .on_quit_request_with_reason(|shell, reason, tx| {
+            // A session that ends does not wait for a server; the edge stops it when the app is gone.
+            if shell.quit(reason.is_session_end(), tx) {
+                QuitResponse::Quit
+            } else {
+                QuitResponse::Defer
+            }
+        })
+        .on_close_request(|shell, tx| shell.close(tx))
+        .on_quit(|shell, _| shell.end())
+        .on_placement(|shell, to, tx| {
+            shell.placed(to, tx);
+            false
+        })
+        .on_reopen(|shell, _, _| shell.reopen())
 }
 
 /// A window beside the first, on the same shell.
@@ -65,23 +79,42 @@ pub fn another(key: &str) -> SharedWindowSpec<Shell> {
         })
 }
 
+/// The name the one process goes by: the user's, and under the test driver the test home's own.
+fn instance(quiet: bool) -> String {
+    let home = std::env::home_dir().filter(|_| quiet);
+    let home = home.as_deref().and_then(Path::file_name);
+    home.map_or(APP_ID.into(), |home| format!("{APP_ID}.{}", home.display()))
+}
+
 pub fn run(options: Options) -> ExitCode {
     #[cfg(feature = "driver")]
     let quiet = options.inspect.is_some();
     #[cfg(not(feature = "driver"))]
     let quiet = false;
+    // The one that runs has been asked to show itself, and has this start's links.
+    if !rune::single_instance(&instance(quiet)) {
+        return ExitCode::SUCCESS;
+    }
     let (tell, news) = channel();
     sys::install_stop_handler();
     let stop = tell.clone();
     let backend = options.backend;
+    let places = settings::data_root()
+        .map(|root| Places::load(root.clone(), &settings::read(&root)))
+        .unwrap_or_default();
+    let first = places.first();
     let app = app(move |app| {
         let wake: Wake = {
             let app = app.clone();
             Arc::new(move || app.wake())
         };
         let owner = Owner::new(news, carry(backend, tell, wake.clone()), wake);
-        Shell::new(owner, app, || Box::new(SessionsPage::default()), quiet)
+        Shell::new(owner, app, || Box::new(SessionsPage::default()), places, quiet)
     });
+    let app = match first {
+        Some(place) => app.window_placement(place),
+        None => app,
+    };
     let windows = app.handle();
     thread::spawn(move || {
         while !sys::stop_requested() {

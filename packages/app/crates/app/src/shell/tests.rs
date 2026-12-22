@@ -61,7 +61,8 @@ impl Window {
         let carried = effects.clone();
         let shell = move |app| {
             let carry = Box::new(move |effect| carried.borrow_mut().push(effect));
-            Shell::new(Owner::new(news, carry, Arc::new(|| {})), app, || Box::new(Blank::default()), true)
+            let owner = Owner::new(news, carry, Arc::new(|| {}));
+            Shell::new(owner, app, || Box::new(Blank::default()), Places::default(), true)
         };
         let runtime = crate::window::app(shell).headless_runtime((900.0, 700.0), Env::new(false, 1.0));
         let mut window = Self {

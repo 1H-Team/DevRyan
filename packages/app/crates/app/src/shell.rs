@@ -5,15 +5,17 @@
 
 use std::any::Any;
 use std::collections::BTreeMap;
+use std::time::Instant;
 
 use devryan_app_lifecycle::{Action, State};
 use devryan_app_ui::screens::{self, Copied, Request};
 use devryan_app_ui::{Theme, controls};
-use rune::{AppHandle, CloseResponse, Cx, El, SharedWindowSpec, Tx, WindowHandle, col};
+use rune::{AppHandle, CloseResponse, Cx, El, SharedWindowSpec, Tx, WindowHandle, WindowPlacement, col};
 
 use crate::launch_report::milestone;
 use crate::owner::{Owner, Turn};
 use crate::page::Page;
+use crate::place::{self, Places};
 use crate::window;
 
 /// The key of the window Rune opens the app with. It hides and never closes, so there is always
@@ -60,6 +62,7 @@ pub struct Shell {
     app: AppHandle<Self>,
     views: BTreeMap<String, View>,
     new_page: NewPage,
+    places: Places,
     /// The number in the key of the last window opened after the first (`main-2`).
     last: u32,
     /// Windows never take the focus: the test driver's.
@@ -67,12 +70,13 @@ pub struct Shell {
 }
 
 impl Shell {
-    pub fn new(owner: Owner, app: AppHandle<Self>, new_page: NewPage, quiet: bool) -> Self {
+    pub fn new(owner: Owner, app: AppHandle<Self>, new_page: NewPage, places: Places, quiet: bool) -> Self {
         let mut shell = Self {
             owner,
             app: app.clone(),
             views: BTreeMap::new(),
             new_page,
+            places,
             last: 1,
             quiet,
         };
@@ -117,6 +121,7 @@ impl Shell {
             changed = true;
             self.follow(turn, tx);
         }
+        self.places.save(Instant::now(), false);
         // Every page takes its own: `any` would stop at the first.
         self.views.values_mut().fold(changed, |changed, view| view.page.poll() || changed)
     }
@@ -193,6 +198,17 @@ impl Shell {
             view.frame.show(quiet);
         }
         true
+    }
+
+    /// The first window moved, was resized, or fills the screen or no longer does.
+    pub fn placed(&mut self, to: WindowPlacement, tx: &mut Tx) {
+        self.places.moved(to, Instant::now());
+        tx.wake_after(place::REST);
+    }
+
+    /// The app ends now.
+    pub fn end(&mut self) {
+        self.places.save(Instant::now(), true);
     }
 
     fn ask(&mut self, request: Request, tx: &mut Tx) {

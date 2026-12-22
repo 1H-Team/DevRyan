@@ -116,18 +116,27 @@ export class App {
       throw new Error(`${error.message}\n${app.log}`, { cause: error });
     }
   }
-  async nodes() { return nodesOf(await this.inspector.call('tree')); }
+  /** Starts the app once more, as a second click on it does, and waits for that process's end. */
+  again(...links) {
+    const env = { PATH: process.env.PATH, TMPDIR: os.tmpdir(), LANG: 'en_US.UTF-8', HOME: this.root, RUNE_OPEN_INACTIVE: '1' };
+    return spawnSync(APP, ['--inspect-socket', path.join(this.root, 'second'), ...links], { env, encoding: 'utf8', timeout: 30_000 });
+  }
+  /** The keys of the open windows. */
+  async keys() { return (await this.inspector.call('windows')).windows.map(({ key }) => key); }
+  async size() { return (await this.inspector.call('tree')).tree.accessibility.bounds.slice(2); }
+  async menu(id, window) { await this.inspector.call('input', { menu: id, ...(window ? { window } : {}) }); }
+  async nodes(window) { return nodesOf(await this.inspector.call('tree', window ? { window } : {})); }
   /** The words and names in the window, in order. */
-  async words() { return (await this.nodes()).flatMap((node) => [node.name, node.label, node.text].filter(Boolean)); }
-  async sees(words, ms) {
+  async words(window) { return (await this.nodes(window)).flatMap((node) => [node.name, node.label, node.text].filter(Boolean)); }
+  async sees(words, ms, window) {
     let last = [];
     try {
-      return await until(words, async () => { last = await this.words(); return last.some((text) => text.includes(words)); }, ms);
+      return await until(words, async () => { last = await this.words(window); return last.some((text) => text.includes(words)); }, ms);
     } catch (error) { throw new Error(`${error.message}; the window has ${JSON.stringify(last)}\n${this.log}`, { cause: error }); }
   }
-  async press(key) { await this.inspector.call('input', { type: 'click', key }); }
+  async press(key, window) { await this.inspector.call('input', { type: 'click', key, ...(window ? { window } : {}) }); }
   async key(name) { await this.inspector.call('input', { type: 'key', name }); }
-  async picture(file) { await this.inspector.call('wait', { idle: true, timeout: 10 }).catch(() => {}); await this.inspector.call('snap', { path: file }); }
+  async picture(path, window) { await this.inspector.call('wait', { idle: true, timeout: 10, window }).catch(() => {}); await this.inspector.call('snap', { path, window }); }
   processes() { return processesOf(this.root); }
   /** The server's own process, and the edge's. */
   server() { return this.processes().find(({ command }) => command.startsWith('node ')); }
@@ -139,6 +148,10 @@ export class App {
     if (this.process.exitCode === null && this.process.signalCode === null) this.process.kill('SIGKILL');
     await this.ended;
     await this.nothingLeft().catch(() => { for (const { pid } of this.processes()) try { process.kill(pid, 'SIGKILL'); } catch { /* it has ended */ } });
-    if (!this.keep) fs.rmSync(this.root, { recursive: true, force: true });
+    if (this.keep) return;
+    // Rune's one-instance socket, named by this home (`window.rs`, `instance`).
+    const instance = `/tmp/rune-${process.getuid()}/rune-instance-dev.devryan.desktop.${path.basename(this.root)}`;
+    for (const suffix of ['sock', 'lock']) fs.rmSync(`${instance}.${suffix}`, { force: true });
+    fs.rmSync(this.root, { recursive: true, force: true });
   }
 }
