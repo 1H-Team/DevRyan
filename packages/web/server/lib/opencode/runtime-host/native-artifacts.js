@@ -8,8 +8,6 @@ import { execFile } from 'node:child_process';
 import { promisify } from 'node:util';
 import { verifySessionExecutionLauncher } from '@devryan/harness-runtime/lib/session-execution.js';
 import { REVIEWED_AST_ASSET_SHA256 } from './reviewed-ast-asset.js';
-import {assertWindowsBinaryArchitecture,reviewedWindowsRuntimeAsset} from './reviewed-windows-assets.js';
-import {nativeArtifactInventoryLimit,validWindowsArtifactPath,verifyWindowsGitInventory,verifyWindowsGitMetadata} from './reviewed-windows-git.js';
 
 const exec = promisify(execFile), digestPattern = /^[a-f0-9]{64}$/;
 // Bundles are compiled with this Bun. Installed bundles built by the previous pin stay readable as
@@ -102,11 +100,9 @@ async function verifyArtifacts({ manifestPath, manifestSha256, launcher, purpose
     || manifest.compiledContracts !== undefined && (!Array.isArray(manifest.compiledContracts) || manifest.compiledContracts.length > 32
       || new Set(manifest.compiledContracts).size !== manifest.compiledContracts.length || manifest.compiledContracts.some(value => typeof value !== 'string' || !/^[a-zA-Z0-9._/-]{1,128}$/.test(value)))
     || !Array.isArray(manifest.files)
-    || manifest.files.length < 2 || manifest.files.length > nativeArtifactInventoryLimit(manifest,process.platform,process.arch)) throw fail();
+    || manifest.files.length < 2 || manifest.windowsGit !== undefined || manifest.files.length > 256) throw fail();
   stage = 'inventory';
-  if(process.platform==='win32')verifyWindowsGitMetadata(manifest.windowsGit,process.arch);
   const directory = await fs.realpath(path.dirname(manifestPath)), files = new Map();
-  const foldedPaths=new Set();
   let controller, writer, reviewedAst, reviewedConfiguration;
   for (const file of manifest.files) {
     stage = 'inventory'; artifact = 'native-bundle.json';
@@ -115,15 +111,11 @@ async function verifyArtifacts({ manifestPath, manifestSha256, launcher, purpose
       || /[\u0000-\u001f]/.test(file.path) || files.has(file.path) || !digestPattern.test(file.sha256)
       || !Number.isSafeInteger(file.size) || file.size < 0 || !Number.isInteger(file.mode) || file.mode < 0 || file.mode > 0o777
       || !['unsigned','adhoc','release'].includes(file.signing?.mode)) throw fail();
-    if(process.platform==='win32'){
-      const folded=file.path.toLowerCase();
-      if(!validWindowsArtifactPath(file.path)||foldedPaths.has(folded))throw fail();foldedPaths.add(folded);
-    }
     stage = 'payload'; artifact = path.basename(file.path);
     const target = path.join(directory, file.path), actual = await fs.lstat(target);
     if (!actual.isFile() || actual.isSymbolicLink() || await fs.realpath(target) !== target) throw fail();
     if (actual.size !== file.size) throw fail('digest_mismatch');
-    if (process.platform !== 'win32' && (actual.mode & 0o777) !== file.mode) throw fail('mode_mismatch');
+    if ((actual.mode & 0o777) !== file.mode) throw fail('mode_mismatch');
     const identity = fileIdentity(target, actual);
     let digest = remembered(identity).sha256;
     if (!digest) {
@@ -137,18 +129,9 @@ async function verifyArtifacts({ manifestPath, manifestSha256, launcher, purpose
       if (reviewedConfiguration || file.role !== 'asset' || file.mode !== 0o644) throw fail();
       reviewedConfiguration = Object.freeze({ path: target, sha256: file.sha256, size: file.size });
     }
-    let windowsAsset;
-    if(process.platform==='win32'){
-      try{windowsAsset=reviewedWindowsRuntimeAsset(file,process.arch);}catch{throw fail();}
-      if(file.role==='controller'||file.role==='writer'||windowsAsset==='ast'){
-        const handle=await fs.open(target,'r');
-        try{const header=Buffer.alloc(65536),{bytesRead}=await handle.read(header,0,header.length,0);assertWindowsBinaryArchitecture(header.subarray(0,bytesRead),process.arch);}
-        catch{throw fail();}finally{await handle.close();}
-      }
-    }
-    const ast = process.platform==='win32'?windowsAsset==='ast':path.basename(file.path) === 'DevRyan-ast-grep-darwin-arm64';
+    const ast = path.basename(file.path) === 'DevRyan-ast-grep-darwin-arm64';
     if (ast) {
-      if (reviewedAst || file.role !== 'asset' || reviewedPins && process.platform!=='win32' && file.sha256 !== REVIEWED_AST_ASSET_SHA256 || !(file.mode & 0o111)) throw fail();
+      if (reviewedAst || file.role !== 'asset' || reviewedPins && file.sha256 !== REVIEWED_AST_ASSET_SHA256 || !(file.mode & 0o111)) throw fail();
       reviewedAst = Object.freeze({ path: target, sha256: file.sha256 });
     }
     if (file.role === 'controller' || file.role === 'writer') {
@@ -178,10 +161,8 @@ async function verifyArtifacts({ manifestPath, manifestSha256, launcher, purpose
   if (!await verifySessionExecutionLauncher({ launcher })) throw fail();
   // Bundles before claude-agent also list the Meridian Claude, libsql and credential
   // assets; nothing runs them now, so they are verified only against the manifest.
-  const reviewedGit=process.platform==='win32'?await verifyWindowsGitInventory({manifest,directory,arch:process.arch}):undefined;
   outcome = 'completed';
-  return Object.freeze({ manifest, manifestPath, manifestSha256, directory, controller, writer, launcher, reviewedAst, reviewedConfiguration,
-    ...(reviewedGit?{reviewedGit}:{}) });
+  return Object.freeze({ manifest, manifestPath, manifestSha256, directory, controller, writer, launcher, reviewedAst, reviewedConfiguration });
   } catch (error) {
     const failure = artifactDiagnostic(error) ? error : fail(error?.code === 'ENOENT' || error?.code === 'ENOTDIR'
       ? stage === 'manifest' ? 'manifest_missing' : stage === 'payload' ? 'payload_missing' : undefined : undefined);

@@ -37,7 +37,6 @@ describe('Electron startup splash', () => {
     const showFailure = new Function('owners', `
       const { startupErrorDetails, startupDiagnosticSummary, readSettingsRoot, buildStartupErrorHtmlFromSettings, state, navigateWindow } = owners;
       let lastStartupDiagnostic, startupRecoveryFailure, startupFailurePageUrl;
-      const isPreview = false;
       const shellRuntimeBundleBindingError = null;
       const rebootRecoveryPreparable = () => false;
       ${build}
@@ -169,7 +168,6 @@ describe('Electron startup splash', () => {
         isLocalStartupTarget, dataRootDirectory,
         startupErrorDetails, log, releaseDesktopKeepAwake, killSidecar, showStartupFailure, runStartupPhase } = owners;
       const desktopDmgInstaller = null;
-      const isPreview = false;
       ${source.slice(start, end)}
       return startDesktopRuntime;
     `);
@@ -258,7 +256,6 @@ it('native restart preparation rejects unrelated failures and derives authority 
   const prepare = new Function('owners', `
     const { readNativeShellBundleBinding, loadRecovery, showStartupFailure, startupRecoveryFailure, log } = owners;
     const rebootRecoveryPreparable = code => code === 'bundle_execution_unsettled' || code === 'bundle_reboot_recovery_changed';
-    const isPreview = false;
     const process = { platform: 'darwin', env: {} }, os = { homedir: () => '/fixture' }, fs = { existsSync: () => true };
     const readRuntimeBundleBinding = () => {};
     const startupErrorDetails = error => ({ code: error.code });

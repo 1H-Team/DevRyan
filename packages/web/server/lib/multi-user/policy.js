@@ -60,7 +60,7 @@ export function buildUserPolicyResetRow(userId) {
 
 export const MCP_FEATURE_OVERRIDE_STATES = Object.freeze(['on', 'off']);
 
-export function normalizeFeatureOverrides(value) {
+function normalizeFeatureOverrides(value) {
   if (!value || typeof value !== 'object' || Array.isArray(value)) return {};
   const normalized = {};
   const agents = value.agents;
@@ -232,6 +232,56 @@ const SETTINGS_FIELDS_BY_PAGE = Object.freeze({
   home: [],
 });
 
+// Write-only: an editor may set these, but no settings response returns them.
+// `hasManagedRemoteTunnelToken` tells the client that a token is stored.
+const SECRET_SETTINGS_FLAGS = Object.freeze({
+  managedRemoteTunnelToken: 'hasManagedRemoteTunnelToken',
+  managedRemoteTunnelPresetTokens: 'hasManagedRemoteTunnelPresetTokens',
+});
+const SECRET_SETTINGS_FIELDS = Object.freeze(Object.keys(SECRET_SETTINGS_FLAGS));
+
+const isStoredSecret = (value) => (value && typeof value === 'object'
+  ? Object.keys(value).length > 0
+  : typeof value === 'string' && value.trim().length > 0);
+
+/** A `user_policies` row for a response: each stored secret becomes an "is set" flag. */
+export function redactUserPolicyRow(row) {
+  const stored = row?.settings_overrides;
+  if (!stored || typeof stored !== 'object' || Array.isArray(stored)) return row;
+  const settingsOverrides = { ...stored };
+  for (const [field, flag] of Object.entries(SECRET_SETTINGS_FLAGS)) {
+    delete settingsOverrides[field];
+    delete settingsOverrides[flag];
+    if (isStoredSecret(stored[field])) settingsOverrides[flag] = true;
+  }
+  return { ...row, settings_overrides: settingsOverrides };
+}
+
+/**
+ * The overrides to store when a whole object is saved back. Its reader never
+ * saw the secrets, so an absent one keeps its stored value and only `null`
+ * removes it. Preset tokens follow the same rule per preset id. The "is set"
+ * flags are read-only and never stored.
+ */
+export function restoreSecretSettings(submitted, stored) {
+  const settingsOverrides = { ...submitted };
+  for (const [field, flag] of Object.entries(SECRET_SETTINGS_FLAGS)) {
+    delete settingsOverrides[flag];
+    if (settingsOverrides[field] === null) delete settingsOverrides[field];
+    else if (settingsOverrides[field] === undefined && stored?.[field] !== undefined) {
+      settingsOverrides[field] = stored[field];
+    }
+  }
+  const presetTokens = settingsOverrides.managedRemoteTunnelPresetTokens;
+  if (presetTokens && typeof presetTokens === 'object' && !Array.isArray(presetTokens)) {
+    const merged = Object.entries({ ...stored?.managedRemoteTunnelPresetTokens, ...presetTokens })
+      .filter(([, token]) => token !== null);
+    if (merged.length > 0) settingsOverrides.managedRemoteTunnelPresetTokens = Object.fromEntries(merged);
+    else delete settingsOverrides.managedRemoteTunnelPresetTokens;
+  }
+  return settingsOverrides;
+}
+
 const CAPABILITY_KEYS = Object.freeze([
   'files', 'terminal', 'browser', 'createWorktrees', 'createBranches', 'manageProjects', 'manageUsers', 'manageGlobalSettings',
   'manageGit', 'push', 'github',
@@ -268,7 +318,7 @@ const legacyUserPermissionOverrides = (pages) => {
   }]));
 };
 
-export function normalizeSettingsPermissionOverrides(value) {
+function normalizeSettingsPermissionOverrides(value) {
   if (!value || typeof value !== 'object' || Array.isArray(value)) return {};
   const normalized = {};
   for (const [rawSlug, rawPermission] of Object.entries(value)) {
@@ -392,8 +442,6 @@ export function canEditSettingsPage(principal, rawSlug) {
   return permission?.read === true && permission?.edit === true;
 }
 
-export const canOpenSettingsPage = canReadSettingsPage;
-
 export function canUseBrowser(principal) {
   return principal?.scope === 'local-admin'
     || principal?.role === 'admin'
@@ -467,11 +515,11 @@ export function settingsPageForRequest(requestPath, method = 'GET') {
   return null;
 }
 
-export function allowedSettingsFields(principal) {
+function allowedSettingsFields(principal) {
   return settingsFieldsForPermission(principal, 'edit');
 }
 
-export function readableSettingsFields(principal) {
+function readableSettingsFields(principal) {
   return settingsFieldsForPermission(principal, 'read');
 }
 
@@ -483,6 +531,11 @@ export function buildEffectiveSettings({ principal, hostSettings, userOverrides 
     if (Object.prototype.hasOwnProperty.call(userOverrides, key)) effective[key] = userOverrides[key];
     else if (Object.prototype.hasOwnProperty.call(hostSettings, key)) effective[key] = hostSettings[key];
   }
+  if (allowed === null || allowed.has('managedRemoteTunnelToken')) {
+    const token = effective.managedRemoteTunnelToken;
+    effective.hasManagedRemoteTunnelToken = typeof token === 'string' && token.trim().length > 0;
+  }
+  for (const key of SECRET_SETTINGS_FIELDS) delete effective[key];
   if (allowed === null || allowed.has('notificationTemplates')) {
     const hostTemplates = normalizeNotificationTemplates(hostSettings.notificationTemplates).templates;
     effective.notificationTemplates = normalizeNotificationTemplates(

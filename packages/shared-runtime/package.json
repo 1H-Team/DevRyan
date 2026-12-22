@@ -1,6 +1,6 @@
 {
   "name": "@devryan/shared-runtime",
-  "version": "2.0.14",
+  "version": "2.0.15",
   "private": true,
   "type": "module",
   "main": "./index.js",
@@ -89,7 +89,7 @@
     }
   },
   "scripts": {
-    "test": "bun test"
+    "test": "node ../../scripts/test-isolation-guard.mjs bun test"
   },
   "dependencies": {
     "adm-zip": "^0.6.0"

@@ -602,7 +602,25 @@ const PLAN_MESSAGE_STATE_STORAGE_KEY = "devryan_plan_message_state"
 bunTestHooks.afterEach(() => {
   restoreOpencodeClientMock()
   restoreSettleTimers()
+  restoreFakeFetch()
 })
+
+// A send tells the server it happened with a fire-and-forget POST to a relative URL. Answer it here, so no
+// test reaches the platform's network stack (Bun's own fetch refuses a relative URL), and keep what was posted.
+const messageSentPosts: Array<{ url: string; method: string | undefined }> = []
+const realFetch = globalThis.fetch
+const installFakeFetch = () => {
+  messageSentPosts.length = 0
+  globalThis.fetch = (async (input: RequestInfo | URL, init?: RequestInit) => {
+    messageSentPosts.push({ url: String(input), method: init?.method })
+    return new Response(null, { status: 204 })
+  }) as typeof fetch
+}
+const restoreFakeFetch = () => {
+  globalThis.fetch = realFetch
+}
+
+beforeEach(installFakeFetch)
 
 // The completion indicator settles on a 250 ms module timer. Capture exactly that timer and
 // fire it on demand instead of sleeping real time; all other timers stay real.
@@ -798,7 +816,6 @@ describe("session-ui-store send routing", () => {
       draftsById: {},
       draftOrder: [],
       newSessionDraft: { open: false, directoryOverride: null, parentID: null },
-      pendingChangesBarDismissed: new Map(),
       worktreeMetadata: new Map(),
       sessionDirectoryHints: new Map(),
       webUICreatedSessions: new Set(),
@@ -2005,10 +2022,6 @@ describe("session-ui-store send routing", () => {
         }],
         ["session-b", retainedStarter],
       ]),
-      pendingChangesBarDismissed: new Map([
-        ["session-a", "sig-a"],
-        ["session-b", "sig-b"],
-      ]),
     })
     useSessionWorktreeStore.setState({
       attachments: new Map([
@@ -2101,7 +2114,6 @@ describe("session-ui-store send routing", () => {
     ]))
     expect(state.starterAssistantMessages.has("session-a")).toBe(false)
     expect(state.starterAssistantMessages.get("session-b")).toBe(retainedStarter)
-    expect(state.pendingChangesBarDismissed).toEqual(new Map([["session-b", "sig-b"]]))
     expect(useSessionWorktreeStore.getState().attachments.has("session-a")).toBe(false)
     expect(useSessionWorktreeStore.getState().attachments.has("session-b")).toBe(true)
     expect(useSessionPlanFileStore.getState().recordsBySession["session-a"]).toBe(undefined)
@@ -2142,7 +2154,6 @@ describe("session-ui-store send routing", () => {
       planModeUserMessagesBySession: before.planModeUserMessagesBySession,
       implementedPlanRequests: before.implementedPlanRequests,
       starterAssistantMessages: before.starterAssistantMessages,
-      pendingChangesBarDismissed: before.pendingChangesBarDismissed,
     }
 
     type SessionUIStateWithRetirement = ReturnType<typeof useSessionUIStore.getState> & {
@@ -2179,6 +2190,20 @@ describe("session-ui-store send routing", () => {
     )
 
     expect(messageIds).toEqual(["message-1"])
+  })
+
+  test("sendMessageToSession posts the message-sent notice once, before the transport answers", async () => {
+    let postsWhenSent = -1
+    const sendMessage = testOpencodeClientRecord.sendMessage as (...args: unknown[]) => Promise<unknown>
+    testOpencodeClientRecord.sendMessage = (...args: unknown[]) => {
+      postsWhenSent = messageSentPosts.length
+      return sendMessage(...args)
+    }
+
+    await useSessionUIStore.getState().sendMessageToSession("session-a", "hello", "provider-a", "model-a")
+
+    expect(messageSentPosts).toEqual([{ url: "/api/sessions/session-a/message-sent", method: "POST" }])
+    expect(postsWhenSent).toBe(1)
   })
 
   test("sendMessageToSession preserves queued client identity and directory", async () => {

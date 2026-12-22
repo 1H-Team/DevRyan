@@ -117,6 +117,14 @@ it('publishes startup attempts and terminal boot failure before any controller b
  expect(f.state.openCodeStartup).toEqual({state:'ready',attempt:2,code:null});
  expect(f.state.lastOpenCodeError).toBeNull();
 });
+it('publishes the code of a failed ledger process, and no other cause', async () => {
+ const f=fixture();
+ for (const [cause,code] of [['ledger_native_crash_loop','ledger_native_crash_loop'],['worker_exit','opencode_startup_failed']]) {
+  f.bundle.verify=async()=>{throw Object.assign(new Error('mutation_runtime_unavailable'),{code:'mutation_runtime_unavailable',cause:{code:cause}});};
+  await expect(f.runtime.startOpenCode()).rejects.toMatchObject({code:'mutation_runtime_unavailable'});
+  expect(f.state.openCodeStartup).toMatchObject({state:'failed',code});
+ }
+});
 it('does not publish raw failure details in startup status and clears failure before retry work', async () => {
  const f=fixture();
  f.bundle.verify=async()=>{throw new Error('secret fixture /private/config');};
@@ -260,8 +268,6 @@ it('forwards the native lifecycle version into original application health and H
     isOpenCodeConnectionSecure: () => true,
     executionReadiness: { state: 'ready' },
     nativeBundle: { artifacts: { controller: 'fixture-controller' } },
-    resolvedNodeBinary: null,
-    resolvedBunBinary: null,
     ENV_DESKTOP_NOTIFY: false,
     PLAN_MODE_EXPERIMENT_ENABLED: false,
     multiUserRuntime: { enabled: false },

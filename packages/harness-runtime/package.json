@@ -1,6 +1,6 @@
 {
   "name": "@devryan/harness-runtime",
-  "version": "2.0.14",
+  "version": "2.0.15",
   "private": true,
   "type": "module",
   "main": "./index.js",
@@ -9,6 +9,6 @@
     "@devryan/shared-runtime": "workspace:*"
   },
   "scripts": {
-    "test": "bun test"
+    "test": "node ../../scripts/test-isolation-guard.mjs bun test"
   }
 }

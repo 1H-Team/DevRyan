@@ -39,7 +39,11 @@ while it is still a real directory. The one-time move is owned by
 health response, renderer and Electron splash. Only finite stage/reason/purpose
 labels and an approved artifact basename cross this boundary. The public code
 remains `native_runtime_artifacts_unverified`. `startupDiagnosticSummary` emits
-only that safe envelope plus a finite error code and optional attempt number;
+only that safe envelope plus the finite error code of `startupFailureCode`,
+which the server's own startup status publishes too (`native_*`, `opencode_*`,
+`bundle_*`, `runtime_*`, `edge_*`, `ledger_*`; a `ledger_*` code also when it is
+the cause's, which is how a failed ledger process reaches startup; anything else
+reads `opencode_startup_failed`) and optional attempt number;
 Copy Diagnostics never includes raw exceptions, credentials or paths.
 
 ## Plan storage identity

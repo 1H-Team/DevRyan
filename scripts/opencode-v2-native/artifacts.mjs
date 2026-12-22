@@ -25,6 +25,8 @@ const cohortInputs = [
   'scripts/perf/electron-run-evidence.mjs',
   'scripts/perf/electron-lifecycle-benchmark.mjs', 'scripts/perf/fixture-session-seeds.mjs',
   'package.json', 'bun.lock', 'patches',
+  // Every acceptance lane's HTTP goes through devryan-edge (X4b); the edge's build provenance binds Cargo.lock.
+  'packages/native/crates',
 ];
 export const captureNativeAcceptanceSource = async () => {
   const files = new Map();

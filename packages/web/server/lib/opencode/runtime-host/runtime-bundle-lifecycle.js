@@ -30,7 +30,7 @@ export function createRuntimeBundleLifecycle({ binding, getController, closeAdmi
   stopProducers, drainStores, executionHost, afterExit, beforeControllerStop, requestRecomposition,
   artifactDirectory = executionArtifacts().directory, verifyArtifacts = verifyNativeRuntimeArtifacts,
   credentialProcess = runNativeBundleCredentialProcess, storeFactory = createRuntimeBundleStore,
-  retainArtifacts = retainNativeArtifacts, verifyCompatibility = verifyNativeCloneCompatibility, retainCheckpoint, privatePersistence={}, neverStarted = false,
+  retainArtifacts = retainNativeArtifacts, verifyCompatibility = verifyNativeCloneCompatibility, retainCheckpoint, neverStarted = false,
   waitForIdle }) {
   if (retainCheckpoint !== undefined && typeof retainCheckpoint !== 'function') throw fail('bundle_checkpoint_grant_invalid');
   // Permanent for this process: the application admission gate never reopens
@@ -67,7 +67,7 @@ export function createRuntimeBundleLifecycle({ binding, getController, closeAdmi
     return { source: left, proof: { status: 'compatible', binding: { protocol: cloneContract, sourceBundleID: source.bundleID,
       sourceManifestSha256: source.launch.artifactManifestSha256, targetManifestSha256: artifacts.artifactManifestSha256 } } };
   };
-  const store = storeFactory({ ...privatePersistence, controlRoot: binding.controlRoot, allowRecoveredInputStartup: true,
+  const store = storeFactory({ controlRoot: binding.controlRoot, allowRecoveredInputStartup: true,
     withQuiescedSource: withCheckpoint,
     runMigration: async () => { throw fail('bundle_migration_generation_invalid'); },
     verifyArtifacts: async ({ launch,purpose }) => verifyLaunch(launch,purpose),
@@ -146,7 +146,7 @@ export function createRuntimeBundleLifecycle({ binding, getController, closeAdmi
     return transition;
   };
   const applyCandidate = async (input, current, candidate) => {
-      const retained = await timeStartupPhase('bundle_artifact_retention', () => retainArtifacts({ ...privatePersistence, controlRoot: binding.controlRoot, ...candidate, verifyArtifacts }));
+      const retained = await timeStartupPhase('bundle_artifact_retention', () => retainArtifacts({ controlRoot: binding.controlRoot, ...candidate, verifyArtifacts }));
       const inputRoot = path.join(binding.controlRoot, 'upgrade-inputs', retained.manifestSha256);
       await fs.mkdir(inputRoot, { recursive: true, mode: 0o700 });
       if (await fs.realpath(inputRoot) !== inputRoot) throw fail('bundle_path_invalid');
@@ -161,7 +161,7 @@ export function createRuntimeBundleLifecycle({ binding, getController, closeAdmi
       const sameCore = original.manifest.opencodeVersion === retained.manifest.opencodeVersion
         && original.manifest.inputs.coreDigest === retained.manifest.inputs.coreDigest;
       // An unchanged core keeps its data in place; only the launch artifacts change.
-      if (sameCore && !privatePersistence.windowsOwner) {
+      if (sameCore) {
         const selection = await timeStartupPhase('bundle_artifact_rebind', () => store.rebindArtifacts({ bundleID: current.descriptor.bundleID,
           expectedRevision: input.expectedRevision, launchArtifacts }));
         return { selection, mode: 'rebind' };
@@ -204,7 +204,13 @@ export function createRuntimeBundleLifecycle({ binding, getController, closeAdmi
       try {
         return rebound ? await store.restoreRebind({ expectedRevision: input.expectedRevision })
           : await store.rollback({ targetBundleID, expectedRevision: input.expectedRevision });
-      } finally { releaseIdle?.(); }
+      } finally {
+        // The outcome is what the store committed: a failed release (the edge
+        // gone, and its reservation with it) is reported, never in its place.
+        await Promise.resolve().then(() => releaseIdle?.()).catch((error) => {
+          console.warn('[runtime-bundle] idle release failed after rollback', error?.code ?? 'unknown');
+        });
+      }
     }),
   };
   if (retainCheckpoint) {
@@ -269,48 +275,9 @@ export function registerRuntimeBundleLifecycleRoutes(app, { lifecycle, isAdminis
   });
 }
 
-/** Application writes stop before any owner checkpoint. A disconnected write
- * has no completion ACK; keep that uncertainty until a fresh host composition. */
-export function createRuntimeBundleAdmissionGate() {
-  let held = false, idleReservation = false, checkingIdle = false, activeWrites = 0, uncertainWrite = false;
-  return {
-    middleware(req, res, next) {
-      const lifecycle = /^\/api\/runtime\/bundle(?:\/|$)/.test(req.path);
-      if (held && !lifecycle && !['/health', '/api/health'].includes(req.path)) {
-        return res.status(503).json({ code: 'bundle_runtime_admission_held' });
-      }
-      if (!lifecycle && !['GET', 'HEAD', 'OPTIONS'].includes(req.method)) {
-        if (checkingIdle) return res.status(503).json({ code: 'bundle_runtime_waiting_for_idle' });
-        activeWrites++;
-        let finished = false;
-        res.once('finish', () => { if (!finished) { finished = true; activeWrites--; } });
-        res.once('close', () => {
-          if (!finished) { finished = true; activeWrites--; uncertainWrite = true; }
-        });
-      }
-      next();
-    },
-    async reserveIdle(isIdle) {
-      if (held || checkingIdle || activeWrites || uncertainWrite) return false;
-      checkingIdle = true;
-      try {
-        if (!await isIdle() || activeWrites || uncertainWrite) return false;
-        held = true; idleReservation = true;
-        return true;
-      } finally { checkingIdle = false; }
-    },
-    releaseIdle() { if (idleReservation) { held = false; idleReservation = false; } },
-    close() {
-      idleReservation = false;
-      held = true;
-      if (activeWrites || uncertainWrite) throw fail('bundle_host_requests_unsettled');
-    },
-    assertClosed() {
-      if (!held || activeWrites || uncertainWrite) throw fail('bundle_host_requests_unsettled');
-    },
-    isHeld: () => held,
-  };
-}
+// The admission gate (application writes stop before any owner checkpoint) is
+// the edge's since package X4c: packages/native/crates/edge/src/gate.rs, with
+// the lifecycle's calls in lib/edge/admission.js.
 
 /** Original application promises remain owned after their HTTP caller returns.
  * A hold prevents delayed timers from creating replacement runtime work. */

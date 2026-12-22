@@ -140,6 +140,11 @@ async function main() {
     }
   }
 
+  // Electron's main process starts the web server behind devryan-edge (no direct listen): build it when missing or stale.
+  const edge = spawnSync('node', ['../../scripts/ensure-edge-native.mjs'], { cwd: electronDir, stdio: 'inherit', env: baseDevEnvironment });
+  if (edge.error) throw edge.error;
+  if (edge.status !== 0) throw new Error(`Failed to build devryan-edge: exit ${edge.status}`);
+
   const devServer = spawnProcess('node', ['./scripts/dev-web-hmr.mjs'], {
     env: {
       DEVRYAN_HMR_UI_PORT: '5173',

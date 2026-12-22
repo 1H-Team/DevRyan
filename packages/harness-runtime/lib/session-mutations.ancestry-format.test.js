@@ -2,7 +2,8 @@ import { afterEach, describe, expect } from 'bun:test';
 import fs from 'node:fs/promises';
 import path from 'node:path';
 import { cleanupRoots, fixture, ledgerState, test, withEnv } from '../test/session-mutations-fixture.js';
-import { openChangeStore, changeKey } from './session-changes-store.js';
+import { openChangeStore } from './session-changes-store.js';
+import { changeKey } from '../test/ledger-store-reader.js';
 
 afterEach(cleanupRoots);
 

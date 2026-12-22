@@ -89,7 +89,10 @@ describe('session creation route contract', () => {
       // Timeout deliberately leaves the disposable connection pending.
     });
     const url = await listen(proxy(await listen(upstream)));
-    const response = await create(url, { 'x-devryan-creation-budget-ms': '40' });
+    // Only the timeout needs the creation budget to run out, and it must outlast the dispatch: at a load
+    // average near 100 a 40 ms budget expired before the upstream saw the request (calls 0) on any of the
+    // three. The reset and 5xx answer on their own, so they keep the default budget and wait for the answer.
+    const response = await create(url, failure === 'timeout' ? { 'x-devryan-creation-budget-ms': '2000' } : {});
     expect(response.status).toBeGreaterThanOrEqual(500);
     expect(await response.json()).toMatchObject({ code: 'session_create_outcome_unknown', retryable: false });
     expect(calls).toBe(1);

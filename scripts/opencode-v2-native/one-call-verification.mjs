@@ -5,7 +5,7 @@
 import fs from 'node:fs/promises';
 import path from 'node:path';
 import { git } from '../../packages/harness-runtime/lib/session-changes-git.js';
-import { createSessionMutationRuntime } from '../../packages/harness-runtime/lib/session-mutations.js';
+import { createSessionMutationHost } from '../../packages/harness-runtime/lib/session-mutation-host.js';
 import { startSessionExecution } from '../../packages/harness-runtime/lib/session-execution.js';
 
 export const ONE_CALL_PAGE = '<h1>fixture page</h1>\n';
@@ -31,7 +31,7 @@ export async function runOneCallVerification({ launcher, root, node }) {
   await fs.writeFile(path.join(directory, 'serve.js'), SERVER);
   await git(directory, ['add', '.gitignore', 'index.html', 'serve.js']);
   await git(directory, ['-c', 'user.name=Fixture', '-c', 'user.email=fixture@example.invalid', 'commit', '-qm', 'fixture']);
-  const runtime = createSessionMutationRuntime({ directory: path.join(root, 'ledger') });
+  const runtime = createSessionMutationHost({ directory: path.join(root, 'ledger') });
   try {
     const lease = await runtime.begin({ directory, sessionID: 'ses_oneCall', userMessageID: 'msg_oneCall',
       messageID: 'msg_oneCall_assistant', callID: 'call_oneCall' });
@@ -43,5 +43,5 @@ export async function runOneCallVerification({ launcher, root, node }) {
     const receipt = await started.result;
     const published = (await runtime.finish({ directory, token: lease.token })).files;
     return { receipt, stdout, stderr, directory, artifactDirectory: started.artifactDirectory ?? null, published };
-  } finally { await runtime.drain(); }
+  } finally { await runtime.drain(); await runtime.close(); }
 }

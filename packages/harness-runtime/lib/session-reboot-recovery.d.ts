@@ -1,4 +1,4 @@
-import type { MutationLease } from './session-mutations.js';
+import type { MutationLease } from './session-mutation-host.js';
 export const SESSION_REBOOT_RECOVERY_PROTOCOL: 'devryan.session-reboot-recovery/1';
 export interface RebootRecoveryProof {
   protocol: typeof SESSION_REBOOT_RECOVERY_PROTOCOL;

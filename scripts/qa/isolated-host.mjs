@@ -27,8 +27,8 @@ if (runtime === 'electron') {
     await import('../../packages/electron/main.mjs');
 } else {
     process.chdir(repositoryRoot);
-    const { startWebUiServer } = await import('../../packages/web/server/index.js');
-    const server = await startWebUiServer({ host: '127.0.0.1', port: Number(process.env.DEVRYAN_PORT), attachSignals: true });
+    const { startServer } = await import('../../packages/web/server/lib/edge/start-server.js');
+    const server = await startServer({ host: '127.0.0.1', port: Number(process.env.DEVRYAN_PORT), attachSignals: true });
     await writeFile(path.join(runtimeRoot, 'ready.json'), JSON.stringify({
         origin: `http://127.0.0.1:${server.getPort()}`,
         opencodePort: server.getOpenCodePort(),

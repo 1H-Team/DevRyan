@@ -90,3 +90,31 @@ describe('ArrowUp user-message history', () => {
     expect(select(state)).toBe(initial);
   });
 });
+
+describe('user-message history characterization (CT1)', () => {
+  test('an empty text part is skipped for a later text part of the same message', () => {
+    const info = { id: 'msg_1', sessionID: 'session', role: 'user', time: { created: 1 } } as Message;
+    const parts = [
+      { id: 'p1', messageID: 'msg_1', sessionID: 'session', type: 'text', text: '' },
+      { id: 'p2', messageID: 'msg_1', sessionID: 'session', type: 'text', text: 'second part' },
+    ] as Part[];
+    expect(buildUserMessageHistory([{ info, parts }])).toEqual(['second part']);
+  });
+
+  test('the selector answers from its cache while the messages array is the same reference', () => {
+    const select = createUserMessageHistorySelector('session');
+    const first = record('msg_1', 1, 'first prompt');
+    const second = record('msg_2', 2, 'second prompt');
+    const messages = [first.info];
+    const state = {
+      session: [],
+      message: { session: messages },
+      part: { msg_1: first.parts, msg_2: second.parts },
+      revert_transaction: {},
+    } as unknown as Pick<State, 'message' | 'part' | 'session' | 'revert_transaction'>;
+    expect(select(state)).toEqual(['first prompt']);
+    messages.push(second.info);
+    expect(select(state)).toEqual(['first prompt']);
+    expect(select({ ...state, message: { session: [...messages] } })).toEqual(['second prompt', 'first prompt']);
+  });
+});

@@ -192,6 +192,18 @@ describe('graceful shutdown runtime', () => {
     expect(order).toEqual(['cursor', 'preparation', 'titles', 'http']);
   });
 
+  it('closes the construction\'s session ledger after the harness and execution hosts drained, even when a drain fails', async () => {
+    const order = [];
+    const runtime = createRuntime({ close: (done) => { order.push('http'); done(); } }, {
+      getHarnessRuntime: () => ({ drain: async () => { order.push('changes'); } }),
+      getSessionExecutionHost: () => ({ drain: async () => { order.push('preparation'); throw new Error('failed keeper'); } }),
+      closeSessionLedger: async () => { order.push('ledger'); },
+      getSessionTitleRuntime: () => ({ dispose: async () => { order.push('titles'); } }),
+    });
+    await runtime.gracefulShutdown({ exitProcess: false });
+    expect(order).toEqual(['changes', 'preparation', 'ledger', 'titles', 'http']);
+  });
+
   it('flushes the durable session title outbox during graceful shutdown', async () => {
     const sessionTitleRuntime = { dispose: vi.fn(async () => {}) };
     const runtime = createRuntime(null, {

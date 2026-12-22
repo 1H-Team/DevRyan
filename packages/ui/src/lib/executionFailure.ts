@@ -12,6 +12,7 @@ const explanations: Record<string, string> = {
   storage_unavailable: 'There is not enough available storage to prepare or save this work. Free space and retry.',
   mutation_runtime_missing: 'The paired execution runtime is missing. Repair or update the installation before retrying.',
   mutation_runtime_unsupported: 'This runtime cannot provide the required execution protection. Use a supported runtime.',
+  mutation_runtime_unavailable: 'DevRyan could not prepare this work\'s file changes. Retry, and restart DevRyan if it keeps failing.',
   session_retention_in_progress: 'Session cleanup is in progress. Retry after it finishes.',
   mutation_history_captured: 'This conversation\'s changes are owned by the DevRyan companion, which is unavailable. Restore it to Revert or Redo.',
   mutation_recovery_pending: 'An interrupted Revert in this project is waiting for the DevRyan companion to finish recovery. Restore it before reverting.',

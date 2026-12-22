@@ -1,5 +1,5 @@
 import type {RegistrationOrigin} from './registration-origin.js';
-import type {MutationPublication} from '../../../../../harness-runtime/lib/session-mutations.js';
+import type {MutationPublication} from '../../../../../harness-runtime/lib/session-mutation-host.js';
 export interface NativeContextAssetsScope {directory:string;sessionID:string;messageID:string;messageIDs:readonly string[];permit:unknown}
 export interface CapturedContextAssets {
  anchor:{id:string;type:'user'|'synthetic'|'compaction';fingerprint:string};messageIDs:readonly string[];

@@ -1,7 +1,8 @@
 import { describe, expect, test } from 'bun:test';
 import type { Session } from '@opencode-ai/sdk/v2';
-import { createStore } from 'zustand/vanilla';
+import { createStore, type StoreApi } from 'zustand/vanilla';
 import {
+  EMPTY_SESSION_CHILDREN,
   subscribeToSessionBranch,
   selectSessionById,
   selectSessionChildren,
@@ -70,6 +71,35 @@ describe('stable session selectors', () => {
     expect(notifications).toBe(1);
     unsubscribe();
     store.setState({ session: [] });
+    expect(notifications).toBe(1);
+  });
+});
+
+describe('session selectors characterization (CT1)', () => {
+  test('an empty id finds no session, even one whose id is empty', () => {
+    expect(selectSessionById([session('')], '')).toBeUndefined();
+  });
+
+  test('a parent without children gets the module empty array', () => {
+    expect(selectSessionChildren([session('parent')], 'parent', [session('stale', 'parent')])).toBe(EMPTY_SESSION_CHILDREN);
+  });
+
+  test('the branch listener notifies on a new session array only, whatever else changes', () => {
+    type BranchState = { session: Session[]; message: Record<string, unknown> };
+    let listener: ((state: BranchState, previous: BranchState) => void) | undefined;
+    const store = {
+      subscribe: (next: (state: BranchState, previous: BranchState) => void) => {
+        listener = next;
+        return () => {};
+      },
+    } as unknown as StoreApi<BranchState>;
+    let notifications = 0;
+    subscribeToSessionBranch(store, () => { notifications += 1; });
+    const sessions = [session('parent')];
+    listener?.({ session: sessions, message: { a: 1 } }, { session: sessions, message: {} });
+    expect(notifications).toBe(0);
+    const messages = {};
+    listener?.({ session: [session('parent')], message: messages }, { session: sessions, message: messages });
     expect(notifications).toBe(1);
   });
 });

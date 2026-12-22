@@ -1,6 +1,6 @@
 {
   "name": "@devryan/agents-core",
-  "version": "2.0.14",
+  "version": "2.0.15",
   "private": true,
   "type": "module",
   "description": "DevRyan's built-in agent orchestration, derived from Oh My OpenCode Slim (see NOTICE).",
@@ -11,7 +11,7 @@
     }
   },
   "scripts": {
-    "test": "bun test",
+    "test": "node ../../scripts/test-isolation-guard.mjs bun test",
     "type-check": "tsc --noEmit -p tsconfig.json"
   },
   "dependencies": {

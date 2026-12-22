@@ -398,3 +398,54 @@ describe("updateStreamingState", () => {
     expect(lifecycles.get("msg_assistant_1")?.phase).toBe("streaming")
   })
 })
+
+describe("streaming lifecycle characterization (CT1)", () => {
+  beforeEach(() => {
+    resetAbortGuardState()
+    useStreamingStore.setState({
+      streamingMessageIds: new Map(),
+      messageStreamStates: new Map(),
+    })
+  })
+
+  test("settling prunes the oldest completed lifecycles beyond the retained tail", () => {
+    const states = new Map<string, { phase: "completed" | "streaming"; startedAt: number; lastUpdateAt: number; completedAt?: number }>()
+    for (let index = 1; index <= MAX_COMPLETED_STREAM_STATES + 1; index += 1) {
+      states.set(`msg_done_${index}`, { phase: "completed", startedAt: index, lastUpdateAt: index, completedAt: index })
+    }
+    states.set("msg_live", { phase: "streaming", startedAt: 1, lastUpdateAt: 1 })
+    useStreamingStore.setState({ streamingMessageIds: new Map([["ses_1", "msg_live"]]), messageStreamStates: states })
+
+    settleStreamingSessions(["ses_1"], MAX_COMPLETED_STREAM_STATES + 10)
+
+    const lifecycles = useStreamingStore.getState().messageStreamStates
+    expect(lifecycles.size).toBe(MAX_COMPLETED_STREAM_STATES)
+    expect(lifecycles.has("msg_done_1")).toBe(false)
+    expect(lifecycles.has("msg_done_2")).toBe(false)
+    expect(lifecycles.has(`msg_done_${MAX_COMPLETED_STREAM_STATES + 1}`)).toBe(true)
+    expect(lifecycles.get("msg_live")?.completedAt).toBe(MAX_COMPLETED_STREAM_STATES + 10)
+  })
+
+  test("settling an already completed lifecycle keeps its completion time", () => {
+    useStreamingStore.setState({
+      streamingMessageIds: new Map([["ses_1", "msg_done"]]),
+      messageStreamStates: new Map([["msg_done", { phase: "completed", startedAt: 1, lastUpdateAt: 5, completedAt: 10 }]]),
+    })
+    settleStreamingSessions(["ses_1"], 99)
+    expect(useStreamingStore.getState().streamingMessageIds.get("ses_1")).toBeNull()
+    expect(useStreamingStore.getState().messageStreamStates.get("msg_done")?.completedAt).toBe(10)
+  })
+
+  test("a message that streams again keeps its first start time", () => {
+    useStreamingStore.setState({
+      streamingMessageIds: new Map(),
+      messageStreamStates: new Map([["msg_assistant_1", { phase: "completed", startedAt: 5, lastUpdateAt: 6, completedAt: 7 }]]),
+    })
+    updateStreamingState(stateWithMessages([message("msg_user_1", "user"), message("msg_assistant_1", "assistant")], { type: "busy" } as SessionStatus, {
+      msg_assistant_1: [toolPart("msg_assistant_1", "running")],
+    }))
+    const lifecycle = useStreamingStore.getState().messageStreamStates.get("msg_assistant_1")
+    expect(lifecycle?.phase).toBe("streaming")
+    expect(lifecycle?.startedAt).toBe(5)
+  })
+})

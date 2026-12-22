@@ -1,6 +1,6 @@
 import type {NativeAdmissionOwner} from './native-admission-owner.js';
 import type {NativeWirePermit} from './native-process-protocol.js';
-import type {SessionMutationRuntime,MutationLease} from '../../../../../harness-runtime/lib/session-mutations.js';
+import type {SessionMutationRuntime,MutationLease} from '../../../../../harness-runtime/lib/session-mutation-host.js';
 import type {NativeCursorRecovery} from './native-cursor-recovery.js';
 export interface NativeCursorScope {readonly controllerInstanceID?:string;readonly directory:string;readonly sessionID:string;readonly userMessageID:string;
  readonly assistantMessageID:string;readonly agent:string;readonly modelID:string;readonly variant?:string}

@@ -4,6 +4,22 @@ All notable changes to this project will be documented in this file.
 
 ## [Unreleased]
 
+## [2.0.15] - 2026-12-22
+
+- Record file changes, undo and restore in a native Rust process instead of JavaScript. On our large-project benchmark its memory peaks at about 219 MB, down from about 1.5 GB.
+- Put a native Rust process in front of the local server; it now owns the network port. With the macOS firewall on, macOS may ask once more whether to allow incoming connections when you use DevRyan from another device.
+- Security: stop returning saved tunnel tokens and other credentials in settings, user policy, provider, plugin and MCP responses. People who were given read-only access could see them.
+- Security: treat requests that carry any common proxy header as remote, and stop reading form-encoded request bodies.
+- Security: on a server started with `devryan serve` that runs on Bun, no longer hand the server's environment variables to the terminals of people with limited access. The desktop app was not affected.
+- Keep Cursor prompts working after a Cursor worker crashes. A crash could also fail the next prompt, leave it waiting, or stop the local server.
+- Say that the local server has stopped, or that a damaged app needs reinstalling, instead of reconnecting forever or showing an internal error.
+- Retry a file-history process that fails to start instead of disabling it until the next launch, and finish recording a change while Git is pruning.
+- Fix session folders failing to save when two saves overlap.
+- Fix overlapping Claude connect and disconnect losing your choice.
+- Fix the built-in browser's element inspector, which picked wrong selectors and dropped every letter "s" from the inspected text.
+- Refresh the reviewed model catalog, adding Claude Opus 5.6, Claude Sonnet 5.6 and the new Gemini and OpenCode Zen models.
+- Remove unused screens, server routes and the Windows preview.
+
 ## [2.0.14] - 2026-12-18
 
 - Upgrade the bundled native OpenCode host to 2.6.1, keeping 2.2.6's defaults: no cross-session tools, session interrupts, automations, MCP skills, classification or fork notices, and subagents nest one level deep.

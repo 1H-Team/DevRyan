@@ -1,4 +1,3 @@
-import type {WindowsPrivateFileOwner} from '../../../../../harness-runtime/lib/windows-private-files.js';
 import type { MigrationRequest, MigrationReceipt, NativeGlobalRoots } from './native-process-protocol.js';
 import type { ProjectMapping } from './bundle-migration-inventory.js';
 export interface RuntimeBundleLaunch {
@@ -46,9 +45,6 @@ export interface RuntimeBundleVerification { readonly descriptor: RuntimeBundleD
 }
 export interface RuntimeBundleStoreOptions {
   readonly controlRoot: string;
-  readonly windowsOwner?:WindowsPrivateFileOwner;
-  readonly windowsLedgerOwner?:WindowsPrivateFileOwner;
-  readonly windowsLauncher?:string;
   /** Private native owner installs the reconstructed epoch fence before launching/opening the controller. */
   readonly allowRecoveredInputStartup?:boolean;
   /** Host-owned admission close, native/OS/ACK settlement and matching store flush span. Never supplied by RPC. */
@@ -84,4 +80,4 @@ export function createRuntimeBundleStore(options: RuntimeBundleStoreOptions): {
 export function recoverRuntimeBundleRebind(input: { readonly controlRoot: string }): Promise<'committed' | 'abandoned' | 'restored' | null>;
 export function isCommittedRebindSelection(controlRoot: string, selection: RuntimeBundleSelection): Promise<boolean>;
 export function isStaleRebindClone(controlRoot: string, descriptor: RuntimeBundleDescriptor, selection: RuntimeBundleSelection): Promise<boolean>;
-export function readRuntimeBundleDescriptor(controlRoot: string, bundleID: string, options?:Pick<RuntimeBundleStoreOptions,'windowsOwner'>): Promise<RuntimeBundleDescriptor>;
+export function readRuntimeBundleDescriptor(controlRoot: string, bundleID: string): Promise<RuntimeBundleDescriptor>;

@@ -1,7 +1,7 @@
 import {test,expect} from 'bun:test';
 import fs from 'node:fs/promises';import os from 'node:os';import path from 'node:path';
-import {createSessionMutationRuntime} from './session-mutations.js';
 import {git} from './session-changes-git.js';
+import { cleanupRoots as closeLedgers, createLedger } from '../test/session-mutations-fixture.js';
 
 test('fixed context-image policy survives reopen, rejects replay changes and refuses ALL publication on unrelated output',async()=>{
  const root=await fs.realpath(await fs.mkdtemp(path.join(os.tmpdir(),'devryan-context-policy-')));
@@ -9,9 +9,9 @@ test('fixed context-image policy survives reopen, rejects replay changes and ref
   const directory=path.join(root,'project'),storage=path.join(root,'ledger');await fs.mkdir(directory);await git(directory,['init','--quiet']);
   await fs.writeFile(path.join(directory,'keep.txt'),'Original bytes');
   const input={directory,sessionID:'ses_context',userMessageID:'msg_user',messageID:'msg_user',callID:'context_images_owned',kind:'process',publicationPolicy:'context-images'};
-  const runtime=createSessionMutationRuntime({directory:storage});const reserved=await runtime.reserve(input);
+  const runtime=createLedger({directory:storage});const reserved=await runtime.reserve(input);
   expect(reserved.publicationPolicy).toBe('context-images');
-  const reopened=createSessionMutationRuntime({directory:storage});expect((await reopened.leaseForCall(input)).publicationPolicy).toBe('context-images');
+  const reopened=createLedger({directory:storage});expect((await reopened.leaseForCall(input)).publicationPolicy).toBe('context-images');
   await expect(reopened.reserve({...input,publicationPolicy:undefined})).rejects.toMatchObject({code:'capture_identity_mismatch'});
   await expect(reopened.reserve({...input,callID:'wrong_policy',publicationPolicy:'caller-paths'})).rejects.toMatchObject({code:'invalid_publication_policy'});
   const lease=await reopened.prepare(reserved);await reopened.claimLease({directory,token:lease.token,kind:'process'});
@@ -28,14 +28,14 @@ test('fixed context-image policy survives reopen, rejects replay changes and ref
   const result=await reopened.finish({directory,token:lease.token});
   expect(result.files.map(file=>file.path).sort()).toEqual(['.opencode/.gitignore','.opencode/.gitignore.oh-my-opencode-slim-legacy','.opencode/images/ses_context/image.png']);
   expect(await fs.readFile(path.join(directory,'.opencode/images/ses_context/image.png'),'utf8')).toBe('Owned image');
- }finally{await fs.rm(root,{recursive:true,force:true});}
+ }finally{await closeLedgers();await fs.rm(root,{recursive:true,force:true});}
 },30_000);
 
 test('context-image publication is fixed to its actual working subdirectory and never publishes symlinks',async()=>{
  const root=await fs.realpath(await fs.mkdtemp(path.join(os.tmpdir(),'devryan-context-subdir-')));
  try{
   const project=path.join(root,'project'),directory=path.join(project,'nested');await fs.mkdir(directory,{recursive:true});await git(project,['init','--quiet']);
-  const runtime=createSessionMutationRuntime({directory:path.join(root,'ledger')});
+  const runtime=createLedger({directory:path.join(root,'ledger')});
   const reserved=await runtime.reserve({directory,sessionID:'ses_subdir',userMessageID:'msg_user',messageID:'msg_user',callID:'context_images_subdir',kind:'process',publicationPolicy:'context-images'});
   const lease=await runtime.prepare(reserved);await runtime.claimLease({directory,token:lease.token,kind:'process'});
   await fs.mkdir(path.join(lease.viewDirectory,'.opencode/images'),{recursive:true});
@@ -50,7 +50,7 @@ test('context-image publication is fixed to its actual working subdirectory and 
   const result=await runtime.finish({directory,token:lease.token});expect(result.files.map(file=>file.path)).toEqual(['nested/.opencode/images/owned.png']);
   expect(await fs.readFile(path.join(directory,'.opencode/images/owned.png'),'utf8')).toBe('Exact subdirectory image');
   expect(await fs.stat(path.join(project,'.opencode')).catch(()=>null)).toBeNull();
- }finally{await fs.rm(root,{recursive:true,force:true});}
+ }finally{await closeLedgers();await fs.rm(root,{recursive:true,force:true});}
 },30_000);
 
 test('interview policy seals one Markdown target durably and refuses any unrelated contribution before publication',async()=>{
@@ -59,7 +59,7 @@ test('interview policy seals one Markdown target durably and refuses any unrelat
   const directory=path.join(root,'project'),storage=path.join(root,'ledger');await fs.mkdir(directory);await git(directory,['init','--quiet']);
   await fs.writeFile(path.join(directory,'keep.txt'),'Preserve original');
   const input={directory,sessionID:'ses_interview',userMessageID:'msg_user',messageID:'msg_user',callID:'owned_interview_document',kind:'process',publicationPolicy:'interview-document',publicationPath:'interview/exact.md'};
-  const runtime=createSessionMutationRuntime({directory:storage}),reserved=await runtime.reserve(input),reopened=createSessionMutationRuntime({directory:storage});
+  const runtime=createLedger({directory:storage}),reserved=await runtime.reserve(input),reopened=createLedger({directory:storage});
   expect((await reopened.leaseForCall(input)).publicationPath).toBe('interview/exact.md');
   await expect(reopened.reserve({...input,publicationPath:'interview/other.md'})).rejects.toMatchObject({code:'capture_identity_mismatch'});
   await expect(reopened.reserve({...input,callID:'invalid',publicationPath:'.GiT/exact.md'})).rejects.toMatchObject({code:'invalid_publication_policy'});
@@ -71,5 +71,5 @@ test('interview policy seals one Markdown target durably and refuses any unrelat
   await fs.writeFile(path.join(lease.workingDirectory,'keep.txt'),'Preserve original');
   expect((await reopened.finish({directory,token:lease.token})).files.map(file=>file.path)).toEqual([input.publicationPath]);
   expect(await fs.readFile(path.join(directory,input.publicationPath),'utf8')).toBe('Exact interview');
- }finally{await fs.rm(root,{recursive:true,force:true});}
+ }finally{await closeLedgers();await fs.rm(root,{recursive:true,force:true});}
 },30_000);

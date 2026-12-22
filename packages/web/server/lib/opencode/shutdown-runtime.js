@@ -22,9 +22,9 @@ export const createGracefulShutdownRuntime = (dependencies) => {
     getBrowserLeaseRuntime,
     getCursorSdkRuntime,
     getSessionExecutionHost,
+    closeSessionLedger,
     getSessionTitleRuntime,
     shouldSkipOpenCodeStop,
-    getOpenCodePort,
     getOpenCodeProcess,
     setOpenCodeProcess,
     getServer,
@@ -144,6 +144,15 @@ export const createGracefulShutdownRuntime = (dependencies) => {
     if (executionHost) {
       try { await executionHost.drain(); }
       catch (error) { console.warn('Error draining execution preparation:', error?.code || 'execution_cleanup_failed'); }
+    }
+
+    // The construction's devryan-ledger child (both hosts' shares) ends once
+    // the change host (harness drain) and the execution host have drained, so
+    // an in-process restart's next construction is the only child on the data
+    // root and its first load interrupts this child's pending captures.
+    if (closeSessionLedger) {
+      try { await closeSessionLedger(); }
+      catch (error) { console.warn('Error closing the session ledger:', error?.code || 'ledger_close_failed'); }
     }
 
     const sessionTitleRuntime = typeof getSessionTitleRuntime === 'function'

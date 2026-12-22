@@ -263,6 +263,22 @@ export async function readQaNativeSelectionView(binding, environment, workspace)
   return parseQaNativeSnapshotOutput(stdout);
 }
 
+/** Runs `action` with a prepared source and closes the source on every exit:
+ * its checkpoint hosts each hold a share of a devryan-ledger process. A close
+ * failure is reported with, never instead of, the action's own failure. */
+export async function withQaNativeSource(source, action) {
+  if (typeof source?.close !== 'function') throw fail('qa_native_checkpoint_prerequisite');
+  let result;
+  try { result = await action(source); }
+  catch (failure) {
+    try { await source.close(); }
+    catch (error) { throw Object.assign(new AggregateError([failure, error], `${failure?.message ?? failure}; closing the source also failed`, { cause: failure }), { code: failure?.code }); }
+    throw failure;
+  }
+  await source.close();
+  return result;
+}
+
 /** The same offline bundle composition is used by the sign-in source and cells.
  * A serialized input cannot supply a checkpoint or migration owner. */
 export async function prepareQaNativeBundle({runtimeRoot,source,bundleID='candidate',runScope}){
@@ -295,7 +311,10 @@ export async function prepareQaNativeProfile({ runtimeRoot, workspace, cell, nat
   await ownedPath(workspace, { runScope });
   await ownedFutureDirectory(runtimeRoot, runScope);
   await fs.mkdir(runtimeRoot, { recursive: true, mode: 0o700 }); await ownedPath(runtimeRoot, { runScope });
-  const source = await nativePreparation.prepareSource({ runtimeRoot, workspace, sourceHome: input.sourceHome, artifactRoot: input.artifactRoot });
+  const prepared = await nativePreparation.prepareSource({ runtimeRoot, workspace, sourceHome: input.sourceHome, artifactRoot: input.artifactRoot });
+  // The source's checkpoint hosts each hold a share of a devryan-ledger process;
+  // nothing this returns uses them, so the source is closed on every exit.
+  return await withQaNativeSource(prepared, async source => {
   if (typeof source?.checkpointOptions !== 'function' || typeof source?.runMigration !== 'function') throw fail('qa_native_checkpoint_prerequisite');
   for (const key of ['controllerBinary', 'writerBinary', 'artifactManifestPath']) {
     const file = source.nativeArtifacts?.[key];
@@ -320,6 +339,7 @@ export async function prepareQaNativeProfile({ runtimeRoot, workspace, cell, nat
   return { env, nativeLogRoot, verifyInputs, bootstrapPath: fileURLToPath(new URL('./isolated-host.mjs', import.meta.url)), evidence: { generation: 2, inputDigest, ...view, credentials: Object.fromEntries(admission.map(row => [row.providerId, row])),
     nativeBundle: { bundleID: binding.descriptor.bundleID, revision: binding.selection.revision, artifactManifestSha256: launch.artifactManifestSha256 },
     preservedOrchestration: true } };
+  });
   } catch (error) { preparationFailure = error; throw error; }
   finally {
     try { await verifyInputs(); }

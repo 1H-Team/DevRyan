@@ -3,17 +3,17 @@ import fs from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
 import { createHash } from 'node:crypto';
-import { EventEmitter } from 'node:events';
 import http from 'node:http';
 import express from 'express';
 import request from '../../../test-supertest.js';
+import { startEdgeGate, stopEdgeGates } from '../../../test-edge-gate.js';
 import { afterEach, expect, test, vi } from 'vitest';
-import { createRuntimeBundleLifecycle, createRuntimeBundleAdmissionGate, createRuntimeBundleWorkFence,
+import { createRuntimeBundleLifecycle, createRuntimeBundleWorkFence,
   registerRuntimeBundleLifecycleRoutes } from './runtime-bundle-lifecycle.js';
 
 const roots = [];
 const digest = bytes => createHash('sha256').update(bytes).digest('hex');
-afterEach(async () => { for (const root of roots.splice(0)) await fs.rm(root, { recursive: true, force: true }); });
+afterEach(async () => { await stopEdgeGates(); for (const root of roots.splice(0)) await fs.rm(root, { recursive: true, force: true }); });
 
 async function fixture({ unknownController = false, unsettledController = false, failDrain = false, drainFailures = 0, failProjection = false,
   failRestart = false, failQuiesce = false, failCapture = false, failRetain = false, failStore = null, reconciliationRequired = false,
@@ -43,8 +43,8 @@ async function fixture({ unknownController = false, unsettledController = false,
   // The selection a committed rebind wrote; its rollback restores the previous launch.
   let rebindSelection = rebound ? binding.selection : undefined;
   const events = [];
-  // The real application admission gate, as composed by application.js main().
-  const gate = createRuntimeBundleAdmissionGate();
+  // The real application admission gate: the edge's, reached as application.js main() reaches it (package X4c).
+  const gate = await startEdgeGate();
   const injected = code => Object.assign(new Error(code), { code });
   const controller = { hasExited: () => exited, call: async input => { events.push(input.action); if (failQuiesce) throw injected('bundle_controller_quiesce_failed'); },
     close: async () => { events.push('controller-close'); exited = !unsettledController; } };
@@ -120,8 +120,8 @@ async function fixture({ unknownController = false, unsettledController = false,
     verifyCompatibility: ({ right }) => { expect(right).toBe(candidateManifest); },
     retainArtifacts: async () => { events.push('retain'); if (failRetain) throw injected('bundle_retain_failed'); return retained; }, requestRecomposition: restart,
     getController: () => unknownController ? null : controller,
-    closeAdmission: async () => { events.push('admission-close'); gate.close(); },
-    assertAdmissionClosed: async () => { gate.assertClosed(); await assertOwner?.(); },
+    closeAdmission: async () => { events.push('admission-close'); await gate.admission.close(); },
+    assertAdmissionClosed: async () => { await gate.admission.assertClosed(); await assertOwner?.(); },
     stopProducers: async () => { events.push('producers-stop'); },
     beforeControllerStop: async () => { events.push('credentials-drain'); },
     afterExit: async () => { events.push('owner-close'); },
@@ -278,15 +278,49 @@ test.each(['upgrade', 'rollback'])('a disconnected %s caller cannot strand a com
   }
 });
 
-test('write admission refuses unacknowledged requests and blocks migrating reads while held', () => {
-  const gate = createRuntimeBundleAdmissionGate(); const response = new EventEmitter();
-  gate.middleware({ method: 'POST', path: '/api/config' }, response, () => {});
-  expect(() => gate.close()).toThrow('bundle_host_requests_unsettled');
-  response.emit('close');
-  expect(() => gate.assertClosed()).toThrow('bundle_host_requests_unsettled');
-  const res = { status: vi.fn().mockReturnThis(), json: vi.fn() }; const next = vi.fn();
-  gate.middleware({ method: 'GET', path: '/api/settings' }, res, next);
-  expect(next).not.toHaveBeenCalled(); expect(res.status).toHaveBeenCalledWith(503);
+test('write admission refuses unacknowledged requests and blocks migrating reads while held', async () => {
+  const gate = await startEdgeGate(); const write = await gate.startWrite('POST', '/api/config');
+  await expect(gate.admission.close()).rejects.toMatchObject({ code: 'bundle_host_requests_unsettled', status: 503 });
+  await write.cut();
+  await expect(gate.admission.assertClosed()).rejects.toMatchObject({ code: 'bundle_host_requests_unsettled', status: 503 });
+  // The held edge answers the read itself; the stand-in server never answers anything.
+  const res = await fetch(`http://127.0.0.1:${gate.port}/api/settings`);
+  expect(res.status).toBe(503); expect(await res.json()).toEqual({ code: 'bundle_runtime_admission_held' });
+});
+
+// The checkpoint through the edge (package X4c): the lifecycle closes the edge's own gate over e.sock while
+// real writes are in flight through it, finish or are cut, and requests keep arriving at the held edge.
+test('a checkpoint through the edge: writes in flight refuse an upgrade until they finish, cut writes keep it refused, and a rollback holds every later write', async () => {
+  const held = async (gate, method = 'GET', target = '/api/settings') => {
+    const res = await fetch(`http://127.0.0.1:${gate.port}${target}`, { method, ...(method === 'GET' ? {} : { body: '{}' }) });
+    return [res.status, await res.json()];
+  };
+  // A write in flight: the upgrade is refused and the host stays held; once it finishes the gate is settled.
+  const inFlight = await fixture();
+  const write = await inFlight.gate.startWrite('PUT', '/api/config/settings');
+  await expect(inFlight.lifecycle.upgrade({ expectedRevision: 1 })).rejects.toMatchObject({ code: 'bundle_host_requests_unsettled' });
+  expect(await inFlight.gate.isHeld()).toBe(true);
+  expect(inFlight.events).not.toContain('select');
+  await expect(inFlight.gate.admission.assertClosed()).rejects.toMatchObject({ code: 'bundle_host_requests_unsettled' });
+  await write.finish();
+  await inFlight.gate.admission.assertClosed();
+  expect(await held(inFlight.gate, 'POST', '/api/config')).toEqual([503, { code: 'bundle_runtime_admission_held' }]);
+  expect((await inFlight.gate.state()).activeWrites).toBe(0);
+  // Writes in flight, one cut: the upgrade is refused and the cut one leaves the gate uncertain for good.
+  const cut = await fixture();
+  const kept = await cut.gate.startWrite('POST', '/api/config');
+  await cut.gate.cutWrite('DELETE', '/api/config');
+  await expect(cut.lifecycle.upgrade({ expectedRevision: 1 })).rejects.toMatchObject({ code: 'bundle_host_requests_unsettled' });
+  await kept.finish();
+  expect(await cut.gate.state()).toMatchObject({ held: true, activeWrites: 0, uncertainWrite: true });
+  await expect(cut.gate.admission.assertClosed()).rejects.toMatchObject({ code: 'bundle_host_requests_unsettled' });
+  expect(cut.events).not.toContain('select');
+  // Writes that finished before: the rollback checkpoints, and the held edge answers every later write itself.
+  const rolled = await fixture({ rebound: true });
+  await (await rolled.gate.startWrite('POST', '/api/config')).finish();
+  expect(await rolled.lifecycle.rollback({ expectedRevision: 1 })).toMatchObject({ state: 'restart_required', transition: 'rollback', revision: 2 });
+  expect(await held(rolled.gate, 'POST', '/api/config')).toEqual([503, { code: 'bundle_runtime_admission_held' }]);
+  expect(await rolled.gate.state()).toMatchObject({ held: true, activeWrites: 0, uncertainWrite: false });
 });
 
 test('application work fence waits original promises and rejects late restart timers', async () => {
@@ -319,13 +353,13 @@ test('a checkpoint-held host stays held after a retry that fails before the chec
   const value = await fixture({ drainFailures: 1 });
   await expect(value.lifecycle.upgrade({ expectedRevision: 1 })).rejects.toMatchObject({ code: 'bundle_stores_unsettled' });
   expect(await value.lifecycle.inspect()).toMatchObject({ state: 'held', reason: 'bundle_stores_unsettled', revision: 1, rollbackAvailable: false });
-  expect(value.gate.isHeld()).toBe(true);
+  expect(await value.gate.isHeld()).toBe(true);
   // The retry would fail before reaching any checkpoint (the candidate disappeared).
   await fs.rm(path.join(value.artifactDirectory, 'native-bundle.json'));
   const mark = value.events.length;
   await expect(value.lifecycle.upgrade({ expectedRevision: 1 })).rejects.toMatchObject({ code: 'bundle_runtime_admission_held' });
   expect(await value.lifecycle.inspect()).toMatchObject({ state: 'held', reason: 'bundle_stores_unsettled', rollbackAvailable: false });
-  expect(value.gate.isHeld()).toBe(true); expect(value.events.slice(mark)).toEqual([]);
+  expect(await value.gate.isHeld()).toBe(true); expect(value.events.slice(mark)).toEqual([]);
 });
 
 test('a failed settlement cannot be retried in-process into a prepared and selected candidate', async () => {
@@ -355,13 +389,12 @@ test.each([
   const value = await fixture(options);
   if (removeCandidate) await fs.rm(path.join(value.artifactDirectory, 'native-bundle.json'));
   if (uncertainWrite) {
-    const response = new EventEmitter();
-    value.gate.middleware({ method: 'POST', path: '/api/config' }, response, () => {}); response.emit('close');
+    await value.gate.cutWrite('POST', '/api/config');
   }
   const failure = await value.lifecycle.upgrade({ expectedRevision: 1 }).then(() => null, error => error);
   expect(failure).not.toBeNull();
   const snapshot = await value.lifecycle.inspect();
-  expect(value.gate.isHeld()).toBe(held);
+  expect(await value.gate.isHeld()).toBe(held);
   expect(snapshot.state === 'held').toBe(held);
   expect(snapshot.restartRequired).toBe(false); expect(snapshot.revision).toBe(1);
   if (held) {
@@ -379,12 +412,12 @@ test('reconciliation-held construction keeps its rollback until a checkpoint is 
   const precheck = await fixture({ reconciliationRequired: true, failStore: 'rollback-precheck' });
   expect(await precheck.lifecycle.inspect()).toMatchObject({ state: 'held', reason: 'bundle_rollback_reconciliation_required', rollbackAvailable: true });
   await expect(precheck.lifecycle.rollback({ expectedRevision: 1 })).rejects.toMatchObject({ code: 'bundle_rollback_target_invalid' });
-  expect(precheck.gate.isHeld()).toBe(false);
+  expect(await precheck.gate.isHeld()).toBe(false);
   expect(await precheck.lifecycle.inspect()).toMatchObject({ state: 'held', reconciliationRequired: true, rollbackAvailable: true });
 
   const drained = await fixture({ reconciliationRequired: true, failDrain: true });
   await expect(drained.lifecycle.rollback({ expectedRevision: 1 })).rejects.toMatchObject({ code: 'bundle_stores_unsettled' });
-  expect(drained.gate.isHeld()).toBe(true);
+  expect(await drained.gate.isHeld()).toBe(true);
   expect(await drained.lifecycle.inspect()).toMatchObject({ state: 'held', reason: 'bundle_stores_unsettled', rollbackAvailable: false });
   await expect(drained.lifecycle.rollback({ expectedRevision: 1 })).rejects.toMatchObject({ code: 'bundle_runtime_admission_held' });
 
@@ -487,7 +520,7 @@ test('rollback waits for idle before closing admission and releases the idle hol
   const releaseIdle = vi.fn(); let waiting = false;
   const value = await fixture({ rebound: true, waitForIdle: async () => { waiting = true; await wait; return releaseIdle; } });
   const rolling = value.lifecycle.rollback({ expectedRevision: 1 });
-  for (let i = 0; i < 100 && !waiting; i++) await new Promise(resolve => setTimeout(resolve, 2));
+  for (let i = 0; i < 2_000 && !waiting; i++) await new Promise(resolve => setTimeout(resolve, 2));
   expect(waiting).toBe(true); expect(value.events).not.toContain('admission-close');
   await expect(value.lifecycle.upgrade({ expectedRevision: 1 })).rejects.toMatchObject({ code: 'bundle_lifecycle_busy' });
   ready();
@@ -495,10 +528,20 @@ test('rollback waits for idle before closing admission and releases the idle hol
   expect(releaseIdle).toHaveBeenCalledTimes(1);
   expect(value.events.indexOf('admission-close')).toBeLessThan(value.events.indexOf('restore-rebind'));
 });
+test('S5: a failed idle release after a committed rollback is reported, not returned in place of the rollback', async () => {
+  const warn = vi.spyOn(console, 'warn').mockImplementation(() => {});
+  try {
+    const releaseIdle = vi.fn(async () => { throw Object.assign(new Error('edge_gate_unavailable'), { code: 'edge_gate_unavailable', status: 503 }); });
+    const value = await fixture({ rebound: true, waitForIdle: async () => releaseIdle });
+    expect(await value.lifecycle.rollback({ expectedRevision: 1 })).toMatchObject({ state: 'restart_required', transition: 'rollback', revision: 2 });
+    expect(releaseIdle).toHaveBeenCalledTimes(1);
+    expect(warn).toHaveBeenCalledWith('[runtime-bundle] idle release failed after rollback', 'edge_gate_unavailable');
+  } finally { warn.mockRestore(); }
+});
 test('idle reservation prevents new writes, reopens on pre-check failure, and never reopens a checkpoint', async () => {
-  const gate = createRuntimeBundleAdmissionGate();
-  expect(await gate.reserveIdle(async () => false)).toBe(false); expect(gate.isHeld()).toBe(false);
-  expect(await gate.reserveIdle(async () => true)).toBe(true); expect(gate.isHeld()).toBe(true);
-  gate.releaseIdle(); expect(gate.isHeld()).toBe(false);
-  expect(await gate.reserveIdle(async () => true)).toBe(true); gate.close(); gate.releaseIdle(); expect(gate.isHeld()).toBe(true);
+  const gate = await startEdgeGate(); const admission = gate.admission;
+  expect(await admission.reserveIdle(async () => false)).toBe(false); expect(await gate.isHeld()).toBe(false);
+  expect(await admission.reserveIdle(async () => true)).toBe(true); expect(await gate.isHeld()).toBe(true);
+  await admission.releaseIdle(); expect(await gate.isHeld()).toBe(false);
+  expect(await admission.reserveIdle(async () => true)).toBe(true); await admission.close(); await admission.releaseIdle(); expect(await gate.isHeld()).toBe(true);
 });

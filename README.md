@@ -8,17 +8,19 @@
 
 ## Installation
 
-Download the macOS Apple silicon DMG (`DevRyan-<version>-arm64.dmg`) from [DevRyan releases](https://github.com/1H-Team/DevRyan/releases). Use Update in the app to download, verify and install a new version. macOS builds are ad-hoc signed. Windows x64/ARM64 installers, when published, are unsigned prereleases; see [docs/RELEASE_PIPELINE.md](docs/RELEASE_PIPELINE.md) for release assets and qualification gates.
+Download the macOS Apple silicon DMG (`DevRyan-<version>-arm64.dmg`) from [DevRyan releases](https://github.com/1H-Team/DevRyan/releases). Use Update in the app to download, verify and install a new version. macOS builds are ad-hoc signed; there is no Windows build. See [docs/RELEASE_PIPELINE.md](docs/RELEASE_PIPELINE.md) for release assets and qualification gates.
 
 Open **Settings → Providers → OpenAI → Codex browser (legacy)** on the local administrator interface. One OpenCode sign-in supplies chat and ChatGPT plan usage; there is no separate usage sign-in. Existing token-sharing connections keep working for chat; sign in with Codex to enable usage. Images currently require an explicitly selected OpenAI API key. No billing fallback is automatic.
 
 ## Development
 
-Use Node.js 22.13 or newer and the Bun version pinned in `package.json`. Install dependencies with `bun install --frozen-lockfile`, then run the full local stack with:
+Use Node.js 22.13 or newer, the Bun version pinned in `package.json` and rustup with the Rust toolchain pinned in `packages/harness-runtime/native/ledger-core/rust-toolchain.toml` (a build that lacks it fails with the `rustup` command that installs it). Install dependencies with `bun install --frozen-lockfile`, then run the full local stack with:
 
 ```bash
 bun run dev
 ```
+
+The session ledger always runs in its native process, `devryan-ledger`: the web server scripts first run `node scripts/ensure-ledger-native.mjs`, which builds it with `node scripts/build-ledger-native.mjs --package` when it is missing or its Rust sources changed (a few minutes the first time, a hash check otherwise). Restart the stack after changing those sources. The test runners do the same.
 
 The dev orchestrator keeps the API, web build watcher, and UI typecheck watcher running. If a child process exits unexpectedly, it is restarted automatically. Press **Ctrl+C** in the terminal to stop everything.
 

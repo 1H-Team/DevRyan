@@ -23,7 +23,7 @@ assert.ok(['upgrade', 'rollback', 'rollback-crash', 'inspection', 'resumed-inspe
 // Inspect without binding; the web entrypoint's launcher binds before composition.
 const binding = (await import('../../packages/web/server/lib/opencode/runtime-host/runtime-bundle-binding.js')).readRuntimeBundleBinding(process.env, { allowHeldInspection: true });
 assert.ok(binding && binding.admission !== 'held');
-const { startWebUiServer } = await import('../../packages/web/server/index.js');
+const { startServer } = await import('../../packages/web/server/lib/edge/start-server.js');
 let server, result, stopProof, candidateStopHistory, stopStream;
 const planCheckpoint = requested => new Promise((resolve, reject) => {
   const timer = setTimeout(() => { process.off('message', receive); reject(Error('Actual Plan visual checkpoint timed out')); }, 90000);
@@ -36,7 +36,7 @@ const planCheckpoint = requested => new Promise((resolve, reject) => {
 });
 try {
   // Actual entry imports and application owners, not a hand-built native graph.
-  server = await startWebUiServer({ host: '127.0.0.1', port: 0, attachSignals: false });
+  server = await startServer({ host: '127.0.0.1', port: 0, attachSignals: false });
   const origin = `http://127.0.0.1:${server.getPort()}`;
   await waitFor(() => server.isReady(), Boolean, 'Production application native startup did not become ready', 120000);
   const receivedOwner=await sharedOwner,owner=receivedOwner??await server.issueLocalOwnerSession(); assert.ok(owner?.name && owner?.value);

@@ -3,9 +3,7 @@ import fs from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
 import { execFileSync } from 'node:child_process';
-import { inspectMutationFile } from './session-mutation-files.js';
 import { openChangeStore } from './session-changes-store.js';
-import * as windowsNative from './windows-private-files.js';
 import { markObjectDirectoryPending, markObjectIfUnsynced, syncPendingObjectDirectory } from './object-durability.js';
 
 const roots = [];
@@ -19,24 +17,15 @@ const fixture = async () => {
   return { project, repo: { root: store, directory: project }, gitDir };
 };
 
-test('known content is hashed without another copy, sync or link', async () => {
-  const f = await fixture();
-  await fs.writeFile(path.join(f.project, 'a.txt'), 'same bytes\n');
-  const first = await inspectMutationFile(f.repo, 'a.txt');
-  const link = spyOn(fs, 'link'), open = spyOn(fs, 'open');
-  try {
-    await fs.writeFile(path.join(f.project, 'b.txt'), 'same bytes\n');
-    const second = await inspectMutationFile(f.repo, 'b.txt');
-    expect(second.hash).toBe(first.hash);
-    expect(link).not.toHaveBeenCalled();
-    // Only the source file is opened; nothing is written into the object store.
-    expect(open.mock.calls.every(([file]) => !String(file).startsWith(path.join(f.repo.root, 'objects')))).toBe(true);
-  } finally { link.mockRestore(); open.mockRestore(); }
-});
-
+// The ledger that installs objects is devryan-ledger (X2c deleted the
+// JavaScript's inspectMutationFile): its install marks the directory pending
+// as markObjectDirectoryPending does, and its own syscalls and syncs are
+// judged against the reference's by scripts/ledger-native/object-differential.mjs
+// ("durability", "system calls per installed object"). What stays here is the
+// JavaScript store's commit (session-changes-store.js, until X2d).
 test('a new object directory entry is synced before the ledger commit that can reference it', async () => {
   const f = await fixture();
-  await fs.writeFile(path.join(f.project, 'new.txt'), 'new bytes\n');
+  await fs.mkdir(path.join(f.repo.root, 'objects'), { mode: 0o700 });
   const order = [];
   const realOpen = fs.open.bind(fs);
   const open = spyOn(fs, 'open').mockImplementation(async (file, ...rest) => {
@@ -48,7 +37,7 @@ test('a new object directory entry is synced before the ledger commit that can r
     return handle;
   });
   try {
-    await inspectMutationFile(f.repo, 'new.txt');
+    markObjectDirectoryPending(path.join(f.repo.root, 'objects'));
     expect(order).toEqual([]);
     const db = await openChangeStore(f.repo.root, f.gitDir);
     db.set('meta.json', { sequence: 1 });
@@ -114,65 +103,33 @@ test('an existing object linked since the last sync began is synced before a com
   } finally { syncs.restore(); }
 });
 
-const namespaceReceipt = { protocol: 'devryan.windows-namespace-durability/1', volume: 'a'.repeat(16), fileId: 'b'.repeat(32),
-  directoryFlushed: true, windowsError: 0, publicationQualified: false };
-
-test('Windows objects refuse missing native authority without losing the pending flush', async () => {
-  const root = await objectRoot(), objects = path.join(root, 'objects');
-  const native = spyOn(windowsNative, 'inspectWindowsNamespaceDurability').mockResolvedValue(namespaceReceipt);
-  const open = spyOn(fs, 'open'), descriptor = Object.getOwnPropertyDescriptor(process, 'platform');
+test('a failed objects-directory sync stays pending until a later sync succeeds', async () => {
+  // The catch in syncPendingObjectDirectory re-arms the directory: a failed
+  // flush must never let a later commit reference objects whose entries were
+  // not made durable (X2w review S1).
+  const root = await fs.realpath(await fs.mkdtemp(path.join(os.tmpdir(), 'devryan-objects-'))); roots.push(root);
+  const directory = path.join(root, 'objects');
+  await fs.mkdir(directory);
+  const realOpen = fs.open.bind(fs);
+  let syncs = 0, failNext = true;
+  const open = spyOn(fs, 'open').mockImplementation(async (file, ...rest) => {
+    const handle = await realOpen(file, ...rest);
+    if (file !== directory) return handle;
+    return { sync: async () => {
+      syncs += 1;
+      if (failNext) { failNext = false; throw Object.assign(new Error('fixture fsync failed'), { code: 'EIO' }); }
+      return handle.sync();
+    }, close: () => handle.close() };
+  });
   try {
-    Object.defineProperty(process, 'platform', { ...descriptor, value: 'win32' });
-    markObjectDirectoryPending(objects);
-    await expect(syncPendingObjectDirectory(root)).rejects.toMatchObject({ code: 'private_windows_namespace_authority_unavailable' });
-    expect(native).not.toHaveBeenCalled(); expect(open).not.toHaveBeenCalled();
-    await syncPendingObjectDirectory(root, { windowsLauncher: 'fixture-launcher' });
-    expect(native).toHaveBeenCalledWith('fixture-launcher', path.join(objects, 'object-durability'));
-    expect(await fs.readdir(objects)).toEqual([]);
-    await syncPendingObjectDirectory(root, { windowsLauncher: 'fixture-launcher' });
-    expect(native).toHaveBeenCalledTimes(1); expect(open).not.toHaveBeenCalled();
-  } finally { Object.defineProperty(process, 'platform', descriptor); native.mockRestore(); open.mockRestore(); }
-});
-
-test('Windows native refusal and failed directory flush remain pending until an awaited successful retry', async () => {
-  const root = await objectRoot(), objects = path.join(root, 'objects');
-  const refusal = Object.assign(new Error('native parent refused'), { code: 'private_windows_file_unverified' });
-  const native = spyOn(windowsNative, 'inspectWindowsNamespaceDurability').mockRejectedValueOnce(refusal)
-    .mockResolvedValueOnce({ ...namespaceReceipt, directoryFlushed: false, windowsError: 5 });
-  const descriptor = Object.getOwnPropertyDescriptor(process, 'platform');
-  try {
-    Object.defineProperty(process, 'platform', { ...descriptor, value: 'win32' });
-    const options = { windowsLauncher: 'fixture-launcher' };
-    markObjectDirectoryPending(objects);
-    await expect(syncPendingObjectDirectory(root, options)).rejects.toBe(refusal);
-    await expect(syncPendingObjectDirectory(root, options)).rejects.toMatchObject({ code: 'private_windows_namespace_durability_unavailable' });
-    let release, done = false;
-    native.mockImplementationOnce(() => new Promise(resolve => { release = () => resolve(namespaceReceipt); }));
-    const first = syncPendingObjectDirectory(root, options).then(() => { done = true; });
-    const second = syncPendingObjectDirectory(root, options);
-    await tick(); expect(done).toBe(false); expect(native).toHaveBeenCalledTimes(3);
-    release(); await Promise.all([first, second]); expect(done).toBe(true);
-    await syncPendingObjectDirectory(root, options); expect(native).toHaveBeenCalledTimes(3);
-  } finally { Object.defineProperty(process, 'platform', descriptor); native.mockRestore(); }
-});
-
-test('Windows ledger publication waits for the native objects flush before updating its metadata ref', async () => {
-  const f = await fixture();
-  await fs.writeFile(path.join(f.project, 'new.txt'), 'new bytes'); await inspectMutationFile(f.repo, 'new.txt');
-  let release;
-  const native = spyOn(windowsNative, 'inspectWindowsNamespaceDurability')
-    .mockImplementation(() => new Promise(resolve => { release = () => resolve(namespaceReceipt); }));
-  const descriptor = Object.getOwnPropertyDescriptor(process, 'platform');
-  try {
-    const db = await openChangeStore(f.repo.root, f.gitDir, {
-      syncObjects: root => syncPendingObjectDirectory(root, { windowsLauncher: 'fixture-launcher' }),
-    });
-    db.set('meta.json', { sequence: 1 });
-    Object.defineProperty(process, 'platform', { ...descriptor, value: 'win32' });
-    const commit = db.commit(); await tick(); expect(db.exists).toBe(false);
-    expect((await openChangeStore(f.repo.root, f.gitDir)).exists).toBe(false);
-    release(); await commit;
-    expect(await (await openChangeStore(f.repo.root, f.gitDir)).get('meta.json')).toEqual({ sequence: 1 });
-    expect(native).toHaveBeenCalledWith('fixture-launcher', path.join(f.repo.root, 'objects', 'object-durability'));
-  } finally { Object.defineProperty(process, 'platform', descriptor); native.mockRestore(); }
+    markObjectDirectoryPending(directory);
+    await expect(syncPendingObjectDirectory(root)).rejects.toMatchObject({ code: 'EIO' });
+    expect(syncs).toBe(1);
+    // Still pending: the next call syncs again and succeeds.
+    await syncPendingObjectDirectory(root);
+    expect(syncs).toBe(2);
+    // Settled: nothing left to sync.
+    await syncPendingObjectDirectory(root);
+    expect(syncs).toBe(2);
+  } finally { open.mockRestore(); }
 });

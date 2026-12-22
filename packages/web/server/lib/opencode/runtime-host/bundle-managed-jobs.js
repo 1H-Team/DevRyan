@@ -11,15 +11,15 @@ const invalid = () => { throw bundleFailure('bundle_managed_job_reference_invali
 
 /** The job table has no foreign keys. Check its independent recovery identities
  * before a clone or executable switch can give those rows another owner. */
-export async function verifyBundleManagedJobs({ db, webDataDirectory, targetManifest, windowsOwner }) {
+export async function verifyBundleManagedJobs({ db, webDataDirectory, targetManifest }) {
   let ledger;
-  try { ledger = await readBundleJSON(path.join(webDataDirectory, 'orchestration', 'ledger.json'), { windowsOwner }); }
+  try { ledger = await readBundleJSON(path.join(webDataDirectory, 'orchestration', 'ledger.json')); }
   catch (error) { if (error.code !== 'ENOENT') throw error; }
   if (ledger !== undefined && (!isRecord(ledger) || !Array.isArray(ledger.tasks))) throw bundleFailure('bundle_task_ledger_invalid');
   // Released proofs beside the ledger bind job rows too. A shard copy of a task
   // the ledger still holds is superseded by the ledger record.
   const ledgerTaskIDs = new Set((ledger?.tasks ?? []).map(task => isRecord(task) ? task.taskId : undefined));
-  const proofs = (await readBundleNativeJobProofs(webDataDirectory, file => readBundleJSON(file, { windowsOwner })))
+  const proofs = (await readBundleNativeJobProofs(webDataDirectory, file => readBundleJSON(file)))
     .flatMap(shard => shard.proofs.map(proof => proof.task)).filter(task => !ledgerTaskIDs.has(task.taskId));
   const tasks = [...(ledger?.tasks ?? []), ...proofs];
   const bound = new Map(), notifications = new Set(), messages = new Set();

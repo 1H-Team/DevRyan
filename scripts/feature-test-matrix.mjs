@@ -17,7 +17,7 @@ export const FEATURE_TEST_MATRIX = Object.freeze([
   },
   {
     id: 'served-freshness-for-verification',
-    sourcePaths: ['packages/web/server/lib/opencode/native-served-identity.js', 'packages/harness-runtime/lib/session-mutations.js',
+    sourcePaths: ['packages/web/server/lib/opencode/native-served-identity.js', 'packages/harness-runtime/native/ledger/ledger-native/src/ledger.rs',
       'packages/web/server/lib/orchestration/required-check-observer.js'],
     testPaths: ['packages/web/server/lib/opencode/native-served-identity.test.js',
       'packages/harness-runtime/lib/session-mutations.view-freshness.test.js',
@@ -46,15 +46,15 @@ export const FEATURE_TEST_MATRIX = Object.freeze([
   },
   {
     id: 'selective-session-revert',
-    sourcePaths: ['packages/harness-runtime/lib/session-mutations.js', 'packages/harness-runtime/lib/session-mutation-text.js',
+    sourcePaths: ['packages/harness-runtime/native/ledger/ledger-native/src/transactions.rs', 'packages/harness-runtime/native/ledger/ledger-native/src/restore.rs', 'packages/harness-runtime/native/ledger-core/src/text/mod.rs',
       'packages/harness-runtime/lib/session-revert-coordinator.js', 'packages/harness-runtime/lib/session-execution.js',
       'packages/harness-runtime/lib/session-execution-owner.js', 'packages/web/server/lib/opencode/session-execution-host.js',
       'packages/web/server/lib/opencode/execution-artifacts.js', 'scripts/build-revert-runtime.mjs', 'scripts/build-native-runtime.mjs',
       'scripts/verify-revert-runtime-artifacts.mjs', 'packages/harness-runtime/native/session-execution.c',
-      'packages/harness-runtime/native/session-execution-windows.c', 'packages/harness-runtime/native/session-spawn-darwin.c',
+      'packages/harness-runtime/native/session-spawn-darwin.c',
       'packages/harness-runtime/native/session-group-darwin.h',
       'packages/web/server/lib/opencode/session-revert-coordinator.js', 'packages/web/server/lib/opencode/session-scoped-revert.js'],
-    testPaths: ['packages/harness-runtime/lib/session-mutations.revert-restore.test.js', 'packages/harness-runtime/lib/session-mutations.lease-ownership.test.js', 'packages/harness-runtime/lib/session-mutation-text.test.js',
+    testPaths: ['packages/harness-runtime/lib/session-mutations.revert-restore.test.js', 'packages/harness-runtime/lib/session-mutations.lease-ownership.test.js', 'packages/harness-runtime/native/ledger-core/tests/text.rs',
       'packages/harness-runtime/lib/session-revert-coordinator.test.js', 'packages/harness-runtime/lib/session-execution.test.js',
       'packages/web/server/lib/opencode/execution-artifacts.test.js', 'scripts/verify-revert-runtime-artifacts.test.mjs',
       'packages/web/server/lib/opencode/session-revert-coordinator.test.js', 'packages/web/server/opencode-proxy.test.js',
@@ -194,7 +194,6 @@ export const FEATURE_TEST_MATRIX = Object.freeze([
       'packages/electron/native/runtime-service-control/RuntimeServiceControl.mm',
       'packages/electron/scripts/build-runtime-service-control.mjs',
       'packages/electron/scripts/verify-runtime-service-package.mjs',
-      'packages/web/server/lib/runtime-service/routes.js',
     ],
     testPaths: [
       'packages/electron/tests/runtime-service.test.mjs',
@@ -202,7 +201,7 @@ export const FEATURE_TEST_MATRIX = Object.freeze([
       'packages/electron/tests/runtime-service-registration.test.mjs',
       'packages/electron/tests/runtime-service-startup.test.mjs',
       'packages/electron/tests/runtime-service-source.test.mjs',
-      'packages/web/server/lib/runtime-service/routes.test.js',
+      'packages/electron/scripts/verify-runtime-service-package.test.mjs',
     ],
   },
   {
@@ -341,9 +340,9 @@ export const FEATURE_TEST_MATRIX = Object.freeze([
   },
   {
     id: 'prepared-baseline-reuse',
-    sourcePaths: ['packages/harness-runtime/lib/session-mutations.js', 'packages/harness-runtime/lib/session-changes-store.js'],
-    testPaths: ['packages/harness-runtime/lib/session-mutations.baseline-cache.test.js',
-      'packages/harness-runtime/lib/session-changes-store.test.js', 'packages/harness-runtime/lib/session-mutations.latency-budget.test.js'],
+    sourcePaths: ['packages/harness-runtime/native/ledger/ledger-native/src/leases.rs', 'packages/harness-runtime/lib/session-changes-store.js'],
+    testPaths: ['packages/harness-runtime/lib/session-mutations.preparation-switches.test.js',
+      'packages/harness-runtime/lib/session-changes-store.test.js'],
   },
   {
     id: 'native-session-lifecycle-facts',

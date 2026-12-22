@@ -18,12 +18,7 @@ const id = value => typeof value === 'string' && /^msg_[a-zA-Z0-9]{1,128}$/.test
 
 // Read the existing envelope without creating directories, quarantining data,
 // taking the provider owner lock or granting execution authority.
-export async function readBundleRecoveryEnvelope(file,{windowsOwner}={}) {
-  if(process.platform==='win32'||windowsOwner){
-    if(typeof windowsOwner?.read!=='function')throw bundleFailure('private_windows_read_authority_unavailable');
-    const {bytes}=await windowsOwner.read(file);if(bytes.length>MAX_RECORD_BYTES)invalid();
-    return parseRecoveryEnvelope(file,bytes);
-  }
+export async function readBundleRecoveryEnvelope(file) {
   if (await fs.realpath(path.dirname(file)) !== path.dirname(file)) invalid();
   const handle = await fs.open(file, constants.O_RDONLY | constants.O_NOFOLLOW);
   try {

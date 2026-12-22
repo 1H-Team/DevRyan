@@ -17,8 +17,8 @@
 //   config     Config.Entry[] (low -> high) deep-merged, then v1 key names.
 //   others     commands, skills, MCP status map, path, project, vcs.
 //
-// Credentials never pass through: credential-like keys (apiKey, tokens,
-// secrets, Authorization) are dropped from every settings/options/headers/
+// Credentials never pass through: keys named like a credential (apiKey, tokens,
+// secrets, Authorization) and URLs with a password are dropped from every settings/options/headers/
 // environment map, because v2 returns provider settings with raw keys and the
 // browser reads these views. Everything here is pure.
 // ---------------------------------------------------------------------------
@@ -37,14 +37,64 @@ const isFiniteNumber = (value) => typeof value === 'number' && Number.isFinite(v
 
 const listOf = (value) => (Array.isArray(value) ? value.filter(isRecord) : []);
 
-// Matches keys such as key, apiKey, api_key, x-api-key, token, accessToken,
-// secret, client_secret, password, authorization, proxy-authorization, cookie
-// and credentials.
-const SECRET_KEY_PATTERN = /^(?:key|.*api[-_]?key|.*token|.*secret|.*password|.*authorization|cookie|credentials?)$/i;
+// Names are matched on their words (`STRIPE_SECRET_KEY` -> "stripe secret
+// key"), because a list of whole names always misses the next one. A name with
+// a secret word is a credential unless it is one of the harmless phrases or
+// describes the credential instead of holding it (token_type, SSH_KEY_PATH).
+const SECRET_WORDS = /\b(?:keys?|tokens|\w*(?:token|(?:secret|passw(?:or)?d|passphrase|(?:api|access|private|secret)key)s?|authorization)|passcodes?|pass(?! through)|pat|pwd|cookies?|credentials?|jwt|bearer|dsn|connection ?string)\b/;
+const HARMLESS_PHRASES = /\b(?:(?:cache|public|primary|foreign|sort|partition|idempotency) keys?|(?:key|token) ids?|(?:max|min|budget|input|output|reasoning|thinking|completion|prompt|context|cached?|total)(?: \w+)* tokens)\b/g;
+const DESCRIBES_SECRET = / (?:name|type|mode|method|file|path|dir|url|uri|endpoint|env|var|limit|budget|count|ttl|timeout|expiry)$/;
+const ACRONYM_KEY = /(?:api|access|private|secret)key$/i;
+const AUTH_STRING = /\bauth(?: header)?$/;
+// A URL with a password, or any user info in an http(s) URL.
+const URL_WITH_CREDENTIALS = /^(?:[a-z][\w+.-]*:\/\/[^\s/?#@]*:[^\s/?#@]+@|https?:\/\/[^\s/?#@]+@)/i;
+
+/** A URL without its user info; empty when it has an `@` but cannot be parsed. */
+const withoutUserInfo = (value) => {
+  let url;
+  try {
+    url = new URL(value);
+  } catch {
+    return value.includes('@') ? '' : value;
+  }
+  if (!url.username && !url.password) return value;
+  url.username = '';
+  url.password = '';
+  return url.href;
+};
+
+/** The lower-case words of a camelCase, snake_case, dashed or acronym name. */
+const wordsOf = (name) => name
+  .replace(/([a-z0-9])([A-Z])/g, '$1 $2')
+  .replace(/([A-Z])([A-Z][a-z])/g, '$1 $2')
+  .replace(/[^A-Za-z0-9]+/g, ' ')
+  .trim()
+  .toLowerCase();
+
+/** True when a settings/options/headers/environment entry holds a credential. */
+const isCredential = (name, value) => {
+  if (typeof value === 'boolean') return false;
+  if (typeof value === 'string' && URL_WITH_CREDENTIALS.test(value)) return true;
+  const words = wordsOf(name);
+  if (typeof value === 'string' && AUTH_STRING.test(words)) return true;
+  if (DESCRIBES_SECRET.test(words)) return false;
+  return ACRONYM_KEY.test(name) || SECRET_WORDS.test(words.replace(HARMLESS_PHRASES, ' '));
+};
+
+/** Redacts the records nested in a map entry; other values pass through. */
+const redactNested = (entry, inList = false) => {
+  if (isRecord(entry)) return redactCredentials(entry);
+  // In a list, a dropped item would shift the others.
+  if (typeof entry === 'string' && inList && URL_WITH_CREDENTIALS.test(entry)) return withoutUserInfo(entry);
+  if (!Array.isArray(entry)) return entry;
+  const items = entry.map((item) => redactNested(item, true));
+  return items.some((item, index) => item !== entry[index]) ? items : entry;
+};
 
 /**
- * Drops credential-like keys from a settings/options/headers map, recursively
- * for nested records. Returns the same reference when nothing is dropped.
+ * Drops credentials (see isCredential) from a settings/options/headers map, recursively
+ * for nested records and arrays. Returns the same reference when nothing is
+ * dropped.
  * @param {unknown} value
  * @returns {Record<string, unknown>}
  */
@@ -54,20 +104,19 @@ export const redactCredentials = (value) => {
   /** @type {Record<string, unknown>} */
   const result = {};
   for (const [key, entry] of Object.entries(value)) {
-    if (SECRET_KEY_PATTERN.test(key)) {
+    if (isCredential(key, entry)) {
       changed = true;
       continue;
     }
-    if (isRecord(entry)) {
-      const nested = redactCredentials(entry);
-      if (nested !== entry) changed = true;
-      result[key] = nested;
-      continue;
-    }
-    result[key] = entry;
+    const nested = redactNested(entry);
+    if (nested !== entry) changed = true;
+    result[key] = nested;
   }
   return changed ? result : value;
 };
+
+/** An environment or header map with its names and empty values. */
+export const namesOnly = (map) => Object.fromEntries(Object.keys(map).map((name) => [name, '']));
 
 // v1 npm package <- v2 package, the inverse of OpenCode 2.0.20's legacy package
 // migration table (core/dist/chunks/credential-sknxvkc8.js `PACKAGES`).
@@ -279,7 +328,7 @@ export const toV1Model = (model, provider) => {
     providerID: model.providerID,
     api: {
       id: isNonEmptyString(model.modelID) ? model.modelID : model.id,
-      url: baseURL,
+      url: withoutUserInfo(baseURL),
       npm: toV1ProviderPackage(model.package ?? (isRecord(provider) ? provider.package : undefined)),
     },
     name: isNonEmptyString(model.name) ? model.name : model.id,
@@ -645,6 +694,9 @@ const toV1ConfigProvider = (provider) => {
 
 const toV1McpTimeout = (timeout) => (isRecord(timeout) && isFiniteNumber(timeout.execution) ? timeout.execution : undefined);
 
+// Every signed-in user can read this view and nothing edits it, so a server
+// keeps only what identifies it: the program without its arguments, the URL
+// without user info, query and fragment, and names without values.
 const toV1ConfigMcp = (mcp) => {
   const servers = isRecord(mcp.servers) ? mcp.servers : EMPTY_RECORD;
   const globalTimeout = toV1McpTimeout(mcp.timeout);
@@ -655,11 +707,11 @@ const toV1ConfigMcp = (mcp) => {
     /** @type {Record<string, unknown>} */
     const entry = { type: server.type, enabled: server.disabled !== true };
     if (server.type === 'local') {
-      if (Array.isArray(server.command)) entry.command = server.command;
-      if (isRecord(server.environment)) entry.environment = redactCredentials(server.environment);
+      if (Array.isArray(server.command)) entry.command = server.command.slice(0, 1);
+      if (isRecord(server.environment)) entry.environment = namesOnly(server.environment);
     } else {
-      if (typeof server.url === 'string') entry.url = server.url;
-      if (isRecord(server.headers)) entry.headers = redactCredentials(server.headers);
+      if (typeof server.url === 'string') entry.url = withoutUserInfo(server.url).replace(/[?#].*$/s, '');
+      if (isRecord(server.headers)) entry.headers = namesOnly(server.headers);
       if (server.oauth === false) entry.oauth = false;
       if (isRecord(server.oauth)) {
         const { client_id: clientId, scope, redirect_uri: redirectUri } = server.oauth;
@@ -677,11 +729,18 @@ const toV1ConfigMcp = (mcp) => {
   return projected;
 };
 
+// `lsp` and `formatter`: a boolean, or entries by name. The names are not keys to redact.
+const redactNamedEntries = (value) => {
+  if (!isRecord(value)) return value;
+  const entries = Object.entries(value).map(([name, entry]) => [name, redactNested(entry)]);
+  return entries.some(([name, entry]) => entry !== value[name]) ? Object.fromEntries(entries) : value;
+};
+
 const toV1Plugins = (plugins) => plugins
   .map((plugin) => {
     if (typeof plugin === 'string') return plugin;
     if (!isRecord(plugin) || !isNonEmptyString(plugin.package)) return null;
-    return isRecord(plugin.options) ? [plugin.package, plugin.options] : plugin.package;
+    return isRecord(plugin.options) ? [plugin.package, redactCredentials(plugin.options)] : plugin.package;
   })
   .filter((plugin) => plugin !== null);
 
@@ -696,7 +755,7 @@ const UPDATE_TO_AUTOUPDATE = new Map([['disable', false], ['auto', true], ['noti
 // v2 keys whose value and meaning match v1 exactly.
 const PASS_THROUGH_CONFIG_KEYS = [
   '$schema', 'shell', 'default_agent', 'share', 'username', 'enterprise', 'instructions',
-  'formatter', 'lsp', 'tool_output', 'compaction', 'references', 'watcher',
+  'tool_output', 'compaction', 'references', 'watcher',
 ];
 
 /**
@@ -704,7 +763,8 @@ const PASS_THROUGH_CONFIG_KEYS = [
  * Keys are renamed to their v1 names (agents -> agent, commands -> command,
  * providers -> provider, permissions -> permission, snapshots -> snapshot,
  * update -> autoupdate, plugins -> plugin, skills [] -> {paths, urls}, the
- * title agent's model -> small_model). Credentials are dropped. Keys with no
+ * title agent's model -> small_model). Credentials are dropped, and MCP servers
+ * lose their arguments, environment values and header values. Keys with no
  * v1 counterpart (experimental policies, media, warming, websearch, worktree)
  * are left out.
  * @param {unknown} entries the `/api/config` body
@@ -716,6 +776,9 @@ export const toV1Config = (entries) => {
   const config = {};
   for (const key of PASS_THROUGH_CONFIG_KEYS) {
     if (info[key] !== undefined) config[key] = info[key];
+  }
+  for (const key of ['formatter', 'lsp']) {
+    if (info[key] !== undefined) config[key] = redactNamedEntries(info[key]);
   }
   const model = toV1ModelSelection(info.model);
   if (model) config.model = model.model;

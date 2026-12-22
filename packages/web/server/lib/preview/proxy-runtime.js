@@ -1,5 +1,6 @@
 const DEFAULT_TARGET_TTL_MS = 30 * 60 * 1000;
 const TOKEN_COOKIE_NAME = 'oc_preview_token';
+import { isEncryptedSocket, peerAddress } from '../security/edge-facts.js';
 import { requestUiSessionCookieName } from '../ui-auth/session-cookie.js';
 const isReservedPreviewCookieName = (name) => {
   const normalized = String(name || '').toLowerCase();
@@ -49,7 +50,7 @@ const normalizePreviewRequestHost = (value) => {
 // store Secure cookies there, so local dev servers keep their existing behavior.
 const isPreviewViewerSecure = (req) => {
   if (req?.secure === true) return true;
-  if (req?.socket?.encrypted === true) return true;
+  if (isEncryptedSocket(req)) return true;
   return LOOPBACK_HOSTS.has(normalizePreviewRequestHost(req?.headers?.host));
 };
 
@@ -74,7 +75,7 @@ export const classifyPreviewRequestScope = (req, classifiedScope = 'local') => {
   // reverse proxy may honor X-Forwarded-Host when deriving `req.hostname`,
   // but that must never make a public request look like loopback traffic.
   const host = normalizePreviewRequestHost(req?.headers?.host || req?.hostname);
-  const remoteAddress = req?.socket?.remoteAddress || req?.connection?.remoteAddress;
+  const remoteAddress = peerAddress(req);
   const trustedLoopback = (host === 'localhost' || isPreviewLoopbackAddress(host))
     && isPreviewLoopbackAddress(remoteAddress);
   return trustedLoopback ? 'local' : 'unknown-public';

@@ -1,16 +1,17 @@
-import { afterEach, describe, expect, spyOn } from 'bun:test';
-import { createHash, randomUUID } from 'node:crypto';
+import { afterEach, expect } from 'bun:test';
+import { createHash } from 'node:crypto';
 import fs from 'node:fs/promises';
-import os from 'node:os';
 import path from 'node:path';
 import { git } from './session-changes-git.js';
-import { createSessionMutationRuntime } from './session-mutations.js';
-import { createSessionChangeRuntime } from './session-changes.js';
-import { openChangeStore, changeKey } from './session-changes-store.js';
-import { withExecutionAdmission } from './execution-admission.js';
-import { cleanupRoots, fixture, ledgerState, manyFiles, roots, SMALL_BATCHES, test, withEnv } from '../test/session-mutations-fixture.js';
+import { changeRuntimes } from '../test/change-runtimes.js';
+import { openChangeStore } from './session-changes-store.js';
+import { changeKey } from '../test/ledger-store-reader.js';
+import { cleanupRoots, createLedger, fixture, test } from '../test/session-mutations-fixture.js';
 
 afterEach(cleanupRoots);
+// The change runtime is the product's: devryan-ledger's change service, on
+// the mutation host's process (X2d-4).
+const changeHosts = changeRuntimes();
 test('an uncommitted prompt intent preserves existing Redo and cannot authorize execution', async () => {
   const f = await fixture(); await f.write('x', 'before');
   const lease = await f.begin('a', 'pa', 'ca'); await fs.writeFile(path.join(lease.viewDirectory, 'x'), 'after'); await f.finish(lease);
@@ -83,10 +84,10 @@ test('segmented review uses the ledger proof without changing receipt semantics'
   await fs.writeFile(path.join(a.viewDirectory, 'x'), 'a=2; b=1\n');
   await fs.writeFile(path.join(b.viewDirectory, 'x'), 'a=1; b=2\n');
   await f.finish(a); await f.finish(b);
-  const changes = createSessionChangeRuntime({ directory: path.join(f.root, 'changes'),
+  const changes = changeHosts.create({ directory: path.join(f.root, 'changes'),
     previewOwned: input => f.runtime.previewFileRestore(input),
     restoreOwned: async input => { const tx = await f.runtime.prepareFileRestore(input);
-      await f.runtime.settleRevert({ directory: f.directory, transactionID: tx.id, commit: true }); } });
+      await f.runtime.settleRevert({ directory: f.directory, transactionID: tx.id, commit: true }); } }, { owner: f.runtime.ledgerOwner });
   try {
     await changes.registerSession({ directory: f.directory, sessionID: 'a', userMessageID: 'pa' });
     for (const lease of [a, b]) await changes.recordReceipt(await f.runtime.executionReceipt({ directory: f.directory, token: lease.token }));
@@ -96,15 +97,15 @@ test('segmented review uses the ledger proof without changing receipt semantics'
     expect(preview).toMatchObject({ restoreAvailable: true, restoreReasons: [] });
     await changes.restore({ directory: f.directory, rootSessionID: 'a', revision: summary.revision, restoreProof: preview.restoreProof });
     expect(await f.read('x')).toBe('a=1; b=1\n');
-  } finally { await changes.drain(); }
+  } finally { await changes.drain(); await changes.close(); }
 });
 test('historical file receipts become restorable only with an exact ownership graph', async () => {
   const f = await fixture(); await f.write('x', 'before');
   const lease = await f.begin('a', 'pa', 'ca'); await fs.writeFile(path.join(lease.viewDirectory, 'x'), 'after'); await f.finish(lease);
-  const changes = createSessionChangeRuntime({ directory: path.join(f.root, 'changes'),
+  const changes = changeHosts.create({ directory: path.join(f.root, 'changes'),
     previewOwned: input => f.runtime.previewFileRestore(input),
     restoreOwned: async input => { const tx = await f.runtime.prepareFileRestore(input);
-      await f.runtime.settleRevert({ directory: f.directory, transactionID: tx.id, commit: true }); } });
+      await f.runtime.settleRevert({ directory: f.directory, transactionID: tx.id, commit: true }); } }, { owner: f.runtime.ledgerOwner });
   try {
     await changes.registerSession({ directory: f.directory, sessionID: 'a', userMessageID: 'pa' });
     await changes.importHistorical([{ directory: f.directory, sessionID: 'a', userMessageID: 'pa', messageID: 'pa-assistant',
@@ -115,18 +116,18 @@ test('historical file receipts become restorable only with an exact ownership gr
     expect(preview.restoreAvailable).toBe(true);
     await changes.restore({ directory: f.directory, rootSessionID: 'a', revision: summary.revision, restoreProof: preview.restoreProof });
     expect(await f.read('x')).toBe('before');
-  } finally { await changes.drain(); }
+  } finally { await changes.drain(); await changes.close(); }
 });
 test('historical receipts without an ownership graph remain unavailable', async () => {
   const f = await fixture(); await f.write('x', 'after');
-  const changes = createSessionChangeRuntime({ directory: path.join(f.root, 'changes'), previewOwned: input => f.runtime.previewFileRestore(input) });
+  const changes = changeHosts.create({ directory: path.join(f.root, 'changes'), previewOwned: input => f.runtime.previewFileRestore(input) }, { owner: f.runtime.ledgerOwner });
   try {
     await changes.registerSession({ directory: f.directory, sessionID: 'a', userMessageID: 'pa' });
     await changes.importHistorical([{ directory: f.directory, sessionID: 'a', userMessageID: 'pa', messageID: 'pa-assistant',
       callID: 'ca', source: 'opencode', createdAt: 1, files: [{ path: 'x', before: 'before', after: 'after' }] }]);
     const summary = await changes.summarize({ directory: f.directory, rootSessionID: 'a' });
     expect((await changes.previewRestore({ directory: f.directory, rootSessionID: 'a', summary })).restoreAvailable).toBe(false);
-  } finally { await changes.drain(); }
+  } finally { await changes.drain(); await changes.close(); }
 });
 test('file restore proof retains renamed binary contents and executable mode', async () => {
   const f = await fixture(); await fs.writeFile(path.join(f.directory, 'old'), Buffer.from([0, 1, 2]), { mode: 0o755 });
@@ -193,7 +194,7 @@ test('a committed file proof recovers its exact receipt after materialization in
   const proof = await f.runtime.previewFileRestore(selection), tx = await f.runtime.prepareFileRestore({ ...selection, proof });
   crash = true;
   await expect(f.runtime.settleRevert({ directory: f.directory, transactionID: tx.id, commit: true })).rejects.toThrow('fixture crash');
-  const reopened = createSessionMutationRuntime({ directory: f.storage });
+  const reopened = createLedger({ directory: f.storage });
   const result = await reopened.settleRevert({ directory: f.directory, transactionID: tx.id, commit: true });
   expect(result.files).toEqual([{ path: 'x', status: 'modified' }]); expect(await f.read('x')).toBe('before');
   expect((await reopened.prepareFileRestore({ ...selection, proof })).id).toBe(tx.id);
@@ -281,7 +282,7 @@ test('a cached file restore cannot reuse a new exact denial under the same provi
   const proof=await f.runtime.previewFileRestore(selection);
   const original=await f.runtime.prepareFileRestore({...selection,proof});
   expect((await f.runtime.prepareFileRestore({...selection,proof})).id).toBe(original.id);
-  const reopened=createSessionMutationRuntime({directory:f.storage});
+  const reopened=createLedger({directory:f.storage});
   expect((await reopened.prepareFileRestore({...selection,proof})).id).toBe(original.id);
   const later={...denied,messageID:'later-denial'};await f.runtime.cancelUnstartedCall(later);
   expect((await f.runtime.executionOutcomes({directory:f.directory,sessionID:'a',calls:[later]}))[0].outcome).toBe('never_started');
@@ -331,11 +332,18 @@ test('clean cancelled prelaunch leases without a tombstone have the same no-star
   const redo=await f.runtime.prepareFileRestore({...redoSelection,proof:await f.runtime.previewFileRestore(redoSelection)});await f.runtime.settleRevert({directory:f.directory,transactionID:redo.id,commit:true});expect(await f.read('x')).toBe('after');
 });
 test('guarded negative cancellation rechecks queued authority and leaves no durable proof after revocation',async()=>{
-  const f=await fixture();let revoked=false;
+  // The guard runs in this process and its error crosses the host's wire, so the call rejects with
+  // an equal copy of the guard's error, not the same object (as the worker host before X2b did,
+  // 267ce650 session-mutation-host.js:132,148). The message, which the ledger's own revision check
+  // does not use, and the second guard call show the rejection is the guard's recheck.
+  const f=await fixture();let revoked=false,checks=0;
   const cause=Object.assign(Error('revoked'),{code:'native_permit_revoked'});
   const input={directory:f.directory,sessionID:'a',messageID:'denied',callID:'denied',requireAbsent:true,
-    guard:{admissionRevision:0,assertCurrent:()=>{if(revoked)throw cause;queueMicrotask(()=>{revoked=true;});}}};
-  await expect(f.runtime.cancelUnstartedCall(input)).rejects.toBe(cause);
+    guard:{admissionRevision:0,assertCurrent:()=>{checks+=1;if(revoked)throw cause;queueMicrotask(()=>{revoked=true;});}}};
+  const error=await f.runtime.cancelUnstartedCall(input).then(()=>null,(rejection)=>rejection);
+  expect(error).toBeInstanceOf(Error);
+  expect(error).toMatchObject({message:'revoked',code:'native_permit_revoked'});
+  expect(checks).toBe(2);
   expect((await f.runtime.executionOutcomes({directory:f.directory,sessionID:'a',calls:[{messageID:'denied',callID:'denied'}]}))[0].outcome).toBe('uncertain');
 });
 test('guarded no-start admission refuses a changed durable session hold revision',async()=>{
@@ -541,8 +549,8 @@ test('net review refuses Undo when a later foreign edit depends on its content',
   const f = await fixture(); await f.write('x', 'a=1; b=1\n');
   const a = await f.begin('a', 'pa', 'ca'); await fs.writeFile(path.join(a.viewDirectory, 'x'), 'a=2; b=1\n'); await f.finish(a);
   const b = await f.begin('b', 'pb', 'cb'); await fs.writeFile(path.join(b.viewDirectory, 'x'), 'a=2; b=2\n'); await f.finish(b);
-  const changes = createSessionChangeRuntime({ directory: path.join(f.root, 'changes'), previewOwned: input => f.runtime.previewFileRestore(input),
-    restoreOwned: async input => { const tx = await f.runtime.prepareFileRestore(input); await f.runtime.settleRevert({ directory: f.directory, transactionID: tx.id, commit: true }); } });
+  const changes = changeHosts.create({ directory: path.join(f.root, 'changes'), previewOwned: input => f.runtime.previewFileRestore(input),
+    restoreOwned: async input => { const tx = await f.runtime.prepareFileRestore(input); await f.runtime.settleRevert({ directory: f.directory, transactionID: tx.id, commit: true }); } }, { owner: f.runtime.ledgerOwner });
   try {
     await changes.registerSession({ directory: f.directory, sessionID: 'a', userMessageID: 'pa' });
     await changes.recordReceipt(await f.runtime.executionReceipt({ directory: f.directory, token: a.token }));
@@ -552,7 +560,7 @@ test('net review refuses Undo when a later foreign edit depends on its content',
     expect(preview.restoreAvailable).toBe(false);
     await expect(changes.restore({ directory: f.directory, rootSessionID: 'a', revision: summary.revision })).rejects.toMatchObject({ code: 'restore_proof_stale' });
     expect(await f.read('x')).toBe('a=2; b=2\n');
-  } finally { await changes.drain(); }
+  } finally { await changes.drain(); await changes.close(); }
 });
 
 test('new graph proof refreshes a stable review while older approved tokens remain stale', async () => {
@@ -560,8 +568,8 @@ test('new graph proof refreshes a stable review while older approved tokens rema
   const a = await f.begin('a', 'pa', 'ca'), b = await f.begin('a', 'pa', 'cb');
   await fs.writeFile(path.join(a.viewDirectory, 'x'), 'a=2; b=1\n'); await fs.writeFile(path.join(b.viewDirectory, 'x'), 'a=1; b=2\n');
   await f.finish(a); await f.finish(b);
-  const changes = createSessionChangeRuntime({ directory: path.join(f.root, 'changes'), previewOwned: input => f.runtime.previewFileRestore(input),
-    restoreOwned: async input => { const tx = await f.runtime.prepareFileRestore(input); await f.runtime.settleRevert({ directory: f.directory, transactionID: tx.id, commit: true }); } });
+  const changes = changeHosts.create({ directory: path.join(f.root, 'changes'), previewOwned: input => f.runtime.previewFileRestore(input),
+    restoreOwned: async input => { const tx = await f.runtime.prepareFileRestore(input); await f.runtime.settleRevert({ directory: f.directory, transactionID: tx.id, commit: true }); } }, { owner: f.runtime.ledgerOwner });
   try {
     await changes.registerSession({ directory: f.directory, sessionID: 'a', userMessageID: 'pa' });
     for (const lease of [a, b]) await changes.recordReceipt(await f.runtime.executionReceipt({ directory: f.directory, token: lease.token }));
@@ -581,7 +589,7 @@ test('new graph proof refreshes a stable review while older approved tokens rema
     expect(redo.restoreAvailable).toBe(true);
     await changes.restore({ directory: f.directory, rootSessionID: 'a', revision: undone.revision, redo: true, restoreProof: redo.restoreProof });
     expect(await f.read('x')).toBe('a=2; b=2\n');
-  } finally { await changes.drain(); }
+  } finally { await changes.drain(); await changes.close(); }
 });
 
 test('a writer admitted after review invalidates the approved proof before publication', async () => {
@@ -604,13 +612,13 @@ test('overlapping reviews cannot authorize a different proof than the one return
   const waiting = new Promise(resolve => { release = resolve; });
   const ready = new Promise(resolve => { captured = resolve; });
   let first = true;
-  const changes = createSessionChangeRuntime({ directory: path.join(f.root, 'changes'),
+  const changes = changeHosts.create({ directory: path.join(f.root, 'changes'),
     previewOwned: async input => {
       const proof = await f.runtime.previewFileRestore(input);
       if (first) { first = false; captured(); await waiting; }
       return proof;
     },
-    restoreOwned: async input => { const tx = await f.runtime.prepareFileRestore(input); await f.runtime.settleRevert({ directory: f.directory, transactionID: tx.id, commit: true }); } });
+    restoreOwned: async input => { const tx = await f.runtime.prepareFileRestore(input); await f.runtime.settleRevert({ directory: f.directory, transactionID: tx.id, commit: true }); } }, { owner: f.runtime.ledgerOwner });
   try {
     await changes.registerSession({ directory: f.directory, sessionID: 'a', userMessageID: 'pa' });
     await changes.recordReceipt(await f.runtime.executionReceipt({ directory: f.directory, token: a.token }));
@@ -626,5 +634,5 @@ test('overlapping reviews cannot authorize a different proof than the one return
     const refreshed = await changes.previewRestore({ directory: f.directory, rootSessionID: 'a', summary });
     await changes.restore({ directory: f.directory, rootSessionID: 'a', revision: summary.revision, restoreProof: refreshed.restoreProof });
     expect(await f.read('x')).toBe('before'); expect(await f.read('z')).toBe('foreign');
-  } finally { release(); await changes.drain(); }
+  } finally { release(); await changes.drain(); await changes.close(); }
 });

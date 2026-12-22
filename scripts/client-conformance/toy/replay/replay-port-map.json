@@ -1,0 +1,319 @@
+{
+  "version": 1,
+  "note": "Port map of the replayer's own toy family (package C0d): a pure family whose effects come from a microtask, two port calls in one step, hidden module state, aliasing, UTF-16 text, a draft with a clock time and a random id. Package C0e adds a store and timer family: a zustand-like store with module state beside it, timeouts, a timer that sets another, an interval its own callback clears, fake timers. Package CH1 adds a family that calls its ports while its module loads: a flag, a store another family owns and a storage it writes in later steps. Package C16a adds a vanilla store in a module binding (moduleState.stores) and an atLoad port. Package C16c adds an owner registered and cleared by identity (an injected port object handed in twice).",
+  "families": [
+    {
+      "name": "toy-relay",
+      "module": "toy-relay.mjs",
+      "allExports": true,
+      "entries": [
+        {
+          "export": "stamp",
+          "draft": 0,
+          "reason": "mutates the draft copy-on-write"
+        }
+      ],
+      "ports": [
+        {
+          "module": "../toy-log.mjs",
+          "exports": [
+            "log"
+          ],
+          "reason": "the toy logger, a module port"
+        }
+      ]
+    },
+    {
+      "name": "toy-store",
+      "module": "toy-store.mjs",
+      "allExports": true,
+      "entries": [{ "export": "tallySelectors", "namespace": true, "reason": "a namespace of selectors (package C26): its function members are entries" }],
+      "store": "counterStore",
+      "moduleState": {
+        "bindings": [
+          "remembered",
+          "boxes",
+          "ticks",
+          "shelf",
+          "registered",
+          "debounceTimer",
+          "executor",
+          "settleTimers"
+        ],
+        "stores": [
+          "shelf"
+        ],
+        "reason": "a module Map, the boxes it handed out by name, a tick counter beside the store, which no export snapshots, and a vanilla store held in a module binding (package C16a: read through its getState, seeded with setState), and the owner the caller registered (package C16c), and the handle of a debounce timer a later case clears (package C18), and the executor another family hands in while it loads (package C31), and the settle timers by key, whose handles a test's own setTimeout answers (package C33)"
+      },
+      "ports": [
+        {
+          "module": "../toy-log.mjs",
+          "exports": [
+            "log"
+          ],
+          "reason": "the toy logger, a module port"
+        }
+      ],
+      "injected": [
+        {
+          "entry": "loadInto",
+          "arg": 0,
+          "name": "load",
+          "reason": "the caller's loader, a port whose promise answer settles as an input"
+        },
+        {
+          "entry": "loadVia",
+          "arg": 0,
+          "name": "source",
+          "reason": "the caller's source, a port object that holds weak collections of its own (package CH1)"
+        },
+        {
+          "entry": "register",
+          "arg": 0,
+          "name": "owner",
+          "reason": "the caller's owner, a port object the module keeps (package C16c)"
+        },
+        {
+          "entry": "unregister",
+          "arg": 0,
+          "name": "owner",
+          "reason": "the owner being cleared, compared by identity with the registered one: one port object per object the recording names (package C16c)"
+        },
+        {
+          "entry": "holderOf",
+          "arg": 0,
+          "name": "source",
+          "reason": "the caller's source, a port object the module hands back in a plain holder (package C16c)"
+        },
+        {
+          "entry": "setExecutor",
+          "arg": 0,
+          "name": "executor",
+          "reason": "the executor another family hands in while it loads (package C31): toy-loaded's closure, a callback input of that family when runExecutor calls it"
+        }
+      ]
+    },
+    {
+      "name": "toy-loaded",
+      "module": "toy-loaded.mjs",
+      "allExports": true,
+      "inline": [
+        {
+          "export": "clockInline",
+          "reason": "an export left out of the entries (package C31): called by the test, it runs as a pass-through call of toy loaded, as code no family maps does, so its clock read flags nothing (family code running with no chain flags the whole case) and the case keeps its own step"
+        }
+      ],
+      "globalsAtLoad": {
+        "names": [
+          "window",
+          "process"
+        ],
+        "reason": "the body reads whether a window is there and the process's HOME while it loads (package C22): load reads"
+      },
+      "ports": [
+        {
+          "module": "toy-loaded-host.mjs",
+          "exports": [
+            "readFlag"
+          ],
+          "reason": "the flag the module takes while it loads (package CH1)"
+        },
+        {
+          "module": "toy-loaded-host.mjs",
+          "exports": [
+            "openStore"
+          ],
+          "atLoad": true,
+          "reason": "the storage the module takes while it loads (package CH1), and calls nowhere else: a test that opens a storage of its own makes no use of this family's port (package C16a)"
+        },
+        {
+          "module": "toy-store.mjs",
+          "exports": [
+            "counterStore"
+          ],
+          "reason": "the toy store, another family's store, read while the module loads (package CH1); read in a step too (package C16c): a port call answered by a port object"
+        },
+        {
+          "module": "toy-store.mjs",
+          "exports": [
+            "memoOf"
+          ],
+          "reason": "the toy store's memoOf, handed this family's own port object (labelVia's source): a crossing, a port call of this family and a step of the toy store, whose reads of that port object are its own (package C18)"
+        },
+        {
+          "module": "toy-store.mjs",
+          "exports": [
+            "setExecutor"
+          ],
+          "atLoad": true,
+          "reason": "the toy store's setExecutor, handed this family's closure while the module loads and called nowhere else (package C31): the toy store calling it back is this family's callback input"
+        },
+        {
+          "module": "toy-loaded-host.mjs",
+          "exports": [
+            "client"
+          ],
+          "members": [
+            "open"
+          ],
+          "reason": "a client object of which the family uses `open` alone (package C16c): the test's own use of `other` is no use of this port"
+        },
+        {
+          "module": "toy-loaded-host.mjs",
+          "exports": [
+            "onSignal"
+          ],
+          "atLoad": true,
+          "reason": "the listener registry the module subscribes to while it loads, and calls nowhere else (package C21): the listener is engine code the registry calls back later, a callback input of this family"
+        },
+        {
+          "module": "toy-loaded-host.mjs",
+          "exports": [
+            "HostError"
+          ],
+          "reason": "an error class of the port module (package C21): classify tests a value against it with instanceof, a port call of its Symbol.hasInstance"
+        },
+        {
+          "module": "toy-loaded-host.mjs",
+          "exports": [
+            "childStores"
+          ],
+          "collections": true,
+          "reason": "stores by directory in a Map, each with a getState the family calls (package C23): with collections, each entry is a port object and its getState a port call"
+        },
+        {
+          "module": "toy-loaded-host.mjs",
+          "exports": [
+            "scopedClient"
+          ],
+          "wrapAnswers": true,
+          "reason": "a scoped client whose answer holds its reply methods one level down (package C30): wrapped, the answer is a port object and each reply a port call, on the real port and on a mocked one"
+        },
+        {
+          "module": "toy-loaded-host.mjs",
+          "exports": [
+            "awaitCheck"
+          ],
+          "wrapAnswers": true,
+          "reason": "a wait whose promise answers a bare function (package C34), as the API client's awaitInputSubscription answers the shell send's assertCurrent: wrapped, that function is a port function, its call a port call"
+        }
+      ],
+      "injected": [
+        {
+          "entry": "labelVia",
+          "arg": 0,
+          "name": "source",
+          "reason": "the caller's source, a port object this family hands the toy store in a crossing (package C18)"
+        },
+        {
+          "entry": "sizeVia",
+          "arg": 0,
+          "name": "source",
+          "reason": "the caller's source, whose answers are boxes the toy store handed out (package CH1)"
+        },
+        {
+          "entry": "headerVia",
+          "arg": 0,
+          "name": "api",
+          "wrapAnswers": true,
+          "reason": "the caller's api, whose answers are port objects down to a header's get (package C16c)"
+        },
+        {
+          "entry": "firstOf",
+          "arg": 0,
+          "name": "source",
+          "reason": "the caller's source, which holds a Map of functions (package C16c)"
+        },
+        {
+          "entry": "startRead",
+          "arg": 0,
+          "name": "reader",
+          "reason": "the caller's reader (package C21): its read answers settle in one turn, and the case is flagged interleaved"
+        },
+        {
+          "entry": "saveVia",
+          "arg": 0,
+          "name": "saver",
+          "reason": "the caller's saver, whose save answers a promise settled when the call returned (package C22)"
+        },
+        {
+          "entry": "storesVia",
+          "arg": 0,
+          "name": "refs",
+          "collections": true,
+          "reason": "the caller's refs, whose children are stores by directory in a Map, each with a getState the family calls (package C30): with collections, each entry is a port object and its getState a port call"
+        },
+        {
+          "entry": "finishVia",
+          "arg": 0,
+          "name": "saver",
+          "reason": "the caller's saver, the same save, called by an async function with no await (package C22)"
+        },
+        {
+          "entry": "gateVia",
+          "arg": 0,
+          "name": "source",
+          "reason": "the caller's source, whose read the first call awaits through a gate a later call hands out again (package C32)"
+        },
+        {
+          "entry": "holdVia",
+          "arg": 0,
+          "name": "api",
+          "reason": "the caller's api, whose stop answer the test releases in a later drain, while an import's answer is pending (package C32)"
+        },
+        {
+          "entry": "waitVia",
+          "arg": 0,
+          "name": "api",
+          "reason": "the caller's api, whose wait calls back the listener it is handed while the call runs (package C32)"
+        }
+      ],
+      "imports": [
+        {
+          "specifier": "./toy-loaded-host.mjs",
+          "reason": "notifyVia imports the host module when it is called (package C32): the import's promise settles as an input of its own, the namespace is a port object whose reads answer the module's ports"
+        }
+      ]
+    },
+    {
+      "name": "toy-persisted",
+      "module": "toy-stored.mjs",
+      "allExports": true,
+      "store": "notesStore",
+      "loadState": {
+        "reason": "the store hydrates while it loads from the stored copy its storage holds, through its merge (package C23): the state its load left is judged by the first case's entry state"
+      },
+      "ports": [
+        {
+          "module": "toy-loaded-host.mjs",
+          "exports": [
+            "openStore"
+          ],
+          "atLoad": true,
+          "reason": "the storage the persisting setState writes to, taken while the module loads (package C17)"
+        },
+        {
+          "module": "toy-loaded-host.mjs",
+          "exports": [
+            "keepNotes"
+          ],
+          "atLoad": true,
+          "reason": "the ref the module hands its own store while it loads (package C34), as the session UI store hands the sync refs its store: handed as the family's store wrapper, so a module no family maps calling an action through it makes a pass-through call of the family"
+        },
+        {
+          "module": "toy-loaded-host.mjs",
+          "exports": [
+            "readFlag"
+          ],
+          "reason": "the flag addChecked reads (package C34): a module port, which family code calls outside any chain when an action runs through a raw store ref"
+        }
+      ]
+    },
+    {
+      "name": "toy-partial",
+      "module": "toy-partial.mjs",
+      "partial": { "reason": "the family is the module's one entry (package C27), as sync-context is its selectors: the module's other exports, which call a module port of other families (toy-log's log) directly and from a timer, are code no family maps" },
+      "entries": [{ "export": "initials", "reason": "a pure function of its argument" }]
+    }
+  ]
+}

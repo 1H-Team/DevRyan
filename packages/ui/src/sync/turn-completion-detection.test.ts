@@ -184,3 +184,49 @@ describe("detectTurnCompletedCandidate", () => {
     })).toBeNull()
   })
 })
+
+describe("detectTurnCompletedCandidate characterization (CT1)", () => {
+  const ordinary = () => stateWithMessages([
+    userMessage("msg_user", 1),
+    assistantMessage("msg_assistant", 2, 3),
+  ], {
+    msg_assistant: [textPart("msg_assistant", "Done.")],
+  })
+  const detect = (
+    state: ReturnType<typeof stateWithMessages>,
+    options: { recorded?: boolean; planEntry?: { state: "proposed" | "implementing" | "completed"; sourceMessageId?: string; implementationMessageId?: string } } = {},
+  ) => detectTurnCompletedCandidate({
+    sessionID: "ses_1",
+    state,
+    isRecordedPlanModeUserMessage: () => options.recorded === true,
+    planEntry: options.planEntry ?? null,
+  })
+
+  test("a pending question holds completion", () => {
+    const state = { ...ordinary(), question: { ses_1: [{ id: "que_1" }] as unknown as State["question"][string] } }
+    expect(detect(state)).toBeNull()
+  })
+
+  test("a later user message holds completion", () => {
+    const state = stateWithMessages([
+      userMessage("msg_user", 1),
+      assistantMessage("msg_assistant", 2, 3),
+      userMessage("msg_next", 4),
+    ], {
+      msg_assistant: [textPart("msg_assistant", "Done.")],
+    })
+    expect(detect(state)).toBeNull()
+  })
+
+  test("the plan source is no ordinary completion", () => {
+    expect(detect(ordinary(), { planEntry: { state: "proposed", sourceMessageId: "msg_assistant" } })).toBeNull()
+  })
+
+  test("a recorded plan-mode turn is no ordinary completion", () => {
+    expect(detect(ordinary(), { recorded: true })).toBeNull()
+  })
+
+  test("a plan implementation turn is no ordinary completion", () => {
+    expect(detect(ordinary(), { planEntry: { state: "implementing", sourceMessageId: "msg_plan", implementationMessageId: "msg_user" } })).toBeNull()
+  })
+})

@@ -14,6 +14,7 @@ import {
   pruneRebindTimestamps,
   readTerminalInputWsControlFrame,
 } from './index.js';
+import { createNativeEnvironmentIsolation } from './native-environment.js';
 import { loadProjectPublicEnvironment } from './project-environment.js';
 
 export const killTerminalProcess = (ptyProcess, mode = 'term', {
@@ -90,6 +91,7 @@ export function createTerminalRuntime({
   multiUserRuntime,
   onTerminalSessionClosed,
   killPtyProcess = killTerminalProcess,
+  isolateNativeEnvironment = createNativeEnvironmentIsolation,
   platform = process.platform,
 }) {
   const capabilities = Object.freeze(platform === 'win32'
@@ -131,8 +133,14 @@ export function createTerminalRuntime({
         try {
           const bunPty = await import('bun-pty');
           console.log('Using bun-pty for terminal sessions');
-          return { spawn: bunPty.spawn, backend: 'bun-pty' };
-        } catch (error) {
+          const isolated = isolateNativeEnvironment();
+          return {
+            spawn: isolated ? (...args) => isolated(() => bunPty.spawn(...args)) : bunPty.spawn,
+            backend: 'bun-pty',
+            // Without it the shell also gets every variable of the server's.
+            exactEnvironment: Boolean(isolated),
+          };
+        } catch {
           console.warn('bun-pty unavailable, falling back to node-pty');
         }
       }
@@ -140,7 +148,7 @@ export function createTerminalRuntime({
       try {
         const nodePty = await import('node-pty');
         console.log('Using node-pty for terminal sessions');
-        return { spawn: nodePty.spawn, backend: 'node-pty' };
+        return { spawn: nodePty.spawn, backend: 'node-pty', exactEnvironment: true };
       } catch (error) {
         console.error('Failed to load node-pty:', error && error.message ? error.message : error);
         if (isBunRuntime) {
@@ -212,7 +220,10 @@ export function createTerminalRuntime({
   const utf8LocaleFallback = process.platform === 'darwin' ? 'en_US.UTF-8' : 'C.UTF-8';
   const lcCtypeFallback = process.platform === 'darwin' ? 'UTF-8' : 'C.UTF-8';
 
-  const spawnTerminalPtyWithFallback = (pty, { cols, rows, cwd, env }) => {
+  const spawnTerminalPtyWithFallback = (pty, { cols, rows, cwd, env, principal }) => {
+    if (principal?.scope === 'managed' && !pty.exactEnvironment) {
+      throw new Error('Terminals for managed users are unavailable: this server cannot keep its own environment out of them.');
+    }
     const shellCandidates = getTerminalShellCandidates();
     if (shellCandidates.length === 0) {
       throw new Error('No executable shell found for terminal session');
@@ -667,6 +678,7 @@ export function createTerminalRuntime({
         rows,
         cwd,
         env: resolvedEnv,
+        principal: req.principal,
       });
 
       const session = {
@@ -751,7 +763,7 @@ export function createTerminalRuntime({
       try {
         res.write(`data: ${JSON.stringify({ type: 'exit', exitCode, signal })}\n\n`);
         res.end();
-      } catch (error) {
+      } catch {
 
       }
       cleanup();
@@ -773,7 +785,7 @@ export function createTerminalRuntime({
 
       try {
         res.end();
-      } catch (error) {
+      } catch {
 
       }
 
@@ -879,7 +891,7 @@ export function createTerminalRuntime({
         if (!stats.isDirectory()) {
           return res.status(400).json({ error: 'Invalid working directory: not a directory' });
         }
-      } catch (error) {
+      } catch {
         return res.status(400).json({ error: 'Invalid working directory: not accessible' });
       }
 
@@ -894,6 +906,7 @@ export function createTerminalRuntime({
         rows,
         cwd,
         env: resolvedEnv,
+        principal: req.principal,
       });
 
       const session = {

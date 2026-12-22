@@ -773,6 +773,7 @@ export const createSettingsHelpers = (dependencies) => {
       sanitized.chatWidth = 1024;
     }
     delete sanitized.managedRemoteTunnelToken;
+    delete sanitized.managedRemoteTunnelPresetTokens;
     const approved = normalizeStringArray(settings.approvedDirectories);
     const bookmarks = normalizeStringArray(settings.securityScopedBookmarks);
     const hasManagedRemoteTunnelToken = typeof settings?.managedRemoteTunnelToken === 'string' && settings.managedRemoteTunnelToken.trim().length > 0;

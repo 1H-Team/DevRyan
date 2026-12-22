@@ -10,4 +10,5 @@ export function artifactDiagnostic(error: unknown): ArtifactDiagnostic | undefin
 export function describeArtifactFailure(value: unknown): string;
 export function describeReferenceFailure(error: unknown): string;
 export function startupFailureDetail(error: unknown): { ledger: string; key: string } | { ledger: string; leases: Array<{ token: string; state: string; kind: string; cleanupPending: boolean }> } | undefined;
+export function startupFailureCode(error: unknown): string;
 export function startupDiagnosticSummary(error: unknown): string;

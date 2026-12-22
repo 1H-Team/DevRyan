@@ -22,7 +22,7 @@ const checked=value=>{
  * remain the sole process/publication authority. An uncertain intent is retained.
  * `sourceOwnerID` is the verified bundle this one was cloned from: its copied
  * intents are adopted under the lock, so an upgrade never strands them. */
-export function createNativeCursorRecovery({directory,ownerID,sourceOwnerID,runtime,windowsOwner,windowsLauncher}){
+export function createNativeCursorRecovery({directory,ownerID,sourceOwnerID,runtime}){
  if(!path.isAbsolute(directory)||typeof ownerID!=='string'||!ownerID)throw fail('native_cursor_recovery_configuration');
  const owned=value=>value.ownerID===ownerID||typeof sourceOwnerID==='string'&&sourceOwnerID!==''&&value.ownerID===sourceOwnerID;
  // One intent this owner cannot settle must not stop every other session. Its
@@ -33,10 +33,6 @@ export function createNativeCursorRecovery({directory,ownerID,sourceOwnerID,runt
   :['native_cursor_recovery_invalid','native_cursor_recovery_owner_mismatch','native_cursor_recovery_scope_invalid','native_cursor_recovery_termination_unconfirmed'].includes(error?.code)?error.code:null;
  const pending=new Set();
  const ensureDirectory=async()=>{
-  if(process.platform==='win32'){
-   if(typeof windowsOwner?.ensureDirectory!=='function')throw fail('private_windows_publication_authority_unavailable');
-   await windowsOwner.ensureDirectory(directory);return;
-  }
   let existing=directory;
   for(;;){try{const stat=await fs.lstat(existing);
     if(!stat.isDirectory()||await fs.realpath(existing)!==existing)throw fail('native_cursor_recovery_path_invalid');break;
@@ -46,16 +42,7 @@ export function createNativeCursorRecovery({directory,ownerID,sourceOwnerID,runt
  };
  const key=scope=>createHash('sha256').update(`${scope.directory}\0${scope.sessionID}\0${scope.assistantMessageID}`).digest('hex');
  const file=scope=>path.join(directory,`${key(scope)}.json`);
- const observed=new Map();
  const read=async name=>{
-  if(process.platform==='win32'){
-   if(typeof windowsOwner?.read!=='function')throw fail('private_windows_read_authority_unavailable');
-   let prior;try{prior=await windowsOwner.read(name);}catch(error){if(error.code==='ENOENT'){observed.set(name,null);return null;}throw error;}
-   if(prior.bytes.length>64*1024)throw fail('native_cursor_recovery_invalid');
-   const value=checked(JSON.parse(prior.bytes.toString('utf8')));
-   if(!owned(value)||name!==file(value.scope))throw Object.assign(fail('native_cursor_recovery_owner_mismatch'),{intent:value});
-   observed.set(name,prior);return value;
-  }
   let stat;try{stat=await fs.lstat(name);}catch(error){if(error.code==='ENOENT')return null;throw error;}
   if(!stat.isFile()||stat.size>64*1024)throw fail('native_cursor_recovery_invalid');
   const value=checked(JSON.parse(await fs.readFile(name,'utf8')));
@@ -64,27 +51,25 @@ export function createNativeCursorRecovery({directory,ownerID,sourceOwnerID,runt
  const locked=(scope,action)=>{
   checked({version:1,ownerID,scope,revision:0,phase:'pending'});
   const operation=(async()=>{if(await fs.realpath(scope.directory)!==scope.directory)throw fail('native_cursor_recovery_path_invalid');await ensureDirectory();
-   return withCrossProcessFileLock(path.join(directory,'.lock'),()=>action(file(scope)),{windowsLauncher});})();
+   return withCrossProcessFileLock(path.join(directory,'.lock'),()=>action(file(scope)));})();
   pending.add(operation);void operation.finally(()=>pending.delete(operation)).catch(()=>{});return operation;
  };
  const save=async(name,value)=>{
   const bytes=Buffer.from(JSON.stringify(checked(value))+'\n');
-  if(process.platform==='win32'){await windowsOwner.write(name,bytes,{expected:observed.get(name)});observed.delete(name);return;}
   await writeFileAtomic(name,bytes,{mode:0o600,directoryMode:0o700});
  };
  const remove=async name=>{
-  if(process.platform==='win32'){await windowsOwner.delete(name,{expected:observed.get(name)});observed.delete(name);return;}
   await fs.rm(name);
  };
  const change=(scope,action)=>locked(scope,async name=>{
   let value=await read(name);if(!value||fingerprint(value.scope)!==fingerprint(scope))throw fail('native_cursor_recovery_scope_invalid');
-  if(value.ownerID!==ownerID){value={...value,ownerID};await save(name,value);if(process.platform==='win32')await read(name);}
+  if(value.ownerID!==ownerID){value={...value,ownerID};await save(name,value);}
   return action(name,value);
  });
  return {
   stage:({scope,revision})=>locked(scope,async name=>{
    const existing=await read(name);
-   if(existing&&existing.ownerID!==ownerID){await save(name,{...existing,ownerID});if(process.platform==='win32')await read(name);}
+   if(existing&&existing.ownerID!==ownerID){await save(name,{...existing,ownerID});}
    if(existing){if(fingerprint(existing.scope)!==fingerprint(scope)||existing.revision!==revision)throw fail('native_cursor_recovery_scope_invalid');return;}
    if((await fs.readdir(directory)).filter(name=>/^[a-f0-9]{64}\.json$/.test(name)).length>=128)throw fail('native_cursor_recovery_limit');
    await save(name,{version:1,ownerID,scope,revision,phase:'pending'});
@@ -132,7 +117,7 @@ export function createNativeCursorRecovery({directory,ownerID,sourceOwnerID,runt
        ||lease.directory!==scope.directory||lease.scope.sessionID!==scope.sessionID||lease.scope.userMessageID!==scope.userMessageID
        ||lease.scope.messageID!==scope.assistantMessageID||lease.scope.callID!==callID
        ||lease.executionKind!=='process'||!['published','cancelled'].includes(lease.state))throw fail('native_cursor_recovery_termination_unconfirmed');
-      if(!lease.cancelledBeforeStart){const receipt=await readSessionExecutionReceipt(lease,{launcher:windowsLauncher});
+      if(!lease.cancelledBeforeStart){const receipt=await readSessionExecutionReceipt(lease);
        if(receipt.terminated!==true||receipt.confined!==true)throw fail('native_cursor_recovery_termination_unconfirmed');}
      }else if(current.phase!=='pending'){
       const [outcome]=await runtime.executionOutcomes({directory:scope.directory,sessionID:scope.sessionID,calls:[{callID,messageID:scope.assistantMessageID}]});

@@ -5,15 +5,25 @@ import path from 'node:path';
 import { execFileSync } from 'node:child_process';
 import { createSessionChangeHost } from '../../../../../harness-runtime/lib/session-changes-host.js';
 import { withCrossProcessFileLock } from '../../../../../harness-runtime/lib/atomic-file.js';
-import { createSessionMutationRuntime } from '../../../../../harness-runtime/lib/session-mutations.js';
-import { changeKey, openChangeStore } from '../../../../../harness-runtime/lib/session-changes-store.js';
+import { ledgerHosts } from '../../../../../harness-runtime/test/ledger-hosts.js';
+import { createNativeLedgerOwnerFor } from '../../../../../harness-runtime/lib/session-mutation-native.js';
+import { changeKey, readLedgerStore } from '../../../../../harness-runtime/test/ledger-store-reader.js';
 import { createNativeConsumerFixture } from '../../opencode/test-native-consumer-client.js';
+
+// The product's ledger: the session mutation host and its devryan-ledger process, closed after each test.
+// Each change host runs the change runtime in devryan-ledger too (X2d-4), a process of its own per host.
+const ledgers = ledgerHosts();
 
 const createFixtureHost = options => createSessionChangeHost({ ...options, openCodeClient: options.openCodeClient ?? createNativeConsumerFixture({ readFixture: options.fetchImpl }) });
 
 // These are real Git/metadata integration tests, with the same outer budget
 // as session-changes.test.js; protocol deadlines remain independently tested.
 const test = (name, run) => bunTest(name, run, 60_000);
+// A refresh runs in the ledger's process: a busy machine may take seconds for it.
+const settles = async (check) => {
+  const deadline = Date.now() + 20_000;
+  while (!(await check()) && Date.now() < deadline) await Bun.sleep(5);
+};
 
 let base, directory, host, messages, statuses, events;
 beforeEach(async () => {
@@ -34,7 +44,7 @@ beforeEach(async () => {
     },
   });
 });
-afterEach(async () => { await host.drain(); await fs.rm(base, { recursive: true, force: true }); }, 30_000);
+afterEach(async () => { await ledgers.close(); await host.drain(); await fs.rm(base, { recursive: true, force: true }); }, 30_000);
 const endpoint = (action = '') => `/api/devryan/session/ses_a/changes${action}?directory=${encodeURIComponent(directory)}`;
 const tool = (callID) => ({ info: { id: `msg_${callID}`, parentID: 'user_1', role: 'assistant', time: { created: 2 } },
   parts: [{ id: `part_${callID}`, type: 'tool', callID, tool: 'bash', state: { status: 'completed' } }] });
@@ -59,6 +69,43 @@ test('private hook receipts feed summary and diff; mutation requires native owne
   expect((await host.handleRequest('POST', endpoint('/redo'), { revision })).status).toBe(409);
 });
 
+// X2d-4: the change runtime runs only in devryan-ledger, on the process the
+// composition shares with the mutation host (decision OD-1, shared fate). A
+// fatal failure of that process is journaled once (by the owner, through the
+// mutation host's journal, as X2b journals the ledger's) and every call of
+// either service reports it: change calls `session_changes_unavailable`
+// (503, decision OD-5), mutation calls `mutation_runtime_unavailable`, both
+// with the owner's cause. A change call that starts the process alone fails
+// it the same way; nothing falls back and no process starts again.
+test('a fatal ledger failure is journaled once and fails every change and mutation call, with no fallback', async () => {
+  const storage = path.join(base, 'harness', 'session-mutations');
+  const missing = { binary: path.join(base, 'missing', 'devryan-ledger'), source: 'test' };
+  const ledgerOwner = createNativeLedgerOwnerFor(storage, missing);
+  const journal = [];
+  const changes = createFixtureHost({ dataDirectory: base, ledgerOwner, fetchImpl: async (raw) => {
+    const url = new URL(raw);
+    if (url.pathname.endsWith('/message')) return Response.json(messages);
+    if (url.pathname.endsWith('/children')) return Response.json([]);
+    return Response.json({ id: 'ses_a', directory });
+  } });
+  const mutations = ledgers.create({ directory: storage, ledgerOwner, onDiagnostic: (record) => journal.push(record) });
+  try {
+    // The change route answers the owner's failure; the first call started the owner alone.
+    const route = await changes.handleRequest('GET', endpoint());
+    expect(route).toMatchObject({ status: 503, body: { code: 'session_changes_unavailable' } });
+    const direct = await changes.findCall({ directory, sessionID: 'ses_a', callID: 'none' }).then(() => null, (cause) => cause);
+    expect(direct).toMatchObject({ code: 'session_changes_unavailable', status: 503 });
+    expect(direct.cause).toMatchObject({ code: 'ledger_native_missing', message: 'devryan-ledger failed: ledger_native_missing' });
+    const mutation = await mutations.projectDirectories().then(() => null, (cause) => cause);
+    expect(mutation).toMatchObject({ code: 'mutation_runtime_unavailable', status: 503 });
+    expect(mutation.cause).toBe(direct.cause);
+    expect(ledgerOwner.pid).toBeNull();
+    expect(journal.filter((record) => record.phase === 'ledger_native'))
+      .toEqual([{ phase: 'ledger_native', state: 'failed', code: 'ledger_native_missing', fatal: true }]);
+  } finally { await changes.drain(); }
+  expect(journal.filter((record) => record.phase === 'ledger_native')).toHaveLength(1);
+});
+
 test('missing hooks cannot report complete coverage after a successful prompt registration', async () => {
   await host.plugin({ action: 'message', sessionID: 'ses_a', directory, userMessageID: 'user_1' });
   messages.push(tool('missing'));
@@ -68,7 +115,7 @@ test('missing hooks cannot report complete coverage after a successful prompt re
 });
 
 test('plan reads require a durable call-bound reviewed effect', async () => {
-  const mutations = createSessionMutationRuntime({ directory: path.join(base, 'mutations') });
+  const mutations = ledgers.create({ directory: path.join(base, 'mutations') });
   const record = tool('plan_one'); record.parts[0].tool = 'devryan_plan_read'; messages.push(record);
   const owned = hostWithOutcomes(input => mutations.executionOutcomes(input));
   expect((await owned.handleRequest('GET', endpoint())).body).toMatchObject({ coverage: 'partial', reasons: ['missing_capture'] });
@@ -79,7 +126,7 @@ test('plan reads require a durable call-bound reviewed effect', async () => {
   await mutations.finish({ directory, token: lease.token, effect: { tool: 'devryan_plan_read', origin, reviewedOrigin: origin } });
   expect((await owned.handleRequest('GET', endpoint())).body).toMatchObject({ coverage: 'complete', reasons: [], fileCount: 0 });
   const storage = path.join(base, 'harness', 'session-changes');
-  const db = await openChangeStore(storage, path.join(storage, changeKey(await fs.realpath(directory)), 'git'));
+  const db = await readLedgerStore(storage, path.join(storage, changeKey(await fs.realpath(directory)), 'git'));
   expect(await db.get(`operations/${changeKey('ses_a\0plan_one')}.json`)).toBeNull();
   const unknown = tool('unknown'); unknown.parts[0].tool = 'unknown_plan_read'; messages.push(unknown);
   expect((await owned.handleRequest('GET', endpoint())).body).toMatchObject({ coverage: 'partial', reasons: ['missing_capture'] });
@@ -132,11 +179,11 @@ const hostWithOutcomes = executionOutcomes => createFixtureHost({ dataDirectory:
 
 test('exact durable no-start outcomes repair denied writer coverage and survive reopening', async () => {
   const storage = path.join(base, 'mutations');
-  let mutations = createSessionMutationRuntime({ directory: storage });
+  let mutations = ledgers.create({ directory: storage });
   const denied = tool('denied'); denied.parts[0].tool = 'write'; denied.parts[0].state.status = 'error';
   messages.push(denied);
   await mutations.cancelUnstartedCall({ directory, sessionID: 'ses_a', messageID: denied.info.id, callID: 'denied', requireAbsent: true });
-  mutations = createSessionMutationRuntime({ directory: storage });
+  mutations = ledgers.create({ directory: storage });
   const owned = hostWithOutcomes(input => mutations.executionOutcomes(input));
   const first = await owned.handleRequest('GET', endpoint());
   expect(first.body).toMatchObject({ coverage: 'complete', reasons: [], fileCount: 0 });
@@ -146,7 +193,7 @@ test('exact durable no-start outcomes repair denied writer coverage and survive 
 });
 
 test('error text, absent outcomes, mismatched durable identity and nonterminal calls cannot repair coverage', async () => {
-  const mutations = createSessionMutationRuntime({ directory: path.join(base, 'mutations') });
+  const mutations = ledgers.create({ directory: path.join(base, 'mutations') });
   for (const [callID, status] of [['unknown', 'error'], ['mismatch', 'error'], ['unfinished', 'running'], ['successful', 'completed']]) {
     const record = tool(callID); record.parts[0].tool = 'write'; record.parts[0].state.status = status;
     record.parts[0].state.error = 'native_plan_write_denied'; messages.push(record);
@@ -457,7 +504,7 @@ test('cached display summaries stay responsive for one and three clients while r
   let reconciliations = 0, historyReads = 0, proofs = 0, outcomeCalls = 0, observerThrows = 0;
   const lockTimings = [];
   const mutationStorage = path.join(base, 'display-mutations');
-  const mutations = createSessionMutationRuntime({ directory: mutationStorage, onLockTiming: timing => lockTimings.push(timing) });
+  const mutations = ledgers.create({ directory: mutationStorage, onLockTiming: timing => lockTimings.push(timing) });
   await mutations.activeLeases({ directory });
   const historicalReads = sessionID => Array.from({ length: 32 }, (_, i) => {
     const record = tool(`read_${sessionID}_${i}`); record.parts[0].tool = 'read'; return record;
@@ -499,11 +546,10 @@ test('cached display summaries stay responsive for one and three clients while r
     expect(reconciliations).toBe(1);
     release();
     let ready;
-    for (let i = 0; i < 1000; i++) {
+    await settles(async () => {
       ready = await cached.handleRequest('GET', `${endpoint()}&summary=1`);
-      if (ready.body.projectionState === 'ready') break;
-      await Bun.sleep(5);
-    }
+      return ready.body.projectionState === 'ready';
+    });
     expect(ready.body).toMatchObject({ projectionState: 'ready', fileCount: 104, sessionCount: 8,
       restoreEligibility: { state: 'candidate', action: 'undo' } });
     expect(ready.body.restoreProof).toBeUndefined(); expect(ready.body.current).toBeUndefined();
@@ -563,18 +609,17 @@ test('a failed display refresh retains rows with unknown eligibility and never i
       userMessageID: 'user_1', source: 'confined-execution', complete: true,
       files: [{ path: 'saved.txt', before: null, after: 'saved\n' }], tool: 'write' });
     let ready;
-    for (let i = 0; i < 100; i++) {
+    await settles(async () => {
       ready = await cached.handleRequest('GET', `${endpoint()}&summary=1`);
-      if (ready.body.projectionState === 'ready') break;
-      await Bun.sleep(5);
-    }
-    expect(ready.body.restoreEligibility).toEqual({ state: 'candidate', action: 'undo' });
+      return ready.body.projectionState === 'ready';
+    });
+    expect(ready.body).toMatchObject({ projectionState: 'ready', restoreEligibility: { state: 'candidate', action: 'undo' } });
     fail = true;
     const next = tool('new_receipt'); next.parts[0].tool = 'write'; messages.push(next);
     const before = reconciliations;
     await cached.recordReceipt({ directory, sessionID: 'ses_a', messageID: next.info.id, callID: 'new_receipt',
       userMessageID: 'user_1', source: 'confined-execution', complete: true, files: [], tool: 'write' });
-    for (let i = 0; i < 100 && (reconciliations === before || cached.getReadDiagnostics().active); i++) await Bun.sleep(5);
+    await settles(() => reconciliations > before && !cached.getReadDiagnostics().active);
     const failed = await cached.handleRequest('GET', `${endpoint()}&summary=1`);
     expect(failed.body).toMatchObject({ projectionState: 'refreshing', revision: ready.body.revision,
       fileCount: 1, restoreEligibility: { state: 'unknown' } });

@@ -1,6 +1,6 @@
 import { describe, expect, test } from 'bun:test';
 import type { Message, Session } from '@opencode-ai/sdk/v2/client';
-import { getLastVisibleAssistantResponseAt } from './session-assistant-activity';
+import { getAssistantResponseAt, getLastVisibleAssistantResponseAt } from './session-assistant-activity';
 
 const message = (id: string, role: Message['role'], time: Record<string, number>, parentID?: string): Message => ({
   id,
@@ -44,5 +44,30 @@ describe('getLastVisibleAssistantResponseAt', () => {
     ]);
 
     expect(latest).toBe(2_000);
+  });
+});
+
+describe('getAssistantResponseAt characterization (CT1)', () => {
+  const at = (time: Record<string, unknown>) =>
+    getAssistantResponseAt({ id: 'a', role: 'assistant', sessionID: 'session', time } as unknown as Message);
+
+  test('a blank completed string is skipped, not read as 0', () => {
+    expect(at({ completed: '   ', created: 5_000 })).toBe(5_000);
+  });
+
+  test('a numeric completed string counts as its number', () => {
+    expect(at({ completed: '1500', created: 100 })).toBe(1_500);
+  });
+
+  test('completed is read before updated', () => {
+    expect(at({ completed: 2_000, updated: 3_000, created: 1_000 })).toBe(2_000);
+  });
+
+  test('created alone counts when completed and updated are absent', () => {
+    expect(at({ created: 1_000 })).toBe(1_000);
+  });
+
+  test('no messages give undefined, not 0', () => {
+    expect(getLastVisibleAssistantResponseAt(undefined, undefined)).toBeUndefined();
   });
 });

@@ -10,7 +10,7 @@ import {
   SERVICE_WORKER_CACHE_CONTROL,
 } from './static-routes-runtime.js';
 
-const createRuntimeFixture = () => {
+const createRuntimeFixture = ({ built = true } = {}) => {
   const app = {
     get: vi.fn(),
     use: vi.fn(),
@@ -23,7 +23,7 @@ const createRuntimeFixture = () => {
     }),
   };
   const runtime = createStaticRoutesRuntime({
-    fs: { existsSync: vi.fn(() => true) },
+    fs: { existsSync: vi.fn(() => built) },
     path,
     process: { env: { DEVRYAN_DIST_DIR: '/tmp/devryan-dist' } },
     __dirname: '/tmp/server',
@@ -36,6 +36,7 @@ const createRuntimeFixture = () => {
     normalizePwaOrientation: vi.fn(),
   });
   vi.spyOn(console, 'log').mockImplementation(() => undefined);
+  vi.spyOn(console, 'warn').mockImplementation(() => undefined);
   runtime.registerStaticRoutes(app);
   return { app, staticOptions };
 };
@@ -72,5 +73,17 @@ describe('static route caching', () => {
 
     expect(response.setHeader).toHaveBeenCalledWith('Cache-Control', INDEX_CACHE_CONTROL);
     expect(response.sendFile).toHaveBeenCalledWith(path.join('/tmp/devryan-dist', 'index.html'));
+  });
+});
+
+describe('the SPA fallback and the edge\'s robots answer', () => {
+  // devryan-edge answers GET and HEAD of /robots.txt itself (crates/edge/src/front.rs), so the server has no
+  // robots route. Express answers OPTIONS of a path from the methods of the routes that match it; the fallback
+  // is a GET route matching every path the edge answers, so OPTIONS /robots.txt still gets Allow: GET, HEAD.
+  it.each([[true], [false]])('matches every path the edge answers as robots (built: %s)', (built) => {
+    const { app } = createRuntimeFixture({ built });
+    const fallbackPath = app.get.mock.calls.at(-1)?.[0];
+    expect(fallbackPath).toBeInstanceOf(RegExp);
+    for (const robots of ['/robots.txt', '/robots.txt/', '/ROBOTS.TXT', '/Robots.Txt/']) expect(fallbackPath.test(robots)).toBe(true);
   });
 });

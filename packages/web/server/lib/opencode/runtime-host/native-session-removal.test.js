@@ -4,19 +4,22 @@ import {promisify} from 'node:util';
 import fs from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
-import {createSessionMutationRuntime} from '../../../../../harness-runtime/lib/session-mutations.js';
+import { ledgerHosts } from '../../../../../harness-runtime/test/ledger-hosts.js';
 import {git} from '../../../../../harness-runtime/lib/session-changes-git.js';
 import {initGitRepository} from '../../../../../../scripts/test-git-template.mjs';
 import {createNativeAdmissionOwner} from './native-admission-owner.js';
 import {createNativeSessionRemoval} from './native-session-removal.js';
 import {createManagedTaskScheduler} from '../../../../../orchestration-runtime/scheduler.js';
 
+// The product's ledger: the session mutation host and its devryan-ledger process, closed after each test.
+const ledgers = ledgerHosts();
+
 // These tests commit real Git ledgers; the default unit-test budget can expire
 // mid-write on hosted macOS and race cleanup against the still-running commit.
 vi.setConfig({testTimeout:60_000,hookTimeout:60_000});
 
 const roots=[];
-afterEach(async()=>{await Promise.all(roots.splice(0).map(root=>fs.rm(root,{recursive:true,force:true})));});
+afterEach(async()=>{await ledgers.close();await Promise.all(roots.splice(0).map(root=>fs.rm(root,{recursive:true,force:true})));});
 const execute=promisify(execFile);
 // Build once, execute many: the project repository and the ledger holding the registered
 // root session are immutable setup. They are built once per file and each test gets a
@@ -29,7 +32,7 @@ async function seededRoot(){
     const root=await fs.realpath(await fs.mkdtemp(path.join(os.tmpdir(),'native-removal-')));
     const directory=path.join(root,'project'),storage=path.join(root,'ledger');await fs.mkdir(directory);await initGitRepository(directory);
     await fs.writeFile(path.join(directory,'published.txt'),'published bytes');
-    await createSessionMutationRuntime({directory:storage}).registerNativeSession({directory,sessionID:'ses_root'});
+    await ledgers.create({directory:storage}).registerNativeSession({directory,sessionID:'ses_root'});
     template={root,pristine:`${root}-pristine`,used:false};await cloneTree(root,template.pristine);
   }
   if(template.used){await fs.rm(template.root,{recursive:true,force:true});await cloneTree(template.pristine,template.root);}
@@ -39,7 +42,7 @@ afterAll(async()=>{if(template)await Promise.all([template.root,template.pristin
 async function fixture({discardStreamReceipts,recordDiagnostic,managed=false}={}){
   const root=await seededRoot();roots.push(root);
   const directory=path.join(root,'project'),storage=path.join(root,'ledger');
-  const runtime=createSessionMutationRuntime({directory:storage});
+  const runtime=ledgers.create({directory:storage});
   // The idle child intentionally has no existing ledger row.
   const sessions=new Map([['ses_root',{id:'ses_root',parentID:null,directory}],['ses_child',{id:'ses_child',parentID:'ses_root',directory}]]);
   let allowed=true,failLeaf=false,failPreparation=false,failStop=false,addChild=false,claimed=false,claimRefused=false;
@@ -94,7 +97,7 @@ async function fixture({discardStreamReceipts,recordDiagnostic,managed=false}={}
   return {directory,runtime,owner,coordinator,remove,removeSession,scheduler,sessions,removed,stopped,cancellations,releasedClaims,
     setAllowed:value=>{allowed=value;},setClaimed:value=>{claimed=value;},refuseClaimRelease:value=>{claimRefused=value;},failLeaf:()=>{failLeaf=true;},revokeDuringPreparation:()=>{failPreparation=true;},addRacingChild:()=>{addChild=true;},
     failStop:()=>{failStop=true;},
-    reopen:()=>createSessionMutationRuntime({directory:storage})};
+    reopen:()=>ledgers.create({directory:storage})};
 }
 
 test('real managed settlement permits child-first archived deletion followed by its parent',async()=>{

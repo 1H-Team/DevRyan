@@ -1,3 +1,4 @@
+import { clientIp, peerAddress } from '../security/edge-facts.js';
 import express from 'express';
 import crypto from 'node:crypto';
 import { resolveGen2OpenCodeClient } from '../opencode/opencode-client-seam.js';
@@ -42,6 +43,8 @@ import {
   canReadSettingsPage,
   normalizeRolePolicy,
   publicPrincipal,
+  redactUserPolicyRow,
+  restoreSecretSettings,
   settingsPageForRequest,
   settingsPermissionsFromLegacyPages,
   validateFeatureOverridesPayload,
@@ -49,6 +52,7 @@ import {
   validateSettingsPermissionsPayload,
 } from './policy.js';
 import { normalizeNotificationTemplates } from '../opencode/notification-settings.js';
+import { namesOnly, redactCredentials } from '../opencode/v2/projection/catalog.js';
 import { runWithRequestPrincipal } from './request-context.js';
 import { createSupabaseServerClient, SupabaseRequestError } from './supabase-client.js';
 import { createBranchPreviewVault } from './branch-preview-vault.js';
@@ -68,7 +72,6 @@ import {
   encodeAnalyticsCursor,
   extractHumanPrompt,
   isAnalyticsChangeAction,
-  isSettingsChangeAction,
   sanitizeActivityForReviewer,
   stableAuditEventId,
   validateAnalyticsDay,
@@ -228,12 +231,12 @@ const requestIp = (req) => {
   const forwarded = req.headers?.['x-forwarded-for'];
   const value = typeof forwarded === 'string'
     ? forwarded.split(',')[0].trim()
-    : req.ip || req.socket?.remoteAddress || '';
+    : clientIp(req);
   return String(value).replace(/^::ffff:/, '');
 };
 
 const isLoopbackRequest = (req) => {
-  const ip = String(req.socket?.remoteAddress || '').replace(/^::ffff:/, '');
+  const ip = String(peerAddress(req) || '').replace(/^::ffff:/, '');
   const rawHost = String(req.headers?.host || '').trim().toLowerCase();
   const host = rawHost.startsWith('[')
     ? rawHost.slice(1, rawHost.indexOf(']') > 0 ? rawHost.indexOf(']') : undefined)
@@ -4042,7 +4045,7 @@ export async function createMultiUserRuntime({
           userId: profile.id,
           role: profile.role,
           inherited: !userPolicy,
-          policy: userPolicy || {
+          policy: redactUserPolicyRow(userPolicy) || {
             settings_pages: null,
             settings_permission_overrides: {},
             capabilities: {},
@@ -4057,6 +4060,7 @@ export async function createMultiUserRuntime({
 
     app.put('/api/admin/users/:userId/policy', async (req, res) => {
       if (!canManageUsers(req.principal)) return jsonError(res, 403, 'User management edit access required');
+      let releaseMutation = () => {};
       try {
         const profile = await supabase.rest('user_profiles', {
           query: { id: `eq.${escapeFilterValue(req.params.userId)}`, limit: 1 }, maybeSingle: true,
@@ -4072,6 +4076,8 @@ export async function createMultiUserRuntime({
         const rolePolicy = await supabase.rest('role_policies', {
           query: { role: `eq.${profile.role}`, limit: 1 }, maybeSingle: true,
         });
+        // Personal saves take the same lock, so neither side writes back a stale token.
+        releaseMutation = await acquireMutationKey(`settings:${profile.id}`);
         const previousPolicy = await readUserPolicy(profile.id);
         const inherited = normalizeRolePolicy(profile.role, rolePolicy, null);
         const settingsPermissionOverrides = profile.role === 'admin' ? {} : Object.fromEntries(Object.entries(permissionResult.permissions).map(([slug, permission]) => {
@@ -4092,10 +4098,13 @@ export async function createMultiUserRuntime({
         const capabilities = Object.fromEntries(Object.entries(
           req.body?.capabilities && typeof req.body.capabilities === 'object' ? req.body.capabilities : {},
         ).filter(([key, value]) => USER_CAPABILITY_KEYS.has(key) && typeof value === 'boolean'));
-        const settingsOverrides = req.body?.settingsOverrides && typeof req.body.settingsOverrides === 'object'
-          && !Array.isArray(req.body.settingsOverrides)
-          ? req.body.settingsOverrides
-          : {};
+        const settingsOverrides = restoreSecretSettings(
+          req.body?.settingsOverrides && typeof req.body.settingsOverrides === 'object'
+            && !Array.isArray(req.body.settingsOverrides)
+            ? req.body.settingsOverrides
+            : {},
+          previousPolicy?.settings_overrides,
+        );
         if (Buffer.byteLength(JSON.stringify(settingsOverrides)) > 256 * 1024) {
           return jsonError(res, 413, 'User settings override is too large');
         }
@@ -4136,8 +4145,8 @@ export async function createMultiUserRuntime({
           },
         });
         revokeConnectionsAfterResponse(res, { userId: profile.id });
-        return res.json({ policy });
-      } catch (error) { return settingsPermissionWriteError(res, error); }
+        return res.json({ policy: redactUserPolicyRow(policy) });
+      } catch (error) { return settingsPermissionWriteError(res, error); } finally { releaseMutation(); }
     });
 
     app.delete('/api/admin/users/:userId/policy', async (req, res) => {
@@ -5260,6 +5269,17 @@ export async function createMultiUserRuntime({
       return state === 'on' || state === 'off' ? state : null;
     };
 
+    // Only administrators can edit a server entry, so other managed users get the
+    // names of its environment variables and headers without the values.
+    const withoutMcpCredentials = ({ name, environment, headers, ...entry }) => {
+      return {
+        name,
+        ...redactCredentials(entry),
+        ...(environment && typeof environment === 'object' ? { environment: namesOnly(environment) } : {}),
+        ...(headers && typeof headers === 'object' ? { headers: namesOnly(headers) } : {}),
+      };
+    };
+
     const applyMcpPolicyOverlay = (principal, entry) => {
       if (!entry || typeof entry !== 'object' || typeof entry.name !== 'string') return entry;
       const forced = mcpPolicyForceState(principal, entry.name);
@@ -5275,7 +5295,7 @@ export async function createMultiUserRuntime({
         enabledSource = 'policy';
       }
       return {
-        ...entry,
+        ...withoutMcpCredentials(entry),
         enabled,
         enabledSource,
         enabledLocked: Boolean(forced) || !canEditSettingsPage(principal, 'mcp'),

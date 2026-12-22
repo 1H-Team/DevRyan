@@ -43,3 +43,13 @@ describe("provider token expiry classification", () => {
     expect(PROVIDER_TOKEN_EXPIRED_MESSAGE).toContain("Reconnect")
   })
 })
+
+describe("provider token expiry characterization (CT1)", () => {
+  test("could not be refreshed alone counts as expiry", () => {
+    expect(isLikelyProviderTokenExpired("The credential could not be refreshed")).toBe(true)
+  })
+
+  test("an expiry that names no token or session does not count", () => {
+    expect(isLikelyProviderTokenExpired("The trial plan expired yesterday")).toBe(false)
+  })
+})
