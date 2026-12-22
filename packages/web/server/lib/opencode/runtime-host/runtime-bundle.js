@@ -10,7 +10,7 @@ import { executionArtifacts } from '../execution-artifacts.js';
 import { verifyNativeRuntimeArtifacts } from './native-artifacts.js';
 import { withCrossProcessFileLock, writeFileAtomic } from '../../../../../harness-runtime/lib/atomic-file.js';
 import { parseNativeMigrationReceipt } from './native-process-protocol.js';
-import { assertNoPendingMigration, assertBundlePendingInput, undeliverableInboxIDs, bundleFailure, canonicalJSON, captureMigrationInventory, containsPath, isRecord,
+import { assertNoPendingMigration, assertBundlePendingInput, undeliverableInboxIDs, waitingShellNotices, bundleFailure, canonicalJSON, captureMigrationInventory, containsPath, isRecord,
   readBundleJSON as readBundleJSONOwned, readBundleRows, saveBundleJSON as saveBundleJSONOwned, saveBundleRows, sha256, verifyMigrationReferences } from './bundle-migration-inventory.js';
 import { verifyBundleOwnedContinuations } from './bundle-owned-continuations.js';
 import {verifyBundleRecoveredInputs} from './bundle-recovered-inputs.js';
@@ -478,7 +478,7 @@ export function createRuntimeBundleStore(options) {
         });
         await inspectHarness(value.launch.webDataDirectory,{projectMap:value.projectMap,preservedRefs,
           sessionIDs:graph.sessionIDs,messageIDs:graph.nativeMessageIDs,verifiedContinuations,nativeUsers,
-          verifiedCancellations:verifiedNativeUserCancellations(db),archivedSessionIDs:archivedSessions(db),lost,
+          verifiedCancellations:verifiedNativeUserCancellations(db),archivedSessionIDs:archivedSessions(db),shellNotices:setAside.length?waitingShellNotices(db):[],lost,
           unfinished:options.allowRecoveredInputStartup===true&&!cloneSource&&selected?.descriptor.bundleID===bundleID&&!selected.selection.reconciliationRequired});
         if (phase==='resume') assertBundlePendingInput(db,verifiedContinuations,setAside);
       }
@@ -539,10 +539,11 @@ export function createRuntimeBundleStore(options) {
       }
       try{await createCandidate(root);}catch(error){if(error.code==='EEXIST')throw fail('bundle_candidate_exists');throw error;}
       const globals=Object.fromEntries(Object.keys(source.launch.global).map(key=>[key,key==='config'?path.join(root,'config','opencode'):path.join(root,'global',key)]));
-      const db=sqlite(source.launch.opencodeDatabasePath);let harness;
+      const db=sqlite(source.launch.opencodeDatabasePath);let harness,shellNotices;
       try{
         const sessionIDs=db.all('SELECT id FROM session_v2').map(row=>row.id),messageIDs=db.all('SELECT id FROM session_message').map(row=>row.id);
-        harness=await inspectHarness(source.launch.webDataDirectory,{sessionIDs,messageIDs,archivedSessionIDs:archivedSessions(db),lost:'report'});
+        shellNotices=waitingShellNotices(db);
+        harness=await inspectHarness(source.launch.webDataDirectory,{sessionIDs,messageIDs,archivedSessionIDs:archivedSessions(db),shellNotices,lost:'report'});
         const setAside=undeliverableInboxIDs(db);
         await timeStartupPhase('bundle_database_checkpoint',()=>operations.withSqliteOutput(path.join(root,'opencode','opencode.db'),file=>{
           db.backup(file);dropUndeliverableInbox(file,setAside);}));
@@ -584,7 +585,7 @@ export function createRuntimeBundleStore(options) {
           webConfigDirectory:path.join(root,'config','devryan'),opencodeConfigDirectory:globals.config,global:globals,
           reviewedNativeConfigPath:path.join(root,'config','reviewed-native.json'),reviewedPluginManifestPath:path.join(root,'config','reviewed-plugins.json')},
         projectMap:source.projectMap,preparedManifestPath:path.join(root,'prepared.json'),migrationReceiptPath:path.join(root,'sources','migration.json')};
-      await inspectHarness(value.launch.webDataDirectory,{projectMap:value.projectMap,relocate:true,sourceWebDataDirectory:source.launch.webDataDirectory,checkpointID:sourceCheckpoint.checkpointID});
+      await inspectHarness(value.launch.webDataDirectory,{projectMap:value.projectMap,relocate:true,sourceWebDataDirectory:source.launch.webDataDirectory,shellNotices,checkpointID:sourceCheckpoint.checkpointID});
       await savePreparation(root,{inputSha256,sourceBundleID:source.bundleID,descriptor:value},await treeManifest(root));
       return finishPreparation(value,artifacts);
     });

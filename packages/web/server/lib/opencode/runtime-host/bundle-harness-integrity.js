@@ -7,6 +7,7 @@ import { isRebootRecoveredLease } from '../../../../../harness-runtime/lib/sessi
 import { isTerminalManagedTaskStatus, validateManagedTaskRecord } from '../../../../../orchestration-runtime/contract.js';
 import { bundleFailure, containsPath, isRecord, readBundleJSON, saveBundleJSON, sha256, canonicalJSON } from './bundle-migration-inventory.js';
 import { readBundleNativeJobProofs } from './bundle-native-job-proofs.js';
+import { recoveredInputHash } from './native-recovered-input-hash.js';
 
 export const PER_FILE_RECORD=/^(?:files|revisions|runs|bases)\//;
 const entries = async directory => fs.readdir(directory,{withFileTypes:true}).catch(error => {
@@ -154,14 +155,17 @@ const settledRecord=(key,record)=>{
     default: return false;
   }
 };
+// Undefined for a row OpenCode itself could not read: no lease confirms it.
+const itemHash=item=>{try{return recoveredInputHash(item);}catch{return undefined;}};
 /** Reads/reconciles the existing stores; it never creates an execution ledger.
  * `lost` says what a settled record may name that no longer exists: nothing (absent),
  * `'report'` for a bundle that starts from its own state, or, for a fresh copy, the
  * `lost` set its source returned: a copy may miss only what its source missed.
  * `unfinished` accepts an undo or redo, or a file publication, that was cut off: only for the
- * selected bundle at a start, where its own coordinator finishes it or rolls it back. */
+ * selected bundle at a start, where its own coordinator finishes it or rolls it back.
+ * `shellNotices` are waiting rows a clone leaves behind: each needs the settled lease of its command. */
 export async function inspectBundleHarness(webDataDirectory,{projectMap=[],relocate=false,checkpointID='checkpoint',sessionIDs,messageIDs,
-  sourceWebDataDirectory=webDataDirectory,preservedRefs,verifiedContinuations=[],nativeUsers=[],verifiedCancellations=[],archivedSessionIDs=[],lost,unfinished=false}={}) {
+  sourceWebDataDirectory=webDataDirectory,preservedRefs,verifiedContinuations=[],nativeUsers=[],verifiedCancellations=[],archivedSessionIDs=[],shellNotices=[],lost,unfinished=false}={}) {
   const collected = {sessions:new Set(),messages:new Set(),messageScopes:new Map(),messageSources:new Map(),sessionSources:new Map(),at:null}, refs = [];
   // Refuse only in-flight or foreign state. A defect in a terminal record or a
   // stray entry is a finding: identifiers only, reported by the caller. Moving
@@ -173,7 +177,7 @@ export async function inspectBundleHarness(webDataDirectory,{projectMap=[],reloc
     const row={code,...recordDetail({ledger,key})};
     if(findings.length<256&&!findings.some(item=>item.code===row.code&&item.ledger===row.ledger&&item.key===row.key))findings.push(row);
   };
-  const removed={sessions:new Set(),messages:new Set()}, verifiedFiles=new Set(),shellPins=[],tombstones=[];
+  const removed={sessions:new Set(),messages:new Set()}, verifiedFiles=new Set(),shellPins=[],tombstones=[],leftNotices=new Set();
   const storage = path.join(webDataDirectory,'harness','session-mutations');
   const storesToInspect=await entries(storage);
   let registered;
@@ -357,6 +361,7 @@ export async function inspectBundleHarness(webDataDirectory,{projectMap=[],reloc
           if (proof) promptException = [{ ...proof, paths:['messageID'] }];
         }
         // The lease is already terminal here, so its evidence is history.
+        let shellEnded=false;
         const leaseEvidence=key.startsWith('leases/')&&(record.rebootRecovery&&!isRebootRecoveredLease(record)?'bundle_execution_unsettled'
           :(isRebootRecoveredLease(record)||record.executionKind==='process'&&!record.cancelledBeforeStart)
             &&(typeof record.viewDirectory!=='string'||!containsPath(owned.source,record.viewDirectory))?'bundle_execution_path_unknown':null);
@@ -367,6 +372,7 @@ export async function inspectBundleHarness(webDataDirectory,{projectMap=[],reloc
           if (!isRecord(receipt) || receipt.terminated!==true || receipt.confined!==true || !Number.isInteger(receipt.exitCode)
             || typeof receipt.cancelled!=='boolean') finding('bundle_execution_unsettled',entry.name,key);
           else {
+          shellEnded=true;
           const session=await store.get(`sessions/${changeKey(record.scope?.sessionID??'')}.json`),shell=record.nativeShellJob;
           const pending=verifiedContinuations.find(proof=>proof.inboxSha256!==null&&proof.sessionID===record.scope?.sessionID&&proof.directory===meta.directory
             &&proof.id===shell?.notificationID&&proof.itemProof?.type==='synthetic'&&proof.itemProof.hash===shell.itemHash&&proof.itemProof.delivery===shell.itemDelivery);
@@ -377,6 +383,13 @@ export async function inspectBundleHarness(webDataDirectory,{projectMap=[],reloc
           }
           }
         }
+        // The waiting notice of a command that ended: the exact row its lease bound, and a proven end.
+        const left=key.startsWith('leases/')&&record.executionKind==='process'&&settledRecord(key,record)
+          &&shellNotices.find(row=>row.id===record.nativeShellJob?.notificationID&&row.sessionID===record.scope?.sessionID&&row.directory===meta.directory&&record.directory===meta.directory
+            &&row.jobID===record.nativeShellJob.jobID&&row.item.delivery===record.nativeShellJob.itemDelivery&&itemHash(row.item)===record.nativeShellJob.itemHash);
+        if (left && shellEnded) leftNotices.add(left.id);
+        // Its row stays behind, so the copy's lease says what is true there: accepted, never delivered.
+        const moved=relocate&&left&&shellEnded?{...record,nativeShellJob:{...record.nativeShellJob,deliveredID:undefined}}:record;
         // A cancelled shell run never delivers its completion notice, so the
         // message ID it reserved for that notice is reported, not required.
         // A notice OpenCode accepted into an archived session's inbox never
@@ -396,13 +409,13 @@ export async function inspectBundleHarness(webDataDirectory,{projectMap=[],reloc
           const named={sessions:new Set(),messages:new Set(),messageScopes:new Map()};
           references(record,named,null,history?promptException??shellException??clipped.get(key):undefined,[],/^transactions\/[a-f0-9]{64}\.json$/.test(key));
           const scope=record.scope??record.effectScope, turnUndone=isRecord(scope)&&undone.has(canonicalJSON([scope.sessionID,scope.userMessageID]));
-          tombstones.push({ledger:entry.name,key,named,settled:history,notice:history&&(record.state==='cancelled'||record.nativeShellJob?.deliveredID===undefined)?record.nativeShellJob?.notificationID:undefined,
+          tombstones.push({ledger:entry.name,key,named,settled:history,notice:history&&(record.state==='cancelled'||record.nativeShellJob?.deliveredID===undefined||leftNotices.has(record.nativeShellJob.notificationID))?record.nativeShellJob?.notificationID:undefined,
             undone:(id,owners)=>turnUndone||[...owners].every(owner=>undone.has(canonicalJSON([owner,id])))});
         } else {
           collected.at={ledger:entry.name,key};
           references(record,collected,null,promptException ?? shellException ?? clipped.get(key),[],/^transactions\/[a-f0-9]{64}\.json$/.test(key));
         }
-        if (relocate) store.set(key,await relocateRecord(record,projectMap,owned,getRegistered));
+        if (relocate) store.set(key,await relocateRecord(moved,projectMap,owned,getRegistered));
       }
       if (relocate) await store.commit();
     }
@@ -518,6 +531,7 @@ export async function inspectBundleHarness(webDataDirectory,{projectMap=[],reloc
   if (messageIDs) for (const id of collected.messages) if (!messageIDs.includes(id)
     && ![...collected.messageScopes.get(id)].every(owner=>owner===null ? removed.messages.has(id) : removed.sessions.has(owner)))
     throw bundleFailure('bundle_message_reference_lost',recordDetail(collected.messageSources?.get(id)));
+  if (shellNotices.some(row=>!leftNotices.has(row.id))) throw bundleFailure('migration_pending_input_unsupported');
   const missing={sessions:new Set(),messages:new Set()}, inSource=isRecord(lost)?{sessions:new Set(lost.sessions),messages:new Set(lost.messages)}:null;
   const gone=(kind,code,ids,{ledger,key})=>{
     for(const id of ids){missing[kind].add(id);if(inSource&&!inSource[kind].has(id))throw bundleFailure(code,recordDetail({ledger,key}));}

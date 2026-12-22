@@ -87,15 +87,34 @@ const MAX_UNDELIVERABLE_INBOX = 1024;
 const onlyQueuedPrompts = (db, setAside) => table(db,'session_v2') && db.all(`SELECT i.id FROM session_inbox i
   LEFT JOIN session_v2 s ON s.id=i.session_id AND s.time_archived IS NULL AND s.parent_id IS NULL
   WHERE i.type<>'user' OR s.id IS NULL LIMIT ${setAside.length+1}`).every(row => setAside.includes(row.id));
+/** Queued rows of open sessions that say they are the notice of a background command that ended, with the
+ * exact content its ledger lease must confirm (`shellNotices` of inspectBundleHarness). This version
+ * delivers no such notice, and OpenCode 2.2.6 does not start with one waiting, so a clone leaves it behind. */
+export const waitingShellNotices = db => {
+  if (!table(db,'session_inbox') || !table(db,'session_v2')) return [];
+  return db.all(`SELECT i.id,i.session_id,i.type,i.delivery,i.payload,s.directory FROM session_inbox i JOIN session_v2 s ON s.id=i.session_id
+    WHERE i.type='synthetic' AND s.time_archived IS NULL AND NOT EXISTS (SELECT 1 FROM session_message m WHERE m.id=i.id)
+    ORDER BY i.id LIMIT ${MAX_UNDELIVERABLE_INBOX+1}`).flatMap(row => {
+    try {
+      const payload = JSON.parse(row.payload), metadata = payload.metadata;
+      if (metadata?.source !== 'shell' || metadata.devryan?.origin !== 'native_shell' || typeof metadata.jobID !== 'string'
+        || metadata.shellID !== metadata.jobID || !['completed','error','cancelled'].includes(metadata.state)) return [];
+      return [{ id:row.id, sessionID:row.session_id, directory:row.directory, jobID:metadata.jobID,
+        item:{ type:row.type, delivery:row.delivery, payload } }];
+    } catch { return []; }
+  });
+};
 /** Synthetic notices queued to an archived session (a background shell's
  * completion that arrived after its task finished) are never delivered. A
- * clone leaves them behind instead of refusing; user input always refuses. */
+ * clone leaves them behind instead of refusing, together with the waiting
+ * notices of background commands above; user input always refuses. */
 export const undeliverableInboxIDs = db => {
   if (!table(db,'session_inbox') || !table(db,'session_v2')) return [];
   const ids = db.all(`SELECT i.id FROM session_inbox i JOIN session_v2 s ON s.id=i.session_id
     WHERE i.type='synthetic' AND s.time_archived IS NOT NULL ORDER BY i.id LIMIT ${MAX_UNDELIVERABLE_INBOX+1}`).map(row => row.id);
-  if (ids.length > MAX_UNDELIVERABLE_INBOX) throw bundleFailure('migration_pending_input_unsupported');
-  return ids;
+  const undeliverable = [...ids, ...waitingShellNotices(db).map(row => row.id)];
+  if (undeliverable.length > MAX_UNDELIVERABLE_INBOX) throw bundleFailure('migration_pending_input_unsupported');
+  return undeliverable;
 };
 /** Above this a session's transcript is not read at a start: its waiting input is blocked instead. */
 export const SESSION_TRANSCRIPT_LIMITS = Object.freeze({ messages: 10000, bytes: 16 * 1024 * 1024 });

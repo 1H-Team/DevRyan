@@ -284,8 +284,14 @@ reported instead:
   is never delivered. The clone's source check tolerates exactly those rows
   (`undeliverableInboxIDs`), the copy deletes them from the candidate database
   only, and each is reported as `bundle_inbox_notice_undelivered`. The source
-  bundle keeps them unchanged as the rollback target. Any other queued input,
-  including user input in an archived session and notices in a live session,
+  bundle keeps them unchanged as the rollback target. The same holds for the
+  waiting notice of a background command in an open session
+  (`waitingShellNotices`), because this version never delivers it and OpenCode
+  2.2.6 does not start with one. The row alone proves nothing: a settled lease
+  must have bound exactly that ID, session, delivery and content hash, and its
+  `termination.json` must prove the end. The copy's lease loses its
+  `deliveredID`, so later starts stay quiet as well. Any other queued input,
+  including user input in an archived session and a notice no lease confirms,
   still refuses with `migration_pending_input_unsupported`. The cancelled
   shell lease behind such a notice records it as delivered (`deliveredID`)
   although it never became a message; the harness check receives the archived

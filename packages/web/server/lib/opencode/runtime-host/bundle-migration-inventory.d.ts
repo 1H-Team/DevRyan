@@ -42,6 +42,8 @@ export function saveBundleRows(file: string, rows: readonly BundleFileRow[]): Pr
 export function readBundleRows(file: string, reference: unknown): Promise<BundleFileRow[]>;
 export function hasMigrationTable(db: MigrationDatabase, name: string): boolean;
 export function migrationMarker(db: MigrationDatabase): { readonly phase: 'sessions' | 'completed'; readonly cursor?: string } | null;
+export interface WaitingShellNotice { readonly id: string; readonly sessionID: string; readonly directory: string; readonly jobID: string; readonly item: { readonly type: string; readonly delivery: string; readonly payload: unknown } }
+export function waitingShellNotices(db: MigrationDatabase): WaitingShellNotice[];
 export function undeliverableInboxIDs(db: MigrationDatabase): string[];
 export function assertBundlePendingInput(db: MigrationDatabase, verifiedContinuations?: readonly VerifiedBundleContinuation[], setAside?: readonly string[]): void;
 export function assertNoPendingMigration(db: MigrationDatabase): void;

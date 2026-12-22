@@ -1,4 +1,4 @@
-import type { ProjectMapping } from './bundle-migration-inventory.js';
+import type { ProjectMapping, WaitingShellNotice } from './bundle-migration-inventory.js';
 import type { VerifiedBundleContinuation } from './bundle-owned-continuations.js';
 export interface BundleHarnessRef { readonly directory: string; readonly ref: string; readonly oid: string }
 export interface BundleHarnessInventory {readonly refs:readonly BundleHarnessRef[];readonly sessionReferences:readonly string[];readonly messageReferences:readonly string[];readonly lost?:LostBundleReferences}
@@ -11,6 +11,8 @@ export interface BundleHarnessOptions {
   readonly nativeUsers?: readonly { readonly id:string; readonly sessionID:string; readonly fingerprint:string }[];
   readonly verifiedCancellations?: readonly {readonly id:string;readonly sessionID:string;readonly directory:string;readonly payloadHash:string}[];
   readonly archivedSessionIDs?: readonly string[];
+  /** Waiting notices a clone leaves behind; one that no settled lease confirms refuses. */
+  readonly shellNotices?: readonly WaitingShellNotice[];
   readonly preservedRefs?: { readonly checkpointID: string; readonly refs: readonly BundleHarnessRef[] };
   readonly verifiedContinuations?: readonly VerifiedBundleContinuation[];
 }

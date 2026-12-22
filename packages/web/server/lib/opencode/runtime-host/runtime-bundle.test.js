@@ -1474,6 +1474,75 @@ test.each(['2.6.1','2.2.6'])('a %s profile keeps its conversations and settings 
  expect(await fs.readFile(path.join(after.descriptor.launch.webDataDirectory,'settings.json'),'utf8')).toBe('{"themeId":"kept"}');
  expect(contents(launch.opencodeDatabasePath)).toEqual(source);
 },60_000);
+// Stop while a background command had just ended: OpenCode keeps its notice queued. 2.2.6 does not even start with it.
+const waitingNoticeFixture=async(name,from,sessions=['ses_stopped'])=>{
+ const u=await startupUpgradeFixture(name,{from}),launch=u.binding().descriptor.launch,directory=await fs.realpath(u.f.seed.projectMap[0].targetDirectory);
+ const native=(run,file=launch.opencodeDatabasePath)=>{const db=resolveSqliteDriver().open(file);try{return run(db);}finally{db.close();}};
+ const session=id=>native(db=>{db.prepare("INSERT INTO session_v2(id,project_id,slug,directory,title,version,time_created,time_updated) VALUES(?,'prj_kept',?,?,?,?,1,1)").run(id,id,directory,id,from);
+  const say=db.prepare('INSERT INTO session_message(id,session_id,type,seq,time_created,time_updated,data) VALUES(?,?,?,?,1,1,?)');
+  say.run(`msg_${id}`,id,'user',1,JSON.stringify({time:{created:1},text:id}));
+  say.run(`msg_${id}_reply`,id,'assistant',2,JSON.stringify({time:{created:1,completed:2},agent:'builder',model:{providerID:'devryan-smoke',id:'smoke-write'},content:[],finish:'stop'}));});
+ const enqueue=(id,sessionID,type,payload,delivery='steer')=>native(db=>db.prepare('INSERT INTO session_inbox(id,session_id,type,payload,delivery,enqueued_seq,time_created) VALUES(?,?,?,?,?,900,1)').run(id,sessionID,type,JSON.stringify(payload),delivery));
+ native(db=>db.prepare("INSERT INTO project(id,worktree,time_created,time_updated,sandboxes) VALUES('prj_kept',?,1,1,'[]')").run(directory));for(const id of sessions)session(id);
+ const root=path.join(launch.webDataDirectory,'harness','session-mutations',changeKey(directory)),keys=[],open=(base=root)=>openChangeStore(base,path.join(base,'git'));
+ const hosts=ledgerHosts(),runtime=hosts.create({directory:path.dirname(root)});
+ try{
+  for(const id of sessions){
+   const lease=await runtime.begin({directory,sessionID:id,userMessageID:`msg_${id}`,messageID:`msg_${id}_reply`,callID:`call_${id}`});
+   await runtime.claimLease({directory,token:lease.token,kind:'process'});
+   await fs.writeFile(path.join(path.dirname(lease.viewDirectory),'termination.json'),JSON.stringify({terminated:true,confined:true,exitCode:0,cancelled:false}),{flag:'wx',mode:0o600});
+   await runtime.finish({directory,token:lease.token});await runtime.cleanupLease({directory,token:lease.token});keys.push([id,`leases/${changeKey(lease.token)}.json`]);
+  }
+  await runtime.drain();const db=await open();
+  for(const [id,key] of keys){
+   const jobID=`sh_${id}`,command='sleep 4; echo done',text=from==='2.2.6'?`<shell id="${jobID}" state="completed" command="${command}">\ndone\n</shell>`:`<background-result kind="shell" id="${jobID}" state="completed">\ndone\n</background-result>`;
+   const payload={text,description:command,metadata:{source:'shell',jobID,shellID:jobID,state:'completed',exit:0,devryan:{v:1,origin:'native_shell',planMode:false,admission:{v:1,fingerprint:'a'.repeat(64)}}}};
+   enqueue(`msg_${id}_notice`,id,'synthetic',payload);
+   db.set(key,{...await db.get(key),nativeShellJob:{jobID,command,notificationID:`msg_${id}_notice`,itemHash:recoveredInputHash({type:'synthetic',delivery:'steer',payload}),itemDelivery:'steer',deliveredID:`msg_${id}_notice`}});
+  }
+  await db.commit();
+ }finally{await hosts.close();}
+ const launched=async()=>{resetStartupFindings();recordStartupBundleUpgradeFailure(null);await u.launch(u.pinned);const code=readStartupBundleUpgradeFailure();recordStartupBundleUpgradeFailure(null);return code;};
+ const inbox=(file=launch.opencodeDatabasePath)=>native(db=>db.prepare('SELECT id FROM session_inbox ORDER BY id').all().map(row=>row.id),file);
+ // The check `application.js` runs before it serves anything.
+ const boot=()=>createRuntimeBundleStore({controlRoot:u.controlRoot,allowRecoveredInputStartup:true,runMigration:async()=>{throw Error('fixture no migration');},
+  withQuiescedSource:async()=>{throw Error('fixture no checkpoint');},verifyArtifacts:async()=>{}}).verify({bundleID:u.binding().descriptor.bundleID,phase:'resume'});
+ return {u,native,session,enqueue,open,root,keys,launched,inbox,boot,launch};
+};
+test.each(['2.2.6','2.6.1'])('the waiting notice of a background command that ended never holds back the upgrade of a %s profile',async from=>{
+ const w=await waitingNoticeFixture('upgrade-waiting-notice-'+from,from,['ses_stopped','ses_other']),before=w.u.binding(),waiting=['msg_ses_other_notice','msg_ses_stopped_notice'];
+ expect(await w.launched()).toBe(null);
+ const after=w.u.binding();expect(after.selection).toMatchObject({previousBundleID:before.descriptor.bundleID,transition:'activate'});
+ expect(readStartupFindings().filter(row=>row.code==='bundle_inbox_notice_undelivered').map(row=>row.key)).toEqual(waiting);expect(startupNotices()).toEqual([]);
+ // The copy leaves the rows out and says so in its ledger; the source keeps everything.
+ expect(w.inbox(after.descriptor.launch.opencodeDatabasePath)).toEqual([]);expect(w.inbox()).toEqual(waiting);
+ const copy=await w.open(path.join(after.descriptor.launch.webDataDirectory,'harness','session-mutations',path.basename(w.root))),source=await w.open();
+ for(const [id,key] of w.keys){
+  expect((await source.get(key)).nativeShellJob.deliveredID).toBe(`msg_${id}_notice`);
+  const {deliveredID:_left,...job}=(await source.get(key)).nativeShellJob;expect((await copy.get(key)).nativeShellJob).toEqual(job);
+ }
+ // Every later start is quiet too.
+ for(let start=0;start<2;start++){resetStartupFindings();await expect(w.boot()).resolves.toMatchObject({integrity:'verified'});expect(startupNotices()).toEqual([]);}
+},60_000);
+test('beside a waiting notice, a queued prompt and every row the ledger does not confirm still hold the upgrade back',async()=>{
+ const w=await waitingNoticeFixture('upgrade-notice-refused','2.2.6'),before=w.u.binding(),refused='migration_pending_input_unsupported';
+ const held=async()=>{const rows=w.inbox();expect(await w.launched()).toBe(refused);expect(w.u.binding().selection).toEqual(before.selection);expect(w.inbox()).toEqual(rows);};
+ w.session('ses_prompt');w.enqueue('msg_waiting','ses_prompt','user',{text:'waiting'},'queue');await held();
+ expect(startupNotices().find(row=>row.code==='startup_upgrade_not_applied')?.message).toContain('A prompt is still waiting in a session.');
+ w.native(db=>db.exec("DELETE FROM session_inbox WHERE id='msg_waiting'"));
+ const row=w.native(db=>db.prepare("SELECT payload FROM session_inbox WHERE id='msg_ses_stopped_notice'").get()),payload=JSON.parse(row.payload);
+ // No shell notice, and one that claims to be a notice the ledger never bound.
+ for(const other of [{text:'anything else'},payload]){w.enqueue('msg_unknown','ses_prompt','synthetic',other);await held();w.native(db=>db.exec("DELETE FROM session_inbox WHERE id='msg_unknown'"));}
+ // Other content than the ledger bound, another session, a message of that ID.
+ const set=(column,value)=>w.native(db=>db.prepare(`UPDATE session_inbox SET ${column}=? WHERE id='msg_ses_stopped_notice'`).run(value));
+ for(const [column,value,back] of [['payload',JSON.stringify({...payload,text:'changed'}),row.payload],['session_id','ses_prompt','ses_stopped'],['delivery','queue','steer']]){set(column,value);await held();set(column,back);}
+ w.native(db=>db.exec("INSERT INTO session_message(id,session_id,type,seq,time_created,time_updated,data) VALUES('msg_ses_stopped_notice','ses_stopped','synthetic',3,1,1,'{\"time\":{\"created\":1},\"text\":\"x\"}')"));await held();
+ w.native(db=>db.exec("DELETE FROM session_message WHERE id='msg_ses_stopped_notice'"));
+ // A command whose end is not proven.
+ const db=await w.open(),[[,key]]=w.keys,lease=await db.get(key),proof=path.join(path.dirname(lease.viewDirectory),'termination.json'),ended=await fs.readFile(proof);
+ await fs.writeFile(proof,'{"terminated":false}');await held();await fs.writeFile(proof,ended);
+ expect(await w.launched()).toBe(null);expect(w.u.binding().selection.previousBundleID).toBe(before.descriptor.bundleID);
+},60_000);
 // What two everyday ends leave in the ledger, written by the product's own ledger: an undo over
 // two messages followed by a new prompt, and Stop after a background shell ended during the reply.
 const lostMessagesFixture=async name=>{
