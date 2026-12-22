@@ -26,6 +26,9 @@ export interface TerminalStreamEvent {
   type: 'connected' | 'data' | 'exit' | 'reconnecting';
   data?: string;
   replay?: boolean;
+  cursor?: number;
+  cols?: number;
+  rows?: number;
   exitCode?: number;
   signal?: number | null;
   attempt?: number;
@@ -45,6 +48,7 @@ export interface ConnectStreamOptions {
   initialRetryDelay?: number;
   maxRetryDelay?: number;
   connectionTimeout?: number;
+  resumeFrom?: number;
 }
 
 type TerminalControlMessage = {
@@ -54,6 +58,10 @@ type TerminalControlMessage = {
   f?: boolean;
   v?: number;
   replay?: boolean;
+  r?: number;
+  from?: number;
+  cols?: number;
+  rows?: number;
   exitCode?: number;
   signal?: number | null;
   runtime?: 'node' | 'bun';
@@ -71,6 +79,8 @@ type StreamSubscription = {
   connectionTimeout: number;
   retryCount: number;
   connected: boolean;
+  /** How many chunks of the session's output the consumer has; unknown when the server does not say. */
+  cursor: number | undefined;
   connectionTimeoutId: ReturnType<typeof setTimeout> | null;
 };
 
@@ -152,6 +162,8 @@ class TerminalTransportManager {
   private socketUrl = '';
   private boundSessionId: string | null = null;
   private requestedSessionId: string | null = null;
+  // The session of the last bind sent on this socket. A second one before the answer would replay everything twice.
+  private bindSentFor: string | null = null;
   private openPromise: Promise<WebSocket | null> | null = null;
   private reconnectTimeout: ReturnType<typeof setTimeout> | null = null;
   private keepaliveInterval: ReturnType<typeof setInterval> | null = null;
@@ -196,6 +208,7 @@ class TerminalTransportManager {
       connectionTimeout: options?.connectionTimeout ?? 10000,
       retryCount: 0,
       connected: false,
+      cursor: options?.resumeFrom ?? 0,
       connectionTimeoutId: null,
     };
 
@@ -203,6 +216,7 @@ class TerminalTransportManager {
     this.activeSubscriptionToken = token;
     this.boundSessionId = null;
     this.requestedSessionId = sessionId;
+    this.bindSentFor = null;
     this.ensureConnected();
     this.startConnectionTimeout(subscription);
     this.bindActiveSession();
@@ -237,9 +251,8 @@ class TerminalTransportManager {
     }
 
     try {
-      if (this.boundSessionId !== sessionId) {
-        this.requestedSessionId = sessionId;
-        socket.send(encodeControlFrame({ t: 'b', s: sessionId, v: 2, replay: true }));
+      if (this.boundSessionId !== sessionId && this.bindSentFor !== sessionId) {
+        this.sendBind(socket, sessionId);
       }
       socket.send(data);
       return true;
@@ -414,6 +427,7 @@ class TerminalTransportManager {
           if (this.socket === socket) {
             this.socket = null;
             this.boundSessionId = null;
+            this.bindSentFor = null;
             this.stopKeepalive();
             if (!this.closed) {
               this.scheduleReconnect(new Error('Terminal stream connection error'));
@@ -445,13 +459,23 @@ class TerminalTransportManager {
       return;
     }
 
-    this.requestedSessionId = activeSubscription.sessionId;
+    if (this.bindSentFor === activeSubscription.sessionId) {
+      return;
+    }
 
     try {
-      this.socket.send(encodeControlFrame({ t: 'b', s: activeSubscription.sessionId, v: 2, replay: true }));
+      this.sendBind(this.socket, activeSubscription.sessionId);
     } catch {
       this.handleSocketFailure(new Error('Terminal websocket bind failed'));
     }
+  }
+
+  private sendBind(socket: WebSocket, sessionId: string): void {
+    const activeSubscription = this.getActiveSubscription();
+    const cursor = activeSubscription?.sessionId === sessionId ? activeSubscription.cursor : undefined;
+    this.requestedSessionId = sessionId;
+    this.bindSentFor = sessionId;
+    socket.send(encodeControlFrame({ t: 'b', s: sessionId, v: 2, replay: true, ...(cursor === undefined ? {} : { r: cursor }) }));
   }
 
   private scheduleReconnect(error: Error): void {
@@ -551,11 +575,13 @@ class TerminalTransportManager {
     }
 
     const activeSubscription = this.getActiveSubscription();
-    if (!activeSubscription) {
+    // Output that was still on its way when another session was asked for belongs to the previous one.
+    if (!activeSubscription || this.boundSessionId !== activeSubscription.sessionId) {
       return;
     }
 
-    activeSubscription.onEvent({ type: 'data', data: text, replay: this.replaying });
+    if (activeSubscription.cursor !== undefined) activeSubscription.cursor += 1;
+    activeSubscription.onEvent({ type: 'data', data: text, replay: this.replaying, cursor: activeSubscription.cursor });
   }
 
   private handleControlMessage(bytes: Uint8Array): void {
@@ -586,9 +612,10 @@ class TerminalTransportManager {
       case 'bok': {
         this.replaying = false;
         this.boundSessionId = payload.s ?? this.requestedSessionId;
-        if (!activeSubscription) {
+        if (!activeSubscription || this.boundSessionId !== activeSubscription.sessionId) {
           return;
         }
+        activeSubscription.cursor = payload.from;
         activeSubscription.retryCount = 0;
         activeSubscription.connected = true;
         this.clearConnectionTimeout(activeSubscription);
@@ -596,6 +623,8 @@ class TerminalTransportManager {
           type: 'connected',
           runtime: payload.runtime,
           ptyBackend: payload.ptyBackend,
+          cols: payload.cols,
+          rows: payload.rows,
         });
         return;
       }
@@ -623,6 +652,7 @@ class TerminalTransportManager {
       case 'e': {
         const error = createTransportError(payload.c);
         const isFatal = payload.f === true || payload.c === 'SESSION_NOT_FOUND';
+        this.bindSentFor = null;
 
         if (payload.c === 'NOT_BOUND' || payload.c === 'SESSION_NOT_FOUND') {
           this.boundSessionId = null;
@@ -685,6 +715,7 @@ class TerminalTransportManager {
 
   private resetConnection(): void {
     this.replaying = false;
+    this.bindSentFor = null;
     this.openPromise = null;
     this.stopKeepalive();
     if (this.socket) {
@@ -765,6 +796,15 @@ const sendTerminalInputHttp = async (sessionId: string, data: string): Promise<v
   }
 };
 
+const isTransportCapabilities = (value: unknown): value is NonNullable<TerminalSession['capabilities']> => (
+  typeof value === 'object' && value !== null && ['input', 'stream'].every((key) => {
+    const capability: unknown = Reflect.get(value, key);
+    if (typeof capability !== 'object' || capability === null || !('transports' in capability) || !('ws' in capability)) return false;
+    const { transports, ws } = capability;
+    return Array.isArray(transports) && typeof ws === 'object' && ws !== null && 'path' in ws && typeof ws.path === 'string';
+  })
+);
+
 export async function getTerminalCapabilities(): Promise<TerminalCapabilities> {
   const response = await fetch('/api/terminal/capabilities', { cache: 'no-store', signal: AbortSignal.timeout(4000) });
   if (!response.ok) throw new Error('Terminal availability could not be checked.');
@@ -773,7 +813,13 @@ export async function getTerminalCapabilities(): Promise<TerminalCapabilities> {
     throw new Error('Invalid terminal capabilities.');
   }
   if ('available' in value && 'code' in value) {
-    if (value.available === true && value.code === null) return { available: true, code: null };
+    if (value.available === true && value.code === null) {
+      // A page that finds its sessions again creates none, and would otherwise not learn of the socket.
+      if ('transports' in value && isTransportCapabilities(value.transports) && !getTerminalTransportGlobalState().streamCapability) {
+        applyTerminalTransportCapabilities(value.transports);
+      }
+      return { available: true, code: null };
+    }
     if (value.available === false && value.code === 'terminal_platform_unsupported') {
       return { available: false, code: 'terminal_platform_unsupported' };
     }

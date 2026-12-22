@@ -21,6 +21,8 @@ export type TerminalTab = {
   iconKey: string | null;
   bufferChunks: TerminalChunk[];
   bufferLength: number;
+  /** Where in the session's output the buffer ends; gone with the buffer, so that a new connection replays it. */
+  streamCursor?: number;
   isConnecting: boolean;
   createdAt: number;
   previewUrl: string | null;
@@ -62,7 +64,7 @@ interface TerminalStore {
   setTabSessionId: (directory: string, tabId: string, sessionId: string | null) => void;
   setTabLifecycle: (directory: string, tabId: string, lifecycle: TerminalTabLifecycle) => void;
   setConnecting: (directory: string, tabId: string, isConnecting: boolean) => void;
-  appendToBuffer: (directory: string, tabId: string, chunk: string, replay?: boolean) => void;
+  appendToBuffer: (directory: string, tabId: string, chunk: string, replay?: boolean, cursor?: number) => void;
   clearBuffer: (directory: string, tabId: string) => void;
   setTabPreviewUrl: (directory: string, tabId: string, url: string | null, options?: { locked?: boolean; autoOpened?: boolean }) => void;
   markPreviewAutoOpened: (directory: string, tabId: string) => void;
@@ -117,7 +119,7 @@ const evictStaleScrollback = (
     next.set(key, {
       ...state,
       tabs: state.tabs.map((tab) => (
-        tab.bufferLength > 0 ? { ...tab, bufferChunks: [], bufferLength: 0 } : tab
+        tab.bufferLength > 0 ? { ...tab, bufferChunks: [], bufferLength: 0, streamCursor: undefined } : tab
       )),
     });
     scrollbackActivityAt.delete(key);
@@ -493,7 +495,7 @@ export const useTerminalStore = create<TerminalStore>()(
               terminalSessionId: sessionId,
               lifecycle: nextLifecycle,
               isConnecting: false,
-              ...(shouldResetBuffer ? { bufferChunks: [], bufferLength: 0 } : {}),
+              ...(shouldResetBuffer ? { bufferChunks: [], bufferLength: 0, streamCursor: undefined } : {}),
             };
 
             const nextTabs = [...existing.tabs];
@@ -545,7 +547,7 @@ export const useTerminalStore = create<TerminalStore>()(
           });
         },
 
-        appendToBuffer: (directory: string, tabId: string, chunk: string, replay?: boolean) => {
+        appendToBuffer: (directory: string, tabId: string, chunk: string, replay?: boolean, cursor?: number) => {
           if (!chunk) {
             return;
           }
@@ -586,6 +588,7 @@ export const useTerminalStore = create<TerminalStore>()(
               ...tab,
               bufferChunks,
               bufferLength,
+              ...(cursor === undefined ? {} : { streamCursor: cursor }),
               ...(shouldUpdatePreview
                 ? { previewUrl: maybePreviewUrl, previewAutoOpened: false }
                 : null),

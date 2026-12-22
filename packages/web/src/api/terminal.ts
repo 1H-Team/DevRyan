@@ -26,6 +26,7 @@ const getRetryPolicy = (options?: TerminalStreamOptions) => {
     initialRetryDelay: retry?.initialDelayMs ?? 1000,
     maxRetryDelay: retry?.maxDelayMs ?? 8000,
     connectionTimeout: options?.connectionTimeoutMs ?? 10000,
+    resumeFrom: options?.resumeFrom,
   };
 };
 

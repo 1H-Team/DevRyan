@@ -681,7 +681,7 @@ export const ProjectActionsButton = ({
           activeSessionId,
           (event) => {
             if (event.type === 'data' && typeof event.data === 'string' && event.data.length > 0) {
-              useTerminalStore.getState().appendToBuffer(normalizedDirectory, tabId, event.data, event.replay);
+              useTerminalStore.getState().appendToBuffer(normalizedDirectory, tabId, event.data, event.replay, event.cursor);
             }
             if (event.type === 'exit') {
               useTerminalStore.getState().setTabLifecycle(normalizedDirectory, tabId, 'exited');
@@ -697,7 +697,10 @@ export const ProjectActionsButton = ({
           () => {
             useTerminalStore.getState().setConnecting(normalizedDirectory, tabId, false);
           },
-          { maxRetries: 60, initialRetryDelay: 250, maxRetryDelay: 2000, connectionTimeout: 5000 },
+          {
+            maxRetries: 60, initialRetryDelay: 250, maxRetryDelay: 2000, connectionTimeout: 5000,
+            resumeFrom: useTerminalStore.getState().getDirectoryState(normalizedDirectory)?.tabs.find((tab) => tab.id === tabId)?.streamCursor,
+          },
         );
       }
 

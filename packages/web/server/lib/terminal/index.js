@@ -17,4 +17,5 @@ export {
   createTerminalOutputReplayBuffer,
   appendTerminalOutputReplayChunk,
   listTerminalOutputReplayChunksSince,
+  readTerminalOutputReplay,
 } from './output-replay-buffer.js';

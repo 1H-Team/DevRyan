@@ -332,10 +332,17 @@ const SupportedTerminalView: React.FC = () => {
                                 setIsReconnectPending(false);
                                 focusTerminalWhenWindowActive();
 
+                                const size = lastViewportSizeRef.current;
+                                if (event.cols && event.rows && size && isTerminalVisibleRef.current
+                                    && (event.cols !== size.cols || event.rows !== size.rows)) {
+                                    void terminal.resize({ sessionId: terminalId, ...size }).catch(() => {});
+                                }
+
                                 // After a reload, buffer is empty and a reused PTY can look "stuck"
-                                // until the first output arrives. Nudge with a newline once.
-                                if (nudgeOnConnectTerminalIdRef.current === terminalId) {
-                                    nudgeOnConnectTerminalIdRef.current = null;
+                                // until the first output arrives. Without a replay, nudge with a newline once.
+                                const nudge = nudgeOnConnectTerminalIdRef.current === terminalId;
+                                if (nudge) nudgeOnConnectTerminalIdRef.current = null;
+                                if (nudge && event.cols === undefined) {
                                     void terminal.sendInput(terminalId, '\r').catch(() => {
                                         // ignore
                                     });
@@ -351,7 +358,7 @@ const SupportedTerminalView: React.FC = () => {
                             }
                             case 'data': {
                                 if (event.data) {
-                                    appendToBuffer(directory, tabId, event.data, event.replay);
+                                    appendToBuffer(directory, tabId, event.data, event.replay, event.cursor);
                                 }
                                 break;
                             }
@@ -410,7 +417,11 @@ const SupportedTerminalView: React.FC = () => {
                         disconnectStream();
                     },
                 },
-                streamOptions
+                {
+                    ...streamOptions,
+                    resumeFrom: useTerminalStore.getState().getDirectoryState(directory)
+                        ?.tabs.find((t) => t.id === tabId)?.streamCursor,
+                }
             );
 
             streamCleanupRef.current = () => {

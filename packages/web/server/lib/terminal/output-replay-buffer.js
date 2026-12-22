@@ -1,3 +1,5 @@
+import { createTerminalModes, terminalModesPrefix, trackTerminalModes } from './terminal-modes.js';
+
 // Intentional divergence from upstream: trimming an oversized replay chunk walks code points from the
 // end so it never splits a UTF-8 sequence, trading constant-time byte slicing for correctness.
 export const TERMINAL_OUTPUT_REPLAY_MAX_BYTES = 64 * 1024;
@@ -32,6 +34,9 @@ export const createTerminalOutputReplayBuffer = () => ({
   chunks: [],
   totalBytes: 0,
   nextId: 1,
+  // The newest chunk of which anything was thrown away, and the modes at the place where the kept output starts.
+  lostThroughId: 0,
+  modes: createTerminalModes(),
 });
 
 export const appendTerminalOutputReplayChunk = (bufferState, data, maxBytes = TERMINAL_OUTPUT_REPLAY_MAX_BYTES) => {
@@ -39,28 +44,44 @@ export const appendTerminalOutputReplayChunk = (bufferState, data, maxBytes = TE
     return null;
   }
 
-  const normalizedData = trimTerminalOutputChunkToMaxBytes(data, maxBytes);
-  if (!normalizedData) {
+  if (typeof data !== 'string' || data.length === 0) {
     return null;
   }
 
-  const bytes = Buffer.byteLength(normalizedData, 'utf8');
-  const chunk = {
-    id: bufferState.nextId,
-    data: normalizedData,
-    bytes,
-  };
-
+  const id = bufferState.nextId;
+  const keptData = trimTerminalOutputChunkToMaxBytes(data, maxBytes);
+  const bytes = Buffer.byteLength(keptData, 'utf8');
   bufferState.nextId += 1;
-  bufferState.chunks.push(chunk);
   bufferState.totalBytes += bytes;
 
-  while (bufferState.totalBytes > maxBytes && bufferState.chunks.length > 1) {
+  while (bufferState.totalBytes > maxBytes && bufferState.chunks.length > 0) {
     const removedChunk = bufferState.chunks.shift();
-    bufferState.totalBytes -= removedChunk?.bytes ?? 0;
+    bufferState.totalBytes -= removedChunk.bytes;
+    bufferState.lostThroughId = removedChunk.id;
+    trackTerminalModes(bufferState.modes, removedChunk.data);
   }
 
+  if (keptData.length < data.length) {
+    bufferState.lostThroughId = id;
+    trackTerminalModes(bufferState.modes, data.slice(0, data.length - keptData.length));
+  }
+
+  const chunk = { id, data: keptData, bytes };
+  bufferState.chunks.push(chunk);
   return chunk;
+};
+
+/**
+ * What a client that has everything up to `lastSeenId` still needs. `cut` says that it missed output which is no
+ * longer here; the first chunk then begins with the modes in force at that place.
+ */
+export const readTerminalOutputReplay = (bufferState, lastSeenId = 0) => {
+  const chunks = listTerminalOutputReplayChunksSince(bufferState, lastSeenId);
+  const cut = lastSeenId < bufferState.lostThroughId;
+  if (cut && chunks.length > 0) {
+    chunks[0] = { ...chunks[0], data: terminalModesPrefix(bufferState.modes) + chunks[0].data };
+  }
+  return { chunks, cut };
 };
 
 export const listTerminalOutputReplayChunksSince = (bufferState, lastSeenId = 0) => {

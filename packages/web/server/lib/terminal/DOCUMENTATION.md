@@ -10,7 +10,8 @@ This module provides WebSocket transport utilities for terminal input and output
   - `native-environment.js`: Bun only. `createNativeEnvironmentIsolation()` returns a function that runs bun-pty's spawn with an empty C environment, which bun-pty would otherwise add to the shell's (`environ` points at an empty list for the length of the synchronous call; nothing is changed or freed), or `null` when that does not work in this process. Without it `runtime.js` refuses terminals of managed principals and opens the owner's. It decides what a shell is handed, not what it may do: every shell runs as the server's own operating-system user.
   - `project-environment.js`: Fixed-file dotenv parser/loader that admits browser-public values from a managed project's registered repository.
   - `terminal-ws-protocol.js`: Single-file module containing terminal WebSocket protocol utilities.
-  - `output-replay-buffer.js`: Helper module for buffering recent terminal output so late subscribers can receive startup prompt data.
+  - `output-replay-buffer.js`: Helper module for buffering recent terminal output, so that a client that connects late or again gets what it missed.
+  - `terminal-modes.js`: The terminal modes in force where the buffered output starts, kept from the output the buffer throws away.
 - `packages/web/server/lib/terminal/terminal-ws-protocol.test.js`: Test file for protocol utilities.
 - `packages/web/server/lib/terminal/output-replay-buffer.test.js`: Test file for replay buffer helpers.
 - `packages/web/server/lib/terminal/pty-environment.test.js`: What a real shell is started with, on Bun (bun-pty) and Node (node-pty), for a managed principal and for the owner.
@@ -40,6 +41,7 @@ Entry point: `index.js`, imported by `runtime.js` and `lib/event-stream/runtime.
 - `createTerminalOutputReplayBuffer()`: Creates mutable state for recent terminal output replay.
 - `appendTerminalOutputReplayChunk(bufferState, data, maxBytes?)`: Appends a chunk, trimming older buffered data to stay within the configured byte budget.
 - `listTerminalOutputReplayChunksSince(bufferState, lastSeenId)`: Returns buffered chunks newer than the provided replay cursor.
+- `readTerminalOutputReplay(bufferState, lastSeenId)`: The same chunks plus `cut`, whether output after the cursor is gone; the first chunk then begins with the modes in force there.
 
 ### Rate Limiting
 - `pruneRebindTimestamps(timestamps, now, windowMs)`: Filters timestamps to keep only those within the active time window.
@@ -78,7 +80,9 @@ The loader resolves the registered root and every dotenv source through real pat
 ## Notes for contributors
 - Keep control frames backward-compatible when possible; use explicit `v` values for protocol changes.
 - Always normalize incoming WebSocket messages before processing them.
-- Keep replay buffering small and memory-only; it exists to cover startup races, not to implement persistent scrollback.
+- Keep replay buffering small and memory-only; it exists to cover startup races and short disconnects, not to implement persistent scrollback.
+- Send exactly one text frame per numbered chunk: clients count frames ([protocol](../../TERMINAL_WS_PROTOCOL.md#reconnect)).
+- Never pause a PTY for a client. `TERMINAL_CLIENT_MAX_UNREAD_BYTES` (8 MB) bounds what one client can cost.
 - Add tests for new control frame types, websocket path changes, malformed payload handling, and replay trimming semantics.
 - Keep HTTP input and SSE output fallbacks functional unless the rollout explicitly removes them.
 - Keep terminal descriptors narrow and live-only; do not expose PTY handles or infer ownership from historical terminal output.

@@ -8,7 +8,7 @@ import {
   createTerminalOutputReplayBuffer,
   createTerminalInputWsControlFrame,
   isRebindRateLimited,
-  listTerminalOutputReplayChunksSince,
+  readTerminalOutputReplay,
   normalizeTerminalInputWsMessageToText,
   parseRequestPathname,
   pruneRebindTimestamps,
@@ -25,6 +25,8 @@ export const TERMINAL_CLIENT_MAX_UNREAD_BYTES = 8 * 1024 * 1024;
 // Private close code. A client that never reads never sees it, so the connection is ended after the grace time.
 export const TERMINAL_WS_CLOSE_SLOW_CLIENT = 4008;
 const TERMINAL_WS_SLOW_CLIENT_GRACE_MS = 5000;
+// Long enough for a program to see both sizes and not only the last, equal one.
+const TERMINAL_REDRAW_MS = 150;
 
 export const killTerminalProcess = (ptyProcess, mode = 'term', {
   platform = process.platform, ownPid = process.pid,
@@ -106,7 +108,10 @@ export function createTerminalRuntime({
   const capabilities = Object.freeze(platform === 'win32'
     ? { available: false, code: 'terminal_platform_unsupported' }
     : { available: true, code: null });
-  app.get('/api/terminal/capabilities', (_req, res) => res.json(capabilities));
+  // With the transports, so that a reopened page, which creates no session, also gets the socket and its replay.
+  app.get('/api/terminal/capabilities', (_req, res) => res.json(
+    capabilities.available ? { ...capabilities, transports: terminalTransportCapabilities } : capabilities,
+  ));
   if (!capabilities.available) {
     // No pinned Windows PTY or qualified descendant ownership contract exists.
     // Refuse before loading a backend, resolving environment or touching files.
@@ -397,6 +402,30 @@ export function createTerminalRuntime({
     connectionState.dropTimer.unref?.();
   };
 
+  const resizeTerminalSession = (session, cols, rows) => {
+    session.ptyProcess.resize(cols, rows);
+    session.cols = cols;
+    session.rows = rows;
+  };
+
+  /** Only a changed size makes a program draw its screen again, so it gets one row less for a moment. */
+  const askForRedraw = (session) => {
+    if (session.redrawTimer) return;
+    const resize = (rows) => {
+      try {
+        session.ptyProcess.resize(session.cols, rows);
+      } catch {
+        // The program has just ended: there is nothing left to draw.
+      }
+    };
+    resize(session.rows > 1 ? session.rows - 1 : session.rows + 1);
+    session.redrawTimer = setTimeout(() => {
+      session.redrawTimer = null;
+      resize(session.rows);
+    }, TERMINAL_REDRAW_MS);
+    session.redrawTimer.unref?.();
+  };
+
   let terminalInputWsServer = new WebSocketServer({
     noServer: true,
     maxPayload: TERMINAL_INPUT_WS_MAX_PAYLOAD_BYTES,
@@ -496,12 +525,11 @@ export function createTerminalRuntime({
           return;
         }
 
-        const replaySinceRaw =
-          typeof controlMessage.r === 'number' && Number.isFinite(controlMessage.r)
-            ? Math.max(0, Math.trunc(controlMessage.r))
-            : 0;
-        const rememberedReplayCursor = connectionState.replayCursorBySession.get(nextSessionId) ?? 0;
-        const replaySince = Math.max(replaySinceRaw, rememberedReplayCursor);
+        // A client that says what it has gets the rest. One that does not gets each chunk once per connection.
+        const replaySince = Number.isSafeInteger(controlMessage.r) && controlMessage.r >= 0
+          ? controlMessage.r
+          : connectionState.replayCursorBySession.get(nextSessionId) ?? 0;
+        const { chunks: replayChunks, cut } = readTerminalOutputReplay(targetSession.outputReplayBuffer, replaySince);
 
         connectionState.rebindTimestamps.push(now);
         connectionState.boundSessionId = nextSessionId;
@@ -511,9 +539,13 @@ export function createTerminalRuntime({
           s: nextSessionId,
           runtime: terminalRuntimeName,
           ptyBackend: targetSession.ptyBackend || 'unknown',
+          cols: targetSession.cols,
+          rows: targetSession.rows,
+          cut,
+          // Each text frame from here on is one chunk: the client counts from this number to know what it has.
+          from: replayChunks.length > 0 ? replayChunks[0].id - 1 : targetSession.outputReplayBuffer.nextId - 1,
         });
 
-        const replayChunks = listTerminalOutputReplayChunksSince(targetSession.outputReplayBuffer, replaySince);
         if (controlMessage.replay === true) sendTerminalInputWsControl(socket, { t: 'replay-start', s: nextSessionId });
         for (const replayChunk of replayChunks) {
           try {
@@ -524,6 +556,7 @@ export function createTerminalRuntime({
           }
         }
         if (controlMessage.replay === true) sendTerminalInputWsControl(socket, { t: 'replay-end', s: nextSessionId });
+        if (cut) askForRedraw(targetSession);
         return;
       }
 
@@ -711,6 +744,8 @@ export function createTerminalRuntime({
         clients: new Set(),
         outputReplayBuffer: createTerminalOutputReplayBuffer(),
         ownerUserId: req.principal?.id || 'local-admin',
+        cols: cols || 80,
+        rows: rows || 24,
       };
 
       terminalSessions.set(sessionId, session);
@@ -866,7 +901,7 @@ export function createTerminalRuntime({
     }
 
     try {
-      session.ptyProcess.resize(cols, rows);
+      resizeTerminalSession(session, cols, rows);
       session.lastActivity = Date.now();
       res.json({ success: true, cols, rows });
     } catch (error) {
@@ -938,6 +973,8 @@ export function createTerminalRuntime({
         clients: new Set(),
         outputReplayBuffer: createTerminalOutputReplayBuffer(),
         ownerUserId: req.principal?.id || 'local-admin',
+        cols: cols || 80,
+        rows: rows || 24,
       };
 
       terminalSessions.set(newSessionId, session);

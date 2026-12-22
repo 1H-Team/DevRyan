@@ -45,6 +45,11 @@ export interface TerminalStreamEvent {
   type: 'connected' | 'data' | 'exit' | 'reconnecting';
   data?: string;
   replay?: boolean;
+  /** With 'data': the place in the output after it, to be given back as `resumeFrom`. */
+  cursor?: number;
+  /** With 'connected': the size the program has. Its presence also says that the output so far is replayed. */
+  cols?: number;
+  rows?: number;
   exitCode?: number;
   signal?: number | null;
   attempt?: number;
@@ -63,6 +68,8 @@ export interface CreateTerminalOptions {
 export interface TerminalStreamOptions {
   retry?: Partial<RetryPolicy>;
   connectionTimeoutMs?: number;
+  /** The `cursor` of the last output the caller still holds; without it the replay starts at the oldest. */
+  resumeFrom?: number;
 }
 
 export interface ResizeTerminalPayload {

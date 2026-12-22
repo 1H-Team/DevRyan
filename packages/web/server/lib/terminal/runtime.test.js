@@ -305,6 +305,49 @@ describe('terminal runtime', () => {
     });
   });
 
+  it('sends a returning client only what it missed, and says where it stands', async () => {
+    await withTerminal(async ({ connect, output, sessionId }) => {
+      output('one'); output('two');
+      const first = await connect();
+      first.send({ t: 'b', s: sessionId, v: 2, r: 0, replay: true });
+      await vi.waitFor(() => expect(first.text()).toBe('onetwo'));
+      expect(await first.control('bok')).toMatchObject({ cols: 80, rows: 24, cut: false, from: 0 });
+      output('three');
+      await vi.waitFor(() => expect(first.text()).toBe('onetwothree'));
+      first.socket.terminate();
+      output('four');
+      const again = await connect();
+      again.send({ t: 'b', s: sessionId, v: 2, r: 3, replay: true });
+      await again.control('replay-end');
+      expect(await again.control('bok')).toMatchObject({ cut: false, from: 3 });
+      expect(again.text()).toBe('four');
+      expect(mockPtyProcess.resize).not.toHaveBeenCalled();
+    });
+  });
+
+  it('restores the modes after a cut and has the program draw its screen again, in the size it has', async () => {
+    await withTerminal(async ({ connect, routes, output, sessionId }) => {
+      output('\x1b[?1049h\x1b[?1h'); output('x'.repeat(64 * 1024));
+      await callRoute(routes, 'post', '/api/terminal/:sessionId/resize', { params: { sessionId }, body: { cols: 100, rows: 30 } });
+      const client = await connect();
+      client.send({ t: 'b', s: sessionId, v: 2, r: 0, replay: true });
+      expect(await client.control('bok')).toMatchObject({ cols: 100, rows: 30, cut: true, from: 1 });
+      await client.control('replay-end');
+      expect(client.text()).toContain('\x1b[?1047h');
+      expect(client.text()).toContain('\x1b[?1h');
+      await vi.waitFor(() => expect(mockPtyProcess.resize.mock.calls).toEqual([[100, 30], [100, 29], [100, 30]]));
+    });
+  });
+
+  it('tells a page that creates no session how to connect', async () => {
+    const app = express();
+    const { runtime } = createRuntime(new EventEmitter(), { app });
+    try {
+      const { body } = await request(app).get('/api/terminal/capabilities');
+      expect(body).toMatchObject({ available: true, code: null, transports: { stream: { preferred: 'ws', ws: { path: '/api/terminal/ws', v: 2 } } } });
+    } finally { await runtime.shutdown(); }
+  });
+
   it('cleans up an idle owned PTY through the same process cleanup path', async () => {
     vi.useFakeTimers({ toFake: ['setInterval', 'clearInterval'] });
     const clock = vi.spyOn(Date, 'now').mockReturnValue(1000);
