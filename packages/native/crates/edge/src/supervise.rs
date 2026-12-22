@@ -300,13 +300,10 @@ pub fn watchdog_main(pgid: i32, expect: &str, grace: Duration) -> i32 {
     let leader_matches = command_line(pgid).is_some_and(|line| line.contains(expect));
     if !leader_matches && sys::pid_alive(pgid) {
         // The group id now belongs to something else: touch nothing.
-        eprintln!(
-            "{}",
-            serde_json::json!({ "event": "watchdog-skipped", "reason": "group leader is not the child" })
-        );
+        crate::util::log_event(&serde_json::json!({ "event": "watchdog-skipped", "reason": "group leader is not the child" }));
         return 0;
     }
-    eprintln!("{}", serde_json::json!({ "event": "watchdog-stopping-child", "pgid": pgid }));
+    crate::util::log_event(&serde_json::json!({ "event": "watchdog-stopping-child", "pgid": pgid }));
     let _ = sys::kill_group(pgid, sys::SIGTERM);
     let deadline = Instant::now() + grace;
     while sys::group_alive(pgid) && Instant::now() < deadline {

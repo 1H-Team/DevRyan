@@ -279,7 +279,7 @@ impl Proxy {
                     });
                     if spawned.is_err() {
                         self.active.fetch_sub(1, Ordering::SeqCst);
-                        eprintln!("{}", serde_json::json!({ "event": "connection-thread-failed" }));
+                        crate::util::log_event(&serde_json::json!({ "event": "connection-thread-failed" }));
                     }
                 }
                 Err(error) if error.kind() == ErrorKind::WouldBlock => thread::sleep(Duration::from_millis(2)),
@@ -288,7 +288,7 @@ impl Proxy {
                     // Out of descriptors (EMFILE) or similar: the connection waits in
                     // the backlog. Say so, at most once a second.
                     if reported.is_none_or(|at| at.elapsed() >= Duration::from_secs(1)) {
-                        eprintln!("{}", serde_json::json!({ "event": "accept-failed", "error": error.to_string() }));
+                        crate::util::log_event(&serde_json::json!({ "event": "accept-failed", "error": error.to_string() }));
                         reported = Some(Instant::now());
                     }
                     thread::sleep(Duration::from_millis(10));

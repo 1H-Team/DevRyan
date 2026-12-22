@@ -314,7 +314,7 @@ fn serve(args: &Args) -> Result<u8, String> {
     sys::install_stop_handler();
     // Each connection holds two descriptors; macOS starts a process with a soft limit of 256.
     if let Err(error) = sys::raise_open_file_limit() {
-        eprintln!("{}", json!({ "event": "open-file-limit-not-raised", "error": error.to_string() }));
+        util::log_event(&json!({ "event": "open-file-limit-not-raised", "error": error.to_string() }));
     }
     // Bind first: no probe-then-bind race, and the port is known before the child starts.
     let listener = TcpListener::bind(listen).map_err(|e| format!("bind {listen}: {e}"))?;

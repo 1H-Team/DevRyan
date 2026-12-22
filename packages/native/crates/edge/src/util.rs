@@ -52,6 +52,13 @@ pub fn hex(bytes: &[u8]) -> String {
     bytes.iter().map(|byte| format!("{byte:02x}")).collect()
 }
 
+/// Writes one line on stderr. Whoever read it may be gone, which must stop
+/// nothing: `eprintln!` would panic, and the watchdog outlives its reader.
+pub fn log_event(event: &serde_json::Value) {
+    use std::io::Write;
+    let _ = writeln!(std::io::stderr(), "{event}");
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

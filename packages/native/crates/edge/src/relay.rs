@@ -340,7 +340,7 @@ impl Relay {
         };
         link.close();
         if let Some(reason) = broken {
-            eprintln!("{}", json!({ "event": "server-link-lost", "code": reason.code, "reason": reason.message }));
+            crate::util::log_event(&json!({ "event": "server-link-lost", "code": reason.code, "reason": reason.message }));
         }
         // Under the lock, so the writer has either seen the end or is waiting to be told.
         drop(self.lock());

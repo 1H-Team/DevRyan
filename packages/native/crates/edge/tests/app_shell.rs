@@ -509,6 +509,20 @@ fn an_app_that_dies_during_the_start_leaves_nothing() -> Result<(), String> {
     wait_until("the server's end", WAIT, || !running())
 }
 
+/// The watchdog and the edge write to the app's pipe; nobody reads it any more.
+fn an_app_that_dies_with_its_edge_leaves_no_server() -> Result<(), String> {
+    let mut app = App::launch(&scripted(&[]))?;
+    let ready = app.ready()?;
+    drop(app.edge.stderr.take());
+    signal("-KILL", i64::from(app.edge.id()));
+    app.edge.wait().map_err(text)?;
+    let left = wait_until("the end of the server and the watchdog", WAIT, || !pids(&ready).iter().any(|pid| alive(*pid)));
+    if left.is_err() {
+        signal("-KILL", pids(&ready)[0]);
+    }
+    left
+}
+
 fn an_app_whose_edge_dies_hears_it_and_starts_again() -> Result<(), String> {
     let mut app = App::launch(&scripted(&[]))?;
     let ready = app.ready()?;
@@ -751,6 +765,10 @@ fn main() {
         (
             "an_app_that_dies_during_the_start_leaves_nothing",
             an_app_that_dies_during_the_start_leaves_nothing,
+        ),
+        (
+            "an_app_that_dies_with_its_edge_leaves_no_server",
+            an_app_that_dies_with_its_edge_leaves_no_server,
         ),
         (
             "an_app_whose_edge_dies_hears_it_and_starts_again",
