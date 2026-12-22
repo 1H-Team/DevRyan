@@ -670,9 +670,14 @@ each start exactly once, whatever rang it:
 - Every drain passes `runner.drain` (`decorateRunner`), including those core starts itself: a
   coalesced second drain, the successor of a failed one, a subagent report's own poke.
 
-A refused start silences the doorbell it could not take, because the coordinator starts a
-successor while it rings. Input admitted after the refusal keeps its bell, and a refusal by a
-hold is deferred first; if the hold was released meanwhile the bell stays and core asks again.
+Core settles only an execution that started: a start that fails publishes nothing, and the
+coordinator tries again while the doorbell rings. `admitExecutionStart` therefore settles it: one
+`session.execution.failed` with the refusal, whose commit silences the doorbell and releases the
+claim. That event shows the error to the person and wakes a parent waiting for the session
+(`wakeQueuedParents`). It covers every way a start can fail (a refusal, a database error, an
+observer that fails after the claim). Input admitted after the failed attempt keeps its bell. Only a
+hold stays quiet: its work is deferred first, and if the hold was released meanwhile the bell stays
+and core asks again. A start that finds the bell taken or stopped is no failure and says nothing.
 `wakeDeferredOwned` on a reverted session only rings: core mutes the bell until redo or the next
 prompt. `scripts/opencode-v2-native/doorbell-admission.graph.test.ts` covers each path on core's
 own execution, inbox and database.

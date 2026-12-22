@@ -23,6 +23,7 @@ import {SessionSchema} from '@opencode/core/session/schema';
 import {SessionStore} from '@opencode/core/session/store';
 import {AbsolutePath} from '@opencode/schema/schema';
 import {createAdmissionGates} from '../../packages/web/server/lib/opencode/runtime-host/admission-gates.js';
+import {primaryStepOverride} from '../../packages/web/server/lib/opencode/runtime-host/primary-step.js';
 import {HostRefusal} from '../../packages/web/server/lib/opencode/runtime-host/host-refusal.js';
 import {OperationPermitRef,type NativeAdmissionBridge} from '../../packages/web/server/lib/opencode/runtime-host/native-admission-contract.js';
 
@@ -34,15 +35,15 @@ const permit={token:'b'.repeat(64),sessionID,revision:0};
 type Host=Effect.Success<ReturnType<typeof boot>>;
 /** One controller lifetime over `root`'s database. `drains` are the drains the stand-in model loop entered. */
 const boot=(root:string)=>Effect.gen(function*(){
-  const operations:string[]=[],deferred:string[]=[],drains:string[][]=[];
-  const control={held:false,refuse:undefined as string|undefined,afterRefusal:Effect.void as Effect.Effect<void,unknown>,duringDrain:Effect.void as Effect.Effect<void,unknown>,fail:false};
+  const queuedWakes:string[]=[],operations:string[]=[],deferred:string[]=[],drains:string[][]=[];
+  const control={held:false,refuse:undefined as string|undefined,breakStart:false,breakObserver:false,afterRefusal:Effect.void as Effect.Effect<void,unknown>,duringDrain:Effect.void as Effect.Effect<void,unknown>,fail:false};
   const bridge:NativeAdmissionBridge={awaitReady:async()=>{},
     authorize:async request=>{operations.push(request.operation);
       if(control.held&&request.sessionID&&!request.operation.startsWith('execution.deferred'))throw new HostRefusal('native_session_held',409,request.operation,request.sessionID);
       if(control.refuse===request.operation)throw new HostRefusal('native_operation_denied',403,request.operation,request.sessionID);
       return {token:'b'.repeat(64),sessionID:request.sessionID,revision:0};},
     recheck:async()=>{},release:async()=>{},sealPrompt:async()=>({}),verifyAccepted:async()=>{},registerShellJob:async()=>{},sealSynthetic:async()=>({}),
-    deferContinuation:async(_id,operation)=>{deferred.push(operation);},hold:async()=>{control.held=true;},releaseHold:async()=>{control.held=false;},isHeld:async()=>{const after=control.afterRefusal;if(operations.at(-1)==='store.claim'){control.afterRefusal=Effect.void;await Effect.runPromise(after);}return control.held;}};
+    queuedAdmissionCommitted:async()=>{},queuedWake:async id=>{queuedWakes.push(id);},deferContinuation:async(_id,operation)=>{deferred.push(operation);},hold:async()=>{control.held=true;},releaseHold:async()=>{control.held=false;},isHeld:async()=>{const after=control.afterRefusal;if(operations.at(-1)==='store.claim'){control.afterRefusal=Effect.void;await Effect.runPromise(after);}return control.held;}};
   let core:SessionExecution.Interface|undefined;
   const gates=createAdmissionGates({bridge,nativePlugins:new Map(),executeOwned:call=>call.executeNative(),executionActivity:inner=>{core=inner;return inner;}});
   let inbox:Context.Service.Shape<typeof SessionInbox.Service>|undefined;
@@ -64,27 +65,34 @@ const boot=(root:string)=>Effect.gen(function*(){
   const layer=LayerNode.compile(LayerNode.group([Bus.node,Database.node,Project.node,SessionProjector.node,SessionStore.node,SessionInbox.node,SessionExecution.node]),{replacements:[
     Global.node.replace(Global.layerWith({home:root,data:root,cache:root,config:root,state:root,tmp:root,bin:root,log:root,repos:root})),
     Instance.node.replace(Layer.succeed(Instance.Service,Instance.Service.of({provide:()=>effect=>effect.pipe(Effect.provideContext(services))}))),
-    Database.node.replace(Database.configured({path:path.join(root,'native.db')})),...gates.overrides]});
+    Database.node.replace(Database.configured({path:path.join(root,'native.db')}).mapLayer(layer=>gates.captureDatabase(layer))),
+    // The product's bus: observers of a published event, and through them a parent waiting for its child.
+    primaryStepOverride(async()=>{throw Error('no steps here');},undefined,event=>control.breakObserver&&String(Reflect.get(Object(event),'type'))==='session.execution.started'
+      ?Effect.die(new HostRefusal('native_session_held',409,'execution.observe',sessionID)):gates.controls.wakeQueuedParents(event)),...gates.overrides]});
   const context=yield* Layer.build(layer);
   const execution=Context.get(context,SessionExecution.Service),bus=Context.get(context,Bus.Service),store=Context.get(context,SessionStore.Service);
   inbox=Context.get(context,SessionInbox.Service);
   yield* Effect.promise(()=>gates.controls.openStartup());
-  if(!(yield* store.get(sessionID))){
-    const project=yield* Context.get(context,Project.Service).resolve(AbsolutePath.make(root));
-    yield* bus.publish(SessionEvent.Created,Schema.decodeUnknownSync(SessionEvent.Created.data)({sessionID,projectID:project.id,location:{directory:root},slug:'doorbell',version:'2.6.6',agent:'build',model:{providerID:'fixture',id:'m1'}}));
-  }
+  const project=yield* Context.get(context,Project.Service).resolve(AbsolutePath.make(root));
+  const created={sessionID,projectID:project.id,location:{directory:root},slug:'doorbell',version:'2.6.6',agent:'build',model:{providerID:'fixture',id:'m1'}};
+  if(!(yield* store.get(sessionID)))yield* bus.publish(SessionEvent.Created,Schema.decodeUnknownSync(SessionEvent.Created.data)(created));
   operations.length=0;
   const owned=inbox,sql=Context.get(context,Database.Service).db.$client;
   // What core's Session.prompt does: enqueue and ring in one transaction. `poke` is its separate next step.
   const enqueue=(id:string,delivery:'queue'|'steer'='queue')=>owned.admit({id:SessionMessage.ID.make(id),sessionID,wake:true,
     item:{type:'user',delivery,payload:Schema.decodeUnknownSync(SessionInbox.UserPayload)({text:id})}}).pipe(Effect.provideService(OperationPermitRef,permit),Effect.asVoid);
   const row=sql.unsafe<{doorbell:number;time_suspended:number|null}>('SELECT doorbell,time_suspended FROM session_v2 WHERE id=?',[sessionID]).pipe(Effect.orDie,Effect.map(rows=>({ringing:rows[0]?.doorbell===1,claimed:rows[0]?.time_suspended!=null})));
-  let starts=0;yield* bus.listen(event=>Effect.sync(()=>{if(event.type===SessionEvent.Execution.Started.type)starts++;}));
+  // What the page and a waiting parent are told: every execution event, in order.
+  let starts=0;const told:string[]=[],failures:string[]=[];
+  yield* bus.listen(event=>Effect.sync(()=>{if(event.type===SessionEvent.Execution.Started.type)starts++;
+    if(event.type.startsWith('session.execution.'))told.push(event.type.slice('session.execution.'.length));
+    if(event.type===SessionEvent.Execution.Failed.type)failures.push(Schema.decodeUnknownSync(Schema.toType(SessionEvent.Execution.Failed.data))(event.data).error.message);}));
+  yield* bus.project(SessionEvent.Execution.Started,()=>control.breakStart?Effect.die(new Error('database is locked')):Effect.void);
   const started=Effect.sync(()=>starts);
   const count=(operation:string)=>operations.filter(value=>value===operation).length;
   const settled=execution.awaitIdle(sessionID).pipe(Effect.timeout('5 seconds'),Effect.orDie);
   if(!core)throw Error('core execution missing');
-  return {gates,control,operations,deferred,drains,execution,core,inbox:owned,sql,enqueue,row,started,count,settled,
+  return {gates,control,operations,deferred,drains,execution,core,inbox:owned,sql,enqueue,row,started,told,failures,bus,created,queuedWakes,count,settled,
     pending:owned.list(sessionID).pipe(Effect.map(items=>items.map((item):string=>item.id))),
     admitted:()=>({claim:count('store.claim'),drain:count('runner.drain')})};
 });
@@ -150,7 +158,7 @@ check('a start core makes itself on a held session claims nothing, does not spin
   yield* h.enqueue('msg_held');h.control.held=true;
   yield* h.core.poke(sessionID);yield* h.settled;
   expect(h.admitted()).toEqual({claim:1,drain:0});expect(h.deferred).toEqual(['execution.wake']);
-  expect(yield* h.started).toBe(0);expect(yield* h.row).toEqual({ringing:false,claimed:false});expect(yield* h.pending).toEqual(['msg_held']);
+  expect(yield* h.started).toBe(0);expect(yield* h.row).toEqual({ringing:false,claimed:false});expect(yield* h.pending).toEqual(['msg_held']);expect(h.told).toEqual([]);
   h.control.held=false;
   yield* Effect.promise(()=>h.gates.controls.wakeDeferredOwned({sessionID,permit}));yield* h.settled;
   expect(h.drains).toEqual([['msg_held']]);
@@ -159,17 +167,53 @@ check('input that arrives while a start is refused keeps its own doorbell',h=>Ef
   yield* h.enqueue('msg_refused');h.control.refuse='store.claim';
   h.control.afterRefusal=Effect.suspend(()=>{h.control.refuse=undefined;return h.enqueue('msg_new');});
   yield* h.core.poke(sessionID);yield* h.settled;
-  expect(h.drains).toEqual([['msg_refused','msg_new']]);expect(h.admitted()).toEqual({claim:2,drain:1});expect(yield* h.started).toBe(1);
+  expect(h.drains).toEqual([['msg_refused','msg_new']]);expect(h.admitted()).toEqual({claim:2,drain:1});expect(yield* h.started).toBe(1);expect(h.told).toEqual(['failed','started','succeeded']);
 }));
 check('a refused start does not spin: the doorbell it could not take is silenced and the work stays queued',h=>Effect.gen(function*(){
   yield* h.enqueue('msg_refused');h.control.refuse='store.claim';
   yield* h.core.poke(sessionID);yield* h.settled;
   expect(h.admitted()).toEqual({claim:1,drain:0});expect(yield* h.row).toEqual({ringing:false,claimed:false});expect(yield* h.pending).toEqual(['msg_refused']);
+  // The person is told once, with the refusal, as in 2.6.1.
+  expect(h.told).toEqual(['failed']);expect(h.failures[0]).toContain('native_operation_denied');
+  h.control.refuse=undefined;yield* h.enqueue('msg_next');yield* h.execution.poke(sessionID);yield* h.settled;
+  expect(h.drains.flat()).toEqual(['msg_refused','msg_next']);expect(h.told).toEqual(['failed','started','succeeded']);
+}));
+check('a start that breaks for any other reason ends the same way: one failure, no spin, no claim left',h=>Effect.gen(function*(){
+  yield* h.enqueue('msg_broken');h.control.breakStart=true;
+  yield* h.core.poke(sessionID);yield* h.settled;
+  expect(h.told).toEqual(['failed']);expect(h.failures[0]).toContain('database is locked');
+  expect(h.drains).toEqual([]);expect(yield* h.row).toEqual({ringing:false,claimed:false});expect(yield* h.pending).toEqual(['msg_broken']);
+}));
+check('an observer that fails after the claim ends the start too, whatever its reason',h=>Effect.gen(function*(){
+  yield* h.enqueue('msg_observed');h.control.breakObserver=true;
+  yield* h.core.poke(sessionID);yield* h.settled;
+  expect(h.told).toEqual(['started','failed']);expect(h.drains).toEqual([]);expect(yield* h.row).toEqual({ringing:false,claimed:false});
+}));
+check('a prompt waiting behind a child is woken when the start of that child is refused',h=>Effect.gen(function*(){
+  const child=SessionSchema.ID.make('ses_child');
+  yield* h.bus.publish(SessionEvent.Created,Schema.decodeUnknownSync(SessionEvent.Created.data)({...h.created,sessionID:child,parentID:sessionID,slug:'child'}));
+  yield* h.inbox.admit({id:SessionMessage.ID.make('msg_parent'),sessionID,wake:false,item:{type:'user',delivery:'queue',
+    payload:Schema.decodeUnknownSync(SessionInbox.UserPayload)({text:'next',metadata:{devryan:{origin:'human'}}})}}).pipe(Effect.provideService(OperationPermitRef,permit));
+  yield* h.sql.unsafe('UPDATE session_v2 SET doorbell=1 WHERE id=?',[child]).pipe(Effect.orDie);h.control.refuse='store.claim';
+  yield* h.core.poke(child);yield* h.core.awaitIdle(child);
+  expect(h.told).toEqual(['failed']);
+  for(let turn=0;turn<200&&!h.queuedWakes.length;turn++)yield* Effect.sleep('5 millis');
+  expect(h.queuedWakes).toEqual([sessionID]);
+}));
+check('a refused start of a claimed session releases the claim a crash left',h=>Effect.gen(function*(){
+  yield* h.enqueue('msg_claimed');yield* h.sql.unsafe('UPDATE session_v2 SET time_suspended=1 WHERE id=?',[sessionID]).pipe(Effect.orDie);h.control.refuse='store.claim';
+  yield* h.core.poke(sessionID);yield* h.settled;
+  expect(h.told).toEqual(['failed']);expect(yield* h.row).toEqual({ringing:false,claimed:false});
+}));
+check('a refused resume fails for its caller and is told once',h=>Effect.gen(function*(){
+  h.control.refuse='store.claim';
+  expect((yield* Effect.exit(h.core.resume(sessionID)))._tag).toBe('Failure');yield* h.settled;
+  expect(h.told).toEqual(['failed']);expect(h.admitted()).toEqual({claim:1,drain:0});
 }));
 check('a hold released while its refusal is handled does not lose the wake',h=>Effect.gen(function*(){
   yield* h.enqueue('msg_held');h.control.held=true;h.control.afterRefusal=Effect.sync(()=>{h.control.held=false;});
   yield* h.core.poke(sessionID);yield* h.settled;
-  expect(h.deferred).toEqual([]);expect(h.drains).toEqual([['msg_held']]);expect(h.admitted()).toEqual({claim:2,drain:1});
+  expect(h.deferred).toEqual([]);expect(h.drains).toEqual([['msg_held']]);expect(h.admitted()).toEqual({claim:2,drain:1});expect(h.told).toEqual(['started','succeeded']);
 }));
 check('Stop between an admission and its poke wins, and the next prompt runs the queue in order',h=>Effect.gen(function*(){
   yield* h.enqueue('msg_stopped');yield* h.execution.interrupt(sessionID);

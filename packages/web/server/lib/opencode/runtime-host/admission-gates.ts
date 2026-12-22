@@ -490,27 +490,30 @@ export function createAdmissionGates(options: AdmissionGateOptions) {
    * SQL instead of `SessionStore.claim`. The execution's bus admits that commit as `store.claim`, so
    * every start is still admitted once, whichever statement claims.
    *
-   * A refused start must also silence the doorbell it could not take: the coordinator starts a
-   * successor for as long as it rings, so a held session would spin. Only the work seen before the
-   * refusal is silenced (input that arrives meanwhile rings for its own start), and work refused by a
-   * hold or by startup is deferred exactly like a refused wake.
+   * Core settles only an execution that started: a start that fails says nothing, and the coordinator
+   * tries again for as long as the doorbell rings. So a failed start is settled here, as 2.6.1 did:
+   * the doorbell is silenced and the claim released in the commit of one `Execution.Failed`. Input
+   * that arrived after the failed attempt keeps its doorbell and starts for itself. Only a hold (or
+   * closed startup) stays quiet: its work is deferred exactly like a refused wake and starts later.
    */
   const admitExecutionStart = (inner: Bus.Interface, database: Database.Interface): Bus.Interface => {
     const sql = database.db.$client;
     const newest = (sessionID: string) => sql.unsafe<{ seq: number }>(
       'SELECT coalesce(max(enqueued_seq),-1) AS seq FROM session_inbox WHERE session_id=?', [sessionID]).pipe(Effect.orDie, Effect.map(rows => rows[0]?.seq ?? -1));
-    const refused = (id: SessionSchema.ID, seen: number, code: string) => Effect.gen(function* () {
-      if (!(yield* SessionDoorbell.peek(database.db, id))) return;
-      const silence = sql.unsafe(`UPDATE session_v2 SET doorbell=0 WHERE id=?
-        AND NOT EXISTS (SELECT 1 FROM session_inbox WHERE session_id=? AND enqueued_seq>?)`, [id, id, seen]).pipe(Effect.orDie, Effect.asVoid);
-      if (startupClosed || (yield* checked(() => bridge.isHeld(id), 'execution.wake', id).pipe(Effect.onError(() => silence)))) {
-        yield* checked(() => bridge.deferContinuation(id, 'execution.wake'), 'execution.defer', id).pipe(Effect.onError(() => silence));
-      } else if (code === 'native_session_held' || code === 'native_startup_held') {
-        // Released since the refusal, and the release found nothing deferred: keep it ringing, so that
-        // the coordinator's successor start asks again.
-        return;
+    const silence = (id: SessionSchema.ID, seen: number) => sql.unsafe(`UPDATE session_v2 SET doorbell=0 WHERE id=?
+      AND NOT EXISTS (SELECT 1 FROM session_inbox WHERE session_id=? AND enqueued_seq>?)`, [id, id, seen]).pipe(Effect.orDie, Effect.asVoid);
+    /** Whether the start was refused by a hold, whose work has been deferred and needs no answer now. */
+    const held = (id: SessionSchema.ID, seen: number, code: string | undefined) => Effect.gen(function* () {
+      const byHold = code === 'native_session_held' || code === 'native_startup_held';
+      if (!(yield* SessionDoorbell.peek(database.db, id))) return byHold;
+      if (startupClosed || (yield* checked(() => bridge.isHeld(id), 'execution.wake', id))) {
+        yield* checked(() => bridge.deferContinuation(id, 'execution.wake'), 'execution.defer', id);
+        yield* silence(id, seen);
+        return true;
       }
-      yield* silence;
+      // A hold released since the refusal found nothing deferred: the doorbell keeps ringing, so that
+      // the coordinator's successor start asks again.
+      return byHold;
     });
     return Bus.Service.of({ ...inner, publish: (definition, data, publishOptions) => {
       const commit = publishOptions?.commit;
@@ -519,12 +522,22 @@ export function createAdmissionGates(options: AdmissionGateOptions) {
       const id = SessionSchema.ID.make(data.sessionID);
       return Effect.gen(function* () {
         const seen = yield* newest(id);
+        let claimed = false;
         return yield* inner.publish(definition, data, { ...publishOptions, commit: (...input) =>
-          mutate('store.claim', id, undefined, commit(...input).pipe(Effect.provideService(ExecutionClaimAdmitted, id))) }).pipe(
-          Effect.tapCause(cause => {
+          mutate('store.claim', id, undefined, commit(...input).pipe(Effect.provideService(ExecutionClaimAdmitted, id))).pipe(
+            Effect.tap(() => Effect.sync(() => { claimed = true; }))) }).pipe(
+          Effect.tapCause(cause => Effect.gen(function* () {
+            // `Silenced`, core's one typed failure here: the doorbell was taken or stopped first, so nothing was to start.
+            if (Cause.hasInterrupts(cause) || cause.reasons.some(Cause.isFailReason)) return;
             const refusal = cause.reasons.flatMap(reason => Cause.isDieReason(reason) && reason.defect instanceof HostRefusal ? [reason.defect] : [])[0];
-            return refusal ? refused(id, seen, refusal.code) : Effect.void;
-          }));
+            // Once claimed, nobody else settles it: the observers of the published start can still fail.
+            if (!claimed && (yield* held(id, seen, refusal?.code).pipe(Effect.catchCause(() => Effect.succeed(false))))) return;
+            const outcome = SessionExecution.terminal(Exit.die(Cause.squash(cause)));
+            if (outcome.type !== 'failed') return;
+            yield* inner.publish(SessionEvent.Execution.Failed, { sessionID: id, error: outcome.error }, {
+              commit: () => silence(id, seen).pipe(Effect.andThen(store ? store.release(id) : Effect.void)) }).pipe(
+              Effect.catchCause(failure => Effect.logError('Failed to publish a refused Session execution', failure).pipe(Effect.andThen(silence(id, seen)))));
+          })));
       });
     } });
   };
