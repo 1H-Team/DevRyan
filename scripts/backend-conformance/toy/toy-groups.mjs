@@ -26,6 +26,7 @@ export const TOY_VARIANTS = Object.freeze({
   'x-powered-by-on': () => ({ 'x-powered-by-off': null }),
   'parser-limit-50mb': () => ({ 'base-routes': async (context) => context.original({ ...context, express: withJsonLimit(context.express, '50mb') }) }),
   'tunnel-boundary-skipped': () => ({ 'tunnel-boundary': null }),
+  'cross-site-skipped': () => ({ 'cross-site-boundary': null }),
   'local-owner-skipped': () => ({ 'local-owner-bootstrap': null }),
   // The server composed with a UI password (the web composition has none).
   'ui-password-planted': () => {

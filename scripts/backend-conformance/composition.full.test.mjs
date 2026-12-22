@@ -260,7 +260,7 @@ test('each planted re-statement of the edge is caught by its probe, and a missin
     // The threshold variant composes compression with the package's own filter, so it lacks the server's skip policy too.
     'compression-threshold-8192': ['compression-threshold', 'compression-skip'], 'compression-skip-ignored': ['compression-skip'], 'trust-proxy-off': ['trust-proxy'], 'x-powered-by-on': ['x-powered-by-off'],
     'parser-limit-50mb': ['body-parser-limit'], 'readiness-unavailable': ['execution-readiness'],
-    'tunnel-boundary-skipped': ['tunnel-boundary'], 'local-owner-skipped': ['local-owner-bootstrap'],
+    'tunnel-boundary-skipped': ['tunnel-boundary'], 'cross-site-skipped': ['cross-site-boundary'], 'local-owner-skipped': ['local-owner-bootstrap'],
   };
   const atLeast = { 'ui-password-planted': ['ui-auth', 'principal'] };
   assert.deepEqual([...Object.keys(expected), ...Object.keys(atLeast)].sort(), Object.keys(TOY_VARIANTS).sort(), 'every variant has its probe');

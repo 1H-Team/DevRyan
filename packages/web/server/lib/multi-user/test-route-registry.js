@@ -425,6 +425,7 @@ const createHostFixture = () => {
 // cannot silently fall behind.
 export const enumerateServerRoutes = ({ multiUserRuntime, dataDirectory }) => withRouterRecording(async () => {
   const [
+    { registerCrossSiteBoundary },
     { registerLocalOwnerBootstrap },
     { registerTunnelAccessBoundary },
     { attachSupabaseConnectionBoundary, registerSupabaseConnectionRoutes },
@@ -455,6 +456,7 @@ export const enumerateServerRoutes = ({ multiUserRuntime, dataDirectory }) => wi
     { createServerUtilsRuntime },
     { createStaticRoutesRuntime },
   ] = await Promise.all([
+    import('../security/request-security.js'),
     import('./local-owner-bootstrap.js'),
     import('../tunnels/access-control.js'),
     import('./connection-routes.js'),
@@ -529,6 +531,7 @@ export const enumerateServerRoutes = ({ multiUserRuntime, dataDirectory }) => wi
     ['app.use(', nothing], // compression
     // The server listens only behind its own edge: createEdgeServer(app).
     ['createEdgeServer(app', nothing],
+    ['registerCrossSiteBoundary(app', () => registerCrossSiteBoundary(app, server)],
     ['registerLocalOwnerBootstrap(app', () => registerLocalOwnerBootstrap(app, deps({ connection: multiUserRuntime.connection }))],
     ['registerTunnelAccessBoundary(app', () => registerTunnelAccessBoundary(app, server, deps({ connection: multiUserRuntime.connection }))],
     ['attachSupabaseConnectionBoundary(app', () => attachSupabaseConnectionBoundary(app, server, multiUserRuntime.connection, deps())],

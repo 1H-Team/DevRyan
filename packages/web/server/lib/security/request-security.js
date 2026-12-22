@@ -1,6 +1,70 @@
 import { isEncryptedSocket } from './edge-facts.js';
 import { requestUiSessionCookieName } from '../ui-auth/session-cookie.js';
 
+const rejectWebSocketUpgrade = (socket, statusCode, reason) => {
+  if (!socket || socket.destroyed) {
+    return;
+  }
+
+  const message = typeof reason === 'string' && reason.trim().length > 0 ? reason.trim() : 'Bad Request';
+  const body = Buffer.from(message, 'utf8');
+  const statusText = {
+    400: 'Bad Request',
+    401: 'Unauthorized',
+    403: 'Forbidden',
+    404: 'Not Found',
+    500: 'Internal Server Error',
+  }[statusCode] || 'Bad Request';
+
+  try {
+    socket.write(
+      `HTTP/1.1 ${statusCode} ${statusText}\r\n` +
+      'Connection: close\r\n' +
+      'Content-Type: text/plain; charset=utf-8\r\n' +
+      `Content-Length: ${body.length}\r\n\r\n`
+    );
+    socket.write(body);
+  } catch {
+  }
+
+  try {
+    socket.destroy();
+  } catch {
+  }
+};
+
+// Pages of another site may open the app (a link in a mail, a tunnel or invitation
+// link), which is a GET of a page. They may not call it, and neither may a page of
+// another port of this machine: the browser sends it our cookies. Below a preview's own
+// path the previewed app decides, as it does without DevRyan; the target's id and
+// cookie protect that path (../preview/proxy-runtime.js).
+const PREVIEW_PATH = /^\/api\/preview\/proxy\/[a-f0-9]{16,64}(?:\/|$)/i;
+const CALL_PATH = /^\/(?:api|auth)(?:\/|$)/i;
+
+/**
+ * Whether a page of another site or port made the browser send this request, and it is
+ * more than opening a page of the app. Only browsers that send `Sec-Fetch-Site`
+ * say so; a request without it (the CLI, a server, an older browser) is not
+ * refused here. A foreign `Origin` or `Host` is refused after this, by
+ * ../tunnels/access-control.js.
+ */
+export const isCrossSiteCall = ({ method, headers }, pathname) => {
+  if (!['cross-site', 'same-site'].includes(String(headers['sec-fetch-site'] ?? '').trim().toLowerCase())) return false;
+  if (PREVIEW_PATH.test(pathname)) return false;
+  return !['GET', 'HEAD'].includes(method) || CALL_PATH.test(pathname);
+};
+
+/** Refuses such requests before every route, sign-in included. Register it first. */
+export const registerCrossSiteBoundary = (app, server) => {
+  app.use((req, res, next) => (isCrossSiteCall(req, req.path)
+    ? res.status(403).json({ code: 'cross_site_request', error: 'DevRyan does not answer requests from another website' })
+    : next()));
+  server.prependListener('upgrade', (req, socket) => {
+    const [pathname] = String(req.url).split('?');
+    if (isCrossSiteCall(req, pathname)) rejectWebSocketUpgrade(socket, 403, 'Invalid origin');
+  });
+};
+
 export const createRequestSecurityRuntime = (deps) => {
   const { readSettingsFromDiskMigrated } = deps;
 
@@ -23,38 +87,6 @@ export const createRequestSecurityRuntime = (deps) => {
       }
     }
     return null;
-  };
-
-  const rejectWebSocketUpgrade = (socket, statusCode, reason) => {
-    if (!socket || socket.destroyed) {
-      return;
-    }
-
-    const message = typeof reason === 'string' && reason.trim().length > 0 ? reason.trim() : 'Bad Request';
-    const body = Buffer.from(message, 'utf8');
-    const statusText = {
-      400: 'Bad Request',
-      401: 'Unauthorized',
-      403: 'Forbidden',
-      404: 'Not Found',
-      500: 'Internal Server Error',
-    }[statusCode] || 'Bad Request';
-
-    try {
-      socket.write(
-        `HTTP/1.1 ${statusCode} ${statusText}\r\n` +
-        'Connection: close\r\n' +
-        'Content-Type: text/plain; charset=utf-8\r\n' +
-        `Content-Length: ${body.length}\r\n\r\n`
-      );
-      socket.write(body);
-    } catch {
-    }
-
-    try {
-      socket.destroy();
-    } catch {
-    }
   };
 
   const getRequestOriginCandidates = async (req) => {

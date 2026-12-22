@@ -10,6 +10,7 @@ All notable changes to this project will be documented in this file.
 - Security: attach a saved GitHub sign-in only to Git commands that talk to github.com, and withhold it when the repository itself changes how the certificate or address of that connection is checked.
 - Security: keep passwords, tokens and keys out of the process environment of a server started in the background with `devryan serve`, and of the programs that server starts for itself. This does not protect against someone who can run commands under the server's account. Secrets under ordinary names, `--foreground` and service managers are not covered.
 - Security: refuse Git option-like values from requests.
+- Security: refuse requests that another website, or another local web page, makes a browser send to DevRyan. Links that open DevRyan keep working.
 - Stop a pull by someone with limited access before it changes any file when a required Git filter, such as Git LFS, cannot read the incoming files.
 
 ## [2.0.15] - 2026-12-22

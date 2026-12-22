@@ -93,6 +93,11 @@ export const EDGE_PROBES = Object.freeze([
     if (plain.status !== 200) problems.push(`ui-auth: a plain loopback /api request was answered ${plain.status} by the edge`);
     return problems;
   } },
+  { id: 'cross-site-boundary', layer: 'cross-site-boundary', run: async (send) => {
+    // What a page of another site calls is refused before the group.
+    const answer = await send('GET', '/api/toy/whoami', { headers: { 'sec-fetch-site': 'cross-site' } });
+    return answer.status === 403 && json(answer)?.code === 'cross_site_request' ? [] : [`cross-site-boundary: a call from another site was answered ${answer.status}`];
+  } },
   { id: 'local-owner-bootstrap', layer: 'local-owner-bootstrap', run: async (send) => {
     // Its enrollment page is the layer's own answer.
     const answer = await send('GET', '/auth/local-owner-bootstrap');

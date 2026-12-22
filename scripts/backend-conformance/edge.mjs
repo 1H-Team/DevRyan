@@ -151,6 +151,10 @@ export const EDGE_STEPS = Object.freeze([
   { id: 'tunnel-auth-initialize', compose: async ({ state, values }) => {
     await state.tunnelAuthController.initialize({ connection: state.multiUserRuntime.connection, passwordProtected: values.uiPassword !== null });
   } },
+  { id: 'cross-site-boundary', layers: ['lib/security/request-security.js'], compose: async ({ app, state }) => {
+    const { registerCrossSiteBoundary } = await serverModule('lib/security/request-security.js');
+    registerCrossSiteBoundary(app, state.server);
+  } },
   { id: 'local-owner-bootstrap', layers: ['lib/multi-user/local-owner-bootstrap.js'], compose: async ({ app, state, dataRoot }) => {
     const { registerLocalOwnerBootstrap } = await serverModule('lib/multi-user/local-owner-bootstrap.js');
     registerLocalOwnerBootstrap(app, { dataDirectory: dataRoot, connection: state.multiUserRuntime.connection });

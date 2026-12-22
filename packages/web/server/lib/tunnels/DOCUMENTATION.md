@@ -88,6 +88,17 @@ On an active managed hostname, stale tunnel cookies are cleared before normal
 account authentication. Clearing a stale cookie never authenticates a visitor. WebSocket upgrades follow
 the same distinction and still require downstream account authentication.
 
+Before all of this, `../security/request-security.js` (`registerCrossSiteBoundary`,
+the first layer that can answer) refuses with 403 `cross_site_request` what a page
+of another website, or of another port of this machine, makes the browser send, by
+the browser's `Sec-Fetch-Site` (`cross-site`, `same-site`):
+every method but GET and HEAD, and GET and HEAD of `/api` and `/auth`, upgrades
+included. Opening a page of the app stays possible (tunnel links, invitations, an
+MCP server's sign-in coming back), and so does what a previewed app loads below
+`/api/preview/proxy/<id>`. A request without that header (the CLI, a server, an
+older browser) goes on to the checks here, which refuse a foreign `Origin` or
+`Host`. `../security/request-boundary.test.js` holds the table for every sign-in mode.
+
 `access-control.js` is the production authority, initialized before private native
 routes, the disconnected boundary, proxies, or WebSocket handlers. Direct-local
 classification uses the socket, raw Host and matching Origin, rejecting all

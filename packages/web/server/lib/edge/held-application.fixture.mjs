@@ -19,7 +19,12 @@ const server = new URL('../../', import.meta.url);
 const state = { failing: true, scheduled: 0, edge: null, dir: null, closes: 0 };
 globalThis.__heldApplication = state;
 // Nothing here may leave this machine (application.js checks its Zen model in the background).
-globalThis.fetch = async () => { throw new Error('offline'); };
+// With `serve` a made-up Supabase (DEVRYAN_SUPABASE_URL) answers every query with no rows.
+globalThis.fetch = async (url) => {
+  const supabase = failure === 'serve' && process.env.DEVRYAN_SUPABASE_URL;
+  if (supabase && String(url).startsWith(`${supabase}/`)) return Response.json([]);
+  throw new Error('offline');
+};
 
 const hash = (bytes) => createHash('sha256').update(bytes).digest('hex');
 const write = (file, bytes) => { fs.mkdirSync(path.dirname(file), { recursive: true, mode: 0o700 }); fs.writeFileSync(file, bytes, { mode: 0o600 }); };
@@ -192,6 +197,14 @@ if (failure === 'environments') {
   await keeper.close();
   await handle.stop();
   process.stdout.write(`RESULT ${JSON.stringify(shown)}\n`);
+  process.exit(0);
+}
+// With `serve` nothing fails either: it starts once, says where, and serves until its input ends.
+if (failure === 'serve') {
+  const handle = await startBehindEdge(startWebUiServer, { host: '127.0.0.1', port: 0, deferOpenCodeStartup: true, attachSignals: false, uiPassword: process.env.DEVRYAN_UI_PASSWORD });
+  process.stdout.write(`SERVING ${handle.getPort()}\n`);
+  for await (const _ of process.stdin);
+  await handle.stop();
   process.exit(0);
 }
 const spawnEdge = (options) => spawnHeldEdge({ ...options, ...(failure === 'edge_open_timeout' ? { openTimeoutMs: 100 } : {}), spawnProcess: (...args) => {

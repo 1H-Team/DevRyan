@@ -34,7 +34,7 @@ import { createManagedTunnelConfigRuntime } from './lib/tunnels/managed-config.j
 import { normalizeManagedRemoteTunnelToken } from './lib/tunnels/managed-token.js';
 import { createTunnelProviderRegistry } from './lib/tunnels/registry.js';
 import { createCloudflareTunnelProvider } from './lib/tunnels/providers/cloudflare.js';
-import { createRequestSecurityRuntime } from './lib/security/request-security.js';
+import { createRequestSecurityRuntime, registerCrossSiteBoundary } from './lib/security/request-security.js';
 import {
   getUnauthenticatedLanErrorMessage,
   isNetworkExposedBindHost,
@@ -2176,6 +2176,7 @@ async function constructWebHost(options = {}) {
           mode: TUNNEL_MODE_MANAGED_REMOTE, hostname: saved.hostname, token: saved.token, originPort: saved.originPort });
       }
     }
+    registerCrossSiteBoundary(app, server);
     registerLocalOwnerBootstrap(app, { dataDirectory: DEVRYAN_DATA_DIR, connection: multiUserRuntime.connection });
     registerTunnelAccessBoundary(app, server, { controller: tunnelAuthController, connection: multiUserRuntime.connection, runtimeInstanceId,
       getRuntimeReady: () => isOpenCodeReady,
