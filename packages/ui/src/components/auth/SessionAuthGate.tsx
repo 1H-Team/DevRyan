@@ -550,6 +550,9 @@ export const SessionAuthGate: React.FC<SessionAuthGateProps> = ({ children }) =>
           // hydration itself is mistaken for user edits and written back.
           startAppearanceAutoSave();
           startModelPrefsAutoSave();
+          if (isDesktopShell()) {
+            void import('@/sync/page-state-copy').then(({ startPageStateCopy }) => startPageStateCopy()).catch(() => {});
+          }
         }
       })();
     }

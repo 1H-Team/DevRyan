@@ -152,7 +152,15 @@ const createSafeStorage = (): Storage => {
     } as Storage;
 };
 
-const createNamespacedStorage = (baseStorage: Storage): Storage => {
+const changeListeners = new Set<(key: string) => void>();
+
+/** Called after each write or removal by this page in the current principal's local storage. */
+export const subscribeSafeStorageChanges = (listener: (key: string) => void): (() => void) => {
+    changeListeners.add(listener);
+    return () => { changeListeners.delete(listener); };
+};
+
+const createNamespacedStorage = (baseStorage: Storage, changed: (key: string) => void = () => {}): Storage => {
     const physicalKey = (key: string): string => `${principalPrefix()}${key}`;
     const listKeys = (): string[] => {
         const prefix = principalPrefix();
@@ -166,10 +174,19 @@ const createNamespacedStorage = (baseStorage: Storage): Storage => {
 
     return {
         getItem: (key: string) => baseStorage.getItem(physicalKey(key)),
-        setItem: (key: string, value: string) => baseStorage.setItem(physicalKey(key), value),
-        removeItem: (key: string) => baseStorage.removeItem(physicalKey(key)),
+        setItem: (key: string, value: string) => {
+            baseStorage.setItem(physicalKey(key), value);
+            changed(key);
+        },
+        removeItem: (key: string) => {
+            baseStorage.removeItem(physicalKey(key));
+            changed(key);
+        },
         clear: () => {
-            for (const key of listKeys()) baseStorage.removeItem(physicalKey(key));
+            for (const key of listKeys()) {
+                baseStorage.removeItem(physicalKey(key));
+                changed(key);
+            }
         },
         key: (index: number) => listKeys()[index] ?? null,
         get length() {
@@ -197,7 +214,9 @@ export const setStoragePrincipal = (principalId: string): boolean => {
 
 export const getSafeStorage = (): Storage => {
     if (!safeStorageInstance) {
-        safeStorageInstance = createNamespacedStorage(createSafeStorage());
+        safeStorageInstance = createNamespacedStorage(createSafeStorage(), (key) => {
+            for (const listener of changeListeners) listener(key);
+        });
     }
     return safeStorageInstance;
 };

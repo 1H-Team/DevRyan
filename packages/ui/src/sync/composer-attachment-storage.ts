@@ -23,6 +23,7 @@ export type ComposerAttachmentPersistence = {
   read(key: string): Promise<unknown>
   write(key: string, records: PersistedComposerAttachment[]): Promise<void>
   remove(key: string): Promise<void>
+  keys?(): Promise<string[]>
 }
 
 const isBrowser = (): boolean => typeof window !== "undefined" && typeof indexedDB !== "undefined"
@@ -89,6 +90,11 @@ const indexedDbPersistence: ComposerAttachmentPersistence = {
     store.delete(key)
     transaction.oncomplete = () => resolve()
     transaction.onerror = () => reject(transaction.error ?? new Error("Composer attachment removal failed"))
+  }),
+  keys: () => runTransaction<string[]>("readonly", (store, resolve, reject) => {
+    const request = store.getAllKeys()
+    request.onsuccess = () => resolve(request.result.filter((key): key is string => typeof key === "string"))
+    request.onerror = () => reject(request.error ?? new Error("Composer attachment listing failed"))
   }),
 }
 
@@ -173,6 +179,25 @@ export const deserializeComposerAttachments = (value: unknown): AttachedFile[] =
   return attachments
 }
 
+const changeListeners = new Set<(storageKey: string) => void>()
+
+/** Called after each stored change to a composer's attachments. */
+export const subscribeComposerAttachmentChanges = (listener: (storageKey: string) => void): (() => void) => {
+  changeListeners.add(listener)
+  return () => { changeListeners.delete(listener) }
+}
+
+const changed = (storageKey: string): void => {
+  for (const listener of changeListeners) listener(storageKey)
+}
+
+/** The current principal's storage keys that hold attachments. */
+export const listComposerAttachmentKeys = async (): Promise<string[]> =>
+  (await persistence().keys?.() ?? []).filter((key) => key.startsWith(getPersistedComposerAttachmentKey("")))
+
+/** The stored records as they are, or undefined. */
+export const readStoredComposerAttachments = (storageKey: string): Promise<unknown> => persistence().read(storageKey)
+
 export const readComposerAttachmentsAtKey = async (storageKey: string): Promise<AttachedFile[]> =>
   deserializeComposerAttachments(await persistence().read(storageKey))
 
@@ -182,10 +207,13 @@ export const writeComposerAttachmentsAtKey = async (
 ): Promise<void> => {
   if (attachments.length === 0) {
     await persistence().remove(storageKey)
-    return
+  } else {
+    await persistence().write(storageKey, serializeComposerAttachments(attachments))
   }
-  await persistence().write(storageKey, serializeComposerAttachments(attachments))
+  changed(storageKey)
 }
 
-export const removeComposerAttachmentsAtKey = async (storageKey: string): Promise<void> =>
-  persistence().remove(storageKey)
+export const removeComposerAttachmentsAtKey = async (storageKey: string): Promise<void> => {
+  await persistence().remove(storageKey)
+  changed(storageKey)
+}
