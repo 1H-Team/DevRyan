@@ -1264,7 +1264,8 @@ const TerminalViewport = React.forwardRef<TerminalController, TerminalViewportPr
       }
 
       lastProcessedChunkIdRef.current = chunks[chunks.length - 1].id;
-    }, [chunks, terminalReadyVersion, enqueueWrite, fitTerminal, resetWriteState]);
+      // `sessionKey`: a new one has just emptied the terminal, also when the output is the same.
+    }, [sessionKey, chunks, terminalReadyVersion, enqueueWrite, fitTerminal, resetWriteState]);
 
     React.useEffect(() => { terminalRef.current?.setVisible(isVisible); }, [isVisible, terminalReadyVersion]);
 
