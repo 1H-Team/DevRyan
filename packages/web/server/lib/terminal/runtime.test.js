@@ -339,6 +339,62 @@ describe('terminal runtime', () => {
     });
   });
 
+  it('keeps the last output and the exit code of a program for its owner, for a while', async () => {
+    const closed = vi.fn();
+    await withTerminal(async ({ connect, output, exit, sessionId, runtime }) => {
+      output('last words');
+      exit({ exitCode: 3, signal: 0 });
+      expect(closed).toHaveBeenCalledTimes(1);
+      expect(runtime.getSessionDescriptor(sessionId)).toBeNull();
+      const late = await connect();
+      late.send({ t: 'b', s: sessionId, v: 2, r: 0, replay: true });
+      expect(await late.control('x')).toMatchObject({ s: sessionId, exitCode: 3, signal: 0 });
+      expect(late.frames.map((frame) => frame.t ?? frame)).toEqual(['ok', 'bok', 'replay-start', 'last words', 'replay-end', 'x']);
+      late.socket.send('typed');
+      expect(await late.control('e')).toMatchObject({ c: 'NOT_BOUND' });
+
+      const now = Date.now();
+      const clock = vi.spyOn(Date, 'now').mockReturnValue(now + 31 * 60 * 1000);
+      const tooLate = await connect();
+      tooLate.send({ t: 'b', s: sessionId, v: 2, r: 0, replay: true });
+      expect(await tooLate.control('e')).toMatchObject({ c: 'SESSION_NOT_FOUND' });
+      clock.mockRestore();
+    }, { onTerminalSessionClosed: closed });
+  });
+
+  it('keeps nothing of a terminal of another owner, one that was closed, or of too many', async () => {
+    await withTerminal(async ({ connect, create, sessionId, exit, runtime, routes }) => {
+      const ask = async (id) => {
+        const client = await connect();
+        client.send({ t: 'b', s: id, v: 2, r: 0 });
+        await vi.waitFor(() => expect(client.frames.some((frame) => frame.t === 'x' || frame.t === 'e')).toBe(true));
+        return client.frames.at(-1).c ?? 'exit';
+      };
+      const other = await create({ id: 'someone-else', scope: 'managed' });
+      mockPtyProcess.onExit.mock.calls.at(-1)[0]({ exitCode: 0 });
+      expect(await ask(other)).toBe('SESSION_NOT_FOUND');
+
+      const deleted = await create();
+      const exitDeleted = mockPtyProcess.onExit.mock.calls.at(-1)[0];
+      await callRoute(routes, 'delete', '/api/terminal/:sessionId', { params: { sessionId: deleted } });
+      exitDeleted({ exitCode: 0 });
+      expect(await ask(deleted)).toBe('SESSION_NOT_FOUND');
+
+      exit({ exitCode: 0 });
+      expect(await ask(sessionId)).toBe('exit');
+      for (let count = 0; count < 20; count += 1) {
+        await create();
+        mockPtyProcess.onExit.mock.calls.at(-1)[0]({ exitCode: 0 });
+      }
+      expect(await ask(sessionId)).toBe('SESSION_NOT_FOUND');
+
+      const mine = await create();
+      mockPtyProcess.onExit.mock.calls.at(-1)[0]({ exitCode: 0 });
+      await runtime.terminateOwnerSessions('local-admin');
+      expect(await ask(mine)).toBe('SESSION_NOT_FOUND');
+    });
+  });
+
   it('tells a page that creates no session how to connect', async () => {
     const app = express();
     const { runtime } = createRuntime(new EventEmitter(), { app });

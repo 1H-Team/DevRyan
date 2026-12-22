@@ -41,6 +41,11 @@ Use a single persistent WebSocket for terminal input and output, while keeping t
 - Older servers send no `from`: the client then sends no `r` and gets the whole buffer. Older clients ignore the new
   fields and send no `r`; they also get the modes and the redraw.
 
+## A program that has ended
+- After a program ended by itself its last 64 KB of output and its exit code stay for 30 minutes, for at most 20
+  terminals. A bind by its owner is answered as for a live one, followed by `x`; the socket is then not bound. A terminal
+  that was closed, restarted, killed or timed out leaves nothing, and the HTTP routes answer 404 as before.
+
 ## A client that stops reading
 - Output is never held back for a client. One with more than 8 MB unread is closed with code `4008`
   (`too much unread output`), its connection ended 5 seconds later if it does not answer; an SSE client's response is

@@ -85,6 +85,7 @@ The loader resolves the registered root and every dotenv source through real pat
 - Never pause a PTY for a client. `TERMINAL_CLIENT_MAX_UNREAD_BYTES` (8 MB) bounds what one client can cost.
 - Add tests for new control frame types, websocket path changes, malformed payload handling, and replay trimming semantics.
 - Keep HTTP input and SSE output fallbacks functional unless the rollout explicitly removes them.
+- A program that ended by itself is kept apart from the live sessions (`exitedSessions`): its owner can read its end on the socket, and nothing else sees it. The lifecycle callback has already run.
 - Keep terminal descriptors narrow and live-only; do not expose PTY handles or infer ownership from historical terminal output.
 - Route every session removal through the lifecycle callback so dependent in-memory grants cannot survive terminal closure or revocation.
 - Keep managed dotenv filenames fixed, preserve assignment checks, and never widen the public-key policy to admit server credentials.

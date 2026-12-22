@@ -279,11 +279,15 @@ export function createTerminalRuntime({
   };
 
   const terminalSessions = new Map();
+  // Programs that ended by themselves: only for their owner to read the end of, on the socket. Not live sessions.
+  const exitedSessions = new Map();
   const pendingProcessCleanup = new Set();
   let shuttingDown = false;
   const terminalWsConnections = new Set();
   const MAX_TERMINAL_SESSIONS = 20;
   const TERMINAL_IDLE_TIMEOUT = 30 * 60 * 1000;
+  const EXITED_SESSION_KEPT_MS = 30 * 60 * 1000;
+  const MAX_EXITED_SESSIONS = 20;
   const terminalRuntimeName = typeof globalThis.Bun === 'undefined' ? 'node' : 'bun';
   const touchSession = (sessionId, ownerUserId) => {
     const normalizedSessionId = String(sessionId || '');
@@ -349,6 +353,16 @@ export function createTerminalRuntime({
       },
     },
   };
+
+  const keepExitedSession = (sessionId, session, exit) => {
+    const { ownerUserId, ptyBackend, outputReplayBuffer, cols, rows } = session;
+    exitedSessions.set(sessionId, { ownerUserId, ptyBackend, outputReplayBuffer, cols, rows, exit, exitedAt: Date.now() });
+    if (exitedSessions.size > MAX_EXITED_SESSIONS) exitedSessions.delete(exitedSessions.keys().next().value);
+  };
+  const forgetExitedSessions = (forget) => {
+    for (const [sessionId, session] of exitedSessions) if (forget(session)) exitedSessions.delete(sessionId);
+  };
+  const isExitedTooLongAgo = (session) => Date.now() - session.exitedAt > EXITED_SESSION_KEPT_MS;
 
   const removeTerminalSession = (sessionId, reason) => {
     const session = terminalSessions.get(sessionId);
@@ -513,7 +527,8 @@ export function createTerminalRuntime({
         }
 
         const nextSessionId = controlMessage.s.trim();
-        const targetSession = terminalSessions.get(nextSessionId);
+        forgetExitedSessions(isExitedTooLongAgo);
+        const targetSession = terminalSessions.get(nextSessionId) ?? exitedSessions.get(nextSessionId);
         if (!targetSession) {
           connectionState.boundSessionId = null;
           sendTerminalInputWsControl(socket, { t: 'e', c: 'SESSION_NOT_FOUND', f: false });
@@ -556,7 +571,10 @@ export function createTerminalRuntime({
           }
         }
         if (controlMessage.replay === true) sendTerminalInputWsControl(socket, { t: 'replay-end', s: nextSessionId });
-        if (cut) askForRedraw(targetSession);
+        if (targetSession.exit) {
+          connectionState.boundSessionId = null;
+          sendTerminalInputWsControl(socket, { t: 'x', v: 2, s: nextSessionId, ...targetSession.exit });
+        } else if (cut) askForRedraw(targetSession);
         return;
       }
 
@@ -691,12 +709,14 @@ export function createTerminalRuntime({
         });
       }
 
+      if (terminalSessions.get(sessionId) === session) keepExitedSession(sessionId, session, { exitCode, signal });
       removeTerminalSession(sessionId, 'exit');
     });
   };
 
   const idleSweepInterval = setInterval(() => {
     const now = Date.now();
+    forgetExitedSessions(isExitedTooLongAgo);
     for (const [sessionId, session] of terminalSessions.entries()) {
       if (now - session.lastActivity > TERMINAL_IDLE_TIMEOUT) {
         console.log(`Cleaning up idle terminal session: ${sessionId}`);
@@ -1024,6 +1044,7 @@ export function createTerminalRuntime({
     const ownerUserId = String(userId || '');
     if (!ownerUserId) return 0;
     let killedCount = 0;
+    forgetExitedSessions((session) => session.ownerUserId === ownerUserId);
     for (const [sessionId, session] of terminalSessions) {
       if (session.ownerUserId !== ownerUserId) continue;
       terminateTerminalSession(sessionId, 'owner-revoked', 'kill');
@@ -1050,6 +1071,7 @@ export function createTerminalRuntime({
       terminateTerminalSession(sessionId, 'shutdown', 'kill');
     }
 
+    exitedSessions.clear();
     await Promise.all([...pendingProcessCleanup]);
 
     if (!terminalInputWsServer) {
