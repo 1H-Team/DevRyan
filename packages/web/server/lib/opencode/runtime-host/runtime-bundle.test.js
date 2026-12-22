@@ -20,7 +20,7 @@ import { readRuntimeBundleBinding, getRuntimeHome } from './runtime-bundle-bindi
 import { git } from '../../../../../harness-runtime/lib/session-changes-git.js';
 import { openChangeStore, changeKey } from '../../../../../harness-runtime/lib/session-changes-store.js';
 import { createMigrationFixture, assertMigratedFixture } from '../../../../../../scripts/opencode-v2-native/migration-fixture.mjs';
-import { REVIEWED_NATIVE_CLONE_RELEASES } from './native-bundle-compatibility.js';
+import { inspectNativeCloneLayout, REVIEWED_NATIVE_CLONE_RELEASES, reviewedNativeCloneSourceLayout } from './native-bundle-compatibility.js';
 import { nativeUpgradeBundleID } from './runtime-bundle-lifecycle.js';
 import { readStartupBundleUpgradeFailure, recordStartupBundleUpgradeFailure } from './bundle-startup-upgrade-status.js';
 import { TARGET_OPENCODE_VERSION } from '../version-policy.js';
@@ -1149,22 +1149,32 @@ const launchPinned=async(f,home,artifactDirectory,credentialProcess)=>{
  return provisionDefaultNativeBundle({env:{PATH:process.env.PATH},home,cwd:f.seed.projectMap[0].targetDirectory,artifactDirectory,runMigration:f.runMigration,credentialProcess,
   verifyArtifacts:verifyPinned});
 };
-const startupUpgradeFixture=async(name,{launcher=false}={})=>{
- const f=await fixture(),home=path.join(f.root,name),older=await pinnedRelease(f,'2.0.20',{launcher}),pinned=await pinnedRelease(f,TARGET_OPENCODE_VERSION);
+const startupUpgradeFixture=async(name,{launcher=false,from='2.0.20'}={})=>{
+ const f=await fixture(),home=path.join(f.root,name),older=await pinnedRelease(f,from,{launcher}),pinned=await pinnedRelease(f,TARGET_OPENCODE_VERSION);
  const captures=[];
  const credentialProcess=async({descriptor,action,assertHeld})=>{await assertHeld();expect(action.action).toBe('capture');captures.push(descriptor.bundleID);return captureCredentials();};
  const controlRoot=await launchPinned(f,home,older);recordStartupBundleUpgradeFailure(null);
  // Dummy older executables use the current importer; restore their historical fixture schema.
  const baseline=readRuntimeBundleBinding({DEVRYAN_RUNTIME_BUNDLE_ROOT:controlRoot});
+ const result={f,home,older,pinned,controlRoot,captures,credentialProcess,launch:(release,process=credentialProcess)=>launchPinned(f,home,release,process),
+  binding:()=>readRuntimeBundleBinding({DEVRYAN_RUNTIME_BUNDLE_ROOT:controlRoot})};
  const database=resolveSqliteDriver().open(baseline.descriptor.launch.opencodeDatabasePath);
- try{database.exec("ALTER TABLE project DROP COLUMN time_archived; DELETE FROM migration WHERE id IN ('20261007190000_azure_cli_external_credential','20261010180456_project_time_archived')");
+ try{
   // Undo 2.6.6's session doorbell.
   database.exec("DROP INDEX session_v2_doorbell_idx; ALTER TABLE session_v2 DROP COLUMN doorbell; DELETE FROM migration WHERE id='20261218030000_session_doorbell'");
+  if(from==='2.6.1')return result;
   // Undo 2.6.1's 19 migrations (its new tables, the inbox wake column and the session parent index change; its schedule drop leaves nothing to undo below 2.2.1).
   database.exec(`DROP TABLE session_asset; DROP TABLE blob_ref_v2; DROP TABLE blob_v2; DROP TABLE codemode_repl_blob_ref; DROP TABLE codemode_repl_blob;
    DROP TABLE codemode_repl_session; DROP TABLE artifact; DROP TABLE automation; DROP TABLE env_secret; DROP TABLE machine; DROP TABLE space;
    ALTER TABLE session_inbox DROP COLUMN wake_on_restart; DROP INDEX session_v2_parent_time_updated_idx; CREATE INDEX \`session_v2_parent_idx\` ON \`session_v2\` (\`parent_id\`);
    DELETE FROM migration WHERE id IN ('20261116043204_automation','20261116181958_automation_event_position','20261116213417_automation_active_index','20261119211416_machine','20261120004954_machine-key','20261123115523_space','20261125001949_artifact','20261125002931_artifact-provider','20261130201611_blob_catalog','20261201211559_inbox_wake_on_restart','20261202041631_blob_hash','20261202051500_blob_hash_cleanup','20261203211648_session_parent_time_updated','20261206024613_codemode_repl','20261206082423_codemode_repl_metadata','20261209143635_add_env_secret','20261209191917_session_media_blobs','20261210063519_automation_timeout','20261211112203_session_asset');`);
+  if(from==='2.2.6'){
+   // 2.6.1 replaced the schedule table; the installed package still carries the statements that made it.
+   for(const id of ['20261026223005_schedule','20261029165540_schedule_checks'])
+    for(const statement of (await import(`@opencode/core/database/migration/${id}`)).default.statements)database.exec(statement);
+   return result;
+  }
+  database.exec("ALTER TABLE project DROP COLUMN time_archived; DELETE FROM migration WHERE id IN ('20261007190000_azure_cli_external_credential','20261010180456_project_time_archived')");
   // Undo 2.2.5's job table, 2.2.2's session_part table and time_busy column, 2.2.0's blob store and its session_pending drop (reviewed 2.0.32 DDL).
   database.exec(`DROP TABLE job; DROP TABLE session_part; ALTER TABLE session_v2 DROP COLUMN time_busy; DROP TABLE blob_ref; DROP TABLE blob;
    CREATE TABLE \`session_pending\` (\`id\` text PRIMARY KEY, \`session_id\` text NOT NULL, \`type\` text NOT NULL, \`data\` text NOT NULL, \`delivery\` text,
@@ -1175,8 +1185,7 @@ const startupUpgradeFixture=async(name,{launcher=false}={})=>{
    CREATE UNIQUE INDEX \`session_pending_session_admitted_seq_idx\` ON \`session_pending\` (\`session_id\`,\`admitted_seq\`);
    DELETE FROM migration WHERE id IN ('20261024002554_session_allowance','20261024175301_drop_session_allowance','20261025123711_blob','20261025154125_drop_session_pending','20261026223005_schedule','20261029002625_session_part','20261029073502_session_time_busy','20261029165540_schedule_checks','20261030054400_job');`);
  }finally{database.close();}
- return {f,home,older,pinned,controlRoot,captures,credentialProcess,launch:(release,process=credentialProcess)=>launchPinned(f,home,release,process),
-  binding:()=>readRuntimeBundleBinding({DEVRYAN_RUNTIME_BUNDLE_ROOT:controlRoot})};
+ return result;
 };
 // Source and rollback verification accept installed bundles built by the previous Bun
 // pin; a new target and the current selection accept only the current pin.
@@ -1293,6 +1302,38 @@ test('default startup upgrades a selected bundle below the version pin through t
  expect((await fs.readdir(path.join(u.controlRoot,'artifacts'))).filter(name=>/^[a-f0-9]{64}$/.test(name))).toHaveLength(2);
  expect(await u.launch(u.pinned,async()=>{throw Error('current selection never upgrades again');})).toBe(u.controlRoot);
  expect(u.binding().selection.revision).toBe(2);
+},60_000);
+test.each(['2.6.1','2.2.6'])('a %s profile keeps its conversations and settings through a refused, a failed and a finished upgrade',async from=>{
+ const u=await startupUpgradeFixture('upgrade-from-'+from,{from}),before=u.binding(),launch=before.descriptor.launch;
+ expect(inspectNativeCloneLayout(launch.opencodeDatabasePath)).toEqual({...reviewedNativeCloneSourceLayout(from,'fresh-install')});
+ const contents=file=>{const db=resolveSqliteDriver().open(file,{readonly:true});try{return {sessions:db.prepare('SELECT id,title,project_id FROM session_v2 ORDER BY id').all(),
+  messages:db.prepare('SELECT id,session_id,type,data FROM session_message ORDER BY id').all(),credentials:db.prepare('SELECT * FROM credential ORDER BY id').all()};}finally{db.close();}};
+ const settings=path.join(launch.webDataDirectory,'settings.json');await fs.writeFile(settings,'{"themeId":"kept"}');
+ const native=run=>{const db=resolveSqliteDriver().open(launch.opencodeDatabasePath);try{return run(db);}finally{db.close();}};
+ native(db=>{
+  db.prepare("INSERT INTO project(id,worktree,time_created,time_updated,sandboxes) VALUES('prj_kept',?,1,1,'[]')").run(u.home);
+  db.prepare("INSERT INTO session_v2(id,project_id,slug,directory,title,version,time_created,time_updated) VALUES('ses_kept','prj_kept','kept',?,'Kept conversation',?,1,1)").run(u.home,from);
+  db.prepare("INSERT INTO session_message(id,session_id,type,seq,time_created,time_updated,data) VALUES('msg_kept','ses_kept','user',1,1,1,?)").run(JSON.stringify({time:{created:1},text:'kept text'}));
+ });
+ const source=contents(launch.opencodeDatabasePath);expect(source.sessions).toHaveLength(1);expect(source.messages).toHaveLength(1);
+ // Work still queued on the old runtime refuses the upgrade; nothing is copied, lost or marked, and it stays selected.
+ native(db=>{db.prepare("INSERT INTO session_inbox(id,session_id,type,payload,delivery,enqueued_seq,time_created) VALUES('msg_waiting',?,'user','{\"text\":\"waiting\"}','queue',900,1)").run(source.sessions[0].id);
+  if(from==='2.6.1')db.exec('UPDATE session_inbox SET wake_on_restart=1');});
+ await expect(u.launch(u.pinned)).resolves.toBe(u.controlRoot);
+ expect(readStartupBundleUpgradeFailure()).toBe('migration_pending_input_unsupported');recordStartupBundleUpgradeFailure(null);
+ expect(u.binding().selection).toEqual(before.selection);
+ expect(native(db=>db.prepare('SELECT * FROM session_inbox').all())).toMatchObject([{id:'msg_waiting',...from==='2.6.1'?{wake_on_restart:1}:{}}]);
+ native(db=>db.exec('DELETE FROM session_inbox'));
+ // Killed or refused before the selector moves: the old runtime stays selected.
+ await u.launch(u.pinned,async()=>{throw Object.assign(Error('EIO injected'),{code:'EIO'});});
+ expect(readStartupBundleUpgradeFailure()).not.toBe(null);recordStartupBundleUpgradeFailure(null);
+ expect(u.binding().selection).toEqual(before.selection);expect(contents(launch.opencodeDatabasePath)).toEqual(source);
+ await u.launch(u.pinned);const after=u.binding();
+ expect(readStartupBundleUpgradeFailure()).toBe(null);
+ expect(after.selection).toMatchObject({previousBundleID:before.descriptor.bundleID,transition:'activate',reconciliationRequired:false});
+ expect(contents(after.descriptor.launch.opencodeDatabasePath)).toEqual(source);
+ expect(await fs.readFile(path.join(after.descriptor.launch.webDataDirectory,'settings.json'),'utf8')).toBe('{"themeId":"kept"}');
+ expect(contents(launch.opencodeDatabasePath)).toEqual(source);
 },60_000);
 const artifactFields=({controllerBinary,writerBinary,artifactManifestPath,artifactManifestSha256,...data})=>data;
 const repairPinnedController=async(release,text)=>{
