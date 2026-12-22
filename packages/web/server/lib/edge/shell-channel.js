@@ -17,7 +17,7 @@ import net from 'node:net';
 import path from 'node:path';
 
 export const SHELL_SOCKET = 's.sock';
-const MAX_LINE = 8 * 1024 * 1024;
+export const MAX_LINE = 8 * 1024 * 1024;
 const HANDSHAKE_LINE = 1024;
 export const SHELL_HANDSHAKE_TIMEOUT_MS = 5_000;
 
@@ -49,24 +49,25 @@ export const SHELL_ROWS = Object.freeze({
   'quitRisk.status': row('call', 'shell', 'handle.getQuitRiskStatus'),
   'openCode.restart': row('call', 'shell', 'handle.restartOpenCode'),
   'openCode.resumeDeferredStartup': row('call', 'shell', 'handle.resumeDeferredOpenCodeStartup'),
+  'openCode.isReady': row('call', 'shell', 'handle.isReady'),
   'server.stop': row('call', 'shell', 'handle.stop'),
   diagnostics: row('push', 'edge', 'handle.getSessionChangeReadDiagnostics, handle.getHostStallDiagnostics'),
 });
 
 const fail = (code, message = code) => Object.assign(new Error(message), { code });
-const isRow = (name, kind, from) => Object.hasOwn(SHELL_ROWS, name) && SHELL_ROWS[name].kind === kind && SHELL_ROWS[name].from === from;
+export const isRow = (name, kind, from) => Object.hasOwn(SHELL_ROWS, name) && SHELL_ROWS[name].kind === kind && SHELL_ROWS[name].from === from;
 
 /** The handshake proof `role` sends: base64url(HMAC-SHA256(key, "devryan-shell-<role>\n<theirs>\n<mine>")). */
 export const shellProof = (key, role, theirs, mine) => createHmac('sha256', key).update(`devryan-shell-${role}\n${theirs}\n${mine}`).digest('base64url');
 
-const sameText = (a, b) => {
+export const sameText = (a, b) => {
   const left = Buffer.from(String(a));
   const right = Buffer.from(String(b));
   return left.length === right.length && timingSafeEqual(left, right);
 };
 
 /** Splits a socket's bytes into JSON lines; `onLine(value)` or `onError(code)` once a line passes `limit`. */
-const lineReader = (socket, { onLine, onError }) => {
+export const lineReader = (socket, { onLine, onError }) => {
   let buffered = '';
   let limit = HANDSHAKE_LINE;
   socket.setEncoding('utf8');
@@ -87,7 +88,7 @@ const lineReader = (socket, { onLine, onError }) => {
   return { setLimit: (bytes) => { limit = bytes; } };
 };
 
-const writeLine = (socket, value) => {
+export const writeLine = (socket, value) => {
   if (socket.destroyed || !socket.writable) return false;
   socket.write(`${JSON.stringify(value)}\n`);
   return true;

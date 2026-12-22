@@ -197,6 +197,14 @@ impl Supervised {
         self.child.try_wait().ok().flatten()
     }
 
+    /// Waits for a child that is exiting by itself, at most `limit`.
+    pub fn wait_exit(&mut self, limit: Duration) {
+        let deadline = Instant::now() + limit;
+        while self.try_exit().is_none() && Instant::now() < deadline {
+            thread::sleep(Duration::from_millis(20));
+        }
+    }
+
     /// SIGTERM to the child's group, SIGKILL after `grace`, then releases the
     /// watchdog. Returns how the child ended.
     pub fn stop(&mut self, grace: Duration) -> String {

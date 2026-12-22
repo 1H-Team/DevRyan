@@ -1,5 +1,6 @@
 import { readEdgeChild } from '../edge/child.js';
 import { startBehindEdge } from '../edge/held.js';
+import { startUnderShell } from '../edge/shell-server.js';
 
 export const runCliEntryIfMain = (dependencies) => {
   const {
@@ -13,6 +14,7 @@ export const runCliEntryIfMain = (dependencies) => {
     startServer,
     readEdge = readEdgeChild,
     startHeld = startBehindEdge,
+    startShell = startUnderShell,
   } = dependencies;
 
   const isCliExecution = process.argv[1] === currentFilename;
@@ -58,7 +60,12 @@ export const runCliEntryIfMain = (dependencies) => {
     uiPassword: edgeChild ? (edgeChild.uiPassword ?? undefined) : cliOptions.uiPassword,
     ...(edgeChild ? { edge: edgeChild.edge } : {}),
   };
-  (edgeChild ? startServer(options) : startHeld(startServer, options)).catch((error) => {
+  // With an app behind the edge (`--spawn --shell`) the application's callbacks go to it over the shell channel.
+  const start = () => {
+    if (!edgeChild) return startHeld(startServer, options);
+    return edgeChild.shell ? startShell(startServer, options, edgeChild.shell) : startServer(options);
+  };
+  start().catch((error) => {
     console.error('Failed to start server:', error);
     process.exit(1);
   });

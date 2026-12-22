@@ -42,7 +42,10 @@
 //! the server's handle in-process. The edge calls Electron only for rows it
 //! owns, and answers a call from Electron only with a handler registered in
 //! `Owners`; any other row is answered `shell_owner_in_process`, so a call
-//! routed too early fails at once instead of hanging.
+//! routed too early fails at once instead of hanging. That is `--hold`. Under
+//! `--spawn --shell` the server is the edge's child and owns those rows from
+//! there: `Owners::relayed` passes them to it and its calls to the shell
+//! (relay.rs), and a handler in the edge still wins.
 
 use std::collections::{HashMap, HashSet};
 use std::io::{BufRead, BufReader, Read, Write};
@@ -56,6 +59,7 @@ use std::time::{Duration, Instant};
 
 use serde_json::{Map, Value, json};
 
+use crate::relay::Relay;
 use crate::{crypto, sys};
 
 /// The channel's socket in the private directory.
@@ -135,6 +139,7 @@ pub const ROWS: &[Row] = &[
         Origin::Shell,
         "handle.resumeDeferredOpenCodeStartup",
     ),
+    entry("openCode.isReady", Kind::Call, Origin::Shell, "handle.isReady"),
     entry("server.stop", Kind::Call, Origin::Shell, "handle.stop"),
     entry(
         "diagnostics",
@@ -163,7 +168,7 @@ impl ShellError {
             message: message.into(),
         }
     }
-    fn to_json(&self) -> Value {
+    pub(crate) fn to_json(&self) -> Value {
         json!({ "code": self.code, "message": self.message })
     }
     fn from_json(value: &Value) -> Self {
@@ -206,12 +211,19 @@ pub type NotifyHandler = Arc<dyn Fn(Value) + Send + Sync>;
 pub struct Owners {
     calls: HashMap<&'static str, CallHandler>,
     notifications: HashMap<&'static str, NotifyHandler>,
+    /// The supervised server, which owns every row without a handler here.
+    relay: Option<Arc<Relay>>,
 }
 
 impl Owners {
     /// Every row still owned in-process (the product today).
     pub fn in_process() -> Self {
         Self::default()
+    }
+    /// Every row without a handler in the edge is owned by the edge's own child, behind `relay`.
+    pub fn relayed(mut self, relay: Arc<Relay>) -> Self {
+        self.relay = Some(relay);
+        self
     }
     /// The edge answers the call row `name` from Electron with `handler`.
     pub fn call(mut self, name: &str, handler: impl Fn(Value, Cancel) -> Result<Value, ShellError> + Send + Sync + 'static) -> Self {
@@ -272,7 +284,7 @@ pub fn proof(key: &[u8], role: &str, theirs: &str, mine: &str) -> String {
     crypto::base64url(&crypto::hmac_sha256(key, format!("devryan-shell-{role}\n{theirs}\n{mine}").as_bytes()))
 }
 
-fn read_line(reader: &mut impl BufRead, limit: usize) -> Result<Option<Value>, ShellError> {
+pub(crate) fn read_line(reader: &mut impl BufRead, limit: usize) -> Result<Option<Value>, ShellError> {
     let mut line = Vec::new();
     let read = reader
         .by_ref()
@@ -295,13 +307,13 @@ fn read_line(reader: &mut impl BufRead, limit: usize) -> Result<Option<Value>, S
     }
 }
 
-fn nonce() -> Result<String, ShellError> {
+pub(crate) fn nonce() -> Result<String, ShellError> {
     sys::random_bytes(32)
         .map(|bytes| crypto::base64url(&bytes))
         .map_err(|error| ShellError::new("shell_handshake", format!("no random nonce: {error}")))
 }
 
-fn write_value(stream: &mut UnixStream, value: &Value) -> std::io::Result<()> {
+pub(crate) fn write_value(stream: &mut UnixStream, value: &Value) -> std::io::Result<()> {
     let mut line = value.to_string().into_bytes();
     line.push(b'\n');
     stream.write_all(&line)
@@ -388,6 +400,24 @@ impl Channel {
         self.pushed.lock().unwrap_or_else(std::sync::PoisonError::into_inner).get(name).cloned()
     }
 
+    /// Runs `with` on the shell's last pushed values; none is stored or passed on meanwhile.
+    pub(crate) fn with_pushed(&self, with: impl FnOnce(&HashMap<String, Value>)) {
+        with(&self.pushed.lock().unwrap_or_else(std::sync::PoisonError::into_inner));
+    }
+
+    /// An id for a call on this channel.
+    pub(crate) fn take_id(&self) -> u64 {
+        self.next_id.fetch_add(1, Ordering::SeqCst)
+    }
+
+    /// `send`, refused with the channel's reason once it has ended.
+    pub(crate) fn send_open(&self, value: &Value) -> Result<(), ShellError> {
+        match self.ended() {
+            Some(reason) => Err(reason),
+            None => self.send(value),
+        }
+    }
+
     /// Ends the channel: every pending call and stream ends with `shell_closed`.
     pub fn close(&self) {
         self.end(ShellError::new("shell_closed", "the shell channel was closed"));
@@ -412,6 +442,9 @@ impl Channel {
         }
         let _ = self.shutdown.shutdown(std::net::Shutdown::Both);
         self.ended.notify_all();
+        if let Some(relay) = &self.owners.relay {
+            relay.shell_ended(&reason);
+        }
     }
 
     /// Writes one message. A failed write refuses every later one but does
@@ -424,7 +457,7 @@ impl Channel {
     /// can append to a half-written line): every writer that takes the lock
     /// afterwards, including one already waiting on it, is refused with the
     /// first failure's reason without touching the socket.
-    fn send(&self, value: &Value) -> Result<(), ShellError> {
+    pub(crate) fn send(&self, value: &Value) -> Result<(), ShellError> {
         let mut writer = self.writer.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
         // Lock order: the writer's, then the state's (nothing takes them the other way round).
         let failed = self.state.lock().unwrap_or_else(std::sync::PoisonError::into_inner).write_failed.clone();
@@ -459,7 +492,7 @@ impl Channel {
     }
 
     fn register(&self) -> Result<(u64, Receiver<Delivery>), ShellError> {
-        let id = self.next_id.fetch_add(1, Ordering::SeqCst);
+        let id = self.take_id();
         let (sender, receiver) = mpsc::channel();
         let mut state = self.state.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
         if !state.open {
@@ -612,27 +645,29 @@ impl Channel {
             .transpose()?;
         match (id, method) {
             (Some(id), Some(method)) => {
-                self.answer_call(
-                    id,
-                    method,
-                    message.get("params").cloned().unwrap_or(Value::Null),
-                    message.get("stream") == Some(&Value::Bool(true)),
-                );
+                self.answer_call(id, method, &message);
                 Ok(())
             }
             (None, Some(method)) => {
-                if let Some(handler) = row(method)
-                    .filter(|row| row.from == Origin::Shell && row.kind == Kind::Notify)
-                    .and_then(|row| self.owners.notifications.get(row.name))
-                {
-                    let handler = Arc::clone(handler);
-                    let params = message.get("params").cloned().unwrap_or(Value::Null);
-                    thread::spawn(move || handler(params));
+                if let Some(row) = row(method).filter(|row| row.from == Origin::Shell && row.kind == Kind::Notify) {
+                    if let Some(handler) = self.owners.notifications.get(row.name) {
+                        let handler = Arc::clone(handler);
+                        let params = message.get("params").cloned().unwrap_or(Value::Null);
+                        thread::spawn(move || handler(params));
+                    } else if let Some(relay) = &self.owners.relay {
+                        relay.pass_to_server(&message);
+                    }
                 }
                 // A notification whose owner is still in-process has no reader in the edge.
                 Ok(())
             }
             (Some(id), None) => {
+                if let Some(relay) = &self.owners.relay
+                    && ["result", "error", "item", "end"].iter().any(|kind| message.get(kind).is_some())
+                    && relay.answer_to_server(id, &message)
+                {
+                    return Ok(());
+                }
                 if let Some(result) = message.get("result") {
                     self.deliver(id, Delivery::Result(result.clone()), false);
                 } else if let Some(error) = message.get("error") {
@@ -644,6 +679,8 @@ impl Channel {
                 } else if message.get("cancel") == Some(&Value::Bool(true)) {
                     if let Some(incoming) = self.state.lock().unwrap_or_else(std::sync::PoisonError::into_inner).incoming.remove(&id) {
                         incoming.cancel.set();
+                    } else if let Some(relay) = &self.owners.relay {
+                        relay.cancel_from_shell(id, &message);
                     }
                 } else if message.get("credit").is_some() {
                     // The edge serves no stream to the shell: a credit has nothing to open.
@@ -656,17 +693,20 @@ impl Channel {
                 let name = message.get("push").and_then(Value::as_str).ok_or_else(|| invalid("kind"))?;
                 if row(name).is_some_and(|row| row.from == Origin::Shell && row.kind == Kind::Push) {
                     let value = message.get("value").cloned().unwrap_or(Value::Null);
-                    self.pushed
-                        .lock()
-                        .unwrap_or_else(std::sync::PoisonError::into_inner)
-                        .insert(name.to_owned(), value);
+                    let mut pushed = self.pushed.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+                    pushed.insert(name.to_owned(), value);
+                    if let Some(relay) = &self.owners.relay {
+                        relay.pass_to_server(&message);
+                    }
                 }
                 Ok(())
             }
         }
     }
 
-    fn answer_call(self: &Arc<Self>, id: u64, method: &str, params: Value, stream: bool) {
+    fn answer_call(self: &Arc<Self>, id: u64, method: &str, message: &Value) {
+        let params = message.get("params").cloned().unwrap_or(Value::Null);
+        let stream = message.get("stream") == Some(&Value::Bool(true));
         let refusal = match row(method) {
             Some(row) if row.from == Origin::Shell && row.kind == Kind::Call && !stream => None,
             Some(row) if row.from == Origin::Shell && row.kind == Kind::Call => {
@@ -680,6 +720,13 @@ impl Channel {
         let handler = self.owners.calls.get(method).cloned();
         let (refusal, handler) = match (refusal, handler) {
             (Some(refusal), _) => (Some(refusal), None),
+            (None, None) if self.owners.relay.is_some() => {
+                let passed = match (&self.owners.relay, row(method)) {
+                    (Some(relay), Some(row)) => relay.call_from_shell(id, row.name, message),
+                    _ => return,
+                };
+                (passed.err(), None)
+            }
             (None, None) => (
                 Some(ShellError::new(
                     "shell_owner_in_process",
@@ -833,7 +880,7 @@ mod tests {
     #[test]
     fn the_table_has_every_row_once() {
         assert_eq!(row_names().len(), ROWS.len());
-        assert_eq!(ROWS.len(), 22);
+        assert_eq!(ROWS.len(), 23);
     }
 
     const KEY: [u8; 32] = [0x42; 32];

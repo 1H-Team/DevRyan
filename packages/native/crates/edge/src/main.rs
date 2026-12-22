@@ -18,6 +18,9 @@
 //! as under `--hold`. The edge proves the key to the app before it starts the
 //! server, hands the server the same three on its descriptor 3 (and the plain
 //! fact `DEVRYAN_EDGE_SHELL=1`), and removes only its own sockets from DIR.
+//! The channel's rows pass between the app and the server (relay.rs, on
+//! `DIR/k.sock`); a granted `server.stop` ends the edge with code 0 once the
+//! server has exited.
 //!
 //! `--hold` (Electron): the secrets descriptor carries `{"key":"<base64>"}`;
 //! the server runs in the parent's process. The edge binds, prints its ready
@@ -58,6 +61,7 @@ use serde_json::{Value, json};
 
 use devryan_edge::front::Front;
 use devryan_edge::proxy::Proxy;
+use devryan_edge::relay::{self, Relay};
 use devryan_edge::request::Limits;
 use devryan_edge::shell::{self, Owners};
 use devryan_edge::supervise::{self, ChildSpec, Supervised};
@@ -312,19 +316,34 @@ fn serve(args: &Args) -> Result<u8, String> {
     let own_sockets = (spawn && shell).then(|| ShellDirSockets(dir.clone()));
     let serving = Arc::clone(&proxy);
     let accept = thread::spawn(move || serving.serve(listener));
-    // The shell's channel: every row's owner is still in-process (design 35 §1.5), so the edge
-    // answers the shell's calls with `shell_owner_in_process` and calls nothing itself.
-    let channel = if shell {
-        match shell::Channel::connect(&dir.join(shell::SOCKET_NAME), &key, Owners::in_process(), shell::HANDSHAKE_TIMEOUT) {
-            Ok(channel) => Some(channel),
+    // The shell's channel. Under --hold every row's owner is in the parent's process (design 35 §1.5), so the
+    // edge answers the shell's calls with `shell_owner_in_process` and calls nothing itself; under --spawn the
+    // owner is the edge's child, and the relay passes the rows between the two.
+    let relay = (spawn && shell).then(Relay::new);
+    let (channel, relay_listener) = if shell {
+        let owners = match &relay {
+            Some(relay) => Owners::default().relayed(Arc::clone(relay)),
+            None => Owners::in_process(),
+        };
+        let connected = shell::Channel::connect(&dir.join(shell::SOCKET_NAME), &key, owners, shell::HANDSHAKE_TIMEOUT)
+            .map_err(|error| format!("the shell channel: {error}"))
+            .and_then(|channel| {
+                let listener = relay
+                    .as_ref()
+                    .map(|relay| relay::listen(&dir, key.clone(), Arc::clone(relay), Arc::clone(&channel)))
+                    .transpose()?;
+                Ok((Some(channel), listener))
+            });
+        match connected {
+            Ok(connected) => connected,
             Err(error) => {
                 proxy.stop();
                 let _ = accept.join();
-                return Err(format!("the shell channel: {error}"));
+                return Err(error);
             }
         }
     } else {
-        None
+        (None, None)
     };
     let mut child = None;
     if let Some(program) = program {
@@ -408,6 +427,7 @@ fn serve(args: &Args) -> Result<u8, String> {
     }
     let mut code = 0u8;
     let mut shell_reported = false;
+    let granted_stop = || relay.as_ref().is_some_and(|relay| relay.stopped());
     loop {
         if sys::stop_requested() || control_ended.load(Ordering::SeqCst) {
             break;
@@ -420,9 +440,20 @@ fn serve(args: &Args) -> Result<u8, String> {
             emit(json!({ "event": "shell-closed", "code": reason.code }));
             shell_reported = true;
         }
+        if granted_stop() {
+            // The server answered the shell's `server.stop` and is exiting by itself.
+            break;
+        }
         if let Some(supervised) = child.as_mut()
             && let Some(status) = supervised.try_exit()
         {
+            if let Some(relay) = &relay {
+                // What it wrote last may still be on its way: a granted stop among it is no crash.
+                relay.wait_ended(Duration::from_secs(2));
+            }
+            if granted_stop() {
+                break;
+            }
             emit(json!({ "event": "child-exited", "pid": supervised.pid, "status": supervise::describe(status) }));
             code = CHILD_EXITED;
             break;
@@ -439,15 +470,27 @@ fn serve(args: &Args) -> Result<u8, String> {
     }
     proxy.stop();
     let _ = accept.join();
-    if let Some(channel) = channel.as_ref() {
+    // A server that is the edge's child still calls the shell while it stops (it releases its browser leases).
+    if let Some(channel) = channel.as_ref().filter(|_| hold) {
         channel.close();
     }
     // Connections end once their sockets are shut.
     if !proxy.wait_idle(Duration::from_secs(10)) {
         emit(json!({ "event": "connections-still-open" }));
     }
+    if granted_stop() {
+        if let Some(supervised) = child.as_mut() {
+            supervised.wait_exit(grace);
+        }
+    } else if let Some(relay) = &relay {
+        relay.refuse_stop();
+    }
     let outcome = child.as_mut().map(|c| c.stop(grace));
+    if let Some(channel) = channel.as_ref() {
+        channel.close();
+    }
     drop(gate_listener);
+    drop(relay_listener);
     drop(own_sockets);
     drop(owned_dir);
     emit(json!({ "event": "stopped", "child": outcome, "connections": proxy.accepted.load(Ordering::SeqCst) }));
