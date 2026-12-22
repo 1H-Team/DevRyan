@@ -73,7 +73,7 @@ const createRuntime = (initialSettings, { projectIconStore } = {}) => {
     projectIconStore,
   });
 
-  return { runtime, fsPromises };
+  return { runtime, fsPromises, getSettings: () => settings };
 };
 
 describe('settings runtime', () => {
@@ -113,6 +113,23 @@ describe('settings runtime', () => {
     release.resolve(); await Promise.all(checks);
     await expect(runtime.persistSettings({ chatWidth: 700 })).rejects.toMatchObject({ code: 'settings_checkpoint_held' });
     expect(runtime.holdForCheckpoint()).toBe(draining);
+  });
+
+  it('updateSettings changes the file under the same lock as persistSettings, and only a file it could read', async () => {
+    const { runtime, fsPromises, getSettings } = createRuntime({ chatWidth: 1, desktopHosts: [] });
+    const [result] = await Promise.all([
+      runtime.updateSettings(async (settings) => { await Promise.resolve(); settings.desktopHosts = ['a']; return 'done'; }),
+      runtime.persistSettings({ chatWidth: 2 }),
+    ]);
+    expect(result).toBe('done');
+    expect(getSettings()).toMatchObject({ chatWidth: 2, desktopHosts: ['a'] });
+    await expect(runtime.updateSettings(() => { throw new Error('no'); })).rejects.toThrow('no');
+    fsPromises.readFile.mockResolvedValueOnce('{ half');
+    await expect(runtime.updateSettings((settings) => { settings.chatWidth = 3; })).rejects.toMatchObject({ code: 'settings_unreadable' });
+    expect(getSettings()).toMatchObject({ chatWidth: 2, desktopHosts: ['a'] });
+    fsPromises.readFile.mockRejectedValueOnce(Object.assign(new Error('missing'), { code: 'ENOENT' }));
+    await runtime.updateSettings((settings) => { settings.chatWidth = 4; });
+    expect(getSettings()).toEqual({ chatWidth: 4 });
   });
 
   it('recovers its write chain after a failed save so later saves still persist', async () => {

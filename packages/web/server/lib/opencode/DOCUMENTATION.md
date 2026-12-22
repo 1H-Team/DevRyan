@@ -572,6 +572,7 @@ discard them when the call ends: measured on 2026-09-30 at 10 to 20 seconds and
   - `readSettingsFromDiskMigrated()`
   - `writeSettingsToDisk(settings)`
   - `persistSettings(changes)`
+  - `updateSettings(change)`: runs `change(settings)` on the whole file under the same lock and saves it, for the owner of keys `sanitizeSettingsUpdate` does not know (`../ssh-remotes`). It refuses a file it cannot read (`settings_unreadable`) instead of replacing it.
 
 ## Public exports (settings-helpers.js)
 - `createSettingsHelpers(dependencies)`: creates settings helper runtime for settings request/response shaping.
