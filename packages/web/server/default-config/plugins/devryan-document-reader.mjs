@@ -22,9 +22,11 @@ const MAX_ARCHIVE_ENTRIES = 200;
 const MAX_ARCHIVE_DOCUMENTS = 50;
 const MAX_ARCHIVE_TOTAL_BYTES = 64 * MIB;
 const MAX_ARCHIVE_FILE_BYTES = 16 * MIB;
-// Tags and attributes in the XML parts of one DOCX. Each becomes an object of up to
-// a few KiB, so the byte limit alone does not bound the parser's memory.
-const MAX_DOCX_MARKUP = 1_000_000;
+// Tags (4 each) and attributes (1 each) in the XML parts of one DOCX. A tag takes the
+// parser up to 2.3 KB and an attribute about 0.5 KB, so the byte limit alone does not
+// bound its memory. A page of prose with an 8 by 5 table, as Word writes it, costs 4,500.
+const MAX_DOCX_MARKUP = 2_000_000;
+const DOCX_TAG_COST = 4;
 const MAX_ARCHIVE_PATH_BYTES = 512;
 const MAX_ARCHIVE_DEPTH = 32;
 const MAX_SESSION_CACHE_BYTES = 64 * MIB;
@@ -242,7 +244,11 @@ const openDocx = (buffer) => {
     read: async (name, encoding) => {
       const data = readArchiveEntry(parts.get(name), bytes, 'DOCUMENT_ARCHIVE_EXPANDED_LIMIT');
       bytes -= data.length;
-      for (const byte of data) if (byte === 0x3c || byte === 0x3d) markup -= 1;
+      for (let index = 0; index < data.length; index += 1) {
+        // `<` of an opening tag, `=` of an attribute.
+        if (data[index] === 0x3c && data[index + 1] !== 0x2f) markup -= DOCX_TAG_COST;
+        else if (data[index] === 0x3d) markup -= 1;
+      }
       if (markup < 0) {
         throw new DocumentReaderError(
           'DOCUMENT_ARCHIVE_EXPANDED_LIMIT',

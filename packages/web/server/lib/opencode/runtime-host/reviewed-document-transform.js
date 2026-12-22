@@ -1,6 +1,6 @@
 import {createHash} from 'node:crypto';
 const hash=value=>createHash('sha256').update(value).digest('hex');
-export const REVIEWED_DOCUMENT_SOURCE_SHA256='da6474e7075c433fd851122986a2a34fa8fd546b13596adc0edb66f8d3eb4407';
+export const REVIEWED_DOCUMENT_SOURCE_SHA256='e99453009c101a3e5304e111fac424158319a035f858a8511f0f3a9a7d7be7b3';
 /** Exact production parser/tool algorithms; I/O authority is constructor-bound per invocation. */
 export function rewriteReviewedDocumentReader(source){
  if(hash(source)!==REVIEWED_DOCUMENT_SOURCE_SHA256)throw new Error('reviewed_document_source_changed');

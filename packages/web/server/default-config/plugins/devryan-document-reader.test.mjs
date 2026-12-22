@@ -235,7 +235,7 @@ describe('DevRyan document reader parsing', () => {
     const parse = (bytes, type = 'docx') => __test.parseAttachmentPayload({ bytes, name: `a.${type}`, type });
     const { MAX_ARCHIVE_TOTAL_BYTES, MAX_DOCX_MARKUP } = __test.constants;
     const long = makeDocx('a'.repeat(MAX_ARCHIVE_TOTAL_BYTES));
-    const elements = makeDocx(`</w:t></w:r></w:p>${'<w:p/>'.repeat(MAX_DOCX_MARKUP)}<w:p><w:r><w:t>`);
+    const elements = makeDocx(`</w:t></w:r></w:p>${'<w:p/>'.repeat(MAX_DOCX_MARKUP / 4)}<w:p><w:r><w:t>`);
     const attributes = makeDocx(`</w:t></w:r></w:p><w:p ${'a="" '.repeat(MAX_DOCX_MARKUP)}/><w:p><w:r><w:t>`);
     for (const bytes of [long, elements, attributes]) {
       await expect(parse(bytes)).rejects.toMatchObject({ code: 'DOCUMENT_ARCHIVE_EXPANDED_LIMIT' });
