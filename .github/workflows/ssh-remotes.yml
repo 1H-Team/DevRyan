@@ -3,9 +3,12 @@ name: SSH remotes
 # Started by hand only, by workflow_dispatch or a deliberate push of an ssh-run/<name>
 # branch: the edge's SSH remotes against a real OpenSSH client and server, on a
 # disposable runner and never on a developer's Mac. It makes a user, keys and a
-# password of its own, which end with the runner; it holds no secret, reaches no other
-# host and publishes nothing. The tests are packages/native/crates/edge/tests/ssh/openssh.rs;
-# prepare.sh beside them makes the machine ready; the rest of tests/ssh.rs runs in the
+# password of its own, which end with the runner. The servers and the tests stay on
+# 127.0.0.1; before that the job downloads its tools and dependencies (Rust, crates,
+# packages, on macOS also Bun and the npm ones). It is given no secret of the
+# repository's and publishes nothing. The tests are
+# packages/native/crates/edge/tests/ssh/openssh.rs, which refuse any other machine;
+# prepare.sh beside them makes the runner ready; the rest of tests/ssh.rs runs in the
 # ordinary Rust lane, against a stand-in.
 on:
   workflow_dispatch:

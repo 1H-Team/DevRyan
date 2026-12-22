@@ -1,7 +1,7 @@
 //! The same code against a real OpenSSH: `ssh`'s own words, a real `sshd`, real
 //! keys. Only on a disposable machine that .github/workflows/ssh-remotes.yml has
-//! prepared; anywhere else these say that they did not run. They use the `ssh`
-//! config and `known_hosts` of whoever runs them.
+//! prepared; anywhere else these say that they did not run, or refuse to. They use the
+//! `ssh` config and `known_hosts` of whoever runs them.
 //!
 //! `DEVRYAN_SSH_TEST`: a directory with `password`, `passphrase`, `key` and `plain`
 //! (a key without a passphrase) for the user `tester`, who can log in at 127.0.0.1
@@ -35,6 +35,13 @@ fn known_hosts() -> PathBuf {
 
 /// Without it the runner (`main` of ssh.rs) starts none of these.
 pub const PREPARED: &str = "DEVRYAN_SSH_TEST";
+
+/// These replace the `known_hosts` of whoever runs them, so a prepared directory is not enough:
+/// the same test as prepare.sh makes, before the first of them starts.
+pub fn is_disposable() -> bool {
+    let is = |name: &str, value: &str| std::env::var_os(name).is_some_and(|given| given == value);
+    is("GITHUB_ACTIONS", "true") && is("RUNNER_ENVIRONMENT", "github-hosted")
+}
 
 pub fn has_devryan() -> bool {
     std::env::var_os(PREPARED).is_some_and(|given| Path::new(&given).join("devryan").is_file())

@@ -483,6 +483,34 @@ macro_rules! tests {
     ($($name:path),* $(,)?) => { &[$((stringify!($name), $name as fn())),*] };
 }
 
+fn the_openssh_tests_refuse_a_machine_that_is_not_disposable() {
+    let root = Root::new();
+    for (actions, runner) in [
+        (None, None),
+        (Some("true"), None),
+        (Some("true"), Some("self-hosted")),
+        (None, Some("github-hosted")),
+    ] {
+        let mut command = Command::new(std::env::current_exe().unwrap());
+        command
+            .arg("openssh::")
+            .env("HOME", root.0.join("home"))
+            .env(openssh::PREPARED, root.0.join("nothing"))
+            .env_remove("GITHUB_ACTIONS")
+            .env_remove("RUNNER_ENVIRONMENT");
+        for (name, value) in [("GITHUB_ACTIONS", actions), ("RUNNER_ENVIRONMENT", runner)] {
+            value.map(|value| command.env(name, value));
+        }
+        let output = command.output().unwrap();
+        let said = String::from_utf8_lossy(&output.stdout);
+        assert!(
+            !output.status.success() && said.contains("only on a disposable runner"),
+            "{actions:?} {runner:?}: {said}"
+        );
+        assert!(!said.contains("test openssh"), "{said}");
+    }
+}
+
 fn main() {
     let args: Vec<String> = std::env::args().collect();
     if args[0].ends_with("/ssh") || args[0] == "ssh" {
@@ -522,6 +550,7 @@ fn main() {
         a_security_key_is_only_a_line_in_the_log,
         without_an_ssh_program_it_says_so,
         an_edge_that_is_killed_leaves_no_ssh,
+        the_openssh_tests_refuse_a_machine_that_is_not_disposable,
         remotes::a_remote_without_devryan_is_told_and_not_changed,
         remotes::a_server_is_started_with_its_password_and_stopped_again,
         remotes::a_server_that_keeps_running_is_found_again,
@@ -559,6 +588,11 @@ fn main() {
         }
         if name.starts_with("openssh::") && std::env::var_os(openssh::PREPARED).is_none() {
             println!("test {name} ... not run: no prepared machine ({})", openssh::PREPARED);
+            continue;
+        }
+        if name.starts_with("openssh::") && !openssh::is_disposable() {
+            println!("{name} replaces ~/.ssh/known_hosts: only on a disposable runner of GitHub's");
+            failed += 1;
             continue;
         }
         if name.ends_with("a_real_devryan") && !openssh::has_devryan() {
