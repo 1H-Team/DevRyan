@@ -180,7 +180,7 @@ function arm(setup) {
       const absolute = raw.startsWith('file://') ? fileURLToPath(raw) : raw;
       const resolved = real(absolute);
       if (resolved === SELF) continue;
-      out.push({ file: resolved, line: Number(match[2]), column: Number(match[3]), node: false });
+      out.push({ file: resolved, line: Number(match[2]), column: Number(match[3]), node: false, name: line.match(/^\s*at (?:async )?(\S+) \(/)?.[1] ?? null });
     }
     return out;
   };
@@ -220,6 +220,9 @@ function arm(setup) {
   };
   // Modules that act for their caller: a header they set is the caller's.
   const ACTS_FOR_CALLER = /[\\/]node_modules[\\/](?:express[\\/]lib[\\/](?:response|request)\.js|send[\\/]|content-disposition[\\/]|etag[\\/]|fresh[\\/]|on-finished[\\/]|on-headers[\\/]|vary[\\/])/;
+  // The same for one product helper: every sender of an HTML page calls it, and its file also registers an edge layer.
+  const PAGE_HELPER = /[\\/]lib[\\/]security[\\/]request-security\.js$/;
+  const actsForCaller = (frame) => ACTS_FOR_CALLER.test(frame.file) || (frame.name === 'allowOwnFramesOnly' && PAGE_HELPER.test(frame.file));
   // Packages that carry a response someone else decided to write (who answered is the one who called them).
   const TRANSPORT = new Set(['compression', 'on-headers', 'on-finished', 'ee-first']);
   // The dispatch machinery: a header set from a helper it called belongs to that helper.
@@ -233,7 +236,7 @@ function arm(setup) {
       if (isGroupFrame(frame)) return { owner: 'group', file: frame.file, line: frame.line, column: frame.column };
       // BH16: a package the group mounts as its own middleware (express.static) writes for the group.
       if (inGroupPackage(frame.file, groupPackages, path.sep)) return { owner: 'group', module: packageOf(frame.file), file: frame.file, line: frame.line, column: frame.column };
-      if (ACTS_FOR_CALLER.test(frame.file)) continue;
+      if (actsForCaller(frame)) continue;
       const pkg = packageOf(frame.file);
       if (pkg) {
         if (DISPATCH.has(pkg) && helper) return { owner: 'edge', module: helper.file, file: helper.file, line: helper.line };
