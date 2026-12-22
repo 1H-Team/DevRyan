@@ -71,10 +71,17 @@ export const LEDGER_RULES = Object.freeze([
     reason: 'X2a: a file restore\'s proof is a digest over its paths in order (v2.0.14 by locale, this build by code unit), so a proof one version took is stale to the other',
     plants: [
       ['a wrong error code', ({ run, after }) => undoable(refusal(run, after, 'restore_proof_stale'), 'code', 'mutation_storage_corrupt')],
-      ['a file left with other bytes', ({ dir }) => { const file = path.join(dir, 'project/a.txt'); if (!existsSync(file)) throw new NotHere(); const bytes = readFileSync(file); writeFileSync(file, Buffer.concat([bytes, Buffer.from('x')])); return () => writeFileSync(file, bytes); }],
+      ['a file left with other bytes', ({ dir }) => { const file = projectFile(path.join(dir, 'project')), bytes = readFileSync(file); writeFileSync(file, Buffer.concat([bytes, Buffer.from('x')])); return () => writeFileSync(file, bytes); }],
     ] },
 ]);
 const undoable = (object, key, value) => { const old = object[key]; object[key] = value; return () => { object[key] = old; }; };
+/** The first file of the parked project, outside its .git. */
+const projectFile = (project) => {
+  const entry = existsSync(project) && readdirSync(project, { recursive: true, withFileTypes: true })
+    .filter((file) => file.isFile() && !path.relative(project, file.parentPath).split(path.sep).includes('.git')).sort((a, b) => (a.name < b.name ? -1 : 1))[0];
+  if (!entry) throw new NotHere();
+  return path.join(entry.parentPath, entry.name);
+};
 /** The error of the first call after the cut refused with `code`. */
 const refusal = (run, after, code) => {
   for (const name of after) {
