@@ -6,6 +6,7 @@ import { isProtectedDotenvPath, shouldHideProtectedDotenv } from '../multi-user/
 import { sshCommandKeyPath } from '../git/ssh-command.js';
 import { managedGitProcessEnv } from '../managed-process-env.js';
 import { getRequestPrincipal } from '../multi-user/request-context.js';
+import { withoutLaunchSecrets } from '@devryan/shared-runtime/lib/launch-secret-names.js';
 
 const EXEC_JOB_TTL_MS = 30 * 60 * 1000;
 const IMAGE_ASSET_GRANT_EXTENSIONS = new Set(['.png', '.jpg', '.jpeg', '.gif', '.webp']);
@@ -1215,9 +1216,9 @@ export const registerFsRoutes = (app, dependencies) => {
       if (platform === 'darwin') {
         const stat = await fsPromises.stat(resolved);
         if (stat.isDirectory()) {
-          spawn('open', [resolved], { windowsHide: true, stdio: 'ignore', detached: true }).unref();
+          spawn('open', [resolved], { env: withoutLaunchSecrets(process.env), windowsHide: true, stdio: 'ignore', detached: true }).unref();
         } else {
-          spawn('open', ['-R', resolved], { windowsHide: true, stdio: 'ignore', detached: true }).unref();
+          spawn('open', ['-R', resolved], { env: withoutLaunchSecrets(process.env), windowsHide: true, stdio: 'ignore', detached: true }).unref();
         }
       } else if (platform === 'win32') {
         const stat = await fsPromises.stat(resolved);
@@ -1226,6 +1227,7 @@ export const registerFsRoutes = (app, dependencies) => {
         const command = `Start-Process -FilePath explorer.exe -ArgumentList '${explorerArg}'`;
         await new Promise((resolve, reject) => {
           const child = spawn('powershell.exe', ['-NoProfile', '-NonInteractive', '-Command', command], {
+            env: withoutLaunchSecrets(process.env),
             windowsHide: true,
             stdio: 'ignore',
           });
@@ -1241,7 +1243,7 @@ export const registerFsRoutes = (app, dependencies) => {
       } else {
         const stat = await fsPromises.stat(resolved);
         const dir = stat.isDirectory() ? resolved : path.dirname(resolved);
-        spawn('xdg-open', [dir], { windowsHide: true, stdio: 'ignore', detached: true }).unref();
+        spawn('xdg-open', [dir], { env: withoutLaunchSecrets(process.env), windowsHide: true, stdio: 'ignore', detached: true }).unref();
       }
 
       return res.json({ success: true, path: resolved });

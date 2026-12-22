@@ -23,6 +23,7 @@ import { managedGitProcessEnv } from '../managed-process-env.js';
 import { getRequestPrincipal } from '../multi-user/request-context.js';
 import { getGitHubAuthById } from '../github/auth.js';
 import { resolveDevRyanDataRoot } from '@devryan/shared-runtime/node/data-root.js';
+import { withoutLaunchSecrets } from '@devryan/shared-runtime/lib/launch-secret-names.js';
 
 const fsp = fs.promises;
 const execFileAsync = promisify(execFile);
@@ -219,7 +220,7 @@ const resolveSshAuthSock = async () => {
   const runGpgconf = async (args) => {
     for (const candidate of gpgconfCandidates) {
       try {
-        const { stdout } = await execFileAsync(candidate, args);
+        const { stdout } = await execFileAsync(candidate, args, { env: withoutLaunchSecrets(process.env) });
         return String(stdout || '');
       } catch {
         continue;

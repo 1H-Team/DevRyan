@@ -4,6 +4,7 @@ import os from 'node:os';
 import path from 'node:path';
 
 import { createDiagnosticSanitizer } from './sanitizer.js';
+import { withoutLaunchSecrets } from '@devryan/shared-runtime/lib/launch-secret-names.js';
 
 const MINIMUM_GIT_HOOK_RUN_VERSION = Object.freeze({ major: 2, minor: 36 });
 const DEFAULT_HOOK_TIMEOUT_MS = 5 * 60 * 1000;
@@ -46,6 +47,7 @@ const terminateProcessGroup = (child, options, signal) => {
   if (options.platform === 'win32') {
     try {
       const killer = options.spawnImpl('taskkill', ['/pid', String(child.pid), '/T', '/F'], {
+        env: withoutLaunchSecrets(process.env),
         windowsHide: true,
         stdio: 'ignore',
       });

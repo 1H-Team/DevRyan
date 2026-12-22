@@ -10,6 +10,7 @@ import {
 } from '@devryan/harness-runtime';
 import { managedGitProcessEnv } from '../managed-process-env.js';
 import { createProjectIdFromPath } from '../projects/project-id.js';
+import { withoutLaunchSecrets } from '@devryan/shared-runtime/lib/launch-secret-names.js';
 
 const execFileAsync = promisify(execFile);
 
@@ -20,6 +21,7 @@ const resolvePrimaryRepository = async (directory) => {
     ['rev-parse', '--git-common-dir'],
     {
       cwd: resolvedDirectory,
+      env: withoutLaunchSecrets(process.env),
       encoding: 'utf8',
       timeout: 10_000,
       maxBuffer: 1024 * 1024,
