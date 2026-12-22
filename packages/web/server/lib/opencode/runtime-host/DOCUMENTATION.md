@@ -1205,11 +1205,14 @@ order; any modification changes ctime and is re-read.
 
 Each clone leaves its source bundle behind, a full copy of the user's data.
 `sweepSelectedLeftovers` (startup, inside `selection.lock` of an unheld
-selection) calls `pruneSupersededBundles` before artifact pruning. It keeps the
-selected bundle, `previousBundleID`, any bundle created at or after the selected
-one, and every
-entry without a valid descriptor; it prunes nothing while a rebind is `pending`
-or `restoring`. Clone origins (`sources/clone.json` `migrationOrigin`) and
+selection) calls `pruneSupersededBundles` before artifact pruning. It removes only
+ancestors of the selected bundle, whose content each copy carried forward: it
+follows `sourceBundleID` through the descriptors, stops at a missing or unreadable
+one (or a cycle), and removes the oldest first. A bundle that was rolled back is no
+ancestor, so it stays in `bundles/` with what was written in it; nothing in the app
+opens or removes it. Also kept are the selected bundle, `previousBundleID`, any
+bundle created at or after the selected one, and every entry without a valid
+descriptor. Nothing is pruned while a rebind is `pending` or `restoring`. Clone origins (`sources/clone.json` `migrationOrigin`) and
 source bundle IDs are only compared as strings, so removing `default-native` or
 an older source is safe. Removal renames to `.stale-*` first; an interrupted
 removal is swept at the next launch.

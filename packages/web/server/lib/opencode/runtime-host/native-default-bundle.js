@@ -86,10 +86,14 @@ const sweepStaleDrafts=async controlRoot=>{
 };
 const optionalJSON=async file=>{try{return await readBundleJSON(file);}catch(error){if(error.code==='ENOENT')return null;throw error;}};
 /** Inside selection.lock of an unheld selection. Each clone upgrade leaves its source
- * bundle behind (a full copy of the user's data), so bundles nothing can select again
- * are removed. Kept: the selected bundle, its rollback target (previousBundleID), any
+ * bundle behind (a full copy of the user's data). Removed are only the bundles whose
+ * content was carried forward: the selected bundle's ancestors, following
+ * `sourceBundleID` as far as descriptors exist. A bundle that was rolled back is
+ * nobody's source and may hold the only copy of what was written in it, so it stays.
+ * Also kept: the selected bundle, its rollback target (previousBundleID), any
  * bundle created at or after the selected one (a pending upgrade candidate), and
  * every entry without a valid descriptor (an interrupted or concurrent copy).
+ * The oldest ancestor goes first, so an interrupted run leaves the chain whole.
  * Nothing is pruned while a rebind is unsettled. Clone origins and source bundle IDs
  * are only compared as strings, never opened. Removal renames aside first, so an
  * interrupted removal is swept as a stale draft at the next launch. */
@@ -109,8 +113,11 @@ export const pruneSupersededBundles=async controlRoot=>{
  }
  const selected=descriptors.get(selection.selectedBundleID);
  if(!selected)return [];
+ const chain=new Map([[selection.selectedBundleID,selected]]);
+ for(let source=selected.sourceBundleID;typeof source==='string'&&descriptors.has(source)&&!chain.has(source);source=chain.get(source).sourceBundleID)
+  chain.set(source,descriptors.get(source));
  const pruned=[];
- for(const [name,value] of descriptors){
+ for(const [name,value] of [...chain].reverse()){
   if(keep.has(name)||value.createdAt>=selected.createdAt)continue;
   const entry=path.join(bundles,name);await owned(entry,bundles);
   const stale=path.join(bundles,`.stale-${randomBytes(8).toString('hex')}`);

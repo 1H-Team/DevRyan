@@ -1147,9 +1147,9 @@ const pinnedRelease=async(f,version,{launcher=false}={})=>{
 };
 const verifyPinned=async({manifestPath,manifestSha256,launcher})=>{const directory=path.dirname(manifestPath);return {directory,manifestPath,manifestSha256,launcher,
  controller:path.join(directory,'DevRyan-controller'),writer:path.join(directory,'DevRyan-writer'),manifest:JSON.parse(await fs.readFile(manifestPath,'utf8'))};};
-const launchPinned=async(f,home,artifactDirectory,credentialProcess)=>{
+const launchPinned=async(f,home,artifactDirectory,credentialProcess,env={})=>{
  const {provisionDefaultNativeBundle}=await import('./native-default-bundle.js');await fs.mkdir(home,{recursive:true});
- return provisionDefaultNativeBundle({env:{PATH:process.env.PATH},home,cwd:f.seed.projectMap[0].targetDirectory,artifactDirectory,runMigration:f.runMigration,credentialProcess,
+ return provisionDefaultNativeBundle({env:{PATH:process.env.PATH,...env},home,cwd:f.seed.projectMap[0].targetDirectory,artifactDirectory,runMigration:f.runMigration,credentialProcess,
   verifyArtifacts:verifyPinned});
 };
 const startupUpgradeFixture=async(name,{launcher=false,from='2.0.20'}={})=>{
@@ -1159,8 +1159,9 @@ const startupUpgradeFixture=async(name,{launcher=false,from='2.0.20'}={})=>{
  const controlRoot=await launchPinned(f,home,older);recordStartupBundleUpgradeFailure(null);
  // Dummy older executables use the current importer; restore their historical fixture schema.
  const baseline=readRuntimeBundleBinding({DEVRYAN_RUNTIME_BUNDLE_ROOT:controlRoot});
- const result={f,home,older,pinned,controlRoot,captures,credentialProcess,launch:(release,process=credentialProcess)=>launchPinned(f,home,release,process),
+ const result={f,home,older,pinned,controlRoot,captures,credentialProcess,launch:(release,process=credentialProcess,env)=>launchPinned(f,home,release,process,env),
   binding:()=>readRuntimeBundleBinding({DEVRYAN_RUNTIME_BUNDLE_ROOT:controlRoot})};
+ await fs.copyFile(baseline.descriptor.launch.opencodeDatabasePath,path.join(f.root,'imported.db'));
  const database=resolveSqliteDriver().open(baseline.descriptor.launch.opencodeDatabasePath);
  try{
   // Undo 2.6.6's session doorbell.
@@ -1355,6 +1356,36 @@ test('a prompt queued on a reverted session never stops the start: the retained 
  native(db=>db.exec('UPDATE session_v2 SET revert=NULL'));
  await u.launch(u.pinned);expect(readStartupBundleUpgradeFailure()).toBe(null);
  expect(u.binding().selection).toMatchObject({previousBundleID:before.descriptor.bundleID,transition:'activate'});await expect(boot()).resolves.toMatchObject({integrity:'verified'});
+},60_000);
+test('a third upgrade removes the first copy, with a repaired host in between',async()=>{
+ const u=await startupUpgradeFixture('upgrade-chain-prune',{from:'2.2.6'}),first=u.binding().descriptor.bundleID;
+ const names=async()=>(await fs.readdir(path.join(u.controlRoot,'bundles'))).sort(),middle=await pinnedRelease(u.f,'2.6.1'),pin={DEVRYAN_QA_OPENCODE_VERSION:'2.6.1'};
+ await u.launch(middle,u.credentialProcess,pin);const second=u.binding().descriptor;expect(second.sourceBundleID).toBe(first);
+ // The first start of 2.6.1 migrates the copy; the fixture's importer writes today's schema, so only 2.6.6's doorbell is undone.
+ const database=second.launch.opencodeDatabasePath;await fs.copyFile(path.join(u.f.root,'imported.db'),database);
+ const db=resolveSqliteDriver().open(database);
+ try{db.exec("DROP INDEX session_v2_doorbell_idx; ALTER TABLE session_v2 DROP COLUMN doorbell; DELETE FROM migration WHERE id='20261218030000_session_doorbell'");}finally{db.close();}
+ await repairPinnedController(middle,'fixture repaired middle controller\n');await u.launch(middle,u.credentialProcess,pin);
+ expect(u.binding().selection).toMatchObject({selectedBundleID:second.bundleID,previousBundleID:first,revision:3});expect(u.binding().descriptor.sourceBundleID).toBe(first);
+ expect(await names()).toEqual([first,second.bundleID].sort());
+ await u.launch(u.pinned);expect(readStartupBundleUpgradeFailure()).toBe(null);const third=u.binding().descriptor;expect(third.sourceBundleID).toBe(second.bundleID);
+ expect(await names()).toEqual([second.bundleID,third.bundleID].sort());
+},60_000);
+test('going back to the previous runtime and upgrading again keeps the copy that was left, with what was written in it',async()=>{
+ const u=await startupUpgradeFixture('upgrade-rolled-back-copy',{from:'2.6.1'}),before=u.binding().descriptor.bundleID;
+ await u.launch(u.pinned);const left=u.binding(),database=left.descriptor.launch.opencodeDatabasePath;
+ const native=run=>{const db=resolveSqliteDriver().open(database);try{return run(db);}finally{db.close();}};
+ native(db=>{db.prepare("INSERT INTO project(id,worktree,time_created,time_updated,sandboxes) VALUES('prj_since',?,1,1,'[]')").run(u.home);
+  db.prepare("INSERT INTO session_v2(id,project_id,slug,directory,title,version,time_created,time_updated) VALUES('ses_since','prj_since','since',?,'since','2.6.6',1,1)").run(u.home);});
+ await createRuntimeBundleStore({controlRoot:u.controlRoot,runMigration:async()=>{throw Error('fixture no migration');},captureCredentials,reconcileRollback:reconciledCredentials,readProcessIdentity:()=>null,
+  verifyArtifacts:({launch})=>verifyPinned({manifestPath:launch.artifactManifestPath,manifestSha256:launch.artifactManifestSha256}),
+  withQuiescedSource:(source,action)=>u.f.withQuiescedSource(source,action,u.controlRoot)}).rollback({targetBundleID:before,expectedRevision:left.selection.revision});
+ expect(u.binding().selection).toMatchObject({selectedBundleID:before,transition:'rollback'});
+ for(let start=0;start<2;start++){
+  await u.launch(u.pinned);expect(readStartupBundleUpgradeFailure()).toBe(null);
+  expect(u.binding().descriptor.sourceBundleID).toBe(before);expect(u.binding().descriptor.bundleID).not.toBe(left.descriptor.bundleID);
+  expect(native(db=>db.prepare('SELECT id FROM session_v2').all().map(row=>row.id))).toEqual(['ses_since']);
+ }
 },60_000);
 // An upgrade that finished its copy and never moved the selector; the old runtime then ran on.
 const leftoverCopyFixture=async name=>{
